@@ -407,6 +407,14 @@ private:
                   std::is_same_v<OpTy, CopyOp> ||
                   std::is_same_v<OpTy, mlir::func::CallOp>)
       noteSpreadAccess(op);
+    // So is every op of code that may run beside a task (checkTaskCells).
+    if constexpr (std::is_same_v<OpTy, LoadOp> ||
+                  std::is_same_v<OpTy, StoreOp> ||
+                  std::is_same_v<OpTy, CopyOp> ||
+                  std::is_same_v<OpTy, mlir::func::CallOp> ||
+                  std::is_same_v<OpTy, mlir::func::CallIndirectOp> ||
+                  std::is_same_v<OpTy, BoxCallOp>)
+      noteTaskAccess(op);
     return op;
   }
 
@@ -1595,6 +1603,9 @@ private:
   // What its calls returned as such memory, and for each other value that a
   // call returned, or left in an argument, those it may hold buffers of.
   llvm::DenseSet<Value> lentOut_;
+  // The buffers of which a task was lent a slice, `xs.[a .. b]`: what writes
+  // them while it may run is asked to keep to other cells (checkTaskCells).
+  std::set<const Binding *> lentInParts_;
   llvm::DenseMap<Value, std::vector<Value>> givenBack_;
 
   static void sourceKeys(Value v, std::vector<llvm::StringRef> path,
@@ -2847,6 +2858,11 @@ private:
   template <typename Args>
   bool checkTaskLoans(const Node &n, const sema::FuncSig &sig,
                       const Args &args) {
+    if (!contract_ && !ghost_ && isConcurrent(sig.result))
+      for (const auto &a : args)
+        if (BindingPtr b =
+                a->kind == NodeKind::Index ? bufferNamed(*a) : nullptr)
+          lentInParts_.insert(b.get());
     if (contract_ || ghost_ ||
         !(llvm::StringRef(n.flags).contains(kWaitedCall) ||
           (sig.item && hasFlag(*sig.item, "task_start"))))
@@ -3402,6 +3418,30 @@ private:
   std::optional<SpreadScope> spread_;
 
   void noteSpreadAccess(mlir::Operation *op);
+
+  // --- the cells lent to tasks (#76), in TaskCells.cpp ---------------------
+
+  struct TaskCells;
+
+  void noteTaskAccess(mlir::Operation *op);
+
+  void whoHolds(mlir::Region &in, llvm::SetVector<Value> &held);
+
+  static bool stillHeld(const llvm::SetVector<Value> &held, mlir::Operation *p);
+
+  Value sayAgain(Value v, mlir::Operation *p,
+                 llvm::ArrayRef<mlir::Operation *> varied,
+                 mlir::IRMapping &map);
+
+  std::optional<std::pair<Value, Value>>
+  cellsAt(Location l, const TaskCells &c, mlir::Operation *p,
+          llvm::ArrayRef<mlir::Operation *> varied, mlir::IRMapping &map);
+
+  bool apartFromTask(const Node &n, const TaskCells &a, const TaskCells &loan,
+                     llvm::ArrayRef<mlir::Operation *> varied,
+                     mlir::Operation *earlier);
+
+  bool checkTaskCells(const Node &n, mlir::Region &in);
 
   void collectWrittenBuffers(const Node &n, std::set<std::string> &out);
 

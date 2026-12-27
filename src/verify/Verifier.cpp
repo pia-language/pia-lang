@@ -3032,6 +3032,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         job.autoSlice = fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
         job.strategy = strategyOf(fn);
         job.unguarded = p.guardedSpec && !p.guards;
+        job.cells = g.op->hasAttr("pia.cells");
         job.key = std::move(key);
         // An entry made without --check-goal-keys has no hash to check.
         if (known)

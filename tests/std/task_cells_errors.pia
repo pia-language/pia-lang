@@ -1,0 +1,76 @@
+(* Cells of a task that cannot be told from the ones reached beside it (#76).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Scope.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { pause, run, spawn, join, task }
+import Pia.Task.Scope.Scopes { scope, make, start, close }
+
+let fill (xs : inout mutable [u8]) (k : u8) : unit @suspends
+= for i in 0 .. len xs do xs.[i] <- k done; wait pause
+
+let whole (xs : borrowed inout mutable [u8]) : u8 @suspends
+  requires len xs = 10
+= match spawn (fill xs 1) with
+  | Err f -> run f; 1
+  (* CHECK: task_cells_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this reads 'xs' while a task that writes the cells of 'xs' it was lent on line {{[0-9]+}} may still run, and it was lent all of 'xs': wait for the task first, or lend it only the cells it needs, as in 'xs.[a .. b]'
+  *)
+  | Ok a -> let y = xs.[2] in wait (join a); y
+let carried (xs : borrowed inout mutable [u8]) (n : int{0..100}) : unit @suspends
+  requires len xs = 4 * n
+= match make with
+  | Err _ -> ()
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    let at : mutable usize = 0 in
+    for i in 0 .. n invariant at = 4 * i do
+      (* CHECK: task_cells_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this passes cells of 'xs' to 'fill' while a task that writes the cells of 'xs' it was lent on line {{[0-9]+}} may still run, and which cells those are cannot be said here: lend each task a slice whose ends are worked out from the loop's variable and values from before the loop
+      *)
+      (match start s (fill xs.[at .. at + 4] 1) with
+       | Ok -> ()
+       | Err f -> run f);
+      at <- at + 4
+    done;
+    wait (close s)
+let chosen (xs : borrowed inout mutable [u8]) (c : bool) : u8 @suspends
+  requires len xs = 10
+= match spawn (fill xs.[0 .. 5] 1) with
+  | Err f -> run f; 1
+  (* CHECK: task_cells_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this reaches storage that a task may be writing in a way that does not say which of its cells: index the buffer itself, or a slice of it, or wait for the task first
+  *)
+  | Ok a -> let v = if c then xs.[0 .. 5] else xs.[5 .. 10] in let y = v.[2] in wait (join a); y
+let twice (xs : borrowed inout mutable [u8]) : unit @suspends
+  requires len xs = 10
+= match spawn (fill xs 1) with
+  | Err f -> run f
+  (* CHECK: task_cells_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'xs' is lent to 'a', so it cannot be passed to 'fill'task'
+  *)
+  | Ok a -> match spawn (fill xs 1) with
+    | Err f -> run f; wait (join a)
+    | Ok b -> wait (join a); wait (join b)
+
+let fill32 (xs : inout mutable [u32]) (k : u32) : unit @suspends
+= for i in 0 .. len xs do xs.[i] <- k done; wait pause
+
+(* Words 0 and 1 are bytes 0 to 7, which the ends do not say. *)
+let through_cast (b : borrowed inout mutable [u8]) : u8 @suspends
+  requires len b = 16
+= let w : mutable [u32] = cast b in
+  if len w <> 4 then 0 else
+  (match spawn (fill32 w.[0 .. 2] 1) with
+   | Err f -> run f; 1
+   (* CHECK: task_cells_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this reaches storage that a task may be writing in a way that does not say which of its cells
+   *)
+   | Ok a -> let y = b.[5] in wait (join a); y)

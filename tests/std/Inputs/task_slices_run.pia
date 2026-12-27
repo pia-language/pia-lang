@@ -1,0 +1,89 @@
+(* Tasks that each write a slice of one buffer (#76): two halves, a tile for
+   each turn of a loop, whatever its size, and cells beside them that the
+   spawner writes meanwhile. *)
+import Pia.Task.Tasks { pause, run, run_deterministic, spawn, join }
+import Pia.Task.Scope.Scopes { scope, make, start, close }
+
+let fill (xs : inout mutable [u8]) (k : u8) : unit @suspends
+  ensures forall (j in 0 .. len xs). xs.[j] = k
+= for i in 0 .. len xs
+    invariant forall (j in 0 .. i). xs.[j] = k
+  do
+    xs.[i] <- k;
+    wait pause
+  done
+
+(* What each half holds is known once its task has been joined. *)
+let halves (xs : borrowed inout mutable [u8]) : unit @suspends
+  requires len xs = 10
+  ensures xs.[0] = 1 && xs.[4] = 1 && xs.[5] = 2 && xs.[9] = 2
+= match spawn (fill xs.[0 .. 5] 1) with
+  | Err f ->
+    run f;
+    run (fill xs.[5 .. 10] 2);
+    assert xs.[0] = 1 && xs.[4] = 1 && xs.[5] = 2 && xs.[9] = 2
+  | Ok a ->
+    match spawn (fill xs.[5 .. 10] 2) with
+    | Err f ->
+      run f;
+      wait (join a);
+      assert xs.[0] = 1 && xs.[4] = 1 && xs.[5] = 2 && xs.[9] = 2
+    | Ok b ->
+      wait (join b);
+      wait (join a);
+      assert xs.[0] = 1 && xs.[4] = 1 && xs.[5] = 2 && xs.[9] = 2
+
+(* The spawner writes a cell that the task was not lent. *)
+let beside (xs : borrowed inout mutable [u8]) : unit @suspends
+  requires len xs = 10
+  ensures xs.[2] = 7 && xs.[9] = 3
+= match spawn (fill xs.[0 .. 5] 7) with
+  | Err f -> run f; xs.[9] <- 3
+  | Ok a -> xs.[9] <- 3; wait (join a)
+
+(* A tile of four cells for each turn. *)
+let tiles (xs : borrowed inout mutable [u8]) (n : int{0..100}) : unit @suspends
+  requires len xs = 4 * n + 1
+= match make with
+  | Err _ -> ()
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    for i in 0 .. n do
+      let k : u8 = i in
+      match start s (fill xs.[4 * i .. 4 * i + 4] k) with
+      | Ok -> ()
+      | Err f -> run f
+    done;
+    xs.[4 * n] <- 9;
+    wait (close s)
+
+(* How many of the ten cells hold what `halves` says. Its caller lends the
+   buffer and has it back once the task has run. *)
+let halved (seed : u64) : u32
+= let xs : mutable [u8; 10] = zeros in
+  run_deterministic seed (halves xs);
+  let ok : mutable u32 = 0 in
+  for i in 0 .. 10 do (if xs.[i] = (if i < 5 then 1 else 2) then ok <- ok +| 1) done;
+  ok
+
+let aside (seed : u64) : bool
+= let xs : mutable [u8; 10] = zeros in
+  run_deterministic seed (beside xs);
+  xs.[4] = 7 && xs.[5] = 0 && xs.[9] = 3
+
+(* How many of the 160 cells hold what the task of their tile wrote. *)
+let tiled (seed : u64) : u32
+= let xs : mutable [u8; 161] = zeros in
+  run_deterministic seed (tiles xs 40);
+  let ok : mutable u32 = 0 in
+  for i in 0 .. 160 do (if xs.[i] = i / 4 then ok <- ok +| 1) done;
+  if xs.[160] = 9 then ok else 0
+
+let main () : i32
+= let bad : mutable i32 = 0 in
+  for seed in 0 .. 64 do
+    (if halved seed <> 10 then bad <- 1);
+    (if aside seed = false then bad <- 2);
+    (if tiled seed <> 160 then bad <- 3)
+  done;
+  bad
