@@ -9,6 +9,8 @@
 
 uint64_t pt_add(uint32_t n);
 uint64_t pt_sum(uint8_t x);
+uint64_t pt_all(uint32_t n);
+uint64_t pt_first(uint8_t x);
 
 enum { kThreads = 32, kSteps = 20000 };
 
@@ -26,7 +28,10 @@ static void *work(void *arg) {
     if (now != last + n)
       return (void *)1;
     last = now;
+    pt_all(1);
   }
+  if (pt_first(0) != 5)
+    return (void *)1;
   return (void *)(uintptr_t)(last != before + (uint64_t)kSteps * n);
 }
 
@@ -54,6 +59,10 @@ int main(void) {
         bad = 1;
       }
     }
+  }
+  if (pt_all(0) != 3u * kThreads * kSteps) {
+    puts("a state that is not @per_thread did not count for every thread");
+    bad = 1;
   }
   // Each gives its place back, so the next one goes on from what it left.
   uint64_t last = 0;

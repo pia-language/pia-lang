@@ -1,8 +1,9 @@
-(* Pia.Io, Pia.Io.Timers and Pia.Io.Offload (#79): the loop's memory, the heap
+(* Pia.Io, Pia.Io.Timers, Pia.Io.Offload and Pia.Sys.Helper (#79): the loop's memory, the heap
    of who sleeps until when, and jobs on other threads, for every number of them.
 // RUN: FileCheck %s < %S/../../lib/Pia/io.goals
 // RUN: FileCheck --check-prefix=TIMERS %s < %S/../../lib/Pia/Io/timers.goals
 // RUN: FileCheck --check-prefix=OFFLOAD %s < %S/../../lib/Pia/Io/offload.goals
+// RUN: FileCheck --check-prefix=HELPER %s < %S/../../lib/Pia/Sys/helper.goals
 *)
 
 (*
@@ -12,4 +13,6 @@
 // TIMERS: 184 proved, 0 failed, 0 skipped
 // OFFLOAD-NOT: failed
 // OFFLOAD: {{[0-9]+}} proved, 0 failed, 0 skipped
+// HELPER-NOT: failed
+// HELPER: proved, 0 failed, 0 skipped
 *)

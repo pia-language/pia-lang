@@ -13,6 +13,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pia::orders {
@@ -115,6 +116,9 @@ struct Result {
   // Pia's memory model allows that and RC11 does not (ADR 0052, notes from
   // step 3), so nothing is known then. `racing` has the loads.
   std::optional<Failure> early;
+  // Two atomic events that share only a part of their places, of which the
+  // model says nothing: where they are.
+  std::optional<std::pair<int, int>> split;
   uint64_t runs = 0;     // complete ones
   uint64_t blocked = 0;  // that ended in threads waiting for a write that
                          // another run has

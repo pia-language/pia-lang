@@ -273,6 +273,9 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   checkLocked(program);
   checkAcquires(program);
   checkShared(program);
+  for (auto f : module_.getOps<mlir::func::FuncOp>())
+    if (!f->hasAttr("pia.generic_proof"))
+      checkMigrates(program, f);
   checkGenerators(program);
   resolveCosts();
   resolveStacks();

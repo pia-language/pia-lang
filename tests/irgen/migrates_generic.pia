@@ -1,0 +1,22 @@
+(* `@migrates` in a generic: it is asked where it is defined, for every type
+   that its `where` lets in.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s --implicit-check-not=error:
+*)
+module Moving @trusted
+
+let hand = type { at : u64 } @linear @migrates
+let rest (k : borrowed inout mutable hand) : unit = ()
+
+let hold (t : type) (k : borrowed inout mutable hand) (x : [t]) : usize
+= (* CHECK: migrates_generic.pia:[[@LINE+2]]:3: error: this call may come back on another thread, and what it finds there again must be Sendable: the type parameter 't' is not promised to be, as 'where Sendable t' would
+   *)
+  rest k;
+  len x
+let keep (t : type where Sendable t) (k : borrowed inout mutable hand) (x : [t]) : usize
+= rest k;
+  len x
+(* A call that only reads the value stays on its thread. *)
+let look (k : borrowed hand) : u64 = k.at
+let see (t : type) (k : borrowed hand) (x : [t]) : usize
+= let _ = look k in
+  len x

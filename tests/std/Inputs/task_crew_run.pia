@@ -1,0 +1,91 @@
+(* Pia.Task.Crew (#986, ADR 0119): green threads that four workers run. They
+   borrow, stop, start others and wait for them.
+   tests/std/task_crew_run_test runs it. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, thread, spawn, rest, join, run }
+
+(* Stops after each part, so another worker may well do the next. *)
+let part (k : borrowed inout mutable hand) (xs : borrowed [u32]) : u64
+= let s : mutable u64 = 0 in
+  for i in 0 .. len xs do
+    s <- s +| xs.[i];
+    (if i % 16 = 15 then rest k)
+  done;
+  s
+
+(* The two halves in tasks of their own, each of which borrows its half. *)
+let halves (k : borrowed inout mutable hand) (xs : borrowed [u32]) : u64
+= let m = len xs / 2 in
+  let l = xs.[0 .. m] in
+  let h = xs.[m .. len xs] in
+  match spawn k (let [borrowed l] (k : borrowed inout mutable hand) : u64 => part k l) with
+  | Err _ -> 0
+  | Ok a ->
+    match spawn k (let [borrowed h] (k : borrowed inout mutable hand) : u64 => part k h) with
+    | Err _ -> join k a
+    | Ok b ->
+      let y = join k b in
+      let x = join k a in
+      x +| y
+
+(* 500 rounds of that over numbers of its own, on its own stack. *)
+let rounds (k : borrowed inout mutable hand) (seed : int{0..99999}) : u64
+= let xs : mutable [u32; 100] = zeros in
+  let right : mutable u64 = 0 in
+  for r in 0 .. 500 do
+    let first = seed +| r in
+    let want : mutable u64 = 0 in
+    (for i in 0 .. 100 do
+      xs.[i] <- first +| i;
+      want <- want +| xs.[i]
+    done;
+     if halves k xs = want then right <- right +| 1)
+  done;
+  right
+
+let four (k : borrowed inout mutable hand) : u64
+= match spawn k (let (k : borrowed inout mutable hand) : u64 => rounds k 1) with
+  | Err _ -> 0
+  | Ok a ->
+    match spawn k (let (k : borrowed inout mutable hand) : u64 => rounds k 1000) with
+    | Err _ -> join k a
+    | Ok b ->
+      match spawn k (let (k : borrowed inout mutable hand) : u64 => rounds k 50000) with
+      | Err _ -> (let x = join k b in x +| join k a)
+      | Ok c ->
+        let w = rounds k 7 in
+        let x = join k a in
+        let y = join k b in
+        let z = join k c in
+        w +| x +| y +| z
+
+(* Each waits for the other without a stop, which ends only if two workers
+   run them at the same time. *)
+let flags : [atomic u32; 2] = zeros
+let meet (mine : int{0..1}) : bool
+= atomic_store release flags.[mine] 1;
+  let left : mutable u64 = 20'000'000'000 in
+  while left > 0 && atomic_load acquire flags.[1 - mine] = 0
+    decreases left
+  do left <- left - 1 done;
+  left > 0
+
+let together (k : borrowed inout mutable hand) : bool
+= match spawn k (let (k : borrowed inout mutable hand) : bool => meet 0) with
+  | Err _ -> false
+  | Ok h ->
+    let mine = meet 1 in
+    let its = join k h in
+    mine && its
+
+let main () : i32
+= let sums = (match run 4 (let (k : borrowed inout mutable hand) : u64 => four k) with
+   | Ok n -> n = 2000
+   | Err _ -> false) in
+  let met = (match run 2 (let (k : borrowed inout mutable hand) : bool => together k) with
+   | Ok b -> b
+   | Err _ -> false) in
+  let alone = (match run 1 (let (k : borrowed inout mutable hand) : u64 => rounds k 3) with
+   | Ok n -> n = 500
+   | Err _ -> false) in
+  if sums = false then 1 else if met = false then 2 else if alone = false then 3 else 0

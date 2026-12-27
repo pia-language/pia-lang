@@ -21,6 +21,7 @@ uint64_t calling(uint64_t n, uint64_t most);
 uint64_t sink(uint32_t n, uint64_t bytes);
 uint64_t sinking(uint32_t n, uint64_t most);
 uint64_t kept(uint64_t n, uint64_t most);
+uint64_t staged(uint64_t n, uint64_t most);
 bool backs(uint64_t at, uint64_t bytes);
 
 static int failed;
@@ -123,6 +124,10 @@ int main(void) {
       check("calling", n * 100 + most, calling(n, most),
             most > n ? 291 * UINT64_C(1000000) + t : t);
     }
+
+  for (uint64_t n = 0; n < 8; ++n)
+    for (uint64_t most = 0; most < 10; ++most)
+      check("staged", n * 100 + most, staged(n, most), mixed(10, n, most));
 
   // Calls that recurse with no bound, far deeper than a coroutine's stack or
   // this thread's would take, and one that runs past the end of its stack.

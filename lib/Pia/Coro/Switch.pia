@@ -150,7 +150,7 @@ let meta arm64_prepare (c : syntax) (stack : syntax) (entry : syntax) (arg : syn
 
 (* What runs in place of a switch when nothing lowers it (--lower=off): the
    program stops, since no Pia code can move to another stack. *)
-let unlowered () : unit @stack(64) ensures false = extern "abort"
+let unlowered () : unit @threadsafe @stack(64) ensures false = extern "abort"
 
 let switch_x86_64 (from : inout mutable [u64]) (to : borrowed [u64]) : unit @reenters
   @target(x86_64_linux) @lower(x86_64_switch from to)
@@ -200,8 +200,8 @@ let address (b : borrowed [u64]) : u64 @lower(address_of b) = 0
 
 (* The compiler defines both, over a word that each thread has one of
    (src/codegen/StackCheck.cpp's switchForeignCalls). *)
-let enter_at (c : u64) : u64 @stack(256) ensures true = extern "__pia_enter_stack"
-let left () : unit @stack(256) ensures true = extern "__pia_leave_stack"
+let enter_at (c : u64) : u64 @threadsafe @stack(256) ensures true = extern "__pia_enter_stack"
+let left () : unit @threadsafe @stack(256) ensures true = extern "__pia_leave_stack"
 
 let enter (c : borrowed [u64]) : u64 = enter_at (address c)
 

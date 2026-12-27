@@ -29,6 +29,8 @@ interface Net = sig
   let start_connect : (to' : address) -> result socket errno
   (** What went wrong with the socket since it was last asked. *)
   let failure : (s : borrowed socket) -> result unit errno
+  (** Whether a socket that started to connect has the other side now, or what went wrong. *)
+  let reached : (s : borrowed socket) -> result bool errno
   (** The address of this side. *)
   let name : (s : borrowed socket) -> result address errno
   (** Reads what there is, at most len buf bytes, and 0 once the other side has ended its writes. *)
@@ -74,6 +76,11 @@ let getsockname (fd : i32) (at : inout mutable [u8]) (n : inout mutable [u32]) :
   ensures len at = old (len at) && len n = old (len n)
   ensures result >= -1 && result <= 0
 = extern "getsockname"
+let getpeername (fd : i32) (at : inout mutable [u8]) (n : inout mutable [u32]) : i32 @threadsafe
+  requires len n >= 1 && n.[0] <= len at
+  ensures len at = old (len at) && len n = old (len n)
+  ensures result >= -1 && result <= 0
+= extern "getpeername"
 let setsockopt (fd : i32) (level : i32) (option : i32) (value : [i32]) (n : u32) : i32 @threadsafe
   requires n <= 4 * len value
   ensures result >= -1 && result <= 0
@@ -236,6 +243,14 @@ let failure (s : borrowed socket) : result unit errno
   if getsockopt s.raw of_socket option code n < 0 then Err last
   else if code.[0] <> 0 then Err (decode code.[0])
   else Ok ()
+
+let reached (s : borrowed socket) : result bool errno
+= match failure s with
+  | Err e -> Err e
+  | Ok ->
+    let at : mutable [u8; 28] = zeros in
+    let n : mutable [u32; 1] = [28] in
+    Ok (getpeername s.raw at n = 0)
 
 let name (s : borrowed socket) : result address errno
 = let at : mutable [u8; 28] = zeros in

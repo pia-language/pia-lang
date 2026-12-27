@@ -375,7 +375,7 @@ Generic code that takes a function, such as `map`, should work for both colours.
 
 A foreign call that blocks, such as `read` on a pipe or a long `fsync`, would stall a worker thread and every task queued on it. Foreign declarations ([stdlib.md](stdlib.md#8-posix-trusted-declarations-and-typed-wrappers)) say so with `@blocking`. Calling a `@blocking` function from `@suspends` code is an error unless it goes through `Pia.Io.Offload.offload`, which runs it on a separate blocking pool and suspends until it returns. This is Tokio's `spawn_blocking` and Go's handoff of a blocked `M`, made a compile-time rule.
 
-**As built** so far (#79): `@blocking` on a foreign declaration, the mark it gives each function that reaches one in an interface, and the error in a function that waits ([codegen.md](codegen.md)). `@allow(blocking)` on the function that waits accepts the call. `Pia.Io.Offload` is the pool ([library](library.md#work-that-blocks)): it belongs to one loop, starts its threads as jobs need them up to a limit, and each tells the loop through a socket that its job is done.
+**As built** so far (#79): `@blocking` on a foreign declaration, the mark it gives each function that reaches one in an interface, and the error in a function that waits ([codegen.md](codegen.md)). `@allow(blocking)` on the function that waits accepts the call. A function that is lent a green thread's `fibre`, `hand` or `local` is refused the call too, by `@waits` on their types (#986), and `Pia.Task.Crew.Offload` is the pool for tasks of several workers ([library](library.md#work-that-blocks-a-crew)). `Pia.Io.Offload` is the pool for one loop's tasks ([library](library.md#work-that-blocks)): it belongs to one loop, starts its threads as jobs need them up to a limit, and each tells the loop through a socket that its job is done.
 
 ### The scheduler is Pia
 
@@ -387,7 +387,7 @@ The scheduler lives in `Pia.Task`, written in Pia over the core ([ADR 0023](adr/
 - **I/O**: `Pia.Io` wraps `kqueue`/`kevent` on macOS (epoll or io_uring on a later Linux port). A task that waits on a descriptor parks until `kevent` reports it ready. **As built** so far (#79): the loop over both epoll and kqueue, its timers, [`sleep`](library.md#tasks-that-sleep), [streams](library.md#streams) over TCP, and [groups](library.md#stopping-many-waits-at-once), which one `stop` ends.
 - **Timers**: a heap of what is due when, whose order is proved ([`Pia.Io.Timers`](library.md#the-system-and-the-gpu), built). The same call that waits for descriptors waits no longer than until the first is due.
 - **Stacks**: a task's stack is sized by its proved `stack` bound and lent by the stack allocator, from the default heap unless the scope is given another. Allocators are explicit `@linear` values ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
-- **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `Sendable`; `spawn_local` keeps one on its worker. The deques' release and acquire order everything on a moved stack.
+- **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `Sendable` ([`Pia.Task.Crew`](library.md#green-threads-on-several-os-threads), built); [`spawn_local`](library.md#tasks-that-stay) keeps one on its worker (built). The deques' release and acquire order everything on a moved stack.
 - **Progress**: every segment between suspensions terminates, because every loop and recursion is proved to, and the run queues are first in, first out, so a runnable task is never starved. Bounds on a segment's length are opt-in `costs` clauses.
 - **Deterministic mode**: `Pia.Task.run_deterministic seed f` runs every task on one thread in an order chosen by `seed`. It is for tests, for replaying a counterexample trace from the model checker, and for the doc examples.
 
@@ -503,6 +503,14 @@ Two places ask for them:
 
 ```console
 hold.pia:12:9: error: hold'frame does not meet Sendable: a value of 'pin' is for one task at a time, since its module does not mark the type @shareable
+```
+
+A task that several OS threads run (`Pia.Task.Crew`) may stop in one thread and go on in another, with all that its stack holds. The type of what lets it stop says so with `@migrates`, `let hand = type { at : u64 } @linear @sealed @migrates`. At each call that is lent such a value to write, piac asks that whatever the function uses afterwards is `Sendable`, and names the first thing that is not:
+
+```console
+give.pia:7:3: error: this call may come back on another thread, and what it finds there again must be Sendable: a value of 'Pia.Coro.yielder<u8, u8>' stays with the task that made it, since its module does not mark the type @sendable
+  = rest k;
+    ^
 ```
 
 Who writes what is a separate question, for the borrow checker: what a live task borrows is written by nobody until it is joined, what it borrows to write is reached by nobody else ([proved](library.md#tasks-that-write-one-buffer) from the ends of the slices, #76), and an iteration of a `spread` writes only cells it is proved to own.

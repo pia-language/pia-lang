@@ -1,0 +1,703 @@
+(* Pia.Task.Crew (#986, ADR 0119, section 7): green threads that several OS
+   threads run, the workers. The body is an ordinary function that takes a
+   `hand`, and whoever holds the hand, any number of calls deep, can stop the
+   task and let others run. It goes on where a worker has time for it, so what
+   it uses after a stop has to be `Sendable`, which piac checks at each call
+   that may stop (`@migrates`).
+
+   A worker takes from the front of its own queue (Pia.Task.Deque), so no task
+   is overtaken for long, and from the one queue of all (Pia.Task.Shared) in
+   one turn of 61. One with nothing to do hunts: it takes half of another's
+   queue. One hunts at a time (Pia.Task.Idle), and one that finds nothing
+   sleeps until a task is queued that it could run (Pia.Sys.Bell), or the
+   system has news for a task that waits on it (Pia.Task.Crew.Net).
+
+   A task whose body is given a `local` stays with the worker that ran the one
+   which spawned it, so it may keep what belongs to one thread. Such tasks are
+   in a list of their worker's own, which nobody takes from, and take turns with
+   the others there. One that another thread lets go on comes through the
+   worker's inbox (Pia.Task.Inbox).
+
+   Trusted for this: a task's four words stay in its coroutine's block from
+   `spawn` until it is joined, and what several threads may touch of them is
+   atomic. The rest belongs to whoever has the task: the worker that took it
+   out of a queue, and in its turn the task itself. *)
+module Pia.Task.Crew @trusted : Crews
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Heap.Heaps
+import Pia.Coro.Coroutines { coro, yielder, berth, make, make_deep, seated, seat_of, own_seat, turn, give_way, stow, ended_at, unmake, unread, bury }
+import Pia.Coro.Memory.Memory { guarded, unmap, signal_bytes, take_signals, give_back_signals }
+import Pia.Task.Queue.Queues { held }
+import Pia.Task.Deque.Deques { push, take, some, steal }
+import Pia.Task.Shared.Shareds as Common
+import Pia.Task.Finish.Finishes as Finish
+import Pia.Task.Idle.Idlers as Idle
+import Pia.Task.Inbox.Inboxes as Inbox
+import Pia.Task.Turns.Turns { first, may_follow }
+import Pia.Sys.Bell.Bells { bell, open_bell, close_bell, ring, hear, ear, heard }
+import Pia.Sys.Thread.Threads as Os
+import Pia.Task.Crew.Line.Lines { line, no_line, call }
+import Pia.Task.Crew.Net.Nets as Net
+
+interface Crews = sig
+  (** What lets a task stop, wherever its body passes it. It may go on with another worker, on another OS thread. *)
+  let hand = type { at : u64 } @linear @sealed @migrates
+  (** A task's body: a function object whose `apply` takes the hand. *)
+  let meta Body : concept
+  (** A body whose stack bound is over its arguments: `room g` is the bytes that `apply g` needs. *)
+  let meta Deep : concept
+  (** A task that was spawned, which whoever holds it joins. Until then what its body borrows stays lent. *)
+  let thread = let (r : type) => type { it : berth } @linear @sealed @concurrent @sendable @shareable
+  (** Starts a task that runs `apply g` on a stack as deep as that code goes, behind those that wait for the worker which runs this one. The body, with all it captures, and what it returns are `Sendable`. With no memory for a stack, gives the body back. *)
+  let spawn : (r : type where Sendable r) -> (f : type where Body f r && Sendable f) -> (k : borrowed hand) -> (g : moved f) -> borrowed(g) result (thread r) f
+  (** `spawn` for a body whose bound is over its arguments. *)
+  let spawn_deep : (r : type where Sendable r) -> (f : type where Deep f r && Sendable f) -> (k : borrowed hand) -> (g : moved f) -> borrowed(g) result (thread r) f
+  (** What lets a task stop that stays in the OS thread it began in, so that what it has may be of any type. *)
+  let local = type { at : u64 } @linear @sealed @waits
+  (** The body of such a task: a function object whose `apply` takes the local. *)
+  let meta Staying : concept
+  (** Starts a task that runs `apply g` in the OS thread which runs this one, and only there. The body may have what is not `Sendable`; what it returns may not. *)
+  let spawn_local : (r : type where Sendable r) -> (f : type where Staying f r) -> (k : borrowed hand) -> (g : moved f) -> borrowed(g) result (thread r) f
+  (** Runs `apply g`, given a hand, for all that takes one: a lock, a channel, a socket, `join` or `spawn_local`. The OS thread is the same after it. *)
+  let with_hand : (r : type) -> (f : type where Body f r) -> (k : borrowed inout mutable local) -> (g : moved f) -> r @reenters
+  (** Lets the others run, and goes on when its turn comes again. *)
+  let rest : (k : borrowed inout mutable hand) -> unit @reenters
+    costs stack <= 2048
+  (** Waits for a task to end, and is what its body returned. *)
+  let join : (r : type) -> (k : borrowed inout mutable hand) -> (h : moved thread r) -> r @reenters
+  (** Runs `apply g` as a task, with every task it spawns, on `n` workers, the thread that calls this one of them, and is what it returned. With no memory, or not that many threads to be had, gives the body back. *)
+  let run : (r : type where Sendable r) -> (f : type where Body f r && Sendable f) -> (n : int{1..1024}) -> (g : moved f) -> result r f
+  (** For a module that has tasks wait, such as `Pia.Task.Crew.Chan`. Stops the task until the door at `door` is opened, or goes on if it is open. A door is a word of `Pia.Task.Finish`, zero at first, for one task and one time. *)
+  let wait_at : (k : borrowed inout mutable hand) -> (door : u64) -> unit @reenters
+    requires held door
+    costs stack <= 2048
+  (** For the same modules, after a call that might have waited and did not have to. A task that never waits, such as one whose socket always has more, lets the others run once in 128 of these. *)
+  let spend : (k : borrowed inout mutable hand) -> unit @reenters
+    costs stack <= 2048
+  (** Opens a door. The task that waits there, if one does, runs next on this worker, once the task that calls this has stopped. The door may be gone when this returns. *)
+  let open_door : (k : borrowed hand) -> (door : u64) -> unit
+    requires held door
+  (** The same for each of a line, in the line's order, all of whom take their place behind those that wait for this worker. *)
+  let open_doors : (k : borrowed hand) -> (l : moved line) -> unit
+  (** For `Pia.Task.Crew.Io`: the port of the worker that runs this task now (Pia.Task.Crew.Net), so good only until the task stops next. *)
+  let port_of : (k : borrowed hand) -> result u64 Net.refusal
+    ensures (match result with | Ok p -> held p | Err _ -> true)
+  (** The same from a thread that is none of the workers. The task takes its place behind those that wait. *)
+  let open_from_outside : (door : u64) -> unit
+    requires held door
+  (** What only this module can make: the functions below are its own, listed because a generic function is exported with its definition. *)
+  let key = type { k : u8 } @sealed
+  let enlist : (q : key) -> (at : u64) -> (near : u64) -> unit
+    requires seated at
+  let keep_here : (q : key) -> (at : u64) -> (near : u64) -> unit
+    requires seated at
+  let man : (q : key) -> (n : int{1..1024}) -> (at : u64) -> result unit Pia.Sys.Thread.failure
+    requires seated at
+  let start : (r : type) -> (f : type where Body f r) -> (g : moved f) -> (at : u64) -> r
+  let in_place : (r : type) -> (f : type where Body f r) -> (at : u64) -> (g : moved f) -> r @reenters
+    requires seated at
+  let start_local : (r : type) -> (f : type where Staying f r) -> (g : moved f) -> (at : u64) -> r
+  let start_deep : (r : type) -> (f : type where Deep f r) -> (g : moved f) -> (at : u64) -> r @frame(256)
+    costs stack <= 256 + room g
+  let lone = let (f : type) => type { g : f }
+  let drop : (f : type) -> (b : moved lone f) -> unit
+  let apply : (r : type) -> (f : type where Body f r) -> (b : moved lone f) -> (k : borrowed inout mutable yielder u8 u8) -> (x : moved u8) -> r
+  let still = let (f : type) => type { g : f }
+  let drop : (f : type) -> (b : moved still f) -> unit
+  let apply : (r : type) -> (f : type where Staying f r) -> (b : moved still f) -> (k : borrowed inout mutable yielder u8 u8) -> (x : moved u8) -> r
+  let deep = let (f : type) => type { g : f }
+  let drop : (f : type) -> (b : moved deep f) -> unit
+  let room : (r : type) -> (f : type where Deep f r) -> (b : borrowed deep f) -> usize
+    ensures result = 1024 +| room b.g
+  let apply : (r : type) -> (f : type where Deep f r) -> (b : moved deep f) -> (k : borrowed inout mutable yielder u8 u8) -> (x : moved u8) -> r @frame(512)
+    costs stack <= room b
+  let over : (q : key) -> (at : u64) -> bool
+  let ask : (q : key) -> (at : u64) -> (on : u64) -> unit
+end
+
+let hand = type { at : u64 } @linear @sealed @migrates
+
+let meta Body (f : type) (r : type) : concept = sig
+  let apply : (g : moved f) -> (k : borrowed inout mutable hand) -> r
+end
+
+let local = type { at : u64 } @linear @sealed @waits
+
+let meta Staying (f : type) (r : type) : concept = sig
+  let apply : (g : moved f) -> (k : borrowed inout mutable local) -> r
+end
+
+let meta Deep (f : type) (r : type) : concept = sig
+  let room : (g : borrowed f) -> usize
+  let apply : (g : moved f) -> (k : borrowed inout mutable hand) -> r
+    costs stack <= room g
+end
+
+let thread = let (r : type) => type { it : berth } @linear @sealed @concurrent @sendable @shareable
+
+let key = type { k : u8 } @sealed
+
+(* A task's words are its seat in the coroutine's block. The first links it in
+   the queue of all. The second is who waits for its end, as
+   Pia.Task.Finish has it. The third is what it asked when it stopped: the
+   door that it waits at, or zero to go on in its turn. Where another ends, that
+   is its second word. The last is the worker that runs it, and one more than
+   that if no other may. *)
+let word (at : u64) (i : int{0..3}) : u64 = let w : [u64] = unsafe view at 4 in w.[i]
+let set (at : u64) (i : int{0..3}) (x : u64) : unit = let w : mutable [u64] = unsafe view at 4 in w.[i] <- x
+
+let worker_of (x : u64) : u64 = let w = word x 3 in w -| w % 2
+let stays (x : u64) : bool = word x 3 % 2 = 1
+
+let over (q : key) (at : u64) : bool
+= let w : [atomic u64] = unsafe view (at +| 8) 1 in Finish.over w
+
+let ask (q : key) (at : u64) (on : u64) : unit = set at 2 on
+
+(* Has the task at `x` wait at a door, unless that is open. *)
+let await (x : u64) (door : u64) : bool
+= let w : [atomic u64] = unsafe view door 1 in x > 1 && Finish.await w x
+
+(* Opens a door, and gives the task that waits there, or zero. *)
+let opened (door : u64) : u64
+= let w : [atomic u64] = unsafe view door 1 in Finish.finish w
+
+(* Says that the task at `x` has ended, and is the one that waits for it. That
+   one may give the words back from here on. *)
+let end_of (x : u64) : u64
+= let w : [atomic u64] = unsafe view (x +| 8) 1 in Finish.finish w
+
+(* The crew's words, at a multiple of 128: how many workers there are, the task
+   that `run` was given and the crew's number, then on lines of their own whether that has
+   ended, the queue of all, the list of those asleep, and for each worker its
+   queue and its bell. *)
+let team = int{1..1024}
+let sleepers : usize = 80
+let first_worker : usize = 1136
+let stride : usize = 320
+let words (n : team) : usize = first_worker + n * stride
+
+(* A worker's words: the crew's address, its number, its bell, the task that a
+   door opened by its present one lets through, its port, if a task of its ever
+   waited for a socket or a time, how many more waits its present task may find
+   over before it lets the others run, the first and the last of the tasks that
+   stay with it, the stack for signals that its thread is given, from the
+   sixteenth on its queue, and on the last line its
+   inbox. *)
+let post (ship : u64) (i : int{0..1023}) : u64 = ship +| (first_worker + i * stride) * 8
+
+let ringing (ship : u64) (i : int{0..1023}) : unit
+= let b : [bell] = unsafe view (post ship i +| 16) 1 in ring b.[0]
+
+let hearing (ship : u64) (i : int{0..1023}) : unit
+= let b : [bell] = unsafe view (post ship i +| 16) 1 in hear b.[0]
+
+(* Wakes a worker, if one sleeps and none hunts. *)
+let look (ship : u64) (n : team) : unit
+= let idle : [atomic u64] = unsafe view (ship +| sleepers * 8) (16 + n) in
+  let w = Idle.rouse idle in
+  if w > 0 then ringing ship (w - 1)
+
+let mate (ship : u64) (n : team) (me : int{0..1023}) (i : int{0..1023}) : int{0..1023}
+= (me + i) % n
+
+let inbox (w : u64) : borrowed(program) [atomic u64]
+  ensures len result = 16
+= unsafe view (w +| 2432) 16
+
+(* The tasks that stay with a worker, linked through their first words from the
+   front to the back. Only the worker touches them. *)
+let homes (w : u64) : u64 = w +| 48
+
+let keep (w : u64) (x : u64) : unit
+= let l = homes w in
+  let last = word l 1 in
+  set x 0 0;
+  (if last = 0 then set l 0 x else set last 0 x);
+  set l 1 x
+
+let take_home (w : u64) : u64
+= let l = homes w in
+  let x = word l 0 in
+  (if x <> 0 then
+    (let after = word x 0 in
+     set l 0 after;
+     if after = 0 then set l 1 0));
+  x
+
+(* Has those that came to the worker's inbox stay behind the ones it has. *)
+let take_in (w : u64) : unit
+= if Inbox.some (inbox w) then
+    (let x : mutable u64 = Inbox.empty_out (inbox w) in
+     let left : mutable u64 = max u64 in
+     while x <> 0 && left > 0
+       decreases left
+     do
+       left <- left - 1;
+       let after = word x 0 in
+       keep w x;
+       x <- after
+     done)
+
+(* Sends a task to the worker that it stays with. *)
+let send_home (x : u64) : unit
+= let home = worker_of x in
+  assume held x;
+  if x > 1 && Inbox.post (inbox home) x then
+    (let b : [bell] = unsafe view (home +| 16) 1 in ring b.[0])
+
+(* Whether any queue has a task. *)
+let any (ship : u64) (n : team) : bool
+= let all : [atomic u64] = unsafe view (ship +| 256) 48 in
+  let yes : mutable bool = Common.some all in
+  for i in 0 .. n do
+    if yes = false then
+      (let q : [atomic u64] = unsafe view (post ship i +| 128) 288 in yes <- some q)
+  done;
+  yes
+
+(* Puts the task at `x` behind those of the worker at `w`. *)
+let queue (w : u64) (x : u64) : unit
+= let q : [atomic u64] = unsafe view (w +| 128) 288 in
+  if x > 0 && stays x then (if worker_of x = w then keep w x else send_home x)
+  else if x > 0 && push q x = false then
+    (let all : [atomic u64] = unsafe view (word w 0 +| 256) 48 in
+     assume held x;
+     Common.put all x)
+
+let size_of_crew (ship : u64) : team
+= let n = word ship 0 in if n < 1 || n > 1024 then 1 else n
+
+let enlist (q : key) (at : u64) (near : u64) : unit
+= set at 0 0;
+  set at 1 0;
+  set at 2 0;
+  set at 3 0;
+  let w = worker_of near in
+  let ship = word w 0 in
+  queue w at;
+  look ship (size_of_crew ship)
+
+let keep_here (q : key) (at : u64) (near : u64) : unit
+= set at 1 0;
+  set at 2 0;
+  let w = worker_of near in
+  set at 3 (w +| 1);
+  keep w at
+
+let wait_at (k : borrowed inout mutable hand) (door : u64) : unit
+= let q : key = { k = 0 } in
+  assume seated k.at;
+  ask q k.at door;
+  give_way k.at
+
+(* Two that pass values to and fro stay on one worker this way, and no sleeper
+   is woken for a task that is about to run here. One that was let through
+   before has to make way, and may as well run elsewhere. One that stays with
+   another worker goes there. *)
+let open_door (k : borrowed hand) (door : u64) : unit
+= let x = opened door in
+  if x > 1 then
+    (let w = worker_of k.at in
+     if stays x && worker_of x <> w then send_home x
+     else
+       (let before = word w 3 in
+        set w 3 x;
+        if before > 0 then
+          (let ship = word w 0 in
+           queue w before;
+           look ship (size_of_crew ship))))
+
+(* Queues those whose doors are in the line, and is how many they were. *)
+let open_all (w : u64) (l : inout mutable line) : u64
+= let some' : mutable u64 = 0 in
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let door = call l in
+    if door = 0 then left <- 0
+    else
+      (let x = opened door in
+       if x > 1 then (queue w x; some' <- some' +| 1))
+  done;
+  some'
+
+let open_doors (k : borrowed hand) (l : moved line) : unit
+= let w = worker_of k.at in
+  let all : mutable line = l in
+  if open_all w all > 0 then
+    (let ship = word w 0 in look ship (size_of_crew ship))
+
+let port (w : u64) : u64 = word (w +| 32) 0
+
+let port_of (k : borrowed hand) : result u64 Net.refusal
+= let w = worker_of k.at in
+  let at = port w in
+  if at <> 0 then (assume held at; Ok at)
+  else
+    (let b : [bell] = unsafe view (w +| 16) 1 in
+     match Net.open_port (ear b.[0]) (word (word w 0) 2) with
+     | Err e -> Err e
+     | Ok new -> (set (w +| 32) 0 new; assume held new; Ok new))
+
+let open_from_outside (door : u64) : unit
+= let x = opened door in
+  if x > 1 && stays x then send_home x
+  else if x > 1 then
+    (let ship = word (worker_of x) 0 in
+     let all : [atomic u64] = unsafe view (ship +| 256) 48 in
+     assume held x;
+     Common.put all x;
+     look ship (size_of_crew ship))
+
+(* A task for worker `me`, or zero, from the queue whose turn it is
+   (Pia.Task.Turns) or else from the others. One that hunts takes half of what
+   another worker has. *)
+let next (ship : u64) (n : team) (me : int{0..1023}) (picks : u64) (hunting : bool) : u64
+= let all : [atomic u64] = unsafe view (ship +| 256) 48 in
+  let q : [atomic u64] = unsafe view (post ship me +| 128) 288 in
+  let w = post ship me in
+  take_in w;
+  let x : mutable u64 = (match first picks with | All -> Common.take all | Staying -> take_home w | Own -> 0) in
+  (if x = 0 then x <- take q);
+  (if x = 0 then x <- take_home w);
+  (if x = 0 then x <- Common.take all);
+  (if x = 0 && hunting then
+    for i in 1 .. n do
+      if x = 0 then
+        (let its : [atomic u64] = unsafe view (post ship (mate ship n me i) +| 128) 288 in
+         let _ = steal its q in
+         x <- take q)
+    done);
+  x
+
+let stopped (ship : u64) : bool
+= let w : [atomic u64] = unsafe view (ship +| 128) 1 in atomic_load acquire w.[0] <> 0
+
+let stop (ship : u64) (n : team) : unit
+= let w : [atomic u64] = unsafe view (ship +| 128) 1 in
+  atomic_store release w.[0] 1;
+  for i in 0 .. n do ringing ship i done
+
+(* Queues the tasks that the system has news for, without waiting for more, and
+   is whether there were any for this worker. *)
+let gather (ship : u64) (n : team) (w : u64) : bool
+= let at = port w in
+  if at = 0 then false
+  else
+    (assume held at;
+     let l : mutable line = no_line in
+     (if Net.news at false l then (let b : [bell] = unsafe view (w +| 16) 1 in heard b.[0]));
+     let more = open_all w l in
+     (if more > 1 then look ship n);
+     more > 0)
+
+(* Sleeps until the worker is roused, or the system has news for its tasks. It
+   hunts from then on if it was roused, and not if it woke for the system's news
+   or for its inbox. A ring that comes after what it woke for is heard later, and
+   tells it nothing then. *)
+let sleep (ship : u64) (n : team) (me : int{0..1023}) (w : u64) : bool
+= let at = port w in
+  let idle : [atomic u64] = unsafe view (ship +| sleepers * 8) (16 + 1024) in
+  if Inbox.doze (inbox w) = false then Idle.leave idle (me + 1) = false
+  else if at = 0 then (hearing ship me; Idle.leave idle (me + 1) = false)
+  else
+    (assume held at;
+     let l : mutable line = no_line in
+     (if Net.news at true l then (let b : [bell] = unsafe view (w +| 16) 1 in heard b.[0]));
+     let roused = Idle.leave idle (me + 1) = false in
+     (if open_all w l > 1 && roused = false then look ship n);
+     roused)
+
+(* Runs the task at `x` to its next stop, and is the one to run right after
+   it, or zero: one that waited for its end and may run here, or itself if the
+   door it waits at was opened meanwhile. *)
+let step (ship : u64) (n : team) (w : u64) (x : u64) : u64 @reenters
+= set x 3 (w +| word x 3 % 2);
+  set (w +| 32) 1 128;
+  assume seated x;
+  if turn x then
+    (let root = x = word ship 1 in
+     let j = end_of x in
+     (if root then stop ship n);
+     if j > 1 && stays j && worker_of j <> w then (send_home j; 0) else j)
+  else
+    (let on = word x 2 in
+     if on = 0 then
+       (let q : [atomic u64] = unsafe view (w +| 128) 288 in
+        (* It is this worker's own next task when it has no other, so no
+           sleeper is woken for it. *)
+        let more = some q && stays x = false in
+        queue w x;
+        (if more then look ship n);
+        0)
+     else if await x on then 0
+     else x)
+
+(* Worker `me` until the task that `run` was given has ended. A task that the
+   one before it made ready runs at once, three times in a row at most, so two
+   that wait for each other's tasks keep nobody else from a turn. The picks have
+   a count of their own: by the turns, one that comes at each fourth would always
+   look in the same queue first. *)
+let work (ship : u64) (n : team) (me : int{0..1023}) : unit @reenters
+= let w = post ship me in
+  let idle : [atomic u64] = unsafe view (ship +| sleepers * 8) (16 + 1024) in
+  let mine : [atomic u64] = unsafe view (w +| 128) 288 in
+  let hunting : mutable bool = false in
+  let soon : mutable u64 = 0 in
+  let row : mutable int{0..3} = 0 in
+  let turns : mutable u64 = 0 in
+  let picks : mutable u64 = 0 in
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    turns <- turns +| 1;
+    (if turns % 61 = 0 then (let _ = gather ship n w in ()));
+    (if soon <> 0 && may_follow row = false then (queue w soon; soon <- 0));
+    let x : mutable u64 = soon in
+    (if x <> 0 then row <- row + 1
+     else
+       (row <- 0;
+        (if hunting = false && some mine = false && word (homes w) 0 = 0 && Inbox.some (inbox w) = false && gather ship n w = false then hunting <- Idle.hunt idle);
+        picks <- picks +| 1;
+        x <- next ship n me picks hunting));
+    soon <- 0;
+    if x <> 0 then
+      ((if hunting then
+         (hunting <- false;
+          Idle.found idle;
+          if any ship n then look ship n));
+       soon <- step ship n w x;
+       let let_through = word w 3 in
+       if let_through > 0 then
+         (set w 3 0;
+          if soon = 0 then soon <- let_through
+          else (queue w let_through; look ship n)))
+    else if stopped ship then left <- 0
+    else
+      ((if Idle.rest idle (me + 1) hunting && any ship n then look ship n);
+       hunting <- (if stopped ship then true else sleep ship n me w))
+  done
+
+(* A signal that comes while a task runs has a stack of its own. *)
+let work_on (ship : u64) (n : team) (me : int{0..1023}) : unit @reenters
+= let own = word (post ship me +| 64) 0 in
+  let mine = take_signals own in
+  work ship n me;
+  if mine then give_back_signals own
+
+(* Starts worker `i` and those after it, and then runs the first one here. *)
+let rec staff (ship : u64) (n : team) (i : int{1..1024}) : bool @reenters
+  decreases 1024 - i
+= if i >= n then
+    (queue (post ship 0) (word ship 1);
+     work_on ship n 0;
+     true)
+  else
+    (match Os.spawn (let [ship, n] (me : u32) : u32 => (if me < 1024 then work_on ship n me); me) i with
+    | Err _ -> (stop ship n; false)
+    | Ok h ->
+      let ok = staff ship n (i + 1) in
+      let _ = Os.join h in
+      ok)
+
+(* Opens the bells of the workers from `i` on, and runs the crew. *)
+let rec equip (ship : u64) (n : team) (i : int{0..1024}) : result unit Pia.Sys.Thread.failure @reenters
+  decreases 1024 - i
+= if i >= n then (if staff ship n 1 then Ok () else Err TooManyThreads)
+  else
+    (match open_bell with
+    | Err _ -> Err TooManyThreads
+    | Ok b ->
+      let own = guarded signal_bytes in
+      if own < 16384 then (close_bell b; Err NoMemory)
+      else
+        (let w = post ship i in
+         set w 0 ship;
+         set w 1 i;
+         set (w +| 64) 0 own;
+         let at : mutable [bell] = unsafe view (w +| 16) 1 in
+         assume moved at.[0];
+         at.[0] <- b;
+         let r = equip ship n (i + 1) in
+         let back : mutable [bell] = unsafe view (w +| 16) 1 in
+         assume moved back.[0] = false;
+         close_bell back.[0];
+         (let p = port w in if p <> 0 then (assume held p; Net.close_port p));
+         unmap own signal_bytes;
+         r))
+
+let man (q : key) (n : int{1..1024}) (at : u64) : result unit Pia.Sys.Thread.failure
+= set at 0 0;
+  set at 1 0;
+  set at 2 0;
+  set at 3 0;
+  match Pia.Mem.Heap.share<u64> with
+  | Err _ -> Err NoMemory
+  | Ok m0 ->
+    let m : mutable = m0 in
+    match Pia.Mem.Heap.take m (words n + 16) with
+    | Err _ -> (Pia.Mem.Heap.close m; Err NoMemory)
+    | Ok b0 ->
+      let b : mutable = b0 in
+      assert Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks m) b.i;
+      let from = address b.slot in
+      let all : mutable [u64] = unsafe view from (words n + 16) in
+      for i in 0 .. len all do all.[i] <- 0 done;
+      let ship = from +| (128 - from % 128) % 128 in
+      set ship 0 n;
+      set ship 1 at;
+      set ship 2 Net.new_crew;
+      let r = equip ship n 0 in
+      Pia.Mem.Heap.give m b;
+      Pia.Mem.Heap.close m;
+      r
+
+(* The address of a buffer's first word. *)
+let meta address_of (b : syntax) : string =
+  let n = name b in
+  concat (concat "%s, %o, %n, %d = memref.extract_strided_metadata $" (concat n (concat " : $" (concat n ".type -> memref<i64>, index, index, index\n"))))
+    "%p = memref.extract_aligned_pointer_as_index %s : memref<i64> -> index\n%e = arith.constant 8 : index\n%q = arith.muli %o, %e : index\n%r = arith.addi %p, %q : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
+let address (b : borrowed [u64]) : u64 @lower(address_of b) = 0
+
+(* What a new stack runs: the body, given the hand of the task at `at`. Any
+   worker may run it, beside others, so it reaches no state of one task. *)
+let start (r : type) (f : type where Body f r) (g : moved f) (at : u64) : r @threadsafe
+= let k : mutable hand = { at = at } in
+  let v = apply g k in
+  match k with | { _ } -> ();
+  v
+
+(* A body, as `Pia.Coro` takes one. *)
+let lone = let (f : type) => type { g : f }
+
+(* It always runs. *)
+let drop (f : type) (b : moved lone f) : unit = assume false; let { g } = b in bury g
+
+let apply (r : type) (f : type where Body f r) (b : moved lone f) (k : borrowed inout mutable yielder u8 u8) (x : moved u8) : r
+= let { g } = b in start g (own_seat k)
+
+let spawn (r : type where Sendable r) (f : type where Body f r && Sendable f) (k : borrowed hand) (g : moved f) : borrowed(g) result (thread r) f
+= let q : key = { k = 0 } in
+  let code : lone f = { g = g } in
+  match make<u8, u8, r, lone f> code with
+  | Err back -> (let { g = again } = back in Err again)
+  | Ok c ->
+    let at = seat_of c in
+    let b = stow c in
+    enlist q at k.at;
+    Ok { it = b }
+
+(* The same for a task that stays. A state of the module's own is out of its
+   reach too, since other workers have such tasks. *)
+let start_local (r : type) (f : type where Staying f r) (g : moved f) (at : u64) : r @threadsafe
+= let k : mutable local = { at = at } in
+  let v = apply g k in
+  match k with | { _ } -> ();
+  v
+
+let still = let (f : type) => type { g : f }
+
+let drop (f : type) (b : moved still f) : unit = assume false; let { g } = b in bury g
+
+let apply (r : type) (f : type where Staying f r) (b : moved still f) (k : borrowed inout mutable yielder u8 u8) (x : moved u8) : r
+= let { g } = b in start_local g (own_seat k)
+
+let spawn_local (r : type where Sendable r) (f : type where Staying f r) (k : borrowed hand) (g : moved f) : borrowed(g) result (thread r) f
+= let q : key = { k = 0 } in
+  let code : still f = { g = g } in
+  match make<u8, u8, r, still f> code with
+  | Err back -> (let { g = again } = back in Err again)
+  | Ok c ->
+    let at = seat_of c in
+    let b = stow c in
+    keep_here q at k.at;
+    Ok { it = b }
+
+(* The task at `at` stays where it is, so the function that lends its `local` is
+   asked nothing about what it uses afterwards. *)
+let in_place (r : type) (f : type where Body f r) (at : u64) (g : moved f) : r
+= let h : mutable hand = { at = at } in
+  let v = apply g h in
+  match h with | { _ } -> ();
+  v
+
+let with_hand (r : type) (f : type where Body f r) (k : borrowed inout mutable local) (g : moved f) : r
+= let at = k.at in
+  assume seated at;
+  in_place at g
+
+(* A body whose bound is over its arguments, as `Pia.Coro` takes one: what
+   `start` adds to the stack is in the room beside the body's own. *)
+let deep = let (f : type) => type { g : f }
+
+let drop (f : type) (b : moved deep f) : unit = assume false; let { g } = b in bury g
+
+let room (r : type) (f : type where Deep f r) (b : borrowed deep f) : usize
+= 1024 +| room b.g
+
+let start_deep (r : type) (f : type where Deep f r) (g : moved f) (at : u64) : r @threadsafe @frame(256)
+  costs stack <= 256 + room g
+= let k : mutable hand = { at = at } in
+  let v = apply g k in
+  match k with | { _ } -> ();
+  v
+
+let apply (r : type) (f : type where Deep f r) (b : moved deep f) (k : borrowed inout mutable yielder u8 u8) (x : moved u8) : r @frame(512)
+  costs stack <= room b
+= let { g } = b in start_deep g (own_seat k)
+
+let spawn_deep (r : type where Sendable r) (f : type where Deep f r && Sendable f) (k : borrowed hand) (g : moved f) : borrowed(g) result (thread r) f
+= let q : key = { k = 0 } in
+  let b : deep f = { g = g } in
+  match make_deep<u8, u8, r, deep f> b with
+  | Err back -> (let { g = again } = back in Err again)
+  | Ok c ->
+    let at = seat_of c in
+    let s = stow c in
+    enlist q at k.at;
+    Ok { it = s }
+
+let rest (k : borrowed inout mutable hand) : unit
+= let q : key = { k = 0 } in
+  assume seated k.at;
+  ask q k.at 0;
+  give_way k.at
+
+let spend (k : borrowed inout mutable hand) : unit
+= let left = worker_of k.at +| 32 in
+  let n = word left 1 in
+  if n > 1 then set left 1 (n - 1) else rest k
+
+let join (r : type) (k : borrowed inout mutable hand) (h : moved thread r) : r
+= let q : key = { k = 0 } in
+  let { it } = h in
+  let on = it.at +| 160 in
+  if over q on = false then
+    (assume seated k.at;
+     ask q k.at (on +| 8);
+     give_way k.at)
+  else spend k;
+  assume seated on;
+  ended_at<u8, u8, r> it
+
+let run (r : type where Sendable r) (f : type where Body f r && Sendable f) (n : int{1..1024}) (g : moved f) : result r f
+= let q : key = { k = 0 } in
+  let code : lone f = { g = g } in
+  match make<u8, u8, r, lone f> code with
+  | Err back -> (let { g = again } = back in Err again)
+  | Ok c ->
+    match man q n (seat_of c) with
+    | Err _ ->
+      \ `staff` has the task run only once every worker is there.
+      assume unread<lone f, u8, u8, r> c;
+      let back = unmake<lone f, u8, u8, r> c in
+      let { g = again } = back in Err again
+    | Ok -> Ok (Pia.Coro.ended c)

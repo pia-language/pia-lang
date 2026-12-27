@@ -1,0 +1,164 @@
+(* Pia.Task.Crew.Scope, Pia.Task.Crew.Signal and Pia.Task.Crew.Promise (#986,
+   ADR 0119): groups of tasks, and what they tell each other, on four workers
+   and on one. tests/std/task_crew_signals_run_test runs it. *)
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, spawn, rest, join, run }
+import Pia.Task.Crew.Lock.Locks { mutex, mutex_of, lock, into_inner }
+import Pia.Task.Crew.Scope.Scopes { scope, make, make_bounded, start, close }
+import Pia.Task.Crew.Signal.Signals { event, semaphore, barrier, make_event, make_semaphore, make_barrier, set, until, acquire, release, arrive }
+import Pia.Task.Crew.Promise.Promises { once, future, make_promise, make_once, keep, take, read, offer, read_or }
+
+(* How many are at it now, and how many were at most. *)
+let crowd = type { now : u64; most : u64; all : u64 }
+
+let come (k : borrowed inout mutable hand) (m : borrowed mutex crowd) : unit
+= lock k m (let (c : inout mutable crowd) : unit =>
+    (c.now <- c.now +| 1; c.all <- c.all +| 1; if c.now > c.most then c.most <- c.now))
+let go (k : borrowed inout mutable hand) (m : borrowed mutex crowd) : unit
+= lock k m (let (c : inout mutable crowd) : unit => c.now <- c.now -| 1)
+
+(* Many tasks one after another, `most` at a time: what they counted is 0 now,
+   and all of them, with at most as many at once. *)
+let bounded (k : borrowed inout mutable hand) (most : u64{1..}) (n : u64) : bool
+= match mutex_of<crowd> { now = 0; most = 0; all = 0 } with
+  | Err _ -> false
+  | Ok m ->
+    let made : mutable u64 = 0 in
+    (match make_bounded most with
+     | Err _ -> ()
+     | Ok s0 ->
+       let s : mutable = s0 in
+       for i in 0 .. n do
+         match start k s (let [borrowed m] (k : borrowed inout mutable hand) : unit => (come k m; rest k; rest k; go k m)) with
+         | Ok -> made <- made +| 1
+         | Err _ -> ()
+       done;
+       close k s);
+    let c = into_inner m in
+    made = n && c.now = 0 && c.all = n && c.most <= most
+
+(* Tasks that wait for an event, those that hold one of three permits, and a
+   barrier that all of eight pass ten times. *)
+let told (k : borrowed inout mutable hand) : bool
+= match mutex_of<crowd> { now = 0; most = 0; all = 0 } with
+  | Err _ -> false
+  | Ok m ->
+    let ok : mutable bool = false in
+    (match make_event with
+     | Err _ -> ()
+     | Ok e ->
+       match make_semaphore 3 with
+       | Err _ -> Pia.Task.Crew.Signal.close e
+       | Ok p ->
+         (match make with
+          | Err _ -> ()
+          | Ok s0 ->
+            let s : mutable = s0 in
+            let good : mutable bool = true in
+            for i in 0 .. 200 do
+              match start k s (let [borrowed m, borrowed e, borrowed p] (k : borrowed inout mutable hand) : unit =>
+                (until k e;
+                 let one = acquire k p in
+                 come k m; rest k; go k m;
+                 release k one)) with
+              | Ok -> ()
+              | Err _ -> good <- false
+            done;
+            rest k; rest k;
+            let early = lock k m (let (c : inout mutable crowd) : u64 => c.all) in
+            set k e;
+            close k s;
+            ok <- good && early = 0);
+         Pia.Task.Crew.Signal.close p;
+         Pia.Task.Crew.Signal.close e);
+    let c = into_inner m in
+    ok && c.now = 0 && c.all = 200 && c.most <= 3
+
+(* Eight tasks go in step: each adds one in every round, and finds eight more
+   than in the round before once all have come. *)
+let in_step (k : borrowed inout mutable hand) : bool
+= match mutex_of<crowd> { now = 0; most = 0; all = 0 } with
+  | Err _ -> false
+  | Ok m ->
+    (match make_barrier 8 with
+     | Err _ -> ()
+     | Ok b ->
+       (match make with
+        | Err _ -> ()
+        | Ok s0 ->
+          let s : mutable = s0 in
+          for i in 0 .. 8 do
+            match start k s (let [borrowed m, borrowed b] (k : borrowed inout mutable hand) : unit =>
+              (for j in 0 .. 10 do
+                 lock k m (let (c : inout mutable crowd) : unit => c.now <- c.now +| 1);
+                 let last = arrive k b in
+                 let now' : u64 = (j + 1) * 8 in
+                 lock k m (let [last, now'] (c : inout mutable crowd) : unit =>
+                   ((if last then c.all <- c.all +| 1);
+                    if c.now <> now' then c.most <- 1));
+                 let _ = arrive k b in ()
+               done)) with
+            | Ok -> ()
+            | Err _ -> ()
+          done;
+          close k s);
+       Pia.Task.Crew.Signal.close b);
+    let c = into_inner m in
+    c.now = 80 && c.all = 10 && c.most = 0
+
+(* A value that one task gives and another takes, a hundred times, and one that
+   the first of twenty makes for all. *)
+let given (k : borrowed inout mutable hand) : u64
+= let sum : mutable u64 = 0 in
+  for i in 0 .. 100 do
+    match make_promise<u64> with
+    | Err _ -> ()
+    | Ok both ->
+      let { promise = p; future = f } = both in
+      match spawn k (let [moved p, i] (k : borrowed inout mutable hand) : unit => ((if i % 3 = 0 then rest k); keep k p i)) with
+      | Err back -> back k; sum <- sum +| take k f
+      | Ok h ->
+        (if i % 2 = 0 then rest k);
+        sum <- sum +| take k f;
+        join k h
+  done;
+  sum
+
+let shared (k : borrowed inout mutable hand) : u64
+= match mutex_of<u64> 0 with
+  | Err _ -> 0
+  | Ok sum ->
+    let was : mutable u64 = 0 in
+    (match make_once<u64> with
+     | Err _ -> ()
+     | Ok o ->
+       (match make with
+        | Err _ -> ()
+        | Ok s0 ->
+          let s : mutable = s0 in
+          for i in 0 .. 20 do
+            match start k s (let [borrowed o, borrowed sum] (k : borrowed inout mutable hand) : unit =>
+              (let x = read_or k o (let () : u64 => 7) (let (it : borrowed u64) : u64 => it) in
+               lock k sum (let [x] (n : inout mutable u64) : unit => n <- n +| x))) with
+            | Ok -> ()
+            | Err _ -> ()
+          done;
+          close k s);
+       let late = (match offer k o 9 with | Err n -> n | Ok -> 0) in
+       was <- (match Pia.Task.Crew.Promise.into_inner o with | Some n -> n +| late | None -> 0));
+    into_inner sum +| was
+
+let all (k : borrowed inout mutable hand) : i32
+= if bounded k 1 50 = false then 1
+  else if bounded k 7 2000 = false then 2
+  else if told k = false then 3
+  else if in_step k = false then 4
+  else if given k <> 4950 then 5
+  else if shared k <> 20 * 7 + 7 + 9 then 6
+  else 0
+
+let main () : i32
+= let four = (match run 4 (let (k : borrowed inout mutable hand) : i32 => all k) with | Ok x -> x | Err _ -> 9) in
+  if four <> 0 then four
+  else (match run 1 (let (k : borrowed inout mutable hand) : i32 => all k) with | Ok x -> (if x = 0 then 0 else 20) | Err _ -> 9)

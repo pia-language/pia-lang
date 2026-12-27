@@ -322,6 +322,9 @@ void Gen::checkDefinition(const std::string &symbol) {
       genFunction(key);
     }
     generated = true;
+    // While the type parameters and what they promise are known.
+    if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(key))
+      checkMigrates(*generic.item, f);
   }
   // A body that passed the check is proved once, over its type
   // parameters as uninterpreted sorts, when it is parametric (ADR 0043,

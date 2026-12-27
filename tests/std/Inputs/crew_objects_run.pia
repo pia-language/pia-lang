@@ -1,0 +1,129 @@
+(* Tasks that wait in functions of other modules, for a program whose modules
+   are objects that the C linker puts together (#986): each such function runs
+   on the stack of the task that calls it, and not on the thread's, as other
+   functions with no bound on the stack do. tests/std/crew_objects_run_test.c
+   calls it. *)
+module Crew_objects : Together
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run, spawn, join }
+import Pia.Task.Crew.Scope.Scopes as S { scope }
+import Pia.Task.Crew.Signal.Signals as G { event, semaphore, barrier, make_event, make_semaphore, make_barrier, set, clear, until, acquire, release, arrive }
+import Pia.Task.Crew.Io.Ios as I { stream, pair, read, write_all, sleep }
+
+interface Together @abi(c) = sig
+  (** Two tasks that wake each other `n` times by events, and how often they did. *)
+  let turns : (workers : int{1..64}) -> (n : u16) -> u32
+  (** Two tasks that send a byte back and forth `n` times, and how often it came back. *)
+  let echoes : (workers : int{1..64}) -> (n : u16) -> u32
+  (** 20 tasks, 8 at a time, that each sleep and then meet the others four by four, and how many came last. *)
+  let meetings : (workers : int{1..64}) -> u32
+end
+
+let two = type { ping : event; pong : event } @linear
+
+let answer (k : borrowed inout mutable hand) (t : borrowed two) (n : u16) : unit
+= for _ in 0 .. n do until k t.ping; clear t.ping; set k t.pong done
+
+let call (k : borrowed inout mutable hand) (t : borrowed two) (n : u16) : u32
+= let woken : mutable u32 = 0 in
+  for _ in 0 .. n do set k t.ping; until k t.pong; clear t.pong; woken <- woken +| 1 done;
+  woken
+
+let in_turn (k : borrowed inout mutable hand) (n : u16) : u32
+= match make_event with
+  | Err _ -> 0
+  | Ok a ->
+    match make_event with
+    | Err _ -> (G.close a; 0)
+    | Ok b ->
+      let t = { ping = a; pong = b } in
+      let woken =
+        (match spawn k (let [borrowed t, n] (k : borrowed inout mutable hand) : unit => answer k t n) with
+         | Err _ -> 0u32
+         | Ok h -> (let w = call k t n in join k h; w)) in
+      let { ping; pong } = t in
+      G.close ping;
+      G.close pong;
+      woken
+
+let turns (workers : int{1..64}) (n : u16) : u32
+= match run workers (let [n] (k : borrowed inout mutable hand) : u32 => in_turn k n) with
+  | Err _ -> 0
+  | Ok woken -> woken
+
+let echo (k : borrowed inout mutable hand) (s : borrowed stream) (n : u16) : unit
+= let b : mutable [u8; 1] = zeros in
+  for _ in 0 .. n do
+    match read k s b with
+    | Err _ -> ()
+    | Ok _ -> (match write_all k s b with | Err _ -> () | Ok -> ())
+  done
+
+let ask (k : borrowed inout mutable hand) (s : borrowed stream) (n : u16) : u32
+= let back : mutable u32 = 0 in
+  let b : mutable [u8; 1] = zeros in
+  for i in 0 .. n do
+    let x : u8 = i & 255 in
+    b.[0] <- x;
+    (match write_all k s b with | Err _ -> () | Ok -> ());
+    b.[0] <- 0;
+    match read k s b with
+    | Err _ -> ()
+    | Ok m -> if m = 1 && b.[0] = x then back <- back +| 1
+  done;
+  back
+
+let to_and_fro (k : borrowed inout mutable hand) (n : u16) : u32
+= match pair k with
+  | Err _ -> 0
+  | Ok { a; b } ->
+    let back =
+      (match spawn k (let [borrowed a, n] (k : borrowed inout mutable hand) : unit => echo k a n) with
+       | Err _ -> 0u32
+       | Ok h -> (let r = ask k b n in join k h; r)) in
+    I.close k a;
+    I.close k b;
+    back
+
+let echoes (workers : int{1..64}) (n : u16) : u32
+= match run workers (let [n] (k : borrowed inout mutable hand) : u32 => to_and_fro k n) with
+  | Err _ -> 0
+  | Ok back -> back
+
+let lasts : [atomic u32; 1] = zeros
+
+let meet (k : borrowed inout mutable hand) (few : borrowed semaphore) (four : borrowed barrier) : unit
+= let p = acquire k few in
+  (match sleep k 200'000 with | Err _ -> () | Ok -> ());
+  release k p;
+  if arrive k four then (let _ = @wrap (atomic_add relaxed lasts.[0] 1) in ())
+
+let all_meet (k : borrowed inout mutable hand) (few : borrowed semaphore) (four : borrowed barrier) : unit
+= match S.make_bounded 8 with
+  | Err _ -> ()
+  | Ok made ->
+    let s : mutable scope = made in
+    for _ in 0 .. 20 do
+      match S.start k s (let [borrowed few, borrowed four] (k : borrowed inout mutable hand) : unit => meet k few four) with
+      | Err _ -> ()
+      | Ok -> ()
+    done;
+    S.close k s
+
+let party (k : borrowed inout mutable hand) : unit
+= match make_semaphore 2 with
+  | Err _ -> ()
+  | Ok few ->
+    match make_barrier 4 with
+    | Err _ -> G.close few
+    | Ok four ->
+      all_meet k few four;
+      G.close four;
+      G.close few
+
+let meetings (workers : int{1..64}) : u32
+= atomic_store relaxed lasts.[0] 0;
+  match run workers (let (k : borrowed inout mutable hand) : unit => party k) with
+  | Err _ -> 0
+  | Ok -> atomic_load relaxed lasts.[0]

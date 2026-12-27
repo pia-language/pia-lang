@@ -39,7 +39,7 @@ interface Defined = sig
   (* What Pia.Check.Ties takes from here. *)
   let spec modest : (n : int) -> bool
   let is_modest : (n : pair) -> bool
-    ensures result ==> small n && val n <= 0x20 * 0x1000_0000_0000_0000
+    ensures result ==> small n && val n <= 0x7F * 0x1000_0000_0000_0000
   let few : (n : int{-1..0}) -> pair
     ensures small result && val result = n
   let nothing : () -> reading
@@ -120,11 +120,11 @@ let times_of = type { ok : bool; a : few_times; b : few_times }
 let spec made_of (x : times_of) (p : int) (q : int) : int @opaque = prod x.a p + prod x.b q
 
 (* 2^65 either way, which every sort has room for. *)
-let spec modest (n : int) : bool = -0x20 * 0x1000_0000_0000_0000 <= n && n <= 0x20 * 0x1000_0000_0000_0000
+let spec modest (n : int) : bool = -0x7F * 0x1000_0000_0000_0000 <= n && n <= 0x7F * 0x1000_0000_0000_0000
 
 let is_modest (n : pair) : bool
   with small, val
-= is_small n && (n.h < 0x20 || n.h = 0x20 && n.l <= 0)
+= is_small n && (n.h < 0x7F || n.h = 0x7F && n.l <= 0)
 
 (* The number of a kernel's number, where that is known and a few. *)
 let factor (spec h : bool) (known : [bool]) (num : [pair]) (k : u32) (spec v : [int]) : (ok : bool, c : few_times)

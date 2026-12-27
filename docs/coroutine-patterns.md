@@ -237,7 +237,7 @@ What the proof guarantees:
 - **There is no queue to size.** Only one value is on its way at a time, so a source cannot run ahead of a slow stage, and nothing can deadlock: one thread runs all of it.
 - **Every stage ends**, on every path: a coroutine that is not consumed is an error, so the source is cancelled where making the stage fails too.
 
-A stage cannot own the stage before it yet ([#1866](https://github.com/pia-language/pia-lang/issues/1866)), so the driver joins them. Use a function call for a stage that keeps no state, and tasks with a bounded channel, when they land, for stages that should run at the same time.
+Here the driver joins the stages. A stage can also own the one before it, resume it as it needs values and cancel it at its end; then only the last stage is seen from outside. Make such a stage with `make_owning source undo body`: its body takes `source` before the yielder, and `undo` cancels it if the stage itself is cancelled before it began. Use a function call for a stage that keeps no state, and tasks with a bounded channel (`Pia.Task.Crew.Chan`) for stages that should run at the same time.
 
 ## A lending generator { #lending }
 

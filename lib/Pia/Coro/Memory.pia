@@ -13,6 +13,11 @@
    first byte above that page, or 0 when the system has no room, and
    `unmap at n` gives all of it back.
 
+   `take_signals at` gives the calling thread the memory at `at`, which
+   `guarded signal_bytes` mapped, as a stack for its signal handlers. So a handler that
+   was installed with SA_ONSTACK never runs on a coroutine's stack, whose bound
+   says nothing of it (section 6). A thread that has one already keeps it.
+
    The caller says that the range is a block it holds, or one that `guarded`
    gave and nothing uses any more. *)
 module Pia.Coro.Memory @trusted : Memory
@@ -25,16 +30,21 @@ interface Memory = sig
     requires at >= 16384
   (** Whether the system has backed the n bytes from the address `at` with memory. *)
   let commit : (at : u64) -> (n : usize) -> bool
+  let signal_bytes : int{16384..1099511627776} = 65536
+  (** Whether the calling thread uses the stack at `at` for signals from here on: false if it has one already. *)
+  let take_signals : (at : u64) -> bool
+  (** The calling thread uses the stack at `at` no more. *)
+  let give_back_signals : (at : u64) -> unit
 end
 
 (* Addresses, not slices: the range is the system's to know, and no element
    of it is read or written here. *)
-let mmap (at : u64) (n : usize) (prot : i32) (flags : i32) (fd : i32) (off : i64) : u64 ensures true = extern "mmap"
-let munmap (at : u64) (n : usize) : i32 ensures true = extern "munmap"
-let mprotect (at : u64) (n : usize) (prot : i32) : i32 ensures true = extern "mprotect"
-let madvise (at : u64) (n : usize) (advice : i32) : i32 ensures true = extern "madvise"
-let mlock (at : u64) (n : usize) : i32 ensures true = extern "mlock"
-let munlock (at : u64) (n : usize) : i32 ensures true = extern "munlock"
+let mmap (at : u64) (n : usize) (prot : i32) (flags : i32) (fd : i32) (off : i64) : u64 @threadsafe ensures true = extern "mmap"
+let munmap (at : u64) (n : usize) : i32 @threadsafe ensures true = extern "munmap"
+let mprotect (at : u64) (n : usize) (prot : i32) : i32 @threadsafe ensures true = extern "mprotect"
+let madvise (at : u64) (n : usize) (advice : i32) : i32 @threadsafe ensures true = extern "madvise"
+let mlock (at : u64) (n : usize) : i32 @threadsafe ensures true = extern "mlock"
+let munlock (at : u64) (n : usize) : i32 @threadsafe ensures true = extern "munlock"
 
 (* A whole number of pages on every target. *)
 let page : usize = 16384
@@ -70,3 +80,36 @@ let commit (at : u64) (n : usize) : bool
      if populate from size then true
      else if mlock from size <> 0 then false
      else (let _ = munlock from size in true))
+
+let signal_bytes : int{16384..1099511627776} = 65536
+
+(* Three words say what a thread's stack for signals is: its address, then its
+   size and whether it has none, which systems have in either order. This writes
+   the words of the one before, and takes a new one, whose words are at `new`
+   unless that is 0. *)
+let sigaltstack (new : u64) (before : out mutable [u64]) : i32 @threadsafe
+  requires len before = 3
+  ensures len before = 3
+= extern "sigaltstack"
+
+(* SS_DISABLE is 2 on Linux, where the flags are the second word, and 4 on
+   macOS, where they are the third. *)
+let has_none (w : [u64]) : bool
+  requires len w = 3
+= if Target.is x86_64_linux then (w.[1] & 2) <> 0 else (w.[2] & 4) <> 0
+
+(* The new stack's words are in its own memory, which the system reads at once. *)
+let set_signals (at : u64) (none : bool) : bool
+= let w : mutable [u64] = unsafe view at 3 in
+  let size : u64 = signal_bytes in
+  w.[0] <- at;
+  w.[1] <- (if Target.is x86_64_linux then (if none then 2 else 0) else size);
+  w.[2] <- (if Target.is x86_64_linux then size else if none then 4 else 0);
+  let was : mutable [u64; 3] = zeros in
+  sigaltstack at was = 0
+
+let take_signals (at : u64) : bool
+= let was : mutable [u64; 3] = zeros in
+  sigaltstack 0 was = 0 && has_none was && set_signals at false
+
+let give_back_signals (at : u64) : unit = let _ = set_signals at true in ()

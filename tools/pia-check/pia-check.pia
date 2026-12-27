@@ -305,8 +305,10 @@ let graphs (r : region) (q : region) (p : region) (class : [u8]) (l : R.logic) (
   let xb : u32 = if f = 0 || f > len l.xend then 0 else l.xend.[f - 1] in
   let n = rows_in l.tend f in
   let none : [u32; 1] = zeros in
+  (* How many times a goal may be split in two. *)
+  let cases : u32 = 64 in
   if n > 0xffff_ffff || n > len y.loc then false
-  else if Y.refute class l tb xb n x ask no none.[0 .. 0] y z then true
+  else if Y.refute class l tb xb n x ask no none.[0 .. 0] cases y z then true
   else if I.add_all class l xb x ask no w = false then false
   else (
     let m : mutable R.logic = l in
@@ -315,7 +317,7 @@ let graphs (r : region) (q : region) (p : region) (class : [u8]) (l : R.logic) (
     m.aend <- w.aend;
     m.arg <- w.arg;
     let k : usize = w.rows in
-    k <= len w.via && k <= len y.loc && Y.refute class m 0 xb k x ask no w.via.[0 .. k] y z)
+    k <= len w.via && k <= len y.loc && Y.refute class m 0 xb k x ask no w.via.[0 .. k] cases y z)
 
 (* Tries each goal of c that piac proved with Pia.Check.Solver, and says how
    many it proves and how many it does not, and how many the graph solver

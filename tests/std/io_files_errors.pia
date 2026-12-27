@@ -22,6 +22,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Nook.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Signal.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Helper.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Offload.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Parts.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Files.pia

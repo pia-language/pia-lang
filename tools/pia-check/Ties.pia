@@ -10,7 +10,7 @@ module Pia.Check.Ties : Ties
 import Pia.Check.CoreFile.Reader { logic }
 import Pia.Check.Terms.Terms { wide, is_wide, means, takes, arg_of, meaning, is_takes, nth_arg }
 import Pia.Check.World.World as W { size, fits, roomy, exact, product, power, power_next, power_order, quot, rests, masked_at, world, fair_at }
-import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less }
+import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less, sum, minus, times }
 import Pia.Check.Rounds.Rounds { rule }
 import Pia.Check.Claims.Claims { how, claim }
 import Pia.Check.Sums.Sums { row, part, prod }
@@ -45,8 +45,16 @@ interface Ties = sig
     requires (h ==> world class l tb nt && valued class l tb nt who v && freed nt who nodes v && numbered known num v) && len who = len v && len nodes = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
     requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
     ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
+  (** a times b, where b is at least 0 and all that comes up is small. *)
+  let whole_times : (a : pair) -> (b : pair) -> (bool, pair)
+    requires small a
+    ensures result.0 ==> small result.1
+  (** a times 2 to the m. *)
+  let shifted : (a : pair) -> (m : int{0..100}) -> (bool, pair)
+    requires small a
+    ensures result.0 ==> small result.1
   (** The same, as u is a known number of times another, or a power of 2 of
-      that, and this is what it is. *)
+      that, or is made of two that are known, and this is what it is. *)
   let scaled : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (known : [bool]) -> (num : [pair]) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> (t : u32) -> (u : u32) -> (s : u32) -> (spec v : [int]) -> bool
     requires (h ==> world class l tb nt && valued class l tb nt who v && freed nt who nodes v && numbered known num v) && len who = len v && len nodes = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
     requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
@@ -82,16 +90,16 @@ let alone (k : u32) (c : int{-1..1}) (spec v : [int]) : line
   one_line c x v;
   x
 
-(* What the rule needs says that number k, or 0 less it, is at most 2^65. *)
+(* What the rule needs says that number k, or 0 less it, is at most 0x7F times 2^60. *)
 let is_under (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (k : u32) (c : int{-1..1}) (spec v : [int]) : bool
   requires (h ==> numbered known num v && all_meant say claims rows parts needs lo hi v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires lo <= hi && hi <= len needs
   requires k < len v && c <> 0
-  ensures result && h ==> (if c = 1 then v.[k] else 0 - v.[k]) <= 0x20 * 0x1000_0000_0000_0000
+  ensures result && h ==> (if c = 1 then v.[k] else 0 - v.[k]) <= 0x7F * 0x1000_0000_0000_0000
 = let x = alone k c v in
   let found : mutable bool = false in
   for i in lo .. hi
-    invariant found && h ==> (if c = 1 then v.[k] else 0 - v.[k]) <= 0x20 * 0x1000_0000_0000_0000
+    invariant found && h ==> (if c = 1 then v.[k] else 0 - v.[k]) <= 0x7F * 0x1000_0000_0000_0000
   do
     if needs.[i] < len say then (
       need_at h say claims rows parts needs lo hi i v;
@@ -113,7 +121,7 @@ let lemma few_near (n : pair) : unit
   with small, val
 = ()
 
-(* Number k is between -2^65 and 2^65. *)
+(* Number k is no further from 0 than 0x7F times 2^60. *)
 let is_near (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (k : u32) (spec v : [int]) : bool
   requires (h ==> numbered known num v && all_meant say claims rows parts needs lo hi v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires lo <= hi && hi <= len needs
@@ -557,6 +565,127 @@ let lemma other_way (a : int) (b : int) : unit
   ensures product a b = product b a
 = W.product_is a b; W.product_is b a
 
+let lemma times_digit (p : int) (d : int) (a : int) : unit
+  ensures product (0x1000_0000 * p + d) a = 0x1000_0000 * product p a + d * a
+  with product
+= ()
+
+let lemma times_first (d : int) (a : int) : unit
+  ensures product d a = d * a
+  with product
+= ()
+
+let checked_sum (ok : bool) (a : pair) (b : pair) : (good : bool, n : pair)
+  ensures good ==> ok && small a && small b && small n && val n = val a + val b
+= if ok && is_small a && is_small b then (let n = sum a b in (is_small n, n)) else (false, a)
+
+(* One more digit d of p, of 28 bits, where m is a times p so far. *)
+let digit_more (ok : bool) (m : pair) (d : int{0..0xFFF_FFFF}) (a : pair) (spec p : int) : (good : bool, n : pair)
+  requires small a && (ok ==> small m && val m = product p (val a))
+  ensures good ==> small n && val n = product (0x1000_0000 * p + d) (val a)
+= if ok = false then (false, m) else (
+    let up = times 0x1000_0000 m in
+    let by = times d a in
+    times_digit p d (val a);
+    checked_sum true up by
+  )
+
+let lemma digits (h : int) (l : int) (d0 : int) (d1 : int) (d2 : int) (l1 : int) : unit
+  requires l = 0x1000_0000 * l1 + d0 && l1 = 0x1000_0000 * d2 + d1
+  ensures 0x1000_0000 * (0x1000_0000 * (16 * h + d2) + d1) + d0 = h * 0x1000_0000_0000_0000 + l
+= ()
+
+(* a times b, where b is at least 0 and all that comes up is small. *)
+let whole_times (a : pair) (b : pair) : (ok : bool, m : pair)
+  requires small a
+  ensures ok ==> small m && val m = product (val b) (val a)
+  with val
+= if b.h < 0 || b.h > 0xF_FFFF || b.l < 0 || b.l >= 0x800_0000_0000_0000 then (false, a) else (
+    let l : int{0..0x7FF_FFFF_FFFF_FFFF} = b.l in
+    let h : int{0..0xF_FFFF} = b.h in
+    let l1 : int{0..0x7FFF_FFFF} = l / 0x1000_0000 in
+    let d0 : int{0..0xFFF_FFFF} = l % 0x1000_0000 in
+    let d1 : int{0..0xFFF_FFFF} = l1 % 0x1000_0000 in
+    let d2 : int{0..7} = l1 / 0x1000_0000 in
+    let top : int{0..0xFF_FFF7} = 16 * h + d2 in
+    let m2 = times top a in
+    times_first top (val a);
+    let ok1, m1 = digit_more (is_small m2) m2 d1 a top in
+    digits h l d0 d1 d2 l1;
+    digit_more ok1 m1 d0 a (0x1000_0000 * top + d1)
+  )
+
+let lemma double_first (a : int) : unit
+  ensures product a (power 0) = a
+  with product, power
+= ()
+
+let lemma double_next (a : int) (i : int) : unit
+  requires i >= 0
+  ensures product a (power (i + 1)) = 2 * product a (power i)
+  with product
+= power_next (i + 1); power_next i
+
+(* a times 2 to the m. *)
+let shifted (a : pair) (m : int{0..100}) : (ok : bool, n : pair)
+  requires small a
+  ensures ok ==> small n && val n = product (val a) (power m)
+= let n : mutable pair = a in
+  let ok : mutable bool = true in
+  double_first (val a);
+  for i in 0 .. m
+    invariant ok ==> small n && val n = product (val a) (power i)
+  do
+    double_next (val a) i;
+    let good, x = checked_sum ok n n in
+    ok <- good;
+    n <- x
+  done;
+  (ok, n)
+
+(* The fact f says that number u is not more than n, or not less. *)
+let is_number (spec h : bool) (known : [bool]) (num : [pair]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : saying) (u : u32) (n : pair) (spec v : [int]) : bool
+  requires (h ==> numbered known num v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+  requires u < len v && small n && (h ==> v.[u] = val n)
+  ensures result && h ==> meant claims rows parts f v
+= let x = alone u 1 v in
+  let y = alone u (-1) v in
+  let p = row_of h known num claims rows parts f x v in
+  let q = row_of h known num claims rows parts f y v in
+  let down = minus n in
+  p.ok && less p.much n = false || q.ok && is_small down && less q.much down = false
+
+(* Number u is made of two that are known, a and b, and f says what it is. *)
+let folded (spec h : bool) (o : op) (a : u32) (b : u32) (known : [bool]) (num : [pair]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : saying) (u : u32) (spec v : [int]) : bool
+  requires (h ==> numbered known num v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+  requires u < len v && a < len v && b < len v
+  requires h ==> (match o with | Times -> v.[u] = product v.[a] v.[b] | Shl -> v.[u] = product v.[a] (power v.[b]) | _ -> true)
+  ensures result && h ==> meant claims rows parts f v
+= num_is h known num a v;
+  num_is h known num b v;
+  let x = num.[a] in
+  let y = num.[b] in
+  if known.[a] = false || known.[b] = false || is_small x = false || is_small y = false then false else (
+    match o with
+    | Times ->
+      let ok, n = whole_times x y in
+      other_way (val x) (val y);
+      if ok then is_number h known num claims rows parts f u n v else false
+    | Shl ->
+      if y.h <> 0 || y.l < 0 || y.l > 100 then false else (
+        let m : int{0..100} = y.l in
+        few_is y;
+        let ok, n = shifted x m in
+        if ok then is_number h known num claims rows parts f u n v else false)
+    | _ -> false
+  )
+
+let lemma few_is (n : pair) : unit
+  requires n.h = 0
+  ensures val n = n.l
+  with val
+= ()
+
 let scaled (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (t : u32) (u : u32) (s : u32) (spec v : [int]) : bool
 = let r = rules.[j] in
   if t >= len who || u >= len who then false else (
@@ -566,6 +695,7 @@ let scaled (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (w
       worth_is n.op v.[n.a] v.[n.b] (size (who.[u] - nt));
       let ok, k = small_num h known num n.b v in
       let ok', k' = small_num h known num n.a v in
+      if folded h n.op n.a n.b known num claims rows parts say.[r.fact] u v then true else (
       match n.op with
       | Times ->
         other_way v.[n.a] v.[n.b];
@@ -578,6 +708,6 @@ let scaled (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (w
           other_way v.[n.a] p;
           is_scaled h known num claims rows parts say.[r.fact] n.a u p v
         ) else false
-      | _ -> false
+      | _ -> false)
     )
   )

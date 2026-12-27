@@ -1496,7 +1496,7 @@ let eighth (x : u32) : u32
 
 `quarter`'s bound is proved like any other contract, for every size its frames could have. `eighth`'s is a number, so the compiler checks it instead: when it writes the object it adds up the frames it laid out, inlined and spilled as they are, and refuses to write one that needs more, naming the chain of calls.
 
-A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function runs on the thread's own stack when a function with a stack bound calls it: the call crosses over and back, and counts 256 bytes. `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`, says how much it uses, and the call then runs in place. A function of another module whose interface states no bound crosses over the same way, unless it takes a function, a box or a coroutine: it could then suspend the stack it is called from, and the bound is an error.
+A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function runs on the thread's own stack when a function with a stack bound calls it: the call crosses over and back, and counts 256 bytes. `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`, says how much it uses, and the call then runs in place. A function of another module whose interface states no bound crosses over the same way, unless it takes a function, a box, a coroutine or the `hand` of a task to write: it could then suspend the stack it is called from, and the bound is an error.
 
 `@frame(n)` promises that a function's own frame is at most n bytes. The compiler refuses the object if it is larger, and the proof may use the number, so a bound over frames becomes one in bytes. In an interface's entry it holds for the module's importers too, and the definition must promise as much ([tests/std/frame_import.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/frame_import.pia)). That is how a caller of a recursive function gets a number, and how code finds, before it makes a stack, how large it has to be:
 
@@ -1684,6 +1684,25 @@ let five (x : u8) : u8
 = let add5 = adder 5 in add5 x
 
 let small (x : u8) : bool = let is_small = below 9 in is_small x
+```
+
+A lambda whose body moves on what it owns, such as one that consumes a `@linear` value, runs once. Calling it gives it up, as passing it `moved` does, so a second call is an error, and so is a path that never calls it or passes it on when what it owns must be consumed. A function that takes one and does not run it hands it back:
+
+```ocaml
+let ticket = type { n : u8 } @linear
+let tear (t : moved ticket) : u8 = let { n } = t in n
+
+let meta Run (f : type) : concept = sig
+  let apply : (g : moved f) -> (x : u8) -> u8
+end
+
+let maybe (f : type where Run f) (g : moved f) (now : bool) : result u8 f
+= if now then Ok (apply g 1) else Err g
+
+let either (t : moved ticket) (now : bool) : u8
+= match maybe (let [moved t] (x : u8) : u8 => tear t +| x) now with
+  | Ok n -> n
+  | Err back -> back 2
 ```
 
 A top-level function is a value too, and a `let` of a function type holds a **reference** to it ([ADR 0071](adr/0071-function-references.md)). There is no address operator: the name is the value, and a reference can be copied but never makes a copy of the function. Only an instance of a generic function is a function, so its types are named, `sort<u32>`. A lambda that captures nothing is one as well. When the arrow has a contract, the function is proved against it once, where the reference is made, and every call through the reference sees only the arrow's contract, so `grow` below knows `result > x` but not that `h y` is `y + 1`:
