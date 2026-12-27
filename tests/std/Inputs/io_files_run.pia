@@ -1,0 +1,95 @@
+(* Pia.Io.Files (#79). Exits 0 when two tasks write the two halves of one file
+   at once, two others read them back at once, and what is read past the end of
+   the file is nothing; otherwise the number of the first step that went
+   wrong. *)
+import Pia.Io.Files.FileTasks { write_part, read_part }
+import Pia.Io.Ios { io, open_io, close_io }
+import Pia.Io.Offload.Offloads { pool, open_pool, close_pool }
+import Pia.Mem.Heap.Heaps { global, share, take, give }
+import Pia.Sys.Fs.Fs as F
+import Pia.Sys.Parts.FileParts { part, whole, file_of, split, join }
+import Pia.Task.Tasks as T
+
+let mark (id : u8) (i : usize) : u8 = (let low : u8 = i % 251 in low ^ id)
+
+let fill (buf : borrowed inout mutable [u8]) (id : u8) : unit
+= for i in 0 .. len buf do buf.[i] <- mark id i done
+
+let same (buf : [u8]) (id : u8) : bool
+= let ok : mutable bool = true in
+  for i in 0 .. len buf do ok <- ok && buf.[i] = mark id i done;
+  ok
+
+(* Writes the first bytes of m, or reads them and compares. *)
+let use (p : borrowed pool) (m : moved part) (id : u8) (writes : bool) (buf : out mutable [u8]) : (part, bool) @suspends
+  requires len buf <= m.size
+  ensures result.0.fd = m.fd && result.0.at = m.at && result.0.size = m.size
+= fill buf (if writes then id else 255);
+  if writes then
+    (let (m1, sent) = wait (write_part p m buf) in
+     (m1, match sent with | Ok -> true | Err _ -> false))
+  else
+    (let (m1, had) = wait (read_part p m buf) in
+     let whole_ = (match had with | Ok n -> n = len buf | Err _ -> false) in
+     (m1, whole_ && same buf id))
+
+let half (p : borrowed pool) (m : moved part) (id : u8) (writes : bool) : (part, bool) @suspends
+  requires m.size >= 65536
+  ensures result.0.fd = m.fd && result.0.at = m.at && result.0.size = m.size
+= match share<u8> with
+  | Err _ -> (m, false)
+  | Ok h ->
+    let g : mutable global u8 = h in
+    let r = (match take g 65536 with
+      | Err _ -> (m, false)
+      | Ok b ->
+        let room : mutable = b in
+        let r = wait (use p m id writes room.slot) in
+        give g room;
+        r) in
+    Pia.Mem.Heap.close g;
+    r
+
+(* The two halves of m at once, by two tasks. *)
+let both (p : borrowed pool) (m : moved part) (writes : bool) : (part, bool) @suspends
+  requires m.size = 131072
+  ensures result.0.fd = m.fd && result.0.at = m.at && result.0.size = m.size
+= let (a, b) = split m 65536 in
+  match T.spawn (half p a 7 writes) with
+  | Err f -> (let (a1, _) = T.run f in (join a1 b, false))
+  | Ok t ->
+    let (b1, right) = wait (half p b 91 writes) in
+    let (a1, left) = wait (T.join t) in
+    (join a1 b1, left && right)
+
+(* Both halves of f, and then what is after them; f is closed. *)
+let pass (p : borrowed pool) (f : moved F.file) (writes : bool) : bool @suspends
+= let (some, rest) = split (whole f) 131072 in
+  let (some1, ok) = wait (both p some writes) in
+  let (rest1, none) = (if writes then (rest, true) else
+    (let past : mutable [u8; 16] = zeros in
+     let (r, had) = wait (read_part p rest past) in
+     (r, match had with | Ok n -> n = 0 | Err _ -> false))) in
+  let shut = (match F.close (file_of (join some1 rest1)) with | Ok -> true | Err _ -> false) in
+  ok && none && shut
+
+let main () : u8
+= let path : [u8; 9] = [0x74; 0x61; 0x73; 0x6B; 0x2E; 0x74; 0x6D; 0x70; 0x00] in
+  match open_io with
+  | Err _ -> 20
+  | Ok l ->
+    let r : u8 = (match open_pool l 4 with
+      | Err _ -> 21
+      | Ok p ->
+        let r : u8 = (match F.create path 420 with
+          | Err _ -> 1
+          | Ok f ->
+            if T.run (pass p f true) = false then 2
+            else
+              (match F.open_read path with
+              | Err _ -> 3
+              | Ok g -> if T.run (pass p g false) then 0 else 4)) in
+        close_pool p;
+        r) in
+    close_io l;
+    r

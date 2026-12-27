@@ -1,0 +1,78 @@
+(* Runs Pia.Sys.Parts's compiled code: 0 when a file that the iterations of
+   a `spread` wrote, each its own 256 bytes, reads back whole through two
+   halves of it; otherwise the number of the first step that went wrong. *)
+import Pia.Sys.Fs.Fs as F
+import Pia.Sys.Parts.FileParts { part, place, from, whole, file_of, split, join, places, write_at, read_at }
+
+(* Each iteration writes a tile of img to the same tile of p. The compiler
+   proves that no two write one byte, and `write_at` that each tile goes
+   where its bytes are. *)
+let write_tiles (p : borrowed inout mutable part) (img : [u8]) (n : usize) (ok : borrowed inout mutable [bool]) : unit
+  requires n <= 1000 && len img = n * 256 && p.at = 0 && p.size = n * 256 && len ok = n
+  ensures p.fd = (old p).fd && p.at = (old p).at && p.size = (old p).size
+= let fd = p.fd in
+  let ps : mutable [place] = places p in
+  spread i in 0 .. n do
+    ok.[i] <- (match write_at fd ps.[i * 256 .. i * 256 + 256] (i * 256) img.[i * 256 .. i * 256 + 256] with
+      | Ok -> true
+      | Err _ -> false)
+  done
+
+(* Reads all of p into buf, and gives whether it was all there. *)
+let read_all (p : borrowed inout mutable part) (buf : borrowed inout mutable [u8]) : bool
+  requires len buf = p.size
+  ensures p.fd = (old p).fd && p.at = (old p).at && p.size = (old p).size
+= let fd = p.fd in
+  let at = p.at in
+  let ps : [place] = places p in
+  match read_at fd ps at buf with
+  | Ok n -> n = len buf
+  | Err _ -> false
+
+let closed (f : moved F.file) : bool
+= match F.close f with | Ok -> true | Err _ -> false
+
+let write (path : [u8]) (img : [u8]) : bool
+  requires len path >= 1 && path.[len path - 1] = 0 && len img = 4096
+= match F.create path 420 with
+  | Err _ -> false
+  | Ok f ->
+    let (some, rest) = split (whole f) 4096 in
+    let tiles : mutable part = some in
+    let ok : mutable [bool; 16] = zeros in
+    write_tiles tiles img 16 ok;
+    let done_all : mutable bool = true in
+    for i in 0 .. 16 do done_all <- done_all && ok.[i] done;
+    let shut = closed (file_of (join tiles rest)) in
+    done_all && shut
+
+(* Two halves, the second read first, and then what is past the end. *)
+let read (path : [u8]) (img : [u8]) : i32
+  requires len path >= 1 && path.[len path - 1] = 0 && len img = 4096
+= match F.open_read path with
+  | Err _ -> 3
+  | Ok f ->
+    let back : mutable [u8; 4096] = zeros in
+    let (a, more) = split (whole f) 2048 in
+    let (b, rest) = split more 2048 in
+    let (c, last) = split rest 100 in
+    let first : mutable part = a in
+    let second : mutable part = b in
+    let past : mutable part = c in
+    let late = read_all second back.[2048 .. 4096] in
+    let early = read_all first back.[0 .. 2048] in
+    let none : mutable [u8; 100] = zeros in
+    let nothing = read_all past none in
+    let shut = closed (file_of (join first (join second (join past last)))) in
+    let same : mutable bool = true in
+    for i in 0 .. 4096 do same <- same && back.[i] = img.[i] done;
+    if late = false || early = false then 4
+    else if nothing then 5
+    else if shut = false then 6
+    else if same then 0 else 7
+
+let main () : i32
+= let path : [u8; 10] = [0x70; 0x61; 0x72; 0x74; 0x73; 0x2E; 0x74; 0x6D; 0x70; 0x00] in
+  let img : mutable [u8; 4096] = zeros in
+  for i in 0 .. 4096 do img.[i] <- (let b : u8 = i % 251 in b) done;
+  if write path img then read path img else 2

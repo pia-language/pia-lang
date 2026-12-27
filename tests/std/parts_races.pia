@@ -1,0 +1,30 @@
+(* Two iterations may not write one byte of a file, and a place cannot be
+   copied (#79). The time limit is short: the goals that fail are false.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Parts.pia
+// RUN: not piac --verify --no-lint --solver-timeout=3000 --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Sys.Parts.FileParts { part, place, from, places, write_at }
+
+(* Each iteration writes a byte of the next one's tile too. *)
+let over (p : borrowed inout mutable part) (img : [u8]) (n : usize) : unit
+  requires n <= 1000 && len img = n * 256 + 1 && p.at = 0 && p.size = n * 256 + 1
+= let fd = p.fd in
+  let ps : mutable [place] = places p in
+  spread i in 0 .. n do
+    (match write_at fd ps.[i * 256 .. i * 256 + 257] (i * 256) img.[i * 256 .. i * 256 + 257] with
+      | Ok -> ()
+      | Err _ -> ())
+  done
+(* A place cannot be copied into another slice. *)
+let copied (ps : borrowed inout mutable [place]) : unit
+  requires len ps >= 2
+= ps.[0] <- ps.[1]
+
+(* Expected report.
+// CHECK: failed: the iteration owns every cell it passes to 'Pia.Sys.Parts.write_at' of 'ps' (c in 256 * i .. 256 * i + 256)
+// CHECK: failed: the element is in its slot
+// CHECK: failed: the slot it fills was moved out of
+// CHECK: 3 failed
+*)
