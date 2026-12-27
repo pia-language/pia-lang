@@ -1012,6 +1012,7 @@ pia_library(
         ":sayings",
         ":sums",
         ":terms",
+        ":ties",
         ":world",
     ],
 )

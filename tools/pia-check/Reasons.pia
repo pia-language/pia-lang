@@ -9,7 +9,7 @@ import Pia.Check.CoreFile.Reader { logic }
 import Pia.Check.World.World { holds, world }
 import Pia.Check.Rounds.Rounds { rule, met, fit, closed }
 import Pia.Check.Numbers.Numbers { pair }
-import Pia.Check.Claims.Claims { claim }
+import Pia.Check.Claims.Claims { how, claim }
 import Pia.Check.Sums.Sums { row, part }
 import Pia.Check.Operators.Operators { node }
 import Pia.Check.Lines.Lines { numbered }
@@ -30,18 +30,35 @@ interface Reasons = sig
   let lemma supposed_more : (h : bool) -> (given : [guess]) -> (k : u32) -> (n : u32) -> unit
     requires k < len given && n = k + 1 && n <= len given && (h ==> supposed given.[0 .. k] && holds given.[k].t = given.[k].yes)
     ensures h ==> supposed given.[0 .. n]
+  (** A choice between the facts yes and no, one of which is so, that is worth
+      making where `on` is known, if it is not 0, and `other` is not. *)
+  let choice = type { on : u32; yes : u32; no : u32; other : u32 }
+  (** The facts at `cases` are all so: what a goal's split into cases adds. *)
+  let spec cased : (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (cases : [u32]) -> (v : [int]) -> bool
+  let lemma cased_none : (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (cases : [u32]) -> (v : [int]) -> unit
+    requires len cases = 0
+    ensures cased say claims rows parts cases v
+  let lemma cased_more : (h : bool) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (was : [u32]) -> (cases : [u32]) -> (m : u32) -> (v : [int]) -> unit
+    requires (h ==> cased say claims rows parts was v) && len was = m && len cases = m + 1 && (forall (i in 0 .. len was). cases.[i] = was.[i])
+    requires cases.[m] < len say && (h ==> meant claims rows parts say.[cases.[m]] v)
+    ensures h ==> cased say claims rows parts cases v
+  (** Whether one of the facts f and g is so in every world. *)
+  let opposite : (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (f : u32) -> (g : u32) -> (n : u32) -> (spec v : [int]) -> bool
+    requires len v = n
+    ensures result ==> f < len say && g < len say && (meant claims rows parts say.[f] v || meant claims rows parts say.[g] v)
   (** How a rule is seen to break in no world: by the arguments of the term t,
       by the order of the numbers a and b, by how far those are apart, by what
       number t is made of a and b, at least or at most, by terms t and a that
       stand for the same, by the node a of number t, by what its quotient a
       leaves, by what a quotient is, by what a number of times
-      another is, as term t is true and not true, or as the guess t. *)
-  let way = type | Open | Ranked | Gap | Above | Below | Alike | Tied | Left | Whole | Scaled | Clash | Guessed
+      another is, as term t is true and not true, as the guess t, or as case t. *)
+  let way = type | Open | Ranked | Gap | Above | Below | Alike | Tied | Left | Whole | Scaled | Clash | Guessed | Cased
   let reason = type { way : way; t : u32; a : u32; b : u32 }
   (** Every rule has a reason that holds up, so w keeps them. *)
-  let reasoned : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (known : [bool]) -> (num : [pair]) -> (given : [guess]) ->
+  let reasoned : (spec h : bool) -> (cases : [u32]) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (known : [bool]) -> (num : [pair]) -> (given : [guess]) ->
       (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (rules : [rule]) -> (needs : [u32]) -> (reasons : [reason]) -> (spec v : [int]) -> (spec w : [bool]) -> bool
     requires (h ==> world class l tb nt && valued class l tb nt who v && freed nt who nodes v && numbered known num v && supposed given)
+    requires h ==> cased say claims rows parts cases v
     requires len who = len v && len nodes = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
     requires written h claims rows parts say v w
     ensures result ==> fit (len say) rules needs && closed w rules needs (len rules)
@@ -69,6 +86,56 @@ let guessed (spec h : bool) (given : [guess]) (say : [saying]) (claims : [claim]
     | _ -> false
   ) else false
 
+let spec cased (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (cases : [u32]) (v : [int]) : bool @opaque
+= forall (i in 0 .. len cases). cases.[i] < len say && meant claims rows parts say.[cases.[i]] v
+
+let lemma cased_none (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (cases : [u32]) (v : [int]) : unit
+  with cased
+= ()
+
+let lemma cased_more (h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (was : [u32]) (cases : [u32]) (m : u32) (v : [int]) : unit
+  with cased
+= ()
+
+(* The fact f is case t. *)
+let is_case (spec h : bool) (cases : [u32]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : u32) (t : u32) (spec v : [int]) : bool
+  requires (h ==> cased say claims rows parts cases v) && f < len say
+  ensures result && h ==> meant claims rows parts say.[f] v
+  with cased
+= t < len cases && cases.[t] = f
+
+let either (a : how) (b : how) : bool
+  ensures result ==> forall (x : int) (y : int). Pia.Check.Claims.holds a x y || Pia.Check.Claims.holds b x y
+= match a with
+  | Same -> (match b with | Apart -> true | _ -> false)
+  | Apart -> (match b with | Same -> true | _ -> false)
+  | _ -> false
+
+let either_turned (a : how) (b : how) : bool
+  ensures result ==> forall (x : int) (y : int). Pia.Check.Claims.holds a x y || Pia.Check.Claims.holds b y x
+= match a with
+  | Less -> (match b with | Most -> true | _ -> false)
+  | Most -> (match b with | Less -> true | _ -> false)
+  | _ -> false
+
+let opposite (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : u32) (g : u32) (n : u32) (spec v : [int]) : bool
+  with meant
+= if f >= len say || g >= len say then false else (
+    match say.[f] with
+    | Yes t -> (match say.[g] with | No u -> t = u | _ -> false)
+    | No t -> (match say.[g] with | Yes u -> t = u | _ -> false)
+    | Claimed c -> (
+      match say.[g] with
+      | Claimed d ->
+        if c >= len claims || d >= len claims then false else (
+          let p = claims.[c] in
+          let q = claims.[d] in
+          if p.a >= n || p.b >= n then false
+          else if p.a = q.a && p.b = q.b && either p.how q.how then true
+          else p.a = q.b && p.b = q.a && either_turned p.how q.how)
+      | _ -> false)
+    | _ -> false)
+
 (* What a rule needs says that term t is true, and that it is not. *)
 let clashes (spec h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (t : u32) (spec v : [int]) : bool
   requires lo <= hi && hi <= len needs
@@ -80,9 +147,10 @@ let clashes (spec h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (
     (match say.[needs.[lo]] with | Yes u -> u = t | _ -> false) && (match say.[needs.[lo + 1]] with | No u -> u = t | _ -> false)
   )
 
-let holds_up (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (known : [bool]) (num : [pair]) (given : [guess])
+let holds_up (spec h : bool) (cases : [u32]) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (known : [bool]) (num : [pair]) (given : [guess])
     (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (y : reason) (spec v : [int]) : bool
   requires (h ==> world class l tb nt && valued class l tb nt who v && freed nt who nodes v && numbered known num v && supposed given)
+  requires h ==> cased say claims rows parts cases v
   requires len who = len v && len nodes = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
   ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
@@ -99,6 +167,7 @@ let holds_up (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) 
   | Scaled -> scaled h class l tb nt who nodes known num say claims rows parts rules needs j y.t y.a y.b v
   | Clash -> clashes h say claims rows parts needs rules.[j].lo rules.[j].hi y.t v
   | Guessed -> guessed h given say claims rows parts rules.[j].fact y.t v
+  | Cased -> is_case h cases say claims rows parts rules.[j].fact y.t v
 
 (* What a rule needs is so where the facts that say it are. *)
 let rec lemma needs_meant (h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (v : [int]) (w : [bool]) : unit
@@ -150,7 +219,7 @@ let needs_in (needs : [u32]) (n : usize) : bool
   do if needs.[k] >= n then ok <- false else () done;
   ok
 
-let reasoned (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (known : [bool]) (num : [pair]) (given : [guess])
+let reasoned (spec h : bool) (cases : [u32]) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (known : [bool]) (num : [pair]) (given : [guess])
     (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (reasons : [reason]) (spec v : [int]) (spec w : [bool]) : bool
 = let inside = needs_in needs (len say) in
   if inside = false || len reasons <> len rules || len say >= 0xFFFF_FFFF || len rules >= 0xFFFF_FFFF || len needs >= 0xFFFF_FFFF then false else (
@@ -160,7 +229,7 @@ let reasoned (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) 
   do
     let r = rules.[j] in
     if ok && r.lo <= r.hi && r.hi <= len needs && r.fact < len say then (
-      let good = holds_up h class l tb nt who nodes known num given say claims rows parts rules needs j reasons.[j] v in
+      let good = holds_up h cases class l tb nt who nodes known num given say claims rows parts rules needs j reasons.[j] v in
       if good then rule_kept h say claims rows parts rules needs j v w else ();
       ok <- good
     ) else ok <- false
