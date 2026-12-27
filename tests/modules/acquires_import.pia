@@ -1,0 +1,21 @@
+(* Across modules (#80): an interface says '@acquires(n)' of each function that
+   may take locks, and what runs under one in an importer may call only those
+   that take higher ones.
+// RUN: piac --emit=interface -o %t %S/Inputs/till.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Till.Tills.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// PIAI: let sell : (n : u32) -> u32 @acquires(2){{$}}
+// PIAI: let count : (n : u32) -> u32 @acquires(3){{$}}
+// PIAI: let price : (n : u32) -> u32{{$}}
+*)
+import Till.Tills
+
+let priced (n : u32) : u32 = Till.under n (let (x : u32) : u32 => Till.price x)
+let counted (n : u32) : u32 = Till.under n (let (x : u32) : u32 => Till.count x)
+let both (n : u32) : u32 = Till.sell (Till.sell n)
+
+(* CHECK-NOT: error
+// CHECK: acquires_import.pia:[[@LINE+2]]:{{[0-9]+}}: error: this runs under the lock of level 2 that 'Till.under' takes, and it calls 'Till.sell', which takes one of level 2
+*)
+let sold (n : u32) : u32 = Till.under n (let (x : u32) : u32 => Till.sell x)
+(* CHECK-NOT: error *)

@@ -7,6 +7,8 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
@@ -28,6 +30,6 @@ let own (n : u8) : u8 @suspends
   wait (part xs)
 let main () : i32 = let a = run (own 1) in let b = run (run_own 2) in a + b
 
-(* CHECK: task_own_array.pia:26:1: error: a spawned task cannot borrow an array that the function that spawns it holds itself: the array is in a frame that may move while that function waits; borrow one from the caller, or one on the heap
+(* CHECK: task_own_array.pia:28:1: error: a spawned task cannot borrow an array that the function that spawns it holds itself: the array is in a frame that may move while that function waits; borrow one from the caller, or one on the heap
 // CHECK-NOT: error:
 *)

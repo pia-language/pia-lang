@@ -4,7 +4,8 @@
    and no goal assumes what comes later, 1 when a goal is missing, not proved
    or assumes that, and 2 when the file cannot be read or is no core file. A
    fact that no rule answers for is tried with Pia.Check.Solver, from the facts
-   before it. With --require-facts the status is 1 too when a goal assumes a
+   before it. It says too how many goals ask what Pia.Check.Raised has the code
+   meet. With --require-facts the status is 1 too when a goal assumes a
    fact that is still left, and each function with one is named. With --solve it
    says how many goals Pia.Check.Solver proves again. *)
 import Pia.Mem.Alloc.Allocators
@@ -29,6 +30,8 @@ import Pia.Check.Numbers.Numbers { pair }
 import Pia.Check.Solver.Solver as Z
 import Pia.Check.Grown.Grown { growth }
 import Pia.Check.Instances.Instances as I
+import Pia.Check.Values.Values
+import Pia.Check.Raised.Raised as J
 
 (** What is asked of a file besides the check: nothing, that a rule answers
     for each fact, or that the goals are tried with the solver here. *)
@@ -68,6 +71,8 @@ says "say_rounds" " more are a loop's invariant, what its variable is after it, 
 says "say_after" " more follow from the facts before them, as the solver here proves"
 says "say_assumed" " more are what an assume in the program says, which nothing proves"
 says "say_trusted" " more are taken on the compiler's word"
+says "say_met" " goals ask what the rules here say of the code"
+says "say_unmet" " more ask for something that no rule here says yet"
 says "say_solved" " goals proved here again without Z3"
 says "say_open" " goals that this does not reach"
 says "say_own" " functions by their own goals"
@@ -556,6 +561,35 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             (if named then say_leftovers o b n words c l said wordless proved rounds follows else ());
             Ok rest))
 
+(* Says how many goals ask what the rules say that the code k has to meet, and
+   how many no rule answers for. *)
+let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) : result unit unit
+= let values = len k.said in
+  let names = len c.class in
+  let ops = len c.oname in
+  if values > 0x4000_0000 || names > 0xffff_ffff || ops > 0xffff_ffff || size_of u32 <> 4 then Err
+  else (
+    match G.map s (2 * values + 1) with
+    | Err _ -> Err
+    | Ok m1 ->
+      match G.map s (4 * (values + names + 2 * ops) + 1) with
+      | Err _ -> Err
+      | Ok m2 ->
+        let a = 4 * values in
+        let e = a + 4 * names in
+        let size : mutable [u8] = m1.[0 .. values] in
+        let long : mutable [u8] = m1.[values .. 2 * values] in
+        let by : mutable [u32] = cast m2.[0 .. a] in
+        let own : mutable [u32] = cast m2.[a .. e] in
+        let one : mutable [u32] = cast m2.[e .. e + 4 * ops] in
+        let two : mutable [u32] = cast m2.[e + 4 * ops .. e + 8 * ops] in
+        let some, left = J.count c k l size long by own one two in
+        put_number o some;
+        say_met o;
+        put_number o left;
+        say_unmet o;
+        Ok)
+
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
    rule here answers for all of it. When it is Solve, tries the goals too. *)
 let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) (mode : asked) : u8
@@ -568,6 +602,9 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
     if v.ok then (
       say_placed o;
       let strict = (match mode with | Strict -> true | _ -> false) in
+      match tell_goals s o c (R.code_of n w) l with
+      | Err -> (say_memory o; 2)
+      | Ok ->
       match tell_facts s o b n w c l at strict with
       | Err -> (say_memory o; 2)
       | Ok rest ->

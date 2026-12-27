@@ -138,6 +138,44 @@ bool Gen::usesKept(mlir::Operation *op, unsigned i, bool lent) {
   return true;
 }
 
+// Whether `call` kept only a part of a buffer, and `op`, which comes after it,
+// uses a part of that buffer through its operand `i`: then a goal at `op` says
+// that they share no element (#2100). Not where a loop brings `op` round after
+// a call of an earlier iteration, which kept another part.
+bool Gen::keptPartApart(const Kept &k, mlir::Operation *call,
+                        mlir::Operation *op, unsigned i) {
+  Value kept = mlir::UnrealizedConversionCastOp(k.at).getOperand(0);
+  Value used = op->getOperand(i);
+  // Whole, it leaves nothing to use.
+  if (!kept.getDefiningOp<SliceOp>() || !mlir::isa<SliceType>(used.getType()) ||
+      op == call || !call->getBlock()->findAncestorOpInBlock(*op))
+    return false;
+  Value a = bufferOf(kept), b = bufferOf(used);
+  if (!a || !b || !sameStorage(a, b))
+    return false;
+  for (mlir::Operation *p = call->getParentOp();
+       p && !mlir::isa<mlir::func::FuncOp>(p); p = p->getParentOp())
+    if (mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp>(p) &&
+        (lastsRound(kept, p) || lastsRound(used, p)))
+      return false;
+  Value index;
+  if (auto load = mlir::dyn_cast<LoadOp>(op))
+    index = load.getIndex();
+  else if (auto store = mlir::dyn_cast<StoreOp>(op);
+           store && used == store.getBuffer())
+    index = store.getIndex();
+  // The elements of a cast view are not its storage's.
+  if (index && castSource(b))
+    return false;
+  OpBuilder::InsertionGuard guard(b_);
+  b_.setInsertionPoint(op);
+  Location l = op->getLoc();
+  apartGoal(l, kept, used,
+            cat("this does not overlap the part that '", k.param, "' may keep"),
+            "", index);
+  return true;
+}
+
 bool Gen::checkKeptUses(const Node &body, mlir::func::FuncOp fn,
                         const sema::FuncSig &sig, Value result) {
   std::vector<Kept> kept = std::exchange(kept_, {});
@@ -195,7 +233,7 @@ bool Gen::checkKeptUses(const Node &body, mlir::func::FuncOp fn,
       ok = false;
     };
     auto test = [&](Value v, Location l, mlir::Operation *round, bool uses,
-                    bool writes) {
+                    bool writes, llvm::function_ref<bool()> apart = {}) {
       if (!ok || !holdsSlice(v.getType()))
         return;
       for (bool lent : {true, false})
@@ -205,23 +243,30 @@ bool Gen::checkKeptUses(const Node &body, mlir::func::FuncOp fn,
               std::vector<StorageKey> next;
               if (round)
                 placesNextRound(x, round, next);
-              if (!round ||
-                  (lastsRound(x, round) && meets(next, lent ? writable : mine)))
-                refuse(l, lent);
+              if (round && (!lastsRound(x, round) ||
+                            !meets(next, lent ? writable : mine)))
+                continue;
+              if (!round && apart && apart())
+                return;
+              refuse(l, lent);
             }
     };
-    fn.walk([&](mlir::Operation *op) {
+    // Gathered first: a goal adds operations.
+    std::vector<mlir::Operation *> ops;
+    fn.walk([&](mlir::Operation *op) { ops.push_back(op); });
+    for (mlir::Operation *op : ops) {
       mlir::Operation *round = nullptr;
       if (!ok || op->getNumOperands() == 0 || !follows(call, op, round))
-        return;
+        continue;
       for (auto [i, v] : llvm::enumerate(op->getOperands())) {
         if (!holdsSlice(v.getType()) && !mlir::isa<SliceType>(v.getType()))
           continue;
         bool uses = usesKept(op, i, true);
         if (uses)
-          test(v, op->getLoc(), round, true, usesKept(op, i, false));
+          test(v, op->getLoc(), round, true, usesKept(op, i, false),
+               [&, at = i] { return keptPartApart(k, call, op, at); });
       }
-    });
+    }
     // What the function returns is used by its caller, which may write what a
     // field lends it to.
     auto returned = [&](Value v) {

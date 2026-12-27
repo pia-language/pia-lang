@@ -1496,6 +1496,10 @@ class Parser {
     }
   }
 
+  // `@level(2)` where a type goes: the level of a lock, as the last argument
+  // of its type (docs/concurrency.md, "Locks").
+  bool atLevel() { return at(K::AttrOpen) && tok().text == "@level("; }
+
   NodePtr appType() {
     NodePtr head = typeAtom();
     if (head->kind == N::TypeKind) return head;
@@ -1520,7 +1524,8 @@ class Parser {
         if (!t)
           t = atom();
         args.push_back(std::move(t));
-      } else if (canStartTypeAtom(kind()) && !at(K::Type) && !atCosts()) {
+      } else if ((canStartTypeAtom(kind()) && !at(K::Type) && !atCosts()) ||
+                 atLevel()) {
         args.push_back(typeAtom());
       } else {
         break;
@@ -1535,6 +1540,14 @@ class Parser {
 
   NodePtr typeAtom() {
     SourceLoc start = loc();
+    // It names a type without values, one for each level.
+    if (atLevel()) {
+      take();
+      std::string n = at(K::Int) ? text() : "";
+      expect(K::Int, "a lock's level, as in '@level(2)'");
+      expect(K::RParen, "')' after a lock's level");
+      return makeNode(N::TypeName, start, cat("@level(", n, ")"));
+    }
     switch (kind()) {
       case K::Ident: {
         std::string name = text();

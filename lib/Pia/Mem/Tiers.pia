@@ -1,0 +1,760 @@
+(* Pia.Mem.Tiers: a type's heap of small blocks, over runs of the pool that
+   all types share (ADR 0132, sections 1 to 5, #2026).
+
+   - Two tiers, each a slab (Pia.Mem.Slab) of spans of 64 units: units of 8
+     bytes for blocks of 8 to 512 bytes, and of 512 bytes for blocks up to
+     16 KiB. A tier reserves nothing: 32 spans of tier 0, or one of tier 1,
+     lie in one run of `Pia.Mem.Spans`, taken when a block of theirs is
+     first lent, and `at` says where each run is.
+   - A run whose spans are all idle goes back to the pool, so another type
+     can have it. A tier keeps its last idle run (`spare`), so a loop that
+     takes and gives one block makes no trip to the pool.
+   - A type's books start in one page, both tiers' together: 64 spans and 22
+     spans. A tier that outgrows them moves its books, and no block, to
+     books with room for all the spans it can have, whose pages are
+     committed as they are touched (`grow`), and `trim` gives those pages
+     back once no block is live. So a program with many small types
+     touches a page of books for each, not one for each array.
+
+   What is proved of a tier: its slab is well formed and says which blocks
+   are live (`Pia.Mem.Blocks`), each run it has is lent to it by the pool
+   and no two are the same (`backed`), and every live block lies in a run
+   it has (`housed`). So two live blocks of one tier are apart, by the
+   slab's own `apart` in one run and by the pool's in two, and two types'
+   blocks are, since a run is one tier's. *)
+module Pia.Mem.Tiers : Tiers
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Mem.Spans.Spans
+import Pia.Sys.Posix.Posix
+import Pia.Sys.Pages.Pages
+
+interface Tiers = sig
+  (** Where each of a tier's runs starts, in the pool's units, plus one, or 0 where it has none. *)
+  let places = let (r : region) => type { at : borrowed(r) mutable [u32] }
+  (** One tier: its slab, whose `mem` is all of the pool's memory, of `units` units; where its runs are, of which the first `seen` are written; an idle run it keeps, plus one (`spare`); and the runs it holds. *)
+  let tier = let (r : region) => type { p : Pia.Mem.Slab.slab u8 r; map : places r; seen : usize; spare : usize; units : usize; runs : Pia.Mem.Spans.runs } @linear @sealed
+  (** What `ok` says: the sizes of a tier's parts are in step; run g is lent to the tier by the pool, runs g and h are two of the pool's, and so for every run it has; and every live block is in a run it has, and not in the spare one. *)
+  let spec shaped : (r : region) -> (t : tier r) -> (k : u32) -> bool
+  let spec placed : (r : region) -> (t : tier r) -> (k : u32) -> (g : usize) -> bool
+  let spec differ : (r : region) -> (t : tier r) -> (k : u32) -> (g : usize) -> (h : usize) -> bool
+  let spec backed : (r : region) -> (t : tier r) -> (k : u32) -> bool
+  let spec housed : (r : region) -> (t : tier r) -> (k : u32) -> bool
+  (** Tier k is well formed: k is 0 for blocks up to 512 bytes and 1 for blocks up to 16 KiB. *)
+  let spec ok : (r : region) -> (t : tier r) -> (k : u32) -> bool
+  (** The bytes a unit of tier k has. *)
+  let spec wide : (k : u32) -> usize
+  (** Which of its runs span s of tier k is in, and the units before block i in that run. *)
+  let spec run_of : (s : usize) -> (k : u32) -> usize
+  let spec inner : (i : u64) -> (k : u32) -> usize
+  (** Where block i of tier k starts in the pool's memory, and how many bytes it has. *)
+  let spec start : (r : region) -> (t : tier r) -> (k : u32) -> (i : u64) -> usize
+  let spec bytes : (k : u32) -> (i : u64) -> usize
+  (** Two live blocks of a tier share no byte. *)
+  let lemma apart : (r : region) -> (t : tier r) -> (k : u32) -> (a : u64) -> (b : u64) -> unit
+    requires ok t k && Pia.Mem.Blocks.Blocks.live t.p.heap a && Pia.Mem.Blocks.Blocks.live t.p.heap b && a <> b
+    ensures start t k a + bytes k a <= start t k b || start t k b + bytes k b <= start t k a
+  (** A block of at least n units, numbered below 2^32 and owned by o, or OutOfMemory with no block taken. *)
+  let take : (r : region) -> (t : inout mutable tier r) -> (k : int{0..1}) -> (n : int{1..64}) -> (o : int) -> result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+    requires ok t k
+    ensures ok t k && t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used <= old t.p.used + 1
+    ensures (match result with
+             | Ok b -> b.i < 4294967296 && b.owner = o && len b.slot >= n * wide k
+                       && Pia.Mem.Blocks.Blocks.live (old t.p.heap) b.i = false && t.p.heap = Pia.Mem.Blocks.Blocks.take (old t.p.heap) b.i
+             | Err _ -> t.p.heap = old t.p.heap)
+    costs calls <= 21
+    costs iterations <= 0
+  (** Takes block b.i & 4294967295 back. *)
+  let give : (r : region) -> (@keeps t : inout mutable tier r) -> (k : int{0..1}) -> (b : moved Pia.Mem.Pool.lease u8 r) -> unit
+    requires ok t k && Pia.Mem.Blocks.Blocks.live t.p.heap (b.i & 4294967295)
+    ensures ok t k
+    ensures t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used = old t.p.used && t.p.heap = Pia.Mem.Blocks.Blocks.give (old t.p.heap) (b.i & 4294967295)
+    costs calls <= 6
+    costs iterations <= 0
+  (** Gives the idle run the tier keeps, if it has one, back to the pool, and the books of a tier that then lends nothing back to the system. *)
+  let trim : (r : region) -> (@keeps t : inout mutable tier r) -> (k : int{0..1}) -> unit
+    requires ok t k
+    ensures ok t k && t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used <= old t.p.used && t.p.heap = old t.p.heap
+    costs calls <= 9
+    costs iterations <= 0
+  (** The runs n spans of tier k lie in. *)
+  let spec runs_in : (k : u32) -> (n : usize) -> usize
+  (** Books for n spans of tier k: a number of spans whose runs come in pairs, so that all of the books lie packed. *)
+  let spec whole : (k : u32) -> (n : usize) -> bool
+  let spec books : (k : u32) -> (n : usize) -> usize
+  (** An empty tier k with books of n spans in b, over the memory m of the pool the handle h is on, or OutOfMemory when b is not aligned for u64s or the pool is smaller than n spans. *)
+  let make : (r : region) -> (m : moved mutable Pia.Mem.Slab.area r) -> (b : moved mutable Pia.Mem.Slab.area r) -> (h : moved Pia.Mem.Spans.runs) -> (k : int{0..1}) -> (n : usize) -> result (tier r) Pia.Mem.Alloc.oom
+    requires whole k n && len m.bytes <= 549755813888 && len b.bytes = books k n
+    ensures (match result with | Ok t -> ok t k && t.p.n = n && t.p.used = 0 && t.p.heap = Pia.Mem.Blocks.Blocks.none && len t.p.mem = len m.bytes | Err _ -> true)
+  (** Books no tier uses yet, for `grow`. *)
+  let shelf = let (r : region) => type { e : Pia.Mem.Slab.shelf r; map : places r } @linear @sealed
+  let spec holds : (r : region) -> (e : shelf r) -> (k : u32) -> (n : usize) -> bool
+  (** The books of n spans of tier k, in b, or OutOfMemory when b is not aligned for u64s. *)
+  let lay : (r : region) -> (b : moved mutable Pia.Mem.Slab.area r) -> (k : int{0..1}) -> (n : usize) -> result (shelf r) Pia.Mem.Alloc.oom
+    requires whole k n && len b.bytes = books k n
+    ensures (match result with | Ok e -> holds e k n | Err _ -> true)
+  (** Books a tier may grow into, until it has. *)
+  let growth = let (r : region) => type | Later of shelf r | Grown
+  (** next is Grown, or books of n spans that tier k can grow into: no fewer than it has, and no more than the pool has room for. *)
+  let spec fits : (r : region) -> (t : tier r) -> (k : u32) -> (next : growth r) -> (n : usize) -> bool
+  (** The tier with room for n spans, when it has not grown: its books move to those next holds, and no block does. *)
+  let grow : (r : region) -> (t : inout mutable tier r) -> (k : int{0..1}) -> (next : inout mutable growth r) -> (n : usize) -> unit
+    requires ok t k && fits t k next n
+    ensures ok t k && fits t k next n && t.p.used = old t.p.used && t.p.heap = old t.p.heap && len t.p.mem = old (len t.p.mem)
+    costs calls <= 6
+    costs iterations <= 0
+end
+
+let places = let (r : region) => type { at : borrowed(r) mutable [u32] }
+
+let tier = let (r : region) => type { p : Pia.Mem.Slab.slab u8 r; map : places r; seen : usize; spare : usize; units : usize; runs : Pia.Mem.Spans.runs } @linear @sealed
+
+let spec wide (k : u32) : usize = if k = 0 then 8 else 512
+
+(* Which of a tier's runs span s lies in: 32 spans to a run, or one. *)
+let spec run_of (s : usize) (k : u32) : usize = if k = 0 then s >> 5 else s
+
+(* The units before block i in its run. *)
+let spec inner (i : u64) (k : u32) : usize = Pia.Mem.Slab.base i & (if k = 0 then 2047 else 63)
+
+let spec shaped (r : region) (t : tier r) (k : u32) : bool =
+  Pia.Mem.Slab.ok t.p && k < 2 && len t.map.at <= 8388608 && t.seen <= len t.map.at
+  && (if len t.map.at <= 8388608 then t.p.n <= (if k = 0 then len t.map.at * 32 else len t.map.at) else false)
+  && len t.map.at <= runs_in k t.p.n
+  && (if t.seen <= 8388608 then t.p.used <= (if k = 0 then t.seen * 32 else t.seen) else false)
+  && t.units <= 33554432 && (if t.units <= 33554432 then t.units * 16384 <= len t.p.mem else false)
+  && t.spare <= t.seen
+
+(* Run g is the pool's, at units at - 1 on, and lent to this tier. *)
+let spec placed (r : region) (t : tier r) (k : u32) (g : usize) : bool =
+  g < t.seen && t.seen <= len t.map.at && t.map.at.[g] > 0 && t.map.at.[g] <= 33554432
+  && t.map.at.[g] - 1 + (if k = 0 then 1 else 2) <= t.units && (k = 0 || ((t.map.at.[g] - 1) & 1) = 0)
+  && Pia.Mem.Blocks.Blocks.live t.runs.heap (Pia.Mem.Spans.num (t.map.at.[g] - 1) k)
+
+(* Runs g and h of the tier are two of the pool's. *)
+let spec differ (r : region) (t : tier r) (k : u32) (g : usize) (h : usize) : bool =
+  g < len t.map.at && h < len t.map.at
+  && (g = h || t.map.at.[g] = 0 || t.map.at.[h] = 0
+      || Pia.Mem.Spans.num (t.map.at.[g] - 1) k <> Pia.Mem.Spans.num (t.map.at.[h] - 1) k)
+
+(* Every run the tier has is lent to it by the pool, and is there once. *)
+let spec backed (r : region) (t : tier r) (k : u32) : bool @opaque =
+  t.seen <= len t.map.at
+  && (forall (g in 0 .. t.seen). t.map.at.[g] = 0 || placed t k g)
+  && (forall (g in 0 .. t.seen) (h in 0 .. t.seen). differ t k g h)
+
+(* Every live block lies in a run the tier has, and none in the spare one. *)
+let spec housed (r : region) (t : tier r) (k : u32) : bool @opaque =
+  t.seen <= len t.map.at
+  && (forall (x : u64). Pia.Mem.Blocks.Blocks.live t.p.heap x ==>
+        (run_of (x >> 9) k < t.seen && t.map.at.[run_of (x >> 9) k] > 0 && run_of (x >> 9) k + 1 <> t.spare))
+
+let spec ok (r : region) (t : tier r) (k : u32) : bool = shaped t k && backed t k && housed t k
+
+let spec start (r : region) (t : tier r) (k : u32) (i : u64) : usize =
+  let g = run_of (i >> 9) k in
+  if g < len t.map.at && t.map.at.[g] > 0 then (t.map.at.[g] - 1) * 16384 + inner i k * wide k else 0
+
+let spec bytes (k : u32) (i : u64) : usize = Pia.Mem.Slab.size i * wide k
+
+(* Block i lies within its run, which has 2^k units of 16 KiB. *)
+let lemma in_run (i : u64) (k : u32) : unit
+  requires k < 2 && (i & 7) < 7 && ((i >> 3) & 63) < (64 >> (i & 7)) && i < 4294967296
+  ensures inner i k * wide k + bytes k i <= (if k = 0 then 16384 else 32768)
+  ensures Pia.Mem.Slab.base i = (if k = 0 then run_of (i >> 9) k * 2048 else run_of (i >> 9) k * 64) + inner i k
+= Pia.Mem.Slab.based i
+
+(* Run g has units of its own: placed, from backed. *)
+let lemma has_run (r : region) (t : tier r) (k : u32) (g : usize) : unit
+  requires backed t k && g < t.seen && t.seen <= len t.map.at && t.map.at.[g] > 0
+  ensures placed t k g
+  with backed
+= ()
+
+(* A live block's run. *)
+let lemma in_house (r : region) (t : tier r) (k : u32) (x : u64) : unit
+  requires housed t k && Pia.Mem.Blocks.Blocks.live t.p.heap x
+  ensures run_of (x >> 9) k < t.seen && t.seen <= len t.map.at && t.map.at.[run_of (x >> 9) k] > 0 && run_of (x >> 9) k + 1 <> t.spare
+  with housed
+= ()
+
+(* backed, from what it says. *)
+let lemma backed_mk (r : region) (t : tier r) (k : u32) : unit
+  requires t.seen <= len t.map.at
+  requires forall (g in 0 .. t.seen). t.map.at.[g] = 0 || placed t k g
+  requires forall (g in 0 .. t.seen) (h in 0 .. t.seen). differ t k g h
+  ensures backed t k
+  with backed
+= ()
+
+(* Run g went back to the pool. *)
+let lemma backed_off (r : region) (t : tier r) (q : tier r) (k : u32) (g : usize) : unit
+  requires backed q k && k < 2 && g < q.seen && t.seen = q.seen && len t.map.at = len q.map.at && q.seen <= len q.map.at && t.units = q.units
+  requires t.map.at.[g] = 0 && q.map.at.[g] > 0
+  requires forall (h in 0 .. q.seen). h = g || t.map.at.[h] = q.map.at.[h]
+  requires t.runs.heap = Pia.Mem.Blocks.Blocks.give q.runs.heap (Pia.Mem.Spans.num (q.map.at.[g] - 1) k)
+  ensures backed t k
+  with backed
+= ()
+
+(* The runs did not change. *)
+let lemma backed_kept (r : region) (t : tier r) (q : tier r) (k : u32) : unit
+  requires backed q k && t.seen = q.seen && len t.map.at = len q.map.at && t.units = q.units && t.runs.heap = q.runs.heap
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h]
+  ensures backed t k
+  with backed
+= ()
+
+(* The tier took block i, whose run it has and is not spare. *)
+let lemma housed_took (r : region) (t : tier r) (q : tier r) (k : u32) (i : u64) : unit
+  requires housed q k && t.p.heap = Pia.Mem.Blocks.Blocks.take q.p.heap i && len t.map.at = len q.map.at && q.seen <= t.seen && t.seen <= len t.map.at
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h] || (q.map.at.[h] = 0 && t.map.at.[h] > 0)
+  requires run_of (i >> 9) k < t.seen && t.map.at.[run_of (i >> 9) k] > 0
+  requires t.spare = (if q.spare = run_of (i >> 9) k + 1 then 0 else q.spare)
+  ensures housed t k
+  with housed
+= ()
+
+(* No block more is live. *)
+let lemma housed_kept (r : region) (t : tier r) (q : tier r) (k : u32) : unit
+  requires housed q k && len t.map.at = len q.map.at && q.seen <= t.seen && t.seen <= len t.map.at && (t.spare = q.spare || t.spare = 0)
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h]
+  requires forall (x : u64). Pia.Mem.Blocks.Blocks.live t.p.heap x ==> Pia.Mem.Blocks.Blocks.live q.p.heap x
+  ensures housed t k
+  with housed
+= ()
+
+(* The spare run is run g, where no block is live now; the run that was
+   spare before is given back, or there was none. *)
+let lemma housed_spare (r : region) (t : tier r) (q : tier r) (k : u32) (g : usize) : unit
+  requires housed q k && len t.map.at = len q.map.at && q.seen = t.seen && t.spare = g + 1 && g < t.seen
+  requires forall (x : u64). Pia.Mem.Blocks.Blocks.live t.p.heap x ==> Pia.Mem.Blocks.Blocks.live q.p.heap x
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h] || h + 1 = q.spare
+  requires forall (x : u64). Pia.Mem.Blocks.Blocks.live t.p.heap x ==> run_of (x >> 9) k <> g
+  ensures housed t k
+  with housed
+= ()
+
+(* Two runs of the pool, by their first units, have no unit in common. *)
+let lemma runs_apart (x : u64) (y : u64) (k : u32) : unit
+  requires k < 2 && x < 33554432 && y < 33554432 && (k = 0 || ((x & 1) = 0 && (y & 1) = 0))
+  requires Pia.Mem.Spans.num x k <> Pia.Mem.Spans.num y k
+  ensures x + (if k = 0 then 1 else 2) <= y || y + (if k = 0 then 1 else 2) <= x
+  with Pia.Mem.Spans.num
+= ()
+
+(* From here to apart, sums of bytes: x units of the pool, then i units of
+   the tier, then z. *)
+let spec far (x : u64) (i : usize) (k : u32) : usize @opaque =
+  if x < 33554432 && i < 2048 then (if k = 0 then x * 16384 + i * 8 else x * 16384 + i * 512) else 0
+
+let lemma far_near (x : u64) (h : usize) (a : usize) (b : usize) (ia : usize) (ib : usize) (za : int{1..128}) (zb : int{1..128}) (k : u32) : unit
+  requires x < 33554432 && k < 2 && ia < 2048 && ib < 2048 && h <= 34359738368 && a = h + ia && b = h + ib
+  requires a + za <= b || b + zb <= a
+  ensures far x ia k + za * wide k <= far x ib k || far x ib k + zb * wide k <= far x ia k
+  with far
+= ()
+
+let lemma far_out (x : u64) (y : u64) (ia : usize) (ib : usize) (za : int{1..128}) (zb : int{1..128}) (k : u32) : unit
+  requires x < 33554432 && y < 33554432 && k < 2 && ia < 2048 && ib < 2048
+  requires ia * wide k + za * wide k <= (if k = 0 then 16384 else 32768) && ib * wide k + zb * wide k <= (if k = 0 then 16384 else 32768)
+  requires x + (if k = 0 then 1 else 2) <= y || y + (if k = 0 then 1 else 2) <= x
+  ensures far x ia k + za * wide k <= far y ib k || far y ib k + zb * wide k <= far x ia k
+  with far
+= ()
+
+let lemma start_far (r : region) (t : tier r) (k : u32) (i : u64) : unit
+  requires placed t k (run_of (i >> 9) k)
+  ensures start t k i = far (t.map.at.[run_of (i >> 9) k] - 1) (inner i k) k && inner i k < 2048
+  with far
+= ()
+
+(* Blocks a and b of runs g and h, of the one or of two. *)
+let lemma apart_in (r : region) (t : tier r) (k : u32) (g : usize) (a : u64) (b : u64) : unit
+  requires k < 2 && g <= 8388608 && run_of (a >> 9) k = g && run_of (b >> 9) k = g && placed t k g
+  requires Pia.Mem.Slab.base a = (if k = 0 then g * 2048 else g * 64) + inner a k && Pia.Mem.Slab.base b = (if k = 0 then g * 2048 else g * 64) + inner b k
+  requires Pia.Mem.Slab.base a + Pia.Mem.Slab.size a <= Pia.Mem.Slab.base b || Pia.Mem.Slab.base b + Pia.Mem.Slab.size b <= Pia.Mem.Slab.base a
+  ensures start t k a + bytes k a <= start t k b || start t k b + bytes k b <= start t k a
+= start_far t k a;
+  start_far t k b;
+  far_near (t.map.at.[g] - 1) (if k = 0 then g * 2048 else g * 64) (Pia.Mem.Slab.base a) (Pia.Mem.Slab.base b) (inner a k) (inner b k) (Pia.Mem.Slab.size a) (Pia.Mem.Slab.size b) k
+
+let lemma apart_out (r : region) (t : tier r) (k : u32) (g : usize) (h : usize) (a : u64) (b : u64) : unit
+  requires k < 2 && run_of (a >> 9) k = g && run_of (b >> 9) k = h && placed t k g && placed t k h && g <> h && differ t k g h
+  requires inner a k * wide k + bytes k a <= (if k = 0 then 16384 else 32768) && inner b k * wide k + bytes k b <= (if k = 0 then 16384 else 32768)
+  ensures start t k a + bytes k a <= start t k b || start t k b + bytes k b <= start t k a
+= start_far t k a;
+  start_far t k b;
+  runs_apart (t.map.at.[g] - 1) (t.map.at.[h] - 1) k;
+  far_out (t.map.at.[g] - 1) (t.map.at.[h] - 1) (inner a k) (inner b k) (Pia.Mem.Slab.size a) (Pia.Mem.Slab.size b) k
+
+let lemma apart (r : region) (t : tier r) (k : u32) (a : u64) (b : u64) : unit
+= Pia.Mem.Slab.apart t.p a b;
+  runs_of t k a;
+  runs_of t k b;
+  if run_of (a >> 9) k = run_of (b >> 9) k then apart_in t k (run_of (a >> 9) k) a b
+  else
+    (two t k (run_of (a >> 9) k) (run_of (b >> 9) k);
+     apart_out t k (run_of (a >> 9) k) (run_of (b >> 9) k) a b)
+
+(* Where a live block is: in its run, which is placed. *)
+let lemma runs_of (r : region) (t : tier r) (k : u32) (i : u64) : unit
+  requires ok t k && Pia.Mem.Blocks.Blocks.live t.p.heap i
+  ensures placed t k (run_of (i >> 9) k) && inner i k * wide k + bytes k i <= (if k = 0 then 16384 else 32768)
+  ensures Pia.Mem.Slab.base i = (if k = 0 then run_of (i >> 9) k * 2048 else run_of (i >> 9) k * 64) + inner i k && run_of (i >> 9) k <= 8388608
+= in_house t k i;
+  has_run t k (run_of (i >> 9) k);
+  Pia.Mem.Slab.low t.p i;
+  Pia.Mem.Slab.parts t.p i;
+  in_run i k
+
+let lemma two (r : region) (t : tier r) (k : u32) (g : usize) (h : usize) : unit
+  requires backed t k && g < t.seen && h < t.seen && t.seen <= len t.map.at
+  ensures differ t k g h
+  with backed
+= ()
+
+(* Makes room for a block of class c in tier k: a span with one free, in a
+   run the tier has. False, and no block changed, when the slab has no span
+   left or the pool no run. *)
+let room (r : region) (@keeps t : inout mutable tier r) (k : int{0..1}) (c : int{0..6}) : bool
+  requires ok t k
+  ensures ok t k && t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used <= old t.p.used + 1 && t.p.heap = old t.p.heap
+  ensures result ==> t.p.tops.[c] > 0 && t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] < t.p.used
+  ensures result ==> run_of t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] k < t.seen && t.map.at.[run_of t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] k] > 0
+  costs calls <= 16
+  costs iterations <= 0
+= Pia.Mem.Slab.grow t.p c;
+  Pia.Mem.Slab.kept t.p (old t.p);
+  let n : usize = t.seen in
+  (* The span grow began may be the first of a run. *)
+  let first = t.p.used > (if k = 0 then n * 32 else n) in
+  (if first then t.map.at.[n] <- 0 else ());
+  t.seen <- (if first then n + 1 else n);
+  let top = t.p.tops.[c] in
+  let s : usize = if top = 0 then 0 else t.p.lst.[(top - 1) * 8 + c] in
+  let g : usize = if k = 0 then s >> 5 else s in
+  (if top > 0 then Pia.Mem.Slab.at_top t.p c else ());
+  let none = top > 0 && t.map.at.[g] = 0 in
+  let got = if none then found t.map t.runs k g t.units else top > 0 in
+  (if none && got then runs_more t (old t) k g else runs_none t (old t) k);
+  got
+
+(* The tier has run g, which it had not; the runs beyond those it knew are
+   not there. *)
+let lemma runs_more (r : region) (t : tier r) (q : tier r) (k : u32) (g : usize) : unit
+  requires backed q k && housed q k && k < 2 && len t.map.at = len q.map.at && t.units = q.units && t.spare = q.spare && t.p.heap = q.p.heap
+  requires g < t.seen && t.seen <= len t.map.at && (t.seen = q.seen || t.seen = q.seen + 1) && (g = q.seen || q.map.at.[g] = 0)
+  requires forall (h in 0 .. q.seen). h = g || t.map.at.[h] = q.map.at.[h]
+  requires g = q.seen || t.seen = q.seen || t.map.at.[q.seen] = 0
+  requires t.map.at.[g] > 0 && t.map.at.[g] <= 33554432 && (k = 0 || ((t.map.at.[g] - 1) & 1) = 0) && t.map.at.[g] - 1 + (if k = 0 then 1 else 2) <= t.units
+  requires Pia.Mem.Blocks.Blocks.live q.runs.heap (Pia.Mem.Spans.num (t.map.at.[g] - 1) k) = false
+  requires t.runs.heap = Pia.Mem.Blocks.Blocks.take q.runs.heap (Pia.Mem.Spans.num (t.map.at.[g] - 1) k)
+  ensures backed t k && housed t k
+= for h in 0 .. t.seen
+    invariant forall (e in 0 .. h). t.map.at.[e] = 0 || placed t k e
+  do more_place t q k g h done;
+  for d in 0 .. t.seen
+    invariant forall (e in 0 .. d) (f in 0 .. t.seen). differ t k e f
+  do
+    for f in 0 .. t.seen
+      invariant forall (e in 0 .. d) (c in 0 .. t.seen). differ t k e c
+      invariant forall (c in 0 .. f). differ t k d c
+    do more_differ t q k g d f done
+  done;
+  backed_mk t k;
+  housed_more t q k
+
+let lemma more_place (r : region) (t : tier r) (q : tier r) (k : u32) (g : usize) (h : usize) : unit
+  requires backed q k && k < 2 && len t.map.at = len q.map.at && t.units = q.units
+  requires g < t.seen && h < t.seen && t.seen <= len t.map.at && t.seen <= q.seen + 1
+  requires h = g || (if h < q.seen then t.map.at.[h] = q.map.at.[h] else t.map.at.[h] = 0)
+  requires t.map.at.[g] > 0 && t.map.at.[g] <= 33554432 && (k = 0 || ((t.map.at.[g] - 1) & 1) = 0) && t.map.at.[g] - 1 + (if k = 0 then 1 else 2) <= t.units
+  requires t.runs.heap = Pia.Mem.Blocks.Blocks.take q.runs.heap (Pia.Mem.Spans.num (t.map.at.[g] - 1) k)
+  ensures t.map.at.[h] = 0 || placed t k h
+  with backed
+= ()
+
+let lemma more_differ (r : region) (t : tier r) (q : tier r) (k : u32) (g : usize) (d : usize) (f : usize) : unit
+  requires backed q k && k < 2 && len t.map.at = len q.map.at && d < t.seen && f < t.seen && g < t.seen && t.seen <= len t.map.at
+  requires d = g || (if d < q.seen then t.map.at.[d] = q.map.at.[d] else t.map.at.[d] = 0)
+  requires f = g || (if f < q.seen then t.map.at.[f] = q.map.at.[f] else t.map.at.[f] = 0)
+  requires Pia.Mem.Blocks.Blocks.live q.runs.heap (Pia.Mem.Spans.num (t.map.at.[g] - 1) k) = false
+  ensures differ t k d f
+  with backed
+= ()
+
+(* The tier may have written that a run beyond those it knew is not there. *)
+let lemma runs_none (r : region) (t : tier r) (q : tier r) (k : u32) : unit
+  requires backed q k && housed q k && len t.map.at = len q.map.at && t.units = q.units && t.runs.heap = q.runs.heap && t.spare = q.spare && t.p.heap = q.p.heap
+  requires t.seen <= len t.map.at && (t.seen = q.seen || (t.seen = q.seen + 1 && t.map.at.[q.seen] = 0))
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h]
+  ensures backed t k && housed t k
+= for g in 0 .. t.seen
+    invariant forall (e in 0 .. g). t.map.at.[e] = 0 || placed t k e
+  do (if g < q.seen then same_place t q k g else ()) done;
+  for d in 0 .. t.seen
+    invariant forall (e in 0 .. d) (f in 0 .. t.seen). differ t k e f
+  do
+    for f in 0 .. t.seen
+      invariant forall (e in 0 .. d) (c in 0 .. t.seen). differ t k e c
+      invariant forall (c in 0 .. f). differ t k d c
+    do same_differ t q k d f done
+  done;
+  backed_mk t k;
+  housed_kept t q k
+
+let lemma same_differ (r : region) (t : tier r) (q : tier r) (k : u32) (d : usize) (f : usize) : unit
+  requires backed q k && d < t.seen && f < t.seen && q.seen <= t.seen && t.seen <= len t.map.at && len t.map.at = len q.map.at
+  requires (if d < q.seen then t.map.at.[d] = q.map.at.[d] else t.map.at.[d] = 0) && (if f < q.seen then t.map.at.[f] = q.map.at.[f] else t.map.at.[f] = 0)
+  ensures differ t k d f
+  with backed
+= ()
+
+let lemma same_place (r : region) (t : tier r) (q : tier r) (k : u32) (g : usize) : unit
+  requires backed q k && g < q.seen && q.seen <= t.seen && t.seen <= len t.map.at && len t.map.at = len q.map.at && t.units = q.units && t.runs.heap = q.runs.heap
+  requires t.map.at.[g] = q.map.at.[g]
+  ensures t.map.at.[g] = 0 || placed t k g
+  with backed
+= ()
+
+let lemma same_run (x : u64) (y : u64) (k : u32) : unit
+  requires x = y
+  ensures Pia.Mem.Spans.num x k = Pia.Mem.Spans.num y k && (x & 1) = (y & 1)
+= ()
+
+(* A run of the pool, of class k and below unit `units`, for run g, which
+   has none. It is given the places and the runs alone, so its caller keeps
+   what it knows of the slab. *)
+let found (r : region) (@keeps m : inout mutable places r) (h : inout mutable Pia.Mem.Spans.runs) (k : int{0..1}) (g : usize) (units : usize) : bool
+  requires g < len m.at && m.at.[g] = 0 && units <= 33554432
+  ensures len m.at = old (len m.at) && (forall (e in 0 .. len m.at). e = g || m.at.[e] = old m.at.[e])
+  ensures result ==> m.at.[g] > 0 && m.at.[g] <= 33554432 && (k = 0 || ((m.at.[g] - 1) & 1) = 0) && m.at.[g] - 1 + (if k = 0 then 1 else 2) <= units
+  ensures result ==> Pia.Mem.Blocks.Blocks.live (old h.heap) (Pia.Mem.Spans.num (m.at.[g] - 1) k) = false && h.heap = Pia.Mem.Blocks.Blocks.take (old h.heap) (Pia.Mem.Spans.num (m.at.[g] - 1) k)
+  ensures result = false ==> m.at.[g] = 0 && h.heap = old h.heap
+  costs calls <= 11
+  costs iterations <= 0
+= match Pia.Mem.Spans.take h k units with
+  | Err _ -> false
+  | Ok x ->
+    m.at.[g] <- x + 1;
+    same_run x (m.at.[g] - 1) k;
+    true
+
+(* The tier has a run more, and lends no block more. *)
+let lemma housed_more (r : region) (t : tier r) (q : tier r) (k : u32) : unit
+  requires housed q k && len t.map.at = len q.map.at && q.seen <= t.seen && t.seen <= len t.map.at && t.spare = q.spare && t.p.heap = q.p.heap
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h] || (q.map.at.[h] = 0 && t.map.at.[h] > 0)
+  ensures housed t k
+  with housed
+= ()
+
+(* Block i of tier k, at unit x of the pool, ends within the pool's memory. *)
+let lemma in_pool (x : u64) (i : usize) (z : int{1..128}) (k : u32) (units : usize) (n : usize) : unit
+  requires k < 2 && units <= 33554432 && units * 16384 <= n && x + (if k = 0 then 1 else 2) <= units
+  requires i * wide k + z * wide k <= (if k = 0 then 16384 else 32768) && i < 2048
+  ensures x * 16384 + i * wide k + z * wide k <= n
+= ()
+
+(* A block from the span at the top of class c's list, whose run is there. *)
+let cut (r : region) (t : inout mutable tier r) (k : int{0..1}) (c : int{0..6}) (o : int) : Pia.Mem.Pool.lease u8 r
+  requires ok t k && t.p.tops.[c] > 0 && t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] < t.p.used
+  requires run_of t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] k < t.seen && t.map.at.[run_of t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] k] > 0
+  ensures ok t k && t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used = old t.p.used
+  ensures result.i < 4294967296 && result.owner = o && (result.i & 7) = c && len result.slot = Pia.Mem.Slab.size result.i * wide k
+  ensures Pia.Mem.Blocks.Blocks.live (old t.p.heap) result.i = false && t.p.heap = Pia.Mem.Blocks.Blocks.take (old t.p.heap) result.i
+  costs calls <= 2
+  costs iterations <= 0
+= let i = Pia.Mem.Slab.pick t.p c in
+  Pia.Mem.Slab.took t.p (old t.p) i;
+  let s : usize = i >> 9 in
+  let g : usize = if k = 0 then s >> 5 else s in
+  (if t.spare = g + 1 then t.spare <- 0 else ());
+  backed_kept t (old t) k;
+  housed_took t (old t) k i;
+  runs_of t k i;
+  Pia.Mem.Slab.based i;
+  let z : int{1..128} = 1 << (i & 7) in
+  let j : usize = s * 64 + ((i >> 3) & 63) * z in
+  let d : usize = if k = 0 then j & 2047 else j & 63 in
+  let w : int{8..512} = if k = 0 then 8 else 512 in
+  let x : u64 = t.map.at.[g] - 1 in
+  in_pool x d z k t.units (len t.p.mem);
+  let from : usize = x * 16384 + d * w in
+  let b : mutable Pia.Mem.Pool.lease u8 = { slot = t.p.mem.[from .. from + z * w]; i = i; owner = o } in
+  b
+
+let take (r : region) (t : inout mutable tier r) (k : int{0..1}) (n : int{1..64}) (o : int) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+= let c = Pia.Mem.Slab.class_of n in
+  if room t k c then Ok (cut t k c o) else Err Pia.Mem.Alloc.OutOfMemory
+
+(* `p |~ g`: spans 32 g to 32 g + 31 of the slab p are idle or not used
+   yet. An operator, so that it is written out where it is used: a give
+   runs no loop, and has no call to spare for this in the bound
+   `Pia.Mem.Pool.Freeing` puts on it. *)
+let meta operator ( |~ ) : prec 4 left = let (p) (g) =>
+  fold (let (a) (k) => `( $a && ($g * 32 + $k >= $p.used || $p.cls.[$g * 32 + $k] >= 7) ))
+       `( ($g * 32 >= $p.used || $p.cls.[$g * 32] >= 7) ) (map (let (j) => j + 1) (range 31))
+
+(* The same for the eight spans from a, so that a goal about one span looks
+   for it among four eights and then eight spans, not 32 at once. *)
+let spec idle_eight (r : region) (p : Pia.Mem.Slab.slab u8 r) (a : usize) : bool @opaque =
+  if a <= 268435456 && len p.cls >= p.used then
+    (a >= p.used || p.cls.[a] >= 7) && (a + 1 >= p.used || p.cls.[a + 1] >= 7)
+    && (a + 2 >= p.used || p.cls.[a + 2] >= 7) && (a + 3 >= p.used || p.cls.[a + 3] >= 7)
+    && (a + 4 >= p.used || p.cls.[a + 4] >= 7) && (a + 5 >= p.used || p.cls.[a + 5] >= 7)
+    && (a + 6 >= p.used || p.cls.[a + 6] >= 7) && (a + 7 >= p.used || p.cls.[a + 7] >= 7)
+  else false
+
+let lemma eights (r : region) (p : Pia.Mem.Slab.slab u8 r) (g : usize) : unit
+  requires g <= 8388600 && len p.cls >= p.used && (p |~ g)
+  ensures idle_eight p (g * 32) && idle_eight p (g * 32 + 8) && idle_eight p (g * 32 + 16) && idle_eight p (g * 32 + 24)
+  with idle_eight
+= ()
+
+let lemma eight_at (r : region) (p : Pia.Mem.Slab.slab u8 r) (a : usize) (y : usize) : unit
+  requires len p.cls >= p.used && idle_eight p a && a <= y && y < a + 8
+  ensures y < p.used ==> p.cls.[y] >= 7
+  with idle_eight
+= if y = a then assert (y < p.used ==> p.cls.[y] >= 7)
+  else if y = a + 1 then assert (y < p.used ==> p.cls.[y] >= 7)
+  else if y = a + 2 then assert (y < p.used ==> p.cls.[y] >= 7)
+  else if y = a + 3 then assert (y < p.used ==> p.cls.[y] >= 7)
+  else if y = a + 4 then assert (y < p.used ==> p.cls.[y] >= 7)
+  else if y = a + 5 then assert (y < p.used ==> p.cls.[y] >= 7)
+  else if y = a + 6 then assert (y < p.used ==> p.cls.[y] >= 7)
+  else (assert (y = a + 7); assert (y < p.used ==> p.cls.[y] >= 7))
+
+(* No block lies in run g of tier 0, whose spans are all idle. *)
+let lemma run_free (r : region) (p : Pia.Mem.Slab.slab u8 r) (g : usize) : unit
+  requires Pia.Mem.Slab.ok p && g <= 8388600 && (p |~ g)
+  ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x ==> run_of (x >> 9) 0 <> g
+= eights p g;
+  for y in g * 32 .. g * 32 + 32
+    invariant forall (e in g * 32 .. y). e < p.used ==> p.cls.[e] >= 7
+  do
+    if y < g * 32 + 8 then eight_at p (g * 32) y
+    else if y < g * 32 + 16 then eight_at p (g * 32 + 8) y
+    else if y < g * 32 + 24 then eight_at p (g * 32 + 16) y
+    else eight_at p (g * 32 + 24) y
+  done;
+  Pia.Mem.Slab.idle_free p (g * 32) (g * 32 + 32)
+
+(* The same for span g of tier 1, a run of its own. *)
+let lemma span_free (r : region) (p : Pia.Mem.Slab.slab u8 r) (g : usize) : unit
+  requires Pia.Mem.Slab.ok p && g < p.n && p.cls.[g] >= 7
+  ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x ==> run_of (x >> 9) 1 <> g
+= Pia.Mem.Slab.idle_free p g (g + 1)
+
+(* The sizes stay in step while none of them moves. *)
+let lemma shaped_kept (r : region) (t : tier r) (q : tier r) (k : u32) : unit
+  requires shaped q k && Pia.Mem.Slab.ok t.p && t.p.n = q.p.n && t.p.used = q.p.used && len t.p.mem = len q.p.mem
+  requires len t.map.at = len q.map.at && t.seen = q.seen && t.units = q.units && t.spare <= t.seen
+  ensures shaped t k
+= ()
+
+(* ok t k as one fact, so that give's cases meet in one: each case proves
+   it of the tier it leaves, and the solver never opens ok for all of them
+   at once. *)
+let spec sound (r : region) (t : tier r) (k : u32) (h : Pia.Mem.Blocks.Blocks.heap) (n : usize) (u : usize) (m : usize) : bool @opaque =
+  ok t k && t.p.heap = h && t.p.n = n && t.p.used = u && len t.p.mem = m
+
+let lemma sounds (r : region) (t : tier r) (k : u32) : unit
+  requires ok t k
+  ensures sound t k t.p.heap t.p.n t.p.used (len t.p.mem)
+  with sound
+= ()
+
+let lemma sound_is (r : region) (t : tier r) (k : u32) (h : Pia.Mem.Blocks.Blocks.heap) (n : usize) (u : usize) (m : usize) : unit
+  requires sound t k h n u m
+  ensures ok t k && t.p.heap = h && t.p.n = n && t.p.used = u && len t.p.mem = m
+  with sound
+= ()
+
+(* The block's span may be idle now, and its run with it. The tier keeps
+   that run, and gives the pool back the idle one it kept before, so a
+   program that takes and gives back one block does not go to the pool each
+   time. When no run goes back the pool may release the pages of a span. *)
+let give (r : region) (@keeps t : inout mutable tier r) (k : int{0..1}) (b : moved Pia.Mem.Pool.lease u8 r) : unit
+= let i : u64 = b.i & 4294967295 in
+  in_house t k i;
+  Pia.Mem.Slab.within t.p i;
+  let s : usize = i >> 9 in
+  let g : usize = if k = 0 then s >> 5 else s in
+  Pia.Mem.Slab.give_masked t.p b 4294967295;
+  shaped_kept t (old t) k;
+  housed_kept t (old t) k;
+  backed_kept t (old t) k;
+  let busy = if t.p.cls.[s] < 7 then true else if k = 0 then (t.p |~ g) = false else false in
+  let was : usize = t.spare in
+  let x : u32 = if busy || was = 0 then 0 else t.map.at.[was - 1] in
+  if busy then
+    (sounds t k;
+     assert (sound t k (Pia.Mem.Blocks.Blocks.give (old t.p.heap) i) (old t.p.n) (old t.p.used) (old (len t.p.mem))))
+  else
+    ((if k = 0 then run_free t.p g else span_free t.p g);
+     t.spare <- g + 1;
+     shaped_kept t (old t) k;
+     if x = 0 then
+       (housed_spare t (old t) k g;
+        backed_kept t (old t) k;
+        sounds t k;
+        assert (sound t k (Pia.Mem.Blocks.Blocks.give (old t.p.heap) i) (old t.p.n) (old t.p.used) (old (len t.p.mem))))
+     else
+       (has_run (old t) k (was - 1);
+        t.map.at.[was - 1] <- 0;
+        Pia.Mem.Spans.give t.runs (x - 1) k;
+        housed_spare t (old t) k g;
+        backed_off t (old t) k (was - 1);
+        sounds t k;
+        assert (sound t k (Pia.Mem.Blocks.Blocks.give (old t.p.heap) i) (old t.p.n) (old t.p.used) (old (len t.p.mem)))));
+  sound_is t k (Pia.Mem.Blocks.Blocks.give (old t.p.heap) i) (old t.p.n) (old t.p.used) (old (len t.p.mem))
+
+(* The kept run goes back to the pool, and then the books of a tier that
+   lends nothing. *)
+let trim (r : region) (@keeps t : inout mutable tier r) (k : int{0..1}) : unit
+= unspare t k;
+  if len t.map.at > 64 && t.p.cnt.[0] = 0 && t.p.cnt.[1] = 0 && t.p.cnt.[2] = 0 && t.p.cnt.[3] = 0 && t.p.cnt.[4] = 0 && t.p.cnt.[5] = 0 && t.p.cnt.[6] = 0 then forget t k
+  else ()
+
+(* The kept run goes back to the pool. *)
+let unspare (r : region) (@keeps t : inout mutable tier r) (k : int{0..1}) : unit
+  requires ok t k
+  ensures ok t k && t.p = old t.p && len t.map.at = old (len t.map.at) && t.spare = 0
+  costs calls <= 4
+  costs iterations <= 0
+= let was : usize = t.spare in
+  let x : u32 = if was = 0 then 0 else t.map.at.[was - 1] in
+  t.spare <- 0;
+  shaped_kept t (old t) k;
+  if x = 0 then
+    (housed_kept t (old t) k;
+     backed_kept t (old t) k)
+  else
+    (has_run (old t) k (was - 1);
+     t.map.at.[was - 1] <- 0;
+     Pia.Mem.Spans.give t.runs (x - 1) k;
+     housed_none t (old t) k;
+     backed_off t (old t) k (was - 1))
+
+(* A tier that lends no block and holds no run starts again with no span,
+   and gives the pages of its books back to the system. Those it grew into
+   are one stretch: the runs, then what the slab has for t.p.n spans, all
+   but the counts it keeps. *)
+let forget (r : region) (@keeps t : inout mutable tier r) (k : int{0..1}) : unit
+  requires ok t k && t.p.cnt.[0] = 0 && t.p.cnt.[1] = 0 && t.p.cnt.[2] = 0 && t.p.cnt.[3] = 0 && t.p.cnt.[4] = 0 && t.p.cnt.[5] = 0 && t.p.cnt.[6] = 0 && t.spare = 0
+  ensures ok t k && t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used <= old t.p.used && t.p.heap = old t.p.heap
+  costs calls <= 3
+  costs iterations <= 0
+= Pia.Mem.Slab.renew t.p;
+  t.seen <- 0;
+  (with backed, housed in assert (backed t k && housed t k));
+  let size : usize = len t.map.at * 4 + (t.p.n * 45 + 56) in
+  let _ = advise_books t.map.at size Pia.Sys.Posix.madv_release in ()
+
+(* madvise(2) of a tier's books, the n bytes from its list of runs on. Only
+   `forget` calls it, for a tier that has no span in use, so nothing there
+   is read before it is written again. *)
+let advise_books (at : [u32]) (n : usize) (advice : i32) : i32
+  requires n >= len at * 4
+  costs calls <= 0
+  costs iterations <= 0
+= extern "madvise"
+
+(* No run is spare, and the one that was may be gone. *)
+let lemma housed_none (r : region) (t : tier r) (q : tier r) (k : u32) : unit
+  requires housed q k && len t.map.at = len q.map.at && q.seen = t.seen && t.spare = 0 && t.p.heap = q.p.heap
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h] || h + 1 = q.spare
+  ensures housed t k
+  with housed
+= ()
+
+let shelf = let (r : region) => type { e : Pia.Mem.Slab.shelf r; map : places r } @linear @sealed
+
+let spec runs_in (k : u32) (n : usize) : usize = if k = 0 then n >> 5 else n
+
+let spec whole (k : u32) (n : usize) : bool =
+  k < 2 && n >= 1 && n <= 8388608 && (if k = 0 then (n & 63) = 0 else (n & 1) = 0)
+
+let spec books (k : u32) (n : usize) : usize =
+  if n <= 8388608 then runs_in k n * 4 + Pia.Mem.Slab.books n else 0
+
+let spec holds (r : region) (e : shelf r) (k : u32) (n : usize) : bool =
+  Pia.Mem.Slab.holds e.e n && len e.map.at = runs_in k n
+
+(* The places come first, an even number of u32s, so the slab's books
+   start on 8 bytes when b does. *)
+let lay (r : region) (b : moved mutable Pia.Mem.Slab.area r) (k : int{0..1}) (n : usize) : result (shelf r) Pia.Mem.Alloc.oom
+= match b with | { bytes = bb; _ } ->
+  let g : int{0..8388608} = if k = 0 then n >> 5 else n in
+  let b1 : mutable = bb.[0 .. g * 4] in
+  let at : [u32] = cast b1 in
+  if len at = g then
+    (match Pia.Mem.Slab.lay { bytes = bb.[g * 4 .. g * 4 + (n * 45 + 56)] } n with
+     | Ok e -> Ok { e = e; map = { at = at } }
+     | Err q -> Err q)
+  else Err Pia.Mem.Alloc.OutOfMemory
+
+let make (r : region) (m : moved mutable Pia.Mem.Slab.area r) (b : moved mutable Pia.Mem.Slab.area r) (h : moved Pia.Mem.Spans.runs) (k : int{0..1}) (n : usize) : result (tier r) Pia.Mem.Alloc.oom
+= match m with | { bytes = mm; _ } ->
+  match b with | { bytes = bb; _ } ->
+  let most : usize = len mm in
+  let g : int{0..8388608} = if k = 0 then n >> 5 else n in
+  let b1 : mutable = bb.[0 .. g * 4] in
+  let at : [u32] = cast b1 in
+  if n * 64 > most || len at <> g then (match h with | { _ } -> Err Pia.Mem.Alloc.OutOfMemory)
+  else
+    (match Pia.Mem.Slab.over { bytes = mm } { bytes = bb.[g * 4 .. g * 4 + (n * 45 + 56)] } n 0 with
+    | Ok p ->
+      let t : tier r = { p = p; map = { at = at }; seen = 0; spare = 0; units = most / 16384; runs = h } in
+      (with backed, housed in assert (backed t k && housed t k));
+      Ok t
+    | Err q -> (match h with | { _ } -> Err q))
+
+(* memcpy(3), as the slab's books are copied. *)
+let copy_places (d : inout mutable [u32]) (s : [u32]) (n : usize) : unit @threadsafe
+  requires n = len s * 4 && len s <= len d
+  ensures len d = old (len d) && (forall (j in 0 .. len s). d.[j] = s.[j])
+  costs calls <= 0
+  costs iterations <= 0
+= extern "memcpy"
+
+let growth = let (r : region) => type | Later of shelf r | Grown
+
+let spec fits (r : region) (t : tier r) (k : u32) (next : growth r) (n : usize) : bool =
+  match next with
+  | Later e -> whole k n && t.p.n <= n && n * 64 <= len t.p.mem && holds e k n
+  | Grown -> true
+
+let grow (r : region) (t : inout mutable tier r) (k : int{0..1}) (next : inout mutable growth r) (n : usize) : unit
+= let held = next in
+  next <- Grown;
+  match held with
+  | Later b ->
+    (match b with
+     | { e = books'; map } ->
+       let at : mutable = map.at in
+       copy_places at t.map.at (len t.map.at * 4);
+       Pia.Mem.Slab.widen t.p books' n;
+       t.map <- { at = at };
+       backed_wide t (old t) k;
+       housed_wide t (old t) k)
+  | Grown -> ()
+
+(* The runs are where they were, in a longer list. *)
+let lemma backed_wide (r : region) (t : tier r) (q : tier r) (k : u32) : unit
+  requires backed q k && t.seen = q.seen && len q.map.at <= len t.map.at && t.units = q.units && t.runs.heap = q.runs.heap
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h]
+  ensures backed t k
+  with backed
+= ()
+
+let lemma housed_wide (r : region) (t : tier r) (q : tier r) (k : u32) : unit
+  requires housed q k && t.seen = q.seen && len q.map.at <= len t.map.at && t.spare = q.spare && t.p.heap = q.p.heap
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h]
+  ensures housed t k
+  with housed
+= ()

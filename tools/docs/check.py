@@ -137,6 +137,9 @@ VERIFY_EXEMPT = {
     # A solver crash regression (#655): Z3's int-blasting of a model that
     # reads an array at a multiplied index (third_party/z3).
     "model_scaled_index.pia",
+    # Two bugs of exported functions that use module state (#2052, #2064).
+    "cost_exported_state.pia",
+    "verify_only_state.pia",
 }
 
 # Public pages with Pia examples that tests/docs does not run, and why.

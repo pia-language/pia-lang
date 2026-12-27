@@ -9,6 +9,8 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
@@ -16,7 +18,7 @@
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 // RUN: piac --emit=obj --no-lint --iface-path=%t -o %t.o %s
 // CHECK-NOT: failed
-// CHECK: 39 proved, 0 failed, 0 skipped
+// CHECK: 34 proved, 0 failed, 0 skipped
 *)
 module Bx @trusted : B
 import Pia.Mem.Pool.Pools

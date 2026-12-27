@@ -1,0 +1,19 @@
+(* A lambda may borrow a value with one owner, and then cannot outlive
+   it (#80). borrowed_capture_moved.pia has one that ends it.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let token = type { n : u32 } @linear
+let use (f : (x : u32) -> u32) : u32 = f 1
+let peek (t : borrowed token) : u32 = t.n
+let spend (t : moved token) : u32 = let { n } = t in n
+
+(* CHECK-DAG: borrowed_capture_errors.pia:[[@LINE+4]]:17: error: 't' is lent to 'f', so it cannot be moved to 'spend' here
+*)
+let early (t : moved token) : u32
+= let f = let [borrowed t] (x : u32) : u32 => peek t in
+  let b = spend t in
+  use f + b % 2
+
+(* CHECK-DAG: borrowed_capture_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'keeps' returns a value borrowed from 't'
+*)
+let keeps (t : borrowed token) : u32 -> u32 = let [borrowed t] (x : u32) : u32 => peek t

@@ -1,0 +1,54 @@
+(* `@acquires(n)` (#80): the functions it is given run under a lock of level n.
+   They may take locks of higher levels, and may not take one of that level or a
+   lower one, block, start a spread, or call what is not known. Taking one lock
+   after another is fine.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let low (n : u32) (f : (x : u32) -> u32) : u32 @acquires(1) = f n
+let high (n : u32) (f : (x : u32) -> u32) : u32 @acquires(2) = f n
+
+let once (n : u32) : u32 = low n (let (x : u32) : u32 => if x < 9 then x + 1 else x)
+let twice (n : u32) : u32 = once (once n)
+let rising (n : u32) : u32 = low n (let (x : u32) : u32 => high x (let (y : u32) : u32 => y))
+
+(* What it does itself is under the lock only once it calls what it was given. *)
+let both (n : u32) (f : (x : u32) -> u32) : u32 @acquires(1) = low (high n f) f
+let uses_both (n : u32) : u32 = both n (let (x : u32) : u32 => x)
+
+(* CHECK-DAG: acquires_errors.pia:[[@LINE+3]]:3: error: this runs under the lock of level 1 that 'low' takes, and it calls 'low', which takes one of level 1; a function under a lock must end soon and take only locks of higher levels
+*)
+let same (n : u32) : u32 = low n (let (x : u32) : u32 =>
+  low x (let (y : u32) : u32 => y))
+
+(* CHECK-DAG: acquires_errors.pia:[[@LINE+3]]:3: error: this runs under the lock of level 2 that 'high' takes, and it calls 'low', which takes one of level 1;
+*)
+let falling (n : u32) : u32 = high n (let (x : u32) : u32 =>
+  low x (let (y : u32) : u32 => y))
+
+(* CHECK-DAG: acquires_errors.pia:[[@LINE+3]]:3: error: this runs under the lock of level 1 that 'low' takes, and it calls 'low', which takes one of level 1, through 'twice';
+*)
+let through (n : u32) : u32 = low n (let (x : u32) : u32 =>
+  twice x)
+
+let hook = type { run : (n : u32) -> u32 }
+
+(* CHECK-DAG: acquires_errors.pia:[[@LINE+3]]:3: error: this runs under the lock of level 1 that 'low' takes, and it calls through a function reference or a box, whose function may take any lock;
+*)
+let hooked (n : u32) (h : hook) : u32 = low n (let [borrowed h] (x : u32) : u32 =>
+  h.run x)
+
+let c_pause () : i32 @threadsafe @blocking ensures true = extern "pause"
+
+(* CHECK-DAG: acquires_errors.pia:[[@LINE+3]]:11: error: this runs under the lock of level 1 that 'low' takes, and it calls 'c_pause', which is @blocking, so whoever wants the lock may wait for long;
+*)
+let blocks (n : u32) : u32 = low n (let (x : u32) : u32 =>
+  let _ = c_pause in x)
+
+(* CHECK-DAG: acquires_errors.pia:[[@LINE+3]]:3: error: this runs under the lock of level 1 that 'low' takes, and it starts a spread, whose threads may wait for the lock;
+*)
+let spreads (n : u32) : u32 = low n (let (x : u32) : u32 => (
+  spread i in 0 .. 4 do () done; x))
+
+(* CHECK-DAG: acquires_errors.pia:[[@LINE+2]]:77: error: 'says' says '@acquires(2)', and it calls 'low', which takes one of level 1, through 'once'; write the lowest level it takes
+*)
+let says (n : u32) : u32 @acquires(2) = high n (let (x : u32) : u32 => x) + once n % 2

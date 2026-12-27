@@ -1,0 +1,354 @@
+(* Pia.Check.Raised: whether a goal asks what the contract rules say (ADR 0122,
+   amendment 1).
+
+   Pia.Check.Coverage counts the goals of a function's contracts, and that they
+   were proved. A goal that asks for less than its `ensures` says would pass
+   there. Here the rules say what a goal of an operation has to ask:
+
+   - that of an `ensures`, an obligation or an `assert`, its operand;
+   - that of an operation whose result has to fit its type, that the result is
+     between the numbers of the type;
+   - that of a division, that the divisor is not 0;
+   - that of a load or a store, that the index is within the buffer's length,
+     and that of a slice, that its bounds are, in order.
+
+   piac asks for a contradiction from what holds there and the claim's
+   negation. A goal is met when each part of what it asks is true, the
+   condition of a branch that the operation is in, what holds in an iteration of
+   a loop that it is in, or that negation: with no
+   other part, no world where the claim is false can be left out. Which constant
+   says that an iteration is reached is piac's word, but it is no value's name
+   and no other loop's. The values are
+   those that Pia.Check.Values marked. A goal that is not met is not wrong: it
+   is counted as one that no rule here checks.
+
+   tests/lean/Raised.lean proves the rule. *)
+module Pia.Check.Raised : Raised
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Values.Values { base, notes, known, term_at, measurable, long_at, owned, of_loop, tests, operand, has, top, of_two, of_one, near, wide_as, same_number, made_by, stands, steady, base_of, is_known, the_term, is_measurable, the_long, is_owned, the_loop, does_test, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, the_width, is_same_number, find, check }
+
+interface Raised = sig
+  (** Term t says that the branch of the `if` at operation j that operation i is
+     in is taken. *)
+  let spec branch : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (j : u32) -> (i : u32) -> (t : u32) -> bool
+  (** z is the term of operand a of operation o. *)
+  let spec the_same : (k : code) -> (n : notes) -> (b : base) -> (o : usize) -> (a : u32) -> (z : u32) -> bool
+  (** Term z says that operand 1 of operation o is not 0. *)
+  let spec not_none : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (z : u32) -> bool
+  (** Term t says that an iteration of the loop at operation j that operation i
+     is in is reached: it is that loop's own name for it, or one of the bounds
+     of a `for` loop's variable, or, in the body, a `while` loop's condition. *)
+  let spec turn : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (i : u32) -> (t : u32) -> bool
+  (** The variable of the `for` loop at j: the value after those it gives. *)
+  let spec count_of : (k : code) -> (f : usize) -> (b : base) -> (j : u32) -> u32
+  (** Term t is one of the bounds of the variable of the `for` loop at j. *)
+  let spec ranges : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (t : u32) -> bool
+  (** Term t is the condition of the `while` loop at j. *)
+  let spec goes_on : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (j : u32) -> (t : u32) -> bool
+  (** Term t says that a branch around operation i of the function is taken, or
+     a loop's iteration reached. *)
+  let spec around : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> bool
+  (** Term z says that term w is a number of the type named s. *)
+  let spec in_type : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (w : u32) -> (s : usize) -> bool
+  (** Term z says that operand a of operation o is at least 0 and less than the
+      length of its operand x. *)
+  let spec inside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (x : u32) -> (a : u32) -> (z : u32) -> bool
+  (** Term z says that operand 1 of operation o is at least 0, operand 2 no less
+      and the length of operand 0 no less than that. *)
+  let spec ordered : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (z : u32) -> bool
+  (** Term z is what the rules have goal g, of operation i of function f,
+      claim. *)
+  let spec claims : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> (z : u32) -> bool
+  (** Every part of term t is true, such a condition, or the negation of the
+      claim, to a depth of d. *)
+  let spec only : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> (t : u32) -> (d : u32) -> bool
+  (** The rule. *)
+  let spec met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
+  let is_met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
+    requires steady c k l n f b
+    ensures result ==> met c k l n f b i g
+  (** How many proved goals the rules find to ask what they say, and how many
+      more there are, with a word for each value, name and operation to work
+      in. *)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (usize, usize)
+end
+
+let spec branch (c : core) (k : code) (l : logic) (n : notes) (b : base) (j : u32) (i : u32) (t : u32) : bool @opaque
+= let x = operand k (b.op + j) 0 in
+  means c.class c.oname (b.op + j) = 81 && has k (b.op + j) 1 && known n b x &&
+  (if get k.region (b.op + i) = 0 then t = term_at k b x
+   else get k.region (b.op + i) = 1 && of_one c l b t 19 (term_at k b x))
+
+let spec count_of (k : code) (f : usize) (b : base) (j : u32) : u32 @opaque
+= if made_by k f b j > 0xffff_ffff - get k.gives (b.op + j) then 0 else made_by k f b j + get k.gives (b.op + j)
+
+let spec ranges (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (t : u32) : bool @opaque
+= let o : usize = b.op + j in
+  let v = count_of k f b j in
+  means c.class c.oname o = 101 && known n b v &&
+  (known n b (operand k o 0) && of_two c l b t 30 (term_at k b (operand k o 0)) (term_at k b v) ||
+   known n b (operand k o 1) && of_two c l b t 33 (term_at k b v) (term_at k b (operand k o 1)))
+
+let spec goes_on (c : core) (k : code) (n : notes) (b : base) (j : u32) (t : u32) : bool @opaque
+= let y = get n.one (b.op + j) in
+  means c.class c.oname (b.op + j) = 102 && y <> 0 && tests c k b j (y - 1) &&
+  known n b (operand k (b.op + y - 1) 0) && t = term_at k b (operand k (b.op + y - 1) 0)
+
+let spec turn (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (i : u32) (t : u32) : bool @opaque
+= (means c.class c.oname (b.op + j) = 101 || means c.class c.oname (b.op + j) = 102) && owned c l n b t (of_loop k f b j) ||
+  ranges c k l n f b j t || get k.region (b.op + i) = 1 && goes_on c k n b j t
+
+let rec spec around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool @opaque
+  decreases i
+= let p = get c.parent (b.op + i) in
+  p <> 0 && p <= i && (branch c k l n b (p - 1) i t || turn c k l n f b (p - 1) i t || around c k l n f b (p - 1) t)
+
+let spec in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool @opaque
+= let x = arg_of l (b.term + z) 0 in
+  let y = arg_of l (b.term + z) 1 in
+  let lo = arg_of l (b.term + x) 0 in
+  let hi = arg_of l (b.term + y) 1 in
+  let p : near = start l.nend s + 9 in
+  s < len c.class && c.class.[s] >= 96 && c.class.[s] <= 100 &&
+  of_two c l b z 18 x y && of_two c l b x 30 lo w && of_two c l b y 30 w hi &&
+  top c l b lo = 29 && top c l b hi = 29 &&
+  same_number l.names p 44 (start l.nend (get l.top (b.term + lo)) + 30) 62 &&
+  same_number l.names (p + wide_as l.names p + 2) 62 (start l.nend (get l.top (b.term + hi)) + 30) 62
+
+let spec the_same (k : code) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool @opaque
+= known n b (operand k o a) && z = term_at k b (operand k o a)
+
+let spec not_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool @opaque
+= let u = arg_of l (b.term + z) 0 in
+  of_one c l b z 19 u && of_two c l b u 27 (arg_of l (b.term + u) 0) (arg_of l (b.term + u) 1) &&
+  the_same k n b o 1 (arg_of l (b.term + u) 0) && zero c l b (arg_of l (b.term + u) 1)
+
+let spec inside (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (x : u32) (a : u32) (z : u32) : bool @opaque
+= let lo = arg_of l (b.term + z) 0 in
+  let hi = arg_of l (b.term + z) 1 in
+  let w = term_at k b (operand k o a) in
+  measurable n b (operand k o x) && known n b (operand k o a) && of_two c l b z 18 lo hi &&
+  of_two c l b lo 35 w (arg_of l (b.term + lo) 1) && zero c l b (arg_of l (b.term + lo) 1) &&
+  of_two c l b hi 33 w (long_at k b (operand k o x))
+
+let spec ordered (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool @opaque
+= let both = arg_of l (b.term + z) 0 in
+  let lo = arg_of l (b.term + both) 0 in
+  let u = term_at k b (operand k o 1) in
+  let v = term_at k b (operand k o 2) in
+  measurable n b (operand k o 0) && known n b (operand k o 1) && known n b (operand k o 2) &&
+  of_two c l b z 18 both (arg_of l (b.term + z) 1) && of_two c l b both 18 lo (arg_of l (b.term + both) 1) &&
+  of_two c l b lo 35 u (arg_of l (b.term + lo) 1) && zero c l b (arg_of l (b.term + lo) 1) &&
+  of_two c l b (arg_of l (b.term + both) 1) 30 u v && of_two c l b (arg_of l (b.term + z) 1) 30 v (long_at k b (operand k o 0))
+
+let spec claims (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) : bool @opaque
+= let o : usize = b.op + i in
+  let q = means c.class c.oname o in
+  let v = made_by k f b i in
+  if get c.kind g = 1 then (q = 2 || q = 6) && has k o 1 && the_same k n b o 0 z
+  else if get c.kind g = 4 then q = 5 && get k.uend o > start k.uend o && the_same k n b o 0 z
+  else if get c.kind g = 6 then get k.gives o = 1 && known n b v && in_type c l b z (term_at k b v) (get k.types (b.value + v))
+  else if get c.kind g = 5 then
+    q = 104 && has k o 2 && inside c k l n b o 0 1 z || q = 105 && has k o 3 && inside c k l n b o 1 2 z ||
+    q = 106 && has k o 3 && ordered c k l n b o z
+  else get c.kind g = 10 && (q = 77 || q = 78) && has k o 2 && not_none c k l n b o z
+
+let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (t : u32) (d : u32) : bool @opaque
+  decreases d
+= let x = arg_of l (b.term + t) 0 in
+  let y = arg_of l (b.term + t) 1 in
+  top c l b t = 21 || around c k l n f b i t || of_one c l b t 19 x && claims c k l n f b i g x ||
+  d > 0 && of_two c l b t 18 x y && only c k l n f b i g x (d - 1) && only c k l n f b i g y (d - 1)
+
+let spec met (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
+= steady c k l n f b && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
+  get c.status g = 0 && get l.asks g <> 0 && only c k l n f b i g (get l.asks g - 1) 64
+
+let is_branch (c : core) (k : code) (l : logic) (n : notes) (b : base) (j : u32) (i : u32) (t : u32) : bool
+  ensures result = branch c k l n b j i t
+with branch
+= let ob : usize = b.op in
+  let o = ob + j in
+  if meaning c.class c.oname o <> 81 || does_have k o 1 = false then false
+  else (
+    let x = the_operand k o 0 in
+    let r = row k.region (ob + i) in
+    is_known n b x && (if r = 0 then t = the_term k b x else r = 1 && is_of_one c l b t 19 (the_term k b x)))
+
+let the_count (k : code) (f : usize) (b : base) (j : u32) : u32
+  ensures result = count_of k f b j
+with count_of
+= let o : usize = b.op + j in
+  let lo = if j = 0 then row k.takes f else row k.made (o - 1) in
+  let some = row k.gives o in
+  if lo > 0xffff_ffff - some then 0 else lo + some
+
+let is_ranges (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (t : u32) : bool
+  ensures result = ranges c k l n f b j t
+with ranges
+= let ob : usize = b.op in
+  let o = ob + j in
+  if meaning c.class c.oname o <> 101 then false
+  else (
+    let v = the_count k f b j in
+    let x = the_operand k o 0 in
+    let y = the_operand k o 1 in
+    let w = the_term k b v in
+    is_known n b v &&
+    (is_known n b x && is_of_two c l b t 30 (the_term k b x) w || is_known n b y && is_of_two c l b t 33 w (the_term k b y)))
+
+let does_go_on (c : core) (k : code) (n : notes) (b : base) (j : u32) (t : u32) : bool
+  ensures result = goes_on c k n b j t
+with goes_on
+= let ob : usize = b.op in
+  let y = row n.one (ob + j) in
+  if y = 0 || meaning c.class c.oname (ob + j) <> 102 then false
+  else if does_test c k b j (y - 1) = false then false
+  else (
+    let x = the_operand k (ob + (y - 1)) 0 in
+    is_known n b x && t = the_term k b x)
+
+let is_turn (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (i : u32) (t : u32) : bool
+  ensures result = turn c k l n f b j i t
+with turn
+= let ob : usize = b.op in
+  let q = meaning c.class c.oname (ob + j) in
+  (q = 101 || q = 102) && is_owned c l n b t (the_loop k f b j) || is_ranges c k l n f b j t ||
+  row k.region (ob + i) = 1 && does_go_on c k n b j t
+
+let rec is_around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool
+  ensures result = around c k l n f b i t
+  decreases i
+with around
+= let ob : usize = b.op in
+  let p = row c.parent (ob + i) in
+  if p = 0 || p > i then false
+  else is_branch c k l n b (p - 1) i t || is_turn c k l n f b (p - 1) i t || is_around c k l n f b (p - 1) t
+
+let is_in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool
+  ensures result = in_type c l b z w s
+with in_type
+= if s >= len c.class then false
+  else if c.class.[s] < 96 || c.class.[s] > 100 then false
+  else (
+    let tb : usize = b.term in
+    let x = nth_arg l (tb + z) 0 in
+    let y = nth_arg l (tb + z) 1 in
+    let lo = nth_arg l (tb + x) 0 in
+    let hi = nth_arg l (tb + y) 1 in
+    let p : int{0..0x1_0000_0008} = from_row l.nend s + 9 in
+    let q : near = from_row l.nend (row l.top (tb + lo)) + 30 in
+    let r : near = from_row l.nend (row l.top (tb + hi)) + 30 in
+    is_of_two c l b z 18 x y && is_of_two c l b x 30 lo w && is_of_two c l b y 30 w hi &&
+    the_top c l b lo = 29 && the_top c l b hi = 29 &&
+    is_same_number l.names p 44 q 62 && is_same_number l.names (p + the_width l.names p + 2) 62 r 62)
+
+let is_the_same (k : code) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool
+  ensures result = the_same k n b o a z
+with the_same
+= let v = the_operand k o a in
+  is_known n b v && z = the_term k b v
+
+let is_not_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool
+  ensures result = not_none c k l n b o z
+with not_none
+= let tb : usize = b.term in
+  let u = nth_arg l (tb + z) 0 in
+  let x = nth_arg l (tb + u) 0 in
+  let y = nth_arg l (tb + u) 1 in
+  is_of_one c l b z 19 u && is_of_two c l b u 27 x y && is_the_same k n b o 1 x && is_zero c l b y
+
+let is_inside (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (x : u32) (a : u32) (z : u32) : bool
+  ensures result = inside c k l n b o x a z
+with inside
+= let tb : usize = b.term in
+  let lo = nth_arg l (tb + z) 0 in
+  let hi = nth_arg l (tb + z) 1 in
+  let v = the_operand k o x in
+  let u = the_operand k o a in
+  let w = the_term k b u in
+  let none = nth_arg l (tb + lo) 1 in
+  is_measurable n b v && is_known n b u && is_of_two c l b z 18 lo hi &&
+  is_of_two c l b lo 35 w none && is_zero c l b none && is_of_two c l b hi 33 w (the_long k b v)
+
+let is_ordered (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool
+  ensures result = ordered c k l n b o z
+with ordered
+= let tb : usize = b.term in
+  let both = nth_arg l (tb + z) 0 in
+  let end' = nth_arg l (tb + z) 1 in
+  let lo = nth_arg l (tb + both) 0 in
+  let mid = nth_arg l (tb + both) 1 in
+  let none = nth_arg l (tb + lo) 1 in
+  let x = the_operand k o 0 in
+  let y = the_operand k o 1 in
+  let y' = the_operand k o 2 in
+  let u = the_term k b y in
+  let v = the_term k b y' in
+  is_measurable n b x && is_known n b y && is_known n b y' &&
+  is_of_two c l b z 18 both end' && is_of_two c l b both 18 lo mid &&
+  is_of_two c l b lo 35 u none && is_zero c l b none && is_of_two c l b mid 30 u v && is_of_two c l b end' 30 v (the_long k b x)
+
+let does_claim (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) : bool
+  ensures result = claims c k l n f b i g z
+with claims
+= let ob : usize = b.op in
+  let vb : usize = b.value in
+  let o = ob + i in
+  let q = meaning c.class c.oname o in
+  let kind = row c.kind g in
+  if kind = 1 then (q = 2 || q = 6) && does_have k o 1 && is_the_same k n b o 0 z
+  else if kind = 4 then q = 5 && row k.uend o > from_row k.uend o && is_the_same k n b o 0 z
+  else if kind = 6 then (
+    let v = if i = 0 then row k.takes f else row k.made (o - 1) in
+    row k.gives o = 1 && is_known n b v && is_in_type c l b z (the_term k b v) (row k.types (vb + v)))
+  else if kind = 5 then (
+    if q = 104 then does_have k o 2 && is_inside c k l n b o 0 1 z
+    else if q = 105 then does_have k o 3 && is_inside c k l n b o 1 2 z
+    else q = 106 && does_have k o 3 && is_ordered c k l n b o z)
+  else kind = 10 && (q = 77 || q = 78) && does_have k o 2 && is_not_none c k l n b o z
+
+let rec is_only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (t : u32) (d : u32) : bool
+  ensures result = only c k l n f b i g t d
+  decreases d
+with only
+= let tb : usize = b.term in
+  let x = nth_arg l (tb + t) 0 in
+  let y = nth_arg l (tb + t) 1 in
+  if the_top c l b t = 21 then true
+  else if is_around c k l n f b i t then true
+  else if is_of_one c l b t 19 x && does_claim c k l n f b i g x then true
+  else if d = 0 then false
+  else is_of_two c l b t 18 x y && is_only c k l n f b i g x (d - 1) && is_only c k l n f b i g y (d - 1)
+
+let is_met (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) : bool
+with met
+= let ob : usize = b.op in
+  let o = ob + i in
+  let t = row l.asks g in
+  if t = 0 || row c.status g <> 0 || g < from_row c.oend o || g >= row c.oend o then false
+  else is_only c k l n f b i g (t - 1) 64
+
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) : (usize, usize)
+= let some : mutable usize = 0 in
+  let left : mutable usize = 0 in
+  for f in 0 .. len c.fname do
+    if row c.how f >= 7 then ()
+    else (
+      let b = base_of c k l f in
+      let ob : usize = b.op in
+      find c k l f b size long by own one two;
+      let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two } in
+      let good = check c k l n f b in
+      let hi = row c.fend f in
+      for i in 0 .. (if hi > b.op then hi - b.op else 0) do
+        for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do
+          if row c.status g <> 0 then ()
+          else if good && is_met c k l n f b i g then some <- some +| 1
+          else left <- left +| 1
+        done
+      done)
+  done;
+  (some, left)

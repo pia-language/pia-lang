@@ -14,6 +14,8 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Vec.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
@@ -122,5 +124,5 @@ let grow_on_heap (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result unit
 
 (*
 // CHECK-NOT: failed
-// CHECK: 352 proved, 0 failed, 0 skipped
+// CHECK: 350 proved, 0 failed, 0 skipped
 *)

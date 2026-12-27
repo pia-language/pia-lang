@@ -135,7 +135,7 @@ let pthread_create (id : out mutable [usize]) (attributes : usize) (start : rout
   ensures len id = 1
 = extern "pthread_create"
 
-let pthread_join (id : usize) (value : usize) : i32 @threadsafe
+let pthread_join (id : usize) (value : usize) : i32 @threadsafe @blocking
   ensures true
 = extern "pthread_join"
 

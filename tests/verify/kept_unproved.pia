@@ -1,6 +1,7 @@
 (* A slice read from a module state, or stored there, is the state's too: a
    call may lend it to be written, so a write through what the call returned is
-   seen through it. Neither of these holds, and neither is proved (#2085).
+   seen through it. Neither of the first two holds, and neither is proved
+   (#2085). Parts of one buffer that a call may keep are shown apart (#2100).
 // RUN: not piac --verify --no-lint %s | FileCheck %s
 *)
 let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
@@ -36,5 +37,22 @@ let stored_first () : i32
   if len a = 0 || len q = 0 then 0
   else (a.[0] <- 1; q.[0] <- 9; if a.[0] <> 1 then 2 else 1)
 
-(* CHECK: 2 failed
+let keep (x : borrowed(program) mutable [u8]) : unit = (box.k u8).m <- x
+
+(* CHECK: kept_unproved.pia:[[@LINE+5]]:3: failed: this does not overlap the part that 'x' may keep
+*)
+let both () : unit =
+  let a : mutable = calloc 4 1 in
+  keep a.[0 .. 3];
+  keep a.[2 .. 4]
+
+(* CHECK: kept_unproved.pia:[[@LINE+6]]:3: failed: this does not overlap the part that 'x' may keep
+*)
+let through () : unit =
+  let a : mutable = calloc 4 1 in
+  let b : mutable = a.[1 .. 3] in
+  keep a.[0 .. 2];
+  b.[0] <- 1
+
+(* CHECK: 4 failed
 *)

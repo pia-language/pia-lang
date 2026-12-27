@@ -1,0 +1,17 @@
+(* A static of a type with no parameters is one state, which its module's
+   own functions keep: an importer sees neither it nor its invariant
+   (ADR 0120, section 2; #2056).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/static_plain.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Tally.Tally.piai
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// IFACE-NOT: tally.count
+*)
+import Tally.Tally
+
+let twice (n : u32) : u32
+  ensures result <= 200
+= Tally.bump n + Tally.bump n
+
+(* CHECK: 0 failed, 0 skipped
+*)

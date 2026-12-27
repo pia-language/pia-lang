@@ -390,9 +390,55 @@ Gen::liftLambda(const Node &lam, const Arrow *arrow,
   }
   keepScope(*item);
   // A capture is a field of the closure.
-  if (caps)
-    for (size_t k = 2; k < item->kids.size(); ++k)
-      throughSelf(item->kids[k], *caps);
+  if (caps) {
+    // One that a lambda within captures again is a local here: `let m =
+    // closure#.m in body`, or, for one it writes, `let { inout n; _ } =
+    // closure# in body`. One moved in stays the closure's.
+    std::set<std::string> again;
+    syntax::preorder(*item->kids[3], [&](const Node &n) {
+      if (n.kind == NodeKind::Captures)
+        for (const NodePtr &k : n.kids)
+          again.insert(k->text);
+      return true;
+    });
+    Captures fields;
+    for (const Capture &c : *caps) {
+      if (c.mode == "moved")
+        again.erase(c.name);
+      if (!again.contains(c.name))
+        fields.push_back(c);
+    }
+    throughSelf(item->kids[2], *caps);
+    throughSelf(item->kids[3], fields);
+    for (const Capture &c : *caps) {
+      if (!again.contains(c.name))
+        continue;
+      auto self = syntax::makeNode(NodeKind::Name, at, kSelf);
+      NodePtr let;
+      if (c.mode == "inout") {
+        let = syntax::makeNode(NodeKind::Match, at);
+        let->flags = "let";
+        let->add(std::move(self));
+        Node *arm = let->add(syntax::makeNode(NodeKind::Arm, at));
+        Node *fields = arm->add(syntax::makeNode(NodeKind::PRecord, at));
+        fields->flags = "rest";
+        Node *field =
+            fields->add(syntax::makeNode(NodeKind::PField, at, c.name));
+        field->add(syntax::makeNode(NodeKind::PVar, at, c.name))->flags =
+            "inout";
+        arm->add(std::move(item->kids[3]));
+      } else {
+        let = syntax::makeNode(NodeKind::LetIn, at, c.name);
+        let->add(syntax::makeNode(NodeKind::Params, at));
+        let->add(syntax::makeNode(NodeKind::None, at));
+        let->add(syntax::makeNode(NodeKind::Contracts, at));
+        Node *field = let->add(syntax::makeNode(NodeKind::Field, at, c.name));
+        field->add(std::move(self));
+        let->add(std::move(item->kids[3]));
+      }
+      item->kids[3] = std::move(let);
+    }
+  }
   sema::FuncSig sig;
   sig.name = symbol;
   sig.item = item.get();
@@ -635,7 +681,8 @@ std::optional<Gen::Captures> Gen::capturesOf(const Node &lam) {
                       "' yet (ADR 0052); pass it as a borrowed parameter"));
         continue;
       }
-      if (hasOneOwner(b->type) && c->flags != "moved") {
+      if (hasOneOwner(b->type) && c->flags != "moved" &&
+          c->flags != "borrowed") {
         error(*c, cat("'", c->text, "' has the type ", typeName(b->type),
                       ", which is linear or has a 'drop'; move it into the "
                       "lambda, as in '[moved ",
@@ -773,13 +820,19 @@ Gen::closureOf(const Node &lam, const Arrow *arrow,
   Closure c;
   llvm::SmallVector<mlir::StringAttr> names;
   llvm::SmallVector<Type> fields;
+  // What has one owner stays with it: the closure's field holds a loan, as a
+  // record's `src : borrowed c` does (ADR 0105).
+  llvm::SmallVector<unsigned> lent;
   for (const Capture &k : caps) {
+    if (k.mode == "borrowed" && hasOneOwner(k.binding->type))
+      lent.push_back(fields.size());
     names.push_back(b_.getStringAttr(k.name));
     fields.push_back(k.binding->type);
   }
   c.type = types_.named(name);
   if (!c.type) {
-    c.type = RecordType::get(&ctx_, name, names, fields);
+    c.type = RecordType::get(&ctx_, name, names, fields,
+                             llvm::ArrayRef<unsigned>{}, lent);
     types_.define(name, c.type);
   }
   if (llvm::any_of(caps, [](const Capture &k) { return k.mode == "inout"; }))

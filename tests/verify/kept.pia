@@ -57,6 +57,23 @@ let again () : unit =
   if len p > 0 then p.[0] <- 1 else ();
   keep p
 
+(* A call that keeps a part of a buffer leaves the rest (#2100). *)
+let halves (k : int{0..4}) : unit =
+  let a : mutable = calloc 4 1 in
+  keep a.[0 .. k];
+  keep a.[k .. 4]
+
+let rest () : u8 =
+  let a : mutable = calloc 4 1 in
+  keep a.[0 .. 2];
+  a.[2] <- 1;
+  a.[3]
+
+let shown () : unit =
+  let a : mutable = calloc 4 1 in
+  look a.[0 .. 2];
+  a.[2] <- a.[0]
+
 (* The function answers for it itself. *)
 let shared () : borrowed(program) mutable [u8] =
   let a : mutable = calloc 4 1 in

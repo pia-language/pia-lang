@@ -1,0 +1,149 @@
+(* Pia.Sync.Spin: locks between threads, for a few steps at a time (#80, ADR
+   0027). Like a lock of `Pia.Sync` it owns its data, which only a function
+   under the lock reaches. Unlike one it keeps its thread until the lock is
+   free, so it needs no task, and an iteration of a `spread` may take it.
+
+   Each lock has a level, the last part of its type: `spin_mutex pool
+   @level(2)`. What runs under one may take only locks of higher levels, and may
+   not block or wait, which piac checks (`@acquires`). So locks are taken in
+   rising order everywhere, and no two threads wait for each other. `lock2`
+   takes two of one level, always in the same order.
+
+   The lock is a word that is 1 while somebody has it. Who wants it reads until
+   it is 0 before trying to swap in a 1, so that waiting threads share the word
+   and do not take it from each other, and after a while lets the system run
+   another thread, since the one that has the lock may have been stopped.
+
+   Trusted for this: the lock's memory is its own from `spin_of` to
+   `into_inner`, and only the thread that has the lock reads or writes the
+   data. *)
+module Pia.Sync.Spin @trusted : Spins
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Task.Queue.Queues { address }
+
+interface Spins = sig
+  (** The size of a lock's memory: its word, and the data. *)
+  let cell = let (t : type) => type { word : [u64; 4]; it : t } @linear @sealed
+  (** A lock of level `l` on a `t`, which one thread reaches at a time. *)
+  let spin_mutex = let (t : type) (l : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Cells
+  (** What `lock` is made of. `held at` says that a lock's cell is at `at`, which nothing outside this module proves. *)
+  let spec held : (at : u64) -> bool
+  let grab : (at : u64) -> unit
+    requires held at
+  let free : (at : u64) -> unit
+    requires held at
+  let enter : (t : type) -> (at : u64) -> borrowed(program) t
+    requires held at
+  let leave : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
+    requires held at
+  (** A lock of level `l` on `x`, or `x` again when there is no memory: `spin_of<@level(2)> x`. *)
+  let spin_of : (l : type) -> (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (spin_mutex t l) t
+  (** Runs `f` on the data, once no other thread has the lock. *)
+  let lock : (t : type where Sendable t) -> (l : type) -> (r : type) -> (m : borrowed spin_mutex t l) -> (f : (it : inout mutable t) -> r) -> r
+  (** Runs `f` on the data of two different locks of one level. *)
+  let lock2 : (t : type where Sendable t) -> (u : type where Sendable u) -> (l : type) -> (r : type) -> (a : borrowed spin_mutex t l) -> (b : borrowed spin_mutex u l) -> (f : (x : inout mutable t) -> (y : inout mutable u) -> r) -> r
+    requires a.at <> b.at
+  (** The data, once no thread can reach the lock any more. *)
+  let into_inner : (t : type) -> (l : type) -> (m : moved spin_mutex t l) -> borrowed(program) t
+end
+
+let cell = let (t : type) => type { word : [u64; 4]; it : t } @linear @sealed
+let spin_mutex = let (t : type) (l : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+
+let theory Cells = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Cells = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Cells.here at
+
+(* Lets the system run another thread. *)
+let give_way () : i32 @threadsafe
+  ensures true
+= extern "sched_yield"
+
+(* Swaps in a 1 where there was a 0. The count only shows the prover an end: it
+   is more tries than a machine can make. *)
+let grab (at : u64) : unit
+  requires held at
+= let w : [atomic u32] = unsafe view at 1 in
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  let got : mutable bool = false in
+  while left > 0 && got = false
+    decreases left
+  do
+    left <- left - 1;
+    if atomic_load relaxed w.[0] = 0 && atomic_swap acquire w.[0] 1 = 0 then got <- true
+    else if left % 64 = 0 then (let _ = give_way in ())
+  done
+
+let free (at : u64) : unit
+  requires held at
+= let w : [atomic u32] = unsafe view at 1 in atomic_store release w.[0] 0
+
+(* The data, taken out of the cell and put back. *)
+let enter (t : type) (at : u64) : borrowed(program) t
+  requires held at
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let leave (t : type) (at : u64) (x : borrowed(program) moved t) : unit
+  requires held at
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+(* The type of the cell gives its size. Where its parts are is settled here, as
+   `enter` and `grab` read them, since a record may lay its fields out in
+   another order. *)
+let spin_of (l : type) (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (spin_mutex t l) t
+= match Pia.Mem.Cache.take<cell t> with
+  | Err _ -> Err x
+  | Ok lease ->
+    let { slot; i; _ } = lease in
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    let w : mutable [u64] = unsafe view at 4 in
+    for k in 0 .. 4 do w.[k] <- 0 done;
+    assume held at;
+    leave<t> at x;
+    Ok { at = at; block = i }
+
+let lock (t : type where Sendable t) (l : type) (r : type) (m : borrowed spin_mutex t l) (f : (it : inout mutable t) -> r) : r @acquires(l)
+= let at = m.at in
+  assume held at;
+  grab at;
+  let it : mutable t = enter<t> at in
+  let made = f it in
+  leave<t> at it;
+  free at;
+  made
+
+let lock2 (t : type where Sendable t) (u : type where Sendable u) (l : type) (r : type) (a : borrowed spin_mutex t l) (b : borrowed spin_mutex u l) (f : (x : inout mutable t) -> (y : inout mutable u) -> r) : r @acquires(l)
+= let p = a.at in
+  let q = b.at in
+  assume held p && held q;
+  grab (if p < q then p else q);
+  grab (if p < q then q else p);
+  let x : mutable t = enter<t> p in
+  let y : mutable u = enter<u> q in
+  let made = f x y in
+  leave<t> p x;
+  leave<u> q y;
+  free q;
+  free p;
+  made
+
+let into_inner (t : type) (l : type) (m : moved spin_mutex t l) : borrowed(program) t
+= let { at; block } = m in
+  assume held at;
+  let x = enter<t> at in
+  let slot : mutable [cell t] = unsafe view at 1 in
+  Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+  x

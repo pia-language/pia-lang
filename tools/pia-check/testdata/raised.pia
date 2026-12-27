@@ -1,0 +1,32 @@
+(* Goals that ask what the code says, for each rule of Pia.Check.Raised: the
+   comparisons, sums, differences, products, quotients and remainders of
+   numbers that a branch chooses, a call returns or a slice has. *)
+let half (x : u32) : u32
+  ensures result * 2 <= x && x - result * 2 < 2
+= x / 2
+
+let step (a : u8) (b : u8) (up : bool) : u16
+  requires a >= b
+  ensures result <> 600 && (up = false ==> result < 256)
+= let d : u8 = a - b in
+  if up then a * 2 + 1
+  else (
+    assert d <= a || d = 0;
+    d)
+
+let share (n : u32) (k : u32{1..}) : u32
+  ensures result >= 0 && (n > 7 || k < 9 || result <= 7)
+= let r = n % k in
+  if r = 0 then n / k else half r
+
+let short (xs : [u8]) (n : i64) : u8
+  requires n > 3
+  ensures len xs > 255 || result = len xs
+= if len xs < 256 then len xs else 0
+
+(* A product that its term may have no room for, so no rule says that the goal
+   asks for it (#2078). *)
+let cube (a : u64) (b : u64) (c : u64) : bool
+  requires a = 0
+  ensures a * b * c = 0 || result
+= true

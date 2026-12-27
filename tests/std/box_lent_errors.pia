@@ -7,11 +7,13 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Cache.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Box.pia
 // RUN: not piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s 2>&1 | FileCheck %s
-// CHECK: box_lent_errors.pia:30:5: error: 'xs' is lent to 'c', which keeps the loan, so it cannot be written here
+// CHECK: box_lent_errors.pia:32:5: error: 'xs' is lent to 'c', which keeps the loan, so it cannot be written here
 *)
 module Kept : Kept
 import Pia.Mem.Alloc.Allocators

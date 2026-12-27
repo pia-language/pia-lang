@@ -71,10 +71,12 @@ static void at_least(const char *what, int step, double start, double least) {
 
 int main(void) {
   const int64_t n = 1000000;
-  // The heap keeps 1 MiB of idle memory warm for each of its two small
-  // tiers. The rest of each allowance is its books and what the C library
-  // and the program's own pages add.
-  const double warm = 1, slack = 2;
+  // The pool that boxes come from keeps 8 MiB of idle memory for whichever
+  // type needs it next, and the boxes' type the books of the most it ever
+  // had, 45 bytes for each 512, until it is trimmed (#2026). A heap of the
+  // program's own keeps 1 MiB for each of its two small tiers. The rest of
+  // each allowance is what the C library and the program's own pages add.
+  const double pool = 8, books = 12, warm = 1, slack = 2;
   double start = footprint();
   for (int round = 0; round < 2; ++round) {
     uint64_t good = boxes(n, 3 * round);
@@ -84,7 +86,7 @@ int main(void) {
       return 1;
     }
     at_least("a million boxes", 3 * round, start, 60);
-    at_most("none of them left", 3 * round + 1, start, warm + slack);
+    at_most("none of them left", 3 * round + 1, start, pool + books + slack);
     at_most("their cache trimmed", 3 * round + 2, start, slack);
   }
   double before = footprint();

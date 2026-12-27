@@ -1,0 +1,14 @@
+(* A module whose exported functions take locks (#80): acquires_import.pia says
+   which of them may be called under one. *)
+module Till : Tills
+interface Tills = sig
+  let under : (n : u32) -> (f : (x : u32) -> u32) -> u32
+  let sell : (n : u32) -> u32 @acquires(2)
+  let count : (n : u32) -> u32 @acquires(3)
+  let price : (n : u32) -> u32
+end
+let under (n : u32) (f : (x : u32) -> u32) : u32 @acquires(2) = f n
+let deep (n : u32) (f : (x : u32) -> u32) : u32 @acquires(4) = f n
+let sell (n : u32) : u32 = under n (let (x : u32) : u32 => deep x (let (y : u32) : u32 => y / 2))
+let count (n : u32) : u32 = deep n (let (x : u32) : u32 => x)
+let price (n : u32) : u32 = n / 2

@@ -6,6 +6,8 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
@@ -39,13 +41,13 @@ let by_copy () : u8 @suspends
 = let c = held in wait (first_of c.slot)
 
 (*
-// CHECK: task_state_loans.pia:20:46: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
-// CHECK: task_state_loans.pia:21:34: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
-// CHECK: task_state_loans.pia:23:25: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
-// CHECK: task_state_loans.pia:28:25: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
-// CHECK: task_state_loans.pia:32:47: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
-// CHECK: task_state_loans.pia:35:32: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
-// CHECK: task_state_loans.pia:37:44: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
-// CHECK: task_state_loans.pia:39:34: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:22:46: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:23:34: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:25:25: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:30:25: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:34:47: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:37:32: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:39:44: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:41:34: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
 // CHECK-NOT: error:
 *)
