@@ -43,9 +43,16 @@ struct ProofReport {
 using ProofChecker = std::function<ProofReport(std::string_view source,
                                                const std::string &path)>;
 
-// The checker built on IRGen and the verifier, with a per-goal timeout.
+// The checker built on IRGen and the verifier, with a per-goal timeout. An
+// `import M.I` reads `M.I.piai` from the first directory of `ifacePaths` that
+// has it, as piac's --iface-path does.
 ProofReport checkProofs(std::string_view source, const std::string &path,
-                        unsigned timeoutMs);
+                        unsigned timeoutMs,
+                        const std::vector<std::string> &ifacePaths);
+
+// Where the compiled library of a download is, for the end of `ifacePaths`:
+// `lib/pia` beside this program, or beside the `bin` that holds it.
+std::vector<std::string> installedLibrary();
 
 } // namespace pia::lsp
 

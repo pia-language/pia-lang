@@ -3766,24 +3766,8 @@ int main(int argc, char **argv) {
       pia::irgen::Options::StaticFootprints footprints;
       if (!moduleState.families.empty()) {
         pia::piac::stats::Phase phase("irgen_footprints");
-        pia::irgen::Options first = irgenOptions;
-        first.collect = &footprints;
-        first.explanations = nullptr;
-        first.explainLine = 0;
-        first.resolvedEmbeds = nullptr;
-        auto run = [&] {
-          footprints = {};
-          pia::syntax::Diagnostics ignored;
-          pia::irgen::generate(*tree, file, ctx, ignored, first);
-          footprints.close();
-        };
-        run();
-        // An entered function that reaches no state needs no wrapper.
-        bool rerun = false;
-        pia::sema::dropWrappers(
-            *tree, footprints.unreached(moduleState.maybeWrapped, rerun));
-        if (rerun)
-          run();
+        pia::irgen::findFootprints(*tree, file, ctx, irgenOptions, moduleState,
+                                   footprints);
         irgenOptions.footprints = &footprints;
       }
       {

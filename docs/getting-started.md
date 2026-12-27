@@ -241,7 +241,9 @@ Then point the extension at the server in VS Code's settings:
 "pia.server.path": "/path/to/pia-lang/bazel-bin/tools/pia-lsp/pia-lsp"
 ```
 
-By default it verifies when you save. Set `"pia.verify.on": "change"` to verify as you type. The [extension's README](https://github.com/pia-language/pia-lang/blob/main/editors/vscode/README.md) lists the settings and how to use `pia-lsp` from Neovim, Helix, Emacs, Zed or Sublime Text.
+By default it verifies when you save. Set `"pia.verify.on": "change"` to verify as you type.
+
+An `import` is read from interface artifacts, as `piac` reads it. The server finds those of the library in `lib/pia` beside it, as a download has them. For others, give each directory in `"pia.server.args"`, such as `["--iface-path=build"]`. The [extension's README](https://github.com/pia-language/pia-lang/blob/main/editors/vscode/README.md) lists the settings and how to use `pia-lsp` from Neovim, Helix, Emacs, Zed or Sublime Text.
 
 ## Next
 

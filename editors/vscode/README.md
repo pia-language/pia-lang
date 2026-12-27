@@ -43,7 +43,7 @@ To work on the extension itself, open this folder in VS Code and press F5 to sta
 | Setting | Default | |
 | --- | --- | --- |
 | `pia.server.path` | `pia-lsp` | The server binary |
-| `pia.server.args` | `[]` | Extra arguments, such as `--timeout-ms=5000` (per goal) |
+| `pia.server.args` | `[]` | Extra arguments, such as `--timeout-ms=5000` (per goal), or `--iface-path=<dir>` for each directory with interfaces that your files import |
 | `pia.verify.on` | `save` | `save`, `change` or `off`. **Pia: Verify This File** runs it on demand |
 | `pia.verify.showProved` | `false` | Also show proved goals, as hints |
 | `pia.trace.server` | `off` | Log the LSP traffic in the Pia output channel |
