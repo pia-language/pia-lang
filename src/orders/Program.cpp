@@ -1,0 +1,1041 @@
+#include "orders/Program.h"
+
+#include "codegen/Codegen.h"
+#include "comptime/Jit.h"
+#include "orders/Orders.h"
+#include "support/Cat.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/ExecutionEngine/Orc/LLJIT.h"
+#include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
+#include "llvm/IR/DebugInfoMetadata.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InlineAsm.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Transforms/Scalar/SROA.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/LoopSimplify.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
+
+#include <csetjmp>
+#include <exception>
+#include <utility>
+
+namespace pia::orders {
+namespace {
+
+// Where the search keeps a thread's memory: addresses that nothing real has,
+// since every access to them is an event and not a load or a store.
+constexpr uint64_t kMemory = uint64_t(1) << 60;
+constexpr uint64_t kPerThread = uint64_t(1) << 36;
+
+// The code of one thread, as the search runs it again and again.
+struct Running {
+  Thread *thread = nullptr;
+  jmp_buf *leave = nullptr;
+  std::exception_ptr stopped;
+  uint64_t next = 0; // the first free byte of its memory
+  int reads = 0;     // how many it made
+  int changes = 0;   // and how many events of any other kind
+};
+
+struct Program {
+  std::vector<std::string> places; // the names of source locations
+  std::string unknown;             // what the search cannot run
+  uint32_t running = 0;            // the number of the `@anyorder` function
+};
+
+thread_local Running *running = nullptr;
+thread_local Program *program = nullptr;
+
+// Calls the search. It leaves the thread's code by an exception, which
+// cannot pass through compiled Pia, so that is jumped over.
+template <typename F> auto ask(F f) {
+  Running &r = *running;
+  try {
+    return f(*r.thread);
+  } catch (...) {
+    r.stopped = std::current_exception();
+  }
+  longjmp(*r.leave, 1);
+}
+
+[[noreturn]] void giveUp(const std::string &why) {
+  if (program->unknown.empty())
+    program->unknown = why;
+  ask([&](Thread &t) { t.check(false, why); });
+  // It had failed there before, so the check was passed over.
+  running->stopped = std::make_exception_ptr(std::runtime_error(why));
+  longjmp(*running->leave, 1);
+}
+
+// Runs `code` as the thread `t`. setjmp's frame holds nothing that a jump
+// would lose.
+void enter(Thread &t, const std::function<void()> &code) {
+  jmp_buf leave;
+  Running mine;
+  mine.thread = &t;
+  mine.leave = &leave;
+  mine.next = kMemory + uint64_t(t.number()) * kPerThread;
+  Running *before = running;
+  running = &mine;
+  if (setjmp(leave) == 0)
+    code();
+  running = before;
+  if (mine.stopped)
+    std::rethrow_exception(mine.stopped);
+}
+
+uint64_t take(uint64_t bytes, uint64_t align) {
+  Running &r = *running;
+  align = std::max<uint64_t>(align, 16);
+  uint64_t at = (r.next + align - 1) / align * align;
+  r.next = at + std::max<uint64_t>(bytes, 1);
+  return at;
+}
+
+extern "C" {
+
+uint64_t piaOrdersLoad(uint64_t at, uint32_t size, uint32_t order,
+                       uint32_t where) {
+  ++running->reads;
+  return ask(
+      [&](Thread &t) { return t.load(at, size, Order(order), int(where)); });
+}
+
+void piaOrdersStore(uint64_t at, uint32_t size, uint64_t value, uint32_t order,
+                    uint32_t where) {
+  ++running->changes;
+  ask([&](Thread &t) { t.store(at, size, value, Order(order), int(where)); });
+}
+
+uint64_t piaOrdersChange(uint64_t at, uint32_t size, uint32_t op, uint64_t with,
+                         uint32_t order, uint32_t where) {
+  ++running->changes;
+  unsigned bits = 8 * size;
+  auto update = [=](uint64_t old) -> uint64_t {
+    llvm::APInt a(64, old), b(64, with);
+    a = a.trunc(bits);
+    b = b.trunc(bits);
+    switch (llvm::AtomicRMWInst::BinOp(op)) {
+    case llvm::AtomicRMWInst::Xchg:
+      return b.getZExtValue();
+    case llvm::AtomicRMWInst::Add:
+      return (a + b).getZExtValue();
+    case llvm::AtomicRMWInst::Sub:
+      return (a - b).getZExtValue();
+    case llvm::AtomicRMWInst::And:
+      return (a & b).getZExtValue();
+    case llvm::AtomicRMWInst::Nand:
+      return (~(a & b)).getZExtValue();
+    case llvm::AtomicRMWInst::Or:
+      return (a | b).getZExtValue();
+    case llvm::AtomicRMWInst::Xor:
+      return (a ^ b).getZExtValue();
+    case llvm::AtomicRMWInst::Max:
+      return llvm::APIntOps::smax(a, b).getZExtValue();
+    case llvm::AtomicRMWInst::Min:
+      return llvm::APIntOps::smin(a, b).getZExtValue();
+    case llvm::AtomicRMWInst::UMax:
+      return llvm::APIntOps::umax(a, b).getZExtValue();
+    default:
+      return llvm::APIntOps::umin(a, b).getZExtValue();
+    }
+  };
+  return ask([&](Thread &t) {
+    return t.change(at, size, update, Order(order), int(where));
+  });
+}
+
+uint64_t piaOrdersExchangeIf(uint64_t at, uint32_t size, uint64_t expected,
+                             uint64_t value, uint32_t order, uint32_t failed,
+                             uint32_t where) {
+  uint64_t old = ask([&](Thread &t) {
+    return t.exchangeIf(at, size, expected, value, Order(order), Order(failed),
+                        int(where));
+  });
+  // One that fails has only read, as a loop that waits for it does.
+  ++(old == expected ? running->changes : running->reads);
+  return old;
+}
+
+void piaOrdersFence(uint32_t order, uint32_t where) {
+  ++running->changes;
+  ask([&](Thread &t) { t.fence(Order(order), int(where)); });
+}
+
+uint64_t piaOrdersMemory(uint64_t bytes, uint64_t align) {
+  return take(bytes, align);
+}
+
+void piaOrdersCopy(uint64_t to, uint64_t from, uint64_t bytes, uint32_t where) {
+  // All is read before any is written, as memmove needs.
+  std::vector<uint64_t> held;
+  for (uint64_t i = 0; i < bytes; i += 8)
+    held.push_back(piaOrdersLoad(
+        from + i, uint32_t(std::min<uint64_t>(8, bytes - i)), 0, where));
+  for (uint64_t i = 0; i < bytes; i += 8)
+    piaOrdersStore(to + i, uint32_t(std::min<uint64_t>(8, bytes - i)),
+                   held[i / 8], 0, where);
+}
+
+void piaOrdersFill(uint64_t to, uint32_t byte, uint64_t bytes, uint32_t where) {
+  uint64_t value = 0x0101010101010101ull * (byte & 0xFF);
+  for (uint64_t i = 0; i < bytes; i += 8)
+    piaOrdersStore(to + i, uint32_t(std::min<uint64_t>(8, bytes - i)), value, 0,
+                   where);
+}
+
+// A loop's turn starts, and gives what `piaOrdersTurnEnds` needs to say
+// whether it changed anything.
+uint64_t piaOrdersTurnStarts() {
+  return uint64_t(uint32_t(running->changes)) << 32 | uint32_t(running->reads);
+}
+
+void piaOrdersTurnEnds(uint64_t start, uint32_t same) {
+  int reads = running->reads - int(uint32_t(start));
+  if (same && running->changes == int(start >> 32) && reads > 0)
+    ask([&](Thread &t) { t.await(false, reads); });
+}
+
+void piaOrdersForeign(const char *name) {
+  giveUp(cat("it reaches ", name, ", which the search does not know"));
+}
+
+// The functions of the system that the search knows.
+
+int32_t piaOrdersThreadCreate(uint64_t id, uint64_t, uint64_t start,
+                              uint64_t with) {
+  ++running->changes;
+  int t = ask([&](Thread &self) {
+    return self.spawn([start, with](Thread &child) {
+      // The program made the number from its function's address.
+      using Start = void *(*)(uint64_t);
+      auto body =
+          reinterpret_cast<Start>(start); // NOLINT(performance-no-int-to-ptr)
+      enter(child, [&] { body(with); });
+    });
+  });
+  piaOrdersStore(id, 8, uint64_t(t), 0, 0);
+  return 0;
+}
+
+int32_t piaOrdersThreadJoin(uint64_t id, uint64_t) {
+  ++running->changes;
+  ask([&](Thread &t) { t.join(int(id)); });
+  return 0;
+}
+
+uint64_t piaOrdersMap(uint64_t, uint64_t bytes, int32_t, int32_t, int32_t,
+                      int64_t) {
+  return take(bytes, 4096);
+}
+
+int32_t piaOrdersNothing() { return 0; }
+
+// Which of a test's `@anyorder` functions its `main` is to run.
+uint32_t piaOrdersCase() { return program->running; }
+
+int64_t piaOrdersSysconf(int32_t) { return 2; }
+
+// A thread's slot, its entry in the table of each `@per_thread` state (ADR
+// 0132). The first thread has one to itself. Another may take over the slot,
+// and the states, of one that has ended, which is not searched, so none of
+// those may ask for its own.
+uint64_t piaOrdersFindSlot() {
+  if (running->thread->number() != 0)
+    giveUp("a thread that it starts uses @per_thread state, which only the "
+           "first thread may do here");
+  return 1;
+}
+uint64_t piaOrdersClaimSlot() { return 2; }
+void piaOrdersSetSlot(uint64_t) {}
+void piaOrdersGiveSlot() {}
+}
+
+struct Known {
+  const char *name;
+  void *does;
+};
+
+const Known kKnown[] = {
+    {"pthread_create", reinterpret_cast<void *>(&piaOrdersThreadCreate)},
+    {"pthread_join", reinterpret_cast<void *>(&piaOrdersThreadJoin)},
+    {"mmap", reinterpret_cast<void *>(&piaOrdersMap)},
+    {"munmap", reinterpret_cast<void *>(&piaOrdersNothing)},
+    {"sched_yield", reinterpret_cast<void *>(&piaOrdersNothing)},
+    {"sysconf", reinterpret_cast<void *>(&piaOrdersSysconf)},
+    {"pia_orders_case", reinterpret_cast<void *>(&piaOrdersCase)},
+    {"__pia_find_thread_slot", reinterpret_cast<void *>(&piaOrdersFindSlot)},
+    {"__pia_claim_thread_slot", reinterpret_cast<void *>(&piaOrdersClaimSlot)},
+    {"__pia_set_thread_slot", reinterpret_cast<void *>(&piaOrdersSetSlot)},
+    {"__pia_free_thread_slot", reinterpret_cast<void *>(&piaOrdersSetSlot)},
+    {"__pia_give_thread_slot", reinterpret_cast<void *>(&piaOrdersGiveSlot)},
+};
+
+const Known kHooks[] = {
+    {"pia.orders.load", reinterpret_cast<void *>(&piaOrdersLoad)},
+    {"pia.orders.store", reinterpret_cast<void *>(&piaOrdersStore)},
+    {"pia.orders.change", reinterpret_cast<void *>(&piaOrdersChange)},
+    {"pia.orders.exchange_if", reinterpret_cast<void *>(&piaOrdersExchangeIf)},
+    {"pia.orders.fence", reinterpret_cast<void *>(&piaOrdersFence)},
+    {"pia.orders.memory", reinterpret_cast<void *>(&piaOrdersMemory)},
+    {"pia.orders.copy", reinterpret_cast<void *>(&piaOrdersCopy)},
+    {"pia.orders.fill", reinterpret_cast<void *>(&piaOrdersFill)},
+    {"pia.orders.turn_starts", reinterpret_cast<void *>(&piaOrdersTurnStarts)},
+    {"pia.orders.turn_ends", reinterpret_cast<void *>(&piaOrdersTurnEnds)},
+    {"pia.orders.foreign", reinterpret_cast<void *>(&piaOrdersForeign)},
+};
+
+Order orderOf(llvm::AtomicOrdering o) {
+  switch (o) {
+  case llvm::AtomicOrdering::NotAtomic:
+    return Order::Plain;
+  case llvm::AtomicOrdering::Unordered:
+  case llvm::AtomicOrdering::Monotonic:
+    return Order::Relaxed;
+  case llvm::AtomicOrdering::Acquire:
+    return Order::Acquire;
+  case llvm::AtomicOrdering::Release:
+    return Order::Release;
+  case llvm::AtomicOrdering::AcquireRelease:
+    return Order::AcqRel;
+  case llvm::AtomicOrdering::SequentiallyConsistent:
+    return Order::SeqCst;
+  }
+  return Order::SeqCst;
+}
+
+// Puts calls of the search where the code touches memory.
+class Instrument {
+public:
+  Instrument(llvm::Module &m, Program &p)
+      : m_(m), p_(p), b_(m), i32_(b_.getInt32Ty()), i64_(b_.getInt64Ty()),
+        none_(b_.getVoidTy()), dl_(m.getDataLayout()) {}
+
+  void run() {
+    p_.places.emplace_back();
+    std::vector<llvm::Function *> fs;
+    for (llvm::Function &f : m_)
+      if (!f.isDeclaration())
+        fs.push_back(&f);
+    for (llvm::Function *f : fs) {
+      loops(*f);
+      accesses(*f);
+    }
+  }
+
+private:
+  llvm::Value *call(const char *name, llvm::Type *gives,
+                    llvm::ArrayRef<llvm::Value *> args) {
+    llvm::SmallVector<llvm::Type *> types;
+    for (llvm::Value *v : args)
+      types.push_back(v->getType());
+    llvm::FunctionCallee f = m_.getOrInsertFunction(
+        name, llvm::FunctionType::get(gives, types, false));
+    return b_.CreateCall(f, args);
+  }
+
+  llvm::Value *n(uint64_t v) { return b_.getInt32(uint32_t(v)); }
+  llvm::Value *address(llvm::Value *ptr) {
+    return b_.CreatePtrToInt(ptr, i64_);
+  }
+  llvm::Value *order(llvm::AtomicOrdering o) { return n(uint64_t(orderOf(o))); }
+
+  llvm::Value *where(const llvm::Instruction &i) {
+    const llvm::DebugLoc &at = i.getDebugLoc();
+    if (!at)
+      return n(0);
+    std::string name = cat(at->getFilename().str(), ":", at.getLine());
+    auto [it, fresh] = named_.try_emplace(name, p_.places.size());
+    if (fresh)
+      p_.places.push_back(name);
+    return n(it->second);
+  }
+
+  // Whether only loads and stores of its function reach `a`.
+  static bool isPrivate(const llvm::Value &a) {
+    return llvm::all_of(a.users(), [&](const llvm::User *u) {
+      if (auto *l = llvm::dyn_cast<llvm::LoadInst>(u))
+        return !l->isAtomic();
+      if (auto *s = llvm::dyn_cast<llvm::StoreInst>(u))
+        return !s->isAtomic() && s->getValueOperand() != &a;
+      if (llvm::isa<llvm::GetElementPtrInst>(u))
+        return isPrivate(*u);
+      auto *i = llvm::dyn_cast<llvm::IntrinsicInst>(u);
+      return i && i->isLifetimeStartOrEnd();
+    });
+  }
+
+  // The dependency that `@ordered` puts after a relaxed load (lowerOrdered
+  // in src/codegen/Emit.cpp).
+  static bool ordersLoad(const llvm::InlineAsm &text) {
+    return text.getConstraintString() == "r,~{memory}" &&
+           (text.getAsmString().empty() ||
+            text.getAsmString() == "cbz $0, 1f\n1:");
+  }
+  static bool isOrdered(const llvm::LoadInst &load) {
+    auto depends = [](const llvm::User *u) {
+      auto *c = llvm::dyn_cast<llvm::CallInst>(u);
+      auto *text =
+          c ? llvm::dyn_cast<llvm::InlineAsm>(c->getCalledOperand()) : nullptr;
+      return text && ordersLoad(*text);
+    };
+    return load.getOrdering() == llvm::AtomicOrdering::Monotonic &&
+           llvm::any_of(load.users(), [&](const llvm::User *u) {
+             return depends(u) || (llvm::isa<llvm::ZExtInst>(u) &&
+                                   llvm::any_of(u->users(), depends));
+           });
+  }
+
+  // Memory that is this thread's own, or never changes: it is left alone.
+  bool leaves(llvm::Value *ptr) {
+    llvm::Value *o = llvm::getUnderlyingObject(ptr, 0);
+    if (auto *a = llvm::dyn_cast<llvm::AllocaInst>(o))
+      return kept_.contains(a);
+    auto *g = llvm::dyn_cast<llvm::GlobalVariable>(o);
+    return g && g->isConstant();
+  }
+
+  // The value of type `t` at `at`, read in pieces of up to 8 bytes.
+  llvm::Value *read(llvm::Type *t, llvm::Value *at, llvm::Value *ord,
+                    llvm::Value *w) {
+    if (t->isAggregateType()) {
+      llvm::Value *v = llvm::PoisonValue::get(t);
+      each(t, [&](unsigned i, llvm::Type *part, uint64_t offset) {
+        v = b_.CreateInsertValue(
+            v, read(part, b_.CreateAdd(at, b_.getInt64(offset)), ord, w), i);
+      });
+      return v;
+    }
+    uint64_t size = dl_.getTypeStoreSize(t);
+    llvm::Type *whole = b_.getIntNTy(unsigned(8 * size));
+    llvm::Value *v = llvm::ConstantInt::get(whole, 0);
+    for (uint64_t i = 0; i < size; i += 8) {
+      uint64_t k = std::min<uint64_t>(8, size - i);
+      llvm::Value *piece =
+          call("pia.orders.load", i64_,
+               {b_.CreateAdd(at, b_.getInt64(i)), n(k), ord, w});
+      v = b_.CreateOr(v, b_.CreateShl(b_.CreateZExtOrTrunc(piece, whole),
+                                      llvm::ConstantInt::get(whole, 8 * i)));
+    }
+    return from(v, t);
+  }
+
+  void write(llvm::Value *v, llvm::Value *at, llvm::Value *ord,
+             llvm::Value *w) {
+    llvm::Type *t = v->getType();
+    if (t->isAggregateType()) {
+      each(t, [&](unsigned i, llvm::Type *, uint64_t offset) {
+        write(b_.CreateExtractValue(v, i),
+              b_.CreateAdd(at, b_.getInt64(offset)), ord, w);
+      });
+      return;
+    }
+    uint64_t size = dl_.getTypeStoreSize(t);
+    llvm::Type *whole = b_.getIntNTy(unsigned(8 * size));
+    llvm::Value *all = b_.CreateZExt(bits(v), whole);
+    for (uint64_t i = 0; i < size; i += 8)
+      call("pia.orders.store", none_,
+           {b_.CreateAdd(at, b_.getInt64(i)),
+            n(std::min<uint64_t>(8, size - i)),
+            b_.CreateZExtOrTrunc(
+                b_.CreateLShr(all, llvm::ConstantInt::get(whole, 8 * i)), i64_),
+            ord, w});
+  }
+
+  template <typename F> void each(llvm::Type *t, F f) {
+    if (auto *s = llvm::dyn_cast<llvm::StructType>(t)) {
+      const llvm::StructLayout *l = dl_.getStructLayout(s);
+      for (unsigned i = 0; i < s->getNumElements(); ++i)
+        f(i, s->getElementType(i), l->getElementOffset(i));
+      return;
+    }
+    auto *a = llvm::cast<llvm::ArrayType>(t);
+    uint64_t step = dl_.getTypeAllocSize(a->getElementType());
+    for (unsigned i = 0; i < a->getNumElements(); ++i)
+      f(i, a->getElementType(), i * step);
+  }
+
+  // A scalar or a vector as an integer of its bits, and back.
+  llvm::Value *bits(llvm::Value *v) {
+    llvm::Type *t = v->getType();
+    llvm::Type *i = b_.getIntNTy(unsigned(dl_.getTypeSizeInBits(t)));
+    if (t->isPtrOrPtrVectorTy())
+      v = b_.CreatePtrToInt(v, dl_.getIntPtrType(t));
+    return b_.CreateBitCast(v, i);
+  }
+  llvm::Value *from(llvm::Value *v, llvm::Type *t) {
+    v = b_.CreateTrunc(v, b_.getIntNTy(unsigned(dl_.getTypeSizeInBits(t))));
+    if (t->isPtrOrPtrVectorTy())
+      return b_.CreateIntToPtr(b_.CreateBitCast(v, dl_.getIntPtrType(t)), t);
+    return b_.CreateBitCast(v, t);
+  }
+
+  // A loop whose turn changed nothing would take the same turn again, until
+  // another thread writes what it read. The search is told of such a turn,
+  // so that it need not take it twice.
+  void loops(llvm::Function &f) {
+    llvm::DominatorTree dt(f);
+    llvm::LoopInfo info(dt);
+    for (llvm::Loop *l : info.getLoopsInPreorder()) {
+      llvm::BasicBlock *latch = l->getLoopLatch();
+      if (!latch || !l->getLoopPreheader() || writesOwn(*l))
+        continue;
+      b_.SetInsertPoint(&*l->getHeader()->getFirstInsertionPt());
+      llvm::Value *start = call("pia.orders.turn_starts", i64_, {});
+      b_.SetInsertPoint(latch->getTerminator());
+      llvm::Value *same = b_.getTrue();
+      for (llvm::PHINode &phi : l->getHeader()->phis()) {
+        llvm::Value *next = phi.getIncomingValueForBlock(latch);
+        if (next == &phi || countsDown(phi, next, *l))
+          continue;
+        if (!phi.getType()->isSingleValueType()) {
+          same = b_.getFalse();
+          break;
+        }
+        same = b_.CreateAnd(same, b_.CreateICmpEQ(bits(&phi), bits(next)));
+      }
+      call("pia.orders.turn_ends", none_, {start, b_.CreateZExt(same, i32_)});
+    }
+  }
+
+  // Whether the loop stores to memory of its function that is not watched.
+  static bool writesOwn(const llvm::Loop &l) {
+    for (const llvm::BasicBlock *at : l.blocks())
+      for (const llvm::Instruction &i : *at)
+        if (auto *s = llvm::dyn_cast<llvm::StoreInst>(&i))
+          if (llvm::isa<llvm::AllocaInst>(
+                  llvm::getUnderlyingObject(s->getPointerOperand(), 0)))
+            return true;
+    return false;
+  }
+
+  // Whether `phi` only shows that the loop ends: it goes down by one from
+  // more turns than a machine can take, and is compared with 0.
+  static bool countsDown(llvm::PHINode &phi, llvm::Value *next,
+                         const llvm::Loop &l) {
+    auto *first = llvm::dyn_cast<llvm::ConstantInt>(
+        phi.getIncomingValueForBlock(l.getLoopPreheader()));
+    auto *step = llvm::dyn_cast<llvm::BinaryOperator>(next);
+    if (!first || !step || first->getValue().getActiveBits() < 48 ||
+        step->getOperand(0) != &phi)
+      return false;
+    auto *by = llvm::dyn_cast<llvm::ConstantInt>(step->getOperand(1));
+    bool down =
+        by &&
+        ((step->getOpcode() == llvm::Instruction::Sub && by->isOne()) ||
+         (step->getOpcode() == llvm::Instruction::Add && by->isMinusOne()));
+    auto ends = [](llvm::User *u) {
+      auto *c = llvm::dyn_cast<llvm::ICmpInst>(u);
+      return c && llvm::isa<llvm::ConstantInt>(c->getOperand(1)) &&
+             llvm::cast<llvm::ConstantInt>(c->getOperand(1))->isZero();
+    };
+    return down &&
+           llvm::all_of(phi.users(),
+                        [&](llvm::User *u) { return u == step || ends(u); }) &&
+           llvm::all_of(step->users(), [&](llvm::User *u) {
+             return u == &phi || ends(u) || onlyGivesWay(*u);
+           });
+  }
+
+  // Whether what `u` works out only decides if `sched_yield` is called, which
+  // does nothing to a run: a lock may give way once in so many turns.
+  static bool onlyGivesWay(const llvm::User &u) {
+    if (auto *branch = llvm::dyn_cast<llvm::CondBrInst>(&u)) {
+      // The two ways meet at once, and bring the same values with them.
+      const llvm::BasicBlock *from[2] = {}, *to[2] = {};
+      for (unsigned k : {0u, 1u}) {
+        from[k] = branch->getParent();
+        to[k] = branch->getSuccessor(k);
+        if (givesWay(*to[k])) {
+          from[k] = to[k];
+          to[k] = to[k]->getSingleSuccessor();
+        }
+      }
+      return to[0] == to[1] && from[0] != from[1] &&
+             llvm::all_of(to[0]->phis(), [&](const llvm::PHINode &p) {
+               return p.getIncomingValueForBlock(from[0]) ==
+                      p.getIncomingValueForBlock(from[1]);
+             });
+    }
+    return (llvm::isa<llvm::BinaryOperator>(u) ||
+            llvm::isa<llvm::ICmpInst>(u) || llvm::isa<llvm::CastInst>(u)) &&
+           llvm::all_of(u.users(),
+                        [](const llvm::User *v) { return onlyGivesWay(*v); });
+  }
+
+  // Whether `at` calls `sched_yield`, if anything, and goes on to one place.
+  static bool givesWay(const llvm::BasicBlock &at) {
+    return at.getSinglePredecessor() && at.getSingleSuccessor() &&
+           llvm::all_of(at, [](const llvm::Instruction &i) {
+             return i.isTerminator() || callsYield(i);
+           });
+  }
+
+  // A call of `sched_yield`, or of the function that Pia code names it by.
+  static bool callsYield(const llvm::Instruction &i) {
+    auto *c = llvm::dyn_cast<llvm::CallInst>(&i);
+    const llvm::Function *f = c ? c->getCalledFunction() : nullptr;
+    if (!f)
+      return false;
+    if (f->isDeclaration())
+      return f->getName() == "sched_yield";
+    return f->size() == 1 &&
+           llvm::all_of(f->front(), [](const llvm::Instruction &j) {
+             auto *d = llvm::dyn_cast<llvm::CallInst>(&j);
+             const llvm::Function *g = d ? d->getCalledFunction() : nullptr;
+             return j.isTerminator() || (g && g->getName() == "sched_yield");
+           });
+  }
+
+  void accesses(llvm::Function &f) {
+    std::vector<llvm::Instruction *> is;
+    kept_.clear();
+    for (llvm::Instruction &i : llvm::instructions(f)) {
+      is.push_back(&i);
+      if (auto *a = llvm::dyn_cast<llvm::AllocaInst>(&i); a && isPrivate(*a))
+        kept_.insert(a);
+    }
+    for (llvm::Argument &a : f.args())
+      if (a.hasByValAttr() && !a.use_empty())
+        foreign(&*f.getEntryBlock().getFirstInsertionPt(),
+                "a parameter passed as a copy in memory");
+    // What an instruction reaches is looked up before any is replaced.
+    std::vector<bool> leave;
+    for (llvm::Instruction *i : is) {
+      llvm::Value *ptr = llvm::getLoadStorePointerOperand(i);
+      leave.push_back(ptr && leaves(ptr));
+    }
+    for (auto [i, left] : llvm::zip(is, leave)) {
+      if (left)
+        continue;
+      b_.SetInsertPoint(i);
+      if (llvm::Value *v = replace(*i)) {
+        if (!i->getType()->isVoidTy())
+          i->replaceAllUsesWith(v);
+        i->eraseFromParent();
+      }
+    }
+  }
+
+  void foreign(llvm::Instruction *at, const std::string &name) {
+    b_.SetInsertPoint(at);
+    call("pia.orders.foreign", none_, {b_.CreateGlobalString(name)});
+  }
+
+  // What takes the place of `i`, or null to keep it.
+  llvm::Value *replace(llvm::Instruction &i) {
+    llvm::Value *w = where(i);
+    if (auto *a = llvm::dyn_cast<llvm::AllocaInst>(&i)) {
+      if (kept_.contains(a))
+        return nullptr;
+      llvm::Value *size = b_.CreateMul(
+          b_.CreateZExtOrTrunc(a->getArraySize(), i64_),
+          b_.getInt64(dl_.getTypeAllocSize(a->getAllocatedType())));
+      return b_.CreateIntToPtr(call("pia.orders.memory", i64_,
+                                    {size, b_.getInt64(a->getAlign().value())}),
+                               a->getType());
+    }
+    if (auto *l = llvm::dyn_cast<llvm::LoadInst>(&i))
+      return read(l->getType(), address(l->getPointerOperand()),
+                  isOrdered(*l) ? b_.getInt32(uint32_t(Order::Ordered))
+                                : order(l->getOrdering()),
+                  w);
+    if (auto *s = llvm::dyn_cast<llvm::StoreInst>(&i)) {
+      write(s->getValueOperand(), address(s->getPointerOperand()),
+            order(s->getOrdering()), w);
+      return s;
+    }
+    if (auto *r = llvm::dyn_cast<llvm::AtomicRMWInst>(&i)) {
+      if (r->isFloatingPointOperation() ||
+          r->getOperation() > llvm::AtomicRMWInst::UMin) {
+        foreign(&i, "an atomic operation of a kind it has not met");
+        return nullptr;
+      }
+      llvm::Type *t = r->getType();
+      llvm::Value *old = call("pia.orders.change", i64_,
+                              {address(r->getPointerOperand()),
+                               n(dl_.getTypeStoreSize(t)), n(r->getOperation()),
+                               b_.CreateZExt(bits(r->getValOperand()), i64_),
+                               order(r->getOrdering()), w});
+      return from(old, t);
+    }
+    if (auto *c = llvm::dyn_cast<llvm::AtomicCmpXchgInst>(&i)) {
+      llvm::Type *t = c->getCompareOperand()->getType();
+      llvm::Value *expected = b_.CreateZExt(bits(c->getCompareOperand()), i64_);
+      llvm::Value *old = call(
+          "pia.orders.exchange_if", i64_,
+          {address(c->getPointerOperand()), n(dl_.getTypeStoreSize(t)),
+           expected, b_.CreateZExt(bits(c->getNewValOperand()), i64_),
+           order(c->getSuccessOrdering()), order(c->getFailureOrdering()), w});
+      llvm::Value *both = b_.CreateInsertValue(
+          llvm::PoisonValue::get(c->getType()), from(old, t), 0);
+      return b_.CreateInsertValue(both, b_.CreateICmpEQ(old, expected), 1);
+    }
+    if (auto *x = llvm::dyn_cast<llvm::FenceInst>(&i)) {
+      // One for a signal handler of its own thread orders nothing here.
+      if (x->getSyncScopeID() != llvm::SyncScope::SingleThread)
+        call("pia.orders.fence", none_, {order(x->getOrdering()), w});
+      return x;
+    }
+    if (auto *c = llvm::dyn_cast<llvm::CallBase>(&i))
+      return replaceCall(*c, w);
+    return nullptr;
+  }
+
+  llvm::Value *replaceCall(llvm::CallBase &c, llvm::Value *w) {
+    if (auto *x = llvm::dyn_cast<llvm::MemTransferInst>(&c)) {
+      call("pia.orders.copy", none_,
+           {address(x->getRawDest()), address(x->getRawSource()),
+            b_.CreateZExtOrTrunc(x->getLength(), i64_), w});
+      return x;
+    }
+    if (auto *x = llvm::dyn_cast<llvm::MemSetInst>(&c)) {
+      call("pia.orders.fill", none_,
+           {address(x->getRawDest()), b_.CreateZExt(x->getValue(), i32_),
+            b_.CreateZExtOrTrunc(x->getLength(), i64_), w});
+      return x;
+    }
+    if (llvm::isa<llvm::IntrinsicInst>(c))
+      return nullptr;
+    if (auto *text = llvm::dyn_cast<llvm::InlineAsm>(c.getCalledOperand())) {
+      if (!text->getAsmString().empty() && !ordersLoad(*text))
+        foreign(&c, cat("the assembly '", text->getAsmString().str(), "'"));
+      return nullptr;
+    }
+    llvm::Function *f = c.getCalledFunction();
+    if (f && f->isDeclaration() && !f->getName().starts_with("pia.orders.") &&
+        llvm::none_of(kKnown,
+                      [&](const Known &k) { return f->getName() == k.name; }))
+      foreign(&c, cat("'", f->getName().str(), "'"));
+    return nullptr;
+  }
+
+  llvm::Module &m_;
+  Program &p_;
+  llvm::IRBuilder<> b_;
+  llvm::Type *i32_, *i64_, *none_;
+  const llvm::DataLayout &dl_;
+  std::map<std::string, size_t> named_;
+  llvm::SmallPtrSet<llvm::AllocaInst *, 16> kept_;
+};
+
+// Has the program ask the search for its threads' slots: takes out the
+// routines that src/codegen/ThreadSlots.cpp put in, and the short way to a
+// thread's own slot, which says 0 when the routine is to be called.
+void askForSlots(llvm::Module &m) {
+  auto isTheirs = [](const llvm::Constant *c) {
+    llvm::StringRef name = c->getName();
+    return name.starts_with("__pia_") &&
+           (name.contains("_thread_slot") || name == "__pia_thread_key");
+  };
+  llvm::removeFromUsedLists(
+      m, [&](llvm::Constant *c) { return isTheirs(c->stripPointerCasts()); });
+  for (llvm::Function &f : m)
+    for (llvm::Instruction &i : llvm::make_early_inc_range(instructions(f)))
+      if (auto *c = llvm::dyn_cast<llvm::CallInst>(&i))
+        if (auto *text = llvm::dyn_cast<llvm::InlineAsm>(c->getCalledOperand());
+            text && text->getAsmString().contains("__pia_thread_slot")) {
+          c->replaceAllUsesWith(llvm::Constant::getNullValue(c->getType()));
+          c->eraseFromParent();
+        }
+  for (llvm::Function &f : m)
+    if (isTheirs(&f)) {
+      f.deleteBody();
+      f.setComdat(nullptr);
+    }
+  for (llvm::GlobalVariable &g : llvm::make_early_inc_range(m.globals()))
+    if (isTheirs(&g) && g.use_empty())
+      g.eraseFromParent();
+}
+
+// Leaves the code as it is written, but for the locals that never needed
+// memory, and lets nothing after the search reorder what it calls.
+void prepare(llvm::Module &m) {
+  for (llvm::Function &f : m) {
+    f.removeFnAttr(llvm::Attribute::Memory);
+    f.removeFnAttr(llvm::Attribute::Speculatable);
+    f.removeFnAttr(llvm::Attribute::WillReturn);
+    for (llvm::Instruction &i : llvm::instructions(f))
+      if (auto *c = llvm::dyn_cast<llvm::CallBase>(&i))
+        c->removeFnAttr(llvm::Attribute::Memory);
+  }
+  llvm::PassBuilder pb(m.getContext());
+  llvm::LoopAnalysisManager lam;
+  llvm::FunctionAnalysisManager fam;
+  llvm::CGSCCAnalysisManager cam;
+  llvm::ModuleAnalysisManager mam;
+  pb.registerModuleAnalyses(mam);
+  pb.registerCGSCCAnalyses(cam);
+  pb.registerFunctionAnalyses(fam);
+  pb.registerLoopAnalyses(lam);
+  pb.crossRegisterProxies(lam, fam, cam, mam);
+  llvm::FunctionPassManager fpm;
+  fpm.addPass(llvm::SROAPass(llvm::SROAOptions::PreserveCFG));
+  fpm.addPass(llvm::LoopSimplifyPass());
+  llvm::ModulePassManager mpm;
+  mpm.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(fpm)));
+  mpm.run(m, mam);
+  // A block's only way in gives its phis their values, by another name.
+  for (llvm::Function &f : m)
+    for (llvm::BasicBlock &at : f)
+      if (at.getSinglePredecessor())
+        for (llvm::PHINode &phi : llvm::make_early_inc_range(at.phis()))
+          if (phi.getIncomingValue(0) != &phi) {
+            phi.replaceAllUsesWith(phi.getIncomingValue(0));
+            phi.eraseFromParent();
+          }
+}
+
+std::string number(uint64_t v) {
+  return v < 65536 ? cat(v) : cat("0x", llvm::utohexstr(v, true));
+}
+
+const char *orderName(Order o) {
+  switch (o) {
+  case Order::Plain:
+    return "";
+  case Order::Relaxed:
+    return " (relaxed)";
+  case Order::Acquire:
+    return " (acquire)";
+  case Order::Release:
+    return " (release)";
+  case Order::AcqRel:
+    return " (acq_rel)";
+  case Order::SeqCst:
+    return " (seq_cst)";
+  case Order::Ordered:
+    return " (relaxed, @ordered)";
+  }
+  return "";
+}
+
+// Writes the steps of a run that goes wrong, with a letter for each place:
+// its atomic reads and writes, and the two that race. What the others read
+// follows from these.
+class Report {
+public:
+  Report(const Failure &f, const Program &p) : f_(f), p_(p) {}
+
+  std::vector<Step> steps() {
+    std::vector<Step> out;
+    for (Id id : f_.steps) {
+      const Event &e = at(id);
+      if (e.kind == Kind::End)
+        continue;
+      std::string late;
+      if (e.kind == Kind::Read || e.kind == Kind::Write) {
+        bool plain = e.order == Order::Plain;
+        if (plain && std::find(f_.racing.begin(), f_.racing.end(), id) ==
+                         f_.racing.end())
+          continue;
+        if (e.kind == Kind::Write)
+          last_[e.place] = id;
+        else if (auto it = last_.find(e.place);
+                 it != last_.end() && !plain && !(it->second == e.from))
+          late = cat(", not the ", number(at(it->second).value), " of thread ",
+                     it->second.thread);
+      }
+      out.push_back(
+          {id.thread, describe(e) + late, p_.places[size_t(e.where)]});
+    }
+    return out;
+  }
+
+private:
+  const Event &at(Id id) const {
+    return f_.run[size_t(id.thread)][size_t(id.at)];
+  }
+
+  // `a` to `z`, then `a1` and on, in the order they are first seen.
+  std::string name(uint64_t place) {
+    size_t n = names_.try_emplace(place, names_.size()).first->second;
+    std::string out(1, char('a' + n % 26));
+    return n < 26 ? out : cat(out, n / 26);
+  }
+
+  std::string describe(const Event &e) {
+    switch (e.kind) {
+    case Kind::Read:
+      return cat("reads ", number(e.value), " from ", name(e.place),
+                 orderName(e.order));
+    case Kind::Write:
+      return cat("writes ", number(e.value), " to ", name(e.place),
+                 orderName(e.order));
+    case Kind::Fence:
+      return cat("fence", orderName(e.order));
+    case Kind::Spawn:
+      return cat("starts thread ", e.place);
+    case Kind::Join:
+      return cat("joins thread ", e.place);
+    case Kind::End:
+      return "ends";
+    }
+    return "";
+  }
+
+  const Failure &f_;
+  const Program &p_;
+  std::map<uint64_t, Id> last_; // the last write of a place, of those so far
+  std::map<uint64_t, size_t> names_;
+};
+
+using Main = int32_t (*)(uint64_t, uint64_t, uint64_t);
+
+// The program's `@anyorder` functions, in the order of their numbers.
+std::vector<std::string> anyOrderNames(const llvm::Module &m) {
+  std::map<unsigned, std::string> found;
+  for (const llvm::Function &f : m) {
+    llvm::StringRef name = f.getName().split("pia_anyorder_").second;
+    unsigned k = 0;
+    if (!f.isDeclaration() && !name.consumeInteger(10, k) &&
+        name.consume_front("_"))
+      found[k] = name.str();
+  }
+  std::vector<std::string> out;
+  out.reserve(found.size());
+  for (auto &[k, name] : found)
+    out.push_back(std::move(name));
+  return out;
+}
+
+// Searches the orders of `run`, for the function `name` or `main` itself.
+Verdict check(Main run, Program &p, const std::string &name, uint64_t maxRuns) {
+  Verdict out;
+  out.name = name;
+  Options options;
+  options.maxRuns = maxRuns;
+  // Only the program's own globals are read before they are written.
+  options.memory = [](uint64_t at) {
+    // The program gives its addresses as numbers.
+    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+    return at >= kMemory ? uint8_t(0) : *reinterpret_cast<const uint8_t *>(at);
+  };
+  Program *before = std::exchange(program, &p);
+  Result r = everyOrder(
+      [&](Thread &t) {
+        int32_t code = 0;
+        enter(t, [&] { code = run(0, 0, 0); });
+        t.check(code == 0,
+                name.empty() ? cat("main returns ", code) : cat("it is false"));
+      },
+      options);
+  program = before;
+
+  out.runs = r.runs;
+  out.holds = !r.failure && !r.early && r.complete;
+  if (!p.unknown.empty()) {
+    out.holds = false;
+    out.why = p.unknown;
+    return out;
+  }
+  if (r.failure) {
+    out.failed = true;
+    out.why = r.failure->what;
+    out.steps = Report(*r.failure, p).steps();
+  } else if (r.early) {
+    out.why = r.early->what;
+    for (Id id : r.early->racing) {
+      const Event &e = r.early->run[size_t(id.thread)][size_t(id.at)];
+      out.why = cat(out.why, "\n  ", p.places[size_t(e.where)], ": thread ",
+                    id.thread, "'s load can come after what its ",
+                    "thread writes later: make it acquire, or write ",
+                    "@ordered (atomic_load relaxed c)");
+    }
+  } else if (!r.complete) {
+    out.why = cat("it has more than ", maxRuns, " orders");
+  }
+  return out;
+}
+
+} // namespace
+
+std::vector<Verdict> checkProgram(std::unique_ptr<llvm::LLVMContext> context,
+                                  std::unique_ptr<llvm::Module> module,
+                                  uint64_t maxRuns, std::string &error) {
+  Program p;
+  llvm::Function *entry = module->getFunction("main");
+  if (!entry || entry->isDeclaration()) {
+    error = "the program has no main and no @anyorder function";
+    return {};
+  }
+  std::vector<std::string> names = anyOrderNames(*module);
+  askForSlots(*module);
+  prepare(*module);
+  Instrument(*module, p).run();
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  if (llvm::verifyModule(*module, &os)) {
+    error = cat("the watched program is not valid: ", text);
+    return {};
+  }
+  // `main` takes what the system gives it, which here is nothing.
+  size_t params = entry->arg_size();
+  entry->setName("pia.orders.main");
+  entry->setLinkage(llvm::GlobalValue::ExternalLinkage);
+  if (params > 3) {
+    error = "main takes more than the system gives";
+    return {};
+  }
+
+  auto jit = comptime::objectLinker();
+  auto failed = [&](llvm::Error e) {
+    error = cat("cannot run the program: ", llvm::toString(std::move(e)));
+    return std::vector<Verdict>();
+  };
+  if (!jit)
+    return failed(jit.takeError());
+  llvm::orc::SymbolMap symbols;
+  auto add = [&](const Known &k) {
+    symbols[(*jit)->mangleAndIntern(k.name)] = {
+        llvm::orc::ExecutorAddr::fromPtr(k.does),
+        llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable};
+  };
+  for (const Known &k : kHooks)
+    add(k);
+  for (const Known &k : kKnown)
+    add(k);
+  if (llvm::Error e = (*jit)->getMainJITDylib().define(
+          llvm::orc::absoluteSymbols(std::move(symbols))))
+    return failed(std::move(e));
+  if (llvm::Error e = (*jit)->addIRModule(
+          llvm::orc::ThreadSafeModule(std::move(module), std::move(context))))
+    return failed(std::move(e));
+  auto address = (*jit)->lookup("pia.orders.main");
+  if (!address)
+    return failed(address.takeError());
+  auto run = address->toPtr<Main>();
+
+  std::vector<Verdict> out;
+  if (names.empty())
+    names.emplace_back();
+  for (const std::string &name : names) {
+    p.unknown.clear();
+    out.push_back(check(run, p, name, maxRuns));
+    ++p.running;
+  }
+  return out;
+}
+
+std::string report(const Verdict &v) {
+  std::string it = v.name.empty() ? "main" : cat("'", v.name, "'");
+  if (v.holds)
+    return cat(it, v.name.empty() ? " gives 0" : " is true",
+               " in every order (", v.runs, ")\n");
+  if (!v.failed)
+    return cat(it, " is not known: ", v.why, "\n");
+  std::string out = cat(it, " failed: ", v.why,
+                        v.steps.empty() ? "" : ", in this order:", "\n");
+  for (const Step &s : v.steps)
+    out += cat("  thread ", s.thread, "  ", s.where,
+               s.where.empty() ? "" : "  ", s.what, "\n");
+  return out;
+}
+
+} // namespace pia::orders

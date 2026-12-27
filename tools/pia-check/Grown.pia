@@ -1,0 +1,479 @@
+(* Pia.Check.Grown: the terms of a function with those of instances of its
+   quantifiers after them (ADR 0122), and the check that they are that.
+   tests/lean/Solver.lean proves that a goal refuted over these is refuted
+   over the function's own. *)
+module Pia.Check.Grown : Grown
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.World.World { given, binds, binders, regular, is_regular }
+
+interface Grown = sig
+  (** The rows of terms `top`, `sort`, `aend` and `arg`, as in `logic`, from 0:
+      first the function's, `own` of them, of which `has` marks the bound
+      variables in each, then the new ones, `rows` in all. For row t, `via` is
+      0 for one of the function's; i + 1 for one of instance i, which is what
+      `src` names with its variable replaced; `worked` for an operator of
+      earlier rows, of the sort that `src` has; and `given` for a row that is
+      true, by instance `src` or, when there is none, by what an array is.
+      Instance i, of `made`, is of the quantifier `quant`, with row `put` for its
+      variable, whose mark is `bit`; when `news` is 1, that row is a new
+      constant. `under` is 0, or j + 1 when that quantifier is itself a row of
+      instance j. A quantifier of more variables takes one instance for each,
+      under that of the one before, of which `nth` tells the variable. The rest is room for what
+      Pia.Check.Instances finds on the way: `args` is how many arguments there
+      are, `mine` how many are the function's, and `full` that there was no
+      room. *)
+  let growth (r : region) = type {
+    top : borrowed(r) mutable [u32]; sort : borrowed(r) mutable [u32]; aend : borrowed(r) mutable [u32]; arg : borrowed(r) mutable [u32];
+    has : borrowed(r) mutable [u8]; src : borrowed(r) mutable [u32]; via : borrowed(r) mutable [u32];
+    quant : borrowed(r) mutable [u32]; put : borrowed(r) mutable [u32]; bit : borrowed(r) mutable [u8]; news : borrowed(r) mutable [u8]; under : borrowed(r) mutable [u32]; nth : borrowed(r) mutable [u8];
+    way : borrowed(r) mutable [u8]; body : borrowed(r) mutable [u8]; met : borrowed(r) mutable [u8]; image : borrowed(r) mutable [u32];
+    own : u32; mine : u32; rows : u32; args : u32; made : u32; full : bool
+  }
+  (** l, with the rows of g for its terms. *)
+  let spec over : (r : region) -> (l : logic) -> (g : growth r) -> logic
+  (** How many arguments row t has, when its end is not before its start. *)
+  let spec args_in : (l : logic) -> (t : usize) -> u32
+  let spec same_made : (l : logic) -> (p : usize) -> (m : logic) -> (t : usize) -> bool
+  let spec worked : u32
+  let spec same_arg : (r : region) -> (l : logic) -> (p : usize) -> (m : logic) -> (g : growth r) -> (t : u32) -> (k : u32) -> bool
+  let spec same_args : (r : region) -> (l : logic) -> (p : usize) -> (m : logic) -> (g : growth r) -> (t : u32) -> (n : u32) -> bool
+  let spec own_row : (r : region) -> (l : logic) -> (tb : u32) -> (m : logic) -> (g : growth r) -> (t : u32) -> bool
+  let spec home : (r : region) -> (g : growth r) -> (nt : u32) -> (i : u32) -> u32
+  let spec name_in : (r : region) -> (m : logic) -> (g : growth r) -> (nt : u32) -> (i : u32) -> u32
+  let spec image : (r : region) -> (m : logic) -> (g : growth r) -> (nt : u32) -> (e : u32) -> (a : u32) -> (b : u32) -> bool
+  let spec images : (r : region) -> (m : logic) -> (g : growth r) -> (nt : u32) -> (e : u32) -> (a : u32) -> (t : u32) -> (n : u32) -> bool
+  let spec before : (r : region) -> (g : growth r) -> (e : u32) -> (t : u32) -> bool
+  let spec new_row : (r : region) -> (m : logic) -> (g : growth r) -> (nt : u32) -> (t : u32) -> bool
+  let spec early : (m : logic) -> (t : u32) -> (n : u32) -> bool
+  let spec like : (m : logic) -> (p : u32) -> (t : u32) -> (n : u32) -> bool
+  let spec made_row : (r : region) -> (class : [u8]) -> (m : logic) -> (g : growth r) -> (nt : u32) -> (t : u32) -> bool
+  let spec good_row : (r : region) -> (class : [u8]) -> (m : logic) -> (g : growth r) -> (nt : u32) -> (t : u32) -> bool
+  let spec read : (class : [u8]) -> (m : logic) -> (t : u32) -> (a : u32) -> (j : u32) -> bool
+  let spec law_row : (class : [u8]) -> (m : logic) -> (t : u32) -> bool
+  let spec sound_row : (r : region) -> (class : [u8]) -> (m : logic) -> (g : growth r) -> (nt : u32) -> (t : u32) -> bool
+  let spec instance : (r : region) -> (class : [u8]) -> (m : logic) -> (g : growth r) -> (nt : u32) -> (i : u32) -> bool
+  let spec own_rows : (r : region) -> (l : logic) -> (tb : u32) -> (m : logic) -> (g : growth r) -> (nt : u32) -> bool
+  let spec new_rows : (r : region) -> (class : [u8]) -> (m : logic) -> (g : growth r) -> (nt : u32) -> bool
+  let spec instances : (r : region) -> (class : [u8]) -> (m : logic) -> (g : growth r) -> (nt : u32) -> bool
+  (** The first nt rows are those of l from tb, and the others are as said. *)
+  let spec grown : (r : region) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : u32) -> (m : logic) -> (g : growth r) -> bool
+  let is_grown : (r : region) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : u32) -> (m : logic) -> (g : growth r) -> bool
+    ensures result ==> grown class l tb nt m g
+  (** The fact x - 1 of those that start at xb, and each before it, is one of
+      the first nt rows, the function's own. *)
+  let spec among : (l : logic) -> (xb : u32) -> (x : u32) -> (nt : u32) -> bool
+  let is_among : (l : logic) -> (xb : u32) -> (x : u32) -> (nt : u32) -> bool
+    ensures result ==> among l xb x nt
+end
+
+let spec over (r : region) (l : logic) (g : growth r) : logic
+= { tend = l.tend; xend = l.xend; loop = l.loop; enter = l.enter; again = l.again;
+    claim = l.claim; facts = l.facts; asks = l.asks;
+    top = g.top; sort = g.sort; aend = g.aend; arg = g.arg;
+    before = l.before; term = l.term; from = l.from; axiom = l.axiom; nend = l.nend; names = l.names }
+
+let spec args_in (l : logic) (t : usize) : u32
+= if start l.aend t <= get l.aend t then get l.aend t - start l.aend t else 0
+
+let spec same_made (l : logic) (p : usize) (m : logic) (t : usize) : bool @opaque
+= get l.top p = get m.top t && get l.sort p = get m.sort t && 
+  start l.aend p <= get l.aend p && start m.aend t <= get m.aend t && args_in l p = args_in m t
+
+let spec same_arg (r : region) (l : logic) (p : usize) (m : logic) (g : growth r) (t : u32) (k : u32) : bool @opaque
+= let a = arg_of m t k in
+  a = arg_of l p k && a < t && (flag g.has a | flag g.has t) = flag g.has t
+
+let rec spec same_args (r : region) (l : logic) (p : usize) (m : logic) (g : growth r) (t : u32) (n : u32) : bool @opaque
+  decreases n
+= n = 0 || same_arg l p m g t (n - 1) && same_args l p m g t (n - 1)
+
+(* Row t is the function's own, which has the marks of what it is made of. *)
+let spec own_row (r : region) (l : logic) (tb : u32) (m : logic) (g : growth r) (t : u32) : bool @opaque
+= same_made l (tb + t) m t && get g.via t = 0 && same_args l (tb + t) m g t (args_in m t)
+
+let spec worked : u32 = 0xffff_fffe
+
+(* The function's own quantifier that instance i is of. *)
+let spec home (r : region) (g : growth r) (nt : u32) (i : u32) : u32
+= let q = get g.quant i in
+  if q < nt then q else get g.src q
+
+(* The variable that instance i replaces. *)
+let spec name_in (r : region) (m : logic) (g : growth r) (nt : u32) (i : u32) : u32 = arg_of m (home g nt i) (flag g.nth i)
+
+(* b is the row a with the variable of instance e - 1 replaced, and those of
+   the instances that this one is under; a itself when e is 0. *)
+let rec spec image (r : region) (m : logic) (g : growth r) (nt : u32) (e : u32) (a : u32) (b : u32) : bool @opaque
+  decreases e
+= if e = 0 then b = a
+  else if a = name_in m g nt (e - 1) then b = get g.put (e - 1)
+  else
+    b >= nt && get g.via b = e && get g.src b = a ||
+    (flag g.has a & flag g.bit (e - 1)) = 0 && get g.under (e - 1) < e && image m g nt (get g.under (e - 1)) a b
+
+let rec spec images (r : region) (m : logic) (g : growth r) (nt : u32) (e : u32) (a : u32) (t : u32) (n : u32) : bool @opaque
+  decreases n
+= n = 0 || image m g nt e (arg_of m a (n - 1)) (arg_of m t (n - 1)) && images m g nt e a t (n - 1)
+
+(* The rows for the variables of instance e - 1, and of those it is under, are
+   before row t. *)
+let rec spec before (r : region) (g : growth r) (e : u32) (t : u32) : bool @opaque
+  decreases e
+= e = 0 || get g.put (e - 1) < t && get g.under (e - 1) < e && before g (get g.under (e - 1)) t
+
+(* Row t is of an instance: its new constant, or an operator of rows with the
+   variable replaced. *)
+let spec new_row (r : region) (m : logic) (g : growth r) (nt : u32) (t : u32) : bool @opaque
+= let e = get g.via t in
+  let i : u32 = if e = 0 then 0 else e - 1 in
+  let a = get g.src t in
+  e > 0 && i < g.made && a < nt && same_made m a m t &&
+  (if a = name_in m g nt i then flag g.news i = 1 && get g.put i = t && before g (get g.under i) t
+   else before g e t && images m g nt e a t (args_in m t))
+
+(* The first n arguments of row t are earlier rows. *)
+let rec spec early (m : logic) (t : u32) (n : u32) : bool @opaque
+  decreases n
+= n = 0 || arg_of m t (n - 1) < t && early m t (n - 1)
+
+(* The first n arguments of row t are of the sorts that those of row p have. *)
+let rec spec like (m : logic) (p : u32) (t : u32) (n : u32) : bool @opaque
+  decreases n
+= n = 0 || get m.sort (arg_of m t (n - 1)) = get m.sort (arg_of m p (n - 1)) && like m p t (n - 1)
+
+(* Row t is an operator: one that gives a bool, or one that a
+   row of the function has for arguments of the same sorts. *)
+let spec made_row (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (t : u32) : bool @opaque
+= let k = means class m.top t in
+  let p = get g.src t in
+  if k = 20 || k = 27 || k = 55 then takes m t 2 && means class m.sort t = 57
+  else regular k && p < nt && same_made m p m t && like m p t (args_in m t)
+
+(* Row t says that a `forall` gives its instance or, with a new constant, that
+   the instance gives it, and of an `exists`, class 62, the other way. *)
+let spec good_row (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (t : u32) : bool @opaque
+= let i = get g.src t in
+  let q = get g.quant i in
+  let c = get g.put i in
+  let e : u32 = if i < 0xffff_ffff then i + 1 else 0 in
+  let k = means class m.top (home g nt i) in
+  let f = arg_of m (home g nt i) (binds k) in
+  i < g.made && means class m.top t = 20 && takes m t 2 && means class m.sort t = 57 && c < g.rows &&
+  int (flag g.nth i) + 1 = binds k &&
+  (flag g.news i = 1 ==> c >= nt && get g.via c = e && get g.src c = name_in m g nt i) &&
+  (if (flag g.news i = 1) = (k = 62) then arg_of m t 0 = q && image m g nt e f (arg_of m t 1)
+   else arg_of m t 1 = q && image m g nt e f (arg_of m t 0))
+
+(* Row t reads element j of the array a. *)
+let spec read (class : [u8]) (m : logic) (t : u32) (a : u32) (j : u32) : bool
+= means class m.top t = 37 && takes m t 2 && arg_of m t 0 = a && arg_of m t 1 = j
+
+(* Row t says what an array that a store gives has at an index: the element
+   that is stored if it is that one's index, or it is that one's index or what
+   the array had. Or it says that an array of one element has it. *)
+let spec law_row (class : [u8]) (m : logic) (t : u32) : bool @opaque
+= let k = means class m.top t in
+  let e = arg_of m t 0 in
+  let y = if k = 27 then t else arg_of m t 1 in
+  let u = arg_of m y 0 in
+  let v = arg_of m y 1 in
+  let s = arg_of m u 0 in
+  let j = arg_of m u 1 in
+  takes m t 2 && means class m.sort t = 57 && means class m.top y = 27 && takes m y 2 && read class m u s j &&
+  (if k = 27 then means class m.top s = 39 && takes m s 1 && arg_of m s 0 = v
+   else
+     means class m.top s = 38 && takes m s 3 && means class m.top e = 27 && takes m e 2 && arg_of m e 0 = arg_of m s 1 && arg_of m e 1 = j &&
+     (k = 20 && v = arg_of m s 2 || k = 55 && read class m v (arg_of m s 0) j))
+
+let spec sound_row (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (t : u32) : bool @opaque
+= early m t (args_in m t) &&
+  (if get g.via t = given then (if get g.src t < g.made then good_row class m g nt t else law_row class m t)
+   else if get g.via t = worked then made_row class m g nt t
+   else new_row m g nt t)
+
+let spec instance (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (i : u32) : bool @opaque
+= let q = get g.quant i in
+  let h = home g nt i in
+  let b = name_in m g nt i in
+  let o = get g.under i in
+  let j : u32 = if o = 0 then 0 else o - 1 in
+  h < nt && q < g.rows && get g.put i < g.rows && int (flag g.nth i) < binds (means class m.top h) && args_in m h > binds (means class m.top h) && means class m.top b = 23 &&
+  (flag g.has b & flag g.bit i) <> 0 && get m.sort (get g.put i) = get m.sort b && o <= i &&
+  (if flag g.nth i = 0 then get g.via q = o
+   else o > 0 && get g.quant j = q && int (flag g.nth j) + 1 = flag g.nth i && flag g.news i <> 1 && flag g.news j <> 1)
+
+let spec own_rows (r : region) (l : logic) (tb : u32) (m : logic) (g : growth r) (nt : u32) : bool @opaque
+= forall (t in 0 .. nt). own_row l tb m g t
+
+let spec new_rows (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) : bool @opaque
+= forall (t : u32). nt <= t && t < g.rows ==> sound_row class m g nt t
+
+let spec instances (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) : bool @opaque
+= forall (i : u32). i < g.made ==> instance class m g nt i
+
+let spec grown (r : region) (class : [u8]) (l : logic) (tb : u32) (nt : u32) (m : logic) (g : growth r) : bool @opaque
+= nt <= g.rows && g.made < worked && own_rows l tb m g nt && new_rows class m g nt && instances class m g nt
+
+let count (l : logic) (t : usize) : u32
+  ensures result = args_in l t
+= let lo = from_row l.aend t in
+  let hi = row l.aend t in
+  if hi < lo then 0 else hi - lo
+
+let is_same_made (l : logic) (p : usize) (m : logic) (t : usize) : bool
+  ensures result ==> same_made l p m t
+with same_made
+= let lo : i64 = from_row l.aend p in
+  let hi : i64 = row l.aend p in
+  let from : i64 = from_row m.aend t in
+  let to : i64 = row m.aend t in
+  row l.top p = row m.top t && row l.sort p = row m.sort t && lo <= hi && hi - lo = to - from
+
+let is_same_arg (r : region) (l : logic) (p : usize) (m : logic) (g : growth r) (t : u32) (k : u32) : bool
+  ensures result ==> same_arg l p m g t k
+with same_arg
+= let i : usize = t in
+  let a = nth_arg m i k in
+  let x = mark g.has a in
+  let y = mark g.has t in
+  a = nth_arg l p k && a < t && (x | y) = y
+
+let are_same_args (r : region) (l : logic) (p : usize) (m : logic) (g : growth r) (t : u32) (n : u32) : bool
+  ensures result ==> same_args l p m g t n
+with same_args
+= let ok : mutable bool = true in
+  for k in 0 .. n
+    invariant ok ==> same_args l p m g t k
+  do ok <- ok && is_same_arg l p m g t k done;
+  ok
+
+let is_own_row (r : region) (l : logic) (tb : u32) (m : logic) (g : growth r) (t : u32) : bool
+  ensures result ==> own_row l tb m g t
+with own_row
+= let base : usize = tb in
+  let i : usize = t in
+  is_same_made l (base + i) m i && row g.via i = 0 && are_same_args l (base + i) m g t (count m i)
+
+let home_of (r : region) (g : growth r) (nt : u32) (i : u32) : u32
+  ensures result = home g nt i
+= let q = row g.quant i in
+  if q < nt then q else row g.src q
+
+let its_name (r : region) (m : logic) (g : growth r) (nt : u32) (i : u32) : u32
+  ensures result = name_in m g nt i
+= let h : usize = home_of g nt i in
+  nth_arg m h (mark g.nth i)
+
+let rec is_image (r : region) (m : logic) (g : growth r) (nt : u32) (e : u32) (a : u32) (b : u32) : bool
+  ensures result ==> image m g nt e a b
+  decreases e
+with image
+= if e = 0 then b = a
+  else (
+    let i : usize = e - 1 in
+    if a = its_name m g nt (e - 1) then b = row g.put i
+    else if b >= nt && row g.via b = e && row g.src b = a then true
+    else (
+      let x = mark g.has a in
+      let y = mark g.bit i in
+      let o = row g.under i in
+      (x & y) = 0 && o < e && is_image m g nt o a b))
+
+let are_images (r : region) (m : logic) (g : growth r) (nt : u32) (e : u32) (a : u32) (t : u32) (n : u32) : bool
+  ensures result ==> images m g nt e a t n
+with images
+= let p : usize = a in
+  let i : usize = t in
+  let ok : mutable bool = true in
+  for k in 0 .. n
+    invariant ok ==> images m g nt e a t k
+  do ok <- ok && is_image m g nt e (nth_arg m p k) (nth_arg m i k) done;
+  ok
+
+let rec is_before (r : region) (g : growth r) (e : u32) (t : u32) : bool
+  ensures result ==> before g e t
+  decreases e
+with before
+= if e = 0 then true
+  else (
+    let o = row g.under (e - 1) in
+    row g.put (e - 1) < t && o < e && is_before g o t)
+
+let is_new_row (r : region) (m : logic) (g : growth r) (nt : u32) (t : u32) : bool
+  ensures result ==> new_row m g nt t
+with new_row
+= let e = row g.via t in
+  if e = 0 then false
+  else (
+    let i = e - 1 in
+    let a = row g.src t in
+    let x : usize = t in
+    let p : usize = a in
+    if i >= g.made || a >= nt || is_same_made m p m x = false then false
+    else if a = its_name m g nt i then mark g.news i = 1 && row g.put i = t && is_before g (row g.under i) t
+    else is_before g e t && are_images m g nt e a t (count m x))
+
+let is_early (m : logic) (t : u32) (n : u32) : bool
+  ensures result ==> early m t n
+with early
+= let i : usize = t in
+  let ok : mutable bool = true in
+  for k in 0 .. n
+    invariant ok ==> early m t k
+  do ok <- ok && nth_arg m i k < t done;
+  ok
+
+let is_like (m : logic) (p : u32) (t : u32) (n : u32) : bool
+  ensures result ==> like m p t n
+with like
+= let q : usize = p in
+  let i : usize = t in
+  let ok : mutable bool = true in
+  for k in 0 .. n
+    invariant ok ==> like m p t k
+  do
+    let a = nth_arg m i k in
+    ok <- ok && row m.sort a = row m.sort (nth_arg m q k)
+  done;
+  ok
+
+let is_made_row (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (t : u32) : bool
+  ensures result ==> made_row class m g nt t
+with made_row
+= let i : usize = t in
+  let k = meaning class m.top i in
+  let p = row g.src i in
+  if k = 20 || k = 27 || k = 55 then is_takes m i 2 && meaning class m.sort i = 57
+  else is_regular k && p < nt && is_same_made m p m i && is_like m p t (count m i)
+
+let is_good_row (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (t : u32) : bool
+  ensures result ==> good_row class m g nt t
+with good_row
+= let i = row g.src t in
+  let x : usize = t in
+  if i >= g.made then false
+  else (
+    let q = row g.quant i in
+    let c = row g.put i in
+    let e = i + 1 in
+    let h : usize = home_of g nt i in
+    let k = meaning class m.top h in
+    let n = binders k in
+    let f = nth_arg m h n in
+    let last : u32 = mark g.nth i in
+    let fresh = mark g.news i = 1 in
+    let first = nth_arg m x 0 in
+    let second = nth_arg m x 1 in
+    if meaning class m.top x <> 20 || is_takes m x 2 = false || meaning class m.sort x <> 57 || c >= g.rows || last + 1 <> n then false
+    else if fresh && (c < nt || row g.via c <> e || row g.src c <> its_name m g nt i) then false
+    else if fresh = (k = 62) then first = q && is_image m g nt e f second
+    else second = q && is_image m g nt e f first)
+
+let is_read (class : [u8]) (m : logic) (t : u32) (a : u32) (j : u32) : bool
+  ensures result = read class m t a j
+= let i : usize = t in
+  meaning class m.top i = 37 && is_takes m i 2 && nth_arg m i 0 = a && nth_arg m i 1 = j
+
+let is_law_row (class : [u8]) (m : logic) (t : u32) : bool
+  ensures result ==> law_row class m t
+with law_row
+= let i : usize = t in
+  let k = meaning class m.top i in
+  let e : usize = nth_arg m i 0 in
+  let y : usize = if k = 27 then t else nth_arg m i 1 in
+  let u = nth_arg m y 0 in
+  let v = nth_arg m y 1 in
+  let x : usize = u in
+  let s = nth_arg m x 0 in
+  let p : usize = s in
+  let j = nth_arg m x 1 in
+  is_takes m i 2 && meaning class m.sort i = 57 && meaning class m.top y = 27 && is_takes m y 2 && is_read class m u s j &&
+  (if k = 27 then meaning class m.top p = 39 && is_takes m p 1 && nth_arg m p 0 = v
+   else
+     meaning class m.top p = 38 && is_takes m p 3 && meaning class m.top e = 27 && is_takes m e 2 && nth_arg m e 0 = nth_arg m p 1 && nth_arg m e 1 = j &&
+     (k = 20 && v = nth_arg m p 2 || k = 55 && is_read class m v (nth_arg m p 0) j))
+
+let is_sound_row (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (t : u32) : bool
+  ensures result ==> sound_row class m g nt t
+with sound_row
+= let v = row g.via t in
+  if is_early m t (count m t) = false then false
+  else if v = 0xffff_ffff then (if row g.src t < g.made then is_good_row class m g nt t else is_law_row class m t)
+  else if v = 0xffff_fffe then is_made_row class m g nt t
+  else is_new_row m g nt t
+
+let is_instance (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (i : u32) : bool
+  ensures result ==> instance class m g nt i
+with instance
+= let q = row g.quant i in
+  let h : usize = home_of g nt i in
+  let b = its_name m g nt i in
+  let x = mark g.has b in
+  let y = mark g.bit i in
+  let o = row g.under i in
+  let n = binders (meaning class m.top h) in
+  let v : u32 = mark g.nth i in
+  if h >= nt || q >= g.rows || row g.put i >= g.rows || v >= n || count m h <= n || meaning class m.top b <> 23 || (x & y) = 0 || row m.sort (row g.put i) <> row m.sort b || o > i then false
+  else if v = 0 then row g.via q = o
+  else if o = 0 then false
+  else (
+    let j = o - 1 in
+    let u : u32 = mark g.nth j in
+    row g.quant j = q && u + 1 = v && mark g.news i <> 1 && mark g.news j <> 1)
+
+let are_own (r : region) (l : logic) (tb : u32) (m : logic) (g : growth r) (nt : u32) : bool
+  ensures result ==> own_rows l tb m g nt
+with own_rows
+= let ok : mutable bool = true in
+  for t in 0 .. nt
+    invariant ok ==> (forall (s in 0 .. t). own_row l tb m g s)
+  do ok <- ok && is_own_row l tb m g t done;
+  ok
+
+let are_new (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (n : u32) : bool
+  requires n = g.rows && nt <= n
+  ensures result ==> new_rows class m g nt
+with new_rows
+= let ok : mutable bool = true in
+  for t in nt .. n
+    invariant ok ==> (forall (s : u32). nt <= s && s < t ==> sound_row class m g nt s)
+  do ok <- ok && is_sound_row class m g nt t done;
+  ok
+
+let are_instances (r : region) (class : [u8]) (m : logic) (g : growth r) (nt : u32) (n : u32) : bool
+  requires n = g.made
+  ensures result ==> instances class m g nt
+with instances
+= let ok : mutable bool = true in
+  for i in 0 .. n
+    invariant ok ==> (forall (j : u32). j < i ==> instance class m g nt j)
+  do ok <- ok && is_instance class m g nt i done;
+  ok
+
+let is_grown (r : region) (class : [u8]) (l : logic) (tb : u32) (nt : u32) (m : logic) (g : growth r) : bool
+with grown
+= nt <= g.rows && g.made < 0xffff_fffe &&
+  are_own l tb m g nt && are_new class m g nt g.rows && are_instances class m g nt g.made
+
+let rec spec among (l : logic) (xb : u32) (x : u32) (nt : u32) : bool @opaque
+  decreases x
+= x = 0 ||
+  (get l.term (xb + x - 1) < nt && (get l.before (xb + x - 1) < x ==> among l xb (get l.before (xb + x - 1)) nt))
+
+let is_among (l : logic) (xb : u32) (x : u32) (nt : u32) : bool
+with among
+= let base : usize = xb in
+  let ok : mutable bool = true in
+  let k : mutable u32 = x in
+  while k <> 0
+    invariant ok && among l xb k nt ==> among l xb x nt
+    decreases k
+  do
+    let i : usize = base + (k - 1) in
+    let next = row l.before i in
+    ok <- ok && row l.term i < nt;
+    k <- (if next < k then next else 0)
+  done;
+  ok

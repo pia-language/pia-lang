@@ -25,6 +25,18 @@ TEST(CoreFile, Layout) {
                    "g",
                    {no + 1, fact + 1, 0},
                    {{0, 0, "pre", {fact + 1, no + 1}}, {3, 2, "less"}}});
+  // `f` has a parameter; its first operation reads that, and has a region
+  // with an argument and one result; the second is in there.
+  f.values = {{"i1", a + 1}, {"u8"}, {"i1", no + 1}, {"u8", 1}};
+  f.params = 1;
+  f.ops[0].operands = {0};
+  f.ops[0].results = 1;
+  f.ops[0].values = 3;
+  f.ops[1].detail = "d";
+  f.ops[1].region = 1;
+  f.ops[1].operands = {2, 0};
+  f.ops[1].results = 1;
+  f.ops[1].values = 4;
   arrange(f);
   Function g;
   g.name = "g";
@@ -33,33 +45,43 @@ TEST(CoreFile, Layout) {
   std::string bytes = write({f, g});
 
   frame::Reader r{bytes};
-  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x0b", 8)));
-  // Strings in order: "", "S", "a", "ax", "f", "func.call", "g", "less",
-  // "no", "pia.import", "pre", "scf.if". Then how many functions,
-  // operations, goals, terms, arguments and facts.
-  for (std::uint32_t n : {12, 2, 2, 2, 2, 1, 1})
+  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x0c", 8)));
+  // Strings in order: "", "S", "a", "ax", "d", "f", "func.call", "g", "i1",
+  // "less", "no", "pia.import", "pre", "scf.if", "u8". Then how many
+  // functions, operations, goals, terms, arguments, facts, operands and
+  // values.
+  for (std::uint32_t n : {15, 2, 2, 2, 2, 1, 1, 3, 4})
     EXPECT_EQ(r.u32(), n);
   // Column by column. Functions: name, settled, why, where their operations
   // end, where their terms do and where their facts do.
-  for (std::uint32_t n : {4, 6, 0, 4, 0, 9, 2, 2, 2, 2, 1, 1})
+  for (std::uint32_t n : {5, 7, 0, 4, 0, 11, 2, 2, 2, 2, 1, 1})
     EXPECT_EQ(r.u32(), n);
   // Operations: name, parent, callee, where their goals end, loop, and
   // the last facts before it and at the end of an iteration.
-  for (std::uint32_t n : {11, 5, 0, 1, 0, 6, 0, 2, 0, 2, 0, 1, 0, 0})
+  for (std::uint32_t n : {13, 6, 0, 1, 0, 7, 0, 2, 0, 2, 0, 1, 0, 0})
     EXPECT_EQ(r.u32(), n);
   // Goals: kind, status, claim, last fact, what it asks.
-  for (std::uint32_t n : {0, 3, 0, 2, 10, 7, 1, 0, 2, 0})
+  for (std::uint32_t n : {0, 3, 0, 2, 12, 9, 1, 0, 2, 0})
     EXPECT_EQ(r.u32(), n);
   // Terms: operator, sort, where their arguments end; then the arguments.
-  for (std::uint32_t n : {2, 8, 1, 1, 0, 1, 0})
+  for (std::uint32_t n : {2, 10, 1, 1, 0, 1, 0})
     EXPECT_EQ(r.u32(), n);
   // Facts: the one before, term, operation, axiom.
   for (std::uint32_t n : {0, 0, 2, 3})
     EXPECT_EQ(r.u32(), n);
-  // Where each string ends, then their bytes.
-  for (std::uint32_t n : {0, 1, 2, 4, 5, 14, 15, 19, 21, 31, 34, 40})
+  // The code. Functions: how many parameters, and where their values end.
+  for (std::uint32_t n : {1, 0, 4, 4})
     EXPECT_EQ(r.u32(), n);
-  EXPECT_EQ(r.rest, "Saaxffunc.callglessnopia.importprescf.if");
+  // Operations: attributes, region, results, how many values there are by
+  // then, and where their operands end; then the operands, the types, and the
+  // terms, of which one that no goal reads is left out.
+  for (std::uint32_t n :
+       {0, 4, 0, 1, 1, 1, 3, 4, 1, 3, 0, 2, 0, 8, 14, 8, 14, 1, 0, 2, 0})
+    EXPECT_EQ(r.u32(), n);
+  // Where each string ends, then their bytes.
+  for (std::uint32_t n : {0, 1, 2, 4, 5, 6, 15, 16, 18, 22, 24, 34, 37, 43, 45})
+    EXPECT_EQ(r.u32(), n);
+  EXPECT_EQ(r.rest, "Saaxdffunc.callgi1lessnopia.importprescf.ifu8");
   EXPECT_TRUE(r.ok);
 }
 
@@ -103,7 +125,7 @@ TEST(CoreFile, Loop) {
 }
 
 TEST(CoreFile, EmptyModule) {
-  EXPECT_EQ(write({}), std::string("PIACOR\0\x0b", 8) + std::string(28, '\0'));
+  EXPECT_EQ(write({}), std::string("PIACOR\0\x0c", 8) + std::string(36, '\0'));
 }
 
 } // namespace

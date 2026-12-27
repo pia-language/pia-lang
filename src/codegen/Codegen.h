@@ -93,6 +93,9 @@ struct Options {
   // external, for a Pia object compiled apart to call, as the test object
   // of `piac --test --test-link=` does.
   bool keepLinkSymbols = false;
+  // Whether linkBitcode optimises the unit it makes. The search of a
+  // program's orders (#81) reads the code as it was written.
+  bool optimiseUnit = true;
   // The object's certificate (src/cert/Certificate.h), encoded, put in the
   // target's certificate section. Empty writes none.
   std::string certificate;

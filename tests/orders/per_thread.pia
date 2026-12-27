@@ -1,0 +1,19 @@
+(* `@per_thread` state (ADR 0132) in the first thread, while it runs another:
+   what it kept before the thread started is there after it ends. *)
+import Pia.Sys.Thread.Threads { spawn, join }
+
+let node = type { x : u8 }
+let node.count : mutable u64 @per_thread = 5
+
+let bump (n : u64) : u64 @threadsafe
+= node.count <- node.count +| n;
+  node.count
+
+let first_keeps_its_own () : bool @anyorder
+= let before = bump 1 in
+  match spawn (let (n : u32) : u32 => n) 3 with
+  | Err _ -> true
+  | Ok other ->
+    let during = bump 1 in
+    let given = join other in
+    before = 6 && during = 7 && given = 3 && bump 1 = 8

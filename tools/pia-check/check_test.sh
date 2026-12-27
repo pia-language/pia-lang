@@ -12,7 +12,7 @@
 # values stored in a buffer give, or the buffer it is a part of, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
 # greater, and how great a number that is worked out may be; goals are proved
-# again by its own solver where they follow by logic, equality and sums; and a file that is
+# again by its own solver where they follow by logic, equality, sums and instances; and a file that is
 # cut short or is not one is refused.
 set -eu
 piac=$1
@@ -43,6 +43,10 @@ counted=${25}
 assumed=${26}
 solved=${27}
 summed=${28}
+quantified=${29}
+worked=${30}
+indexed=${31}
+followed=${32}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -50,10 +54,20 @@ fail() {
   echo "FAIL: $1" >&2
   exit 1
 }
+# judge <file>: what the rules say of it. A fact that no rule bears out counts
+# as taken on the compiler's word here, though the solver may prove it from the
+# facts before it, which has a test of its own at the end.
+judge() {
+  status=0
+  out=$("$check" "$1") || status=$?
+  out=$(printf '%s\n' "$out" | awk '
+    / more follow from the facts before them/ { n = $1; next }
+    / more are taken on the compiler/ { $1 += n }
+    { print }')
+}
 # expect <status> <file> <words of the output>
 expect() {
-  status=0
-  out=$("$check" "$2") || status=$?
+  judge "$2"
   [ "$status" = "$1" ] || fail "$2: status $status, not $1: $out"
   case $out in *"$3"*) ;; *) fail "$2: no '$3' in: $out" ;; esac
 }
@@ -62,12 +76,12 @@ word() {
   od -An -v -tu1 -j $((8 + 4 * $1)) -N 4 "$core" |
     awk 'NF { print (($1 * 256 + $2) * 256 + $3) * 256 + $4 }'
 }
-# put <file> <n> <value>: sets that word, to a value under 256.
+# put <file> <n> <value>: sets that word.
 put() {
-  printf '\0\0\0' | dd of="$1" bs=1 seek=$((8 + 4 * $2)) conv=notrunc 2>/dev/null
   # shellcheck disable=SC2059
-  printf "\\$(printf %03o "$3")" |
-    dd of="$1" bs=1 seek=$((11 + 4 * $2)) conv=notrunc 2>/dev/null
+  printf "$(printf '\\%03o' $(($3 >> 24 & 255)) $(($3 >> 16 & 255)) \
+    $(($3 >> 8 & 255)) $(($3 & 255)))" |
+    dd of="$1" bs=1 seek=$((8 + 4 * $2)) conv=notrunc 2>/dev/null
 }
 
 "$piac" --verify --core-file="$core" "$src" >"$tmp/report" || fail "piac"
@@ -97,15 +111,15 @@ core=$tmp/theory.core
 laws "$core" 2
 fns=$(word 1)
 facts=$(word 6)
-terms=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3)))
+terms=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3)))
 term=$((terms + 3 * $(word 4) + $(word 5) + facts))
 axiom=$((term + 2 * facts))
 f=0
-while [ "$(word $((7 + fns + f)))" != 9 ]; do f=$((f + 1)); done
-e=$(word $((7 + 5 * fns + f - 1)))
+while [ "$(word $((9 + fns + f)))" != 9 ]; do f=$((f + 1)); done
+e=$(word $((9 + 5 * fns + f - 1)))
 for x in "$e" $((e + 1)); do
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-  put "$tmp/bad.core" $((axiom + x)) "$(word 7)"
+  put "$tmp/bad.core" $((axiom + x)) "$(word 9)"
   laws "$tmp/bad.core" 1
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + x)) "$(word $((term + 2 * e + 1 - x)))"
@@ -120,7 +134,7 @@ goals=$(word 3)
 terms=$(word 4)
 args=$(word 5)
 facts=$(word 6)
-kind=$((7 + 6 * fns + 7 * ops))
+kind=$((9 + 6 * fns + 7 * ops))
 proved=$((kind + goals))
 
 # Each contract goal in turn: not proved, and raised for a rule there is
@@ -143,14 +157,14 @@ done
 
 # How a function is settled: an instance whose proof did not hold, a call of
 # a function that proves nothing, and a way there are no rules for.
-how=$((7 + fns))
-why=$((7 + 2 * fns))
+how=$((9 + fns))
+why=$((9 + 2 * fns))
 f=0
 instances=0
 while [ "$f" -lt "$fns" ]; do
   if [ "$(word $((how + f)))" = 1 ]; then
     d=0
-    while [ "$(word $((7 + d)))" != "$(word $((why + f)))" ]; do d=$((d + 1)); done
+    while [ "$(word $((9 + d)))" != "$(word $((why + f)))" ]; do d=$((d + 1)); done
     cp "$core" "$tmp/bad.core"
     put "$tmp/bad.core" $((how + d)) 5
     expect 1 "$tmp/bad.core" "total: func.call size<u8>: nothing proves"
@@ -184,8 +198,8 @@ x=0
 start=0
 later=0
 while [ "$f" -lt "$fns" ]; do
-  end=$(word $((7 + 3 * fns + f)))
-  xend=$(word $((7 + 5 * fns + f)))
+  end=$(word $((9 + 3 * fns + f)))
+  xend=$(word $((9 + 5 * fns + f)))
   # No goal assumes the facts of a contract, or of what a function means:
   # calls are held to them.
   [ "$(word $((how + f)))" -lt 7 ] || x=$xend
@@ -220,8 +234,8 @@ none=$(word "$axiom")
 f=0
 while [ "$(word $((how + f)))" != 7 ]; do f=$((f + 1)); done
 f=$((f + 1))
-base=$(word $((7 + 5 * fns + f - 1)))
-xend=$(word $((7 + 5 * fns + f)))
+base=$(word $((9 + 5 * fns + f - 1)))
+xend=$(word $((9 + 5 * fns + f)))
 clauses=
 x=$base
 while [ "$x" -lt "$xend" ]; do
@@ -247,10 +261,10 @@ done
 # those of the call of size are left.
 total=0
 while [ "$(word $((how + total + 1)))" = 0 ]; do total=$((total + 1)); done
-xs=$(word $((7 + 5 * fns + total - 1)))
+xs=$(word $((9 + 5 * fns + total - 1)))
 g=0
 while [ "$(word $((kind + g)))" != 0 ] || [ "$(word $((kind + 3 * goals + g)))" = 0 ] ||
-  [ "$g" -lt "$(word $((7 + 6 * fns + 3 * ops + $(word $((7 + 3 * fns + total - 1))))))" ]; do
+  [ "$g" -lt "$(word $((9 + 6 * fns + 3 * ops + $(word $((9 + 3 * fns + total - 1))))))" ]; do
   g=$((g + 1))
 done
 last=$(word $((kind + 3 * goals + g)))
@@ -283,7 +297,7 @@ names 9
 own() {
   expect 0 "$tmp/bad.core" "$1 more say what the function's own contract asks"
 }
-x=$(word $((7 + 6 * fns - 12)))
+x=$(word $((9 + 6 * fns - 12)))
 for e in "$x" $((x + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((axiom + e)) "$none"
@@ -296,7 +310,7 @@ done
 # Its two loads read elements that are in the range the contract says any
 # element of the buffer is in: not when it says so of the length, or of
 # what the call makes, the last clause.
-e=$(($(word $((7 + 6 * fns - 11))) - 2))
+e=$(($(word $((9 + 6 * fns - 11))) - 2))
 for t in $((x + 1)) $((e + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + e)) "$(word $((term + t)))"
@@ -349,7 +363,7 @@ rounds 3
 # no less. Those are the third and second facts from the last of the loop's:
 # not the one with steps of another length, or of none, nor either when the
 # fact before them reads the variable, as the one after them does.
-x=$(($(word $((7 + 5 * fns + total))) - 1))
+x=$(($(word $((9 + 5 * fns + total))) - 1))
 while [ "$(word $((from + x)))" != "$(word $((from + x - 1)))" ]; do x=$((x - 1)); done
 for n in 0 2; do
   LC_ALL=C sed "s/<1>/<$n>/g" "$core" >"$tmp/bad.core"
@@ -364,13 +378,36 @@ cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" "$before" 1
 expect 1 "$tmp/bad.core" "a goal assumes a fact from a later operation"
 cp "$core" "$tmp/bad.core"
-put "$tmp/bad.core" "$sort" 255
+put "$tmp/bad.core" "$sort" 9999
 expect 2 "$tmp/bad.core" "not a core file"
 
 # An index out of range, a file cut short, and other files.
 cp "$core" "$tmp/bad.core"
-put "$tmp/bad.core" 7 255
+put "$tmp/bad.core" 9 9999
 expect 2 "$tmp/bad.core" "not a core file"
+
+# The code: an operand is a value made before its operation, and what the
+# operations of a function make are its values.
+code=$((before + 4 * facts))
+row=$((code + 2 * fns))
+operands=$((row + 5 * ops))
+o=0
+while [ "$(word $((row + 4 * ops + o)))" = 0 ]; do o=$((o + 1)); done
+there=$(word "$code")
+[ "$o" = 0 ] || there=$(word $((row + 3 * ops + o - 1)))
+code_with() {
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" "$1" "$2"
+  expect "$3" "$tmp/bad.core" "$4"
+}
+code_with "$operands" $((there - 1)) 0 "coverage checked"
+code_with "$operands" "$there" 2 "not a core file"
+code_with "$code" $(($(word "$code") + 1)) 2 "not a core file"
+code_with $((code + fns)) $(($(word $((code + fns))) + 1)) 2 "not a core file"
+code_with $((row + 2 * ops)) $(($(word $((row + 2 * ops))) + 1)) 2 "not a core file"
+code_with $((row + 3 * ops)) $(($(word $((row + 3 * ops))) + 1)) 2 "not a core file"
+code_with "$row" 9999 2 "not a core file"
+code_with $((operands + $(word 7))) 9999 2 "not a core file"
 head -c 100 "$core" >"$tmp/short.core"
 expect 2 "$tmp/short.core" "not a core file"
 expect 2 "$src" "not a core file"
@@ -385,12 +422,12 @@ core=$tmp/meaning.core
   fail "piac, on the meaning"
 expect 0 "$core" "48 more say nothing, name a value, or say what a function in a specification means"
 fns=$(word 1)
-how=$((7 + fns))
-term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+how=$((9 + fns))
+term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 f=0
 while [ "$(word $((how + f)))" != 8 ]; do f=$((f + 1)); done
-base=$(word $((7 + 5 * fns + f - 1)))
-last=$(($(word $((7 + 5 * fns + f))) - 1))
+base=$(word $((9 + 5 * fns + f - 1)))
+last=$(($(word $((9 + 5 * fns + f))) - 1))
 [ $((last - base)) = 8 ] || fail "$((last - base + 1)) clauses in what sum means, not 9"
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + last)) "$(word $((term + base)))"
@@ -431,14 +468,14 @@ for q in "exists weight=0 : i32 binds=1" "forall weight=0 : i32 binds=2"; do
 1 more are taken on the compiler's word"
 done
 fns=$(word 1)
-how=$((7 + fns))
-term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+how=$((9 + fns))
+term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 f=0
 tried=0
 while [ "$tried" -lt 7 ]; do
   if [ "$(word $((how + f)))" = 8 ]; then
-    x=$(word $((7 + 5 * fns + f - 1)))
-    last=$(($(word $((7 + 5 * fns + f))) - 1))
+    x=$(word $((9 + 5 * fns + f - 1)))
+    last=$(($(word $((9 + 5 * fns + f))) - 1))
     while [ "$x" -lt "$last" ]; do
       cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
       put "$tmp/bad.core" $((term + x)) "$(word $((term + last)))"
@@ -463,8 +500,9 @@ expect 0 "$core" "4 more say nothing, name a value, or say what"
 expect 0 "$core" "
 0 more are taken on the compiler's word"
 terms=$(word 4)
-column=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
+column=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
 strings=$((column + 3 * terms + $(word 5) + 4 * $(word 6)))
+strings=$((strings + 2 * $(word 1) + 5 * $(word 2) + $(word 7) + 2 * $(word 8)))
 text=$((8 + 4 * (strings + $(word 0))))
 # variable <n>: the first term that is the variable `bound <n>`.
 variable() {
@@ -476,7 +514,7 @@ variable() {
   echo "$t"
 }
 args=$((column + 3 * terms))
-last=$(word $((column + 2 * terms + $(word $((7 + 4 * $(word 1) + 1))) - 1)))
+last=$(word $((column + 2 * terms + $(word $((9 + 4 * $(word 1) + 1))) - 1)))
 own=$(variable 2)
 for other in 0 1; do
   to=$(variable "$other")
@@ -535,14 +573,14 @@ stand 24 23 28
 # with that one gone, nothing is left, until a clause of one that stays goes or
 # says what another does.
 fns=$(word 1)
-how=$((7 + fns))
+how=$((9 + fns))
 facts=$(word 6)
-term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
 axiom=$((term + 2 * facts))
 none=$(word "$axiom")
 f=$((fns - 1))
 while [ "$(word $((how + f)))" != 8 ]; do f=$((f - 1)); done
-f=$((7 + 5 * fns + f - 5))
+f=$((9 + 5 * fns + f - 5))
 any=$(word "$f")
 positive=$(word $((f + 1)))
 either=$(word $((f + 2)))
@@ -628,11 +666,11 @@ expect 0 "$tmp/bad.core" "27 more say nothing, name a value"
 # last clause but one, after the one on the buffer it is given.
 fns=$(word 1)
 facts=$(word 6)
-term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
 axiom=$((term + 2 * facts))
 f=0
-while [ "$(word $((7 + fns + f)))" != 7 ]; do f=$((f + 1)); done
-x=$(($(word $((7 + 5 * fns + f))) - 2))
+while [ "$(word $((9 + fns + f)))" != 7 ]; do f=$((f + 1)); done
+x=$(($(word $((9 + 5 * fns + f))) - 2))
 for w in $term $axiom; do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((w + x)) "$(word $((w + x - 1)))"
@@ -672,13 +710,13 @@ core=$tmp/names.core
 expect 0 "$core" "15 more say what the function's own contract asks of its callers"
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
-term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 # renamed <how> <n>: gives the nth row from the last of the last function of
 # that kind, which is of `both`, the term of the row before it.
 renamed() {
   f=$fns
-  while f=$((f - 1)) && [ "$(word $((7 + fns + f)))" != "$1" ]; do :; done
-  x=$(($(word $((7 + 5 * fns + f))) - $2))
+  while f=$((f - 1)) && [ "$(word $((9 + fns + f)))" != "$1" ]; do :; done
+  x=$(($(word $((9 + 5 * fns + f))) - $2))
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + x)) "$(word $((term + x - 1)))"
   expect 0 "$tmp/bad.core" "14 more say what the function's own contract asks of its callers"
@@ -710,17 +748,17 @@ core=$tmp/told.core
 expect 0 "$core" "6 more are a loop's invariant"
 fns=$(word 1)
 facts=$(word 6)
-term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
 from=$((term + facts))
 axiom=$((from + facts))
 f=0
-while [ "$(word $((7 + fns + f + 1)))" = 0 ]; do f=$((f + 1)); done
-base=$(word $((7 + 5 * fns + f - 1)))
+while [ "$(word $((9 + fns + f + 1)))" = 0 ]; do f=$((f + 1)); done
+base=$(word $((9 + 5 * fns + f - 1)))
 x=$((base + 16))
 [ "$(word $((from + x)))" = 12 ] || fail "the 17th fact of mixed is not the invariant"
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-ends=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 2 * $(word 4)))
-rows=$(word $((7 + 4 * fns + f - 1)))
+ends=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 2 * $(word 4)))
+rows=$(word $((9 + 4 * fns + f - 1)))
 # second <term>: where the file has the second argument of a term of mixed.
 second() {
   echo $((ends + $(word 4) + $(word $((ends + rows + $1 - 1))) + 1))
@@ -732,9 +770,9 @@ cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((from + x)) 10
 expect 0 "$tmp/bad.core" "5 more are a loop's invariant"
 f=$fns
-while f=$((f - 1)) && [ "$(word $((7 + fns + f)))" != 7 ]; do :; done
+while f=$((f - 1)) && [ "$(word $((9 + fns + f)))" != 7 ]; do :; done
 cp "$core" "$tmp/bad.core"
-put "$tmp/bad.core" $((axiom + $(word $((7 + 5 * fns + f))) - 2)) "$(word $((axiom + base)))"
+put "$tmp/bad.core" $((axiom + $(word $((9 + 5 * fns + f))) - 2)) "$(word $((axiom + base)))"
 expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
 
 # After a `while` loop its condition is false, by what the file says the loop
@@ -749,14 +787,14 @@ expect 0 "$core" "5 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
 ops=$(word 2)
-ends=$((7 + 6 * fns + 7 * ops + 5 * $(word 3) + 2 * $(word 4)))
+ends=$((9 + 6 * fns + 7 * ops + 5 * $(word 3) + 2 * $(word 4)))
 args=$((ends + $(word 4)))
 term=$((args + $(word 5) + $(word 6)))
 from=$((term + $(word 6)))
-rows=$(word $((7 + 4 * fns)))
+rows=$(word $((9 + 4 * fns)))
 o=0
-while [ "$(word $((7 + 6 * fns + 4 * ops + o)))" = 0 ]; do o=$((o + 1)); done
-said=$(word $((7 + 6 * fns + 4 * ops + o)))
+while [ "$(word $((9 + 6 * fns + 4 * ops + o)))" = 0 ]; do o=$((o + 1)); done
+said=$(word $((9 + 6 * fns + 4 * ops + o)))
 # at <term>: where the file has the first argument of a term of find.
 at() {
   echo $((args + $(word $((ends + rows + $1 - 1)))))
@@ -772,7 +810,7 @@ instead "$row" "$(word $((row + 1)))"
 instead $((row + 4)) "$(word $((row + 5)))"
 instead $((row + 7)) "$(word $((row + 4)))"
 instead $((row + 6)) "$(word $((row + 4)))"
-x=$(word $((7 + 5 * fns)))
+x=$(word $((9 + 5 * fns)))
 for y in 9 12; do
   is=$(word $((term + x + y)))
   is=$(word $(($(at "$is") + 1)))
@@ -803,8 +841,8 @@ done
 fns=$(word 1)
 ops=$(word 2)
 facts=$(word 6)
-column=$((7 + 6 * fns + 4 * ops))
-ends=$((7 + 6 * fns + 7 * ops + 5 * $(word 3) + 2 * $(word 4)))
+column=$((9 + 6 * fns + 4 * ops))
+ends=$((9 + 6 * fns + 7 * ops + 5 * $(word 3) + 2 * $(word 4)))
 args=$((ends + $(word 4)))
 term=$((args + $(word 5) + facts))
 states() {
@@ -831,7 +869,7 @@ states "$w" 1 "$(word $((column + 2 * ops + w)))" 1
 states "$w" 2 0 2
 # The difference is in range where the loop goes on, by its path and its
 # condition: not on another path, or without the condition.
-rows=$(word $((7 + 4 * fns)))
+rows=$(word $((9 + 4 * fns)))
 said=$(word $((column + w)))
 row=$((args + $(word $((ends + rows + said - 2)))))
 for a in 1 2; do
@@ -841,7 +879,7 @@ for a in 1 2; do
 done
 # The other's range is of a constant that is new there: not when a fact before
 # the loop reads it, the only one there is.
-x=$(word $((7 + 5 * fns)))
+x=$(word $((9 + 5 * fns)))
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((term + x)) "$(word $((term + x + 2)))"
 expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
@@ -875,7 +913,7 @@ expect 0 "$core" "1 more are a loop's invariant, what its variable is after it, 
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/<0>/<99>/g;s/<255>/<98>/g' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
-term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + 3)) $(($(word $((term + 4))) - 1))
 expect 0 "$tmp/bad.core" "0 more are a loop's invariant"
@@ -905,8 +943,8 @@ expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/xells/' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "7 more are taken on the compiler's word"
 fns=$(word 1)
-first=$(word $((7 + 5 * fns + 1)))
-term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6) + first))
+first=$(word $((9 + 5 * fns + 1)))
+term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6) + first))
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + 6)) "$(word $((term + 5)))"
 expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
@@ -922,15 +960,16 @@ core=$tmp/held.core
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
 facts=$(word 6)
-axiom=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 3 * facts))
+axiom=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 3 * facts))
 none=$(word "$axiom")
-x=$(word $((7 + 5 * fns + fns - 4)))
+x=$(word $((9 + 5 * fns + fns - 4)))
 [ "$((facts - x))" = 21 ] || fail "three recursive types have not 21 clauses"
 unread=
 while [ "$x" != "$facts" ]; do
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((axiom + x)) "$none"
-  out=$("$check" "$tmp/bad.core") || fail "a clause of a recursive type gone"
+  judge "$tmp/bad.core"
+  [ "$status" = 0 ] || fail "a clause of a recursive type gone"
   ! echo "$out" | grep -q "^0 more are taken" || unread="$unread $((facts - x))"
   x=$((x + 1))
 done
@@ -951,7 +990,7 @@ core=$tmp/views.core
   fail "piac, on views"
 expect 0 "$core" "2 more say of an element of a buffer"
 expect 0 "$core" "0 more are taken on the compiler's word"
-args=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
 term=$((args + $(word 5) + $(word 6)))
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((args + 74)) 29
@@ -968,7 +1007,7 @@ core=$tmp/counted.core
   fail "piac, on counted"
 expect 0 "$core" "0 more are taken on the compiler's word"
 have=$("$check" "$core" | sed -n "s/ more are a loop's invariant.*//p")
-term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 for x in 0 6 7; do
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((term + x)) "$(word $((term + 1)))"
@@ -987,7 +1026,7 @@ core=$tmp/assumed.core
 expect 0 "$core" "1 more are what an assume in the program says, which nothing proves
 0 more are taken on the compiler's word"
 "$check" --require-facts "$core" >/dev/null || fail "--require-facts refuses an assume"
-term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 facts=$(word 6)
 at=0
 while [ "$(word $((term + facts + at)))" -eq 0 ] || [ "$(word $((term + 2 * facts + at)))" -eq "$(word $((term + 2 * facts)))" ]; do
@@ -1018,7 +1057,7 @@ for op in "smt.not 0" "smt.eq 1"; do
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
 done
-term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 needed=0
 x=0
 while [ "$x" -lt "$(word 6)" ]; do
@@ -1042,6 +1081,70 @@ for op in "smt.bv.cmp 0" "smt.bv.constant 1" "smt.bv.add 1" "smt.bv.neg 3" "smt.
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
 done
+
+# Seven goals follow by instances of quantifiers, or by what a store gives. Each
+# of the operators that make them is needed.
+core=$tmp/quantified.core
+"$piac" --verify --no-lint --core-file="$core" "$quantified" >/dev/null ||
+  fail "piac, on quantified"
+[ "$(solves "$core")" = 7 ] || fail "--solve proves $(solves "$core") instances, not 7"
+for op in "smt.forall 3" "smt.exists 5" "smt.array.select 1" "smt.array.store 6" "smt.implies 3" "smt.or 3"; do
+  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
+  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
+    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
+done
+
+# Eight functions of masks, shifts, quotients and products of two unknowns, with
+# each of their goals.
+core=$tmp/worked.core
+"$piac" --verify --no-lint --core-file="$core" "$worked" >/dev/null ||
+  fail "piac, on worked"
+[ "$(solves "$core")" = 24 ] || fail "--solve proves $(solves "$core") of what operators make, not 24"
+for op in "smt.bv.and 21" "smt.bv.or 22" "smt.bv.xor 22" "smt.bv.shl 22" "smt.bv.ashr 21" "smt.bv.mul 18"; do
+  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
+  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
+    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
+done
+
+# Two indexes that are one number, remainders, products turned round and
+# products that take more than 68 bits, with each of their goals.
+core=$tmp/indexed.core
+"$piac" --verify --no-lint --core-file="$core" "$indexed" >/dev/null ||
+  fail "piac, on indexed"
+[ "$(solves "$core")" = 14 ] || fail "--solve proves $(solves "$core") by whole numbers, not 14"
+for op in "smt.bv.sdiv 12" "smt.bv.mul 6" "smt.array.select 13" "smt.bv.add 10"; do
+  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
+  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
+    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
+done
+
+# What Euclid's algorithm leaves is in its type's range, as a remainder: no rule
+# says it, but the solver proves it from the facts before it and from what a
+# division is made of. Each of the operators of that is needed, and so are facts
+# before it.
+core=$tmp/followed.core
+"$piac" --verify --no-lint --core-file="$core" "$followed" >/dev/null ||
+  fail "piac, on followed"
+follows() {
+  "$check" "$1" | sed -n 's/ more follow from the facts before them.*//p'
+}
+expect 0 "$core" "1 more are taken on the compiler's word"
+[ "$(follows "$core")" = 1 ] || fail "$(follows "$core") facts follow, not 1"
+"$check" --require-facts "$core" >/dev/null || fail "--require-facts refuses what follows"
+for op in sdiv srem mul add; do
+  LC_ALL=C sed "s/smt.bv.$op/xxx.bv.$op/g" "$core" >"$tmp/bad.core"
+  [ "$(follows "$tmp/bad.core")" = 0 ] || fail "a fact follows without smt.bv.$op"
+done
+term=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+needed=0
+x=0
+while [ "$x" -lt "$(word 6)" ]; do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + x)) 0
+  [ "$(follows "$tmp/bad.core")" = 1 ] || needed=$((needed + 1))
+  x=$((x + 1))
+done
+[ "$needed" = 6 ] || fail "$needed facts are needed for what follows, not 6"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

@@ -228,9 +228,11 @@ bool Encoder::readsOnly(contract::RequiresOp r, mlir::Block &entry,
 // is an element loaded from a buffer, now or on entry (`old`): the
 // values a record invariant may be assumed of (#1504).
 bool Encoder::readsOnlyLoads(contract::RequiresOp r, mlir::func::CallOp call,
-                             mlir::Block &entry) {
+                             mlir::Block &entry,
+                             llvm::SmallVectorImpl<LoadOp> *owned) {
   llvm::SmallVector<Value> work{r.getPredicate()};
   llvm::SmallPtrSet<Operation *, 16> seen;
+  llvm::SmallPtrSet<Value, 4> seenArgs;
   bool any = false;
   while (!work.empty()) {
     Value v = work.pop_back_val();
@@ -240,8 +242,12 @@ bool Encoder::readsOnlyLoads(contract::RequiresOp r, mlir::func::CallOp call,
       Value actual = call.getOperand(arg.getArgNumber());
       while (auto o = actual.getDefiningOp<contract::OldOp>())
         actual = o.getValue();
-      if (!actual.getDefiningOp<LoadOp>())
+      auto load = actual.getDefiningOp<LoadOp>();
+      if (!load)
         return false;
+      if (owned && load->hasAttr("pia.owns") &&
+          mlir::isa<SliceType>(load.getType()) && seenArgs.insert(arg).second)
+        owned->push_back(load);
       any = true;
       continue;
     }

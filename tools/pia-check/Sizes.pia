@@ -16,7 +16,7 @@
 module Pia.Check.Sizes : Sizes
 
 import Pia.Check.CoreFile.Reader { logic }
-import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Terms.Terms { wide, is_wide, get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Literals.Literals { place, run, whole, number, the_run, is_whole }
 import Pia.Check.Ranges.Ranges { way, into, on_way, chosen, is_on_way, go, is_chosen }
 
@@ -216,7 +216,7 @@ let rec spec sized (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u
     \ A shift and a divisor are no more than a literal only where they are one.
     ((means class l.top (tb + u) <> 48 && means class l.top (tb + u) <> 40) || means class l.top (tb + arg_of l (tb + u) 1) = 29) then
     told (made (means class l.top (tb + u))
-           (if means class l.top (tb + u) = 42 then means class l.sort (tb + u) = 49 else means class l.top (tb + arg_of l (tb + u) 1) = 29)
+           (if means class l.top (tb + u) = 42 then wide (means class l.sort (tb + u)) else means class l.top (tb + arg_of l (tb + u) 1) = 29)
            (sized class l tb xb w (arg_of l (tb + u) 0) y (n - 1)) (sized class l tb xb w (arg_of l (tb + u) 1) y (n - 1))) class l tb xb w u y
   else told { ok = false; big = 0; top = 0 } class l tb xb w u y
 
@@ -421,7 +421,7 @@ with sized
          let h = nth_arg l a 1 in
          let lit = meaning class l.top (base + h) = 29 in
          if (k = 48 || k = 40) && lit = false then { ok = false; big = 0; top = 0 }
-         else what_made k (if k = 42 then meaning class l.sort a = 49 else lit)
+         else what_made k (if k = 42 then is_wide (meaning class l.sort a) else lit)
            (the_size class l tb xb w g y (n - 1)) (the_size class l tb xb w h y (n - 1)))
        else { ok = false; big = 0; top = 0 }) in
     what_told r class l tb xb w u y)

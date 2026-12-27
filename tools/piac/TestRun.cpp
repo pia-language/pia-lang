@@ -60,6 +60,17 @@ const llvm::StringMap<Setter> &flags() {
        }},
       {"--test-link=",
        [](RunOptions &o, llvm::StringRef v) { o.links.push_back(v.str()); }},
+      {"--anyorder=",
+       [](RunOptions &o, llvm::StringRef v) {
+         o.anyOrderPath = v.str();
+         if (v.empty())
+           o.badFlag = "--anyorder needs a file to write the bitcode to";
+       }},
+      {"--max-orders=",
+       [](RunOptions &o, llvm::StringRef v) {
+         if (v.getAsInteger(10, o.maxOrders) || o.maxOrders == 0)
+           o.badFlag = "--max-orders needs a number of orders, at least 1";
+       }},
   };
   return table;
 }

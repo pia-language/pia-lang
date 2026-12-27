@@ -1,0 +1,32 @@
+(* Goals that the solver of pia-check proves by arithmetic on whole numbers:
+   two indexes that are one, a remainder of a number that is less, products
+   turned round, and products that take more than 68 bits. *)
+module Indexed
+
+let read_at (xs : [u8]) (i : usize) (j : usize) : u8
+  requires j < len xs && i <= j && j <= i
+  ensures result = xs.[j]
+= xs.[i]
+
+let kept (x : u32) : u32
+  requires x < 8
+  ensures result = x
+= x % 8
+
+let once (x : u32) : u32
+  requires 8 <= x && x < 16
+  ensures result = x - 8
+= x % 8
+
+let turned (w : u16) (h : u16) : u32
+  ensures result = h * w
+= let a : u32 = w in a * h
+
+let rest (k : u16) : u32
+  ensures result = 0
+= let a : u32 = k in (a * 44) % 44
+
+let cell (n : usize) (rows : usize) (r : usize) (c : int{0..15}) : usize
+  requires r < rows && rows * 16 <= n
+  ensures result < n
+= r * 16 + c

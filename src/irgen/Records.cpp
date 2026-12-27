@@ -70,6 +70,10 @@ R Gen::emitOneCall(const Node &n, const sema::FuncSig &sig,
   // clause on the function itself does (#1202).
   if (contract_)
     call->setAttr("pia.in_contract", b_.getUnitAttr());
+  // Nor does one made for a lemma's argument. Codegen tells it from a call
+  // that code makes, which stays whatever reads its result (#2071).
+  else if (ghost_ && !(sig.item && hasFlag(*sig.item, "spec")))
+    call->setAttr("pia.in_ghost", b_.getUnitAttr());
   // What it is lent stays lent to a task that runs beside this function.
   else if (llvm::any_of(results, [&](Type t) {
              return isConcurrent(t) && !isTaskFrame(t);
@@ -719,6 +723,9 @@ R Gen::genIndex(const Node &n) {
   // later does not change what it views (#1715).
   if (!contract_ && !ghost_ && viewsStorage(elem) && !ownsSlicesWithin(elem))
     load->setAttr("pia.shared", b_.getUnitAttr());
+  // A move out of the element empties its slices (#2060).
+  if (ownsSlices(elem))
+    load->setAttr("pia.owns", b_.getUnitAttr());
   if (!contract_ && !ghost_ && ownsSlices(elem))
     noteMoveOut(n, buf->value, *idx, v, elem);
   else if (!contract_ && !ghost_ &&

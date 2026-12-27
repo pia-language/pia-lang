@@ -1,0 +1,474 @@
+(* Pia.Check.Instances: which instances of the quantifiers of a goal's facts
+   to try it with (ADR 0122). Nothing here is trusted or proved but the last
+   step, which has the rows it made checked and the goal refuted over them. *)
+module Pia.Check.Instances : Instances
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { row, mark, meaning, from_row, is_takes, nth_arg, put }
+import Pia.Check.Numbers.Numbers { pair }
+import Pia.Check.World.World { given, refuted, binds, binders }
+import Pia.Check.Grown.Grown { growth, over, grown, is_grown, among, is_among }
+import Pia.Check.Solver.Solver as Z
+
+interface Instances = sig
+  (** Takes the nt terms that start at tb of l for the first rows of w. *)
+  let begin_with : (r : region) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : u32) -> (w : inout mutable growth r) -> unit
+  (** Adds the instances for the goal that assumes the facts up to x and asks
+      `ask`, as Pia.Check.Solver has these: whether there are any. *)
+  let add_all : (r : region) -> (class : [u8]) -> (l : logic) -> (xb : u32) -> (x : u32) -> (ask : u32) -> (no : bool) -> (w : inout mutable growth r) -> bool
+  (** Whether the goal is refuted over the rows of g, and these are what
+      Pia.Check.Grown says. *)
+  let refute : (r : region) -> (class : [u8]) -> (l : logic) -> (g : growth r) -> (tb : u32) -> (xb : u32) -> (nt : u32) -> (x : u32) -> (ask : u32) -> (no : bool) -> (deep : u32) ->
+      (tries : u32) -> (reps : inout mutable [u32]) -> (says : inout mutable [u8]) -> (lit : inout mutable [u32]) -> (need : inout mutable [u8]) ->
+      (lo : inout mutable [pair]) -> (hi : inout mutable [pair]) -> bool
+    ensures len reps = old (len reps) && len says = old (len says) && len lit = old (len lit) && len need = old (len need)
+    ensures len lo = old (len lo) && len hi = old (len hi)
+    ensures result ==> g.rows <= len g.via && ask < nt && among l xb x nt && grown class l tb nt (over l g) g && refuted class (over l g) 0 xb g.rows x ask no g.via.[0 .. g.rows]
+end
+
+(* Adds an argument to the row that is being made. *)
+let add_arg (r : region) (w : inout mutable growth r) (a : u32) : unit
+= put w.arg w.args a;
+  w.full <- w.full || w.args >= len w.arg;
+  w.args <- w.args +| 1
+
+(* Ends the row that is being made: its number. It has the marks of what it is
+   made of. *)
+let add_row (r : region) (w : inout mutable growth r) (top : u32) (sort : u32) (src : u32) (via : u32) : u32
+= let t = w.rows in
+  let at : usize = t in
+  w.full <- w.full || t >= len w.top || t >= len w.way;
+  put w.top t top;
+  put w.sort t sort;
+  put w.src t src;
+  put w.via t via;
+  put w.aend t w.args;
+  put w.met t 0;
+  let m : mutable u8 = 0 in
+  for a in from_row w.aend at .. w.args do m <- (m | mark w.has (row w.arg a)) done;
+  put w.has t m;
+  w.rows <- t +| 1;
+  t
+
+(* The mark of the k-th variable, one bit of eight. *)
+let bit_of (k : u32) : u8
+= if k = 0 then 1 else if k = 1 then 2 else if k = 2 then 4 else if k = 3 then 8 else if k = 4 then 16 else if k = 5 then 32 else if k = 6 then 64 else 128
+
+let begin_with (r : region) (class : [u8]) (l : logic) (tb : u32) (nt : u32) (w : inout mutable growth r) : unit
+= w.rows <- 0;
+  w.args <- 0;
+  w.made <- 0;
+  w.own <- nt;
+  w.full <- false;
+  let base : usize = tb in
+  for t in 0 .. nt do put w.has t 0 done;
+  let seen : mutable u32 = 0 in
+  for t in 0 .. nt do
+    let p = base + t in
+    for i in 0 .. binders (meaning class l.top p) do
+      let b = nth_arg l p i in
+      if b < nt && mark w.has b = 0 then (
+        put w.has b (bit_of seen);
+        seen <- seen +| 1)
+      else ()
+    done
+  done;
+  for t in 0 .. nt do
+    let p = base + t in
+    let m : mutable u8 = mark w.has t in
+    for a in from_row l.aend p .. row l.aend p do
+      let u = row l.arg a in
+      add_arg w u;
+      m <- (m | mark w.has u)
+    done;
+    let _ = add_row w (row l.top p) (row l.sort p) 0 0 in
+    put w.has t m
+  done;
+  w.mine <- w.args
+
+let swapped (p : u8) : u8 = if p = 1 then 2 else if p = 2 then 1 else p
+
+let note (way : inout mutable [u8]) (t : u32) (p : u8) : unit
+= put way t (mark way t | p)
+
+(* Row t of what w holds, as the arguments of a row are read. *)
+let from_w (r : region) (w : growth r) (t : u32) : u32 = let i : usize = t in from_row w.aend i
+
+let arg_w (r : region) (w : growth r) (t : u32) (k : u32) : u32
+= let at : usize = from_w w t in
+  row w.arg (at + k)
+
+(* The function's own quantifier that q is or came from. *)
+let own_of (r : region) (w : growth r) (q : u32) : u32 = if q < w.own then q else row w.src q
+
+(* Whether row t is in the goal, and not only in a quantifier of it. *)
+let is_open (r : region) (w : growth r) (t : u32) : bool = (mark w.way t & 3) <> 0
+
+(* Marks in `way` the rows that the goal is made of: 1 for one that would help
+   by being true, 2 by being false, 3 for either. What a quantifier has in it is
+   marked 4 and, when `inside`, what is read or applied there of no variable is
+   as good as in the goal itself. *)
+let find_ways (r : region) (class : [u8]) (l : logic) (xb : u32) (x : u32) (ask : u32) (no : bool) (inside : bool) (w : inout mutable growth r) : unit
+= for t in 0 .. w.rows do put w.way t 0 done;
+  note w.way ask (if no then 2 else 1);
+  let base : usize = xb in
+  let at : mutable u32 = x in
+  while at > 0
+    decreases at
+  do
+    let p = base + at - 1 in
+    note w.way (row l.term p) 1;
+    let b = row l.before p in
+    at <- (if b < at then b else 0)
+  done;
+  let i : mutable u32 = w.rows in
+  while i > 0
+    decreases i
+  do
+    i <- i - 1;
+    let k = meaning class w.top i in
+    let first = arg_w w i 0 in
+    let v = row w.via i in
+    (if v = 0xffff_fffe && k = 37 then note w.way i 3 else ());
+    (if (mark w.way i & 4) = 0 then ()
+     else (
+       (if inside && (k = 37 || k = 41) && mark w.has i = 0 then note w.way i 3 else ());
+       for a in from_w w i .. row w.aend i do note w.way (row w.arg a) 4 done));
+    if v = 0xffff_ffff && row w.src i < w.made then (
+      let j = row w.src i in
+      let some = meaning class w.top (own_of w (row w.quant j)) = 62 in
+      if (mark w.news j = 1) = some then note w.way (arg_w w i 1) 1 else note w.way first 2)
+    else (
+      let p : u8 = if v = 0xffff_ffff then 3 else (mark w.way i & 3) in
+      if p = 0 then ()
+      else if binders k <> 0 then (for a in from_w w i .. row w.aend i do note w.way (row w.arg a) 4 done)
+      else if k = 18 || k = 55 then (note w.way first p; note w.way (arg_w w i 1) p)
+      else if k = 19 then note w.way first (swapped p)
+      else if k = 20 then (note w.way first (swapped p); note w.way (arg_w w i 1) p)
+      else for a in from_w w i .. row w.aend i do note w.way (row w.arg a) 3 done)
+  done
+
+(* The marks of the n variables of h, together. *)
+let marks_of (r : region) (w : growth r) (h : u32) (n : u32) : u8
+= let m : mutable u8 = 0 in
+  for i in 0 .. n do m <- (m | mark w.has (arg_w w h i)) done;
+  m
+
+(* Marks in `body` the terms of the formula of h, a quantifier of the
+   function of n variables, that have one of these. *)
+let find_body (r : region) (w : inout mutable growth r) (h : u32) (n : u32) (bits : u8) : unit
+= for t in 0 .. h do put w.body t 0 done;
+  put w.body (arg_w w h n) 1;
+  let i : mutable u32 = h in
+  while i > 0
+    decreases i
+  do
+    i <- i - 1;
+    if (mark w.has i & bits) = 0 then put w.body i 0
+    else if mark w.body i = 0 then ()
+    else for a in from_w w i .. row w.aend i do put w.body (row w.arg a) 1 done
+  done
+
+(* The row of instance e - 1 that is what a names, or a. *)
+let find_image (r : region) (w : growth r) (e : u32) (a : u32) : u32
+= let at : mutable u32 = a in
+  for t in w.own .. w.rows do
+    if row w.via t = e && row w.src t = a then at <- t else ()
+  done;
+  at
+
+(* What stands for a in instance e - 1. `image` has the rows of the one that
+   is being made. *)
+let rec image_of (r : region) (w : growth r) (e : u32) (a : u32) (now : bool) : u32
+  decreases e
+= if e = 0 then a
+  else (
+    let i = e - 1 in
+    let h = own_of w (row w.quant i) in
+    let o = row w.under i in
+    if a = arg_w w h (mark w.nth i) then row w.put i
+    else if now && mark w.body a <> 0 && row w.image a <> 0 then row w.image a
+    else if (mark w.has a & mark w.bit i) = 0 then (if o < e then image_of w o a false else a)
+    else find_image w e a)
+
+(* Adds the copy of the marked terms of h's formula with its variables
+   replaced, as instance e - 1. *)
+let copy_body (r : region) (w : inout mutable growth r) (h : u32) (n : u32) (e : u32) : unit
+= for t in 0 .. h do put w.image t 0 done;
+  for i in 0 .. n do put w.body (arg_w w h i) 0 done;
+  for t in 0 .. h do
+    if mark w.body t = 0 then ()
+    else (
+      for a in from_w w t .. row w.aend t do add_arg w (image_of w e (row w.arg a) true) done;
+      let u = add_row w (row w.top t) (row w.sort t) t e in
+      put w.image t u)
+  done
+
+(* The names of the operators that the rows added here have, and the sort of
+   what is true or false. *)
+let ops = type { gives : u32; same : u32; either : u32; truth : u32 }
+
+(* What stands for up to three variables: a row, or `none`. *)
+let choice = type { a : u32; b : u32; c : u32 }
+
+let nothing (u : u32) : choice = { a = u; b = u; c = u }
+
+let nth_of (s : choice) (i : u32) : u32 = if i = 0 then s.a else if i = 1 then s.b else s.c
+
+let with_nth (s : choice) (i : u32) (v : u32) : choice
+= if i = 0 then { a = v; b = s.b; c = s.c } else if i = 1 then { a = s.a; b = v; c = s.c } else { a = s.a; b = s.b; c = v }
+
+(* Whether q has an instance already with s for its n variables, or, where s
+   has `none`, one with a new constant. *)
+let is_made (r : region) (w : growth r) (q : u32) (n : u32) (s : choice) : bool
+= let yes : mutable bool = false in
+  for i in 0 .. w.made do
+    if yes || row w.quant i <> q || mark w.nth i <> 0 then ()
+    else (
+      let all : mutable bool = true in
+      for k in 0 .. n do
+        let j = i +| k in
+        let v = nth_of s k in
+        if (if v = 0xffff_ffff then mark w.news j = 1 else row w.put j = v) then () else all <- false
+      done;
+      yes <- all)
+  done;
+  yes
+
+(* Adds instance i of q, with row v for variable n. *)
+let add_step (r : region) (w : inout mutable growth r) (q : u32) (n : u32) (v : u32) (fresh : bool) : unit
+= let i = w.made in
+  w.full <- w.full || i >= len w.quant || i >= len w.nth;
+  w.made <- i +| 1;
+  put w.quant i q;
+  put w.put i v;
+  put w.bit i (mark w.has (arg_w w (own_of w q) n));
+  put w.news i (if fresh then 1 else 0);
+  put w.nth i (if n = 0 then 0 else if n = 1 then 1 else 2);
+  put w.under i (if n = 0 then row w.via q else i)
+
+(* Adds the instance of q with s for its n variables, and that q gives it or
+   is given by it. *)
+let add_one (r : region) (class : [u8]) (w : inout mutable growth r) (o : ops) (q : u32) (n : u32) (s : choice) (fresh : bool) : unit
+= let h = own_of w q in
+  find_body w h n (marks_of w h n);
+  for i in 0 .. n do add_step w q i (nth_of s i) fresh done;
+  let e = w.made in
+  copy_body w h n e;
+  let u = image_of w e (arg_w w h n) true in
+  let first = fresh = (meaning class w.top h = 62) in
+  add_arg w (if first then q else u);
+  add_arg w (if first then u else q);
+  let _ = add_row w o.gives o.truth (e -| 1) 0xffff_ffff in ()
+
+(* Whether there is room for more: a goal that would take more instances than
+   this is not worth them. *)
+let has_room (r : region) (w : growth r) : bool
+= w.full = false && w.made < 256 && w.rows -| w.own < 2000
+
+(* Adds the instance of q with a new constant, when `want` and there is
+   none. *)
+let add_new (r : region) (class : [u8]) (w : inout mutable growth r) (o : ops) (q : u32) (n : u32) (want : bool) : unit
+= if want = false || n <> 1 || has_room w = false || is_made w q 1 (nothing 0xffff_ffff) then ()
+  else (
+    let b = arg_w w (own_of w q) 0 in
+    let v = add_row w (row w.top b) (row w.sort b) b (w.made +| 1) in
+    add_one class w o q 1 (nothing v) true)
+
+(* Takes row g for the term p of the formula of h, which has n variables whose
+   marks are `bits`: whether it fits, with what stands for these in s. Where
+   it has two rows for one variable these may be equal, so that fits too. *)
+let rec fits (r : region) (class : [u8]) (w : growth r) (h : u32) (n : u32) (bits : u8) (p : u32) (g : u32) (s : inout mutable choice) (deep : u32) : bool
+  decreases deep
+= if row w.sort p <> row w.sort g || deep = 0 then false
+  else (
+    let which : mutable u32 = 3 in
+    for i in 0 .. n do if arg_w w h i = p then which <- (if i < 3 then i else 3) else () done;
+    if which < 3 then (
+      let v = nth_of s which in
+      if v = 0xffff_ffff then s <- with_nth s which g else ();
+      true)
+    else if (mark w.has p & bits) = 0 then p = g || meaning class w.top p <> 25
+    else (
+      let lo = from_w w p in
+      let lo' = from_w w g in
+      let many = row w.aend p -| lo in
+      if row w.top p <> row w.top g || row w.aend g -| lo' <> many then false
+      else (
+        let ok : mutable bool = true in
+        for a in 0 .. many do
+          ok <- ok && fits class w h n bits (row w.arg (lo +| a)) (row w.arg (lo' +| a)) s (deep - 1)
+        done;
+        ok)))
+
+(* Adds the instances of q for the rows of the goal, before `upto`, that fit
+   pattern i of h and those after it, up to `last`, given what s has. *)
+let rec add_for (r : region) (class : [u8]) (w : inout mutable growth r) (o : ops) (q : u32) (n : u32) (bits : u8) (i : u32) (last : u32) (s : choice) (upto : u32) (tries : inout mutable u32) (deep : u32) : unit
+  decreases deep
+= let h = own_of w q in
+  if deep = 0 || tries = 0 then ()
+  else if i >= last then (
+    tries <- tries - 1;
+    let whole : mutable bool = true in
+    for k in 0 .. n do if nth_of s k = 0xffff_ffff then whole <- false else () done;
+    if whole && has_room w && is_made w q n s = false then add_one class w o q n s false else ())
+  else (
+    let p = row w.arg i in
+    for g in 0 .. upto do
+      if is_open w g = false || row w.top g <> row w.top p then ()
+      else (
+        let s' : mutable choice = s in
+        if fits class w h n bits p g s' 8 then add_for class w o q n bits (i +| 1) last s' upto tries (deep - 1) else ())
+    done)
+
+(* Adds the instances of q for the rows that fit its term p. *)
+let add_at (r : region) (class : [u8]) (w : inout mutable growth r) (o : ops) (q : u32) (n : u32) (bits : u8) (p : u32) (upto : u32) : unit
+= let h = own_of w q in
+  for g in 0 .. upto do
+    if is_open w g = false || row w.top g <> row w.top p then ()
+    else (
+      let s : mutable choice = nothing 0xffff_ffff in
+      if fits class w h n bits p g s 8 && has_room w && is_made w q n s = false then add_one class w o q n s false else ())
+  done
+
+(* Adds the instances of q for the terms of the goal that its patterns fit, or
+   when it has none, those where its formula reads an array or applies a
+   function at all its variables. *)
+let add_fitting (r : region) (class : [u8]) (w : inout mutable growth r) (o : ops) (q : u32) (n : u32) (upto : u32) : unit
+= let h = own_of w q in
+  let bits = marks_of w h n in
+  let lo = from_w w h +| n +| n +| 1 in
+  let hi = row w.aend h in
+  let tries : mutable u32 = 512 in
+  if lo < hi then add_for class w o q n bits lo hi (nothing 0xffff_ffff) upto tries 8
+  else (
+    find_body w h n bits;
+    for p in 0 .. h do
+      let c = meaning class w.top p in
+      if mark w.body p = 1 && (c = 37 || c = 41) && (mark w.has p & bits) = bits then put w.met p 2 else ()
+    done;
+    for p in 0 .. h do
+      if mark w.met p <> 2 then ()
+      else (
+        put w.met p 0;
+        add_at class w o q n bits p upto)
+    done)
+
+let add_read (r : region) (w : inout mutable growth r) (t : u32) (a : u32) (j : u32) (found : bool) : unit
+= if found then ()
+  else (
+    add_arg w a;
+    add_arg w j;
+    let _ = add_row w (row w.top t) (row w.sort t) (own_of w t) 0xffff_fffe in ())
+
+(* The row that reads what row j names of the array a, as row t reads one:
+   one that is there or a new one. *)
+let read_row (r : region) (class : [u8]) (w : inout mutable growth r) (t : u32) (a : u32) (j : u32) : u32
+= let at : mutable u32 = 0xffff_ffff in
+  for u in 0 .. w.rows do
+    if at = 0xffff_ffff && row w.top u = row w.top t && row w.sort u = row w.sort t && arg_w w u 0 = a && arg_w w u 1 = j then at <- u else ()
+  done;
+  let found = at <> 0xffff_ffff in
+  add_read w t a j found;
+  if found then at else w.rows -| 1
+
+let add_op (r : region) (w : inout mutable growth r) (top : u32) (truth : u32) (a : u32) (b : u32) (via : u32) : u32
+= add_arg w a;
+  add_arg w b;
+  add_row w top truth 0xffff_ffff via
+
+(* Adds that t reads what the array a has at j, when e is not so. *)
+let add_other (r : region) (class : [u8]) (w : inout mutable growth r) (k : ops) (t : u32) (a : u32) (j : u32) (e : u32) : unit
+= if k.either = 0xffff_ffff then ()
+  else (
+    let u = read_row class w t a j in
+    let y = add_op w k.same k.truth t u 0xffff_fffe in
+    let _ = add_op w k.either k.truth e y 0xffff_ffff in ())
+
+(* Adds what row t reads, when it is an element j of what a store or a choice
+   gives or of an array of one element. *)
+let open_read (r : region) (class : [u8]) (w : inout mutable growth r) (k : ops) (t : u32) (s : u32) (j : u32) : unit
+= let c = meaning class w.top s in
+  let what = arg_w w s 0 in
+  let i = arg_w w s 1 in
+  let v = arg_w w s 2 in
+  let none = 0xffff_ffff in
+  if k.same = none || k.gives = none then ()
+  else if c = 38 then (
+    let e = add_op w k.same k.truth i j 0xffff_fffe in
+    let x = add_op w k.same k.truth t v 0xffff_fffe in
+    let _ = add_op w k.gives k.truth e x 0xffff_ffff in
+    add_other class w k t what j e)
+  else if c = 36 then (
+    let _ = read_row class w t i j in
+    let _ = read_row class w t v j in ())
+  else if c = 39 then (let _ = add_op w k.same k.truth t what 0xffff_ffff in ())
+  else ()
+
+(* Adds what row t reads when the goal says that its array is another. *)
+let read_same (r : region) (class : [u8]) (w : inout mutable growth r) (t : u32) (s : u32) (j : u32) (upto : u32) : unit
+= for e in 0 .. upto do
+    if is_open w e = false || has_room w = false || meaning class w.top e <> 27 then ()
+    else (
+      let a = arg_w w e 0 in
+      let b = arg_w w e 1 in
+      if (a = s || b = s) && a <> b then (let _ = read_row class w t (if a = s then b else a) j in ())
+      else ())
+  done
+
+let add_reads (r : region) (class : [u8]) (w : inout mutable growth r) (k : ops) (upto : u32) : unit
+= for t in 0 .. upto do
+    if is_open w t = false || mark w.met t <> 0 || has_room w = false || meaning class w.top t <> 37 then ()
+    else (
+      put w.met t 1;
+      let s = arg_w w t 0 in
+      let j = arg_w w t 1 in
+      open_read class w k t s j;
+      read_same class w t s j upto)
+  done
+
+(* The name of an operator of class k. *)
+let op_of (class : [u8]) (k : u8) : u32
+= let at : mutable u32 = 0xffff_ffff in
+  for i in 0 .. len class do
+    if i < 0xffff_ffff && class.[i] = k then at <- i else ()
+  done;
+  at
+
+let add_all (r : region) (class : [u8]) (l : logic) (xb : u32) (x : u32) (ask : u32) (no : bool) (w : inout mutable growth r) : bool
+= w.rows <- w.own;
+  w.args <- w.mine;
+  w.made <- 0;
+  w.full <- false;
+  for t in 0 .. w.own do put w.met t 0 done;
+  let k : ops = { gives = op_of class 20; same = op_of class 27; either = op_of class 55; truth = op_of class 57 } in
+  let inside : mutable bool = false in
+  for _ in 0 .. 5 do
+    find_ways class l xb x ask no inside w;
+    let upto = w.rows in
+    for q in 0 .. upto do
+      let p = mark w.way q in
+      let h = own_of w q in
+      let c = meaning class w.top q in
+      let n = binders c in
+      if p = 0 || k.gives = 0xffff_ffff || n = 0 then ()
+      else (
+        let new = if c = 62 then 1 else 2 in
+        add_new class w k q n ((p & new) <> 0);
+        if (p & (3 - new)) = 0 then () else add_fitting class w k q n upto)
+    done;
+    add_reads class w k upto;
+    inside <- inside || w.rows = upto
+  done;
+  let n : usize = w.rows in
+  w.rows > w.own && w.full = false && n <= len w.top
+
+let refute (r : region) (class : [u8]) (l : logic) (g : growth r) (tb : u32) (xb : u32) (nt : u32) (x : u32) (ask : u32) (no : bool) (deep : u32) (tries : u32)
+      (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : inout mutable [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : bool
+= let m : mutable logic = l in
+  m.top <- g.top;
+  m.sort <- g.sort;
+  m.aend <- g.aend;
+  m.arg <- g.arg;
+  let n : usize = g.rows in
+  n <= len g.via && ask < nt && is_among l xb x nt && is_grown class l tb nt m g && Z.refute class m 0 xb n x ask no g.via.[0 .. n] deep tries reps says lit need lo hi

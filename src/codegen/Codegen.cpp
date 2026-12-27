@@ -3637,17 +3637,17 @@ void eraseContracts(mlir::ModuleOp module) {
     return specOperand(use) || insideOnly(use.getOwner());
   };
   // Whether erasing `op` could lose an effect: a write, an allocation, or
-  // a call that may write, which is one that takes a buffer (an `inout`
-  // slice) or is inside a loop or branch being erased with it, unless it
-  // calls a spec function. A loop whose results only a contract reads,
-  // such as an insertion sort's inner loop, still moves elements.
-  // A quantifier, `forall` or `exists`, never runs, so nothing in it can
-  // write: a call of a concept's function, such as `same x z` under a
+  // a call that code makes, unless it calls a spec function. Such a call
+  // may write whatever it takes: a foreign function, an atomic or the
+  // program's own state needs no buffer (#2071). A loop whose results only a
+  // contract reads, such as an insertion sort's inner loop, still moves
+  // elements. A quantifier, `forall` or `exists`, never runs, so nothing in it
+  // can write: a call of a concept's function, such as `same x z` under a
   // postcondition's `forall`, goes with it.
   // A branch IRGen made for a contract, such as a postcondition's
-  // `match`, never runs either.
+  // `match`, never runs either, nor does a call in a lemma's argument.
   auto contractOp = [](mlir::Operation *op) {
-    return op->hasAttr("pia.in_contract") ||
+    return op->hasAttr("pia.in_contract") || op->hasAttr("pia.in_ghost") ||
            (op->getDialect() &&
             op->getDialect()->getNamespace() ==
                 contract::ContractDialect::getDialectNamespace());
@@ -3670,10 +3670,7 @@ void eraseContracts(mlir::ModuleOp module) {
         auto f = table->lookup<mlir::func::FuncOp>(call.getCallee());
         bool spec = f && (f->hasAttr(PiaDialect::getSpecAttrName()) ||
                           f->hasAttr(PiaDialect::getLemmaAttrName()));
-        bool buffers = llvm::any_of(call.getOperandTypes(), [](Type t) {
-          return mlir::isa<ArrayType, SliceType>(t);
-        });
-        if (!spec && (in != op || buffers))
+        if (!spec)
           w = true;
       }
       return mlir::WalkResult::advance();

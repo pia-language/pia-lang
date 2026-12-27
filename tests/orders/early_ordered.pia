@@ -1,0 +1,25 @@
+(* As early.pia, with loads that are `@ordered`: at most one of the threads
+   reads a raised flag. *)
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+
+let raise_after (flags : borrowed [atomic u32]) (mine : int{0..1}) : u32
+= if len flags = 2 then
+    (let seen = @ordered (atomic_load relaxed flags.[mine]) in
+     atomic_store relaxed flags.[1 - mine] 1;
+     seen)
+  else 0
+
+let program (flags : borrowed [atomic u32]) : bool
+  requires len flags = 2
+= match spawn (let [borrowed flags] (n : u32) : u32 => raise_after flags 1) 0 with
+  | Err _ -> true
+  | Ok other ->
+    let a = raise_after flags 0 in
+    let b = join other in
+    (a = 1 && b = 1) = false
+
+let one_goes_first () : bool @anyorder
+= let words : mutable [u32; 2] = zeros in
+  program (cast words.[..])

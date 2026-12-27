@@ -598,6 +598,29 @@ Value Encoder::slotBeforeFill(StoreOp slice, Value at) {
   return Value();
 }
 
+// Whether the slot that `slice`, a slice of an element that owns it, was read
+// from held the element: what the slot's state says, where the element's
+// first field keeps one, or that this slice is not empty, as a move leaves
+// it (#2060).
+Value Encoder::slotFull(LoadOp slice) {
+  Value len = lengths_.lookup(slice.getResult());
+  Value some = len ? notOf(eq(len, bv(0))) : Value();
+  for (Operation *o = slice; o; o = o->getPrevNode()) {
+    auto l = mlir::dyn_cast<LoadOp>(o);
+    if (!l || l.getIndex() != slice.getIndex() ||
+        l->getLoc() != slice->getLoc())
+      break;
+    if (boundsShared(l))
+      continue;
+    Value held = heldWhenRead_.lookup(l);
+    if (!held)
+      break;
+    Value full = notOf(eq(held, bv(0)));
+    return some ? orOf(some, full) : full;
+  }
+  return some;
+}
+
 // A bounds goal, or only its assumption on an op whose bound is shared.
 void Encoder::boundsGoal(
     Operation *op, std::string claim, Value term, bool byIntervals,

@@ -1,0 +1,22 @@
+(* As message.pia, with a flag that orders nothing: the reader can see it
+   raised and the message not yet there. *)
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+
+let exchange (cells : borrowed [atomic u32]) : bool
+  requires len cells = 2
+= match spawn (let [borrowed cells] (n : u32) : unit =>
+      if len cells = 2 then
+      (atomic_store relaxed cells.[0] n; atomic_store relaxed cells.[1] 1)) 7 with
+  | Err _ -> true
+  | Ok writer ->
+    let seen = atomic_load acquire cells.[1] in
+    let got = atomic_load relaxed cells.[0] in
+    join writer;
+    seen = 0 || got = 7
+
+let flag_after_message () : bool @anyorder
+= let words : mutable [u64; 1] = zeros in
+  let cells : [atomic u32] = cast words.[..] in
+  exchange cells

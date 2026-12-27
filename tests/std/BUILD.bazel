@@ -189,6 +189,7 @@ lit_tests(
         "Inputs/hof_overloads.pia",
         "Inputs/process_misuse.pia",
         "Inputs/qualified_concept_args.pia",
+        "Inputs/anyorder_errors.pia",
         "Inputs/arb_errors.pia",
         "Inputs/arb_witness.pia",
         "Inputs/check_errors.pia",

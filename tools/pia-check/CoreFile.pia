@@ -1,7 +1,7 @@
 (* Pia.Check.CoreFile: reads a core file, what `piac --core-file=<file>`
    writes of a module it has verified (ADR 0122, amendment 1): each
-   function's core operations, the goals each one raised, and what each goal
-   assumes and asks.
+   function's core operations, what each one works on, the goals it raised,
+   and what each goal assumes and asks.
    docs/verifier.md, "The core file", gives the layout.
 
    `read` is proved to accept only tables whose every index is in range, so
@@ -41,6 +41,20 @@ interface Reader = sig
     before : [u32]; term : [u32]; from : [u32]; axiom : [u32];
     nend : [u32]; names : [u8]
   }
+  (** The code. A function's values are numbered from 0: its `takes`
+      parameters, then for each operation its results and the arguments of its
+      regions. `types` has a name for the type of each, `said` is 1 more
+      than the term, counted in the function, that its goals have for it, or 0
+      for none, and a function's part ends at `vend`. An operation's `detail` is its attributes, its `region`
+      which of its parent's it is in, `gives` how many results it has, and
+      `made` how many values its function has by then. Its operands, each the
+      number of a value, are the part of `uses` that ends at `uend`. *)
+  let code = type {
+    takes : [u32]; vend : [u32];
+    detail : [u32]; region : [u32]; gives : [u32]; made : [u32]; uend : [u32];
+    uses : [u32];
+    types : [u32]; said : [u32]
+  }
   (** Where row i's rows of the next table start. *)
   let spec first : (ends : [u32]) -> (i : usize) -> usize
     requires i <= len ends
@@ -52,17 +66,36 @@ interface Reader = sig
   (** Every row of l is in range too, in a file of nf functions, ng goals and
       ns names. What counts in a function, Pia.Check.Facts checks. *)
   let spec logical : (l : logic) -> (nf : usize) -> (ng : usize) -> (ns : usize) -> bool
+  (** How many values function f has before its operation o, which is one of
+      those from lo on. *)
+  let spec before_op : (k : code) -> (f : usize) -> (lo : usize) -> (o : usize) -> usize
+    requires f < len k.takes && o <= len k.made
+  (** Whether operation o of function f reads only values that are there
+      before it, and its own are the next ones. *)
+  let spec op_fits : (k : code) -> (f : usize) -> (lo : usize) -> (o : usize) -> bool
+    requires f < len k.takes && o < len k.made && len k.gives = len k.made && len k.uend = len k.made
+  (** Whether the operations of function f, lo to hi, make its values. *)
+  let spec makes : (k : code) -> (f : usize) -> (lo : usize) -> (hi : usize) -> bool
+    requires f < len k.takes && len k.vend = len k.takes && lo <= hi && hi <= len k.made
+    requires len k.gives = len k.made && len k.uend = len k.made
+  (** Every row of k is in range, in a file whose functions' operations end at
+      `fend`, with no operations and ns names, and each function's operations
+      make its values. *)
+  let spec coded : (k : code) -> (fend : [u32]) -> (no : usize) -> (ns : usize) -> bool
   (** The big-endian word at byte k. *)
   let spec word : (b : [u8]) -> (k : usize) -> u32
     requires k + 4 <= len b
   (** The counts at the start of a file: names, functions, operations, goals,
-      terms, their arguments, and facts. *)
-  let counts = type { names : usize; fns : usize; ops : usize; goals : usize; terms : usize; args : usize; facts : usize }
+      terms, their arguments, facts, operands, and values. *)
+  let counts = type { names : usize; fns : usize; ops : usize; goals : usize; terms : usize; args : usize; facts : usize; uses : usize; values : usize }
     where names <= 0xffff_ffff && fns <= 0xffff_ffff && ops <= 0xffff_ffff && goals <= 0xffff_ffff &&
-          terms <= 0xffff_ffff && args <= 0xffff_ffff && facts <= 0xffff_ffff
+          terms <= 0xffff_ffff && args <= 0xffff_ffff && facts <= 0xffff_ffff &&
+          uses <= 0xffff_ffff && values <= 0xffff_ffff
   (** How many words come before the names' ends, and in all the tables. *)
   let spec rows : (n : counts) -> usize
   let spec size : (n : counts) -> usize
+  (** Where the words of the code start. *)
+  let spec code_at : (n : counts) -> usize
   let rows_of : (n : counts) -> usize
     ensures result = rows n
   (** Whether c is the n words of w from `from`. *)
@@ -74,7 +107,7 @@ interface Reader = sig
   (** The counts of the file b, or Err when it is no core file of this
       format or is cut short. *)
   let start : (b : [u8]) -> result counts unit
-    ensures (match result with | Ok n -> 36 + 4 * size n <= len b | Err -> true)
+    ensures (match result with | Ok n -> 44 + 4 * size n <= len b | Err -> true)
   (** The tables, as views of the file's words. *)
   let tables : (n : counts) -> (w : [u32]) -> (class : [u8]) -> core
     requires len w = size n && len class = n.names
@@ -118,12 +151,28 @@ interface Reader = sig
     ensures column result.axiom w (6 * n.fns + 7 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 3 * n.facts) n.facts
     ensures column result.nend w (rows n) n.names
     ensures the_rest result.names b (text n)
+  let code_of : (n : counts) -> (w : [u32]) -> code
+    requires len w = size n
+    ensures len result.takes = n.fns && len result.vend = n.fns
+    ensures len result.detail = n.ops && len result.region = n.ops && len result.gives = n.ops
+    ensures len result.made = n.ops && len result.uend = n.ops
+    ensures len result.uses = n.uses && len result.types = n.values && len result.said = n.values
+    ensures column result.takes w (code_at n) n.fns
+    ensures column result.vend w (code_at n + n.fns) n.fns
+    ensures column result.detail w (code_at n + 2 * n.fns) n.ops
+    ensures column result.region w (code_at n + 2 * n.fns + n.ops) n.ops
+    ensures column result.gives w (code_at n + 2 * n.fns + 2 * n.ops) n.ops
+    ensures column result.made w (code_at n + 2 * n.fns + 3 * n.ops) n.ops
+    ensures column result.uend w (code_at n + 2 * n.fns + 4 * n.ops) n.ops
+    ensures column result.uses w (code_at n + 2 * n.fns + 5 * n.ops) n.uses
+    ensures column result.types w (code_at n + 2 * n.fns + 5 * n.ops + n.uses) n.values
+    ensures column result.said w (code_at n + 2 * n.fns + 5 * n.ops + n.uses + n.values) n.values
   (** Reads the words and the names' meanings of the file b. False when an
       index is out of range. *)
   let read : (b : [u8]) -> (n : counts) -> (w : inout mutable [u32]) -> (class : inout mutable [u8]) -> bool
     requires text n <= len b && len w = size n && len class = n.names
     ensures len w = size n && len class = n.names
-    ensures forall (i in 0 .. len w). w.[i] = word b (36 + 4 * i)
+    ensures forall (i in 0 .. len w). w.[i] = word b (44 + 4 * i)
   (** Whether every index in the tables is in range. *)
   let in_shape : (c : core) -> bool
     requires len c.how = len c.fname && len c.why = len c.fname && len c.fend = len c.fname
@@ -136,6 +185,11 @@ interface Reader = sig
     requires len l.term = len l.before && len l.from = len l.before && len l.axiom = len l.before
     requires len l.top <= 0xffff_ffff && len l.before <= 0xffff_ffff
     ensures result ==> logical l nf ng ns
+  let in_code : (k : code) -> (fend : [u32]) -> (no : usize) -> (ns : usize) -> bool
+    requires len k.takes = len fend && len k.vend = len fend && len fend <= 0xffff_ffff && no <= 0xffff_ffff
+    requires len k.detail = no && len k.region = no && len k.gives = no && len k.made = no && len k.uend = no
+    requires rising fend no && len k.said = len k.types
+    ensures result ==> coded k fend no ns
 end
 
 let spec same (a : [u8]) (b : [u8]) : bool @opaque =
@@ -230,8 +284,18 @@ classes [
   [ 42; "smt.bv.add" ]; [ 43; "smt.bv.neg" ]; [ 44; "smt.bv.srem" ];
   [ 41; "smt.bv.cmp pred=5 : i64" ];
   [ 45; "smt.forall weight=0 : i32 binds=1 gives=1" ];
+  [ 59; "smt.forall weight=0 : i32 binds=1 gives=1 binds=1 gives=1" ];
+  [ 60; "smt.forall weight=0 : i32 binds=2 gives=1" ];
+  [ 60; "smt.forall weight=0 : i32 binds=2 gives=1 binds=2 gives=1" ];
+  [ 60; "smt.forall weight=0 : i32 binds=2 gives=1 binds=2 gives=2" ];
+  [ 61; "smt.forall weight=0 : i32 binds=3 gives=1" ];
+  [ 61; "smt.forall weight=0 : i32 binds=3 gives=1 binds=3 gives=1" ];
+  [ 61; "smt.forall weight=0 : i32 binds=3 gives=1 binds=3 gives=2" ];
+  [ 61; "smt.forall weight=0 : i32 binds=3 gives=1 binds=3 gives=4" ];
+  [ 62; "smt.exists weight=0 : i32 binds=1 gives=1" ];
   [ 46; "smt.bv.and" ]; [ 47; "smt.bv.or" ]; [ 48; "smt.bv.ashr" ];
-  [ 49; "!smt.bv<68>" ]; [ 49; "!smt.bv<132>" ]; [ 50; "loop" ];
+  [ 63; "smt.bv.xor" ]; [ 64; "smt.bv.shl" ]; [ 65; "smt.bv.smod" ];
+  [ 49; "!smt.bv<68>" ]; [ 66; "!smt.bv<132>" ]; [ 50; "loop" ];
   [ 51; "made" ]; [ 52; "rounds" ]; [ 54; "pia_contract.assume" ];
   [ 56; "smt.constant value=false" ]; [ 57; "!smt.bool" ] ]
 
@@ -253,11 +317,11 @@ with word
   b0 * 0x100_0000 + b1 * 0x1_0000 + b2 * 0x100 + b3
 
 let words (b : [u8]) (w : inout mutable [u32]) : unit
-  requires 36 + 4 * len w <= len b && len w <= 0xffff_ffff_ffff
-  ensures len w = old (len w) && (forall (i in 0 .. len w). w.[i] = word b (36 + 4 * i))
+  requires 44 + 4 * len w <= len b && len w <= 0xffff_ffff_ffff
+  ensures len w = old (len w) && (forall (i in 0 .. len w). w.[i] = word b (44 + 4 * i))
 = for i in 0 .. len w
-    invariant len w = old (len w) && (forall (j in 0 .. i). w.[j] = word b (36 + 4 * j))
-  do w.[i] <- read_word b (36 + 4 * i)
+    invariant len w = old (len w) && (forall (j in 0 .. i). w.[j] = word b (44 + 4 * j))
+  do w.[i] <- read_word b (44 + 4 * i)
   done
 
 let spec first (ends : [u32]) (i : usize) : usize
@@ -286,13 +350,16 @@ let spec logical (l : logic) (nf : usize) (ng : usize) (ns : usize) : bool =
   len l.top <= 0xffff_ffff && len l.before <= 0xffff_ffff
 
 let spec rows (n : counts) : usize =
+  8 * n.fns + 12 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts + n.uses + 2 * n.values
+
+let spec code_at (n : counts) : usize @opaque =
   6 * n.fns + 7 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts
 
 let spec size (n : counts) : usize = rows n + n.names
 
 let start (b : [u8]) : result counts unit
-= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 11] in
-  if len b < 36 then Err
+= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 12] in
+  if len b < 44 then Err
   else if equal b.[0 .. 8] magic = false then Err
   else (
     let names : usize = read_word b 8 in
@@ -302,8 +369,10 @@ let start (b : [u8]) : result counts unit
     let terms : usize = read_word b 24 in
     let args : usize = read_word b 28 in
     let facts : usize = read_word b 32 in
-    if 36 + 4 * (6 * fns + 7 * ops + 5 * goals + 3 * terms + args + 4 * facts + names) <= len b
-    then Ok { names = names; fns = fns; ops = ops; goals = goals; terms = terms; args = args; facts = facts }
+    let uses : usize = read_word b 36 in
+    let values : usize = read_word b 40 in
+    if 44 + 4 * (8 * fns + 12 * ops + 5 * goals + 3 * terms + args + 4 * facts + uses + 2 * values + names) <= len b
+    then Ok { names = names; fns = fns; ops = ops; goals = goals; terms = terms; args = args; facts = facts; uses = uses; values = values }
     else Err)
 
 let spec column (c : [u32]) (w : [u32]) (from : usize) (n : usize) : bool @opaque =
@@ -371,8 +440,9 @@ let logic_of (n : counts) (w : [u32]) (b : [u8]) : logic
   is_column w (x + n.facts) n.facts;
   is_column w (x + 2 * n.facts) n.facts;
   is_column w (x + 3 * n.facts) n.facts;
-  is_column w (x + 4 * n.facts) n.names;
-  let y = 36 + 4 * (x + 4 * n.facts + n.names) in
+  let z = x + 4 * n.facts + 2 * n.fns + 5 * n.ops + n.uses + 2 * n.values in
+  is_column w z n.names;
+  let y = 44 + 4 * (z + n.names) in
   is_the_rest b y;
   { tend = w.[4 * n.fns .. 4 * n.fns + n.fns];
     xend = w.[5 * n.fns .. 5 * n.fns + n.fns];
@@ -390,8 +460,56 @@ let logic_of (n : counts) (w : [u32]) (b : [u8]) : logic
     term = w.[x + n.facts .. x + n.facts + n.facts];
     from = w.[x + 2 * n.facts .. x + 2 * n.facts + n.facts];
     axiom = w.[x + 3 * n.facts .. x + 3 * n.facts + n.facts];
-    nend = w.[x + 4 * n.facts .. x + 4 * n.facts + n.names];
+    nend = w.[z .. z + n.names];
     names = b.[y .. len b] }
+
+(* The code, from word e on. *)
+let code_from (n : counts) (w : [u32]) (e : usize) : code
+  requires e <= len w && 2 * n.fns + 5 * n.ops + n.uses + 2 * n.values <= len w - e
+  ensures len result.takes = n.fns && len result.vend = n.fns
+  ensures len result.detail = n.ops && len result.region = n.ops && len result.gives = n.ops
+  ensures len result.made = n.ops && len result.uend = n.ops
+  ensures len result.uses = n.uses && len result.types = n.values && len result.said = n.values
+  ensures column result.takes w e n.fns
+  ensures column result.vend w (e + n.fns) n.fns
+  ensures column result.detail w (e + 2 * n.fns) n.ops
+  ensures column result.region w (e + 2 * n.fns + n.ops) n.ops
+  ensures column result.gives w (e + 2 * n.fns + 2 * n.ops) n.ops
+  ensures column result.made w (e + 2 * n.fns + 3 * n.ops) n.ops
+  ensures column result.uend w (e + 2 * n.fns + 4 * n.ops) n.ops
+  ensures column result.uses w (e + 2 * n.fns + 5 * n.ops) n.uses
+  ensures column result.types w (e + 2 * n.fns + 5 * n.ops + n.uses) n.values
+  ensures column result.said w (e + 2 * n.fns + 5 * n.ops + n.uses + n.values) n.values
+= let o = e + 2 * n.fns in
+  let u = o + 5 * n.ops in
+  is_column w e n.fns;
+  is_column w (e + n.fns) n.fns;
+  is_column w o n.ops;
+  is_column w (o + n.ops) n.ops;
+  is_column w (o + 2 * n.ops) n.ops;
+  is_column w (o + 3 * n.ops) n.ops;
+  is_column w (o + 4 * n.ops) n.ops;
+  is_column w u n.uses;
+  is_column w (u + n.uses) n.values;
+  is_column w (u + n.uses + n.values) n.values;
+  { takes = w.[e .. e + n.fns];
+    vend = w.[e + n.fns .. e + n.fns + n.fns];
+    detail = w.[o .. o + n.ops];
+    region = w.[o + n.ops .. o + n.ops + n.ops];
+    gives = w.[o + 2 * n.ops .. o + 2 * n.ops + n.ops];
+    made = w.[o + 3 * n.ops .. o + 3 * n.ops + n.ops];
+    uend = w.[o + 4 * n.ops .. o + 4 * n.ops + n.ops];
+    uses = w.[u .. u + n.uses];
+    types = w.[u + n.uses .. u + n.uses + n.values];
+    said = w.[u + n.uses + n.values .. u + n.uses + n.values + n.values] }
+
+let start_of (n : counts) : usize
+  ensures result = code_at n && result + 2 * n.fns + 5 * n.ops + n.uses + 2 * n.values <= size n
+with code_at
+= 6 * n.fns + 7 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts
+
+let code_of (n : counts) (w : [u32]) : code
+= code_from n w (start_of n)
 
 let all_below (xs : [u32]) (n : usize) : bool
   ensures result = below xs n
@@ -424,10 +542,77 @@ let in_logic (l : logic) (nf : usize) (ng : usize) (ns : usize) : bool
 = all_below l.claim ns && all_below l.top ns && all_below l.sort ns && all_below l.axiom ns &&
   all_rising l.tend (len l.top) && all_rising l.xend (len l.before) && all_rising l.aend (len l.arg)
 
-let spec text (n : counts) : usize = 36 + 4 * size n
+let spec before_op (k : code) (f : usize) (lo : usize) (o : usize) : usize =
+  if o <= lo then k.takes.[f] else k.made.[o - 1]
+
+let spec op_fits (k : code) (f : usize) (lo : usize) (o : usize) : bool @opaque =
+  before_op k f lo o <= k.made.[o] && k.gives.[o] <= k.made.[o] - before_op k f lo o &&
+  first k.uend o <= k.uend.[o] && k.uend.[o] <= len k.uses &&
+  (forall (u in first k.uend o .. k.uend.[o]). k.uses.[u] < before_op k f lo o)
+
+let spec makes (k : code) (f : usize) (lo : usize) (hi : usize) : bool @opaque =
+  (forall (o in lo .. hi). op_fits k f lo o) &&
+  first k.vend f <= k.vend.[f] && before_op k f lo hi = k.vend.[f] - first k.vend f
+
+let spec coded (k : code) (fend : [u32]) (no : usize) (ns : usize) : bool =
+  len k.takes = len fend && len k.vend = len fend && len k.said = len k.types &&
+  len k.detail = no && len k.region = no && len k.gives = no && len k.made = no && len k.uend = no &&
+  below k.detail ns && below k.types ns && rising k.vend (len k.types) && rising k.uend (len k.uses) &&
+  rising fend no && (forall (f in 0 .. len fend). makes k f (first fend f) fend.[f])
+
+(* Whether operation o of function f fits, with `was` values before it. *)
+let does_fit (k : code) (f : usize) (lo : usize) (o : usize) (was : usize) : bool
+  requires f < len k.takes && o < len k.made && len k.gives = len k.made && len k.uend = len k.made
+  requires was = before_op k f lo o
+  ensures result ==> op_fits k f lo o
+with op_fits
+= let from : usize = if o = 0 then 0 else k.uend.[o - 1] in
+  let to : usize = k.uend.[o] in
+  if from > to || to > len k.uses || was > k.made.[o] || k.gives.[o] > k.made.[o] - was then false
+  else (
+    let ok : mutable bool = true in
+    for u in from .. to
+      invariant ok ==> (forall (v in from .. u). k.uses.[v] < was)
+    do ok <- ok && k.uses.[u] < was done;
+    ok)
+
+let does_make (k : code) (f : usize) (lo : usize) (hi : usize) : bool
+  requires f < len k.takes && len k.vend = len k.takes && lo <= hi && hi <= len k.made
+  requires len k.gives = len k.made && len k.uend = len k.made
+  requires first k.vend f <= k.vend.[f]
+  ensures result ==> makes k f lo hi
+with makes
+= let was : mutable u32 = k.takes.[f] in
+  let ok : mutable bool = true in
+  for o in lo .. hi
+    invariant was = before_op k f lo o
+    invariant ok ==> (forall (p in lo .. o). op_fits k f lo p)
+  do
+    ok <- does_fit k f lo o was && ok;
+    was <- k.made.[o]
+  done;
+  let from : u32 = if f = 0 then 0 else k.vend.[f - 1] in
+  assert was = before_op k f lo hi;
+  assert ok ==> (forall (p in lo .. hi). op_fits k f lo p);
+  let there : usize = was in
+  ok && there + from = k.vend.[f]
+
+let in_code (k : code) (fend : [u32]) (no : usize) (ns : usize) : bool
+= if all_below k.detail ns && all_below k.types ns && all_rising k.vend (len k.types) && all_rising k.uend (len k.uses) then (
+    let ok : mutable bool = true in
+    for f in 0 .. len fend
+      invariant ok ==> (forall (g in 0 .. f). makes k g (first fend g) fend.[g])
+    do
+      let lo : usize = if f = 0 then 0 else fend.[f - 1] in
+      ok <- does_make k f lo fend.[f] && ok
+    done;
+    ok)
+  else false
+
+let spec text (n : counts) : usize = 44 + 4 * size n
 
 let rows_of (n : counts) : usize @allow(duplicate_function, generic_candidate)
-= 6 * n.fns + 7 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts
+= 8 * n.fns + 12 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts + n.uses + 2 * n.values
 
 (* What the name that is bytes lo to hi of `names` means, or 255 when it is
    not in them. *)
@@ -463,4 +648,4 @@ let classify_all (names : [u8]) (ends : [u32]) (class : inout mutable [u8]) : bo
 let read (b : [u8]) (n : counts) (w : inout mutable [u32]) (class : inout mutable [u8]) : bool
 = words b w;
   let e = rows_of n in
-  classify_all b.[36 + 4 * (e + n.names) .. len b] w.[e .. e + n.names] class
+  classify_all b.[44 + 4 * (e + n.names) .. len b] w.[e .. e + n.names] class

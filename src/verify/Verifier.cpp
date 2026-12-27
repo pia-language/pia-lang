@@ -459,6 +459,13 @@ void plainStandIns(
   }
 }
 
+// A type or an attribute as MLIR writes it.
+template <typename T> std::string textOf(T what) {
+  std::string out;
+  llvm::raw_string_ostream(out) << what;
+  return out;
+}
+
 // Adds the query in `block` to its function's terms. It reads each assertion as
 // the encoder made it, before any is folded or exported; `markedOnly` leaves
 // out those with no mark, and those it has read. `loops` gets what each loop
@@ -467,12 +474,8 @@ core::Asked
 coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
           const llvm::DenseMap<Operation *, uint32_t> &indexOf,
           llvm::SmallVectorImpl<std::pair<Operation *, core::Loop>> *loops,
-          bool markedOnly = false) {
-  auto text = [](auto what) {
-    std::string out;
-    llvm::raw_string_ostream(out) << what;
-    return out;
-  };
+          bool markedOnly = false,
+          llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *values = nullptr) {
   llvm::DenseMap<Value, uint32_t> made;
   // A bound variable is named by how many are bound around it, so a
   // quantifier is one term wherever it stands.
@@ -482,7 +485,7 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
       return it->second;
     Operation *op = v.getDefiningOp();
     core::Term t;
-    t.sort = text(v.getType());
+    t.sort = textOf(v.getType());
     if (auto d = mlir::dyn_cast<mlir::smt::DeclareFunOp>(op)) {
       llvm::StringRef name = d.getNamePrefix().value_or("");
       t.op = cat(v == enc.anyIndex() ? "any "
@@ -492,9 +495,12 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
       return made[v] = terms.term(std::move(t));
     }
     t.op = op->getName().getStringRef().str();
+    // The names of a quantifier's variables say nothing.
     for (mlir::NamedAttribute a : op->getAttrs())
-      if (!a.getName().getValue().starts_with("pia."))
-        t.op += cat(" ", a.getName().getValue().str(), "=", text(a.getValue()));
+      if (!a.getName().getValue().starts_with("pia.") &&
+          a.getName().getValue() != "boundVarNames")
+        t.op +=
+            cat(" ", a.getName().getValue().str(), "=", textOf(a.getValue()));
     for (Value o : op->getOperands())
       t.args.push_back(term(o));
     // A quantifier's regions: its body, then its patterns.
@@ -505,7 +511,7 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
         t.op += cat(" binds=", b.getNumArguments());
         for (mlir::BlockArgument a : b.getArguments()) {
           uint32_t k =
-              terms.term({cat("bound ", bound++), text(a.getType()), {}});
+              terms.term({cat("bound ", bound++), textOf(a.getType()), {}});
           made[a] = k;
           t.args.push_back(k);
         }
@@ -551,6 +557,10 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
         break;
     }
   }
+  if (values)
+    for (const auto &[v, said] : enc.env())
+      if (auto it = made.find(said); it != made.end())
+        values->emplace_back(v, it->second);
   for (Value v : enc.made())
     if (v && v.getDefiningOp<mlir::smt::DeclareFunOp>())
       out.facts = terms.fact({out.facts, term(v), 0, "new"}) + 1;
@@ -720,9 +730,16 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
   if (coreFile && enc.goalAssertion()) {
     auto indexOf = coreIndex(fn);
     llvm::SmallVector<std::pair<Operation *, core::Loop>> loops;
+    llvm::SmallVector<std::pair<Value, uint32_t>> values;
     std::lock_guard<std::mutex> lock(coreFile->mutex);
     coreFile->goals[{outcome, allAxioms}] =
-        coreTerms(coreFile->functions[fn], *block, enc, indexOf, &loops);
+        coreTerms(coreFile->functions[fn], *block, enc, indexOf, &loops,
+                  /*markedOnly=*/false, &values);
+    for (const auto &[v, said] : values) {
+      auto [at, fresh] = coreFile->values.try_emplace(v, outcome, said);
+      if (!fresh && outcome < at->second.first)
+        at->second = {outcome, said};
+    }
     for (const auto &[loop, said] : loops) {
       auto [at, fresh] = coreFile->loops.try_emplace(loop, outcome, said);
       if (!fresh && outcome < at->second.first)
@@ -1653,6 +1670,19 @@ static bool provedElsewhere(mlir::func::FuncOp fn) {
   return !elsewhereMark(fn).empty();
 }
 
+// What an operation says beside its name, what it works on and what it calls:
+// `value=5 : i32`. The marks that piac leaves for itself are not its meaning.
+static std::string detailOf(Operation *op) {
+  std::string out;
+  for (mlir::NamedAttribute a : op->getAttrs()) {
+    llvm::StringRef name = a.getName().getValue();
+    if (name.starts_with("pia.") || name == "callee")
+      continue;
+    out += cat(out.empty() ? "" : " ", name.str(), "=", textOf(a.getValue()));
+  }
+  return out;
+}
+
 // The module as its core file holds it, with its goals' outcomes. `dropped`
 // says which shared proofs did not hold, so that their goals were dropped.
 static std::vector<core::Function>
@@ -1714,9 +1744,22 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
           }).wasInterrupted())
       addLoops(module, scan, fn, width->second, terms);
     const llvm::DenseMap<Operation *, uint32_t> indexOf = coreIndex(fn);
+    llvm::DenseMap<Value, uint32_t> valueAt;
+    auto number = [&](mlir::ValueRange values) {
+      for (Value v : values) {
+        valueAt.try_emplace(v, f.values.size());
+        auto said = terms.values.find(v);
+        f.values.push_back(
+            {textOf(v.getType()),
+             said == terms.values.end() ? 0 : said->second.second + 1});
+      }
+    };
     fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
-      if (op == fn)
+      if (op == fn) {
+        number(fn.getArguments());
+        f.params = f.values.size();
         return;
+      }
       core::Op o;
       o.name = op->getName().getStringRef().str();
       if (op->getParentOp() != fn)
@@ -1731,6 +1774,16 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
                            terms.goals[{i, outcomes[i].fallback}]});
       if (auto it = terms.loops.find(op); it != terms.loops.end())
         o.loop = it->second.second;
+      o.detail = detailOf(op);
+      o.region = op->getParentRegion()->getRegionNumber();
+      for (Value v : op->getOperands())
+        o.operands.push_back(valueAt.at(v));
+      number(op->getResults());
+      o.results = op->getNumResults();
+      for (mlir::Region &r : op->getRegions())
+        for (mlir::Block &b : r)
+          number(b.getArguments());
+      o.values = f.values.size();
       f.ops.push_back(std::move(o));
     });
     if (auto t = terms.functions.find(fn); t != terms.functions.end())

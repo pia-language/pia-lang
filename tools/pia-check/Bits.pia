@@ -1,0 +1,447 @@
+(* Pia.Check.Bits: between which numbers the result of an operator on bits, of
+   a division or of a product of two unknown numbers is (ADR 0122), from the
+   numbers that its arguments are between. *)
+module Pia.Check.Bits : Bits
+
+import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less, sum, minus, next, times }
+import Pia.Check.World.World { product, product_is, power, power_next, power_order, roofed, roofed_at, tells, fits, roomy }
+
+interface Bits = sig
+  (** a is at least p and at most q, where those are `small`. *)
+  let spec within : (p : pair) -> (q : pair) -> (a : int) -> bool
+  (** 2 to the b, for a b from 0 to 100, or what is not small. *)
+  let power_of : (b : pair) -> pair
+    ensures small result ==> small b && val b >= 0 && val result = power (val b)
+  let ends = type { lo : pair; hi : pair }
+  (** What a product is between, when both of its arguments are bounded. *)
+  let corners : (spec h : bool) -> (spec a : int) -> (spec b : int) -> (al : pair) -> (ah : pair) -> (bl : pair) -> (bh : pair) -> ends
+    requires h ==> within al ah a && within bl bh b
+    ensures h ==> within result.lo result.hi (product a b)
+  (** The pair is a number of 68 bits. *)
+  let is_fit : (a : pair) -> bool
+    ensures result ==> small a && fits (val a)
+  (** The pair is a number that a sort of class k has. *)
+  let is_room : (k : u8) -> (a : pair) -> bool
+    ensures result ==> small a && roomy k (val a)
+  let is_natural : (p : pair) -> bool
+    ensures result ==> small p && val p >= 0
+  (** How t compares with a and b, which are at least al and bl: 1 and 2 when
+      it is no greater than one of them, 3 and 4 when it is no less, 5 when it
+      is less than b, and 0 for nothing. There are two of these at most. *)
+  let ties : (spec h : bool) -> (k : u8) -> (spec a : int) -> (spec b : int) -> (spec t : int) -> (al : pair) -> (ah : pair) -> (bl : pair) -> (second : bool) -> u8
+    requires (h ==> tells k a b t) && (h ==> (small al ==> val al <= a) && (small bl ==> val bl <= b) && (small ah ==> a <= val ah))
+    ensures h ==> (result = 1 ==> t <= a) && (result = 2 ==> t <= b) && (result = 3 ==> a <= t) && (result = 4 ==> b <= t) && (result = 5 ==> t < b)
+  (** What an operator of class k makes a number between, of a and b. *)
+  let made : (spec h : bool) -> (k : u8) -> (spec a : int) -> (spec b : int) -> (spec t : int) -> (al : pair) -> (ah : pair) -> (bl : pair) -> (bh : pair) -> ends
+    requires (h ==> tells k a b t) && (h ==> within al ah a && within bl bh b)
+    ensures h ==> within result.lo result.hi t
+end
+
+let spec within (p : pair) (q : pair) (a : int) : bool = (small p ==> val p <= a) && (small q ==> a <= val q)
+
+let none () : pair
+  ensures small result = false
+with small
+= { h = max i64; l = 0 }
+
+let whole (n : int{0..100}) : pair
+  ensures small result && val result = n
+with small, val
+= { h = 0; l = n }
+
+let rec raised (n : int{0..100}) : pair
+  ensures small result ==> val result = power n
+  decreases n
+= if n = 0 then (power_next 0; whole 1)
+  else (
+    let p = raised (n - 1) in
+    power_next (n - 1);
+    if is_small p then sum p p else none ())
+
+let power_of (b : pair) : pair
+with small, val
+= if is_small b && b.h = 0 && b.l >= 0 && b.l <= 100 then raised b.l else none ()
+
+let half = int{0..0xffff_ffff}
+
+(* A u64 as a pair. *)
+let from_word (x : u64) : pair
+  ensures small result && val result = x
+with small, val
+= let q = x / 0x1000_0000_0000_0000 in
+  let r = x % 0x1000_0000_0000_0000 in
+  if r >= 0x800_0000_0000_0000 then { h = q + 1; l = r - 0x1000_0000_0000_0000 } else { h = q; l = r }
+
+(* The pair p as a u64, when it is one. *)
+let is_word (p : pair) : bool
+  ensures result ==> small p && val p >= 0 && val p <= max u64
+with small, val
+= is_small p && (p.h > 0 && p.h < 16 || p.h = 0 && p.l >= 0 || p.h = 16 && p.l < 0)
+
+let to_word (p : pair) : u64
+  requires small p && val p >= 0 && val p <= max u64
+  ensures result = val p
+with small, val
+= if p.l >= 0 then (
+    let h : int{0..15} = p.h in
+    let l : int{0..0x7ff_ffff_ffff_ffff} = p.l in
+    h * 0x1000_0000_0000_0000 + l)
+  else (
+    let h : int{0..15} = p.h - 1 in
+    let l : int{0..0x1000_0000_0000_0000} = 0x1000_0000_0000_0000 + p.l in
+    h * 0x1000_0000_0000_0000 + l)
+
+(* What the signs of x and y, a and b far from 0, do to their product. *)
+let lemma signs (x : int) (y : int) (a : int) (b : int) : unit
+  requires a = (if x < 0 then 0 - x else x) && b = (if y < 0 then 0 - y else y)
+  ensures product x y = (if (x < 0) = (y < 0) then product a b else 0 - product a b)
+with product
+= ()
+
+let lemma product_by (n : int) (a : int) (b : int) : unit
+  requires n = a * b
+  ensures n = product a b
+with product
+= ()
+
+let of_halves (a : half) (b : half) : pair
+  ensures small result && val result = product a b
+= let x : u64 = a * b in
+  product_by x a b;
+  from_word x
+
+let lemma turned (x : int) (y : int) : unit
+  ensures product x y = product y x
+with product
+= ()
+
+let is_half (p : pair) : bool
+  ensures result ==> small p && p.h = 0 && val p = p.l && -0xffff_ffff <= p.l && p.l <= 0xffff_ffff
+with small, val
+= is_small p && p.h = 0 && p.l >= -0xffff_ffff && p.l <= 0xffff_ffff
+
+let away (x : int{-0xffff_ffff..0xffff_ffff}) : half
+  ensures result = (if x < 0 then 0 - x else x)
+= if x < 0 then 0 - x else x
+
+(* k times p, the other way round. *)
+let many (k : i64) (p : pair) : pair
+  requires small p
+  ensures small result ==> val result = product (val p) k
+with product
+= times k p
+
+let multiply (p : pair) (q : pair) : pair
+  ensures small result ==> small p && small q && val result = product (val p) (val q)
+= if is_half p && is_half q then (
+    let a = away p.l in
+    let b = away q.l in
+    let r = of_halves a b in
+    signs (val p) (val q) a b;
+    if (p.l < 0) = (q.l < 0) then r else minus r)
+  else if is_small p = false || is_small q = false then none ()
+  else if is_half q then many q.l p
+  else if is_half p then (turned (val q) (val p); many p.l q)
+  else none ()
+
+let least (p : pair) (q : pair) : pair
+  ensures small result ==> small p && small q && val result <= val p && val result <= val q
+= if is_small p && is_small q then (if less p q then p else q) else none ()
+
+let most (p : pair) (q : pair) : pair
+  ensures small result ==> small p && small q && val result >= val p && val result >= val q
+= if is_small p && is_small q then (if less p q then q else p) else none ()
+
+let ends = type { lo : pair; hi : pair }
+
+(* A product is no more than the greatest of the four that its arguments' ends
+   make: first along one argument, then along the other. *)
+let lemma along (x : int) (p : int) (q : int) (y : int) : unit
+  requires p <= x && x <= q
+  ensures (y >= 0 ==> product p y <= product x y && product x y <= product q y) &&
+          (y <= 0 ==> product q y <= product x y && product x y <= product p y)
+with product
+= ()
+
+let lemma corner (x : int) (p : int) (q : int) (y : int) (u : int) (v : int) (lo : int) (hi : int) : unit
+  requires p <= x && x <= q && u <= y && y <= v
+  requires lo <= product p u && lo <= product p v && lo <= product q u && lo <= product q v
+  requires product p u <= hi && product p v <= hi && product q u <= hi && product q v <= hi
+  ensures lo <= product x y && product x y <= hi
+= along x p q y;
+  along y u v p;
+  along y u v q;
+  turned p y; turned q y; turned p u; turned p v; turned q u; turned q v
+
+let corners (spec h : bool) (spec a : int) (spec b : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
+= if is_small al = false || is_small ah = false || is_small bl = false || is_small bh = false then { lo = none (); hi = none () }
+  else (
+    let w = multiply al bl in
+    let x = multiply al bh in
+    let y = multiply ah bl in
+    let z = multiply ah bh in
+    let lo = least (least w x) (least y z) in
+    let hi = most (most w x) (most y z) in
+    (if is_small lo && is_small hi then corner_at h a b al ah bl bh (val lo) (val hi) else ());
+    if is_small lo && is_small hi then { lo = lo; hi = hi } else { lo = none (); hi = none () })
+
+let lemma corner_at (h : bool) (a : int) (b : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) (lo : int) (hi : int) : unit
+  requires (h ==> within al ah a && within bl bh b) && small al && small ah && small bl && small bh
+  requires lo <= product (val al) (val bl) && lo <= product (val al) (val bh) && lo <= product (val ah) (val bl) && lo <= product (val ah) (val bh)
+  requires product (val al) (val bl) <= hi && product (val al) (val bh) <= hi && product (val ah) (val bl) <= hi && product (val ah) (val bh) <= hi
+  ensures h ==> lo <= product a b && product a b <= hi
+= if h then corner a (val al) (val ah) b (val bl) (val bh) lo hi else ()
+
+let lemma roofed_here (h : bool) (a : int) (b : int) (t : int) (m : u8) : unit
+  requires h ==> roofed a b t && a < power m && b < power m
+  ensures h ==> t < power m
+= if h then roofed_at a b t m else ()
+
+(* One less than the least power of 2 that is over p and q. *)
+let rec roof (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (p : pair) (n : int{0..100}) : pair
+  requires (h ==> roofed a b t) && small p && (h ==> a <= val p && b <= val p)
+  ensures h && small result ==> t <= val result
+  decreases 100 - n
+= let w = raised n in
+  if is_small w = false then none ()
+  else if less p w then (
+    roofed_here h a b t n;
+    next w (-1))
+  else if n >= 100 then none ()
+  else roof h a b t p (n + 1)
+
+let lemma quotient (c : int) (t : int) (a : int) (hi : int) (q : int) : unit
+  requires c > 0 && c * t <= a && a <= hi && hi < c * q + c
+  ensures t <= q
+= ()
+
+let shares (x : u64) (y : u64{1..}) : u64
+  ensures y * result <= x && x < y * result + y
+= x / y
+
+(* p by c, rounded down, when both are words. *)
+let divide (p : pair) (c : pair) : pair
+  ensures small result ==> small p && small c && val c > 0 && val result >= 0 && val p < val c * val result + val c && val c * val result <= val p
+= if is_word p = false || is_word c = false then none ()
+  else (
+    let x = to_word p in
+    let y = to_word c in
+    if y = 0 then none ()
+    else (
+      from_word (shares x y)))
+
+let is_natural (p : pair) : bool
+  ensures result ==> small p && val p >= 0
+  ensures result = false && small p ==> val p < 0
+with small, val
+= is_small p && (p.h > 0 || p.h = 0 && p.l >= 0)
+
+let is_fit (a : pair) : bool
+with val, small
+= is_small a && a.h >= -128 && a.h <= 128 && (a.h > -128 || a.l >= 0) && (a.h < 128 || a.l < 0)
+
+let is_room (k : u8) (a : pair) : bool
+with val, small
+= if k = 66 then is_small a else is_fit a
+
+let is_negative (p : pair) : bool
+  ensures result = (small p && val p < 0)
+= is_small p && is_natural p = false
+
+let nothing () : ends
+  ensures small result.lo = false && small result.hi = false
+= { lo = none (); hi = none () }
+
+(* The less of two that t is at most, of which either may be none, and the
+   greater of two that it is at least. *)
+let under_both (spec h : bool) (spec t : int) (p : pair) (q : pair) : pair
+  requires h ==> (small p ==> t <= val p) && (small q ==> t <= val q)
+  ensures h ==> (small result ==> t <= val result)
+= if is_small p = false then q else if is_small q = false then p else if less p q then p else q
+
+let over_both (spec h : bool) (spec t : int) (p : pair) (q : pair) : pair
+  requires h ==> (small p ==> val p <= t) && (small q ==> val q <= t)
+  ensures h ==> (small result ==> val result <= t)
+= if is_small p = false then q else if is_small q = false then p else if less p q then q else p
+
+let before (p : pair) : pair
+  ensures small result ==> small p && val result = val p - 1
+= if is_small p then next p (-1) else none ()
+
+let anded (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
+  requires (h ==> tells 46 a b t) && (h ==> within al ah a && within bl bh b)
+  ensures h ==> within result.lo result.hi t
+with tells
+= let p = is_natural al in
+  let q = is_natural bl in
+  if p && q then { lo = whole 0; hi = under_both h t ah bh }
+  else if p then { lo = whole 0; hi = ah }
+  else if q then { lo = whole 0; hi = bh }
+  else nothing ()
+
+let ored (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) (alone : bool) : ends
+  requires (h ==> tells (if alone then 63 else 47) a b t) && (h ==> within al ah a && within bl bh b)
+  ensures h ==> within result.lo result.hi t
+with tells
+= if is_natural al = false || is_natural bl = false then nothing ()
+  else (
+    let p = most ah bh in
+    { lo = (if alone then whole 0 else over_both h t al bl);
+      hi = (if is_small p then roof h a b t p 0 else none ()) })
+
+(* What d, from c to e, makes of a when it divides: t. *)
+let lemma more_divides (c : int) (d : int) (t : int) (a : int) : unit
+  requires 0 < c && c <= d && t >= 0 && product d t <= a
+  ensures c * t <= a
+with product
+= ()
+
+let lemma less_divides (d : int) (e : int) (t : int) (a : int) : unit
+  requires 0 < d && d <= e && t >= 0 && a < product d t + d
+  ensures a < e * t + e
+with product
+= ()
+
+let lemma quotient_low (e : int) (t : int) (a : int) (lo : int) (q : int) : unit
+  requires e > 0 && a < e * t + e && lo <= a && e * q <= lo
+  ensures q <= t
+= ()
+
+let lemma most_of (h : bool) (a : int) (d : int) (t : int) (ah : pair) (c : pair) (q : pair) : unit
+  requires h ==> (small ah ==> a <= val ah) && val c <= d && 0 < d && (a >= 0 ==> t >= 0 && product d t <= a) && (a <= 0 ==> t <= 0)
+  requires small q ==> small ah && small c && val c > 0 && val q >= 0 && val ah < val c * val q + val c
+  ensures h && small q ==> t <= val q
+= if h && small q then (
+    if a >= 0 then (more_divides (val c) d t a; quotient (val c) t a (val ah) (val q)) else ())
+  else ()
+
+let lemma least_of (h : bool) (a : int) (d : int) (t : int) (al : pair) (e : pair) (q : pair) : unit
+  requires h ==> small al && val al <= a && val al >= 0 && d <= val e && 0 < d && t >= 0 && a < product d t + d
+  requires small q ==> small e && val e > 0 && val e * val q <= val al
+  ensures h && small q ==> val q <= t
+= if h && small q then (less_divides d (val e) t a; quotient_low (val e) t a (val al) (val q)) else ()
+
+(* t is a by d, rounded toward 0 or down, where d is from c to e. *)
+let divided (spec h : bool) (spec a : int) (spec d : int) (spec t : int) (al : pair) (ah : pair) (c : pair) (e : pair) : ends
+  requires h ==> 0 < d && within al ah a && within c e d
+  requires h ==> (a >= 0 ==> 0 <= t && t <= a && product d t <= a && a < product d t + d) && (a <= 0 ==> a <= t && t <= 0)
+  ensures h ==> within result.lo result.hi t
+= let q = divide ah c in
+  (if is_small c then most_of h a d t ah c q else ());
+  let hi = if is_small c && is_small q then q else if is_natural ah then ah else if is_negative ah then whole 0 else none () in
+  if is_natural al then (
+    let p = divide al e in
+    (if is_small e then least_of h a d t al e p else ());
+    { lo = (if is_small e && is_small p then p else whole 0); hi = hi })
+  else { lo = al; hi = hi }
+
+let quotients (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
+  requires (h ==> tells 40 a b t) && (h ==> within al ah a && within bl bh b)
+  ensures h ==> within result.lo result.hi t
+with tells
+= if is_natural (before bl) = false then nothing () else divided h a b t al ah bl bh
+
+let lemma powers (h : bool) (b : int) (bl : pair) (bh : pair) (c : pair) (e : pair) : unit
+  requires h ==> within bl bh b && b >= 0
+  requires (small c ==> small bl && val c = power (val bl)) && (small e ==> small bh && val e = power (val bh))
+  ensures h ==> within c e (power b) && power b > 0
+= if h then (
+    power_order b b;
+    (if small c then power_order (val bl) b else ());
+    (if small e then power_order b (val bh) else ()))
+  else ()
+
+let shifted (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
+  requires (h ==> tells 48 a b t) && (h ==> within al ah a && within bl bh b)
+  ensures h ==> within result.lo result.hi t
+with tells
+= if is_natural bl = false then nothing ()
+  else (
+    let c = power_of bl in
+    let e = power_of bh in
+    powers h b bl bh c e;
+    divided h a (power b) t al ah c e)
+
+let raised_by (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
+  requires (h ==> tells 64 a b t) && (h ==> within al ah a && within bl bh b)
+  ensures h ==> within result.lo result.hi t
+with tells
+= if is_natural bl = false then nothing ()
+  else (
+    let c = power_of bl in
+    let e = power_of bh in
+    powers h b bl bh c e;
+    let r = corners h a (power b) al ah c e in
+    if is_fit r.lo && is_fit r.hi then r else nothing ())
+
+(* t is a, or a and b together or without b, where a is between al and ah and
+   b between bl and bh, and a is under every b, or from b to twice it, or below
+   0 by no more. *)
+let near (al : pair) (ah : pair) (bl : pair) (bh : pair) : u8
+  ensures result = 1 ==> small al && small ah && small bl && 0 <= val al && val ah < val bl
+  ensures result = 2 ==> small al && small ah && small bl && small bh && val bh <= val al && val ah < val bl + val bl
+  ensures result = 3 ==> small al && small ah && small bl && small bh && val ah < 0 && val al + val bl >= 0
+= if is_small al = false || is_small ah = false || is_small bl = false then 0
+  else if is_natural al && less ah bl then 1
+  else if is_small bh = false then 0
+  else (
+    let twice = sum bl bl in
+    let up = sum al bl in
+    if is_small twice && less al bh = false && less ah twice then 2
+    else if is_negative ah && is_natural up then 3
+    else 0)
+
+let remains (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
+  requires (h ==> tells 44 a b t) && (h ==> within al ah a && within bl bh b)
+  ensures h ==> within result.lo result.hi t
+with tells
+= if is_natural (before bl) = false then nothing ()
+  else if near al ah bl bh = 1 then { lo = al; hi = ah }
+  else (
+    let m = before bh in
+    let hi = if is_natural ah then under_both h t ah m else if is_negative ah then whole 0 else m in
+    { lo = (if is_natural al then whole 0 else over_both h t al (if is_small m then minus m else none ())); hi = hi })
+
+(* p and q together, when both are numbers. *)
+let both (p : pair) (q : pair) : pair
+  ensures small result ==> small p && small q && val result = val p + val q
+= if is_small p && is_small q then sum p q else none ()
+
+let turn (p : pair) : pair
+  ensures small result ==> small p && val result = 0 - val p
+= if is_small p then minus p else none ()
+
+let rests (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
+  requires (h ==> tells 65 a b t) && (h ==> within al ah a && within bl bh b)
+  ensures h ==> within result.lo result.hi t
+with tells
+= if is_natural (before bl) = false then nothing ()
+  else (
+    let n = near al ah bl bh in
+    if n = 1 then { lo = al; hi = ah }
+    else if n = 2 then { lo = both al (turn bh); hi = both ah (turn bl) }
+    else if n = 3 then { lo = both al bl; hi = both ah bh }
+    else { lo = whole 0; hi = (if is_natural al then under_both h t ah (before bh) else before bh) })
+
+let made (spec h : bool) (k : u8) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
+= if k = 46 then anded h a b t al ah bl bh
+  else if k = 47 then ored h a b t al ah bl bh false
+  else if k = 63 then ored h a b t al ah bl bh true
+  else if k = 48 then shifted h a b t al ah bl bh
+  else if k = 64 then raised_by h a b t al ah bl bh
+  else if k = 40 then quotients h a b t al ah bl bh
+  else if k = 44 then remains h a b t al ah bl bh
+  else if k = 65 then rests h a b t al ah bl bh
+  else nothing ()
+
+let ties (spec h : bool) (k : u8) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (second : bool) : u8
+with tells
+= let p = is_natural al in
+  let q = is_natural bl in
+  if k = 46 then (if second then (if q then 2 else 0) else if p then 1 else 0)
+  else if k = 47 then (if p && q then (if second then 4 else 3) else 0)
+  else if k = 48 then (if p && q && second = false then 1 else 0)
+  else if is_natural (before bl) = false then 0
+  else if k = 40 then (if p && second = false then 1 else 0)
+  else if k = 44 || k = 65 then (if p then (if second = false then 1 else if is_small ah && is_small bl && less ah bl then 3 else 5) else 0)
+  else 0

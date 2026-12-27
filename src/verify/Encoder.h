@@ -252,6 +252,8 @@ public:
   bool reachedTarget() const { return done_; }
   // The assertion of the target goal's negation, once it is reached.
   mlir::smt::AssertOp goalAssertion() const { return goalAssert_; }
+  // The term of each value of the code that is one number or `bool`.
+  const llvm::DenseMap<Value, Value> &env() const { return env_; }
   // The negated goal with its witnesses named, if it has any (#1264).
   Value leadTerm() const { return leadTerm_; }
   const Race &race() const { return race_; }
@@ -749,6 +751,8 @@ private:
   static bool movesOwner(StoreOp store);
 
   Value slotBeforeFill(StoreOp slice, Value at);
+
+  Value slotFull(LoadOp slice);
 
   void boundsGoal(Operation *op, std::string claim, Value term,
                   bool byIntervals,
@@ -1443,7 +1447,8 @@ private:
                         const llvm::DenseSet<Value> &loaded);
 
   static bool readsOnlyLoads(contract::RequiresOp r, mlir::func::CallOp call,
-                             mlir::Block &entry);
+                             mlir::Block &entry,
+                             llvm::SmallVectorImpl<LoadOp> *owned = nullptr);
 
   Value boundUnknown(Operation *op, Value v, Demand &d);
 
@@ -1520,6 +1525,10 @@ private:
   // The slot's state just before a whole element's first store filled
   // it, for the same element's slice stores (#1141).
   llvm::DenseMap<Operation *, Value> heldBeforeFill_;
+
+  // The state, where it was read, of the slot that a load of an element that
+  // owns slices reads, by the element's first load (#2060).
+  llvm::DenseMap<Operation *, Value> heldWhenRead_;
   llvm::DenseMap<Value, std::pair<Value, Value>> parent_;
   llvm::DenseMap<Value, llvm::SmallVector<Value>> children_;
   llvm::DenseMap<Value, Value> views_; // a slice's offset in its root buffer

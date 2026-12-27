@@ -466,6 +466,7 @@ void Gen::genFunction(const std::string &name) {
   case_ = nullptr;
   deref_ = nullptr;
   threadsafe_ = nullptr;
+  anyOrder_ = nullptr;
   blocking_ = nullptr;
   serial_ = nullptr;
   length_ = nullptr;
@@ -1055,6 +1056,18 @@ void Gen::genFunction(const std::string &name) {
     fn->setAttr("pia.serial", b_.getUnitAttr());
   if (threadsafe_)
     fn->setAttr("pia.threadsafe", b_.getUnitAttr());
+  // A module's state is a parameter too, which its caller does not write.
+  const sema::ModuleState *states = options_.moduleState;
+  auto isGiven = [&](const sema::Param &p) {
+    return !p.isStatic && !(states && states->states.contains(p.name));
+  };
+  if (anyOrder_ && (isSpec || isLemma || isExtern || !isBool(sig.result) ||
+                    llvm::any_of(sig.params, isGiven))) {
+    fail(*anyOrder_, "@anyorder is for a function that takes () and returns "
+                     "bool: 'piac --test' runs it in every order its threads "
+                     "could take, and it must be true in each");
+    return;
+  }
   if (isExtern && !threadsafe_ && !serial_ && !isSpec && !isLemma)
     fn->setAttr("pia.one_task", b_.getUnitAttr());
   if (length_ && !isExtern) {
@@ -1493,6 +1506,7 @@ void Gen::genFunction(const std::string &name) {
         return;
   }
   // And full again when it returns.
+  holdInLoops(fn, item, sig);
   for (size_t i : heldStates(sig))
     create<contract::EnsuresOp>(
         loc(item), stateHeld(item, fn.getBody().front().getArgument(i)));
@@ -1537,6 +1551,46 @@ void Gen::genFunction(const std::string &name) {
   if (!debugSets_.empty())
     fn->setLoc(
         mlir::FusedLoc::get(&ctx_, {fn.getLoc()}, b_.getArrayAttr(debugSets_)));
+}
+
+// A state that a loop's body takes out of its slot, or calls a function that
+// does, is in its slot whenever the body starts: nothing else could say so
+// (#2061). A loop that leaves the state alone may run while it is out.
+// prepareStatics says the same of the statics a function only reaches.
+void Gen::holdInLoops(mlir::func::FuncOp fn, const Node &item,
+                      const sema::FuncSig &sig) {
+  const std::vector<std::string> taken = sema::statesTaken(item);
+  for (size_t i : heldStates(sig)) {
+    if (!llvm::is_contained(taken, sig.params[i].name))
+      continue;
+    Value state = fn.getBody().front().getArgument(i);
+    auto uses = [&](mlir::Operation *op) {
+      if (auto s = mlir::dyn_cast<StoreOp>(op))
+        return s.getBuffer() == state &&
+               (s->hasAttr("pia.moved_out") || s->hasAttr("pia.fills"));
+      auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+      if (!call || !llvm::is_contained(call.getOperands(), state))
+        return false;
+      auto callee = module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+      return !callee || !callee->hasAttr(PiaDialect::getSpecAttrName());
+    };
+    fn.walk([&](mlir::Operation *loop) {
+      Block *start = nullptr;
+      if (auto f = mlir::dyn_cast<mlir::scf::ForOp>(loop))
+        start = f.getBody();
+      else if (auto w = mlir::dyn_cast<mlir::scf::WhileOp>(loop))
+        start = w.getBeforeBody();
+      if (!start || !loop->walk([&](mlir::Operation *op) {
+                           return uses(op) ? mlir::WalkResult::interrupt()
+                                           : mlir::WalkResult::advance();
+                         })
+                         .wasInterrupted())
+        return;
+      OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPointToStart(start);
+      create<contract::InvariantOp>(loop->getLoc(), stateHeld(item, state));
+    });
+  }
 }
 
 // A function imported from another module's interface (ADR 0039): the
@@ -2376,6 +2430,13 @@ bool Gen::genAttributes(const Node &attrs) {
     // tasks may overlap (docs/concurrency.md, section 3).
     if (a->text == "threadsafe" && a->kids.empty()) {
       threadsafe_ = a.get();
+      continue;
+    }
+    // `@anyorder`: `piac --test` runs the function in every order its
+    // threads could take (#81), so it is given nothing and says whether all
+    // went well.
+    if (a->text == "anyorder" && a->kids.empty()) {
+      anyOrder_ = a.get();
       continue;
     }
     // `@blocking` on a foreign declaration: a call may keep its thread, and
