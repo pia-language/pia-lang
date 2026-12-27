@@ -6,7 +6,8 @@ ADR 0122, amendment 1).
 one operation at a time, and `Raised.pia` holds a goal's question to them. Here
 the code is a list of steps, each of which gives a value from those before it,
 and its values are whole numbers and truths. A term counts in a bit vector, and
-is right when the number it stands for, read with its sign, is the value.
+is right when the number it stands for, read with its sign, is the value. A
+buffer's length is a value here too, which a slice makes by a difference.
 
 `marked_sound` says that there is a way to read the constants under which every
 marked value's term is right, and `met_sound` that the claim of a goal that is
@@ -207,7 +208,9 @@ def Only (taken : Prop → Prop) (claim : Prop) : Ask → Prop
 
 /-- A goal is proved when no reading of the constants has the facts and what it
 asks. Then the claim holds where the code gets to: the facts do, and so does each
-condition on the way. -/
+condition on the way. In a loop a world is one iteration, and `taken` has the
+bounds of its variable, its condition, and the constant that is true when the
+iteration is reached, which no value reads. -/
 theorem met_sound {World : Type} {facts : World → Prop} {taken : World → Prop → Prop} {claim : World → Prop}
     {ask : World → Ask} (met : ∀ w, Only (taken w) (claim w) (ask w)) (proved : ∀ w, ¬(facts w ∧ (ask w).holds))
     (w : World) (hf : facts w) (ht : ∀ p, taken w p → p) : claim w := by

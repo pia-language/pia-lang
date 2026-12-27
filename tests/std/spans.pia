@@ -1,0 +1,13 @@
+(* Pia.Mem.Spans and Pia.Mem.Tiers (ADR 0132, #2026): the pool of pages
+   all types share, and a type's small blocks on its runs, are proved with
+   nothing left over.
+// RUN: FileCheck --check-prefix=SPANS %s < %S/../../lib/Pia/Mem/spans.goals
+// RUN: FileCheck --check-prefix=TIERS %s < %S/../../lib/Pia/Mem/tiers.goals
+*)
+
+(*
+// SPANS-NOT: failed
+// SPANS: 332 proved, 0 failed, 0 skipped
+// TIERS-NOT: failed
+// TIERS: 691 proved, 0 failed, 0 skipped
+*)

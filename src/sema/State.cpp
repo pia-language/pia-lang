@@ -1043,6 +1043,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       decl.init = {*v};
       continue;
     }
+    if (syntax::constantState(*k->kids[3])) {
+      decl.initExpr = syntax::clone(*k->kids[3]);
+      continue;
+    }
     // A value computed at run time: the module's init stores it before
     // anything reads the state (ADR 0033).
     if (decl.perThread) {

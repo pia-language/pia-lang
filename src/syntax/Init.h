@@ -78,6 +78,11 @@ struct ModuleInit {
   std::vector<InitEntry> graph() const;
 };
 
+// Whether `n`, a state's initial value, is a constant its global starts as,
+// so no init computes it: a literal, or a constructor or a record of
+// constants. A plain name may be a function of no parameters, so it is not.
+bool constantState(const Node &n);
+
 // The init entries an artifact's header lists.
 std::vector<InitEntry> initEntries(const Node &header);
 

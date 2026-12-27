@@ -1,0 +1,31 @@
+(* An exported function that uses module state meets its bounds as its body
+   does: what binds the state for its importers' calls counts no call of
+   its own (#2052).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+module CostExportedState : Counts
+
+interface Counts = sig
+  let bump : (x : u32) -> u32
+    costs calls <= 0
+    costs iterations <= 0
+  let twice : (x : u32) -> u32
+    costs calls <= 2
+  let over : (x : u32) -> u32
+    costs calls <= 1
+end
+
+let last : mutable u32 = 0
+
+let bump (x : u32) : u32
+= let y = last in last <- x; y
+
+let twice (x : u32) : u32
+= let _ = bump x in bump x
+
+(* CHECK: cost_exported_state.pia:15:5: failed: the cost on calls is within its bound
+   CHECK-NOT: failed: *)
+let over (x : u32) : u32
+= let _ = bump x in bump x
+(* CHECK: 1 failed, 0 skipped
+*)

@@ -305,6 +305,8 @@ struct CoreTerms {
   // The term of each value of the code, as the query of the first outcome
   // whose facts or claim read it has it.
   llvm::DenseMap<Value, std::pair<size_t, uint32_t>> values;
+  // The same of the length of each buffer.
+  llvm::DenseMap<Value, std::pair<size_t, uint32_t>> lengths;
   std::set<std::pair<std::string, unsigned>> widths; // of functions encoded
   // How the arguments of each specification function's calls were made.
   std::map<std::pair<std::string, unsigned>, std::set<std::string>> calledAs;

@@ -7,9 +7,9 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 810 proved, 0 failed, 0 skipped
+// CHECK: 851 proved, 0 failed, 0 skipped
 // TIMERS-NOT: failed
 // TIMERS: 184 proved, 0 failed, 0 skipped
 // OFFLOAD-NOT: failed
-// OFFLOAD: 276 proved, 0 failed, 0 skipped
+// OFFLOAD: 262 proved, 0 failed, 0 skipped
 *)
