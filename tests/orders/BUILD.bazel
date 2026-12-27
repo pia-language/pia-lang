@@ -121,6 +121,7 @@ pia_anyorder_test(
         target_compatible_with = PIA_TARGETS,
         deps = [
             "//lib/Pia/Sys:thread",
+            "//lib/Pia/Task:board",
             "//lib/Pia/Task:finish",
             "//lib/Pia/Task:idle",
             "//lib/Pia/Task:inbox",
@@ -133,6 +134,7 @@ pia_anyorder_test(
         "idle",
         "inbox",
         "shared",
+        "spread_board",
     ]
 ]
 

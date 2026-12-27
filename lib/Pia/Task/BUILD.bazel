@@ -1,9 +1,11 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/piac:pia.bzl", "pia_library")
 load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "Board.pia",
     "Cancel.pia",
     "Crew.pia",
     "Deque.pia",
@@ -14,6 +16,7 @@ exports_files([
     "Queue.pia",
     "Scope.pia",
     "Shared.pia",
+    "Spread.pia",
     "Turns.pia",
 ])
 
@@ -123,6 +126,45 @@ pia_library(
     ],
 )
 
+# Pia.Task.Board (#988, ADR 0119): where a `spread` finds workers.
+# tests/orders/spread_board.pia searches its orders.
+pia_library(
+    name = "board",
+    src = "Board.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Task.Spread (#988, ADR 0119): what the code of a `spread` calls.
+# tests/codegen:spread_test and tests/std:spread_run_test run it.
+pia_library(
+    name = "spread",
+    src = "Spread.pia",
+    target_compatible_with = PIA_TARGETS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":crew",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+# The same with all it imports, for a program that has a `spread`. Each module
+# is an object of its own, so a program that has some of them already, such as
+# one with a crew, links only the others and has one of each.
+# //src/runtime/spread makes the archive that releases ship.
+cc_library(
+    name = "spread_runtime",
+    srcs = [":spread"],
+    linkopts = select({
+        "@platforms//os:linux": ["-lpthread"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = PIA_TARGETS,
+    visibility = ["//visibility:public"],
+)
+
 # Pia.Task.Crew (#986, ADR 0119): green threads that several OS threads run.
 # tests/std/task.pia checks its goals, and task_crew_run.pia runs it.
 pia_library(
@@ -130,6 +172,7 @@ pia_library(
     src = "Crew.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":board",
         ":deque",
         ":finish",
         ":idle",

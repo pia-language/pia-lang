@@ -81,6 +81,8 @@ ADR 0060's other rules stand: the body writes only cells it owns, and assigns no
 
 Codegen splits the body at its collectives. The code between two collectives becomes its own `scf.parallel` over the range, run on the MLIR async runtime exactly as a spread without collectives (ADR 0060, section 2), and the join at its end is the barrier. An `if` or `for` that contains a collective is lifted out of the parallel loops, which is legal because its condition and bounds are uniform: codegen computes them once, as the iteration at `lo` would.
 
+**Amended 2026-12-28 (#988).** Each phase runs on `Pia.Task.Crew`'s workers ([ADR 0119](0119-coroutines-on-stacks-proved-big-enough.md), section 7b). The task that has the spread waits at the end of a phase, so while the last iterations of one run, its worker goes on with other tasks. Phases stay loops of their own: an iteration that waited in the middle of its body would need a stack, and a spread over a million cells has a million.
+
 A collective with gathered parameters gets a buffer of `hi - lo` cells for each, allocated on the heap where the spread starts and freed where it ends. In the phase before the call, each iteration stores its argument in its cell. Between the two phases the function is called once, on the buffers, and the next phase reads its result. Its body is ordinary Pia, so the order it combines in is the body's: a float sum, when floats come, is the same every run.
 
 So that phases can be separate loops, a value computed in one phase and used in a later one must be uniform, and then codegen computes it again where it is used; a per-iteration value that crosses a collective is rejected with a hint to keep it in a cell the iteration owns. The loop variable crosses freely.

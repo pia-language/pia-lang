@@ -15,7 +15,7 @@ cc_binary(
     target_compatible_with = PIA_TARGETS,
     deps = [
         "//examples/streams:streams_pia",
-        "@llvm-project//mlir:mlir_async_runtime",
+        "//lib/Pia/Task:spread_runtime",
     ],
 )
 

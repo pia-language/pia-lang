@@ -15,7 +15,7 @@ stage="${1:?usage: macos_shipped.sh SCRATCH_DIR}/pia-release-layout"
 
 bazel build --config=ci \
   //tools/piac \
-  //src/runtime/async:libmlir_async_runtime.dylib \
+  //src/runtime/spread:pia_spread \
   //src/runtime/metal:pia_metal_shim \
   //src/embed:libpia.dylib //tools/pia:pia_shared \
   //tests/debug:fibres \
@@ -26,12 +26,12 @@ programs=$(bazel cquery --config=ci --output=files 'set(//tests/debug:fibres //t
 # Unquoted: one argument per program.
 # shellcheck disable=SC2086
 tests/debug/debugger_test.sh bazel-bin/tools/piac/piac \
-  bazel-bin/src/runtime/async/libmlir_async_runtime.dylib $programs
+  bazel-bin/src/runtime/spread/libpia_spread.a $programs
 
 rm -rf "$stage"
 mkdir -p "$stage/lib"
 cp -L bazel-bin/tools/piac/piac "$stage/"
-cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.dylib \
+cp -L bazel-bin/src/runtime/spread/libpia_spread.a \
   bazel-bin/src/runtime/metal/libpia_metal_shim.a "$stage/lib/"
 tools/release/add_embed.sh "$stage" bazel-bin/src/embed/libpia.dylib bazel-bin/tools/pia/pia_shared
 tests/release/link_test.sh "$stage"

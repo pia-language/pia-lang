@@ -20,6 +20,12 @@ interface Bells = sig
   let ear : (b : borrowed bell) -> i32
   (** Hears every ring so far, 64 at most. Call it once the system says that `ear b` is ready, or it sleeps until a ring. *)
   let heard : (b : borrowed bell) -> unit
+  (** A bell as a number that is 4 more than a multiple of 8, for a module that keeps it where other threads find it, and is never closed. Zero if the system numbers its descriptors too high for that. *)
+  let stow : (b : moved bell) -> u64
+    ensures result = 0 || result % 8 = 4
+  (** `ring` and `hear` for a bell that was stowed. *)
+  let ring_stowed : (at : u64) -> unit
+  let hear_stowed : (at : u64) -> unit
 end
 
 let bell = type { ears : i32; rope : i32 } @linear @sealed
@@ -89,3 +95,25 @@ let heard (b : borrowed bell) : unit
 = let some : mutable [u8; 64] = zeros in
   let _ = Pia.Sys.Posix.read b.ears some 64 in
   ()
+
+(* Both descriptors in 28 bits each, over the three that say what it is. *)
+let packed (b : borrowed bell) : u64
+= if b.ears < 0 || b.rope < 0 || b.ears >= 0x1000'0000 || b.rope >= 0x1000'0000 then 0
+  else (let r : u64 = b.rope in let e : u64 = b.ears in (r * 0x1000'0000 + e) * 8 + 4)
+
+let stow (b : moved bell) : u64
+= let at = packed b in
+  (if at = 0 then close_bell b else (match b with | { _ } -> ()));
+  at
+
+let unpacked (at : u64) : bell = { ears = at / 8 % 0x1000'0000; rope = at / 0x8000'0000 % 0x1000'0000 }
+
+let ring_stowed (at : u64) : unit
+= let b = unpacked at in
+  ring b;
+  match b with | { _ } -> ()
+
+let hear_stowed (at : u64) : unit
+= let b = unpacked at in
+  hear b;
+  match b with | { _ } -> ()

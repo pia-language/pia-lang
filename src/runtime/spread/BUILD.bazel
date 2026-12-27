@@ -1,0 +1,19 @@
+load("@rules_cc//cc:cc_static_library.bzl", "cc_static_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# What a `spread` runs on (ADR 0060, #988), lib/Pia/Task/Spread.pia with all
+# it imports, as one archive, so a program piac compiled links with it outside
+# Bazel (#895):
+#
+#   cc -o prog prog.o -L$PIA/lib -lpia_spread
+#
+# Releases ship it in lib/ (.github/workflows/ci.yml), and
+# tests/release/link_test.sh links and runs a spread with it. Each module is an
+# object of its own, so a program with a crew links with it after its own
+# objects, and has one copy of what both need.
+cc_static_library(
+    name = "pia_spread",
+    target_compatible_with = PIA_TARGETS,
+    visibility = ["//visibility:public"],
+    deps = ["//lib/Pia/Task:spread_runtime"],
+)

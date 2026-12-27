@@ -18,6 +18,11 @@
    the others there. One that another thread lets go on comes through the
    worker's inbox (Pia.Task.Inbox).
 
+   A worker that finds no task helps with a `spread`, whichever thread began it
+   (Pia.Task.Board). Whoever began it runs parts of it too, and then waits for
+   those that others have not ended: a task stops for that, and goes on in the
+   same thread, since nothing in its code says that it stops there.
+
    Trusted for this: a task's four words stay in its coroutine's block from
    `spawn` until it is joined, and what several threads may touch of them is
    atomic. The rest belongs to whoever has the task: the worker that took it
@@ -36,8 +41,9 @@ import Pia.Task.Shared.Shareds as Common
 import Pia.Task.Finish.Finishes as Finish
 import Pia.Task.Idle.Idlers as Idle
 import Pia.Task.Inbox.Inboxes as Inbox
+import Pia.Task.Board.Boards as Board
 import Pia.Task.Turns.Turns { first, may_follow }
-import Pia.Sys.Bell.Bells { bell, open_bell, close_bell, ring, hear, ear, heard }
+import Pia.Sys.Bell.Bells { bell, open_bell, close_bell, ring, hear, ear, heard, ring_stowed, hear_stowed }
 import Pia.Sys.Thread.Threads as Os
 import Pia.Task.Crew.Line.Lines { line, no_line, call }
 import Pia.Task.Crew.Net.Nets as Net
@@ -88,6 +94,14 @@ interface Crews = sig
   (** The same from a thread that is none of the workers. The task takes its place behind those that wait. *)
   let open_from_outside : (door : u64) -> unit
     requires held door
+  (** For `Pia.Task.Spread`: runs `code env lo hi` for parts of `0 .. n` that together are all of it, here and in each worker that has nothing else to do, and returns once all have run. A thread that is no crew's worker wakes those of the crew that serves, and has at most `hands` at work, itself too. *)
+  let share_out : (code : u64) -> (env : u64) -> (n : u64) -> (hands : int{1..1024}) -> unit @reenters
+    costs stack <= 3072
+  (** Whether this thread is a worker of a crew. *)
+  let of_a_crew : () -> bool
+  (** Has the workers of the crew that runs this task serve every thread that is no worker, until the process ends. *)
+  let serve : (k : borrowed inout mutable hand) -> unit @reenters
+    costs stack <= 3072
   (** What only this module can make: the functions below are its own, listed because a generic function is exported with its definition. *)
   let key = type { k : u8 } @sealed
   let enlist : (q : key) -> (at : u64) -> (near : u64) -> unit
@@ -184,8 +198,8 @@ let words (n : team) : usize = first_worker + n * stride
    door opened by its present one lets through, its port, if a task of its ever
    waited for a socket or a time, how many more waits its present task may find
    over before it lets the others run, the first and the last of the tasks that
-   stay with it, the stack for signals that its thread is given, from the
-   sixteenth on its queue, and on the last line its
+   stay with it, the stack for signals that its thread is given, the task that
+   it runs now, or zero, from the sixteenth on its queue, and on the last line its
    inbox. *)
 let post (ship : u64) (i : int{0..1023}) : u64 = ship +| (first_worker + i * stride) * 8
 
@@ -249,10 +263,13 @@ let send_home (x : u64) : unit
   if x > 1 && Inbox.post (inbox home) x then
     (let b : [bell] = unsafe view (home +| 16) 1 in ring b.[0])
 
-(* Whether any queue has a task. *)
+(* The spreads of the process that have parts left. *)
+let spreads : [atomic u64; 128] = zeros
+
+(* Whether any queue has a task, or a spread parts to run. *)
 let any (ship : u64) (n : team) : bool
 = let all : [atomic u64] = unsafe view (ship +| 256) 48 in
-  let yes : mutable bool = Common.some all in
+  let yes : mutable bool = Common.some all || Board.some spreads in
   for i in 0 .. n do
     if yes = false then
       (let q : [atomic u64] = unsafe view (post ship i +| 128) 288 in yes <- some q)
@@ -421,7 +438,10 @@ let step (ship : u64) (n : team) (w : u64) (x : u64) : u64 @reenters
 = set x 3 (w +| word x 3 % 2);
   set (w +| 32) 1 128;
   assume seated x;
-  if turn x then
+  set (w +| 64) 1 x;
+  let ended = turn x in
+  set (w +| 64) 1 0;
+  if ended then
     (let root = x = word ship 1 in
      let j = end_of x in
      (if root then stop ship n);
@@ -439,6 +459,164 @@ let step (ship : u64) (n : team) (w : u64) (x : u64) : u64 @reenters
      else if await x on then 0
      else x)
 
+(* --- spreads --- *)
+
+(* The record of a spread, in its caller's frame: the function that runs a
+   part, what it is given, how many iterations there are, how many a part has,
+   how many parts there are and how many were taken, and the door that the
+   caller waits at. *)
+let run_part (code : u64) (env : u64) (lo : u64) (hi : u64) : unit @threadsafe
+  ensures true
+= extern "__pia_run_part"
+
+(* Where part `k` begins, and the one before it ends. *)
+let bound_of (k : u64) (size : u64) (n : u64) : u64 @overflow(saturate)
+= let at = k * size in if at < n then at else n
+
+(* Runs one more part, or is false if all were taken. *)
+let part (at : u64) : bool
+= let r : [u64] = unsafe view at 5 in
+  let taken : [atomic u64] = unsafe view (at +| 40) 1 in
+  let k = @wrap (atomic_add relaxed taken.[0] 1) in
+  if k >= r.[4] then false
+  else
+    (run_part r.[0] r.[1] (bound_of k r.[3] r.[2]) (bound_of (k +| 1) r.[3] r.[2]);
+     true)
+
+(* Has the one that waits at a spread's door go on: a task, or a thread at its
+   bell. *)
+let let_go (door : u64) : unit
+= let w : [atomic u64] = unsafe view door 1 in
+  let x = Finish.finish w in
+  if x % 8 = 4 then ring_stowed x
+  else if x > 1 then send_home x
+
+(* Runs parts of the spreads on the board. A worker leaves one early if there
+   is a task for it. *)
+let help (w : u64) : unit
+= let mine : [atomic u64] = unsafe view (w +| 128) 288 in
+  let all : [atomic u64] = unsafe view (word w 0 +| 256) 48 in
+  for i in 0 .. 8 do
+    let at = Board.come_in spreads i in
+    if at > 0 then
+      (let left : mutable u64 = max u64 in
+       while left > 0
+         decreases left
+       do
+         left <- left - 1;
+         if some mine || Inbox.some (inbox w) || word (homes w) 0 <> 0 || Common.some all then left <- 0
+         else if part at = false then (Board.shut spreads i; left <- 0)
+       done;
+       if Board.leave spreads i then let_go (at +| 48))
+  done
+
+(* Whether something came for the worker while it looked some 20 microseconds
+   for it. A program that runs one spread after another finds its workers awake
+   this way. *)
+let linger (ship : u64) (n : team) : bool
+= let left : mutable int{0..1024} = 1024 / (1 + n / 4) in
+  let came : mutable bool = false in
+  while left > 0 && came = false
+    decreases left
+  do
+    left <- left - 1;
+    came <- any ship n || stopped ship
+  done;
+  came
+
+(* The words of the worker that this thread is, or zero, and the bell that it
+   waits at for the end of a spread when it runs no task. *)
+let own_post : mutable u64 @per_thread = 0
+let own_bell : mutable u64 @per_thread = 0
+
+let man_post (w : u64) : u64 = let was = own_post in own_post <- w; was
+let post_here () : u64 = own_post
+
+let bell_here () : u64
+= (if own_bell = 0 then
+    (match open_bell with
+     | Err _ -> ()
+     | Ok b -> own_bell <- Pia.Sys.Bell.stow b));
+  own_bell
+
+let of_a_crew () : bool = post_here <> 0
+
+(* The crew that serves those which are no workers. *)
+let common : atomic u64 = atomic_new 0
+
+(* Its one task waits at a door that nobody opens, a word of its own frame. *)
+let serve (k : borrowed inout mutable hand) : unit
+= let door : mutable [u64; 1] = [0] in
+  let at = address door.[..] in
+  atomic_store seq_cst common (word (worker_of k.at) 0);
+  assume held at;
+  wait_at k at
+
+(* The task that this code is part of, or zero: a part of a spread and what C
+   calls back are on the thread's own stack, and stop nobody. *)
+let on_stack (c : u64) : u64 @threadsafe @stack(256) ensures true = extern "__pia_enter_stack"
+let task_here (w : u64) : u64 = if w = 0 || on_stack 0 = 0 then 0 else word (w +| 64) 1
+
+(* The task keeps to its worker while it waits, since its code may have what
+   belongs to the thread. *)
+let stand_by (w : u64) (x : u64) (door : u64) : unit
+= let stayed = stays x in
+  set x 3 (w +| 1);
+  set x 2 door;
+  assume seated x;
+  give_way x;
+  if stayed = false then set x 3 w
+
+let give_way_to_others () : i32 @threadsafe
+  ensures true
+= extern "sched_yield"
+
+(* Waits for the last part. A thread that runs no task looks for some 20
+   microseconds before it sleeps. *)
+let see_out (w : u64) (door : u64) : unit
+= let d : [atomic u64] = unsafe view door 1 in
+  let x = task_here w in
+  if x <> 0 then stand_by w x door
+  else
+    (let left : mutable u64 = 16384 in
+     while left > 0 && Finish.over d = false
+       decreases left
+     do left <- left - 1 done;
+     if Finish.over d = false then
+       (let b = bell_here in
+        if b > 1 then (if Finish.await d b then hear_stowed b)
+        else
+          (let more : mutable u64 = max u64 in
+           while more > 0 && Finish.over d = false
+             decreases more
+           do
+             more <- more - 1;
+             let _ = give_way_to_others in ()
+           done)))
+
+let share_out (code : u64) (env : u64) (n : u64) (most : int{1..1024}) : unit
+= if n < 2 then (if n = 1 then run_part code env 0 1)
+  else
+    (let w = post_here in
+     let hands = if w = 0 then most else size_of_crew (word w 0) in
+     let size = (n - 1) / (8 * hands) + 1 in
+     let parts = (n - 1) / size + 1 in
+     let r : mutable [u64; 8] = [code; env; n; size; parts; 0; 0; 0] in
+     let at = address r.[..] in
+     let place = if parts < 2 || hands < 2 || at = 0 || at >= 0x1'0000'0000'0000 || at % 2 <> 0 then 8 else Board.put_up spreads at in
+     if place = 8 then run_part code env 0 n
+     else
+       ((* The crew that serves may start just now. It says that it is there
+           before its workers look at the board. *)
+        let ship = if w = 0 then atomic_load seq_cst common else word w 0 in
+        (if ship <> 0 then look ship (size_of_crew ship));
+        let left : mutable u64 = max u64 in
+        while left > 0
+          decreases left
+        do left <- if part at then left - 1 else 0 done;
+        Board.shut spreads place;
+        if Board.leave spreads place = false then see_out w (at +| 48)))
+
 (* Worker `me` until the task that `run` was given has ended. A task that the
    one before it made ready runs at once, three times in a row at most, so two
    that wait for each other's tasks keep nobody else from a turn. The picks have
@@ -454,6 +632,7 @@ let work (ship : u64) (n : team) (me : int{0..1023}) : unit @reenters
   let turns : mutable u64 = 0 in
   let picks : mutable u64 = 0 in
   let left : mutable u64 = max u64 in
+  let helped : mutable bool = false in
   while left > 0
     decreases left
   do
@@ -481,6 +660,19 @@ let work (ship : u64) (n : team) (me : int{0..1023}) : unit @reenters
           if soon = 0 then soon <- let_through
           else (queue w let_through; look ship n)))
     else if stopped ship then left <- 0
+    else if Board.some spreads then
+      ((if hunting then
+         (hunting <- false;
+          Idle.found idle));
+       look ship n;
+       help w;
+       helped <- true)
+    else if helped then
+      (helped <- false;
+       (if hunting then
+         (hunting <- false;
+          Idle.found idle));
+       if linger ship n then helped <- true)
     else
       ((if Idle.rest idle (me + 1) hunting && any ship n then look ship n);
        hunting <- (if stopped ship then true else sleep ship n me w))
@@ -490,7 +682,9 @@ let work (ship : u64) (n : team) (me : int{0..1023}) : unit @reenters
 let work_on (ship : u64) (n : team) (me : int{0..1023}) : unit @reenters
 = let own = word (post ship me +| 64) 0 in
   let mine = take_signals own in
+  let before = man_post (post ship me) in
   work ship n me;
+  let _ = man_post before in
   if mine then give_back_signals own
 
 (* Starts worker `i` and those after it, and then runs the first one here. *)

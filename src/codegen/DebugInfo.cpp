@@ -1156,15 +1156,6 @@ void addVariables(
   if (vars.empty())
     return;
 
-  // A spread's body runs as a coroutine of MLIR's async runtime, whose
-  // frame LLVM lays out when it splits it; a slot there is not the
-  // variable's home, so a coroutine's values are described as they are.
-  bool coroutine = false;
-  if (auto passthrough = f.getPassthrough())
-    for (mlir::Attribute a : *passthrough)
-      if (auto s = mlir::dyn_cast<mlir::StringAttr>(a);
-          s && s.getValue() == "presplitcoroutine")
-        coroutine = true;
   mlir::OpBuilder b(ctx);
   mlir::Block &entry = f.getBody().front();
   auto i8 = mlir::IntegerType::get(ctx, 8);
@@ -1202,7 +1193,7 @@ void addVariables(
       else
         b.setInsertionPointToStart(mlir::Value(d.values[0]).getParentBlock());
     };
-    if (optimised || coroutine) {
+    if (optimised) {
       for (const Def &d : v.defs) {
         const Piece &p = layout.pieces[d.piece];
         at(d);

@@ -42,6 +42,8 @@ interface Threads = sig
   let spawn : (r : type where Sendable r) -> (f : type where Body f r && Sendable f) -> (g : moved f) -> (n : u32) -> borrowed(g) result (thread r) failure
   (** Waits for the thread to end, and is what its body returned. *)
   let join : (r : type) -> (h : moved thread r) -> r
+  (** Leaves a thread that nobody will join to run until the process ends. Its block is never given back. *)
+  let leave_running : (r : type) -> (h : moved thread r) -> unit
   (** How many threads can run at once: the processors this process may use, and on macOS the performance cores. *)
   let cores : () -> int{1..1024}
   (** What only this module can make: the functions below are its own, listed because a generic function is exported with its definition. *)
@@ -57,6 +59,7 @@ interface Threads = sig
   let claim : (q : key) -> int{0..1023}
   let give_up : (q : key) -> (slot : int{0..1023}) -> unit
   let create : (q : key) -> (l : launch) -> (at : u64) -> result usize failure
+    costs stack <= 1024
   let await_end : (q : key) -> (id : usize) -> unit
   let address : (q : key) -> (b : borrowed [u64]) -> u64
   let give_back : (q : key) -> (heap : moved Pia.Mem.Heap.global u64) -> (block : moved Pia.Mem.Pool.lease u64 program) -> unit
@@ -238,6 +241,12 @@ let join (r : type) (h : moved thread r) : r
   let o : mutable slot (held r) program = ends in
   match get q o with
   | Held v -> (give_back q heap block; v)
+
+let leave_running (r : type) (h : moved thread r) : unit
+= let { ends; block; heap; _ } = h in
+  match ends with | { _ } ->
+  let { i; _ } = block in
+  Pia.Mem.Heap.close heap
 
 (* The processors this process may use, on Linux: a bit for each. *)
 let sched_getaffinity (pid : i32) (size : usize) (mask : out mutable [u64]) : i32 @threadsafe

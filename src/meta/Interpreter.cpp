@@ -189,7 +189,7 @@ std::string unescape(const std::string &spelling) {
     char c = spelling[i];
     if (c == '\\' && i + 2 < spelling.size()) {
       char e = spelling[++i];
-      out += e == 'n' ? '\n' : e == 't' ? '\t' : e;
+      out += e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e;
     } else {
       out += c;
     }

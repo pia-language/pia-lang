@@ -151,6 +151,7 @@ py_test(
         "//lib/Pia/Sync:Promise.pia",
         "//lib/Pia/Sync:Signal.pia",
         "//lib/Pia/Sync:Spin.pia",
+        "//lib/Pia/Task:Board.pia",
         "//lib/Pia/Task:Crew.pia",
         "//lib/Pia/Task:Deque.pia",
         "//lib/Pia/Task:Fibre.pia",

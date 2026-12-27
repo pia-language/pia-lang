@@ -683,19 +683,16 @@ sh_test(
         "$(rootpath :coal)",
         "$(rootpath //tools/piac)",
         "$(rootpath //tools/pia-cert)",
-    ] + select({
-        "@platforms//os:macos": ["$(rootpath //src/runtime/async:libmlir_async_runtime.dylib)"],
-        "//conditions:default": ["$(rootpath //src/runtime/async:libmlir_async_runtime.so)"],
-    }) + ["$(rootpath //lib/Pia/Test:Gen.pia)"],
+        "$(rootpath //src/runtime/spread:pia_spread)",
+        "$(rootpath //lib/Pia/Test:Gen.pia)",
+    ],
     data = [
         ":coal",
         "//lib/Pia/Test:Gen.pia",
+        "//src/runtime/spread:pia_spread",
         "//tools/pia-cert",
         "//tools/piac",
-    ] + select({
-        "@platforms//os:macos": ["//src/runtime/async:libmlir_async_runtime.dylib"],
-        "//conditions:default": ["//src/runtime/async:libmlir_async_runtime.so"],
-    }),
+    ],
     target_compatible_with = PIA_TARGETS,
 )
 

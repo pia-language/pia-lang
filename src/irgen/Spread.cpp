@@ -1458,6 +1458,12 @@ void Gen::checkLocked(const Node &program) {
         }
         // A function with a body here may reenter through what it calls, which
         // is refused there.
+        if (next->hasAttr("pia.may_spread")) {
+          refuse(at, cat("and it calls '", name,
+                         "', which starts a spread, where a task may stop "
+                         "while others want the lock"));
+          return;
+        }
         if (next->hasAttr("pia.suspends") || next->hasAttr("pia.reenters") ||
             (next->hasAttr("pia.may_reenter") && next.isDeclaration())) {
           refuse(at, cat("and it calls '", name,

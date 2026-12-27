@@ -40,7 +40,7 @@
           ]
         }
       ],
-      "no_link_darwin": "on macOS the program also links the Metal shim and MLIR's async runtime, which only Bazel builds"
+      "no_link_darwin": "on macOS the program also links the Metal shim, which only Bazel builds"
     },
     "streams": {
       "page": "streams.pia.md",
@@ -56,7 +56,7 @@
         "examples/streams/streams_test.c"
       ],
       "link": "objects",
-      "no_link": "the C programs need MLIR's async runtime (spread) and, for the pictures, macOS's ImageIO"
+      "no_link": "the C programs need the spread runtime and, for the pictures, macOS's ImageIO"
     },
     "codecs": {
       "page": "library.md",

@@ -1,0 +1,18 @@
+(* A metaprogram reads a string literal's escapes as they are written (#2143).
+// RUN: piac --verify %s | FileCheck %s
+// CHECK: 0 failed
+*)
+let meta word (n : string) (s : string) : item =
+  let bs = bytes s in
+  let k = length bs in
+  `( let $n : [u8; $k] = [ $bs ] )
+
+word "line" "\r\n\t\"\\"
+
+let at (i : int{0..4}) : u8
+  ensures i = 0 ==> result = 13
+  ensures i = 1 ==> result = 10
+  ensures i = 2 ==> result = 9
+  ensures i = 3 ==> result = 34
+  ensures i = 4 ==> result = 92
+= line.[i]
