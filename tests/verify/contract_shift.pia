@@ -1,0 +1,72 @@
+(* No goal holds a contract's shift amount below the width, as one does in
+   code. Past the width the encoding has no bits for `a << n`, so nothing is
+   known of the result there, but that the same shift gives the same number.
+   Each of the first five claims was proved, for a shift that gave 0 (#2086).
+   A shift by a constant is exact, however long.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// CHECK: contract_shift.pia:[[@LINE+16]]:3: failed: the postcondition holds
+// CHECK: contract_shift.pia:[[@LINE+20]]:3: failed: the postcondition holds
+// CHECK: contract_shift.pia:[[@LINE+24]]:3: failed: the postcondition holds
+// CHECK: contract_shift.pia:[[@LINE+28]]:3: failed: the postcondition holds
+// CHECK: contract_shift.pia:[[@LINE+32]]:3: failed: the assertion holds
+// CHECK: contract_shift.pia:[[@LINE+35]]:3: proved: the postcondition holds
+// CHECK: contract_shift.pia:[[@LINE+39]]:3: proved: the postcondition holds
+// CHECK: contract_shift.pia:[[@LINE+42]]:3: proved: the postcondition holds
+// CHECK: contract_shift.pia:[[@LINE+46]]:3: proved: the postcondition holds
+// CHECK: contract_shift.pia:[[@LINE+50]]:3: proved: the postcondition holds
+// CHECK: contract_shift.pia:[[@LINE+54]]:3: proved: the postcondition holds
+// CHECK: 6 proved, 5 failed, 0 skipped
+*)
+
+let far (a : u64) (n : u64) : unit
+  requires a = 1 && n = 200
+  ensures a << n = 0
+= ()
+
+let dropped (a : u64) (n : u64) : unit
+  requires a = max u64 && n = 100
+  ensures a << n < a
+= ()
+
+let below (a : u64) (n : u64) : unit
+  requires a = 8 && n = 1
+  ensures a >> (n - 2) = 0
+= ()
+
+let turned (a : u64) (n : u64) : unit
+  requires a = 1 && n = 200
+  ensures rotl a n = 0
+= ()
+
+let asserted (a : u64) (n : u64) : unit
+  requires a = 1 && n = 200
+= assert a << n = 0
+
+let inside (a : u64) (n : u64) : unit
+  requires n < 64
+  ensures a << n >= a && (a << n) >> n = a
+= ()
+
+let same (a : u64) (n : u64) : unit
+  requires n >= 200
+  ensures a << n = a << n
+= ()
+
+let constant (a : u64) : unit
+  ensures (a << 200) >> 200 = a
+= ()
+
+let gone (a : u64) (n : u64) : unit
+  requires n >= 64
+  ensures a >> n = 0
+= ()
+
+let last (a : u64) (n : u64) : unit
+  requires n >= 1 && n <= 64
+  ensures a << (n - 1) >= a
+= ()
+
+let whole (a : u64) (n : u64) : unit
+  requires a = max u64 && n = 64
+  ensures a << n = a * 0x1_0000_0000 * 0x1_0000_0000
+= ()

@@ -44,6 +44,7 @@ cc_library(
         "IRGen.cpp",
         "Handouts.cpp",
         "Interfaces.cpp",
+        "Kept.cpp",
         "Lambdas.cpp",
         "Layout.cpp",
         "Loans.cpp",

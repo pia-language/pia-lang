@@ -1113,6 +1113,7 @@ void Gen::genFunction(const std::string &name) {
   lentToWrite_.clear();
   borrowedFrom_.clear();
   whenGenerated_.clear();
+  kept_.clear();
   R body = closureUnpacks_.count(sig.name)
                ? genClosureUnpack(bodyNode, sig, entry)
            : closureStores_.count(sig.name) ? genClosureStore(bodyNode, entry)
@@ -1131,7 +1132,10 @@ void Gen::genFunction(const std::string &name) {
   spread_.reset();
   if (!body)
     return;
-  if (!runWhenGenerated())
+  if (!runWhenGenerated() ||
+      !checkKeptUses(bodyNode,
+                     mlir::cast<mlir::func::FuncOp>(entry->getParentOp()), sig,
+                     body->value))
     return;
   if (!isSpec && !ghost_ && !launchItem_ &&
       !checkStatesApart(bodyNode, sig, body->value))

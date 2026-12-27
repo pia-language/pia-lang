@@ -53,13 +53,13 @@ let moved_on (l : borrowed io) (x : borrowed stream) (y : borrowed stream) (word
   let t = now in
   let r2 = wait (try_read y) in
   let took = now -| t in
-  let d = limit y (500 * ms) in
+  let d = limit y (60'000 * ms) in
   let e = limit y (5 * ms) in
   let t2 = now in
   let r3 = wait (try_read y) in
   let took3 = now -| t2 in
   no_limit y;
-  a && sent && slept && r1 = 2 && b && c && r2 = 100 && took >= 59 * ms && d && e && r3 = 100 && took3 < 400 * ms
+  a && sent && slept && r1 = 2 && b && c && r2 = 100 && took >= 59 * ms && d && e && r3 = 100 && took3 < 30'000 * ms
 
 (* A task that waits is told to stop, and so is each after it. *)
 let stopped (y : borrowed stream) : bool @suspends

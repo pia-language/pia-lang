@@ -3,7 +3,7 @@
 // RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
 *)
 let hold = let (r : region) => type { s : borrowed(r) mutable [u32] }
-let part (r : region) (h : borrowed hold r) : borrowed(r) mutable [u32] = h.s
+let part (r : region) (h : borrowed mutable hold r) : borrowed(r) mutable [u32] = h.s
 
 let both (r : region) (h : inout mutable hold r) (c : borrowed(r) inout mutable [u32]) : unit
   requires len h.s > 0 && len c > 0

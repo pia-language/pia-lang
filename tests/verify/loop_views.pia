@@ -57,7 +57,7 @@ let record_stale (c : borrowed [u32]) : unit
 
 (* The view is of a region. *)
 let hold = let (r : region) => type { s : borrowed(r) mutable [u32] }
-let part (r : region) (h : borrowed hold r) : borrowed(r) mutable [u32] = h.s
+let part (r : region) (h : borrowed mutable hold r) : borrowed(r) mutable [u32] = h.s
 
 (* CHECK: loop_views.pia:[[@LINE+7]]:5: failed: the assertion holds
 *)

@@ -1282,6 +1282,7 @@ R Gen::genElementFieldAssign(const Node &n) {
       lendInto(b, elementLenders(*n.kids[1], rt));
       viewsOf(b, *n.kids[1]);
     }
+    lentByState(b, l, c->value);
     forgetViews(l, {b}, rt);
   }
   return unit();
@@ -1712,6 +1713,7 @@ R Gen::genAssign(const Node &n) {
       return c;
     fillElement(create<StoreOp>(loc(n), c->value, b->value, *idx), elem);
     lendInto(b, elementLenders(valueNode, elem));
+    lentByState(b, loc(n), c->value);
     if (!notKept(b, obj) || !wroteThrough(obj, b, b->value, elem))
       return std::nullopt;
     forgetBorrowers(loc(n), b, elem, {}, nullptr, false, b->value);

@@ -788,7 +788,8 @@ std::optional<Encoder::Interval> Encoder::exactRange(Operation *op) {
 }
 
 std::optional<Encoder::Interval>
-Encoder::exactRange(Operation *op, const Interval &a, const Interval &c) {
+Encoder::exactRange(Operation *op, const Interval &a, const Interval &c,
+                    std::optional<unsigned> most) {
   if (mlir::isa<AddOp>(op))
     return Interval{a.first + c.first, a.second + c.second};
   if (mlir::isa<SubOp>(op))
@@ -830,14 +831,26 @@ Encoder::exactRange(Operation *op, const Interval &a, const Interval &c) {
     return Interval{a.first.slt(zero) ? a.first : zero,
                     a.second.sgt(zero) ? a.second : zero};
   }
-  // a << b is a * 2^b, for the amounts its own goal allows.
+  // a << b is a * 2^b, for the amounts its own goal allows. A contract has no
+  // such goal: it may shift by a constant past them, and by a number up to
+  // `most` (contractShift).
   if (mlir::isa<ShlOp>(op)) {
-    if (c.first.isNegative())
+    if (c.second.isNegative())
       return std::nullopt;
-    uint64_t lo = c.first.getZExtValue();
+    if (c.first == c.second) {
+      unsigned bits =
+          std::max(a.first.getSignificantBits(), a.second.getSignificantBits());
+      // Wider than any encoding, so the goals that need it are refused.
+      if (c.first.uge(kRangeBits - bits))
+        return Interval{APInt::getSignedMinValue(kRangeBits),
+                        APInt::getSignedMaxValue(kRangeBits)};
+      unsigned by = c.first.getZExtValue();
+      return Interval{a.first.shl(by), a.second.shl(by)};
+    }
+    uint64_t lo = c.first.isNegative() ? 0 : c.first.getLimitedValue();
     uint64_t hi = std::min<uint64_t>(
         c.second.getActiveBits() > 16 ? 1u << 16 : c.second.getZExtValue(),
-        shiftWidth(op) - 1);
+        most.value_or(shiftWidth(op) - 1));
     if (lo > hi)
       return std::nullopt;
     APInt ps[] = {a.first.shl(lo), a.first.shl(hi), a.second.shl(lo),

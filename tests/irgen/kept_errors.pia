@@ -1,0 +1,137 @@
+(* Memory that a module state may keep has one writer, or is only read for
+   good. A call whose parameter borrows from `program` may keep what it is
+   given: what it was lent to write is not used after it, and what it was lent
+   to read is not written. A state's own memory is handed out, kept in another
+   state or left in a record only where neither side may write it (#2085).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let box = let (t : type) => type { v : t }
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let seen = let (r : region) => type { r : borrowed(r) [u8] }
+let box.k (t : type) : mutable view program = { m = [] }
+let box.s (t : type) : mutable seen program = { r = [] }
+
+let keep (x : borrowed(program) mutable [u8]) : unit = (box.k u8).m <- x
+let hold (x : view program) : unit = (box.s u8).r <- x.m
+let look (x : borrowed(program) [u8]) : unit = (box.s u8).r <- x
+let put (x : inout mutable [u8]) : unit =
+  if len x > 0 then x.[0] <- 1 else ()
+
+(* CHECK: kept_errors.pia:[[@LINE+4]]:21: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it was lent to be written, so it cannot be used after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let read_after (x : borrowed(program) mutable [u8]) : u8 =
+  keep x;
+  if len x > 0 then x.[0] else 0
+
+(* CHECK: kept_errors.pia:[[@LINE+5]]:21: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it cannot be written after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let written_after () : unit =
+  let x : mutable = calloc 4 1 in
+  look x;
+  if len x > 0 then x.[0] <- 1 else ()
+
+(* CHECK: kept_errors.pia:[[@LINE+5]]:3: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it cannot be written after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let passed_after () : unit =
+  let x : mutable = calloc 4 1 in
+  look x;
+  put x
+
+(* CHECK: kept_errors.pia:[[@LINE+7]]:21: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it cannot be written after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let record_after () : unit =
+  let w : mutable view program = { m = calloc 4 1 } in
+  hold w;
+  let x : mutable = w.m in
+  let p : mutable = w.m in
+  if len x > 0 then x.[0] <- 1 else ()
+
+(* CHECK: kept_errors.pia:[[@LINE+6]]:23: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it was lent to be written, so it cannot be used after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let copied (a : borrowed(program) mutable [u8]) : u8 =
+  let v : mutable view program = { m = a } in
+  let w = v in
+  keep v.m;
+  if len w.m > 0 then w.m.[0] else 0
+
+(* CHECK: kept_errors.pia:[[@LINE+3]]:3: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it was lent to be written, so it cannot be used after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let returned (x : borrowed(program) mutable [u8]) : borrowed(program) mutable [u8] =
+  keep x;
+  x
+
+(* CHECK: kept_errors.pia:[[@LINE+3]]:3: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it cannot be written after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let in_record () : view program =
+  let a : mutable = calloc 4 1 in
+  look a;
+  { m = a }
+
+(* CHECK: kept_errors.pia:[[@LINE+2]]:52: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it was lent to be written, so it cannot be used after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let left (v : inout mutable view program) : unit = keep v.m
+
+(* CHECK: kept_errors.pia:[[@LINE+3]]:3: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it was lent to be written, so it cannot be used after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let left_to_read (v : inout mutable seen program) : unit =
+  let a : mutable = calloc 4 1 in
+  v <- { r = a };
+  keep a
+
+(* CHECK: kept_errors.pia:[[@LINE+5]]:23: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it was lent to be written, so it cannot be used after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let next_round () : unit =
+  let a : mutable = calloc 4 1 in
+  for i in 0 .. 2 do
+    if len a > 0 then a.[0] <- 1 else ();
+    keep a
+  done
+
+(* CHECK: kept_errors.pia:[[@LINE+5]]:5: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it was lent to be written, so it cannot be used after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let twice () : unit =
+  let a : mutable = calloc 4 1 in
+  for i in 0 .. 2 do
+    keep a
+  done
+
+(* CHECK: kept_errors.pia:[[@LINE+5]]:21: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it was lent to be written, so it cannot be used after the call; declare 'x' without 'program' if the call does not keep it
+*)
+let one_arm (c : bool) : unit =
+  let x : mutable = calloc 4 1 in
+  if c then keep x else put x;
+  if len x > 0 then x.[0] <- 1 else ()
+
+(* CHECK: kept_errors.pia:[[@LINE+2]]:43: error: 'viewed' returns a view of memory that the state 'box.k<u8>' holds to write, so a later call may write it while the caller reads it; return a copy or an element, or hold the slice in a field that is not 'mutable'
+*)
+let viewed () : borrowed(program) [u8] = (box.k u8).m
+
+(* CHECK: kept_errors.pia:[[@LINE+5]]:3: error: 'read_by_state' returns a slice that its caller may write and that the state 'box.s<u8>' still holds, so two calls would lend the same memory; store another value in 'box.s<u8>' first
+*)
+let read_by_state () : borrowed(program) mutable [u8] =
+  let a : mutable = calloc 4 1 in
+  (box.s u8).r <- a;
+  a
+
+(* CHECK: kept_errors.pia:[[@LINE+3]]:3: error: 'both' leaves in 'box.k<u8>' a slice to write that the state 'box.s<u8>' still holds, so both would lend the same memory; store another value in 'box.s<u8>' first
+*)
+let both () : unit =
+  let a : mutable = calloc 4 1 in
+  (box.s u8).r <- a;
+  (box.k u8).m <- a
+
+(* CHECK: kept_errors.pia:[[@LINE+5]]:8: error: 'x' borrows from 'program', so the call may keep this, which the state 'box.s<u8>' holds to read, and lend it to be written; store another value in 'box.s<u8>' first
+*)
+let kept_twice () : unit =
+  let a : mutable = calloc 4 1 in
+  (box.s u8).r <- a;
+  keep a
+
+(* CHECK: kept_errors.pia:[[@LINE+2]]:36: error: 'x' borrows from 'program', so the call may keep this, which the state 'box.k<u8>' holds to write; store another value in 'box.k<u8>' first
+*)
+let lent_to_look () : unit = look (box.k u8).m
