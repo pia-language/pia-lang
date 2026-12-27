@@ -2434,10 +2434,8 @@ typesThatHideLoans(const std::map<std::string, FuncSig> &sigs,
       continue;
     auto lent = [&](const Node &annot) {
       const Node *a = findLentAnnot(annot);
-      if (!a)
-        return;
-      const Node &lender = *a->kids[0]->kids[0];
-      if (lender.flags != "region" && lender.text != "program")
+      const Node *lender = a ? a->kids[0]->kids[0].get() : nullptr;
+      if (lender && lender->flags != "region" && lender->text != "program")
         recordNames(*a, sig, types, out);
     };
     const Node &ret = *sig.item->kids[1];
