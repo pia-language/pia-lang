@@ -522,6 +522,8 @@ R Gen::genForeign(const Node &body, const std::string &symbol,
     op->setAttr("pia.variadic", b_.getI64IntegerAttr(*variadic_));
   if (deref_)
     op->setAttr("pia.deref", b_.getUnitAttr());
+  if (serial_)
+    op->setAttr("pia.serial", b_.getUnitAttr());
   bindForeignInout(l, op, inout, inout, sig);
   if (isUnit(sig.result))
     return unit();

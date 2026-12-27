@@ -793,6 +793,22 @@ uint64_t castLeafAlign(Type leaf) {
   return b;
 }
 
+// The order a cast lays the fields' buffers in, given the bytes an element of
+// each takes: the most aligned first, and those that take none last.
+llvm::SmallVector<unsigned> castOrder(llvm::ArrayRef<Type> leafTypes,
+                                      llvm::ArrayRef<uint64_t> bytes) {
+  llvm::SmallVector<unsigned> order(leafTypes.size());
+  llvm::SmallVector<uint64_t> aligns;
+  for (auto [i, t] : llvm::enumerate(leafTypes)) {
+    order[i] = i;
+    aligns.push_back(bytes[i] == 0 ? 0 : castLeafAlign(t));
+  }
+  std::stable_sort(order.begin(), order.end(), [&](unsigned a, unsigned b) {
+    return aligns[a] > aligns[b];
+  });
+  return order;
+}
+
 // `cast b` to a buffer of records: a view of each field's buffer over the
 // bytes, largest fields first so that each is aligned, field j at the
 // address plus n times the sizes before it. The first view checks the
@@ -837,22 +853,13 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     }
     if (llvm::all_of(bytes, [](uint64_t b) { return b == 0; }))
       return mlir::failure();
-    llvm::SmallVector<unsigned> order(leafTypes.size());
-    for (unsigned i = 0; i < order.size(); ++i)
-      order[i] = i;
-    llvm::SmallVector<uint64_t> aligns;
-    for (auto [i, t] : llvm::enumerate(leafTypes))
-      aligns.push_back(bytes[i] == 0 ? 0 : castLeafAlign(t));
-    std::stable_sort(order.begin(), order.end(), [&](unsigned a, unsigned b) {
-      return aligns[a] > aligns[b];
-    });
     Value addr = adaptor.getAddress().front();
     Value len = adaptor.getLength().front();
     auto i64 = rw.getI64Type();
     llvm::SmallVector<Value> views(leafTypes.size());
     Value shared;
     uint64_t offset = 0;
-    for (unsigned j : order) {
+    for (unsigned j : castOrder(leafTypes, bytes)) {
       auto view = make<ViewOp>(rw, op.getLoc(), leafTypes[j], addr,
                                shared ? shared : len);
       if (bytes[j] == 0) {
@@ -1537,5 +1544,35 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
 void recordLeaves(Type t, llvm::SmallVectorImpl<Type> &out) { leaves(t, out); }
 
 bool holdsNoCode(RecordType r) { return onlySpec(r); }
+
+std::vector<StoredLeaf> storedLeaves(RecordType r) {
+  auto one = SliceType::get(r.getContext(), r);
+  llvm::SmallVector<Type> types;
+  llvm::SmallVector<bool> spec;
+  std::vector<std::string> names;
+  leaves(one, types);
+  leafSpec(one, false, spec);
+  leafNames(one, "", names);
+  if (types.size() != spec.size() || types.size() != names.size())
+    return {};
+  llvm::SmallVector<uint64_t> bytes;
+  for (auto [i, t] : llvm::enumerate(types)) {
+    bytes.push_back(spec[i] ? 0 : castLeafBytes(t));
+    if (bytes.back() == 0 && !spec[i] && !specOnlyLeaf(t))
+      return {};
+  }
+  std::vector<uint64_t> offsets(types.size());
+  uint64_t offset = 0;
+  for (unsigned j : castOrder(types, bytes)) {
+    offsets[j] = offset;
+    offset += bytes[j];
+  }
+  std::vector<StoredLeaf> out;
+  for (unsigned i = 0; i < types.size(); ++i)
+    if (bytes[i] != 0)
+      out.push_back({llvm::StringRef(names[i]).ltrim('.').str(),
+                     elementOf(types[i]), offsets[i], bytes[i]});
+  return out;
+}
 
 }  // namespace pia::transforms

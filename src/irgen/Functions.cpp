@@ -467,6 +467,7 @@ void Gen::genFunction(const std::string &name) {
   deref_ = nullptr;
   threadsafe_ = nullptr;
   blocking_ = nullptr;
+  serial_ = nullptr;
   length_ = nullptr;
   solver_.clear();
   ghost_ = false;
@@ -1033,9 +1034,28 @@ void Gen::genFunction(const std::string &name) {
   }
   if (blocking_)
     fn->setAttr("pia.blocking", b_.getUnitAttr());
+  if (serial_ && !isExtern) {
+    fail(*serial_, "@serial is only for a foreign declaration, "
+                   "'= extern \"symbol\"': Pia code takes a lock of "
+                   "Pia.Sync");
+    return;
+  }
+  if (serial_ && threadsafe_) {
+    fail(*serial_, "@serial takes a lock around each call, and @threadsafe "
+                   "says that calls need none: write one of them");
+    return;
+  }
+  if (serial_ && length_) {
+    fail(*serial_, "@serial cannot go with @length: the slice would be read "
+                   "after the lock is given back, while another call may "
+                   "change what C keeps there");
+    return;
+  }
+  if (serial_)
+    fn->setAttr("pia.serial", b_.getUnitAttr());
   if (threadsafe_)
     fn->setAttr("pia.threadsafe", b_.getUnitAttr());
-  if (isExtern && !threadsafe_ && !isSpec && !isLemma)
+  if (isExtern && !threadsafe_ && !serial_ && !isSpec && !isLemma)
     fn->setAttr("pia.one_task", b_.getUnitAttr());
   if (length_ && !isExtern) {
     fail(*length_, "@length is only for a foreign declaration, "
@@ -2363,6 +2383,13 @@ bool Gen::genAttributes(const Node &attrs) {
     // (docs/concurrency.md, "Blocking calls").
     if (a->text == "blocking" && a->kids.empty()) {
       blocking_ = a.get();
+      continue;
+    }
+    // `@serial` on a foreign declaration: any task may call it, and each
+    // call holds a lock that every such function of the program shares
+    // (docs/concurrency.md, "Foreign code").
+    if (a->text == "serial" && a->kids.empty()) {
+      serial_ = a.get();
       continue;
     }
     // `@length(n)` on a foreign declaration: the C function returns a

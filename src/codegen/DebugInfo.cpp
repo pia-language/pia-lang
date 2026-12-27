@@ -20,6 +20,7 @@
 #include "mlir/Pass/PassManager.h"
 #include "sema/Sema.h"
 #include "support/Cat.h"
+#include "transforms/ScalarizeRecords.h"
 #include "transforms/WaitLoc.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/BinaryFormat/Dwarf.h"
@@ -31,6 +32,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/TargetParser/Triple.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 
 namespace pia::codegen {
 
@@ -1468,6 +1470,55 @@ void addFactSection(llvm::Module &m, const llvm::Triple &triple,
   m.appendModuleInlineAsm(out);
 }
 
+// How a task's frame lies in the memory of its cell (lib/Pia/Task.pia), for
+// tools/debug/pia_fibres.py. The debug info describes a frame as a variable
+// holds it, and memory has the same fields in another order (`storedLeaves`).
+// So each frame `t` has a table `pia$stored$t` of 32-bit words: how many parts
+// it has, and for each where it is in the variable, where in memory, its
+// bytes, and 1 for an array, whose elements are there and which the variable
+// holds the address of.
+constexpr llvm::StringLiteral kStored = "pia$stored$";
+
+void addStoredFrames(mlir::ModuleOp module) {
+  auto frames = module->getAttrOfType<mlir::ArrayAttr>("pia.debug_frames");
+  if (!frames)
+    return;
+  mlir::MLIRContext *ctx = module.getContext();
+  mlir::OpBuilder b(ctx);
+  b.setInsertionPointToEnd(module.getBody());
+  uint64_t ptrBits = mlir::DataLayout::closest(module).getTypeSizeInBits(
+      mlir::LLVM::LLVMPointerType::get(ctx));
+  for (mlir::Attribute a : frames) {
+    auto info = mlir::cast<mlir::DictionaryAttr>(a);
+    auto r = mlir::dyn_cast<pia::RecordType>(
+        info.getAs<mlir::TypeAttr>("type").getValue());
+    if (!r || !info.get("task"))
+      continue;
+    Layout shown = Types(ctx, {}, ptrBits, {}, frames).get(r);
+    std::map<llvm::StringRef, uint64_t> at;
+    for (const Piece &p : shown.pieces)
+      at[p.path] = p.offset / 8;
+    llvm::SmallVector<int32_t> words{0};
+    for (const transforms::StoredLeaf &leaf : transforms::storedLeaves(r)) {
+      auto it = at.find(leaf.path);
+      if (it == at.end())
+        continue;
+      ++words[0];
+      words.append({int32_t(it->second), int32_t(leaf.offset),
+                    int32_t(leaf.bytes),
+                    mlir::isa<pia::ArrayType>(leaf.type) ? 1 : 0});
+    }
+    std::string name = cat(kStored.str(), sema::typeName(r));
+    if (words[0] == 0 || module.lookupSymbol(name))
+      continue;
+    mlir::LLVM::GlobalOp::create(
+        b, module.getLoc(),
+        mlir::LLVM::LLVMArrayType::get(b.getI32Type(), words.size()),
+        /*isConstant=*/true, mlir::LLVM::Linkage::Internal, name,
+        b.getI32TensorAttr(words));
+  }
+}
+
 // The compile unit's producer. gdb trusts the line table's
 // `prologue_end` to skip a function's prologue only for a producer that
 // starts "clang " (`producer_is_llvm`), and otherwise reads the machine
@@ -1556,6 +1607,7 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised) {
       llvm::dwarf::DW_LANG_C11, file, mlir::StringAttr::get(ctx, kProducer),
       optimised, mlir::LLVM::DIEmissionKind::Full);
   module->setLoc(mlir::FusedLoc::get(ctx, {module.getLoc()}, unit));
+  addStoredFrames(module);
 
   // Facts about a whole function, as `pia.fact` annotations of its
   // subprogram, which debuggers that do not know them skip.
@@ -1720,6 +1772,12 @@ void finishDebugInfo(llvm::Module &module, const llvm::Triple &triple,
       if (llvm::isa<llvm::CallBase>(i) && !i.getDebugLoc())
         i.setDebugLoc(llvm::DILocation::get(module.getContext(), 0, 0, sub));
   }
+  llvm::SmallVector<llvm::GlobalValue *> stored;
+  for (llvm::GlobalVariable &g : module.globals())
+    if (g.getName().starts_with(kStored))
+      stored.push_back(&g);
+  if (!stored.empty())
+    llvm::appendToUsed(module, stored);
   if (facts.empty())
     return;
   std::vector<llvm::StringRef> symbols;

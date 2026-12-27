@@ -566,7 +566,7 @@ Metal records a trace only when `MTL_CAPTURE_ENABLED=1` is set before it starts,
 
 ## Coroutines
 
-What a debugger shows of a suspended coroutine depends on where it keeps its locals: a generator or a function that waits in a frame, a coroutine of `Pia.Coro` on a stack.
+What a debugger shows of a suspended coroutine depends on where it keeps its locals: a generator or a function that waits in a frame, a coroutine of `Pia.Coro` on a stack. `pia fibres` lists the coroutines on [stacks](#coroutines-on-stacks-of-their-own) and the [tasks](#tasks) of a stopped program.
 
 ### Generators
 
@@ -924,6 +924,88 @@ The coroutine at 0x7ff8f74d0000 is a thread until the program goes on.
 ```
 
 The other states are `running`, for one a thread is on now, whose frames are that thread's; `resuming another`, for one that resumed a second and waits for it; `ended`; and `cancelled`, for one that is being told to stop.
+
+### Tasks
+
+A program of [`Pia.Task`](library.md#running-a-task) may have thousands of tasks that wait, none of them on a stack. `pia fibres` finds them too: each task's cell is lent by the heap's cache for its type, and the cache's own books say which cells are. In `tasks.pia`, `doubled` waits for a task that runs `squares`, and `checked`, a task in a [scope](library.md#any-number-of-tasks), waits on `squares` itself:
+
+<!-- source: tests/debug/tasks.pia -->
+<!-- untested: it imports Pia.Task, so //tests/debug:tasks proves it -->
+```ocaml
+import Pia.Task.Tasks { Task, pause, run, spawn, join }
+import Pia.Task.Scope.Scopes { make, start, close }
+
+(* Adds the squares below `n`, one a turn. *)
+let squares (n : int{0..100}) : u32 @suspends =
+  let sum : mutable u32 = 0 in
+  for i in 0 .. n
+    invariant sum <= 10'000 * i
+  do
+    wait pause;
+    sum <- sum + i * i
+  done;
+  sum
+
+(* Waits for a task that adds them. *)
+let doubled (n : int{0..100}) : u32 @suspends =
+  match spawn (squares n) with
+  | Err f -> run f
+  | Ok h -> let v = wait (join h) in v +| v
+
+(* Adds them itself. *)
+let checked (n : int{0..100}) : unit @suspends =
+  let _ = wait (squares n) in ()
+
+let look (x : u32) : u32 = x / 2
+
+let program (n : int{0..100}) : u32 @suspends =
+  match make with
+  | Err _ -> 0
+  | Ok s0 ->
+    let s : mutable = s0 in
+    (match start s (checked 7) with | Ok -> () | Err f -> run f);
+    let v =
+      (match spawn (doubled n) with
+       | Err f -> run f
+       | Ok h ->
+         for i in 0 .. 8 do wait pause done;
+         let half = look 14 in
+         let v = wait (join h) in
+         v +| half) in
+    wait (close s);
+    v
+
+let main () : i32 = if run (program 5) = 67 then 0 else 1
+```
+
+Stop in `look`, after the others have had a few turns:
+
+```text
+(gdb) source tools/debug/pia_fibres.py
+(gdb) break look
+(gdb) run
+
+Breakpoint 1, look (x=14) at tasks.pia:25
+25	let look (x : u32) : u32 = x / 2
+(gdb) pia fibres
+  1  0x7fe2daf10000  ready      in squares at tasks.pia:10
+  2  0x7fea2224c000  waiting    in doubled at tasks.pia:19, waiting for 1
+  3  0x7ff169588000  ready      in checked at tasks.pia:23, waiting on squares
+(gdb) pia fibre 1
+The task at 0x7fe2daf10000 has no stack: this is its squares'frame.
+state = line_10
+params = {n = 5 '\005'}
+locals = {sum = 1, i = 2 '\002'}
+(gdb) pia fibre 3
+The task at 0x7ff169588000 has no stack: this is its checked'frame.
+state = line_23_squares_10
+params = {n = 7 '\a'}
+locals = {squares = {i = 3 '\003'}}
+```
+
+A task is `ready` when it is in the queue, `waiting` when it is not, `running` while it has its turn, and `ended` until it is joined. The line is the task's own. It is followed by the number of the task it joins, or by the function it waits on. `pia fibre` prints a task's frame, whose parts are those of [a chain of waits](#a-chain-of-waits), and does not change what `bt` shows. gdb also keeps the frame as `$task`, so `print $task.locals.line_10.sum` works. A frame holds only the locals that the task needs again, so `checked`, which throws its sum away, has no `sum`.
+
+lldb's `pia fibres` and `pia fibre 1` print the same. Both work on a core file. In a program built without `-g` the tasks are listed, but not their lines and locals. Optimised code may not keep the address of the task that runs, so when several of its type are ready, it is listed as one of those. The task given to `run` has no cell: its frame is a variable of `run`, on the thread's stack.
 
 ## The proved facts in the binary
 

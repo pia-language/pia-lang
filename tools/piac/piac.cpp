@@ -1604,6 +1604,9 @@ void printTrustReport(
          << "')"
          << (f->hasAttr("pia.threadsafe")
                  ? ", and that calls of it may overlap (@threadsafe)"
+             : f->hasAttr("pia.serial")
+                 ? ", and that only @serial functions use the C state it "
+                   "uses (@serial)"
                  : "")
          << "\n";
       ++n;

@@ -9,6 +9,8 @@
                       `info locals` (`frame variable`) see
     pia fibre off     goes back to the thread's own stack
 
+There are two kinds of coroutine, and both commands know both.
+
 A coroutine of Pia.Coro (ADR 0119) runs on a stack of its own, so a suspended
 one has all its frames in memory, and its registers in the context the switch
 left (lib/Pia/Coro/Switch.pia). Its words start with the ones `sign` writes
@@ -20,11 +22,18 @@ heap of u64 (lib/Pia/Mem/Heap.pia), or, for a stack too large for its tiers,
 at the start of a mapping. Nothing is written to the program and no code of
 it is run, so this works on a core file too.
 
+A task of Pia.Task (#77) has no stack. While it is stopped, all of it is in a
+frame, which the debug info describes, and `pia fibre 3` prints the third one's
+instead of showing a stack. Its cell (lib/Pia/Task.pia, and Scope.pia for a
+scope's) is lent by the object cache of its type, which holds nothing else, so
+each block that the cache's books say is lent is a task.
+
 A kind of coroutine is a reader: a function in READERS that takes the target
 and gives its Fibres. Each debugger is a Target (memory, symbols, frames) and
 the commands on it.
 """
 
+import re
 import struct
 
 MARK = b"PiaCoro1"
@@ -36,6 +45,20 @@ HEAP = "__pia_static_Pia$Mem$Heap$typed.default_usize_"
 # has and how many of them were ever used. A span is 64 units.
 TIERS, TIER, SPANS, USED = 4, 19, 14, 15
 UNITS = (8, 512, 32768, 2097152)
+# In a tier, also where the free blocks of each span are, a bit for each, and
+# the span's class: its blocks are 1 << class units. Class 7 has none.
+FREE, CLASS = 2, 4
+# The object caches of tasks' cells, one for each type of frame.
+CELLS = "__pia_static_Pia$Mem$Cache$objects.cache_Pia.Task."
+CELL = ("cell_", "Scope.cell_")
+# A cell starts with the queue's node (lib/Pia/Task/Queue.pia): the function
+# that runs the task, the next in the queue, who joins it, and its state.
+# Where the frame is depends on that function.
+RUNNERS = {"Pia.Task.step<": 32, "Pia.Task.Scope.turn<": 48}
+TASK_STATES = {0: "ready", 1: "waiting", 2: "ready", 3: "ended", 4: "waiting",
+               5: "waiting"}
+# How a frame's parts lie in a cell, and in a variable (DebugInfo.cpp).
+STORED = "pia$stored$"
 # The context's words: the stack pointer, the frame pointer, the register
 # LLVM may keep a base pointer in, and the address to go on at.
 REGISTERS = {
@@ -52,14 +75,21 @@ class PiaError(Exception):
 
 class Fibre:
     """One coroutine: where its words are, its state, its stack and the
-    registers it goes on with, which a kind with no stack leaves None."""
+    registers it goes on with, which a kind with no stack leaves None. That
+    kind has the name of its frame's type, the frame's bytes as a variable of
+    that type holds them, and perhaps the address of the one it joins."""
 
-    def __init__(self, kind, address, state, stack=None, registers=None):
+    def __init__(self, kind, address, state, stack=None, registers=None,
+                 name=None, frame=None):
         self.kind = kind
         self.address = address
         self.state = state
         self.stack = stack
         self.registers = registers
+        self.name = name
+        self.frame = frame
+        self.waiter = 0
+        self.joins = None
 
     def waits(self):
         """Whether it has frames of its own to show."""
@@ -71,24 +101,41 @@ def words(target, at, n):
     return struct.unpack("<%dQ" % n, target.read(at, 8 * n))
 
 
-def heap_ranges(target):
-    """The parts of u64's default heap that may hold blocks."""
-    at = target.symbol(HEAP)
-    if at is None:
-        return
+def tiers(target, at):
+    """The tiers in use of the heap whose static is at `at`, each with the
+    bytes of a unit."""
     made, *rest = words(target, at, 2 + TIERS * TIER)
     if made != 1:
         return
     for t in range(TIERS):
         tier = rest[1 + t * TIER:][:TIER]
-        base, size, spans, used = tier[0], tier[1], tier[SPANS], tier[USED]
+        size, spans, used = tier[1], tier[SPANS], tier[USED]
         if size != spans * 64 * UNITS[t] or used > spans:
             raise PiaError(
                 "this program's heap is laid out in a way pia_fibres.py does "
                 "not know; use the one that came with the piac that built it")
         # A tier is unmapped when it holds nothing.
         if used:
-            yield base, used * 64 * UNITS[t]
+            yield tier, UNITS[t]
+
+
+def heap_ranges(target):
+    """The parts of u64's default heap that may hold blocks."""
+    at = target.symbol(HEAP)
+    if at is not None:
+        for tier, unit in tiers(target, at):
+            yield tier[0], tier[USED] * 64 * unit
+
+
+def lent(target, at):
+    """The address of each block that the heap whose static is at `at` lends."""
+    for tier, unit in tiers(target, at):
+        free = words(target, tier[FREE], tier[USED])
+        classes = target.read(tier[CLASS], tier[USED])
+        for span, (bits, c) in enumerate(zip(free, classes)):
+            for j in range(64 >> c if c < 7 else 0):
+                if not bits >> j & 1:
+                    yield tier[0] + (span * 64 + (j << c)) * unit
 
 
 def signed(target, at):
@@ -143,7 +190,87 @@ def stackful(target):
     return fibres
 
 
-READERS = [stackful]
+def first_argument(types):
+    """The first of a generic's arguments, `a<b, c>` of `a<b, c>, d>`."""
+    depth, before = 0, ""
+    for i, c in enumerate(types):
+        if c in "<([{":
+            depth += 1
+        elif c in ")]}" or c == ">" and before != "-":
+            depth -= 1
+        if depth < 0 or c == "," and depth == 0:
+            return types[:i]
+        before = c
+    return types
+
+
+def runner(target, go):
+    """What the function at `go`, which runs a task, says of it: the name of
+    its frame's type, and where in the cell the frame is."""
+    return runs(target.name_at(go) or "")
+
+
+def runs(name):
+    for start, offset in RUNNERS.items():
+        i = name.find(start)
+        if i >= 0:
+            return first_argument(name[i + len(start):]), offset
+    return None, None
+
+
+def frame_of(target, name, at):
+    """The frame of type `name` that is in memory at `at`, as the bytes of a
+    variable, or None in a program built without -g."""
+    table, size = target.symbol(STORED + name), target.size_of(name)
+    if table is None or size is None:
+        return None
+    n, = struct.unpack("<I", target.read(table, 4))
+    parts = struct.unpack("<%dI" % (4 * n), target.read(table + 4, 16 * n))
+    out = bytearray(size)
+    for shown, stored, length, array in zip(*[iter(parts)] * 4):
+        data = struct.pack("<Q", at + stored) if array else \
+            target.read(at + stored, length)
+        out[shown:shown + len(data)] = data
+    return bytes(out)
+
+
+def stackless(target):
+    """The tasks of Pia.Task and Pia.Task.Scope."""
+    found = {}
+    for symbol, static in target.symbols(CELLS):
+        if not symbol[len(CELLS):].startswith(CELL):
+            continue
+        if words(target, static, 1)[0] != 1:
+            continue
+        for at in lent(target, static):
+            go, _, waiter, state = words(target, at, 4)
+            name, offset = runner(target, go)
+            if name is None:
+                continue
+            f = Fibre("frame", at, TASK_STATES.get(state, "in an unknown state"),
+                      name=name)
+            f.waiter = waiter
+            f.frame = frame_of(target, name, at + offset)
+            found[at] = f
+    # A task that joins another is out of the queue, which only the other's
+    # node says.
+    for f in found.values():
+        other = found.get(f.waiter)
+        if other and f.state != "ended":
+            other.state, other.joins = "waiting", f.address
+    # Its frame is in the hands of what runs it. Optimised code may not keep
+    # the cell's address, and then only the type of the frame is known.
+    for function, at in target.running() if found else ():
+        name, _ = runs(function)
+        of = [f for f in found.values()
+              if f.address == at or at is None and f.name == name and
+              f.state == "ready"]
+        if len(of) == 1:
+            of[0].state, of[0].frame = "running", None
+    return [found[a] for a in sorted(found)]
+
+
+READERS = [stackful, stackless]
 
 
 def fibres(target):
@@ -158,6 +285,8 @@ def place(target, f):
     """The function a coroutine runs and where it is, from its frames."""
     if f.state == "running":
         return "on a thread's stack now"
+    if f.kind == "frame":
+        return stopped(target, f)
     if not f.waits():
         return ""
     frames = [(n, p, l) for n, p, l in target.frames(f)
@@ -168,14 +297,60 @@ def place(target, f):
     return "in %s at %s:%d" % (name, path.rsplit("/", 1)[-1], line)
 
 
+def made_of(function):
+    """The names of the code piac makes of a function that waits, one of which
+    is left in an optimised program."""
+    base, args = re.match(r"([^<]*)(.*)$", function).groups()
+    return (function + "'next", base + ".body" + args, function + "'task",
+            function)
+
+
+def stopped(target, f):
+    """Where a task is, from the state of its frame. That is `line_9`, or with
+    the functions it waits on, `line_9_next_4`: in line 4 of `next`."""
+    function = f.name[:-len("'frame")]
+    if f.frame is None:
+        return "in %s, built without -g" % function
+    state = dict(target.fields(f))["state"]
+    if state == "ended":
+        return "%s has returned" % function
+    m = re.match(r"line_(\d+)(?:_(.+?)_\d+(?:_.*)?)?$", state)
+    if not m:
+        return "%s has not started" % function
+    path = target.file_of(function)
+    where = "in %s at %s%s" % (
+        function, path.rsplit("/", 1)[-1] + ":" if path else "line ", m[1])
+    if m[2] and not m[2].startswith("col"):
+        # What it waits on is a function, or another task that has a number.
+        where += "" if f.joins else ", waiting on " + m[2].split("<")[0]
+    return where
+
+
+def shown_frame(target, f):
+    """A stopped task's frame, a line for each part of it."""
+    if f.frame is None:
+        raise PiaError("the program was built without -g, so nothing says what "
+                       "is in the frame of %s" % f.name)
+    out = ["The task at 0x%x has no stack: this is its %s." %
+           (f.address, f.name)]
+    fields = dict(target.fields(f))
+    # What it returned is there once it has.
+    if fields["state"] != "ended":
+        fields.pop("value", None)
+    return out + ["%s = %s" % part for part in fields.items()]
+
+
 def listing(target):
     found = fibres(target)
     if not found:
         return ["No coroutines."]
     out = []
+    number = {f.address: i for i, f in enumerate(found, 1)}
     for i, f in enumerate(found, 1):
-        out.append("%3d  0x%x  %-9s  %s" % (i, f.address, f.state,
-                                            place(target, f)))
+        where = place(target, f)
+        if f.joins:
+            where += ", waiting for %d" % number[f.joins]
+        out.append("%3d  0x%x  %-9s  %s" % (i, f.address, f.state, where))
     return [line.rstrip() for line in out]
 
 
@@ -192,7 +367,8 @@ def chosen(target, arg):
         raise PiaError("usage: pia fibre <number from 'pia fibres'>, or off")
     for i, f in enumerate(found, 1):
         if n in (i, f.address):
-            if not f.waits():
+            if not f.waits() and (f.kind != "frame" or
+                                  f.state == "running"):
                 raise PiaError("coroutine %d is %s, so it has no stack of its "
                                "own to show" % (i, f.state)
                                if f.state != "running" else
@@ -260,10 +436,71 @@ if gdb:
                 raise PiaError("no memory at 0x%x" % at)
 
         def symbol(self, name):
+            # gdb quotes a name, so one with a quote in it is looked for.
+            if "'" in name:
+                return dict(self.symbols(name)).get(name)
             try:
                 return int(gdb.parse_and_eval("(unsigned long)&'%s'" % name))
             except gdb.error:
                 return None
+
+        def symbols(self, start):
+            lines = gdb.execute("info variables ^" + re.escape(start),
+                                to_string=True)
+            for line in lines.splitlines():
+                at, _, name = line.partition("  ")
+                if at.startswith("0x") and name.startswith(start):
+                    yield name, int(at, 16)
+
+        def name_at(self, at):
+            text = gdb.execute("info symbol %d" % at, to_string=True)
+            name, there, _ = text.rpartition(" in section ")
+            return name if there else None
+
+        def type_of(self, name):
+            try:
+                return gdb.lookup_type("struct " + name)
+            except gdb.error:
+                return None
+
+        def size_of(self, name):
+            t = self.type_of(name)
+            return t.sizeof if t else None
+
+        def file_of(self, function):
+            for name in made_of(function):
+                s = gdb.lookup_static_symbol(name) or \
+                    gdb.lookup_global_symbol(name)
+                if s and s.symtab:
+                    return s.symtab.filename
+            return None
+
+        def fields(self, f):
+            v = gdb.Value(f.frame, self.type_of(f.name))
+            state = str(v["state"])
+            gdb.set_convenience_variable("task", v)
+            for field in v.type.fields():
+                if field.name != "locals":
+                    part = v[field.name]
+                elif state in [m.name for m in v["locals"].type.fields()]:
+                    part = v["locals"][state]
+                else:
+                    continue
+                yield field.name, str(part)
+
+        def running(self):
+            here = gdb.selected_thread()
+            for t in gdb.selected_inferior().threads():
+                t.switch()
+                frame = gdb.newest_frame()
+                while frame is not None and frame.is_valid():
+                    if (frame.name() or "").startswith(tuple(RUNNERS)):
+                        try:
+                            yield frame.name(), int(frame.read_var("at"))
+                        except (ValueError, gdb.error):
+                            yield frame.name(), None
+                    frame = frame.older()
+            here.switch()
 
         def find(self, what, at, size):
             end = at + size
@@ -341,6 +578,9 @@ if gdb:
     def choose(arg):
         show(None)
         f = chosen(Target(), arg)
+        if f and f.kind == "frame":
+            print("\n".join(shown_frame(Target(), f)))
+            return
         show(f)
         if f:
             print("Frame 0 is the thread's; from frame 1 on is the "
@@ -430,6 +670,19 @@ if lldb:
                     return struct.pack("<4Q", *f.registers)
             return None
 
+    def text_of(v):
+        """A value on one line, as lldb writes it but for a byte, which it
+        takes for a character."""
+        t = v.GetType()
+        if t.GetTypeClass() in (lldb.eTypeClassStruct, lldb.eTypeClassUnion):
+            return "(%s)" % ", ".join(
+                "%s = %s" % (c.GetName(), text_of(c)) for c in v)
+        if t.GetTypeClass() == lldb.eTypeClassBuiltin and \
+                t.GetByteSize() == 1 and t.GetName() != "bool":
+            return str(v.GetValueAsSigned() if t.GetTypeFlags() &
+                       lldb.eTypeIsSigned else v.GetValueAsUnsigned())
+        return v.GetValue() or ""
+
     class LldbTarget:
         def __init__(self, debugger):
             self.debugger = debugger
@@ -462,6 +715,57 @@ if lldb:
                 if at != lldb.LLDB_INVALID_ADDRESS:
                     return at
             return None
+
+        def symbols(self, start):
+            for module in self.target.module_iter():
+                for s in module:
+                    if (s.GetName() or "").startswith(start):
+                        at = s.GetStartAddress().GetLoadAddress(self.target)
+                        if at != lldb.LLDB_INVALID_ADDRESS:
+                            yield s.GetName(), at
+
+        def name_at(self, at):
+            a = self.target.ResolveLoadAddress(at)
+            return a.GetSymbol().GetName() if a.IsValid() else None
+
+        def size_of(self, name):
+            t = self.target.FindFirstType(name)
+            return t.GetByteSize() if t.IsValid() else None
+
+        def file_of(self, function):
+            for name in made_of(function):
+                for c in self.target.FindFunctions(name):
+                    spec = c.GetFunction().GetStartAddress().GetLineEntry() \
+                        .GetFileSpec()
+                    if spec.IsValid():
+                        return spec.fullpath
+            return None
+
+        def fields(self, f):
+            data = lldb.SBData()
+            data.SetData(lldb.SBError(), f.frame, self.target.GetByteOrder(),
+                         self.target.GetAddressByteSize())
+            v = self.target.CreateValueFromData(
+                "task", data, self.target.FindFirstType(f.name))
+            state = v.GetChildMemberWithName("state").GetValue()
+            out = []
+            for part in v:
+                name = part.GetName()
+                if name == "locals":
+                    part = part.GetChildMemberWithName(state)
+                    if not part.IsValid():
+                        continue
+                out.append((name, text_of(part)))
+            return out
+
+        def running(self):
+            for thread in self.process:
+                for frame in thread:
+                    name = frame.GetFunctionName() or ""
+                    if name.startswith(tuple(RUNNERS)):
+                        v = frame.FindVariable("at")
+                        known = v.IsValid() and v.GetValue() is not None
+                        yield name, v.GetValueAsUnsigned() if known else None
 
         def find(self, what, at, size):
             # In pieces, each with the next one's first bytes.
@@ -520,6 +824,9 @@ if lldb:
     def choose_in(target, arg, result):
         threads = [t.GetThreadID() for t in target.process]
         f = chosen(target, arg)
+        if f and f.kind == "frame":
+            result.PutCString("\n".join(shown_frame(target, f)))
+            return
         target.show([f] if f else [])
         if not f:
             for t in threads:

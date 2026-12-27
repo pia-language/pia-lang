@@ -1,0 +1,46 @@
+(* `@serial` foreign functions (#80), linked with serial_test.c, whose C
+   functions share state that no lock of their own guards, and with
+   serial_other_run.pia, a second module that calls one of them. The C side
+   calls these from several threads at once.
+*)
+module Serial : Serial
+
+interface Serial @abi(c) = sig
+  let bump_pia : (by : u32) -> u32
+  let bump_deep : (by : u32) -> u32
+    costs stack <= 600
+  let last_pia : (x : i32) -> i32
+  let split_pia : (x : u32) -> u32
+  let nested_pia : (by : u32) -> u32
+end
+
+let bump (by : u32) : u32 @serial ensures true = extern "c_bump"
+
+(* C returns the address of what it keeps, which is read with the lock held. *)
+let last (x : i32) : i32 @deref @serial ensures true = extern "c_last"
+
+let split (x : u32) (low : out mutable u16) (high : out mutable u16) : unit @serial
+  ensures true
+= extern "c_split"
+
+let step = type (by : u32) -> u32
+
+(* C calls `f` back while the lock is held, and `f` calls `bump`, which takes
+   it again. *)
+let nested (by : u32) (f : step) : u32 @serial ensures true = extern "c_nested"
+
+let bump_pia (by : u32) : u32 = bump by
+
+(* On a proved stack: the lock and the call run on the thread's own. *)
+let bump_deep (by : u32) : u32 = bump by
+
+let last_pia (x : i32) : i32 = last x
+
+let split_pia (x : u32) : u32
+= let low : mutable u16 = 0 in
+  let high : mutable u16 = 0 in
+  split x low high;
+  let top : u32 = high in
+  low + top * 65536
+
+let nested_pia (by : u32) : u32 = nested by (step bump_pia)

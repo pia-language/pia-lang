@@ -2823,8 +2823,16 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       if (mlir::isa<mlir::FunctionType>(v.getType()))
         v = make<mlir::UnrealizedConversionCastOp>(rw, loc, ptr, v)
                 .getResult(0);
+    // A `@serial` function's call, with the read through what it returned,
+    // holds the lock (Emit.cpp's defineSerialLock).
+    auto lock = [&](llvm::StringRef routine) {
+      if (op->hasAttr("pia.serial"))
+        make<mlir::LLVM::CallOp>(rw, loc, mlir::TypeRange{}, routine,
+                                 mlir::ValueRange{});
+    };
     // The op's results: C's own, then what it left in each slot.
     auto finish = [&](mlir::ValueRange own) {
+      lock(kSerialLeave);
       llvm::SmallVector<Value> all(own);
       for (auto [slot, type] : slots) {
         bool isFunction = mlir::isa<mlir::FunctionType>(type);
@@ -2848,6 +2856,7 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       auto callee = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(op.getSymbol());
       if (!callee)
         return rw.notifyMatchFailure(op, "no llvm.func declaration");
+      lock(kSerialEnter);
       auto call = make<mlir::LLVM::CallOp>(rw, loc, callee, args);
       if (!op->hasAttr("pia.deref"))
         return finish(call->getResults());
@@ -2865,6 +2874,7 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       wanted.push_back(c);
       results.push_back(c && mlir::isa<mlir::FunctionType>(c) ? Type(ptr) : c);
     }
+    lock(kSerialEnter);
     auto call =
         make<mlir::func::CallOp>(rw, loc, op.getSymbol(), results, args);
     llvm::SmallVector<Value> values;
@@ -4320,6 +4330,16 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
     if (llvm::any_of(foreign,
                      [](ForeignOp op) { return !stringLists(op).empty(); }))
       addStringHelpers(module);
+    if (llvm::any_of(foreign,
+                     [](ForeignOp op) { return op->hasAttr("pia.serial"); }))
+      for (llvm::StringRef routine : {kSerialEnter, kSerialLeave}) {
+        OpBuilder b(ctx);
+        b.setInsertionPointToEnd(module.getBody());
+        make<mlir::LLVM::LLVMFuncOp>(
+            b, module.getLoc(), routine,
+            mlir::LLVM::LLVMFunctionType::get(
+                mlir::LLVM::LLVMVoidType::get(ctx), {}));
+      }
     std::set<std::string> declared;
     // A symbol's named parameters if it is variadic (ADR 0051), and
     // whether it is @deref, so that every call of it agrees.

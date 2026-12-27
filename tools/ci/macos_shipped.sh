@@ -19,9 +19,10 @@ bazel build --config=ci \
   //src/runtime/metal:pia_metal_shim \
   //src/embed:libpia.dylib //tools/pia:pia_shared \
   //tests/debug:fibres \
-  //tests/debug:nested
+  //tests/debug:nested \
+  //tests/debug:tasks
 
-programs=$(bazel cquery --config=ci --output=files 'set(//tests/debug:fibres //tests/debug:nested)')
+programs=$(bazel cquery --config=ci --output=files 'set(//tests/debug:fibres //tests/debug:nested //tests/debug:tasks)')
 # Unquoted: one argument per program.
 # shellcheck disable=SC2086
 tests/debug/debugger_test.sh bazel-bin/tools/piac/piac \

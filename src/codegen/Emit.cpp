@@ -423,6 +423,89 @@ void lowerOrdered(llvm::Module &m) {
 }
 
 } // namespace
+// The bodies of the two routines that a call of a `@serial` foreign function
+// is between: they take and give back one lock, which every module of the
+// program shares. The thread that holds it may take it again, since C may call
+// back a Pia function that calls another `@serial` one. pthread's lock that
+// allows that has no initialiser in POSIX, so the holder and its depth are kept
+// here: only the holder reads itself in `owner`, and only it touches `depth`.
+static void defineSerialLock(llvm::Module &m) {
+  llvm::Function *enter = m.getFunction(kSerialEnter);
+  llvm::Function *leave = m.getFunction(kSerialLeave);
+  if (!enter || !leave)
+    return;
+  llvm::LLVMContext &ctx = m.getContext();
+  llvm::IRBuilder<> b(m);
+  llvm::Type *word = b.getInt64Ty();
+  // Room for either target's pthread_mutex_t, and PTHREAD_MUTEX_INITIALIZER:
+  // zeros on Linux, and a signature first on macOS.
+  auto *room = llvm::ArrayType::get(word, 8);
+  auto *type = llvm::StructType::get(ctx, {room, word, word});
+  llvm::SmallVector<uint64_t, 8> start(8, 0);
+  if (m.getTargetTriple().isOSDarwin())
+    start[0] = 0x32AAABA7;
+  auto *lock = new llvm::GlobalVariable(
+      m, type, /*isConstant=*/false, llvm::GlobalValue::LinkOnceODRLinkage,
+      llvm::ConstantStruct::get(type, {llvm::ConstantDataArray::get(ctx, start),
+                                       b.getInt64(0), b.getInt64(0)}),
+      "__pia_serial");
+  lock->setAlignment(llvm::Align(64));
+  if (m.getTargetTriple().supportsCOMDAT())
+    lock->setComdat(m.getOrInsertComdat(lock->getName()));
+  auto call = [&](llvm::StringRef name, llvm::Type *result,
+                  llvm::ArrayRef<llvm::Value *> args) {
+    llvm::SmallVector<llvm::Type *> types;
+    for (llvm::Value *a : args)
+      types.push_back(a->getType());
+    return b.CreateCall(m.getOrInsertFunction(name, llvm::FunctionType::get(
+                                                        result, types, false)),
+                        args);
+  };
+  auto setOwner = [&](llvm::Value *to) {
+    b.CreateAlignedStore(to, b.CreateStructGEP(type, lock, 1), llvm::Align(8))
+        ->setAtomic(llvm::AtomicOrdering::Monotonic);
+  };
+  auto begin = [&](llvm::Function *f) {
+    f->setLinkage(llvm::GlobalValue::InternalLinkage);
+    // What -g said of it is of a declaration.
+    f->setSubprogram(nullptr);
+    b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "entry", f));
+  };
+  {
+    begin(enter);
+    auto *again = llvm::BasicBlock::Create(ctx, "again", enter);
+    auto *take = llvm::BasicBlock::Create(ctx, "take", enter);
+    llvm::Value *self = call("pthread_self", word, {});
+    llvm::LoadInst *owner = b.CreateAlignedLoad(
+        word, b.CreateStructGEP(type, lock, 1), llvm::Align(8));
+    owner->setAtomic(llvm::AtomicOrdering::Monotonic);
+    b.CreateCondBr(b.CreateICmpEQ(owner, self), again, take);
+    b.SetInsertPoint(again);
+    llvm::Value *depth = b.CreateStructGEP(type, lock, 2);
+    b.CreateStore(b.CreateAdd(b.CreateLoad(word, depth), b.getInt64(1)), depth);
+    b.CreateRetVoid();
+    b.SetInsertPoint(take);
+    call("pthread_mutex_lock", b.getInt32Ty(), {lock});
+    setOwner(self);
+    b.CreateRetVoid();
+  }
+  {
+    begin(leave);
+    auto *inner = llvm::BasicBlock::Create(ctx, "inner", leave);
+    auto *give = llvm::BasicBlock::Create(ctx, "give", leave);
+    llvm::Value *depth = b.CreateStructGEP(type, lock, 2);
+    llvm::Value *was = b.CreateLoad(word, depth);
+    b.CreateCondBr(b.CreateICmpEQ(was, b.getInt64(0)), give, inner);
+    b.SetInsertPoint(inner);
+    b.CreateStore(b.CreateSub(was, b.getInt64(1)), depth);
+    b.CreateRetVoid();
+    b.SetInsertPoint(give);
+    setOwner(b.getInt64(0));
+    call("pthread_mutex_unlock", b.getInt32Ty(), {lock});
+    b.CreateRetVoid();
+  }
+}
+
 // What LLVM may assume about every function of a Pia module, before it
 // optimises:
 //
@@ -775,6 +858,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   m->setDataLayout(tm->createDataLayout());
   lowerOrdered(*m);
   probeStringLists(*m);
+  defineSerialLock(*m);
   markEffects(*m);
   markIndirectCalls(*m);
   nameStackDepths(*m);

@@ -4,10 +4,13 @@ module Dice : Rolls
 interface Rolls = sig
   let roll : () -> i32
   let safe : () -> i32
+  let locked : () -> i32
   let six : () -> i32
 end
 let c_rand () : i32 ensures true = extern "rand"
 let c_pid () : i32 @threadsafe ensures true = extern "getpid"
 let roll () : i32 = c_rand
 let safe () : i32 = c_pid
+let c_random () : i32 @serial ensures true = extern "random"
+let locked () : i32 = c_random
 let six () : i32 = 6

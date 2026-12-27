@@ -1,0 +1,11 @@
+(* The second module of serial_run.pia's test: its calls hold the same lock.
+*)
+module SerialOther : SerialOther
+
+interface SerialOther @abi(c) = sig
+  let bump_other : (by : u32) -> u32
+end
+
+let bump (by : u32) : u32 @serial ensures true = extern "c_bump"
+
+let bump_other (by : u32) : u32 = bump by
