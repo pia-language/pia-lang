@@ -1,0 +1,72 @@
+(* A state of a `@linear` type that holds a slice is in its slot whenever a
+   function of the module is called, as any other state is, and must be again
+   when it returns (#2053). A state computed as the program starts fills a
+   slot that is empty, and is there for the module's `@init`.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+module Demo.Owns : Owns
+
+interface Owns = sig
+  let touch : (x : u32) -> u32
+  let touch_first : (x : u32) -> u32
+  let touch_plain : (x : u32) -> u32
+  let lose : (x : u32) -> unit
+  let write_over : (x : u32) -> unit
+  let take_twice : (x : u32) -> unit
+end
+
+let tok = let (r : region) => type { xs : borrowed(r) mutable [u8] } @linear
+let slot = type | Empty | Full of tok program
+let cell : mutable slot = Empty
+
+(* The verifier keeps a slot's state on the first field, here a slice. *)
+let first = type { t : tok program }
+let start () : first = { t = { xs = [] } }
+let first_cell : mutable first = start ()
+
+let plain = type { n : u32 } @linear
+let three () : plain = { n = 3 }
+let plain_cell : mutable plain = three ()
+
+let eat (s : moved slot) : unit
+= match s with | Empty -> () | Full t -> let { xs = _ } = t in ()
+
+let touch (x : u32) : u32
+= let c = cell in
+  cell <- c;
+  x
+
+let touch_first (x : u32) : u32
+= let c = first_cell in
+  first_cell <- c;
+  x
+
+let touch_plain (x : u32) : u32
+= let c = plain_cell in
+  plain_cell <- c;
+  x
+
+let setup () : unit @init
+= let _ = touch 1 in
+  let _ = touch_first 1 in
+  let _ = touch_plain 1 in ()
+
+(* CHECK: state_owns_slice.pia:[[@LINE+2]]:1: failed: the postcondition holds
+*)
+let lose (x : u32) : unit = eat cell
+
+let write_over (x : u32) : unit
+(* CHECK: state_owns_slice.pia:[[@LINE+2]]:3: failed: the slot it fills was moved out of
+*)
+= cell <- Empty
+
+let take_twice (x : u32) : unit
+= eat cell;
+  (* CHECK: state_owns_slice.pia:[[@LINE+2]]:7: failed: the element is in its slot
+  *)
+  eat cell;
+  cell <- Empty
+
+(* CHECK: proved, 3 failed, 0 skipped
+
+*)

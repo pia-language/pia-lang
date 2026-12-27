@@ -8,8 +8,10 @@ namespace pia::irgen {
 // empty, so that no box is lost by writing over it (ADR 0048, section
 // 6), and so must one that is linear or has a drop, whose slot must
 // have been moved out of (#1227). The verifier proves it from the mark.
+// The launch's first store of a state fills a slot that starts empty, which
+// only a slot state says (#2053).
 void Gen::fillElement(StoreOp store, Type elem) {
-  if (contract_ || ghost_ || (launchItem_ && !ownsSlices(elem)) ||
+  if (contract_ || ghost_ || (launchItem_ && !stateHasSlot(elem)) ||
       !(ownsSlices(elem) || hasOneOwner(elem) || standIns_.contains(elem)))
     return;
   store->setAttr("pia.fills", b_.getUnitAttr());
