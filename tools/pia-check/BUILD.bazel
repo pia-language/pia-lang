@@ -464,13 +464,24 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
-# The graph solver's first kernel, equality, with the rounds.
+# What a kernel is, and the loop that runs one with the rounds.
+pia_library(
+    name = "kernels",
+    src = "Kernels.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":rounds"],
+)
+
+# The graph solver's first kernel, equality.
 # equality_run.pia exits with 0 when the two find what follows, and no more.
 pia_library(
     name = "equality",
     src = "Equality.pia",
     target_compatible_with = PIA_TARGETS,
-    deps = [":rounds"],
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
 )
 
 pia_binary(
@@ -479,6 +490,7 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":equality",
+        ":kernels",
         ":rounds",
     ],
 )
