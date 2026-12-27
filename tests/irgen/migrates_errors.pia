@@ -1,0 +1,59 @@
+(* `@migrates` (#986): a call that is lent such a value to write may come back
+   on another thread, so whatever the function uses after it is `Sendable`.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s --implicit-check-not=error:
+*)
+module Moving @trusted
+
+let hand = type { at : u64 } @linear @migrates
+let lease = type { at : u64; size : u32 }
+let ticket = type { at : u64 } @sendable
+let rest (k : borrowed inout mutable hand) : unit = ()
+let look (k : borrowed hand) : u64 = k.at
+let make (n : u32) : lease = { at = 0; size = n }
+
+(* Data goes along, and so does a type that says it may. *)
+let data (k : borrowed inout mutable hand) (xs : [u8]) (t : ticket) : u64
+= let own : mutable [u8; 4] = [1; 2; 3; 4] in
+  rest k;
+  t.at +| own.[1] +| len xs
+
+(* What is not used again stays behind, and only looking does not stop. *)
+let before (k : borrowed inout mutable hand) : u64
+= let l = make 3 in
+  let n = look k in
+  let m = l.size in
+  rest k;
+  n +| m
+
+let after (k : borrowed inout mutable hand) : u32
+= let l = make 3 in
+  (* CHECK: migrates_errors.pia:[[@LINE+2]]:3: error: this call may come back on another thread, and what it finds there again must be Sendable: a value of 'lease' stays with the task that made it, since its module does not mark the type @sendable
+   *)
+  rest k;
+  l.size
+
+(* A later turn of the loop uses it, before the call. *)
+let turns (k : borrowed inout mutable hand) (l : lease) : u32
+= let n : mutable u32 = 0 in
+  for i in 0 .. 3 do
+    n <- n +| l.size;
+    (* CHECK: migrates_errors.pia:[[@LINE+2]]:5: error: this call may come back on another thread
+   *)
+    rest k
+  done;
+  n
+
+(* One in a branch is held by what follows the branch. *)
+let branch (k : borrowed inout mutable hand) (l : lease) (b : bool) : u32
+= (* CHECK: migrates_errors.pia:[[@LINE+2]]:14: error: this call may come back on another thread
+   *)
+  (if b then rest k);
+  l.size
+
+(* Through a record that holds one. *)
+let pair = type { h : hand; n : u32 } @linear
+let inside (p : inout mutable pair) (l : lease) : u32
+= (* CHECK: migrates_errors.pia:[[@LINE+2]]:3: error: this call may come back on another thread
+   *)
+  rest p.h;
+  l.size

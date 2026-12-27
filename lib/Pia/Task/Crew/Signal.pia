@@ -1,0 +1,190 @@
+(* Pia.Task.Crew.Signal (#986, ADR 0119, section 7a): what Pia.Sync.Signal is
+   for tasks of one thread, for tasks that several OS threads run: events,
+   semaphores and barriers. Who has to wait stops, so its worker runs others
+   meanwhile, and stands in a line in the order they came.
+
+   A permit that is given back goes to the first in the line, which runs at
+   once, and is free only when nobody waits, so one that comes later does not
+   take it. Where all may go on, as when an event happens, they are queued
+   together, as one piece of news for the other workers.
+
+   Trusted for this: a signal's memory is its own from when it is made to
+   `close`; its words are touched only with the first of them held
+   (Pia.Sync.Spin), for a few steps; and what a task keeps on its stack for the
+   line stays there while it stands in it. *)
+module Pia.Task.Crew.Signal @trusted : Signals
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Sync.Spin.Spins { grab, free }
+import Pia.Task.Queue.Queues { address }
+import Pia.Task.Crew.Line.Lines { line, no_line, door_at, stand, call }
+import Pia.Task.Crew.Crews { hand, wait_at, open_door, open_doors, spend }
+
+interface Signals = sig
+  (** A signal's memory: its words, and enough that no two signals share a cache line. *)
+  let cell = type { words : [u64; 16] } @linear @sealed
+  (** Something that happens, and that any number of tasks wait for. *)
+  let event = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  (** Permits, of which each is had by one task at a time. *)
+  let semaphore = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  (** One of a semaphore's permits, which has to be released. *)
+  let permit = type { home : borrowed semaphore } @linear @sealed @sendable
+  (** A point that a fixed number of tasks reach before any goes past it. *)
+  let barrier = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  (** An event that has not happened yet. *)
+  let make_event : () -> result event Pia.Mem.Alloc.oom
+  (** Says that `e` has happened, and lets every task that waits for it go on. *)
+  let set : (k : borrowed hand) -> (e : borrowed event) -> unit
+  (** Says that `e` is still to happen, again. *)
+  let clear : (e : borrowed event) -> unit
+  (** Whether `e` has happened. *)
+  let is_set : (e : borrowed event) -> bool
+  (** Waits until `e` has happened, which it may have already. *)
+  let until : (k : borrowed inout mutable hand) -> (e : borrowed event) -> unit @reenters
+  let close : (e : moved event) -> unit
+  (** A semaphore with `n` permits. *)
+  let make_semaphore : (n : u64{1..}) -> result semaphore Pia.Mem.Alloc.oom
+  (** A permit, once one is free. Tasks get them in the order they came. *)
+  let acquire : (k : borrowed inout mutable hand) -> (s : borrowed semaphore) -> borrowed(s) permit @reenters
+  (** Gives a permit back, to the first task that waits for one. *)
+  let release : (k : borrowed inout mutable hand) -> (p : moved permit) -> unit @reenters
+  let close : (s : moved semaphore) -> unit
+  (** A barrier for `n` tasks. *)
+  let make_barrier : (n : u64{1..}) -> result barrier Pia.Mem.Alloc.oom
+  (** Waits until `n` tasks have come this far. True for the last one to come. The barrier can then be used again. *)
+  let arrive : (k : borrowed inout mutable hand) -> (b : borrowed barrier) -> bool @reenters
+  let close : (b : moved barrier) -> unit
+end
+
+let cell = type { words : [u64; 16] } @linear @sealed
+let event = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+let semaphore = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+let permit = type { home : borrowed semaphore } @linear @sealed @sendable
+let barrier = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+
+(* A signal's words are the one that Pia.Sync.Spin takes, the two of its line,
+   the permits that are free, or how many have come to a barrier, or whether an
+   event has happened, and for how many a barrier is. *)
+let word (at : u64) (i : int{0..4}) : u64 = let w : [u64] = unsafe view (at +| i * 8) 1 in w.[0]
+let put (at : u64) (i : int{0..4}) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| i * 8) 1 in w.[0] <- x
+
+let lock (at : u64) : unit = assume Pia.Sync.Spin.held at; grab at
+let unlock (at : u64) : unit = assume Pia.Sync.Spin.held at; free at
+
+let those_waiting (at : u64) : line = let l : [line] = unsafe view (at +| 8) 1 in l.[0]
+let keep_waiting (at : u64) (x : line) : unit = let l : mutable [line] = unsafe view (at +| 8) 1 in l.[0] <- x
+
+(* Puts a door at the end of the line. *)
+let join_line (at : u64) (door : u64) : unit
+  requires Pia.Task.Queue.held door
+= let l : mutable line = those_waiting at in
+  stand l door;
+  keep_waiting at l
+
+let fresh (count : u64) (full : u64) : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
+= match Pia.Mem.Cache.take<cell> with
+  | Err e -> Err e
+  | Ok { slot; i; _ } ->
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    put at 0 0;
+    keep_waiting at no_line;
+    put at 3 count;
+    put at 4 full;
+    Ok (at, i)
+
+let finish (at : u64) (block : Pia.Mem.Pool.number) : unit
+= let slot : mutable [cell] = unsafe view at 1 in
+  Pia.Mem.Cache.give<cell> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+
+let make_event () : result event Pia.Mem.Alloc.oom
+= match fresh 0 0 with
+  | Err e -> Err e
+  | Ok (at, block) -> Ok { at = at; block = block }
+
+let set (k : borrowed hand) (e : borrowed event) : unit
+= lock e.at;
+  put e.at 3 1;
+  let all = those_waiting e.at in
+  keep_waiting e.at no_line;
+  unlock e.at;
+  open_doors k all
+
+let clear (e : borrowed event) : unit = lock e.at; put e.at 3 0; unlock e.at
+
+let is_set (e : borrowed event) : bool
+= lock e.at;
+  let yes = word e.at 3 <> 0 in
+  unlock e.at;
+  yes
+
+let until (k : borrowed inout mutable hand) (e : borrowed event) : unit
+= let place : mutable [u64; 2] = zeros in
+  lock e.at;
+  if word e.at 3 <> 0 then (unlock e.at; spend k)
+  else
+    (let door = door_at place in
+     join_line e.at door;
+     unlock e.at;
+     wait_at k door)
+
+let close (e : moved event) : unit = let { at; block } = e in finish at block
+
+let make_semaphore (n : u64{1..}) : result semaphore Pia.Mem.Alloc.oom
+= match fresh n n with
+  | Err e -> Err e
+  | Ok (at, block) -> Ok { at = at; block = block }
+
+let acquire (k : borrowed inout mutable hand) (s : borrowed semaphore) : borrowed(s) permit
+= let place : mutable [u64; 2] = zeros in
+  lock s.at;
+  let some = word s.at 3 in
+  (if some > 0 then (put s.at 3 (some - 1); unlock s.at; spend k)
+   else
+     (let door = door_at place in
+      join_line s.at door;
+      unlock s.at;
+      wait_at k door));
+  { home = s }
+
+let release (k : borrowed inout mutable hand) (p : moved permit) : unit
+= let at = p.home.at in
+  let { home = _ } = p in
+  lock at;
+  let l : mutable line = those_waiting at in
+  let door = call l in
+  keep_waiting at l;
+  (if door = 0 then put at 3 (word at 3 +| 1));
+  unlock at;
+  if door <> 0 then open_door k door else spend k
+
+let close (s : moved semaphore) : unit = let { at; block } = s in finish at block
+
+let make_barrier (n : u64{1..}) : result barrier Pia.Mem.Alloc.oom
+= match fresh 0 n with
+  | Err e -> Err e
+  | Ok (at, block) -> Ok { at = at; block = block }
+
+let arrive (k : borrowed inout mutable hand) (b : borrowed barrier) : bool
+= let place : mutable [u64; 2] = zeros in
+  lock b.at;
+  let here = word b.at 3 +| 1 in
+  let last = here >= word b.at 4 in
+  (if last then
+     (let all = those_waiting b.at in
+      put b.at 3 0;
+      keep_waiting b.at no_line;
+      unlock b.at;
+      open_doors k all;
+      spend k)
+   else
+     (let door = door_at place in
+      put b.at 3 here;
+      join_line b.at door;
+      unlock b.at;
+      wait_at k door));
+  last
+
+let close (b : moved barrier) : unit = let { at; block } = b in finish at block

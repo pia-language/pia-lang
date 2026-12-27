@@ -1,0 +1,167 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Chan.pia",
+    "Io.pia",
+    "Line.pia",
+    "Lock.pia",
+    "Net.pia",
+    "Offload.pia",
+    "Promise.pia",
+    "Scope.pia",
+    "Signal.pia",
+])
+
+# Pia.Task.Crew.Line (#986, ADR 0119): tasks that wait for the same thing.
+pia_library(
+    name = "line",
+    src = "Line.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Task:queue"],
+)
+
+# Pia.Task.Crew.Lock (#986, ADR 0119): locks between tasks of a crew.
+# tests/std:task_crew_locks_run_test runs it and the channels.
+pia_library(
+    name = "lock",
+    src = "Lock.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":line",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sync:spin",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Chan (#986, ADR 0119): channels between tasks of a crew.
+pia_library(
+    name = "chan",
+    src = "Chan.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":line",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sync:spin",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Net (#986, ADR 0119): what a crew's workers ask the system for,
+# which Pia.Task.Crew and Pia.Task.Crew.Io are built on.
+pia_library(
+    name = "net",
+    src = "Net.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":line",
+        "//lib/Pia/Io:timers",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sync:spin",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:poll",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Io (#986, ADR 0119): sockets and time for tasks of a crew.
+# tests/std:task_crew_io_run_test runs it.
+pia_library(
+    name = "io",
+    src = "Io.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":line",
+        ":net",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Scope (#986, ADR 0119): any number of tasks of a crew, or some at
+# a time. tests/std:task_crew_signals_run_test runs it and the two below.
+pia_library(
+    name = "scope",
+    src = "Scope.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":line",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sync:spin",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Signal (#986, ADR 0119): events, semaphores and barriers.
+pia_library(
+    name = "signal",
+    src = "Signal.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":line",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sync:spin",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Offload (#986, ADR 0119): threads for what would block a crew's
+# tasks. tests/std:task_crew_offload_run_test runs it.
+pia_library(
+    name = "offload",
+    src = "Offload.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":io",
+        ":signal",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sync:spin",
+        "//lib/Pia/Sys:helper",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Sys:thread",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Promise (#986, ADR 0119): a value that one task gives others.
+pia_library(
+    name = "promise",
+    src = "Promise.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":line",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sync:spin",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)

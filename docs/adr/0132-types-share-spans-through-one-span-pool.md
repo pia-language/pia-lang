@@ -143,28 +143,6 @@ Amendment (2026-12-27). `bench/heaps` on 4 cores of an Intel Xeon at 2.1 GHz, Li
 - **Many objects at once** cost twice what they do elsewhere: a take and a give run 510 instructions together against glibc's 280, most of them in the tiers' books (#1300).
 - **Scattered survivors** pin every run to their type, as section 3 says, so the second type needs memory of its own.
 
-### 9. Module state that several threads use
-
-Amendment (2026-12-27). The span pool's lock and a heap's inbox (section 7) are state of a module that many threads use, and until now a module's state belonged to one task at a time. Two kinds are added to the language, so that the pool and the inboxes are ordinary Pia and any program can write the same.
-
-- **`@locked`.** `let runs.pool : mutable pool @locked invariant ... = <constant>` has a lock of its own. A function that names the state is put behind a wrapper of its name that takes the lock, and the invariant is what the lock protects: assumed when it is taken, proved when it is given back. Callers take no hidden parameter and learn nothing of the state, so a caller's proof does not grow with it, and a contract that names it is refused.
-- **Why whole functions, not a block.** A function is what the verifier already proves with a state's invariant on entry and on return, so the lock adds no rule to the logic, and the lock's extent is visible in the source. A narrow critical section is a small function.
-- **No deadlock and no long wait.** Each lock is taken in the order the module writes its states, and piac follows every call made with a lock held. It refuses one that takes a held lock again, two orders of the same two locks, a `spread`, a `@blocking` or waiting function, and code it cannot see, which is a function reference, a box or a function given to another module. An imported module's locks come after the importer's, because imports have no cycles.
-- **State made of atomic cells.** `let box.inbox (t : type) : [atomic u64; 16384] = zeros` is one table per instance. No function takes it as a parameter, and the verifier knows only its length, as ADR 0052 has it for any cell. A bound on a cell goes in its type.
-- **What was left out.** A generic type's static cannot be `@locked` yet, and piac says so. The heaps do not need one: a type's heap is per thread, and what types share is not generic.
-- **Trusted code.** The lock's routines, a swap, a wait and a store, are in the compiler (`defineStateLock`), as the ones that number threads are. `tests/codegen/shared_state_run_test.c` runs them on eight threads.
-
-### 9. Module state that several threads use
-
-Amendment (2026-12-27). The span pool's lock and a heap's inbox (section 7) are state of a module that many threads use, and until now a module's state belonged to one task at a time. Two kinds are added to the language, so that the pool and the inboxes are ordinary Pia and any program can write the same.
-
-- **`@locked`.** `let runs.pool : mutable pool @locked invariant ... = <constant>` has a lock of its own. A function that names the state is put behind a wrapper of its name that takes the lock, and the invariant is what the lock protects: assumed when it is taken, proved when it is given back. Callers take no hidden parameter and learn nothing of the state, so a caller's proof does not grow with it, and a contract that names it is refused.
-- **Why whole functions, not a block.** A function is what the verifier already proves with a state's invariant on entry and on return, so the lock adds no rule to the logic, and the lock's extent is visible in the source. A narrow critical section is a small function.
-- **No deadlock and no long wait.** Each lock is taken in the order the module writes its states, and piac follows every call made with a lock held. It refuses one that takes a held lock again, two orders of the same two locks, a `spread`, a `@blocking` or waiting function, and code it cannot see, which is a function reference, a box or a function given to another module. An imported module's locks come after the importer's, because imports have no cycles.
-- **State made of atomic cells.** `let box.inbox (t : type) : [atomic u64; 16384] = zeros` is one table per instance. No function takes it as a parameter, and the verifier knows only its length, as ADR 0052 has it for any cell. A bound on a cell goes in its type.
-- **What was left out.** A generic type's static cannot be `@locked` yet, and piac says so. The heaps do not need one: a type's heap is per thread, and what types share is not generic.
-- **Trusted code.** The lock's routines, a swap, a wait and a store, are in the compiler (`defineStateLock`), as the ones that number threads are. `tests/codegen/shared_state_run_test.c` runs them on eight threads.
-
 ## Steps
 
 1. **Tiers that grow** (#1375): a tier maps another chunk when its spans run out, before the pool exists, so a type's default heap is no longer capped at 2 MiB of small blocks. Test: a run that holds a million boxes of a 64-byte type.

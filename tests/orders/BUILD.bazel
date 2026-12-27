@@ -121,13 +121,17 @@ pia_anyorder_test(
         target_compatible_with = PIA_TARGETS,
         deps = [
             "//lib/Pia/Sys:thread",
+            "//lib/Pia/Task:finish",
             "//lib/Pia/Task:idle",
+            "//lib/Pia/Task:inbox",
             "//lib/Pia/Task:queue",
             "//lib/Pia/Task:shared",
         ],
     )
     for name in [
+        "finish",
         "idle",
+        "inbox",
         "shared",
     ]
 ]

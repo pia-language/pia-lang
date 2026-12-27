@@ -1,0 +1,41 @@
+(* Tasks that get a signal while they run (#986, ADR 0119, section 6).
+   ../task_signals_run_test.c sends it, and looks where its handler runs. *)
+module SignalsRun : Run
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews as Crew
+import Pia.Task.Fibre.Fibres as Fibre
+
+interface Run @abi(c) = sig
+  let crew_poked : (n : u32) -> u32
+  let fibres_poked : (n : u32) -> u32
+end
+
+(* Has the thread that calls it handle a signal: 1 if that went as it should. *)
+let poke () : u32 @threadsafe @stack(2048)
+  ensures true
+= extern "poke"
+
+let halves (k : borrowed inout mutable Crew.hand) (n : u32) : u32
+= match Crew.spawn k (let [n] (k : borrowed inout mutable Crew.hand) : u32 =>
+    (let s : mutable u32 = 0 in
+     for i in 0 .. n do s <- s +| poke; Crew.rest k done;
+     s)) with
+  | Err _ -> 0
+  | Ok h ->
+    let s : mutable u32 = 0 in
+    for i in 0 .. n do s <- s +| poke; Crew.rest k done;
+    s +| Crew.join k h
+
+let crew_poked (n : u32) : u32
+= match Crew.run 3 (let [n] (k : borrowed inout mutable Crew.hand) : u32 => halves k n) with
+  | Ok s -> s
+  | Err _ -> 0
+
+let fibres_poked (n : u32) : u32
+= match Fibre.run (let [n] (k : borrowed inout mutable Fibre.fibre) : u32 =>
+    (let s : mutable u32 = 0 in
+     for i in 0 .. n do s <- s +| poke; Fibre.rest k done;
+     s)) with
+  | Ok s -> s
+  | Err _ -> 0

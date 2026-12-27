@@ -385,9 +385,8 @@ private:
 
   llvm::Value *where(const llvm::Instruction &i) {
     const llvm::DebugLoc &at = i.getDebugLoc();
-    if (!at)
-      return n(0);
-    return place(cat(at->getFilename().str(), ":", at.getLine()));
+    return place(at ? cat(at->getFilename().str(), ":", at.getLine())
+                    : cat("in '", i.getFunction()->getName().str(), "'"));
   }
 
   llvm::Value *place(const std::string &name) {
@@ -1030,6 +1029,11 @@ Verdict check(Main run, Program &p, const std::string &name, uint64_t maxRuns) {
                     "thread writes later: make it acquire, or write ",
                     "@ordered (atomic_load relaxed c)");
     }
+  } else if (r.split) {
+    out.why = cat("two atomic accesses share a part of a place, of which the "
+                  "memory model says nothing\n  ",
+                  p.places[size_t(r.split->first)], "\n  ",
+                  p.places[size_t(r.split->second)]);
   } else if (!r.complete) {
     out.why = cat("it has more than ", maxRuns, " orders");
   }

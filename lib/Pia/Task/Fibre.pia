@@ -13,23 +13,24 @@
 module Pia.Task.Fibre @trusted : Fibres
 
 import Pia.Mem.Alloc.Allocators
-import Pia.Coro.Coroutines { coro, yielder, make, make_deep, seated, seat_of, own_seat, turn, give_way, ended }
+import Pia.Coro.Coroutines { coro, yielder, make, make_deep, seated, seat_of, own_seat, turn, give_way, ended, bury }
+import Pia.Coro.Memory.Memory { guarded, unmap, signal_bytes, take_signals, give_back_signals }
 import Pia.Task.Queue.Queues { node, held, install, over, park, settle }
 import Pia.Task.Tasks { Task, task, pause, reap }
 
 interface Fibres = sig
   (** What lets a green thread stop, wherever its body passes it. *)
-  let fibre = type { at : u64 } @linear @sealed
+  let fibre = type { at : u64 } @linear @sealed @waits
   (** A green thread's body: a function object whose `apply` takes the fibre. *)
   let meta Body : concept
   (** A body whose stack bound is over its arguments: `room g` is the bytes that `apply g` needs. *)
   let meta Deep : concept
   (** A green thread that was spawned, which whoever holds it joins. Until then what its body borrows stays lent. *)
   let thread = let (r : type) => type { it : coro u8 u8 r } @linear @sealed @concurrent
-  (** Starts a task that runs `apply g` on a stack as deep as that code goes. It takes its turn after those that wait for theirs. *)
-  let spawn : (r : type) -> (f : type where Body f r) -> (g : moved f) -> borrowed(g) result (thread r) Pia.Mem.Alloc.oom
+  (** Starts a task that runs `apply g` on a stack as deep as that code goes. It takes its turn after those that wait for theirs. With no memory for a stack, gives the body back. *)
+  let spawn : (r : type) -> (f : type where Body f r) -> (g : moved f) -> borrowed(g) result (thread r) f
   (** `spawn` for a body whose bound is over its arguments. *)
-  let spawn_deep : (r : type) -> (f : type where Deep f r) -> (g : moved f) -> borrowed(g) result (thread r) Pia.Mem.Alloc.oom
+  let spawn_deep : (r : type) -> (f : type where Deep f r) -> (g : moved f) -> borrowed(g) result (thread r) f
   (** Lets the others run, and goes on when its turn comes again, or after `Pia.Task.Queue.sleep` when it is woken. *)
   let rest : (k : borrowed inout mutable fibre) -> unit @reenters
     costs stack <= 2048
@@ -45,12 +46,16 @@ interface Fibres = sig
   (** `join` for a function that waits: `wait (joined h)`. *)
   let joined : (r : type) -> (h : moved thread r) -> r @suspends
   (** Runs `apply g` as a green thread, with every task it spawns, on this OS thread, and is what it returned. *)
-  let run : (r : type) -> (f : type where Body f r) -> (g : moved f) -> result r Pia.Mem.Alloc.oom
+  let run : (r : type) -> (f : type where Body f r) -> (g : moved f) -> result r f
   (** What the queue runs a green thread by. *)
   let go : (at : u64) -> bool @reenters
     requires held at
   let enlist : (r : type) -> (c : borrowed coro u8 u8 r) -> unit
+  let lone = let (f : type) => type { g : f }
+  let drop : (f : type) -> (b : moved lone f) -> unit
+  let apply : (r : type) -> (f : type where Body f r) -> (b : moved lone f) -> (k : borrowed inout mutable yielder u8 u8) -> (x : moved u8) -> r
   let deep = let (f : type) => type { g : f }
+  let drop : (f : type) -> (b : moved deep f) -> unit
   let room : (r : type) -> (f : type where Deep f r) -> (b : borrowed deep f) -> usize
     ensures result = 1024 +| room b.g
   let apply : (r : type) -> (f : type where Deep f r) -> (b : moved deep f) -> (k : borrowed inout mutable yielder u8 u8) -> (x : moved u8) -> r @frame(512)
@@ -58,7 +63,7 @@ interface Fibres = sig
   let start : (r : type) -> (f : type where Body f r) -> (g : moved f) -> (at : u64) -> r
 end
 
-let fibre = type { at : u64 } @linear @sealed
+let fibre = type { at : u64 } @linear @sealed @waits
 
 let meta Body (f : type) (r : type) : concept = sig
   let apply : (g : moved f) -> (k : borrowed inout mutable fibre) -> r
@@ -86,15 +91,23 @@ let enlist (r : type) (c : borrowed coro u8 u8 r) : unit
   assume held at;
   install at { go = go; next = 0; waiter = 0; state = 0 }
 
-let spawn (r : type) (f : type where Body f r) (g : moved f) : borrowed(g) result (thread r) Pia.Mem.Alloc.oom
-= let code = let [moved g] (k : borrowed inout mutable yielder u8 u8) (x : moved u8) : r => start g (own_seat k) in
-  match make code with
-  | Err e -> Err e
+(* A body, as `Pia.Coro` takes one, and which always runs. *)
+let lone = let (f : type) => type { g : f }
+let drop (f : type) (b : moved lone f) : unit = assume false; let { g } = b in bury g
+
+let apply (r : type) (f : type where Body f r) (b : moved lone f) (k : borrowed inout mutable yielder u8 u8) (x : moved u8) : r
+= let { g } = b in start g (own_seat k)
+
+let spawn (r : type) (f : type where Body f r) (g : moved f) : borrowed(g) result (thread r) f
+= let code : lone f = { g = g } in
+  match make<u8, u8, r, lone f> code with
+  | Err back -> (let { g = again } = back in Err again)
   | Ok c -> enlist c; Ok { it = c }
 
 (* A body whose bound is over its arguments, as `Pia.Coro` takes one: what
    `start` adds to the stack is in the room beside the body's own. *)
 let deep = let (f : type) => type { g : f }
+let drop (f : type) (b : moved deep f) : unit = assume false; let { g } = b in bury g
 
 let room (r : type) (f : type where Deep f r) (b : borrowed deep f) : usize
 = 1024 +| room b.g
@@ -107,10 +120,10 @@ let apply (r : type) (f : type where Deep f r) (b : moved deep f) (k : borrowed 
   match s with | { _ } -> ();
   v
 
-let spawn_deep (r : type) (f : type where Deep f r) (g : moved f) : borrowed(g) result (thread r) Pia.Mem.Alloc.oom
+let spawn_deep (r : type) (f : type where Deep f r) (g : moved f) : borrowed(g) result (thread r) f
 = let b : deep f = { g = g } in
   match make_deep<u8, u8, r, deep f> b with
-  | Err e -> Err e
+  | Err back -> (let { g = again } = back in Err again)
   | Ok c -> enlist c; Ok { it = c }
 
 let rest (k : borrowed inout mutable fibre) : unit
@@ -144,12 +157,18 @@ let joined (r : type) (h : moved thread r) : r @suspends
   if over at = false then (park at; wait pause);
   let { it } = h in ended it
 
-let run (r : type) (f : type where Body f r) (g : moved f) : result r Pia.Mem.Alloc.oom
-= match spawn g with
-  | Err e -> Err e
-  | Ok h ->
-    let at = seat_of h.it in
-    assume held at;
-    park at;
-    settle;
-    let { it } = h in Ok (ended it)
+let run (r : type) (f : type where Body f r) (g : moved f) : result r f
+= let own = guarded signal_bytes in
+  if own < 16384 then Err g
+  else
+    (match spawn g with
+     | Err back -> (unmap own signal_bytes; Err back)
+     | Ok h ->
+       let at = seat_of h.it in
+       assume held at;
+       park at;
+       let mine = take_signals own in
+       settle;
+       (if mine then give_back_signals own);
+       unmap own signal_bytes;
+       let { it } = h in Ok (ended it))

@@ -1,0 +1,26 @@
+(* A lambda that takes over what it captures runs once (#1866).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let ticket = type { n : u8 } @linear
+let tear (t : moved ticket) : u8 = let { n } = t in n
+
+let twice (t : moved ticket) : u8
+= let once = let [moved t] (x : u8) : u8 => tear t +| x in
+  let a = once 1 in
+  (* CHECK: lambda_once_errors.pia:[[@LINE+2]]:8: error: 'once' was moved
+  *)
+  a +| once 2
+
+let never (t : moved ticket) : u8
+= (* CHECK: lambda_once_errors.pia:[[@LINE+2]]:3: error: 'once' has the @linear type
+  *)
+  let once = let [moved t] (x : u8) : u8 => tear t +| x in
+  0
+
+let writes (t : moved ticket) : u8
+= let n : mutable u8 = 0 in
+  (* CHECK: lambda_once_errors.pia:[[@LINE+2]]:14: error: this lambda takes over 't', so it runs once, and one that runs once cannot write what it captures yet
+  *)
+  let once = let [moved t, inout n] (x : u8) : unit => n <- tear t +| x in
+  once 1;
+  n

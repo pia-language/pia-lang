@@ -22,6 +22,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Signal.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Helper.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Offload.pia
 // RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 // CHECK: :[[#]]:15: error: {{.*}} does not meet Sendable

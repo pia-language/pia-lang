@@ -9,7 +9,9 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "Bell.pia",
     "Fs.pia",
+    "Helper.pia",
     "Net.pia",
     "Pages.pia",
     "Parts.pia",
@@ -123,5 +125,24 @@ pia_library(
     deps = [
         ":fs",
         ":posix",
+    ],
+)
+
+# Pia.Sys.Helper (#79, #986): threads that do for tasks what would block.
+# Pia.Io.Offload and Pia.Task.Crew.Offload are over it, and tests/std has a run
+# test of each.
+pia_library(
+    name = "helper",
+    src = "Helper.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":net",
+        ":thread",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:queue",
     ],
 )

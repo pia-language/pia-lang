@@ -16,6 +16,10 @@ interface Bells = sig
   let ring : (b : borrowed bell) -> unit
   (** Sleeps until the bell was rung as often as it was heard. *)
   let hear : (b : borrowed bell) -> unit
+  (** The descriptor that is ready to read once the bell was rung, for a thread that waits for others beside it. *)
+  let ear : (b : borrowed bell) -> i32
+  (** Hears every ring so far, 64 at most. Call it once the system says that `ear b` is ready, or it sleeps until a ring. *)
+  let heard : (b : borrowed bell) -> unit
 end
 
 let bell = type { ears : i32; rope : i32 } @linear @sealed
@@ -58,8 +62,10 @@ let close_bell (b : moved bell) : unit
   let _ = Pia.Sys.Posix.close rope in
   ()
 
-(* A signal may end either call before it did anything. *)
-let ring (b : borrowed bell) : unit
+(* A signal may end either call before it did anything. A pipe has room for
+   thousands of rings that nobody has heard yet, and there is one for each
+   sleep, so `ring` does not wait. *)
+let ring (b : borrowed bell) : unit @allow(blocking)
 = let one : [u8; 1] = [1] in
   let left : mutable u64 = max u64 in
   while left > 0
@@ -76,3 +82,10 @@ let hear (b : borrowed bell) : unit
   do
     left <- if Pia.Sys.Posix.read b.ears one 1 < 0 && Pia.Sys.Posix.errno = Pia.Sys.Posix.eintr then left - 1 else 0
   done
+
+let ear (b : borrowed bell) : i32 = b.ears
+
+let heard (b : borrowed bell) : unit
+= let some : mutable [u8; 64] = zeros in
+  let _ = Pia.Sys.Posix.read b.ears some 64 in
+  ()

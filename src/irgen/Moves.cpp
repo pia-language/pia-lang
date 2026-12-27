@@ -375,6 +375,10 @@ void Gen::collectLinear(const Node &program) {
             linearGenerics_.insert(item->text);
           if (a->text == "concurrent")
             concurrentGenerics_.insert(item->text);
+          if (a->text == "migrates")
+            diags_.error(a->loc, "@migrates is for a type with no parameters");
+          if (a->text == "waits")
+            diags_.error(a->loc, "@waits is for a type with no parameters");
         }
       continue;
     }
@@ -391,6 +395,15 @@ void Gen::collectLinear(const Node &program) {
       if (a->text == "concurrent")
         if (Type t = types_.named(item->text))
           concurrent_.insert(t.getAsOpaquePointer());
+    for (const syntax::NodePtr &a : tv.kids[1]->kids)
+      if (a->text == "migrates")
+        if (Type t = types_.named(item->text))
+          migrates_.insert(t.getAsOpaquePointer());
+    // One that lets a task come back on another thread lets it wait.
+    for (const syntax::NodePtr &a : tv.kids[1]->kids)
+      if (a->text == "waits" || a->text == "migrates")
+        if (Type t = types_.named(item->text))
+          waits_.insert(t.getAsOpaquePointer());
   }
 }
 
@@ -595,6 +608,120 @@ void Gen::checkShared(const Node &program) {
   });
 }
 
+// Whether a `t` is, or holds, a value of one of the types in `marked`.
+bool Gen::holdsOne(const std::set<const void *> &marked, Type t,
+                   unsigned depth) {
+  if (marked.empty() || !t || depth > 8)
+    return false;
+  if (Type e = elementType(t))
+    return holdsOne(marked, e, depth + 1);
+  if (marked.count(t.getAsOpaquePointer()))
+    return true;
+  if (auto rt = mlir::dyn_cast<RecordType>(t))
+    return llvm::any_of(rt.getFieldTypes(),
+                        [&](Type f) { return holdsOne(marked, f, depth + 1); });
+  if (auto rec = mlir::dyn_cast<RecType>(t))
+    return llvm::any_of(types_.ctorsOf(rec), [&](const sema::Ctor *c) {
+      return c->payload && holdsOne(marked, c->payload, depth + 1);
+    });
+  return false;
+}
+
+// A call lent a value of a type marked `@migrates` to write may come back on
+// another thread (#986).
+bool Gen::migrates(Type t) { return holdsOne(migrates_, t); }
+
+// Who is lent a value of a type marked `@waits` runs as a task that shares its
+// thread with others.
+bool Gen::sharesThread(mlir::func::FuncOp f) {
+  return f->hasAttr("pia.suspends") ||
+         llvm::any_of(f.getArgumentTypes(),
+                      [&](Type t) { return holdsOne(waits_, t); });
+}
+
+// What a function uses after a call that may come back on another thread goes
+// to that thread, so it must be `Sendable`. The check is local: a caller that
+// uses more after its own call lent the same value, so it is asked there.
+void Gen::checkMigrates(const Node &within, mlir::func::FuncOp f) {
+  if (migrates_.empty())
+    return;
+  // Whether `op` gives the call a value of such a type to write.
+  auto mayMove = [&](mlir::Operation *op) {
+    if (op->hasAttr("pia.in_contract"))
+      return false;
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+    if (!call)
+      return mlir::isa<mlir::func::CallIndirectOp, BoxCallOp>(op) &&
+             llvm::any_of(op->getOperandTypes(),
+                          [&](Type t) { return migrates(t); });
+    // By its signature, since a generic is checked before the functions that it
+    // calls are made.
+    auto sig = sigs_.find(call.getCallee().str());
+    const std::vector<size_t> back =
+        sig == sigs_.end() ? std::vector<size_t>() : threaded(sig->second);
+    for (auto [i, v] : llvm::enumerate(call.getOperands()))
+      if (migrates(v.getType()) &&
+          (sig == sigs_.end() || llvm::is_contained(back, i) ||
+           elementType(v.getType())))
+        return true;
+    return false;
+  };
+  // Why `v` cannot go along. A state is no value of the task's, since each
+  // use finds its thread's own.
+  auto stays = [&](Value v) -> std::optional<std::string> {
+    auto arg = mlir::dyn_cast<mlir::BlockArgument>(v);
+    if (arg && arg.getOwner() == &f.getBody().front() &&
+        f.getArgAttr(arg.getArgNumber(), "pia.static"))
+      return std::nullopt;
+    return migrates(v.getType()) ? std::nullopt
+                                 : whyStays(v.getType(), &Crossing::sendable);
+  };
+  // Why something that `user` or an op in it reads stays, of what `before`
+  // says was there before the call.
+  auto reads = [&](mlir::Operation *user,
+                   llvm::function_ref<bool(Value)> before)
+      -> std::optional<std::string> {
+    std::optional<std::string> why;
+    user->walk([&](mlir::Operation *op) {
+      if (!op->hasAttr("pia.in_contract") &&
+          !mlir::isa<contract::InvariantOp>(op))
+        for (Value v : op->getOperands())
+          if (before(v) && (why = stays(v)))
+            return mlir::WalkResult::interrupt();
+      return mlir::WalkResult::advance();
+    });
+    return why;
+  };
+  f.walk([&](mlir::Operation *call) {
+    if (!mayMove(call))
+      return;
+    std::optional<std::string> why;
+    // The call, and then each op around it.
+    for (mlir::Operation *at = call; at != f && !why; at = at->getParentOp()) {
+      // A later turn of a loop reads again what is from outside it.
+      if (mlir::isa<mlir::LoopLikeOpInterface>(at))
+        why = reads(at, [&](Value v) {
+          return !at->isAncestor(v.getParentRegion()->getParentOp());
+        });
+      auto before = [&](Value v) {
+        if (!v.getParentRegion()->isAncestor(at->getParentRegion()))
+          return false;
+        mlir::Operation *def = v.getDefiningOp();
+        return !def || def->getBlock() != at->getBlock() ||
+               def->isBeforeInBlock(at);
+      };
+      for (mlir::Operation *next = at->getNextNode(); next && !why;
+           next = next->getNextNode())
+        why = reads(next, before);
+    }
+    if (why)
+      failAt(within, call->getLoc(),
+             cat("this call may come back on another thread, and what it finds "
+                 "there again must be Sendable: ",
+                 *why));
+  });
+}
+
 // How `rt` is sealed, if this module may not build or change one.
 const Gen::Sealed *Gen::sealedElsewhere(RecordType rt) {
   if (sealed_.empty())
@@ -751,6 +878,9 @@ bool Gen::isLinear(Type t) {
       if (linearGenerics_.count(name.substr(0, lt).str()))
         return true;
   }
+  // One with a `drop` need not be consumed: that takes the fields over.
+  if (hasDrop(t))
+    return false;
   // A field that holds a loan (ADR 0105) is its lender's to consume.
   if (auto rt = mlir::dyn_cast<RecordType>(t))
     for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))

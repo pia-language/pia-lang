@@ -1,0 +1,76 @@
+(* What may keep its thread waiting may not run where a green thread does
+   either: a function that is lent what lets one stop, a `fibre`, a `hand` or a
+   `local`, shares its thread with others, as the `@waits` on the type says
+   (#986). `Pia.Task.Crew.Offload` and `@allow(blocking)` are the ways out.
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Memory.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Switch.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Step.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Deque.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Shared.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Finish.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Idle.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Inbox.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Turns.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Bell.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sync/Spin.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Io/Timers.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Poll.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Crew/Line.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Crew/Net.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Crew.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Fibre.pia
+// RUN: not piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s 2>&1 | FileCheck %s
+// CHECK: :[[#]]:3: error: a function that waits cannot call 'settle_disk': it is @blocking, so it may keep every task on this thread from going on; mark the function that waits @allow(blocking) to accept that
+// CHECK: :[[#]]:3: error: a function that waits cannot call 'settle_disk', through 'settle': it is @blocking
+// CHECK: :[[#]]:3: error: a function that waits cannot call 'Pia.Sys.Posix.fsync': it is @blocking
+// CHECK: :[[#]]:79: error: a function that waits cannot call 'settle_disk', through 'settle': it is @blocking
+// CHECK-NOT: error:
+*)
+import Pia.Sys.Posix.Posix
+import Pia.Task.Crew.Crews { hand, local, spawn_local, join }
+import Pia.Task.Fibre.Fibres { fibre }
+
+let settle_disk (fd : i32) : i32 @threadsafe @blocking
+  ensures true
+= extern "fsync"
+
+let settle (fd : i32) : bool = settle_disk fd = 0
+
+let direct (k : borrowed inout mutable hand) (fd : i32) : i32
+= Pia.Task.Crew.rest k;
+  settle_disk fd
+
+let through (k : borrowed inout mutable fibre) (fd : i32) : bool
+= Pia.Task.Fibre.rest k;
+  settle fd
+
+(* Lent only to be read, it still says where the function runs. *)
+let elsewhere (k : borrowed local) (fd : i32) : i32
+= let twice = fd in
+  Pia.Sys.Posix.fsync twice
+
+let body (k : borrowed inout mutable hand) (fd : i32) : bool
+= match spawn_local k (let [fd] (at : borrowed inout mutable local) : bool => settle fd) with
+  | Err _ -> false
+  | Ok h -> join k h
+
+(* One that accepts it is accepted, and so is its caller. *)
+let accepts (k : borrowed inout mutable hand) (fd : i32) : bool @allow(blocking)
+= settle fd
+
+let caller (k : borrowed inout mutable hand) (fd : i32) : bool = accepts k fd

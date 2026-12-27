@@ -1188,6 +1188,40 @@ struct SliceLowering : mlir::OpConversionPattern<SliceOp> {
   }
 };
 
+// Where storage for a value made at `l` is, once it is moved to the start of
+// `f`, so that a function allocates once however often a loop makes it: at
+// the function's own line, so that a debugger's breakpoint on the value's
+// line stops where the value is made. It keeps the local's name, and where
+// that was declared.
+Location atStart(Location l, mlir::func::FuncOp f) {
+  if (transforms::waitedAt(l))
+    return l;
+  if (auto named = mlir::dyn_cast<mlir::NameLoc>(l))
+    return mlir::NameLoc::get(named.getName(), atStart(named.getChildLoc(), f));
+  if (auto local = mlir::dyn_cast<mlir::FusedLoc>(l))
+    if (auto meta =
+            mlir::dyn_cast_or_null<mlir::DictionaryAttr>(local.getMetadata())) {
+      mlir::NamedAttrList with(meta);
+      with.set("declared", mlir::LocationAttr(l));
+      return mlir::FusedLoc::get(l.getContext(), {f.getLoc()},
+                                 with.getDictionary(l.getContext()));
+    }
+  return f.getLoc();
+}
+
+// Storage of `type` for a value made by `op`, at the start of its function: one
+// made in a branch or a loop would give the function a frame whose size is
+// known only when it runs, which no stack bound can be checked against.
+Value storageAtStart(mlir::Operation *op, mlir::MemRefType type,
+                     mlir::ConversionPatternRewriter &rw) {
+  auto fn = op->getParentOfType<mlir::func::FuncOp>();
+  if (!fn)
+    return make<mlir::memref::AllocaOp>(rw, op->getLoc(), type);
+  mlir::OpBuilder::InsertionGuard guard(rw);
+  rw.setInsertionPointToStart(&fn.getBody().front());
+  return make<mlir::memref::AllocaOp>(rw, atStart(op->getLoc(), fn), type);
+}
+
 // An empty slice, the unused payload of a variant: zero elements of no
 // storage in particular.
 struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
@@ -1199,7 +1233,7 @@ struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
         getTypeConverter()->convertType(op.getType()));
     if (!type) return mlir::failure();
     auto none = mlir::MemRefType::get({0}, type.getElementType());
-    Value storage = make<mlir::memref::AllocaOp>(rw, op.getLoc(), none);
+    Value storage = storageAtStart(op, none, rw);
     rw.replaceOpWithNewOp<mlir::memref::CastOp>(op, type, storage);
     return mlir::success();
   }
@@ -1232,7 +1266,7 @@ struct ErasedLowering : mlir::OpConversionPattern<ErasedOp> {
     // frame, at the type the carrier needs, stands in for it.
     if (auto m = mlir::dyn_cast<mlir::MemRefType>(t)) {
       auto one = mlir::MemRefType::get({1}, m.getElementType());
-      Value cell = make<mlir::memref::AllocaOp>(rw, op.getLoc(), one);
+      Value cell = storageAtStart(op, one, rw);
       llvm::SmallVector<mlir::OpFoldResult> sizes, strides;
       // A dynamic size must be a value: a constant attribute would give
       // the cast a static shape that its dynamic result type disagrees
@@ -1325,27 +1359,6 @@ struct CopyLowering : mlir::OpConversionPattern<CopyOp> {
     return mlir::success();
   }
 };
-
-// Where storage for a value made at `l` is, once it is moved to the start of
-// `f`, so that a function allocates once however often a loop makes it: at
-// the function's own line, so that a debugger's breakpoint on the value's
-// line stops where the value is made. It keeps the local's name, and where
-// that was declared.
-Location atStart(Location l, mlir::func::FuncOp f) {
-  if (transforms::waitedAt(l))
-    return l;
-  if (auto named = mlir::dyn_cast<mlir::NameLoc>(l))
-    return mlir::NameLoc::get(named.getName(), atStart(named.getChildLoc(), f));
-  if (auto local = mlir::dyn_cast<mlir::FusedLoc>(l))
-    if (auto meta =
-            mlir::dyn_cast_or_null<mlir::DictionaryAttr>(local.getMetadata())) {
-      mlir::NamedAttrList with(meta);
-      with.set("declared", mlir::LocationAttr(l));
-      return mlir::FusedLoc::get(l.getContext(), {f.getLoc()},
-                                 with.getDictionary(l.getContext()));
-    }
-  return f.getLoc();
-}
 
 struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -1458,7 +1471,7 @@ struct EmbedLowering : mlir::OpConversionPattern<EmbedOp> {
     int64_t len = op.getLength();
     if (len == 0) {
       auto none = mlir::MemRefType::get({0}, sliceType.getElementType());
-      Value storage = make<mlir::memref::AllocaOp>(rw, loc, none);
+      Value storage = storageAtStart(op, none, rw);
       rw.replaceOpWithNewOp<mlir::memref::CastOp>(op, sliceType, storage);
       return mlir::success();
     }
@@ -2662,11 +2675,11 @@ struct AbortLowering : mlir::OpConversionPattern<AbortOp> {
       // inline array of ones nobody reads.
       if (auto m = mlir::dyn_cast_or_null<mlir::MemRefType>(c)) {
         if (m.hasStaticShape() && m.getLayout().isIdentity()) {
-          results.push_back(make<mlir::memref::AllocaOp>(rw, loc, m));
+          results.push_back(storageAtStart(op, m, rw));
           continue;
         }
         auto none = mlir::MemRefType::get({0}, m.getElementType());
-        Value storage = make<mlir::memref::AllocaOp>(rw, loc, none);
+        Value storage = storageAtStart(op, none, rw);
         results.push_back(make<mlir::memref::CastOp>(rw, loc, m, storage));
         continue;
       }

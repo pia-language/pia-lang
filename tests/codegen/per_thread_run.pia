@@ -5,11 +5,17 @@ module Parts : Parted
 interface Parted @abi(c) = sig
   let pt_add : (n : u32) -> u64
   let pt_sum : (x : u8) -> u64
+  let pt_all : (n : u32) -> u64
+  let pt_first : (x : u8) -> u64
 end
 
 let part = type { sum : u64; id : u32 }
 let count : mutable u64 @per_thread = 7
 let part.kept : mutable part @per_thread = { sum = 0; id = 0 }
+(* Every thread has the same one of these, though they stand beside states that
+   each has its own of (#2139). *)
+let all : atomic u64 = atomic_new 0
+let first : mutable u64 = 5
 
 let pt_add (n : u32) : u64
 = count <- count +| n;
@@ -17,3 +23,8 @@ let pt_add (n : u32) : u64
   count
 
 let pt_sum (x : u8) : u64 = part.kept.sum
+
+let pt_all (n : u32) : u64
+= let before = @wrap (atomic_add relaxed all n) in before
+
+let pt_first (x : u8) : u64 = first

@@ -1,0 +1,48 @@
+(* Pia.Task.Inbox (#986): two threads put a task in a worker's inbox while the
+   worker looks there and goes to sleep when it finds nothing. Each task is
+   taken once, and one that comes to a worker which sleeps says that it has to
+   be woken. *)
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+import Pia.Task.Queue.Queues { address, held }
+import Pia.Task.Inbox.Inboxes { post, empty_out, doze }
+
+(* A digit in base 8 for each task of a chain, so that one taken twice shows. *)
+let count (x : u64) (a : u64) (b : u64) : u64
+= let at : mutable u64 = x in
+  let n : mutable u64 = 0 in
+  for i in 0 .. 3 do
+    if at <> 0 then
+      (n <- n +| (if at = a then 1 else if at = b then 8 else 64);
+       let w : [u64] = unsafe view at 1 in
+       at <- w.[0])
+  done;
+  n
+
+(* 1 if the worker has to be woken. *)
+let give (q : borrowed [atomic u64]) (at : u64{2..}) : u64
+= if len q = 16 then (assume held at; if post q at then 1 else 0) else 64
+
+let program (q : borrowed [atomic u64]) (a : u64{2..}) (b : u64{2..}) : bool
+  requires len q = 16
+= match spawn (let [borrowed q, a] (n : u32) : u64 => give q a) 0 with
+  | Err _ -> true
+  | Ok one ->
+    match spawn (let [borrowed q, b] (n : u32) : u64 => give q b) 0 with
+    | Err _ -> (let _ = join one in true)
+    | Ok two ->
+      let early = count (empty_out q) a b in
+      let sleeps = doze q in
+      let rings = join one +| join two in
+      let late = count (empty_out q) a b in
+      \ Whoever sleeps is woken once for what came later, and never else.
+      early +| late = 9 && rings = (if sleeps && early <> 9 then 1 else 0)
+
+let each_taken_once () : bool @anyorder
+= let words : mutable [u64; 16] = zeros in
+  let first : mutable [u64; 1] = zeros in
+  let second : mutable [u64; 1] = zeros in
+  let a = address (cast first.[..]) in
+  let b = address (cast second.[..]) in
+  if a < 2 || b < 2 then true else program (cast words.[..]) a b

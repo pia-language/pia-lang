@@ -267,6 +267,8 @@ Gen::liftLambda(const Node &lam, const Arrow *arrow,
       effectful_.insert(symbol);
     }
   }
+  // The captures its body takes over (#1866).
+  std::vector<const Capture *> given;
   std::map<std::string, std::string> rename;
   // A lambda bound by `let` with untyped parameters is generic: each
   // untyped parameter has an implicit type parameter (ADR 0044, section
@@ -389,6 +391,22 @@ Gen::liftLambda(const Node &lam, const Arrow *arrow,
       lambdaCounter_[symbol] = c;
   }
   keepScope(*item);
+  if (caps)
+    for (const Capture &c : *caps)
+      if (c.mode == "moved" && hasOneOwner(c.binding->type) &&
+          (!hasDrop(c.binding->type) || takesOver(*item, *caps, c)))
+        given.push_back(&c);
+  // Who calls it gives up the closure, so it runs once.
+  if (!given.empty()) {
+    if (effectful(*caps)) {
+      fail(lam, cat("this lambda takes over '", given.front()->name,
+                    "', so it runs once, and one that runs once cannot write "
+                    "what it captures yet: pass what it writes as an 'inout' "
+                    "parameter, or return it"));
+      return std::nullopt;
+    }
+    params->kids.front()->kids[0]->kids[0]->text = "moved";
+  }
   // A capture is a field of the closure.
   if (caps) {
     // One that a lambda within captures again is a local here: `let m =
@@ -405,7 +423,7 @@ Gen::liftLambda(const Node &lam, const Arrow *arrow,
     for (const Capture &c : *caps) {
       if (c.mode == "moved")
         again.erase(c.name);
-      if (!again.contains(c.name))
+      if (!again.contains(c.name) && !llvm::is_contained(given, &c))
         fields.push_back(c);
     }
     throughSelf(item->kids[2], *caps);
@@ -437,6 +455,22 @@ Gen::liftLambda(const Node &lam, const Arrow *arrow,
         let->add(std::move(item->kids[3]));
       }
       item->kids[3] = std::move(let);
+    }
+    // One it takes over is a local of its own: `match closure# with
+    // | { moved m; _ } -> body`.
+    if (!given.empty()) {
+      auto take = syntax::makeNode(NodeKind::Match, at);
+      take->flags = "let";
+      take->add(syntax::makeNode(NodeKind::Name, at, kSelf));
+      Node *arm = take->add(syntax::makeNode(NodeKind::Arm, at));
+      Node *rec = arm->add(syntax::makeNode(NodeKind::PRecord, at));
+      rec->flags = "rest";
+      for (const Capture *c : given) {
+        Node *f = rec->add(syntax::makeNode(NodeKind::PField, at, c->name));
+        f->add(syntax::makeNode(NodeKind::PVar, at, c->name))->flags = "moved";
+      }
+      arm->add(std::move(item->kids[3]));
+      item->kids[3] = std::move(take);
     }
   }
   sema::FuncSig sig;
@@ -524,7 +558,8 @@ std::string Gen::typeAlias(Type t, const std::string &name) {
 // body is generated once on its own, in a function thrown away after,
 // and its type is the result. Errors there come again when the function
 // is generated, so they are dropped.
-bool Gen::inferResult(sema::FuncSig &sig, const Node &at) {
+std::pair<Type, bool> Gen::tryBody(const sema::FuncSig &sig, const Node &at,
+                                   bool asParams) {
   OpBuilder::InsertionGuard guard(b_);
   b_.setInsertionPointToEnd(module_.getBody());
   llvm::SmallVector<Type> argTypes;
@@ -553,10 +588,19 @@ bool Gen::inferResult(sema::FuncSig &sig, const Node &at) {
       types_.replaceTypeScopes({});
   pushTypesOf(sig);
   pushScope();
-  for (size_t i = 0; i < sig.params.size(); ++i)
-    bind(sig.params[i].name, entry->getArgument(i), sig.params[i].type, false);
+  for (size_t i = 0; i < sig.params.size(); ++i) {
+    const sema::Param &p = sig.params[i];
+    BindingPtr b = bind(p.name, entry->getArgument(i), p.type,
+                        asParams && sema::hasModifier(p.modifiers, "mutable"));
+    if (asParams) {
+      b->isParam = true;
+      b->modifiers = p.modifiers;
+      b->entry = b->value;
+    }
+  }
   size_t errors = diags_.count();
   R r = genExpr(*sig.item->kids[3], Type());
+  const bool clean = diags_.count() == errors;
   diags_.truncate(errors);
   types_.replaceTypeScopes(std::move(savedTypes));
   scopes_ = std::move(savedScopes);
@@ -567,7 +611,12 @@ bool Gen::inferResult(sema::FuncSig &sig, const Node &at) {
   ghost_ = savedGhost;
   costs_ = std::move(savedCosts);
   tmp.erase();
-  if (!r || isUnit(r->type)) {
+  return {r ? r->type : Type(), clean};
+}
+
+bool Gen::inferResult(sema::FuncSig &sig, const Node &at) {
+  Type result = tryBody(sig, at, /*asParams=*/false).first;
+  if (!result || isUnit(result)) {
     if (sig.viewResult)
       fail(at, cat("cannot tell which view '", sig.source(),
                    "' returns: its body must build one, a key range "
@@ -577,8 +626,46 @@ bool Gen::inferResult(sema::FuncSig &sig, const Node &at) {
                "type, as in 'let (x : i32) : i32 => x * x'");
     return false;
   }
-  sig.result = r->type;
+  sig.result = result;
   return true;
+}
+
+// Whether the body of the lambda `item` moves the capture `one`, whose type has
+// a `drop`, on, so that it needs it for its own: it is refused where the lambda
+// only borrows it, and not where it owns it. One that does not move it may be
+// called again, and the closure's end drops what it holds.
+bool Gen::takesOver(const Node &item, const Captures &caps,
+                    const Capture &one) {
+  auto fits = [&](bool owned) {
+    sema::FuncSig sig;
+    sig.name = "#takes";
+    sig.item = &item;
+    for (const Capture &c : caps) {
+      sema::Param p;
+      p.name = c.name;
+      p.type = c.binding->type;
+      p.modifiers = c.mode == "inout"              ? "inout mutable"
+                    : c.mode != "moved"            ? ""
+                    : c.name == one.name && !owned ? ""
+                                                   : "moved";
+      sig.params.push_back(std::move(p));
+    }
+    // Its own parameters follow the closure.
+    const auto &ps = item.kids[0]->kids;
+    for (size_t i = 1; i < ps.size(); ++i) {
+      if (sema::isTypeParam(*ps[i]))
+        return false;
+      sema::Param p;
+      p.name = ps[i]->text;
+      p.type = types_.resolveAnnot(*ps[i]->kids[0]);
+      p.modifiers = ps[i]->kids[0]->kids[0]->text;
+      if (!p.type)
+        return false;
+      sig.params.push_back(std::move(p));
+    }
+    return tryBody(sig, item, /*asParams=*/true).second;
+  };
+  return !fits(false) && fits(true);
 }
 
 // `: borrowed(m) view` (ADR 0105, section 5): the result is the view the
