@@ -101,6 +101,11 @@ interface Bounds = sig
       (lo : [pair]) -> (hi : [pair]) -> (a : u32) -> (b : u32) -> bool
     requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi)
     ensures h && result ==> is a b
+  (** The number that row t names, where it is a literal's: not a small one
+      where it is not known. *)
+  let named : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (t : u32) -> pair
+    requires h ==> world class l tb nt
+    ensures h && small result ==> size t = val result
 end
 
 let spec above (p : pair) (t : u32) : bool = small p ==> val p <= size t
@@ -511,8 +516,6 @@ with spells, literal
   else none ()
 
 let named (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : pair
-  requires h ==> world class l tb nt
-  ensures h && small result ==> size t = val result
 with exact
 = let base : usize = tb in
   let x : usize = t in

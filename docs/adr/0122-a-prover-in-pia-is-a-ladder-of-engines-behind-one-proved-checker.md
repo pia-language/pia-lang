@@ -207,6 +207,8 @@ The rules of the contract checker that say what a goal asks go on beside these.
 - **State is a walk, not an axiom.** `tools/pia-check/Memory.pia` is the fourth kernel. A memory is one of its own, or another with one cell written or with a span of cells that may hold anything now, and a read is answered by the walk back through the writes to other cells. A world needs only values for the terms that reads give, not arrays, so its fairness is two statements about where those walks end. Its `spent` says nothing yet.
 - **A new kernel is a law and a search.** `tools/pia-check/Asking.pia` proves once, for any kernel that answers one question at a time, that its rules fit the tables, need only what is known and stay shown when more is written. The kernel gives what its notes show, why that holds in every fair world, and how to find them. `tools/pia-check/Claims.pia` has the claims that kernels share: two terms are the same or are not, or one is less than or at most the other. `tools/pia-check/Operators.pia` is the first one written on both. It compares what an `and`, an `or`, a product, a shift or a division makes with other terms, in twelve ways that each ask a few claims of the same kind.
 
+- **Laying a goal out needs no trust.** `tools/pia-check/Laying.pia` turns a goal of a core file into the kernels' numbers, facts and first rules by a search that nothing trusts, and gives each rule a reason. `tools/pia-check/Front.pia` proves that where each entry and each reason holds up and the kernels find the fact that no world has, no world refutes the goal. The world that the kernels need, a value for each number, is given by the terms' own values, and by definition for the numbers that are no term's, so the check asks nothing of it. Beside the first solver, and with no case splits yet, it proves 2,291 of 2,776 goals in 211 core files, where the first proves 2,674.
+
 ### What stays trusted
 
 What amendment 1 lists, and Z3 for piac's proof of the core itself, until the core proves its own goals.
@@ -214,5 +216,5 @@ What amendment 1 lists, and Z3 for piac's proof of the core itself, until the co
 ### How this holds against the ADR checklist
 
 - **Strongest guarantee by default.** Nothing is relaxed. Every goal is proved as it is today until step 3f, and after it by a proved solver or by Z3, and the report says which.
-- **Deferred steps.** Until 3f nothing that ships uses the graph solver, so no name promises more than is there. The goals left to Z3 after it are named in the report.
+- **Deferred steps.** Until 3f nothing that ships rests on the graph solver: `pia-check --solve` only counts what it proves, so no name promises more than is there. The goals left to Z3 after it are named in the report.
 - **No version numbers, no workarounds in public APIs, like-for-like benchmarks.** No version is named. `@export` is new syntax, and gets its own design before it is built. No comparison of speed is made.
