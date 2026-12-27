@@ -328,6 +328,16 @@ Gen::Lenders Gen::lendersOf(const Node &n) {
   return out;
 }
 
+// What a value read from `b` borrows: its loans, but for the places that a
+// pattern's binder refers through (`Binding::refPlaces`).
+Gen::Lenders Gen::heldLenders(const Binding &b) {
+  Lenders out = b.lenders;
+  llvm::erase_if(out, [&](const BindingPtr &x) {
+    return llvm::is_contained(b.refPlaces, x);
+  });
+  return out;
+}
+
 Gen::Lenders Gen::loansOf(const Node &n) {
   auto it = lent_.find(&n);
   if (it != lent_.end())
@@ -336,10 +346,9 @@ Gen::Lenders Gen::loansOf(const Node &n) {
   // `#payload #match0 Ok`.
   if (n.kind == NodeKind::Name && !contract_ && !ghost_)
     if (BindingPtr b = lookup(n.text)) {
-      if (!b->selfLoan)
-        return b->lenders;
-      Lenders out = b->lenders;
-      addLenders(out, {b->selfLoan});
+      Lenders out = heldLenders(*b);
+      if (b->selfLoan)
+        addLenders(out, {b->selfLoan});
       return out;
     }
   return {};
@@ -698,7 +707,7 @@ void Gen::noteLenders(const Node &n, const TV &r) {
   case NodeKind::Name:
     if (n.flags.empty())
       if (BindingPtr b = lookup(n.text)) {
-        l = b->lenders;
+        l = heldLenders(*b);
         if (b->selfLoan)
           addLenders(l, {b->selfLoan});
         w = writableValue(*b);

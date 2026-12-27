@@ -44,7 +44,8 @@ Amendment (2026-12-27): **the pool as built** ([#2026](https://github.com/pia-la
 - **Blocks over 32 KiB come from one heap for the process**, `Pia.Mem.Heap.local.far`, so a large block of one type can be one of another's when it is given back.
 - **A type reserves no memory for blocks.** Both tiers' books start in one page. A tier that outgrows them moves the books, never a block, to books sized for the whole pool. Their address space (under 1 GiB a type) is reserved with the first page, so growing makes no system call inside a take.
 - **The limit is the program's, not a type's.** `Target.heap_bytes` is 512 GiB for the whole process, half for the pool and half for the heap of large blocks. It was 256 GiB for each type.
-- **Memory goes back 1 MiB at a time.** A span of the pool with no run lent is idle. While more than 8 idle spans are charged to the process, each `give` releases the longest idle one. Each release interrupts every core that runs the process, and releasing part of a large page splits it, so the pool never releases one run alone.
+- **The pool is mapped with huge pages** where the system has them (Linux), past its first 8 MiB, which is about what a TLB covers with 4 KiB pages. One TLB entry and one page fault then cover 2 MiB, two spans, and a small program neither waits for them nor holds them.
+- **Memory goes back by whole spans.** A span of the pool with no run lent is idle. While more than 8 idle spans are charged to the process, each `give` releases the longest idle one. Each release interrupts every core that runs the process, and releasing part of a huge page splits it for good, so the pool never releases one run alone, and it releases the two spans of a huge page together, when both are idle and the second gets its turn.
 - **Heaps made with `Heap.make` keep their own mapping**, and so `close` still unmaps it. They can end; the pool, which every type shares, does not.
 - **What a static promises is closed.** The statics state `Pia.Mem.Heap.sound`, which is opaque. Without that, every goal of a program that boxes a value also saw the insides of the heap, and one overflow check that takes milliseconds ran for minutes.
 
@@ -56,7 +57,7 @@ The pool is a lower layer, and a heap reasons about it only through a theory, as
 
 - **`Spans` refines `Pia.Mem.Blocks`.** A run is a block of the pool: `take` makes it live, `give` makes it free, and a live run is lent to exactly one owner. Its three axioms are Blocks' axioms; the pool adds that two live runs do not overlap and that a run's bytes are the pool's mapped memory from its base for its size. The model is Lean's, like `BlocksProofs.sets`.
 - **A heap's books stay its own.** A heap's `Pia.Mem.Blocks` heap is still the blocks it lent, numbered by tier and by the heap's own span numbers, and `agree` still ties it to its slabs. What changes is where a span's memory comes from: a slab's `mem` is a directory of run leases rather than one buffer, and a block's bytes are a slice of its run's lease. The slab proves a block lies inside its span's run, and runs from the pool are apart by `Spans`, so two heaps' blocks are apart without either heap's proof naming the other.
-- **Nothing a type's proof states changes.** Owners, `hold`, the handles' books (`tests/lean/Handles.lean`) and `tests/lean/Tokens.lean` keep their statements; a proof about `box.cache node` still sees only `node`'s heap, and calls into the pool show up only as `Spans` facts in the heap's own goals.
+- **Nothing a type's proof states changes.** Owners, `hold`, the handles' books (`tests/lean/Threads.lean`) and `tests/lean/Tokens.lean` keep their statements; a proof about `box.cache node` still sees only `node`'s heap, and calls into the pool show up only as `Spans` facts in the heap's own goals.
 
 ### 3. Spans move between types, slots never do
 
@@ -92,13 +93,66 @@ Amendment (2026-12-27): **what a static of each thread is, as built.** Dean agre
 
 Amendment (2026-12-27): **a block's number is 64 bits.** `Pia.Mem.Pool.lease`'s `i` was a `u32`, which had no room for the thread that owns the block. It is a `u64` below 2^62, and `Pia.Mem.Blocks`' theory is over `u64`, so a number can carry its thread, its tier and its place, and all of a type's heaps share one set of books in the proofs. The bound is in the lease's type, so ghost arrays over every number (the B+ tree's tags) still have a length. A slab's own numbers stay below 2^32 (`Pia.Mem.Slab.low`), so a table that keeps many of them, as `Pia.Mem.SparseHash` does, still spends four bytes on each. A lease in a directory takes 24 bytes in place of 20.
 
+Amendment (2026-12-27): **heaps for each thread, and how a block goes home, as built.** `typed.default t` and `objects.cache t` are `@per_thread`. A block's number carries the slot of the thread whose heap lent it above the block's tier and its place there, so `give` compares one field to know whose block it is. It differs from the plan above in these ways:
+
+- **There is no outbox.** A thread gives another's block back at once, in three writes and no loop: it marks the block's first word as unfinished, swaps the block into the owner's inbox, which is one word on a cache line of its own, and writes what was there into the block's first word. So a chain of blocks grows with no compare-and-swap to retry, a thread that gives a block back never waits for another, and nothing is left to flush when a thread stops allocating. The chain needs no memory of its own, since a freed block holds it.
+- **The owner takes at most two blocks home with each take**, so a take's cost does not depend on how many came back. A block whose third write is still on its way is left for the next take, with those behind it.
+- **The order is checked, and so is the count.** `tests/memory/inbox.pia` has the orders in the C++ memory model, with the two weaker choices that lose data. `tests/lean/Threads.lean` proves for any number of threads that a block in an inbox is live in its owner's heap, and that a block just lent is in no handle's books, which `Pia.Mem.Heap` and `Pia.Mem.Cache` assume.
+- **A heap is made by the first take of its thread**, since a handle may move to a thread that has none. So a take's bound counts making one: `Pia.Mem.Pool.Freeing` allows 128 calls for a take and 16 for a give, where it allowed 23 and 8, and the containers' bounds follow. None of them loops.
+- **The next take of the same size gets the last block back.** A heap lends the first block of its mail again without touching the tiers' books, which say it is lent before and after ([#2109](https://github.com/pia-language/pia-lang/issues/2109)). A block that its own thread gives back while the heap has no mail becomes its mail, so making and dropping one object over and over goes that way too ([#1300](https://github.com/pia-language/pia-lang/issues/1300)).
+- **A thread that ends hands nothing over.** Its heaps, and what is in its inboxes, wait in its slot for the next thread that has it.
+- **Blocks over 32 KiB** come from the process's one heap, behind a lock (section 9), whichever thread takes or gives them.
+
 ### 8. Checklist
 
 - **Strongest guarantee by default.** Every default heap and every heap a program makes uses the pool; nothing opts in. The only trusted fact stays `mmap`'s in `Pia.Sys.Pages`. Every block is proved to go back to the heap that lent it and every run to the pool.
 - **No version numbers in plans.** Built in a later release unless Dean pulls it in; #1375's fix (tiers that grow) is the part 0.2.0 needs, and it can ship first on the per-heap reservation by growing its tiers (step 1), so the default is not hollow meanwhile.
 - **Deferred steps.** Compaction of survivors (section 3) is out of scope and leaves nothing weaker than its name: the heap frees, and memory moves between types. Until step 4 lands, today's rule stands: concurrent tasks that box one type use `make_in`.
 - **No workarounds in public APIs.** No API changes: containers still take their allocator once, at construction, and boxes have none. `Heap.make` loses no parameter but stops mapping memory of its own.
-- **Benchmarks.** The comparison's harness becomes `bench/micro/heaps`: the phase shift, locality, churn and thread cases, in Pia, C++ on glibc and C++ on TCMalloc, each freeing everything it makes, with build times on [build-times.md](../build-times.md).
+- **Benchmarks.** The comparison's harness is `bench/heaps` (section 10): the phase shift, churn, false sharing and thread cases, in Pia, C++ on glibc and C++ on TCMalloc, each freeing everything it makes, with build times on [build-times.md](../build-times.md).
+
+### 9. Module state that several threads use
+
+Amendment (2026-12-27). The span pool's lock and a heap's inbox (section 7) are state of a module that many threads use, and until now a module's state belonged to one task at a time. Two kinds are added to the language, so that the pool and the inboxes are ordinary Pia and any program can write the same.
+
+- **`@locked`.** `let runs.pool : mutable pool @locked invariant ... = <constant>` has a lock of its own. A function that names the state is put behind a wrapper of its name that takes the lock, and the invariant is what the lock protects: assumed when it is taken, proved when it is given back. Callers take no hidden parameter and learn nothing of the state, so a caller's proof does not grow with it, and a contract that names it is refused.
+- **Why whole functions, not a block.** A function is what the verifier already proves with a state's invariant on entry and on return, so the lock adds no rule to the logic, and the lock's extent is visible in the source. A narrow critical section is a small function.
+- **No deadlock and no long wait.** Each lock is taken in the order the module writes its states, and piac follows every call made with a lock held. It refuses one that takes a held lock again, two orders of the same two locks, a `spread`, a `@blocking` or waiting function, and code it cannot see, which is a function reference, a box or a function given to another module. An imported module's locks come after the importer's, because imports have no cycles.
+- **State made of atomic cells.** `let box.inbox (t : type) : [atomic u64; 16384] = zeros` is one table per instance. No function takes it as a parameter, and the verifier knows only its length, as ADR 0052 has it for any cell. A bound on a cell goes in its type.
+- **What was left out.** A generic type's static cannot be `@locked` yet, and piac says so. The heaps do not need one: a type's heap is per thread, and what types share is not generic.
+- **Trusted code.** The lock's routines, a swap, a wait and a store, are in the compiler (`defineStateLock`), as the ones that number threads are. `tests/codegen/shared_state_run_test.c` runs them on eight threads.
+
+### 10. Measured
+
+Amendment (2026-12-27). `bench/heaps` on 4 cores of an Intel Xeon at 2.1 GHz, Linux 6.18, medians of 5 or 9 runs that vary by up to a third: nanoseconds for each object of 40 bytes of data, or MiB resident.
+
+| | Pia | glibc 2.39 | TCMalloc |
+| --- | ---: | ---: | ---: |
+| One made and dropped | 20 ns | 21 ns | 10 ns |
+| One of each of 64 types, made and dropped | 28 ns | 15 ns | 6 ns |
+| 100,000 made, then dropped | 49 ns | 27 ns | 25 ns |
+| 100,000 at a time, dropped by another thread | 52 ns | 72 ns | 47 ns |
+| 100 at a time, dropped by another thread | 542 ns | 586 ns | 615 ns |
+| 32-byte objects dropped by another thread while the owner reads the rest, which share no line with them | 153 ns | 258 ns | 201 ns |
+| The same, every second object, on the lines being read | 164 ns | 416 ns | 302 ns |
+| 2M of one type, all but 2% dropped in groups of 4,096, 2M of another | 151 MiB | 160 MiB | 134 MiB |
+| The same, the 2% scattered one by one | 269 MiB | 159 MiB | 133 MiB |
+
+- **False sharing** costs a dropped object 11 ns. A run belongs to one thread, so only the link that sends a block home is written on a line of the owner's.
+- **Page faults.** Making and dropping 100,000 objects 100 times took 167,000 faults when each give past the idle budget released a small-paged span; with the huge pages of section 2 it takes 2,100.
+- **Many objects at once** cost twice what they do elsewhere: a take and a give run 510 instructions together against glibc's 280, most of them in the tiers' books (#1300).
+- **Scattered survivors** pin every run to their type, as section 3 says, so the second type needs memory of its own.
+
+### 9. Module state that several threads use
+
+Amendment (2026-12-27). The span pool's lock and a heap's inbox (section 7) are state of a module that many threads use, and until now a module's state belonged to one task at a time. Two kinds are added to the language, so that the pool and the inboxes are ordinary Pia and any program can write the same.
+
+- **`@locked`.** `let runs.pool : mutable pool @locked invariant ... = <constant>` has a lock of its own. A function that names the state is put behind a wrapper of its name that takes the lock, and the invariant is what the lock protects: assumed when it is taken, proved when it is given back. Callers take no hidden parameter and learn nothing of the state, so a caller's proof does not grow with it, and a contract that names it is refused.
+- **Why whole functions, not a block.** A function is what the verifier already proves with a state's invariant on entry and on return, so the lock adds no rule to the logic, and the lock's extent is visible in the source. A narrow critical section is a small function.
+- **No deadlock and no long wait.** Each lock is taken in the order the module writes its states, and piac follows every call made with a lock held. It refuses one that takes a held lock again, two orders of the same two locks, a `spread`, a `@blocking` or waiting function, and code it cannot see, which is a function reference, a box or a function given to another module. An imported module's locks come after the importer's, because imports have no cycles.
+- **State made of atomic cells.** `let box.inbox (t : type) : [atomic u64; 16384] = zeros` is one table per instance. No function takes it as a parameter, and the verifier knows only its length, as ADR 0052 has it for any cell. A bound on a cell goes in its type.
+- **What was left out.** A generic type's static cannot be `@locked` yet, and piac says so. The heaps do not need one: a type's heap is per thread, and what types share is not generic.
+- **Trusted code.** The lock's routines, a swap, a wait and a store, are in the compiler (`defineStateLock`), as the ones that number threads are. `tests/codegen/shared_state_run_test.c` runs them on eight threads.
 
 ### 9. Module state that several threads use
 
@@ -117,7 +171,7 @@ Amendment (2026-12-27). The span pool's lock and a heap's inbox (section 7) are 
 2. **`Pia.Mem.Spans` and its theory**: the pool, run leases, `Spans` refining `Blocks` with its Lean model, the lock, `trim`, and a run test that lends and takes back runs from four tasks.
 3. **Heaps on the pool**: slabs over run directories, the warm span per class, `close` giving runs back, `Heap.make` without a reservation; ADR 0120 section 4a's reclaim moved to the pool. Tests: the phase shift ends below 1.3 times the live bytes at 2% survivors, a program with 200 boxed types reserves one pool.
 4. **A heap per task per type** (section 7): task-local statics, owners naming the task, sendable leases, outboxes and inboxes proved under RC11, heaps that end when their last lease comes home. Tests: a `spread` where one task boxes and another drops, run under TSan where the host has it, and a task that ends with leases still out.
-5. **`bench/micro/heaps`** against glibc and TCMalloc, with build times, including the four-thread cases.
+5. **`bench/heaps`** against glibc and TCMalloc, with build times, including the four-thread cases.
 6. **Docs**: `docs/library.md` row for `Pia.Mem.Spans`, the memory page's section on heaps, and the `pia-language` skill's note on default heaps.
 
 ## Consequences

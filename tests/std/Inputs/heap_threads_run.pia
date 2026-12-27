@@ -1,0 +1,38 @@
+(* Boxes that go between threads (ADR 0132, section 7): a block goes back to
+   the heap of the thread that took it, whichever thread gives it back.
+   tests/std/heap_threads_run_test runs it. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Box.Boxes { box, make, unbox, get, ok, full }
+import Pia.Sys.Thread.Threads { thread, spawn, join }
+
+(* What goes between threads says what holds of it: a box that has a value. *)
+let parcel = type { b : box u64 } where ok b && full b
+
+let pack (x : u64) : result parcel Pia.Mem.Alloc.oom
+= match make x with
+  | Err e -> Err e
+  | Ok b -> Ok { b = b }
+
+(* What a thread is given: a box, which it ends, and makes one of its own. *)
+let job = type { p : parcel }
+let open (g : moved job) : u64
+= match g with | { p } -> match p with | { b } -> unbox b
+let drop (g : moved job) : unit = let _ = open g in ()
+let apply (g : moved job) (n : u32) : result parcel Pia.Mem.Alloc.oom
+= pack (open g +| 1)
+
+let main () : i32
+= let bad : mutable i32 = 0 in
+  for i in 0 .. 1000 do
+    match pack i with
+    | Err _ -> bad <- 1
+    | Ok p ->
+      let j : job = { p = p } in
+      match spawn j 0 with
+      | Err _ -> bad <- 2
+      | Ok t ->
+        match join t with
+        | Err _ -> bad <- 3
+        | Ok q -> match q with | { b } -> if unbox b <> i + 1 then bad <- 4
+  done;
+  bad

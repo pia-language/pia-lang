@@ -307,7 +307,7 @@ interface Slabs = sig
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.heap = Pia.Mem.Blocks.Blocks.none && p.used = 0
     costs calls <= 0
-    costs iterations <= 7
+    costs iterations <= 0
   (** Bytes of a region, for a slab to lie over. Sealed, since a pool lends one view of all its memory to each heap that holds runs of it. *)
   let area = let (r : region) => type { bytes : borrowed(r) mutable [u8] } @linear @sealed("Pia.Mem.Spans", "Pia.Mem.Tiers", "Pia.Mem.Heap")
   (** The bytes the books of n spans take, packed: 45 a span, and 56 for tops and cnt. *)
@@ -316,6 +316,8 @@ interface Slabs = sig
   let over : (r : region) -> (m : moved mutable area r) -> (b : moved mutable area r) -> (n : usize) -> (id : int) -> result (slab u8 r) Pia.Mem.Alloc.oom
     requires 1 <= n && n <= 8388608 && n * 64 <= len m.bytes && len b.bytes = books n && id >= 0
     ensures (match result with | Ok p -> ok p && p.n = n && p.id = id && p.heap = Pia.Mem.Blocks.Blocks.none && p.used = 0 && len p.mem = len m.bytes | Err _ -> true)
+    costs calls <= 2
+    costs iterations <= 0
   (** Books of n spans that no slab uses yet, for `widen`; all but tops and cnt, which a slab keeps. *)
   let shelf = let (r : region) => type { bits : borrowed(r) mutable [u64]; cls : borrowed(r) mutable [u8]; pos : borrowed(r) mutable [u32]; lst : borrowed(r) mutable [u32] } @linear @sealed
   let spec holds : (r : region) -> (e : shelf r) -> (n : usize) -> bool
@@ -323,6 +325,8 @@ interface Slabs = sig
   let lay : (r : region) -> (b : moved mutable area r) -> (n : usize) -> result (shelf r) Pia.Mem.Alloc.oom
     requires n <= 8388608 && len b.bytes = books n
     ensures (match result with | Ok e -> holds e n | Err _ -> true)
+    costs calls <= 0
+    costs iterations <= 0
   (** The slab with room for n spans, no fewer than it has: its books move to e, and no block does. Its tops and cnt stay where they are. *)
   let widen : (r : region) -> (p : inout mutable slab u8 r) -> (e : moved mutable shelf r) -> (n : usize) -> unit
     requires ok p && p.n <= n && n <= 8388608 && n * 64 <= len p.mem && holds e n
@@ -846,14 +850,14 @@ let renew (t : type) (r : region) (@keeps p : inout mutable slab t r) : unit
   forgot p
 
 (* Every span unused, so every block free: the slab's state before its
-   first take, from buffers of the right lengths. *)
+   first take, from buffers of the right lengths. No loop, since a take may
+   make a heap, and `Pia.Mem.Pool.Freeing` gives it a number of steps. *)
 let reset (t : type) (r : region) (p : inout mutable slab t r) : unit
   with taken
-= for c in 0 .. 7
-    invariant len p.tops = 7 && len p.cnt = 7
-    invariant forall (d in 0 .. c). p.tops.[d] = 0 && p.cnt.[d] = 0
-    invariant spent iterations <= c && spent calls = 0
-  do p.tops.[c] <- 0; p.cnt.[c] <- 0 done;
+= p.tops.[0] <- 0; p.tops.[1] <- 0; p.tops.[2] <- 0; p.tops.[3] <- 0;
+  p.tops.[4] <- 0; p.tops.[5] <- 0; p.tops.[6] <- 0;
+  p.cnt.[0] <- 0; p.cnt.[1] <- 0; p.cnt.[2] <- 0; p.cnt.[3] <- 0;
+  p.cnt.[4] <- 0; p.cnt.[5] <- 0; p.cnt.[6] <- 0;
   p.used <- 0;
   p.idle <- 0;
   empty p;
@@ -899,6 +903,8 @@ let emptied (r : region) (q : moved slab u8 r) : slab u8 r
   ensures masks result
   ensures agree result
   ensures result.heap = Pia.Mem.Blocks.Blocks.none && result.used = 0
+  costs calls <= 1
+  costs iterations <= 0
 = let p : mutable = q in
   reset p;
   p

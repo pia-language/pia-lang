@@ -4,7 +4,7 @@
    this is what schedulers are written on.
 
    The body and its result are in a block of the heap that the thread which
-   spawned it takes and gives back, so the new thread never touches the heap.
+   spawned it takes and gives back.
    Trusted for this: pthread_create happens before the body, which happens
    before pthread_join returns, so only one thread at a time uses the block.
 
@@ -226,7 +226,7 @@ let spawn (r : type where Sendable r) (f : type where Body f r && Sendable f) (g
         match started with
         | Ok id -> Ok { id = id; ends = ends; block = b; heap = m }
         | Err e ->
-          let back = get q code in
+          (match get q code with | Held unused -> ());
           (if slot <> 0 then give_up q slot);
           give_back q m b;
           Err e

@@ -1,0 +1,316 @@
+(* The default heaps under load (#2026): what a program does to its
+   allocator, from C++ and from Pia. Every object is a link of 64 bytes: a
+   tag, a box of the next one (24 bytes) and four words. heaps.cpp is the
+   same program on operator new and delete; driver.cc says what each case
+   measures.
+
+   `@trusted` for one fact, as tests/std/Inputs/spans_run.pia is: a box read
+   back out of a link is one `make` gave, full. *)
+@trusted
+module HeapsLoad : Load
+
+import Pia.Core.Order.Ops
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Box.Boxes as B
+import Pia.Sys.Thread.Threads { thread, spawn, join }
+
+interface Load @abi(c) = sig
+  (** n boxes, each made and dropped before the next. *)
+  let hl_pair : (n : int{1..1000000000}) -> u64
+  (** rounds times: k boxes made, then all dropped. *)
+  let hl_batch : (rounds : int{1..1000000}) -> (k : int{1..100000000}) -> u64
+  (** n boxes of one type; all but those of one group of `group` in `out_of` dropped; then n boxes of another type. Probes 0, 1 and 2 after each. *)
+  let hl_shift : (n : int{1..100000000}) -> (group : int{1..1000000}) -> (out_of : int{1..1000}) -> u64
+  (** rounds times: this thread makes k boxes and hands them to another, which drops them. *)
+  let hl_handoff : (rounds : int{1..1000000}) -> (k : int{1..100000000}) -> u64
+  (** rounds times: this thread makes k boxes of 32 bytes, two to a cache line, and hands half of them to another, which drops them while this one reads the rest `passes` times: every second box (`mixed` 1), or the second half (0), which shares no line with the first. *)
+  let hl_beside : (rounds : int{1..1000000}) -> (k : int{2..8192}) -> (passes : int{1..1000000}) -> (mixed : int{0..1}) -> u64
+  (** A box of each of eight types, made and dropped: 64 types in all. Each function has its own, since one that boxes 64 takes minutes to prove (#2112). *)
+  let hl_types0 : (i : u64) -> u64
+  let hl_types1 : (i : u64) -> u64
+  let hl_types2 : (i : u64) -> u64
+  let hl_types3 : (i : u64) -> u64
+  let hl_types4 : (i : u64) -> u64
+  let hl_types5 : (i : u64) -> u64
+  let hl_types6 : (i : u64) -> u64
+  let hl_types7 : (i : u64) -> u64
+end
+
+(* The other thread of `hl_handoff` takes a chain whole. *)
+let rec old_chain = type
+  | Old_end
+  | Old of old_link @sendable
+let rec old_link = type { next : B.box old_chain; a : u64; b : u64; c : u64; d : u64 } @sendable
+
+let rec new_chain = type
+  | New_end
+  | New of new_link
+let rec new_link = type { next : B.box new_chain; a : u64; b : u64; c : u64; d : u64 }
+
+(* The driver records what the process is charged for at step s. *)
+let probe (s : i32) : i32
+  ensures true
+= extern "heaps_probe"
+
+let old_more (c : moved old_chain) (a : u64) : old_chain
+= match B.make c with
+  | Err _ -> Old_end
+  | Ok b -> Old { next = b; a = a; b = 1; c = 2; d = a }
+
+let new_more (c : moved new_chain) (a : u64) : new_chain
+= match B.make c with
+  | Err _ -> New_end
+  | Ok b -> New { next = b; a = a; b = 1; c = 2; d = a }
+
+(* Unboxes the n links of c, and says how many were intact. *)
+let old_drop (c0 : moved old_chain) (n : usize) : u64
+= let c : mutable old_chain = c0 in
+  let good : mutable u64 = 0 in
+  for i in 0 .. n do
+    (match c with
+     | Old_end -> c <- Old_end
+     | Old l ->
+       (match l with
+        | { next; a; b = _; c = _; d } ->
+          assume (B.ok next && B.full next);
+          (if a = d then good <- good +| 1);
+          c <- B.unbox next))
+  done;
+  (match c with
+   | Old_end -> ()
+   | Old m -> (match m with | { next = x; _ } -> (assume (B.ok x && B.full x); B.drop x)));
+  good
+
+let new_drop (c0 : moved new_chain) (n : usize) : u64
+= let c : mutable new_chain = c0 in
+  let good : mutable u64 = 0 in
+  for i in 0 .. n do
+    (match c with
+     | New_end -> c <- New_end
+     | New l ->
+       (match l with
+        | { next; a; b = _; c = _; d } ->
+          assume (B.ok next && B.full next);
+          (if a = d then good <- good +| 1);
+          c <- B.unbox next))
+  done;
+  (match c with
+   | New_end -> ()
+   | New m -> (match m with | { next = x; _ } -> (assume (B.ok x && B.full x); B.drop x)));
+  good
+
+let item = type { a : u64; b : u64; c : u64; d : u64; e : u64; f : u64; g : u64; h : u64 }
+
+let hl_pair (n : int{1..1000000000}) : u64
+= let total : mutable u64 = 0 in
+  for i in 0 .. n do
+    match B.make { a = i; b = 1; c = 2; d = 3; e = 4; f = 5; g = 6; h = 7 } with
+    | Err _ -> ()
+    | Ok b -> (let y = B.unbox b in total <- total +| y.a +| y.h)
+  done;
+  total
+
+let grown (k : int{1..100000000}) : old_chain
+= let c : mutable old_chain = Old_end in
+  for i in 0 .. k do c <- old_more c i done;
+  c
+
+let hl_batch (rounds : int{1..1000000}) (k : int{1..100000000}) : u64
+= let good : mutable u64 = 0 in
+  for r in 0 .. rounds do
+    let got = old_drop (grown k) k in
+    good <- good +| got
+  done;
+  good
+
+let hl_shift (n : int{1..100000000}) (group : int{1..1000000}) (out_of : int{1..1000}) : u64
+= let stay : mutable old_chain = Old_end in
+  let loose : mutable old_chain = Old_end in
+  for i in 0 .. n do
+    (if Pia.Core.Hash.mix (i / group) % out_of = 0 then stay <- old_more stay i else loose <- old_more loose i)
+  done;
+  let _ = probe 0 in
+  let first = old_drop loose n in
+  let _ = probe 1 in
+  let fresh : mutable new_chain = New_end in
+  for i in 0 .. n do fresh <- new_more fresh i done;
+  let _ = probe 2 in
+  let second = new_drop fresh n in
+  let rest = old_drop stay n in
+  first +| second +| rest
+
+(* What the other thread is given: a chain, which it ends. *)
+let job = type { c : B.box old_chain } @sendable where B.ok c && B.full c
+let apply (g : moved job) (k : u32) : u64
+= match g with | { c } -> old_drop (B.unbox c) k
+let drop (g : moved job) : unit
+= let _ = apply g 100'000'000 in ()
+
+let hl_handoff (rounds : int{1..1000000}) (k : int{1..100000000}) : u64
+= let good : mutable u64 = 0 in
+  for r in 0 .. rounds do
+    match B.make (grown k) with
+    | Err _ -> ()
+    | Ok c ->
+      let j : job = { c = c } in
+      match spawn j k with
+      | Err _ -> ()
+      | Ok t -> (let g = join t in good <- good +| g)
+  done;
+  good
+
+(* A link of 32 bytes: a tag and a box. *)
+let rec small = type
+  | Small_end
+  | Small of B.box small @sendable
+
+let small_more (c : moved small) : small
+= match B.make c with
+  | Err _ -> Small_end
+  | Ok b -> Small b
+
+let small_drop (c0 : moved small) (n : usize) : u64
+= let c : mutable small = c0 in
+  let seen : mutable u64 = 0 in
+  for i in 0 .. n do
+    (match c with
+     | Small_end -> c <- Small_end
+     | Small next ->
+       (assume (B.ok next && B.full next);
+        seen <- seen +| 1;
+        c <- B.unbox next))
+  done;
+  (match c with
+   | Small_end -> ()
+   | Small x -> (assume (B.ok x && B.full x); B.drop x));
+  seen
+
+(* How many links c has, by reading each. *)
+let rec links (c : borrowed small) : u64
+= match c with
+  | Small_end -> 0
+  | Small (borrowed b) -> (assume (B.ok b && B.full b); links b.l.slot.[0] +| 1)
+
+let small_job = type { c : B.box small } @sendable where B.ok c && B.full c
+let apply (g : moved small_job) (k : u32) : u64
+= match g with | { c } -> small_drop (B.unbox c) k
+let drop (g : moved small_job) : unit
+= let _ = apply g 100'000'000 in ()
+
+let hl_beside (rounds : int{1..1000000}) (k : int{2..8192}) (passes : int{1..1000000}) (mixed : int{0..1}) : u64
+= let good : mutable u64 = 0 in
+  for r in 0 .. rounds do
+    let mine : mutable small = Small_end in
+    let given : mutable small = Small_end in
+    for i in 0 .. k do
+      (if (if mixed = 1 then i % 2 = 0 else i < k / 2) then mine <- small_more mine else given <- small_more given)
+    done;
+    (match B.make given with
+     | Err _ -> ()
+     | Ok c ->
+       let j : small_job = { c = c } in
+       match spawn j k with
+       | Err _ -> ()
+       | Ok t ->
+         ((for p in 0 .. passes do good <- good +| links mine done);
+          let g = join t in
+          good <- good +| g));
+    let _ = small_drop mine k in ()
+  done;
+  good
+
+let tagged = let (k : usize) => type { v : u64; w : u64 }
+
+let kept (x : moved tagged k) : u64
+= match B.make x with
+  | Err _ -> 0
+  | Ok b -> (let y = B.unbox b in y.v)
+
+let hl_types0 (i : u64) : u64
+= let t1 : tagged 1 = { v = i; w = 1 } in
+  let t2 : tagged 2 = { v = i; w = 2 } in
+  let t3 : tagged 3 = { v = i; w = 3 } in
+  let t4 : tagged 4 = { v = i; w = 4 } in
+  let t5 : tagged 5 = { v = i; w = 5 } in
+  let t6 : tagged 6 = { v = i; w = 6 } in
+  let t7 : tagged 7 = { v = i; w = 7 } in
+  let t8 : tagged 8 = { v = i; w = 8 } in
+  kept t1 +| kept t2 +| kept t3 +| kept t4 +| kept t5 +| kept t6 +| kept t7 +| kept t8
+
+let hl_types1 (i : u64) : u64
+= let t9 : tagged 9 = { v = i; w = 9 } in
+  let t10 : tagged 10 = { v = i; w = 10 } in
+  let t11 : tagged 11 = { v = i; w = 11 } in
+  let t12 : tagged 12 = { v = i; w = 12 } in
+  let t13 : tagged 13 = { v = i; w = 13 } in
+  let t14 : tagged 14 = { v = i; w = 14 } in
+  let t15 : tagged 15 = { v = i; w = 15 } in
+  let t16 : tagged 16 = { v = i; w = 16 } in
+  kept t9 +| kept t10 +| kept t11 +| kept t12 +| kept t13 +| kept t14 +| kept t15 +| kept t16
+
+let hl_types2 (i : u64) : u64
+= let t17 : tagged 17 = { v = i; w = 17 } in
+  let t18 : tagged 18 = { v = i; w = 18 } in
+  let t19 : tagged 19 = { v = i; w = 19 } in
+  let t20 : tagged 20 = { v = i; w = 20 } in
+  let t21 : tagged 21 = { v = i; w = 21 } in
+  let t22 : tagged 22 = { v = i; w = 22 } in
+  let t23 : tagged 23 = { v = i; w = 23 } in
+  let t24 : tagged 24 = { v = i; w = 24 } in
+  kept t17 +| kept t18 +| kept t19 +| kept t20 +| kept t21 +| kept t22 +| kept t23 +| kept t24
+
+let hl_types3 (i : u64) : u64
+= let t25 : tagged 25 = { v = i; w = 25 } in
+  let t26 : tagged 26 = { v = i; w = 26 } in
+  let t27 : tagged 27 = { v = i; w = 27 } in
+  let t28 : tagged 28 = { v = i; w = 28 } in
+  let t29 : tagged 29 = { v = i; w = 29 } in
+  let t30 : tagged 30 = { v = i; w = 30 } in
+  let t31 : tagged 31 = { v = i; w = 31 } in
+  let t32 : tagged 32 = { v = i; w = 32 } in
+  kept t25 +| kept t26 +| kept t27 +| kept t28 +| kept t29 +| kept t30 +| kept t31 +| kept t32
+
+let hl_types4 (i : u64) : u64
+= let t33 : tagged 33 = { v = i; w = 33 } in
+  let t34 : tagged 34 = { v = i; w = 34 } in
+  let t35 : tagged 35 = { v = i; w = 35 } in
+  let t36 : tagged 36 = { v = i; w = 36 } in
+  let t37 : tagged 37 = { v = i; w = 37 } in
+  let t38 : tagged 38 = { v = i; w = 38 } in
+  let t39 : tagged 39 = { v = i; w = 39 } in
+  let t40 : tagged 40 = { v = i; w = 40 } in
+  kept t33 +| kept t34 +| kept t35 +| kept t36 +| kept t37 +| kept t38 +| kept t39 +| kept t40
+
+let hl_types5 (i : u64) : u64
+= let t41 : tagged 41 = { v = i; w = 41 } in
+  let t42 : tagged 42 = { v = i; w = 42 } in
+  let t43 : tagged 43 = { v = i; w = 43 } in
+  let t44 : tagged 44 = { v = i; w = 44 } in
+  let t45 : tagged 45 = { v = i; w = 45 } in
+  let t46 : tagged 46 = { v = i; w = 46 } in
+  let t47 : tagged 47 = { v = i; w = 47 } in
+  let t48 : tagged 48 = { v = i; w = 48 } in
+  kept t41 +| kept t42 +| kept t43 +| kept t44 +| kept t45 +| kept t46 +| kept t47 +| kept t48
+
+let hl_types6 (i : u64) : u64
+= let t49 : tagged 49 = { v = i; w = 49 } in
+  let t50 : tagged 50 = { v = i; w = 50 } in
+  let t51 : tagged 51 = { v = i; w = 51 } in
+  let t52 : tagged 52 = { v = i; w = 52 } in
+  let t53 : tagged 53 = { v = i; w = 53 } in
+  let t54 : tagged 54 = { v = i; w = 54 } in
+  let t55 : tagged 55 = { v = i; w = 55 } in
+  let t56 : tagged 56 = { v = i; w = 56 } in
+  kept t49 +| kept t50 +| kept t51 +| kept t52 +| kept t53 +| kept t54 +| kept t55 +| kept t56
+
+let hl_types7 (i : u64) : u64
+= let t57 : tagged 57 = { v = i; w = 57 } in
+  let t58 : tagged 58 = { v = i; w = 58 } in
+  let t59 : tagged 59 = { v = i; w = 59 } in
+  let t60 : tagged 60 = { v = i; w = 60 } in
+  let t61 : tagged 61 = { v = i; w = 61 } in
+  let t62 : tagged 62 = { v = i; w = 62 } in
+  let t63 : tagged 63 = { v = i; w = 63 } in
+  let t64 : tagged 64 = { v = i; w = 64 } in
+  kept t57 +| kept t58 +| kept t59 +| kept t60 +| kept t61 +| kept t62 +| kept t63 +| kept t64

@@ -440,7 +440,7 @@ interface BtreeMaps = sig
     ensures (match result with | Ok -> Pia.Mem.BtreePools.ifoot m.p <= Pia.Mem.BtreePools.ifoot (old m.p) | Err _ -> true)
     ensures (match result with | Ok -> Pia.Mem.BtreePools.iroom m.p = Pia.Mem.BtreePools.iroom (old m.p) | Err _ -> true)
     ensures (match result with | Ok -> Pia.Mem.BtreePools.lfoot m.p <= Pia.Math.Cost.sadd (Pia.Mem.BtreePools.lfoot (old m.p)) (Pia.Mem.BtreePools.lfoot (old m.p)) | Err _ -> true)
-    costs calls <= 1100
+    costs calls <= 3239
     costs iterations <= old (Pia.Mem.BtreePools.lfoot m.p)
   (** place, into a map that has its root. *)
   let place_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> (over : bool) -> (spec wc : usize) -> (spec hn : usize) -> (spec f0 : usize) -> (spec r0 : int) -> (spec l0 : usize) -> result (bool, usize) Pia.Mem.Alloc.oom
@@ -488,7 +488,7 @@ interface BtreeMaps = sig
     ensures (match result with
              | Ok (b, _) -> view m = (if b || over then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m)) && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
              | Err _ -> view m = view (old m))
-    costs calls <= Pia.Math.Cost.sadd 1101 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Mem.BtreeNodeInsert.pcalls (old (walk_h m)) (old (ceil m x)))))
+    costs calls <= Pia.Math.Cost.sadd 3240 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Mem.BtreeNodeInsert.pcalls (old (walk_h m)) (old (ceil m x)))))
     costs iterations <= Pia.Math.Cost.sadd (old (Pia.Mem.BtreePools.lfoot m.p)) (Pia.Mem.BtreeNodeInsert.piters (old (walk_h m)) (old (Pia.Mem.BtreePools.ifoot m.p)) (old (Pia.Mem.BtreePools.iroom m.p)) (old (Pia.Math.Cost.sadd (Pia.Mem.BtreePools.lfoot m.p) (Pia.Mem.BtreePools.lfoot m.p))) (old (ceil m x)))
   (** insert's work on the tree, with the slot facts its callers in this module use. *)
   let insert_tree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
@@ -601,7 +601,7 @@ interface BtreeMaps = sig
     ensures forall (z : k) (y : v). holds_value m z y = holds_value (old m) z y
     ensures has_vals m = old (has_vals m)
     ensures m.abs = old m.abs
-    costs calls <= 250
+    costs calls <= 314
     costs iterations <= 0
   (** Deletes x from the view alone; the tree and every fact about it stay. Erase's own goals then see only this contract. *)
   let del_view : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> unit
@@ -2637,10 +2637,10 @@ let spec ceil (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
 = (Pia.Math.Cost.maxu (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)) (Pia.Math.Cost.maxu (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)) (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x))))
 (* The calls an insert of x does past its own. *)
 let spec ins_calls (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (x : k) : usize
-= Pia.Math.Cost.sadd 1101 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Mem.BtreeNodeInsert.pcalls (walk_h m) (ceil m x))))
+= Pia.Math.Cost.sadd 3240 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Mem.BtreeNodeInsert.pcalls (walk_h m) (ceil m x))))
 (* The calls an erase of x does past its own. *)
 let spec del_calls (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (x : k) : usize
-= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.BtreeNodeErase.ecalls (ceil m x) (walk_h m -| 1))) 251) 1
+= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.BtreeNodeErase.ecalls (ceil m x) (walk_h m -| 1))) 315) 1
 
 (* The loop iterations an erase of x does. *)
 let spec del_iters (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (x : k) : usize

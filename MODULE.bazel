@@ -320,6 +320,10 @@ bazel_dep(name = "boost.container", version = "1.92.0", dev_dependency = True)
 # (#989): Boost.Context (Boost Software License).
 bazel_dep(name = "boost.context", version = "1.92.0", dev_dependency = True)
 
+# TCMalloc (Apache 2.0), which bench/heaps compares the default heaps with
+# (#2026).
+bazel_dep(name = "tcmalloc", version = "0.0.0-20260818-15db23d", dev_dependency = True)
+
 http_archive(
     name = "sparsehash",
     build_file = "//third_party/sparsehash:BUILD.overlay",

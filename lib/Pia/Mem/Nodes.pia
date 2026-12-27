@@ -81,7 +81,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 35
+    costs calls <= 51
     costs iterations <= 0
   (** Stores x and y under a free id and returns it; every other entry stays. OutOfMemory changes no entry. *)
   let store : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (x : k) -> (y : v) -> result usize Pia.Mem.Alloc.oom
@@ -207,7 +207,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 21
+    costs calls <= 37
     costs iterations <= 0
   (** Segment w's number, which is below held, for a used id. *)
   let seg_of : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> (w : usize) -> usize
@@ -271,7 +271,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 20
+    costs calls <= 36
     costs iterations <= 0
   (** Segment j's free mask, from its two words. *)
   let get_mask : (st : [u32]) -> (j : usize) -> u64
@@ -337,7 +337,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 58
+    costs calls <= 276
     costs iterations <= 0
   (** grow's second half: puts a new segment at held, which the directories have room for, and fills it; or OutOfMemory with the model unchanged. *)
   let open_seg : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result usize Pia.Mem.Alloc.oom
@@ -350,7 +350,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 62
+    costs calls <= 280
     costs iterations <= 0
   (** Adds a segment with every slot free and returns its number; or OutOfMemory with the model unchanged. *)
   let grow : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result usize Pia.Mem.Alloc.oom
@@ -363,7 +363,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 240
+    costs calls <= 1021
     costs iterations <= books_steps (len (old g.kd.slot))
   (** The open stack's top segment, if the stack has one. *)
   let top_open : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> usize
@@ -418,7 +418,7 @@ interface NodeStore = sig
     ensures len d.slot = old (len d.slot) && len d.slot.[h].slot = 0 && d.i = old d.i && d.owner = old d.owner
     ensures forall (j in 0 .. len d.slot). j <> h ==> (d.slot.[j].i = old d.slot.[j].i && d.slot.[j].owner = old d.slot.[j].owner && len d.slot.[j].slot = old (len d.slot.[j].slot))
     ensures forall (j in 0 .. len d.slot). j <> h ==> (forall (o in 0 .. len d.slot.[j].slot). d.slot.[j].slot.[o] = old (d.slot.[j].slot.[o]))
-    costs calls <= 9
+    costs calls <= 17
     costs iterations <= 0
   (** books survives giving live segment j back: g is g0 with segment j's two leases emptied and given back to their allocators. *)
   let lemma vacated : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> (j : usize) -> unit
@@ -466,7 +466,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 57
+    costs calls <= 275
     costs iterations <= 0
   (** A live segment with a nonzero mask has room. *)
   let lemma roomy_at : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> (s : usize) -> unit
@@ -484,7 +484,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 175
+    costs calls <= 738
     costs iterations <= books_steps (len (old g.kd.slot))
   (** Room for one more segment below len g.kd.slot: widens when held has reached it. *)
   let room : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result unit Pia.Mem.Alloc.oom
@@ -498,7 +498,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 176
+    costs calls <= 739
     costs iterations <= books_steps (len (old g.kd.slot))
   (** One more segment below held, a hole; or OutOfMemory when the ids would pass 2^32 or the directories cannot double. *)
   let bump : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (s : usize) -> unit
@@ -557,7 +557,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 174
+    costs calls <= 737
     costs iterations <= books_steps (len (old g.kd.slot))
   (** Adding a hole past the last segment keeps the model: g is g0 with held one more, every old segment as it was, and the new one a hole. *)
   let lemma model_bumped : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> unit
@@ -682,7 +682,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 243
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 1024
     costs iterations <= Pia.Math.Cost.sadd (old g.nholes) (books_steps (len (old g.kd.slot)))
 
   let pick : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result usize Pia.Mem.Alloc.oom
@@ -695,7 +695,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 243))
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 1024))
     costs iterations <= Pia.Math.Cost.sadd (old g.nopen) (Pia.Math.Cost.sadd (old g.nholes) (books_steps (len (old g.kd.slot))))
 
   (** The hole on top of the hole stack. *)
@@ -742,7 +742,7 @@ interface NodeStore = sig
     ensures (match result with
              | Ok b -> len b.slot = n && lent_k g b.i b.owner && (forall (c : u64) (o : int). old (lent_k g c o) ==> c <> b.i)
              | Err _ -> true)
-    costs calls <= 24
+    costs calls <= 129
     costs iterations <= 0
   (** Takes back a block take_keys or drop_keys lent; every other lent block stays lent. *)
   let give_keys : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (b : moved Pia.Mem.Pool.lease k r) -> unit
@@ -753,7 +753,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). (old (lent_k g c o) && c <> b.i) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 9
+    costs calls <= 17
     costs iterations <= 0
   (** Holds lent block b as the table's keys, so every step of the store keeps it live; the block held before, if any, is lent. *)
   let hold_keys : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (b : u64) -> unit
@@ -793,7 +793,7 @@ interface NodeStore = sig
     ensures (match result with
              | Ok b -> len b.slot = n && lent_v g b.i b.owner && (forall (c : u64) (o : int). old (lent_v g c o) ==> c <> b.i)
              | Err _ -> true)
-    costs calls <= 24
+    costs calls <= 129
     costs iterations <= 0
   (** Takes back a block take_values or drop_values lent; every other lent block stays lent. *)
   let give_values : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (b : moved Pia.Mem.Pool.lease v r) -> unit
@@ -804,7 +804,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). (old (lent_v g c o) && c <> b.i) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 9
+    costs calls <= 17
     costs iterations <= 0
   (** Holds lent block b as the table's values, so every step of the store keeps it live; the block held before, if any, is lent. *)
   let hold_values : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (b : u64) -> unit
@@ -844,7 +844,7 @@ interface NodeStore = sig
     ensures (match result with
              | Ok b -> len b.slot = n && lent_i g b.i b.owner && (forall (c : u64) (o : int). old (lent_i g c o) ==> c <> b.i)
              | Err _ -> true)
-    costs calls <= 24
+    costs calls <= 129
     costs iterations <= 0
   (** Takes back a block take_ids or drop_ids lent; every other lent block stays lent. *)
   let give_ids : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (b : moved Pia.Mem.Pool.lease u32 r) -> unit
@@ -855,7 +855,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). (old (lent_i g c o) && c <> b.i) ==> lent_i g c o
-    costs calls <= 9
+    costs calls <= 17
     costs iterations <= 0
   (** Holds lent block b as the table's ids, so every step of the store keeps it live; the block held before, if any, is lent. *)
   let hold_ids : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (b : u64) -> unit
@@ -904,7 +904,7 @@ interface NodeStore = sig
     ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 243)))) 1
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 1024)))) 1
     costs iterations <= Pia.Math.Cost.sadd (old g.nopen) (Pia.Math.Cost.sadd (old g.nholes) (books_steps (len (old g.kd.slot))))
   (** The open stack's top segment, which has room. *)
   let ready_seg : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> usize
@@ -934,7 +934,7 @@ interface NodeStore = sig
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures (match result with | Ok (a, b) -> len a.slot = s && len b.slot = s && lent_k g a.i a.owner && lent_i g b.i b.owner | Err _ -> true)
     ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
-    costs calls <= 57
+    costs calls <= 275
     costs iterations <= 0
   (** lend_table, with s tags out of the value allocator, for a set. *)
   let lend_table3 : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (s : usize) -> result (Pia.Mem.Pool.lease k r, Pia.Mem.Pool.lease u32 r, Pia.Mem.Pool.lease v r) Pia.Mem.Alloc.oom
@@ -945,7 +945,7 @@ interface NodeStore = sig
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures (match result with | Ok (a, b, c) -> len a.slot = s && len b.slot = s && len c.slot = s && lent_k g a.i a.owner && lent_i g b.i b.owner && lent_v g c.i c.owner | Err _ -> true)
     ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
-    costs calls <= 90
+    costs calls <= 421
     costs iterations <= 0
   (** Gives back a table lend_table lent. *)
   let return_table : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (a : moved (Pia.Mem.Pool.lease k r)) -> (b : moved (Pia.Mem.Pool.lease u32 r)) -> unit
@@ -955,7 +955,7 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
-    costs calls <= 18
+    costs calls <= 34
     costs iterations <= 0
   let return_table3 : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (a : moved (Pia.Mem.Pool.lease k r)) -> (b : moved (Pia.Mem.Pool.lease u32 r)) -> (c : moved (Pia.Mem.Pool.lease v r)) -> unit
     requires ok g && lent_k g a.i a.owner && lent_i g b.i b.owner && lent_v g c.i c.owner
@@ -964,7 +964,7 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
-    costs calls <= 27
+    costs calls <= 51
     costs iterations <= 0
   (** Holds a lent table as the store's table, when it holds none. *)
   let first_table : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (a : u64) -> (ao : int) -> (b : u64) -> (bo : int) -> unit
@@ -992,7 +992,7 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh && g.kx = a && ao = owner g.kalloc && g.ih && g.ix = b && bo = owner g.ialloc && g.vh = old g.vh && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
-    costs calls <= 18
+    costs calls <= 34
     costs iterations <= 0
   let swap_table3 : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (a : u64) -> (ao : int) -> (b : u64) -> (bo : int) -> (c : u64) -> (co : int) -> (ko : moved (Pia.Mem.Pool.lease k r)) -> (io : moved (Pia.Mem.Pool.lease u32 r)) -> (vo : moved (Pia.Mem.Pool.lease v r)) -> unit
     requires ok g && lent_k g a ao && lent_i g b bo && lent_v g c co
@@ -1002,18 +1002,18 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh && g.kx = a && ao = owner g.kalloc && g.ih && g.ix = b && bo = owner g.ialloc && g.vh && g.vx = c && co = owner g.valloc && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
-    costs calls <= 27
+    costs calls <= 51
     costs iterations <= 0
   (** Stops holding the table and gives it back. *)
   let end_table : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (ko : moved (Pia.Mem.Pool.lease k r)) -> (io : moved (Pia.Mem.Pool.lease u32 r)) -> unit
     requires ok g && g.kh && g.kx = ko.i && ko.owner = owner g.kalloc && g.ih && g.ix = io.i && io.owner = owner g.ialloc
     ensures ok g
-    costs calls <= 18
+    costs calls <= 34
     costs iterations <= 0
   let end_table3 : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (ko : moved (Pia.Mem.Pool.lease k r)) -> (io : moved (Pia.Mem.Pool.lease u32 r)) -> (vo : moved (Pia.Mem.Pool.lease v r)) -> unit
     requires ok g && g.kh && g.kx = ko.i && ko.owner = owner g.kalloc && g.ih && g.ix = io.i && io.owner = owner g.ialloc && g.vh && g.vx = vo.i && vo.owner = owner g.valloc
     ensures ok g
-    costs calls <= 27
+    costs calls <= 51
     costs iterations <= 0
 end
 
