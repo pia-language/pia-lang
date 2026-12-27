@@ -1348,6 +1348,12 @@ void Gen::genFunction(const std::string &name) {
       // What the lender itself borrows outlives the loan of it.
       if (l->region && !l->regionOf.empty() && l->regionOf == sig.resultLender)
         continue;
+      // So does a result whose type hides its loans: with no `borrowed`, it
+      // holds what every argument lends at each caller (#2129).
+      if (l->region && !l->regionOf.empty() && sig.resultLender.empty() &&
+          sig.resultRegions.empty() && hidesLoans(sig.result) &&
+          viewsOnlyProgram(sig.result))
+        continue;
       if (l->region && !l->regionOf.empty()) {
         fail(bodyNode, cat("'", name, "' returns a value borrowed from what '",
                            l->regionOf, "' borrows from; give '", l->regionOf,

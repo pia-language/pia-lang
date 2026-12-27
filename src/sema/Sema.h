@@ -613,9 +613,11 @@ void defineTypeItems(const syntax::Node &program, TypeResolver &types,
                      syntax::Diagnostics &diags);
 
 // The names of the record types that some function of `sigs` returns, or
-// writes into a parameter, as `borrowed(x)`, without their modules: a value
-// of one may hold a loan that its fields do not show, as a coroutine does.
-std::set<std::string>
+// writes into a parameter, as `borrowed(x)`: a value of one may hold a loan
+// that its fields do not show, as a coroutine does. False for one that only
+// ever borrows from an `x` whose type is one of its arguments, as a `box t`
+// does from a `t`: it may hold a loan only where that type can.
+std::map<std::string, bool>
 typesThatHideLoans(const std::map<std::string, FuncSig> &sigs,
                    const TypeResolver &types);
 

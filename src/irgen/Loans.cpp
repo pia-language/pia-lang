@@ -1772,15 +1772,40 @@ bool Gen::hidesLoans(Type t, unsigned depth) {
   if (!rt)
     return false;
   llvm::StringRef base = rt.getName().split('<').first;
+  auto it = hiding_.find(base.str());
+  if (it == hiding_.end())
+    it = hiding_.find(base.substr(base.rfind('.') + 1).str());
   // A slice from any region but `program`, or a field that is a loan, shows
   // that the value borrows, and the checks of the callee follow it.
-  if ((hiding_.contains(base.str()) ||
-       hiding_.contains(base.substr(base.rfind('.') + 1).str())) &&
-      viewsOnlyProgram(rt, false) && !holdsLentReferences(rt))
-    return true;
+  if (it != hiding_.end() && viewsOnlyProgram(rt, false) &&
+      !holdsLentReferences(rt)) {
+    const sema::Instance *in = types_.instanceOf(rt);
+    if (it->second || !in ||
+        llvm::any_of(in->args, [&](Type a) { return canBorrow(a, depth + 1); }))
+      return true;
+  }
   for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
     if (!rt.isSpecField(i) && hidesLoans(f, depth + 1))
       return true;
+  return false;
+}
+
+// Whether a value of type `t` can hold any loan that ends before the program
+// does, shown or not. A type nobody knows more of, such as a type parameter,
+// can.
+bool Gen::canBorrow(Type t, unsigned depth) {
+  if (t && copied(t))
+    return false;
+  if (!t || depth > 8 || !viewsOnlyProgram(t, false) || hidesLoans(t, depth))
+    return true;
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return !elementType(t) || canBorrow(elementType(t), depth + 1);
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
+    Type e = elementType(f);
+    if (!rt.isSpecField(i) && canBorrow(e ? e : f, depth + 1))
+      return true;
+  }
   return false;
 }
 

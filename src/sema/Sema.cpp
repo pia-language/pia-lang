@@ -2394,11 +2394,13 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
   return ok;
 }
 
-// Adds the record types that the written type `n` names to `out`.
+// Adds the record types that the written type `n` names to `out`. `lent` is
+// the type parameter that the lender's type is, or empty.
 static void recordNames(const Node &n, const FuncSig &sig,
-                        const TypeResolver &types, std::set<std::string> &out) {
+                        const TypeResolver &types, llvm::StringRef lent,
+                        std::map<std::string, bool> &out) {
   if (n.kind == NodeKind::Annot) {
-    recordNames(*n.kids[1], sig, types, out);
+    recordNames(*n.kids[1], sig, types, lent, out);
     return;
   }
   if ((n.kind == NodeKind::TypeName || n.kind == NodeKind::TypeInst) &&
@@ -2411,24 +2413,44 @@ static void recordNames(const Node &n, const FuncSig &sig,
                            g->value->kids[0]->kind == NodeKind::Variants
                      : t && types.isVariant(t);
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    bool always =
+        lent.empty() || llvm::none_of(n.kids, [&](const syntax::NodePtr &k) {
+          return k && k->kind == NodeKind::TypeName && k->text == lent;
+        });
     // A name that means nothing here, as an importer may not know every type
     // its interfaces name, stands for each type whose last name it is.
     if (g && !variant)
-      out.insert(g->name);
+      out[g->name] |= always;
     else if (rt && !variant)
-      out.insert(rt.getName().split('<').first.str());
+      out[rt.getName().split('<').first.str()] |= always;
     else if (!g && !t)
-      out.insert(n.text.substr(n.text.rfind('.') + 1));
+      out[n.text.substr(n.text.rfind('.') + 1)] |= always;
   }
   for (const syntax::NodePtr &k : n.kids)
     if (k)
-      recordNames(*k, sig, types, out);
+      recordNames(*k, sig, types, lent, out);
 }
 
-std::set<std::string>
+// The type parameter of `sig` that the type of its parameter `name` is, or
+// empty where it is any other type.
+static llvm::StringRef typeParamOf(const FuncSig &sig, llvm::StringRef name) {
+  for (const syntax::NodePtr &p : sig.item->kids[0]->kids) {
+    if (p->text != name || p->kids.empty())
+      continue;
+    const Node *t = p->kids[0].get();
+    while (t && t->kind == NodeKind::Annot)
+      t = t->kids[1].get();
+    if (t && t->kind == NodeKind::TypeName &&
+        llvm::is_contained(sig.typeParams, t->text))
+      return t->text;
+  }
+  return "";
+}
+
+std::map<std::string, bool>
 typesThatHideLoans(const std::map<std::string, FuncSig> &sigs,
                    const TypeResolver &types) {
-  std::set<std::string> out;
+  std::map<std::string, bool> out;
   for (const auto &entry : sigs) {
     const FuncSig &sig = entry.second;
     if (!sig.item || sig.item->kids.size() < 2)
@@ -2437,7 +2459,7 @@ typesThatHideLoans(const std::map<std::string, FuncSig> &sigs,
       const Node *a = findLentAnnot(annot);
       const Node *lender = a ? a->kids[0]->kids[0].get() : nullptr;
       if (lender && lender->flags != "region" && lender->text != "program")
-        recordNames(*a, sig, types, out);
+        recordNames(*a, sig, types, typeParamOf(sig, lender->text), out);
     };
     const Node &ret = *sig.item->kids[1];
     if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty())

@@ -3165,6 +3165,8 @@ private:
 
   bool hidesLoans(Type t, unsigned depth = 0);
 
+  bool canBorrow(Type t, unsigned depth = 0);
+
   Lenders hiddenLoans(const sema::FuncSig &sig,
                       const std::vector<const Node *> &args);
 
@@ -4011,7 +4013,7 @@ private:
   std::set<const void *> keptTypes_;
   // The names of the record types that may hold a loan their fields do not
   // show (sema::typesThatHideLoans), whichever function is generated first.
-  std::set<std::string> hiding_;
+  std::map<std::string, bool> hiding_;
   llvm::DenseSet<const Node *> operands_; // see markOperand
   std::set<const Node *> writable_; // borrowed buffers that may be written
   // The `let`s irgen makes, for a pattern's binders and the like, which

@@ -21,8 +21,17 @@ let drop (g : moved job) : unit = let _ = open g in ()
 let apply (g : moved job) (n : u32) : result parcel Pia.Mem.Alloc.oom
 = pack (open g +| 1)
 
+(* A `ticket` may hide a loan, as `keep` says. A thread may return one that
+   borrows nothing, and `join` need not say that it might (#2129). *)
+let ticket = type { n : u32 }
+let keep (t : type) (x : moved t) : borrowed(x) ticket = { n = 1 }
+let ticketed () : u32
+= match spawn (let (n : u32) : ticket => { n = n }) 7 with
+  | Err _ -> 0
+  | Ok t -> let h = join t in h.n
+
 let main () : i32
-= let bad : mutable i32 = 0 in
+= let bad : mutable i32 = if ticketed () = 7 then 0 else 5 in
   for i in 0 .. 1000 do
     match pack i with
     | Err _ -> bad <- 1
