@@ -97,7 +97,7 @@ interface Memory = sig
     requires lo <= hi && hi <= len via && len needs = len via && len via < 0xFFFF'FFFF && g < asks x && len now = len via && len wants = len via
     requires shown x n via needs lo hi at g && forall (i in 0 .. hi). now.[i] = via.[i] && wants.[i] = needs.[i]
     ensures result && shown x n now wants lo hi at g
-  let try : (x : memory) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (lo : u32) -> (g : u32) -> finding
+  let try : (x : memory) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (shelf : borrowed inout mutable [i64]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (lo : u32) -> (g : u32) -> finding
     requires apt x (len acc) (len s) && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && g < asks x
     ensures len acc = old (len acc) && len via = old (len via) && len needs = old (len needs) && lo <= result.hi && result.hi <= len via
     ensures forall (i in 0 .. lo). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
@@ -568,7 +568,7 @@ let try_read (mems : [store]) (reads : [read]) (claims : [claim]) (s : [bool]) (
   )
 
 (* Shows the claim g, that a read has some value, if what is known in s does. *)
-let try (x : memory) (s : [bool]) (acc : borrowed inout mutable [i64]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (g : u32) : finding
+let try (x : memory) (s : [bool]) (acc : borrowed inout mutable [i64]) (shelf : borrowed inout mutable [i64]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (g : u32) : finding
   with shown
 = let c = x.claims.[g] in
   if is_said x.claims g c.a c.b Same = false || x.reads.[c.a].yes = false then { ok = false; at = lo; hi = lo }
@@ -618,4 +618,5 @@ let spec kept (x : memory) (n : usize) (rules : [rule]) (more : [rule]) (goal : 
 = says_kept x n rules more goal goals at ats via now needs wants j q
 
 let ask (x : memory) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
-= ask_all x s acc rules goal at via needs j0 q0
+= let shelf : mutable [i64; 1] = zeros in
+  ask_all x s acc shelf rules goal at via needs j0 q0

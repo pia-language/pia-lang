@@ -59,8 +59,8 @@ let node_at (xs : [node]) (i : usize) : node = if i < len xs then xs.[i] else { 
 let pair_at (xs : [pair]) (i : usize) : pair = if i < len xs then xs.[i] else { h = 0; l = 0 }
 let is_known (r : region) (w : laying r) (k : u32) : bool = k < len w.known && w.known.[k]
 let few (n : i64) : pair = { h = 0; l = n }
-(* 2 to the 65th. *)
-let far () : pair = { h = 0x7F; l = 0 }
+(* 1 less than 2 to the 67th. *)
+let far () : pair = { h = 0x80; l = -1 }
 let plus (a : pair) (b : pair) : pair = if is_small a && is_small b then sum a b else { h = 0x7000_0000_0000_0000; l = 0 }
 let less_than (a : pair) (b : pair) : bool = is_small a && is_small b && less a b
 let equal (a : pair) (b : pair) : bool = a.h = b.h && a.l = b.l
@@ -743,6 +743,8 @@ let noded (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32)
   roof_if (kind = 47 || kind = 63) w u a b;
   less_if (kind = 44 || kind = 65) w u b;
   less_if (kind = 44 || kind = 65) w 0 b;
+  less_if (kind = 44 || kind = 65) w a b;
+  most_if (kind = 44 || kind = 65) w a u;
   most_if divides w 1 b;
   let okb, c = known_few w b in
   let oka, d = known_few w a in
@@ -795,7 +797,7 @@ let divided (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u3
   let c : i64 = by in
   let se, ue, de = fitted true class l tb et e w in
   let ss, us, ds = fitted true class l tb st s w in
-  let so, fo = above (kind = 40 || kind = 48 || kind = 44) w e in
+  let so, fo = above (kind = 40 || kind = 44) w e in
   (if kind = 40 || kind = 48 then (
      let f = same w k u true in
      need_two w se ue de; need_two w ss us ds; need_one w so fo;
@@ -954,6 +956,16 @@ let ask_cut (r : region) (@keeps w : inout mutable laying r) (x : cut) (e : u32)
       let _ = asked w in ()
     done)
 
+(* Puts known number y among the n least ones, as long as there is room or one
+   that is above it. *)
+let least_in (r : region) (w : laying r) (tops : borrowed inout mutable [u32; 3]) (n : int{0..3}) (y : u32) : int{0..3}
+= if n < 3 then (tops.[n] <- y; n + 1)
+  else (
+    let most : mutable int{0..2} = 0 in
+    for k in 1 .. 3 do if less_than (pair_at w.num tops.[most]) (pair_at w.num tops.[k]) then most <- k else () done;
+    if less_than (pair_at w.num y) (pair_at w.num tops.[most]) then tops.[most] <- y else ();
+    n)
+
 (* The least numbers that are known and that a claim puts above number a, or
    above one that a claim puts above a, in `tops`. *)
 let tops_of (r : region) (w : laying r) (a : u32) (tops : borrowed inout mutable [u32; 3]) : int{0..3}
@@ -963,7 +975,7 @@ let tops_of (r : region) (w : laying r) (a : u32) (tops : borrowed inout mutable
   let m : mutable int{0..8} = 1 in
   for round in 0 .. 8 do
     let x = above'.[round] in
-    if round >= m || n >= 3 then ()
+    if round >= m then ()
     else if is_known w x then ((if n < 3 then (tops.[n] <- x; n <- n + 1) else ()))
     else
       for i in 0 .. w.no do
@@ -973,18 +985,98 @@ let tops_of (r : region) (w : laying r) (a : u32) (tops : borrowed inout mutable
           let there : mutable bool = false in
           for k in 0 .. n do if tops.[k] = y then there <- true else () done;
           if is_known w y then (
-            if there = false && n < 3 && less_than (few 0) (pair_at w.num y) then (tops.[n] <- y; n <- n + 1) else ()
+            if there = false && less_than (few 0) (pair_at w.num y) then n <- least_in w tops n y else ()
           ) else (
             for k in 0 .. m do if above'.[k] = y then there <- true else () done;
-            if there = false && round = 0 && m < 8 then (above'.[m] <- y; m <- m + 1) else ()
+            if there = false && round < 3 && m < 8 then (above'.[m] <- y; m <- m + 1) else ()
           )
         ) else ()
       done
   done;
   n
 
+(* That number k is no more than its 68 bits have room for. *)
+let hold (r : region) (class : [u8]) (l : logic) (tb : u32) (@keeps w : inout mutable laying r) (k : u32) : unit
+= let t = row w.who k in
+  if k >= w.n || is_known w k || t >= w.nt || class_of class l.sort tb t <> 49 then () else (
+    let up = sum1 w k 1 { h = 0x80; l = 0 } in
+    rule0 w up Bounded k 0 0)
+
+(* The same for what the sums are made of. *)
+let hold_all (r : region) (class : [u8]) (l : logic) (tb : u32) (@keeps w : inout mutable laying r) : unit
+= let last : mutable u32 = none in
+  for k in 0 .. w.n do
+    let i : usize = k in
+    let d = if i < len w.defs then w.defs.[i] else { some = false; a = 0; ca = 0; b = 0; cb = 0 } in
+    let on = d.some && w.full = false in
+    hold class l tb w (if on && d.ca <> 0 && d.a <> last then d.a else none);
+    hold class l tb w (if on && d.cb <> 0 && d.b <> last then d.b else none);
+    if on then last <- (if d.ca <> 0 then d.a else d.b) else ()
+  done
+
+(* The numbers that are known and that claims may say number a is, by way of
+   others, in `ones`. *)
+let ones_of (r : region) (w : laying r) (a : u32) (ones : borrowed inout mutable [u32; 4]) : int{0..4}
+= let n : mutable int{0..4} = 0 in
+  let met : mutable [u32; 16] = zeros in
+  met.[0] <- a;
+  let m : mutable int{0..16} = 1 in
+  if is_known w a then 0 else (
+    for round in 0 .. 16 do
+      let x = met.[round] in
+      if round >= m || n >= 4 then () else
+        for i in 0 .. w.nl do
+          let j : usize = i in
+          if j < len w.links && (w.links.[j].a = x || w.links.[j].b = x) then (
+            let y = if w.links.[j].a = x then w.links.[j].b else w.links.[j].a in
+            let there : mutable bool = false in
+            if is_known w y then (
+              for k in 0 .. n do if equal (pair_at w.num ones.[k]) (pair_at w.num y) then there <- true else () done;
+              if there = false && n < 4 then (ones.[n] <- y; n <- n + 1) else ()
+            ) else (
+              for k in 0 .. m do if met.[k] = y then there <- true else () done;
+              if there = false && m < 16 then (met.[m] <- y; m <- m + 1) else ()
+            )
+          ) else ()
+        done
+    done;
+    n)
+
+(* The rows that say that u is n times x. *)
+let times_if (r : region) (when' : bool) (@keeps w : inout mutable laying r) (u : u32) (x : u32) (n : i32) : unit
+= if when' then (
+    let up = sum2 w u 1 x (0 - n) (few 0) in
+    let down = sum2 w u (-1) x n (few 0) in
+    rule0 w up Scaled u u 0;
+    rule0 w down Scaled u u 0
+  ) else ()
+
+(* The product u of number c, which is known, and x, beside the product k. *)
+let equal_to (r : region) (@keeps w : inout mutable laying r) (k : u32) (a : u32) (c : u32) (x : u32) : unit
+= let u = new_number w w.nt Times c x in
+  let ok, n = known_few w c in
+  times_if ok w u x n;
+  let _ = at_most w k u in
+  let _ = at_most w u k in
+  let _ = at_most w a c in
+  let _ = at_most w c a in ()
+
+(* A product beside those of the numbers that what it is made of may be. *)
+let ask_equal (r : region) (@keeps w : inout mutable laying r) : unit
+= for k in 0 .. w.n do
+    let i : usize = k in
+    let x = node_at w.nodes i in
+    if (match x.op with | Times -> true | _ -> false) && w.full = false && row w.who k <> none && is_known w x.a = false && is_known w x.b = false then (
+      let ones : mutable [u32; 4] = zeros in
+      let n = ones_of w x.a ones in
+      for p in 0 .. n do equal_to w k x.a ones.[p] x.b done;
+      let m = ones_of w x.b ones in
+      for p in 0 .. m do equal_to w k x.b ones.[p] x.a done
+    ) else ()
+  done
+
 (* A product or a shift beside those of numbers that are known and may be above
-   what it is made of, and a shift beside that by 0. *)
+   what it is made of, and a shift beside those by 0 and by 1. *)
 let ask_products (r : region) (@keeps w : inout mutable laying r) : unit
 = for k in 0 .. w.n do
     let i : usize = k in
@@ -1005,6 +1097,9 @@ let ask_products (r : region) (@keeps w : inout mutable laying r) : unit
           let _ = at_most w k u in
           let _ = at_most w x.a c in
           let _ = at_most w x.b d in
+          less_if is_shift w k u;
+          less_if is_shift w x.b d;
+          most_if is_shift w 1 x.a;
           let _ = at_most w 0 c in
           let _ = at_most w 0 d in ()
         done
@@ -1016,7 +1111,13 @@ let ask_products (r : region) (@keeps w : inout mutable laying r) : unit
         rule0 w up Scaled u u 0;
         rule0 w down Scaled u u 0;
         let _ = at_most w u k in
-        let _ = at_most w 0 x.b in ()
+        let _ = at_most w 0 x.b in
+        let two = new_number w w.nt Shl x.a 1 in
+        folded w two;
+        times_if (is_known w x.a = false) w two x.a 2;
+        let _ = at_most w two k in
+        let _ = at_most w 1 x.b in
+        let _ = at_most w 0 x.a in ()
       ) else ()
     ) else ()
   done
@@ -1040,20 +1141,18 @@ let finish (r : region) (@keeps w : inout mutable laying r) : unit
   (* The powers of 2 that the numbers there are name, above what is made of
      bits. *)
   if w.nd = 0 then () else
-    for m in 1 .. 29 do
-      let p : i64 = 1i64 << m in
+    for m in 1 .. 67 do
+      let ok, p = made_by Shl (few 1) (few m) in
+      let less' = plus p (few (-1)) in
       let there : mutable bool = false in
       for k in 0 .. w.n do
         let j : usize = k in
-        if j < len w.num && is_known w k && w.num.[j].h = 0 && (w.num.[j].l = p || w.num.[j].l = p - 1) then there <- true else ()
+        if j < len w.num && is_known w k && (equal w.num.[j] p || equal w.num.[j] less') then there <- true else ()
       done;
-      if there = false || w.full then () else (
+      if there = false || ok = false || w.full then () else (
         let e = bare w (few m) in
         let u = new_number w w.nt Shl 1 e in
-        let up = sum1 w u 1 (few p) in
-        let down = sum1 w u (-1) (few (0 - p)) in
-        rule0 w up Scaled u u 0;
-        rule0 w down Scaled u u 0;
+        folded w u;
         let _ = at_most w 0 e in
         for i in 0 .. w.nd do
           let j : usize = i in
@@ -1121,8 +1220,10 @@ let lay (r : region) (class : [u8]) (l : logic) (tb : u32) (nt : u32) (given : [
   done;
   for i in 0 .. (if len via < 0x1000_0000 then len via else 0) do if via.[i] = 0xFFFF_FFFE then any class l tb i w else () done;
   let _ = visit_all class l tb seen w in
+  ask_equal w;
   ask_products w;
   finish w;
+  hold_all class l tb w;
   (* Whether the sums that are known go against each other. *)
   clear w (few (-1));
   let _ = asked w in

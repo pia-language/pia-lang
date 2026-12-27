@@ -82,7 +82,7 @@ interface Operators = sig
     requires lo <= hi && hi <= len via && len needs = len via && len via < 0xFFFF'FFFF && g < asks x && len now = len via && len wish = len via
     requires shown x n via needs lo hi at g && forall (i in 0 .. hi). now.[i] = via.[i] && wish.[i] = needs.[i]
     ensures result && shown x n now wish lo hi at g
-  let try : (x : operators) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (lo : u32) -> (g : u32) -> finding
+  let try : (x : operators) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (shelf : borrowed inout mutable [i64]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (lo : u32) -> (g : u32) -> finding
     requires apt x (len acc) (len s) && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && g < asks x
     ensures len acc = old (len acc) && len via = old (len via) && len needs = old (len needs) && lo <= result.hi && result.hi <= len via
     ensures forall (i in 0 .. lo). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
@@ -99,6 +99,7 @@ interface Operators = sig
   let share : (o : op) -> (p : op) -> bool
   let joins : (o : op) -> bool
   let is_shl : (o : op) -> bool
+  let is_times : (o : op) -> bool
   let is_most : (h : how) -> bool
   let is_less : (h : how) -> bool
   let want = type { x : u32; y : u32; h : how }
@@ -108,6 +109,14 @@ interface Operators = sig
   let spec power_order : (a : int) -> (b : int) -> bool
     requires a <= b
     ensures result && power a <= power b
+  let spec power_double : (b : int) -> bool
+    requires b >= 0
+    ensures result && power (b + 1) = 2 * power b
+  let spec times_turned : (a : int) -> (b : int) -> bool
+    ensures result && product a b = product b a
+  let spec times_less : (a : int) -> (c : int) -> (b : int) -> (d : int) -> bool
+    requires 1 <= a && a <= c && 0 < b && 2 * b <= d
+    ensures result && product a b < product c d
   let spec times_up : (a : int) -> (b : int) -> bool
     requires a >= 0 && b >= 0
     ensures result && product a b >= 0
@@ -138,13 +147,22 @@ interface Operators = sig
   let spec shared : (o : op) -> (p : op) -> (a : int) -> (b : int) -> (t : int) -> (c : int) -> (d : int) -> (u : int) -> bool
     requires tells o a b t && tells p c d u && share o p && 0 <= a && a <= c && d <= b && holds (least o) 0 d
     ensures result && t <= u
+  let spec matched : (o : op) -> (p : op) -> (a : int) -> (b : int) -> (t : int) -> (c : int) -> (d : int) -> (u : int) -> bool
+    requires tells o a b t && tells p c d u && is_times o && is_times p && a = c && b = d
+    ensures result && t = u
+  let spec turned : (o : op) -> (p : op) -> (a : int) -> (b : int) -> (t : int) -> (u : int) -> bool
+    requires tells o a b t && tells p b a u && is_times o && is_times p
+    ensures result && t = u
+  let spec longer : (o : op) -> (p : op) -> (a : int) -> (b : int) -> (t : int) -> (c : int) -> (d : int) -> (u : int) -> bool
+    requires tells o a b t && tells p c d u && is_shl o && is_shl p && 1 <= a && a <= c && 0 <= b && b < d
+    ensures result && t < u
   let spec roof : (o : op) -> (p : op) -> (a : int) -> (b : int) -> (t : int) -> (m : int) -> (u : int) -> bool
     requires tells o a b t && joins o && tells p 1 m u && is_shl p && 0 <= a && 0 <= b && 0 <= m && a < u && b < u
     ensures result && t < u
   let spec plainly : (o : op) -> (a : int) -> (b : int) -> (t : int) -> bool
     requires tells o a b t
     ensures result && (is_and o ==> (a >= 0 ==> 0 <= t && t <= a) && (b >= 0 ==> 0 <= t && t <= b))
-    ensures (is_or o && a >= 0 && b >= 0 ==> a <= t && b <= t) && (is_rem o && a >= 0 && b > 0 ==> t < b)
+    ensures (is_or o && a >= 0 && b >= 0 ==> a <= t && b <= t) && (is_rem o && a >= 0 && b > 0 ==> t < b && (a < b ==> t = a))
   let spec given : (claims : [claim]) -> (via : [note]) -> (lo : u32) -> (hi : u32) -> (x : u32) -> (y : u32) -> (h : how) -> bool
     requires hi <= len via
   let spec given_none : (claims : [claim]) -> (via : [note]) -> (lo : u32) -> (hi : u32) -> (x : u32) -> (y : u32) -> (h : how) -> bool
@@ -211,6 +229,21 @@ interface Operators = sig
     requires first_given claims via lo hi u n && (nth u (n - 1)).x < len v && (nth u (n - 1)).y < len v
     ensures result && first_given claims via lo hi u (n - 1) && holds_one v (nth u (n - 1))
   let spec want_in : (n : usize) -> (w : want) -> bool
+  let spec want_a_in : (p : node) -> (q : node) -> (zero : u32) -> (one : u32) -> (k : u32) -> (x : u32) -> (y : u32) -> (n : usize) -> bool
+    requires p.a < n && p.b < n && q.a < n && q.b < n && zero < n && one < n && x < n && y < n
+    ensures result && want_in n (wanted p q zero one k x y).a
+  let spec want_b_in : (p : node) -> (q : node) -> (zero : u32) -> (one : u32) -> (k : u32) -> (x : u32) -> (y : u32) -> (n : usize) -> bool
+    requires p.a < n && p.b < n && q.a < n && q.b < n && zero < n && one < n && x < n && y < n
+    ensures result && want_in n (wanted p q zero one k x y).b
+  let spec want_c_in : (p : node) -> (q : node) -> (zero : u32) -> (one : u32) -> (k : u32) -> (x : u32) -> (y : u32) -> (n : usize) -> bool
+    requires p.a < n && p.b < n && q.a < n && q.b < n && zero < n && one < n && x < n && y < n
+    ensures result && want_in n (wanted p q zero one k x y).c
+  let spec want_d_in : (p : node) -> (q : node) -> (zero : u32) -> (one : u32) -> (k : u32) -> (x : u32) -> (y : u32) -> (n : usize) -> bool
+    requires p.a < n && p.b < n && q.a < n && q.b < n && zero < n && one < n && x < n && y < n
+    ensures result && want_in n (wanted p q zero one k x y).d
+  let spec want_e_in : (p : node) -> (q : node) -> (zero : u32) -> (one : u32) -> (k : u32) -> (x : u32) -> (y : u32) -> (n : usize) -> bool
+    requires p.a < n && p.b < n && q.a < n && q.b < n && zero < n && one < n && x < n && y < n
+    ensures result && want_in n (wanted p q zero one k x y).e
   let spec wanted_in : (p : node) -> (q : node) -> (zero : u32) -> (one : u32) -> (k : u32) -> (x : u32) -> (y : u32) -> (n : usize) -> bool
     requires p.a < n && p.b < n && q.a < n && q.b < n && zero < n && one < n && x < n && y < n
     ensures result && want_in n (wanted p q zero one k x y).a && want_in n (wanted p q zero one k x y).b && want_in n (wanted p q zero one k x y).c && want_in n (wanted p q zero one k x y).d && want_in n (wanted p q zero one k x y).e
@@ -238,7 +271,7 @@ let spec tells (o : op) (a : int) (b : int) (t : int) : bool @opaque
   | Shl -> b >= 0 ==> t = product a (power b)
   | Shr -> a >= 0 && b >= 0 ==> product (power b) t <= a && a < product (power b) t + power b
   | Div -> a >= 0 && b > 0 ==> product b t <= a && a < product b t + b
-  | Rem -> a >= 0 && b > 0 ==> 0 <= t && t < b && t <= a
+  | Rem -> a >= 0 && b > 0 ==> 0 <= t && t < b && t <= a && (a < b ==> t = a)
 
 let rec spec power_up (b : int) : bool
   decreases (if b > 0 then b else 0)
@@ -249,6 +282,10 @@ let rec spec power_order (a : int) (b : int) : bool
   decreases (if b > 0 then b else 0)
   with power
 = power_up a && power_up (b - 1) && (if b <= 0 || a = b then true else power_order a (b - 1))
+
+let spec power_double (b : int) : bool
+  with power
+= true
 
 let spec times_up (a : int) (b : int) : bool
   with product
@@ -329,7 +366,30 @@ let spec shared (o : op) (p : op) (a : int) (b : int) (t : int) (c : int) (d : i
   | _ -> part_order a b t c d u
 
 let joins (o : op) : bool = match o with | Or -> true | Xor -> true | _ -> false
+let is_times (o : op) : bool = match o with | Times -> true | _ -> false
 let is_shl (o : op) : bool = match o with | Shl -> true | _ -> false
+
+(* Two products of the same numbers are one. *)
+let spec matched (o : op) (p : op) (a : int) (b : int) (t : int) (c : int) (d : int) (u : int) : bool
+  with tells
+= true
+
+let spec turned (o : op) (p : op) (a : int) (b : int) (t : int) (u : int) : bool
+  with tells
+= times_turned a b
+
+(* What a shift by less makes is less. *)
+let spec times_turned (a : int) (b : int) : bool
+  with product
+= true
+
+let spec times_less (a : int) (c : int) (b : int) (d : int) : bool
+  with product
+= a * b <= c * b && c * b < c * d
+
+let spec longer (o : op) (p : op) (a : int) (b : int) (t : int) (c : int) (d : int) (u : int) : bool
+  with tells
+= power_up b && power_double b && power_order (b + 1) d && times_less a c (power b) (power d)
 
 (* What is made of the bits of a and b is less than a power of 2 that both are
    less than. *)
@@ -396,7 +456,10 @@ let spec given_kept (claims : [claim]) (via : [note]) (now : [note]) (lo : u32) 
     y is not below 0 as its numbers are not (6); that x is part of y, or what is
     left of it (7), or left by it (8); that x and y are made alike of numbers
     that are in order (9, 10); and that y is a power of 2 that both numbers of x
-    are less than (11). *)
+    are less than (11); and that x and y are products of the same numbers, of
+    either sign, as they stand (12) or turned round (15); that y is left by x, which is less than what y is divided
+    by (13); and that x and y are shifts, y the longer one of a number that is
+    1 or more (14). *)
 let spec wanted (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y : u32) : wants
 = let no : want = { x = zero; y = zero; h = Most } in
   if k = 0 then { ok = is_and p.op && p.a = y; strict = false; a = { x = zero; y = p.a; h = Most }; b = no; c = no; d = no; e = no }
@@ -411,6 +474,10 @@ let spec wanted (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u3
   else if k = 9 then { ok = grow p.op q.op; strict = false; a = { x = zero; y = p.a; h = Most }; b = { x = zero; y = p.b; h = Most }; c = { x = p.a; y = q.a; h = Most }; d = { x = p.b; y = q.b; h = Most }; e = no }
   else if k = 10 then { ok = share p.op q.op; strict = false; a = { x = zero; y = p.a; h = Most }; b = { x = p.a; y = q.a; h = Most }; c = { x = q.b; y = p.b; h = Most }; d = { x = zero; y = q.b; h = least q.op }; e = no }
   else if k = 11 then { ok = joins p.op && is_shl q.op && q.a = one; strict = true; a = { x = zero; y = p.a; h = Most }; b = { x = zero; y = p.b; h = Most }; c = { x = p.a; y = y; h = Less }; d = { x = p.b; y = y; h = Less }; e = { x = zero; y = q.b; h = Most } }
+  else if k = 12 then { ok = is_times p.op && is_times q.op; strict = false; a = { x = p.a; y = q.a; h = Most }; b = { x = q.a; y = p.a; h = Most }; c = { x = p.b; y = q.b; h = Most }; d = { x = q.b; y = p.b; h = Most }; e = no }
+  else if k = 13 then { ok = is_rem q.op && q.a = x; strict = false; a = { x = zero; y = q.a; h = Most }; b = { x = q.a; y = q.b; h = Less }; c = no; d = no; e = no }
+  else if k = 14 then { ok = is_shl p.op && is_shl q.op; strict = true; a = { x = one; y = p.a; h = Most }; b = { x = p.a; y = q.a; h = Most }; c = { x = zero; y = p.b; h = Most }; d = { x = p.b; y = q.b; h = Less }; e = no }
+  else if k = 15 then { ok = is_times p.op && is_times q.op && p.a = q.b && p.b = q.a; strict = false; a = no; b = no; c = no; d = no; e = no }
   else { ok = false; strict = false; a = no; b = no; c = no; d = no; e = no }
 
 let spec given_all (claims : [claim]) (via : [note]) (lo : u32) (hi : u32) (w : wants) : bool
@@ -432,6 +499,10 @@ let spec way_so (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u3
   else if k = 7 then shrunk p.op a b v.[x]
   else if k = 9 then grown p.op q.op a b v.[x] c d v.[y]
   else if k = 10 then shared p.op q.op a b v.[x] c d v.[y]
+  else if k = 12 then matched p.op q.op a b v.[x] c d v.[y]
+  else if k = 15 then turned p.op q.op a b v.[x] v.[y]
+  else if k = 13 then plainly q.op c d v.[y]
+  else if k = 14 then longer p.op q.op a b v.[x] c d v.[y]
   else roof p.op q.op a b v.[x] d v.[y]
 
 let spec same_how (a : how) (b : how) : bool
@@ -460,6 +531,10 @@ let asked (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y 
   else if k = 9 then { ok = grow p.op q.op; strict = false; a = { x = zero; y = p.a; h = Most }; b = { x = zero; y = p.b; h = Most }; c = { x = p.a; y = q.a; h = Most }; d = { x = p.b; y = q.b; h = Most }; e = no }
   else if k = 10 then { ok = share p.op q.op; strict = false; a = { x = zero; y = p.a; h = Most }; b = { x = p.a; y = q.a; h = Most }; c = { x = q.b; y = p.b; h = Most }; d = { x = zero; y = q.b; h = least q.op }; e = no }
   else if k = 11 then { ok = joins p.op && is_shl q.op && q.a = one; strict = true; a = { x = zero; y = p.a; h = Most }; b = { x = zero; y = p.b; h = Most }; c = { x = p.a; y = y; h = Less }; d = { x = p.b; y = y; h = Less }; e = { x = zero; y = q.b; h = Most } }
+  else if k = 12 then { ok = is_times p.op && is_times q.op; strict = false; a = { x = p.a; y = q.a; h = Most }; b = { x = q.a; y = p.a; h = Most }; c = { x = p.b; y = q.b; h = Most }; d = { x = q.b; y = p.b; h = Most }; e = no }
+  else if k = 13 then { ok = is_rem q.op && q.a = x; strict = false; a = { x = zero; y = q.a; h = Most }; b = { x = q.a; y = q.b; h = Less }; c = no; d = no; e = no }
+  else if k = 14 then { ok = is_shl p.op && is_shl q.op; strict = true; a = { x = one; y = p.a; h = Most }; b = { x = p.a; y = q.a; h = Most }; c = { x = zero; y = p.b; h = Most }; d = { x = p.b; y = q.b; h = Less }; e = no }
+  else if k = 15 then { ok = is_times p.op && is_times q.op && p.a = q.b && p.b = q.a; strict = false; a = no; b = no; c = no; d = no; e = no }
   else { ok = false; strict = false; a = no; b = no; c = no; d = no; e = no }
 
 let spec nth (w : wants) (i : u32) : want = if i = 0 then w.a else if i = 1 then w.b else if i = 2 then w.c else if i = 3 then w.d else w.e
@@ -603,8 +678,23 @@ let spec first_so (claims : [claim]) (via : [note]) (needs : [u32]) (lo : u32) (
 
 let spec want_in (n : usize) (w : want) : bool = w.x < n && w.y < n
 
-let spec wanted_in (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y : u32) (n : usize) : bool
+let spec want_a_in (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y : u32) (n : usize) : bool
 = true
+
+let spec want_b_in (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y : u32) (n : usize) : bool
+= true
+
+let spec want_c_in (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y : u32) (n : usize) : bool
+= true
+
+let spec want_d_in (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y : u32) (n : usize) : bool
+= true
+
+let spec want_e_in (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y : u32) (n : usize) : bool
+= true
+
+let spec wanted_in (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y : u32) (n : usize) : bool
+= want_a_in p q zero one k x y n && want_b_in p q zero one k x y n && want_c_in p q zero one k x y n && want_d_in p q zero one k x y n && want_e_in p q zero one k x y n
 
 let spec nodes_at (nodes : [node]) (v : [int]) (t : u32) : bool
   with nodes_so
@@ -636,12 +726,12 @@ let try_ways (x : operators) (s : [bool]) (via : borrowed inout mutable [note]) 
   let on : mutable bool = is_most c.how || is_less c.how in
   let got : mutable bool = false in
   while on
-    invariant len via = old (len via) && len needs = old (len needs) && lo <= hi && hi <= len via && k <= 12
+    invariant len via = old (len via) && len needs = old (len needs) && lo <= hi && hi <= len via && k <= 16
     invariant forall (i in 0 .. lo). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
     invariant got ==> wayed x.nodes x.claims x.zero x.one via lo hi k g && noted x.claims s via needs lo hi
     invariant got ==> on = false
     invariant on ==> is_most c.how || is_less c.how
-    decreases 12 - k + (if on then 1 else 0)
+    decreases 16 - k + (if on then 1 else 0)
   do
     let w = asked x.nodes.[c.a] x.nodes.[c.b] x.zero x.one k c.a c.b in
     let fit = w.ok && (w.strict || is_most c.how) in
@@ -653,12 +743,12 @@ let try_ways (x : operators) (s : [bool]) (via : borrowed inout mutable [note]) 
       on <- false
     ) else (
       hi <- lo;
-      if k >= 11 then on <- false else k <- k + 1
+      if k >= 15 then on <- false else k <- k + 1
     )
   done;
   { ok = got; at = k; hi = hi }
 
-let try (x : operators) (s : [bool]) (acc : borrowed inout mutable [i64]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (g : u32) : finding
+let try (x : operators) (s : [bool]) (acc : borrowed inout mutable [i64]) (shelf : borrowed inout mutable [i64]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (g : u32) : finding
   with shown
 = let f = try_ways x s via needs lo g in
   if f.ok then noted_is x.claims s via needs lo f.hi else ();
@@ -697,4 +787,5 @@ let spec kept (x : operators) (n : usize) (rules : [rule]) (more : [rule]) (goal
 = says_kept x n rules more goal goals at ats via now needs wish j q
 
 let ask (x : operators) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
-= ask_all x s acc rules goal at via needs j0 q0
+= let shelf : mutable [i64; 1] = zeros in
+  ask_all x s acc shelf rules goal at via needs j0 q0

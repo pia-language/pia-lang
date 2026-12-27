@@ -306,7 +306,7 @@ let graphs (r : region) (q : region) (p : region) (class : [u8]) (l : R.logic) (
   let n = rows_in l.tend f in
   let none : [u32; 1] = zeros in
   (* How many times a goal may be split in two. *)
-  let cases : u32 = 64 in
+  let cases : u32 = 256 in
   if n > 0xffff_ffff || n > len y.loc then false
   else if Y.refute class l tb xb n x ask no none.[0 .. 0] cases y z then true
   else if I.add_all class l xb x ask no w = false then false

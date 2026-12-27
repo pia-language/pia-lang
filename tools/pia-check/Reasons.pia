@@ -16,7 +16,7 @@ import Pia.Check.Lines.Lines { numbered }
 import Pia.Check.Sayings.Sayings { saying, hint, why, valued, meant, all_meant, allowed }
 import Pia.Check.Defined.Defined { linear, built, need_at }
 import Pia.Check.Twins.Twins { matched_rule }
-import Pia.Check.Ties.Ties { freed, tied, remains, floored, scaled }
+import Pia.Check.Ties.Ties { freed, tied, remains, floored, scaled, bounded }
 import Pia.Check.Told.Told { written, written_at, written_len }
 
 interface Reasons = sig
@@ -51,8 +51,8 @@ interface Reasons = sig
       number t is made of a and b, at least or at most, by terms t and a that
       stand for the same, by the node a of number t, by what its quotient a
       leaves, by what a quotient is, by what a number of times
-      another is, as term t is true and not true, as the guess t, or as case t. *)
-  let way = type | Open | Ranked | Gap | Above | Below | Alike | Tied | Left | Whole | Scaled | Clash | Guessed | Cased
+      another is, by how far from 0 a number of 68 bits may be, as term t is true and not true, as the guess t, or as case t. *)
+  let way = type | Open | Ranked | Gap | Above | Below | Alike | Tied | Left | Whole | Scaled | Bounded | Clash | Guessed | Cased
   let reason = type { way : way; t : u32; a : u32; b : u32 }
   (** Every rule has a reason that holds up, so w keeps them. *)
   let reasoned : (spec h : bool) -> (cases : [u32]) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (known : [bool]) -> (num : [pair]) -> (given : [guess]) ->
@@ -165,6 +165,7 @@ let holds_up (spec h : bool) (cases : [u32]) (class : [u8]) (l : logic) (tb : u3
   | Left -> remains h class l tb nt who nodes known num say claims rows parts rules needs j y.t y.a y.b v
   | Whole -> floored h class l tb nt who nodes known num say claims rows parts rules needs j y.t y.a y.b v
   | Scaled -> scaled h class l tb nt who nodes known num say claims rows parts rules needs j y.t y.a y.b v
+  | Bounded -> bounded h class l tb nt who nodes known num say claims rows parts rules needs j y.t v
   | Clash -> clashes h say claims rows parts needs rules.[j].lo rules.[j].hi y.t v
   | Guessed -> guessed h given say claims rows parts rules.[j].fact y.t v
   | Cased -> is_case h cases say claims rows parts rules.[j].fact y.t v
