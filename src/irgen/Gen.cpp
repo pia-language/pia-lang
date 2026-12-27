@@ -218,6 +218,36 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
       genFunction(key);
     }
   }
+  // An instance made outside that queue, as a higher-order function's
+  // specialisation is, still needs its imported generic checked, so that
+  // the generic's proof discharges it (#1803).
+  for (bool more = true; more && !diags_.hasErrors();) {
+    more = false;
+    std::vector<std::string> reached;
+    module_.walk([&](mlir::func::FuncOp fn) {
+      if (auto of = fn->getAttrOfType<mlir::StringAttr>("pia.instance_of"))
+        if (uncheckedImports_.count(of.getValue().str()))
+          reached.push_back(of.getValue().str());
+    });
+    for (const std::string &name : reached) {
+      auto generic = uncheckedImports_.find(name);
+      if (generic == uncheckedImports_.end())
+        continue;
+      std::vector<std::string> symbols = std::move(generic->second);
+      uncheckedImports_.erase(generic);
+      for (const std::string &symbol : symbols)
+        checkDefinition(symbol);
+      more = true;
+    }
+    while (!diags_.hasErrors() && !pendingInstances_.empty()) {
+      std::string key = pendingInstances_.front();
+      pendingInstances_.pop_front();
+      if (llvm::StringRef(key).starts_with(kDefinition))
+        checkDefinition(key.substr(std::strlen(kDefinition)));
+      else
+        genFunction(key);
+    }
+  }
   if (diags_.hasErrors())
     return nullptr;
   checkOneTask(program);
