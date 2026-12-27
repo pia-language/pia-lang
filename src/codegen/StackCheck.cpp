@@ -908,6 +908,13 @@ static bool isForeign(const llvm::Function *f) {
          !isSupport(f->getName());
 }
 
+// The function `call` names, also where the two disagree on its type: two
+// modules may give one C function types of their own, and a linked unit
+// declares it once.
+static llvm::Function *namedBy(const llvm::CallInst *call) {
+  return llvm::dyn_cast<llvm::Function>(call->getCalledOperand());
+}
+
 // Has `call` go through `call_on_thread`: its arguments travel in a record in
 // the caller's frame, and a routine of its own makes the call as it was
 // written, whatever its convention, and puts the result there.
@@ -925,7 +932,7 @@ static void crossTo(llvm::CallInst *call) {
   auto *over = llvm::Function::Create(
       llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), {ptr}, false),
       llvm::GlobalValue::InternalLinkage,
-      cat(call->getCalledFunction()->getName().str(), ".on_thread"), m);
+      cat(namedBy(call)->getName().str(), ".on_thread"), m);
   over->addFnAttr(llvm::Attribute::NoInline);
   over->setUWTableKind(llvm::UWTableKind::Async);
   {
@@ -983,7 +990,7 @@ void switchForeignCalls(llvm::Module &m) {
   while (!next.empty())
     for (llvm::Instruction &i : llvm::instructions(next.pop_back_val()))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&i)) {
-        llvm::Function *callee = call->getCalledFunction();
+        llvm::Function *callee = namedBy(call);
         if (isForeign(callee))
           foreign.push_back(call);
         else

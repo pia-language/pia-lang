@@ -30,6 +30,7 @@
 #include "mlir/Target/SMTLIB/ExportSMTLIB.h"
 #include "pia-solve/Signature.h"
 #include "sema/Sema.h"
+#include "sema/State.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Checks.h"

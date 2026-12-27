@@ -92,6 +92,10 @@ constexpr llvm::StringLiteral kStringsSize = "__pia_strings_size";
 // bodies.
 constexpr llvm::StringLiteral kSerialEnter = "__pia_serial_enter";
 constexpr llvm::StringLiteral kSerialLeave = "__pia_serial_leave";
+// The two that take and give back the lock of a `@locked` state, which they
+// are given the address of.
+constexpr llvm::StringLiteral kStateTake = "__pia_state_take";
+constexpr llvm::StringLiteral kStateGive = "__pia_state_give";
 
 // The C name of a Pia function: each prime becomes `_prime`, so `step'`
 // is `step_prime` (codegen.md, "C ABI").

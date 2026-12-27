@@ -1,0 +1,23 @@
+(* State that every thread may use, in a module that others import (ADR 0132,
+   section 9): importers know of `desk.next` only that `ticket` may be called
+   from any thread, and count in the module's own table for each type. *)
+module Demo.Desk : Desks
+
+interface Desks = sig
+  let desk = let (t : type) => type { v : t }
+  let ticket : () -> u32
+  let sit : (t : type) -> (x : t) -> desk t
+  let sat : (t : type) -> (x : desk t) -> u32
+end
+
+let desk = let (t : type) => type { v : t }
+let last : mutable u32 @locked invariant last <= 1000 = 0
+let desk.sits (t : type) : [atomic u32; 4] = zeros
+
+let ticket () : u32 = if last < 1000 then last <- last + 1 else (); last
+
+let sit (t : type) (x : t) : desk t
+= let _ = @wrap (atomic_add relaxed (desk.sits t).[1] 1) in { v = x }
+
+let sat (t : type) (x : desk t) : u32
+= atomic_load relaxed (desk.sits t).[1]

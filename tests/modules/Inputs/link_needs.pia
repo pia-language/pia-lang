@@ -1,0 +1,9 @@
+module Link.Needs : Needs
+
+interface Needs = sig
+  let need : (x : i64) -> usize
+end
+
+let as_long (fd : i64) : i32 ensures true = extern "getpgid"
+let two (x : i64) : i32 = as_long x
+let need (x : i64) : usize = if two x > 5 then stack two else 0

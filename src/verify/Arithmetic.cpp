@@ -1274,6 +1274,17 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     out.push_back(bv(0)); // a placeholder: buffers are not terms
     return true;
   }
+  // State made of atomic cells: only the atomic ops read one, and each read
+  // is a fresh value, so nothing but their number is known.
+  if (auto cells = mlir::dyn_cast<CellsOp>(op)) {
+    Type sort = sortOf(cells.getType());
+    if (!sort)
+      return false;
+    arrays[cells.getResult()] = declare(sort, "", false);
+    lengths[cells.getResult()] = bv(cells.getCount());
+    out.push_back(bv(0)); // a placeholder: buffers are not terms
+    return true;
+  }
   // Module state (ADR 0120): an entry wrapper's state is whatever the
   // last call into the module left, an unknown array of one element,
   // which the wrapper then assumes meets the state's invariant.
