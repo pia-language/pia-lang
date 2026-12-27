@@ -1030,12 +1030,12 @@ R Gen::genLoan(const Node &n, Type expected) {
   Location l = loc(n);
   Type t = SliceType::get(&ctx_, elem);
   auto op = create<LoanOp>(l, t, buf->value);
-  if (writableArgument(*n.kids[2]))
-    writable_.insert(&n);
   // The caller vouches for whoever holds it later, too: it may be handed out
   // to be written while a state still holds `b`.
-  if (mayHandOut(*n.kids[2], buf->value))
+  if (writableArgument(*n.kids[2])) {
+    writable_.insert(&n);
     lentToWrite_.insert(op.getResult());
+  }
   lent_[&n] = {};
   return TV{op.getResult(), t};
 }

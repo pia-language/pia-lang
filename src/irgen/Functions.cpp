@@ -1112,6 +1112,7 @@ void Gen::genFunction(const std::string &name) {
           : nullptr);
   lentToWrite_.clear();
   borrowedFrom_.clear();
+  whenGenerated_.clear();
   R body = closureUnpacks_.count(sig.name)
                ? genClosureUnpack(bodyNode, sig, entry)
            : closureStores_.count(sig.name) ? genClosureStore(bodyNode, entry)
@@ -1130,7 +1131,10 @@ void Gen::genFunction(const std::string &name) {
   spread_.reset();
   if (!body)
     return;
-  if (!isSpec && !ghost_ && !launchItem_ && !checkStatesApart(bodyNode, sig))
+  if (!runWhenGenerated())
+    return;
+  if (!isSpec && !ghost_ && !launchItem_ &&
+      !checkStatesApart(bodyNode, sig, body->value))
     return;
   if (!isSpec && !ghost_) {
     // A slice of a local array's storage stored in what the caller

@@ -1614,6 +1614,11 @@ private:
   // What a call's result, or the new value of its argument, may hold slices of.
   llvm::DenseMap<Value, std::vector<Value>> borrowedFrom_;
 
+  // Checks to run once the function is generated, each at its place in it.
+  std::vector<
+      std::pair<mlir::UnrealizedConversionCastOp, std::function<bool(Value)>>>
+      whenGenerated_;
+
   bool lendsToWrite(Type record, llvm::StringRef field);
 
   bool lendsToWrite(Type t, llvm::ArrayRef<llvm::StringRef> path);
@@ -1627,7 +1632,7 @@ private:
 
   std::optional<bool> mayWriteSource(Value v, std::set<void *> &followed);
 
-  bool mayHandOut(const Node &n, Value v);
+  bool mayHandOut(bool named, Value v);
 
   void heldInSlot(Value slot, const std::vector<llvm::StringRef> &path,
                   mlir::Operation *at, std::vector<StorageKey> &out);
@@ -1641,13 +1646,20 @@ private:
   BindingPtr stillHeldBy(const Node &n, const std::vector<StorageKey> &places,
                          const BindingPtr &but);
 
-  bool checkHandedOut(const Node &n, const TV &result);
+  bool checkHandedOut(const Node &n, const TV &result, bool atEnd = false);
 
-  bool checkStatesApart(const Node &n, const sema::FuncSig &sig);
+  bool checkStatesApart(const Node &n, const sema::FuncSig &sig, Value result);
 
-  bool mayKeep(const Node &a, Value v, const sema::Param &p);
+  void mayKeep(const Node &a, Value v, const sema::Param &p);
 
-  bool keepsWritable(const Node &value, Value v, Type record,
+  bool checkKept(const Node &a, Value v, llvm::StringRef param, bool lent,
+                 bool named);
+
+  void whenGenerated(const Node &n, Value v, std::function<bool(Value)> check);
+
+  bool runWhenGenerated();
+
+  void keepsWritable(const Node &value, Value v, Type record,
                      llvm::StringRef field);
 
   bool checkViewsApart(const sema::FuncSig &sig,

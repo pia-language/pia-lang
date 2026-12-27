@@ -105,3 +105,33 @@ let recast (x : borrowed(program) [u8]) : borrowed(program) mutable [u16] = cast
 *)
 let either (x : borrowed(program) [u8]) (b : bool) : borrowed(program) mutable result ([u8]) u8 =
   if b then Ok x else Err 1
+
+(* What an earlier iteration of a loop left counts too. *)
+(* CHECK: handout_errors.pia:[[@LINE+6]]:12: error: 'm' of 'hold' is 'mutable', so whoever holds the record may write what it borrows, and this is memory that may only be read
+*)
+let carried (x : borrowed(program) [u8]) : unit =
+  let p : mutable plainly program = { d = [] } in
+  let o : mutable hold program = { m = []; n = 0 } in
+  for i in 0 .. 3 do
+    o.m <- p.d;
+    p <- { d = x }
+  done
+
+(* CHECK: handout_errors.pia:[[@LINE+6]]:11: error: 'x' borrows from 'program' memory it may write, so the call may keep this, which the state 'box.held<u8>' still holds
+*)
+let around (x : borrowed(program) mutable [u8]) : unit =
+  let p : mutable hold program = { m = x; n = 0 } in
+  let i : mutable u32 = 0 in
+  while i < 3 decreases 3 - i do
+    store p.m;
+    p <- box.held u8;
+    i <- i + 1
+  done
+
+(* CHECK: handout_errors.pia:[[@LINE+6]]:4: error: 'deferred' returns a slice that its caller may write and that the state 'box.held<u8>' still holds
+*)
+let deferred () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.held u8).m in
+  (box.held u8).m <- [];
+  (defer ((box.held u8).m <- p);
+   p)

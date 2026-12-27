@@ -1970,8 +1970,8 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                         ", which may end before the program does",
                         sayProgram(x)));
     if (llvm::is_contained(param.regions, "program") && !param.spec &&
-        !contract_ && !ghost_ && !mayKeep(*args[i], c->value, param))
-      return std::nullopt;
+        !contract_ && !ghost_)
+      mayKeep(*args[i], c->value, param);
     bool isOut = sema::hasModifier(param.modifiers, "out");
     bool isInout = !isOut && sema::hasModifier(param.modifiers, "inout");
     if ((isOut || (isInout && !param.keeps)) && !param.spec &&

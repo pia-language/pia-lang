@@ -42,6 +42,15 @@ let two () : unit
     (p.[0] <- 1; q.[0] <- 2; assert (p.[0] = 1))
   else ()
 
+let keep (x : borrowed(program) mutable [u8]) : unit = (box.held u32).m <- x
+
+let once (x : borrowed(program) mutable [u8]) : unit =
+  let p : mutable hold program = { m = x; n = 0 } in
+  for i in 0 .. 3 do
+    keep p.m;
+    p <- { m = []; n = 0 }
+  done
+
 (* CHECK-NOT: failed:
    CHECK: proved, 0 failed, 0 skipped
 *)

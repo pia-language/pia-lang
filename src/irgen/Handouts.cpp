@@ -92,6 +92,8 @@ std::optional<bool> Gen::mayWriteSource(Value v, std::set<void *> &followed) {
     if (auto load = mlir::dyn_cast_or_null<LoadOp>(op);
         load && stateAt(load.getBuffer()))
       return false;
+    if (auto loan = mlir::dyn_cast_or_null<LoanOp>(op))
+      return mayWriteSource(loan->getOperand(0), followed);
     if (BindingPtr b = paramAt(k.first))
       return writableValue(*b) || sema::hasModifier(b->modifiers, "mutable");
     // A call that does not say its result may be written gave back what it
@@ -124,10 +126,11 @@ std::optional<bool> Gen::mayWriteSource(Value v, std::set<void *> &followed) {
   return unknown ? std::nullopt : all;
 }
 
-// Whether the slice `v`, which `n` made, is one this function may write.
-bool Gen::mayHandOut(const Node &n, Value v) {
+// Whether this function may write the slice `v`, whose expression says so
+// where `named`.
+bool Gen::mayHandOut(bool named, Value v) {
   std::set<void *> followed;
-  return mayWriteSource(v, followed).value_or(writableArgument(n));
+  return mayWriteSource(v, followed).value_or(named);
 }
 
 // What a state's slot may hold at `path` when control reaches `at`, as the
@@ -140,21 +143,30 @@ void Gen::heldInSlot(Value slot, const std::vector<llvm::StringRef> &path,
     return llvm::is_contained(op->getOperands(), slot) &&
            !mlir::isa<LoadOp>(op);
   };
+  // Whether `op`, or one in it, may leave something in the slot.
+  auto written = [&](mlir::Operation *op) {
+    bool may = uses(op);
+    op->walk([&](mlir::Operation *inner) {
+      if (inner == op || !uses(inner))
+        return;
+      may = true;
+      if (auto s = mlir::dyn_cast<StoreOp>(inner); s && s.getBuffer() == slot)
+        placesOf(s.getValue(), path, out);
+      else if (inner->getNumResults() > 0)
+        out.emplace_back(inner->getResult(0), path);
+    });
+    return may;
+  };
   for (; at && !mlir::isa<mlir::func::FuncOp>(at); at = at->getParentOp()) {
+    // An earlier iteration may have left what a later part of the body stores.
+    if (mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp>(at))
+      written(at);
     for (mlir::Operation *op = at->getPrevNode(); op; op = op->getPrevNode()) {
       if (auto s = mlir::dyn_cast<StoreOp>(op); s && s.getBuffer() == slot) {
         placesOf(s.getValue(), path, out);
         return;
       }
-      bool may = uses(op);
-      op->walk([&](mlir::Operation *inner) {
-        if (inner == op || !uses(inner))
-          return;
-        may = true;
-        if (auto s = mlir::dyn_cast<StoreOp>(inner); s && s.getBuffer() == slot)
-          placesOf(s.getValue(), path, out);
-      });
-      if (may && op->getNumResults() > 0)
+      if (written(op) && op->getNumResults() > 0)
         out.emplace_back(op->getResult(0), path);
     }
   }
@@ -272,8 +284,8 @@ BindingPtr Gen::stillHeldBy(const Node &n,
 // What `n` returns to be written is memory this function may write, and no
 // state still holds it: the next call would lend it again, and callers take
 // two such results to be apart.
-bool Gen::checkHandedOut(const Node &n, const TV &result) {
-  ++handoutsChecked_;
+bool Gen::checkHandedOut(const Node &n, const TV &result, bool atEnd) {
+  handoutsChecked_ += !atEnd;
   const sema::FuncSig &sig = *handsOut_;
   bool lent =
       sig.lentFromRegion && sema::hasModifier(sig.lentModifiers, "mutable");
@@ -286,7 +298,7 @@ bool Gen::checkHandedOut(const Node &n, const TV &result) {
   writableLeaves(loc(n), result.value, result.type, lent, leaves, made);
   bool ok = true;
   for (Value v : leaves) {
-    if (lent && !mayHandOut(n, v)) {
+    if (lent && !atEnd && !mayHandOut(writableArgument(n), v)) {
       fail(n, cat("'", itemNameOf(sig), "' returns 'borrowed(",
                   sig.resultRegions[0],
                   ") mutable', which its caller may write, and this is memory "
@@ -317,7 +329,8 @@ bool Gen::checkHandedOut(const Node &n, const TV &result) {
 
 // A slice that a state lends for writing is in no other place that outlives
 // the call: another state, or a record that the caller gets back.
-bool Gen::checkStatesApart(const Node &n, const sema::FuncSig &sig) {
+bool Gen::checkStatesApart(const Node &n, const sema::FuncSig &sig,
+                           Value result) {
   std::vector<BindingPtr> outlive;
   bool state = false;
   for (const auto &scope : scopes_)
@@ -328,6 +341,10 @@ bool Gen::checkStatesApart(const Node &n, const sema::FuncSig &sig) {
       }
   if (!state)
     return true;
+  // A `defer` may store after the result was made.
+  if (handsOut_ && result &&
+      !checkHandedOut(n, {result, result.getType()}, /*atEnd=*/true))
+    return false;
   for (const sema::Param &p : sig.params)
     if (BindingPtr b =
             p.spec || p.isStatic || !writes(p) ? nullptr : lookup(p.name))
@@ -369,18 +386,25 @@ bool Gen::checkStatesApart(const Node &n, const sema::FuncSig &sig) {
 
 // The argument `v` is for a parameter that borrows from `program`, so the
 // callee may keep it in a state: no state may still lend it for writing.
-bool Gen::mayKeep(const Node &a, Value v, const sema::Param &p) {
-  if (mlir::isa<SliceType>(v.getType()) &&
-      sema::hasModifier(p.modifiers, "mutable") && !mayHandOut(a, v)) {
-    fail(a, cat("'", p.name,
+void Gen::mayKeep(const Node &a, Value v, const sema::Param &p) {
+  bool lent = sema::hasModifier(p.modifiers, "mutable");
+  bool named = lent && writableArgument(a);
+  whenGenerated(a, v, [this, &a, lent, named, name = p.name](Value v) {
+    return checkKept(a, v, name, lent, named);
+  });
+}
+
+bool Gen::checkKept(const Node &a, Value v, llvm::StringRef param, bool lent,
+                    bool named) {
+  if (lent && mlir::isa<SliceType>(v.getType()) && !mayHandOut(named, v)) {
+    fail(a, cat("'", param,
                 "' borrows from 'program' memory it may write, "
                 "and this is memory that may only be read"));
     return false;
   }
   llvm::SmallVector<mlir::Operation *> made;
   llvm::SmallVector<Value> leaves;
-  writableLeaves(loc(a), v, v.getType(),
-                 sema::hasModifier(p.modifiers, "mutable"), leaves, made);
+  writableLeaves(loc(a), v, v.getType(), lent, leaves, made);
   std::vector<StorageKey> places;
   for (Value leaf : leaves)
     placesOf(leaf, {}, places);
@@ -388,7 +412,7 @@ bool Gen::mayKeep(const Node &a, Value v, const sema::Param &p) {
   eraseDeadFields(made);
   if (!s)
     return true;
-  fail(a, cat("'", p.name,
+  fail(a, cat("'", param,
               "' borrows from 'program' memory it may write, so "
               "the call may keep this, which the state '",
               s->name, "' still holds; store another value in '", s->name,
@@ -398,19 +422,43 @@ bool Gen::mayKeep(const Node &a, Value v, const sema::Param &p) {
 
 // `value`, `v`, is kept in `field` of a `record`: where the field lends it for
 // writing, this function may write it.
-bool Gen::keepsWritable(const Node &value, Value v, Type record,
+void Gen::keepsWritable(const Node &value, Value v, Type record,
                         llvm::StringRef field) {
-  if (contract_ || ghost_ || !mlir::isa<SliceType>(v.getType()) ||
-      !lendsToWrite(record, field) || mayHandOut(value, v))
-    return true;
   // A parameter's loan follows the record, and mayWriteLent refuses to write
   // through it: a record may hold a buffer it was lent only to be read by.
-  if (readOnlyLender(value, v.getType()))
-    return true;
-  fail(value, cat("'", field, "' of '", typeName(record),
-                  "' is 'mutable', so whoever holds the record may write what "
-                  "it borrows, and this is memory that may only be read"));
-  return false;
+  if (contract_ || ghost_ || !mlir::isa<SliceType>(v.getType()) ||
+      !lendsToWrite(record, field) || readOnlyLender(value, v.getType()))
+    return;
+  bool named = writableArgument(value);
+  whenGenerated(value, v, [this, &value, record, named, field](Value v) {
+    if (mayHandOut(named, v))
+      return true;
+    fail(value, cat("'", field, "' of '", typeName(record),
+                    "' is 'mutable', so whoever holds the record may write "
+                    "what it borrows, and this is memory that may only be "
+                    "read"));
+    return false;
+  });
+}
+
+// Runs `check` on `v` where the code is now, once the whole function is
+// generated: what a loop carries is known only at its end.
+void Gen::whenGenerated(const Node &n, Value v,
+                        std::function<bool(Value)> check) {
+  auto here =
+      create<mlir::UnrealizedConversionCastOp>(loc(n), b_.getIndexType(), v);
+  whenGenerated_.emplace_back(here, std::move(check));
+}
+
+bool Gen::runWhenGenerated() {
+  bool ok = true;
+  for (auto &[here, check] : std::exchange(whenGenerated_, {})) {
+    OpBuilder::InsertionGuard guard(b_);
+    b_.setInsertionPointAfter(here);
+    ok = check(here.getOperand(0)) && ok;
+    here.erase();
+  }
+  return ok;
 }
 
 } // namespace pia::irgen
