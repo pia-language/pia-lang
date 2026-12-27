@@ -39,7 +39,8 @@ failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
 - **Every night** CI proves the benchmark corpus on arm64 with a piac built
   for it. It does not repeat the macOS proofs and tests: the runs above cover
   `main`, and a second set would take machines from them. A night after a day
-  with no commits proves nothing.
+  with no commits proves nothing. A job of it that found no machine is run
+  again too.
 - **Dean's iMac tests `main` too**, once a night, and a release's commit at any
   hour, while nobody is using it (Dean, 2026-12-26). It runs every macOS proof
   and test, and the lldb and link checks, on the commit that main's newest

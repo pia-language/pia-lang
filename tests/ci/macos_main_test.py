@@ -84,6 +84,37 @@ class Decide(unittest.TestCase):
         self.assertEqual(decide([branch, other, run(1)], r1="lost"), ("rerun", 1))
 
 
+class Nightly(unittest.TestCase):
+    LOST = ("cancelled", [NO_MACHINE])
+
+    def job(self, jobs, **about):
+        jobs = [{"name": name, "conclusion": c, "says": says} for name, (c, says) in jobs]
+        found = macos_main.nightly_job([run(1, title="CI", **about)], lambda r: jobs, lambda j: j["says"])
+        return found and found["name"]
+
+    def test_only_the_lost_benchmark_job_is_rerun(self):
+        # The night of 27 December: a Linux shard had failed as well.
+        piac = "build piac for the benchmark (macOS arm64)"
+        jobs = [("proof benchmark (Linux, shard 3/6)", ("failure", [])), (piac, self.LOST),
+                ("proof benchmark (macOS, shard ${{ matrix.shard }}/3)", ("skipped", []))]
+        self.assertEqual(self.job(jobs), piac)
+        self.assertEqual(self.job(jobs, status="in_progress"), None)
+        self.assertEqual(self.job(jobs, attempt=macos_main.MAX_ATTEMPTS), None)
+
+    def test_a_lost_shard(self):
+        shard = "proof benchmark (macOS, shard %d/3)"
+        self.assertEqual(self.job([(shard % 1, ("success", [])), (shard % 2, self.LOST)]), shard % 2)
+
+    def test_a_failure_is_not_rerun(self):
+        self.assertEqual(self.job([("proof benchmark (macOS, shard 1/3)", ("failure", []))]), None)
+        self.assertEqual(macos_main.nightly_job([], None, None), None)
+
+    def test_a_release_holds_it_back(self):
+        going = run(2, title="Release 0.3.0", status="queued")
+        self.assertEqual(macos_main.release_going([run(1), going]), going)
+        self.assertEqual(macos_main.release_going([run(1, status="queued")]), None)
+
+
 class File(unittest.TestCase):
     def test_failed_macos_jobs(self):
         jobs = [{"name": "bazel test (macOS arm64, shard 3/3)", "conclusion": "failure"},
