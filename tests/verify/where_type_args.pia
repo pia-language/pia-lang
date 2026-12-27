@@ -1,0 +1,21 @@
+(* The `where` of a generic type may name the type's own parameter: it is what
+   the type was given, also in a function with a `t` of its own (#2076).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: 0 failed
+*)
+let spec good (t : type) (xs : [t]) : bool = len xs > 0
+
+let some = let (t : type) => type { xs : [t] } where good<t> xs
+
+let first (s : some u32) : u32 = s.xs.[0]
+
+let spec wide (t : type) : bool = size_of t >= 4
+
+let big = let (t : type) => type { x : t } where wide<t>
+
+(* `t` is u8 here, and the clause is about the u32. *)
+let beside (t : type) (y : t) (s : big u32) : u32
+= s.x
+
+let uses () : u32 = beside 1u8 { x = 2u32 }

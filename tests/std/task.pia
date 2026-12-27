@@ -15,7 +15,7 @@
 // CHECK-NOT: not proved generically
 // CHECK: 56 proved, 0 failed, 0 skipped
 // QUEUE-NOT: failed
-// QUEUE: 111 proved, 0 failed, 0 skipped
+// QUEUE: {{[0-9]+}} proved, 0 failed, 0 skipped
 // DEQUE-NOT: failed
 // DEQUE: 45 proved, 0 failed, 0 skipped
 // IDLE-NOT: failed

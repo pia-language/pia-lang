@@ -1592,6 +1592,8 @@ mlir::Type TypeResolver::instantiate(const std::string &name,
   // The body sees only its parameters and top-level names.
   std::vector<std::map<std::string, mlir::Type>> saved;
   saved.swap(typeScopes_);
+  if (!scope.empty())
+    instanceTypes_[key] = scope;
   pushTypeScope(std::move(scope));
   if (!values.empty())
     valueArgs_[key] = values;

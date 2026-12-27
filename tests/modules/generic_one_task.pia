@@ -1,0 +1,14 @@
+(* A function that reaches what only one task may call through a generic of
+   another module is for one task too, and its interface says so (#2082).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/Inputs/counted.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/counts_on.pia
+// RUN: FileCheck --check-prefix=MARKS %s < %t/CountsOn.CountsOns.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// MARKS: let go : (x : u32) -> u32{{.*}} @one_task
+*)
+import CountsOn.CountsOns { go }
+
+(* CHECK: generic_one_task.pia:[[@LINE+3]]:40: error: a spread cannot call 'CountsOn.go': iterations run at the same time, and its module says only one task may call it (@one_task)
+*)
+let run (xs : out mutable [u32]) : unit
+= spread i in 0 .. len xs do xs.[i] <- go 1 done

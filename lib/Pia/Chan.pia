@@ -18,7 +18,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Blocks.Protocol
-import Pia.Task.Queue.Queues { line, no_line, stand, call, dismiss, quit, address }
+import Pia.Task.Queue.Queues { line, no_line, stand, call, dismiss, quit, address, one_thread }
 import Pia.Task.Tasks { pause }
 
 interface Chans = sig
@@ -284,7 +284,8 @@ let select (t : type where Sendable t) (u : type where Sendable u) (a : borrowed
     (match get<u> q with Ok y -> Second y | Err _ -> Neither)
 
 let clone (t : type) (s : borrowed sender t) : sender t
-= assume held s.at;
+= one_thread;
+  assume held s.at;
   let c : mutable channel t = fetch s.at in
   c.senders <- c.senders +| 1;
   store s.at c;

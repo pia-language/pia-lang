@@ -1819,7 +1819,14 @@ bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop) {
     mlir::Block::iterator here = b_.getInsertionPoint();
     mlir::Operation *before =
         here == block->begin() ? nullptr : &*std::prev(here);
+    // Its type parameters are the instance's own arguments, not those that
+    // the function around it gives the same names.
+    const auto *types = types_.instanceTypes(rec.getName().str());
+    if (types)
+      types_.pushTypeScope(*types);
     R p = genPredicate(*pred);
+    if (types)
+      types_.popTypeScope();
     scopes_.pop_back();
     if (!p)
       return false;
