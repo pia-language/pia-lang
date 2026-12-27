@@ -284,7 +284,6 @@ void Gen::placesOf(Value v, const std::vector<llvm::StringRef> &path,
       heldInSlot(load.getBuffer(), k.second, load, out, lentToWrite);
     auto call = borrowedFrom_.find(k.first);
     if (call == borrowedFrom_.end() ||
-        (notThrough_ && k.first.getDefiningOp() == notThrough_) ||
         (!lentToWrite && lentToWrite_.contains(k.first)))
       continue;
     // Which of an argument's slices it was, the call does not say.

@@ -4,6 +4,7 @@
 #ifndef PIA_IRGEN_GEN_H
 #define PIA_IRGEN_GEN_H
 
+#include "irgen/Access.h"
 #include "irgen/Boxes.h"
 #include "irgen/Generators.h"
 #include "irgen/IRGen.h"
@@ -1671,15 +1672,10 @@ private:
     bool lent; // to be written
   };
   std::vector<Kept> kept_;
-  // The call whose results placesOf does not follow to its arguments.
-  mlir::Operation *notThrough_ = nullptr;
 
   void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent);
 
-  bool lastsRound(Value v, mlir::Operation *loop);
-
-  void placesNextRound(Value v, mlir::Operation *loop,
-                       std::vector<StorageKey> &out);
+  struct KeptUses;
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
 
@@ -1695,9 +1691,10 @@ private:
 
   void lentByState(const BindingPtr &s, Location l, Value v);
 
-  void sharedLeaves(Location l, Value v, Type t,
-                    llvm::SmallVectorImpl<Value> &out,
-                    llvm::SmallVectorImpl<mlir::Operation *> &made);
+  void sharedPaths(Type t, access::Path &path, std::vector<access::Path> &out);
+
+  void writablePaths(Type t, bool lent, access::Path &path,
+                     std::vector<access::Path> &out);
 
   bool runWhenGenerated();
 

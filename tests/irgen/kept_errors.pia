@@ -144,3 +144,13 @@ let part_round () : unit =
     look a.[i .. i + 1];
     a.[1 - i] <- 1
   done
+
+(* CHECK: kept_errors.pia:[[@LINE+6]]:5: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it was lent to be written, so it cannot be used after the call
+   The inner loop may run no rounds, and then this is what the round before
+   kept (#2111). *)
+let no_inner_round (n : usize) : unit =
+  let p : mutable view program = { m = calloc 4 1 } in
+  for i in 0 .. 2 do
+    keep p.m;
+    for j in 0 .. n do p <- { m = [] } done
+  done
