@@ -1,0 +1,62 @@
+(* Pia.Task.Crew.Frames.Promise (#78, ADR 0119): the promises of a crew
+   (Pia.Task.Crew.Promise) for functions that wait. Such a task and a green
+   thread may each have one side of a promise.
+
+   Trusted for this: a cell is at the address that its handles have, its value is
+   reached only once it is there, and the hand is put away before the task
+   stops. *)
+module Pia.Task.Crew.Frames.Promise @trusted : Promises
+
+import Pia.Task.Crew.Crews { place_here, hand_here, put_away }
+import Pia.Task.Crew.Promise.Promises { promise, future, once, held, waits_for, empty, shown, finish }
+import Pia.Task.Crew.Frames.Frames { stop_at, go_on }
+
+interface Promises = sig
+  (** Keeps a promise: gives `x` to whoever waits for it. *)
+  let keep : (t : type where Sendable t) -> (p : moved promise t) -> (x : borrowed(program) moved t) -> unit
+  (** The value, once the promise is kept. *)
+  let take : (t : type where Sendable t) -> (f : moved future t) -> borrowed(program) t @suspends
+  (** Runs `g` on the value, once the promise is kept. Any number of tasks may read it. *)
+  let read : (t : type where Sendable t && Shareable t) -> (r : type) -> (w : borrowed future t) -> (g : (it : borrowed t) -> r) -> r @suspends
+  (** Sets `o` to `x`, or gives `x` back when it was set before, or a task is making it. *)
+  let offer : (t : type where Sendable t && Shareable t) -> (o : borrowed once t) -> (x : borrowed(program) moved t) -> borrowed(program) result unit t
+    ensures (match result with | Err y -> y = x | _ -> true)
+  (** Runs `g` on the value, once it is set. *)
+  let read : (t : type where Sendable t && Shareable t) -> (r : type) -> (o : borrowed once t) -> (g : (it : borrowed t) -> r) -> r @suspends
+end
+
+let keep (t : type where Sendable t) (p : moved promise t) (x : borrowed(program) moved t) : unit
+= let k = hand_here place_here in
+  Pia.Task.Crew.Promise.keep k p x;
+  put_away k
+
+let take (t : type where Sendable t) (f : moved future t) : borrowed(program) t @suspends
+= let { at; block; _ } = f in
+  assume held at;
+  let door = place_here in
+  (if waits_for at door then wait (stop_at door) else wait go_on);
+  let x = empty<t> at in
+  finish<t> at block;
+  x
+
+let read (t : type where Sendable t && Shareable t) (r : type) (w : borrowed future t) (g : (it : borrowed t) -> r) : r @suspends
+= let at = w.at in
+  assume held at;
+  let door = place_here in
+  (if waits_for at door then wait (stop_at door) else wait go_on);
+  let it = shown<t> at in
+  g it.[0]
+
+let offer (t : type where Sendable t && Shareable t) (o : borrowed once t) (x : borrowed(program) moved t) : borrowed(program) result unit t
+= let k = hand_here place_here in
+  let r = Pia.Task.Crew.Promise.offer k o x in
+  put_away k;
+  r
+
+let read (t : type where Sendable t && Shareable t) (r : type) (o : borrowed once t) (g : (it : borrowed t) -> r) : r @suspends
+= let at = o.at in
+  assume held at;
+  let door = place_here in
+  (if waits_for at door then wait (stop_at door) else wait go_on);
+  let it = shown<t> at in
+  g it.[0]

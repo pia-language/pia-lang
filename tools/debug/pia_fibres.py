@@ -70,7 +70,8 @@ CELL = ("cell_", "Scope.cell_")
 # that runs the task, the next in the queue, who joins it, and its state, to
 # which 8 is added for each line that it stands in.
 # Where the frame is depends on that function.
-RUNNERS = {"Pia.Task.step<": 32, "Pia.Task.Scope.turn<": 48}
+RUNNERS = {"Pia.Task.step<": 32, "Pia.Task.Scope.turn<": 48,
+           "Pia.Task.Scope.turn_in<": 32}
 TASK_STATES = {0: "ready", 1: "waiting", 2: "ready", 3: "ended", 4: "waiting",
                5: "waiting"}
 # How a frame's parts lie in a cell, and in a variable (DebugInfo.cpp).

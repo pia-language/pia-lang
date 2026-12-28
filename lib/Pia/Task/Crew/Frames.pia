@@ -1,0 +1,217 @@
+(* Pia.Task.Crew.Frames (#78, ADR 0119, section 7): functions that wait, run
+   as tasks by the workers of a crew. `Pia.Task` runs them on one thread. Here
+   a task goes on where a worker has time for it, so its frame is `Sendable`,
+   and its code reaches nothing that belongs to one thread, which piac checks
+   where the task is made.
+
+   A task is a cell: the four words that `Pia.Task.Crew` has for each of its
+   tasks, the function that runs it, and its frame. It has no stack of its own,
+   and runs on the worker's.
+
+   Trusted for this: a cell stays at its address until its task is joined, and
+   belongs to the worker that runs it, whose queues order what one worker wrote
+   before what the next one reads. *)
+module Pia.Task.Crew.Frames @trusted : Frames
+import Pia.Task.Queue.Queues { held, address, get, put }
+import Pia.Task.Tasks { Task, pause }
+import Pia.Task.Finish.Finishes as Finish
+import Pia.Task.Crew.Crews { hand, set_code, enlist_frame, man_frame, ask_here, wait_at, wait_asked, lend_place, spent_here }
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+
+interface Frames = sig
+  (** A spawned task's memory. *)
+  let cell = let (t : type) => type { words : [u64; 8]; it : t } @linear @sealed
+  (** A task that was spawned: `runs` is the frame it started from. Whoever holds it joins it, and until then what the frame borrows stays lent. *)
+  let task = let (t : type) (r : type) => type { at : u64; block : Pia.Mem.Pool.number; spec runs : t } @linear @sealed @concurrent @sendable @shareable
+  (** Runs `first` to its end on `n` workers, the thread that calls this one of them, with every task it spawns. With no memory, or not that many threads to be had, gives it back. *)
+  let run : (t : type where Sendable t) -> (r : type where Task t r && Sendable r) -> (n : int{1..1024}) -> (first : moved t) -> result r t
+    requires ok first
+    ensures (match result with | Ok v -> promised first v | Err f -> ok f && same_task f first)
+  (** Starts `first` as a task of the crew that runs this code. With no memory for it, or outside a crew, gives it back. *)
+  let spawn : (t : type where Sendable t) -> (r : type where Task t r && Sendable r) -> (first : moved t) -> result (task t r) t
+    requires ok first
+    ensures (match result with | Ok h -> same_task h.runs first | Err f -> ok f && same_task f first)
+  (** Waits for a task to end, and is what it returned. *)
+  let join : (t : type) -> (r : type where Task t r) -> (h : moved task t r) -> r @suspends
+    ensures promised h.runs result
+  (** The same for a green thread. *)
+  let join_from : (t : type) -> (r : type where Task t r) -> (k : borrowed inout mutable hand) -> (h : moved task t r) -> r @reenters
+    ensures promised h.runs result
+  (** Runs `first` to its end as part of the task that calls this: what to do with one that `spawn` gave back. *)
+  let in_place : (t : type) -> (r : type where Task t r) -> (first : moved t) -> r @suspends
+    requires ok first
+    ensures promised first result
+  (** The same for a green thread, which stops, with its whole stack, where `first` does. *)
+  let in_place_from : (t : type where Sendable t) -> (r : type where Task t r) -> (k : borrowed inout mutable hand) -> (first : moved t) -> r @reenters
+    requires ok first
+    ensures promised first result
+  (** For a module that has tasks wait, such as `Pia.Task.Crew.Chan`: `wait_at` for a frame. *)
+  let stop_at : (door : u64) -> unit @suspends
+    requires held door
+    ensures true
+  (** For the same modules, after a call that did not have to wait: `spend` for a frame. *)
+  let go_on : () -> unit @suspends
+    ensures true
+  let opened : (door : u64) -> bool
+    requires held door
+  (** What the others are made of. *)
+  let step : (t : type) -> (r : type where Task t r) -> (at : u64) -> u64 @reenters
+    requires held at
+  let runner = type { go : (at : u64) -> u64 requires held at }
+  let code_of : (c : runner) -> u64
+    costs stack <= 256
+  let over : (at : u64) -> bool
+    requires held at
+  let reap : (t : type) -> (r : type where Task t r) -> (h : moved task t r) -> r
+    ensures promised h.runs result
+  let set_up : (t : type) -> (at : u64) -> (first : moved t) -> unit
+    requires held at
+end
+
+let cell = let (t : type) => type { words : [u64; 8]; it : t } @linear @sealed
+let task = let (t : type) (r : type) => type { at : u64; block : Pia.Mem.Pool.number; spec runs : t } @linear @sealed @concurrent @sendable @shareable
+
+let runner = type { go : (at : u64) -> u64 requires held at }
+let code_of (c : runner) : u64
+  @lower("%a = llvm.ptrtoint $c : !llvm.ptr to i64\nreturn %a : i64\n")
+= 0
+
+(* `get` and `put` leave 32 bytes for a node, and here come 32 more. *)
+let step (t : type) (r : type where Task t r) (at : u64) : u64 @threadsafe @reenters
+= let from = at +| 32 in
+  assume held from;
+  let it : mutable t = get from in
+  assume ok it && ended it = false;
+  resume it;
+  let d = is_done it in
+  put from it;
+  if d then 1 else 0
+
+let set_up (t : type) (at : u64) (first : moved t) : unit
+= let from = at +| 32 in
+  assume held from;
+  put from first
+
+let over (at : u64) : bool
+= let w : [atomic u64] = unsafe view (at +| 8) 1 in Finish.over w
+
+let reap (t : type) (r : type where Task t r) (h : moved task t r) : r
+= let from = h.at +| 32 in
+  assume held from;
+  let it : t = get from in
+  assume ok it && ended it && same_task it h.runs;
+  let { at; block; _ } = h in
+  let slot : mutable [cell t] = unsafe view at 1 in
+  Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+  outcome it
+
+let spawn (t : type where Sendable t) (r : type where Task t r && Sendable r) (first : moved t) : result (task t r) t
+= match Pia.Mem.Cache.take<cell t> with
+  | Err _ -> Err first
+  | Ok { slot; i; _ } ->
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    let h : task t r = { at = at; block = i; runs = first } in
+    assume held at;
+    set_up at first;
+    set_code at (code_of { go = step<t, r> });
+    if enlist_frame at then Ok h
+    else
+      (let from = at +| 32 in
+       assume held from;
+       let back : t = get from in
+       assume ok back && same_task back h.runs;
+       let { at = _; block; _ } = h in
+       let again : mutable [cell t] = unsafe view at 1 in
+       Pia.Mem.Cache.give<cell t> { slot = again; i = block; owner = Pia.Mem.Cache.home };
+       Err back)
+
+let run (t : type where Sendable t) (r : type where Task t r && Sendable r) (n : int{1..1024}) (first : moved t) : result r t
+= match Pia.Mem.Cache.take<cell t> with
+  | Err _ -> Err first
+  | Ok { slot; i; _ } ->
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    let h : task t r = { at = at; block = i; runs = first } in
+    assume held at;
+    set_up at first;
+    set_code at (code_of { go = step<t, r> });
+    match man_frame n at with
+    | Ok -> Ok (reap h)
+    | Err _ ->
+      (let from = at +| 32 in
+       assume held from;
+       let back : t = get from in
+       assume ok back && same_task back h.runs;
+       let { at = _; block; _ } = h in
+       let again : mutable [cell t] = unsafe view at 1 in
+       Pia.Mem.Cache.give<cell t> { slot = again; i = block; owner = Pia.Mem.Cache.home };
+       Err back)
+
+(* It looks again after each stop: whoever runs the frame may let it go on
+   before the door is open. *)
+let join (t : type) (r : type where Task t r) (h : moved task t r) : r @suspends
+= let left : mutable u64 = max u64 in
+  assume held h.at;
+  while over h.at = false && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let door = h.at +| 8 in
+    assume held door;
+    ask_here door;
+    wait pause;
+    ask_here 0
+  done;
+  reap h
+
+(* What `spend` is to a green thread. *)
+let go_on () : unit @suspends = if spent_here then wait pause
+
+let opened (door : u64) : bool
+= let w : [atomic u64] = unsafe view door 1 in Finish.over w
+
+let stop_at (door : u64) : unit @suspends
+= let left : mutable u64 = max u64 in
+  while opened door = false && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    ask_here door;
+    wait pause;
+    ask_here 0
+  done
+
+let join_from (t : type) (r : type where Task t r) (k : borrowed inout mutable hand) (h : moved task t r) : r
+= assume held h.at;
+  let door = h.at +| 8 in
+  assume held door;
+  (if over h.at = false then wait_at k door);
+  reap h
+
+(* A door that `first` asks for is the door of the task it is part of. *)
+let in_place (t : type) (r : type where Task t r) (first : moved t) : r @suspends
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it && same_task it first
+    decreases left it
+  do
+    resume it;
+    if is_done it = false then wait pause
+  done;
+  outcome it
+
+let in_place_from (t : type where Sendable t) (r : type where Task t r) (k : borrowed inout mutable hand) (first : moved t) : r
+= let it : mutable t = first in
+  let place : mutable [u64; 2] = zeros in
+  while is_done it = false
+    invariant ok it && same_task it first
+    decreases left it
+  do
+    ask_here 0;
+    lend_place k place.[..];
+    resume it;
+    if is_done it = false then wait_asked k
+  done;
+  outcome it

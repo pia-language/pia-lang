@@ -60,6 +60,22 @@ interface Signals = sig
   let arrive : (k : borrowed inout mutable hand) -> (b : borrowed barrier) -> bool @reenters
     costs stack <= 3072
   let close : (b : moved barrier) -> unit
+  (** For `Pia.Task.Crew.Frames.Signal`: each says whether the task that waits at `door` stands in the line now. If not, the event has happened, a permit is taken, or this was the last to come. *)
+  let waits_for : (e : borrowed event) -> (door : u64) -> bool
+    requires Pia.Task.Queue.held door
+    costs stack <= 1024
+  let waits_for_permit : (s : borrowed semaphore) -> (door : u64) -> bool
+    requires Pia.Task.Queue.held door
+    costs stack <= 1024
+  let waits_for_others : (k : borrowed hand) -> (b : borrowed barrier) -> (door : u64) -> bool
+    requires Pia.Task.Queue.held door
+    costs stack <= 3072
+  (** The permit that `waits_for_permit` took, or that `door` was opened for. *)
+  let permit_of : (s : borrowed semaphore) -> (door : u64) -> borrowed(s) permit
+    requires Pia.Task.Queue.held door
+  (** Gives a permit back without a stop. False if no task waited for one. *)
+  let give_back : (k : borrowed hand) -> (p : moved permit) -> bool
+    costs stack <= 3072
 end
 
 let cell = type { words : [u64; 16] } @linear @sealed
@@ -124,15 +140,17 @@ let is_set (e : borrowed event) : bool
   unlock e.at;
   yes
 
+let waits_for (e : borrowed event) (door : u64) : bool
+= lock e.at;
+  let still = word e.at 3 = 0 in
+  (if still then join_line e.at door);
+  unlock e.at;
+  still
+
 let until (k : borrowed inout mutable hand) (e : borrowed event) : unit
 = let place : mutable [u64; 2] = zeros in
-  lock e.at;
-  if word e.at 3 <> 0 then (unlock e.at; spend k)
-  else
-    (let door = door_at place in
-     join_line e.at door;
-     unlock e.at;
-     wait_at k door)
+  let door = door_at place in
+  if waits_for e door then wait_at k door else spend k
 
 let close (e : moved event) : unit = let { at; block } = e in finish at block
 
@@ -141,19 +159,22 @@ let make_semaphore (n : u64{1..}) : result semaphore Pia.Mem.Alloc.oom
   | Err e -> Err e
   | Ok (at, block) -> Ok { at = at; block = block }
 
+let waits_for_permit (s : borrowed semaphore) (door : u64) : bool
+= lock s.at;
+  let some = word s.at 3 in
+  (if some > 0 then put s.at 3 (some - 1) else join_line s.at door);
+  unlock s.at;
+  some = 0
+
+let permit_of (s : borrowed semaphore) (door : u64) : borrowed(s) permit = { home = s }
+
 let acquire (k : borrowed inout mutable hand) (s : borrowed semaphore) : borrowed(s) permit
 = let place : mutable [u64; 2] = zeros in
-  lock s.at;
-  let some = word s.at 3 in
-  (if some > 0 then (put s.at 3 (some - 1); unlock s.at; spend k)
-   else
-     (let door = door_at place in
-      join_line s.at door;
-      unlock s.at;
-      wait_at k door));
-  { home = s }
+  let door = door_at place in
+  (if waits_for_permit s door then wait_at k door else spend k);
+  permit_of s door
 
-let release (k : borrowed inout mutable hand) (p : moved permit) : unit
+let give_back (k : borrowed hand) (p : moved permit) : bool
 = let at = p.home.at in
   let { home = _ } = p in
   lock at;
@@ -162,7 +183,11 @@ let release (k : borrowed inout mutable hand) (p : moved permit) : unit
   keep_waiting at l;
   (if door = 0 then put at 3 (word at 3 +| 1));
   unlock at;
-  if door <> 0 then open_door k door else spend k
+  (if door <> 0 then open_door k door);
+  door <> 0
+
+let release (k : borrowed inout mutable hand) (p : moved permit) : unit
+= if give_back k p = false then spend k
 
 let close (s : moved semaphore) : unit = let { at; block } = s in finish at block
 
@@ -171,9 +196,8 @@ let make_barrier (n : u64{1..}) : result barrier Pia.Mem.Alloc.oom
   | Err e -> Err e
   | Ok (at, block) -> Ok { at = at; block = block }
 
-let arrive (k : borrowed inout mutable hand) (b : borrowed barrier) : bool
-= let place : mutable [u64; 2] = zeros in
-  lock b.at;
+let waits_for_others (k : borrowed hand) (b : borrowed barrier) (door : u64) : bool
+= lock b.at;
   let here = word b.at 3 +| 1 in
   let last = here >= word b.at 4 in
   (if last then
@@ -181,14 +205,16 @@ let arrive (k : borrowed inout mutable hand) (b : borrowed barrier) : bool
       put b.at 3 0;
       keep_waiting b.at no_line;
       unlock b.at;
-      open_doors k all;
-      spend k)
+      open_doors k all)
    else
-     (let door = door_at place in
-      put b.at 3 here;
+     (put b.at 3 here;
       join_line b.at door;
-      unlock b.at;
-      wait_at k door));
-  last
+      unlock b.at));
+  last = false
+
+let arrive (k : borrowed inout mutable hand) (b : borrowed barrier) : bool
+= let place : mutable [u64; 2] = zeros in
+  let door = door_at place in
+  if waits_for_others k b door then (wait_at k door; false) else (spend k; true)
 
 let close (b : moved barrier) : unit = let { at; block } = b in finish at block

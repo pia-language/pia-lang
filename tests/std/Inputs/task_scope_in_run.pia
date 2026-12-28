@@ -1,0 +1,71 @@
+(* Pia.Task.Scope.make_in (#78): tasks whose memory comes from a heap that the
+   scope is given, with room for some at a time, and that has it all again once
+   the scope is closed. tests/std/task_scope_in_run_test runs it. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Heap.Heaps
+import Pia.Sys.Pages.Pages
+import Pia.Task.Tasks { run, run_deterministic, pause }
+import Pia.Task.Scope.Scopes { scope_in, make_in, start, close }
+import Pia.Sync.Locks { mutex, mutex_of, lock, into_inner }
+
+let bump (sum : borrowed mutex u32) (n : u32) : unit @suspends
+= wait pause;
+  wait (lock sum (let [n] (s : inout mutable u32) : unit => s <- s +| n));
+  if n > 90 then wait pause
+
+(* Starts `n` tasks. One that finds no room runs here at once, and `full` counts
+   those. Then does it again over the same heap, and says whether the heap had all
+   its blocks back each time. *)
+let many (h : moved Pia.Mem.Heap.typed u64) (n : u32) (sum : borrowed mutex u32) (full : borrowed mutex u32) : bool @suspends
+  requires ready h
+= let heap : mutable Pia.Mem.Heap.typed u64 = h in
+  let good : mutable bool = true in
+  for round in 0 .. 2
+    invariant ready heap
+  do
+    match make_in heap with
+    | Err back -> (heap <- back; good <- false)
+    | Ok fresh ->
+      let s : mutable scope_in (Pia.Mem.Heap.typed u64) = fresh in
+      (for i in 0 .. n do
+        match start s (bump sum (i % 100)) with
+        | Ok -> ()
+        | Err f ->
+          (run f;
+           wait (lock full (let (c : inout mutable u32) : unit => c <- c +| 1)))
+      done);
+      heap <- wait (close s);
+      (if Pia.Mem.Heap.vacant heap = false then good <- false)
+  done;
+  Pia.Mem.Heap.close heap;
+  good
+
+(* Runs `n` tasks over a heap whose tiers hold one span each, and looks
+   at what they added up and at what the heap still lends. *)
+let try (n : u32) (all : u32) (some_wait : bool) (seed : u64) : i32
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
+  | Err _ -> 1
+  | Ok bytes ->
+    let h = Pia.Mem.Heap.of_heap<u64> bytes in
+    match mutex_of 0u32 with
+    | Err _ -> (Pia.Mem.Heap.close h; 2)
+    | Ok sum ->
+      match mutex_of 0u32 with
+      | Err _ -> (Pia.Mem.Heap.close h; let _ = into_inner sum in 2)
+      | Ok full ->
+        let none_lent = run_deterministic seed (many h n sum full) in
+        let got = into_inner sum in
+        let here = into_inner full in
+        if none_lent = false then 3
+        else if got <> all then 4
+        else if (here > 0) <> some_wait then 5
+        else 0
+
+let main () : i32
+= let bad : mutable i32 = 0 in
+  for seed in 1 .. 20 do
+    (let a = try 2 2 false seed in if a <> 0 then bad <- a);
+    (let b = try 10000 990000 true seed in if b <> 0 then bad <- 10 +| b)
+  done;
+  bad

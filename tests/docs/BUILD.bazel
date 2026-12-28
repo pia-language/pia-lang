@@ -20,6 +20,7 @@ DOCS = [
     "//docs:streams.pia.md",
     "//docs:sediment.pia.md",
     "//docs:basins.pia.md",
+    "//docs:prover-wrong.md",
     "//docs:pull.pia.md",
     "//docs:theories.md",
 ]
@@ -168,6 +169,10 @@ py_test(
         "//lib/Pia/Task:Shared.pia",
         "//lib/Pia/Task:Turns.pia",
         "//lib/Pia/Task/Crew:Chan.pia",
+        "//lib/Pia/Task/Crew:Frames.pia",
+        "//lib/Pia/Task/Crew:Frames/Chan.pia",
+        "//lib/Pia/Task/Crew:Frames/Lock.pia",
+        "//lib/Pia/Task/Crew:Frames/Scope.pia",
         "//lib/Pia/Task/Crew:Io.pia",
         "//lib/Pia/Task/Crew:Line.pia",
         "//lib/Pia/Task/Crew:Lock.pia",

@@ -269,6 +269,7 @@ lit_tests(
         "//lib/Pia/Task:Shared.pia",
         "//lib/Pia/Task:Spread.pia",
         "//lib/Pia/Task:Turns.pia",
+        "//lib/Pia/Task/Crew:Frames.pia",
         "//lib/Pia/Task/Crew:Line.pia",
         "//lib/Pia/Task/Crew:Net.pia",
         "//lib/Pia/Task/Crew:Offload.pia",
@@ -3724,6 +3725,109 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_crew_run)"],
     data = [":task_crew_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_frames_run.pia: functions that wait, as tasks that several OS
+# threads run (#78).
+pia_binary(
+    name = "task_crew_frames_run",
+    src = "Inputs/task_crew_frames_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:frames",
+    ],
+)
+
+sh_test(
+    name = "task_crew_frames_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_frames_run)"],
+    data = [":task_crew_frames_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_waits_run.pia: functions that wait and green threads that
+# share channels and a lock (#78).
+pia_binary(
+    name = "task_crew_waits_run",
+    src = "Inputs/task_crew_waits_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:chan",
+        "//lib/Pia/Task/Crew:frames",
+        "//lib/Pia/Task/Crew:frames_chan",
+        "//lib/Pia/Task/Crew:frames_lock",
+        "//lib/Pia/Task/Crew:lock",
+    ],
+)
+
+sh_test(
+    name = "task_crew_waits_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_waits_run)"],
+    data = [":task_crew_waits_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_frames_io_run.pia: functions that wait for a crew's sockets,
+# times, events, permits and promises (#78).
+pia_binary(
+    name = "task_crew_frames_io_run",
+    src = "Inputs/task_crew_frames_io_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Sys:poll",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:frames",
+        "//lib/Pia/Task/Crew:frames_io",
+        "//lib/Pia/Task/Crew:frames_lock",
+        "//lib/Pia/Task/Crew:frames_promise",
+        "//lib/Pia/Task/Crew:frames_signal",
+        "//lib/Pia/Task/Crew:io",
+        "//lib/Pia/Task/Crew:lock",
+        "//lib/Pia/Task/Crew:promise",
+        "//lib/Pia/Task/Crew:signal",
+    ],
+)
+
+sh_test(
+    name = "task_crew_frames_io_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_frames_io_run)"],
+    data = [":task_crew_frames_io_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_frames_scope_run.pia: scopes of functions that wait, on
+# several workers (#78).
+pia_binary(
+    name = "task_crew_frames_scope_run",
+    src = "Inputs/task_crew_frames_scope_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Task/Crew:frames",
+        "//lib/Pia/Task/Crew:frames_scope",
+    ],
+)
+
+sh_test(
+    name = "task_crew_frames_scope_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_frames_scope_run)"],
+    data = [":task_crew_frames_scope_run"],
     target_compatible_with = PIA_TARGETS,
 )
 
