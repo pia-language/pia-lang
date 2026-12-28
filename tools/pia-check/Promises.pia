@@ -24,8 +24,9 @@ import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark
 import Pia.Check.Calls.Calls { refutes, is_refuted }
 import Pia.Check.Named.Named { renamed, is_renamed, name_like, is_binds_none }
 import Pia.Check.Values.Values { base, notes, operand, the_operand, the_value }
-import Pia.Check.Written.Written { the_day, give_then }
-import Pia.Check.Given.Given { wants, the_wants, long_is, is_long, said_is, is_said }
+import Pia.Check.Written.Written { the_day }
+import Pia.Check.Asked.Asked { is_buffer }
+import Pia.Check.Given.Given { give_what, wants, the_wants, long_is, is_long, said_is, is_said }
 
 interface Promises = sig
   (** For each term of a contract, 1 more than the function's term that it is
@@ -66,7 +67,7 @@ interface Promises = sig
       which is m, with a word for each term in `new` to work in, and has the
       arrays in them be what the buffers of f have then, if their names are
       nobody's yet. *)
-  let find : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (m : usize) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
+  let find : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (m : usize) -> (size : [u8]) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
     ensures len own = old (len own) && len held = old (len held)
     ensures len pair = old (len pair) && len slot = old (len slot) && len new = old (len new)
   (** How many rows of those contracts are met, and how many are not. *)
@@ -91,7 +92,7 @@ let spec agrees (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : u
   let u = if get k.long y = 0 then 0 else get h.pair (start l.tend m + (get k.long y - 1)) in
   let w = if get k.said y = 0 then 0 else get h.pair (start l.tend m + (get k.said y - 1)) in
   (u = 0 || long_is k n b x (u - 1)) &&
-  (w = 0 || said_is c k l n f b x (own_state k n f o v) y (w - 1))
+  (w = 0 || said_is c k l n f b o x (own_state k n f o v) y (w - 1))
 
 let spec says_what (k : code) (m : usize) (v' : u32) (t : u32) : bool @opaque
 = v' <> 0 && v' - 1 < get k.takes m &&
@@ -147,7 +148,7 @@ with agrees, own_state
   let said = row k.said y in
   let u = if long = 0 then 0 else row h.pair (kb + (long - 1)) in
   let w = if said = 0 then 0 else row h.pair (kb + (said - 1)) in
-  (u = 0 || is_long k n b x (u - 1)) && (w = 0 || is_said c k l n f b x (the_own_state k n.since f o v) y (w - 1))
+  (u = 0 || is_long k n b x (u - 1)) && (w = 0 || is_said c k l n f b o x (the_own_state k n.since f o v) y (w - 1))
 
 let does_say_what (k : code) (m : usize) (v' : u32) (t : u32) : bool
   ensures result = says_what k m v' t
@@ -275,7 +276,7 @@ let rec trace (c : core) (l : logic) (pair : inout mutable [u32]) (new : inout m
     else false)
 
 (* Works out `pair` and `slot` for the contract m of f. *)
-let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
+let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (size : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
   ensures len own = old (len own) && len held = old (len held)
   ensures len pair = old (len pair) && len slot = old (len slot) && len new = old (len new)
 = let kb = from_row l.tend m in
@@ -318,18 +319,20 @@ let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize
     else (
       put slot (at + (said - 1)) (v + 1);
       let u = row pair (at + (said - 1)) in
-      if u = 0 || long = 0 then ()
-      else give_then c k l b y one two since own held still (the_own_value k f o v) (the_own_state k since f o v) (u - 1) least)
+      if u = 0 || long = 0 && is_buffer c k (vb + v) = false then ()
+      else (
+        let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = [] } in
+        give_what c k l n b y own held (the_own_value k f o v) (the_own_state k since f o v) (u - 1) least 8))
   done
 
-let find (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : usize) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
+let find (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : usize) (size : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
 = let m : mutable usize = first in
   while m < len c.fname && row c.how m = 7 && row c.why m = row c.fname f
     invariant len own = old (len own) && len held = old (len held)
     invariant len pair = old (len pair) && len slot = old (len slot) && len new = old (len new)
     decreases len c.fname - m
   do
-    find_one c k l f b m one two since still own held pair slot new;
+    find_one c k l f b m size by one two since still own held pair slot new;
     m <- m + 1
   done
 
