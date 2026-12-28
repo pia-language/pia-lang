@@ -245,6 +245,7 @@
 #include "transforms/ScalarizeRecords.h"
 #include "verify/GoalFile.h"
 #include "verify/RowSeeds.h"
+#include "verify/Varying.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/LLVMContext.h"

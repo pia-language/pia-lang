@@ -42,6 +42,7 @@
 #include "verify/Solve.h"
 #include "verify/Strategy.h"
 #include "verify/Triggers.h"
+#include "verify/Varying.h"
 #include "z3++.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -1341,49 +1342,6 @@ static std::string shownInstance(llvm::StringRef name) {
     name = name.drop_front(end + strlen("#type"));
   }
   return out + name.str();
-}
-
-llvm::DenseSet<Operation *> varyingFunctions(mlir::ModuleOp module) {
-  llvm::DenseSet<Operation *> varying;
-  llvm::StringMap<mlir::func::FuncOp> functions;
-  for (auto f : module.getOps<mlir::func::FuncOp>())
-    functions[f.getSymName()] = f;
-  llvm::DenseMap<Operation *, std::vector<mlir::func::FuncOp>> callers;
-  std::vector<mlir::func::FuncOp> todo;
-  auto mark = [&](mlir::func::FuncOp f) {
-    if (varying.insert(f).second)
-      todo.push_back(f);
-  };
-  for (auto f : module.getOps<mlir::func::FuncOp>()) {
-    // A term, which is its arguments' alone.
-    if (f->hasAttr(PiaDialect::getSpecAttrName()) ||
-        f->hasAttr(PiaDialect::getAbstractAttrName()) ||
-        f->hasAttr(PiaDialect::getLemmaAttrName()) ||
-        f->hasAttr("pia.generic_eq"))
-      continue;
-    const bool foreign = f->hasAttr("pia.extern");
-    if (foreign || f->hasAttr(PiaDialect::getImportAttrName())) {
-      if (foreign || saidToVary(f))
-        mark(f);
-      continue;
-    }
-    f.walk([&](Operation *op) {
-      if (mayVary(op))
-        mark(f);
-      if (auto c = mlir::dyn_cast<mlir::func::CallOp>(op);
-          c && !c->hasAttr("pia.in_contract"))
-        if (auto callee = functions.lookup(c.getCallee()))
-          callers[callee].push_back(f);
-    });
-  }
-  while (!todo.empty()) {
-    mlir::func::FuncOp f = todo.back();
-    todo.pop_back();
-    if (auto of = callers.find(f); of != callers.end())
-      for (mlir::func::FuncOp caller : of->second)
-        mark(caller);
-  }
-  return varying;
 }
 
 namespace {

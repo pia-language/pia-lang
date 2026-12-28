@@ -1,6 +1,8 @@
 // Encoder's methods for calls and pure functions.
 #include "verify/Encoder.h"
 
+#include "verify/Varying.h"
+
 namespace pia::verify {
 
 // Whether a while loop's condition calls a function `demand` cannot

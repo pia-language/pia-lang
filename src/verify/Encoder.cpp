@@ -1,6 +1,8 @@
 // Encoder's methods for the query, sorts, terms and declarations.
 #include "verify/Encoder.h"
 
+#include "verify/Varying.h"
+
 namespace pia::verify {
 
 std::string formatLoc(Location loc) {
@@ -263,33 +265,6 @@ bool closureParam(mlir::func::FuncOp f, Type t) {
   auto r = mlir::dyn_cast<RecordType>(t);
   return r && r.getFieldTypes().empty() &&
          f.getSymName().starts_with("apply[lambda@");
-}
-
-// An atomic op (ADR 0052): another task may write the cell between any two
-// of them, so a function that has one never defines a value.
-bool isAtomicOp(Operation *op) {
-  return mlir::isa<AtomicNewOp, AtomicLoadOp, AtomicStoreOp, AtomicRmwOp,
-                   AtomicCasOp, FenceOp, StateLockOp>(op);
-}
-
-// An op whose result its operands do not decide: an atomic one, or a call of
-// code that is not here to read, C's or what a reference or a box holds, or
-// memory at an address. A value that a spread gathers is the other
-// iterations', not C's, and a cast is a view within what it was given.
-bool mayVary(Operation *op) {
-  if (auto f = mlir::dyn_cast<ForeignOp>(op))
-    return !f->hasAttr("pia.gather");
-  if (mlir::isa<ViewOp>(op))
-    return !op->hasAttr("pia.within");
-  return isAtomicOp(op) ||
-         mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, StateOp>(op);
-}
-
-// Whether the interface that `f` was imported from says that two calls with
-// the same arguments may differ (ADR 0069).
-bool saidToVary(mlir::func::FuncOp f) {
-  return f->hasAttr("pia.impure") || f->hasAttr("pia.one_task") ||
-         f->hasAttr("pia.reenters");
 }
 
 // An imported function of scalars whose calls with the same arguments give

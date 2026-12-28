@@ -949,6 +949,16 @@ bool stateItem(const Node &item) {
                      });
 }
 
+// The type that an alias's value applies, `cell` in `let ids = cell u64`.
+std::optional<std::string> appliedType(const Node &value) {
+  const Node *n = &value;
+  while ((n->kind == N::Apply || n->kind == N::TypeApp) && !n->kids.empty())
+    n = n->kids[0].get();
+  if (n->kind == N::TypeName)
+    return n->text;
+  return dotted(*n);
+}
+
 // Whether an item is a state that every task shares.
 bool sharedStateItem(const Node &item) {
   // A state that each thread has its own of, or that one uses at a time, is no
@@ -1591,7 +1601,17 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
   // type or constructor that holds it, or a function that takes or gives
   // it, so it uses the drop of every type it reaches that way.
   std::map<std::string, std::set<std::string>> holds, dropsOf, signature;
+  // What `let ids = cell u64` names, so that its drop is `cell`'s too.
+  std::map<std::string, std::string> aliasOf;
   for (const Node *item : defs) {
+    if (item->kids.size() > 3 && item->kids[0]->kids.empty()) {
+      const Node *value = item->kids[3].get();
+      if (value->kind == N::TypeValue && value->flags == "alias")
+        value = value->kids[0].get();
+      if (value->kind != N::TypeValue)
+        if (auto name = appliedType(*value))
+          aliasOf[baseOf(item->text)] = baseOf(*name);
+    }
     if (item->kids.size() > 3) {
       const Node *value = item->kids[3].get();
       if (value->kind == N::Lambda && !value->kids.empty())
@@ -1619,6 +1639,13 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     if (!type)
       continue;
     dropsOf[baseOf(type->text)].insert(item->text);
+  }
+  for (const auto &[name, drops] : std::map(dropsOf)) {
+    std::set<std::string> seen{name};
+    for (auto a = aliasOf.find(name);
+         a != aliasOf.end() && seen.insert(a->second).second;
+         a = aliasOf.find(a->second))
+      dropsOf[a->second].insert(drops.begin(), drops.end());
   }
   if (!dropsOf.empty())
     for (auto &[key, used] : uses) {
@@ -1943,12 +1970,7 @@ EffectGraph effectGraph(const Node &resolved) {
         if (k->kind == N::Variants)
           for (const NodePtr &c : k->kids)
             constructors[item->text].push_back(c->text);
-    while ((value->kind == N::Apply || value->kind == N::TypeApp) &&
-           !value->kids.empty())
-      value = value->kids[0].get();
-    if (value->kind == N::TypeName)
-      aliasOf[item->text] = value->text;
-    else if (auto name = dotted(*value))
+    if (auto name = appliedType(*value))
       aliasOf[item->text] = *name;
   }
   bool derives = false;

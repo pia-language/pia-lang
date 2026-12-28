@@ -2892,6 +2892,16 @@ private:
       "run at once";
   bool keepsAcross(const Node &n);
 
+  // The objects packed into boxes, for checkPacked: where, their type, and
+  // its functions as BoxOp has them.
+  struct Packed {
+    const Node *at;
+    std::string type;
+    std::vector<std::pair<std::string, std::string>> functions;
+  };
+  std::vector<Packed> packed_;
+  void checkPacked();
+
   // The boxed types passesNoState has reported.
   std::set<std::string> stateInBox_;
 

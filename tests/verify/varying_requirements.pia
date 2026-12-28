@@ -24,9 +24,9 @@ let give (c : atomic u8) : u8
 = let v = atomic_load relaxed c in if v <= 100 then v else 100
 
 (* Proved over sorts, and false at `u8` and at a cell.
-// CHECK-DAG: varying_requirements.pia:[[@LINE+5]]:3: proved: the postcondition holds [generic]
+// CHECK-DAG: varying_requirements.pia:[[@LINE+6]]:3: proved: the postcondition holds [generic]
+// CHECK-DAG: varying_requirements.pia:[[@LINE+5]]:3: failed: the postcondition holds
 // CHECK-DAG: varying_requirements.pia:[[@LINE+4]]:3: failed: the postcondition holds
-// CHECK-DAG: varying_requirements.pia:[[@LINE+3]]:3: failed: the postcondition holds
 // CHECK-DAG: 'same<u16>' is an instance of the generic proof of 'same'
 *)
 let same (t : type where Gives t) (x : t) : bool
