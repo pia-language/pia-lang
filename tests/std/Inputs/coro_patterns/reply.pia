@@ -1,0 +1,68 @@
+(* Request and reply: a task that owns a table answers those who ask. Each
+   request brings the promise that its answer keeps, so the answer goes to the
+   one who asked, and a request that is dropped unanswered does not compile. *)
+module Patterns.Reply : Replies
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run, spawn, join }
+import Pia.Task.Crew.Chan.Chans as C { sender, receiver, send, recv }
+import Pia.Task.Crew.Promise.Promises { promise, future, make_promise, keep, take }
+
+interface Replies @abi(c) = sig
+  (** The sum of what the owner says when it is told to add each of `1 .. n` to its total and to say what that is then. *)
+  let ask_all : (n : u8) -> u64
+end
+
+let request = type { add : u64; answer : promise u64 } @linear
+
+(* The owner of the total, which no lock guards. It ends once nobody can ask. *)
+let own (k : borrowed inout mutable hand) (asked : moved receiver request) : unit
+= let total : mutable u64 = 0 in
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match recv k asked with
+    | Err _ -> left <- 0
+    | Ok r ->
+      let { add = more; answer } = r in
+      total <- total +| more;
+      keep k answer total
+  done;
+  C.close_with k asked (let [borrowed k] (r : moved request) : unit =>
+    (let { add = _; answer } = r in keep k answer 0))
+
+let ask (k : borrowed inout mutable hand) (owner : borrowed sender request) (x : u64) : u64
+= match make_promise<u64> with
+  | Err _ -> 0
+  | Ok made ->
+    let { promise = answer; future = said } = made in
+    let r : request = { add = x; answer = answer } in
+    (match send k owner r with
+     | Ok -> ()
+     | Err back -> (let { add = _; answer = unkept } = back in keep k unkept 0));
+    take k said
+
+let ask_each (k : borrowed inout mutable hand) (owner : moved sender request) (n : u8) : u64
+= let sum : mutable u64 = 0 in
+  for x in 0 .. n do sum <- sum +| ask k owner (x + 1) done;
+  C.close k owner;
+  sum
+
+let both (k : borrowed inout mutable hand) (n : u8) : u64
+= match C.make<request> 4 with
+  | Err _ -> 0
+  | Ok made ->
+    let { tx; rx } = made in
+    match spawn k (let [moved rx] (k : borrowed inout mutable hand) : unit => own k rx) with
+    | Err body -> (C.close k tx; body k; 0)
+    | Ok owner ->
+      let sum = ask_each k tx n in
+      join k owner;
+      sum
+
+let ask_all (n : u8) : u64
+= match run 2 (let [n] (k : borrowed inout mutable hand) : u64 => both k n) with
+  | Err _ -> 0
+  | Ok sum -> sum

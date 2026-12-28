@@ -1,0 +1,62 @@
+(* Fan out and in: one task hands each number to a task of its own, at most
+   four at a time, and all of them send what they made to one that adds it up.
+   The channel has room for eight, so those that get ahead wait. *)
+module Patterns.Stages : Stages
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run, spawn, join }
+import Pia.Task.Crew.Chan.Chans as C { sender, receiver, send, recv }
+import Pia.Task.Crew.Scope.Scopes as S { scope }
+
+interface Stages @abi(c) = sig
+  (** The sum of the squares of `0 .. n`. *)
+  let sum_of_squares : (n : u16) -> u64
+end
+
+let square (k : borrowed inout mutable hand) (x : u16) (sums : borrowed sender u64) : unit
+= let y : u64 = x in
+  match send k sums (y * y) with | Ok -> () | Err _ -> ()
+
+let hand_out (k : borrowed inout mutable hand) (n : u16) (sums : moved sender u64) : unit
+= (match S.make_bounded 4 with
+   | Err _ -> for x in 0 .. n do square k x sums done
+   | Ok made ->
+     let s : mutable scope = made in
+     for x in 0 .. n do
+       match S.start k s (let [x, borrowed sums] (k : borrowed inout mutable hand) : unit => square k x sums) with
+       | Ok -> ()
+       | Err _ -> square k x sums
+     done;
+     S.close k s);
+  C.close k sums
+
+let add_up (k : borrowed inout mutable hand) (squares : moved receiver u64) : u64
+= let sum : mutable u64 = 0 in
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match recv k squares with
+    | Ok x -> sum <- sum +| x
+    | Err _ -> left <- 0
+  done;
+  C.close k squares;
+  sum
+
+let both (k : borrowed inout mutable hand) (n : u16) : u64
+= match C.make<u64> 8 with
+  | Err _ -> 0
+  | Ok made ->
+    let { tx; rx } = made in
+    match spawn k (let [n, moved tx] (k : borrowed inout mutable hand) : unit => hand_out k n tx) with
+    | Err body -> (C.close k rx; body k; 0)
+    | Ok h ->
+      let sum = add_up k rx in
+      join k h;
+      sum
+
+let sum_of_squares (n : u16) : u64
+= match run 4 (let [n] (k : borrowed inout mutable hand) : u64 => both k n) with
+  | Err _ -> 0
+  | Ok sum -> sum

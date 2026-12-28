@@ -1,0 +1,56 @@
+(* Islands: each task improves a number of its own, and now and then offers its
+   best to its neighbour. No island ever waits for another: a neighbour that is
+   behind misses an offer, and one that has none goes on with its own. So a
+   ring of them, where each would wait for the next, cannot get stuck. *)
+module Patterns.Islands : Archipelago
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run, spawn, join }
+import Pia.Task.Crew.Chan.Chans as C { sender, receiver, offer, poll }
+
+interface Archipelago @abi(c) = sig
+  (** The best of two islands that start from `a` and `b`, after `rounds`. *)
+  let best_of : (a : u32) -> (b : u32) -> (rounds : u16) -> u32
+end
+
+(* One step of a search that would be long, towards a multiple of 1,000. *)
+let improve (x : u32) : u32 = if x % 1000 = 0 then x else x +| 1
+
+let larger (a : u32) (b : u32) : u32 = if a < b then b else a
+
+let live (k : borrowed inout mutable hand) (start : u32) (rounds : u16) (next : moved sender u32) (last : moved receiver u32) : u32
+= let best : mutable u32 = start in
+  for i in 0 .. rounds do
+    best <- improve best;
+    if i % 16 = 15 then
+      ((match offer k next best with | Ok -> () | Err _ -> ());
+       (match poll k last with | Ok x -> best <- larger best x | Err _ -> ());
+       Pia.Task.Crew.rest k)
+  done;
+  C.close k next;
+  C.close k last;
+  best
+
+let settle (k : borrowed inout mutable hand) (a : u32) (b : u32) (rounds : u16) (there : moved C.ends u32) (back : moved C.ends u32) : u32
+= let { tx = to_b; rx = from_a } = there in
+  let { tx = to_a; rx = from_b } = back in
+  match spawn k (let [b, rounds, moved to_a, moved from_a] (k : borrowed inout mutable hand) : u32 => live k b rounds to_a from_a) with
+  | Err body ->
+    let x = live k a rounds to_b from_b in
+    larger x (body k)
+  | Ok other ->
+    let x = live k a rounds to_b from_b in
+    larger x (join k other)
+
+let ring (k : borrowed inout mutable hand) (a : u32) (b : u32) (rounds : u16) : u32
+= match C.make<u32> 1 with
+  | Err _ -> larger a b
+  | Ok there ->
+    match C.make<u32> 1 with
+    | Err _ -> (let { tx; rx } = there in C.close k tx; C.close k rx; larger a b)
+    | Ok back -> settle k a b rounds there back
+
+let best_of (a : u32) (b : u32) (rounds : u16) : u32
+= match run 2 (let [a, b, rounds] (k : borrowed inout mutable hand) : u32 => ring k a b rounds) with
+  | Err _ -> larger a b
+  | Ok x -> x

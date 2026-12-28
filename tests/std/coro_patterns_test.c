@@ -17,6 +17,15 @@ uint32_t largest_of(const uint32_t *xs, size_t len);
 size_t line_sums(const uint8_t *text, size_t len, uint64_t *sums, size_t n);
 uint32_t fight(uint32_t first, uint32_t second, uint8_t rounds);
 
+// Those with tasks on several OS threads.
+uint32_t handed(uint8_t n);
+uint64_t ask_all(uint8_t n);
+uint64_t sum_of_squares(uint16_t n);
+_Bool some_is(const uint32_t *xs, size_t len, uint32_t x);
+uint64_t heard(uint8_t n, uint64_t pace, uint64_t most);
+uint32_t answers(uint8_t members, uint16_t n);
+uint32_t best_of(uint32_t a, uint32_t b, uint16_t rounds);
+
 static int failed;
 
 static void check(const char *what, uint64_t got, uint64_t want) {
@@ -74,5 +83,33 @@ int main(void) {
   // 100 and 40: 100 - 11 and 40 - 26, then 89 - 4.
   check("fight none", fight(100, 40, 0), 100);
   check("fight", fight(100, 40, 2), 85);
+
+  check("handed", handed(100), 5050);
+  check("handed none", handed(0), 0);
+
+  // 1, 1 + 2 and 1 + 2 + 3.
+  check("ask_all", ask_all(3), 10);
+  check("ask_all none", ask_all(0), 0);
+
+  check("sum_of_squares", sum_of_squares(1000), 332833500);
+  check("sum_of_squares none", sum_of_squares(0), 0);
+
+  static uint32_t many[100000];
+  many[70000] = 5;
+  check("some_is", some_is(many, 100000, 5), 1);
+  check("some_is not", some_is(many, 100000, 6), 0);
+  check("some_is none", some_is(many, 0, 0), 0);
+
+  // Sent a millisecond apart with a minute to wait, and then half a second
+  // apart with a millisecond to wait: a slow machine may still hear some.
+  check("heard all", heard(5, 1000000, 60000000000), 5);
+  check("heard late", heard(3, 500000000, 1000000) < 3, 1);
+
+  check("answers", answers(4, 100), 100);
+  check("answers of one", answers(1, 10), 10);
+
+  // The first gets to 1,000 in five steps, and the other nowhere near it.
+  check("best_of", best_of(995, 10, 64), 1000);
+  check("best_of no time", best_of(7, 10, 0), 10);
   return failed;
 }

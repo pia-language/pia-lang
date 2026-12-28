@@ -256,6 +256,16 @@ In all of them: guard each `resume` with `if g.live`, bound the driving loop wit
 - **Split a job**: `spawn` a body that captures its share as `[borrowed part]`, do the rest in place, then `join`. `spawn`'s `Err` gives the body back: call it, `| Err body -> body k`, to do the share in place.
 - **Rounds over a shared state**: everyone reads a view of it, `join` them all, then write. A write before the last `join` is an error.
 
+`Pia.Task.Crew` runs such threads, its tasks, on several OS threads. Its shapes, on the same page:
+
+- **Wait for another task**: `until k e` on an `event` that the other one `set`s. For values use a channel, for one answer a `promise`, for a round a `barrier`.
+- **Request and reply**: the owner of a state receives requests, each a `@linear` record with a `promise` in it that the owner `keep`s. End with `close_with k rx f`, which gives `f` what was sent and not received.
+- **Fan out and in, a worker pool, backpressure**: `Pia.Task.Crew.Scope.make_bounded n`, a `start` for each item, and a channel of `m` for the results.
+- **The first answer**: the finder `set`s an event, and the others look at `is_set` between steps.
+- **A time limit**: `limit_to k s ns` on a stream. **A pace**: `sleep k ns`.
+- **Leader and followers**: a scope of tasks that all `accept` on one listener until `stop k l`.
+- **Never wait**: `offer` and `poll` on a channel, in the place of `send` and `recv`, so a ring of tasks cannot get stuck.
+
 ## Pitfalls
 
 | Symptom | Cause | Fix |
