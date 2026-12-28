@@ -690,6 +690,13 @@ bool readsStackDepths(const llvm::Module &m) {
 }
 
 bool hasStackBounds(const llvm::Module &m) {
+  // A program may keep the switch to a coroutine's stack, whose routines
+  // switchForeignCalls writes, and no function with a bound.
+  for (llvm::StringRef name :
+       {"__pia_enter_stack", "__pia_leave_stack", "__pia_run_part"})
+    if (const llvm::Function *f = m.getFunction(name);
+        f && f->isDeclaration() && !f->use_empty())
+      return true;
   return readsStackDepths(m) || llvm::any_of(m, [](const llvm::Function &f) {
            return !f.isDeclaration() &&
                   (f.hasFnAttribute(kLimit) || f.hasFnAttribute(kArgs) ||

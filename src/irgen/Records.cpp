@@ -32,6 +32,49 @@ R Gen::emitCall(const Node &n, const sema::FuncSig &sig,
   return out;
 }
 
+// Holds a call, now that the function it means is known, to what was written:
+// `wait` on one that may suspend, and on no other. A name may have overloads
+// of both kinds, which the types tell apart (#2197).
+bool Gen::checkWait(const Node &n, const sema::FuncSig &sig) {
+  if (contract_ || ghost_ || !sig.item)
+    return true;
+  const bool suspends = hasFlag(*sig.item, kSuspends);
+  if (hasFlag(n, kUnwaitedCall) && suspends) {
+    fail(n, cat("this '", sig.source(),
+                "' may suspend, so calling it runs nothing; write 'wait (",
+                sig.source(),
+                " ...)', or give it a name of its own to run it as a task"));
+    return false;
+  }
+  if (!hasFlag(n, kWaitedCall))
+    return true;
+  if (!suspends) {
+    fail(n,
+         cat("this '", sig.source(), "' never waits; call it without 'wait'"));
+    return false;
+  }
+  const std::string from = costSymbol_; // the function being made
+  if (from.empty())
+    return true;
+  waitsOn_[from].insert(sig.name);
+  std::set<std::string> seen;
+  std::vector<std::string> next{sig.name};
+  while (!next.empty()) {
+    std::string f = std::move(next.back());
+    next.pop_back();
+    if (f == from) {
+      fail(n, cat("'", sig.source(),
+                  "' waits on itself, so its frame would have no fixed size; "
+                  "spawn the inner call as a task"));
+      return false;
+    }
+    if (seen.insert(f).second)
+      if (auto it = waitsOn_.find(f); it != waitsOn_.end())
+        next.insert(next.end(), it->second.begin(), it->second.end());
+  }
+  return true;
+}
+
 R Gen::emitOneCall(const Node &n, const sema::FuncSig &sig,
                    llvm::ArrayRef<Value> operands) {
   // `cost of g x`: the call names g's cost, and g does not run.
@@ -43,6 +86,8 @@ R Gen::emitOneCall(const Node &n, const sema::FuncSig &sig,
       return std::nullopt;
     return TV{*v, counterType()};
   }
+  if (!checkWait(n, sig))
+    return std::nullopt;
   llvm::SmallVector<Type> results;
   if (!isUnit(sig.result))
     results.push_back(sig.result);

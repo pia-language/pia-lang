@@ -1,0 +1,19 @@
+(* `wait` on overloads of one name, of which only some wait (#2197).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let tick (n : u32) : u32 @suspends = n
+let step (n : u32) : u32 = n
+let step (b : bool) : u32 = let _ = wait (tick 1) in if b then 1 else 0
+
+(* CHECK-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: this 'step' may suspend, so calling it runs nothing; write 'wait (step ...)'
+*)
+let dropped () : u32 = step true
+
+(* CHECK-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: this 'step' never waits; call it without 'wait'
+*)
+let needless () : u32 @suspends = wait (step 3)
+
+let deep (n : u32) : u32 @suspends = wait (deep (n = 0))
+(* CHECK-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: 'deep' waits on itself, so its frame would have no fixed size
+*)
+let deep (b : bool) : u32 @suspends = wait (deep 3)

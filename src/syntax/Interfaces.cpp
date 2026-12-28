@@ -703,12 +703,34 @@ bool isReenters(const Node &n) {
          (n.text == "reenters" || n.text == "suspends");
 }
 
-std::set<std::string> suspendingIn(const Node &iface) {
-  std::set<std::string> names;
-  for (const NodePtr &k : iface.kids)
-    if (suspendsSig(*k))
-      names.insert(k->text);
-  return names;
+void Suspending::add(const Node &iface) {
+  for (const NodePtr &k : iface.kids) {
+    if (k->kind != N::SigVal)
+      continue;
+    if (!suspendsSig(*k)) {
+      plain_.insert(k->text);
+      continue;
+    }
+    std::string types;
+    for (const Node *a = k->kids[0]->kids[1].get(); a->kind == N::ArrowType;
+         a = a->kids[1].get())
+      if (a->kids[0]->kids.size() > 1)
+        types += shape(*a->kids[0]->kids[1]);
+    entries_[k->text].insert(std::move(types));
+  }
+}
+
+bool Suspending::has(const Node &def) const {
+  auto it = entries_.find(def.text);
+  if (def.kind != N::LetItem || it == entries_.end())
+    return false;
+  if (all(def.text))
+    return true;
+  std::string types;
+  for (const NodePtr &p : def.kids[0]->kids)
+    if (p->kind == N::Param && !p->kids.empty() && p->kids[0]->kids.size() > 1)
+      types += shape(*p->kids[0]->kids[1]);
+  return it->second.contains(types);
 }
 
 namespace {
@@ -2208,11 +2230,11 @@ std::map<std::string, int> undefinedExports(const Node &program,
   for (const NodePtr &k : iface.kids)
     if (inlinedSig(*k))
       ++out[k->text];
-  const std::set<std::string> suspending = suspendingIn(iface);
+  Suspending suspending;
+  suspending.add(iface);
   for (const NodePtr &def : program.kids)
     if (auto at = out.find(def->text);
-        at != out.end() && (inlinedItem(*def) || (def->kind == N::LetItem &&
-                                                  suspending.count(def->text))))
+        at != out.end() && (inlinedItem(*def) || suspending.has(*def)))
       --at->second;
   for (auto at = out.begin(); at != out.end();)
     at = at->second > 0 ? std::next(at) : out.erase(at);
@@ -2246,11 +2268,10 @@ std::vector<NodePtr> generatedExports(const Node &program, const Node &iface,
     if (item->kind == N::ModuleHeader || item.get() == &iface)
       whole->add(clone(*item));
   size_t first = whole->kids.size();
-  const std::set<std::string> suspending = suspendingIn(iface);
+  Suspending suspending;
+  suspending.add(iface);
   for (const NodePtr &g : generated)
-    if (missing.count(g->text) &&
-        (inlinedItem(*g) ||
-         (g->kind == N::LetItem && suspending.count(g->text))))
+    if (missing.count(g->text) && (inlinedItem(*g) || suspending.has(*g)))
       whole->add(clone(*g));
   Diagnostics ignored; // resolving the program reports them
   inheritInterfaceContracts(*whole, ignored);
@@ -2321,13 +2342,13 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
   std::map<size_t, InheritedContract> inherits;
   {
     Diagnostics ignored;
-    std::set<std::string> suspending;
+    Suspending suspending;
     for (const NodePtr &item : program.kids)
       if (item->kind == N::Interface)
-        suspending.merge(suspendingIn(*item));
+        suspending.add(*item);
     for (InheritedContract &h : inheritedContracts(program, ignored))
       if (inlinedItem(*program.kids[h.item]) ||
-          suspending.count(program.kids[h.item]->text))
+          suspending.has(*program.kids[h.item]))
         inherits.emplace(h.item, std::move(h));
   }
   NodePtr withInherited;
@@ -2788,7 +2809,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       a.text += canonical(tokens, start, qualified);
     }
     std::vector<const Node *> exported;
-    const std::set<std::string> suspending = suspendingIn(*item);
+    Suspending suspending;
+    suspending.add(*item);
     auto checkUses = [&](const Node &def) {
       std::set<std::string> uses;
       namesIn(def, uses);
@@ -2805,8 +2827,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     for (size_t i = 0; i < program.kids.size(); ++i) {
       const Node &def = *program.kids[i];
       if (!inlined.count(def.text) ||
-          (!inlinedItem(def) &&
-           (def.kind != N::LetItem || !suspending.count(def.text))))
+          (!inlinedItem(def) && !suspending.has(def)))
         continue;
       checkUses(def);
       uint32_t end = i + 1 < program.kids.size()
@@ -3198,7 +3219,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       if (inlinedSig(*k))
         inlined.insert(k->text);
     }
-    const std::set<std::string> suspending = suspendingIn(*iface);
+    Suspending suspending;
+    suspending.add(*iface);
     std::set<std::string> exportedTheories;
     for (const NodePtr &k : iface->kids)
       if (k->kind == N::SigTheory)
@@ -3420,7 +3442,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
           def.kind == N::LetItem && staticItem(def) &&
           typesAndConcepts.count(def.text.substr(0, def.text.find('.')));
       if (!isStatic && (def.kind != N::LetItem || !inlined.count(def.text) ||
-                        (!inlinedItem(def) && !suspending.count(def.text)))) {
+                        (!inlinedItem(def) && !suspending.has(def)))) {
         diags.error(at, cat("'", found,
                             "' is not an interface artifact: it "
                             "defines '",
@@ -3441,7 +3463,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       copy->flags +=
           copy->flags.empty() ? cat("from:", module) : cat(" from:", module);
       // A definition may leave `@suspends` to its interface (#77).
-      if (suspending.count(def.text) && copy->kids[1]->kids.size() > 1) {
+      if (suspending.has(def) && copy->kids[1]->kids.size() > 1) {
         Node &attrs = *copy->kids[1]->kids[1];
         if (std::none_of(attrs.kids.begin(), attrs.kids.end(),
                          [](const NodePtr &a) { return isReenters(*a); }))

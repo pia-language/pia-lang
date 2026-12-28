@@ -49,10 +49,26 @@ bool takeSuspends(Node &item) {
   return found;
 }
 
+} // namespace
+
+bool listsSuspends(const Node &entry) {
+  const Node *attrs = attrsOf(entry);
+  return attrs && std::any_of(attrs->kids.begin(), attrs->kids.end(),
+                              [](const NodePtr &a) {
+                                return a->kind == N::Attribute &&
+                                       a->text == kListedSuspends;
+                              });
+}
+
+namespace {
+
 // `g` or `M.g`, the function a call names, or "".
 std::string calleeOf(const Node &call) {
   const Node *f = &call;
   if (f->kind == N::Apply && !f->kids.empty())
+    f = f->kids[0].get();
+  // `g<u32> a` names its type arguments.
+  if (f->kind == N::Instantiate && !f->kids.empty())
     f = f->kids[0].get();
   if (f->kind == N::Name)
     return f->text;
@@ -137,15 +153,21 @@ public:
       : program_(program), diags_(diags) {}
 
   void run() {
-    for (const NodePtr &item : program_.kids)
-      if (item->kind == N::LetItem && takeSuspends(*item))
-        suspending_.insert(item->text);
-    for (const NodePtr &item : program_.kids)
-      if (item->kind == N::LetItem && !item->kids.empty() &&
+    for (const NodePtr &item : program_.kids) {
+      if (item->kind != N::LetItem)
+        continue;
+      ++definitions_[item->text];
+      if (takeSuspends(*item))
+        add(*item);
+      if (!item->kids.empty() &&
           std::none_of(item->kids[0]->kids.begin(), item->kids[0]->kids.end(),
                        [](const NodePtr &p) { return p->kind == N::Param; }))
         takesNothing_.insert(item->text);
+    }
     infer();
+    for (const NodePtr &item : program_.kids)
+      if (item->kind == N::LetItem && !waits_.contains(item.get()))
+        neverWaits_.insert(item->text);
     listed();
     nobodyRuns();
     if (suspending_.empty())
@@ -158,11 +180,11 @@ public:
       locals_ = boundIn(*item);
       refuseIn(*item->kids[2], "a contract");
       rewrite(item->kids[3]);
-      if (suspending_.count(function_))
+      if (waits_.contains(item.get()))
         item->flags += item->flags.empty() ? kSuspends : cat(" ", kSuspends);
     }
     for (NodePtr &item : program_.kids)
-      if (item->kind == N::LetItem && tasks_.count(item->text))
+      if (tasks_.contains(item->text) && waits_.contains(item.get()))
         item->flags += " task";
     for (const auto &[f, at] : at_) {
       std::set<std::string> seen;
@@ -176,6 +198,16 @@ public:
   }
 
 private:
+  void add(const Node &item) {
+    waits_.insert(&item);
+    suspending_.insert(item.text);
+  }
+
+  // Whether only some of the functions named `f` may suspend.
+  bool mixed(const std::string &f) const {
+    return suspending_.contains(f) && neverWaits_.contains(f);
+  }
+
   // The function a call names, or "". A body imported from another module
   // names its own module's functions as they are written there, and never one
   // of this program's.
@@ -194,13 +226,13 @@ private:
       more = false;
       for (const NodePtr &item : program_.kids) {
         if (item->kind != N::LetItem || item->kids.size() < 4 ||
-            suspending_.count(item->text))
+            waits_.contains(item.get()))
           continue;
         module_ = moduleOf(*item);
         if (syntax::containsNode(*item->kids[3], [&](const Node &n) {
               return isWait(n) && suspending_.count(named(*n.kids[1]));
             })) {
-          suspending_.insert(item->text);
+          add(*item);
           more = true;
         }
       }
@@ -216,6 +248,12 @@ private:
         if (k->kind != N::SigVal)
           continue;
         bool says = takeSuspends(*k);
+        if (mixed(k->text)) {
+          if (says)
+            k->kids[1]->add(
+                syntax::makeNode(N::Attribute, k->loc, kListedSuspends));
+          continue;
+        }
         bool does = suspending_.count(k->text) != 0;
         if (says && !does)
           diags_.error(k->loc, cat("'", k->text,
@@ -233,7 +271,7 @@ private:
   // frame to stop in.
   void nobodyRuns() {
     for (const NodePtr &item : program_.kids) {
-      if (item->kind == N::LetItem && suspending_.count(item->text)) {
+      if (waits_.contains(item.get())) {
         const bool cell = item->text.rfind("__pia_eval_", 0) == 0;
         if (cell || item->text == "main")
           diags_.error(item->loc,
@@ -254,7 +292,8 @@ private:
       if (item->kind != N::Interface || !forC(*item))
         continue;
       for (const NodePtr &k : item->kids)
-        if (k->kind == N::SigVal && suspending_.count(k->text))
+        if (k->kind == N::SigVal && suspending_.contains(k->text) &&
+            (!mixed(k->text) || listsSuspends(*k)))
           diags_.error(k->loc, cat("'", k->text,
                                    "' may suspend, so C cannot call it; "
                                    "export a function that runs it"));
@@ -275,11 +314,18 @@ private:
   // of `g`, which nothing has stepped yet.
   bool makesTask(NodePtr &n) {
     std::string f = named(*n);
-    if (!suspends(f))
+    // Which of the overloads runs is not known yet, so none is a task.
+    if (!suspends(f) || mixed(f))
       return false;
     if (n->kind != N::Apply && !takesNothing_.count(f))
       return false;
+    // Every definition of the name would be a task, and they would share one
+    // frame.
+    if (definitions_[f] > 1)
+      return false;
     NodePtr &callee = n->kind == N::Apply ? n->kids[0] : n;
+    if (callee->kind == N::Instantiate)
+      return false;
     callee = syntax::makeNode(N::Name, callee->loc, taskMaker(f));
     tasks_.insert(f);
     return true;
@@ -307,28 +353,62 @@ private:
         }
         n = std::move(call);
         n->flags += n->flags.empty() ? kWaitedCall : cat(" ", kWaitedCall);
-        waitsOn_[function_].insert(callee);
+        // Gen follows a call of an overload, once it knows which it is.
+        if (definitions_[callee] == 1)
+          waitsOn_[function_].insert(callee);
         at_.emplace(function_, n->loc);
         // Its arguments, which are made before it is waited on.
-        for (size_t i = 1; i < n->kids.size(); ++i)
-          rewrite(n->kids[i]);
+        rewriteArguments(*n);
         return;
       }
     }
-    if (std::string f = named(*n); suspends(f)) {
+    std::string f = named(*n);
+    if (suspends(f) && mixed(f) &&
+        (n->kind == N::Apply || takesNothing_.contains(f))) {
+      if (n->kind != N::Apply) {
+        auto apply = syntax::makeNode(N::Apply, n->loc);
+        apply->add(std::move(n));
+        apply->add(syntax::makeNode(N::Unit, apply->loc));
+        n = std::move(apply);
+      }
+      n->flags += n->flags.empty() ? kUnwaitedCall : cat(" ", kUnwaitedCall);
+      rewriteArguments(*n);
+      return;
+    }
+    if (suspends(f) && mixed(f)) {
+      diags_.error(n->loc, cat("one of the functions named '", f,
+                               "' may suspend, so the name alone is no "
+                               "value; pass a lambda that calls the one you "
+                               "mean"));
+      return;
+    }
+    if (suspends(f)) {
       diags_.error(n->loc, cat("'", f,
                                "' may suspend, so naming it runs nothing; "
                                "write 'wait (",
-                               f, " ...)' to run it and go on once it ends"));
+                               f, " ...)' to run it and go on once it ends",
+                               definitions_[f] > 1
+                                   ? "; to run it as a task, give it a name "
+                                     "of its own"
+                                   : ""));
       return;
     }
-    for (size_t i = 0; i < n->kids.size(); ++i) {
-      NodePtr &k = n->kids[i];
-      if (!k)
-        continue;
-      if (n->kind == N::Apply && i > 0 && makesTask(k) && k->kind != N::Apply)
-        continue;
-      rewrite(k);
+    if (n->kind == N::Apply) {
+      rewrite(n->kids[0]);
+      rewriteArguments(*n);
+      return;
+    }
+    for (NodePtr &k : n->kids)
+      if (k)
+        rewrite(k);
+  }
+
+  // What a call is given: a task, or a value.
+  void rewriteArguments(Node &call) {
+    for (size_t i = 1; i < call.kids.size(); ++i) {
+      NodePtr &k = call.kids[i];
+      if (k && !(makesTask(k) && k->kind != N::Apply))
+        rewrite(k);
     }
   }
 
@@ -349,7 +429,10 @@ private:
 
   Node &program_;
   syntax::Diagnostics &diags_;
-  std::set<std::string> suspending_;
+  std::set<const Node *> waits_;     // the definitions that may suspend
+  std::set<std::string> suspending_; // the names of those
+  std::set<std::string> neverWaits_; // the names of the others
+  std::map<std::string, size_t> definitions_; // how many have each name
   std::set<std::string> takesNothing_;
   std::set<std::string> tasks_;  // those run as tasks
   std::string module_;           // the module it was imported from, or ""

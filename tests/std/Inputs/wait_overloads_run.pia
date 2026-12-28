@@ -1,0 +1,10 @@
+(* Calls each of two overloads, of which one waits (#2197). *)
+import Pia.Task.Tasks { run }
+import Step_overloads.Both { step }
+
+let both (n : u32) : u32 @suspends
+= let a = step n in
+  let b = wait (step true) in
+  @wrap (a * 100 + b)
+
+let main () : i32 = if run (both 7) = 737 then 0 else 1

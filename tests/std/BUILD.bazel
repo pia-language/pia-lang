@@ -927,6 +927,33 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/wait_overloads_run.pia: overloads of which one waits, from another
+# module (#2197).
+pia_library(
+    name = "step_overloads",
+    src = "Inputs/step_overloads.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+pia_binary(
+    name = "wait_overloads_run",
+    src = "Inputs/wait_overloads_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":step_overloads",
+        "//lib/Pia:task",
+    ],
+)
+
+sh_test(
+    name = "wait_overloads_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :wait_overloads_run)"],
+    data = [":wait_overloads_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_slices_run.pia: tasks that each write a slice of one buffer
 # (#76).
 pia_binary(
