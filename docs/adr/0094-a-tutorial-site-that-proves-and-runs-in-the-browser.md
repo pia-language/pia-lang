@@ -2,7 +2,7 @@
 
 Date: 2026-11-30
 
-Status: Accepted (Dean, 2026-12-02)
+Status: Accepted (Dean, 2026-12-02). The site has no lessons of its own: it shows the chapters of [the Pia book](../book/index.md) ([amendment 2026-12-28](#amendment-2026-12-28-the-lessons-are-the-books-chapters)).
 
 Builds on:
 - [ADR 0031](0031-verified-repl-and-live-environment.md) (the verified REPL, its session and its teaching guide);
@@ -131,3 +131,14 @@ When the solver written in Pia arrives (0.5.0, [ADR 0084](0084-release-0-5-0-gat
 - Binary size becomes something CI watches for the browser bundle. A dialect or library added to piac is weighed against the 25 MB budget, or kept out of `pia-web`.
 - The tutorial is tested like the rest of the docs, so it cannot drift from the compiler. When syntax changes, lessons fail and are fixed in the same PR, as the tour is today.
 - Lean, the GPU and real I/O stay native-only. Lessons that teach them show baked results and say so.
+
+## Amendment 2026-12-28: the lessons are the book's chapters
+
+Dean asked for [a book](../book/index.md) that teaches Pia from hello world to embedded languages, and chose, on a decision card, one text for the book and this site. Two texts on nearly the same path would say the same thing twice, and every language change would have to update both.
+
+- **Source.** The chapters are in `docs/book/`, and `learn/lessons/` is not made. `learn/app/` reads the chapters, and `//tests/docs:book_test` proves them.
+- **Two ways to read them.** pia-lang.dev/book shows a chapter as a page. learn.pia-lang.dev shows the same chapter with its examples live. The book is published chapter by chapter and does not wait for the browser work.
+- **What the app adds** is the editor, the goal list, the tabs that show what the compiler made, and exercises graded by proof (section 8). An exercise's contract is in the chapter's own source, so that a reader of the page sees it too.
+- **Steps 4 and 5** no longer write lessons. They make the chapters run in the page, with the Playwright job that compares each one with its native run: step 4 for Parts 1 to 3 of the book, step 5 for Parts 4 and 5.
+
+The rest of this ADR stands.

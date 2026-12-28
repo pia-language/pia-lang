@@ -1,0 +1,21 @@
+# The Pia book
+
+This book teaches Pia from the first program to the point where you can design a small language of your own and have the compiler prove what is written in it. You need to have programmed before, in any language. You don't need to know anything about proofs.
+
+Nearly every chapter works on the same program, a controller for a water tank that must never overflow. That is a small promise and it is easy to state, but keeping it gets harder as the program grows. First it is one function's promise. Later there are readings to loop over, sensors that fail, several tanks at once, and in the end a table of rules written by someone who has never seen a proof. Each part of the language comes in when the tank needs it.
+
+Every program here has been through `piac`, and every report you see is what `piac` printed. When a change to Pia would make a page wrong, that change can't be merged until the page is fixed.
+
+## Chapters
+
+The book is being written, and chapters appear here as they are finished. [What is coming](outline.md) lists the rest.
+
+**Part 1: Getting started**
+
+- [A tank that never overflows](tank.md): your first contract, and how to read a counterexample
+
+**Part 2: The language and its promises**
+
+- [A number with its limits](integers.md): integers, ranges in types, and overflow that you ask for by name
+
+If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to install the tools.

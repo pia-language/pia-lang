@@ -6,6 +6,8 @@ Every integer overflow, every array index and every contract in a Pia program is
 
 The quickest way to see it is the REPL, where every cell is proved before it runs, and the MCP server, which gives the same session to an agent such as Claude.
 
+New to Pia? [The Pia book](book/index.md) teaches it one step at a time.
+
 ## Prove as you type: the REPL
 
 `pia repl` is a verified REPL. Each definition joins a persistent environment only when everything in the environment still proves, and each expression is proved, then compiled and run. Here is a short session, one cell per line:

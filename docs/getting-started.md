@@ -250,5 +250,6 @@ A function marked `@anyorder` runs in [every order](library.md#every-order) once
 
 ## Next
 
+- [The Pia book](book/index.md): the language taught in order, one program at a time
 - [Language tour](tour.md): what you can write today
 - [How verification works](verification.md): what the goals are and how they are proved
