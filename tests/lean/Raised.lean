@@ -211,6 +211,11 @@ def Term.read (r : Nat → Val) : Term → Val
   | .over f args => f (args.map (Term.read r))
   | .ite c x y => if c.read r = .truth true then x.read r else y.read r
 
+/-- `joint` in Values.pia: where both branches have one term, the choice between
+them is that term. -/
+theorem joint_right (r : Nat → Val) (c x : Term) : (Term.ite c x x).read r = x.read r := by
+  simp [Term.read]
+
 /-- `env` is what the values are when the code has run: a value that a step works
 out is what it gives. Of an `if`, only what the branch it took yields is there. -/
 def Ran (code : Nat → Step) (env : Nat → Val) : Prop :=
@@ -358,6 +363,27 @@ theorem floored_right {w a b s : Nat} {x y z t : BitVec w} {m n : Int} (hx : Rig
   have hl : (x + y).slt z = false := by
     rw [BitVec.slt_eq_decide, hz, h.1]; exact decide_eq_false (by omega)
   simp [hl]
+
+/-- `opened` in Asked.pia: what Z3's `bv2int` gives has no sign, so 2 to the number
+of bits is taken off where the sign is set. What is left is the whole number. -/
+theorem opened_right {w a : Nat} {x z : BitVec w} {m : Int} (hx : Right x m a) (hz : z.toInt = 0) :
+    (x.toNat : Int) - (if x.slt z then (2 : Int) ^ w else 0) = m := by
+  have hl : x.slt z = decide (x.toInt < 0) := by rw [BitVec.slt_eq_decide, hz]
+  have h := hx.1
+  have ht := BitVec.toInt_eq_toNat_cond x
+  have hn := x.isLt
+  have hp : ((2 ^ w : Nat) : Int) = (2 : Int) ^ w := by push_cast; rfl
+  rw [hl, ← h]
+  by_cases hc : x.toInt < 0
+  · simp only [hc, decide_true, ite_true]
+    rw [ht] at hc ⊢
+    split at hc <;> split <;> omega
+  · simp only [hc, decide_false, Bool.false_eq_true, ite_false]
+    rw [ht] at hc ⊢
+    split at hc <;> split <;> omega
+
+/-- Without the sign it is another number. -/
+theorem sign_needed : ∃ x : BitVec 68, x.toInt = -1 ∧ (x.toNat : Int) ≠ -1 := ⟨-1, by decide, by decide⟩
 
 /-! ### What a quantifier says -/
 

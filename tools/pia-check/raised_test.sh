@@ -148,14 +148,15 @@ code 16 24 0 51
 
 # The same of a buffer that a function never writes, whose array is one before a
 # write to another and after it. It is not when an operand of what writes, or of
-# what gives a buffer, is that one.
+# what gives a buffer, is that one. A call has it for an operand where the
+# function called does not write it.
 core=$tmp/quiet.core
 "$piac" --verify --no-lint --core-file="$core" "$quiet" >/dev/null ||
   fail "piac, on quiet"
 expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 14"
-renamed "pia.store 11" "pia.load 7"
-code 14 18 4 56
+[ "$(asks "$core")" = 24 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 24"
+renamed "pia.store 20" "pia.load 15"
+code 24 37 7 109
 
 # The same of a quantifier over one variable, in what a call requires and in what
 # a loop keeps, whose body stands in another's and whose range is its type's. No
@@ -171,14 +172,18 @@ code 8 13 4 92
 
 # The same of what a function's own claims say, and a callee's, where no term is
 # written down for the parts: `old`, an `if`, a sum that stops at the most its
-# type has and the equality of a generic's elements. No rule says what an array is after a write, or that what a
-# quantifier reads of one is a number of its type.
+# type has, the equality of a generic's elements, arithmetic on whole numbers and
+# the length of a buffer that an `if` picks.
+# No rule says what an array is after a write, or that what a quantifier reads of
+# one is a number of its type.
 core=$tmp/own.core
 "$piac" --verify --no-lint --core-file="$core" "$own" >/dev/null ||
   fail "piac, on own"
 expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 13 ] || fail "$(asks "$core") goals of claims ask what the code says, not 13"
-renamed "pia_contract.old 11" "scf.if 12" "scf.yield 12" "pia.add 11" \
-  "pia.load 7" "smt.ite 11" "pia_contract.assert 12" "pia.eq<t> 12"
-code 13 13 4 100
+[ "$(asks "$core")" = 15 ] || fail "$(asks "$core") goals of claims ask what the code says, not 15"
+renamed "pia_contract.old 13" "scf.if 13" "scf.yield 13" "pia.add 13" \
+  "pia.load 8" "smt.ite 11" "pia_contract.assert 14" "pia.eq<t> 14" \
+  "pia.exact.cmp 14" "pia.exact.convert 14" "pia.exact.add 14" "pia.exact.sub 14" \
+  "pia.exact.mul 14" "pia.exact.constant 14" "smt.int.sub 14" "const.bv2int 14"
+code 15 19 7 145
 echo PASS

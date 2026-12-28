@@ -222,8 +222,8 @@ with starts
    none, and `classify`, which computes it. A constant that piac numbered is
    22, a bound variable 23, a specification function or one with no body 25, a
    constant of one goal's query 26, one that any index may be put for 31, a
-   number 29, and what names an `assume` of the program 53, whatever the number
-   or name. The parameter is spliced in, as
+   number 29, a whole number of a specification 124 (132 as the code has it), and
+   what names an `assume` of the program 53, whatever the number or name. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
 let meta classes (rows : list) : list =
   let x = "name" in
@@ -232,7 +232,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
   let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<" 109 `( 0 ))))))))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 `( 0 ))))))))))))) in
   let chain = let (test) (begins) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -329,9 +329,15 @@ classes [
   [ 113; "pia.shl" ]; [ 114; "pia.shr" ];
   [ 108; "pia.clz" ];
   [ 108; "pia.ctz" ]; [ 108; "pia.popcount" ];
-  [ 108; "pia.exact.constant" ]; [ 108; "pia.exact.convert" ];
-  [ 108; "pia.exact.cmp" ]; [ 108; "pia.exact.add" ];
-  [ 108; "pia.exact.sub" ]; [ 108; "pia.exact.mul" ] ]
+  [ 118; "pia.exact.constant" ]; [ 119; "pia.exact.convert" ];
+  [ 120; "pia.exact.cmp" ]; [ 121; "pia.exact.add" ];
+  [ 122; "pia.exact.sub" ]; [ 123; "pia.exact.mul" ];
+  [ 125; "smt.int.add" ]; [ 126; "smt.int.sub" ]; [ 127; "smt.int.mul" ];
+  [ 128; "smt.int.cmp pred=0 : i64" ]; [ 129; "smt.int.cmp pred=1 : i64" ];
+  [ 130; "smt.int.cmp pred=2 : i64" ]; [ 131; "smt.int.cmp pred=3 : i64" ];
+  [ 133; "smt.int.constant value=295147905179352825856 : i71" ];
+  [ 134; "smt.int.constant value=5444517870735015415413993718908291383296 : i135" ];
+  [ 135; "const bv2int" ]; [ 136; "smt.int.constant value=0 : i65" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in

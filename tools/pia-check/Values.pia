@@ -19,8 +19,8 @@
      of what the loop's condition has.
 
    `long` marks the lengths of buffers: one that is such a constant, the number
-   in a fixed array's type, a slice's end less its start, or what a `while`
-   loop hands its body.
+   in a fixed array's type, a slice's end less its start, what a `while` loop
+   hands its body, or what an `if` picks between those its branches yield.
 
    A buffer has no term of its own. The array that a load reads is right when it
    is a constant that stands for what that one buffer has in the state there
@@ -149,6 +149,15 @@ interface Values = sig
   let spec handed : (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> (v : u32) -> u32
   (** Value v's length has the term of the marked length of value x. *)
   let spec same_long : (k : code) -> (n : notes) -> (b : base) -> (v : u32) -> (x : u32) -> bool
+  (** Value v is as long as y where the marked value x is true, and as z where it is
+      not. *)
+  let spec joint : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> (x : u32) -> (y : u32) -> (z : u32) -> bool
+  (** Value v is as long as what the branch that is taken of the `if` at operation i
+      yields for its result r. *)
+  let spec forked : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (i : u32) -> (v : u32) -> (r : u32) -> bool
+  (** Value v is a result of the `if` that is operation i, and as long as what the
+      branch that is taken yields. *)
+  let spec either : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
   (** Value v, which the `while` loop at operation i gives its body, has the
       length of what the loop's condition hands on for it. *)
   let spec lengthy : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (i : u32) -> (v : u32) -> bool
@@ -170,6 +179,8 @@ interface Values = sig
   (** Value v is what operation i gives, a slice, and as long as its bounds
       are apart. *)
   let spec cut : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
+  (** Value v is what a parameter was on entry, by operation i, and as long. *)
+  let spec former : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
   (** The rule for the length of value v. *)
   let spec spans : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (v : u32) -> bool
   (** The rule. *)
@@ -450,6 +461,22 @@ let spec lengthy (c : core) (k : code) (n : notes) (b : base) (i : u32) (v : u32
   means c.class c.oname (b.op + i) = 102 && y <> 0 && tests c k b i (y - 1) && handed k b i (y - 1) v <> 0 &&
   same_long k n b v (operand k (b.op + y - 1) (handed k b i (y - 1) v))
 
+let spec joint (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) (x : u32) (y : u32) (z : u32) : bool @opaque
+= known n b x && measurable n b y && measurable n b z &&
+  (chosen c l b (long_at k b v) (term_at k b x) (long_at k b y) (long_at k b z) ||
+   long_at k b v = long_at k b y && long_at k b v = long_at k b z)
+
+let spec forked (c : core) (k : code) (l : logic) (n : notes) (b : base) (i : u32) (v : u32) (r : u32) : bool @opaque
+= let y = get n.one (b.op + i) in
+  let z = get n.two (b.op + i) in
+  y <> 0 && z <> 0 && ends_it c k b i (y - 1) 0 && ends_it c k b i (z - 1) 1 && has k (b.op + i) 1 &&
+  joint c k l n b v (operand k (b.op + i) 0) (operand k (b.op + y - 1) r) (operand k (b.op + z - 1) r)
+
+let spec either (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool @opaque
+= let o : usize = b.op + i in
+  let lo = made_by k f b i in
+  o < get c.fend f && means c.class c.oname o = 81 && lo <= v && v < int lo + get k.gives o && forked c k l n b i v (v - lo)
+
 let spec of_state (k : code) (n : notes) (f : usize) (b : base) (o : usize) : u64
 = 2 * get k.vend f + 2 * b.op + 2 * get n.since o + 2
 
@@ -496,10 +523,15 @@ let spec cut (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base
   known n b x && known n b y && roomy (flag n.size (b.value + x)) (breadth c l b (long_at k b v)) &&
   roomy (flag n.size (b.value + y)) (breadth c l b (long_at k b v)) && less_by c l b (long_at k b v) (term_at k b y) (term_at k b x)
 
+let spec former (c : core) (k : code) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool @opaque
+= let o : usize = b.op + i in
+  o < get c.fend f && means c.class c.oname o = 115 && has k o 1 && get k.gives o = 1 && v = made_by k f b i &&
+  operand k o 0 < get k.takes f && same_long k n b v (operand k o 0)
+
 let spec spans (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = measurable n b v = false ||
   (get k.long (b.value + v) <> 0 && int b.term + long_at k b v < get l.tend f &&
-   (counted c k l n b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v)))
+   (counted c k l n b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v || either c k l n f b (get n.by (b.value + v) - 1) v || former c k n f b (get n.by (b.value + v) - 1) v)))
 
 let spec stands (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = known n b v = false ||
@@ -916,6 +948,46 @@ with cut
   else does_have k o 3 && is_known n b x && is_known n b y && is_roomy (mark n.size (vb + x)) (the_breadth c l b w) &&
        is_roomy (mark n.size (vb + y)) (the_breadth c l b w) && is_less_by c l b w (the_term k b y) (the_term k b x)
 
+let is_joint (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) (x : u32) (y : u32) (z : u32) : bool
+  ensures result = joint c k l n b v x y z
+with joint
+= let w = the_long k b v in
+  let y' = the_long k b y in
+  let z' = the_long k b z in
+  is_known n b x && is_measurable n b y && is_measurable n b z &&
+  (is_chosen c l b w (the_term k b x) y' z' || w = y' && w = z')
+
+let is_forked (c : core) (k : code) (l : logic) (n : notes) (b : base) (i : u32) (v : u32) (r : u32) : bool
+  ensures result = forked c k l n b i v r
+with forked
+= let ob : usize = b.op in
+  let o = ob + i in
+  let y = row n.one o in
+  let z = row n.two o in
+  if y = 0 || z = 0 then false
+  else if does_end_it c k b i (y - 1) 0 = false || does_end_it c k b i (z - 1) 1 = false then false
+  else does_have k o 1 && is_joint c k l n b v (the_operand k o 0) (the_operand k (ob + (y - 1)) r) (the_operand k (ob + (z - 1)) r)
+
+let is_either (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool
+  requires f < len c.fname
+  ensures result ==> either c k l n f b i v
+with either
+= let o : usize = b.op + i in
+  let lo : u32 = if i = 0 then row k.takes f else row k.made (o - 1) in
+  let some : u64 = row k.gives o in
+  if o >= row c.fend f || v < lo then false
+  else if v - lo >= some || meaning c.class c.oname o <> 81 then false
+  else is_forked c k l n b i v (v - lo)
+
+let is_former (c : core) (k : code) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool
+  ensures result ==> former c k n f b i v
+with former
+= let o : usize = b.op + i in
+  let x = the_operand k o 0 in
+  let lo : u32 = if i = 0 then row k.takes f else row k.made (o - 1) in
+  if o >= row c.fend f || v <> lo || row k.gives o <> 1 || meaning c.class c.oname o <> 115 then false
+  else does_have k o 1 && x < row k.takes f && is_same_long k n b v x
+
 let does_span (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool
   requires f < len c.fname
   ensures result ==> spans c k l n f b v
@@ -929,7 +1001,7 @@ with spans
     let i = row n.by at in
     if row k.long at = 0 || tb + w >= row l.tend f then false
     else if is_counted c k l n b v then true
-    else i <> 0 && (is_cut c k l n f b (i - 1) v || is_lengthy c k n b (i - 1) v))
+    else i <> 0 && (is_cut c k l n f b (i - 1) v || is_lengthy c k n b (i - 1) v || is_either c k l n f b (i - 1) v || is_former c k n f b (i - 1) v))
 
 let does_stand (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool
   requires f < len c.fname
@@ -1077,7 +1149,10 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
   else (
     if take_name c l own (tb + the_long k b v) (the_length b v) least then () else ();
     if is_counted c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } b v then put long at 1
-    else if i = 0 || meaning c.class c.oname o <> 106 then ()
+    else if i = 0 then ()
+    else if meaning c.class c.oname o = 115 then (
+      if is_former c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } f b (i - 1) v then put long at 1 else ())
+    else if meaning c.class c.oname o <> 106 then ()
     else if is_known { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } b (the_operand k o 1) &&
             is_known { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } b (the_operand k o 2) &&
             is_less_by c l b (the_long k b v) (the_term k b (the_operand k o 2)) (the_term k b (the_operand k o 1)) then put long at 1
@@ -1158,6 +1233,8 @@ let find (c : core) (k : code) (l : logic) (f : usize) (b : base) (size : inout 
           let y = row one of_it in
           let i' = mark size (vb + the_operand k (ob + (if y = 0 then 0 else y - 1)) r) in
           let j' = mark size (vb + the_operand k o r) in
+          (if row k.long (vb + v) <> 0 && is_joint c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } b v (the_operand k of_it 0) (the_operand k (ob + (if y = 0 then 0 else y - 1)) r) (the_operand k o r)
+           then put long (vb + v) 1 else ());
           if row k.said (vb + v) = 0 || mark size (vb + v) <> 0 then ()
           else (
             put size (vb + v) (if i' > j' then i' else j');
