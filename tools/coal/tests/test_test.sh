@@ -34,6 +34,8 @@ hides() { ! grep -qF -- "$1" "$work/log" || fail "it says: $1"; }
 cd "$work"
 "$coal" new tally >"$work/log" 2>&1 || fail "coal new"
 cd tally
+# Without the library, which `print` needs (library_test.sh has it).
+printf 'module Tally.Main\nlet main () : u8 = 0\n' >src/Tally/Main.pia
 run 0 test
 says "the package has no tests"
 

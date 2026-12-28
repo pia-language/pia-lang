@@ -70,6 +70,11 @@ validation:
 nav:
   - Home: index.md
   - Getting started: getting-started.md
+  - The Pia book:
+      - About the book: book/index.md
+      - A tank that never overflows: book/tank.md
+      - A number with its limits: book/integers.md
+      - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
   - Embedding sessions: embedding.md
@@ -116,6 +121,8 @@ nav:
       - "zlib gzip extra field": cases/zlib-gzip-extra.pia.md
       - "giflib background colour": cases/giflib-background.pia.md
       - "Spectre, Meltdown and Rowhammer": cases/spectre-rowhammer.pia.md
+      - When the prover was wrong: prover-wrong.md
+      - "coal, a build tool that proves its own gate": cases/coal.md
   - Status and roadmap: status.md
   - Cutting a release: releasing.md
   - "Release notes: 0.3.0 (in progress)": releases/0.3.0.md
@@ -290,4 +297,5 @@ nav:
       - adr/0141-what-may-be-read-and-written.md
       - adr/0142-profiles-say-what-a-build-has.md
       - adr/0143-device-registers-and-board-maps.md
+      - adr/0145-string-literals-and-print.md
       - adr/0146-a-storage-engine-that-runs-pushed-code.md

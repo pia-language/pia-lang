@@ -22,12 +22,16 @@ distances=${16}
 stopped=${17}
 ended=${18}
 kinds=${19}
+ranged=${20}
+promised=${21}
+given=${22}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
 # and some do when an operation or an operator that makes them is renamed.
+line=" goals ask what the rules here say"
 asks() {
-  said "$1" " goals ask what the rules here say"
+  said "$1" "$line"
   echo "$n"
 }
 # renamed <name and goals>...: how many goals count without each name.
@@ -46,7 +50,7 @@ wanted() {
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   for old in $(words "$2" "$3"); do
     put "$tmp/bad.core" $(($2 + i)) $((old == 1 ? 2 : 1))
-    said "$tmp/bad.core" " goals ask what the rules here say"
+    said "$tmp/bad.core" "$line"
     [ "$n" = "$1" ] || lost=$((lost + 1))
     cp "$core" "$tmp/bad.core"
     i=$((i + 1))
@@ -284,4 +288,40 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of these kinds ask what the code says, not 17"
 renamed "pia.abort 15" "pia.empty 16" "pia.clz 16" "smt.ite 14" "smt.array.store 15" "pia_contract.obligation 16"
 code 17 34 7 171
+
+# The same of what a quantifier says first of a call that asks for its variable
+# to be in range.
+core=$tmp/ranged.core
+"$piac" --verify --no-lint --core-file="$core" "$ranged" >/dev/null ||
+  fail "piac, on ranged"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals over a range ask what the code says, not 14"
+renamed "smt.bv.neg 6" "smt.ite 12" "smt.implies 11" "smt.array.select 12"
+code 14 27 5 102
+
+# What calls assume that a function `ensures` is what its goals claim, for each
+# of the nine clauses. One counts no more when what the contract says, what the
+# function returns or what a goal claims is another's.
+core=$tmp/promised.core
+"$piac" --verify --no-lint --core-file="$core" "$promised" >/dev/null ||
+  fail "piac, on promised"
+line=" promises that calls rely on are what a goal of the function called claims"
+expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+expect 0 "$core" "0 more are of one that is proved another way"
+[ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
+code 9 50 29 54
+facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
+wanted 9 $((facts + $(word 6))) "$(word 6)" 15
+wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
+
+# The three calls assume a contract of what they pass and what they get back: a
+# number, a buffer before the call and after it, and which result is which. One
+# counts no more when what the contract or the caller has for one is another's.
+core=$tmp/given.core
+"$piac" --verify --no-lint --core-file="$core" "$given" >/dev/null ||
+  fail "piac, on given"
+line=" calls assume a contract of what they pass and what they get back"
+expect 0 "$core" "0 more are not known to"
+[ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls assume a contract of what they have, not 3"
+code 3 13 4 11
 echo PASS

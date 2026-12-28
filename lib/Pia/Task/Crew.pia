@@ -103,6 +103,40 @@ interface Crews = sig
   (** Has the workers of the crew that runs this task serve every thread that is no worker, until the process ends. *)
   let serve : (k : borrowed inout mutable hand) -> unit @reenters
     costs stack <= 3072
+  (** For `Pia.Task.Crew.Frames`: puts after the frame's four words the address of the function that runs the frame at `at` to its next stop, and is 1 once it has ended. Workers call it on any thread, so it has to be `@threadsafe`, which nothing checks here. *)
+  let set_code : (at : u64) -> (go : u64) -> unit
+    requires held at
+    costs stack <= 256
+  (** Queues the frame whose words are at `at` with the worker that this thread is, or is false if it is none. *)
+  let enlist_frame : (at : u64) -> bool
+    requires held at
+  (** Runs the frame at `at`, with every task it spawns, on `n` workers. *)
+  let man_frame : (n : int{1..1024}) -> (at : u64) -> result unit Pia.Sys.Thread.failure
+    requires held at
+  (** The door of the place where the frame that runs here stands in a line. It has one, as it waits for one thing at a time. Outside a crew this stops the program. *)
+  let place_here : () -> u64
+    ensures held result
+    costs stack <= 256
+  (** `spend` for a frame: whether it has to let the others run now. *)
+  let spent_here : () -> bool
+    costs stack <= 256
+  (** Has the frames that a green thread runs to their next stop stand at its own place. It says so again after each of its stops, since another worker may run it then. *)
+  let lend_place : (k : borrowed hand) -> (place : borrowed mutable [u64]) -> unit
+    requires len place = 2
+    costs stack <= 256
+  (** A hand for the task that runs here, for what a module does without a stop: it is put away before the task stops, or it would name a worker that the task has left. `at` says that trusted code asks. *)
+  let hand_here : (at : u64) -> hand
+    requires held at
+    costs stack <= 256
+  let put_away : (k : moved hand) -> unit
+    costs stack <= 256
+  (** Stops the task until the door is open that `ask_here` named, or for a turn if it named none. *)
+  let wait_asked : (k : borrowed inout mutable hand) -> unit @reenters
+    costs stack <= 2048
+  (** Says at which door the task that runs here waits once it stops, or with zero that it waits at none. *)
+  let ask_here : (door : u64) -> unit
+    requires door = 0 || held door
+    costs stack <= 256
   (** What only this module can make: the functions below are its own, listed because a generic function is exported with its definition. *)
   let key = type { k : u8 } @sealed
   let enlist : (q : key) -> (at : u64) -> (near : u64) -> unit
@@ -154,18 +188,34 @@ end
 let thread = let (r : type) => type { it : berth } @linear @sealed @concurrent @sendable @shareable
 
 let key = type { k : u8 } @sealed
-
 (* A task's words are its seat in the coroutine's block. The first links it in
    the queue of all. The second is who waits for its end, as
    Pia.Task.Finish has it. The third is what it asked when it stopped: the
    door that it waits at, or zero to go on in its turn. Where another ends, that
    is its second word. The last is the worker that runs it, and one more than
-   that if no other may. *)
+   that if no other may. Two more say that it is a frame (Pia.Task.Crew.Frames),
+   whose code comes after its words, and no coroutine. *)
 let word (at : u64) (i : int{0..3}) : u64 = let w : [u64] = unsafe view at 4 in w.[i]
 let set (at : u64) (i : int{0..3}) (x : u64) : unit = let w : mutable [u64] = unsafe view at 4 in w.[i] <- x
 
-let worker_of (x : u64) : u64 = let w = word x 3 in w -| w % 2
+let worker_of (x : u64) : u64 = let w = word x 3 in w -| w % 8
 let stays (x : u64) : bool = word x 3 % 2 = 1
+let is_frame (x : u64) : bool = word x 3 % 8 / 2 = 1
+
+(* A call by address, which only trusted code can say is safe: whoever gave the
+   address (`set_code`) says that any thread may run the function. *)
+let unlowered () : unit @threadsafe ensures false = extern "abort"
+let call_code (at : u64) (x : u64) : u64 @reenters
+  @lower("%f = llvm.inttoptr $at : i64 to !llvm.ptr\n%r = llvm.call %f($x) : !llvm.ptr, (i64) -> i64\nreturn %r : i64\n")
+= unlowered; 0
+let set_code (at : u64) (go : u64) : unit = set (at +| 32) 0 go
+
+(* The task whose frame's words are at `x` runs to its next stop, here on the
+   worker's own stack. It goes on in its turn unless it asks for a door. *)
+let turn_frame (x : u64) : bool @reenters
+= set x 2 0;
+  set (post_here +| 64) 2 (x +| 48);
+  call_code (word (x +| 32) 0) x = 1
 
 let over (q : key) (at : u64) : bool
 = let w : [atomic u64] = unsafe view (at +| 8) 1 in Finish.over w
@@ -460,12 +510,13 @@ let sleep (ship : u64) (n : team) (me : int{0..1023}) (w : u64) : bool
    it, or zero: one that waited for its end and may run here, or itself if the
    door it waits at was opened meanwhile. *)
 let step (ship : u64) (n : team) (w : u64) (x : u64) : u64 @reenters
-= set x 3 (w +| word x 3 % 2);
+= set x 3 (w +| word x 3 % 8);
   set (w +| 32) 1 128;
   assume seated x;
   set (w +| 64) 1 x;
-  let ended = turn x in
+  let ended = if is_frame x then turn_frame x else turn x in
   set (w +| 64) 1 0;
+  set (w +| 64) 2 0;
   if ended then
     (let root = x = word ship 1 in
      let j = end_of x in
@@ -754,11 +805,12 @@ let rec equip (ship : u64) (n : team) (i : int{0..1024}) : result unit Pia.Sys.T
          unmap own signal_bytes;
          r))
 
-let man (q : key) (n : int{1..1024}) (at : u64) : result unit Pia.Sys.Thread.failure
+(* `kind` is 2 for a frame, and 0 for a coroutine. *)
+let muster (n : int{1..1024}) (at : u64) (kind : int{0..2}) : result unit Pia.Sys.Thread.failure
 = set at 0 0;
   set at 1 0;
   set at 2 0;
-  set at 3 0;
+  set at 3 kind;
   match Pia.Mem.Heap.share<u64> with
   | Err _ -> Err NoMemory
   | Ok m0 ->
@@ -779,6 +831,9 @@ let man (q : key) (n : int{1..1024}) (at : u64) : result unit Pia.Sys.Thread.fai
       Pia.Mem.Heap.give m b;
       Pia.Mem.Heap.close m;
       r
+
+let man (q : key) (n : int{1..1024}) (at : u64) : result unit Pia.Sys.Thread.failure = muster n at 0
+let man_frame (n : int{1..1024}) (at : u64) : result unit Pia.Sys.Thread.failure = muster n at 2
 
 (* The address of a buffer's first word. *)
 let meta address_of (b : syntax) : string =
@@ -884,6 +939,59 @@ let spawn_deep (r : type where Sendable r) (f : type where Deep f r && Sendable 
     let s = stow c in
     enlist q at k.at;
     Ok { it = s }
+
+let enlist_frame (at : u64) : bool
+= let w = post_here in
+  if w = 0 then false
+  else
+    (set at 0 0;
+     set at 1 0;
+     set at 2 0;
+     set at 3 (w +| 2);
+     let ship = word w 0 in
+     queue w at;
+     look ship (size_of_crew ship);
+     true)
+
+let ask_here (door : u64) : unit
+= let w = post_here in
+  if w <> 0 then
+    (let x = word (w +| 64) 1 in
+     if x <> 0 then set x 2 door)
+
+let place_here () : u64
+= let w = post_here in
+  let at = if w = 0 then 0 else word (w +| 64) 2 in
+  (if at = 0 then unlowered);
+  let door = at +| 8 in
+  let p : mutable [u64] = unsafe view at 2 in
+  p.[0] <- 0;
+  p.[1] <- 0;
+  assume held door;
+  door
+
+let lend_place (k : borrowed hand) (place : borrowed mutable [u64]) : unit
+= set (worker_of k.at +| 64) 2 (address place.[..])
+
+let spent_here () : bool
+= let w = post_here in
+  if w = 0 then true
+  else
+    (let left = w +| 32 in
+     let n = word left 1 in
+     if n > 1 then (set left 1 (n -| 1); false) else true)
+
+let hand_here (at : u64) : hand
+= let w = post_here in
+  let x = if w = 0 then 0 else word (w +| 64) 1 in
+  (if x = 0 then unlowered);
+  { at = x }
+
+let put_away (k : moved hand) : unit = let { _ } = k in ()
+
+let wait_asked (k : borrowed inout mutable hand) : unit
+= assume seated k.at;
+  give_way k.at
 
 let rest (k : borrowed inout mutable hand) : unit
 = let q : key = { k = 0 } in

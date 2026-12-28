@@ -67,7 +67,10 @@ goal.
     attrs = {
         "src": attr.label(allow_single_file = [".pia", ".pia.md"], mandatory = True),
         "proofs": attr.label(allow_single_file = [".lean"], mandatory = True),
-        "mathlib": attr.label(doc = "@mathlib//:oleans, for proofs that import Mathlib."),
+        "mathlib": attr.label(
+            cfg = "exec",
+            doc = "@mathlib//:oleans, for proofs that import Mathlib. Read when the proof is checked, so nothing of it is in what is built.",
+        ),
         "deps": attr.label_list(
             providers = [PiaInfo],
             doc = "The pia_library modules src imports.",

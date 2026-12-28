@@ -1,0 +1,316 @@
+(* Pia.Task.Crew.Frames.Scope (#78, ADR 0119): any number of functions that
+   wait, as tasks of a crew behind one handle. One made for `n` of them holds
+   back whoever starts one more, so a producer goes no faster than its tasks end.
+
+   Their memory comes from the default heap, or from the allocator that the
+   scope is given, which it owns until `close` gives it back.
+
+   A task that ends leaves its block on the scope's list. Whoever holds the scope
+   takes it from there when it starts another task or closes the scope. So only
+   the holder calls the allocator, which need not be one for several threads.
+
+   Trusted for this: the scope's words and each block stay until the holder has
+   seen the tasks that reach them end; the list is touched only with the word
+   before it held (Pia.Sync.Handover), for a few steps; and each function here
+   leaves the allocator `ready`, and gives back only what it lent. *)
+module Pia.Task.Crew.Frames.Scope @trusted : Scopes
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Heap.Heaps
+import Pia.Sync.Handover.Handovers { grab }
+import Pia.Task.Queue.Queues { held, address, get, put }
+import Pia.Task.Tasks { Task, pause }
+import Pia.Task.Crew.Crews { set_code, enlist_frame, place_here, hand_here, put_away, open_door }
+import Pia.Task.Crew.Frames.Frames { runner, code_of, stop_at }
+
+interface Scopes = sig
+  (** Tasks that all end before it does, whose memory comes from an `a`. Whoever holds it closes it, and until then what they borrow stays lent. *)
+  let scope_in = let (a : type) => type { at : u64; block : Pia.Mem.Pool.number; live : u64; most : u64; mem : a; spec own : int } @linear @sealed @concurrent @sendable
+  (** The same with memory from the default heap. *)
+  let scope = type { in' : scope_in (Pia.Mem.Heap.global u64) } @linear @sealed @concurrent @sendable
+  (** A scope with no tasks yet, for any number of them. *)
+  let make : () -> result scope Pia.Mem.Alloc.oom
+  (** A scope for `most` tasks at a time. *)
+  let make_bounded : (most : u64{1..}) -> result scope Pia.Mem.Alloc.oom
+  (** A scope for `most` tasks at a time that take their memory from `m`, or `m` again when there is no memory for the scope. *)
+  let make_in : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (most : u64{1..}) -> (m : moved a) -> borrowed(r) result (scope_in a) a
+    requires ready m
+    ensures (match result with | Ok s -> s.own = owner m | Err m' -> ready m' && owner m' = owner m)
+  (** Starts `first` as a task in `s`, once there is room for one more. With no memory for it, or outside a crew, gives it back. *)
+  let start : (t : type where Sendable t && Task t unit) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (s : borrowed(first) inout mutable scope_in a) -> (first : moved t) -> result unit t @suspends
+    requires ok first
+    ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+    ensures s.own = old s.own
+  let start : (t : type where Sendable t && Task t unit) -> (s : borrowed(first) inout mutable scope) -> (first : moved t) -> result unit t @suspends
+    requires ok first
+    ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+  (** Waits until every task in `s` has ended, and gives back its allocator, which has all their memory again. *)
+  let close : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (s : moved scope_in a) -> borrowed(r) a @suspends
+    ensures ready result && owner result = s.own
+  (** Waits until every task in `s` has ended. *)
+  let close : (s : moved scope) -> unit @suspends
+    ensures true
+  (** What the functions above are made of. *)
+  let cell = type { words : [u64; 16] } @linear @sealed
+  let room = type { base : u64; long : u64; block : Pia.Mem.Pool.number }
+  let new_cell : () -> result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
+  let finish : (at : u64) -> (block : Pia.Mem.Pool.number) -> unit
+    requires held at
+  let settle : (slot : borrowed mutable [u64]) -> (i : Pia.Mem.Pool.number) -> (home : u64) -> u64
+    requires len slot >= 24 && held home
+    ensures held result
+  let room_of : (at : u64) -> room
+    requires held at
+  let after : (at : u64) -> u64
+    requires held at
+    ensures held result
+  let task_of : (at : u64) -> u64
+    requires held at
+    ensures held result
+  let door_of : (at : u64) -> u64
+    requires held at
+    ensures held result
+  let frame_of : (at : u64) -> u64
+    requires held at
+    ensures held result
+  let words : (t : type) -> usize
+    ensures result >= 24
+  let step : (t : type where Task t unit) -> (at : u64) -> u64 @reenters
+    requires held at
+  let leave : (task : u64) -> unit
+    requires held task
+  let must_wait : (home : u64) -> (n : u64) -> (door : u64) -> bool
+    requires held home && held door
+  let ended_ones : (home : u64) -> u64
+    requires held home
+    ensures held result
+  let give_block : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (m : borrowed inout mutable a) -> (at : u64) -> unit
+    requires held at
+  let begin' : (t : type where Sendable t && Task t unit) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (m : borrowed inout mutable a) -> (home : u64) -> (first : moved t) -> result unit t
+    requires ok first && held home
+    ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+  let gather : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (s : borrowed inout mutable scope_in a) -> unit @suspends
+    ensures s.own = old s.own
+  let launch : (t : type where Sendable t && Task t unit) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (s : borrowed(first) inout mutable scope_in a) -> (first : moved t) -> result unit t @suspends
+    requires ok first
+    ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+    ensures s.own = old s.own
+  let wind_up : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (s : moved scope_in a) -> borrowed(r) a @suspends
+    ensures ready result && owner result = s.own
+end
+
+let scope_in = let (a : type) => type { at : u64; block : Pia.Mem.Pool.number; live : u64; most : u64; mem : a; spec own : int } @linear @sealed @concurrent @sendable
+let scope = type { in' : scope_in (Pia.Mem.Heap.global u64) } @linear @sealed @concurrent @sendable
+let cell = type { words : [u64; 16] } @linear @sealed
+let room = type { base : u64; long : u64; block : Pia.Mem.Pool.number }
+
+(* A scope's words are the one that Pia.Sync.Handover takes, the first block of
+   the tasks that have ended and how many they are, the door where the holder
+   waits, or zero, and how many more it waits for.
+
+   A task's block starts at a multiple of 64 inside what was lent. Its first
+   words are the next one on the list, where what was lent starts, how long that
+   is, its number, and the scope. The task's own words come 64 bytes on, which is
+   where the workers know it, and its frame 64 bytes after those. *)
+let word (at : u64) (i : int{0..4}) : u64 = let w : [u64] = unsafe view (at +| i * 8) 1 in w.[0]
+let set (at : u64) (i : int{0..4}) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| i * 8) 1 in w.[0] <- x
+
+let new_cell () : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
+= match Pia.Mem.Cache.take<cell> with
+  | Err e -> Err e
+  | Ok { slot; i; _ } ->
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    for j in 0 .. 5 do set at j 0 done;
+    Ok (at, i)
+
+let finish (at : u64) (block : Pia.Mem.Pool.number) : unit
+= let slot : mutable [cell] = unsafe view at 1 in
+  Pia.Mem.Cache.give<cell> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+
+let make_in (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (most : u64{1..}) (m : moved a) : borrowed(r) result (scope_in a) a
+  requires ready m
+  ensures (match result with | Ok s -> s.own = owner m | Err m' -> ready m' && owner m' = owner m)
+= match new_cell with
+  | Err _ -> Err m
+  | Ok (at, i) ->
+    let spec own : int = owner m in
+    Ok { at = at; block = i; live = 0; most = most; mem = m; own = own }
+
+let make_bounded (most : u64{1..}) : result scope Pia.Mem.Alloc.oom
+= match Pia.Mem.Heap.share<u64> with
+  | Err e -> Err e
+  | Ok g ->
+    match make_in most g with
+    | Err back -> (Pia.Mem.Heap.close back; Err Pia.Mem.Alloc.OutOfMemory)
+    | Ok s -> Ok { in' = s }
+
+let make () : result scope Pia.Mem.Alloc.oom = make_bounded (max u64)
+
+(* Where the block of a task starts, with its first words written. *)
+let settle (slot : borrowed mutable [u64]) (i : Pia.Mem.Pool.number) (home : u64) : u64
+= let base = address (cast slot.[..]) in
+  let at = (base +| 63) / 64 * 64 in
+  set at 1 base;
+  set at 2 (len slot);
+  set at 3 i;
+  set at 4 home;
+  assume held at;
+  at
+
+let room_of (at : u64) : room
+= let n = word at 3 in
+  assume n <= 4'611'686'018'427'387'903;
+  { base = word at 1; long = word at 2; block = n }
+
+let after (at : u64) : u64 = let next = word at 0 in assume held next; next
+let task_of (at : u64) : u64 = let task = at +| 64 in assume held task; task
+let door_of (at : u64) : u64 = let door = at +| 72 in assume held door; door
+let frame_of (at : u64) : u64 = let from = at +| 96 in assume held from; from
+
+let give_block (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (m : borrowed inout mutable a) (at : u64) : unit
+= let { base; long; block } = room_of at in
+  let slot : mutable [u64] = unsafe view base long in
+  assume ready m && Pia.Mem.Blocks.Blocks.live (blocks m) block;
+  give m { slot = slot; i = block; owner = owner m }
+
+let words (t : type) : usize = size_of t / 8 +| 24
+
+(* The last thing a task of the scope does. The scope may be gone once the
+   holder was let go on, and the block once the worker has said that the task has
+   ended. *)
+let leave (task : u64) : unit
+= let at = task -| 64 in
+  let home = word at 4 in
+  assume Pia.Sync.Handover.held home;
+  grab home;
+  set at 0 (word home 1);
+  set home 1 at;
+  set home 2 (word home 2 +| 1);
+  let door = word home 3 in
+  let more = word home 4 -| 1 in
+  (if door <> 0 then (set home 4 more; if more = 0 then set home 3 0));
+  Pia.Sync.Handover.release home;
+  if door <> 0 && more = 0 then
+    (assume held door;
+     let k = hand_here door in
+     open_door k door;
+     put_away k)
+
+let step (t : type where Task t unit) (at : u64) : u64 @threadsafe @reenters
+= let from = at +| 32 in
+  assume held from;
+  let it : mutable t = get from in
+  assume ok it && ended it = false;
+  resume it;
+  if is_done it then (outcome it; leave at; 1) else (put from it; 0)
+
+let begin' (t : type where Sendable t && Task t unit) (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (m : borrowed inout mutable a) (home : u64) (first : moved t) : result unit t
+  requires ok first
+  ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+= assume ready m;
+  match take m (words<t>) with
+  | Err _ -> Err first
+  | Ok { slot; i; _ } ->
+    assume held home;
+    let at = settle slot i home in
+    let task = task_of at in
+    let from = frame_of at in
+    put from first;
+    set_code task (code_of { go = step<t> });
+    if enlist_frame task then Ok ()
+    else
+      (let back : t = get from in
+       assume ok back && same_task back first;
+       give_block m at;
+       Err back)
+
+(* Whether the task that waits at `door` has to, until `n` tasks have ended that
+   were not taken from the list yet. *)
+let must_wait (home : u64) (n : u64) (door : u64) : bool
+= assume Pia.Sync.Handover.held home;
+  grab home;
+  let there = word home 2 in
+  (if there < n then (set home 3 door; set home 4 (n - there)));
+  Pia.Sync.Handover.release home;
+  there < n
+
+(* The list, taken from the scope. *)
+let ended_ones (home : u64) : u64
+= assume Pia.Sync.Handover.held home;
+  grab home;
+  let first = word home 1 in
+  set home 1 0;
+  set home 2 0;
+  Pia.Sync.Handover.release home;
+  assume held first;
+  first
+
+(* Gives back the blocks on the list. The task of one may still be on its way
+   out. *)
+let gather (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : borrowed inout mutable scope_in a) : unit @suspends
+  ensures s.own = old s.own
+= assume held s.at;
+  let at : mutable u64 = ended_ones s.at in
+  let left : mutable u64 = max u64 in
+  while at <> 0 && left > 0
+    invariant s.own = old s.own && held at
+    decreases left
+  do
+    left <- left - 1;
+    wait (stop_at (door_of at));
+    let next = after at in
+    give_block s.mem at;
+    s.live <- s.live -| 1;
+    at <- next
+  done
+
+let launch (t : type where Sendable t && Task t unit) (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : borrowed(first) inout mutable scope_in a) (first : moved t) : result unit t @suspends
+  requires ok first
+  ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+  ensures s.own = old s.own
+= assume held s.at;
+  (if s.live >= s.most then
+    (let door = place_here in
+     if must_wait s.at 1 door then wait (stop_at door)));
+  wait (gather s);
+  match begin' s.mem s.at first with
+  | Err f -> Err f
+  | Ok -> s.live <- s.live +| 1; Ok ()
+
+let start (t : type where Sendable t && Task t unit) (s : borrowed(first) inout mutable scope) (first : moved t) : result unit t @suspends
+  requires ok first
+  ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+= wait (launch s.in' first)
+
+let start (t : type where Sendable t && Task t unit) (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : borrowed(first) inout mutable scope_in a) (first : moved t) : result unit t @suspends
+  requires ok first
+  ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+  ensures s.own = old s.own
+= wait (launch s first)
+
+let wind_up (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : moved scope_in a) : borrowed(r) a @suspends
+  ensures ready result && owner result = s.own
+= assume held s.at;
+  let it : mutable scope_in a = s in
+  let door = place_here in
+  (if must_wait it.at it.live door then wait (stop_at door));
+  wait (gather it);
+  let { at; block; mem; _ } = it in
+  assume held at;
+  finish at block;
+  assume ready mem && owner mem = s.own;
+  mem
+
+let close (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : moved scope_in a) : borrowed(r) a @suspends
+  ensures ready result && owner result = s.own
+= wait (wind_up s)
+
+let close (s : moved scope) : unit @suspends
+  ensures true
+= let { in' } = s in
+  let g = wait (wind_up in') in
+  Pia.Mem.Heap.close g

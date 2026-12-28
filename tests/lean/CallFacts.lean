@@ -62,7 +62,12 @@ the call's own terms put for the contract's constants. This file proves:
    keeps to, as Sizes.lean says. `filled_sound`
    (tools/pia-check/Elements.pia): so does what they say of the elements of a
    buffer, by what was stored there.
-10. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
+10. `borne_sound` (tools/pia-check/Promises.pia): what the calls of a function
+   assume that it `ensures` is what its own goals prove, with what it gives
+   back for the constants that stand for that, so `Meets` holds. `given_sound`
+   (tools/pia-check/Given.pia): and it holds of the caller's values, where the
+   two sides have what the core file says that each constant is.
+11. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
    put for constants are closed, and a false fact gets in. `asks_needed` says
@@ -76,10 +81,12 @@ the call's own terms put for the contract's constants. This file proves:
    iteration, that reads a constant whose changes the rule does not see, or
    that was proved on entry on another path, `unsaid_needed` of a constant
    that a call gives a value and the loop is taken to, and `still_needed` of
-   one that an iteration made and the loop is taken to leave as it is.
+   one that an iteration made and the loop is taken to leave as it is, and
+   `own_needed` of a contract that has another term for a parameter.
 
 What it takes as given: that a contract's terms say what its source does, that
-the callee's goals prove them (`Meets`), that a loop starts with the values
+the callee's goals prove them (`Meets`, which `borne_sound` gives for the
+`ensures` that Promises.pia finds met), that a loop starts with the values
 in its goals on entry, which read nothing that it changes, and goes on from the
 ones in its goals after an iteration (`Reached`), that a `while` loop goes on by the
 condition the file has for it, over the constants it lists, that what piac says of a function in
@@ -930,11 +937,11 @@ theorem entry_sound (S : Sem U) {asks facts : List Term} {q : Term} {s : Nat →
 
 /-- `renamed`: a term of the contract, and the same but for names: where the
 contract has a term, the function may have what a fact that is known says is
-that term. Nothing under an operator that is not `plain`, such as a
+that term, or one that is it but for names. Nothing under an operator that is not `plain`, such as a
 quantifier, may differ. -/
 inductive Renamed (eq : Op) (plain : Op → Prop) (known : List Term) : Term → Term → Prop where
   | same (t) : Renamed eq plain known t t
-  | name {t q} : .app eq [q, t] ∈ known → Renamed eq plain known t q
+  | name {t z q} : .app eq [q, z] ∈ known → Renamed eq plain known t z → Renamed eq plain known t q
   | one {f t q} : plain f → Renamed eq plain known t q →
       Renamed eq plain known (.app f [t]) (.app f [q])
   | two {f t q t' q'} : plain f → Renamed eq plain known t q → Renamed eq plain known t' q' →
@@ -943,24 +950,21 @@ inductive Renamed (eq : Op) (plain : Op → Prop) (known : List Term) : Term →
       Renamed eq plain known t' q' → Renamed eq plain known t'' q'' →
       Renamed eq plain known (.app f [t, t', t'']) (.app f [q, q', q''])
 
-/-- `says` in Entry.pia: what a contract asks for holds with the names that a
-function's facts give to parts of it. A plain operator reads its arguments
+/-- Such terms have the same value. A plain operator reads its arguments
 where it is read itself, and the equality is equality. -/
-theorem renamed_sound (S : Sem U) {eq : Op} {plain : Op → Prop}
+theorem renamed_eval (S : Sem U) {eq : Op} {plain : Op → Prop}
     (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
     (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
     (a : Asg U) {known : List Term} (hk : ∀ t ∈ known, Holds S a t) {t q : Term}
-    (h : Renamed eq plain known t q) (ht : Holds S a t) : Holds S a q := by
-  suffices e : eval S a t (fun _ => default) = eval S a q (fun _ => default) by
-    unfold Holds at *; rwa [← e]
-  clear ht
+    (h : Renamed eq plain known t q) :
+    eval S a t (fun _ => default) = eval S a q (fun _ => default) := by
   induction h with
   | same => rfl
-  | name hm =>
+  | name hm _ ih =>
     have := hk _ hm
     unfold Holds at this
     simp only [eval, evals] at this
-    exact (same _ _ _ this).symm
+    exact ih.trans (same _ _ _ this).symm
   | one hf _ ih =>
     simp only [eval, evals]
     exact here _ hf _ _ _ (by simp [ih])
@@ -970,6 +974,85 @@ theorem renamed_sound (S : Sem U) {eq : Op} {plain : Op → Prop}
   | three hf _ _ _ ih ih' ih'' =>
     simp only [eval, evals]
     exact here _ hf _ _ _ (by simp [ih, ih', ih''])
+
+/-- `says` in Entry.pia: what a contract asks for holds with the names that a
+function's facts give to parts of it. -/
+theorem renamed_sound (S : Sem U) {eq : Op} {plain : Op → Prop}
+    (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
+    (a : Asg U) {known : List Term} (hk : ∀ t ∈ known, Holds S a t) {t q : Term}
+    (h : Renamed eq plain known t q) (ht : Holds S a t) : Holds S a q := by
+  unfold Holds at *
+  rwa [← renamed_eval S same here a hk h]
+
+/-- `borne` (tools/pia-check/Promises.pia): with the function's terms `s` for
+the contract's constants, a clause of the contract is, but for names, the claim
+of a goal of the function that was proved. -/
+def Borne (S : Sem U) (eq : Op) (plain : Op → Prop) (facts : Asg U → Prop) (s : Nat → Term)
+    (q : Term) : Prop :=
+  ∃ known z, (∀ a, facts a → ∀ t ∈ known, Holds S a t) ∧ Renamed eq plain known (put s q) z ∧
+    ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z
+
+/-- What the calls of a function assume is what the function proves (`Meets`
+is what `promise_sound` starts from). `runs` says that the function has a run
+from every arguments that meet its preconditions, over whose values the facts
+of its goals hold; `s` has the constants of the parameters for themselves, and
+for what a call makes the term that the function gives back. `rest` is what
+piac says of a call's results in itself, as their types, which this rule does
+not look at. -/
+theorem borne_sound (S : Sem U) {K : Contract} {eq : Op} {plain : Op → Prop}
+    {facts : Asg U → Prop} {s : Nat → Term}
+    (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
+    (closed : ∀ c, Closed (s c)) (own : ∀ c, ¬ K.made c → s c = .con c)
+    (runs : ∀ a : Asg U, (∀ r ∈ K.pre, Holds S a r) → ∃ b : Asg U, (∀ c, ¬ K.made c → b c = a c) ∧ facts b ∧
+      ∀ q ∈ K.always, Holds S b (put s q))
+    (rest : ∀ a : Asg U, ∃ b : Asg U, (∀ c, ¬ K.made c → b c = a c) ∧ ∀ q ∈ K.always, Holds S b q)
+    (apart : ∀ r ∈ K.pre, Free K.made r)
+    (hb : ∀ q ∈ K.post, Borne S eq plain facts s q) : Meets S K := by
+  intro a
+  by_cases hp : ∀ r ∈ K.pre, Holds S a r
+  · obtain ⟨b, hold, hf, ha⟩ := runs a hp
+    have image : ∀ t, Holds S b (put s t) ↔ Holds S (at_ S b s) t := by
+      intro t; unfold Holds; rw [eval_image S b closed]
+    refine ⟨at_ S b s, ?_, fun q hq => (image q).1 (ha q hq), fun _ q hq => ?_⟩
+    · intro c hc
+      simp only [at_, own c hc, eval]
+      exact hold c hc
+    · obtain ⟨known, z, hk, hr, hz⟩ := hb q hq
+      refine (image q).1 ?_
+      have := hz b (hk b hf)
+      unfold Holds at *
+      rwa [renamed_eval S same here b (hk b hf) hr]
+  · obtain ⟨b, hold, ha⟩ := rest a
+    refine ⟨b, hold, ha, fun h => absurd (fun r hr => ?_) hp⟩
+    have := h r hr
+    unfold Holds at *
+    rwa [eval_free S (fun c hc => (hold c hc).symm) r (apart r hr)]
+
+/-- `all_given` (tools/pia-check/Given.pia) and `agrees` (Promises.pia): what a
+run of the function called proves of itself, the clause q with its terms `s` for
+the contract's constants, holds with the caller's terms `u` for them, over the
+caller's own run. A value v of the contract is a parameter, a result or a
+parameter as the call leaves it, and `val v` what it is in the one run that both
+see. `says v c` is that the core file has the constant c for v. The function has
+each value it says of a constant be what its term is, and the caller has some
+such value for each constant that q reads. -/
+theorem given_sound (S : Sem U) {V : Type} {says : V → Nat → Prop} {val : V → U}
+    {reads : Nat → Prop} {s u : Nat → Term} (hs : ∀ c, Closed (s c)) (hu : ∀ c, Closed (u c))
+    (a b : Asg U)
+    (agrees : ∀ v c, reads c → says v c → eval S b (s c) (fun _ => default) = val v)
+    (given : ∀ c, reads c → ∃ v, says v c ∧ eval S a (u c) (fun _ => default) = val v)
+    {q : Term} (free : Free (fun c => ¬ reads c) q) (h : Holds S b (put s q)) :
+    Holds S a (put u q) := by
+  have hc : ∀ c, ¬ ¬ reads c → at_ S b s c = at_ S a u c := by
+    intro c hc
+    have hr := Classical.not_not.1 hc
+    obtain ⟨v, hv, he⟩ := given c hr
+    exact (agrees v c hr hv).trans he.symm
+  unfold Holds at *
+  rw [eval_image S a hu, ← eval_free S hc q free, ← eval_image S b hs]
+  exact h
 
 /-- `cell`: a clause that holds whatever the constant k is, as what a buffer's
 type says of its elements does of any index, holds with a closed term for k,
@@ -1672,6 +1755,24 @@ theorem pre_needed : ∃ K s, Meets num K ∧ Fits K s (fun _ => False) ∧
   · exact ⟨by simp [Closed], by simp [Free], by simp, by simp⟩
   · rintro ⟨b, hb, h⟩
     have := (holds_zero b 0).1 (by simpa [put, puts, zero] using h (zero (.con 0)) (by simp))
+    simp [hb 0] at this
+
+/-- A parameter's constant with the term of another: from y = 0, that x is. -/
+theorem own_needed : ∃ (K : Contract) (s : Nat → Term), (∀ c, Closed (s c)) ∧
+    (∀ a, (∀ r ∈ K.pre, Holds num a r) → ∀ q ∈ K.post, Holds num a (put s q)) ∧ ¬ Meets num K := by
+  refine ⟨⟨[zero (.con 1)], [zero (.con 0)], [], fun _ => False⟩, fun _ => .con 1,
+    by simp [Closed], ?_, ?_⟩
+  · intro a h q hq
+    simp only [List.mem_singleton] at hq
+    subst hq
+    exact h (zero (.con 1)) (by simp)
+  · intro h
+    obtain ⟨b, hb, _, hq⟩ := h fun c => if c = 1 then 0 else 1
+    have := (holds_zero b 0).1 (hq (by
+      intro r hr
+      simp only [List.mem_singleton] at hr
+      subst hr
+      exact (holds_zero b 1).2 (by simp [hb 1])) _ (by simp))
     simp [hb 0] at this
 
 /-- An argument that is a quantifier's variable: from x = 0, that every x is. -/

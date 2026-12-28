@@ -306,12 +306,29 @@ inline bool isComparison(const std::string &op) {
 // The operator a core builtin stands for (src/syntax/Prelude.cpp), or null.
 inline const char *builtinOperator(const std::string &name) {
   static const std::map<std::string, const char *> ops = {
-      {"add", "+"},    {"sub", "-"},  {"add_sat", "+|"}, {"sub_sat", "-|"},
-      {"mul", "*"},    {"div", "/"},  {"rem", "%"},      {"eq", "="},
-      {"ne", "<>"},    {"lt", "<"},   {"gt", ">"},       {"le", "<="},
-      {"ge", ">="},    {"and", "&&"}, {"or", "||"},      {"implies", "==>"},
-      {"iff", "<==>"}, {"band", "&"}, {"bor", "|"},      {"bxor", "^"},
-      {"shl", "<<"},   {"shr", ">>"},
+      {"add", "+"},
+      {"sub", "-"},
+      {"add_sat", "+|"},
+      {"sub_sat", "-|"},
+      {"mul", "*"},
+      {"div", "/"},
+      {"rem", "%"},
+      {"eq", "="},
+      {"ne", "<>"},
+      {"lt", "<"},
+      {"gt", ">"},
+      {"le", "<="},
+      {"ge", ">="},
+      {"and", "&&"},
+      {"or", "||"},
+      {"implies", "==>"},
+      {"iff", "<==>"},
+      {"band", "&"},
+      {"bor", "|"},
+      {"bxor", "^"},
+      {"shl", "<<"},
+      {"shr", ">>"},
+      {"join_literals", "++"},
   };
   auto it = ops.find(name);
   return it == ops.end() ? nullptr : it->second;
@@ -667,6 +684,30 @@ private:
 
   std::optional<mlir::ArrayAttr> constValues(const Node &lit, ArrayType arr);
 
+  static bool isByte(Type t);
+
+  mlir::ArrayAttr byteValues(llvm::StringRef text);
+
+  R genString(const Node &n, Type expected);
+
+  // Literals.cpp: the type `literal` (ADR 0145, section 3).
+  using Texts = std::map<std::string, std::string>;
+  static std::optional<std::string> literalBytes(Value v);
+  R textValue(const Node &n, llvm::StringRef text, bool plain = false,
+              mlir::StringAttr label = {});
+  const sema::FuncSig *literalFunction(const Node &n);
+  std::optional<uint64_t> literalIndex(const Node &n, const Texts *names,
+                                       unsigned depth);
+  std::optional<std::string>
+  literalText(const Node &n, const Texts *names = nullptr, unsigned depth = 0);
+  const Node &notLiteral(const Node &n);
+  std::optional<std::string> needLiteral(const Node &n,
+                                         const std::string &what);
+  static std::string literalKey(llvm::StringRef text);
+  Type literalType(llvm::StringRef text);
+  static std::string textOf(Type literal);
+  bool bindLiteral(const sema::FuncSig &sig, const sema::Param &p);
+
   struct Constant {
     ArrayType type;
     mlir::ArrayAttr values;
@@ -1015,6 +1056,13 @@ private:
   Value allOf(Location l, llvm::ArrayRef<Value> facts);
   bool typeFacts(Value v, Type t, llvm::SmallVectorImpl<Value> &facts,
                  Value absent = {});
+  // Where a value of a type goes (keepsType): a buffer's slot, a recursive
+  // value's payload, or memory or a payload that starts with a default.
+  enum class Keep { slot, payload, made, madePayload };
+  Value slotHeld(Location l, Value v);
+  bool keepsType(Location l, Value v, Type t, llvm::StringRef where,
+                 Keep how = Keep::slot);
+  bool keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves);
 
   bool keepSealed(llvm::ArrayRef<BindingPtr> vars);
   bool keepSealed(Value v, Type t);
@@ -1217,6 +1265,9 @@ private:
   Value placeholderReference(Location l, mlir::FunctionType ft);
 
   Value defaultValue(Location l, Type t);
+  Value fromLeaves(Location l, Type t, llvm::ArrayRef<int64_t> &leaves,
+                   llvm::SmallVectorImpl<Value> *made = nullptr);
+  llvm::SmallVector<int64_t> startingLeaves(Location l, Type t);
   // The recursive types defaultValue is making a value of.
   llvm::DenseSet<Type> defaulting_;
 
@@ -1241,6 +1292,10 @@ private:
 
   std::string noField(RecordType rt, const std::string &name);
 
+  static bool isText(Type t);
+  static syntax::NodePtr textTest(const std::function<syntax::NodePtr()> &value,
+                                  const Node &lit);
+  R genTextMatch(const Node &n, const TV &s, Type expected);
   static syntax::NodePtr literalOf(const Node &lit);
 
   bool recordPattern(
@@ -1898,7 +1953,7 @@ private:
   // it had no errors; nothing of it stays. `asParams` holds it to what its
   // parameters' modifiers let it do with them.
   std::pair<Type, bool> tryBody(const sema::FuncSig &sig, const Node &at,
-                                bool asParams);
+                                bool asParams, bool report = false);
 
   bool settleViewResult(sema::FuncSig &sig, const Node &at);
 
@@ -2224,6 +2279,7 @@ private:
   static bool isStrings(const sema::Param &p);
 
   bool isExitStatus(Type t);
+  R genMainStatus(const Node &n);
 
   void checkModule(const Node &program);
 
@@ -2241,7 +2297,7 @@ private:
   void checkGenericInterface(const Node &req, const std::string &key,
                              const sema::FuncSig &generic);
 
-  static bool isGenericSig(const Node &type);
+  bool isGenericSig(const Node &type);
 
   static bool sameSignature(const Node &sigVal, const Node &def);
 
@@ -2645,6 +2701,34 @@ private:
 
   void collectSealed(const Node &program);
 
+  // --- `@secret` (ADR 0104) ----------------------------------------------
+
+  // The record types marked `@secret`, by name, with the module that
+  // defines each: code of any other module may not read their fields, so
+  // it can branch on a secret, index by one or divide by one only through
+  // that module's functions. Contracts read them. `releases` are the
+  // module's functions that make a secret public, which the attribute
+  // names; the trust report lists every call of one.
+  struct Secret {
+    std::string module;
+    std::vector<std::string> releases;
+  };
+
+  void collectSecret(const Node &program);
+
+  const Secret *secretElsewhere(Type t);
+
+  bool holdsSecret(Type t, unsigned depth = 0);
+
+  bool secretOfPlain(Type t);
+
+  bool mayRead(RecordType rt, const Node &at);
+
+  R noSecretOp(const Node &n, const std::string &op, Type t);
+
+  void markRelease(const Node &n, mlir::func::CallOp call,
+                   const std::string &callee);
+
   // --- `Sendable` and `Shareable` (#75) ----------------------------------
 
   // What a type says of itself: whether its values may be moved to another
@@ -2725,8 +2809,6 @@ private:
   bool markTypeLowering(const sema::Param &p,
                         const sema::TypeResolver::TypeLowering &tl,
                         mlir::func::FuncOp fn, unsigned i);
-
-  static std::string unescapeString(const std::string &spelling);
 
   // --- FFI (#55) -------------------------------------------------------
 
@@ -3996,6 +4078,13 @@ private:
   std::map<std::string, llvm::SmallVector<mlir::Attribute>> debugBoxes_;
   std::map<std::string, sema::FuncSig> sigs_;
   std::map<std::string, Constant> consts_;
+  // `let greeting = "Hello"`: the text of each constant `[u8]`, which is not
+  // a `literal` when its type is written as `[u8]`.
+  struct ConstantText {
+    std::string text;
+    bool plain;
+  };
+  std::map<std::string, ConstantText> texts_;
   std::map<std::string, EmbedEntry> embeds_;
   // Exported function symbols (ADR 0039), each with its module's path, or
   // empty for a plain C name.
@@ -4158,6 +4247,7 @@ private:
   std::set<const void *> waits_;    // types marked `@waits` or `@migrates`
   std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
+  std::map<std::string, Secret> secret_; // types marked `@secret`, by name
   // Types that say whether they may cross to another task, by name (#75).
   std::map<std::string, Crossing> crossing_;
   std::set<std::string> readFields_; // "type.field", borrowed to be read

@@ -80,6 +80,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   hiding_ = sema::typesThatHideLoans(sigs_, types_);
   collectLinear(program);
   collectSealed(program);
+  collectSecret(program);
   collectCrossing(program);
   collectConstants(program);
   collectEmbeds(program);
@@ -265,6 +266,16 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   }
   if (diags_.hasErrors())
     return nullptr;
+  // A function is made and proved for each literal it is given, so one that
+  // is given none is not proved, which the report says.
+  for (const sema::FuncSig *g : generics)
+    if (llvm::any_of(g->valueParams, sema::isLiteralParam) &&
+        fromModule(*g->item).empty() && !g->literalResult) {
+      std::string made = cat(g->name, "<");
+      auto it = sigs_.lower_bound(made);
+      if (it == sigs_.end() || !llvm::StringRef(it->first).starts_with(made))
+        notParametric(*g, "it takes a literal, and nothing here gives it one");
+    }
   // A state of cells that nothing uses is checked too.
   if (options_.moduleState)
     for (const auto &[name, c] : options_.moduleState->cells)
@@ -533,6 +544,19 @@ R Gen::coerce(const TV &v, Type target, const Node &at) {
         }
         return TV{create<SliceOp>(l, sl, v.value, lo, hi), target};
       }
+  // A literal of as many bytes is an array of them.
+  if (auto a = mlir::dyn_cast<ArrayType>(target);
+      a && isByte(a.getElementType()))
+    if (std::optional<std::string> t = literalBytes(v.value)) {
+      if (t->size() != a.getLength())
+        return fail(at,
+                    cat("this string literal is ", plural(t->size(), "byte"),
+                        ", and ", typeName(a), " holds ", a.getLength()));
+      return TV{
+          create<ConstArrayOp>(loc(at), a, byteValues(*t), mlir::StringAttr())
+              .getResult(),
+          a};
+    }
   // Every integer is an `int` (ADR 0036): the conversion is exact.
   if (mlir::isa<IntType>(v.type) && mlir::isa<UnboundedIntType>(target))
     return TV{create<ExactConvertOp>(loc(at), target, v.value), target};
@@ -714,7 +738,7 @@ bool Gen::checkFresh(const std::string &name, syntax::SourceLoc at) {
   else if (!adlModule_.empty() && adlModule_ != moduleName_ &&
            !types_.builtin(name) && !sema::isCoreBuiltin(name))
     return true;
-  else if (consts_.count(name))
+  else if (consts_.contains(name) || texts_.contains(name))
     what = cat("the constant '", name, "'");
   else if (embeds_.count(name))
     what = cat("the embedded blob '", name, "'");
@@ -737,7 +761,7 @@ bool Gen::checkFresh(const std::string &name, syntax::SourceLoc at) {
 std::string Gen::primed(const std::string &name) {
   std::string p = cat(name, "'");
   while (lookup(p) || overloads_.count(p) || consts_.count(p) ||
-         embeds_.count(p) || types_.named(p))
+         texts_.contains(p) || embeds_.contains(p) || types_.named(p))
     p += "'";
   return p;
 }
@@ -1372,8 +1396,34 @@ void Gen::collectConstants(const Node &program) {
     const sema::FuncSig &sig = it->second;
     auto arr = mlir::dyn_cast_or_null<ArrayType>(sig.result);
     const Node &body = *sig.item->kids[3];
+    // `let greeting = "Hello"`: a slice of constant bytes.
+    auto slice = mlir::dyn_cast_or_null<SliceType>(sig.result);
+    // A REPL cell's value is asked for by calling it.
+    if (sig.name.starts_with("__pia_eval_")) {
+      ++it;
+      continue;
+    }
+    std::optional<std::string> text;
+    if (sig.params.empty() && !sig.isGeneric() &&
+        sig.item->kids[2]->kids.empty() &&
+        (!sig.result || (slice && isByte(slice.getElementType()))))
+      text = literalText(body);
+    if (sig.literalResult && !sig.isGeneric() && !text) {
+      needLiteral(body, cat("'", sig.name, "' is a string literal"));
+      ++it;
+      continue;
+    }
+    if (text) {
+      texts_[sig.name] = {*text, sig.result && !sig.literalResult};
+      if (listed.contains(sig.name))
+        ++it;
+      else
+        it = sigs_.erase(it);
+      continue;
+    }
     // One with contracts stays a function, so they are proved.
-    if (!sig.params.empty() || !arr || body.kind != NodeKind::ListLit ||
+    if (!sig.params.empty() || !arr ||
+        (body.kind != NodeKind::ListLit && body.kind != NodeKind::StringLit) ||
         !sig.item->kids[2]->kids.empty()) {
       ++it;
       continue;
@@ -1554,9 +1604,16 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
   letStorage_ = false;
   Value storage = create<RegionOp>(l, arr);
   // A region's elements start as zero.
-  if (isZeros(value))
-    return TV{storage, arr};
   Type elem = arr.getElementType();
+  if (isZeros(value)) {
+    if (!contract_ && !ghost_ && arr.getLength() > 0 && holdsRefined(elem)) {
+      Value first = create<LoadOp>(l, elem, storage,
+                                   create<mlir::arith::ConstantIndexOp>(l, 0));
+      if (!keepsType(l, first, elem, "zero", Keep::made))
+        return std::nullopt;
+    }
+    return TV{storage, arr};
+  }
   if (value.kind == NodeKind::ListLit) {
     if (value.kids.size() != arr.getLength())
       return fail(value, cat("an array literal for ", typeName(arr), " needs ",
@@ -1574,6 +1631,8 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
       R c = coerce(*e, elem, k);
       if (!c)
         return c;
+      if (!keepsType(loc(k), c->value, elem, "the element"))
+        return std::nullopt;
       Value at =
           create<mlir::arith::ConstantIndexOp>(loc(k), static_cast<int64_t>(i));
       auto store = create<StoreOp>(loc(k), c->value, storage, at);
@@ -1602,6 +1661,33 @@ bool Gen::isZeros(const Node &n) {
          !lookup("zeros") && overloadSet("zeros").empty();
 }
 
+// Whether `t` is `u8`, a string literal's element.
+bool Gen::isByte(Type t) {
+  auto i = mlir::dyn_cast<IntType>(t);
+  return i && i.getLo() == 0 && i.getHi() == 255;
+}
+
+mlir::ArrayAttr Gen::byteValues(llvm::StringRef text) {
+  llvm::SmallVector<mlir::Attribute> values;
+  for (unsigned char c : text.bytes())
+    values.push_back(b_.getIntegerAttr(b_.getIntegerType(kWidth), c));
+  return b_.getArrayAttr(values);
+}
+
+// `"abc"`: constant data, an array where one is expected and otherwise a
+// `[u8]` of all of it, whose length and bytes the verifier knows.
+R Gen::genString(const Node &n, Type expected) {
+  if (auto arr = mlir::dyn_cast_or_null<ArrayType>(expected)) {
+    auto values = constValues(n, arr);
+    if (!values)
+      return std::nullopt;
+    return TV{create<ConstArrayOp>(loc(n), arr, *values, mlir::StringAttr())
+                  .getResult(),
+              arr};
+  }
+  return textValue(n, syntax::stringValue(n.text));
+}
+
 // The values of an array literal of integer literals, checked against
 // the array type.
 std::optional<mlir::ArrayAttr> Gen::constValues(const Node &lit,
@@ -1611,6 +1697,20 @@ std::optional<mlir::ArrayAttr> Gen::constValues(const Node &lit,
     fail(lit, cat("constant arrays of ", typeName(arr.getElementType()),
                   " are not supported yet"));
     return std::nullopt;
+  }
+  if (lit.kind == NodeKind::StringLit) {
+    if (!isByte(elem)) {
+      fail(lit, cat("a string literal is bytes, 'u8', and ", typeName(arr),
+                    " holds ", typeName(elem)));
+      return std::nullopt;
+    }
+    std::string text = syntax::stringValue(lit.text);
+    if (text.size() != arr.getLength()) {
+      fail(lit, cat("this string literal is ", plural(text.size(), "byte"),
+                    ", and ", typeName(arr), " holds ", arr.getLength()));
+      return std::nullopt;
+    }
+    return byteValues(text);
   }
   if (lit.kids.size() != arr.getLength()) {
     fail(lit,

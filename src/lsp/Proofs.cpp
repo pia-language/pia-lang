@@ -83,6 +83,7 @@ ProofReport checkProofs(std::string_view source, const std::string &path,
   if (failed())
     return report;
   irgen::runMain(*tree);
+  irgen::reportMain(*tree);
 
   sema::ModuleState state;
   if (!statics.empty() || init.has || !init.imported.empty() ||

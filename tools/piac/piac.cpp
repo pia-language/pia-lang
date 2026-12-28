@@ -1645,6 +1645,14 @@ void printTrustReport(
          << "of '" << c.getCallee().str() << "'\n";
       ++n;
     });
+    f.walk([&](mlir::func::CallOp c) {
+      if (!c->hasAttr("pia.releases"))
+        return;
+      os << pia::verify::formatLoc(c.getLoc()) << ": trusted: '"
+         << c->getAttrOfType<mlir::StringAttr>("pia.releases").getValue().str()
+         << "' makes a secret public\n";
+      ++n;
+    });
     f.walk([&](pia::ViewOp v) {
       os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe view "
          << "of foreign memory in '" << f.getSymName().str() << "'\n";
@@ -3739,8 +3747,10 @@ int main(int argc, char **argv) {
     if (!diags.hasErrors() && mode != "--dump-expanded" && mode != "--dump-ast")
       pia::testmode::dropRunCases(*tree);
     // A `main` that waits is run as a task (#78).
-    if (!diags.hasErrors() && mode != "--dump-ast")
+    if (!diags.hasErrors() && mode != "--dump-ast") {
       pia::irgen::runMain(*tree);
+      pia::irgen::reportMain(*tree);
+    }
     // Module state (ADR 0120): every function that uses a state takes it
     // as a buffer, and the functions entered from outside get wrappers that
     // bind the states' globals.

@@ -1,5 +1,6 @@
 // Gen's methods for interfaces, and what a definition promises.
 #include "irgen/Gen.h"
+#include "irgen/Suspends.h"
 
 namespace pia::irgen {
 
@@ -35,6 +36,11 @@ void Gen::checkMain(const sema::FuncSig &sig) {
 // Checks the result type of `main`, or nothing while it is still to be
 // inferred from the body.
 void Gen::checkExitStatus(const sema::FuncSig &sig) {
+  // reportMain puts a program's `main` that returns a result behind one that
+  // gives the exit status. A session's is a function like any other.
+  if (sig.result && isResultType(sig.result) &&
+      isExitStatus(types_.instanceOf(sig.result)->args[0]))
+    return;
   if (sig.result && !isExitStatus(sig.result))
     diags_.error(sig.item->loc,
                  "'main' gives the program's exit status, so its result is "
@@ -63,6 +69,81 @@ bool Gen::isExitStatus(Type t) {
   auto i = mlir::dyn_cast<IntType>(t);
   return i && i.getLo().sge(std::numeric_limits<int32_t>::min()) &&
          i.getHi().sle(std::numeric_limits<int32_t>::max());
+}
+
+// `#status e`, the body of the `main` that reportMain made: the exit status
+// for `e`, what the program's own `main` returned. An `Err` is named on
+// standard error, `pia: main failed: NoSpace`, and gives 1.
+R Gen::genMainStatus(const Node &n) {
+  if (diags_.hasErrors()) // its code may have no type to tell
+    return std::nullopt;
+  R r = genExpr(*n.kids[1], Type());
+  if (!r)
+    return r;
+  const std::string whole = "__pia_main_result";
+  auto status = [&](Type t, const std::string &name) -> std::string {
+    if (isUnit(t))
+      return "0";
+    return t.isInteger(1) ? cat("if ", name, " then 1 else 0") : name;
+  };
+  std::string text;
+  if (isExitStatus(r->type)) {
+    text = status(r->type, whole);
+  } else {
+    const sema::Instance *inst =
+        isResultType(r->type) ? types_.instanceOf(r->type) : nullptr;
+    if (!inst || !isExitStatus(inst->args[0]))
+      return fail(n, "'main' gives the program's exit status, so its result "
+                     "is 'unit' or an integer that fits in 'i32', such as "
+                     "'u8', or a 'result' of one of those");
+    // The lines are one constant, so choosing one makes one slice, and one
+    // goal, however many errors there are.
+    std::string lines = "pia: main failed\\n", from = "0", to = "17";
+    if (types_.isVariant(inst->args[1])) {
+      lines.clear();
+      from = to = "match __pia_main_error with";
+      size_t at = 0;
+      for (const sema::Ctor *c : types_.ctorsOf(inst->args[1])) {
+        std::string line =
+            cat("pia: main failed: ", c->name.substr(c->name.rfind('.') + 1));
+        std::string arm = cat(" | ", c->name, c->payload ? " _" : "", " -> ");
+        from += cat(arm, at);
+        at += line.size() + 1;
+        to += cat(arm, at);
+        lines += cat(line, "\\n");
+      }
+    }
+    bool unit = isUnit(inst->args[0]);
+    text =
+        cat("match ", whole, " with | Ok", unit ? "" : " __pia_main_ok", " -> ",
+            status(inst->args[0], "__pia_main_ok"),
+            " | Err __pia_main_error -> (let __pia_main_from : usize = (", from,
+            ") in let __pia_main_to : usize = (", to,
+            ") in let __pia_main_lines : [u8] = \"", lines, "\" in (", kMainSay,
+            " 2 __pia_main_lines.[__pia_main_from .. __pia_main_to] "
+            "(__pia_main_to - __pia_main_from); 1))");
+  }
+  syntax::Diagnostics none;
+  syntax::NodePtr made =
+      syntax::parseProgram(cat("let f () : i32 = ", text), none);
+  if (none.hasErrors())
+    return fail(n, cat("piac made a 'main' it cannot parse: '", text, "'"));
+  syntax::preorder(*made, [&](Node &k) {
+    k.loc = n.loc;
+    return true;
+  });
+  const Node &body = *keep(std::move(made->kids[0]->kids[3]));
+  pushScope();
+  {
+    BindingPtr b = bind(whole, r->value, r->type, false);
+    b->lenders = lendersOf(*n.kids[1]);
+    nameArrays(b, *n.kids[1]);
+  }
+  R out = genExpr(body, types_.builtin("i32"));
+  if (out)
+    out = coerce(*out, types_.builtin("i32"), body);
+  popScope();
+  return out;
 }
 
 // Checks the file's module header against the interfaces it claims, and
@@ -683,12 +764,14 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
   }
 }
 
-// Whether a signature's type takes a type parameter, `(t : type) -> ...`.
+// Whether a signature's type takes a type parameter, `(t : type) -> ...`, or
+// a literal, which its function is made for as a generic is for a type.
 bool Gen::isGenericSig(const Node &type) {
   for (const Node *cur = &type; cur->kind == NodeKind::ArrowType;
        cur = cur->kids[1].get())
     if (cur->kids[0]->kids.size() > 1 &&
-        cur->kids[0]->kids[1]->kind == NodeKind::TypeKind)
+        (cur->kids[0]->kids[1]->kind == NodeKind::TypeKind ||
+         sema::isLiteral(*cur->kids[0]->kids[1], types_)))
       return true;
   return false;
 }

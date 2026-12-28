@@ -1,0 +1,43 @@
+(* What Pia.Leak refuses (ADR 0104): a secret in a branch, an index, a
+   division, a loop bound or a public place, and arithmetic on one that may
+   overflow. The first is the tag check with an early exit.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Leak.pia
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Leak.Leak { secret, hide, same }
+
+let tag_ok (tag : [secret u8]) (want : [secret u8]) : bool
+  requires len tag = len want
+= let i : mutable usize = 0 in
+  while i < len tag && tag.[i] = want.[i]
+    invariant i <= len tag
+    decreases len tag - i
+  do i <- i + 1 done;
+  i = len tag
+
+let branch (a : secret u8) (b : secret u8) : u8 = if same a b then 1 else 0
+
+let index (sbox : [u8; 256]) (x : secret u8) : u8 = sbox.[x]
+
+let divide (a : secret u32) (b : secret u32) : secret u32 = a % b
+
+let bound (n : secret u32) : u32
+= let k : mutable u32 = 0 in
+  for i in 0 .. n do k <- i done;
+  k
+
+let public (a : secret u8) : u8 = a
+
+let mixed (a : secret u8) (b : u8) : secret u8 = a ^ b
+
+(*
+// CHECK: leak_errors.pia:13:32: error: '=' is not defined on Pia.Leak.secret<u8>, which is secret: its answer would be public; Pia.Leak exports the operations that keep a secret
+// CHECK: leak_errors.pia:19:54: error: an 'if' condition must be a bool, found Pia.Leak.secret<bool>
+// CHECK: leak_errors.pia:21:59: error: an index must be an integer, found Pia.Leak.secret<u8>
+// CHECK: leak_errors.pia:23:63: error: '%' is not defined on Pia.Leak.secret<u32>, which is secret: a division takes a time that depends on its operands; Pia.Leak exports the operations that keep a secret
+// CHECK: leak_errors.pia:27:14: error: a range needs integer bounds, found i32 and Pia.Leak.secret<u32>
+// CHECK: leak_errors.pia:30:35: error: expected u8, found Pia.Leak.secret<u8>
+// CHECK: leak_errors.pia:32:52: error: '^' on Pia.Leak.secret<u8> takes Pia.Leak.secret<u8> on the right, found u8
+// CHECK-NOT: error:
+*)

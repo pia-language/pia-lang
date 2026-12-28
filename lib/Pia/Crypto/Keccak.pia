@@ -95,6 +95,27 @@ interface Keccak = sig
     requires fits<t> r x && i <= 1048576 && q < r && b <= i && start r b + q = i
     requires w = lane<t> r x (block_of r (Message.span x) + b) 24 0 (q / 8)
     ensures output<t> r x i = byte_of w (q % 8)
+  let spec byte_at : (w : u64) -> (i : usize) -> u8
+    requires i < 8
+  let lemma byte_is : (w : u64) -> (i : usize) -> unit
+    requires i < 8
+    ensures byte_at w i = byte_of w i
+  let put : (w : u64) -> (d : inout mutable [u8]) -> (o : usize) -> unit
+    requires o <= len d && len d - o >= 8
+    ensures len d = old (len d)
+    ensures forall (e in 0 .. o). d.[e] = old d.[e]
+    ensures forall (e in o .. o + 8). d.[e] = byte_at w (e - o)
+  let lemma in_lane : (i : usize) -> (e : usize) -> unit
+    requires i < 25 && e < 8
+    ensures (i * 8 + e) / 8 = i && (i * 8 + e) % 8 = e
+  let lemma output_in : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (b : usize) -> (i : usize) -> (o : usize) -> (w : u64) -> (e : usize) -> unit
+    requires fits<t> r x && o <= 1048568 && i * 8 < r && b <= o && start r b + i * 8 = o && o <= e && e < o + 8
+    requires w = lane<t> r x (block_of r (Message.span x) + b) 24 0 i
+    ensures output<t> r x e = byte_at w (e - o)
+  let lemma outputs_at : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (b : usize) -> (i : usize) -> (o : usize) -> (w : u64) -> unit
+    requires fits<t> r x && o <= 1048568 && i * 8 < r && b <= o && start r b + i * 8 = o
+    requires w = lane<t> r x (block_of r (Message.span x) + b) 24 0 i
+    ensures forall (e in o .. o + 8). output<t> r x e = byte_at w (e - o)
   let permute : (s : inout mutable [u64; 25]) -> unit
     ensures forall (e in 0 .. 25). s.[e] = part_of (old s) 24 0 e
   let lemma follow : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (a : [u64; 25]) -> unit
@@ -264,11 +285,6 @@ let xor5 (a : u64) (b : u64) (c : u64) (d : u64) (e : u64) : u64
   with all_of
 = a ^ b ^ c ^ d ^ e
 
-let roll (a : u64) (c : u64) (d : u64) (n : int{0..63}) : u64
-  ensures result = rolled a c d n
-  with rolled
-= rotl (a ^ c ^ rotl d 1) n
-
 let cross (a : u64) (b : u64) (c : u64) (d : u64) : u64
   ensures result = crossed a b c d
   with crossed
@@ -305,57 +321,140 @@ let lemma crossed_is (a : [u64; 25]) (k : usize) (i : usize) : unit
   with part_of
 = ()
 
-let column (spec a : [u64; 25]) (k : usize) (s : [u64; 25]) (i : int{0..4}) : u64
-  requires k < 24
-  requires forall (e in 0 .. 25). s.[e] = part_of a k 0 e
+(* A state as twenty-five values, which a round keeps in registers. *)
+let lanes = type { l0 : u64; l1 : u64; l2 : u64; l3 : u64; l4 : u64; l5 : u64; l6 : u64; l7 : u64; l8 : u64; l9 : u64; l10 : u64; l11 : u64; l12 : u64; l13 : u64; l14 : u64; l15 : u64; l16 : u64; l17 : u64; l18 : u64; l19 : u64; l20 : u64; l21 : u64; l22 : u64; l23 : u64; l24 : u64 }
+
+(* s holds the lanes of a after k rounds. *)
+let spec stands (a : [u64; 25]) (k : usize) (s : lanes) : bool
+  requires k <= 24
+= s.l0 = part_of a k 0 0 && s.l1 = part_of a k 0 1 && s.l2 = part_of a k 0 2 && s.l3 = part_of a k 0 3 && s.l4 = part_of a k 0 4
+  && s.l5 = part_of a k 0 5 && s.l6 = part_of a k 0 6 && s.l7 = part_of a k 0 7 && s.l8 = part_of a k 0 8 && s.l9 = part_of a k 0 9
+  && s.l10 = part_of a k 0 10 && s.l11 = part_of a k 0 11 && s.l12 = part_of a k 0 12 && s.l13 = part_of a k 0 13 && s.l14 = part_of a k 0 14
+  && s.l15 = part_of a k 0 15 && s.l16 = part_of a k 0 16 && s.l17 = part_of a k 0 17 && s.l18 = part_of a k 0 18 && s.l19 = part_of a k 0 19
+  && s.l20 = part_of a k 0 20 && s.l21 = part_of a k 0 21 && s.l22 = part_of a k 0 22 && s.l23 = part_of a k 0 23 && s.l24 = part_of a k 0 24
+
+let column (spec a : [u64; 25]) (spec k : usize) (spec i : usize) (v : u64) (w : u64) (x : u64) (y : u64) (z : u64) : u64
+  requires k < 24 && i < 5
+  requires v = part_of a k 0 i && w = part_of a k 0 (i + 5) && x = part_of a k 0 (i + 10)
+  requires y = part_of a k 0 (i + 15) && z = part_of a k 0 (i + 20)
   ensures result = part_of a k 1 i
 = column_is a k i;
-  let v : usize = i in
-  xor5 s.[v] s.[v + 5] s.[v + 10] s.[v + 15] s.[v + 20]
+  xor5 v w x y z
+
+(* What theta adds to a column: the parities of the two beside it. *)
+let spec drift (c : u64) (d : u64) : u64 @opaque = c ^ rotl d 1
+let beside (c : u64) (d : u64) : u64
+  ensures result = drift c d
+  with drift
+= c ^ rotl d 1
+
+let roll (a : u64) (spec c : u64) (spec d : u64) (e : u64) (n : int{0..63}) : u64
+  requires e = drift c d
+  ensures result = rolled a c d n
+  with rolled, drift
+= rotl (a ^ e) n
 
 let lemma columns (a : [u64; 25]) (k : usize) (i : int{0..24}) : unit
   requires k < 24
   ensures part_of a k 1 i = part_of a k 1 (i % 5)
 = column_is a k i; column_is a k (i % 5)
 
-let tilt (spec a : [u64; 25]) (k : usize) (s : [u64; 25]) (c : [u64; 5]) (i : int{0..24}) : u64
-  requires k < 24
-  requires forall (e in 0 .. 25). s.[e] = part_of a k 0 e
-  requires forall (e in 0 .. 5). c.[e] = part_of a k 1 e
+let tilt (spec a : [u64; 25]) (spec k : usize) (spec i : int{0..24}) (v : u64) (spec c : u64) (spec d : u64) (e : u64) (n : int{0..63}) : u64
+  requires k < 24 && n = turn.[i] && v = part_of a k 0 source.[i]
+  requires c = part_of a k 1 (right source.[i] 4 % 5) && d = part_of a k 1 (right source.[i] 1 % 5)
+  requires e = drift c d
   ensures result = part_of a k 2 i
-= let f : int{0..24} = source.[i] in
-  let g : int{0..24} = right f 4 in
-  let h : int{0..24} = right f 1 in
-  columns a k g; columns a k h;
+= columns a k (right source.[i] 4); columns a k (right source.[i] 1);
   rolled_is a k i;
-  roll s.[f] c.[g % 5] c.[h % 5] turn.[i]
+  roll v c d e n
 
-let mingle (spec a : [u64; 25]) (k : int{0..23}) (b : [u64; 25]) (i : int{0..24}) : u64
-  requires forall (e in 0 .. 25). b.[e] = part_of a k 2 e
+let mingle (spec a : [u64; 25]) (spec k : usize) (spec i : int{0..24}) (b : u64) (c : u64) (d : u64) (w : u64) : u64
+  requires k < 24 && b = part_of a k 2 i && c = part_of a k 2 (right i 1) && d = part_of a k 2 (right i 2)
+  requires w = (if i = 0 then iota.[k] else 0)
   ensures result = part_of a (k + 1) 0 i
 = crossed_is a k i;
-  cross b.[i] b.[right i 1] b.[right i 2] (if i = 0 then iota.[k] else 0)
+  cross b c d w
 
-let round (spec a : [u64; 25]) (k : int{0..23}) (s : inout mutable [u64; 25]) : unit
-  requires forall (e in 0 .. 25). s.[e] = part_of a k 0 e
-  ensures forall (e in 0 .. 25). s.[e] = part_of a (k + 1) 0 e
-= let c : mutable [u64; 5] = zeros in
-  let b : mutable [u64; 25] = zeros in
-  for i in 0 .. 5
-    invariant forall (e in 0 .. i). c.[e] = part_of a k 1 e
-  do c.[i] <- column a k s i done;
-  for i in 0 .. 25
-    invariant forall (e in 0 .. i). b.[e] = part_of a k 2 e
-  do b.[i] <- tilt a k s c i done;
-  for i in 0 .. 25
-    invariant forall (e in 0 .. i). s.[e] = part_of a (k + 1) 0 e
-  do s.[i] <- mingle a k b i done
+let round (spec a : [u64; 25]) (k : int{0..23}) (s : lanes) : lanes
+  requires stands a k s
+  ensures stands a (k + 1) result
+=
+  let c0 = column a k 0 s.l0 s.l5 s.l10 s.l15 s.l20 in
+  let c1 = column a k 1 s.l1 s.l6 s.l11 s.l16 s.l21 in
+  let c2 = column a k 2 s.l2 s.l7 s.l12 s.l17 s.l22 in
+  let c3 = column a k 3 s.l3 s.l8 s.l13 s.l18 s.l23 in
+  let c4 = column a k 4 s.l4 s.l9 s.l14 s.l19 s.l24 in
+  let e0 = beside c4 c1 in
+  let e1 = beside c0 c2 in
+  let e2 = beside c1 c3 in
+  let e3 = beside c2 c4 in
+  let e4 = beside c3 c0 in
+  let b0 = tilt a k 0 s.l0 c4 c1 e0 0 in
+  let b1 = tilt a k 1 s.l6 c0 c2 e1 44 in
+  let b2 = tilt a k 2 s.l12 c1 c3 e2 43 in
+  let b3 = tilt a k 3 s.l18 c2 c4 e3 21 in
+  let b4 = tilt a k 4 s.l24 c3 c0 e4 14 in
+  let m0 = mingle a k 0 b0 b1 b2 (iota.[k]) in
+  let m1 = mingle a k 1 b1 b2 b3 0 in
+  let m2 = mingle a k 2 b2 b3 b4 0 in
+  let m3 = mingle a k 3 b3 b4 b0 0 in
+  let m4 = mingle a k 4 b4 b0 b1 0 in
+  let b5 = tilt a k 5 s.l3 c2 c4 e3 28 in
+  let b6 = tilt a k 6 s.l9 c3 c0 e4 20 in
+  let b7 = tilt a k 7 s.l10 c4 c1 e0 3 in
+  let b8 = tilt a k 8 s.l16 c0 c2 e1 45 in
+  let b9 = tilt a k 9 s.l22 c1 c3 e2 61 in
+  let m5 = mingle a k 5 b5 b6 b7 0 in
+  let m6 = mingle a k 6 b6 b7 b8 0 in
+  let m7 = mingle a k 7 b7 b8 b9 0 in
+  let m8 = mingle a k 8 b8 b9 b5 0 in
+  let m9 = mingle a k 9 b9 b5 b6 0 in
+  let b10 = tilt a k 10 s.l1 c0 c2 e1 1 in
+  let b11 = tilt a k 11 s.l7 c1 c3 e2 6 in
+  let b12 = tilt a k 12 s.l13 c2 c4 e3 25 in
+  let b13 = tilt a k 13 s.l19 c3 c0 e4 8 in
+  let b14 = tilt a k 14 s.l20 c4 c1 e0 18 in
+  let m10 = mingle a k 10 b10 b11 b12 0 in
+  let m11 = mingle a k 11 b11 b12 b13 0 in
+  let m12 = mingle a k 12 b12 b13 b14 0 in
+  let m13 = mingle a k 13 b13 b14 b10 0 in
+  let m14 = mingle a k 14 b14 b10 b11 0 in
+  let b15 = tilt a k 15 s.l4 c3 c0 e4 27 in
+  let b16 = tilt a k 16 s.l5 c4 c1 e0 36 in
+  let b17 = tilt a k 17 s.l11 c0 c2 e1 10 in
+  let b18 = tilt a k 18 s.l17 c1 c3 e2 15 in
+  let b19 = tilt a k 19 s.l23 c2 c4 e3 56 in
+  let m15 = mingle a k 15 b15 b16 b17 0 in
+  let m16 = mingle a k 16 b16 b17 b18 0 in
+  let m17 = mingle a k 17 b17 b18 b19 0 in
+  let m18 = mingle a k 18 b18 b19 b15 0 in
+  let m19 = mingle a k 19 b19 b15 b16 0 in
+  let b20 = tilt a k 20 s.l2 c1 c3 e2 62 in
+  let b21 = tilt a k 21 s.l8 c2 c4 e3 55 in
+  let b22 = tilt a k 22 s.l14 c3 c0 e4 39 in
+  let b23 = tilt a k 23 s.l15 c4 c1 e0 41 in
+  let b24 = tilt a k 24 s.l21 c0 c2 e1 2 in
+  let m20 = mingle a k 20 b20 b21 b22 0 in
+  let m21 = mingle a k 21 b21 b22 b23 0 in
+  let m22 = mingle a k 22 b22 b23 b24 0 in
+  let m23 = mingle a k 23 b23 b24 b20 0 in
+  let m24 = mingle a k 24 b24 b20 b21 0 in
+  { l0 = m0; l1 = m1; l2 = m2; l3 = m3; l4 = m4; l5 = m5; l6 = m6; l7 = m7;
+    l8 = m8; l9 = m9; l10 = m10; l11 = m11; l12 = m12; l13 = m13; l14 = m14; l15 = m15;
+    l16 = m16; l17 = m17; l18 = m18; l19 = m19; l20 = m20; l21 = m21; l22 = m22; l23 = m23;
+    l24 = m24 }
 
 let permute (s : inout mutable [u64; 25]) : unit
 = start_of s;
-  for k in 0 .. 24
-    invariant forall (e in 0 .. 25). s.[e] = part_of (old s) k 0 e
-  do round (old s) k s done
+  let r : mutable lanes = { l0 = s.[0]; l1 = s.[1]; l2 = s.[2]; l3 = s.[3]; l4 = s.[4]; l5 = s.[5]; l6 = s.[6]; l7 = s.[7]; l8 = s.[8]; l9 = s.[9]; l10 = s.[10]; l11 = s.[11]; l12 = s.[12]; l13 = s.[13]; l14 = s.[14]; l15 = s.[15]; l16 = s.[16]; l17 = s.[17]; l18 = s.[18]; l19 = s.[19]; l20 = s.[20]; l21 = s.[21]; l22 = s.[22]; l23 = s.[23]; l24 = s.[24] } in
+  for i in 0 .. 12
+    invariant stands (old s) (2 * i) r
+  do r <- round (old s) (2 * i + 1) (round (old s) (2 * i) r) done;
+  s.[0] <- r.l0; s.[1] <- r.l1; s.[2] <- r.l2; s.[3] <- r.l3; s.[4] <- r.l4;
+  s.[5] <- r.l5; s.[6] <- r.l6; s.[7] <- r.l7; s.[8] <- r.l8; s.[9] <- r.l9;
+  s.[10] <- r.l10; s.[11] <- r.l11; s.[12] <- r.l12; s.[13] <- r.l13; s.[14] <- r.l14;
+  s.[15] <- r.l15; s.[16] <- r.l16; s.[17] <- r.l17; s.[18] <- r.l18; s.[19] <- r.l19;
+  s.[20] <- r.l20; s.[21] <- r.l21; s.[22] <- r.l22; s.[23] <- r.l23; s.[24] <- r.l24
 
 let lemma lane_column (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (k : usize) (i : usize) : unit
   with lane
@@ -469,9 +568,53 @@ let lemma output_at (t : type where Message.Message t) (r : u8) (x : t) (b : usi
   with output
 = place_is r b q i
 
-(* The bytes block b gives, from at on, as many as d has room for. *)
+(* A byte of a lane as a name, for what is said of eight at once. *)
+let spec byte_at (w : u64) (i : usize) : u8 @opaque
+= byte_of w i
+
+let lemma byte_is (w : u64) (i : usize) : unit
+  with byte_at
+= ()
+
+(* The bytes of a lane, which go out as one word. *)
+let put (w : u64) (d : inout mutable [u8]) (o : usize) : unit
+= for e in o .. o + 8
+    invariant len d = old (len d)
+    invariant forall (f in 0 .. o). d.[f] = old d.[f]
+    invariant forall (f in o .. e). d.[f] = byte_at w (f - o)
+  do
+    byte_is w (e - o);
+    d.[e] <- byte_of w (e - o)
+  done
+
+let lemma in_lane (i : usize) (e : usize) : unit
+= ()
+
+let lemma output_in (t : type where Message.Message t) (r : u8) (x : t) (b : usize) (i : usize) (o : usize) (w : u64) (e : usize) : unit
+= in_lane i (e - o);
+  byte_is w (e - o);
+  output_at<t> r x b (i * 8 + (e - o)) e w
+
+(* The eight bytes that lane i gives in block b. *)
+let lemma outputs_at (t : type where Message.Message t) (r : u8) (x : t) (b : usize) (i : usize) (o : usize) (w : u64) : unit
+= for e in o .. o + 8
+    invariant forall (f in o .. e). output<t> r x f = byte_at w (f - o)
+  do output_in<t> r x b i o w e done
+
+(* The bytes block b gives, from at on, as many as d has room for: whole
+   lanes, and then the bytes of a last one. *)
 let give (t : type where Message.Message t) (r : u8) (spec x : t) (p : [u8]) (m : [u8]) (b : usize) (at : usize) (s : [u64; 25]) (d : inout mutable [u8]) : unit
-= let q : mutable usize = 0 in
+= let i : mutable usize = 0 in
+  while i * 8 < r && len d - at >= i * 8 + 8
+    invariant i <= 21 && i * 8 <= r && at + i * 8 <= len d && len d = old (len d)
+    invariant forall (e in 0 .. at + i * 8). d.[e] = output<t> r x e
+    decreases 21 - i
+  do
+    outputs_at<t> r x b i (at + i * 8) s.[i];
+    put s.[i] d (at + i * 8);
+    i <- i + 1
+  done;
+  let q : mutable usize = i * 8 in
   while q < r && at + q < len d
     invariant q <= r && at + q <= len d && len d = old (len d)
     invariant forall (e in 0 .. at + q). d.[e] = output<t> r x e

@@ -13,6 +13,8 @@ import Pia.Crypto.Message.Messages as Message
 import Pia.Crypto.Sha512.Sha512 as Sha512
 import Pia.Crypto.Ed25519.Scalar.Scalar as Scalar
 import Pia.Crypto.Ed25519.Curve.Curve as Curve
+import Pia.Crypto.Ed25519.Sums.Sums as Sums
+import Pia.Crypto.Ed25519.Combine.Combine as Combine
 
 interface Verify = sig
   (** What is hashed: R, the first 32 bytes of the signature, then the key
@@ -38,6 +40,7 @@ interface Verify = sig
     requires y.key = Message.whole key && y.sign = Message.whole sign && y.m = x
     ensures Scalar.worth result = Scalar.modl (Scalar.number<digest t> { x = y } 0 64)
   let equation : (h : Scalar.words) -> (key : Curve.point) -> (r : Curve.point) -> (s : Scalar.words) -> bool
+    requires Sums.good (Curve.at key) && Sums.good (Curve.at r)
     ensures (result = Curve.point_equal (Curve.point_mul (Scalar.worth s) (Curve.base 0) (Curve.none 0))
       (Curve.point_add (Curve.at r) (Curve.point_mul (Scalar.worth h) (Curve.at key) (Curve.none 0))))
   let front : (t : type where Message.Message t) -> (key : [u8; 32]) -> (sign : [u8; 64]) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (spec y : hashed t) -> (f : inout mutable [u8; 1088]) -> unit
@@ -116,7 +119,9 @@ let hash_mod (t : type where Message.Message t) (key : [u8; 32]) (sign : [u8; 64
   Scalar.reduce d
 
 let equation (h : Scalar.words) (key : Curve.point) (r : Curve.point) (s : Scalar.words) : bool
-= Curve.same_point (Curve.scale s (Curve.base_point 0)) (Curve.add_points r (Curve.scale h key))
+= let q = Combine.combine s h key in
+  Combine.equation_is (Scalar.worth s) (Scalar.worth h) (Curve.at key) (Curve.at r) (Curve.at q);
+  Curve.same_point q r
 
 let verify (t : type where Message.Message t) (key : [u8; 32]) (spec x : t) (p : [u8]) (m : [u8]) (sign : [u8; 64]) : bool
 = let s = Scalar.load sign 32 in
@@ -126,8 +131,9 @@ let verify (t : type where Message.Message t) (key : [u8; 32]) (spec x : t) (p :
     let kok, kp = Curve.decode k in
     if kok then (
       let rok, rp = Curve.decode r in
-      if rok then
-        equation (hash_mod<t> key sign x p m { sign = Message.whole sign; key = Message.whole key; m = x }) kp rp s
+      if rok then (
+        Sums.decoded_is (Scalar.worth k); Sums.decoded_is (Scalar.worth r);
+        equation (hash_mod<t> key sign x p m { sign = Message.whole sign; key = Message.whole key; m = x }) kp rp s)
       else false)
     else false)
   else false

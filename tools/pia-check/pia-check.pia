@@ -86,6 +86,11 @@ says "say_assumed" " more are what an assume in the program says, which nothing 
 says "say_trusted" " more are taken on the compiler's word"
 says "say_met" " goals ask what the rules here say of the code"
 says "say_unmet" " more ask for something that no rule here says yet"
+says "say_borne" " promises that calls rely on are what a goal of the function called claims"
+says "say_bare" " more are of a function whose goals are not known to claim them"
+says "say_other" " more are of one that is proved another way"
+says "say_told" " calls assume a contract of what they pass and what they get back"
+says "say_untold" " more are not known to"
 says "say_solved" " goals proved here again without Z3"
 says "say_open" " goals that this does not reach"
 says "say_graphed" " of those proved by the graph solver, which goes first"
@@ -616,7 +621,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
 
 (* Says how many goals ask what the rules say that the code k has to meet, and
    how many no rule answers for. *)
-let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) : result unit unit
+let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (w : K.work) : result unit unit
 = let values = len k.said in
   let names = len c.class in
   let ops = len c.oname in
@@ -671,12 +676,69 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           U.find c l fine shut last rule clause off subst reach low at new;
           let how : M.table = { rule = rule; clause = clause; off = off; subst = subst } in
           let z : U.terms = { fine = fine; how = how; reach = reach; low = low; held = held'; last = last } in
-          let some, left = J.count c k l size long by own one two since calls pure held still z in
+          match G.map s (3 * t4 + 4 * names + 1) with
+          | Err _ -> Err
+          | Ok m4 ->
+          let pair' : mutable [u32] = cast m4.[0 .. t4] in
+          let slot : mutable [u32] = cast m4.[t4 .. 2 * t4] in
+          let new' : mutable [u32] = cast m4.[2 * t4 .. 3 * t4] in
+          let first : mutable [u32] = cast m4.[3 * t4 .. 3 * t4 + 4 * names] in
+          E.index c first;
+          let some, left, borne, bare, other, told, untold = J.count c k l size long by own one two since calls pure held still z first pair' slot new' w in
           put_number o some;
           say_met o;
           put_number o left;
           say_unmet o;
+          put_number o borne;
+          say_borne o;
+          put_number o bare;
+          say_bare o;
+          put_number o other;
+          say_other o;
+          put_number o told;
+          say_told o;
+          put_number o untold;
+          say_untold o;
           Ok))
+
+(* The same, with what Pia.Check.Calls has the calls hold their facts to. *)
+let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) : result unit unit
+= let ops = len c.oname in
+  let terms = len l.top in
+  let names = len c.class in
+  let room : usize = 0x400_0000 in
+  if ops > 0xffff_ffff || terms > 0xffff_ffff || names > 0xffff_ffff || size_of u32 <> 4 then Err
+  else (
+    match G.map s (8 * ops + 1) with
+    | Err _ -> Err
+    | Ok m1 ->
+      match G.map s (12 * terms + 1) with
+      | Err _ -> Err
+      | Ok m2 ->
+      match G.map s (4 * room) with
+      | Err _ -> Err
+      | Ok m3 ->
+      match G.map s (2 * terms + 1) with
+      | Err _ -> Err
+      | Ok m4 ->
+      match G.map s (4 * names + 4 * terms + 1) with
+      | Err _ -> Err
+      | Ok m5 ->
+        let e = 4 * terms in
+        let by : mutable [u32] = cast m1.[0 .. 4 * ops] in
+        let off : mutable [u32] = cast m1.[4 * ops .. 8 * ops] in
+        let born : mutable [u32] = cast m2.[0 .. e] in
+        let whose : mutable [u32] = cast m2.[e .. 2 * e] in
+        let high : mutable [u32] = cast m2.[2 * e .. 3 * e] in
+        let u : mutable [u32] = cast m3.[0 .. 4 * room] in
+        let shut : mutable [u8] = m4.[0 .. terms] in
+        let clear : mutable [u8] = m4.[terms .. 2 * terms] in
+        let at : mutable [u32] = cast m5.[0 .. 4 * names] in
+        let new : mutable [u32] = cast m5.[4 * names .. 4 * names + e] in
+        if len u <> room then Err
+        else (
+          K.find c l by off u born high shut clear whose at new;
+          tell_goals s o c k l { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = [] }))
 
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
    rule here answers for all of it. When it is Solve, tries the goals too. *)
@@ -690,7 +752,7 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
     if v.ok then (
       say_placed o;
       let strict = (match mode with | Strict -> true | _ -> false) in
-      match tell_goals s o c (R.code_of n w) l with
+      match tell_code s o c (R.code_of n w) l with
       | Err -> (say_memory o; 2)
       | Ok ->
       match tell_facts s o b n w c l at strict with

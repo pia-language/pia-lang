@@ -1,0 +1,52 @@
+(* What calls of a function assume that it `ensures` is what its own goals prove:
+   of a value it returns, of a length, of a buffer where it returns, and where a
+   goal has a name for a part of the claim. *)
+
+let capped (x : u32) (hi : u32) : u32
+  ensures result <= hi && (x <= hi ==> result = x)
+= if x < hi then x else hi
+
+(* Each of the two results is one that a promise is of. *)
+let sorted (a : u16) (b : u16) : (lo : u16, hi : u16)
+  ensures lo <= hi
+  ensures lo = a || lo = b
+= if a <= b then (a, b) else (b, a)
+
+(* A length, as the caller sees it. *)
+let tail (xs : [u8]) (k : usize) : [u8]
+  requires k <= len xs
+  ensures len result = len xs - k
+= xs.[k ..]
+
+(* What a buffer is where the function returns, and what it was. *)
+let swap (xs : borrowed inout mutable [u8]) (i : usize) (j : usize) : unit
+  requires i < len xs && j < len xs
+  ensures xs.[i] = old (xs.[j]) && xs.[j] = old (xs.[i])
+= let t = xs.[i] in xs.[i] <- xs.[j]; xs.[j] <- t
+
+(* The goal has a name for what each call of `half` is. *)
+let spec half (n : u32) : u32 = n / 2
+
+let halved (n : u32) : u32
+  ensures result = half n && result <= half n
+= n / 2
+
+(* A name for a part of what another name is. *)
+let quartered (n : u32) : u32
+  ensures result = half (half n)
+= n / 2 / 2
+
+(* The same in a claim about numbers of any size. *)
+let spec more (n : int) : int = n + 2
+
+let lemma grows (n : int) : unit
+  ensures more n <= more n + 1
+= ()
+
+let use (x : u32) (ys : borrowed inout mutable [u8; 4]) : u32
+  ensures result <= 50
+= swap ys 0 3;
+  let lo, hi = sorted 3 9 in
+  let t = tail ys 1 in
+  let n = len t in
+  if lo <= hi && n = 3 then halved (capped x 100) else 0

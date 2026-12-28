@@ -8,6 +8,7 @@ module Pia.Crypto.Ed25519.Curve : Curve
 
 import Pia.Crypto.Ed25519.Field.Field as Field
 import Pia.Crypto.Ed25519.Limbs.Limbs as Limbs
+import Pia.Crypto.Ed25519.Law.Law as Law
 import Pia.Crypto.Message.Messages as Message
 import Pia.Crypto.Ed25519.Scalar.Scalar as Scalar
 
@@ -39,13 +40,27 @@ interface Curve = sig
   let spec decoded : (n : int) -> spot
     requires n >= 0
 
+  let lemma x_quotient : (y : int) -> unit
+    requires y >= 0
+    ensures x_squared y = Law.quotient y
+  (** What `decodes` asks of the lower 255 bits. *)
+  let lemma reads : (n : int) -> unit
+    requires n >= 0 && decodes n
+    ensures low255 n >= 0 && low255 n < Field.p
+    ensures x_squared (low255 n) = 0 || Field.fmul (root (x_squared (low255 n))) (root (x_squared (low255 n))) = x_squared (low255 n)
+
   let point = type { x : Limbs.tight; y : Limbs.tight; z : Limbs.tight; t : Limbs.tight }
   let spec at : (p : point) -> spot
-  let add_points : (p : point) -> (q : point) -> point
-    ensures at result = point_add (at p) (at q)
-  (** s times p. *)
-  let scale : (s : Scalar.words) -> (p : point) -> point
-    ensures at result = point_mul (Scalar.worth s) (at p) (none 0)
+  (** The numbers d, 0 and 1. *)
+  let d_limbs : (n : int{0..0}) -> Limbs.tight
+    ensures Limbs.num result = 37095705934669439343138083508754565189542113879843219016388785533085940283555
+  let zero : (n : int{0..0}) -> Limbs.tight
+    ensures Limbs.num result = 0
+  let one : (n : int{0..0}) -> Limbs.tight
+    ensures Limbs.num result = 1
+  let lemma unit_mul : (a : int) -> unit
+    requires 0 <= a && a < Field.p
+    ensures Field.fmul a 1 = a
   let base_point : (n : int{0..0}) -> point
     ensures at result = base 0
   let same_point : (p : point) -> (q : point) -> bool
@@ -91,67 +106,19 @@ let lemma known (x : Limbs.tight) (n : int) : unit
 = Limbs.num_is x
 
 let d_limbs (n : int{0..0}) : Limbs.tight
-  ensures Limbs.num result = 37095705934669439343138083508754565189542113879843219016388785533085940283555
-= let r : Limbs.tight = { l0 = 56195235; l1 = 47411844; l2 = 25868126; l3 = 20251911; l4 = 28682; l5 = 31357478; l6 = 7604119; l7 = 66702899; l8 = 15608687; l9 = 1343707 } in known r 37095705934669439343138083508754565189542113879843219016388785533085940283555; r
+= let r : Limbs.tight = { l0 = 929955233495203; l1 = 466365720129213; l2 = 1662059464998953; l3 = 2033849074728123; l4 = 1442794654840575 } in known r 37095705934669439343138083508754565189542113879843219016388785533085940283555; r
 let one (n : int{0..0}) : Limbs.tight
-  ensures Limbs.num result = 1
-= let r : Limbs.tight = { l0 = 1; l1 = 0; l2 = 0; l3 = 0; l4 = 0; l5 = 0; l6 = 0; l7 = 0; l8 = 0; l9 = 0 } in known r 1; r
+= let r : Limbs.tight = { l0 = 1; l1 = 0; l2 = 0; l3 = 0; l4 = 0 } in known r 1; r
 let zero (n : int{0..0}) : Limbs.tight
-  ensures Limbs.num result = 0
-= let r : Limbs.tight = { l0 = 0; l1 = 0; l2 = 0; l3 = 0; l4 = 0; l5 = 0; l6 = 0; l7 = 0; l8 = 0; l9 = 0 } in known r 0; r
+= let r : Limbs.tight = { l0 = 0; l1 = 0; l2 = 0; l3 = 0; l4 = 0 } in known r 0; r
 let base_point (n : int{0..0}) : point
-= let x : Limbs.tight = { l0 = 52811034; l1 = 25909283; l2 = 41626773; l3 = 25318550; l4 = 6892743; l5 = 58046231; l6 = 38675231; l7 = 22018818; l8 = 47435118; l9 = 547405 } in
-  let y : Limbs.tight = { l0 = 40265304; l1 = 26843545; l2 = 40265318; l3 = 26843545; l4 = 40265318; l5 = 26843545; l6 = 40265318; l7 = 26843545; l8 = 40265318; l9 = 1677721 } in
-  let t : Limbs.tight = { l0 = 28827043; l1 = 60992745; l2 = 19879645; l3 = 33676613; l4 = 18935967; l5 = 19593439; l6 = 44361958; l7 = 31036827; l8 = 51369867; l9 = 1696215 } in
+= let x : Limbs.tight = { l0 = 1738742601995546; l1 = 1146398526822698; l2 = 2070867633025821; l3 = 562264141797630; l4 = 587772402128613 } in
+  let y : Limbs.tight = { l0 = 1801439850948184; l1 = 1351079888211148; l2 = 450359962737049; l3 = 900719925474099; l4 = 1801439850948198 } in
+  let t : Limbs.tight = { l0 = 1841354044333475; l1 = 16398895984059; l2 = 755974180946558; l3 = 900171276175154; l4 = 1821297809914039 } in
   known x 15112221349535400772501151409588531511454012693041857206046113283949847762202; known y 46316835694926478169428394003475163141307993866256225615783033603165251855960; known t 46827403850823179245072216630277197565144205554125654976674165829533817101731;
   { x = x; y = y; z = one 0; t = t }
 
-let add_points (p : point) (q : point) : point
-  with point_add
-= let a = Limbs.times (Limbs.minus p.y p.x) (Limbs.minus q.y q.x) in
-  let b = Limbs.times (Limbs.plus p.y p.x) (Limbs.plus q.y q.x) in
-  let c = Limbs.times (Limbs.widen (Limbs.times (Limbs.plus p.t p.t) (Limbs.widen q.t))) (Limbs.widen (d_limbs 0)) in
-  let e = Limbs.times (Limbs.plus p.z p.z) (Limbs.widen q.z) in
-  let f = Limbs.minus b a in let g = Limbs.minus e c in
-  let h = Limbs.plus e c in let k = Limbs.plus b a in
-  { x = Limbs.times f g; y = Limbs.times h k; z = Limbs.times g h; t = Limbs.times f k }
-
-let lemma mul_none (p : spot) (q : spot) : unit
-  ensures point_mul 0 p q = q
-  with point_mul
-= ()
-
-let lemma mul_next (s : int) (p : spot) (q : spot) : unit
-  requires s > 0
-  ensures (point_mul s p q
-    = point_mul (Scalar.half s) (point_add p p) (if Scalar.odd s then point_add q p else q))
-  with point_mul
-= ()
-
-let scale (s : Scalar.words) (p : point) : point
-= let n : mutable Scalar.words = s in
-  let p' : mutable point = p in
-  let q : mutable point = { x = zero 0; y = one 0; z = one 0; t = zero 0 } in
-  let go : mutable bool = Scalar.is_none s = false in
-  while go
-    invariant go = (Scalar.worth n > 0)
-    invariant point_mul (Scalar.worth n) (at p') (at q) = point_mul (Scalar.worth s) (at p) (none 0)
-    decreases Scalar.worth n
-  do
-    mul_next (Scalar.worth n) (at p') (at q);
-
-    let rest, bit = Scalar.split n in
-    if bit then q <- add_points q p' else ();
-    p' <- add_points p' p';
-    n <- rest;
-    go <- Scalar.is_none rest = false
-  done;
-  mul_none (at p') (at q);
-  q
-
 let lemma unit_mul (a : int) : unit
-  requires 0 <= a && a < Field.p
-  ensures Field.fmul a 1 = a
   with Field.fmul
 = Field.modp_is a 0 a
 
@@ -192,7 +159,7 @@ let squares (x : Limbs.tight) (n : usize) (spec a : int) (spec e : int) : Limbs.
   do
     doubled_next e i;
     Field.pow_add a (doubled e i) (doubled e i);
-    r <- prod r r
+    r <- Limbs.square (Limbs.widen r)
   done;
   r
 
@@ -253,31 +220,14 @@ let tower (x : Limbs.tight) (spec a : int) : (Limbs.tight, Limbs.tight)
   let t250 = join (squares t200 50 a 1606938044258990275541962092341162602522202993782792835301375) t50 a 1809251394333065553493296640760748560207343510400633813116523624223735808000 1125899906842623 in
   (t250, x11)
 
-(* 1/a, as a to p - 2. *)
-let invert (x : Limbs.tight) (spec a : int) : Limbs.tight
+(* a to (p - 5) / 8. *)
+let near_eighth (x : Limbs.tight) (spec a : int) : Limbs.tight
   requires a = Limbs.num x
-  ensures Limbs.num result = Field.fpow a 57896044618658097711785492504343953926634992332820282019728792003956564819947
-= let t250, x11 = tower x a in
-  doubled_five 1809251394333065553493296640760748560207343510400633813116524750123642650623 0;
-  join (squares t250 5 a 1809251394333065553493296640760748560207343510400633813116524750123642650623) x11 a 57896044618658097711785492504343953926634992332820282019728792003956564819936 11
-
-(* a to (p + 3) / 8. *)
-let eighth (x : Limbs.tight) (spec a : int) : Limbs.tight
-  requires a = Limbs.num x
-  ensures Limbs.num result = Field.fpow a 7237005577332262213973186563042994240829374041602535252466099000494570602494
-= let t250, x11 = tower x a in
+  ensures Limbs.num result = Field.fpow a 7237005577332262213973186563042994240829374041602535252466099000494570602493
+= let t250, _ = tower x a in
   Field.pow_one a;
   doubled_next 1809251394333065553493296640760748560207343510400633813116524750123642650623 0; doubled_next 1809251394333065553493296640760748560207343510400633813116524750123642650623 1;
-  join (squares t250 2 a 1809251394333065553493296640760748560207343510400633813116524750123642650623) (join x x a 1 1) a 7237005577332262213973186563042994240829374041602535252466099000494570602492 2
-
-(* a to (p - 1) / 4. *)
-let quarter (x : Limbs.tight) (spec a : int) : Limbs.tight
-  requires a = Limbs.num x
-  ensures Limbs.num result = Field.fpow a 14474011154664524427946373126085988481658748083205070504932198000989141204987
-= let t250, x11 = tower x a in
-  Field.pow_one a;
-  doubled_next 1809251394333065553493296640760748560207343510400633813116524750123642650623 0; doubled_next 1809251394333065553493296640760748560207343510400633813116524750123642650623 1; doubled_next 1809251394333065553493296640760748560207343510400633813116524750123642650623 2;
-  join (squares t250 3 a 1809251394333065553493296640760748560207343510400633813116524750123642650623) (join (join x x a 1 1) x a 2 1) a 14474011154664524427946373126085988481658748083205070504932198000989141204984 3
+  join (squares t250 2 a 1809251394333065553493296640760748560207343510400633813116524750123642650623) x a 7237005577332262213973186563042994240829374041602535252466099000494570602492 1
 
 let spec x_squared (y : int) : int @opaque
   requires y >= 0
@@ -315,113 +265,131 @@ let spec decoded (n : int) : spot
   let x = recover_x (low255 n) (top_bit n) in
   { x = x; y = y; z = 1; t = Field.fmul x y }
 
-let square_x (y : Limbs.tight) : Limbs.tight
-  ensures Limbs.num result = x_squared (Limbs.num y)
-  with x_squared
-= let yy = prod y y in
-  let v = Limbs.times (Limbs.plus (prod (d_limbs 0) yy) (one 0)) (Limbs.widen (one 0)) in
-  unit_mul (Field.fadd (Field.fmul 37095705934669439343138083508754565189542113879843219016388785533085940283555 (Limbs.num yy)) 1);
-  Limbs.times (Limbs.minus yy (one 0)) (Limbs.widen (invert v (Limbs.num v)))
+let lemma x_quotient (y : int) : unit
+  requires y >= 0
+  ensures x_squared y = Law.quotient y
+  with x_squared, Law.quotient, Law.over, Law.under
+= ()
 
-let two (n : int{0..0}) : Limbs.tight
-  ensures Limbs.num result = 2
-= let r : Limbs.tight = { l0 = 2; l1 = 0; l2 = 0; l3 = 0; l4 = 0; l5 = 0; l6 = 0; l7 = 0; l8 = 0; l9 = 0 } in known r 2; r
+let root_of_minus_one (n : int{0..0}) : Limbs.tight
+  ensures Limbs.num result = Field.fpow 2 14474011154664524427946373126085988481658748083205070504932198000989141204987
+= let r : Limbs.tight = { l0 = 1718705420411056; l1 = 234908883556509; l2 = 2233514472574048; l3 = 2117202627021982; l4 = 765476049583133 } in
+  Law.root_of_minus_one 0; known r 19681161376707505956807079304988542015446066515923890162744021073123829784752; r
 
-let find_root (s : Limbs.tight) : Limbs.tight
-  ensures Limbs.num result = root (Limbs.num s)
+let lemma root_first (s : int) (r : int) : unit
+  requires s >= 0 && r = Field.fpow s 7237005577332262213973186563042994240829374041602535252466099000494570602494
+  ensures Field.fmul r r = s ==> root s = r
+  ensures Field.fmul r r <> s ==> root s = Field.fmul r (Field.fpow 2 14474011154664524427946373126085988481658748083205070504932198000989141204987)
   with root
-= let r = eighth s (Limbs.num s) in
-  if same (prod r r) s then r else prod r (quarter (two 0) 2)
+= ()
+
+(* The numbers u and v whose quotient is x squared, and the power of the
+   quotient that is nearly its root, which takes one power. *)
+let upper (y : Limbs.tight) : (u : Limbs.loose, v : Limbs.loose)
+  ensures Limbs.num result.0 = Law.over (Limbs.num y) && Limbs.num result.1 = Law.under (Limbs.num y)
+  with Law.over, Law.under
+= let yy = Limbs.square (Limbs.widen y) in
+  (Limbs.minus yy (one 0), Limbs.plus (prod (d_limbs 0) yy) (one 0))
+
+let near_root (y : Limbs.tight) (u : Limbs.loose) (v : Limbs.loose) : Limbs.tight
+  requires Limbs.num u = Law.over (Limbs.num y) && Limbs.num v = Law.under (Limbs.num y)
+  ensures Limbs.num result = Field.fpow (x_squared (Limbs.num y)) 7237005577332262213973186563042994240829374041602535252466099000494570602494
+  with Law.cube, Law.seventh
+= let v3 = Limbs.times (Limbs.widen (Limbs.square v)) v in
+  let v7 = Limbs.times (Limbs.widen (Limbs.square (Limbs.widen v3))) v in
+  let w = Limbs.times u (Limbs.widen v7) in
+  x_quotient (Limbs.num y); Law.one_power (Limbs.num y);
+  prod (Limbs.times u (Limbs.widen v3)) (near_eighth w (Limbs.num w))
+
+(* Whether r is a root of the quotient. *)
+let is_root (y : Limbs.tight) (u : Limbs.tight) (v : Limbs.loose) (r : Limbs.tight) : bool
+  requires Limbs.num u = Law.over (Limbs.num y) && Limbs.num v = Law.under (Limbs.num y)
+  ensures result = (Field.fmul (Limbs.num r) (Limbs.num r) = x_squared (Limbs.num y))
+= x_quotient (Limbs.num y); Law.no_quotient (Limbs.num y) (Limbs.num r);
+  same (Limbs.times v (Limbs.widen (Limbs.square (Limbs.widen r)))) u
+
+let find_root (y : Limbs.tight) (u : Limbs.loose) (u' : Limbs.tight) (v : Limbs.loose) : (Limbs.tight, bool)
+  requires Limbs.num u = Law.over (Limbs.num y) && Limbs.num v = Law.under (Limbs.num y) && Limbs.num u' = Limbs.num u
+  ensures Limbs.num result.0 = root (x_squared (Limbs.num y))
+  ensures result.1 = (Field.fmul (root (x_squared (Limbs.num y))) (root (x_squared (Limbs.num y))) = x_squared (Limbs.num y))
+= let r = near_root y u v in
+  root_first (x_squared (Limbs.num y)) (Limbs.num r);
+  if is_root y u' v r then (r, true)
+  else (
+    let q = prod r (root_of_minus_one 0) in
+    (q, is_root y u' v q))
 
 let is_odd (x : Limbs.tight) : bool
   ensures result = Scalar.odd (Limbs.num x)
 = let z = Limbs.freeze x in
   let b : int{0..1} = z.l0 % 2 in
-  let h : int{0..33554496} = z.l0 / 2 in
+  let h : int{0..1125899906846719} = z.l0 / 2 in
   Limbs.low_limb z;
-  Scalar.halves (int h + 33554432 * Limbs.above z) (int b);
+  Scalar.halves (int h + 1125899906842624 * Limbs.above z) (int b);
   b = 1
 
 (* Words to limbs, less the top bit. *)
-let cut22_21 (x : int{0..4194303}) : (lo : int{0..2097151}, hi : int{0..1})
-  ensures int x = int lo + 2097152 * int hi
-= (x % 2097152, x / 2097152)
-let cut30_26 (x : int{0..1073741823}) : (lo : int{0..67108863}, hi : int{0..15})
-  ensures int x = int lo + 67108864 * int hi
-= (x % 67108864, x / 67108864)
-let cut32_2 (x : int{0..4294967295}) : (lo : int{0..3}, hi : int{0..1073741823})
-  ensures int x = int lo + 4 * int hi
-= (x % 4, x / 4)
-let cut32_8 (x : int{0..4294967295}) : (lo : int{0..255}, hi : int{0..16777215})
-  ensures int x = int lo + 256 * int hi
-= (x % 256, x / 256)
-let cut32_10 (x : int{0..4294967295}) : (lo : int{0..1023}, hi : int{0..4194303})
-  ensures int x = int lo + 1024 * int hi
-= (x % 1024, x / 1024)
-let cut32_14 (x : int{0..4294967295}) : (lo : int{0..16383}, hi : int{0..262143})
-  ensures int x = int lo + 16384 * int hi
-= (x % 16384, x / 16384)
-let cut32_16 (x : int{0..4294967295}) : (lo : int{0..65535}, hi : int{0..65535})
-  ensures int x = int lo + 65536 * int hi
-= (x % 65536, x / 65536)
-let cut32_20 (x : int{0..4294967295}) : (lo : int{0..1048575}, hi : int{0..4095})
-  ensures int x = int lo + 1048576 * int hi
-= (x % 1048576, x / 1048576)
-let cut32_22 (x : int{0..4294967295}) : (lo : int{0..4194303}, hi : int{0..1023})
-  ensures int x = int lo + 4194304 * int hi
-= (x % 4194304, x / 4194304)
-let cut32_26 (x : int{0..4294967295}) : (lo : int{0..67108863}, hi : int{0..63})
-  ensures int x = int lo + 67108864 * int hi
-= (x % 67108864, x / 67108864)
-let glue4_26 (lo : int{0..15}) (hi : int{0..4194303}) : int{0..67108863}
-  ensures int result = int lo + 16 * int hi
-= let h : u32 = hi in lo + 16 * h
-let glue6_26 (lo : int{0..63}) (hi : int{0..1048575}) : int{0..67108863}
-  ensures int result = int lo + 64 * int hi
-= let h : u32 = hi in lo + 64 * h
-let glue10_26 (lo : int{0..1023}) (hi : int{0..65535}) : int{0..67108863}
-  ensures int result = int lo + 1024 * int hi
-= let h : u32 = hi in lo + 1024 * h
-let glue12_26 (lo : int{0..4095}) (hi : int{0..16383}) : int{0..67108863}
-  ensures int result = int lo + 4096 * int hi
-= let h : u32 = hi in lo + 4096 * h
-let glue16_26 (lo : int{0..65535}) (hi : int{0..1023}) : int{0..67108863}
-  ensures int result = int lo + 65536 * int hi
-= let h : u32 = hi in lo + 65536 * h
-let glue18_26 (lo : int{0..262143}) (hi : int{0..255}) : int{0..67108863}
-  ensures int result = int lo + 262144 * int hi
-= let h : u32 = hi in lo + 262144 * h
-let glue24_26 (lo : int{0..16777215}) (hi : int{0..3}) : int{0..67108863}
-  ensures int result = int lo + 16777216 * int hi
-= let h : u32 = hi in lo + 16777216 * h
+let cut32_19 (x : int{0..4294967295}) : (lo : int{0..524287}, hi : int{0..8191})
+  ensures int x = int lo + 524288 * int hi
+= (x % 524288, x / 524288)
+let cut32_6 (x : int{0..4294967295}) : (lo : int{0..63}, hi : int{0..67108863})
+  ensures int x = int lo + 64 * int hi
+= (x % 64, x / 64)
+let cut32_25 (x : int{0..4294967295}) : (lo : int{0..33554431}, hi : int{0..127})
+  ensures int x = int lo + 33554432 * int hi
+= (x % 33554432, x / 33554432)
+let cut32_12 (x : int{0..4294967295}) : (lo : int{0..4095}, hi : int{0..1048575})
+  ensures int x = int lo + 4096 * int hi
+= (x % 4096, x / 4096)
+let cut32_31 (x : int{0..4294967295}) : (lo : int{0..2147483647}, hi : int{0..1})
+  ensures int x = int lo + 2147483648 * int hi
+= (x % 2147483648, x / 2147483648)
+let glue32_19 (lo : int{0..4294967295}) (hi : int{0..524287}) : int{0..2251799813685247}
+  ensures int result = int lo + 4294967296 * int hi
+= let h : u64 = hi in lo + 4294967296 * h
+let glue13_32 (lo : int{0..8191}) (hi : int{0..4294967295}) : int{0..35184372088831}
+  ensures int result = int lo + 8192 * int hi
+= let h : u64 = hi in lo + 8192 * h
+let glue45_6 (lo : int{0..35184372088831}) (hi : int{0..63}) : int{0..2251799813685247}
+  ensures int result = int lo + 35184372088832 * int hi
+= let h : u64 = hi in lo + 35184372088832 * h
+let glue26_25 (lo : int{0..67108863}) (hi : int{0..33554431}) : int{0..2251799813685247}
+  ensures int result = int lo + 67108864 * int hi
+= let h : u64 = hi in lo + 67108864 * h
+let glue7_32 (lo : int{0..127}) (hi : int{0..4294967295}) : int{0..549755813887}
+  ensures int result = int lo + 128 * int hi
+= let h : u64 = hi in lo + 128 * h
+let glue39_12 (lo : int{0..549755813887}) (hi : int{0..4095}) : int{0..2251799813685247}
+  ensures int result = int lo + 549755813888 * int hi
+= let h : u64 = hi in lo + 549755813888 * h
+let glue20_31 (lo : int{0..1048575}) (hi : int{0..2147483647}) : int{0..2251799813685247}
+  ensures int result = int lo + 1048576 * int hi
+= let h : u64 = hi in lo + 1048576 * h
 
 let unpack (w : Scalar.words) : (y : Limbs.tight, sign : bool)
   ensures Limbs.total y = low255 (Scalar.worth w) && sign = top_bit (Scalar.worth w)
   ensures Scalar.worth w < 115792089237316195423570985008687907853269984665640564039457584007913129639936 && Limbs.total y < 57896044618658097711785492504343953926634992332820282019728792003956564819968
-= 
-  let p00, q00 = cut32_26 w.w0 in
-  let p10, q10 = cut32_20 w.w1 in
-  let p20, q20 = cut32_14 w.w2 in
-  let p30, q30 = cut32_8 w.w3 in
-  let p40, q40 = cut32_2 w.w4 in
-  let p41, q41 = cut30_26 q40 in
-  let p50, q50 = cut32_22 w.w5 in
-  let p60, q60 = cut32_16 w.w6 in
-  let p70, q70 = cut32_10 w.w7 in
-  let p71, q71 = cut22_21 q70 in
-  let r : Limbs.tight = { l0 = p00; l1 = glue6_26 q00 p10; l2 = glue12_26 q10 p20; l3 = glue18_26 q20 p30; l4 = glue24_26 q30 p40; l5 = p41; l6 = glue4_26 q41 p50; l7 = glue10_26 q50 p60; l8 = glue16_26 q60 p70; l9 = p71 } in
-  (r, q71 = 1)
+= let a1, b1 = cut32_19 w.w1 in
+  let a3, b3 = cut32_6 w.w3 in
+  let a4, b4 = cut32_25 w.w4 in
+  let a6, b6 = cut32_12 w.w6 in
+  let a7, b7 = cut32_31 w.w7 in
+  let r : Limbs.tight = { l0 = glue32_19 w.w0 a1; l1 = glue45_6 (glue13_32 b1 w.w2) a3; l2 = glue26_25 b3 a4; l3 = glue39_12 (glue7_32 b4 w.w5) a6; l4 = glue20_31 b6 a7 } in
+  (r, b7 = 1)
 
 let choose (y : Limbs.tight) (sign : bool) : (ok : bool, x : Limbs.tight)
   requires Limbs.total y < Field.p
   ensures result.0 = has_x (Limbs.total y) sign
   ensures result.0 ==> Limbs.num result.1 = recover_x (Limbs.total y) sign
 = known y (Limbs.total y);
-  let s = square_x y in
-  if Limbs.is_zero s then (sign = false, zero 0)
+  let u, v = upper y in
+  let u' = Limbs.times u (Limbs.widen (one 0)) in
+  unit_mul (Limbs.num u);
+  x_quotient (Limbs.num y); Law.no_quotient (Limbs.num y) 0;
+  if Limbs.is_zero u' then (sign = false, zero 0)
   else (
-    let r = find_root s in
-    if same (prod r r) s then (
+    let r, ok = find_root y u u' v in
+    if ok then (
       if is_odd r = sign then (true, r)
       else (
         unit_mul (Field.fsub 0 (Limbs.num r));
@@ -437,3 +405,6 @@ let decode (w : Scalar.words) : (bool, point)
     let ok, x = choose y sign in
     (ok, { x = x; y = y; z = one 0; t = prod x y }))
   else (false, nowhere)
+
+let lemma reads (n : int) : unit
+= ()

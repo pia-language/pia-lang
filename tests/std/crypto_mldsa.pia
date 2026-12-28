@@ -16,13 +16,13 @@
 
 (*
 // RING-NOT: failed
-// RING: 259 proved, 0 failed, 0 skipped
+// RING: 731 proved, 0 failed, 0 skipped
 // SAMPLE-NOT: failed
-// SAMPLE: 465 proved, 0 failed, 0 skipped
+// SAMPLE: 462 proved, 0 failed, 0 skipped
 // DECODE-NOT: failed
 // DECODE: 207 proved, 0 failed, 0 skipped
 // VERIFY-NOT: failed
-// VERIFY: 509 proved, 0 failed, 0 skipped
+// VERIFY: 539 proved, 0 failed, 0 skipped
 *)
 
 (*

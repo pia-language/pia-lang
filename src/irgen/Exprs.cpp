@@ -139,6 +139,8 @@ R Gen::genExprOf(const Node &n, Type expected) {
     auto op = create<ConstArrayOp>(loc(n), arr, *values, mlir::StringAttr());
     return TV{op.getResult(), arr};
   }
+  case NodeKind::StringLit:
+    return genString(n, expected);
   case NodeKind::ArrayFor:
     return genArrayFor(n, expected);
   case NodeKind::RecordLit:
@@ -347,6 +349,9 @@ R Gen::genName(const Node &n, Type expected) {
                                    b_.getStringAttr(n.text));
     return TV{op.getResult(), c->second.type};
   }
+  if (auto t = texts_.find(n.text); t != texts_.end())
+    return textValue(n, t->second.text, t->second.plain,
+                     b_.getStringAttr(n.text));
   if (auto e = embeds_.find(n.text); e != embeds_.end()) {
     auto op = create<EmbedOp>(loc(n), e->second.type,
                               b_.getStringAttr(e->second.symbol),
@@ -557,9 +562,10 @@ Type Gen::exactBeside(const Node &lit, Type t, bool arith) {
 // (ADR 0064, section 4). Empty for an operator no derive defines.
 std::string Gen::recordOpName(const std::string &op, llvm::StringRef type) {
   static const std::map<std::string, std::string> names = {
-      {"=", "eq"},  {"<>", "eq"}, {"<", "lt"},  {"<=", "le"},
-      {">", "gt"},  {">=", "ge"}, {"+", "add"}, {"-", "sub"},
-      {"*", "mul"}, {"/", "div"}, {"%", "rem"}};
+      {"=", "eq"},  {"<>", "eq"},  {"<", "lt"},   {"<=", "le"},
+      {">", "gt"},  {">=", "ge"},  {"+", "add"},  {"-", "sub"},
+      {"*", "mul"}, {"/", "div"},  {"%", "rem"},  {"&", "band"},
+      {"|", "bor"}, {"^", "bxor"}, {"<<", "shl"}, {">>", "shr"}};
   auto it = names.find(op);
   if (it == names.end())
     return "";
@@ -571,7 +577,18 @@ const sema::FuncSig *Gen::recordOpSig(const std::string &op, RecordType rt) {
   if (name.empty())
     return nullptr;
   auto it = sigs_.find(name);
-  return it == sigs_.end() ? nullptr : &it->second;
+  if (it != sigs_.end())
+    return &it->second;
+  // A function of the type's module, by the type's short name: `^` on
+  // `Pia.Leak.secret<u32>` is the `Pia.Leak.bxor_secret` that takes this
+  // instance.
+  std::string from = moduleOf(rt);
+  name = recordOpName(op, shortName(rt.getName()));
+  for (const sema::FuncSig *f :
+       overloadSet(from.empty() ? name : cat(from, ".", name)))
+    if (!f->isGeneric() && writtenParams(*f) == 2 && f->params[0].type == rt)
+      return f;
+  return nullptr;
 }
 
 // Brings two integers to their joined type.
@@ -619,6 +636,17 @@ std::optional<std::pair<TV, TV>> Gen::unify(TV a, TV c, const Node &n,
 // node it is reported at.
 R Gen::genBinary(const Node &n, const std::string &op, const Node &lhsNode,
                  const Node &rhsNode, Type expected) {
+  if (op == "++") {
+    const std::string joins = "'++' joins two string literals";
+    std::optional<std::string> a = needLiteral(lhsNode, joins);
+    std::optional<std::string> b =
+        a ? needLiteral(rhsNode, joins) : std::nullopt;
+    return b ? textValue(n, *a + *b) : std::nullopt;
+  }
+  if (op == "=" || op == "<>")
+    if (std::optional<std::string> a = literalText(lhsNode))
+      if (std::optional<std::string> b = literalText(rhsNode))
+        return TV{boolConst(loc(n), (*a == *b) == (op == "=")), boolType()};
   if (isLogic(op))
     return genLogic(n, op, lhsNode, rhsNode);
   if (isComparison(op)) {

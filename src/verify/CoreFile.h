@@ -153,8 +153,11 @@ struct Function {
   // `typed` for what a parameter's type says, `cells` for what it says of
   // each element of a buffer, over a constant `any ` that any index may be
   // put for, or `new` for a constant that the call makes. A meaning has none
-  // of the last three. For axioms, `axiom` is the one that a clause states,
-  // and no term reads a constant but a function of a specification.
+  // of the last three. A contract's values, all counted as parameters, are the
+  // function's parameters, its results, and its parameters again as a call
+  // leaves them, with a buffer's contents for its term. For axioms, `axiom` is
+  // the one that a clause states, and no term reads a constant but a function
+  // of a specification.
   std::uint32_t contract = 0;
 };
 

@@ -87,6 +87,7 @@ pia_library(
     deps = [
         "//lib/Pia:task",
         "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:cache",
         "//lib/Pia/Mem:pool",
         ":queue",

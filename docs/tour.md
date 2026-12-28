@@ -56,7 +56,16 @@ let main (args : [[u8]]) (env : [[u8]]) : u8 = if len env = 0 then 1 else 0
 
 A program sees its environment only this way, so a function that depends on it says so in its parameters. [`Pia.Sys.Process`](library.md) starts another program with the arguments and the environment it is given: `start program args env` hands this one's on ([tests/std/Inputs/process_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/Inputs/process_run.pia)).
 
-The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
+A program that says hello imports `print` ([text to the screen](library.md#text-to-the-screen)):
+
+<!-- untested: needs Pia.Io.Console's interface artifact; docs/library.md proves it and tests/std/console_run_test.sh runs it -->
+```ocaml
+import Pia.Io.Console.Console { print }
+
+let main () = print "Hello, world!\n"
+```
+
+The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. It may also be a `result` of one of these: `Ok` gives the exit status, and an `Err` ends the program with 1 after a line on standard error that names it, `pia: main failed: NoSpace`. So `main` can use `?`, and when its type is not written, the first `?` settles the error it returns ([tests/irgen/main_result.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_result.pia)). `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
 
 ### No shadowing
 
@@ -498,6 +507,92 @@ let clear_head (xs : out mutable [u8]) (n : usize) : unit
 
 Constant data cannot be passed to an `out` or `inout` parameter. For now the elements must be integer literals.
 
+### String literals
+
+A string literal is an array of bytes. On its own it is a slice, `[u8]`, of read-only data that lasts as long as the program. Where an array is expected it is one, and its length must be the array's. The verifier knows the length and every byte, so an index past the end of a literal does not prove:
+
+<!-- example: greeting.pia -->
+```ocaml
+let greeting = "Hello, world!\n"
+
+let size () : usize
+  ensures result = 14
+= len greeting
+
+let magic : [u8; 4] = "\x7FELF"
+
+let is_elf (file : [u8]) : bool
+  requires len file >= 4
+  ensures result ==> file.[1] = 69
+=
+  file.[0] = magic.[0] && file.[1] = magic.[1]
+    && file.[2] = magic.[2] && file.[3] = magic.[3]
+```
+
+The characters are stored as UTF-8, so `len "é"` is 2, and no zero byte is added at the end: write `"name\0"` for a C function that wants one. The escapes are `\n`, `\t`, `\r`, `\0`, `\"`, `\\` and `\x41`, a byte in two hex digits. Any other is an error ([tests/irgen/string_literal_errors.pia](../tests/irgen/string_literal_errors.pia)). A `mutable [u8; n]` that starts as a literal is a copy, so writing it leaves the literal as it was ([tests/verify/string_literals.pia](../tests/verify/string_literals.pia)).
+
+A `match` on bytes takes string literals as patterns. It means the comparisons it stands for, the length and then each byte, so an arm knows both of what it matched, and `s.[2]` needs no check there. The last arm takes the rest ([tests/verify/string_patterns.pia](../tests/verify/string_patterns.pia)):
+
+```ocaml
+let command (s : [u8]) : u8 =
+  match s with
+  | "build" -> 1
+  | "run" -> s.[2] - 108
+  | _ -> 64
+```
+
+Two slices are not compared with `=`: use `equal` from [`Pia.Core.Algo.Search`](../lib/Pia/Core/Algo/Search.pia).
+
+#### Raw string literals
+
+Text full of quotes and backslashes, such as a regular expression, is easier to read as a raw string literal. As in C++, it starts with `R"(` and ends with `)"`, and every character between them is itself: a backslash is only a backslash, and line ends and blanks stay. When the text holds `)"`, put a word of your choice on both ends:
+
+<!-- example: raw.pia -->
+```ocaml
+let number = R"(\d+\.\d+)"
+
+let same () : bool
+  ensures result
+= number = "\\d+\\.\\d+"
+
+let call = R"re("\((\w+)\)")re"
+
+let page = R"html(<p>
+  Level: "fine"
+</p>
+)html"
+```
+
+The word has at most 16 characters, none of them a blank, a quote, a parenthesis or a backslash. A line end in the text is one `\n`, also in a file that ends its lines with `\r\n`. A raw literal is a string literal in every other way ([tests/verify/raw_strings.pia](../tests/verify/raw_strings.pia)).
+
+#### Literals as a type
+
+The type of a string literal is `literal`: text that the compiler knows in full. It is a `[u8]` wherever one is expected, but a `[u8]` is never a `literal`. So a function can say that it takes only text written in the program:
+
+<!-- example: complain.pia -->
+```ocaml
+(* A program's own would call `print_error`. *)
+let write (text : [u8]) : usize
+  ensures result = len text
+= len text
+
+let complain (what : literal) : usize
+  ensures result = len what + 8
+= write ("error: " ++ what ++ "\n")
+
+let no_tank () : usize
+  ensures result = 20
+= complain "no such tank"
+
+let title (name : literal) : literal = "# " ++ name
+
+let name_of (title : literal) : [u8] = title.[2 ..]
+```
+
+`++` joins two literals while compiling, so `no_tank` passes one constant, `"error: no such tank\n"`. What is made of literals alone may be returned as a `literal`, as in `title`. Such a function has no contract. A cut `s.[lo .. hi]` whose bounds are known while compiling is a literal too, and `=` compares the bytes of two literals. Anything that depends on the running program is a `[u8]`: a cut at an index known only then, a choice with `if`, or a `let` that says `[u8]`. Passing one where a `literal` belongs is an error ([tests/irgen/literal_type_errors.pia](../tests/irgen/literal_type_errors.pia)).
+
+A function that takes a `literal` is made and proved for each one that it is given, as a generic is for each type ([tests/verify/literal_type.pia](../tests/verify/literal_type.pia)), also when another module exports it ([tests/modules/literals.pia](../tests/modules/literals.pia)). The program holds only the text that it reads when it runs, with no symbol. So do not look for a literal in a binary by name, and do not hide a secret in one.
+
 In a specification, `[e for i < n]` builds an array from its elements: element `i` is `e`, for each `i` below `n`, which must be the array's length, as its type from the context says ([ADR 0088](adr/0088-theories-cross-module-boundaries.md), section 5). A spec function can return one, and the prover sees each element:
 
 ```ocaml
@@ -789,7 +884,7 @@ let progress (c : moved copying) : u64 = c.bytes
 
 `progress` owns `c`, so it closes both files after it has read `bytes`.
 
-A record can carry an invariant over its fields, written `where` after its closing brace. Every value of the type keeps it: a function may assume it of each parameter, and must prove it of its result and of each `out` or `inout` parameter it hands back, so no function restates it and none can break it. Here `width` cannot underflow, and `widen` keeps `lo <= hi`:
+A record can carry an invariant over its fields, written `where` after its closing brace. Every value of the type keeps it: a function may assume it of each parameter, and must prove it of its result and of each `out` or `inout` parameter it hands back, so no function restates it and none can break it. A value stored in a buffer or in a recursive value must keep it too, so what is read back from there does. Here `width` cannot underflow, and `widen` keeps `lo <= hi`:
 
 ```ocaml
 let span = type { lo : u32; hi : u32 } where lo <= hi
@@ -814,6 +909,39 @@ let mint (n : u32) : token
 ```
 
 Here only this module and `Friend` can write `{ id = ...; n = ... }` at type `token`; another importer gets one from `mint` ([tests/modules/sealed.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/sealed.pia)).
+
+A record marked `@secret` is read only by the module that defines it. Code anywhere else may make one, copy it and pass it on, but not read its fields, so it cannot branch on what they hold, index by it or divide by it, and so cannot take a time that tells it. Contracts read the fields as they do any other's, so what a function computes from a secret is proved as usual. `Pia.Leak` has the one most programs want, `secret t` over `bool` and the unsigned integers ([ADR 0104](adr/0104-hardware-attacks-are-theories.md), [hardware attacks](hardware-attacks.md#secrets-and-constant-time)). Its operators take secrets and give secrets, a comparison gives a `secret bool`, `select` chooses without a branch, and `reveal` makes a value public:
+
+<!-- untested: needs Pia.Leak's interface artifact; tests/std/leak.pia proves these functions -->
+```ocaml
+import Pia.Leak.Leak { secret, hide_all, reveal, same_bytes, select, less }
+
+\ Reads all of both tags whatever they hold, so its time says nothing of where they differ.
+let tag_ok (tag : [u8]) (want : [secret u8]) : bool
+  requires len tag = 16 && len want = 16
+  ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
+= reveal (same_bytes (hide_all tag) want)
+
+let largest (a : secret u32) (b : secret u32) : secret u32
+  ensures result.raw = (if a.raw < b.raw then b.raw else a.raw)
+= select (less a b) b a
+```
+
+The usual loop that stops at the first byte that differs is an error, since `tag.[i] = want.[i]` has no public answer ([tests/std/leak_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/leak_errors.pia)). A type names the functions that make it public, as `@secret(reveal, reveal_all)`, and `--trust-report` lists every call of one, because no proof can say that a program may tell a value. A module can have a secret type of its own ([tests/modules/secret.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/secret.pia)):
+
+```ocaml
+let key = type { raw : u32 } @secret(open_key)
+
+let bxor_key (a : key) (b : key) : key
+  ensures result.raw = a.raw ^ b.raw
+= { raw = a.raw ^ b.raw }
+
+let open_key (k : key) : u32
+  ensures result = k.raw
+= k.raw
+```
+
+An importer writes `a ^ b` for `bxor_key a b`: an operator on a record calls the function of the type's module that is named for the operator and the type. These are rules about the Pia program. That the compiled code has no branch on a secret either, which an optimiser could put back, is not checked yet.
 
 Arrays and slices can hold records. The compiler stores them as one buffer per field, so a loop over one field reads contiguous memory and vectorises:
 

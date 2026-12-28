@@ -1,0 +1,52 @@
+(* Runs each of several functions of one name as a task (#2215). *)
+import Pia.Task.Tasks { run, pause, spawn, join }
+import Pia.Task.Scope.Scopes { scope, make, start, close }
+import Two_overloads.Both { turn }
+
+let go (n : u32) : u32 @suspends
+  ensures result = n
+= wait pause; n
+
+let go (b : bool) : u32 @suspends
+  ensures result = (if b then 1 else 0)
+= wait pause; if b then 1 else 0
+
+let go (xs : [u32]) (i : u32) : u32 @suspends
+  requires i < len xs
+  ensures result = xs.[i]
+= wait pause; wait (go xs.[i])
+
+let beside (xs : [u32]) : u32 @suspends
+  requires len xs = 4 && xs.[2] <= 100
+  ensures result <= 101
+= match spawn (go xs 2) with
+  | Err f -> run f
+  | Ok h ->
+    let one = wait (go true) in
+    let v = wait (join h) in
+    v + one
+
+let many (n : u32) : u32 @suspends
+= match make () with
+  | Err _ -> 0
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    for i in 0 .. n do
+      match start s (turn i) with
+      | Ok -> ()
+      | Err f -> run f
+    done;
+    (match start s (turn true) with
+     | Ok -> ()
+     | Err f -> run f);
+    wait (close s);
+    1
+
+let main () : i32
+= let xs : mutable [u32; 4] = zeros in
+  xs.[2] <- 7;
+  let a = run (go 7) in
+  let b = run (go true) in
+  let c = run (beside xs) in
+  let d = run (many 3) in
+  if a = 7 && b = 1 && c = 8 && d = 1 then 0 else 1

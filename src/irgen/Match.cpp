@@ -90,8 +90,12 @@ R Gen::genCtor(const Node &n, const sema::Ctor &c, std::optional<TV> payload) {
   // A recursive variant (ADR 0047) is built by its constructor's name.
   if (auto rec = mlir::dyn_cast<RecType>(c.variant)) {
     llvm::SmallVector<Value> operands;
-    if (payload && c.payload)
+    if (payload && c.payload) {
+      if (!keepsType(l, payload->value, c.payload,
+                     cat("the payload of '", c.name, "'"), Keep::payload))
+        return std::nullopt;
       operands.push_back(payload->value);
+    }
     return TV{create<RecMakeOp>(l, rec, b_.getStringAttr(c.name), operands)
                   .getResult(),
               rec};
@@ -262,12 +266,23 @@ Value Gen::defaultValue(Location l, Type t) {
     if (!defaulting_.insert(t).second)
       return Value();
     Value out;
-    for (const sema::Ctor *c : types_.ctorsOf(rec)) {
+    // One with no `where` to meet, if there is one.
+    std::vector<const sema::Ctor *> ctors = types_.ctorsOf(rec);
+    std::stable_partition(ctors.begin(), ctors.end(), [&](const sema::Ctor *c) {
+      return !c->payload || !holdsRefined(c->payload);
+    });
+    for (const sema::Ctor *c : ctors) {
       llvm::SmallVector<Value> payload;
       if (c->payload) {
-        Value d = defaultValue(l, c->payload);
+        llvm::SmallVector<int64_t> leaves = startingLeaves(l, c->payload);
+        llvm::ArrayRef<int64_t> rest = leaves;
+        Value d = holdsRefined(c->payload) ? fromLeaves(l, c->payload, rest)
+                                           : defaultValue(l, c->payload);
         if (!d)
           continue;
+        if (!keepsType(l, d, c->payload, cat("the payload of '", c->name, "'"),
+                       Keep::madePayload))
+          break;
         payload.push_back(d);
       }
       out = create<RecMakeOp>(l, rec, b_.getStringAttr(c->name), payload)
@@ -310,10 +325,12 @@ R Gen::genMatch(const Node &n, Type expected) {
   if (auto rt = mlir::dyn_cast<RecordType>(s->type);
       rt && !types_.isVariant(rt))
     return genRecordMatch(n, *s, rt, expected);
+  if (isText(s->type))
+    return genTextMatch(n, *s, expected);
   if (!types_.isVariant(s->type))
     return fail(*n.kids[0], cat("'match' on ", typeName(s->type),
                                 " is not supported yet; it works on "
-                                "variants"));
+                                "variants, records and strings of bytes"));
   std::vector<const sema::Ctor *> ctors = types_.ctorsOf(s->type);
   std::string hidden = cat("#match", matchCounter_++);
   // Matching a value this function only borrows binds its payload as a
@@ -865,12 +882,18 @@ R Gen::genRecordMatch(const Node &n, const TV &s, RecordType rt,
   for (size_t k = shapes.size() - 1; k-- > 0;) {
     syntax::NodePtr test;
     for (auto &[field, lit] : shapes[k].tests) {
-      auto eq = syntax::makeNode(NodeKind::Apply, lit->loc);
-      auto fn = syntax::makeNode(NodeKind::Name, lit->loc, "eq");
-      fn->flags = "prelude";
-      eq->add(std::move(fn));
-      eq->add(fieldPath(field, lit->loc));
-      eq->add(literalOf(*lit));
+      syntax::NodePtr eq;
+      if (lit->text[0] == '"') {
+        const auto &read = field;
+        eq = textTest([&] { return fieldPath(read, lit->loc); }, *lit);
+      } else {
+        eq = syntax::makeNode(NodeKind::Apply, lit->loc);
+        auto fn = syntax::makeNode(NodeKind::Name, lit->loc, "eq");
+        fn->flags = "prelude";
+        eq->add(std::move(fn));
+        eq->add(fieldPath(field, lit->loc));
+        eq->add(literalOf(*lit));
+      }
       if (!test) {
         test = std::move(eq);
         continue;
@@ -919,6 +942,130 @@ std::string Gen::noField(RecordType rt, const std::string &name) {
   return cat(typeName(rt), " has no field '", name, "'");
 }
 
+// Whether `t` is a slice or an array of bytes, which a string literal may be
+// a pattern of.
+bool Gen::isText(Type t) {
+  if (auto s = mlir::dyn_cast<SliceType>(t))
+    return isByte(s.getElementType());
+  auto a = mlir::dyn_cast<ArrayType>(t);
+  return a && isByte(a.getElementType());
+}
+
+// `value = "ab"`, as the comparisons it means: `len value = 2 && value.[0] =
+// 97 && value.[1] = 98`.
+syntax::NodePtr Gen::textTest(const std::function<syntax::NodePtr()> &value,
+                              const Node &lit) {
+  auto number = [&](size_t v) {
+    return syntax::makeNode(NodeKind::IntLit, lit.loc, std::to_string(v));
+  };
+  auto binary = [&](const char *op, syntax::NodePtr a, syntax::NodePtr b) {
+    auto e = syntax::makeNode(NodeKind::Binary, lit.loc, op);
+    e->add(std::move(a));
+    e->add(std::move(b));
+    return e;
+  };
+  std::string bytes = syntax::stringValue(lit.text);
+  auto len = syntax::makeNode(NodeKind::Apply, lit.loc);
+  len->add(syntax::makeNode(NodeKind::Name, lit.loc, "len"));
+  len->add(value());
+  syntax::NodePtr test = binary("=", std::move(len), number(bytes.size()));
+  for (size_t i = 0; i < bytes.size(); ++i) {
+    auto at = syntax::makeNode(NodeKind::Index, lit.loc);
+    at->add(value());
+    at->add(number(i));
+    test = binary("&&", std::move(test),
+                  binary("=", std::move(at),
+                         number(static_cast<unsigned char>(bytes[i]))));
+  }
+  return test;
+}
+
+// `match s with | "build" -> a | _ -> b` on bytes (ADR 0145): an `if` for
+// each literal in turn, ended by the arm that takes the rest, which it needs.
+R Gen::genTextMatch(const Node &n, const TV &s, Type expected) {
+  std::string hidden = cat("#match", matchCounter_++);
+  auto value = [&](const Node &at) {
+    return syntax::makeNode(NodeKind::Name, at.loc, hidden);
+  };
+  auto array = mlir::dyn_cast<ArrayType>(s.type);
+  // The body of `arm`, with `name`, if it has one, bound to the value.
+  auto body = [&](const Node &arm, const std::string &name, const Node &at) {
+    syntax::NodePtr b = syntax::clone(*arm.kids[1]);
+    if (name.empty() || name == "_")
+      return b;
+    auto let = syntax::makeNode(NodeKind::LetIn, at.loc, name);
+    madeLets_.insert(let.get());
+    let->add(syntax::makeNode(NodeKind::Params, at.loc));
+    let->add(syntax::makeNode(NodeKind::None, at.loc));
+    let->add(syntax::makeNode(NodeKind::Contracts, at.loc));
+    let->add(value(at));
+    let->add(std::move(b));
+    return let;
+  };
+  std::set<std::string> seen;
+  std::vector<std::pair<syntax::NodePtr, syntax::NodePtr>> tests;
+  std::vector<const Node *> arms;
+  syntax::NodePtr chain;
+  for (size_t k = 1; k < n.kids.size(); ++k) {
+    const Node &arm = *n.kids[k];
+    const Node &pat = corePattern(*arm.kids[0]);
+    if (arm.kids.size() > 2 && !arm.kids[2]->kids.empty())
+      return fail(*arm.kids[2], "arm contracts on a 'match' of a string are "
+                                "not supported yet");
+    if (chain)
+      return fail(pat, "this arm is never reached: an earlier arm matches "
+                       "everything");
+    std::string as =
+        arm.kids[0]->kind == NodeKind::PAs ? arm.kids[0]->text : "";
+    if (pat.kind == NodeKind::PVar && !types_.isCtorName(pat.text)) {
+      chain = body(arm, as.empty() ? pat.text : as, *arm.kids[0]);
+      continue;
+    }
+    if (pat.kind != NodeKind::PLit || pat.text.empty() || pat.text[0] != '"')
+      return fail(pat, cat("a pattern on ", typeName(s.type),
+                           " is a string literal, a name or '_'"));
+    std::string bytes = syntax::stringValue(pat.text);
+    if (array && array.getLength() != bytes.size())
+      return fail(pat, cat("this arm is never reached: ", pat.text, " is ",
+                           bytes.size(), bytes.size() == 1 ? " byte" : " bytes",
+                           ", and the value is ", typeName(s.type)));
+    if (!seen.insert(bytes).second)
+      return fail(pat, cat("this arm is never reached: an earlier arm "
+                           "matches ",
+                           pat.text));
+    tests.emplace_back(textTest([&] { return value(pat); }, pat),
+                       body(arm, as, *arm.kids[0]));
+    arms.push_back(&arm);
+  }
+  if (!chain)
+    return fail(n, cat("the match does not cover every value of ",
+                       typeName(s.type),
+                       "; end it with an arm that takes the "
+                       "rest, '| _ -> ...'"));
+  for (size_t k = tests.size(); k-- > 0;) {
+    auto ifNode = syntax::makeNode(NodeKind::If, arms[k]->loc);
+    ifNode->add(std::move(tests[k].first));
+    ifNode->add(std::move(tests[k].second));
+    ifNode->add(std::move(chain));
+    chain = std::move(ifNode);
+  }
+  if (!frames_.empty() && frames_.back().tails.contains(&n))
+    addTails(*chain);
+  const Node &whole = *chain;
+  matchTrees_.push_back(std::move(chain)); // diagnostics may point into it
+  pushScope();
+  {
+    BindingPtr h = bind(hidden, s.value, s.type, false);
+    h->lenders = lendersOf(*n.kids[0]);
+    nameArrays(h, *n.kids[0]);
+    h->writable = writable(*n.kids[0]);
+  }
+  R out = genExpr(whole, expected);
+  popScope();
+  passLenders(n, whole);
+  return out;
+}
+
 // The literal a pattern compares with, as an expression.
 syntax::NodePtr Gen::literalOf(const Node &lit) {
   const std::string &t = lit.text;
@@ -964,6 +1111,8 @@ bool Gen::recordPattern(
                      "tuple of those");
     return false;
   }
+  if (!mayRead(rt, *pat))
+    return false;
   bool tuple = pat->flags == "tuple";
   // How a message names a field: "element 0" of a tuple, "'at'" of a
   // record.
@@ -1188,6 +1337,14 @@ R Gen::genMatchBuiltin(const Node &n) {
     }
     auto p = create<RecPayloadOp>(l, mlir::TypeRange{c->payload}, b->value,
                                   b_.getStringAttr(c->name));
+    // The payload met its `where` when the value was built (keepsType).
+    if (!contract_ && !ghost_ && holdsRefined(c->payload)) {
+      llvm::SmallVector<Value> facts;
+      if (!typeFacts(p->getResult(0), c->payload, facts))
+        return std::nullopt;
+      if (!facts.empty())
+        derivedAssume(l, allOf(l, facts));
+    }
     passPayloadLenders(n, *b);
     return stored(n, TV{p->getResult(0), c->payload});
   }

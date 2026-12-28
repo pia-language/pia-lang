@@ -605,16 +605,17 @@ theorem freed_needed : ∃ (ok body : Nat → Prop), (∀ d, ok d → body d) �
 
 /-- `guards` in Asked.pia: what a quantifier says first may have more in it than
 that its variable is in its type's range, `inside`. Where the facts `known`, which
-the goal has, make the rest true of every value (`always` in Always.pia, by
+the goal has, make the rest true of every value that is inside, as the second
+part of an `and` may take the first as given (`always` in Always.pia, by
 `built_sound` in CallFacts.lean), the quantifier says neither less nor more
 without it, so a goal may have it on either side of an `implies`. Of a
 stand-in, which has all the values of its sort, `inside` is true. -/
 theorem guard_right {D : Type} {known : Prop} {inside always body : D → Prop}
-    (sure : known → ∀ d, always d) (h : known) :
+    (sure : known → ∀ d, inside d → always d) (h : known) :
     ((∀ d, inside d ∧ always d → body d) ↔ ∀ d, inside d → body d) ∧
     ((∃ d, (inside d ∧ always d) ∧ body d) ↔ ∃ d, inside d ∧ body d) :=
-  ⟨⟨fun k d i => k d ⟨i, sure h d⟩, fun k d i => k d i.1⟩,
-   ⟨fun ⟨d, i, b⟩ => ⟨d, i.1, b⟩, fun ⟨d, i, b⟩ => ⟨d, ⟨i, sure h d⟩, b⟩⟩⟩
+  ⟨⟨fun k d i => k d ⟨i, sure h d i⟩, fun k d i => k d i.1⟩,
+   ⟨fun ⟨d, i, b⟩ => ⟨d, i.1, b⟩, fun ⟨d, i, b⟩ => ⟨d, ⟨i, sure h d i⟩, b⟩⟩⟩
 
 /-- The same of a claim with no quantifier (`bared` in Asked.pia). -/
 theorem first_right {known always claim : Prop} (sure : known → always) (h : known) : (always → claim) ↔ claim :=

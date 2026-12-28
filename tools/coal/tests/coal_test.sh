@@ -27,6 +27,9 @@ run() {
   "$coal" "$@" >"$work/log" 2>&1 || got=$?
   [ "$got" = "$want" ] || fail "coal $* exits $got, not $want"
 }
+# The main module of a new package prints, which takes the library. This test's
+# toolchain has none (library_test.sh's does), so the package gets one without.
+quiet() { printf 'module %s.Main\nlet main () : u8 = 0\n' "$2" >"$1/src/$2/Main.pia"; }
 says() { grep -qF -- "$1" "$work/log" || fail "it does not say: $1"; }
 
 cd "$work"
@@ -40,6 +43,7 @@ run 0 new tally
 [ -e tally/src/Tally/Main.pia ] || fail "no main"
 run 2 new tally
 says "coal.toml there already"
+quiet tally Tally
 cd tally
 run 0 run
 says "coal: made this machine's key"
@@ -188,6 +192,7 @@ run 1 build
 says "embedded file 'list.txt' was not found"
 cd ..
 run 0 new plain
+quiet plain Plain
 cd plain
 printf 'abc' >src/Plain/notes.txt
 run 0 build
@@ -202,6 +207,7 @@ mkdir -p "$COAL_HOME/key"
 pia-cert keygen --name=acme "$COAL_HOME/key/local.secret" "$COAL_HOME/key/local.pub" >/dev/null
 id=$(sed -n 's/^id //p' "$COAL_HOME/key/local.pub")
 run 0 new minted
+quiet minted Minted
 cd minted
 run 0 run
 says "1 module, 1 compiled"
