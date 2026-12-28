@@ -1,7 +1,6 @@
 (* Goals of invariants and measures that ask what the code says of what a loop
    is given and of what its body yields, for the rules of Pia.Check.Asked on
-   loops, and those of an invariant that calls a function, which no rule reads
-   yet. *)
+   loops, also of an invariant that calls a specification function. *)
 let total (n : usize) (d : u32) : u32
   requires n <= 1000 && d <= 9
 = let s : mutable u32 = 0 in
