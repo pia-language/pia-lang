@@ -552,7 +552,7 @@ struct Gen::MemoryUses {
     Holders &out = answers[{w, as}];
     out.found = true;
     for (Value v : w.getValue())
-      for (access::Path path : access::buffersIn(v.getType())) {
+      for (const access::Path &path : access::buffersIn(v.getType())) {
         access::Path rest = path;
         Value root = walk.rootOf(v, rest);
         access::Reaches reaches;
@@ -672,7 +672,7 @@ struct Gen::MemoryUses {
   // Who holds the arguments of `call` that its callee's `requires` asks about.
   void askAtCall(Walk &walk, mlir::func::CallOp call) {
     auto it = gen.sigs_.find(call.getCallee().str());
-    if (it == gen.sigs_.end() || !gen.asksInRequires(it->second))
+    if (it == gen.sigs_.end() || !Gen::asksInRequires(it->second))
       return;
     for (auto [v, p] : llvm::zip(call.getOperands(), it->second.params))
       for (bool toWrite : {false, true})
