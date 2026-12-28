@@ -25,8 +25,8 @@
    piac asks for a contradiction from what holds there and the claim's
    negation. A goal is met when each part of what it asks is true, the
    condition of a branch that the operation is in, what holds in an iteration of
-   a loop that it is in, or that negation: with no
-   other part, no world where the claim is false can be left out. Which constant
+   a loop that it is in, a condition outside which what the operation gives does
+   not matter (Pia.Check.Needed), or that negation: with no other part, no world where the claim is false can be left out. Which constant
    says that an iteration is reached is piac's word, but it is no value's name
    and no other loop's. The values are
    those that Pia.Check.Values marked. A goal that is not met is not wrong: it
@@ -39,6 +39,7 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Values.Values { little, the_little, base, notes, known, term_at, measurable, long_at, owned, of_loop, tests, operand, has, top, of_two, of_one, near, wide_as, same_number, made_by, stands, steady, base_of, is_known, the_term, is_measurable, the_long, is_owned, the_loop, does_test, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, less_by, roomy, breadth, is_less_by, is_roomy, the_breadth, the_width, is_same_number, find, check }
 import Pia.Check.Asked.Asked { shrinks, settled, does_shrink, is_settled, wants, says, does_say, does_want, note_calls, keeps, lowers, does_keep, does_lower, note_held }
+import Pia.Check.Needed.Needed { needed, is_needed }
 import Pia.Check.States.States { states, calm, timed, hushed, note_states, note_still, check_calm, check_timed, check_hushed }
 
 interface Raised = sig
@@ -96,7 +97,7 @@ interface Raised = sig
   (** The rule. *)
   let spec met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
   let is_met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
-    requires steady c k l n f b && calm c m.calls m.pure && timed c m.calls m.pure n.since && hushed c k m.calls m.pure n.still
+    requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still
     ensures result ==> met c k l n m f b i g
   (** How many proved goals the rules find to ask what they say, and how many
       more there are, with a word for each value, name, operation and function
@@ -143,6 +144,7 @@ let spec turn (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : bas
 let rec spec around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool @opaque
   decreases i
 = let p = get c.parent (b.op + i) in
+  needed c k l n f b i t ||
   p <> 0 && p <= i && (branch c k l n b (p - 1) i t || turn c k l n f b (p - 1) i t || around c k l n f b (p - 1) t)
 
 let spec in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool @opaque
@@ -237,11 +239,14 @@ let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
   decreases d
 = let x = arg_of l (b.term + t) 0 in
   let y = arg_of l (b.term + t) 1 in
+  let p = arg_of l (b.term + x) 0 in
+  let z = arg_of l (b.term + x) 1 in
   top c l b t = 21 || around c k l n f b h t || of_one c l b t 19 x && claims c k l n f b i g x ||
+  d > 0 && of_one c l b t 19 x && of_two c l b x 20 p z && only c k l n f b i h g p (d - 1) && claims c k l n f b i g z ||
   d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x (d - 1) && only c k l n f b i h g y (d - 1)
 
 let spec met (c : core) (k : code) (l : logic) (n : notes) (m : states) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
-= steady c k l n f b && calm c m.calls m.pure && timed c m.calls m.pure n.since && hushed c k m.calls m.pure n.still && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
+= steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
   get c.status g = 0 && get l.asks g <> 0 && only c k l n f b i (point c n b i g) g (get l.asks g - 1) 64
 
 let is_branch (c : core) (k : code) (l : logic) (n : notes) (b : base) (j : u32) (i : u32) (t : u32) : bool
@@ -311,13 +316,13 @@ with turn
   row k.region (ob + i) = 1 && does_go_on c k n b j t
 
 let rec is_around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool
-  ensures result = around c k l n f b i t
+  ensures result ==> around c k l n f b i t
   decreases i
 with around
 = let ob : usize = b.op in
   let p = row c.parent (ob + i) in
-  if p = 0 || p > i then false
-  else is_branch c k l n b (p - 1) i t || is_turn c k l n f b (p - 1) i t || is_around c k l n f b (p - 1) t
+  if p <> 0 && p <= i && (is_branch c k l n b (p - 1) i t || is_turn c k l n f b (p - 1) i t || is_around c k l n f b (p - 1) t) then true
+  else is_needed c k l n f b i t
 
 let is_in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool
   ensures result = in_type c l b z w s
@@ -457,11 +462,13 @@ with only
 = let tb : usize = b.term in
   let x = nth_arg l (tb + t) 0 in
   let y = nth_arg l (tb + t) 1 in
+  let p = nth_arg l (tb + x) 0 in
+  let z = nth_arg l (tb + x) 1 in
   if the_top c l b t = 21 then true
-  else if is_around c k l n f b h t then true
+  else if d > 0 && is_of_two c l b t 18 x y && is_only c k l n f b i h g x (d - 1) && is_only c k l n f b i h g y (d - 1) then true
   else if is_of_one c l b t 19 x && does_claim c k l n f b i g x then true
-  else if d = 0 then false
-  else is_of_two c l b t 18 x y && is_only c k l n f b i h g x (d - 1) && is_only c k l n f b i h g y (d - 1)
+  else if d > 0 && is_of_one c l b t 19 x && is_of_two c l b x 20 p z && is_only c k l n f b i h g p (d - 1) && does_claim c k l n f b i g z then true
+  else is_around c k l n f b h t
 
 let is_met (c : core) (k : code) (l : logic) (n : notes) (m : states) (f : usize) (b : base) (i : u32) (g : usize) : bool
 with met
@@ -474,10 +481,10 @@ with met
 let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) : (usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
-  note_states c since calls pure own;
+  note_states c k since calls pure own;
   note_calls c k l by own one two;
   note_still c k calls pure still;
-  let right = check_calm c calls pure && check_timed c calls pure since && check_hushed c k calls pure still in
+  let right = check_calm c k calls pure && check_timed c k calls pure since && check_hushed c k calls pure still in
   for f in 0 .. len c.fname do
     if row c.how f >= 7 then ()
     else (

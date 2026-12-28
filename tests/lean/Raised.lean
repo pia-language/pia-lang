@@ -15,7 +15,8 @@ met holds when its question has no answer. `image_sound` is the rule of
 `Asked.pia` for what a call asks for, `said_sound` and `old_sound` those for what
 a function's own `ensures` or `assert` does, `kept_sound` and `lowered_ends` those for
 what a loop keeps, and the second for what a recursive call does too.
-`every_right` and `some_right` are that of a quantifier over one variable.
+`every_right` and `some_right` are that of a quantifier over one variable, and
+`needed_sound` that of `Needed.pia` for the right side of an `&&`, `||` or `==>`.
 `room_needed` is #2078, a product that its term has no room for, `left_needed`
 #2086, a shift past its width, and `own_needed` two values of one name.
 -/
@@ -532,6 +533,69 @@ theorem freed_right {D : Type} {ok body : D → Prop} (sure : ∀ d, ok d) : (�
 /-- Another condition may leave out what the code says. -/
 theorem freed_needed : ∃ (ok body : Nat → Prop), (∀ d, ok d → body d) ∧ ¬∀ d, body d :=
   ⟨fun _ => False, fun _ => False, fun _ h => h, fun h => h 0⟩
+
+/-! ### What matters only under a condition -/
+
+/-- What a specification is made of: `and`, `or` and `implies` work both of
+their sides out, a `leaf` is a part that no condition is on, and an operation
+whose goal is `g` gives `v` where `g` holds and may give anything where not. -/
+inductive Part where
+  | leaf : Prop → Part
+  | goal : (g v : Prop) → Part
+  | not : Part → Part
+  | and : Part → Part → Part
+  | or : Part → Part → Part
+  | implies : Part → Part → Part
+
+/-- What it says, `junk` being what operations give whose goals do not hold. -/
+def Part.says (junk : Prop → Prop) : Part → Prop
+  | .leaf p => p
+  | .goal g v => (g ∧ v) ∨ (¬g ∧ junk v)
+  | .not a => ¬a.says junk
+  | .and a b => a.says junk ∧ b.says junk
+  | .or a b => a.says junk ∨ b.says junk
+  | .implies a b => a.says junk → b.says junk
+
+/-- The goals of its operations, each where the left sides before it leave the
+answer open: what `needed` in Needed.pia lets them assume. -/
+def Part.asks (junk : Prop → Prop) : Part → Prop
+  | .leaf _ => True
+  | .goal g _ => g
+  | .not a => a.asks junk
+  | .and a b => a.asks junk ∧ (a.says junk → b.asks junk)
+  | .or a b => a.asks junk ∧ (¬a.says junk → b.asks junk)
+  | .implies a b => a.asks junk ∧ (a.says junk → b.asks junk)
+
+/-- When those goals hold, what it says does not hang on what an operation gives
+where its goal does not hold. -/
+theorem needed_sound {j k : Prop → Prop} : ∀ p : Part, p.asks j → (p.says j ↔ p.says k)
+  | .leaf _, _ => Iff.rfl
+  | .goal g v, h => by
+    have hg : g := h
+    simp [Part.says, hg]
+  | .not a, h => not_congr (needed_sound a h)
+  | .and a b, h => by
+    have ha := needed_sound (k := k) a h.1
+    constructor
+    · intro s; exact ⟨ha.1 s.1, (needed_sound b (h.2 s.1)).1 s.2⟩
+    · intro s; exact ⟨ha.2 s.1, (needed_sound b (h.2 (ha.2 s.1))).2 s.2⟩
+  | .or a b, h => by
+    have ha := needed_sound (k := k) a h.1
+    by_cases l : a.says j
+    · exact ⟨fun _ => .inl (ha.1 l), fun _ => .inl l⟩
+    · have hb := needed_sound (k := k) b (h.2 l)
+      exact or_congr ha hb
+  | .implies a b, h => by
+    have ha := needed_sound (k := k) a h.1
+    constructor
+    · intro s l; exact (needed_sound b (h.2 (ha.2 l))).1 (s (ha.2 l))
+    · intro s l; exact (needed_sound b (h.2 l)).2 (s (ha.1 l))
+
+/-- The left side has no such condition: its goal has to hold even where the
+right one settles nothing, as here, or what it says hangs on `junk`. -/
+theorem left_side_needed : ∃ (g v : Prop) (j k : Prop → Prop),
+    ¬((Part.or (.goal g v) (.leaf False)).says j ↔ (Part.or (.goal g v) (.leaf False)).says k) :=
+  ⟨False, True, fun _ => True, fun _ => False, by simp [Part.says]⟩
 
 /-! ### The goal -/
 

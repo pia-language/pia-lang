@@ -1,0 +1,226 @@
+(* Pia.Check.Needed: under what condition a value matters (ADR 0122,
+   amendment 1).
+
+   In a contract, and in a specification, `&&`, `||` and `==>` are operations
+   that work both of their sides out: `b >= 1 && a % b = 0` divides also where b
+   is 0. What the right side is does not matter there, so piac lets its goals
+   assume that the left one leaves the answer open. Here is the rule for when it
+   may: the operation's value has one reader in all of its function, and either
+   that is an `&&`, `||` or `==>` with it on the right, where the condition says
+   that the left one leaves it open, or what the reader makes matters under that
+   condition, by the same rule.
+
+   Code that runs is not like that: it has no such operations that a goal hangs
+   on, but a division that it works out for nothing still stops it. So the
+   function is a specification, or the value goes, by way of single readers, to
+   a contract and nowhere else. *)
+module Pia.Check.Needed : Needed
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, means, start, arg_of, row, meaning, from_row }
+import Pia.Check.Values.Values { base, notes, known, term_at, operand, has, top, of_one, made_by, is_known, the_term, the_operand, does_have, the_top, is_of_one }
+
+interface Needed = sig
+  (** Use u is the only one of the function f that reads value v. *)
+  let spec once : (c : core) -> (k : code) -> (f : usize) -> (v : u32) -> (u : u32) -> bool
+  (** Operation r is the only one that reads what operation i makes, which is
+      one value, and reads it as its operand a. *)
+  let spec sole : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (r : u32) -> (a : u32) -> bool
+  (** Value x is true: a constant, which has a term only where a goal reads
+      it. *)
+  let spec sure : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> bool
+  (** Operation p gives value x, which is true where the value of term t is
+      not. *)
+  let spec turned : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (p : u32) -> (x : u32) -> (t : u32) -> bool
+  (** Term t says that operation r, an `&&`, `||` or `==>`, is not settled by its
+      left operand. *)
+  let spec open : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (r : u32) -> (t : u32) -> bool
+  (** What operation i makes goes to a contract and nowhere else, in at most d
+      steps. *)
+  let spec stated : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (d : u32) -> bool
+  (** What operation i makes matters only where the term t is true, which at
+      most d steps show. *)
+  let spec needs : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> (d : u32) -> bool
+  (** The rule. *)
+  let spec needed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> bool
+  let is_needed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> bool
+    ensures result ==> needed c k l n f b i t
+end
+
+let spec once (c : core) (k : code) (f : usize) (v : u32) (u : u32) : bool @opaque
+= let lo = start k.uend (start c.fend f) in
+  let hi = start k.uend (get c.fend f) in
+  lo <= u && u < hi && get k.uses u = v && (forall (w in lo .. hi). get k.uses w = v ==> w = u)
+
+let spec sole (c : core) (k : code) (f : usize) (b : base) (i : u32) (r : u32) (a : u32) : bool @opaque
+= let o : usize = b.op + r in
+  b.op = start c.fend f && get k.gives (b.op + i) = 1 && start k.uend o +| a < get k.uend o && once c k f (made_by k f b i) (start k.uend o +| a)
+
+let spec sure (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) : bool @opaque
+= let p = get n.by (b.value + x) in
+  let q : u32 = if p = 0 then 0 else p - 1 in
+  let o : usize = b.op + q in
+  known n b x && top c l b (term_at k b x) = 21 ||
+  p <> 0 && means c.class c.oname o = 68 && means c.class k.detail o = 85 && get k.gives o = 1 && made_by k f b q = x
+
+let spec turned (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : u32) (x : u32) (t : u32) : bool @opaque
+= let o : usize = b.op + p in
+  let y = operand k o 0 in
+  let z = operand k o 1 in
+  means c.class c.oname o = 71 && get k.gives o = 1 && has k o 2 && made_by k f b p = x &&
+  known n b y && t = term_at k b y && sure c k l n f b z
+
+let spec open (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (r : u32) (t : u32) : bool @opaque
+= let o : usize = b.op + r in
+  let x = operand k o 0 in
+  let p = get n.by (b.value + x) in
+  has k o 2 &&
+  (means c.class c.oname o = 72 && known n b x && t = term_at k b x ||
+   means c.class c.oname o = 73 && (known n b x && of_one c l b t 19 (term_at k b x) || p <> 0 && turned c k l n f b (p - 1) x t))
+
+let rec spec stated (c : core) (k : code) (f : usize) (b : base) (i : u32) (d : u32) : bool @opaque
+  decreases d
+= let q = means c.class c.oname (b.op + i) in
+  q >= 1 && q <= 5 || d > 0 && (exists (r in 0 .. max u32) (a in 0 .. 64). sole c k f b i r a && stated c k f b r (d - 1))
+
+let rec spec needs (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) (d : u32) : bool @opaque
+  decreases d
+= d > 0 && (exists (r in 0 .. max u32) (a in 0 .. 64). sole c k f b i r a && (a = 1 && open c k l n f b r t || needs c k l n f b r t (d - 1)))
+
+let spec needed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool @opaque
+= (get k.speaks f <> 0 || stated c k f b i 64) && needs c k l n f b i t 64
+
+(* The one use of value v in function f, or 0xffff_ffff when it has none or
+   more. *)
+let the_use (c : core) (k : code) (f : usize) (v : u32) : u32
+  ensures result <> 0xffff_ffff ==> once c k f v result
+with once
+= let lo : usize = from_row k.uend (from_row c.fend f) in
+  let hi : usize = from_row k.uend (row c.fend f) in
+  let at : mutable u32 = 0xffff_ffff in
+  let more : mutable bool = false in
+  for w in lo .. hi
+    invariant more = false && at = 0xffff_ffff ==> (forall (x in lo .. w). get k.uses x <> v)
+    invariant more = false && at <> 0xffff_ffff ==> lo <= at && at < w && get k.uses at = v && (forall (x in lo .. w). get k.uses x = v ==> x = at)
+  do
+    if row k.uses w = v then (
+      if at <> 0xffff_ffff || w >= 0xffff_ffff then more <- true else at <- w)
+    else ()
+  done;
+  if more then 0xffff_ffff else at
+
+(* The operation of function f that reads use u: its number in the function. *)
+let reader (c : core) (k : code) (b : base) (f : usize) (u : u32) : u32
+= let lo : mutable u32 = b.op in
+  let hi : mutable u32 = row c.fend f in
+  while lo < hi
+    decreases int hi - int lo
+  do
+    let mid = lo + (hi - lo) / 2 in
+    if row k.uend mid <= u then lo <- mid + 1 else hi <- mid
+  done;
+  if lo < b.op then 0 else lo - b.op
+
+let is_sure (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) : bool
+  ensures result = sure c k l n f b x
+with sure
+= let ob : usize = b.op in
+  let vb : usize = b.value in
+  if is_known n b x && the_top c l b (the_term k b x) = 21 then true
+  else (
+    let p = row n.by (vb + x) in
+    if p = 0 then false
+    else (
+      let q = p - 1 in
+      let o = ob + q in
+      let made = if q = 0 then row k.takes f else row k.made (o - 1) in
+      meaning c.class c.oname o = 68 && meaning c.class k.detail o = 85 && row k.gives o = 1 && made = x))
+
+let is_turned (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : u32) (x : u32) (t : u32) : bool
+  ensures result = turned c k l n f b p x t
+with turned
+= let ob : usize = b.op in
+  let o = ob + p in
+  if meaning c.class c.oname o <> 71 || row k.gives o <> 1 || does_have k o 2 = false then false
+  else (
+    let made = if p = 0 then row k.takes f else row k.made (o - 1) in
+    let y = the_operand k o 0 in
+    let z = the_operand k o 1 in
+    made = x && is_known n b y && t = the_term k b y && is_sure c k l n f b z)
+
+let is_open (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (r : u32) (t : u32) : bool
+  ensures result = open c k l n f b r t
+with open
+= let ob : usize = b.op in
+  let vb : usize = b.value in
+  let o = ob + r in
+  let q = meaning c.class c.oname o in
+  if (q <> 72 && q <> 73) || does_have k o 2 = false then false
+  else (
+    let x = the_operand k o 0 in
+    let p = row n.by (vb + x) in
+    if q = 72 then is_known n b x && t = the_term k b x
+    else is_known n b x && is_of_one c l b t 19 (the_term k b x) || p <> 0 && is_turned c k l n f b (p - 1) x t)
+
+(* The one operation that reads what operation i makes, and as which operand,
+   or no when there is not one or it cannot be told. *)
+let the_reader (c : core) (k : code) (f : usize) (b : base) (i : u32) : (some : bool, r : u32, a : u32)
+  ensures some ==> r < max u32 && a < 64 && sole c k f b i r a
+with sole
+= let ob : usize = b.op in
+  if b.op <> from_row c.fend f || row k.gives (ob + i) <> 1 then (false, 0, 0)
+  else (
+    let v = if i = 0 then row k.takes f else row k.made (ob + i - 1) in
+    let u = the_use c k f v in
+    if u = 0xffff_ffff then (false, 0, 0)
+    else (
+      let r = reader c k b f u in
+      let from = from_row k.uend (ob + r) in
+      if r = max u32 || u < from || u >= row k.uend (ob + r) then (false, 0, 0)
+      else if u - from >= 64 then (false, 0, 0)
+      else (true, r, u - from)))
+
+let lemma goes_on (c : core) (k : code) (f : usize) (b : base) (i : u32) (r : u32) (a : u32) (d : u32) : unit
+  requires d > 0 && r < max u32 && a < 64 && sole c k f b i r a && stated c k f b r (d - 1)
+  ensures stated c k f b i d
+with stated
+= ()
+
+let lemma leaves (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (r : u32) (a : u32) (t : u32) (d : u32) : unit
+  requires d > 0 && r < max u32 && a < 64 && sole c k f b i r a
+  requires a = 1 && open c k l n f b r t || needs c k l n f b r t (d - 1)
+  ensures needs c k l n f b i t d
+with needs
+= ()
+
+let lemma ends_there (c : core) (k : code) (f : usize) (b : base) (i : u32) (d : u32) : unit
+  requires means c.class c.oname (b.op + i) >= 1 && means c.class c.oname (b.op + i) <= 5
+  ensures stated c k f b i d
+with stated
+= ()
+
+let rec is_stated (c : core) (k : code) (f : usize) (b : base) (i : u32) (d : u32) : bool
+  ensures result ==> stated c k f b i d
+  decreases d
+= let ob : usize = b.op in
+  let q = meaning c.class c.oname (ob + i) in
+  if q >= 1 && q <= 5 then (ends_there c k f b i d; true)
+  else if d = 0 then false
+  else (
+    let some, r, a = the_reader c k f b i in
+    if some && is_stated c k f b r (d - 1) then (goes_on c k f b i r a d; true) else false)
+
+let rec does_need (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) (d : u32) : bool
+  ensures result ==> needs c k l n f b i t d
+  decreases d
+= if d = 0 then false
+  else (
+    let some, r, a = the_reader c k f b i in
+    if some = false then false
+    else if a = 1 && is_open c k l n f b r t then (leaves c k l n f b i r a t d; true)
+    else if does_need c k l n f b r t (d - 1) then (leaves c k l n f b i r a t d; true)
+    else false)
+
+let is_needed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool
+with needed
+= does_need c k l n f b i t 64 && (row k.speaks f <> 0 || is_stated c k f b i 64)

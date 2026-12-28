@@ -6,7 +6,8 @@
    holds of what the buffer has there, as long as the name is for one buffer in
    one state. Here a state ends at each operation that may write any buffer:
    all but those that are known to read only, and calls of functions that are
-   known to be pure. A loop ends one too, as what its body writes is there
+   known to be pure, or that have no code here and may write none of their
+   operands. A loop ends one too, as what its body writes is there
    before the next iteration. So does the end of a branch or a loop's body that
    ended one, as what comes after need not come after that.
 
@@ -15,9 +16,9 @@
    that has it for an operand reads only, and gives no buffer, which might be a
    part of it, but for `old`, which only contracts have. A call may have it too,
    where it is a parameter of the function called that has one state throughout:
-   a specification that reads a buffer and calls what has no body, such as a
-   concept's requirement, is not known to be pure. That no other parameter shares it is what a call's goals ask, for
-   those that may be written.
+   that function may still write another. That no other parameter shares it is
+   what a call's goals ask, for those that may be written. Which operands a
+   call may write is piac's word, from the types of the parameters.
 
    A function is known to be pure when each of its operations reads only, a loop
    too, or calls one that is. That goes round where functions call each other,
@@ -33,20 +34,23 @@ interface States = sig
   let states = type { calls : [u32]; pure : [u32] }
   (** Operation o calls a function that writes nothing. *)
   let spec harmless : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (o : usize) -> bool
+  (** Operation o calls a function that has no code here, such as a concept's
+      requirement, and that may write nothing of what it is given. *)
+  let spec gentle : (c : core) -> (k : code) -> (calls : [u32]) -> (o : usize) -> bool
   (** Operation o writes no buffer. *)
-  let spec reads : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (o : usize) -> bool
+  let spec reads : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (o : usize) -> bool
   (** Operation o is a loop. *)
   let spec loops : (c : core) -> (o : usize) -> bool
   (** The rule for what `pure` says of function g. *)
-  let spec innocent : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (g : usize) -> bool
-  let spec calm : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> bool
+  let spec innocent : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (g : usize) -> bool
+  let spec calm : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> bool
   (** Operation o, of a function whose first is lo, is no end of a branch or of
       a loop's body, or nothing since that started may have written. *)
   let spec same_on : (c : core) -> (since : [u32]) -> (lo : u32) -> (o : usize) -> bool
   (** The rule for what `since` of Pia.Check.Values says of operation o, with lo the first of its
       function. *)
-  let spec dated : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (since : [u32]) -> (lo : u32) -> (o : usize) -> bool
-  let spec timed : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (since : [u32]) -> bool
+  let spec dated : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (since : [u32]) -> (lo : u32) -> (o : usize) -> bool
+  let spec timed : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (since : [u32]) -> bool
   (** The state that buffers are in where function f starts, by `of_state` of
       Pia.Check.Values. *)
   let spec opening : (c : core) -> (k : code) -> (f : usize) -> u64
@@ -70,46 +74,51 @@ interface States = sig
   let spec hushed : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> bool
   (** Works `calls`, `pure` and `since` out, with a word for each name to work
       in. What it finds is for `check_calm` and `check_timed` to judge. *)
-  let note_states : (c : core) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (at : inout mutable [u32]) -> unit
+  let note_states : (c : core) -> (k : code) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (at : inout mutable [u32]) -> unit
   (** Works `still` out, from what `calls` and `pure` say, for `check_hushed`
       to judge. *)
   let note_still : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : inout mutable [u32]) -> unit
   let check_hushed : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> bool
     ensures result ==> hushed c k calls pure still
-  let check_calm : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> bool
-    ensures result ==> calm c calls pure
-  let check_timed : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (since : [u32]) -> bool
-    ensures result ==> timed c calls pure since
+  let check_calm : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> bool
+    ensures result ==> calm c k calls pure
+  let check_timed : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (since : [u32]) -> bool
+    ensures result ==> timed c k calls pure since
 end
 
 let spec harmless (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool @opaque
 = let g : usize = if get calls o = 0 then 0 else get calls o - 1 in
   get calls o <> 0 && g < len c.fname && get c.fname g = get c.callee o && get pure g <> 0
 
-let spec reads (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool @opaque
+let spec gentle (c : core) (k : code) (calls : [u32]) (o : usize) : bool @opaque
+= let g : usize = if get calls o = 0 then 0 else get calls o - 1 in
+  get calls o <> 0 && g < len c.fname && get c.fname g = get c.callee o && get c.how g < 7 &&
+  start c.fend g = get c.fend g && o < len k.writes && get k.writes o = 0
+
+let spec reads (c : core) (k : code) (calls : [u32]) (pure : [u32]) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
   q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 ||
-  q = 8 && harmless c calls pure o
+  q = 8 && (harmless c calls pure o || gentle c k calls o)
 
 let spec loops (c : core) (o : usize) : bool = means c.class c.oname o = 101 || means c.class c.oname o = 102
 
-let spec innocent (c : core) (calls : [u32]) (pure : [u32]) (g : usize) : bool @opaque
+let spec innocent (c : core) (k : code) (calls : [u32]) (pure : [u32]) (g : usize) : bool @opaque
 = get pure g = 0 ||
-  get c.how g < 7 && start c.fend g < get c.fend g && (forall (o in start c.fend g .. get c.fend g). reads c calls pure o || loops c o)
+  get c.how g < 7 && start c.fend g < get c.fend g && (forall (o in start c.fend g .. get c.fend g). reads c k calls pure o || loops c o)
 
-let spec calm (c : core) (calls : [u32]) (pure : [u32]) : bool @opaque
-= forall (g in 0 .. len c.fname). innocent c calls pure g
+let spec calm (c : core) (k : code) (calls : [u32]) (pure : [u32]) : bool @opaque
+= forall (g in 0 .. len c.fname). innocent c k calls pure g
 
 let spec same_on (c : core) (since : [u32]) (lo : u32) (o : usize) : bool @opaque
 = let p = get c.parent o in
   let j : usize = lo + (if p = 0 then 0 else p - 1) in
   means c.class c.oname o <> 82 || p <> 0 && get since o = (if loops c j then p else get since j)
 
-let spec dated (c : core) (calls : [u32]) (pure : [u32]) (since : [u32]) (lo : u32) (o : usize) : bool @opaque
-= o < lo || get since o = (if o <= lo then 0 else if reads c calls pure (o - 1) && same_on c since lo (o - 1) then get since (o - 1) else o - lo)
+let spec dated (c : core) (k : code) (calls : [u32]) (pure : [u32]) (since : [u32]) (lo : u32) (o : usize) : bool @opaque
+= o < lo || get since o = (if o <= lo then 0 else if reads c k calls pure (o - 1) && same_on c since lo (o - 1) then get since (o - 1) else o - lo)
 
-let spec timed (c : core) (calls : [u32]) (pure : [u32]) (since : [u32]) : bool @opaque
-= forall (f in 0 .. len c.fname) (o in 0 .. len c.oname). o < get c.fend f ==> dated c calls pure since (start c.fend f) o
+let spec timed (c : core) (k : code) (calls : [u32]) (pure : [u32]) (since : [u32]) : bool @opaque
+= forall (f in 0 .. len c.fname) (o in 0 .. len c.oname). o < get c.fend f ==> dated c k calls pure since (start c.fend f) o
 
 let spec opening (c : core) (k : code) (f : usize) : u64 = 2 * get k.vend f + 2 * start c.fend f + 2
 
@@ -134,7 +143,7 @@ let spec lets (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32
 = let vb : usize = start k.vend f in
   let from = if o = start c.fend f then get k.takes f else start k.made o in
   unused k o v || means c.class c.oname o = 115 ||
-  no_buffer c k (vb + from) (vb + get k.made o) && (reads c calls pure o || spares c k calls still o v)
+  no_buffer c k (vb + from) (vb + get k.made o) && (reads c k calls pure o || spares c k calls still o v)
 
 let spec quiet (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (at : usize) : bool @opaque
 = let vb : usize = start k.vend f in
@@ -157,12 +166,21 @@ with harmless
     let g : usize = g' - 1 in
     g < len c.fname && row c.fname g = row c.callee o && row pure g <> 0)
 
-let does_read (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool
-  ensures result = reads c calls pure o
+let is_gentle (c : core) (k : code) (calls : [u32]) (o : usize) : bool
+  ensures result = gentle c k calls o
+with gentle
+= let g' = row calls o in
+  if g' = 0 || o >= len k.writes then false
+  else (
+    let g : usize = g' - 1 in
+    g < len c.fname && row c.fname g = row c.callee o && row c.how g < 7 && from_row c.fend g = row c.fend g && k.writes.[o] = 0)
+
+let does_read (c : core) (k : code) (calls : [u32]) (pure : [u32]) (o : usize) : bool
+  ensures result = reads c k calls pure o
 with reads
 = let q = meaning c.class c.oname o in
   q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 ||
-  q = 8 && is_harmless c calls pure o
+  q = 8 && (is_harmless c calls pure o || is_gentle c k calls o)
 
 let does_loop (c : core) (o : usize) : bool
   ensures result = loops c o
@@ -170,31 +188,31 @@ let does_loop (c : core) (o : usize) : bool
   q = 101 || q = 102
 
 (* Each operation from lo to hi reads only, or is a loop. *)
-let all_read (c : core) (calls : [u32]) (pure : [u32]) (lo : usize) (hi : usize) : bool
-  ensures result ==> (forall (o in lo .. hi). reads c calls pure o || loops c o)
+let all_read (c : core) (k : code) (calls : [u32]) (pure : [u32]) (lo : usize) (hi : usize) : bool
+  ensures result ==> (forall (o in lo .. hi). reads c k calls pure o || loops c o)
 = let o : mutable usize = lo in
-  while o < hi && (does_read c calls pure o || does_loop c o)
+  while o < hi && (does_read c k calls pure o || does_loop c o)
     invariant lo <= o && (o <= hi || o = lo)
-    invariant forall (p in lo .. o). reads c calls pure p || loops c p
+    invariant forall (p in lo .. o). reads c k calls pure p || loops c p
     decreases (if o < hi then hi - o else 0)
   do o <- o + 1 done;
   o >= hi
 
-let is_innocent (c : core) (calls : [u32]) (pure : [u32]) (g : usize) : bool
-  ensures result ==> innocent c calls pure g
+let is_innocent (c : core) (k : code) (calls : [u32]) (pure : [u32]) (g : usize) : bool
+  ensures result ==> innocent c k calls pure g
 with innocent
 = if row pure g = 0 then true
   else (
     let lo : usize = from_row c.fend g in
     let hi : usize = row c.fend g in
-    row c.how g < 7 && lo < hi && all_read c calls pure lo hi)
+    row c.how g < 7 && lo < hi && all_read c k calls pure lo hi)
 
-let check_calm (c : core) (calls : [u32]) (pure : [u32]) : bool
+let check_calm (c : core) (k : code) (calls : [u32]) (pure : [u32]) : bool
 with calm
 = let ok : mutable bool = true in
   for g in 0 .. len c.fname
-    invariant ok ==> (forall (i in 0 .. g). innocent c calls pure i)
-  do ok <- ok && is_innocent c calls pure g done;
+    invariant ok ==> (forall (i in 0 .. g). innocent c k calls pure i)
+  do ok <- ok && is_innocent c k calls pure g done;
   ok
 
 let is_same_on (c : core) (since : [u32]) (lo : u32) (o : usize) : bool
@@ -208,33 +226,33 @@ with same_on
       let j : usize = lo + (p - 1) in
       row since o = (if does_loop c j then p else row since j)))
 
-let is_dated (c : core) (calls : [u32]) (pure : [u32]) (since : [u32]) (lo : u32) (o : usize) : bool
-  ensures result = dated c calls pure since lo o
+let is_dated (c : core) (k : code) (calls : [u32]) (pure : [u32]) (since : [u32]) (lo : u32) (o : usize) : bool
+  ensures result = dated c k calls pure since lo o
 with dated
 = if o < lo then true
   else if o = lo then row since o = 0
-  else if does_read c calls pure (o - 1) && is_same_on c since lo (o - 1) then row since o = row since (o - 1)
+  else if does_read c k calls pure (o - 1) && is_same_on c since lo (o - 1) then row since o = row since (o - 1)
   else (let far : usize = o - lo in let on : usize = row since o in on = far)
 
-let is_timed (c : core) (calls : [u32]) (pure : [u32]) (since : [u32]) (lo : u32) (hi : u32) : bool
-  ensures result ==> (forall (o in 0 .. len c.oname). o < hi ==> dated c calls pure since lo o)
+let is_timed (c : core) (k : code) (calls : [u32]) (pure : [u32]) (since : [u32]) (lo : u32) (hi : u32) : bool
+  ensures result ==> (forall (o in 0 .. len c.oname). o < hi ==> dated c k calls pure since lo o)
 with dated
 = let ok : mutable bool = true in
   let from : usize = lo in
   for o in from .. (if hi < lo then from else hi)
-    invariant ok ==> (forall (p in 0 .. o). dated c calls pure since lo p)
-  do ok <- ok && is_dated c calls pure since lo o done;
+    invariant ok ==> (forall (p in 0 .. o). dated c k calls pure since lo p)
+  do ok <- ok && is_dated c k calls pure since lo o done;
   ok
 
-let check_timed (c : core) (calls : [u32]) (pure : [u32]) (since : [u32]) : bool
+let check_timed (c : core) (k : code) (calls : [u32]) (pure : [u32]) (since : [u32]) : bool
 with timed
 = let ok : mutable bool = true in
   for f in 0 .. len c.fname
-    invariant ok ==> (forall (i in 0 .. f) (o in 0 .. len c.oname). o < get c.fend i ==> dated c calls pure since (start c.fend i) o)
-  do ok <- ok && is_timed c calls pure since (from_row c.fend f) (row c.fend f) done;
+    invariant ok ==> (forall (i in 0 .. f) (o in 0 .. len c.oname). o < get c.fend i ==> dated c k calls pure since (start c.fend i) o)
+  do ok <- ok && is_timed c k calls pure since (from_row c.fend f) (row c.fend f) done;
   ok
 
-let note_states (c : core) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (at : inout mutable [u32]) : unit
+let note_states (c : core) (k : code) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (at : inout mutable [u32]) : unit
 = for f in 0 .. len c.fname do
     if row c.how f < 7 && f < 0xffff_ffff then (
       put at (row c.fname f) (f + 1);
@@ -255,7 +273,7 @@ let note_states (c : core) (since : inout mutable [u32]) (calls : inout mutable 
     left <- left - 1;
     for f in 0 .. len c.fname do
       if row pure f = 0 then ()
-      else if all_read c calls pure (from_row c.fend f) (row c.fend f) then ()
+      else if all_read c k calls pure (from_row c.fend f) (row c.fend f) then ()
       else (put pure f 0; more <- true)
     done
   done;
@@ -265,7 +283,7 @@ let note_states (c : core) (since : inout mutable [u32]) (calls : inout mutable 
     let hi : usize = row c.fend f in
     for o in lo .. (if hi < lo then lo else hi) do
       if o = lo then put since o 0
-      else if does_read c calls pure (o - 1) && is_same_on c since (from_row c.fend f) (o - 1) then put since o (row since (o - 1))
+      else if does_read c k calls pure (o - 1) && is_same_on c since (from_row c.fend f) (o - 1) then put since o (row since (o - 1))
       else if o - lo <= 0xffff_ffff then put since o (o - lo)
       else ()
     done
@@ -323,7 +341,7 @@ let does_let (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]
   ensures result ==> lets c k calls pure still f o v
 with lets
 = if is_unused k o v || meaning c.class c.oname o = 115 then true
-  else if does_read c calls pure o = false && does_spare c k calls still o v = false then false
+  else if does_read c k calls pure o = false && does_spare c k calls still o v = false then false
   else (
     let vb : usize = from_row k.vend f in
     let from = if o = from_row c.fend f then row k.takes f else from_row k.made o in
