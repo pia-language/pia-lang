@@ -1340,6 +1340,8 @@ bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
       // Each pair once, when both may be written.
       if (j < i && y.written)
         continue;
+      if (noElements(x.value) || noElements(y.value))
+        continue;
       std::string what = argumentsFor(x, y, sig);
       Value bx = bufferOf(x.value), by = bufferOf(y.value);
       if (bx && by &&
@@ -1447,6 +1449,24 @@ bool Gen::lendsFresh(const sema::FuncSig &sig) {
                      return llvm::is_contained(sig.resultRegions, r);
                    });
           }));
+}
+
+// Whether `v` is a slice such as `m.mem.[0 .. 0]`, which holds no element, so
+// it shares none.
+bool Gen::noElements(Value v) {
+  while (Value from = castSource(v))
+    v = from;
+  auto s = v.getDefiningOp<SliceOp>();
+  if (!s)
+    return false;
+  auto constant = [](Value i) {
+    if (auto x = i.getDefiningOp<ToIndexOp>())
+      i = x->getOperand(0);
+    return i.getDefiningOp<ConstantOp>();
+  };
+  ConstantOp lo = constant(s.getLo()), hi = constant(s.getHi());
+  return lo && hi && lo.getValue() == hi.getValue() &&
+         !lo->hasAttr("pia.cost_of") && !hi->hasAttr("pia.cost_of");
 }
 
 // What a function returns as `borrowed(r) out` is memory that nothing else
@@ -1557,22 +1577,6 @@ bool Gen::checkFreshResult(const Node &n, const TV &result) {
       return k.first.getDefiningOp<EmptyOp>() != nullptr;
     });
     return keys;
-  };
-  // `m.mem.[0 .. 0]` holds no element, so it shares none.
-  auto noElements = [](Value v) {
-    while (Value from = castSource(v))
-      v = from;
-    auto s = v.getDefiningOp<SliceOp>();
-    if (!s)
-      return false;
-    auto constant = [](Value i) {
-      if (auto x = i.getDefiningOp<ToIndexOp>())
-        i = x->getOperand(0);
-      return i.getDefiningOp<ConstantOp>();
-    };
-    ConstantOp lo = constant(s.getLo()), hi = constant(s.getHi());
-    return lo && hi && lo.getValue() == hi.getValue() &&
-           !lo->hasAttr("pia.cost_of") && !hi->hasAttr("pia.cost_of");
   };
   llvm::SmallVector<Value> lent;
   leaves(result.value, result.type, lent, /*all=*/false);
