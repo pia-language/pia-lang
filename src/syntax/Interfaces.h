@@ -216,8 +216,25 @@ void inheritInterfaceContracts(Node &program, Diagnostics &diags);
 // or `@suspends`, since other tasks run while it waits (#78).
 bool isReenters(const Node &n);
 
-// The functions that `iface` lists as `@suspends` (#77).
-std::set<std::string> suspendingIn(const Node &iface);
+// The functions that interfaces list as `@suspends` (#77). Overloads of one
+// name are told apart by the types of their parameters (#2197).
+class Suspending {
+public:
+  void add(const Node &iface);
+  // Whether an entry of this name says `@suspends`.
+  bool any(const std::string &name) const { return entries_.count(name) != 0; }
+  // Whether every entry of this name does.
+  bool all(const std::string &name) const {
+    return any(name) && plain_.count(name) == 0;
+  }
+  // Whether the entry that the definition `def` meets does.
+  bool has(const Node &def) const;
+
+private:
+  // The parameters' types of each entry that does, by name.
+  std::map<std::string, std::set<std::string>> entries_;
+  std::set<std::string> plain_;
+};
 
 // Brings every transparent ("shown") type definition (`let T = type ...`) from
 // the module's claimed interfaces into `program` when the module body does not

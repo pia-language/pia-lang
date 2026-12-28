@@ -605,6 +605,8 @@ private:
 
   void debugYield(const Node &n);
 
+  bool checkWait(const Node &n, const sema::FuncSig &sig);
+
   void debugSet(Value v, llvm::StringRef name, mlir::DictionaryAttr meta,
                 Type t, const Node &where, bool kills);
 
@@ -2223,6 +2225,10 @@ private:
   static bool isGenericSig(const Node &type);
 
   static bool sameSignature(const Node &sigVal, const Node &def);
+
+  // Whether an interface's entry `r` says `@suspends` as `def`, which meets
+  // it, does.
+  bool listsWait(const Node &r, const Node &def);
 
   static bool hasEnsures(const Node &sigVal);
 
@@ -3975,6 +3981,8 @@ private:
   std::map<std::string, std::string> exports_;
   // The interface entry of each, by symbol.
   std::map<std::string, const Node *> entries_;
+  // The functions that each function waits on, by symbol.
+  std::map<std::string, std::set<std::string>> waitsOn_;
   // The module whose functions the code being generated may call by their
   // own names: the module of an imported generic function or concept.
   std::string adlModule_;

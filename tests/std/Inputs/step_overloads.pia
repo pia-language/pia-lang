@@ -1,0 +1,14 @@
+(* Two functions of one name, of which one waits (#2197), and both use the
+   module's state. tests/std/wait_overloads_run_test runs them. *)
+module Step_overloads : Both
+import Pia.Task.Tasks { pause }
+
+interface Both = sig
+  let step : (n : u32) -> u32
+  let step : (b : bool) -> u32 @suspends
+end
+
+let seen : mutable u32 = 0
+
+let step (n : u32) : u32 = seen <- seen +| n; seen
+let step (b : bool) : u32 = wait pause; if b then step 30 else 0

@@ -614,6 +614,12 @@ void Gen::passLenders(const Node &n, const Node &other) {
 // Generates `made` in place of `n`. What its value borrows is recorded on the
 // nodes of `made`, and the checks of the code around `n` ask for `n`'s.
 R Gen::genInstead(const Node &n, syntax::NodePtr made, Type expected) {
+  // A call made in place of one that `wait` was written on waits too.
+  if (n.kind == NodeKind::Apply && made->kind == NodeKind::Apply &&
+      made->flags.empty())
+    for (const char *flag : {kWaitedCall, kUnwaitedCall})
+      if (hasFlag(n, flag))
+        made->flags = flag;
   const Node &m = *keep(std::move(made));
   R v = genExpr(m, expected);
   if (!v)

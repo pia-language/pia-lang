@@ -381,6 +381,7 @@ void Gen::checkInterface(const Node &header, const Node &iface,
         if (!found && sigs_.at(symbol).isGeneric() &&
             sameSignature(r, *sigs_.at(symbol).item)) {
           found = true;
+          listsWait(r, *sigs_.at(symbol).item);
           exportedGenerics_.insert(symbol);
           if (!r.kids[2]->kids.empty())
             genericInterfaceChecks_.emplace_back(&r, key, symbol);
@@ -534,6 +535,8 @@ void Gen::checkInterface(const Node &header, const Node &iface,
         continue;
       }
     }
+    if (!listsWait(r, *sigs_.at(symbol).item))
+      continue;
     // A function in a C interface keeps its C name.
     exports_.emplace(symbol, header.text);
     entries_.emplace(symbol, &r);
@@ -688,6 +691,25 @@ bool Gen::isGenericSig(const Node &type) {
         cur->kids[0]->kids[1]->kind == NodeKind::TypeKind)
       return true;
   return false;
+}
+
+// An importer reads only the interface, so its entry says who suspends. What
+// the names alone decide, expandWaits has checked.
+bool Gen::listsWait(const Node &r, const Node &def) {
+  const bool says = listsSuspends(r), does = hasFlag(def, kSuspends);
+  if (llvm::none_of(overloads_[r.text], [&](const std::string &s) {
+        return hasFlag(*sigs_.at(s).item, kSuspends) != does;
+      }))
+    return true;
+  if (says && !does)
+    diags_.error(r.loc, cat("'", r.text,
+                            "' is listed '@suspends', and its definition "
+                            "never waits"));
+  if (!says && does)
+    diags_.error(r.loc, cat("'", r.text,
+                            "' may suspend, which each caller must know; say "
+                            "'@suspends' after its type"));
+  return says == does;
 }
 
 // Whether `let f : (a : t) -> r` in a sig has exactly the parameters
