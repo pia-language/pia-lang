@@ -26,7 +26,7 @@ int main(void) {
 }
 ```
 
-With Bazel, a C or C++ target depends on `//src/embed`. Without it, use what comes in the [toolchain download](agents.md), from the next minor release on: `lib/libpia.so` (`libpia.dylib` on macOS) and `include/embed/pia.h`. With `PIA` as the folder of `piac`, such as `~/.local/pia`:
+With Bazel, a C or C++ target depends on `//src/embed`. Without it, use what comes in the [toolchain download](agents.md), in the prebuilt `latest` now and in releases from [0.3.0](releases/0.3.0.md) on: `lib/libpia.so` (`libpia.dylib` on macOS) and `include/embed/pia.h`. With `PIA` as the folder of `piac`, such as `~/.local/pia`:
 
 ```sh
 cc -o host host.c -I$PIA/include -L$PIA/lib -lpia -Wl,-rpath,$PIA/lib
@@ -102,7 +102,21 @@ A cell is proved on the thread that submits it, and the library starts no thread
 
 ## Limits
 
-Each limit is for one cell. Zero turns one off.
+Each limit is for one cell. Zero turns one off. `pia_options_set_limit` sets one for the sessions made with those options, and `pia_session_set_limit` changes it for one session's next cells:
+
+```c
+pia_session *small_session(void) {
+  if (pia_api_version() != PIA_API_VERSION)
+    return NULL; /* the library is not the one this was compiled for */
+  pia_options *o = pia_options_new(); /* the defaults below */
+  pia_options_set_limit(o, PIA_LIMIT_DEADLINE_MS, 5000);
+  pia_session *s = pia_session_new(o); /* copies the options */
+  pia_options_free(o);
+  return s;
+}
+```
+
+`pia_result_work`, `pia_result_nodes` and `pia_result_ms` say what a cell took, in the units of the first, third and fourth rows, so a program can set its limits from what its own cells need.
 
 | Limit | Counts | Default |
 | --- | --- | --- |

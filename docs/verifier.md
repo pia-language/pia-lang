@@ -1049,7 +1049,6 @@ These lines have their own prefixes, so `tools/bench` still reads the single `ve
 **Not yet.** These come in the ADR's later steps:
 
 - models in another module, found by the ADL rule, and the `trusting` check on imports between modules, once modules can import one another;
-- trust recorded in proof certificates ([ADR 0024](adr/0024-published-proof-certificates.md)), which are not built yet;
 - `--check-vacuity` (step 7).
 
 A counterexample over the axioms shows a value of a sort as Z3 names it (`b = Lip.layer!val!0`). It does not yet show the theory functions' values at it.
@@ -1115,7 +1114,7 @@ An error inside Z3, such as an assertion of its own that fails, fails only the g
 
 A tactic must terminate and be pure, by the rules for type-level metaprograms ([ADR 0035](adr/0035-substitution-failure-and-total-constraints.md)), so what a proof means never depends on a step budget or on the rest of the program. This is the LCF approach: the tactic is outside the trusted base, since everything it writes is checked. [theories.md](theories.md#clocks-a-proof-written-by-a-tactic) shows a tactic that writes a proof by induction.
 
-**Proof by reflection** is not implemented yet. It needs a datatype of formulas, and recursive types are not supported yet ([status.md](status.md)). The plan is in ADR 0036: a total spec function `decide : formula -> bool` with a soundness lemma `decide f ==> eval f` proved once, and a tactic that reifies the goal into a `formula` and proves it from `decide f = true`.
+**Proof by reflection** is not implemented yet. The datatype of formulas it needs can now be written as a [recursive type](#recursive-types). The plan is in ADR 0036: a total spec function `decide : formula -> bool` with a soundness lemma `decide f ==> eval f` proved once, and a tactic that reifies the goal into a `formula` and proves it from `decide f = true`.
 
 ## Generic functions
 
