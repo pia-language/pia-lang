@@ -1,0 +1,86 @@
+(* A cast between bytes and a type that has not every bit pattern (#2277).
+   What it makes holds values of that type while it is used, so nothing may
+   write other bytes over it.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let digit = int{1..9}
+
+(* Bytes written while the view of them is still used. *)
+let written_under (s : inout mutable [u8]) : u8
+  requires len s = 4
+= let v : mutable [digit] = cast s in
+  s.[0] <- 0;
+  if len v = 4 then 10 / v.[0] else 0
+
+(* The same through another cast of them. *)
+let written_as_words (s : inout mutable [u8]) : u8
+  requires len s = 4
+= let v : mutable [digit] = cast s in
+  let w : mutable [u32] = cast s in
+  (if len w = 1 then w.[0] <- 0);
+  if len v = 4 then 10 / v.[0] else 0
+
+(* A call made the view. *)
+let digits (s : inout mutable [u8]) : borrowed(s) mutable [digit]
+  ensures len result = len s
+= cast s
+
+let written_after_call (s : inout mutable [u8]) : u8
+  requires len s = 4
+= let v = digits s in
+  s.[0] <- 0;
+  10 / v.[0]
+
+(* Written before a branch chose the view, and in a loop. *)
+let written_in_branch (s : inout mutable [u8]) (c : bool) : u8
+  requires len s = 4
+= let v : mutable [digit] = cast s in
+  let w : mutable = if c then (s.[0] <- 0; v) else v in
+  if len w = 4 then 10 / w.[0] else 0
+
+(* Another part of the bytes may be written, and any once the view is done
+   with. *)
+let another_part (s : inout mutable [u8]) (i : usize) (k : usize) : u8
+  requires len s = 8 && k <= 8 && i >= k && i < 8
+= let v : mutable [digit] = cast s.[0 .. k] in
+  let hi : mutable = s.[k .. 8] in
+  s.[i] <- 0;
+  (if len hi > 0 then hi.[0] <- 0);
+  if len v > 0 then 10 / v.[0] else 0
+
+let done_with (s : inout mutable [u8]) : u8
+  requires len s = 4
+= let v : mutable [digit] = cast s in
+  let x : u8 = if len v = 4 then 10 / v.[0] else 0 in
+  s.[0] <- 0; x
+
+(* A write on the branch that gives the view up. *)
+let given_up (s : inout mutable [u8]) : borrowed(s) [digit]
+  requires len s = 4
+= let v : [digit] = cast s in
+  if len v = 4 then v else (s.[0] <- 0; [])
+
+(* Reading digits as bytes is always right, and so is writing bytes over
+   digits that nothing reads again, as an allocator does. *)
+let as_bytes (xs : [digit]) : u8
+  requires len xs = 4
+= let b : [u8] = cast xs in
+  if len b = 4 then b.[0] else 0
+
+let lease = let (t : type) (r : region) =>
+  type { slot : borrowed(r) mutable [t]; i : usize } @linear
+
+let back (r : region) (l : moved lease digit r) : lease u8 r
+= match l with | { slot; i } ->
+  let b : mutable [u8] = cast slot in
+  (if len b > 0 then b.[0] <- 0);
+  { slot = b; i = i }
+
+(*
+// CHECK: cast_typed.pia:13:3: failed: what is written is apart from the memory of a 'cast' that is still used
+// CHECK: cast_typed.pia:21:22: failed: what is written is apart
+// CHECK: cast_typed.pia:32:3: failed: what is written is apart
+// CHECK: cast_typed.pia:39:32: failed: what is written is apart
+// CHECK: 62 proved, 4 failed
+*)

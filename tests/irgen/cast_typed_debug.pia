@@ -1,0 +1,20 @@
+(* A name kept for the debugger reads nothing, so a build with debug info
+   accepts what every other build does: a call takes over what `c` holds, and
+   nothing reads it after that (#2277).
+// RUN: piac --emit=obj -g -O0 --no-lint -o %t.o %s
+*)
+
+let digit = int{1..9}
+
+let lease = let (t : type) (r : region) =>
+  type { slot : borrowed(r) mutable [t]; i : usize } @linear
+
+let give (r : region) (l : moved lease digit r) : unit
+= let { slot; i = _ } = l in
+  let b : mutable [u8] = cast slot in
+  if len b > 0 then b.[0] <- 0
+
+let give_either (r : region) (l : moved lease digit r) (now : bool) : usize
+= let c : mutable lease digit r = l in
+  if now then (give c; 0)
+  else (c.i <- 7; let i = c.i in give c; i)

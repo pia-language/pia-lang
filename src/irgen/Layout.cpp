@@ -403,6 +403,23 @@ std::pair<Value, Value> Gen::countedBytes(Value have, Value size) {
   return {};
 }
 
+// Whether every bit pattern of an element of type `t` is a value of it, so
+// that code may write any bytes over one: whole integers, floats, and records
+// and fixed arrays of them that say no more of their fields. A type parameter
+// may be any type, so a proof over it takes none for granted.
+bool Gen::anyBytes(Type t) {
+  if (standIns_.contains(t))
+    return false;
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return anyBytes(a.getElementType());
+  if (auto cell = mlir::dyn_cast<AtomicType>(t))
+    return anyBytes(cell.getElementType());
+  if (auto rt = mlir::dyn_cast<RecordType>(t))
+    return !refined(t) && llvm::all_of(rt.getFieldTypes(),
+                                       [&](Type f) { return anyBytes(f); });
+  return plainBytes(t) != 0;
+}
+
 // `cast b`: the elements of `b` seen as elements of another plain type,
 // the slice type the context gives, `let w : [u32] = cast b` (ADR 0100,
 // amendment, section 8). Plain types are whole integer types and
@@ -631,6 +648,9 @@ R Gen::genCast(const Node &n, Type expected) {
     op->setAttr("pia.elem_bytes", b_.getI64IntegerAttr(recLay->bytes));
   }
   if (!contract_ && !ghost_) {
+    // While it is used, nothing may write over it by another name (Views).
+    if (!anyBytes(sl.getElementType()))
+      op->setAttr("pia.typed", b_.getUnitAttr());
     // A local that only holds a loan from a region, such as bytes from
     // an allocator, is moved into the view, which is then lent from the
     // region: the local cannot be used again, so the two never alias,
@@ -652,17 +672,33 @@ R Gen::genCast(const Node &n, Type expected) {
       moved_[own] =
           Move{arg.loc, "moved into a 'cast'", false, &arg, false, loopDepth_};
       lent_[&n] = own->lenders;
-      if (writable(arg))
+      if (writable(arg)) {
         writable_.insert(&n);
+        // The local is gone, but its memory may have another name (Views).
+        if (!anyBytes(bs.getElementType()))
+          op->setAttr("pia.over_typed", b_.getUnitAttr());
+      }
       return TV{op.getResult(), sl};
     }
+    // The slice is there again when the view is gone, and whoever reads it
+    // counts on its elements being values of their type, so nothing may be
+    // written over them as another type (#2277).
+    bool keeps = anyBytes(bs.getElementType());
+    if (fill && !keeps)
+      return fail(arg,
+                  cat("a cast to ", typeName(sl),
+                      " fills the view with the type's default, which may "
+                      "not be a value of ",
+                      typeName(bs.getElementType()), ", and '", termText(arg),
+                      "' can be read again after it; cast memory that "
+                      "nothing else reads, as an allocator does"));
     Lenders lenders = storageOf(arg);
     if (lenders.empty())
       return fail(arg, "'cast' lends its view from the slice, so it must "
                        "be a named value, whose scope the loan can end in; "
                        "bind it with 'let' first");
     lent_[&n] = std::move(lenders);
-    if (writable(arg))
+    if (keeps && writable(arg))
       writable_.insert(&n);
   }
   return TV{op.getResult(), sl};
