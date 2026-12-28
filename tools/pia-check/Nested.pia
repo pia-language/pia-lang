@@ -64,6 +64,21 @@ interface Nested = sig
   (** The term t is given, or told, or made of what is, no more than n deep.
       `top` is what `reach` says of the last quantifier's variable. *)
   let spec sure : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (tb : u32) -> (te : u32) -> (xb : u32) -> (reach : [u32]) -> (top : u32) -> (u : conditions) -> (y : u32) -> (t : u32) -> (n : u32) -> bool
+  let is_sure : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (tb : u32) -> (te : u32) -> (xb : u32) -> (reach : [u32]) -> (top : u32) -> (u : conditions) -> (y : u32) -> (t : u32) -> (n : u32) -> bool
+    ensures result ==> sure c l w m tb te xb reach top u y t n
+    decreases n
+  let are_bounded : (class : [u8]) -> (l : logic) -> (reach : [u32]) -> (f : usize) -> bool
+    ensures result ==> all_bounded class l reach f
+  (** Works out `reach`, for `are_bounded` to judge. *)
+  let measure : (c : core) -> (l : logic) -> (reach : inout mutable [u32]) -> unit
+    ensures len reach = old (len reach)
+  (** Looks for a row for the term t, and where there is none for each of the
+      terms that `sure` reads it by. `used` is how much of `subst` is. *)
+  let visit : (c : core) -> (l : logic) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> (tb : u32) -> (xb : u32) -> (u : conditions) -> (last : u32) -> (t : u32) -> (n : u32) -> unit
+    requires len subst <= 0xffff_ffff && used <= len subst
+    ensures len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
+    ensures len new = old (len new) && used <= len subst
+    decreases n
   (** Fact x is, in the function that it is a fact of. *)
   let spec nested : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (reach : [u32]) -> (x : usize) -> bool
   (** Works out the table, for the terms of the facts that `good` does not

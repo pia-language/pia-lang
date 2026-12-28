@@ -15,7 +15,8 @@ met holds when its question has no answer. `image_sound` is the rule of
 `Asked.pia` for what a call asks for, `said_sound` and `old_sound` those for what
 a function's own `ensures` or `assert` does, `kept_sound` and `lowered_ends` those for
 what a loop keeps, and the second for what a recursive call does too.
-`every_right` and `some_right` are that of a quantifier over one variable, and
+`every_right` and `some_right` are that of a quantifier over one variable,
+`guard_right` that of what one says first (`Always.pia`), and
 `needed_sound` that of `Needed.pia` for the right side of an `&&`, `||` or `==>`.
 `room_needed` is #2078, a product that its term has no room for, `left_needed`
 #2086, a shift past its width, and `own_needed` two values of one name.
@@ -533,6 +534,25 @@ theorem freed_right {D : Type} {ok body : D → Prop} (sure : ∀ d, ok d) : (�
 /-- Another condition may leave out what the code says. -/
 theorem freed_needed : ∃ (ok body : Nat → Prop), (∀ d, ok d → body d) ∧ ¬∀ d, body d :=
   ⟨fun _ => False, fun _ => False, fun _ h => h, fun h => h 0⟩
+
+/-- `guards` in Asked.pia: what a quantifier says first may have more in it than
+that its variable is in its type's range, `inside`. Where the facts `known`, which
+the goal has, make the rest true of every value (`always` in Always.pia, by
+`built_sound` in CallFacts.lean), the quantifier says neither less nor more
+without it, so a goal may have it on either side of an `implies`. Of a
+stand-in, which has all the values of its sort, `inside` is true. -/
+theorem guard_right {D : Type} {known : Prop} {inside always body : D → Prop}
+    (sure : known → ∀ d, always d) (h : known) :
+    ((∀ d, inside d ∧ always d → body d) ↔ ∀ d, inside d → body d) ∧
+    ((∃ d, (inside d ∧ always d) ∧ body d) ↔ ∃ d, inside d ∧ body d) :=
+  ⟨⟨fun k d i => k d ⟨i, sure h d⟩, fun k d i => k d i.1⟩,
+   ⟨fun ⟨d, i, b⟩ => ⟨d, i.1, b⟩, fun ⟨d, i, b⟩ => ⟨d, ⟨i, sure h d⟩, b⟩⟩⟩
+
+/-- A `forall` may not leave out its variable's range, though it then says more:
+what assumes it says less. So only a stand-in's has none (`stand_in`). -/
+theorem stand_needed : ∃ (inside body : Nat → Prop) (claim : Prop),
+    ((∀ d, body d) → claim) ∧ ¬((∀ d, inside d → body d) → claim) :=
+  ⟨fun d => d < 1, fun d => d < 1, False, fun h => absurd (h 1) (by decide), fun h => h fun _ i => i⟩
 
 /-! ### What matters only under a condition -/
 

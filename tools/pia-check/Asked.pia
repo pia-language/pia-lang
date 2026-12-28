@@ -219,7 +219,13 @@ interface Asked = sig
   (** Term u, or x where it says x and something that implies what is true, as
       piac writes of a specification function in the body. *)
   let spec eased : (c : core) -> (l : logic) -> (b : base) -> (u : u32) -> u32
-  let spec guards : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (u : u32) -> bool
+  (** The type named at t is a stand-in for one that a generic takes, and the
+      term x is of the sort that has its values and no others. *)
+  let spec stand_in : (l : logic) -> (t : usize) -> (b : base) -> (x : u32) -> bool
+  (** Term u, a condition in a quantifier's body, says that its variable, the
+      term x, is a number of its type, t, and things that are always so, to a
+      depth of d. Of a stand-in there is no more to say than those. *)
+  let spec guards : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (t : usize) -> (x : u32) -> (u : u32) -> (d : u32) -> bool
   (** The operation that ends the body of the quantifier p of the function at
       h. *)
   let spec closes : (n : notes) -> (h : base) -> (p : usize) -> usize
@@ -227,10 +233,10 @@ interface Asked = sig
   (** Term w is a quantifier, a `forall` or not, of one variable whose body says
       something of a number in a range. *)
   let spec binds : (c : core) -> (l : logic) -> (b : base) -> (every : bool) -> (w : u32) -> bool
-  (** Operation p of the function at h, a quantifier over one variable that gives
+  (** Operation p of function g, a quantifier over one variable that gives
       value v, has a body that ends, and term w is such a quantifier, over the
       numbers of the variable's type. *)
-  let spec quantified : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : base) -> (b : base) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
+  let spec quantified : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
   (** The same place in the body of a quantifier that binds the value before v,
       which stands for the term x there. *)
   let spec under : (s : place) -> (v : u32) -> (x : u32) -> place
@@ -434,9 +440,6 @@ let spec eased (c : core) (l : logic) (b : base) (u : u32) : u32 @opaque
   if of_two c l b u 18 (arg_of l (b.term + u) 0) y && of_two c l b y 20 (arg_of l (b.term + y) 0) (arg_of l (b.term + y) 1) &&
      top c l b (arg_of l (b.term + y) 1) = 21 then arg_of l (b.term + u) 0 else u
 
-let spec guards (c : core) (l : logic) (b : base) (s : usize) (x : u32) (u : u32) : bool @opaque
-= ranged c l b s x (eased c l b u)
-
 let spec closes (n : notes) (h : base) (p : usize) : usize
 = h.op + (if get n.two p = 0 then 0 else get n.two p - 1)
 
@@ -449,11 +452,12 @@ let spec binds (c : core) (l : logic) (b : base) (every : bool) (w : u32) : bool
   top c l b x = 23 && of_two c l b w (if every then 45 else 62) x t &&
   of_two c l b t (if every then 20 else 18) (arg_of l (b.term + t) 0) (arg_of l (b.term + t) 1)
 
-let spec quantified (c : core) (k : code) (l : logic) (n : notes) (h : base) (b : base) (p : usize) (v : u32) (w : u32) : bool @opaque
-= let x = arg_of l (b.term + w) 0 in
+let spec quantified (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool @opaque
+= let h = home c k l g in
+  let x = arg_of l (b.term + w) 0 in
   let t = arg_of l (b.term + w) 1 in
   has k p 0 && get k.made p = int v + 2 && binds c l b (means c.class c.oname p = 9) w &&
-  guards c l b (get k.types (h.value + v + 1)) x (arg_of l (b.term + t) 0) && closed c k n h p
+  guards c k l n g b (under s (v +| 2) x) p (get k.types (h.value + v + 1)) x (arg_of l (b.term + t) 0) 40 && closed c k n h p
 
 let spec under (s : place) (v : u32) (x : u32) : place @opaque
 = { op = s.op; loop = s.loop; low = if own_place s && v > 0 && v < s.low then v - 1 else s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = s.since; day = s.day; bound = v; var = x }
@@ -580,7 +584,7 @@ let spec tallies (c : core) (k : code) (l : logic) (g : usize) (b : base) (p : u
 = tallied c l b (means c.class c.oname p) (counted_on c k l g p) w (tally_of l b (means c.class c.oname p) (counted_on c k l g p) w)
 
 let spec on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool @opaque
-= if binder c p then quantified c k l n (home c k l g) b p v w
+= if binder c p then quantified c k l n g b s p v w
   else if means c.class c.oname p = 104 then fetched c k l n g b s p w
   else if counter c p then has k p 1 && tallies c k l g b p w
   else if means c.class c.oname p = 119 then has k p 1 && opened c l b w (arg_of l (b.term + arg_of l (b.term + w) 0) 1)
@@ -621,9 +625,35 @@ let rec spec all_sure (c : core) (k : code) (l : logic) (n : notes) (g : usize) 
   decreases d
 = let x = arg_of l (b.term + u) 0 in
   let y = arg_of l (b.term + u) 1 in
-  top c l b u = 21 ||
+  top c l b u = 21 || flag n.fine (b.term + u) <> 0 ||
   (if of_two c l b u 18 x y then d > 0 && all_sure c k l n g b s lo hi x (d - 1) && all_sure c k l n g b s lo hi y (d - 1)
    else sure c k l n g b s lo hi u)
+
+(* `!pia.record<"t'">` and `!smt.sort<"generic.t_">`. *)
+let spec stand_in (l : logic) (t : usize) (b : base) (x : u32) : bool @opaque
+= let u = get l.sort (b.term + x) in
+  let p = start l.nend t in
+  let q = start l.nend u in
+  p < 0xffff_ff00 && q < 0xffff_ff00 && get l.nend t >= p + 15 && get l.nend u >= q + 21 &&
+  flag l.names p = 33 && flag l.names (p + 1) = 112 && flag l.names (p + 2) = 105 && flag l.names (p + 3) = 97 &&
+  flag l.names (p + 4) = 46 && flag l.names (p + 5) = 114 && flag l.names (p + 6) = 101 &&
+  flag l.names (p + 7) = 99 && flag l.names (p + 8) = 111 && flag l.names (p + 9) = 114 &&
+  flag l.names (p + 10) = 100 && flag l.names (p + 11) = 60 && flag l.names (p + 12) = 34 &&
+  flag l.names q = 33 && flag l.names (q + 1) = 115 && flag l.names (q + 2) = 109 && flag l.names (q + 3) = 116 &&
+  flag l.names (q + 4) = 46 && flag l.names (q + 5) = 115 && flag l.names (q + 6) = 111 &&
+  flag l.names (q + 7) = 114 && flag l.names (q + 8) = 116 && flag l.names (q + 9) = 60 &&
+  flag l.names (q + 10) = 34 && flag l.names (q + 11) = 103 && flag l.names (q + 12) = 101 &&
+  flag l.names (q + 13) = 110 && flag l.names (q + 14) = 101 && flag l.names (q + 15) = 114 &&
+  flag l.names (q + 16) = 105 && flag l.names (q + 17) = 99 && flag l.names (q + 18) = 46 &&
+  same_name l.names (p + 13) (q + 19) (get l.nend t - (p + 15)) (get l.nend u - (q + 21))
+
+let rec spec guards (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (t : usize) (x : u32) (u : u32) (d : u32) : bool @opaque
+  decreases d
+= let y = arg_of l (b.term + u) 0 in
+  let z = arg_of l (b.term + u) 1 in
+  ranged c l b t x (eased c l b u) ||
+  stand_in l t b x && all_sure c k l n g b s p (closes n (home c k l g) p) u 40 ||
+  d > 0 && of_two c l b u 18 y z && all_sure c k l n g b s p (closes n (home c k l g) p) z 40 && guards c k l n g b s p t x y (d - 1)
 
 let spec freed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (t : u32) : u32 @opaque
 = let x = arg_of l (b.term + t) 0 in
@@ -995,11 +1025,6 @@ with eased
   let z = nth_arg l (tb + y) 1 in
   if is_of_two c l b u 18 x y && is_of_two c l b y 20 (nth_arg l (tb + y) 0) z && the_top c l b z = 21 then x else u
 
-let does_guard (c : core) (l : logic) (b : base) (s : usize) (x : u32) (u : u32) : bool
-  ensures result = guards c l b s x u
-with guards
-= is_ranged c l b s x (the_eased c l b u)
-
 let the_close (n : notes) (h : base) (p : usize) : usize
   ensures result = closes n h p
 = let ob : usize = h.op in
@@ -1023,19 +1048,6 @@ with binds
   let t = nth_arg l (tb + w) 1 in
   the_top c l b x = 23 && is_of_two c l b w (if every then 45 else 62) x t &&
   is_of_two c l b t (if every then 20 else 18) (nth_arg l (tb + t) 0) (nth_arg l (tb + t) 1)
-
-let is_quantified (c : core) (k : code) (l : logic) (n : notes) (h : base) (b : base) (p : usize) (v : u32) (w : u32) : bool
-  ensures result = quantified c k l n h b p v w
-with quantified
-= let tb : usize = b.term in
-  let vb : usize = h.value in
-  let x = nth_arg l (tb + w) 0 in
-  let t = nth_arg l (tb + w) 1 in
-  let u = nth_arg l (tb + t) 0 in
-  let made : u64 = row k.made p in
-  let v' : u64 = v in
-  if does_have k p 0 = false || made <> v' + 2 || does_bind c l b (meaning c.class c.oname p = 9) w = false then false
-  else does_guard c l b (row k.types (vb + v + 1)) x u && is_closed c k n h p
 
 let the_under (s : place) (v : u32) (x : u32) : place
   ensures result = under s v x
@@ -1247,18 +1259,6 @@ with tallies
   let m = the_counted c k l g p in
   is_tallied c l b q m w (the_tally l b q m w)
 
-let is_on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool
-  ensures result = on_one c k l n g b s p v w
-with on_one
-= let q = meaning c.class c.oname p in
-  if q = 9 || q = 10 then is_quantified c k l n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } b p v w
-  else if q = 104 then is_fetched c k l n g b s p w
-  else if q >= 138 && q <= 140 then does_have k p 1 && does_tally c k l g b p w
-  else if q = 119 then (
-    let tb : usize = b.term in
-    does_have k p 1 && is_opened c l b w (nth_arg l (tb + nth_arg l (tb + w) 0) 1))
-  else does_have k p 1 && (is_same_value c k l p || is_before c s p)
-
 let the_next_place (c : core) (k : code) (l : logic) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : place
   ensures result = next_place c k l g b s p v w
 with next_place
@@ -1328,10 +1328,72 @@ with all_sure
 = let tb : usize = b.term in
   let x = nth_arg l (tb + u) 0 in
   let y = nth_arg l (tb + u) 1 in
-  if the_top c l b u = 21 then true
+  if the_top c l b u = 21 || mark n.fine (tb + u) <> 0 then true
   else if is_of_two c l b u 18 x y then
     (if d = 0 then false else is_all_sure c k l n g b s lo hi x (d - 1) && is_all_sure c k l n g b s lo hi y (d - 1))
   else is_sure c k l n g b s lo hi u
+
+let does_stand_in (l : logic) (t : usize) (b : base) (x : u32) : bool
+  ensures result = stand_in l t b x
+with stand_in
+= let tb : usize = b.term in
+  let u : usize = row l.sort (tb + x) in
+  let p = from_row l.nend t in
+  let q = from_row l.nend u in
+  let p' = row l.nend t in
+  let q' = row l.nend u in
+  if p >= 0xffff_ff00 || q >= 0xffff_ff00 || p' < p + 15 || q' < q + 21 then false
+  else
+    mark l.names p = 33 && mark l.names (p + 1) = 112 && mark l.names (p + 2) = 105 && mark l.names (p + 3) = 97 &&
+    mark l.names (p + 4) = 46 && mark l.names (p + 5) = 114 && mark l.names (p + 6) = 101 &&
+    mark l.names (p + 7) = 99 && mark l.names (p + 8) = 111 && mark l.names (p + 9) = 114 &&
+    mark l.names (p + 10) = 100 && mark l.names (p + 11) = 60 && mark l.names (p + 12) = 34 &&
+    mark l.names q = 33 && mark l.names (q + 1) = 115 && mark l.names (q + 2) = 109 && mark l.names (q + 3) = 116 &&
+    mark l.names (q + 4) = 46 && mark l.names (q + 5) = 115 && mark l.names (q + 6) = 111 &&
+    mark l.names (q + 7) = 114 && mark l.names (q + 8) = 116 && mark l.names (q + 9) = 60 &&
+    mark l.names (q + 10) = 34 && mark l.names (q + 11) = 103 && mark l.names (q + 12) = 101 &&
+    mark l.names (q + 13) = 110 && mark l.names (q + 14) = 101 && mark l.names (q + 15) = 114 &&
+    mark l.names (q + 16) = 105 && mark l.names (q + 17) = 99 && mark l.names (q + 18) = 46 &&
+    is_same_name l.names (p + 13) (q + 19) (p' - (p + 15)) (q' - (q + 21))
+
+let rec does_guard (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (t : usize) (x : u32) (u : u32) (d : u32) : bool
+  ensures result = guards c k l n g b s p t x u d
+  decreases d
+with guards
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + u) 0 in
+  let z = nth_arg l (tb + u) 1 in
+  let hi = the_close n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } p in
+  if is_ranged c l b t x (the_eased c l b u) then true
+  else if does_stand_in l t b x && is_all_sure c k l n g b s p hi u 40 then true
+  else if d = 0 || is_of_two c l b u 18 y z = false then false
+  else is_all_sure c k l n g b s p hi z 40 && does_guard c k l n g b s p t x y (d - 1)
+
+let is_quantified (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool
+  ensures result = quantified c k l n g b s p v w
+with quantified
+= let tb : usize = b.term in
+  let vb : usize = from_row k.vend g in
+  let x = nth_arg l (tb + w) 0 in
+  let t = nth_arg l (tb + w) 1 in
+  let u = nth_arg l (tb + t) 0 in
+  let made : u64 = row k.made p in
+  let v' : u64 = v in
+  if does_have k p 0 = false || made <> v' + 2 || does_bind c l b (meaning c.class c.oname p = 9) w = false then false
+  else if is_closed c k n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } p = false then false
+  else does_guard c k l n g b (the_under s (v +| 2) x) p (row k.types (vb + v + 1)) x u 40
+
+let is_on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool
+  ensures result = on_one c k l n g b s p v w
+with on_one
+= let q = meaning c.class c.oname p in
+  if q = 9 || q = 10 then is_quantified c k l n g b s p v w
+  else if q = 104 then is_fetched c k l n g b s p w
+  else if q >= 138 && q <= 140 then does_have k p 1 && does_tally c k l g b p w
+  else if q = 119 then (
+    let tb : usize = b.term in
+    does_have k p 1 && is_opened c l b w (nth_arg l (tb + nth_arg l (tb + w) 0) 1))
+  else does_have k p 1 && (is_same_value c k l p || is_before c s p)
 
 let the_freed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (t : u32) : u32
   ensures result = freed c k l n g b s p t
@@ -1713,7 +1775,7 @@ let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32
     if the_operands k o = 0 then () else note_image c k l by one two since own held still f b s (the_operand k o 0) z 0 0 40 least)
   else if u = 0 || kind <> 2 && kind <> 3 then ()
   else (
-    let s = the_place c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } f b (u - 1) (kind = 3 || g > from) in
+    let s = the_place c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } f b (u - 1) (kind = 3 || g > from) in
     let w = if kind = 3 then nth_arg l (tb + nth_arg l (tb + z) 1) 0 else z in
     note_image c k l by one two since own held still f b s (the_operand k o 0) w 0 0 40 least)
 

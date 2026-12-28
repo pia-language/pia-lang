@@ -29,10 +29,9 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, row, mark, meaning, from_row, put }
 
 interface States = sig
-  (** `calls` has for each operation 1 more than the function that a call
-      calls. `pure` is not 0 for a function that is known to write nothing. *)
-  let states = type { calls : [u32]; pure : [u32] }
-  (** Operation o calls a function that writes nothing. *)
+  (** Operation o calls a function that writes nothing. `calls` has for each
+      operation 1 more than the function that a call calls, and `pure` is not 0
+      for a function that is known to write nothing. *)
   let spec harmless : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (o : usize) -> bool
   (** Operation o calls a function that has no code here, such as a concept's
       requirement, and that may write nothing of what it is given. *)

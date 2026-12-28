@@ -296,7 +296,7 @@ let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (one :
   let p : usize = ob + (if s = 0 then 0 else s - 1) in
   let s' = row since p in
   let q = meaning c.class l.top at in
-  let n : notes = { size = []; long = []; by = []; own = []; one = one; two = two; since = since; held = []; still = still } in
+  let n : notes = { size = []; long = []; by = []; own = []; one = one; two = two; since = since; held = []; still = still; fine = [] } in
   if q = 22 && row own (row l.top at) >= least then ()
   else if s <> 0 && q = 38 && meaning c.class c.oname p = 105 && the_operand k p 1 = v then (
     if s' < s then give_then c k l b y one two since own held still v s' (nth_arg l at 0) least else ())

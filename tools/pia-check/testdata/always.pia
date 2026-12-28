@@ -1,0 +1,23 @@
+(* Quantifiers that say first what is always so. The variable of one may be of a
+   type that a generic takes, and one that calls a function of a specification
+   says first what each such call promises. *)
+let meta Like (t : type) : concept = sig
+  let like : (x : borrowed t) -> (y : borrowed t) -> bool
+end
+
+let rec spec count (t : type where Like t) (xs : [t]) (x : t) (n : usize) : usize
+  requires n <= len xs
+  ensures result <= n
+  decreases n
+= if n = 0 then 0 else if like xs.[n - 1] x then count xs x (n - 1) + 1 else count xs x (n - 1)
+
+\ Its variable has no range to be in, and `count` promises `result <= n`.
+let same (t : type where Like t) (xs : [t]) (n : usize) : usize
+  requires n <= len xs
+  ensures forall (x : t). count xs x result = count xs x n
+= n
+
+let every (t : type where Like t) (xs : [t]) (y : t) : bool
+  requires forall (x : t). like x y
+  ensures forall (x : t). like x y
+= len xs = 0

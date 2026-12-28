@@ -17,6 +17,7 @@ own=${11}
 written=${12}
 tally=${13}
 under=${14}
+always=${15}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -225,4 +226,15 @@ expect 0 "$core" "1 more ask for something that no rule here says yet"
 renamed "arith.andi 17" "arith.ori 17" "arith.xori 19" "arith.constant 19" \
   "value=true 0" "pia_contract.ensures 19" "pia_contract.yield 22" "func.call 21"
 code 22 52 2 102
+
+# The same of what a quantifier says first: nothing of a variable of a type that
+# a generic takes, and what a function that it calls promises of every call,
+# which has to be what that function's own row says.
+core=$tmp/always.core
+"$piac" --verify --no-lint --core-file="$core" "$always" >/dev/null ||
+  fail "piac, on always"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 20 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 20"
+renamed "smt.forall 18" "generic.t 18" "smt.implies 18" "spec.count 19"
+code 20 30 3 72
 echo PASS
