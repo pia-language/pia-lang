@@ -86,6 +86,8 @@ VERIFY_EXEMPT = {
     "container_calls_bad.pia",
     # Input of concept_tuple_args.pia: the program whose error it checks.
     "concept_tuple_args_errors.pia",
+    # The module that mutable_writes.pia imports.
+    "mutable_writes_module.pia",
     # Inputs of cost_named.pia: the module it imports and the program
     # whose failing bounds it checks.
     "cost_named_steps.pia",

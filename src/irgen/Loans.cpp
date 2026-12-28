@@ -1878,6 +1878,77 @@ bool Gen::holdsPlainSlice(Type t, unsigned depth) {
   return false;
 }
 
+// The buffers in `p` that its function may write though it hands no new value
+// back, as leaves in the order ScalarizeRecords gives them: every one of a
+// `mutable` parameter, and of a `moved` one those that a region lends to be
+// written, or an owner holds. A field that holds a loan is only read. The
+// caller still has the memory under another name (#2180).
+mlir::DenseI64ArrayAttr Gen::mayWriteLeaves(const sema::Param &p) {
+  bool all = sema::hasModifier(p.modifiers, "mutable");
+  if (p.spec || !p.type || writes(p) || isFrame(p.type) ||
+      !(all || sema::hasModifier(p.modifiers, "moved")))
+    return {};
+  llvm::SmallVector<int64_t> marks;
+  int64_t leaf = 0;
+  std::function<void(Type, bool)> walk = [&](Type t, bool written) {
+    if (auto rt = mlir::dyn_cast<RecordType>(t)) {
+      std::string base = rt.getName().split('<').first.str();
+      for (auto [i, name] : llvm::enumerate(rt.getFieldNames()))
+        walk(rt.getFieldTypes()[i],
+             !rt.isSpecField(i) && !rt.isLentField(i) &&
+                 (written ||
+                  regionInfo_.lentFields.contains(cat(base, ".", name.str()))));
+      return;
+    }
+    llvm::SmallVector<Type> leaves;
+    transforms::recordLeaves(t, leaves);
+    for (Type u : leaves) {
+      if (written && mlir::isa<ArrayType, SliceType>(u))
+        marks.push_back(leaf);
+      ++leaf;
+    }
+  };
+  walk(p.type, all);
+  if (marks.empty())
+    return {};
+  return b_.getDenseI64ArrayAttr(marks);
+}
+
+// An `ensures` that names what was moved to `sig`: the function may have
+// written it since, or given it away, as a box that it drops is. A contract
+// describes the value (ADR 0042), so each such name is read as it was at the
+// call, `old b`, as the fields that are no buffers are already.
+const syntax::Node &Gen::asGiven(const Node &clause, const sema::FuncSig &sig) {
+  std::set<std::string> given;
+  for (const sema::Param &p : sig.params)
+    if (!sema::hasModifier(p.modifiers, "mutable") && mayWriteLeaves(p) &&
+        mentionsOutsideOld(clause, p.name))
+      given.insert(p.name);
+  if (given.empty())
+    return clause;
+  std::function<void(syntax::NodePtr &)> wrap = [&](syntax::NodePtr &n) {
+    if (!n)
+      return;
+    if (n->kind == NodeKind::Name && given.contains(n->text)) {
+      syntax::NodePtr old = syntax::makeNode(NodeKind::Apply, n->loc);
+      old->add(syntax::makeNode(NodeKind::Name, n->loc, "old"));
+      old->add(std::move(n));
+      n = std::move(old);
+      return;
+    }
+    // Whether a slot was moved out of is asked of the slot itself.
+    if (n->kind == NodeKind::Apply && !n->kids.empty() &&
+        n->kids[0]->kind == NodeKind::Name &&
+        (n->kids[0]->text == "old" || n->kids[0]->text == "moved"))
+      return;
+    for (syntax::NodePtr &k : n->kids)
+      wrap(k);
+  };
+  syntax::NodePtr said = syntax::clone(clause);
+  wrap(said);
+  return *keep(std::move(said));
+}
+
 // Whether a buffer that a `to` holds may be storage that a `from` views: a
 // `cast` shows numbers as other numbers, and never makes a buffer of views.
 // What a task's frame holds only the task writes, as its parameters allow.
@@ -2201,6 +2272,16 @@ bool Gen::capturesWritten(
         llvm::SmallVector<Value> self;
         llvm::SmallVector<mlir::Operation *> reads;
         sliceLeaves(l, was, t, self, reads);
+        // The closure hands the record back, but no slice of it says that it
+        // is still the one the lambda wrote through: what each viewed is
+        // unknown.
+        for (Value v : self)
+          if (v && mlir::isa<SliceType, ArrayType>(v.getType())) {
+            auto h = create<contract::HavocOthersOp>(l, v, v, Value(), Value(),
+                                                     Value(), Value());
+            h->setAttr("pia.lent", b_.getUnitAttr());
+            h->setAttr("pia.captured", b_.getUnitAttr());
+          }
         bool ok = wroteThrough(n, target, self, Type());
         eraseDeadFields(reads);
         if (!ok)
