@@ -75,4 +75,5 @@ let halved (x : u8) : u8 = x / 2
 let twice_ticking () : bool = twice ticking 3u8
 let twice_halved () : bool = twice halved 3u8
 
-(* CHECK: {{[0-9]+}} proved, 4 failed, 0 skipped *)
+(* CHECK: {{[0-9]+}} proved, 4 failed, 0 skipped
+*)

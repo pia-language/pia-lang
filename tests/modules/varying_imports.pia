@@ -17,7 +17,8 @@
 *)
 import Varies.Calls
 
-(* CHECK: varying_imports.pia:[[@LINE+2]]:3: failed: the postcondition holds *)
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
 let state () : bool
   ensures result = true
 = Varies.set 1;
@@ -26,42 +27,48 @@ let state () : bool
   let b = Varies.state 3 in
   a = b
 
-(* CHECK: varying_imports.pia:[[@LINE+2]]:3: failed: the postcondition holds *)
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
 let static () : bool
   ensures result = true
 = let a = Varies.static 3 in
   let b = Varies.static 3 in
   a = b
 
-(* CHECK: varying_imports.pia:[[@LINE+2]]:3: failed: the postcondition holds *)
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
 let own () : bool
   ensures result = true
 = let a = Varies.own 3 in
   let b = Varies.own 3 in
   a = b
 
-(* CHECK: varying_imports.pia:[[@LINE+2]]:3: failed: the postcondition holds *)
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
 let cell () : bool
   ensures result = true
 = let a = Varies.cell 3 in
   let b = Varies.cell 3 in
   a = b
 
-(* CHECK: varying_imports.pia:[[@LINE+2]]:3: failed: the postcondition holds *)
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
 let local () : bool
   ensures result = true
 = let a = Varies.local 3 in
   let b = Varies.local 3 in
   a = b
 
-(* CHECK: varying_imports.pia:[[@LINE+2]]:3: failed: the postcondition holds *)
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
 let foreign () : bool
   ensures result = true
 = let a = Varies.foreign 3 in
   let b = Varies.foreign 3 in
   a = b
 
-(* CHECK: varying_imports.pia:[[@LINE+2]]:3: failed: the postcondition holds *)
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
 let through () : bool
   ensures result = true
 = let a = Varies.through 3 in
@@ -79,7 +86,8 @@ let write () : bool
   Varies.write b;
   a = b
 
-(* CHECK: varying_imports.pia:[[@LINE+2]]:3: proved: the postcondition holds *)
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
 let plain () : bool
   ensures result = true
 = let a = Varies.plain 3 in
@@ -99,4 +107,5 @@ let same (t : type where Gives t) (x : t) : bool
   let b = give x in
   a = b
 let same_u8 () : bool = same 3u8
-(* CHECK: 2 proved, 9 failed, 0 skipped *)
+(* CHECK: 2 proved, 9 failed, 0 skipped
+*)
