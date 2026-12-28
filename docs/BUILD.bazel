@@ -15,6 +15,7 @@ exports_files([
     "cases/libwebp.pia.md",
     "cases/bun-readfile.pia.md",
     "cases/giflib-background.pia.md",
+    "cases/signatures.md",
     "cases/spectre-rowhammer.pia.md",
     "cases/zlib-gzip-extra.pia.md",
     "demo.md",

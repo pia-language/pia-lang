@@ -107,7 +107,7 @@ coal is 27 modules and 6,445 lines, contracts and comments included. Measured at
 | Clean, with the library that came with the toolchain already proved | 4,159 | 56 s |
 | Again, with nothing changed | 0 | 7.8 s |
 
-The second build is slower than it should be. coal checks the signature on every stored proof again, and over 95% of the instructions its own code ran were signature checks. At that commit those were several times slower in Pia than in C, and they are being made faster ([#1819](https://github.com/pia-language/pia-lang/issues/1819)).
+The second build is slower than it should be. coal checks the signature on every stored proof again, and over 95% of the instructions its own code ran were signature checks. At that commit those were several times slower in Pia than in C. They have since been made about as fast ([how](signatures.md)).
 
 A test in CI has coal build coal, has the result do it again, and compares the two programs byte for byte. It then adds a false function to one module, and both must refuse it.
 
