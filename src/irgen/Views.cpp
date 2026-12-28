@@ -1000,8 +1000,9 @@ struct Gen::Views {
   }
 
   // Whether what comes after `at`, before `n` is made again, may read its
-  // elements. An `old` reads what they were before the function began, and a
-  // caller knows what the contract says of what is handed back.
+  // elements. An `old` reads what they were before the function began, a name
+  // kept for a debugger reads nothing, and a caller knows what the contract
+  // says of what is handed back.
   enum class Uses {
     Known,  // what the verifier may know of: also what a branch hands on
     Read,   // by code here, and by what a branch hands on where that is read
@@ -1039,7 +1040,8 @@ struct Gen::Views {
                    mlir::isa<mlir::scf::YieldOp>(op)) {
           if (runsAfter(op, at, v))
             same(branch.getResult(use.getOperandNumber()), path);
-        } else if (!mlir::isa<contract::HavocOthersOp, LenOp>(op) &&
+        } else if (!mlir::isa<contract::HavocOthersOp, LenOp, DebugLocalOp>(
+                       op) &&
                    (uses == Uses::Handed ||
                     !mlir::isa<mlir::func::ReturnOp>(op)) &&
                    !onlyOld(op) && runsAfter(op, at, v)) {
