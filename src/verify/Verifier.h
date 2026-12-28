@@ -16,9 +16,9 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
 #include "sign/Sign.h"
-#include "llvm/ADT/DenseSet.h"
 #include "verify/Budget.h"
 #include "verify/ProofMemory.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace pia::verify {
 

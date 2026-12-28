@@ -813,9 +813,8 @@ bool Encoder::isPureFunction(mlir::func::FuncOp f) {
     cur.walk([&](Operation *op) {
       if (!ok)
         return;
-      if (mayVary(op) ||
-          mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp, ArbitraryOp, AddressOp,
-                    AtAddressOp>(op)) {
+      if (mayVary(op) || mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp,
+                                   ArbitraryOp, AddressOp, AtAddressOp>(op)) {
         ok = false;
         return;
       }

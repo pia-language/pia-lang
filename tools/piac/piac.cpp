@@ -1127,11 +1127,12 @@ bool checkStaticMarks(
 // proofs take two calls to give the same (#2308), and syntax::impureFunctions
 // reads the source. It is written to say more than a function does, never
 // less, so this is a check of piac itself.
-bool checkImpureMarks(const pia::syntax::Node &tree, mlir::ModuleOp module,
-                      const std::map<std::string, std::string> &impure,
-                      const std::map<std::string, std::string> &oneTask,
-                      const std::map<std::string, pia::syntax::StaticEffects> &effects,
-                      pia::syntax::Diagnostics &diags) {
+bool checkImpureMarks(
+    const pia::syntax::Node &tree, mlir::ModuleOp module,
+    const std::map<std::string, std::string> &impure,
+    const std::map<std::string, std::string> &oneTask,
+    const std::map<std::string, pia::syntax::StaticEffects> &effects,
+    pia::syntax::Diagnostics &diags) {
   std::map<std::string, const pia::syntax::Node *> entries;
   for (const pia::syntax::NodePtr &item : tree.kids)
     if (item->kind == pia::syntax::NodeKind::Interface)
