@@ -501,7 +501,7 @@ bool touchesRecursive(mlir::func::FuncOp fn) {
 }
 
 // The buffers an op writes: a store's, a copy's destination, and those a
-// call passes as `out` or `inout`.
+// call passes as `out` or `inout`, or lends to be written.
 llvm::SmallVector<Value> buffersWritten(mlir::ModuleOp module, Operation *op) {
   llvm::SmallVector<Value> out;
   if (auto st = mlir::dyn_cast<StoreOp>(op))
@@ -515,8 +515,11 @@ llvm::SmallVector<Value> buffersWritten(mlir::ModuleOp module, Operation *op) {
           continue;
         auto mods = callee.getArgAttrOfType<mlir::StringAttr>(
             i, PiaDialect::getModifiersAttrName());
-        if (mods && (sema::hasModifier(mods.getValue(), "out") ||
-                     sema::hasModifier(mods.getValue(), "inout")))
+        // What is moved to the call, as a box is, its caller reads no more.
+        bool lends = callee.getArgAttr(i, "pia.may_write") &&
+                     !(mods && sema::hasModifier(mods.getValue(), "moved"));
+        if (lends || (mods && (sema::hasModifier(mods.getValue(), "out") ||
+                               sema::hasModifier(mods.getValue(), "inout"))))
           out.push_back(call.getOperand(i));
       }
   return out;

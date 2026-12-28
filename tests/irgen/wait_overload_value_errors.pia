@@ -1,0 +1,12 @@
+(* The name alone of overloads of which only some wait (#2197).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let tick (n : u32) : u32 @suspends = n
+let step (n : u32) : u32 = n
+let step (b : bool) : u32 = let _ = wait (tick 1) in if b then 1 else 0
+
+let twice (f : u32 -> u32) : u32 = f 1
+(* CHECK: :[[@LINE+2]]:{{[0-9]+}}: error: one of the functions named 'step' may suspend, so the name alone is no value; pass a lambda that calls the one you mean
+*)
+let passed () : u32 = twice step
+let lambda () : u32 = twice (let (x : u32) => step x)

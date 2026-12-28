@@ -1,0 +1,27 @@
+(* Functions that write a `mutable` parameter, for ../mutable_writes.pia. *)
+module Toy.Mutable : Writes
+
+interface Writes = sig
+  let set : (x : borrowed mutable [u8]) -> unit
+  let set_said : (x : borrowed mutable [u8]) -> unit
+    requires len x > 0
+    ensures x.[0] = 7
+end
+
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+
+let poke (g : region) (r : inout mutable view g) : unit
+  ensures len r.m = old (len r.m)
+  ensures len r.m > 0 ==> r.m.[0] = 7
+= if len r.m > 0 then r.m.[0] <- 7 else ()
+
+let set (x : borrowed mutable [u8]) : unit =
+  let w : mutable = { m = x } in
+  poke w
+
+let set_said (x : borrowed mutable [u8]) : unit
+  requires len x > 0
+  ensures x.[0] = 7
+= let w : mutable = { m = x } in
+  poke w;
+  assert x.[0] = 7

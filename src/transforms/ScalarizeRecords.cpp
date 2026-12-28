@@ -1490,6 +1490,15 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
             list.set(PiaDialect::getOneAddressAttrName(), tag);
           d = list.getDictionary(ctx);
         }
+        // The buffers a call may write though it hands none back (#2180).
+        if (auto written = d ? d.getAs<mlir::DenseI64ArrayAttr>("pia.may_write")
+                             : mlir::DenseI64ArrayAttr()) {
+          mlir::NamedAttrList list(d);
+          list.erase("pia.may_write");
+          if (llvm::is_contained(written.asArrayRef(), int64_t(next - base)))
+            list.set("pia.may_write", mlir::UnitAttr::get(ctx));
+          d = list.getDictionary(ctx);
+        }
         // A spec field's leaf is a spec parameter, which codegen erases.
         if (spec[next - base]) {
           mlir::NamedAttrList list(d);

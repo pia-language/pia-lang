@@ -1,0 +1,17 @@
+(* An interface's entries for overloads of one name, of which only some wait (#2197).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+module Waits : I
+
+interface I = sig
+  (* CHECK-DAG: :[[@LINE+2]]:3: error: 'step' is listed '@suspends', and its definition never waits
+  *)
+  let step : (n : u32) -> u32 @suspends
+  (* CHECK-DAG: :[[@LINE+2]]:3: error: 'step' may suspend, which each caller must know; say '@suspends' after its type
+  *)
+  let step : (b : bool) -> u32
+end
+
+let tick (n : u32) : u32 @suspends = n
+let step (n : u32) : u32 = n
+let step (b : bool) : u32 = let _ = wait (tick 1) in if b then 1 else 0

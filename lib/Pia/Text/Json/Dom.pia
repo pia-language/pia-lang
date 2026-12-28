@@ -74,11 +74,13 @@ interface Document = sig
     requires forall (j in 0 .. len cells). valid_dom s cells.[j]
     ensures valid_dom s result
     ensures (match result with | Arr a -> a.items = cells | _ -> false)
+    ensures cells = old cells
   let obj : (s : [u8]) -> (cells : borrowed mutable [member]) -> json
     requires forall (j in 0 .. len cells). key_ok s cells.[j].key
     requires forall (j in 0 .. len cells). valid_dom s cells.[j].value
     ensures valid_dom s result
     ensures (match result with | Obj o -> o.items = cells | _ -> false)
+    ensures cells = old cells
   (** A string token is a key. *)
   let lemma key_token : (s : [u8]) -> (sp : span) -> unit
     requires Pia.Text.Json.Spec.token_at s Pia.Text.Json.Spec.String sp.start sp.stop
@@ -231,6 +233,7 @@ let arr (s : [u8]) (cells : borrowed mutable [json]) : json
   requires forall (j in 0 .. len cells). valid_dom s cells.[j]
   ensures valid_dom s result
   ensures (match result with | Arr a -> a.items = cells | _ -> false)
+  ensures cells = old cells
   with valid_dom
 = Arr { items = cells }
 
@@ -239,6 +242,7 @@ let obj (s : [u8]) (cells : borrowed mutable [member]) : json
   requires forall (j in 0 .. len cells). valid_dom s cells.[j].value
   ensures valid_dom s result
   ensures (match result with | Obj o -> o.items = cells | _ -> false)
+  ensures cells = old cells
   with valid_dom
 = Obj { items = cells }
 
