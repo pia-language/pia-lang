@@ -618,7 +618,9 @@ def pia_test(name, src, deps = [], srcs = [], run_proved = False, cases = None, 
         **kwargs
     )
 
-def _pia_anyorder_test_impl(ctx):
+# The bitcode of a file's `@anyorder` functions, which piac proves first, and
+# that of what it imports.
+def _anyorder_bitcode(ctx):
     src = ctx.file.src
     own = ctx.actions.declare_file(ctx.label.name + ".bc")
     imported = [dep[PiaInfo].interfaces for dep in ctx.attr.deps]
@@ -636,7 +638,10 @@ def _pia_anyorder_test_impl(ctx):
         resource_set = _piac_resources,
         progress_message = "Proving %s and compiling its @anyorder functions" % src.short_path,
     )
-    bitcode = depset([own], transitive = [dep[PiaInfo].bitcode for dep in ctx.attr.deps])
+    return depset([own], transitive = [dep[PiaInfo].bitcode for dep in ctx.attr.deps])
+
+def _pia_anyorder_test_impl(ctx):
+    bitcode = _anyorder_bitcode(ctx)
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     lines = [
         "#!/bin/sh",
@@ -681,6 +686,54 @@ function, and the test fails when it is reached.
         "deps": attr.label_list(providers = [PiaInfo]),
         "fails": attr.string(),
         "max_orders": attr.int(default = 1000000),
+        "_linux": attr.label(default = "@platforms//os:linux"),
+        "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
+        "_piac": attr.label(
+            default = "//tools/piac",
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
+def _pia_calls_impl(ctx):
+    bitcode = _anyorder_bitcode(ctx)
+    out = ctx.actions.declare_file(ctx.label.name + ".lean")
+    ctx.actions.run_shell(
+        command = """
+out=$1; shift
+"$@" > "$out" 2>&1 || { cat "$out"; exit 1; }
+""",
+        arguments = [
+            out.path,
+            ctx.executable._piac.path,
+            "--every-order",
+            "--calls=" + ",".join(ctx.attr.functions),
+        ] + [f.path for f in bitcode.to_list()],
+        inputs = bitcode,
+        tools = [ctx.executable._piac],
+        outputs = [out],
+        mnemonic = "PiaCalls",
+        progress_message = "Reading the calls that %s makes" % ctx.file.src.short_path,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+pia_calls = rule(
+    implementation = _pia_calls_impl,
+    doc = """Writes down what the calls of `functions` do to memory (#81).
+
+The `@anyorder` functions of `src` are run in every order, as pia_anyorder_test
+runs them, and must be true in each. `<name>.lean` is a Lean list, `calls`, of
+each different call of the functions: its name, the numbers it was given and
+returned, and its reads and writes, for a lean_check_test to compare with the
+steps that a proof is about. Each function is generic, named in full, and its
+first argument holds the address of a cell of 32 bytes of words with data after
+them, as in Pia.Sync.Handover.
+""",
+    attrs = {
+        "src": attr.label(allow_single_file = [".pia", ".pia.md"], mandatory = True),
+        "deps": attr.label_list(providers = [PiaInfo]),
+        "functions": attr.string_list(mandatory = True),
         "_linux": attr.label(default = "@platforms//os:linux"),
         "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
         "_piac": attr.label(

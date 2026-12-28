@@ -1,19 +1,25 @@
 (* One thread writes a pair on a board while two others read it: nobody sees a
-   pair that is half written, and the last reader sees the new one. *)
+   pair that is half written, and the last reader sees the new one.
+   tests/lean/Board.lean reads what the calls do here, and proves of any number
+   of threads that no write races with another use of the pair (#81). *)
 import Pia.Sys.Thread.Threads { spawn, join }
-import Pia.Sync.Handover.Handovers { board, board_of, draw, start_read, look, end_read, start_write, end_write, close_board }
+import Pia.Sync.Handover.Handovers { board, board_of, draw, may_read, may_write, start_read, look, end_read, start_write, end_write, close_board }
 
 let pair = type { a : u32; b : u32 }
 
 let agree (b : borrowed board pair) : u32
-= let glass = start_read b (draw b) in
+= let k = draw b in
+  let _ = may_read b k in
+  let glass = start_read b k in
   let it = look b glass in
   let same = it.[0].a = it.[0].b in
   end_read b glass;
   if same then 0 else 1
 
 let set_both (b : borrowed board pair) : unit
-= let (pen, p) = start_write b (draw b) in
+= let k = draw b in
+  let _ = may_write b k in
+  let (pen, p) = start_write b k in
   end_write b pen { a = p.a +| 1; b = p.b +| 1 }
 
 let program (b : borrowed board pair) : bool

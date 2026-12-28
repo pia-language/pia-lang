@@ -320,7 +320,8 @@ int usage() {
          "[--spread-runtime=<module.bc>]... -o <out.o> "
          "[--target=<triple>] "
          "[--cpu=<name>] [-O<n>] [-g] <module.bc>...\n"
-         "       piac --every-order [--max-orders=<n>] <module.bc>...\n"
+         "       piac --every-order [--max-orders=<n>] [--calls=<f>,<g>...] "
+         "<module.bc>...\n"
          "       piac --emit=(obj|bc|asm|llvm|core|msl) [-o <out>] "
          "[--target=<triple>] [--cpu=<name>] [-O<n>] [-g] [--lower=on|off]\n"
          "             [--optimise-from=proved|trusted] "
@@ -2787,10 +2788,16 @@ int everyOrderMain(int argc, char **argv) {
   options.optimiseUnit = false;
   uint64_t most = 1'000'000;
   std::vector<std::string> inputs;
+  pia::orders::Calls calls;
   for (int i = 1; i < argc; ++i) {
     llvm::StringRef arg = argv[i];
     if (arg == "--every-order")
       continue;
+    if (arg.consume_front("--calls=")) {
+      for (llvm::StringRef f : llvm::split(arg, ','))
+        calls.functions.insert(f.str());
+      continue;
+    }
     if (arg.consume_front("--max-orders=")) {
       if (arg.getAsInteger(10, most) || most == 0)
         return usage();
@@ -2808,14 +2815,21 @@ int everyOrderMain(int argc, char **argv) {
       pia::codegen::linkBitcode(inputs, *context, options, error);
   if (unit) {
     std::vector<pia::orders::Verdict> all = pia::orders::checkProgram(
-        std::move(context), std::move(unit), most, error);
+        std::move(context), std::move(unit), most, error,
+        calls.functions.empty() ? nullptr : &calls);
     if (error.empty()) {
       int status = 0;
       for (const pia::orders::Verdict &v : all) {
-        std::cout << pia::orders::report(v);
+        // What is asked for with --calls is Lean, so the rest is a comment.
+        std::cout << (calls.functions.empty() ? "" : "-- ")
+                  << pia::orders::report(v);
         if (!v.holds && status != 1)
           status = v.failed ? 1 : 2;
       }
+      if (!calls.functions.empty() && status == 0)
+        std::cout << "def calls : List (String × List Nat × List Nat × List "
+                     "Act) := [\n  "
+                  << llvm::join(calls.seen, ",\n  ") << "]\n";
       return status;
     }
   }

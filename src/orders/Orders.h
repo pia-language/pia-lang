@@ -31,7 +31,8 @@ enum class Order : uint8_t {
 };
 
 // A Choice is which task goes on, and Turns how many of the others take a turn
-// before the one that stopped goes on: both are numbers the program asks for.
+// before the one that stopped goes on: both are numbers the program asks for. A
+// Note orders nothing: it is there for who reads the run.
 enum class Kind : uint8_t {
   Read,
   Write,
@@ -40,6 +41,7 @@ enum class Kind : uint8_t {
   Join,
   Choice,
   Turns,
+  Note,
   End
 };
 
@@ -101,6 +103,8 @@ public:
   virtual uint64_t choose(uint64_t among, Kind kind = Kind::Choice) = 0;
   // Says where the thread's last choice led, if nothing has yet.
   virtual void leads(int where) = 0;
+  // Leaves a note in the run: its `place` is `what`.
+  virtual void note(uint64_t what, uint64_t value) = 0;
   // Goes on only in runs where `ok`: what a loop that waits for a value
   // does, since a turn that changes nothing would only come again. The turn
   // made the thread's last `reads` reads.

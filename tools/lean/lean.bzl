@@ -89,11 +89,13 @@ def _lean_check_test_impl(ctx):
     ctx.actions.run_shell(
         command = """
 set -e
-"$1" "$2" > "$3" 2>&1 || { cat "$3"; exit 1; }
-if grep -q sorryAx "$3"; then cat "$3"; echo "error: a proof uses sorry"; exit 1; fi
+lean=$1; log=$2; shift 2
+if [ $# -gt 1 ]; then cat "$@" > "$log.lean"; set -- "$log.lean"; fi
+"$lean" "$1" > "$log" 2>&1 || { cat "$log"; exit 1; }
+if grep -q sorryAx "$log"; then cat "$log"; echo "error: a proof uses sorry"; exit 1; fi
 """,
-        arguments = [lean[0].path, ctx.file.src.path, log.path],
-        inputs = depset([ctx.file.src], transitive = [lean_files]),
+        arguments = [lean[0].path, log.path, ctx.file.src.path] + [f.path for f in ctx.files.rest],
+        inputs = depset([ctx.file.src] + ctx.files.rest, transitive = [lean_files]),
         outputs = [log],
         mnemonic = "LeanCheck",
         progress_message = "Checking the Lean proofs in %s" % ctx.file.src.short_path,
@@ -110,10 +112,12 @@ lean_check_test = rule(
 
 The check runs when the test is built: Lean must accept `src`, and no
 `#print axioms` line in its output may name `sorryAx`. The test prints
-Lean's output, the axioms each theorem depends on.
+Lean's output, the axioms each theorem depends on. The files of `rest` are read
+as if they followed `src` in it.
 """,
     attrs = {
         "src": attr.label(allow_single_file = [".lean"], mandatory = True),
+        "rest": attr.label_list(allow_files = [".lean"]),
         "_lean": attr.label(default = "//third_party/lean:lean", cfg = "exec"),
     },
 )

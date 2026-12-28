@@ -12,6 +12,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -34,13 +35,24 @@ struct Verdict {
   std::optional<uint64_t> seed;
 };
 
+// What the calls of some functions do to memory. Such a function is generic,
+// and its first argument is the address of a cell that starts with 32 bytes of
+// words for threads to change, and holds data after those.
+struct Calls {
+  std::set<std::string> functions; // their full names
+  // One for each different call in any order: a tuple in Lean of its name, the
+  // other numbers it is given, those that it returns, and its steps.
+  std::set<std::string> seen;
+};
+
 // Takes `module` apart to run it: each of its `@anyorder` functions, or its
 // `main` if it has none. With `piac --test`, `main` runs the function that
 // `pia_orders_case` numbers, through one named `pia_anyorder_<number>_<name>`.
 // `error` says why nothing could be run.
 std::vector<Verdict> checkProgram(std::unique_ptr<llvm::LLVMContext> context,
                                   std::unique_ptr<llvm::Module> module,
-                                  uint64_t maxRuns, std::string &error);
+                                  uint64_t maxRuns, std::string &error,
+                                  Calls *calls = nullptr);
 
 // How `v` reads: one line, or the order that goes wrong.
 std::string report(const Verdict &v);

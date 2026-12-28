@@ -1,0 +1,26 @@
+(* Three threads add to what a slot holds: none of the additions is lost.
+   tests/lean/Slot.lean reads what the calls of `take` and `put` do here, and
+   proves the same of any number of threads (#81). *)
+import Pia.Sys.Thread.Threads { spawn, join }
+import Pia.Sync.Handover.Handovers { slot, slot_of, take, put, close }
+
+let add_one (s : borrowed slot u32) (n : u32) : unit
+= let (gap, x) = take s in
+  put s gap (x +| n)
+
+let program (s : borrowed slot u32) : u32
+= match spawn (let [borrowed s] (n : u32) : unit => add_one s n) 1 with
+  | Err _ -> 3
+  | Ok a ->
+    match spawn (let [borrowed s] (n : u32) : unit => add_one s n) 1 with
+    | Err _ -> (join a; 3)
+    | Ok b -> (add_one s 1; join a; join b; 0)
+
+let none_lost () : bool @anyorder
+= match slot_of<u32> 0 with
+  | Err _ -> true
+  | Ok s ->
+    let missed = program s in
+    let (gap, x) = take s in
+    close s gap;
+    x +| missed = 3
