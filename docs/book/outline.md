@@ -8,7 +8,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 2: The language and its promises
 
-**Contracts between functions.** Calls are proved from contracts and never from bodies, which also tells you whose fault a failure is.
+**Contracts between functions.** What a caller may rely on, whose fault a failure is, and when a caller in the same module can see more than the contract says.
 
 **Loops and invariants.** Arrays and slices, loop invariants, `decreases` and `old`. The tank gets through a day of readings.
 

@@ -150,7 +150,7 @@ morning.pia:12:3: proved: the postcondition holds [presburger]
 8 proved, 0 failed, 0 skipped
 ```
 
-Each call must meet what `fill` requires. The inner call does, because `morning` requires the same thing of its own caller. The outer call does, because the inner one promised a level of at most `capacity`. Pia didn't look inside `fill` to work that out. It used the contract, so you can rewrite the body of `fill` however you like, and as long as the contract still proves, `morning` is still right.
+Each call must meet what `fill` requires. The inner call does, because `morning` requires the same thing of its own caller. The outer call does, because the inner one promised a level of at most `capacity`. Nothing in that depends on how `fill` does its work, only on what it promises. So you can rewrite the body of `fill` however you like, and as long as its contract still proves, `morning` is still right.
 
 A caller that breaks the contract is told so at the call:
 
