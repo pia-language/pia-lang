@@ -702,19 +702,31 @@ private:
               lets.count(x.text))
             work.push_back(x.text);
         });
+    std::multimap<std::string, const Node *> listed;
+    for (const Node *item : in.listing())
+      if (item->kind == NodeKind::Interface)
+        for (const NodePtr &entry : item->kids)
+          if (entry->kind == NodeKind::SigVal)
+            listed.emplace(entry->text, entry.get());
     while (!work.empty()) {
       std::string n = work.back();
       work.pop_back();
       if (!keep.insert(n).second)
         continue;
+      auto reach = [&](const Node &x) {
+        if ((x.kind == NodeKind::Name || x.kind == NodeKind::TypeName ||
+             x.kind == NodeKind::TypeInst) &&
+            lets.count(x.text) && !keep.count(x.text))
+          work.push_back(x.text);
+      };
       auto [from, to] = lets.equal_range(n);
       for (auto it = from; it != to; ++it)
-        visit(*it->second, [&](const Node &x) {
-          if ((x.kind == NodeKind::Name || x.kind == NodeKind::TypeName ||
-               x.kind == NodeKind::TypeInst) &&
-              lets.count(x.text) && !keep.count(x.text))
-            work.push_back(x.text);
-        });
+        visit(*it->second, reach);
+      // A definition that states no contract takes its interface's (ADR
+      // 0077), so what the interface's names is needed too.
+      auto [entry, last] = listed.equal_range(n);
+      for (; entry != last; ++entry)
+        visit(*entry->second, reach);
     }
 
     // The program without its expansions, and with only the `let`s the
@@ -749,6 +761,15 @@ private:
       syntax::inheritInterfaceContracts(*program, diags);
     if (diags.hasErrors())
       return fail(firstError(root, diags));
+    // This program is a part of the module, so it claims no interface: what
+    // one lists may not be here, or not be expanded yet (#2275). The whole
+    // module is checked against them when it is generated.
+    std::erase_if(program->kids, [](const NodePtr &item) {
+      return item->kind == NodeKind::Interface;
+    });
+    for (const NodePtr &item : program->kids)
+      if (item->kind == NodeKind::ModuleHeader && item->kids.size() > 1)
+        item->kids[1]->kids.clear();
 
     // The code it runs: its body's calls, transitively, not its contracts'
     // and not a lemma's, which is a fact and compiles to nothing.
