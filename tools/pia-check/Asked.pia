@@ -20,7 +20,9 @@
    - an `if` gives v, and w is the choice between terms that say what its two
      branches yield, by one that says its condition; or
    - a sum that stops at the most its type has gives v, and w is that sum, or
-     the most where it is more.
+     the most where it is more; or
+   - v is whether two elements of a generic's type are equal, and w is that they
+     are, of terms that say them.
 
    The goal of an `ensures` or an `assert` is read the same way in the function's
    own code, where each value that is marked stands for itself. What `old` is of
@@ -126,6 +128,8 @@ interface Asked = sig
   let spec next_value : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (p : usize) -> u32
   let spec next_term : (c : core) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> u32
   let spec of_one_on : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : usize) -> (v : u32) -> (i : u8) -> u8
+  (** Name u is that of the equality of the elements of a generic function. *)
+  let spec equates : (l : logic) -> (u : u32) -> bool
   (** Operation p says what two other values say, and an `if` its condition. *)
   let spec on_two : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (p : usize) -> (w : u32) -> bool
   let spec value_one : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (p : usize) -> u32
@@ -482,7 +486,9 @@ let spec two_of (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u3
 = if means c.class c.oname p = 81 then arg_of l (b.term + w) 2 else if capped c k p then arg_of l (b.term + arg_of l (b.term + unfloored c l b w) 2) 1 else right l b (means c.class c.oname p) (means c.class k.detail p) w
 
 let spec of_them (c : core) (k : code) (l : logic) (b : base) (h : base) (v : u32) (p : usize) (w : u32) (i : u8) (j : u8) : u8 @opaque
-= if means c.class c.oname p = 81 then wider i j else if capped c k p then summed c k l b h v p w i j else of_both c k l b p w i j
+= if means c.class c.oname p = 81 then wider i j
+  else if means c.class c.oname p = 8 then (if i <> 0 && j <> 0 && of_two c l b w 27 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) then 250 else 0)
+  else if capped c k p then summed c k l b h v p w i j else of_both c k l b p w i j
 
 let spec parted (c : core) (k : code) (l : logic) (n : notes) (h : base) (b : base) (p : usize) (w : u32) : bool @opaque
 = means c.class c.oname p = 81 && h.op <= p && p - h.op < 0xffff_ffff && get n.one p <> 0 && get n.two p <> 0 &&
@@ -518,8 +524,16 @@ let spec next_term (c : core) (l : logic) (b : base) (p : usize) (w : u32) : u32
 let spec of_one_on (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) (i : u8) : u8 @opaque
 = if i = 0 then 0 else if binder c p then 250 else if means c.class c.oname p = 104 then typed c k l g v else i
 
+let spec equates (l : logic) (u : u32) : bool @opaque
+= let p = start l.nend u in
+  p < 0xffff_fff0 && get l.nend u > int p + 7 &&
+  flag l.names p = 112 && flag l.names (p + 1) = 105 && flag l.names (p + 2) = 97 && flag l.names (p + 3) = 46 &&
+  flag l.names (p + 4) = 101 && flag l.names (p + 5) = 113 && flag l.names (p + 6) = 60
+
 let spec on_two (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (p : usize) (w : u32) : bool @opaque
-= if means c.class c.oname p = 81 then parted c k l n (home c k l g) b p w else has k p 2
+= if means c.class c.oname p = 81 then parted c k l n (home c k l g) b p w
+  else if means c.class c.oname p = 8 then equates l (get c.callee p) && has k p 2
+  else means c.class c.oname p <> 104 && has k p 2
 
 let spec value_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) : u32 @opaque
 = if means c.class c.oname p = 81 then arm k (home c k l g) (get n.one p) else operand k p 0
@@ -555,6 +569,11 @@ let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
 = let p = giver c k l n g v in
   if told c k l n b s v w then told_as c k l n g b s v w
   else if d = 0 || is_giver c k l n g v = false then 0
+  else if on_two c k l n g b p w then
+    (if means c.class c.oname p = 81 && image c k l n g b s (operand k p 0) (arg_of l (b.term + w) 0) 0 0 (d - 1) = 0 then 0
+     else of_them c k l b (home c k l g) v p w
+       (image c k l n g b s (value_one c k l n g p) (one_of c k l b p w) 0 0 (d - 1))
+       (image c k l n g b s (value_two c k l n g p) (two_of c k l b p w) 0 0 (d - 1)))
   else if means c.class c.oname p = 8 then
     (if applies c k l b p w = false then 0
      else if a >= operands k p then ended c k l g b v w e
@@ -565,11 +584,6 @@ let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
      else image c k l n g b s v w (a + 1) (e +| 1) (d - 1))
   else if on_one c k l n g b s p v w then
     of_one_on c k l g p v (image c k l n g b (next_place c k l g b s p v w) (next_value c k l n g p) (next_term c l b p w) 0 0 (d - 1))
-  else if on_two c k l n g b p w then
-    (if means c.class c.oname p = 81 && image c k l n g b s (operand k p 0) (arg_of l (b.term + w) 0) 0 0 (d - 1) = 0 then 0
-     else of_them c k l b (home c k l g) v p w
-       (image c k l n g b s (value_one c k l n g p) (one_of c k l b p w) 0 0 (d - 1))
-       (image c k l n g b s (value_two c k l n g p) (two_of c k l b p w) 0 0 (d - 1)))
   else of_none c k l n b s p w
 
 let rec spec asked_before (c : core) (t : u8) (lo : usize) (p : usize) : usize @opaque
@@ -1040,7 +1054,9 @@ with wider
 let is_of_them (c : core) (k : code) (l : logic) (b : base) (h : base) (v : u32) (p : usize) (w : u32) (i : u8) (j : u8) : u8
   ensures result = of_them c k l b h v p w i j
 with of_them
-= if meaning c.class c.oname p = 81 then the_wider i j
+= let tb : usize = b.term in
+  if meaning c.class c.oname p = 81 then the_wider i j
+  else if meaning c.class c.oname p = 8 then (if i <> 0 && j <> 0 && is_of_two c l b w 27 (nth_arg l (tb + w) 0) (nth_arg l (tb + w) 1) then 250 else 0)
   else if meaning c.class c.oname p = 74 && meaning c.class k.detail p = 117 then is_summed c k l b h v p w i j else is_of_both c k l b p w i j
 
 let the_arm (k : code) (h : base) (y : u32) : u32
@@ -1101,10 +1117,20 @@ with of_one_on
 = let q = meaning c.class c.oname p in
   if i = 0 then 0 else if q = 9 || q = 10 then 250 else if q = 104 then the_typed c k l g v else i
 
+let is_equating (l : logic) (u : u32) : bool
+  ensures result = equates l u
+with equates
+= let p = from_row l.nend u in
+  p < 0xffff_fff0 && row l.nend u > p + 7 &&
+  mark l.names p = 112 && mark l.names (p + 1) = 105 && mark l.names (p + 2) = 97 && mark l.names (p + 3) = 46 &&
+  mark l.names (p + 4) = 101 && mark l.names (p + 5) = 113 && mark l.names (p + 6) = 60
+
 let is_on_two (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (p : usize) (w : u32) : bool
   ensures result = on_two c k l n g b p w
 with on_two
-= if meaning c.class c.oname p = 81 then is_parted c k l n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } b p w else does_have k p 2
+= if meaning c.class c.oname p = 81 then is_parted c k l n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } b p w
+  else if meaning c.class c.oname p = 8 then is_equating l (row c.callee p) && does_have k p 2
+  else meaning c.class c.oname p <> 104 && does_have k p 2
 
 let the_value_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) : u32
   ensures result = value_one c k l n g p
@@ -1167,7 +1193,14 @@ with image
     else (
       let p = the_giver c k l n g v in
       let x = the_operand k p 0 in
-      if meaning c.class c.oname p = 8 then
+      if is_on_two c k l n g b p w then (
+        let tb : usize = b.term in
+        if meaning c.class c.oname p = 81 && find_image c k l n g b s x (nth_arg l (tb + w) 0) 0 0 (d - 1) = 0 then 0
+        else (
+          let i' = find_image c k l n g b s (the_value_one c k l n g p) (the_one c k l b p w) 0 0 (d - 1) in
+          let j' = find_image c k l n g b s (the_value_two c k l n g p) (the_two c k l b p w) 0 0 (d - 1) in
+          is_of_them c k l b { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } v p w i' j'))
+      else if meaning c.class c.oname p = 8 then
         (if does_apply c k l b p w = false then 0
          else (
            let tb : usize = b.term in
@@ -1182,13 +1215,6 @@ with image
              else find_image c k l n g b s v w (a + 1) (e +| 1) (d - 1))))
       else if is_on_one c k l n g b s p v w then
         of_that_one c k l g p v (find_image c k l n g b (the_next_place c k l g b s p v w) (the_next_value c k l n g p) (the_next_term c l b p w) 0 0 (d - 1))
-      else if is_on_two c k l n g b p w then (
-        let tb : usize = b.term in
-        if meaning c.class c.oname p = 81 && find_image c k l n g b s x (nth_arg l (tb + w) 0) 0 0 (d - 1) = 0 then 0
-        else (
-          let i' = find_image c k l n g b s (the_value_one c k l n g p) (the_one c k l b p w) 0 0 (d - 1) in
-          let j' = find_image c k l n g b s (the_value_two c k l n g p) (the_two c k l b p w) 0 0 (d - 1) in
-          is_of_them c k l b { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } v p w i' j'))
       else is_of_none c k l n b s p w))
 
 (* The operation of class t of function g, in no other, that has j before it, or
@@ -1391,7 +1417,7 @@ let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) 
     let p = ob + (i - 1) in
     let q = meaning c.class c.oname p in
     let x = the_operand k p 0 in
-    if q = 8 then (
+    if q = 8 && is_equating l (row c.callee p) = false then (
       if a >= the_operands k p || does_apply c k l b p w = false then ()
       else (
         let y = the_operand k p a in

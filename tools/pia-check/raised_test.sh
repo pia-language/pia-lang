@@ -170,15 +170,15 @@ renamed "pia_contract.forall 4" "pia_contract.exists 7" "pia_contract.yield 3" \
 code 8 13 4 92
 
 # The same of what a function's own claims say, and a callee's, where no term is
-# written down for the parts: `old`, an `if` and a sum that stops at the most its
-# type has. No rule says what an array is after a write, or that what a
+# written down for the parts: `old`, an `if`, a sum that stops at the most its
+# type has and the equality of a generic's elements. No rule says what an array is after a write, or that what a
 # quantifier reads of one is a number of its type.
 core=$tmp/own.core
 "$piac" --verify --no-lint --core-file="$core" "$own" >/dev/null ||
   fail "piac, on own"
 expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of claims ask what the code says, not 12"
-renamed "pia_contract.old 10" "scf.if 11" "scf.yield 11" "pia.add 10" \
-  "pia.load 6" "smt.ite 10" "pia_contract.assert 11"
-code 12 11 3 93
+[ "$(asks "$core")" = 13 ] || fail "$(asks "$core") goals of claims ask what the code says, not 13"
+renamed "pia_contract.old 11" "scf.if 12" "scf.yield 12" "pia.add 11" \
+  "pia.load 7" "smt.ite 11" "pia_contract.assert 12" "pia.eq<t> 12"
+code 13 13 4 100
 echo PASS

@@ -28,6 +28,15 @@ let clear (bs : inout mutable [bool]) (i : usize) : unit
   ensures exists (j in 0 .. len bs). old (bs.[j])
 = bs.[i] <- false
 
+(* The elements of a generic function are equal by a name of their own. *)
+let same_as (t : type) (x : t) (y : t) : unit
+  requires x = y
+= ()
+
+let again (t : type) (x : t) (y : t) : unit
+  requires x = y
+= same_as x y
+
 (* No rule says yet what an array is after a write, or that what is read of one
    is a number of its type. *)
 let bump (xs : inout mutable [u8]) (i : usize) : unit
