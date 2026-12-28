@@ -24,6 +24,10 @@ let put (xs : inout mutable [[pt; 2]; 2]) (k : u8) : unit
 let last (xs : [[pt]]) : u8 =
   if len xs > 1 && len xs.[1] > 1 then xs.[1].[1].x else 0
 
+(* The second field's buffer is as long as the first's (#2213). *)
+let last_y (xs : [[pt]]) : u16 =
+  if len xs > 1 && len xs.[1] > 1 then xs.[1].[1].y else 0
+
 let deep (b : [grid; 1]) : u16 = b.[0].rows.[1].[0].y
 
 (* 0, or the step that is wrong. *)
@@ -38,7 +42,7 @@ let go (k : u8) : i32 =
   if sum vs = 8 + k then
     (if a.[1].y = 4 then
       (if vs.[1].[0].x = k then
-        (if last ss = 3 then
+        (if last ss = 3 && last_y ss = 3 then
           (if deep bs = 400 then 0 else 5)
         else 4)
       else 3)

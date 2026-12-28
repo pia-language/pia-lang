@@ -500,9 +500,16 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
       rw.replaceOpWithMultiple(op, std::move(results));
       return mlir::success();
     }
-    for (Value b :
-         fieldBuffers(op.getBuffer().getType(), adaptor.getBuffer())) {
-      auto load = make<LoadOp>(rw, op.getLoc(), elementOf(b.getType()), b, index);
+    // The field buffers of a slice of records the element holds are one
+    // length, and the verifier is told so (#2213).
+    llvm::SmallVector<int> like;
+    leafLengthOf(element, 0, like);
+    auto buffers = fieldBuffers(op.getBuffer().getType(), adaptor.getBuffer());
+    for (auto [i, b] : llvm::enumerate(buffers)) {
+      Value longAs =
+          i < like.size() && like[i] >= 0 ? buffers[like[i]] : Value();
+      auto load = make<LoadOp>(rw, op.getLoc(), elementOf(b.getType()), b,
+                               index, longAs);
       if (!fields.empty()) shareBounds(rw, load);
       // Its slices are the element's, or only shared by it (#1715).
       if (mlir::Attribute shared = op->getAttr("pia.shared"))
