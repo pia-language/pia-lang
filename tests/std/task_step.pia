@@ -1,0 +1,44 @@
+(* A function that any thread may run may step a task whose body does nothing
+   but stop, call and compute (#2189).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { Task, pause }
+
+let stops (n : int{0..9}) : u64 @suspends
+= let s : mutable u64 = 0 in
+  for i in 0 .. n do
+    s <- s +| i;
+    wait pause
+  done;
+  s
+
+let twice (n : int{0..9}) : u64 @suspends
+= let a = wait (stops n) in
+  let b = wait (stops n) in
+  a +| b
+
+let drive (t : type) (r : type where Task t r) (n : u32) (first : moved t) : r @threadsafe
+  requires ok first
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it
+    decreases left it
+  do resume it done;
+  outcome it
+
+let two () : u64 = drive 1 (twice 5)
+
+(* CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

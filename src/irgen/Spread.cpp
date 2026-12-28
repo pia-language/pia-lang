@@ -1135,6 +1135,11 @@ void Gen::checkOneTask(const Node &program) {
     // A box over a concept dispatches to its object's function.
     if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
       return {"", true};
+    // A step of a generator or of a task runs its body, which no call names.
+    if (auto step = mlir::dyn_cast<GeneratorOp>(op); step && !step.getStart()) {
+      auto body = module_.lookupSymbol<mlir::func::FuncOp>(step.getBody());
+      return body && seen.insert(body).second ? within(body) : Reach{};
+    }
     auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
     if (!call || op->hasAttr("pia.in_contract"))
       return {};
@@ -1261,10 +1266,11 @@ void Gen::checkOneTask(const Node &program) {
       if (it == sigs_.end() || !it->second.item ||
           fromModule(*it->second.item).empty())
         at = op->getLoc();
-      auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
-      auto next =
-          call ? module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee())
-               : mlir::func::FuncOp();
+      mlir::func::FuncOp next;
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+        next = module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+      else if (auto step = mlir::dyn_cast<GeneratorOp>(op))
+        next = module_.lookupSymbol<mlir::func::FuncOp>(step.getBody());
       if (next && !next.isExternal() && !next->hasAttr("pia.one_task") &&
           visited.insert(next).second)
         find(next, what, at);

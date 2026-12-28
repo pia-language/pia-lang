@@ -1,0 +1,50 @@
+(* A step of a task runs the body of its function, so a function that any
+   thread may run may not step one whose body only one thread may run (#2189).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { Task, pause }
+import Pia.Task.Queue.Queues { one_thread, watching }
+
+(* CHECK: task_step_errors.pia:[[@LINE+3]]:{{.*}}: error: 'drive' is @threadsafe, so it may run on several threads at once, but it reaches 'Pia.Task.Queue.watching', which only one task may call
+*)
+let looks () : u64 @suspends
+= let a = watching in
+  wait pause;
+  a
+
+(* The same through a function that it waits for.
+   CHECK: task_step_errors.pia:[[@LINE+4]]:{{.*}}: error: 'drive' is @threadsafe, so it may run on several threads at once, but it reaches 'Pia.Task.Queue.one_thread', which only one task may call
+*)
+let inner () : unit @suspends
+= wait pause;
+  one_thread
+
+let outer () : u64 @suspends
+= wait (inner);
+  7
+
+let drive (t : type) (r : type where Task t r) (n : u32) (first : moved t) : r @threadsafe
+  requires ok first
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it
+    decreases left it
+  do resume it done;
+  outcome it
+
+let two () : u64
+= let a = drive 1 (looks) in
+  let b = drive 1 (outer) in
+  a ^ b
