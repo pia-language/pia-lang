@@ -625,7 +625,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
     match G.map s (2 * values + 1) with
     | Err _ -> Err
     | Ok m1 ->
-      match G.map s (4 * (values + 2 * names + 4 * ops + fns) + 1) with
+      match G.map s (4 * (2 * values + 2 * names + 4 * ops + fns) + 1) with
       | Err _ -> Err
       | Ok m2 ->
         let a = 4 * values in
@@ -640,8 +640,10 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         let calls : mutable [u32] = cast m2.[e + 12 * ops .. e + 16 * ops] in
         let j = e + 16 * ops in
         let held : mutable [u32] = cast m2.[j .. j + 4 * names] in
-        let pure : mutable [u32] = cast m2.[j + 4 * names .. j + 4 * names + 4 * fns] in
-        let some, left = J.count c k l size long by own one two since calls pure held in
+        let h = j + 4 * names in
+        let pure : mutable [u32] = cast m2.[h .. h + 4 * fns] in
+        let still : mutable [u32] = cast m2.[h + 4 * fns .. h + 4 * fns + a] in
+        let some, left = J.count c k l size long by own one two since calls pure held still in
         put_number o some;
         say_met o;
         put_number o left;

@@ -320,9 +320,9 @@ classes [
   [ 94; "index" ];
   [ 101; "scf.for" ]; [ 102; "scf.while" ]; [ 103; "scf.condition" ];
   [ 104; "pia.load" ]; [ 105; "pia.store" ]; [ 106; "pia.slice" ];
-  [ 108; "func.return" ]; [ 108; "pia_contract.old" ];
+  [ 108; "func.return" ]; [ 115; "pia_contract.old" ];
   [ 108; "pia_contract.reveal" ]; [ 108; "pia_contract.yield" ];
-  [ 108; "pia_contract.reads" ];
+  [ 108; "pia_contract.reads" ]; [ 108; "pia_contract.trigger" ];
   [ 108; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 108; "pia.empty" ];
   [ 110; "pia.band" ]; [ 111; "pia.bor" ]; [ 112; "pia.bxor" ];
   [ 113; "pia.shl" ]; [ 114; "pia.shr" ];

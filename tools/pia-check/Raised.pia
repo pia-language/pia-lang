@@ -39,7 +39,7 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Values.Values { little, the_little, base, notes, known, term_at, measurable, long_at, owned, of_loop, tests, operand, has, top, of_two, of_one, near, wide_as, same_number, made_by, stands, steady, base_of, is_known, the_term, is_measurable, the_long, is_owned, the_loop, does_test, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, less_by, roomy, breadth, is_less_by, is_roomy, the_breadth, the_width, is_same_number, find, check }
 import Pia.Check.Asked.Asked { shrinks, settled, does_shrink, is_settled, wants, does_want, note_calls, keeps, lowers, does_keep, does_lower, note_held }
-import Pia.Check.States.States { states, calm, timed, note_states, check_calm, check_timed }
+import Pia.Check.States.States { states, calm, timed, hushed, note_states, note_still, check_calm, check_timed, check_hushed }
 
 interface Raised = sig
   (** Term t says that the branch of the `if` at operation j that operation i is
@@ -96,12 +96,12 @@ interface Raised = sig
   (** The rule. *)
   let spec met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
   let is_met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
-    requires steady c k l n f b && calm c m.calls m.pure && timed c m.calls m.pure n.since
+    requires steady c k l n f b && calm c m.calls m.pure && timed c m.calls m.pure n.since && hushed c k m.calls m.pure n.still
     ensures result ==> met c k l n m f b i g
   (** How many proved goals the rules find to ask what they say, and how many
       more there are, with a word for each value, name, operation and function
       to work in. *)
-  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (usize, usize)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (usize, usize)
 end
 
 let spec branch (c : core) (k : code) (l : logic) (n : notes) (b : base) (j : u32) (i : u32) (t : u32) : bool @opaque
@@ -241,7 +241,7 @@ let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
   d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x (d - 1) && only c k l n f b i h g y (d - 1)
 
 let spec met (c : core) (k : code) (l : logic) (n : notes) (m : states) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
-= steady c k l n f b && calm c m.calls m.pure && timed c m.calls m.pure n.since && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
+= steady c k l n f b && calm c m.calls m.pure && timed c m.calls m.pure n.since && hushed c k m.calls m.pure n.still && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
   get c.status g = 0 && get l.asks g <> 0 && only c k l n f b i (point c n b i g) g (get l.asks g - 1) 64
 
 let is_branch (c : core) (k : code) (l : logic) (n : notes) (b : base) (j : u32) (i : u32) (t : u32) : bool
@@ -471,18 +471,19 @@ with met
   if t = 0 || row c.status g <> 0 || g < from_row c.oend o || g >= row c.oend o then false
   else is_only c k l n f b i (the_point c n b i g) g (t - 1) 64
 
-let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) : (usize, usize)
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) : (usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   note_states c since calls pure own;
   note_calls c k l by own one two;
-  let still = check_calm c calls pure && check_timed c calls pure since in
+  note_still c k calls pure still;
+  let right = check_calm c calls pure && check_timed c calls pure since && check_hushed c k calls pure still in
   for f in 0 .. len c.fname do
     if row c.how f >= 7 then ()
     else (
       let b = base_of c k l f in
       let ob : usize = b.op in
-      find c k l f b size long by own one two since held;
+      find c k l f b size long by own one two since still held;
       let hi = row c.fend f in
       let ops = if hi > b.op then hi - b.op else 0 in
       \ An array that goals read in two states is for the first goal's, so
@@ -490,17 +491,17 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       for turn' in 0 .. 2 do
         for i in 0 .. ops do
           for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do
-            if (row c.kind g = 0) = (turn' = 0) then note_held c k l f b i g size long by one two since own held else ()
+            if (row c.kind g = 0) = (turn' = 0) then note_held c k l f b i g size long by one two since still own held else ()
           done
         done
       done;
       let m : states = { calls = calls; pure = pure } in
-      let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held } in
+      let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } in
       let good = check c k l n f b in
       for i in 0 .. ops do
         for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do
           if row c.status g <> 0 then ()
-          else if good && still && is_met c k l n m f b i g then some <- some +| 1
+          else if good && right && is_met c k l n m f b i g then some <- some +| 1
           else left <- left +| 1
         done
       done)

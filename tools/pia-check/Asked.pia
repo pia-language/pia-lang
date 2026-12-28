@@ -144,7 +144,7 @@ interface Asked = sig
   let note_calls : (c : core) -> (k : code) -> (l : logic) -> (by : inout mutable [u32]) -> (at : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> unit
   (** Gives the arrays that goal g of operation i asks about to the buffers that
       the code reads there. What it notes is for the rules above to judge. *)
-  let note_held : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> (size : [u8]) -> (long : [u8]) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> unit
+  let note_held : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> (size : [u8]) -> (long : [u8]) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> unit
     ensures len own = old (len own) && len held = old (len held)
 end
 
@@ -697,7 +697,6 @@ with shrinks
         does_have k m 1 && does_have k p 1 && does_fall c k l n b (the_operand k m 0) z && find_image c k l n g b s (the_operand k p 0) w 0 0 40 <> 0)))
 
 let is_settled (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool
-  ensures result = settled c k l n b o w
 with settled
 = let q = meaning c.class c.oname o in
   let d = meaning c.class k.detail o in
@@ -743,12 +742,12 @@ let note_calls (c : core) (k : code) (l : logic) (by : inout mutable [u32]) (at 
   done
 
 (* Has term w be what v holds there, if its name is nobody's yet. *)
-let give_there (c : core) (k : code) (l : logic) (b : base) (s : place) (own : inout mutable [u32]) (held : inout mutable [u32]) (v : u32) (w : u32) (least : u64) : unit
+let give_there (c : core) (k : code) (l : logic) (b : base) (s : place) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (w : u32) (least : u64) : unit
   ensures len own = old (len own) && len held = old (len held)
-= if v >= s.past || does_come s v = false then () else give_held c l b own held (the_source k s v) s.state w least
+= if v >= s.past || does_come s v = false then () else give_held c l b own held still (the_source k s v) s.state w least
 
 (* The same walk as `find_image`. *)
-let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) (least : u64) : unit
+let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) (least : u64) : unit
   ensures len own = old (len own) && len held = old (len held)
   decreases d
 = let vb : usize = from_row k.vend g in
@@ -767,23 +766,23 @@ let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (own : inout m
         let y = the_operand k p a in
         let z = nth_arg l (tb + w) (e +| 1) in
         if is_buffer c k (vb + y) then (
-          give_there c k l b s own held y z least;
-          note_image c k l by own held g b s v w (a + 1) (e +| 2) (d - 1) least)
+          give_there c k l b s own held still y z least;
+          note_image c k l by own held still g b s v w (a + 1) (e +| 2) (d - 1) least)
         else (
-          note_image c k l by own held g b s y z 0 0 (d - 1) least;
-          note_image c k l by own held g b s v w (a + 1) (e +| 1) (d - 1) least)))
+          note_image c k l by own held still g b s y z 0 0 (d - 1) least;
+          note_image c k l by own held still g b s v w (a + 1) (e +| 1) (d - 1) least)))
     else if q = 104 then (
-      give_there c k l b s own held x (nth_arg l (tb + w) 0) least;
-      note_image c k l by own held g b s (the_operand k p 1) (nth_arg l (tb + w) 1) 0 0 (d - 1) least)
-    else if does_have k p 1 then (if is_same_value c k l p then note_image c k l by own held g b s x w 0 0 (d - 1) least else ())
+      give_there c k l b s own held still x (nth_arg l (tb + w) 0) least;
+      note_image c k l by own held still g b s (the_operand k p 1) (nth_arg l (tb + w) 1) 0 0 (d - 1) least)
+    else if does_have k p 1 then (if is_same_value c k l p then note_image c k l by own held still g b s x w 0 0 (d - 1) least else ())
     else if does_have k p 2 then (
       let t = meaning c.class k.detail p in
-      note_image c k l by own held g b s x (the_left l b q t w) 0 0 (d - 1) least;
-      note_image c k l by own held g b s (the_operand k p 1) (the_right l b q t w) 0 0 (d - 1) least)
+      note_image c k l by own held still g b s x (the_left l b q t w) 0 0 (d - 1) least;
+      note_image c k l by own held still g b s (the_operand k p 1) (the_right l b q t w) 0 0 (d - 1) least)
     else ())
 
 (* The same for z, what goal g of operation i claims. *)
-let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
   ensures len own = old (len own) && len held = old (len held)
 = let ob : usize = b.op in
   let tb : usize = b.term in
@@ -799,28 +798,28 @@ let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32
       let h : usize = g' - 1 in
       let p = find_nth c k l 1 h (g - from) in
       let to = row k.takes h in
-      let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; state = the_state k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held } f b o } in
-      if p >= len c.oname then () else note_image c k l by own held h b s (the_operand k p 0) z 0 0 40 least))
+      let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; state = the_state k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } f b o } in
+      if p >= len c.oname then () else note_image c k l by own held still h b s (the_operand k p 0) z 0 0 40 least))
   else if u = 0 || kind <> 2 && kind <> 3 then ()
   else (
-    let s = the_place c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held } f b (u - 1) (kind = 3 || g > from) in
+    let s = the_place c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } f b (u - 1) (kind = 3 || g > from) in
     let w = if kind = 3 then nth_arg l (tb + nth_arg l (tb + z) 1) 0 else z in
-    note_image c k l by own held f b s (the_operand k o 0) w 0 0 40 least)
+    note_image c k l by own held still f b s (the_operand k o 0) w 0 0 40 least)
 
-let rec note_parts (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (t : u32) (d : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+let rec note_parts (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (t : u32) (d : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
   ensures len own = old (len own) && len held = old (len held)
   decreases d
 = let at : usize = b.term + t in
   let q = meaning c.class l.top at in
   let x = nth_arg l at 0 in
   let y = nth_arg l at 1 in
-  if q = 19 then note_claim c k l f b i g x size long by one two since own held
+  if q = 19 then note_claim c k l f b i g x size long by one two since still own held
   else if q <> 18 || d = 0 then ()
   else (
-    note_parts c k l f b i g x (d - 1) size long by one two since own held;
-    note_parts c k l f b i g y (d - 1) size long by one two since own held)
+    note_parts c k l f b i g x (d - 1) size long by one two since still own held;
+    note_parts c k l f b i g y (d - 1) size long by one two since still own held)
 
-let note_held (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+let note_held (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
 = let t = row l.asks g in
   if t = 0 || row c.status g <> 0 then ()
-  else note_parts c k l f b i g (t - 1) 64 size long by one two since own held
+  else note_parts c k l f b i g (t - 1) 64 size long by one two since still own held

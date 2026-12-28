@@ -11,6 +11,7 @@ reached=$5
 called=$6
 kept=$7
 shifted=$8
+quiet=$9
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -142,4 +143,15 @@ renamed "pia.band 13" "pia.bor 14" "pia.bxor 14" "pia.shl 11" "pia.shr 11" \
   "pia.add 15" "pia_contract.decreases 15" "func.call 15" "smt.bv.and 13" \
   "smt.bv.or 14" "smt.bv.xor 14" "smt.bv.shl 13" "smt.bv.ashr 12"
 code 16 48 0 51
+
+# The same of a buffer that a function never writes, whose array is one before a
+# write to another and after it. It is not when an operand of what writes, or of
+# what gives a buffer, is that one.
+core=$tmp/quiet.core
+"$piac" --verify --no-lint --core-file="$core" "$quiet" >/dev/null ||
+  fail "piac, on quiet"
+expect 0 "$core" "2 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 14"
+renamed "pia.store 11" "pia.load 7"
+code 14 34 4 56
 echo PASS

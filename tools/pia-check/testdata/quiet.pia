@@ -1,0 +1,25 @@
+(* What pia-check calls a buffer that a function never writes: it holds the same
+   throughout, whatever is written to another (ADR 0122, amendment 1). *)
+module Quiet
+
+let spec sum (xs : [u8]) (n : usize) : int @opaque
+  requires n <= len xs
+  decreases n
+= if n = 0 then 0 else sum xs (n - 1) + xs.[n - 1]
+
+(* `xs` holds the same before the loop, in it and after it. *)
+let copy (xs : [u8; 4]) (ys : inout mutable [u8; 4]) (i : int{0..3}) : u8
+  requires xs.[i] > 3
+  ensures result > 3 && xs.[i] > 3
+= ys.[i] <- xs.[i];
+  assert xs.[i] > 3;
+  ys.[0] <- 7;
+  xs.[i]
+
+(* `ys` does not, so the last goal is of a state that no other goal reads. *)
+let twice (ys : inout mutable [u8; 4]) (i : int{0..3}) : u8
+  requires ys.[i] > 3
+  ensures result > 3
+= assert ys.[i] > 3;
+  ys.[0] <- 7;
+  if ys.[i] > 3 then ys.[i] else 4
