@@ -34,6 +34,10 @@ namespace {
 // since every access to them is an event and not a load or a store.
 constexpr uint64_t kMemory = uint64_t(1) << 60;
 constexpr uint64_t kPerThread = uint64_t(1) << 36;
+// The slots that started threads have, a bit each (piaOrdersClaimSlot). Slot 0
+// is no thread's and the first thread has the next one to itself.
+constexpr uint64_t kSlots = kMemory - 8;
+constexpr int kFirstSlot = 2, kLastSlot = 63;
 
 // A number below `among` that Pia.Task's queue asked for.
 struct Drawn {
@@ -51,12 +55,16 @@ struct Running {
   std::vector<Drawn> drawn; // what Pia.Task's queue asked for
   int queues = 0;           // how many times it was run
   std::vector<int> parts;   // the threads of its spreads that it waits for
+  int inParts = 0;          // how many spreads it runs an iteration of
+  uint64_t slot = 0;        // what it finds its `@per_thread` states by
 };
 
 struct Program {
   std::vector<std::string> places; // the names of source locations
   std::string unknown;             // what the search cannot run
   uint32_t running = 0;            // the number of the `@anyorder` function
+  bool slots = false;              // whether the search follows threads' slots
+  bool asksForSlots = false;       // whether it has to, which a run showed
   std::vector<Drawn> drawn;        // by thread 0 when it last ran
   int queues = 0;
 };
@@ -260,6 +268,68 @@ void piaOrdersAbort() {
   giveUp(why);
 }
 
+// A thread's slot, its entry in the table of each `@per_thread` state (ADR
+// 0132), as src/codegen/ThreadSlots.cpp has them: who starts a thread takes the
+// lowest that is free, and the thread gives it back as it ends, with what it
+// left in its states. Each is an event, so that every way in which threads can
+// come by the states of others is searched. It makes many more runs, so it is
+// done only for a function whose threads use such states: the first run of one
+// that finds a slot here ends the search, which starts again with slots.
+
+void piaOrdersFreeSlot(uint64_t slot) {
+  if (slot < uint64_t(kFirstSlot) || !program->slots)
+    return;
+  ++running->changes;
+  ask([&](Thread &t) {
+    return t.change(
+        kSlots, 8, [=](uint64_t had) { return had & ~(uint64_t(1) << slot); },
+        Order::Release);
+  });
+}
+
+void piaOrdersSetSlot(uint64_t slot) { running->slot = slot; }
+
+void piaOrdersGiveSlot() { piaOrdersFreeSlot(std::exchange(running->slot, 0)); }
+
+uint64_t piaOrdersClaimSlot() {
+  if (!program->slots)
+    return kFirstSlot;
+  ++running->changes;
+  auto lowest = [](uint64_t had) {
+    return llvm::countr_one(had | ((uint64_t(1) << kFirstSlot) - 1));
+  };
+  uint64_t had = ask([&](Thread &t) {
+    return t.change(
+        kSlots, 8,
+        [=](uint64_t had) {
+          int slot = lowest(had);
+          return slot > kLastSlot ? had : had | uint64_t(1) << slot;
+        },
+        Order::Acquire);
+  });
+  int slot = lowest(had);
+  return slot > kLastSlot ? 0 : uint64_t(slot);
+}
+
+uint64_t piaOrdersFindSlot() {
+  // Whichever worker runs an iteration, the program's own thread or one that
+  // ran others, has states that the search does not know.
+  if (running->inParts > 0)
+    giveUp("an iteration of a spread uses @per_thread state, which may be any "
+           "worker's");
+  if (running->thread->number() == 0)
+    return 1;
+  if (!program->slots) {
+    program->asksForSlots = true;
+    giveUp("a thread that it starts uses @per_thread state");
+  }
+  if (running->slot == 0)
+    running->slot = piaOrdersClaimSlot();
+  if (running->slot == 0)
+    giveUp("it has too many threads that use @per_thread state");
+  return running->slot;
+}
+
 // The functions of the system that the search knows.
 
 int32_t piaOrdersThreadCreate(uint64_t id, uint64_t, uint64_t start,
@@ -271,7 +341,10 @@ int32_t piaOrdersThreadCreate(uint64_t id, uint64_t, uint64_t start,
       using Start = void *(*)(uint64_t);
       auto body =
           reinterpret_cast<Start>(start); // NOLINT(performance-no-int-to-ptr)
-      enter(child, [&] { body(with); });
+      enter(child, [&] {
+        body(with);
+        piaOrdersGiveSlot();
+      });
     });
   });
   piaOrdersStore(id, 8, uint64_t(t), 0, 0);
@@ -298,12 +371,17 @@ void piaOrdersSpread(void (*part)(uint64_t, uint64_t, uint64_t), uint64_t with,
   for (uint64_t i = 1; i < n; ++i) {
     int t = ask([&](Thread &self) {
       return self.spawn([part, with, i](Thread &child) {
-        enter(child, [&] { part(with, i, i + 1); });
+        enter(child, [&] {
+          running->inParts = 1;
+          part(with, i, i + 1);
+        });
       });
     });
     running->parts.push_back(t);
   }
+  ++running->inParts;
   part(with, 0, 1);
+  --running->inParts;
   ++running->changes;
   while (running->parts.size() > others) {
     ask([&](Thread &t) { t.join(running->parts.back()); });
@@ -337,20 +415,6 @@ int32_t piaOrdersAdvise(uint64_t, uint64_t, int32_t advice) {
 uint32_t piaOrdersCase() { return program->running; }
 
 int64_t piaOrdersSysconf(int32_t) { return 2; }
-
-// A thread's slot, its entry in the table of each `@per_thread` state (ADR
-// 0132). The first thread has one to itself. Another may take over the slot,
-// and the states, of one that has ended, which is not searched, so none of
-// those may ask for its own.
-uint64_t piaOrdersFindSlot() {
-  if (running->thread->number() != 0)
-    giveUp("a thread that it starts uses @per_thread state, which only the "
-           "first thread may do here");
-  return 1;
-}
-uint64_t piaOrdersClaimSlot() { return 2; }
-void piaOrdersSetSlot(uint64_t) {}
-void piaOrdersGiveSlot() {}
 }
 
 struct Known {
@@ -372,7 +436,7 @@ const Known kKnown[] = {
     {"__pia_find_thread_slot", reinterpret_cast<void *>(&piaOrdersFindSlot)},
     {"__pia_claim_thread_slot", reinterpret_cast<void *>(&piaOrdersClaimSlot)},
     {"__pia_set_thread_slot", reinterpret_cast<void *>(&piaOrdersSetSlot)},
-    {"__pia_free_thread_slot", reinterpret_cast<void *>(&piaOrdersSetSlot)},
+    {"__pia_free_thread_slot", reinterpret_cast<void *>(&piaOrdersFreeSlot)},
     {"__pia_give_thread_slot", reinterpret_cast<void *>(&piaOrdersGiveSlot)},
 };
 
@@ -1043,6 +1107,12 @@ public:
       const Event &e = at(id);
       if (e.kind == Kind::End || e.kind == Kind::Note)
         continue;
+      if (e.place == kSlots &&
+          (e.kind == Kind::Read || e.kind == Kind::Write)) {
+        if (std::string what = slot(id, e); !what.empty())
+          out.push_back({id.thread, what, ""});
+        continue;
+      }
       std::string late;
       if (e.kind == Kind::Read || e.kind == Kind::Write) {
         bool plain = e.order == Order::Plain;
@@ -1065,6 +1135,25 @@ public:
 private:
   const Event &at(Id id) const {
     return f_.run[size_t(id.thread)][size_t(id.at)];
+  }
+
+  // What to say of a thread's slot that is taken, or given back: whose states
+  // it still has, if anyone's.
+  std::string slot(Id id, const Event &e) {
+    if (e.kind == Kind::Read)
+      return "";
+    uint64_t changed = slots_ ^ e.value;
+    bool taken = (changed & e.value) != 0;
+    slots_ = e.value;
+    if (!taken) {
+      left_[changed] = id.thread;
+      return "";
+    }
+    auto it = left_.find(changed);
+    return it == left_.end()
+               ? ""
+               : cat("gives a new thread the @per_thread states that thread ",
+                     it->second, " left");
   }
 
   // `a` to `z`, then `a1` and on, in the order they are first seen.
@@ -1108,6 +1197,8 @@ private:
   const Program &p_;
   std::map<uint64_t, Id> last_; // the last write of a place, of those so far
   std::map<uint64_t, size_t> names_;
+  uint64_t slots_ = 0;           // the slots that threads have
+  std::map<uint64_t, int> left_; // the thread that last had each other one
 };
 
 // What the queue draws from after `dice`, as lib/Pia/Task/Queue.pia's `mix`.
@@ -1232,7 +1323,7 @@ void readCalls(const std::vector<Event> &thread,
       }
       continue;
     }
-    if (!inside)
+    if (!inside || e.place == kSlots)
       continue;
     if (e.kind != Kind::Read && e.kind != Kind::Write) {
       steps.emplace_back(".other");
@@ -1288,7 +1379,7 @@ Verdict check(Main run, Program &p, const std::string &name, uint64_t maxRuns,
   options.memory = [](uint64_t at) {
     // The program gives its addresses as numbers.
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
-    return at >= kMemory ? uint8_t(0) : *reinterpret_cast<const uint8_t *>(at);
+    return at >= kSlots ? uint8_t(0) : *reinterpret_cast<const uint8_t *>(at);
   };
   if (calls)
     options.seen = [&](const Run &run) {
@@ -1298,14 +1389,23 @@ Verdict check(Main run, Program &p, const std::string &name, uint64_t maxRuns,
         readCalls(thread, names, *calls);
     };
   Program *before = std::exchange(program, &p);
-  Result r = everyOrder(
-      [&](Thread &t) {
-        int32_t code = 0;
-        enter(t, [&] { code = run(0, 0, 0); });
-        t.check(code == 0,
-                name.empty() ? cat("main returns ", code) : cat("it is false"));
-      },
-      options);
+  auto search = [&] {
+    return everyOrder(
+        [&](Thread &t) {
+          int32_t code = 0;
+          enter(t, [&] { code = run(0, 0, 0); });
+          t.check(code == 0, name.empty() ? cat("main returns ", code)
+                                          : cat("it is false"));
+        },
+        options);
+  };
+  p.slots = p.asksForSlots = false;
+  Result r = search();
+  if (p.asksForSlots) {
+    p.slots = true;
+    p.unknown.clear();
+    r = search();
+  }
   program = before;
 
   out.runs = r.runs;

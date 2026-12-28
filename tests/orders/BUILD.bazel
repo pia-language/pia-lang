@@ -273,7 +273,14 @@ pia_anyorder_test(
 pia_anyorder_test(
     name = "per_thread_inside_test",
     src = "per_thread_inside.pia",
-    fails = "'starts_at_five' is not known: a thread that it starts uses @per_thread state",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "per_thread_left_test",
+    src = "per_thread_left.pia",
+    fails = "gives a new thread the @per_thread states that thread 1 left",
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Sys:thread"],
 )

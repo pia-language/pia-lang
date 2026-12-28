@@ -1,0 +1,21 @@
+(* A thread that takes `@per_thread` state (ADR 0132) to be as it was at first,
+   though it may follow a thread that has ended and left it otherwise (#81). *)
+import Pia.Sys.Thread.Threads { spawn, join }
+
+let node = type { x : u8 }
+let node.count : mutable u64 @per_thread = 5
+
+let bump (n : u64) : u64 @threadsafe
+= node.count <- node.count +| n;
+  node.count
+
+let both_start_at_five () : bool @anyorder
+= match spawn (let (n : u32) : u64 => bump 1) 0 with
+  | Err _ -> true
+  | Ok one ->
+    (match spawn (let (n : u32) : u64 => bump 1) 0 with
+    | Err _ -> (let _ = join one in true)
+    | Ok two ->
+      let a = join one in
+      let b = join two in
+      a = 6 && b = 6)

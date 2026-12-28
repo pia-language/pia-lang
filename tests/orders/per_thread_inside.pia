@@ -1,6 +1,6 @@
-(* `@per_thread` state (ADR 0132) in a thread that the first one starts. It
-   may be what a thread that ended left there, which is not searched, so
-   whether this is true is not known. *)
+(* `@per_thread` state (ADR 0132) in the threads that the first one starts. A
+   thread has the states of one that has ended, as that one left them, when
+   there is such a one to follow (#81). *)
 import Pia.Sys.Thread.Threads { spawn, join }
 
 let node = type { x : u8 }
@@ -13,4 +13,16 @@ let bump (n : u64) : u64 @threadsafe
 let starts_at_five () : bool @anyorder
 = match spawn (let (n : u32) : u64 => bump 1) 0 with
   | Err _ -> true
-  | Ok other -> join other = 6
+  | Ok other -> join other = 6 && bump 1 = 6
+
+(* Both may start at five, or either one where the other left it. *)
+let one_follows_or_not () : bool @anyorder
+= match spawn (let (n : u32) : u64 => bump 1) 0 with
+  | Err _ -> true
+  | Ok one ->
+    (match spawn (let (n : u32) : u64 => bump 10) 0 with
+    | Err _ -> (let _ = join one in true)
+    | Ok two ->
+      let a = join one in
+      let b = join two in
+      a = 6 && (b = 15 || b = 16))
