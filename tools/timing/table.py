@@ -7,8 +7,8 @@
   table.py --check               says whether that is up to date
 
 measured.json has one run of each CPU, or two on Arm's, with data-independent
-timing on and off. An instruction is allowed to touch a secret when some CPU ran each form
-of it with no difference and no CPU found one (ADR 0104, section 1).
+timing on and off. An instruction is allowed to touch a secret when some CPU ran each
+form of it with no difference and no CPU found one (ADR 0104, section 1).
 """
 
 import argparse
@@ -24,6 +24,22 @@ TABLE = os.path.join(ROOT, "src", "codegen", "MeasuredInstructions.inc")
 # In the battery to be looked at, and on no vendor's list: that one CPU showed
 # no difference does not nominate them.
 NOT_NOMINATED = {"divl", "divq", "udiv.r"}
+
+# What Arm calls the cores that Linux gives by number: bits 4 to 15 of the main
+# ID register, for the implementer 0x41.
+ARM_CORES = {0xd0c: "Neoverse N1", 0xd40: "Neoverse V1", 0xd49: "Neoverse N2",
+             0xd4f: "Neoverse V2", 0xd84: "Neoverse V3"}
+
+
+def name(cpu):
+    """`cpu` as a person knows it: `Arm Neoverse V3 r0p1`."""
+    if not cpu.startswith("0x"):
+        return " ".join(cpu.split()).replace(" ,", ",")
+    midr = int(cpu, 16)
+    core = ARM_CORES.get(midr >> 4 & 0xfff)
+    if midr >> 24 & 0xff != 0x41 or not core:
+        return cpu
+    return f"Arm {core} r{midr >> 20 & 15}p{midr & 15}"
 
 
 def add(path):
@@ -49,7 +65,7 @@ def add(path):
                 {n: f[n] for n in ("form", "class", "ticks", "t")})
     for key in differs:
         same.pop(key, None)
-    kept = {"arch": run["arch"], "cpu": run["cpu"], "dit": run["dit"],
+    kept = {"arch": run["arch"], "cpu": name(run["cpu"]), "dit": run["dit"],
             "samples": run["samples"], "limit": run["limit"],
             "differs": dict(sorted(differs.items())),
             "same": dict(sorted(same.items()))}
@@ -58,7 +74,7 @@ def add(path):
     with open(MEASURED, "w") as out:
         json.dump(sorted(runs, key=which), out, indent=1)
         out.write("\n")
-    print(f"{run['cpu']}: {len(same)} the same, {len(differs)} not"
+    print(f"{kept['cpu']}: {len(same)} the same, {len(differs)} not"
           + (": " + ", ".join(sorted(differs)) if differs else ""))
 
 
