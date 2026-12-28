@@ -50,6 +50,9 @@ interface Coverage = sig
       its own goals, or one another module made. *)
   let spec rests : (c : core) -> (f : usize) -> bool
     requires shaped c && f < len c.fname
+  (** The class of what settles a function outside this file: its interface
+      alone, an instance another module proved, a C function, a proxy. *)
+  let spec known_elsewhere : (k : u8) -> bool
   (** Function f's contract may be relied on: it has its own goals, rests on a
       proof, is a Lean theorem or an axiom, or has a mark that says who
       answers for it. A copy that only explains a failure may not, nor a
@@ -170,9 +173,16 @@ let spec rests (c : core) (f : usize) : bool @opaque =
   exists (d in 0 .. len c.fname).
     c.fname.[d] = c.why.[f] && (c.how.[d] = 0 || c.how.[d] = 4 && c.class.[c.why.[d]] = 12)
 
+let spec known_elsewhere (k : u8) : bool @opaque = k = 12 || k = 13 || k = 145
+
+let is_elsewhere (k : u8) : bool
+  ensures result = known_elsewhere k
+with known_elsewhere
+= k = 12 || k = 13 || k = 145
+
 let spec stands (c : core) (f : usize) : bool =
   c.how.[f] = 0 || c.how.[f] = 2 || c.how.[f] = 3 ||
-  c.how.[f] = 4 && (c.class.[c.why.[f]] = 12 || c.class.[c.why.[f]] = 13) ||
+  c.how.[f] = 4 && known_elsewhere c.class.[c.why.[f]] ||
   (c.how.[f] = 1 || c.how.[f] = 6) && rests c f
 
 let spec call_stands (c : core) (i : usize) : bool @opaque =
@@ -181,7 +191,7 @@ let spec call_stands (c : core) (i : usize) : bool @opaque =
 let spec settled (c : core) (f : usize) : bool @opaque =
   c.how.[f] <= 9 &&
   (c.how.[f] = 1 ==> rests c f) &&
-  (c.how.[f] = 4 ==> c.class.[c.why.[f]] >= 12 && c.class.[c.why.[f]] <= 14) &&
+  (c.how.[f] = 4 ==> known_elsewhere c.class.[c.why.[f]] || c.class.[c.why.[f]] = 14) &&
   (c.how.[f] <= 1 ==>
     (forall (i in first c.fend f .. c.fend.[f]). c.class.[c.oname.[i]] = 8 ==> call_stands c i))
 
@@ -327,7 +337,7 @@ let stand_ok (c : core) (at : [u32]) (f : usize) : bool
   ensures result ==> stands c f
 = let h = c.how.[f] in
   if h = 0 || h = 2 || h = 3 then true
-  else if h = 4 then (let k = c.class.[c.why.[f]] in k = 12 || k = 13)
+  else if h = 4 then is_elsewhere c.class.[c.why.[f]]
   else if h = 1 || h = 6 then rest_ok c at f
   else false
 
@@ -347,7 +357,7 @@ with settled
 = let base : usize = if f = 0 then 0 else c.fend.[f - 1] in
   let h = c.how.[f] in
   let k = c.class.[c.why.[f]] in
-  if h > 9 || (h = 4 && (k < 12 || k > 14)) then { ok = false; f = f; op = base; fault = Settling }
+  if h > 9 || (h = 4 && k <> 14 && is_elsewhere k = false) then { ok = false; f = f; op = base; fault = Settling }
   else if h = 1 && rest_ok c at f = false then { ok = false; f = f; op = base; fault = Rest }
   else if h > 1 then { ok = true; f = f; op = base; fault = None }
   else (

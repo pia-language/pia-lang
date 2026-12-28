@@ -162,6 +162,11 @@ R Gen::genApply(const Node &n, Type expected) {
     return genDrop(n);
   if (n.flags == "slots")
     return genSlotsEnd(n);
+  if (const sema::FuncSig *f = literalFunction(n)) {
+    std::optional<std::string> t = needLiteral(
+        n, cat("'", f->source(), "' makes a string literal from others"));
+    return t ? textValue(n, *t) : std::nullopt;
+  }
   // `drop x` in an instance at a type with no drop, which its concept's
   // `drop` allows.
   if (const Node &f = *n.kids[0];
@@ -417,6 +422,8 @@ R Gen::genApply(const Node &n, Type expected) {
   }
   if (fn.flags == "prelude" && (fn.text == "#is" || fn.text == "#payload"))
     return genMatchBuiltin(n);
+  if (fn.flags == "prelude" && fn.text == "#status" && argc == 1)
+    return genMainStatus(n);
   if (fn.flags == "prelude" && fn.text == "#overflow" && argc == 2)
     return genModeExpr(n, expected);
   if (fn.flags == "prelude" && fn.text == "#ordered" && argc == 1)
@@ -518,6 +525,9 @@ R Gen::genApply(const Node &n, Type expected) {
                        "w : [u32] = cast b'");
       return genCast(n, expected);
     }
+    if ((fn.text == "writable" || fn.text == "readable") && !lookup(fn.text) &&
+        overloadSet(fn.text).empty())
+      return genWritable(n, fn.text == "readable");
     if (fn.text == "len") {
       if (argc != 1)
         return fail(n, "'len' takes one argument");
@@ -615,7 +625,11 @@ R Gen::genApply(const Node &n, Type expected) {
         first = boundCall_->getPrevNode();
         b_.setInsertionPoint(boundCall_);
       }
-      R v = genExpr(*n.kids[1], Type());
+      R v;
+      {
+        llvm::SaveAndRestore<bool> old(inOld_, true);
+        v = genExpr(*n.kids[1], Type());
+      }
       for (auto &[b, value] : saved)
         b->value = value;
       if (!v)
@@ -659,6 +673,10 @@ R Gen::genApply(const Node &n, Type expected) {
                          ", as in 'costs ", c, " <= ...'"));
     }
   }
+  // `greeting ()`, of the constant `let greeting () = "Hello"`.
+  if (!local && !targs && argc == 1 && n.kids[1]->kind == NodeKind::Unit &&
+      (texts_.contains(fn.text) || consts_.contains(fn.text)))
+    return genExpr(fn, expected);
   if (!local && !targs && fn.flags.empty())
     if (std::string q = containerCallee(n); !q.empty())
       return genQualifiedCall(n, q, expected);
@@ -668,6 +686,10 @@ R Gen::genApply(const Node &n, Type expected) {
       return fail(fn, cat("'", fn.text, "' is not a function, and ", from,
                           ", which defines the type of its first "
                           "argument, does not export one"));
+  // What a first program meets (#2238).
+  if (fn.text == "print")
+    return fail(fn, "'print' is not a function here; it is in the library: "
+                    "'import Pia.Io.Console.Console { print }'");
   return fail(fn, cat("'", fn.text, "' is not a function"));
 }
 
@@ -1325,6 +1347,8 @@ bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
       // Each pair once, when both may be written.
       if (j < i && y.written)
         continue;
+      if (noElements(x.value) || noElements(y.value))
+        continue;
       std::string what = argumentsFor(x, y, sig);
       Value bx = bufferOf(x.value), by = bufferOf(y.value);
       if (bx && by &&
@@ -1432,6 +1456,24 @@ bool Gen::lendsFresh(const sema::FuncSig &sig) {
                      return llvm::is_contained(sig.resultRegions, r);
                    });
           }));
+}
+
+// Whether `v` is a slice such as `m.mem.[0 .. 0]`, which holds no element, so
+// it shares none.
+bool Gen::noElements(Value v) {
+  while (Value from = castSource(v))
+    v = from;
+  auto s = v.getDefiningOp<SliceOp>();
+  if (!s)
+    return false;
+  auto constant = [](Value i) {
+    if (auto x = i.getDefiningOp<ToIndexOp>())
+      i = x->getOperand(0);
+    return i.getDefiningOp<ConstantOp>();
+  };
+  ConstantOp lo = constant(s.getLo()), hi = constant(s.getHi());
+  return lo && hi && lo.getValue() == hi.getValue() &&
+         !lo->hasAttr("pia.cost_of") && !hi->hasAttr("pia.cost_of");
 }
 
 // What a function returns as `borrowed(r) out` is memory that nothing else
@@ -1542,22 +1584,6 @@ bool Gen::checkFreshResult(const Node &n, const TV &result) {
       return k.first.getDefiningOp<EmptyOp>() != nullptr;
     });
     return keys;
-  };
-  // `m.mem.[0 .. 0]` holds no element, so it shares none.
-  auto noElements = [](Value v) {
-    while (Value from = castSource(v))
-      v = from;
-    auto s = v.getDefiningOp<SliceOp>();
-    if (!s)
-      return false;
-    auto constant = [](Value i) {
-      if (auto x = i.getDefiningOp<ToIndexOp>())
-        i = x->getOperand(0);
-      return i.getDefiningOp<ConstantOp>();
-    };
-    ConstantOp lo = constant(s.getLo()), hi = constant(s.getHi());
-    return lo && hi && lo.getValue() == hi.getValue() &&
-           !lo->hasAttr("pia.cost_of") && !hi->hasAttr("pia.cost_of");
   };
   llvm::SmallVector<Value> lent;
   leaves(result.value, result.type, lent, /*all=*/false);
@@ -1984,7 +2010,7 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                         sayProgram(x)));
     if (llvm::is_contained(param.regions, "program") && !param.spec &&
         !contract_ && !ghost_)
-      mayKeep(*args[i], c->value, param);
+      mayKeep(*args[i], c->value, sig, i);
     bool isOut = sema::hasModifier(param.modifiers, "out");
     bool isInout = !isOut && sema::hasModifier(param.modifiers, "inout");
     if ((isOut || (isInout && !param.keeps)) && !param.spec &&
@@ -2605,6 +2631,16 @@ R Gen::genGenericCall(const Node &n, const sema::FuncSig &generic,
       return fail(
           p, cat("parameter '", p.text, "' needs a type annotation for now"));
     const Node &annot = *p.kids[0];
+    if (sema::isLiteral(annot, types_)) {
+      std::optional<std::string> t =
+          needLiteral(*args[i], cat("'", p.text, "' of '", generic.source(),
+                                    "' takes a string literal"));
+      if (!t)
+        return std::nullopt;
+      bound.emplace(sema::literalParam(p.text), literalType(*t));
+      early[i] = textValue(*args[i], *t);
+      continue;
+    }
     if (!mentionsUnbound(*annot.kids[1], params, bound))
       continue;
     // A spec parameter's argument is specification (ADR 0058), whether

@@ -771,6 +771,9 @@ R Gen::genIndexWrite(const Node &n) {
 }
 
 R Gen::genIndex(const Node &n) {
+  if (n.kids[1]->kind == NodeKind::Range)
+    if (std::optional<std::string> t = literalText(n))
+      return textValue(n, *t);
   if (std::optional<R> c = genContainerIndex(n, refLet_ == &n))
     return *c;
   // `m.[lo .. hi]` of a walkable container, used as a value, is a
@@ -1321,7 +1324,10 @@ R Gen::genField(const Node &n, Type expected) {
     return std::nullopt;
   if (rt.isSpecField(*i))
     specFieldSeen_ = true;
-  Value v = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+  auto read = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+  if (!rt.isSpecField(*i) && !markSecretRead(rt, n, read))
+    return std::nullopt;
+  Value v = read;
   // A read through a loan a field holds (ADR 0105) is a borrow of the
   // lender: it may be read and lent again, never moved out.
   bool lent = rt.isLentField(*i) || lentReads_.count(n.kids[0].get());
@@ -1812,7 +1818,8 @@ R Gen::genAssign(const Node &n) {
                              "' is made of atomic cells: write one with "
                              "'atomic_store', as in 'atomic_store release ",
                              obj.text, ".[i] v'"));
-      if (consts_.count(obj.text) || embeds_.count(obj.text))
+      if (consts_.contains(obj.text) || texts_.contains(obj.text) ||
+          embeds_.contains(obj.text))
         return fail(obj, cat("cannot write to '", obj.text,
                              "': it is fixed read-only data"));
       return fail(obj, cat("unknown name '", obj.text, "'"));

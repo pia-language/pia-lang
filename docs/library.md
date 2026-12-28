@@ -25,7 +25,7 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Core.Digits`](../lib/Pia/Core/Digits.pia) | The facts about digit strings that formatting and parsing proofs need, as lemmas |
 | [`Pia.Range`](../lib/Pia/Range.pia) | The records a pipeline becomes when it escapes: `range_view c k` (`src`, held by loan, `lo`, `hi`), `filter_view v f` (`inner`, `pred`), `map_view v g` (`inner`, `func`), `take_view v` and `drop_view v` (`inner`, `n`), `take_while_view v f` (`inner`, `pred`) `enumerate_view v` (`inner`, `i`, the next entry's position) and `zip_view v w` (`inner`, `other`); IRGen builds them and expands them back into the walk written in place ([ADR 0105](adr/0105-ranges-walks-and-set-operators.md)). Interface `Laws`: the `View v e` concept, a view that is its own cursor (`more`, `item`, `step`, `left`) with its model `rest` as `rest_len x` and `rest_at x i`; the spec helpers `prefix_len`, `suffix_len`, `suffix_at`, `each`, `kept`, `pick` and `lead` with their lemmas; View instances for `filter_view`, `map_view`, `take_view`, `drop_view` and `take_while_view` over any inner View, and `zip_view` over two (entries `(e, f)`, rest as long as the shorter), each with its law proved once (`rest (filter p v) = keep p (rest v)` and so on); `range_view c k` as a View over any container meeting `Walk c k u e` (the walk protocol over a key range, `span`, `entry` and `after`); and `count_view`, `every_view` and `any_view`, proved once over View (`count_view x = rest_len x`) |
 | [`Pia.Fn`](../lib/Pia/Fn.pia) | Laws of function arguments, such as `strict_weak_order` and `sorted`, that a higher-order function states as preconditions ([ADR 0044](adr/0044-function-values-and-lambdas.md)) |
-| [`Pia.Leak`](../lib/Pia/Leak.pia) | `secret t`, a `bool` or unsigned integer whose value code of other modules cannot read ([ADR 0104](adr/0104-hardware-attacks-are-theories.md)), so none branches on it, indexes by it or divides by it; contracts read it as `s.raw`. `hide x` makes one. `&`, `\|`, `^`, `<<`, `>>`, `+`, `-` and `*` work on two of them, or on one and a public shift amount, with overflow a goal; `wrapping_add`, `wrapping_sub`, `wrapping_mul` and `wrapping_shl` wrap; `rotate_left`, `rotate_right` and `flip`; `to_u8` to `to_u64` change the width; `same` and `less` give a `secret bool`; `select c a b` chooses with a mask and no branch; `same_bytes a b` compares two buffers and reads all of both. `reveal s` and `reveal_all b` make a value or a buffer public, and the trust report lists each call; `hide_all b` reads a public buffer as secrets |
+| [`Pia.Leak`](../lib/Pia/Leak.pia) | `secret t`, a `bool` or unsigned integer whose value code of other modules cannot read ([ADR 0104](adr/0104-hardware-attacks-are-theories.md)), so none branches on it, indexes by it or divides by it; contracts read it as `s.raw`. `hide x` makes one. `&`, `\|`, `^`, `<<`, `>>`, `+`, `-` and `*` work on two of them, or on one and a public shift amount, with overflow a goal; `wrapping_add`, `wrapping_sub`, `wrapping_mul` and `wrapping_shl` wrap; `rotate_left`, `rotate_right` and `flip`; `to_u8` to `to_u64` change the width; `same` and `less` give a `secret bool`; `select c a b` chooses with a mask and no branch, which piac checks in the machine code; `same_bytes a b` compares two buffers and reads all of both. `reveal s` and `reveal_all b` make a value or a buffer public, and the trust report lists each call; `hide_all b` reads a public buffer as secrets |
 | [`Pia.Simd`](../lib/Pia/Simd.pia) | `simd t k`, a vector of `k` lanes whose widths depend on the target (`supports t k`, `natural t`), and its ops `splat`, `lane`, `with_lane`, `load`, `store`, `plus`, `minus`, `times`, `over`, `fma`, `min`, `max` and `sum`, and on integer lanes `wrap_plus`, `wrap_minus` and `wrap_times`, each proved on its lanes, with each float lane's rounding error against real arithmetic (`rounded`, `fused`), and lowered to MLIR `vector` by a trusted `@lower` ([ADR 0087](adr/0087-simd-vectors-as-a-library-type.md)) |
 | [`Pia.Math.Cost`](../lib/Pia/Math/Cost.pia) | `sadd`, a sum that saturates at the largest `usize` as cost counters do, and `scan n w`, what n steps of `1 + w` each cost, for bounds that grow with what keys cost to compare; `scan` is opaque, so a goal moves through it by `scan_step` and `scan_mono` ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)); `total n c`, the saturating sum of `c j` for `j` below `n`, for a cost that changes from step to step, with `total_zero`, `total_step`, `total_mono` and `total_scan` ([ADR 0128](adr/0128-dependent-types-checked-by-z3.md)); `top xs n c`, the largest `c` of the first n elements, and `runs xs a m i c` and `steps xs a m i c`, the calls and iterations of the first i steps of a search over the m elements of xs from a, where c is each element's compare cost, with `runs_zero`, `runs_step`, `runs_top`, `steps_top` and `runs_same`, which the B+ tree's row searches are bounded by; `scan_call` and `scan_iter` step a loop whose iterations each cost a `scan`, and `sum_le` adds two bounds |
 | [`Pia.Math.Log`](../lib/Pia/Math/Log.pia) | `bits`, `log2` and `clog2` over `usize`, the binary logarithms cost bounds are written with, and their laws as lemmas: halving takes a digit off, and `bits` is monotone; `bits` is opaque, so a goal uses the lemmas ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) |
@@ -666,9 +666,13 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Crypto.Keccak`](../lib/Pia/Crypto/Keccak.pia) | SHAKE128 and SHAKE256 (FIPS 202), over any `Message` |
 | [`Pia.Crypto.Ed25519.Verify`](../lib/Pia/Crypto/Ed25519/Verify.pia) | `verify`, whether an Ed25519 signature is good, proved to answer as RFC 8032's own program in section 6 does |
 | [`Pia.Crypto.Ed25519.Field`](../lib/Pia/Crypto/Ed25519/Field.pia) | The integers modulo 2^255 - 19, as numbers |
-| [`Pia.Crypto.Ed25519.Limbs`](../lib/Pia/Crypto/Ed25519/Limbs.pia) | The same in ten limbs of 26 bits, which the program computes with |
+| [`Pia.Crypto.Ed25519.Limbs`](../lib/Pia/Crypto/Ed25519/Limbs.pia) | The same in five limbs of 51 bits, which the program computes with |
 | [`Pia.Crypto.Ed25519.Scalar`](../lib/Pia/Crypto/Ed25519/Scalar.pia) | 256-bit numbers, and numbers modulo the order of Ed25519's base point |
-| [`Pia.Crypto.Ed25519.Curve`](../lib/Pia/Crypto/Ed25519/Curve.pia) | The points of edwards25519: decoding, adding and scaling them |
+| [`Pia.Crypto.Ed25519.Curve`](../lib/Pia/Crypto/Ed25519/Curve.pia) | RFC 8032's points of edwards25519, and decoding them |
+| [`Pia.Crypto.Ed25519.Group`](../lib/Pia/Crypto/Ed25519/Group.pia) | The theory `Edwards`: the points of edwards25519 are a commutative group. Its model is in Lean, which proves that 2^255 - 19 is prime and that addition is associative |
+| [`Pia.Crypto.Ed25519.Law`](../lib/Pia/Crypto/Ed25519/Law.pia) | `Field`'s numbers are the ones `Edwards` is about, and a square root of a quotient without dividing |
+| [`Pia.Crypto.Ed25519.Sums`](../lib/Pia/Crypto/Ed25519/Sums.pia) | RFC 8032's sums and multiples of points are the group's |
+| [`Pia.Crypto.Ed25519.Combine`](../lib/Pia/Crypto/Ed25519/Combine.pia) | `combine`, two multiples of points in one pass over the bits of both, in signed digits |
 | [`Pia.Crypto.MlDsa.Verify`](../lib/Pia/Crypto/MlDsa/Verify.pia) | `verify`, whether an ML-DSA-65 signature is good, proved to answer as FIPS 204's algorithms 3 and 8 do |
 | [`Pia.Crypto.MlDsa.Ring`](../lib/Pia/Crypto/MlDsa/Ring.pia) | Polynomials modulo 8380417, and the number-theoretic transform and its inverse |
 | [`Pia.Crypto.MlDsa.Sample`](../lib/Pia/Crypto/MlDsa/Sample.pia) | Polynomials drawn from a stream of hashed bytes |
@@ -731,6 +735,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Sync.Signal`](../lib/Pia/Sync/Signal.pia) | What else tasks wait for: an `event` that `set` says has happened and `until` waits for, a `semaphore` whose permits `acquire` and `release` hand round, and a `barrier` that `arrive` waits at until all have come. All three are for the tasks of one thread ([Events, permits and barriers](#events-permits-and-barriers)) |
 | [`Pia.Sync.Promise`](../lib/Pia/Sync/Promise.pia) | A value to come: a `promise`, which one task has to `keep`, and its `future`, which others `read` or one may `take`; and `once`, a value that is set at most once ([Promises](#promises)) |
 | [`Pia.Io`](../lib/Pia/Io.pia) | Tasks that wait for the world outside ([#79](https://github.com/pia-language/pia-lang/issues/79)): `open_io` gives a thread its loop, `sleep` stops a task for a while, `listen`, `accept`, `connect`, `read` and `write_all` talk to other programs, `limit_to` and `stop` end a wait, a `group` ends many, and `close_io` ends the loop ([Tasks that sleep](#tasks-that-sleep), [Streams](#streams), [Stopping many waits at once](#stopping-many-waits-at-once)) |
+| [`Pia.Io.Console`](../lib/Pia/Io/Console.pia) | Text to the screen: `print` writes to standard output and `print_error` to standard error ([Text to the screen](#text-to-the-screen)) |
 | [`Pia.Io.Timers`](../lib/Pia/Io/Timers.pia) | What is due when, the earliest first: a binary heap over a slice, whose order is proved. `Pia.Io` keeps its sleepers in one |
 | [`Pia.Io.Offload`](../lib/Pia/Io/Offload.pia) | Threads for what blocks: `open_pool` makes a pool with a limit, `offload` runs a function on one of its threads while only the task that asked waits, and `close_pool` ends them ([Work that blocks](#work-that-blocks)) |
 | [`Pia.Io.Files`](../lib/Pia/Io/Files.pia) | Files for tasks: `write_part` and `read_part` take a `part` of a file, do the work on a pool's thread while the other tasks go on, and give the part back ([Files in tasks](#files-in-tasks)) |
@@ -1212,6 +1217,36 @@ let flush (fd : i32) : bool
 - **The pool ends last.** It is `@linear` and each job borrows it, so `close_pool` comes after every job, and it ends the threads.
 
 [The test](../tests/std/Inputs/io_offload_run.pia) runs jobs of 50 ms side by side while another task goes on every millisecond.
+
+### Text to the screen
+
+`print` writes bytes to standard output, all of them or an error, and adds nothing, so a line ends where the text says `\n`. This is a whole program:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Io/Console.pia
+```
+
+<!-- example: hello.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Io.Console.Console { print }
+
+let main () = print "Hello, world!\n"
+```
+
+A write can fail, as on a full disk, so `print` returns a `result`, and `?` after a call passes the error on. `main` may return it ([the program's main](tour.md#the-programs-main)): the program above exits with 1 when it could not say hello, after `pia: main failed: NoSpace` on standard error. `print_error` writes to standard error:
+
+<!-- example: usage.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Io.Console.Console { print, print_error }
+
+let main (args : [[u8]]) =
+  if len args = 2 then (print args.[1]?; print "\n")
+  else print_error "usage: say <text>\n"
+```
+
+Nothing is buffered: each call is one write, so a program that writes much makes its text first. With Bazel, a program that prints lists `//lib/Pia/Io:console` in its `deps`; `coal` finds it by itself.
 
 ### Files in tasks
 

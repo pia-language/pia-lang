@@ -10,12 +10,13 @@ namespace pia::irgen {
 // Whether what `v` holds, given to `param`, is kept: checked against the uses
 // after the call once the function is generated (checkMemory).
 void Gen::noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
-                   bool toWrite) {
+                   bool toWrite, Argument to) {
   if (!holdsSlice(v.getType()))
     return;
   auto here =
       create<mlir::UnrealizedConversionCastOp>(loc(a), b_.getIndexType(), v);
-  kept_.push_back({here, &a, param.str(), lent, toWrite});
+  kept_.push_back(
+      {here, &a, param.str(), lent, toWrite, std::move(to), false, {}});
 }
 
 // Notes that the body returns `v` as the value of `n` here.
@@ -64,9 +65,16 @@ void Gen::writablePaths(Type t, bool lent, access::Path &path,
   }
 }
 
-// The call that `here`, made as its argument was, marks.
-static mlir::Operation *callAfter(mlir::UnrealizedConversionCastOp here) {
+// The call that `here`, made as its argument was, marks: of `to`, where one is
+// found, since another argument may make a call with the same value first.
+static mlir::Operation *callAfter(mlir::UnrealizedConversionCastOp here,
+                                  const std::pair<std::string, unsigned> &to) {
   Value v = here.getOperand(0);
+  for (mlir::Operation *op = here->getNextNode(); op; op = op->getNextNode())
+    if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+        call && call.getCallee() == to.first &&
+        to.second < call.getNumOperands() && call.getOperand(to.second) == v)
+      return op;
   for (mlir::Operation *op = here->getNextNode(); op; op = op->getNextNode())
     if (mlir::isa<mlir::func::CallOp>(op) &&
         llvm::is_contained(op->getOperands(), v))
@@ -143,29 +151,71 @@ struct Gen::MemoryUses {
   struct State {
     Calls any;     // each of them
     Calls toWrite; // those it was lent to be written by
+    // Who may hold it, for `writable` and `readable` (ADR 0141, section 2): a
+    // holder is one of `kept`, or a loop whose invariant speaks of it. Where a
+    // state may hold it too, those which may have put it there.
+    Calls held, heldToWrite;
+    Calls placed, placedToWrite;
+
+    std::array<Calls *, 6> all() {
+      return {&any, &toWrite, &held, &heldToWrite, &placed, &placedToWrite};
+    }
+    std::array<const Calls *, 6> all() const {
+      return {&any, &toWrite, &held, &heldToWrite, &placed, &placedToWrite};
+    }
   };
   using Walk = access::Walk<MemoryUses>;
 
   Gen &gen;
   const Node &body;
   const sema::FuncSig &sig;
-  std::vector<Kept> &kept;
+  std::vector<Kept> kept;
   // The states in scope whose slots hold slices, and what these are.
   std::vector<std::pair<BindingPtr, Type>> states;
   llvm::DenseMap<mlir::Operation *, unsigned> keptHere;
   llvm::DenseMap<mlir::Operation *, const Node *> returnedHere;
   llvm::DenseMap<mlir::Operation *, std::vector<unsigned>> at;
   std::vector<mlir::Operation *> calls;
+  // Whether each of them is one, rather than the mark where none was found.
+  std::vector<bool> isCall;
   // The uses, by their operands, that a goal shows apart from what a call kept.
   std::set<std::tuple<mlir::Operation *, unsigned, unsigned>> shown;
   bool ok = true;
 
-  MemoryUses(Gen &gen, const Node &body, const sema::FuncSig &sig,
-             std::vector<Kept> &kept)
-      : gen(gen), body(body), sig(sig), kept(kept) {
+  // What is asked of memory: whether these alone may hold it, or others too,
+  // which nothing here can name.
+  struct Holders {
+    std::set<unsigned> events;
+    bool open = false;
+    std::string why;    // what others there may be
+    bool found = false; // the walk came by
+  };
+  bool asks; // whether anything is
+  // The holders that are not calls, from the number `kept.size()` on.
+  std::vector<mlir::Operation *> others;
+  llvm::DenseMap<mlir::Operation *, unsigned> numbers;
+  // The invariant that each `writable` in one is part of.
+  llvm::DenseMap<mlir::Operation *, contract::InvariantOp> invariants;
+  llvm::DenseMap<mlir::Operation *, std::vector<contract::WritableOp>> inLoop;
+  // What each `writable` asks, and the names of its answers.
+  std::map<std::pair<mlir::Operation *, llvm::StringRef>, Holders> answers;
+  // What a call's callee asks of its arguments, by parameter.
+  llvm::MapVector<mlir::Operation *, std::map<std::string, Holders>> atCalls;
+
+  MemoryUses(Gen &gen, mlir::func::FuncOp fn, const Node &body,
+             const sema::FuncSig &sig, std::vector<Kept> given, bool asks)
+      : gen(gen), body(body), sig(sig), kept(std::move(given)), asks(asks) {
+    if (asks)
+      fn.walk([&](contract::InvariantOp inv) {
+        for (contract::WritableOp w : askedBy(inv.getPredicate())) {
+          invariants[w] = inv;
+          inLoop[inv->getParentOp()].push_back(w);
+        }
+      });
     for (Kept &k : kept) {
       keptHere[k.at] = calls.size();
-      calls.push_back(callAfter(k.at));
+      calls.push_back(callAfter(k.at, k.to));
+      isCall.push_back(mlir::isa<mlir::func::CallOp>(calls.back()));
       at[calls.back()].push_back(calls.size() - 1);
     }
     for (const auto &[here, n] : gen.returned_)
@@ -181,13 +231,16 @@ struct Gen::MemoryUses {
   }
 
   bool join(State &into, const State &from) {
-    size_t was = into.any.size() + into.toWrite.size();
-    into.any.insert(from.any.begin(), from.any.end());
-    into.toWrite.insert(from.toWrite.begin(), from.toWrite.end());
-    return was != into.any.size() + into.toWrite.size();
+    bool changed = false;
+    for (auto [to, more] : llvm::zip(into.all(), from.all())) {
+      size_t was = to->size();
+      to->insert(more->begin(), more->end());
+      changed |= was != to->size();
+    }
+    return changed;
   }
   void nextRound(State &s) {
-    for (Calls *calls : {&s.any, &s.toWrite}) {
+    for (Calls *calls : s.all()) {
       Calls next;
       for (auto [k, round] : *calls)
         next.insert({k, true});
@@ -291,6 +344,16 @@ struct Gen::MemoryUses {
       gen.fail(n, why);
   }
 
+  // Whether the call `k` is not known to keep it, so that nothing is refused
+  // for it: not known yet in this run, or known not to by marks of other
+  // modules, which this function then depends on.
+  bool leftOpen(const Kept &k) {
+    if (k.open)
+      gen.openKept_.insert(k.to);
+    gen.relyOn(k.by, *k.node);
+    return k.open || !k.by.empty();
+  }
+
   // The argument of a call that may keep it: no state may still lend it for
   // writing, nor hold it at all where the call may write it.
   void notHeld(const Walk &walk, const Kept &k) {
@@ -302,7 +365,7 @@ struct Gen::MemoryUses {
     if (read)
       s = heldBy(walk, memories(walk, v, writable(t, k.toWrite)), nullptr,
                  /*toRead=*/true);
-    if (s)
+    if (s && !leftOpen(k))
       refuse(*k.node,
              cat("'", k.param,
                  "' borrows from 'program', so the call may keep this, which "
@@ -367,7 +430,317 @@ struct Gen::MemoryUses {
                  s->name, "' first"));
   }
 
+  // Each `writable` and `readable` that `p` is made of, and with `alone` those
+  // that hold wherever it does.
+  static std::vector<contract::WritableOp> askedBy(Value p,
+                                                   bool alone = false) {
+    std::vector<contract::WritableOp> out;
+    llvm::SmallVector<Value> work{p};
+    llvm::DenseSet<mlir::Operation *> seen;
+    while (!work.empty()) {
+      mlir::Operation *op = work.pop_back_val().getDefiningOp();
+      if (!op || !seen.insert(op).second)
+        continue;
+      if (auto w = mlir::dyn_cast<contract::WritableOp>(op))
+        out.push_back(w);
+      else if (!alone || mlir::isa<mlir::arith::AndIOp>(op)) {
+        work.append(op->operand_begin(), op->operand_end());
+        op->walk([&](mlir::Operation *in) {
+          if (in != op)
+            work.append(in->operand_begin(), in->operand_end());
+        });
+      }
+    }
+    return out;
+  }
+
+  bool followsPlaces() const { return asks; }
+
+  // The number of the holder that `op` makes.
+  unsigned numberOf(mlir::Operation *op) {
+    auto [it, fresh] = numbers.try_emplace(op, kept.size() + others.size());
+    if (fresh)
+      others.push_back(op);
+    return it->second;
+  }
+
+  // `op` may put `m` at `path` of what `slot` holds.
+  void placed(Walk &walk, mlir::Operation *op, Value slot,
+              const access::Path &path, const access::Memory &m) {
+    if (ownState(m))
+      return;
+    unsigned n = numberOf(op);
+    access::Walk<MemoryUses>::State &s = walk.state(m);
+    s.placed.insert({n, false});
+    if (llvm::is_contained(
+            writable(gen.elementType(slot.getType()), /*lent=*/false), path))
+      s.placedToWrite.insert({n, false});
+  }
+
+  // Whether `m` was in a state before the function saw it.
+  bool ownState(const access::Memory &m) const {
+    return isSlot(Value::getFromOpaquePointer(m.made));
+  }
+
+  // Whether what the holder `n` did is known at `at` by the path to it alone:
+  // each loop round it is one that `at` is in too.
+  bool known(unsigned n, mlir::Operation *at) const {
+    if (n < kept.size() && !isCall[n])
+      return false;
+    mlir::Operation *op = n < kept.size() ? calls[n] : others[n - kept.size()];
+    // An invariant speaks for the rounds of its loop, and after it.
+    if (auto w = mlir::dyn_cast<contract::WritableOp>(op))
+      op = invariants.lookup(w)->getParentOp();
+    for (op = op->getParentOp(); op && !op->isAncestor(at);
+         op = op->getParentOp())
+      if (!mlir::isa<mlir::scf::IfOp>(op))
+        return false;
+    return true;
+  }
+
+  // Adds to `out` who may hold `reaches` at `at`, or may write it with
+  // `toWrite`.
+  void holders(Walk &walk, const access::Reaches &reaches, bool toWrite,
+               mlir::Operation *at, Holders &out) {
+    auto others = [&](const std::string &why) {
+      if (!std::exchange(out.open, true))
+        out.why = why;
+    };
+    auto add = [&](std::pair<unsigned, bool> event) {
+      if (!event.second && known(event.first, at))
+        out.events.insert(event.first);
+      else if (event.first < kept.size())
+        others(cat("it was lent to '", kept[event.first].param,
+                   "' in a loop, whose invariant does not say what became of "
+                   "it"));
+      else
+        others("a loop gave it to a state, and the loop's invariant does not "
+               "say what became of it");
+    };
+    for (const access::Reach &r : reaches) {
+      const State *s = walk.find(r.memory);
+      if (s)
+        for (auto event : toWrite ? s->heldToWrite : s->held) {
+          if (event.first < kept.size()) {
+            const Kept &k = kept[event.first];
+            if (r.through.contains(calls[event.first]))
+              continue;
+            leftOpen(k);
+            if (!k.by.empty())
+              continue;
+          }
+          add(event);
+        }
+      BindingPtr state = heldBy(walk, {r.memory}, nullptr, /*toRead=*/!toWrite);
+      if (!state)
+        continue;
+      const Calls *placed = !s        ? nullptr
+                            : toWrite ? &s->placedToWrite
+                                      : &s->placed;
+      if (!placed || placed->empty() || ownState(r.memory))
+        others(cat("the state '", state->name, "' may hold it"));
+      else
+        for (auto event : *placed)
+          add(event);
+    }
+  }
+
+  // Who holds what `w` asks about, under the name `as`: at `at`, which is the
+  // edge of a round of the loop `in` if any.
+  void answer(Walk &walk, contract::WritableOp w, llvm::StringRef as,
+              mlir::Operation *at, mlir::Operation *in = nullptr) {
+    Holders &out = answers[{w, as}];
+    out.found = true;
+    for (Value v : w.getValue())
+      for (const access::Path &path : access::buffersIn(v.getType())) {
+        access::Path rest = path;
+        Value root = walk.rootOf(v, rest);
+        access::Reaches reaches;
+        // What the head of a round reads is another value at its end.
+        if (mlir::Operation *def = root.getDefiningOp();
+            in && def && in->isAncestor(def)) {
+          auto load = mlir::dyn_cast<LoadOp>(def);
+          if (!load || !isSlot(load.getBuffer())) {
+            if (!std::exchange(out.open, true))
+              out.why = "a round of the loop makes another value here";
+            continue;
+          }
+          reaches = walk.inSlot(load.getBuffer(), rest);
+        } else {
+          reaches = walk.reach(v, path);
+        }
+        holders(walk, reaches, w.getReadable(), at, out);
+      }
+  }
+
+  // Whether `reaches` is one piece of memory, and it is known which.
+  static bool isOne(const access::Reaches &reaches) {
+    if (reaches.empty() || reaches.begin()->memory.rounds > 1)
+      return false;
+    const access::Memory &m = reaches.begin()->memory;
+    return llvm::none_of(reaches, [&](const access::Reach &r) {
+      return r.memory < m || m < r.memory;
+    });
+  }
+
+  // `w` holds here, so nothing before gave the memory to who still has it.
+  void grant(Walk &walk, contract::WritableOp w) {
+    bool toWrite = w.getReadable();
+    for (Value v : w.getValue())
+      for (const access::Path &path : access::buffersIn(v.getType())) {
+        access::Reaches reaches = walk.reach(v, path);
+        if (isOne(reaches)) {
+          const access::Memory m = reaches.begin()->memory;
+          State &s = walk.state(m);
+          for (Calls *calls : {&s.toWrite, &s.heldToWrite, &s.placedToWrite})
+            calls->clear();
+          if (!toWrite) {
+            s = State();
+            walk.release(m);
+          }
+          continue;
+        }
+        // It is one of several, and which is not known: this name for it is
+        // clear of what the calls did.
+        if (toWrite)
+          continue;
+        std::vector<mlir::Operation *> done;
+        for (const access::Reach &r : reaches)
+          if (const State *s = walk.find(r.memory))
+            for (auto [k, round] : s->any)
+              done.push_back(calls[k]);
+        walk.clear(v, path, done);
+      }
+  }
+
+  // The head of a round, or the end of a loop: its invariant says who holds
+  // what `w` asks about.
+  void atHead(Walk &walk, contract::WritableOp w, contract::InvariantOp inv) {
+    if (llvm::is_contained(askedBy(inv.getPredicate(), /*alone=*/true), w)) {
+      grant(walk, w);
+      return;
+    }
+    std::pair<unsigned, bool> event{numberOf(w), false};
+    for (Value v : w.getValue())
+      for (const access::Path &path : access::buffersIn(v.getType())) {
+        access::Reaches reaches = walk.reach(v, path);
+        bool one = isOne(reaches);
+        for (const access::Reach &r : reaches) {
+          State &s = walk.state(r.memory);
+          for (Calls *calls :
+               {&s.heldToWrite, &s.placedToWrite, &s.held, &s.placed}) {
+            if (w.getReadable() && calls == &s.held)
+              break;
+            if (one)
+              calls->clear();
+            calls->insert(event);
+          }
+        }
+      }
+  }
+
+  void atEdge(mlir::Operation *loop, Walk &walk, bool after) {
+    auto it = inLoop.find(loop);
+    if (it == inLoop.end())
+      return;
+    for (contract::WritableOp w : it->second)
+      answer(walk, w, after ? "pia.after" : "pia.entry",
+             after ? loop->getRegions().back().back().getTerminator() : loop,
+             loop);
+  }
+
+  void atExit(mlir::Operation *loop, Walk &walk) {
+    if (auto it = inLoop.find(loop); it != inLoop.end())
+      for (contract::WritableOp w : it->second)
+        atHead(walk, w, invariants.lookup(w));
+  }
+
+  // What an operation of a contract asks or says of memory.
+  void stepContract(mlir::Operation *op, Walk &walk, bool report) {
+    if (auto w = mlir::dyn_cast<contract::WritableOp>(op)) {
+      if (report && !invariants.contains(w))
+        answer(walk, w, "pia.held", w);
+    } else if (auto inv = mlir::dyn_cast<contract::InvariantOp>(op)) {
+      for (contract::WritableOp w : askedBy(inv.getPredicate()))
+        atHead(walk, w, inv);
+    } else if (mlir::isa<contract::AssertOp, contract::AssumeOp>(op)) {
+      for (contract::WritableOp w : askedBy(op->getOperand(0), /*alone=*/true))
+        grant(walk, w);
+    }
+  }
+
+  // Who holds the arguments of `call` that its callee's `requires` asks about.
+  void askAtCall(Walk &walk, mlir::func::CallOp call) {
+    auto it = gen.sigs_.find(call.getCallee().str());
+    if (it == gen.sigs_.end() || !Gen::asksInRequires(it->second))
+      return;
+    for (auto [v, p] : llvm::zip(call.getOperands(), it->second.params))
+      for (bool toWrite : {false, true})
+        for (const access::Path &path : access::buffersIn(v.getType())) {
+          Holders &out = atCalls[call][cat(p.name, toWrite ? " readable" : "")];
+          out.found = true;
+          holders(walk, walk.reach(v, path), toWrite, call, out);
+        }
+  }
+
+  // Leaves what was found on the operations, for the verifier.
+  void leaveAnswers() {
+    OpBuilder &b = gen.b_;
+    auto list = [&](const std::set<unsigned> &events) {
+      return b.getI64ArrayAttr(
+          llvm::SmallVector<int64_t>(events.begin(), events.end()));
+    };
+    for (const auto &[at, who] : answers) {
+      if (who.found && !who.open)
+        at.first->setAttr(at.second, list(who.events));
+      // An assertion of this alone says what it claims, and what stands in
+      // the way where that is known here.
+      auto w = mlir::cast<contract::WritableOp>(at.first);
+      auto name = w->getAttrOfType<mlir::StringAttr>("pia.name");
+      if (at.second == "pia.held" && name)
+        for (mlir::Operation *user : w->getUsers())
+          if (mlir::isa<contract::AssertOp>(user))
+            user->setAttr(
+                "pia.claim",
+                b.getStringAttr(cat("nothing else may ",
+                                    w.getReadable() ? "write" : "hold", " '",
+                                    name.getValue().str(), "'",
+                                    who.open ? cat(", but ", who.why) : "")));
+    }
+    for (const auto &[call, asked] : atCalls) {
+      llvm::SmallVector<mlir::NamedAttribute> found;
+      for (const auto &[param, who] : asked)
+        if (!who.open)
+          found.push_back(b.getNamedAttr(param, list(who.events)));
+      call->setAttr("pia.asked", b.getDictionaryAttr(found));
+    }
+    std::map<mlir::Operation *, std::map<std::string, std::set<unsigned>>> keep;
+    for (auto [n, k] : llvm::enumerate(kept))
+      if (isCall[n])
+        keep[calls[n]][k.param].insert(n);
+    for (const auto &[call, params] : keep) {
+      llvm::SmallVector<mlir::NamedAttribute> found;
+      for (const auto &[param, ids] : params)
+        found.push_back(b.getNamedAttr(param, list(ids)));
+      call->setAttr("pia.keeps", b.getDictionaryAttr(found));
+    }
+    for (auto [op, n] : numbers) {
+      if (mlir::isa<contract::WritableOp>(op)) {
+        op->setAttr("pia.event", b.getI64IntegerAttr(n));
+        continue;
+      }
+      OpBuilder::InsertionGuard guard(b);
+      b.setInsertionPointAfter(op);
+      gen.create<contract::PlacedOp>(op->getLoc(), n);
+    }
+  }
+
   void step(mlir::Operation *op, Walk &walk, bool report) {
+    if (asks) {
+      stepContract(op, walk, report);
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op); call && report)
+        askAtCall(walk, call);
+    }
     if (auto k = keptHere.find(op); report && k != keptHere.end())
       notHeld(walk, kept[k->second]);
     if (auto n = returnedHere.find(op); report && n != returnedHere.end())
@@ -386,15 +759,20 @@ struct Gen::MemoryUses {
       for (const access::Path &path : shared(v.getType()))
         for (const access::Reach &r : walk.reach(v, path)) {
           walk.concerns(r.memory, op);
-          walk.state(r.memory).any.insert({k, false});
+          State &s = walk.state(r.memory);
+          s.any.insert({k, false});
+          s.held.insert({k, false});
         }
       // What a record lends to be read is only read, whatever the parameter
       // is.
       if (kept[k].lent)
         for (const access::Path &path :
              writable(v.getType(), mlir::isa<SliceType>(v.getType())))
-          for (const access::Reach &r : walk.reach(v, path))
-            walk.state(r.memory).toWrite.insert({k, false});
+          for (const access::Reach &r : walk.reach(v, path)) {
+            State &s = walk.state(r.memory);
+            s.toWrite.insert({k, false});
+            s.heldToWrite.insert({k, false});
+          }
     }
   }
 
@@ -420,7 +798,7 @@ struct Gen::MemoryUses {
       for (const access::Path &path : shared(v.getType())) {
         Calls by = keptBy(walk, v, path, lent);
         for (auto [k, round] : by) {
-          if (apart.contains(k))
+          if (apart.contains(k) || leftOpen(kept[k]))
             continue;
           bool sameRound = op && !round && !by.contains({k, true});
           if (!sameRound || (!shown.contains({op, i, k}) &&
@@ -439,12 +817,12 @@ struct Gen::MemoryUses {
   void returned(Walk &walk, Value v) {
     for (const access::Path &path :
          writable(v.getType(), mlir::isa<SliceType>(v.getType())))
-      if (Calls by = keptBy(walk, v, path, /*toWrite=*/false); !by.empty())
-        refuse(gen.loc(body), kept[by.begin()->first], false);
+      for (auto [k, round] : keptBy(walk, v, path, /*toWrite=*/false))
+        refuse(gen.loc(body), kept[k], false);
   }
 
   void refuse(Location l, const Kept &k, bool lent) {
-    if (!std::exchange(ok, false))
+    if (leftOpen(k) || !std::exchange(ok, false))
       return;
     gen.failAt(body, l,
                cat("this was lent to '", k.param,
@@ -454,25 +832,132 @@ struct Gen::MemoryUses {
                           "after"
                         : "it cannot be written after",
                    " the call; declare '", k.param,
-                   "' without 'program' if the call does not keep it"));
+                   "' without 'program' if the call does not keep it, or "
+                   "assert that it gave it back, with 'writable'"));
   }
 };
+
+// Whether `sig` has a clause of the `kind` that asks who holds memory.
+bool Gen::asksIn(const sema::FuncSig &sig, NodeKind kind) {
+  if (!sig.item || sig.item->kids.size() < 3 || !sig.item->kids[2])
+    return false;
+  return llvm::any_of(sig.item->kids[2]->kids, [&](const syntax::NodePtr &c) {
+    return c && c->kind == kind &&
+           (mentions(*c, "writable") || mentions(*c, "readable"));
+  });
+}
+
+bool Gen::asksInRequires(const sema::FuncSig &sig) {
+  return asksIn(sig, NodeKind::Requires);
+}
+
+// Whether `fn`, which is `sig`, asks who may hold memory, itself or by a call.
+bool Gen::asksWho(mlir::func::FuncOp fn, const sema::FuncSig &sig) {
+  if (asksIn(sig, NodeKind::Ensures))
+    return true;
+  return fn
+      .walk([&](mlir::Operation *op) {
+        auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+        auto it = call ? sigs_.find(call.getCallee().str()) : sigs_.end();
+        return mlir::isa<contract::WritableOp>(op) ||
+                       (it != sigs_.end() && asksInRequires(it->second))
+                   ? mlir::WalkResult::interrupt()
+                   : mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// `writable x`, or `readable x`: whether nothing else may hold the memory of
+// x, or may write it.
+R Gen::genWritable(const Node &n, bool readable) {
+  const std::string &name = n.kids[0]->text;
+  if (n.kids.size() != 2)
+    return fail(n, cat("'", name, "' takes one argument"));
+  if (!contract_)
+    return fail(n, cat("'", name,
+                       "' says who may hold memory, which only the "
+                       "proof knows: use it in an 'assert', a contract or a "
+                       "loop's invariant"));
+  if (ghost_)
+    return fail(n, cat("'", name,
+                       "' asks who holds memory where it stands, "
+                       "which a spec function or a lemma does not know"));
+  if (inOld_)
+    return fail(n, cat("'", name,
+                       "' asks who holds memory where it stands, "
+                       "so it cannot stand in 'old'; when the function is "
+                       "called, that is what 'requires ",
+                       name, "' says"));
+  for (mlir::Operation *in = b_.getInsertionBlock()->getParentOp(); in;
+       in = in->getParentOp())
+    if (mlir::isa<contract::ForallOp, contract::ExistsOp>(in))
+      return fail(n, cat("'", name,
+                         "' cannot stand under a quantifier: it "
+                         "asks about memory that the function names"));
+  R v = genExpr(*n.kids[1], Type());
+  if (!v)
+    return v;
+  unconsume(*n.kids[1]);
+  if (access::buffersIn(v->value.getType()).empty())
+    return fail(*n.kids[1], cat("'", name,
+                                "' needs a value that holds memory, "
+                                "such as a slice, found ",
+                                typeName(v->type)));
+  auto w = create<contract::WritableOp>(loc(n), b_.getI1Type(),
+                                        mlir::ValueRange{v->value}, readable);
+  // A caller knows it of the argument for a parameter it lent as a whole.
+  if (n.kids[1]->kind == NodeKind::Name) {
+    w->setAttr("pia.name", b_.getStringAttr(n.kids[1]->text));
+    if (BindingPtr b = lookup(n.kids[1]->text);
+        b && b->isParam && b->value == b->entry)
+      w->setAttr("pia.param", b_.getStringAttr(b->name));
+  }
+  return TV{w.getResult(), boolType()};
+}
 
 // Follows memory through the function just generated: what a call may have kept
 // is not used, or not written, after it, and what outlives the function is
 // lent to be written in one place only. `result` is what it returns, and
-// `apart` says that what it leaves in states is checked.
+// `apart` says that what it leaves in states is checked. Where something asks
+// who may hold memory (ADR 0141, section 2), `atEnd` is what to run once the
+// postconditions are generated too.
 bool Gen::checkMemory(const Node &body, mlir::func::FuncOp fn,
-                      const sema::FuncSig &sig, Value result, bool apart) {
-  std::vector<Kept> kept = std::exchange(kept_, {});
-  MemoryUses uses(*this, body, sig, kept);
+                      const sema::FuncSig &sig, Value result, bool apart,
+                      std::function<void()> &atEnd) {
+  std::vector<Kept> kept;
+  for (Kept &k : std::exchange(kept_, {})) {
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(callAfter(k.at, k.to));
+    std::optional<Keeps> keeps = Keeps{true, {}};
+    if (call && call.getCallee() == k.to.first &&
+        !call->hasAttr("pia.overload_candidates"))
+      keeps = this->keeps(k.to);
+    k.open = !keeps;
+    if (keeps)
+      k.by = keeps->by;
+    if (!keeps || keeps->kept || !k.by.empty())
+      kept.push_back(std::move(k));
+    else
+      k.at.erase();
+  }
+  bool asks = apart && asksWho(fn, sig);
+  struct Followed {
+    MemoryUses uses;
+    MemoryUses::Walk walk;
+    Followed(Gen &gen, mlir::func::FuncOp fn, const Node &body,
+             const sema::FuncSig &sig, std::vector<Kept> kept, bool asks)
+        : uses(gen, fn, body, sig, std::move(kept), asks), walk(uses) {}
+  };
+  auto followed =
+      std::make_shared<Followed>(*this, fn, body, sig, std::move(kept), asks);
+  MemoryUses &uses = followed->uses;
+  MemoryUses::Walk &walk = followed->walk;
+  kept.clear();
   apart &= !uses.states.empty();
-  MemoryUses::Walk walk(uses);
-  if (!kept.empty() || apart)
+  if (!uses.kept.empty() || apart || asks)
     walk.run(fn.getBody());
   // What the function returns is used by its caller, which may be given it
   // before a `defer` stores something.
-  if (!kept.empty() && result && sig.result && holdsSlice(sig.result)) {
+  if (!uses.kept.empty() && result && sig.result && holdsSlice(sig.result)) {
     bool lent = sema::hasModifier(sig.lentModifiers, "mutable") ||
                 sema::hasModifier(sig.lentModifiers, "out");
     uses.test(walk, result, loc(body), true, lent);
@@ -504,10 +989,22 @@ bool Gen::checkMemory(const Node &body, mlir::func::FuncOp fn,
           MemoryUses::memories(walk, b->value, MemoryUses::slices(b->type)),
           walk);
   }
-  for (Kept &k : kept)
+  for (Kept &k : uses.kept)
     k.at.erase();
   for (auto &[here, n] : std::exchange(returned_, {}))
     here.erase();
+  if (asks && uses.ok) {
+    // Others may take their places in memory.
+    uses.keptHere.clear();
+    uses.returnedHere.clear();
+    mlir::Operation *last = &fn.getBody().back().back();
+    atEnd = [followed, last] {
+      // What comes now was not refused before, and gives no error.
+      followed->uses.ok = false;
+      followed->walk.resume(last->getNextNode());
+      followed->uses.leaveAnswers();
+    };
+  }
   return uses.ok;
 }
 

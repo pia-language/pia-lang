@@ -31,10 +31,14 @@ CRYPTO = [
     "//lib/Pia/Crypto:message",
     "//lib/Pia/Crypto:sha256",
     "//lib/Pia/Crypto:sha512",
+    "//lib/Pia/Crypto/Ed25519:combine",
     "//lib/Pia/Crypto/Ed25519:curve",
     "//lib/Pia/Crypto/Ed25519:field",
+    "//lib/Pia/Crypto/Ed25519:group",
+    "//lib/Pia/Crypto/Ed25519:law",
     "//lib/Pia/Crypto/Ed25519:limbs",
     "//lib/Pia/Crypto/Ed25519:scalar",
+    "//lib/Pia/Crypto/Ed25519:sums",
     "//lib/Pia/Crypto/Ed25519:verify",
     "//lib/Pia/Crypto/MlDsa:decode",
     "//lib/Pia/Crypto/MlDsa:ring",
@@ -718,13 +722,14 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
-# A toolchain's library of two modules and those they import.
+# A toolchain's library of a few modules and those they import.
 pia_library_folder(
     name = "test_library",
     testonly = True,
     target_compatible_with = PIA_TARGETS,
     deps = [
         "//lib/Pia/Core:ascii",
+        "//lib/Pia/Io:console",
         "//lib/Pia/Sys:fs",
     ],
 )

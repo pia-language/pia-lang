@@ -4,7 +4,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 1: Getting started
 
-**Hello, Pia.** Installing the tools, `coal new` and `coal run`, trying things in the REPL, and what "proved" means.
+**Hello, Pia.** Installing the tools, `coal new` and `coal run`, trying things in the REPL, and what "proved" means. The first program is `import Pia.Io.Console.Console { print }` and `let main () = print "Hello, world!\n"`: a string literal is bytes that the verifier knows, and `print` returns its error, so a write that fails is never lost ([tour](../tour.md#string-literals)).
 
 ## Part 2: The language and its promises
 
@@ -12,11 +12,11 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Loops and invariants.** Arrays and slices, loop invariants, `decreases` and `old`. The tank gets through a day of readings.
 
-**States that cannot exist.** Records, variants, `match` and `where`. A valve that can't be open on a full tank.
+**States that cannot exist.** Records, variants, `match` and `where`. A valve that can't be open on a full tank. `match` on bytes takes string literals, `| "open" -> ...`, for the commands that the tank is sent.
 
 **Who owns a value.** `borrowed`, `inout`, `moved`, `@linear` and drops. A valve that must be closed.
 
-**When things go wrong.** `result`, `?`, handlers and `defer`. A sensor that can fail.
+**When things go wrong.** `result`, `?`, handlers and `defer`. A sensor that can fail. `?` in a `main`, whose error ends the program with a line that names it.
 
 **Modules and packages.** Interfaces, `coal`, tests and certificates.
 
@@ -24,7 +24,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 3: Building bigger things
 
-**Generic code, proved once.** Type parameters and distinct types, so that litres and seconds can't be mixed.
+**Generic code, proved once.** Type parameters and distinct types, so that litres and seconds can't be mixed. A `literal` parameter, made for each text it is given: an alarm whose words are all in the program, joined with `++` while compiling.
 
 **Concepts and their laws.** Concepts, laws, adapters and boxes. One controller for any kind of sensor.
 
@@ -32,7 +32,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Memory and containers.** Allocators, `vec`, hash maps and ordered maps. Many tanks, found by name.
 
-**State that lasts.** Module state and its invariant.
+**State that lasts.** Module state and its invariant, and what a call may keep of what it was lent (`@stores`). `writable x`, proved when something lent has come back.
 
 **Several things at once.** Tasks, channels and `spread`.
 
@@ -52,6 +52,8 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Promises about cost.** `costs` and stack bounds, for a control step that ends in time.
 
+**Keeping a secret.** `secret t`, `select` and `reveal`, and the check that the compiled code's time tells nobody the controller's key.
+
 ## Part 5: Making the language yours
 
 **Programs that write programs.** `let meta`, quotes, splices and hygiene.
@@ -60,7 +62,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Writing theories and proofs with code.** State machines from a table, and tactics.
 
-**A language for control rules.** A table of rules that compiles only if no rule can overflow the tank. Then two larger languages to read: regular expressions, and the layers and tiles of a neural network.
+**A language for control rules.** A table of rules that compiles only if no rule can overflow the tank. Then two larger languages to read: regular expressions, written as raw string literals, `R"(\d+)"`, and the layers and tiles of a neural network.
 
 **How Pia compiles, and how to extend it.** MLIR, `@lower` and proved lowerings.
 

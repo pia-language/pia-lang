@@ -8,16 +8,13 @@
    own goals for each constant, it is what the goal of one of its `ensures`,
    which was proved, claims.
 
-   The constants of the parameters have the names that they have in the
-   function's goals. One for what a call makes stands for what the function
-   gives there: the term of a value that it returns, that of its length, or
-   the array that a parameter's buffer has where the function returns, by
-   Pia.Check.Values and Pia.Check.Written. A goal may have a name for what the
-   row says in full, where a fact of the goal says that the name is that
-   (Pia.Check.Named).
-
-   Which of the results a constant stands for is noted for each, as each call
-   has to give it the same one. That it does is piac's word so far.
+   The core file says what each of those constants is: a parameter, a result or
+   a parameter as the call leaves it, or the length of one or what it has. The
+   function's term has to be the same of what the function has there: of its
+   parameter where it starts, of what it returns, or of its parameter where it
+   returns, by Pia.Check.Values and Pia.Check.Written. Pia.Check.Given holds
+   each call to the same. A goal may have a name for what the row says in full,
+   where a fact of the goal says that the name is that (Pia.Check.Named).
 
    tests/lean/CallFacts.lean proves the rule (`borne_sound`). *)
 module Pia.Check.Promises : Promises
@@ -26,23 +23,37 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, alike_made, is_alike_made, put, unify }
 import Pia.Check.Calls.Calls { refutes, is_refuted }
 import Pia.Check.Named.Named { renamed, is_renamed, name_like, is_binds_none }
-import Pia.Check.Values.Values { base, notes, known, is_known, measurable, is_measurable, term_at, the_term, long_at, the_long, operand, the_operand }
-import Pia.Check.Written.Written { days, day_of, the_day, has_then, is_has_then }
+import Pia.Check.Values.Values { base, notes, operand, the_operand, the_value }
+import Pia.Check.Written.Written { the_day }
+import Pia.Check.Asked.Asked { is_buffer }
+import Pia.Check.Given.Given { give_what, wants, the_wants, long_is, is_long, said_is, is_said }
 
 interface Promises = sig
   (** For each term of a contract, 1 more than the function's term that it is
-      there, or 0, and for a constant that a call makes, 3 times the number of
-      the result that it is, 1 more for the length of that, or 2 more for the
-      buffer of the parameter with that number. *)
+      there, or 0, and for a constant 1 more than the value of the contract
+      that says what it is. *)
   let table = type { pair : [u32]; slot : [u32] }
-  (** Term w of function f is what its last operation o, which returns, gives
-      for what s numbers. *)
-  let spec gives_back : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (s : u32) -> (w : u32) -> bool
+  (** Value v of a contract of function f, whose last operation is o, is this
+      value of f: a parameter, what o returns, or a parameter again. *)
+  let spec own_value : (k : code) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
+  (** The state that its buffers are in: the first for a parameter, and that of
+      o for the rest. *)
+  let spec own_state : (k : code) -> (n : notes) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
+  (** The terms that value v of contract m has, those that `pair` has a term
+      of f for, are what f has there. *)
+  let spec agrees : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> bool
+  (** Value v of contract m, 1 less than v', has t for its term or its
+      length's. *)
+  let spec says_what : (k : code) -> (m : usize) -> (v' : u32) -> (t : u32) -> bool
   (** Term t of the contract whose terms start at kb is that of f that `pair`
       has for it, up to te: the same operator or name applied to the same
-      terms, or what f gives back for the constant. *)
-  let spec carried : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (o : usize) -> (kb : u32) -> (te : u32) -> (t : u32) -> bool
-  (** Row m is a contract of function f, each of its terms so carried. *)
+      terms, or any for a constant that a value of contract m is. *)
+  let spec carried : (c : core) -> (k : code) -> (l : logic) -> (h : table) -> (b : base) -> (m : usize) -> (kb : u32) -> (te : u32) -> (t : u32) -> bool
+  (** Contract m has a value for each parameter of f and each thing that o
+      returns, and one more for each parameter. *)
+  let spec same_count : (k : code) -> (f : usize) -> (o : usize) -> (m : usize) -> bool
+  (** Row m is a contract of function f, each of its terms so carried and
+      each of its values what f has there. *)
   let spec bridged : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (m : usize) -> bool
   (** Clause x of contract m is what goal g of operation p of f, an `ensures`
       that is in no other operation, claims, and the goal was proved. *)
@@ -52,35 +63,56 @@ interface Promises = sig
   let does_stand : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
     requires f < len c.fname && bridged c k l n h f b m
     ensures result ==> stands c k l n h f b m x
-  (** How many rows of the contracts of function f, the first of which is m, are
-      met, and how many are not. `pair` and `slot` are worked out here, with a
-      word for each term in `new` to work in. *)
-  let tally : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (m : usize) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (usize, usize)
-    requires f < len c.fname
+  (** Works out `pair` and `slot` for the contracts of function f, the first of
+      which is m, with a word for each term in `new` to work in, and has the
+      arrays in them be what the buffers of f have then, if their names are
+      nobody's yet. *)
+  let find : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (m : usize) -> (size : [u8]) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
+    ensures len own = old (len own) && len held = old (len held)
     ensures len pair = old (len pair) && len slot = old (len slot) && len new = old (len new)
+  (** How many rows of those contracts are met, and how many are not. *)
+  let tally : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (m : usize) -> (usize, usize)
+    requires f < len c.fname
   (** How many rows the contracts have that say what calls of function f may
       assume of it, where the first is m. *)
   let promised : (c : core) -> (l : logic) -> (f : usize) -> (m : usize) -> usize
 end
 
-let spec gives_back (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (s : u32) (w : u32) : bool @opaque
-= let a = s / 3 in
-  let v = operand k o a in
-  if s % 3 = 2 then a < get k.takes f && has_then c k l n b (day_of k f b) a (get n.since o) w
-  else int (start k.uend o) + a < get k.uend o &&
-       (if s % 3 = 0 then known n b v && term_at k b v = w else measurable n b v && long_at k b v = w)
+let spec own_value (k : code) (f : usize) (o : usize) (v : u32) : u32 @opaque
+= let p = get k.takes f in
+  let r = wants k o in
+  if v < p then v else if v - p < r then operand k o (v - p) else v - p - r
 
-let spec carried (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (kb : u32) (te : u32) (t : u32) : bool @opaque
+let spec own_state (k : code) (n : notes) (f : usize) (o : usize) (v : u32) : u32 @opaque
+= if v < get k.takes f then 0 else get n.since o
+
+let spec agrees (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool @opaque
+= let y : usize = start k.vend m + v in
+  let x = own_value k f o v in
+  let u = if get k.long y = 0 then 0 else get h.pair (start l.tend m + (get k.long y - 1)) in
+  let w = if get k.said y = 0 then 0 else get h.pair (start l.tend m + (get k.said y - 1)) in
+  (u = 0 || long_is k n b x (u - 1)) &&
+  (w = 0 || said_is c k l n f b o x (own_state k n f o v) y (w - 1))
+
+let spec says_what (k : code) (m : usize) (v' : u32) (t : u32) : bool @opaque
+= v' <> 0 && v' - 1 < get k.takes m &&
+  (get k.said (start k.vend m + (v' - 1)) = int t + 1 || get k.long (start k.vend m + (v' - 1)) = int t + 1)
+
+let spec carried (c : core) (k : code) (l : logic) (h : table) (b : base) (m : usize) (kb : u32) (te : u32) (t : u32) : bool @opaque
 = let u : usize = get h.pair (kb + t) in
   u = 0 ||
   (b.term + u - 1 < te && get l.sort (kb + t) = get l.sort (b.term + u - 1) &&
    (alike_made l h.pair kb (kb + t) (b.term + u - 1) ||
-    means c.class l.top (kb + t) = 22 && gives_back c k l n f b o (get h.slot (kb + t)) (get h.pair (kb + t) - 1)))
+    means c.class l.top (kb + t) = 22 && says_what k m (get h.slot (kb + t)) t))
+
+let spec same_count (k : code) (f : usize) (o : usize) (m : usize) : bool @opaque
+= int (get k.takes m) = 2 * int (get k.takes f) + wants k o
 
 let spec bridged (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (m : usize) : bool @opaque
 = m < len c.fname && get c.how m = 7 && get c.why m = get c.fname f && get c.fend f <> 0 && b.term = start l.tend f &&
-  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==>
-     carried c k l n h f b (get c.fend f - 1) (start l.tend m) (get l.tend f) t)
+  same_count k f (get c.fend f - 1) m &&
+  (forall (v in 0 .. get k.takes m). agrees c k l n h f b (get c.fend f - 1) m v) &&
+  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==> carried c k l h b m (start l.tend m) (get l.tend f) t)
 
 let spec borne (c : core) (l : logic) (h : table) (f : usize) (m : usize) (x : usize) (p : usize) (g : usize) : bool @opaque
 = let tb = start l.tend f in
@@ -94,20 +126,40 @@ let spec borne (c : core) (l : logic) (h : table) (f : usize) (m : usize) (x : u
 let spec stands (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (m : usize) (x : usize) : bool @opaque
 = bridged c k l n h f b m && (exists (p in 0 .. len c.oname) (g in 0 .. len c.kind). borne c l h f m x p g)
 
-let is_gives_back (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (s : u32) (w : u32) : bool
-  ensures result = gives_back c k l n f b o s w
-with gives_back
-= let a = s / 3 in
-  if s % 3 = 2 then a < row k.takes f && is_has_then c k l n b (the_day k f b) a (row n.since o) w
-  else (
-    let lo : u64 = from_row k.uend o in
-    let v = the_operand k o a in
-    if lo + a >= row k.uend o then false
-    else if s % 3 = 0 then is_known n b v && the_term k b v = w
-    else is_measurable n b v && the_long k b v = w)
+let the_own_value (k : code) (f : usize) (o : usize) (v : u32) : u32
+  ensures result = own_value k f o v
+with own_value
+= let p = row k.takes f in
+  let r = the_wants k o in
+  if v < p then v else if v - p < r then the_operand k o (v - p) else v - p - r
 
-let is_carried (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (kb : u32) (te : u32) (t : u32) : bool
-  ensures result ==> carried c k l n h f b o kb te t
+let the_own_state (k : code) (since : [u32]) (f : usize) (o : usize) (v : u32) : u32
+  ensures result = (if v < get k.takes f then 0 else get since o)
+= if v < row k.takes f then 0 else row since o
+
+let does_agree (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool
+  ensures result = agrees c k l n h f b o m v
+with agrees, own_state
+= let lo : usize = from_row k.vend m in
+  let kb : usize = from_row l.tend m in
+  let y = lo + v in
+  let x = the_own_value k f o v in
+  let long = row k.long y in
+  let said = row k.said y in
+  let u = if long = 0 then 0 else row h.pair (kb + (long - 1)) in
+  let w = if said = 0 then 0 else row h.pair (kb + (said - 1)) in
+  (u = 0 || is_long k n b x (u - 1)) && (w = 0 || is_said c k l n f b o x (the_own_state k n.since f o v) y (w - 1))
+
+let does_say_what (k : code) (m : usize) (v' : u32) (t : u32) : bool
+  ensures result = says_what k m v' t
+with says_what
+= let lo : usize = from_row k.vend m in
+  let t' : u64 = t in
+  if v' = 0 then false
+  else v' - 1 < row k.takes m && (row k.said (lo + (v' - 1)) = t' + 1 || row k.long (lo + (v' - 1)) = t' + 1)
+
+let is_carried (c : core) (k : code) (l : logic) (h : table) (b : base) (m : usize) (kb : u32) (te : u32) (t : u32) : bool
+  ensures result ==> carried c k l h b m kb te t
 with carried
 = let at : usize = kb in
   let tb : usize = b.term in
@@ -117,7 +169,22 @@ with carried
     let q = tb + u - 1 in
     if q >= te || row l.sort (at + t) <> row l.sort q then false
     else if is_alike_made l h.pair kb (at + t) q then true
-    else meaning c.class l.top (at + t) = 22 && is_gives_back c k l n f b o (row h.slot (at + t)) (u - 1))
+    else meaning c.class l.top (at + t) = 22 && does_say_what k m (row h.slot (at + t)) t)
+
+let is_same_count (k : code) (f : usize) (o : usize) (m : usize) : bool
+  ensures result = same_count k f o m
+with same_count
+= let p : u64 = row k.takes f in
+  let r : u64 = the_wants k o in
+  row k.takes m = 2 * p + r
+
+let do_agree (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (m : usize) : bool
+  ensures result ==> (forall (v in 0 .. get k.takes m). agrees c k l n h f b o m v)
+= let ok : mutable bool = true in
+  for v in 0 .. row k.takes m
+    invariant ok ==> (forall (s in 0 .. v). agrees c k l n h f b o m s)
+  do ok <- ok && does_agree c k l n h f b o m v done;
+  ok
 
 let is_bridged (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (m : usize) : bool
   requires f < len c.fname
@@ -130,12 +197,13 @@ with bridged
     let ke = row l.tend m in
     let te = row l.tend f in
     let o : usize = hi - 1 in
-    if ke < kb then true
+    if is_same_count k f o m = false || do_agree c k l n h f b o m = false then false
+    else if ke < kb then true
     else (
       let ok : mutable bool = true in
       for t in 0 .. ke - kb
-        invariant ok ==> (forall (s in 0 .. t). carried c k l n h f b o kb te s)
-      do ok <- ok && is_carried c k l n h f b o kb te t done;
+        invariant ok ==> (forall (s in 0 .. t). carried c k l h b m kb te s)
+      do ok <- ok && is_carried c k l h b m kb te t done;
       ok))
 
 (* The claim that goal g asks for, where it asks for its opposite. *)
@@ -207,21 +275,9 @@ let rec trace (c : core) (l : logic) (pair : inout mutable [u32]) (new : inout m
       else false)
     else false)
 
-(* What f gives back as w, by the numbers of `table`. *)
-let find_slot (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (w : u32) : u32
-= let lo = from_row k.uend o in
-  let hi = row k.uend o in
-  let some : u32 = if hi < lo then 0 else hi - lo in
-  let all = if row k.takes f > some then row k.takes f else some in
-  let got : mutable u32 = 0 in
-  let found : mutable bool = false in
-  for s in 0 .. 3 * (if all > 0x1000 then 0x1000 else all) do
-    if found = false && is_gives_back c k l n f b o s w then (got <- s; found <- true) else ()
-  done;
-  got
-
 (* Works out `pair` and `slot` for the contract m of f. *)
-let find (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (m : usize) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
+let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (size : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
+  ensures len own = old (len own) && len held = old (len held)
   ensures len pair = old (len pair) && len slot = old (len slot) && len new = old (len new)
 = let kb = from_row l.tend m in
   let tb = from_row l.tend f in
@@ -249,25 +305,44 @@ let find (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (m
          else ());
         p <- p + 1))
   done;
-  for t in kb .. row l.tend m
-    invariant len slot = old (len slot)
+  let at : usize = kb in
+  let vb : usize = from_row k.vend m in
+  let least = the_value b 0 in
+  let y = the_day k f b in
+  for v in 0 .. row k.takes m
+    invariant len own = old (len own) && len held = old (len held) && len slot = old (len slot)
   do
-    let u = row pair t in
-    let tb' : usize = tb in
-    if u = 0 || meaning c.class l.top t <> 22 || row l.top t = row l.top (tb' + u - 1) then ()
-    else put slot t (find_slot c k l n f b o (u - 1))
+    let said = row k.said (vb + v) in
+    let long = row k.long (vb + v) in
+    (if long = 0 || v = 0xffff_ffff then () else put slot (at + (long - 1)) (v + 1));
+    if said = 0 || v = 0xffff_ffff then ()
+    else (
+      put slot (at + (said - 1)) (v + 1);
+      let u = row pair (at + (said - 1)) in
+      if u = 0 || long = 0 && is_buffer c k (vb + v) = false then ()
+      else (
+        let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
+        give_what c k l n b y own held (the_own_value k f o v) (the_own_state k since f o v) (u - 1) least 8))
   done
 
-let tally (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (first : usize) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : (usize, usize)
+let find (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : usize) (size : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
+= let m : mutable usize = first in
+  while m < len c.fname && row c.how m = 7 && row c.why m = row c.fname f
+    invariant len own = old (len own) && len held = old (len held)
+    invariant len pair = old (len pair) && len slot = old (len slot) && len new = old (len new)
+    decreases len c.fname - m
+  do
+    find_one c k l f b m size by one two since still own held pair slot new;
+    m <- m + 1
+  done
+
+let tally (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (first : usize) : (usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let m : mutable usize = first in
   while m < len c.fname && row c.how m = 7 && row c.why m = row c.fname f
-    invariant len pair = old (len pair) && len slot = old (len slot) && len new = old (len new)
     decreases len c.fname - m
   do
-    find c k l n f b m pair slot new;
-    let h : table = { pair = pair; slot = slot } in
     let good = is_bridged c k l n h f b m in
     for x in from_row l.xend m .. row l.xend m do
       if meaning c.class l.axiom x <> 16 then ()

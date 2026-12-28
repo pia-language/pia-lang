@@ -18,6 +18,7 @@ cc_library(
         "FloatTerms.cpp",
         "GoalKey.cpp",
         "Goals.cpp",
+        "Holders.cpp",
         "Jobs.cpp",
         "Quantifiers.cpp",
         "Reindex.cpp",

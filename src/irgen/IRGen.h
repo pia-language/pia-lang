@@ -16,6 +16,7 @@
 #include "sema/State.h"
 #include "syntax/Diagnostics.h"
 #include "syntax/Embeds.h"
+#include "syntax/Interfaces.h"
 #include "syntax/Syntax.h"
 
 namespace pia::irgen {
@@ -87,6 +88,18 @@ struct Options {
   // The same, but only in a file that defines no generic of its own,
   // whose definition checks need the imported proofs first (#1803).
   bool checkImportsOnUseWithoutGenerics = false;
+  // What the module's interfaces say of each function they list
+  // (syntax::staticEffects), which IRGen holds the functions to: here, what
+  // a call keeps (ADR 0141).
+  const std::map<std::string, syntax::StaticEffects> *keeps = nullptr;
+  // If non-null, filled with the marks of other modules' functions, worked
+  // out by piac and not promised, that the program is accepted by: the
+  // function, its parameter by position and name, and where first.
+  struct ReliedMark {
+    std::string param;
+    syntax::SourceLoc at;
+  };
+  std::map<std::pair<std::string, unsigned>, ReliedMark> *relied = nullptr;
   // Statics of generic types (ADR 0120, section 2) are threaded one buffer
   // per instance, and which instances a function reaches depends on the
   // type arguments of its calls, which only IRGen deduces. So piac runs

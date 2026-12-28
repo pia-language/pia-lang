@@ -1,0 +1,38 @@
+(* What a `match` on bytes refuses (ADR 0145).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+(* CHECK: string_pattern_errors.pia:[[@LINE+3]]:3: error: the match does not cover every value of [u8]; end it with an arm that takes the rest, '| _ -> ...'
+*)
+let open_ended (s : [u8]) : u8 =
+  match s with
+  | "a" -> 1
+
+(* CHECK: string_pattern_errors.pia:[[@LINE+5]]:5: error: this arm is never reached: an earlier arm matches "a"
+*)
+let twice (s : [u8]) : u8 =
+  match s with
+  | "a" -> 1
+  | "a" -> 2
+  | _ -> 0
+
+(* CHECK: string_pattern_errors.pia:[[@LINE+5]]:5: error: this arm is never reached: an earlier arm matches everything
+*)
+let late (s : [u8]) : u8 =
+  match s with
+  | _ -> 0
+  | "a" -> 1
+
+(* CHECK: string_pattern_errors.pia:[[@LINE+4]]:5: error: this arm is never reached: "abc" is 3 bytes, and the value is [u8; 4]
+*)
+let long (s : [u8; 4]) : u8 =
+  match s with
+  | "abc" -> 1
+  | _ -> 0
+
+(* CHECK: string_pattern_errors.pia:[[@LINE+4]]:5: error: a pattern on [u8] is a string literal, a name or '_'
+*)
+let number (s : [u8]) : u8 =
+  match s with
+  | 4 -> 1
+  | _ -> 0

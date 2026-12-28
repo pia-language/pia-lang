@@ -113,6 +113,10 @@ struct Options {
   ExecutedContracts *executed = nullptr;
 };
 
+// What code that works on secrets trusts of the CPU it runs on, a line each
+// for the trust report (ADR 0104, section 1).
+std::vector<std::string> trustedTiming(const Options &options);
+
 // The witness symbol of interface `iface` of `module`, whose canonical
 // artifact is `text`: `pia$w$<module>$<iface>$<hash>`, the module's dots
 // spelled '$', with the first 128 bits of the text's SHA-256 in lowercase

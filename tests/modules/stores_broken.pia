@@ -1,0 +1,32 @@
+(* A function that keeps more than it promises is refused (ADR 0141).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+module Broken : promises
+
+interface promises = sig
+  (*
+  // CHECK-DAG: stores_broken.pia:[[@LINE+2]]:3: error: 'sent' says by @stores that it does not keep 'x', but it may keep it in a module state
+  *)
+  let sent : (x : borrowed(program) [u8]) -> unit @stores()
+  (*
+  // CHECK-DAG: stores_broken.pia:[[@LINE+2]]:3: error: 'foreign' says by @stores that it does not keep 'x'
+  *)
+  let foreign : (x : borrowed(program) [u8]) -> unit @stores()
+  (*
+  // CHECK-DAG: stores_broken.pia:[[@LINE+2]]:3: error: @stores names 'z', which is no parameter of 'named'
+  *)
+  let named : (x : borrowed(program) [u8]) -> unit @stores("z", "x")
+end
+
+let box = let (t : type) => type { v : t }
+let seen = let (r : region) => type { r : borrowed(r) [u8] }
+let box.s (t : type) : mutable seen program = { r = [] }
+
+let sent (x : borrowed(program) [u8]) : unit = (box.s u8).r <- x
+let foreign (x : borrowed(program) [u8]) : unit = extern "foreign"
+let named (x : borrowed(program) [u8]) : unit = ()
+
+(*
+// CHECK-DAG: stores_broken.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'own' says by @stores that it does not keep 'x'
+*)
+let own (x : borrowed(program) [u8]) : unit @stores() = sent x

@@ -1,5 +1,6 @@
 // Gen's methods for while, errors, defer and handlers.
 #include "irgen/Gen.h"
+#include "irgen/Suspends.h"
 
 namespace pia::irgen {
 
@@ -518,6 +519,10 @@ R Gen::genTry(const Node &n, const Node &t, Type expected) {
     if (f.handle)
       onErr->add(armsAssigned(f));
   } else if (!f.handle) {
+    // `main` says nothing of its type: it is a result with this error.
+    if (!f.result && f.function == kMainResult)
+      f.result =
+          types_.instantiate("result", {types_.builtin("unit"), err}, at);
     Type fr = f.result;
     if (!fr)
       return fail(t,
@@ -564,6 +569,8 @@ R Gen::genTry(const Node &n, const Node &t, Type expected) {
     kept->add(name(hidden, ""));
     onErr = std::move(kept);
   }
+  if (!expected && f.function == kMainResult)
+    expected = f.result;
   if (!f.fallible)
     for (const Node *d : f.defers) {
       auto seq = syntax::makeNode(NodeKind::Sequence, at);

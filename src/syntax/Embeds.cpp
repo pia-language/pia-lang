@@ -19,21 +19,9 @@ namespace {
 std::optional<std::string> unescapeString(std::string_view spelling) {
   if (spelling.size() < 2 || spelling.front() != '"' || spelling.back() != '"')
     return std::nullopt;
-  std::string out;
-  out.reserve(spelling.size() - 2);
-  for (size_t i = 1; i + 1 < spelling.size(); ++i) {
-    char c = spelling[i];
-    if (c == '\\' && i + 2 < spelling.size()) {
-      char e = spelling[++i];
-      if (e == '0')
-        return std::nullopt;
-      out += e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e;
-    } else {
-      if (c == '\0')
-        return std::nullopt;
-      out += c;
-    }
-  }
+  std::string out = stringValue(spelling);
+  if (out.find('\0') != std::string::npos)
+    return std::nullopt;
   return out;
 }
 

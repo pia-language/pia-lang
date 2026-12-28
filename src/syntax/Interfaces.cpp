@@ -2,6 +2,7 @@
 #include "support/Cat.h"
 #include "syntax/Compilation.h"
 #include "syntax/Init.h"
+#include "syntax/Stores.h"
 
 #include "syntax/Tolerance.h"
 
@@ -522,7 +523,9 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       if (a->kind == N::Attribute &&
           (a->text == "collective" || a->text == "changes" ||
            a->text == "reads" || a->text == "reenters" ||
-           a->text == "spreads" || a->text == "frame" || a->text == "acquires"))
+           a->text == "spreads" || a->text == "frame" ||
+           a->text == "acquires" || a->text == "stores" ||
+           a->text == "derived"))
         attrs->add(clone(*a));
       // `@trusted`: its module's proof of its contract may rest on a
       // trusted item, so callers' facts from it are trusted (ADR 0098).
@@ -598,6 +601,43 @@ bool genericSig(const Node &val) {
         cur->kids[0]->kids[1]->kind == N::TypeKind)
       return true;
   return false;
+}
+
+// Whether `t` is the type `literal`, of text known while compiling (ADR
+// 0145). A function that takes one is made for each, as a generic is for
+// each type, so importers need its definition; and one that returns one is
+// worked out where it is called.
+bool literalType(const Node &t) {
+  return t.kind == N::TypeName && t.text == "literal";
+}
+
+// Whether a sig entry takes or returns a literal, where `iface` lists no
+// type of the module's own by that name.
+bool literalSig(const Node &val, const Node &iface) {
+  if (val.kids.empty() || val.kids[0]->kids.size() < 2)
+    return false;
+  for (const NodePtr &k : iface.kids)
+    if (k->kind == N::SigType && k->text == "literal")
+      return false;
+  const Node *cur = val.kids[0]->kids[1].get();
+  for (; cur->kind == N::ArrowType; cur = cur->kids[1].get())
+    if (cur->kids[0]->kids.size() > 1 && literalType(*cur->kids[0]->kids[1]))
+      return true;
+  return literalType(*cur);
+}
+
+// Whether an item does, as literalSig.
+bool literalItem(const Node &item) {
+  if (item.kind != N::LetItem || item.kids.size() < 2)
+    return false;
+  auto typed = [](const Node &n) {
+    return !n.kids.empty() && n.kids[0]->kids.size() > 1 &&
+           literalType(*n.kids[0]->kids[1]);
+  };
+  for (const NodePtr &p : item.kids[0]->kids)
+    if (p->kind == N::Param && typed(*p))
+      return true;
+  return item.kids[1]->kind == N::RetAnnot && typed(*item.kids[1]);
 }
 
 // Whether an item is a generic function, `let f (t : type) ...`.
@@ -737,11 +777,12 @@ namespace {
 
 // Whether a sig entry is exported with its definition: a concept, a spec
 // function, a generic or higher-order function (ADR 0039), a generator, one
-// that may suspend, or one marked `@inline`.
-bool inlinedSig(const Node &k) {
+// that may suspend, one of literals (ADR 0145), or one marked `@inline`.
+bool inlinedSig(const Node &k, const Node &iface) {
   return k.kind == N::SigVal &&
          (k.flags == "meta" || k.flags == "spec" || genericSig(k) ||
-          hofSig(k) || generatorSig(k) || suspendsSig(k) || sigInline(k));
+          hofSig(k) || generatorSig(k) || suspendsSig(k) || sigInline(k) ||
+          literalSig(k, iface));
 }
 
 // A metaprogram, concepts included, is exported with its definition,
@@ -872,7 +913,8 @@ bool generatorItem(const Node &item) {
 
 bool inlinedItem(const Node &item) {
   return generatorItem(item) || genericItem(item) || metaprogramItem(item) ||
-         specItem(item) || viewResultItem(item) || hofItem(item);
+         specItem(item) || viewResultItem(item) || hofItem(item) ||
+         literalItem(item);
 }
 
 // Whether a foreign declaration says calls of it may overlap.
@@ -1742,16 +1784,18 @@ std::map<std::string, std::string> blockingFunctions(const Node &resolved) {
   return reaching(resolved, Seek::Blocking);
 }
 
-bool allowsBlocking(const Node &item) {
+bool allowsLint(const Node &item, std::string_view name) {
   if (item.kids.size() < 2 || item.kids[1]->kids.size() < 2)
     return false;
   for (const NodePtr &a : item.kids[1]->kids[1]->kids)
     if (a->kind == N::Attribute && a->text == "allow")
       for (const NodePtr &k : a->kids)
-        if (k->text == "blocking")
+        if (k->text == name)
           return true;
   return false;
 }
+
+bool allowsBlocking(const Node &item) { return allowsLint(item, "blocking"); }
 
 namespace {
 
@@ -2118,6 +2162,8 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
         out[k->text] = std::move(does);
     }
   }
+  for (auto &[name, keeps] : storedArguments(resolved))
+    out[name].keeps = std::move(keeps);
   return out;
 }
 
@@ -2228,7 +2274,7 @@ std::map<std::string, int> undefinedExports(const Node &program,
                                             const Node &iface) {
   std::map<std::string, int> out;
   for (const NodePtr &k : iface.kids)
-    if (inlinedSig(*k))
+    if (inlinedSig(*k, iface))
       ++out[k->text];
   Suspending suspending;
   suspending.add(iface);
@@ -2300,6 +2346,25 @@ bool needsGenerated(const Node &program) {
     if (item->kind == N::Interface && !undefinedExports(program, *item).empty())
       return true;
   return false;
+}
+
+// `@derived(stores("x"))`: the arguments that a call of the entry `k` may keep,
+// as piac worked them out (ADR 0141).
+static std::string keepsMark(const Node &k,
+                             const std::map<size_t, bool> &keeps) {
+  if (keeps.empty() || storesMark(*k.kids[1]))
+    return {};
+  std::string names;
+  size_t i = 0;
+  for (const Node *t = k.kids[0]->kids[1].get(); t->kind == N::ArrowType;
+       t = t->kids[1].get(), ++i)
+    if (auto it = keeps.find(i); it != keeps.end() && it->second) {
+      // An importer refuses a parameter with no name.
+      if (t->kids[0]->text.empty())
+        return {};
+      names += cat(names.empty() ? "\"" : ", \"", t->kids[0]->text, "\"");
+    }
+  return cat(" @derived(stores(", names, "))");
 }
 
 std::vector<InterfaceArtifact>
@@ -2540,7 +2605,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     // importer saw to the object that provides it.
     for (const NodePtr &k : item->kids) {
       if (k->kind != N::SigVal || k->flags == "meta" || k->flags == "spec" ||
-          findSigEmbedAttr(*k) || inlinedSig(*k))
+          findSigEmbedAttr(*k) || inlinedSig(*k, *item))
         continue;
       if (k->kids.size() > 1 && k->kids[1]->kind == N::Attrs)
         for (const NodePtr &a : k->kids[1]->kids)
@@ -2598,6 +2663,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
             marks += " @reenters";
           else if (does.spreads)
             marks += " @spreads";
+          marks += keepsMark(*k, does.keeps);
         }
       if (marks.empty())
         continue;
@@ -2753,7 +2819,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     for (const NodePtr &k : item->kids)
       if (k->kind == N::SigVal || k->kind == N::SigType) {
         listed.insert(k->text);
-        if (inlinedSig(*k)) inlined.insert(k->text);
+        if (inlinedSig(*k, *item))
+          inlined.insert(k->text);
       }
     std::set<std::string> topLevel;
     for (const NodePtr &other : program.kids)
@@ -3018,6 +3085,42 @@ std::string InterfaceArtifact::identity() const {
       out += l;
     line = next;
   }
+  // What keepsMark writes: names in quotes, which hold no parenthesis.
+  static constexpr std::string_view kMark = " @derived(stores(";
+  for (size_t at = 0; (at = out.find(kMark, at)) != std::string::npos;) {
+    size_t end = out.find("))", at);
+    if (end == std::string::npos)
+      break;
+    out.erase(at, end + 2 - at);
+  }
+  return out;
+}
+
+std::vector<InterfaceArtifact::Derived> InterfaceArtifact::derived() const {
+  std::vector<Derived> out;
+  if (text.find("@derived(stores(") == std::string::npos)
+    return out;
+  Diagnostics ignored; // whoever imports it reports them
+  NodePtr tree = parseProgram(text, ignored);
+  if (!tree)
+    return out;
+  for (const NodePtr &item : tree->kids) {
+    if (item->kind != N::Interface)
+      continue;
+    for (const NodePtr &k : item->kids) {
+      if (k->kind != N::SigVal || k->kids.size() < 2)
+        continue;
+      auto mark = storesMark(*k->kids[1]);
+      if (!mark || !mark->derived)
+        continue;
+      unsigned i = 0;
+      for (const Node *t = k->kids[0]->kids[1].get(); t->kind == N::ArrowType;
+           t = t->kids[1].get(), ++i)
+        if (t->kids[0]->kids.size() > 1 && !plainType(*t->kids[0]->kids[1]))
+          out.push_back({cat(module, ".", k->text), i, t->kids[0]->text,
+                         mark->kept.contains(t->kids[0]->text)});
+    }
+  }
   return out;
 }
 
@@ -3216,7 +3319,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       if (k->kind == N::SigType ||
           (k->kind == N::SigVal && (k->flags == "meta" || k->flags == "spec")))
         typesAndConcepts.insert(k->text);
-      if (inlinedSig(*k))
+      if (inlinedSig(*k, *iface))
         inlined.insert(k->text);
     }
     Suspending suspending;
@@ -3253,7 +3356,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       // below. Each entry by its own shape: a plain overload of the same
       // name, such as iota at u8 beside a generic iota, still comes in as
       // a declaration.
-      if (k->kind == N::SigVal && inlinedSig(*k)) {
+      if (k->kind == N::SigVal && inlinedSig(*k, *iface)) {
         imp.items.insert(cat(module, ".", k->text));
         continue;
       }
@@ -3479,6 +3582,12 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
           params.insert(p->text);
       qualify(*copy, module, typesAndConcepts, params, params,
               exportedTheories);
+      // A type of the importer's own by that name is another.
+      preorder(*copy, [](Node &n) {
+        if (literalType(n))
+          n.flags = "core";
+        return true;
+      });
       if (metaprogramItem(*copy) && !metaCalls.empty())
         qualifyCalls(*copy, module, metaCalls, params, false);
       relocate(*copy, at, def.loc.offset, here);

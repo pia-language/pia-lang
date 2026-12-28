@@ -288,7 +288,18 @@ bool contractOnly(mlir::func::FuncOp f) {
   return true;
 }
 
-// An ordinary function whose body is a definition: one scalar result,
+// Whether a function returns numbers and booleans that its body may define: one
+// of them, or the fields of a record of them (#2276). A record's float field
+// is known by the function's contract alone, as a float result is.
+bool returnsScalars(mlir::func::FuncOp f) {
+  auto scalar = [](Type t) { return mlir::isa<IntType>(t) || t.isInteger(1); };
+  llvm::ArrayRef<Type> results = f.getFunctionType().getResults();
+  return llvm::any_of(results, scalar) && llvm::all_of(results, [&](Type t) {
+           return scalar(t) || mlir::isa<mlir::FloatType>(t);
+         });
+}
+
+// An ordinary function whose body is a definition: scalar results,
 // scalar parameters, and a body of arithmetic, comparisons, pure `if`s and
 // calls of such functions, with no loop, buffer or abort and no recursion.
 // It always returns, with exactly the value its body computes. A lambda
@@ -304,11 +315,9 @@ bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,
       f->hasAttr(PiaDialect::getAbstractAttrName()) ||
       f->hasAttr("pia.lemma") || f->hasAttr("pia.generic_eq") ||
       f->hasAttr("pia.reference") || f->hasAttr("pia.proxy") ||
-      f.getNumResults() != 1)
+      !returnsScalars(f))
     return false;
   auto scalar = [](Type t) { return mlir::isa<IntType>(t) || t.isInteger(1); };
-  if (!scalar(f.getFunctionType().getResult(0)))
-    return false;
   // A float parameter is its bits, a term like an integer's, so a test of
   // floats such as `to_bits a = to_bits b` is a definition too.
   for (auto [i, t] : llvm::enumerate(f.getFunctionType().getInputs()))
@@ -706,6 +715,14 @@ void Encoder::runContract(const Buffers &read) {
     Value p = demand(r.getPredicate(), pre);
     state(p ? p : boolConst(false), "requires");
   }
+  auto stands = [&](mlir::BlockArgument a, const Demand &at) {
+    const bool buffer = at.arrays.count(a) != 0;
+    stated_.push_back({a.getType(),
+                       buffer ? at.arrays.lookup(a) : at.values.lookup(a),
+                       buffer ? at.lengths.lookup(a) : Value()});
+  };
+  for (mlir::BlockArgument a : entry.getArguments())
+    stands(a, pre);
   // What a call makes has names that nothing in the body's goals has.
   prefix_ = "pia_made_";
   Demand post = pre;
@@ -780,8 +797,14 @@ void Encoder::runContract(const Buffers &read) {
           post.values[v] = given.back();
       }
     }
+    for (auto [i, v] : llvm::enumerate(ret.getOperands()))
+      stated_.push_back({v.getType(),
+                         given[i] ? given[i] : post.arrays.lookup(v),
+                         lengths[i]});
     stateValue(given, pre);
   });
+  for (mlir::BlockArgument a : entry.getArguments())
+    stands(a, post);
   fn_.walk([&](contract::EnsuresOp e) {
     if (Value p = demand(e.getPredicate(), post))
       state(p, "ensures");
@@ -952,6 +975,7 @@ void Encoder::runAbstract(bool meaning) {
   for (Type t : fn_.getFunctionType().getInputs()) {
     if (!mlir::isa<ArrayType, SliceType>(t)) {
       args.push_back(havoc(t).value_or(Value()));
+      stated_.push_back({t, args.back(), Value()});
       continue;
     }
     Type sort = sortOf(t);
@@ -960,10 +984,13 @@ void Encoder::runAbstract(bool meaning) {
       args.push_back(bv(APInt(64, a.getLength())));
     else
       args.push_back(declare(bvType(), "", false));
+    stated_.push_back({t, args[args.size() - 2], args.back()});
     if (holdsSlices(t))
       args.push_back(declare(
           mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), "", false));
   }
+  // A call of an abstract function leaves its arguments as they are.
+  llvm::SmallVector<Stated> after(stated_);
   for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
     Type t = fn_.getFunctionType().getResult(k);
     if (meaning) {
@@ -980,8 +1007,10 @@ void Encoder::runAbstract(bool meaning) {
       return made_.back();
     };
     Type sort = sortOf(t);
-    if (!sort)
+    if (!sort) {
+      stated_.push_back({t, Value(), Value()});
       continue;
+    }
     if (!mlir::isa<ArrayType, SliceType>(t)) {
       ranged(made.value = make(sort), t);
     } else {
@@ -989,10 +1018,12 @@ void Encoder::runAbstract(bool meaning) {
       if (mlir::isa<SliceType>(t))
         ranged(made.length = make(bvType()), t);
     }
+    stated_.push_back({t, made.value ? made.value : made.array, made.length});
     abstractResult(fn_, args, k, made, state);
     if (Value p = made.array ? anyElement(t, made.array) : Value())
       state(p);
   }
+  stated_.append(after);
 }
 
 // Whether only the target goal's query has the constant `name`: a later
@@ -1684,6 +1715,28 @@ std::string Encoder::specSymbol(mlir::func::FuncOp f, size_t result) {
   if (result > 0)
     name += cat("!", result);
   return name;
+}
+
+Value Encoder::declareSpec(mlir::func::FuncOp f, size_t result, Type sort,
+                           llvm::StringRef len) {
+  // A theory's functions keep their names, `Lip.lip`, so queries that combine
+  // theories never confuse them (ADR 0036).
+  const bool theory = !theoryOf(f).empty();
+  std::string name = theory ? smtSymbol(f.getSymName()) : specSymbol(f, result);
+  Value fun = create<mlir::smt::DeclareFunOp>(
+      sort, b_.getStringAttr(cat(name, len.str())));
+  std::string own = cat(theory ? "" : "spec.", f.getSymName().str());
+  if (result > 0)
+    own += cat("!", result);
+  coreNames_[fun] = own + len.str();
+  return fun;
+}
+
+std::string Encoder::coreName(Value v) const {
+  if (auto it = coreNames_.find(v); it != coreNames_.end())
+    return it->second;
+  auto d = v.getDefiningOp<mlir::smt::DeclareFunOp>();
+  return d ? d.getNamePrefix().value_or("").str() : "";
 }
 
 Value Encoder::declare(Type sort, const std::string &display, bool record) {

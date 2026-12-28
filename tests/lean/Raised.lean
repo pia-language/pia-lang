@@ -579,10 +579,40 @@ theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (w
   intro h
   exact apart v (writes v h) rfl
 
-/-- `meets`: after an `if`, a buffer has what the branch taken left there. -/
+/-- `meets`, and `branched` in Given.pia: after an `if`, a buffer has what the branch taken left there. -/
 theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat → V} (one : s v = x) (two : t v = y)
     (after : u = if c then s else t) : u v = if c then x else y := by
   cases c <;> simp_all
+
+/-- The array that constant data's term is: the numbers listed, each put at its
+place in turn, over zeros. -/
+def listed (xs : List Int) : Nat → Nat → Int
+  | 0 => fun _ => 0
+  | k + 1 => fun j => if j = k then xs.getD k 0 else listed xs k j
+
+/-- `lists` and `cleared` in Listed.pia: after as many as there are, each place
+has the number that the list has there. -/
+theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs xs.length j = xs.getD j 0 := by
+  have : ∀ k, j < k → listed xs k j = xs.getD j 0 := by
+    intro k
+    induction k with
+    | zero => intro h; omega
+    | succ k ih =>
+      intro h
+      by_cases e : j = k
+      · simp [listed, e]
+      · simp only [listed, ite_eq_right e]; exact ih (by omega)
+  exact this _ h
+
+/-- A slice that starts further on has other numbers at the same places. -/
+theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed xs xs.length j :=
+  ⟨[1, 2], 1, 0, by decide, by decide⟩
+
+/-- `has_later` in Given.pia: what a buffer has later is what it had before
+operations that all leave it. -/
+theorem kept_until {V : Type} {step : Nat → (Bufs V → Bufs V → Prop)} {ops : List Nat} {s t : Bufs V} {v : Nat} {x : Nat → V}
+    (leaves : ∀ o ∈ ops, ∀ s t, step o s t → t v = s v) (ran : Does step ops s t) (later : t v = x) : s v = x :=
+  (kept_since leaves ran).symm.trans later
 
 /-- An operation that has the buffer may change it. -/
 theorem apart_needed : ∃ (s t : Bufs Nat) (v : Nat), (∀ u, t u ≠ s u → u ∈ [v]) ∧ t v ≠ s v :=
@@ -689,6 +719,135 @@ right one settles nothing, as here, or what it says hangs on `junk`. -/
 theorem left_side_needed : ∃ (g v : Prop) (j k : Prop → Prop),
     ¬((Part.or (.goal g v) (.leaf False)).says j ↔ (Part.or (.goal g v) (.leaf False)).says k) :=
   ⟨False, True, fun _ => True, fun _ => False, by simp [Part.says]⟩
+
+/-! ### What a contract says of its types -/
+
+/-- `between` in Typed.pia: two literals that are the bounds of a value's type,
+in a sort with room for both, are around its term. The value of a type is one
+that its bounds are around, so the row says nothing that the type does not. -/
+theorem between_right {w b : Nat} {lo hi n : Int} {x y z : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    (hz : Right z n b) : (x.sle z = true ∧ z.sle y = true) ↔ (lo ≤ n ∧ n ≤ hi) := by
+  rw [BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le, hx, hy, hz.1]
+
+/-- The same of each element of a buffer, whose array has its term at each place. -/
+theorem elements_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    {a : Int → BitVec w} {xs : Int → Int} (ha : ∀ j, Right (a j) (xs j) b) (typed : ∀ j, lo ≤ xs j ∧ xs j ≤ hi) :
+    ∀ j, x.sle (a j) = true ∧ (a j).sle y = true :=
+  fun j => (between_right hx hy (ha j)).2 (typed j)
+
+/-- Without room for a bound, its literal is another number: a row of 8 bits that
+says at most 255 says at most -1, which a `u8` is not. -/
+theorem type_room_needed : ∃ z : BitVec 8, Right z 1 1 ∧ (1 : Int) ≤ 255 ∧ z.sle (BitVec.ofInt 8 255) = false :=
+  ⟨1, ⟨by decide, by decide⟩, by decide, by decide⟩
+
+/-! ### What a function gives -/
+
+/-- `given_back` in Returns.pia: the contract has the constant m for what the
+function returns, value v of its code, and says that m is the term w, made of the
+constants it has for the parameters. That holds for any arguments. -/
+theorem given_back {code : Nat → Step} {param : Nat → Prop} {actual : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (args : ∀ p, param p → (actual p).read r = env p) {v m : Nat} {w : Term}
+    (gives : r m = env v) (h : Says code param actual v w) : (Term.const m).read r = w.read r := by
+  rw [Term.read, gives, image_sound ran args h]
+
+/-- `named_back` in Returns.pia: where equal arguments give equal results there is
+one function F that every call's result is of its arguments, and that is what the
+function's name stands for. A row that says so says nothing more. Of a function
+that counts its calls there is no such F, so `repeats` asks for one that
+writes nothing and calls only such functions. -/
+theorem named_back {Run : Type} (args : Run → List Val) (gives : Run → Val)
+    (pure : ∀ a b, args a = args b → gives a = gives b) : ∃ F : List Val → Val, ∀ a, gives a = F (args a) := by
+  classical
+  refine ⟨fun l => if h : ∃ a, args a = l then gives h.choose else .num 0, fun a => ?_⟩
+  have h : ∃ b, args b = args a := ⟨a, rfl⟩
+  simp only [h, dite_eq_left]
+  exact pure _ _ h.choose_spec.symm
+
+/-- Every parameter has to be there: no F gives the second of two numbers from
+the first alone. -/
+theorem parameters_needed : ¬∃ F : List Val → Val, ∀ a : Int × Int, Val.num a.2 = F [.num a.1] := by
+  rintro ⟨F, h⟩
+  have := (h (0, 0)).trans (h (0, 1)).symm
+  simp at this
+
+/-- So has a name of its own: two functions that share one would give the same. -/
+theorem own_name_needed : ¬∃ F : List Val → Val, (∀ a : Int, Val.num a = F [.num a]) ∧ ∀ a : Int, Val.num (a + 1) = F [.num a] := by
+  rintro ⟨F, h, g⟩
+  have := (h 0).trans (g 0).symm
+  simp at this
+
+/-- `puts` in Inlined.pia: term w is term x with other terms in the place of its
+constants, `passed c t` when t is there for c. A constant with no such term has
+none in w. -/
+inductive Puts (passed : Nat → Term → Prop) : Term → Term → Prop where
+  | arg {c : Nat} {t : Term} : passed c t → Puts passed (.const c) t
+  | over {f : List Val → Val} {xs ws : List Term} : (len : ws.length = xs.length) →
+      (∀ i (h : i < xs.length), Puts passed xs[i] (ws[i]'(len ▸ h))) → Puts passed (.over f xs) (.over f ws)
+  | ite {c x y c' x' y' : Term} : Puts passed c c' → Puts passed x x' → Puts passed y y' →
+      Puts passed (.ite c x y) (.ite c' x' y')
+
+/-- Such a term is what x is when each constant is read as what is there for it. -/
+theorem put_sound {passed : Nat → Term → Prop} {r s : Nat → Val} (same : ∀ c t, passed c t → t.read r = s c)
+    {x w : Term} (h : Puts passed x w) : w.read r = x.read s := by
+  induction h with
+  | arg p => rw [Term.read]; exact same _ _ p
+  | @over f xs ws len _ ih =>
+    rw [Term.read, Term.read]
+    congr 1
+    apply List.ext_getElem
+    · simpa using len
+    · intro i h1 h2
+      simp only [List.getElem_map]
+      exact ih i (by simpa using h2)
+  | ite _ _ _ hc hx hy => rw [Term.read, Term.read, hc, hx, hy]
+
+/-- `image` in Asked.pia with the notes of Inlined.pia: term w says value v of a
+function's code, where what a call gives is said by the term x of a row of the
+function called (`row p x`), with what the call passes, `actuals p c`, in the
+place of the constant c for a parameter. What it passes may be what another call
+gives. -/
+inductive Gives (code : Nat → Step) (param : Nat → Prop) (actual : Nat → Term) (row : Nat → Term → Prop)
+    (actuals : Nat → Nat → Nat) : Nat → Term → Prop where
+  | arg {p : Nat} : param p → Gives code param actual row actuals p (actual p)
+  | made {v : Nat} {f : List Val → Val} {args : List Nat} {ts : List Term} : code v = .made f args →
+      (len : ts.length = args.length) →
+      (∀ i (h : i < args.length), Gives code param actual row actuals args[i] (ts[i]'(len ▸ h))) →
+      Gives code param actual row actuals v (.over f ts)
+  | call {p : Nat} {x w : Term} {passed : Nat → Term → Prop} : row p x → Puts passed x w →
+      (∀ c t, passed c t → Gives code param actual row actuals (actuals p c) t) → Gives code param actual row actuals p w
+
+/-- Such a term is what the value is, where each row is true of the call: it says
+what the call gave, of what it was passed. -/
+theorem inlined_sound {code : Nat → Step} {param : Nat → Prop} {actual : Nat → Term} {row : Nat → Term → Prop}
+    {actuals : Nat → Nat → Nat} {env : Nat → Val} {r : Nat → Val} (ran : Ran code env)
+    (args : ∀ p, param p → (actual p).read r = env p)
+    (rows : ∀ p x, row p x → env p = x.read fun c => env (actuals p c)) {v : Nat} {w : Term}
+    (h : Gives code param actual row actuals v w) : w.read r = env v := by
+  induction h with
+  | arg p => exact args _ p
+  | @made v f as ts hc len _ ih =>
+    have hr := ran v
+    rw [hc] at hr
+    rw [Term.read, hr]
+    congr 1
+    apply List.ext_getElem
+    · simpa using len
+    · intro i h1 h2
+      simp only [List.getElem_map]
+      exact ih i (by simpa using h2)
+  | call hr put _ ih => rw [rows _ _ hr]; exact put_sound ih put
+
+/-- `either` in Returns.pia: a row of a function with a `requires` chooses between
+the term of its code and its name's. Each is what the function gives, so the row
+is right whatever it asks. -/
+theorem either_right {r : Nat → Val} {c x y : Term} {v : Val} (one : x.read r = v) (two : y.read r = v) :
+    (Term.ite c x y).read r = v := by
+  simp [Term.read, one, two]
+
+/-- What the call passes has to be there: the term of the function called is over
+its own constants, which say nothing of the caller's. -/
+theorem passed_needed : ∃ (x : Term) (r s : Nat → Val), x.read r ≠ x.read s :=
+  ⟨.const 0, fun _ => .num 0, fun _ => .num 1, by simp [Term.read]⟩
 
 /-! ### The goal -/
 

@@ -659,6 +659,18 @@ private:
     SourceLoc start = here();
     char c = peek();
 
+    // `R"re(...)re"`: every character up to the closing is itself (ADR 0145,
+    // section 6).
+    if (size_t size = rawStringSize(src_.substr(pos_))) {
+      if (size == std::string_view::npos)
+        error(start, "unterminated raw string literal: 'R\"re(' ends at the "
+                     "first ')re\"', with the same word, or none, in both");
+      advance(std::min(size, src_.size() - pos_));
+      if (!failed_)
+        push(TokenKind::String, start);
+      return;
+    }
+
     if (isIdentStart(c)) {
       lexWord(start);
       return;
@@ -853,6 +865,21 @@ private:
 };
 
 } // namespace
+
+size_t rawStringSize(std::string_view text) {
+  if (!text.starts_with("R\""))
+    return 0;
+  size_t open = 2;
+  while (open < text.size() && open < 18 && text[open] > ' ' &&
+         text[open] != '"' && text[open] != ')' && text[open] != '(' &&
+         text[open] != '\\')
+    ++open;
+  if (open >= text.size() || text[open] != '(')
+    return 0;
+  std::string closing = cat(")", text.substr(2, open - 2), "\"");
+  size_t end = text.find(closing, open + 1);
+  return end == std::string_view::npos ? end : end + closing.size();
+}
 
 std::vector<Token> tokenize(std::string_view source, Diagnostics &diags,
                             const LexOptions &options) {

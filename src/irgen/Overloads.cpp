@@ -391,6 +391,13 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
         const Node &p = *vps[i];
         if (!early[i] || p.kids.empty() || p.kids[0]->kind != NodeKind::Annot)
           continue;
+        if (sema::isLiteral(*p.kids[0], types_)) {
+          std::optional<std::string> t = literalText(*args[i]);
+          clash = !t;
+          if (t)
+            bound.emplace(sema::literalParam(p.text), literalType(*t));
+          continue;
+        }
         clash =
             !types_.unify(*p.kids[0], early[i]->type, cand->typeParams, bound);
       }

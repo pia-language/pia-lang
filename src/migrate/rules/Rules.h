@@ -85,6 +85,8 @@ Rule typeAttributesAfter();
 // #2205: a clause on a theory's abstract function was never checked, and is
 // an error.
 Rule abstractTakesNoClause();
+// #2238: a string has a fixed set of escapes, and any other is an error.
+Rule stringEscapes();
 
 } // namespace pia::migrate
 

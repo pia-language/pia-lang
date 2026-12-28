@@ -36,8 +36,20 @@ struct InterfaceArtifact {
   // The text that is the interface, which its hash and witness name: the
   // text without its `@source` lines, since where a definition was written
   // is not part of what it means (#928), nor its `@imports` line, which
-  // only says where the names its definitions use come from (#1383).
+  // only says where the names its definitions use come from (#1383). Nor are
+  // the marks that piac worked out, `@derived(...)`, part of it: an object
+  // records those it was proved with one by one (ADR 0141).
   std::string identity() const;
+
+  // For each function with such a mark, whether a call may keep each argument
+  // that is not a plain number.
+  struct Derived {
+    std::string function; // `Image.Png.decode`
+    unsigned param = 0;   // its position, from 0
+    std::string name;
+    bool kept = false;
+  };
+  std::vector<Derived> derived() const;
 
   // `Image.Png.Codec.piai`
   std::string fileName() const { return module + "." + name + ".piai"; }
@@ -53,6 +65,9 @@ struct StaticEffects {
   // (Pia.Task.Crew). No code of the caller's module runs that way, so only
   // what belongs to the thread or a lock is touched.
   bool spreads = false;
+  // Whether it may keep the argument for each parameter that borrows from
+  // `program`, by position (storedArguments).
+  std::map<size_t, bool> keeps;
 };
 
 // The artifacts of the interfaces `program` declares, from the tokens of
@@ -102,6 +117,9 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved);
 // name, themselves or through what they call or drop: more than do, never
 // fewer. Such code may come back to the module and use its state (#1892).
 std::set<std::string> mayReenter(const Node &resolved);
+
+// Whether the function `item` says `@allow(name)`.
+bool allowsLint(const Node &item, std::string_view name);
 
 // Whether an operator on a type calls the function `item`: `eq_t` and the
 // other names an operator gives, taking a `t` (ADR 0064).

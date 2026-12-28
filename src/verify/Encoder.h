@@ -167,6 +167,8 @@ bool isAtomicOp(Operation *op);
 
 bool contractOnly(mlir::func::FuncOp f);
 
+bool returnsScalars(mlir::func::FuncOp f);
+
 bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,
                 const FunctionIndex *index = nullptr);
 
@@ -245,8 +247,21 @@ public:
   void runAbstract(bool meaning);
 
   bool ownName(llvm::StringRef name) const;
+  // The constant or function `v` declares as a core file names it: a program's
+  // function by its own symbol, `spec.pick(u8)#3`, which nothing else has. Its
+  // SMT name is not one function's alone, since signs SMT-LIB has no room for
+  // are replaced (#2300).
+  std::string coreName(Value v) const;
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
+  // What runContract has for each parameter, then for each result, then for
+  // each parameter again as the call leaves it: its type, its term or, for a
+  // buffer, that of its contents, and a buffer's length. Null for none.
+  struct Stated {
+    Type type;
+    Value term, length;
+  };
+  llvm::ArrayRef<Stated> stated() const { return stated_; }
   // The specification functions called, when the steps are kept.
   const std::map<Operation *, CalledAs> &calledAs() const { return calledAs_; }
   // The buffers whose elements the walk read, when the steps are kept: their
@@ -474,6 +489,10 @@ private:
   Value elementsInRange(Value array, uint64_t length, IntType type);
 
   std::string specSymbol(mlir::func::FuncOp f, size_t result);
+  // Declares the function that result `result` of `f` is, or with `len` that
+  // its length is.
+  Value declareSpec(mlir::func::FuncOp f, size_t result, Type sort,
+                    llvm::StringRef len = "");
 
   Value declare(Type sort, const std::string &display, bool record = true);
 
@@ -898,6 +917,18 @@ private:
   // The call whose arguments are being made, and whether it is in a
   // contract or calls a spec function.
   Operation *viewCall_ = nullptr;
+
+  // Who may hold memory (ADR 0141, section 2; Holders.cpp).
+  struct Holder {
+    Value any, toWrite; // whether it holds it at all, and to write it
+  };
+  llvm::DenseMap<int64_t, Holder> holders_;
+  Operation *askedOf_ = nullptr; // the call whose contract is being encoded
+  enum class Edge { None, Entry, After, Exit } edge_ = Edge::None;
+
+  Value nobody(mlir::ArrayAttr events, bool toWrite);
+  Value writableTerm(contract::WritableOp w, bool stepped, bool afterCall);
+  void noteHolders(mlir::func::CallOp call);
   bool viewSpec_ = false;
 
   Value viewArray(Value root, Value off, Value len, bool reuse = false,
@@ -1074,6 +1105,7 @@ private:
     llvm::DenseMap<Value, Value> within;
   };
   llvm::SmallVector<Value> made_;
+  llvm::SmallVector<Stated> stated_;
   Value anyIndex_;        // see runContract
   Demand *cur_ = nullptr; // the demand being encoded, for faceKey and rootOf
 
@@ -1392,6 +1424,7 @@ private:
                     llvm::ArrayRef<Value> results, Value guard);
 
   bool definesValue(mlir::func::FuncOp f);
+  bool definesFields(mlir::func::FuncOp f);
 
   static bool projectsValue(mlir::func::FuncOp f);
   llvm::DenseMap<Operation *, bool> definesValue_;
@@ -1498,6 +1531,8 @@ private:
   // --- demand encoding ---------------------------------------------------
 
   bool steppedOldCall(mlir::func::CallOp call, Value v, const Demand &d);
+
+  Value chosenBuffer(mlir::scf::IfOp ifOp, unsigned i, Value c, Demand &d);
 
   Value demand(Value v, Demand &d);
 
@@ -1628,6 +1663,8 @@ private:
   // quantifier, which it takes as hypotheses.
   // Node-based: specFunsOf returns pointers into it.
   std::unordered_map<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // What coreName gives for the ones above.
+  llvm::DenseMap<Value, std::string> coreNames_;
   // Where specFunsOf declares, the functions it was asked for, and the last
   // declaration of each it declared, by its place in the module.
   Operation *specMark_ = nullptr;

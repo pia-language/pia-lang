@@ -1,0 +1,42 @@
+(* What has one owner is apart from all else, so what a function leaves in two
+   owners must not overlap (#2291; tests/irgen/one_owner_errors.pia has the
+   functions that the compiler refuses without a goal).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let view = let (r : region) => type { s : borrowed(r) mutable [u8] } @linear
+
+(* CHECK: one_owner.pia:[[@LINE+2]]:1: failed: what 'share' leaves in 'm' and 'o' does not overlap
+*)
+let share (r : region) (m : inout mutable view r) (o : inout mutable view r) : unit
+= match o with | { s = _ } -> match m with | { s } ->
+  let k : mutable = s in
+  o <- { s = k };
+  m <- { s = s }
+
+(* CHECK: one_owner.pia:[[@LINE+2]]:1: failed: what 'twice' leaves in two values with one owner in its result does not overlap
+*)
+let twice (r : region) (v : moved view r) : (view r, view r)
+= match v with | { s } -> let k : mutable = s in ({ s = k }, { s = s })
+
+(* CHECK: one_owner.pia:[[@LINE+8]]:3: proved: what 'split' lends is apart from what 'm' still holds
+*)
+let split (r : region) (m : inout mutable view r) (n : usize) : view r
+  requires n <= len m.s
+  ensures len result.s = n && len m.s = old (len m.s) - n
+= match m with | { s } ->
+  let k : mutable = s in
+  m <- { s = k.[n ..] };
+  { s = k.[0 .. n] }
+
+(* So a caller may write both halves.
+   CHECK: one_owner.pia:[[@LINE+4]]:3: proved: the postcondition holds
+*)
+let halves (r : region) (v : moved view r) : u8
+  requires len v.s = 2
+  ensures result = 7
+= let m : mutable = v in
+  match split m 1 with | { s = a } ->
+  match m with | { s = b } ->
+  a.[0] <- 7;
+  b.[0] <- 1;
+  a.[0]

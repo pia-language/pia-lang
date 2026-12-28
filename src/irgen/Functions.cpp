@@ -331,6 +331,8 @@ void Gen::genFunction(const std::string &name) {
       entry->getArgument(i).setLoc(
           mlir::NameLoc::get(b_.getStringAttr(p.name), loc(p.loc)));
     checkFresh(p.name, p.loc);
+    if (bindLiteral(sig, p))
+      continue;
     BindingPtr b = bind(p.name, entry->getArgument(i), p.type,
                         sema::hasModifier(p.modifiers, "mutable"));
     b->modifiers = p.modifiers;
@@ -434,7 +436,7 @@ void Gen::genFunction(const std::string &name) {
   // instance of `last` for a `row 8 r` (ADR 0074).
   for (const std::string &name : sig.valueParams) {
     auto a = sig.typeArgs.find(name);
-    if (a == sig.typeArgs.end())
+    if (a == sig.typeArgs.end() || sema::isLiteralParam(name))
       continue;
     // A whole shape, `s` in `(a : matrix s r)`.
     if (auto tuple = mlir::dyn_cast<mlir::TupleType>(a->second)) {
@@ -1153,10 +1155,11 @@ void Gen::genFunction(const std::string &name) {
   if (!body || !checkTaskCells(bodyNode, *entry->getParent()))
     return;
   bool apart = !isSpec && !ghost_ && !launchItem_;
+  std::function<void()> askedAtEnd;
   if (!runWhenGenerated() ||
       !checkMemory(bodyNode,
                    mlir::cast<mlir::func::FuncOp>(entry->getParentOp()), sig,
-                   body->value, apart) ||
+                   body->value, apart, askedAtEnd) ||
       (apart && !checkLeftRecords(bodyNode, sig)))
     return;
   if (!isSpec && !ghost_) {
@@ -1496,6 +1499,15 @@ void Gen::genFunction(const std::string &name) {
   Type result = sig.result;
   if (!result) {
     result = body->type;
+    // A `?` in `main` settled what the rest of it must return.
+    if (Type raised = frames_.back().result; raised && raised != result) {
+      fail(item,
+           cat("a '?' in 'main' passes its error on as a ", typeName(raised),
+               ", but 'main' ends with a value of type ", typeName(result),
+               "; write its type, 'let main () : ", typeName(raised),
+               "', and end it with 'Ok'"));
+      return;
+    }
     sig.result = result;
     if (sig.name == "main" && abiC_.count(sig.name))
       checkExitStatus(sig);
@@ -1580,6 +1592,8 @@ void Gen::genFunction(const std::string &name) {
     if (!c->text.empty())
       e->setAttr("pia.claim", b_.getStringAttr(c->text));
   }
+  if (askedAtEnd)
+    askedAtEnd();
   // A bound with `old` is read here, where the parameters hold their
   // final values, as an ensures is.
   for (Counter &k : costs_)
@@ -2683,6 +2697,16 @@ bool Gen::genAttributes(const Node &attrs) {
           return k->kind == NodeKind::StringLit;
         }))
       continue;
+    // `@stores("x")`: the arguments that a call may keep in a module state,
+    // and none that it leaves out (checkStores); `@derived(...)`, the same as
+    // piac wrote it in an interface (ADR 0141).
+    if (a->text == "stores" &&
+        llvm::all_of(a->kids, [](const syntax::NodePtr &k) {
+          return k->kind == NodeKind::StringLit;
+        }))
+      continue;
+    if (a->text == "derived")
+      continue;
     // `@collective(xs)`: every iteration of a spread calls the function
     // once, together, over the slice of their arguments for `xs` (ADR
     // 0086); checked with the signature.
@@ -2963,11 +2987,18 @@ R Gen::genLetIn(const Node &n, Type expected) {
   bool deduced = ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
                  ret.kids[0]->kind == NodeKind::Annot &&
                  ret.kids[0]->kids[1]->kind == NodeKind::None;
+  // `let t : literal = e`.
+  bool isLiteral = ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+                   ret.kids[0]->kind == NodeKind::Annot &&
+                   sema::isLiteral(*ret.kids[0], types_);
+  if (isLiteral && !modifiers.empty())
+    return fail(*ret.kids[0], cat("a literal is never written, so '", n.text,
+                                  "' cannot be '", modifiers, "'"));
   if (deduced && ret.kids.size() > 1 && !ret.kids[1]->kids.empty())
     return fail(*ret.kids[1]->kids[0],
                 "attributes on a local 'let' are not supported yet");
-  if (!deduced && ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
-      ret.kids[0]->kind == NodeKind::Annot) {
+  if (!deduced && !isLiteral && ret.kind == NodeKind::RetAnnot &&
+      !ret.kids.empty() && ret.kids[0]->kind == NodeKind::Annot) {
     declared = types_.resolveAnnot(*ret.kids[0]);
     if (!declared)
       return std::nullopt;
@@ -3013,7 +3044,18 @@ R Gen::genLetIn(const Node &n, Type expected) {
   bool ownsRecord = sema::hasModifier(modifiers, "mutable") && !contract_ &&
                     !ghost_ && !isSpecLet && !refLets_.count(&n);
   R v;
-  if (ownStorage && isSpecLet) {
+  std::optional<std::string> text;
+  if (isLiteral) {
+    text = needLiteral(valueNode, cat("'", n.text, "' is a string literal"));
+    if (!text)
+      return std::nullopt;
+  } else if (mlir::isa_and_nonnull<SliceType>(declared) && !isSpecLet) {
+    // A `let` that says `[u8]` holds bytes, and no longer a literal.
+    text = literalText(valueNode);
+  }
+  if (text) {
+    v = textValue(valueNode, *text, !isLiteral);
+  } else if (ownStorage && isSpecLet) {
     // Its value is specification, which may read other spec state, and
     // its storage is marked for codegen to erase.
     contract_ = true;

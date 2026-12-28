@@ -23,6 +23,7 @@ DOCS = [
     "//docs:prover-wrong.md",
     "//docs:pull.pia.md",
     "//docs:theories.md",
+    "//docs:hardware-attacks.md",
 ]
 
 py_test(
@@ -94,6 +95,7 @@ CASES = [
     "//docs:cases/ariane-5.pia.md",
     "//docs:cases/coal.md",
     "//docs:cases/giflib-background.pia.md",
+    "//docs:cases/signatures.md",
     "//docs:cases/therac-25.pia.md",
     "//docs:cases/spectre-rowhammer.pia.md",
 ]
@@ -158,6 +160,7 @@ py_test(
         "//lib/Pia:Chan.pia",
         "//lib/Pia:Exec.pia",
         "//lib/Pia:Io.pia",
+        "//lib/Pia/Io:Console.pia",
         "//lib/Pia/Io:Files.pia",
         "//lib/Pia/Io:Offload.pia",
         "//lib/Pia/Io:Timers.pia",

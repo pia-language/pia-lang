@@ -24,6 +24,9 @@ ended=${18}
 kinds=${19}
 ranged=${20}
 promised=${21}
+given=${22}
+passed=${23}
+returned=${24}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -178,7 +181,7 @@ core=$tmp/bound.core
 expect 0 "$core" "1 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 14"
 renamed "pia_contract.forall 7" "pia_contract.exists 13" "pia_contract.yield 6" \
-  "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "near_u8.u8_ 13"
+  "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 13"
 code 14 25 7 169
 
 # The same of what a function's own claims say, and a callee's, where no term is
@@ -308,8 +311,63 @@ line=" promises that calls rely on are what a goal of the function called claims
 expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
 expect 0 "$core" "0 more are of one that is proved another way"
 [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
-code 9 39 2 54
+code 9 33 29 54
 facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
 wanted 9 $((facts + $(word 6))) "$(word 6)" 15
 wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
+
+# The three calls assume a contract of what they pass and what they get back: a
+# number, a buffer before the call and after it, and which result is which. One
+# counts no more when what the contract or the caller has for one is another's.
+core=$tmp/given.core
+"$piac" --verify --no-lint --core-file="$core" "$given" >/dev/null ||
+  fail "piac, on given"
+line=" calls assume a contract of what they pass and what they get back"
+expect 0 "$core" "0 more are not known to"
+[ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls assume a contract of what they have, not 3"
+code 3 12 4 11
+
+# The same of what a call passes that is no parameter: constant data, which is
+# read from the attribute that lists it, a buffer that an `if` chose, what a
+# buffer had on entry, numbers that a specification works out, buffers of a
+# fixed length, and what a call makes that only its own facts name.
+core=$tmp/passed.core
+"$piac" --verify --no-lint --core-file="$core" "$passed" >/dev/null ||
+  fail "piac, on passed"
+line=" calls assume a contract of what they pass and what they get back"
+expect 0 "$core" "0 more are not known to"
+[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 12"
+renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.if 9" \
+  "pia_contract.old 11" "smt.array.store 11" "smt.ite 11" "pia.exact.sub 11" \
+  "smt.int.sub 11"
+code 12 26 14 41
+
+# Of the same file, the rows of its contracts that say what a type does. Seven
+# more say what a function gives. One counts no more when the type, a bound or
+# the value is another's.
+line=" more that calls rely on are what the types of a contract say"
+expect 0 "$core" "7 more are what a function gives by its own code"
+expect 0 "$core" "2 more say something else, such as what a result is of what a call is given"
+[ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
+renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
+  "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
+wanted 44 $((terms - $(word 8))) "$(word 8)" 12
+wanted 44 "$terms" "$(word 8)" 21
+wanted 44 $((terms + $(word 8))) "$(word 8)" 2
+
+# What a contract says that a function gives: the term its code makes of the
+# parameters, or its own name applied to them, for each thing it returns. One
+# counts no more when the name is another function's or another result's, or when
+# the code gives something else. The one row left is a concept's requirement,
+# which has no code: that it gives the same each time is piac's word.
+core=$tmp/returned.core
+"$piac" --verify --no-lint --core-file="$core" "$returned" >/dev/null ||
+  fail "piac, on returned"
+line=" more are what a function gives by its own code"
+expect 0 "$core" "1 more say something else, such as what a result is of what a call is given"
+[ "$(asks "$core")" = 23 ] || fail "$(asks "$core") rows are what a function gives, not 23"
+renamed "spec.near(u8,.u8) 17" "spec.near(u8,.u8)!1 22" "spec.near(u8,.u8)#2!1 22" \
+  "spec.total 22" "spec.near_u8_u8_ 20" "smt.apply_func 7" "smt.eq 0" "scf.if 16" \
+  "arith.constant 21" "func.return 0"
+code 23 40 6 23
 echo PASS

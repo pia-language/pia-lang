@@ -54,10 +54,47 @@ let tag_ok (tag : [u8]) (want : [secret u8]) : bool
 
 Making a secret public again is the one place where a proof cannot help, because it is a policy: a MAC that verified may say so, a password check may not say where it failed. So `reveal` is a function in `Pia.Leak`, and the trust report lists every call of it with what it releases, like an `assume`, which keeps the relaxation explicit.
 
-The type rules hold of the Pia program, and LLVM sees something else. So the theory's observations are to be checked twice more, neither of which is built yet:
+The type rules hold of the Pia program, and LLVM sees something else. So the theory's observations are checked again, on the object and against a measured instruction set:
 
-1. **Each derived operation's lowering is proved to use only instructions in the target's data-independent set.** That set is part of the target's model in `Pia.Target`, and it is measured, not copied from a datasheet. The Arm DIT and Intel DOIT lists nominate candidates, and a timing battery runs each one on each core, over operand classes chosen to provoke variation, with the dudect method's statistical test. An instruction joins the set only if no class differs, at a confidence the model records. On arm64, `PSTATE.DIT` is set on entry to any function that touches a secret. A GoFetch-style test shows that on the M3, DIT also switches off the data memory-dependent prefetcher, so the model says so for that core and not for M1 and M2.
-2. **The object is checked after optimisation.** piac follows secret values from where they enter (parameters, loads from secret buffers) through the final machine code, and a secret that reaches a branch, an address or an instruction outside the set is a compile error, as a reordered atomic is under [ADR 0049](adr/0049-targets-are-theories.md). This is translation validation of the property, so a select that LLVM turned into a branch fails the build instead of shipping.
+1. **An instruction may have a secret for an operand only if it was measured.** The Arm DIT and Intel DOIT lists nominate candidates, and a [timing battery](https://github.com/pia-language/pia-lang/tree/main/tools/timing) runs each one, in each form that compiled code uses, over operands chosen to provoke a difference: zeros, ones, all bits set, single bits, small numbers and random words. It is dudect's method, with a statistical test between the classes and two controls that show the battery can see a difference of one addition and sees none where there is none. An instruction that some operand slowed, on any CPU measured, is refused, and so is one that nobody has measured, such as an addition of floats. On arm64 the measurement counts with data-independent timing on, so where the CPU has it (`--cpu=neoverse-v1`, or any Apple one) a function that touches a secret switches `PSTATE.DIT` on, unless its caller has, and back.
+2. **The object is checked after optimisation.** piac follows each secret through the final machine code, on x86-64 and arm64: from where code reads it, through registers, flags and stack slots. One that reaches a branch, an address, a division, a library routine or an instruction outside the measured set is a compile error. This is translation validation of the property, so a select that LLVM turned into a branch fails the build instead of shipping. It runs on every object piac makes, at every `-O` level, in `piac --link` after inlining across modules, and in the REPL.
+
+The second is what holds a secret's own module to the rule, since the types let that module read the field:
+
+<!-- example: early.pia -->
+```ocaml
+module Early : Early
+
+interface Early = sig
+  let byte : type
+  let same_tag : (a : [byte; 16]) -> (b : [byte; 16]) -> byte
+end
+
+let byte = type { raw : u8 } @secret
+
+let same_tag (a : [byte; 16]) (b : [byte; 16]) : byte
+= let i : mutable usize = 0 in
+  while i < 16 && a.[i].raw = b.[i].raw
+    invariant i <= 16
+    decreases 16 - i
+  do i <- i + 1 done;
+  { raw = if i = 16 then 1 else 0 }
+```
+
+```console
+$ piac --emit=obj -g --target=aarch64-unknown-linux-gnu -o early.o early.pia
+piac: early.pia:12:3: the compiled code of 'Early.same_tag' branches on a secret (bcc), which its time would tell (ADR 0104)
+```
+
+What was read from a secret has a plain type in its module, so piac also follows it through that module's functions, and makes it an error to return it, store it where others read it, pass it to code of another module or to C, or keep it in a generator's frame. The functions that `@secret(...)` names are the exception. A `@trusted` module may still `cast` a secret buffer to a public one, as `reveal_all` does.
+
+A measurement is of the CPUs that were there, and a program may run on another. So `--trust-report` names them for every module that works on secrets:
+
+```text
+tag.pia:10:23: trusted: that no instruction's time shows a secret on the CPU this runs on, as on those measured: ... (ADR 0104, section 1)
+```
+
+Three limits are worth knowing. Finding no difference says only that one is smaller than the battery would have seen, which is under a tenth of a clock tick for each instruction and which the measurements record. The default arm64 CPU on Linux, `generic`, may not have data-independent timing, so nothing switches it on there, and the trust report says that too. And code for the GPU is not checked, so using a secret there is an error, as is LLVM bitcode for a ThinLTO link of a module that reads secrets, because another tool would make its machine code; `piac --link` checks what it makes.
 
 Erasure is a goal of the same kind, and is not built yet either. A `secret` buffer's drop overwrites it, and the store survives because the post-optimisation check looks for it, which is what `explicit_bzero` and `memset_s` try to guarantee by naming. Functions that hold secrets in registers clear them on return, as `-fzero-call-used-regs` does, and the check covers that too. MDS and its relatives leak what stays in the CPU's buffers, and erasure is the part of their mitigation that belongs to the program.
 

@@ -306,6 +306,11 @@ std::string encode(const Certificate &c) {
     body += s.limit ? cat("stack ", s.bytes, " of ", *s.limit, " in ",
                           s.function, "\n")
                     : cat("stack frame ", s.bytes, " in ", s.function, "\n");
+  for (const Derived &d : c.derived)
+    body += cat("derived ", d.function, " ", d.param, " ", d.name,
+                d.kept ? " kept\n" : " lent\n");
+  for (const Derived &d : c.relies)
+    body += cat("relies ", d.function, " ", d.param, " ", d.name, "\n");
   std::string out(kMagic, 4);
   putU32(out, kFormat);
   putU32(out, uint32_t(body.size()));
@@ -336,6 +341,22 @@ static bool readStack(std::istringstream &words, const std::string &first,
       !std::getline(words >> std::ws, s.function))
     return false;
   c.stacks.push_back(std::move(s));
+  return true;
+}
+
+// `derived f 0 x lent` or `relies f 0 x`, whose first three words are read.
+static bool readDerived(std::istringstream &words, bool relies,
+                        const std::string &function, const std::string &param,
+                        Certificate &c) {
+  Derived d;
+  d.function = function;
+  std::string how, extra;
+  if (function.empty() || llvm::StringRef(param).getAsInteger(10, d.param) ||
+      !(words >> d.name) || (!relies && !(words >> how)) || (words >> extra) ||
+      (!relies && how != "kept" && how != "lent"))
+    return false;
+  d.kept = how == "kept";
+  (relies ? c.relies : c.derived).push_back(std::move(d));
   return true;
 }
 
@@ -427,6 +448,9 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
       c.signer = name;
     } else if (kind == "stack" && format >= 11 &&
                readStack(words, name, hash, c)) {
+      continue;
+    } else if ((kind == "derived" || kind == "relies") && format >= 12 &&
+               readDerived(words, kind == "relies", name, hash, c)) {
       continue;
     } else if (kind == "proved" && name == "lean" && format >= 3 &&
                readLean(words, hash, c)) {
@@ -558,6 +582,21 @@ checkLink(const std::vector<std::pair<std::string, Certificate>> &objects) {
                 "' provides ", it->second.first.substr(0, 12),
                 "...: the interface changed, so prove and compile '", path,
                 "' again"));
+    }
+  // What a module was accepted by that is in no interface's hash. Overloads
+  // share a name, and a mark that says the most of them.
+  std::map<std::pair<std::string, unsigned>, bool> kept;
+  for (const auto &[path, cert] : objects)
+    for (const Derived &d : cert.derived)
+      kept[{d.function, d.param}] |= d.kept;
+  for (const auto &[path, cert] : objects)
+    for (const Derived &d : cert.relies) {
+      auto it = kept.find({d.function, d.param});
+      if (it == kept.end() || it->second)
+        problems.push_back(cat("'", path, "' was accepted because a call of '",
+                               d.function, "' did not keep '", d.name,
+                               "', and now it may: prove and compile '", path,
+                               "' again"));
     }
   return problems;
 }

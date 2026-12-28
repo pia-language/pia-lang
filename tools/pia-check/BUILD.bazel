@@ -313,9 +313,75 @@ pia_library(
     src = "Promises.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":asked",
         ":calls",
         ":core_file",
+        ":given",
         ":named",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
+    name = "returns",
+    src = "Returns.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":given",
+        ":inlined",
+        ":states",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
+    name = "inlined",
+    src = "Inlined.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
+    name = "listed",
+    src = "Listed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
+    name = "typed",
+    src = "Typed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
+    name = "given",
+    src = "Given.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":calls",
+        ":core_file",
+        ":listed",
         ":terms",
         ":values",
         ":written",
@@ -329,7 +395,9 @@ pia_library(
     deps = [
         ":always",
         ":asked",
+        ":calls",
         ":core_file",
+        ":given",
         ":needed",
         ":promises",
         ":reached",
@@ -501,6 +569,7 @@ pia_binary(
         ":graph",
         ":grown",
         ":instances",
+        ":inlined",
         ":kernels",
         ":laws",
         ":laying",
@@ -514,6 +583,7 @@ pia_binary(
         ":raised",
         ":ranges",
         ":reasons",
+        ":returns",
         ":rounds",
         ":sayings",
         ":sizes",
@@ -522,6 +592,7 @@ pia_binary(
         ":steps",
         ":sums",
         ":terms",
+        ":typed",
         ":values",
         ":views",
         ":written",
@@ -885,6 +956,9 @@ sh_test(
         "$(rootpath testdata/kinds.pia)",
         "$(rootpath testdata/ranged.pia)",
         "$(rootpath testdata/promised.pia)",
+        "$(rootpath testdata/given.pia)",
+        "$(rootpath testdata/passed.pia)",
+        "$(rootpath testdata/returned.pia)",
     ],
     data = [
         "core_files.sh",
@@ -902,6 +976,9 @@ sh_test(
         "testdata/stopped.pia",
         "testdata/bound.pia",
         "testdata/own.pia",
+        "testdata/given.pia",
+        "testdata/passed.pia",
+        "testdata/returned.pia",
         "testdata/promised.pia",
         "testdata/quiet.pia",
         "testdata/tally.pia",
