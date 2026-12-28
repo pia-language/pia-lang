@@ -503,7 +503,7 @@ let spec names_it (l : logic) (h : u32) (u : u32) (r : u32) : bool @opaque
   numbered l.names (if end' <= 0x1_0000_0000 then end' else 0) (if get l.nend h >= end' then get l.nend h - end' else 0) r
 
 let spec buffer (c : core) (k : code) (at : usize) : bool
-= means c.class k.types at = 107 || means c.class k.types at = 109
+= means c.class k.types at = 107 || means c.class k.types at = 109 || means c.class k.types at = 202
 
 let spec is_old (c : core) (k : code) (n : notes) (b : base) (y : days) (x : u32) : bool @opaque
 = let i = get n.by (b.value + x) in
@@ -620,7 +620,7 @@ let spec lent (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : bas
   let i = get n.by ((home c k l g).value + v) in
   let m = lender c k l n g p in
   means c.class c.oname p = 83 && has k p 1 && i <> 0 && gives_it c k l g (i - 1) v && means c.class c.oname m = 104 && has k m 2 &&
-  means c.class k.types ((home c k l g).value + v) = 109 &&
+  (means c.class k.types ((home c k l g).value + v) = 109 || means c.class k.types ((home c k l g).value + v) = 202) &&
   of_two c l b w 37 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) && beside_there c k l n g b s m (operand k m 0) (arg_of l (b.term + w) 0)
 
 let spec slotted (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool @opaque
@@ -1159,7 +1159,7 @@ with names_it
 let is_buffer (c : core) (k : code) (at : usize) : bool
   ensures result = buffer c k at
 = let q = meaning c.class k.types at in
-  q = 107 || q = 109
+  q = 107 || q = 109 || q = 202
 
 let is_an_old (c : core) (k : code) (n : notes) (b : base) (y : days) (x : u32) : bool
   ensures result = is_old c k n b y x
@@ -1344,7 +1344,7 @@ with lent
   if meaning c.class c.oname p <> 83 || i = 0 || meaning c.class c.oname m <> 104 then false
   else (
     let y = nth_arg l (tb + w) 0 in
-    does_have k p 1 && does_give c k l g (i - 1) v && does_have k m 2 && meaning c.class k.types (vb + v) = 109 &&
+    does_have k p 1 && does_give c k l g (i - 1) v && does_have k m 2 && (meaning c.class k.types (vb + v) = 109 || meaning c.class k.types (vb + v) = 202) &&
     is_of_two c l b w 37 y (nth_arg l (tb + w) 1) && is_beside_there c k l n g b s m (the_operand k m 0) y)
 
 let is_slotted (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool

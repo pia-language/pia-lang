@@ -402,6 +402,23 @@ pia_library(
 )
 
 pia_library(
+    name = "access",
+    src = "Access.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "held",
+    src = "Held.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":access",
+        ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
@@ -567,6 +584,7 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     visibility = ["//visibility:public"],
     deps = [
+        ":access",
         ":always",
         ":asked",
         ":calls",
@@ -583,6 +601,7 @@ pia_binary(
         ":facts",
         ":graph",
         ":grown",
+        ":held",
         ":instances",
         ":inlined",
         ":kernels",
@@ -1006,6 +1025,25 @@ sh_test(
         "testdata/quiet.pia",
         "testdata/tally.pia",
         "testdata/written.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "held_test",
+    size = "small",
+    srcs = ["held_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/keeping.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/keeping.pia",
         ":pia-check",
         "//tools/piac",
     ],
