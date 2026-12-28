@@ -3624,6 +3624,8 @@ int main(int argc, char **argv) {
       pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports,
                                   ifaceDepPaths);
       if (emitInterface || codegen)
+        pia::syntax::markValueGenerics(*tree, *copy);
+      if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
       if (emitInterface || codegen || mode == "--verify")
         staticEffects = pia::syntax::staticEffects(*copy);

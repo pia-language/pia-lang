@@ -716,18 +716,21 @@ bool generatorSig(const Node &val) {
   return genType(*last);
 }
 
-// Whether a sig entry is a function that may suspend, marked `@suspends`
-// (#77). A caller that waits on it keeps its locals in the caller's own
-// frame, so importers need its body, as they do a generator's.
-bool suspendsSig(const Node &val) {
+// Whether a sig entry has the attribute `@mark`.
+bool sigSays(const Node &val, std::string_view mark) {
   if (val.kind != N::SigVal || val.kids.size() < 2 ||
       val.kids[1]->kind != N::Attrs)
     return false;
   for (const NodePtr &a : val.kids[1]->kids)
-    if (a->kind == N::Attribute && a->text == "suspends")
+    if (a->kind == N::Attribute && a->text == mark)
       return true;
   return false;
 }
+
+// Whether a sig entry is a function that may suspend, marked `@suspends`
+// (#77). A caller that waits on it keeps its locals in the caller's own
+// frame, so importers need its body, as they do a generator's.
+bool suspendsSig(const Node &val) { return sigSays(val, "suspends"); }
 
 // A `spread` that this machine's threads run.
 bool spreadsHere(const Node &n) {
@@ -747,7 +750,7 @@ void Suspending::add(const Node &iface) {
   for (const NodePtr &k : iface.kids) {
     if (k->kind != N::SigVal)
       continue;
-    if (!suspendsSig(*k)) {
+    if (!sigSays(*k, mark_)) {
       plain_.insert(k->text);
       continue;
     }
@@ -781,8 +784,8 @@ namespace {
 bool inlinedSig(const Node &k, const Node &iface) {
   return k.kind == N::SigVal &&
          (k.flags == "meta" || k.flags == "spec" || genericSig(k) ||
-          hofSig(k) || generatorSig(k) || suspendsSig(k) || sigInline(k) ||
-          literalSig(k, iface));
+          hofSig(k) || generatorSig(k) || suspendsSig(k) ||
+          sigSays(k, "generic") || sigInline(k) || literalSig(k, iface));
 }
 
 // A metaprogram, concepts included, is exported with its definition,
@@ -2249,6 +2252,20 @@ std::string inheritedClauses(const std::vector<Token> &tokens,
   return out;
 }
 
+// The definitions that interfaces' entries say importers need, which the
+// definitions' own text does not (see inlinedItem).
+struct NeededByEntry {
+  Suspending suspending, generic{"generic"};
+
+  void add(const Node &iface) {
+    suspending.add(iface);
+    generic.add(iface);
+  }
+  bool has(const Node &def) const {
+    return suspending.has(def) || generic.has(def);
+  }
+};
+
 // `@imports "M.I" "N.J trusting"`: the interfaces `program` imports, which
 // its exported definitions name things through. An importer loads them
 // for those definitions alone (#1383). Empty when it imports none.
@@ -2276,11 +2293,11 @@ std::map<std::string, int> undefinedExports(const Node &program,
   for (const NodePtr &k : iface.kids)
     if (inlinedSig(*k, iface))
       ++out[k->text];
-  Suspending suspending;
-  suspending.add(iface);
+  NeededByEntry byEntry;
+  byEntry.add(iface);
   for (const NodePtr &def : program.kids)
     if (auto at = out.find(def->text);
-        at != out.end() && (inlinedItem(*def) || suspending.has(*def)))
+        at != out.end() && (inlinedItem(*def) || byEntry.has(*def)))
       --at->second;
   for (auto at = out.begin(); at != out.end();)
     at = at->second > 0 ? std::next(at) : out.erase(at);
@@ -2314,10 +2331,10 @@ std::vector<NodePtr> generatedExports(const Node &program, const Node &iface,
     if (item->kind == N::ModuleHeader || item.get() == &iface)
       whole->add(clone(*item));
   size_t first = whole->kids.size();
-  Suspending suspending;
-  suspending.add(iface);
+  NeededByEntry byEntry;
+  byEntry.add(iface);
   for (const NodePtr &g : generated)
-    if (missing.contains(g->text) && (inlinedItem(*g) || suspending.has(*g)))
+    if (missing.contains(g->text) && (inlinedItem(*g) || byEntry.has(*g)))
       whole->add(clone(*g));
   Diagnostics ignored; // resolving the program reports them
   inheritInterfaceContracts(*whole, ignored);
@@ -2340,6 +2357,71 @@ std::vector<NodePtr> generatedExports(const Node &program, const Node &iface,
 }
 
 } // namespace
+
+void markValueGenerics(Node &program, const Node &resolved) {
+  // Which parameters of each generic type are values: neither `type` nor
+  // `region`.
+  std::map<std::string, std::vector<bool>> types;
+  auto note = [&](const std::string &name, const Node &value) {
+    if (value.kind != N::Lambda || value.kids.empty() ||
+        value.kids.back()->kind != N::TypeValue)
+      return;
+    std::vector<bool> values;
+    for (size_t i = 0; i + 1 < value.kids.size(); ++i) {
+      const Node &p = *value.kids[i];
+      if (p.kids.size() < 2 || p.kids[1]->kids.size() < 2)
+        return;
+      const Node &t = *p.kids[1]->kids[1];
+      values.push_back(t.kind != N::TypeKind && t.text != "region");
+    }
+    types.emplace(name, std::move(values));
+  };
+  for (const NodePtr &item : resolved.kids) {
+    if (item->kind == N::LetItem && item->kids.size() > 3)
+      note(item->text, *item->kids[3]);
+    if (item->kind == N::Interface)
+      for (const NodePtr &k : item->kids)
+        if (k->kind == N::SigType && !k->kids.empty())
+          note(k->text, *k->kids[0]);
+  }
+  // A name in a value's place is a value parameter, since a value argument
+  // is a literal otherwise (sema's valueParamsIn). A shape is a list of
+  // them, `[m; k]`.
+  auto names = [](const Node &arg) {
+    auto isName = [](const Node &n) {
+      return n.kind == N::Name || n.kind == N::TypeName;
+    };
+    return isName(arg) ||
+           ((arg.kind == N::ListLit || arg.kind == N::ArrayType ||
+             arg.kind == N::SliceType) &&
+            std::any_of(arg.kids.begin(), arg.kids.end(),
+                        [&](const NodePtr &k) { return isName(*k); }));
+  };
+  std::set<uint32_t> found;
+  for (const NodePtr &item : resolved.kids)
+    if (item->kind == N::Interface)
+      for (const NodePtr &k : item->kids) {
+        if (k->kind != N::SigVal || k->flags == "meta" || k->flags == "spec" ||
+            genericSig(*k))
+          continue;
+        preorder(*k->kids[0], [&](const Node &n) {
+          if (n.kind != N::TypeApp || n.kids.empty())
+            return true;
+          auto t = types.find(n.kids[0]->text);
+          if (t != types.end())
+            for (size_t i = 1; i < n.kids.size() && i <= t->second.size(); ++i)
+              if (t->second[i - 1] && names(*n.kids[i]))
+                found.insert(k->loc.offset);
+          return true;
+        });
+      }
+  for (NodePtr &item : program.kids)
+    if (item->kind == N::Interface)
+      for (NodePtr &k : item->kids)
+        if (k->kind == N::SigVal && k->kids.size() > 1 &&
+            k->kids[1]->kind == N::Attrs && found.contains(k->loc.offset))
+          k->kids[1]->add(makeNode(N::Attribute, k->loc, "generic"));
+}
 
 bool needsGenerated(const Node &program) {
   for (const NodePtr &item : program.kids)
@@ -2407,13 +2489,13 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
   std::map<size_t, InheritedContract> inherits;
   {
     Diagnostics ignored;
-    Suspending suspending;
+    NeededByEntry byEntry;
     for (const NodePtr &item : program.kids)
       if (item->kind == N::Interface)
-        suspending.add(*item);
+        byEntry.add(*item);
     for (InheritedContract &h : inheritedContracts(program, ignored))
       if (inlinedItem(*program.kids[h.item]) ||
-          suspending.has(*program.kids[h.item]))
+          byEntry.has(*program.kids[h.item]))
         inherits.emplace(h.item, std::move(h));
   }
   NodePtr withInherited;
@@ -2604,6 +2686,16 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     // of the artifact, so the certificates' interface hashes tie what an
     // importer saw to the object that provides it.
     for (const NodePtr &k : item->kids) {
+      if (sigSays(*k, "generic")) {
+        // One in the source is not where markValueGenerics puts its own.
+        for (const NodePtr &a : k->kids[1]->kids)
+          if (a->text == "generic" && a->loc.offset != k->loc.offset)
+            diags.error(a->loc, cat("in an interface, write 'let ", k->text,
+                                    "' without @generic; piac "
+                                    "--emit=interface records it"));
+        markEntry(*k, " @generic");
+        continue;
+      }
       if (k->kind != N::SigVal || k->flags == "meta" || k->flags == "spec" ||
           findSigEmbedAttr(*k) || inlinedSig(*k, *item))
         continue;
@@ -2876,8 +2968,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       a.text += canonical(tokens, start, qualified);
     }
     std::vector<const Node *> exported;
-    Suspending suspending;
-    suspending.add(*item);
+    NeededByEntry byEntry;
+    byEntry.add(*item);
     auto checkUses = [&](const Node &def) {
       std::set<std::string> uses;
       namesIn(def, uses);
@@ -2893,8 +2985,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     };
     for (size_t i = 0; i < program.kids.size(); ++i) {
       const Node &def = *program.kids[i];
-      if (!inlined.count(def.text) ||
-          (!inlinedItem(def) && !suspending.has(def)))
+      if (!inlined.contains(def.text) ||
+          (!inlinedItem(def) && !byEntry.has(def)))
         continue;
       checkUses(def);
       uint32_t end = i + 1 < program.kids.size()
@@ -3322,8 +3414,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       if (inlinedSig(*k, *iface))
         inlined.insert(k->text);
     }
-    Suspending suspending;
-    suspending.add(*iface);
+    NeededByEntry byEntry;
+    byEntry.add(*iface);
     std::set<std::string> exportedTheories;
     for (const NodePtr &k : iface->kids)
       if (k->kind == N::SigTheory)
@@ -3544,8 +3636,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       bool isStatic =
           def.kind == N::LetItem && staticItem(def) &&
           typesAndConcepts.count(def.text.substr(0, def.text.find('.')));
-      if (!isStatic && (def.kind != N::LetItem || !inlined.count(def.text) ||
-                        (!inlinedItem(def) && !suspending.has(def)))) {
+      if (!isStatic && (def.kind != N::LetItem || !inlined.contains(def.text) ||
+                        (!inlinedItem(def) && !byEntry.has(def)))) {
         diags.error(at, cat("'", found,
                             "' is not an interface artifact: it "
                             "defines '",
@@ -3566,7 +3658,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       copy->flags +=
           copy->flags.empty() ? cat("from:", module) : cat(" from:", module);
       // A definition may leave `@suspends` to its interface (#77).
-      if (suspending.has(def) && copy->kids[1]->kids.size() > 1) {
+      if (byEntry.suspending.has(def) && copy->kids[1]->kids.size() > 1) {
         Node &attrs = *copy->kids[1]->kids[1];
         if (std::none_of(attrs.kids.begin(), attrs.kids.end(),
                          [](const NodePtr &a) { return isReenters(*a); }))

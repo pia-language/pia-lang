@@ -79,7 +79,10 @@ KEYWORD_EXEMPT = {
 }
 
 # Attributes no user writes, and why.
-ATTRIBUTE_EXEMPT = set()
+ATTRIBUTE_EXEMPT = {
+    # piac writes it in interface artifacts, and refuses it in source.
+    "generic",
+}
 
 # Feature tests that test no feature of their own, and why.
 VERIFY_EXEMPT = {
@@ -268,7 +271,8 @@ def surface():
     """The names a user can write or meet, as (kind, name) pairs."""
     names = {("keyword", k) for k in keyword_names()}
     names |= {("flag", f) for f, _ in flag_names() if f not in FLAG_EXEMPT}
-    names |= {("attribute", a) for a in attribute_names()}
+    names |= {("attribute", a) for a in attribute_names()
+              if a not in ATTRIBUTE_EXEMPT}
     names |= {("lint", n) for n in lint_names()}
     names |= {("module", m) for m in module_names()}
     names |= {("migration", r) for r in

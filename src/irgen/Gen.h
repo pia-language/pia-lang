@@ -99,6 +99,7 @@ struct Binding {
   bool isMutable = false;
   std::string modifiers; // a parameter's modifiers, empty for locals
   bool isParam = false;
+  bool isValueParam = false; // `n` in an instance for a `row 8 r`
   // For a read-only parameter that holds slices, which point into what
   // its caller lent: the loan a value read from it holds, so storing one
   // in an `inout` parameter needs `borrowed(w)` there (#1456). It stands

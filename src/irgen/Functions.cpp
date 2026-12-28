@@ -455,7 +455,8 @@ void Gen::genFunction(const std::string &name) {
     bind(name,
          create<ConstantOp>(l, t,
                             b_.getIntegerAttr(b_.getIntegerType(kWidth), v)),
-         t, false);
+         t, false)
+        ->isValueParam = true;
   }
 
   overflow_ = OverflowMode::proof;

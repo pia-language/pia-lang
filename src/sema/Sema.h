@@ -613,6 +613,10 @@ struct FuncSig {
 bool resolveSignature(FuncSig &sig, TypeResolver &types,
                       syntax::Diagnostics &diags);
 
+// Whether an interface entry's type names a value parameter that is none of
+// its parameters, `n` in `(v : row n) -> u8` (#2289).
+bool takesValueParams(const syntax::Node &type, TypeResolver &types);
+
 // Whether a parameter is a type parameter: `(t : type)`.
 bool isTypeParam(const syntax::Node &param);
 
