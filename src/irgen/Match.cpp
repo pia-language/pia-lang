@@ -964,6 +964,8 @@ bool Gen::recordPattern(
                      "tuple of those");
     return false;
   }
+  if (!mayRead(rt, *pat))
+    return false;
   bool tuple = pat->flags == "tuple";
   // How a message names a field: "element 0" of a tuple, "'at'" of a
   // record.

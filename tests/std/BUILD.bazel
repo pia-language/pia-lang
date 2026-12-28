@@ -146,6 +146,7 @@ filegroup(
         "//lib/Pia/Mem:hash_keyed",
         "//lib/Pia:exec",
         "//lib/Pia:fn",
+        "//lib/Pia:leak",
         "//lib/Pia:linalg",
         "//lib/Pia:math",
         "//lib/Pia:par",
@@ -241,6 +242,7 @@ lit_tests(
         "//lib/Pia/Core:Order.pia",
         "//lib/Pia/Core:Ratio.pia",
         "//lib/Pia:Time.pia",
+        "//lib/Pia:Leak.pia",
         "//lib/Pia:Par.pia",
         "//lib/Pia:Exec.pia",
         "//lib/Pia:Chan.pia",
@@ -578,6 +580,22 @@ pia_library(
     src = "Inputs/task_self.pia",
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Task:queue"],
+)
+
+# Inputs/leak_run.pia: secrets as compiled code (ADR 0104).
+pia_binary(
+    name = "leak_run",
+    src = "Inputs/leak_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:leak"],
+)
+
+sh_test(
+    name = "leak_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :leak_run)"],
+    data = [":leak_run"],
+    target_compatible_with = PIA_TARGETS,
 )
 
 # Inputs/task_chan_run.pia: channels between tasks (#80).

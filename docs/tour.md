@@ -815,6 +815,39 @@ let mint (n : u32) : token
 
 Here only this module and `Friend` can write `{ id = ...; n = ... }` at type `token`; another importer gets one from `mint` ([tests/modules/sealed.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/sealed.pia)).
 
+A record marked `@secret` is read only by the module that defines it. Code anywhere else may make one, copy it and pass it on, but not read its fields, so it cannot branch on what they hold, index by it or divide by it, and so cannot take a time that tells it. Contracts read the fields as they do any other's, so what a function computes from a secret is proved as usual. `Pia.Leak` has the one most programs want, `secret t` over `bool` and the unsigned integers ([ADR 0104](adr/0104-hardware-attacks-are-theories.md), [hardware attacks](hardware-attacks.md#secrets-and-constant-time)). Its operators take secrets and give secrets, a comparison gives a `secret bool`, `select` chooses without a branch, and `reveal` makes a value public:
+
+<!-- untested: needs Pia.Leak's interface artifact; tests/std/leak.pia proves these functions -->
+```ocaml
+import Pia.Leak.Leak { secret, hide_all, reveal, same_bytes, select, less }
+
+\ Reads all of both tags whatever they hold, so its time says nothing of where they differ.
+let tag_ok (tag : [u8]) (want : [secret u8]) : bool
+  requires len tag = 16 && len want = 16
+  ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
+= reveal (same_bytes (hide_all tag) want)
+
+let largest (a : secret u32) (b : secret u32) : secret u32
+  ensures result.raw = (if a.raw < b.raw then b.raw else a.raw)
+= select (less a b) b a
+```
+
+The usual loop that stops at the first byte that differs is an error, since `tag.[i] = want.[i]` has no public answer ([tests/std/leak_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/leak_errors.pia)). A type names the functions that make it public, as `@secret(reveal, reveal_all)`, and `--trust-report` lists every call of one, because no proof can say that a program may tell a value. A module can have a secret type of its own ([tests/modules/secret.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/secret.pia)):
+
+```ocaml
+let key = type { raw : u32 } @secret(open_key)
+
+let bxor_key (a : key) (b : key) : key
+  ensures result.raw = a.raw ^ b.raw
+= { raw = a.raw ^ b.raw }
+
+let open_key (k : key) : u32
+  ensures result = k.raw
+= k.raw
+```
+
+An importer writes `a ^ b` for `bxor_key a b`: an operator on a record calls the function of the type's module that is named for the operator and the type. These are rules about the Pia program. That the compiled code has no branch on a secret either, which an optimiser could put back, is not checked yet.
+
 Arrays and slices can hold records. The compiler stores them as one buffer per field, so a loop over one field reads contiguous memory and vectorises:
 
 ```ocaml
