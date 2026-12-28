@@ -12,6 +12,7 @@ called=$6
 kept=$7
 shifted=$8
 quiet=$9
+bound=${10}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -154,4 +155,16 @@ expect 0 "$core" "2 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 14"
 renamed "pia.store 11" "pia.load 7"
 code 14 34 4 56
+
+# The same of a quantifier over one variable, in what a call requires and in what
+# a loop keeps, whose body stands in another's and whose range is its type's. No
+# rule says what a variable of one around it is.
+core=$tmp/bound.core
+"$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
+  fail "piac, on bound"
+expect 0 "$core" "3 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 8 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 8"
+renamed "pia_contract.forall 4" "pia_contract.exists 7" "pia_contract.yield 3" \
+  "smt.forall 4" "smt.exists 7" "smt.implies 3" "bound 3" "near_u8.u8_ 7"
+code 8 13 4 92
 echo PASS

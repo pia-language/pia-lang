@@ -14,6 +14,7 @@ marked value's term is right, and `met_sound` that the claim of a goal that is
 met holds when its question has no answer. `image_sound` is the rule of
 `Asked.pia` for what a call asks for, `kept_sound` and `lowered_ends` those for
 what a loop keeps, and the second for what a recursive call does too.
+`every_right` and `some_right` are that of a quantifier over one variable.
 `room_needed` is #2078, a product that its term has no room for, `left_needed`
 #2086, a shift past its width, and `own_needed` two values of one name.
 -/
@@ -310,6 +311,54 @@ theorem place_needed : ∃ (actual : Nat → Term) (env r : Nat → Val),
     simp only [Term.read]
     congr 1
     omega, by simp [Term.read]⟩
+
+/-! ### What a quantifier says -/
+
+/-- `ranged` in Asked.pia: the numbers of the variable's type each have a term,
+and a term within the range stands for one of them. `Right` for a bound variable
+is what `image` starts from in the quantifier's body. -/
+theorem within {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    (fits : ∀ n, lo ≤ n → n ≤ hi → n.natAbs < 2 ^ b) (z : BitVec w) :
+    (x.sle z = true ∧ z.sle y = true) ↔ (lo ≤ z.toInt ∧ z.toInt ≤ hi ∧ Right z z.toInt b) := by
+  rw [BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le, hx, hy]
+  exact ⟨fun h => ⟨h.1, h.2, rfl, fits _ h.1 h.2⟩, fun h => ⟨h.1, h.2.1⟩⟩
+
+theorem has_term {w b : Nat} {n : Int} (h : n.natAbs < 2 ^ b) (hb : b < w) : Right (BitVec.ofInt w n) n b :=
+  ⟨by rw [BitVec.toInt_ofInt, kept h hb], h⟩
+
+/-- `quantified` in Asked.pia, of a `forall`. -/
+theorem every_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    (fits : ∀ n, lo ≤ n → n ≤ hi → n.natAbs < 2 ^ b) (hb : b < w) {p : BitVec w → Prop} {q : Int → Prop}
+    (body : ∀ z n, Right z n b → (p z ↔ q n)) :
+    (∀ z, (x.sle z = true ∧ z.sle y = true) → p z) ↔ ∀ n, lo ≤ n → n ≤ hi → q n := by
+  constructor
+  · intro h n h1 h2
+    have r := has_term (w := w) (fits n h1 h2) hb
+    refine (body _ _ r).1 (h _ ((within hx hy fits _).2 ?_))
+    rw [r.1]
+    exact ⟨h1, h2, r⟩
+  · intro h z hz
+    have r := (within hx hy fits z).1 hz
+    exact (body _ _ r.2.2).2 (h _ r.1 r.2.1)
+
+/-- The same of an `exists`. -/
+theorem some_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    (fits : ∀ n, lo ≤ n → n ≤ hi → n.natAbs < 2 ^ b) (hb : b < w) {p : BitVec w → Prop} {q : Int → Prop}
+    (body : ∀ z n, Right z n b → (p z ↔ q n)) :
+    (∃ z, (x.sle z = true ∧ z.sle y = true) ∧ p z) ↔ ∃ n, lo ≤ n ∧ n ≤ hi ∧ q n := by
+  constructor
+  · intro ⟨z, hz, h⟩
+    have r := (within hx hy fits z).1 hz
+    exact ⟨_, r.1, r.2.1, (body _ _ r.2.2).1 h⟩
+  · intro ⟨n, h1, h2, h⟩
+    have r := has_term (w := w) (fits n h1 h2) hb
+    refine ⟨_, (within hx hy fits _).2 ?_, (body _ _ r).2 h⟩
+    rw [r.1]
+    exact ⟨h1, h2, r⟩
+
+/-- The range has to be the type's own: one that leaves a number out says less. -/
+theorem range_needed : ∃ q : Int → Prop, (∀ n, 0 ≤ n → n ≤ 1 → q n) ∧ ¬∀ n, 0 ≤ n → n ≤ 2 → q n :=
+  ⟨fun n => n ≤ 1, fun _ _ h => h, fun h => by have := h 2 (by decide) (by decide); omega⟩
 
 /-! ### What a loop keeps -/
 
