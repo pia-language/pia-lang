@@ -582,6 +582,17 @@ std::optional<std::string> Gen::whyStays(Type t, bool Crossing::*may,
   return std::nullopt;
 }
 
+// Whether `t` is a named type marked both @sealed and @shareable.
+bool Gen::isHandle(Type t) const {
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return false;
+  const std::string name = rt.getName().split('<').first.str();
+  auto it = crossing_.find(name);
+  return it != crossing_.end() && it->second.shareable &&
+         sealed_.contains(name);
+}
+
 // The iterations of a spread run at once, and each may read what the code
 // around it owns, so that must be `Shareable`.
 void Gen::checkShared(const Node &program) {

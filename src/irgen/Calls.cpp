@@ -1958,10 +1958,11 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                         cat("it cannot be passed to '", sig.params[i].name,
                             "' of '", sig.name, "', which may write it")))
       return std::nullopt;
-    if ((writes(sig.params[i]) ||
-         sema::hasModifier(sig.params[i].modifiers, "mutable")) &&
+    bool changes = writes(sig.params[i]) ||
+                   sema::hasModifier(sig.params[i].modifiers, "mutable");
+    if ((changes || sema::hasModifier(sig.params[i].modifiers, "moved")) &&
         !sig.params[i].spec && holdsSlice(c->type))
-      writesOwnRecords(*args[i], c->value);
+      writesOwnRecords(*args[i], c->value, /*moved=*/!changes);
     if (!emptyBox(*args[i], c->type, sig, sig.params[i]) ||
         !fullForGeneric(*args[i], *c, sig, i))
       return std::nullopt;

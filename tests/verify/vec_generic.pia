@@ -21,7 +21,7 @@ let alloc (t : type) (@keeps m : borrowed inout mutable bump t) (n : usize) : re
 
 let vec = let (t : type) => type { buf : [t]; len : usize }
 
-let with_capacity (t : type) (@keeps m : borrowed inout mutable bump t) (n : usize) : result (borrowed(m) vec t) oom
+let with_capacity (t : type) (@keeps m : borrowed inout mutable bump t) (n : usize) : result (borrowed(m) out mutable vec t) oom
   requires m.used <= len m.mem
   ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with

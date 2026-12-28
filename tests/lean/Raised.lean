@@ -16,7 +16,8 @@ met holds when its question has no answer. `image_sound` is the rule of
 a function's own `ensures` or `assert` does, `kept_sound` and `lowered_ends` those for
 what a loop keeps, and the second for what a recursive call does too.
 `every_right` and `some_right` are that of a quantifier over one variable,
-`guard_right` that of what one says first (`Always.pia`), and
+`guard_right` that of what one says first (`Always.pia`), `first_right` that of
+what a claim does, and
 `needed_sound` that of `Needed.pia` for the right side of an `&&`, `||` or `==>`.
 `room_needed` is #2078, a product that its term has no room for, `left_needed`
 #2086, a shift past its width, and `own_needed` two values of one name.
@@ -392,6 +393,30 @@ theorem summed_right {w a b s : Nat} {x y z : BitVec w} {m n u : Int} (hx : Righ
   · simp only [hc, decide_false]
     refine ⟨by simp only [Bool.false_eq_true, ite_false]; rw [h.1]; omega, by omega⟩
 
+/-- `stops` in Values.pia: so such a sum is no greater than its type's most, u, is,
+whatever the two are. -/
+theorem stopped_right {w a b s e : Nat} {x y z : BitVec w} {m n u : Int} (hx : Right x m a) (hy : Right y n b) (hz : z.toInt = u)
+    (h0 : 0 ≤ m) (h1 : 0 ≤ n) (hu : 0 ≤ u) (ha : a < s) (hb : b < s) (hs : s < w) (he : u.natAbs < 2 ^ e) :
+    Right (if z.slt (x + y) then z else x + y) (min (m + n) u) e :=
+  ⟨(summed_right hx hy hz h0 h1 hu ha hb hs).1, by omega⟩
+
+/-- `clamps` in Values.pia: a number z that stops at both ends of its type, lo
+and hi, is in the type whatever it is. -/
+theorem clamped_right {w a e : Nat} {x y z : BitVec w} {lo hi n : Int} (hz : Right z n a) (hl : x.toInt = lo) (hh : y.toInt = hi)
+    (ho : lo ≤ hi) (h0 : lo.natAbs < 2 ^ e) (h1 : hi.natAbs < 2 ^ e) :
+    Right (if z.slt x then x else if y.slt z then y else z) (max lo (min n hi)) e := by
+  have h2 : z.slt x = decide (n < lo) := by rw [BitVec.slt_eq_decide, hz.1, hl]
+  have h3 : y.slt z = decide (hi < n) := by rw [BitVec.slt_eq_decide, hz.1, hh]
+  rw [h2, h3]
+  by_cases hc : n < lo
+  · simp only [hc, decide_true, ite_true]
+    exact ⟨by rw [hl]; omega, by omega⟩
+  · by_cases hd : hi < n
+    · simp only [hc, hd, decide_false, decide_true, ite_true]
+      exact ⟨by simp only [Bool.false_eq_true, ite_false]; rw [hh]; omega, by omega⟩
+    · simp only [hc, hd, decide_false]
+      exact ⟨by simp only [Bool.false_eq_true, ite_false]; rw [hz.1]; omega, by omega⟩
+
 /-- `floored` in Asked.pia: piac may write 0 for where a sum is below 0, which one
 of numbers that are not never is. -/
 theorem floored_right {w a b s : Nat} {x y z t : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
@@ -530,6 +555,13 @@ inductive Does {V : Type} : (Nat → (Bufs V → Bufs V → Prop)) → List Nat 
   | none (step ops s) : Does step ops s s
   | more (step ops) {s t u} (o : Nat) : o ∈ ops → step o s t → Does step ops t u → Does step ops s u
 
+/-- `there` in Written.pia: a term may choose the value stored only where the
+store is reached, as that is where the array is read as what it leaves. It is
+`picks` in Values.pia too: a choice may have anything in the place of what an
+`abort` gives, as no run goes that way. -/
+theorem there_right {T : Type} {reached : Prop} [Decidable reached] {x y : T} (h : reached) : (if reached then x else y) = x := by
+  simp [h]
+
 /-- `same_since`: whatever operations of an `if`, a loop or a quantifier run, in
 whatever order and however often, a buffer that none has to do with has what it
 had before. -/
@@ -539,8 +571,8 @@ theorem kept_since {V : Type} {step : Nat → (Bufs V → Bufs V → Prop)} {ops
   | none => rfl
   | more o mem did _ ih => rw [ih, leaves o mem _ _ did]
 
-/-- An operation that writes only what it works on leaves a parameter `v` that is
-no operand of it, where the other parameters are no part of `v`. -/
+/-- An operation that writes only some of its operands, `operands`, as a store or
+a call does (`unwritten` in Written.pia), leaves a parameter `v` that is none of them, where the other parameters are no part of `v`. -/
 theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (writes : ∀ u, t u ≠ s u → u ∈ operands)
     (apart : ∀ u ∈ operands, u ≠ v) : t v = s v := by
   apply Classical.byContradiction
@@ -583,6 +615,10 @@ theorem guard_right {D : Type} {known : Prop} {inside always body : D → Prop}
     ((∃ d, (inside d ∧ always d) ∧ body d) ↔ ∃ d, inside d ∧ body d) :=
   ⟨⟨fun k d i => k d ⟨i, sure h d⟩, fun k d i => k d i.1⟩,
    ⟨fun ⟨d, i, b⟩ => ⟨d, i.1, b⟩, fun ⟨d, i, b⟩ => ⟨d, ⟨i, sure h d⟩, b⟩⟩⟩
+
+/-- The same of a claim with no quantifier (`bared` in Asked.pia). -/
+theorem first_right {known always claim : Prop} (sure : known → always) (h : known) : (always → claim) ↔ claim :=
+  ⟨fun k => k (sure h), fun k _ => k⟩
 
 /-- A `forall` may not leave out its variable's range, though it then says more:
 what assumes it says less. So only a stand-in's has none (`stand_in`). -/

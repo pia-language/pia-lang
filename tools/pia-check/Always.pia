@@ -3,10 +3,11 @@
    A quantifier that calls a function of a specification says first, in a goal,
    what each such call promises, `forall x. size x <= n ==> ...`, and then what
    the code says. Of a `forall` that is a claim, that says no less only where
-   the first part is true of every x. Here is the rule for when it is: it is
-   made of clauses of what the functions mean, by Pia.Check.Nested, with nothing
-   from the facts of the goal but those that all goals of the function have,
-   such as the ranges of its parameters.
+   the first part is true of every x. A claim with no quantifier may say such a
+   thing first too. Here is the rule for when it is true: it is made of clauses of
+   what the functions mean, by Pia.Check.Nested, with nothing from the facts of
+   the goal but those that all goals of the function have, such as the ranges of
+   its parameters.
 
    The terms that are put for a clause's constants may read any variable, but
    for one of a quantifier of the clause's own, which would catch it: those all
@@ -38,7 +39,7 @@ interface Always = sig
     ensures result ==> after l xb z y
   (** So does each that it marks, of a function with goals of its own. *)
   let spec always : (c : core) -> (l : logic) -> (z : terms) -> (fine : [u8]) -> bool
-  (** Looks for such terms among the conditions of quantifiers, with a word for
+  (** Looks for such terms among the conditions of quantifiers and of claims, with a word for
       each name in `at`, for each function in `last` and for each term in
       the others but `subst`, and leaves those
       marked that are. *)
@@ -215,12 +216,18 @@ let find (c : core) (l : logic) (fine : inout mutable [u8]) (shut : inout mutabl
         invariant len subst = old (len subst) && used <= len subst
       do
         let q = meaning c.class l.top t in
-        if (q = 45 || q = 62) && is_takes l t 2 then (
+        if (q = 45 || q = 62) && is_takes l t 2 || q = 19 && is_takes l t 1 then (
           let base : usize = tb in
-          let y = nth_arg l t 1 in
-          if is_takes l (base + y) 2 then
-            mark_parts c l held fine rule clause off subst reach low at new used tb (row l.tend f) (from_row l.xend f) y' (nth_arg l (base + y) 0) 64
-          else ())
+          let y : mutable = nth_arg l t (if q = 19 then 0 else 1) in
+          let left : mutable int{0..40} = 40 in
+          while left > 0 && is_takes l (base + y) 2 && meaning c.class l.top (base + y) = (if q = 62 then 18 else 20)
+            invariant len subst = old (len subst) && used <= len subst
+            decreases left
+          do
+            mark_parts c l held fine rule clause off subst reach low at new used tb (row l.tend f) (from_row l.xend f) y' (nth_arg l (base + y) 0) 64;
+            y <- nth_arg l (base + y) 1;
+            left <- if q = 62 then 0 else left - 1
+          done)
         else ()
       done)
   done

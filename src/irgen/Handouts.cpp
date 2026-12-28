@@ -16,6 +16,24 @@ bool Gen::lendsToWrite(Type record, llvm::StringRef field) {
          !regionInfo_.readFields.contains(key) && !readFields_.contains(key);
 }
 
+// Whether a call may write the buffer at `path` of a `t` it is given: each that
+// is not lent to be read alone where it may change what the `t` holds, as an
+// `inout` or a `mutable` parameter's may (#2180), and else only one that is
+// lent to be written.
+bool Gen::mayWriteAt(Type t, llvm::ArrayRef<llvm::StringRef> path,
+                     bool changes) {
+  for (llvm::StringRef name : path) {
+    auto rt = mlir::cast<RecordType>(t);
+    unsigned i = *rt.fieldIndex(name);
+    bool lent = lendsToWrite(rt, name);
+    if (rt.isLentField(i) && !lent)
+      return false;
+    changes |= lent;
+    t = rt.getFieldTypes()[i];
+  }
+  return changes;
+}
+
 // Whether the last field of `path`, read from a `t`, does.
 bool Gen::lendsToWrite(Type t, llvm::ArrayRef<llvm::StringRef> path) {
   Type record;
@@ -66,49 +84,178 @@ BindingPtr Gen::stateAt(Value b) {
   return nullptr;
 }
 
-// Whether `b` is a parameter whose record this function may only read.
+// Whether `b` is a parameter whose record, or whose elements that hold slices,
+// this function may only read.
 bool Gen::readOnlyRecord(const Binding &b) {
-  return b.isParam && b.entry && mlir::isa<RecordType>(b.entry.getType()) &&
-         holdsSlice(b.entry.getType()) && !writableValue(b) &&
-         !sema::hasModifier(b.modifiers, "mutable") &&
+  return b.isParam && b.entry && !b.spec &&
+         (mlir::isa<RecordType>(b.entry.getType())
+              ? holdsSlice(b.entry.getType())
+              : holdsViews(b.entry.getType(), /*shared=*/true)) &&
+         !writableValue(b) && !sema::hasModifier(b.modifiers, "mutable") &&
          !sema::hasModifier(b.modifiers, "moved");
 }
 
 // The parameter this function may only read whose record the slice `v` is
 // from, however it got here: one that a field of it lends for writing is not
-// for this function to write (#2079). Null for none.
+// for this function to write (#2079), nor is one that an element of it does
+// (#2192). Null for none.
 BindingPtr Gen::readOnlyRecordOf(Value v) {
   std::vector<StorageKey> places;
   placesOf(v, {}, places, /*lentToWrite=*/false);
-  for (const StorageKey &k : places)
+  // Those from here on were put in an element: a plain slice that this function
+  // may only read is no more for writing there.
+  std::optional<size_t> stored;
+  for (size_t i = 0; i < places.size(); ++i) {
+    const Value from = places[i].first;
     for (const auto &scope : scopes_)
       for (const auto &[name, b] : scope)
-        if (b->entry == k.first && readOnlyRecord(*b))
+        if (b->entry == from && (readOnlyRecord(*b) ||
+                                 (stored && i >= *stored && b->isParam &&
+                                  !b->spec && !writableValue(*b) &&
+                                  !sema::hasModifier(b->modifiers, "mutable") &&
+                                  !sema::hasModifier(b->modifiers, "moved"))))
           return b;
+    auto load = from.getDefiningOp<LoadOp>();
+    if (!load || !load->hasAttr("pia.shared") || stateAt(load.getBuffer()))
+      continue;
+    placesOf(load.getBuffer(), {}, places, /*lentToWrite=*/false);
+    if (!stored)
+      stored = places.size();
+    heldInElements(load, places[i].second, places);
+  }
   return nullptr;
 }
 
-// `at` writes through `v`, or gives it to a call that may: none of the slices
-// it may write there is from a record this function may only read.
-void Gen::writesOwnRecords(const Node &at, Value v) {
-  if (contract_ || ghost_ || writingBack_ || !holdsSlice(v.getType()) ||
-      llvm::none_of(scopes_, [&](const auto &scope) {
-        return llvm::any_of(
-            scope, [&](const auto &e) { return readOnlyRecord(*e.second); });
-      }))
+// Adds the places that the slice at `path` of the element that `load` reads may
+// have come from, by what the function stores in that buffer's elements, or
+// gives a call that may.
+void Gen::heldInElements(LoadOp load, std::vector<llvm::StringRef> path,
+                         std::vector<StorageKey> &out) {
+  auto fn = load->getParentOfType<mlir::func::FuncOp>();
+  if (!fn)
     return;
-  whenGenerated(at, v, [this, &at](Value v) {
+  // The places that the buffer may be, and those that were copied to it.
+  std::vector<StorageKey> buffers;
+  placesOf(load.getBuffer(), {}, buffers, /*lentToWrite=*/true);
+  auto same = [&](Value v) {
+    if (elementType(v.getType()) != load.getType())
+      return false;
+    std::vector<StorageKey> its;
+    placesOf(v, {}, its, /*lentToWrite=*/true);
+    return llvm::any_of(its, [&](const StorageKey &k) {
+      return llvm::is_contained(buffers, k);
+    });
+  };
+  for (size_t before = 0; before < buffers.size();) {
+    before = buffers.size();
+    fn.walk([&](mlir::Operation *op) {
+      if (auto s = mlir::dyn_cast<StoreOp>(op)) {
+        if (same(s.getBuffer()))
+          placesOf(s.getValue(), path, out, /*lentToWrite=*/false);
+      } else if (auto c = mlir::dyn_cast<CopyOp>(op)) {
+        if (same(c.getDst())) {
+          placesOf(c.getSrc(), {}, buffers, /*lentToWrite=*/true);
+          placesOf(c.getSrc(), {}, out, /*lentToWrite=*/false);
+        }
+      } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
+        auto it = sigs_.find(call.getCallee().str());
+        if (it == sigs_.end())
+          return;
+        const std::vector<sema::Param> &params = it->second.params;
+        for (auto [p, to] : llvm::zip(params, call.getOperands()))
+          if (!p.spec && mayWriteThrough(p) && same(to))
+            for (auto [q, from] : llvm::zip(params, call.getOperands()))
+              if (from != to && !q.spec &&
+                  (q.name == p.lender || shareRegion(p, q)))
+                placesLent(from, sema::hasModifier(q.modifiers, "mutable"),
+                           out);
+      }
+    });
+  }
+}
+
+// Adds the places of the slices in `v` that whoever holds it may write.
+void Gen::placesLent(Value v, bool lent, std::vector<StorageKey> &out) {
+  llvm::SmallVector<mlir::Operation *> made;
+  llvm::SmallVector<Value> leaves;
+  writableLeaves(v.getLoc(), v, v.getType(), lent, leaves, made);
+  for (Value leaf : leaves)
+    placesOf(leaf, {}, out, /*lentToWrite=*/false);
+  eraseDeadFields(made);
+}
+
+// Whether the slice `v` is one that an element of a buffer shares and does not
+// lend for writing. No proof of a caller's, or of what else holds the slice,
+// would know of the write (#2192).
+bool Gen::readOnlyElement(Value v, const std::vector<llvm::StringRef> &path) {
+  std::vector<StorageKey> places;
+  placesOf(v, path, places, /*lentToWrite=*/false);
+  Type t = v.getType();
+  for (llvm::StringRef f : path) {
+    auto rt = mlir::cast<RecordType>(t);
+    t = rt.getFieldTypes()[*rt.fieldIndex(f)];
+  }
+  const Type element = elementType(t);
+  const Type whole = storageKey(v).first.getType();
+  return llvm::any_of(places, [&](const StorageKey &k) {
+    if (auto load = k.first.getDefiningOp<LoadOp>())
+      return load->hasAttr("pia.shared") && !stateAt(load.getBuffer()) &&
+             !lendsToWrite(load.getType(), k.second);
+    // What a state holds is not an element: mayHandOut has what may be written.
+    if (stateAt(k.first))
+      return false;
+    // What a call gave back of a buffer, and is no part of the buffer itself.
+    // Of a record that it gave back, the call does not say which part `v` was:
+    // its own field, most likely, and a caller of this function allows for the
+    // other (Views::writtenBy).
+    Type t = k.first.getType();
+    if (t == whole)
+      return false;
+    for (llvm::StringRef f : k.second) {
+      auto rt = mlir::dyn_cast<RecordType>(t);
+      std::optional<unsigned> i = rt ? rt.fieldIndex(f) : std::nullopt;
+      if (!i)
+        return false;
+      t = rt.getFieldTypes()[*i];
+    }
+    return holdsViews(t, /*shared=*/true) && elementType(t) != element &&
+           !elementsLendToWrite(t);
+  });
+}
+
+// `at` writes through `v`, or gives it to a call that may: none of the slices
+// it may write there is from a record this function may only read. With
+// `moved`, the call may write only what the type of `v` lends for writing.
+void Gen::writesOwnRecords(const Node &at, Value v, bool moved) {
+  if (contract_ || ghost_ || writingBack_ || !holdsSlice(v.getType()))
+    return;
+  whenGenerated(at, v, [this, &at, moved](Value v) {
     llvm::SmallVector<mlir::Operation *> made;
     llvm::SmallVector<Value> leaves;
     writableLeaves(loc(at), v, v.getType(),
-                   /*lent=*/mlir::isa<SliceType>(v.getType()), leaves, made);
+                   /*lent=*/!moved && mlir::isa<SliceType>(v.getType()), leaves,
+                   made);
     BindingPtr from;
+    bool element = false;
     for (Value leaf : leaves)
       if (!from)
         from = readOnlyRecordOf(leaf);
     eraseDeadFields(made);
-    if (!from)
+    std::vector<access::Path> shared;
+    access::Path path;
+    sharedPaths(v.getType(), path, shared);
+    // A step of a generator writes its frame alone, and nothing it views.
+    for (const access::Path &p : shared)
+      element |= !from && !isFrame(v.getType()) &&
+                 mayWriteAt(v.getType(), p, !moved) && readOnlyElement(v, p);
+    if (!from && !element)
       return true;
+    if (!from) {
+      fail(at, "this holds a slice that an element of a buffer shares, which "
+               "is read-only; to write through it, keep it in a field "
+               "declared 'borrowed(r) mutable'");
+      return false;
+    }
     fail(at, cat("this holds a slice of '", from->name,
                  "', which this function borrows read-only, so it cannot be "
                  "written through; take '",

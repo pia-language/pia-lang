@@ -1,0 +1,178 @@
+(* Pia.Check.Reached: what is so wherever an operation is reached (ADR 0122,
+   amendment 1).
+
+   An operation in a branch of an `if` is reached only where that branch is
+   taken, and one in a loop's body only in an iteration. Here are the terms that
+   say so: the condition of the `if` or its negation, and of a loop the constant
+   that says that an iteration of it is reached, which is piac's word but no
+   value's name and no other loop's, the bounds of a `for` loop's variable, and
+   the condition of a `while` loop. A goal may assume them (Pia.Check.Raised),
+   and what is written there may be what the code says only where they hold
+   (Pia.Check.Written). *)
+module Pia.Check.Reached : Reached
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Values.Values { base, notes, known, term_at, owned, of_loop, tests, operand, has, top, of_two, of_one, made_by, is_known, the_term, is_owned, the_loop, does_test, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, less_by, roomy, breadth, is_less_by, is_roomy, the_breadth }
+
+interface Reached = sig
+  (** Term t says that the branch of the `if` at operation j that operation i is
+     in is taken. *)
+  let spec branch : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (j : u32) -> (i : u32) -> (t : u32) -> bool
+  (** The variable of the `for` loop at j: the value after those it gives. *)
+  let spec count_of : (k : code) -> (f : usize) -> (b : base) -> (j : u32) -> u32
+  (** Term t says that value v is a whole number of steps from where the `for`
+      loop at operation o starts. *)
+  let spec strides : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> (t : u32) -> bool
+  (** Term t is one of the bounds of the variable of the `for` loop at j, or
+      that. *)
+  let spec ranges : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (t : u32) -> bool
+  (** Term t is the condition of the `while` loop at j. *)
+  let spec goes_on : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (j : u32) -> (t : u32) -> bool
+  (** Term t says that an iteration of the loop at operation j that operation i
+     is in is reached: it is that loop's own name for it, or one of the bounds
+     of a `for` loop's variable, or, in the body, a `while` loop's condition. *)
+  let spec turn : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (i : u32) -> (t : u32) -> bool
+  (** Term t says one of these of a branch or a loop around operation i. *)
+  let spec within : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> bool
+  (** Every part of term t is true or does, to a depth of d. *)
+  let spec open_at : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> (d : u32) -> bool
+  let is_branch : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (j : u32) -> (i : u32) -> (t : u32) -> bool
+    ensures result = branch c k l n b j i t
+  let is_turn : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (i : u32) -> (t : u32) -> bool
+    ensures result = turn c k l n f b j i t
+  let is_open_at : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> (d : u32) -> bool
+    ensures result = open_at c k l n f b i t d
+end
+
+let spec branch (c : core) (k : code) (l : logic) (n : notes) (b : base) (j : u32) (i : u32) (t : u32) : bool @opaque
+= let x = operand k (b.op + j) 0 in
+  means c.class c.oname (b.op + j) = 81 && has k (b.op + j) 1 && known n b x &&
+  (if get k.region (b.op + i) = 0 then t = term_at k b x
+   else get k.region (b.op + i) = 1 && of_one c l b t 19 (term_at k b x))
+
+let spec count_of (k : code) (f : usize) (b : base) (j : u32) : u32 @opaque
+= if made_by k f b j > 0xffff_ffff - get k.gives (b.op + j) then 0 else made_by k f b j + get k.gives (b.op + j)
+
+let spec strides (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) (t : u32) : bool @opaque
+= let x = operand k o 0 in
+  let y = operand k o 2 in
+  let u = arg_of l (b.term + t) 0 in
+  let d = arg_of l (b.term + u) 0 in
+  of_two c l b t 27 u (arg_of l (b.term + t) 1) && zero c l b (arg_of l (b.term + t) 1) &&
+  known n b v && known n b x && known n b y && of_two c l b u 44 d (term_at k b y) &&
+  less_by c l b d (term_at k b v) (term_at k b x) &&
+  roomy (flag n.size (b.value + v)) (breadth c l b d) && roomy (flag n.size (b.value + x)) (breadth c l b d)
+
+let spec ranges (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (t : u32) : bool @opaque
+= let o : usize = b.op + j in
+  let v = count_of k f b j in
+  means c.class c.oname o = 101 && known n b v &&
+  (known n b (operand k o 0) && of_two c l b t 30 (term_at k b (operand k o 0)) (term_at k b v) ||
+   known n b (operand k o 1) && of_two c l b t 33 (term_at k b v) (term_at k b (operand k o 1)) ||
+   strides c k l n b o v t)
+
+let spec goes_on (c : core) (k : code) (n : notes) (b : base) (j : u32) (t : u32) : bool @opaque
+= let y = get n.one (b.op + j) in
+  means c.class c.oname (b.op + j) = 102 && y <> 0 && tests c k b j (y - 1) &&
+  known n b (operand k (b.op + y - 1) 0) && t = term_at k b (operand k (b.op + y - 1) 0)
+
+let spec turn (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (i : u32) (t : u32) : bool @opaque
+= (means c.class c.oname (b.op + j) = 101 || means c.class c.oname (b.op + j) = 102) && owned c l n b t (of_loop k f b j) ||
+  ranges c k l n f b j t || get k.region (b.op + i) = 1 && goes_on c k n b j t
+
+let rec spec within (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool @opaque
+  decreases i
+= let p = get c.parent (b.op + i) in
+  p <> 0 && p <= i && (branch c k l n b (p - 1) i t || turn c k l n f b (p - 1) i t || within c k l n f b (p - 1) t)
+
+let rec spec open_at (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) (d : u32) : bool @opaque
+  decreases d
+= let x = arg_of l (b.term + t) 0 in
+  let y = arg_of l (b.term + t) 1 in
+  top c l b t = 21 || within c k l n f b i t ||
+  d > 0 && of_two c l b t 18 x y && open_at c k l n f b i x (d - 1) && open_at c k l n f b i y (d - 1)
+
+let is_branch (c : core) (k : code) (l : logic) (n : notes) (b : base) (j : u32) (i : u32) (t : u32) : bool
+  ensures result = branch c k l n b j i t
+with branch
+= let ob : usize = b.op in
+  let o = ob + j in
+  if meaning c.class c.oname o <> 81 || does_have k o 1 = false then false
+  else (
+    let x = the_operand k o 0 in
+    let r = row k.region (ob + i) in
+    is_known n b x && (if r = 0 then t = the_term k b x else r = 1 && is_of_one c l b t 19 (the_term k b x)))
+
+let the_count (k : code) (f : usize) (b : base) (j : u32) : u32
+  ensures result = count_of k f b j
+with count_of
+= let o : usize = b.op + j in
+  let lo = if j = 0 then row k.takes f else row k.made (o - 1) in
+  let some = row k.gives o in
+  if lo > 0xffff_ffff - some then 0 else lo + some
+
+let does_stride (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) (t : u32) : bool
+  ensures result = strides c k l n b o v t
+with strides
+= let x = the_operand k o 0 in
+  let y = the_operand k o 2 in
+  let tb : usize = b.term in
+  let vb : usize = b.value in
+  let u = nth_arg l (tb + t) 0 in
+  let nil = nth_arg l (tb + t) 1 in
+  let d = nth_arg l (tb + u) 0 in
+  is_of_two c l b t 27 u nil && is_zero c l b nil && is_known n b v && is_known n b x && is_known n b y &&
+  is_of_two c l b u 44 d (the_term k b y) && is_less_by c l b d (the_term k b v) (the_term k b x) &&
+  is_roomy (mark n.size (vb + v)) (the_breadth c l b d) && is_roomy (mark n.size (vb + x)) (the_breadth c l b d)
+
+let is_ranges (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (t : u32) : bool
+  ensures result = ranges c k l n f b j t
+with ranges
+= let ob : usize = b.op in
+  let o = ob + j in
+  if meaning c.class c.oname o <> 101 then false
+  else (
+    let v = the_count k f b j in
+    let x = the_operand k o 0 in
+    let y = the_operand k o 1 in
+    let w = the_term k b v in
+    is_known n b v &&
+    (is_known n b x && is_of_two c l b t 30 (the_term k b x) w || is_known n b y && is_of_two c l b t 33 w (the_term k b y) || does_stride c k l n b o v t))
+
+let does_go_on (c : core) (k : code) (n : notes) (b : base) (j : u32) (t : u32) : bool
+  ensures result = goes_on c k n b j t
+with goes_on
+= let ob : usize = b.op in
+  let y = row n.one (ob + j) in
+  if y = 0 || meaning c.class c.oname (ob + j) <> 102 then false
+  else if does_test c k b j (y - 1) = false then false
+  else (
+    let x = the_operand k (ob + (y - 1)) 0 in
+    is_known n b x && t = the_term k b x)
+
+let is_turn (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (i : u32) (t : u32) : bool
+  ensures result = turn c k l n f b j i t
+with turn
+= let ob : usize = b.op in
+  let q = meaning c.class c.oname (ob + j) in
+  (q = 101 || q = 102) && is_owned c l n b t (the_loop k f b j) || is_ranges c k l n f b j t ||
+  row k.region (ob + i) = 1 && does_go_on c k n b j t
+
+let rec is_within (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool
+  ensures result = within c k l n f b i t
+  decreases i
+with within
+= let ob : usize = b.op in
+  let p = row c.parent (ob + i) in
+  p <> 0 && p <= i && (is_branch c k l n b (p - 1) i t || is_turn c k l n f b (p - 1) i t || is_within c k l n f b (p - 1) t)
+
+let rec is_open_at (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) (d : u32) : bool
+  decreases d
+with open_at
+= let tb : usize = b.term in
+  let x = nth_arg l (tb + t) 0 in
+  let y = nth_arg l (tb + t) 1 in
+  if the_top c l b t = 21 || is_within c k l n f b i t then true
+  else if d = 0 || is_of_two c l b t 18 x y = false then false
+  else is_open_at c k l n f b i x (d - 1) && is_open_at c k l n f b i y (d - 1)
