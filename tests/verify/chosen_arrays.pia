@@ -40,6 +40,14 @@ let lemma sizes (xs : [u8]) (n : usize) : unit
   ensures cut true xs n = n && cut false xs n = len xs
 = ()
 
+(* One whose ends name the variable of a `forall`. *)
+let spec first (xs : [u8]) : u8 requires len xs > 0 = xs.[0]
+
+let lemma from_each (xs : [u8]) (k : bool) : unit
+  ensures forall (i in 0 .. len xs).
+    first (if k then xs.[i .. len xs] else xs) = (if k then xs.[i] else xs.[0])
+= ()
+
 (* In a callee's contract, before the call and after it: `old r` is what the
    array held, and `r` what the callee left in it. *)
 let raise (r : inout [u8; 2]) (s : [u8; 2]) (k : bool) : unit

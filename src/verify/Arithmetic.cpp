@@ -681,8 +681,17 @@ Value Encoder::viewArray(Value root, Value off, Value len, bool reuse,
   // `xs.[0 .. n]`, as an array is passed where a slice is wanted, is
   // the same term in code and in a contract, and needs no fact, which a
   // quantifier could not hold.
-  if (isZeroBV(off) && stride == 1)
+  if (isZeroBV(off) && stride == 1) {
+    if (quantifierDepth_ == 0 && b_.getInsertionBlock() == solverBlock_) {
+      wholeViews_.push_back({root, len});
+      for (const BoundView &m : boundViews_)
+        if (m.stride == 1 && sameTerm(m.root, root))
+          assertTerm(eq(applyBoundView(m, off, len), root));
+    }
     return root;
+  }
+  if (quantifierDepth_ > 0)
+    return boundView(root, off, len, stride);
   // A spec function applied to a view, `sum_r (w.[k .. k + n]) n` in a
   // contract, and a call passed the same view share one array, as do a
   // call's own precondition and postcondition, so a kernel's ensures
@@ -722,7 +731,98 @@ Value Encoder::viewArray(Value root, Value off, Value len, bool reuse,
       assertTerm(
           implies(andOf(eq(m.off, off), eq(m.len, len)), eq(m.array, v)));
   viewArrays_.push_back({block, root, off, len, v, viewCall_, spec, stride});
+  for (const BoundView &m : boundViews_)
+    if (m.stride == stride && sameTerm(m.root, root))
+      assertTerm(eq(applyBoundView(m, off, len), v));
   return v;
+}
+
+Value Encoder::applyBoundView(const BoundView &v, Value off, Value len) {
+  return create<mlir::smt::ApplyFuncOp>(v.root.getType(), v.fun,
+                                        mlir::ValueRange{off, len});
+}
+
+// The slice [off, off + len) of `root` inside a quantifier, whose ends may
+// read its variables, so no constant can stand for it (#2229). It is a
+// function of its ends, the same one wherever a claim slices `root`, so
+// `forall b. p xs.[b .. b + 2]` follows from itself with `p` opaque. A slice
+// outside a quantifier is what the function gives at its ends, so an assumed
+// claim can be used at one. Its elements are read through it
+// (throughBoundView): said as a fact about every offset, they made a false
+// goal run for a minute. None for a buffer that depends on the quantifier.
+Value Encoder::boundView(Value root, Value off, Value len, unsigned stride) {
+  if (const BoundView *of = boundViewOf(root)) {
+    // A slice of a slice is one of the buffer that both are part of.
+    auto apply = root.getDefiningOp<mlir::smt::ApplyFuncOp>();
+    if (of->stride != 1)
+      off = bvBin("mul", off, bv(of->stride));
+    off = bvBin("add", apply.getArgs()[0], off);
+    stride *= of->stride;
+    root = of->root;
+  }
+  for (const BoundView &m : boundViews_)
+    if (m.stride == stride && sameTerm(m.root, root))
+      return applyBoundView(m, off, len);
+  if (root.getParentBlock() != solverBlock_ || readsBound(root))
+    return Value();
+  BoundView view{root, Value(), stride};
+  {
+    OpBuilder::InsertionGuard guard(b_);
+    b_.setInsertionPointToStart(solverBlock_);
+    view.fun = create<mlir::smt::DeclareFunOp>(
+        mlir::smt::SMTFuncType::get(ctx_, {bvType(), bvType()}, root.getType()),
+        b_.getStringAttr(cat("pia_", nextName_++)));
+    b_.setInsertionPointToEnd(solverBlock_);
+    for (const View &m : viewArrays_)
+      if (m.block == solverBlock_ && m.stride == stride &&
+          sameTerm(m.root, root))
+        assertTerm(eq(applyBoundView(view, m.off, m.len), m.array));
+    if (stride == 1)
+      for (auto &[whole, l] : wholeViews_)
+        if (sameTerm(whole, root))
+          assertTerm(eq(applyBoundView(view, bv(0), l), root));
+  }
+  boundViews_.push_back(view);
+  return applyBoundView(view, off, len);
+}
+
+// What `arr` is a slice of, when it is one that boundView made.
+const Encoder::BoundView *Encoder::boundViewOf(Value arr) {
+  if (boundViews_.empty())
+    return nullptr;
+  if (auto apply = arr.getDefiningOp<mlir::smt::ApplyFuncOp>())
+    for (const BoundView &m : boundViews_)
+      if (m.fun == apply.getFunc())
+        return &m;
+  return nullptr;
+}
+
+// Element `at` of a slice that boundView made is an element of its buffer.
+// Past the slice's length nothing is read where it matters: that a read is
+// in bounds is a goal of the function that makes it. One that an `if` chooses
+// is an element of the taken branch's buffer (chosenBuffer).
+void Encoder::throughBoundView(Value &arr, Value &at) {
+  if (boundViews_.empty())
+    return;
+  if (auto either = arr.getDefiningOp<mlir::smt::IteOp>()) {
+    Value c = either.getCond(), arrs[] = {either.getThenValue(), either.getElseValue()},
+          ats[] = {at, at};
+    for (int k : {0, 1})
+      throughBoundView(arrs[k], ats[k]);
+    if (arrs[0] == either.getThenValue() && arrs[1] == either.getElseValue())
+      return;
+    arr = arrs[0] == arrs[1] ? arrs[0] : ite(c, arrs[0], arrs[1]);
+    at = ats[0] == ats[1] ? at : ite(c, ats[0], ats[1]);
+    return;
+  }
+  const BoundView *view = boundViewOf(arr);
+  if (!view)
+    return;
+  auto apply = arr.getDefiningOp<mlir::smt::ApplyFuncOp>();
+  if (view->stride != 1)
+    at = bvBin("mul", at, bv(view->stride));
+  at = bvBin("add", apply.getArgs()[0], at);
+  arr = view->root;
 }
 
 // The root after a call wrote the slice [off, off + len) of it: fresh,
@@ -1052,8 +1152,11 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         lens = innerLengths_.lookup(root);
       if (!lens)
         return false;
+      Value lenAt = at;
+      throughBoundView(arr, at);
+      throughBoundView(lens, lenAt);
       arrays[ld.getResult()] = selectElement(sort, arr, at);
-      Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
+      Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, lenAt);
       lengths[ld.getResult()] = len;
       if (&arrays == &arrays_) {
         // A slice the element only shares is never written through, and
@@ -1074,6 +1177,7 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
       out.push_back(bv(0)); // a placeholder: buffers are not terms
       return true;
     }
+    throughBoundView(arr, at);
     // An element of a buffer of fixed arrays is an array, a value: its
     // contents are the buffer's at that index, and its length its type's.
     if (auto a = mlir::dyn_cast<ArrayType>(ld.getType())) {
@@ -1100,11 +1204,8 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     if (auto it = mlir::dyn_cast<IntType>(ld.getType());
         it && bodyLoadBlock_ && b_.getInsertionBlock() == bodyLoadBlock_ &&
         (!afterIteration_ || feedsCall(ld)))
-      if (Value r = elementRange(ld, x, it)) {
+      if (Value r = elementRange(ld, x, it))
         bodyLoadRanges_.push_back(r);
-        if (feedsIndex(ld))
-          ++indexLoads_;
-      }
     out.push_back(x);
     return true;
   }
