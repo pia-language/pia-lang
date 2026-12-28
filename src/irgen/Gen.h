@@ -1005,8 +1005,16 @@ private:
   std::pair<Value, Type> shapeConstant(Location l,
                                        llvm::ArrayRef<llvm::APInt> extents);
 
+  // With `facts`, what the type says is added there, for a quantifier's
+  // range, and no contract clause is made.
   bool refine(Value v, Type t, bool ensures, Value absent = {},
-              bool loop = false);
+              bool loop = false, llvm::SmallVectorImpl<Value> *facts = nullptr);
+
+  // `refined`, with the elements of fixed arrays counted too.
+  bool holdsRefined(Type t);
+  Value allOf(Location l, llvm::ArrayRef<Value> facts);
+  bool typeFacts(Value v, Type t, llvm::SmallVectorImpl<Value> &facts,
+                 Value absent = {});
 
   bool keepSealed(llvm::ArrayRef<BindingPtr> vars);
   bool keepSealed(Value v, Type t);
