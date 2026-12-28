@@ -805,7 +805,8 @@ void Encoder::throughBoundView(Value &arr, Value &at) {
   if (boundViews_.empty())
     return;
   if (auto either = arr.getDefiningOp<mlir::smt::IteOp>()) {
-    Value c = either.getCond(), arrs[] = {either.getThenValue(), either.getElseValue()},
+    Value c = either.getCond(),
+          arrs[] = {either.getThenValue(), either.getElseValue()},
           ats[] = {at, at};
     for (int k : {0, 1})
       throughBoundView(arrs[k], ats[k]);
