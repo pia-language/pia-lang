@@ -1,0 +1,88 @@
+(* Leader and followers: every task of the group does the same, and no one
+   hands out the work. One waits for the next connection, and when it has one,
+   another takes its place at the listener while it answers. *)
+module Patterns.Followers : Followers
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Sys.Net.Net { address, host }
+import Pia.Task.Crew.Crews { hand, run }
+import Pia.Task.Crew.Scope.Scopes as S { scope }
+import Pia.Task.Crew.Io.Ios { stream, listener, listen, address_of, accept, connect, read, write_all, stop, close }
+
+interface Followers @abi(c) = sig
+  (** Asks a group of `members` tasks `n` times, each time on a new connection, and gives how many answers were right. *)
+  let answers : (members : u8) -> (n : u16) -> u32
+end
+
+(* Sends back one more than the byte that came. *)
+let answer (k : borrowed inout mutable hand) (s : moved stream) : unit
+= let buf : mutable [u8; 1] = zeros in
+  (match read k s buf with
+   | Err _ -> ()
+   | Ok _ ->
+     buf.[0] <- buf.[0] +| 1;
+     match write_all k s buf with | Ok -> () | Err _ -> ());
+  close k s
+
+(* One of the group, until the listener is stopped. *)
+let serve (k : borrowed inout mutable hand) (l : borrowed listener) : unit
+= let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match accept k l with
+    | Ok s -> answer k s
+    | Err _ -> left <- 0
+  done
+
+let ask (k : borrowed inout mutable hand) (at : address) (x : u8) : bool
+= match connect k at 0 with
+  | Err _ -> false
+  | Ok s ->
+    let buf : mutable [u8; 1] = [x] in
+    let right =
+      (match write_all k s buf with
+       | Err _ -> false
+       | Ok ->
+         match read k s buf with
+         | Err _ -> false
+         | Ok n -> n = 1 && buf.[0] = x +| 1) in
+    close k s;
+    right
+
+let ask_all (k : borrowed inout mutable hand) (l : borrowed listener) (n : u16) : u32
+= let right : mutable u32 = 0 in
+  (match address_of l with
+   | Err _ -> ()
+   | Ok at -> for i in 0 .. n do (if ask k at (i % 200) then right <- right +| 1) done);
+  right
+
+let group (k : borrowed inout mutable hand) (l : borrowed listener) (members : u8) (n : u16) : u32
+= match S.make with
+  | Err _ -> 0
+  | Ok made ->
+    let s : mutable scope = made in
+    let started : mutable bool = true in
+    for i in 0 .. members do
+      match S.start k s (let [borrowed l] (k : borrowed inout mutable hand) : unit => serve k l) with
+      | Ok -> ()
+      | Err _ -> started <- false
+    done;
+    let right = if started then ask_all k l n else 0 in
+    stop k l;
+    S.close k s;
+    right
+
+let both (k : borrowed inout mutable hand) (members : u8) (n : u16) : u32
+= match listen k { host = V4 0x7F00'0001; port = 0 } 64 with
+  | Err _ -> 0
+  | Ok l ->
+    let right = group k l members n in
+    close k l;
+    right
+
+let answers (members : u8) (n : u16) : u32
+= match run 4 (let [members, n] (k : borrowed inout mutable hand) : u32 => both k members n) with
+  | Err _ -> 0
+  | Ok right -> right

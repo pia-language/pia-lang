@@ -1,0 +1,67 @@
+(* An explicit wake-up: one task hands numbers to another through a place for
+   one. Each waits for an event that the other sets, so they take turns. *)
+module Patterns.Handoff : Handoffs
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run, spawn, join }
+import Pia.Task.Crew.Lock.Locks { mutex, mutex_of, into_inner }
+import Pia.Task.Crew.Signal.Signals as S { event, make_event, set, clear, until }
+
+interface Handoffs @abi(c) = sig
+  (** The sum of the numbers from 1 to `n`, as the one that takes them adds them up. *)
+  let handed : (n : u8) -> u32
+end
+
+(* The place, and what its two sides wait for. *)
+let place = type { spot : mutex u32; room : event; full : event } @linear
+
+let put (k : borrowed inout mutable hand) (p : borrowed place) (x : u32) : unit
+= until k p.room;
+  clear p.room;
+  Pia.Task.Crew.Lock.lock k p.spot (let [x] (it : inout mutable u32) : unit => it <- x);
+  set k p.full
+
+let take (k : borrowed inout mutable hand) (p : borrowed place) : u32
+= until k p.full;
+  clear p.full;
+  let x = Pia.Task.Crew.Lock.lock k p.spot (let (it : inout mutable u32) : u32 => it) in
+  set k p.room;
+  x
+
+let gives (k : borrowed inout mutable hand) (p : borrowed place) (n : u8) : unit
+= for i in 0 .. n do put k p (i + 1) done
+
+let takes (k : borrowed inout mutable hand) (p : borrowed place) (n : u8) : u32
+= set k p.room;
+  match spawn k (let [borrowed p, n] (k : borrowed inout mutable hand) : unit => gives k p n) with
+  | Err _ -> 0
+  | Ok other ->
+    let sum : mutable u32 = 0 in
+    for i in 0 .. n do sum <- sum +| take k p done;
+    join k other;
+    sum
+
+let events () : result (event, event) Pia.Mem.Alloc.oom
+= match make_event with
+  | Err e -> Err e
+  | Ok a -> (match make_event with | Err e -> (S.close a; Err e) | Ok b -> Ok (a, b))
+
+let both (k : borrowed inout mutable hand) (n : u8) : u32
+= match events () with
+  | Err _ -> 0
+  | Ok (room, full) ->
+    match mutex_of 0u32 with
+    | Err _ -> (S.close room; S.close full; 0)
+    | Ok spot ->
+      let p = { spot = spot; room = room; full = full } in
+      let sum = takes k p n in
+      let { spot = s; room = r; full = f } = p in
+      let _ = into_inner s in
+      S.close r;
+      S.close f;
+      sum
+
+let handed (n : u8) : u32
+= match run 2 (let [n] (k : borrowed inout mutable hand) : u32 => both k n) with
+  | Err _ -> 0
+  | Ok sum -> sum

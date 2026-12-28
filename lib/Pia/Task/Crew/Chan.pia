@@ -40,6 +40,8 @@ interface Chans = sig
   let ends = let (t : type) => type { tx : sender t; rx : receiver t } @linear
   (** The other end is closed. *)
   let closed = type | Closed @sendable @shareable
+  (** No value is there now: one may still come, or none will, since every sender is closed. *)
+  let absent = type | Not_yet | Never @sendable @shareable
   (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
   let theory Cells
   (** What `make`, `send`, `recv` and `close` are made of. `held at` says that a channel is at `at`, which nothing outside this module proves. *)
@@ -89,6 +91,13 @@ interface Chans = sig
   let close : (t : type) -> (k : borrowed hand) -> (s : moved sender t) -> unit
   (** Closes the receiver, and drops what was sent and not received. *)
   let close : (t : type) -> (k : borrowed hand) -> (r : moved receiver t) -> unit
+  (** Closes the receiver, and gives `g` each value that was sent and not received, for values that cannot be dropped, such as a stream or a promise. *)
+  let close_with : (t : type) -> (k : borrowed hand) -> (r : moved receiver t) -> (g : (x : borrowed(program) moved t) -> unit) -> unit
+  (** Sends `x` if there is room for it now, and gives it back if not, or if the receiver is closed. Never waits. *)
+  let offer : (t : type where Sendable t) -> (k : borrowed hand) -> (s : borrowed sender t) -> (x : borrowed(program) moved t) -> borrowed(program) result unit t
+    ensures (match result with | Err y -> y = x | _ -> true)
+  (** The next value if there is one now. Never waits. *)
+  let poll : (t : type where Sendable t) -> (k : borrowed hand) -> (r : borrowed receiver t) -> borrowed(program) result t absent
 end
 
 let channel = let (t : type) => type { slots : Pia.Mem.Pool.lease t program; head : usize; count : usize; owed : usize; senders : usize; ends : usize; open : bool; reader : u64; writers : line } @linear @sealed
@@ -97,6 +106,7 @@ let sender = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @l
 let receiver = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable
 let ends = let (t : type) => type { tx : sender t; rx : receiver t } @linear
 let closed = type | Closed @sendable @shareable
+let absent = type | Not_yet | Never @sendable @shareable
 
 let theory Cells = sig
   let spec here : (at : u64) -> bool
@@ -296,3 +306,52 @@ let close (t : type) (k : borrowed hand) (r : moved receiver t) : unit
   assume held at;
   drain<t> k at;
   leave<t> (fetch at) at block
+
+(* As `drain`, with what was sent for `g`. No lock is held while it runs. *)
+let close_with (t : type) (k : borrowed hand) (r : moved receiver t) (g : (x : borrowed(program) moved t) -> unit) : unit
+= let { at; block } = r in
+  assume held at;
+  let more : mutable bool = true in
+  let left : mutable u64 = max u64 in
+  while left > 0 && more
+    decreases left
+  do
+    left <- left - 1;
+    let c : mutable channel t = fetch at in
+    c.open <- false;
+    let door = call c.writers in
+    more <- c.count > 0 || door <> 0;
+    if c.count > 0 then
+      (let x = pull c in
+       store at c;
+       g x)
+    else store at c;
+    let_in k door
+  done;
+  leave<t> (fetch at) at block
+
+let offer (t : type where Sendable t) (k : borrowed hand) (s : borrowed sender t) (x : borrowed(program) moved t) : borrowed(program) result unit t
+= assume held s.at;
+  let c : mutable channel t = fetch s.at in
+  if c.open = false || c.count + c.owed >= len c.slots.slot then (store s.at c; Err x)
+  else
+    (push c x;
+     let door = c.reader in
+     c.reader <- 0;
+     store s.at c;
+     let_in k door;
+     Ok ())
+
+let poll (t : type where Sendable t) (k : borrowed hand) (r : borrowed receiver t) : borrowed(program) result t absent
+= assume held r.at;
+  let c : mutable channel t = fetch r.at in
+  let none = c.count = 0 in
+  let over = none && c.senders = 0 in
+  if none then (store r.at c; if over then Err Never else Err Not_yet)
+  else
+    (let x = pull c in
+     let door = call c.writers in
+     (if door <> 0 then c.owed <- c.owed + 1);
+     store r.at c;
+     let_in k door;
+     Ok x)

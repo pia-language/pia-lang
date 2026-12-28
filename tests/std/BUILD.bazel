@@ -4045,16 +4045,52 @@ cc_test(
     ]
 ]
 
+# Those with tasks on several OS threads.
+[
+    pia_library(
+        name = "coro_pattern_" + name,
+        src = "Inputs/coro_patterns/" + name + ".pia",
+        target_compatible_with = PIA_TARGETS,
+        deps = [
+            "//lib/Pia/Mem:alloc",
+            "//lib/Pia/Sys:net",
+            "//lib/Pia/Task:crew",
+            "//lib/Pia/Task/Crew:chan",
+            "//lib/Pia/Task/Crew:io",
+            "//lib/Pia/Task/Crew:lock",
+            "//lib/Pia/Task/Crew:promise",
+            "//lib/Pia/Task/Crew:scope",
+            "//lib/Pia/Task/Crew:signal",
+        ],
+    )
+    for name in [
+        "first",
+        "followers",
+        "handoff",
+        "islands",
+        "limit",
+        "reply",
+        "stages",
+    ]
+]
+
 cc_test(
     name = "coro_patterns_test",
     srcs = [
         "coro_patterns_test.c",
         ":coro_pattern_ask",
         ":coro_pattern_epochs",
+        ":coro_pattern_first",
+        ":coro_pattern_followers",
+        ":coro_pattern_handoff",
+        ":coro_pattern_islands",
+        ":coro_pattern_limit",
         ":coro_pattern_mixed",
         ":coro_pattern_pipeline",
+        ":coro_pattern_reply",
         ":coro_pattern_rows",
         ":coro_pattern_scatter",
+        ":coro_pattern_stages",
         ":coro_pattern_tree",
     ],
     target_compatible_with = PIA_TARGETS,
