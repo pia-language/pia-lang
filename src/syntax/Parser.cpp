@@ -835,13 +835,23 @@ class Parser {
   // later `=` reads as the predicate `sorted xs` and the body `g xs`. Split at
   // the last `=` on the right spine of the final clause. A `decreases`
   // measure is an integer, so `decreases n = f (n - 1)` splits the same way.
+  // A quantifier and an `if` run as far right as they can, so the spine goes
+  // through a quantifier's body and an `else` (#2222). It ends at
+  // parentheses: the `=` in `ensures (a = b)` is the predicate's.
   NodePtr splitBodyFromContract(Node &contracts) {
     if (contracts.kids.empty()) return nullptr;
     Node &clause = *contracts.kids.back();
     NodePtr *slot = &clause.kids[0];
-    while ((*slot)->kind == N::Binary && (*slot)->text != "=" &&
-           operatorInfo((*slot)->text).level < 40)
-      slot = &(*slot)->kids[1];
+    auto inParens = [&](const Node &n) {
+      return parenEnd_ == pos_ && parenExpr_ == &n;
+    };
+    while (!inParens(**slot) &&
+           ((*slot)->kind == N::Quantifier || (*slot)->kind == N::If ||
+            ((*slot)->kind == N::Binary && (*slot)->text != "=" &&
+             operatorInfo((*slot)->text).level < 40)))
+      slot = &(*slot)->kids.back();
+    if (inParens(**slot))
+      return nullptr;
     if ((*slot)->kind != N::Binary || (*slot)->text != "=") return nullptr;
     NodePtr eq = std::move(*slot);
     *slot = std::move(eq->kids[0]);
@@ -2711,6 +2721,8 @@ class Parser {
           return t;
         }
         expect(K::RParen, "')'");
+        parenExpr_ = e.get();
+        parenEnd_ = pos_;
         return e;
       }
       case K::LBracket: {
@@ -3032,6 +3044,10 @@ class Parser {
   // The last function type that type() read in parentheses, as in
   // `mutable (u8 -> u8)`, so annot() keeps its modifiers off the parameter.
   const Node *parenArrow_ = nullptr;
+  // The last expression read in parentheses, and the position after its `)`,
+  // so splitBodyFromContract() does not look inside them.
+  const Node *parenExpr_ = nullptr;
+  size_t parenEnd_ = 0;
   bool contractMode_ = false;  // parsing a requires/ensures predicate
   bool clauseEnded_ = false;   // the predicate has ended at a body `=`
   bool generator_ = false;     // in the body of a function returning `gen t`

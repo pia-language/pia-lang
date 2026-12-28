@@ -141,7 +141,7 @@ Pia's syntax is OCaml's, so the differences are easy to miss:
 - **No shadowing.** `let x = x + 1 in` is an error; write `let x' = x + 1 in`. This includes builtins: a function cannot be called `add`, `len` or `old`.
 - **Types are values**: `let t = type { ... }`, not `type t = { ... }`, and a generic type is a function, `let box = let (t : type) => type { slot : [t] }`.
 - **Integers are bounded.** `int` exists only in specifications; code uses `u32`, `i64` or a range type.
-- **No lists, no GC.** Use slices and arrays, or a `vec` from an allocator. Recursion over a `let rec` type is proved but not compiled yet.
+- **No lists, no GC.** Use slices and arrays, or a `vec` from an allocator. Trees and lists are `let rec` variants whose links are boxes.
 - **`for i = 0 to n - 1` is `for i in 0 .. n`**, half open. Indexing is `xs.[i]`, not `xs.(i)`.
 - **No exceptions.** `raise` and `try ... with` become `result`, `?` and `handle`.
 - **Functors become generics constrained by concepts**; a concept is a `let meta C (t : type) : concept = sig ... end` with laws.

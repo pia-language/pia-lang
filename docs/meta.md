@@ -352,7 +352,7 @@ A fixed-array field is a JSON array of exactly n values: too few or too many is 
 
 On a variant, `derive_json` follows ADR 0045, section 2. Untagged, the default, each constructor must be told apart from every other by its JSON: a record payload is an object, a number or `bool` payload is that, and a constructor with no payload is `null`; two objects are apart when one requires a member the other cannot have, and two numbers when their ranges do not meet. Any other pair is an error that names the two and suggests a tag. The reader scans an object's members into slots for every object constructor's members, by position, in a function of its own, then picks the one constructor they fit and reads each value with that payload's field readers, so a member whose type differs between constructors is read only once the constructor is known. `@json(tag = "kind")` on the type writes `"kind": "<name>"` first and accepts it anywhere among the members; each payload must then be a record, or none. A constructor's name is its own, or `@json(name = "...")` on it. A record payload, in place or named, derives json too, and the variant's codec calls it (`tests/std/json_derive_variant.pia`, `tests/std/Inputs/json_variant_run.pia`).
 
-Other derives (`ord`, `hash`, `serialise`, `deserialise`) come later. A user can write their own `derive_x`.
+`@derive(hash)` and `@derive(arbitrary)` ([random values](#random-values)) come from the library, and `@derive(drop)` writes a type's [drop](tour.md#records). `serialise` and `deserialise` come later, and so does `ord` for records. A user can write their own `derive_x`.
 
 A derive reads the type it is given with these builtins, besides `fields`, `constructors` and `range_of` ([ADR 0045](adr/0045-json-derived-codecs-and-conforming-dom.md), step 3). `t` is a type item, or its name as a string:
 
@@ -954,8 +954,7 @@ The loop stops when a pass changes nothing. A call whose argument is a name that
 
 ## Not yet
 
-- operators for a type, and overloading
+- operators for a type
 - nested quotes
 - a metaprogram's errors are reported at the expansion site, not inside the metaprogram
-- concepts (`let meta Numeric (t : type) : concept`) and generic types
 - module-level prelude import control

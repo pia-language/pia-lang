@@ -1,6 +1,6 @@
 # Coroutines, tasks and race freedom
 
-Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)); section 1 amended 2026-12-06 ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), Accepted 2026-12-07): stackful coroutines and green threads on stacks proved big enough, beside the stackless ones. Built so far: `spread`, generators, functions that `wait` (the [tour](tour.md#functions-that-wait) shows them), and tasks that `spawn` and `join` others on one thread ([library](library.md#tasks-beside-each-other)). There, `spawn` takes the call to run, `spawn (g a)`, and gives a handle that keeps what the task borrows lent, so it needs no scope and no closure. Code blocks show designed syntax.
+Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)); section 1 amended 2026-12-06 ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), Accepted 2026-12-07): stackful coroutines and green threads on stacks proved big enough, beside the stackless ones. Built so far: `spread`, generators, functions that `wait` (the [tour](tour.md#functions-that-wait) shows them), tasks that `spawn` and `join` others on one thread ([library](library.md#tasks-beside-each-other)), green threads on one or several OS threads, I/O, locks, channels and the search over every order of a function's threads; [the plan](#implementation-plan) has the state of each step. On one thread, `spawn` takes the call to run, `spawn (g a)`, and gives a handle that keeps what the task borrows lent, so it needs no scope and no closure. Code blocks show designed syntax.
 
 [ADR 0014](adr/0014-concurrency-model.md) made Pia concurrent by default, with `spread` loops, collectives, task graphs and futures. It settled one question about safety: tiles are `moved` to workers, so they cannot race. This page designs the rest:
 
@@ -721,7 +721,7 @@ Two alternatives were considered and set aside. **Lockset analysis** (RacerD, Er
 
 ## Implementation plan
 
-The order follows what the flagship demo needs, then general programs:
+The order follows what the flagship demo needs, then general programs. Steps 1 to 7 are built, but for the parts their issues still name; steps 8 to 10 are not started:
 
 1. **Race checks in the type checker**: `Sendable` and `Shareable`, task boundaries, module-level state. `spread` over `moved` tiles needs only this.
 2. **Disjointness goals** for concurrent slices and footprints, through FPL then Z3, with counterexamples.

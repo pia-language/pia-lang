@@ -1,6 +1,6 @@
 # The standard library and its core
 
-Status: accepted design, 2026-11-21 ([ADR 0023](adr/0023-minimal-core-self-hosted-stdlib.md)). Nothing here is implemented yet. Code blocks show designed syntax.
+Status: accepted design, 2026-11-21 ([ADR 0023](adr/0023-minimal-core-self-hosted-stdlib.md)). This is the design as it was accepted, with notes on what has been built since. [The standard library today](library.md) lists every module that exists, and code blocks here show designed syntax.
 
 For how the C++23 standard library maps onto these layers, header by header, see [The C++23 standard library in Pia](cpp-std.md) ([ADR 0040](adr/0040-cpp23-standard-library-in-pia.md)).
 
@@ -416,7 +416,7 @@ let write_all : (f : file) -> (buf : [u8]) -> result unit errno  (* retries shor
 let close : (f : moved file) -> result unit errno
 ```
 
-`Err` carries a decoded `errno`, never a sentinel, and `match` must handle it. The errno values and open flags are `Pia.Sys.Posix`'s opaque constants, so the same module builds for macOS and Linux. Forgetting `close` is a type error, and closing twice is a use after a move. `errno` itself is `*__error()` on macOS and `*__errno_location()` on Linux, which `Pia.Sys.Posix` declares with `@deref` (ADR 0057), so it is one row rather than a C helper. Not built yet: hiding `raw` from importers, `fstat`, seeking and directories.
+`Err` carries a decoded `errno`, never a sentinel, and `match` must handle it. The errno values and open flags are `Pia.Sys.Posix`'s opaque constants, so the same module builds for macOS and Linux. Forgetting `close` is a type error, and closing twice is a use after a move. `errno` itself is `*__error()` on macOS and `*__errno_location()` on Linux, which `Pia.Sys.Posix` declares with `@deref` (ADR 0057), so it is one row rather than a C helper. Folders are made, listed, renamed and removed too. Not built yet: hiding `raw` from importers, `fstat` and seeking.
 
 The first set of declarations, enough for files, memory, time, threads and the demos:
 
@@ -514,7 +514,7 @@ With these, `@derive(ord)`, `@derive(hash)`, `@derive(serialise)` and `@derive(d
 
 ### 12. Later
 
-- **Function values and closures**: `map`, `fold` and comparator-based `sort` over function values. Until then, generics plus concept instances (`Ord t`) cover most needs, which is also what lets them monomorphise and vectorise.
+- **Function values and closures**: `map`, `fold` and comparator-based `sort` over function values. Function values are built ([tour](tour.md#function-values)), and generics with concept instances (`Ord t`) still cover most needs, which is also what lets them monomorphise and vectorise.
 
 ## Multiplication in the verifier
 

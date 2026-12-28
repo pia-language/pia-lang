@@ -61,6 +61,8 @@ It brings the REPL as a library with a C ABI and a Pia interface, with many isol
 
 Two pieces of the toolchain arrive with it, because these libraries sit on C and on models of protocols. Property-based tests ([ADR 0101](adr/0101-property-based-tests.md)) prove a property first and run it, on generated values of any type, only where the proof rests on something unproved, such as BoringSSL or a C host. And theories and their models are checked, not trusted ([ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md)): every model is shown to have values and every axiom to apply, a theory proved in Lean records which Mathlib functions it means, and code that implements a theory is proved, or for foreign code tested, to refine it.
 
+**Built so far**: [embedded sessions](embedding.md) with a C ABI and `Pia.Repl`, [property tests](meta.md#properties), the checks of theories and models, [tasks, green threads and sockets](library.md#streams) for the servers to run on, and [`coal`](coal.md), the build tool. **Not started**: the TLS binding, HTTP/2 and gRPC. [0.3.0](releases/0.3.0.md) carries the part that is built.
+
 The same REPL also comes to the browser: a tutorial app at `learn.pia-lang.dev` whose examples prove and run in the page, over a WebAssembly target ([ADR 0094](adr/0094-a-tutorial-site-that-proves-and-runs-in-the-browser.md), accepted; [design](tutorial-site.md)).
 
 ## Data
@@ -118,7 +120,7 @@ A growing catalogue of theories (numerics, geometry, network protocols, storage,
 
 Every issue carries labels:
 
-- **Release**: `release: 0.2.0` for the cut of the release being made, `release: next` for the next minor release or milestone, and `release: later` for work that is wanted but not scheduled.
+- **Release**: `release: 0.3.0` for the cut of the release being made, `release: next` for the next minor release or milestone, and `release: later` for work that is wanted but not scheduled.
 - **Theme**: `theme: memory and containers`, one per milestone (`theme: embedding and networking`, `theme: data`, `theme: c++ interop`, `theme: solver in pia`, `theme: pia in pia`), and `theme: 1.0 bar` for what the 1.0 bar needs. A theme says what the work is for, never when.
 - **Priority**: `P0` blocks the tag of the release it is labelled for (every compiler bug is `P0`), `P1` blocks its milestone's demo, `P2` should land in it, `P3` could slip without harm, and `P4` is nice to have.
 - **Area**: `area: verifier`, `irgen`, `frontend`, `codegen`, `library`, `repl`, `gpu` or `bench`, and `infra`, `performance`, `code health`, `documentation` or `demos`, where one fits.

@@ -471,6 +471,7 @@ private:
   Operation *assertTerm(Value t);
 
   Value inRange(Value t, IntType ty);
+  Value elementsInRange(Value array, uint64_t length, IntType type);
 
   std::string specSymbol(mlir::func::FuncOp f, size_t result);
 

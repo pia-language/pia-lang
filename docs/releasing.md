@@ -84,9 +84,14 @@ If macOS fails, nothing is tagged: fix it on `main` and run the release again.
 
 1. Close or move the release's issues (the `release: …` label) and check that
    no "macOS tests fail on main" issue is open.
-2. In one pull request: set `version` in `MODULE.bazel`, add
-   `docs/releases/<version>.md` and its line in `mkdocs.yml`, and land it
-   through the merge queue.
+2. In one pull request: set `version` in `MODULE.bazel`, finish
+   `docs/releases/<version>.md`, and land it through the merge queue. A minor
+   release's notes grow with each feature, since `tools/docs/check.py` asks
+   for every new name in them. Read them against what merged since the last
+   tag, take out the paragraph that says the release is not out and the
+   "(in progress)" in `mkdocs.yml`, and say in `docs/status.md` that it is
+   the latest. `docs/releases/<version>.md` is also the text of the release
+   on GitHub.
 3. Cut it from `main`:
 
     ```sh
@@ -95,6 +100,11 @@ If macOS fails, nothing is tagged: fix it on `main` and run the release again.
 
 4. Read the run's checks (`python3 tools/ci/checks.py main`). When
    `publish release` is green, the release is on GitHub as `v<version>`.
+5. After a minor release, in the next pull request, run
+   `python3 tools/docs/check.py --write-released <version>` on the tagged
+   commit. It records the names the release has in `tools/docs/released.txt`,
+   so that the check asks for later ones in the notes of the release after
+   it.
 
 ## Patch releases
 

@@ -102,7 +102,7 @@ The machine is a shared one, and rates move by a third between runs, so nothing 
 ADR 0099 adds, in steps:
 
 - **Heavier compiler inputs.** Metaprogram-heavy stress inputs, and inputs of thousands of statements once encoding each goal costs less than it does today.
-- **Micro and end-to-end benchmarks.** Library kernels (matrix-vector products, softmax, RMSNorm, `exp`, sort, inflate) as micro benchmark cases, and the small llama2.c model counted end to end on Linux. `Pia.Bench`, the micro benchmark harness written in Pia, comes in 0.2.0 (ADR 0117, step 4).
+- **Micro and end-to-end benchmarks.** Library kernels (matrix-vector products, softmax, RMSNorm, `exp`, sort, inflate) as micro benchmark cases, and the small llama2.c model counted end to end on Linux. `Pia.Bench`, the micro benchmark harness written in Pia, comes in a later release (ADR 0117, step 4).
 - **Correctness signals.** clang-tidy and the clang static analyzer on changed lines; the compiler's tests under AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer; fuzzing of everything piac reads from outside (source, module interfaces, proof certificates, the language server's messages); generated programs compiled by Pia and C and compared; and verifier mutation testing, which breaks proved code on purpose and expects a goal to fail.
 - **History and trends.** Every run on main is recorded, and a sustained change in a wall time opens an issue.
 - **Build times in every comparison.** Every table comparing Pia with another language shows how long each program takes to prove, compile and link, beside how fast it runs.
