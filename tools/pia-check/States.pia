@@ -79,7 +79,7 @@ let spec harmless (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool @
 
 let spec reads (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
-  q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q >= 110 && q <= 116 ||
+  q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 ||
   q = 8 && harmless c calls pure o
 
 let spec loops (c : core) (o : usize) : bool = means c.class c.oname o = 101 || means c.class c.oname o = 102
@@ -141,7 +141,7 @@ let does_read (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool
   ensures result = reads c calls pure o
 with reads
 = let q = meaning c.class c.oname o in
-  q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q >= 110 && q <= 116 ||
+  q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 ||
   q = 8 && is_harmless c calls pure o
 
 let does_loop (c : core) (o : usize) : bool

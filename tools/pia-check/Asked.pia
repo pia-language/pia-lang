@@ -21,6 +21,9 @@
      branches yield, by one that says its condition; or
    - a sum that stops at the most its type has gives v, and w is that sum, or
      the most where it is more; or
+   - v is a whole number, or whether one is less than another or the same, and w
+     is their sum, difference, product or comparison, or the whole number that a
+     value of the machine stands for; or
    - v is whether two elements of a generic's type are equal, and w is that they
      are, of terms that say them.
 
@@ -45,7 +48,7 @@ module Pia.Check.Asked : Asked
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
-import Pia.Check.Values.Values { chosen, reach, the_reach, give_held, of_state, contents, the_state, is_contents, the_value, base, notes, known, term_at, measurable, long_at, operand, has, top, breadth, number_size, spells, bare, worked, joined, holds_it, of_two, zero, ends_it, is_of_two, is_zero, does_end_it, made_by, base_of, is_known, the_term, is_measurable, the_long, the_operand, does_have, the_top, the_breadth, wide_as, the_width, near, same_number, is_same_number, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
+import Pia.Check.Values.Values { of_one, is_of_one, chosen, reach, the_reach, give_held, of_state, contents, the_state, is_contents, the_value, base, notes, known, term_at, measurable, long_at, operand, has, top, breadth, number_size, spells, bare, worked, joined, holds_it, of_two, zero, ends_it, is_of_two, is_zero, does_end_it, made_by, base_of, is_known, the_term, is_measurable, the_long, the_operand, does_have, the_top, the_breadth, wide_as, the_width, near, same_number, is_same_number, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
 
 interface Asked = sig
   (** Where the operations and the values of function g start. *)
@@ -99,6 +102,8 @@ interface Asked = sig
   (** The size of a sum that stops at the most its type has, where w is its term:
       the sum, or that most where the sum is more. *)
   let spec summed : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (h : base) -> (v : u32) -> (p : usize) -> (w : u32) -> (i : u8) -> (j : u8) -> u8
+  let spec on_whole : (c : core) -> (p : usize) -> bool
+  let spec alike : (q : u8) -> u8
   let spec capped : (c : core) -> (k : code) -> (p : usize) -> bool
   (** `left`, `right` and `of_both`, or the same for such a sum. *)
   let spec one_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> u32
@@ -128,6 +133,14 @@ interface Asked = sig
   let spec next_value : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (p : usize) -> u32
   let spec next_term : (c : core) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> u32
   let spec of_one_on : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : usize) -> (v : u32) -> (i : u8) -> u8
+  (** Term w is the whole number that term x of the machine stands for, below 0
+      where its sign says so. *)
+  let spec opened : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
+  (** Term w is what an operation on whole numbers, named by class q with the
+      attribute that class d names, gives of the terms x and y. *)
+  let spec counted : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (d : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+  (** Term w is the whole number that the attribute of operation p spells. *)
+  let spec whole : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> bool
   (** Name u is that of the equality of the elements of a generic function. *)
   let spec equates : (l : logic) -> (u : u32) -> bool
   (** Operation p says what two other values say, and an `if` its condition. *)
@@ -306,11 +319,16 @@ let spec given (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : pla
 let spec given_long (k : code) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : u8 @opaque
 = if comes s v && measurable n b (source k s v) && long_at k b (source k s v) = w then 65 else 0
 
+let spec whole (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool @opaque
+= means c.class k.detail p = 132 && (top c l b w = 124 || top c l b w = 136) &&
+  same_number l.names (start l.nend (get k.detail p) + 7) 34 (start l.nend (get l.top (b.term + w)) + 23) 32
+
 let spec plain (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u8 @opaque
 = let q = means c.class c.oname p in
   if q = 68 && means c.class k.detail p = 85 then (if top c l b w = 21 then 250 else 0)
   else if q = 68 && means c.class k.detail p = 86 then (if top c l b w = 56 then 250 else 0)
   else if (q = 67 || q = 68) && spells c k l b p w then number_size l (start l.nend (get k.detail p) + 6)
+  else if q = 118 && whole c k l b p w then 250
   else 0
 
 let spec of_both (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) (i : u8) (j : u8) : u8 @opaque
@@ -479,15 +497,39 @@ let spec summed (c : core) (k : code) (l : logic) (b : base) (h : base) (v : u32
 let spec capped (c : core) (k : code) (p : usize) : bool
 = means c.class c.oname p = 74 && means c.class k.detail p = 117
 
+let spec opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
+= let u = arg_of l (b.term + w) 0 in
+  let t = arg_of l (b.term + w) 1 in
+  let h = arg_of l (b.term + t) 0 in
+  let m = arg_of l (b.term + t) 1 in
+  of_two c l b w 126 u t && of_two c l b u 41 (arg_of l (b.term + u) 0) x && top c l b (arg_of l (b.term + u) 0) = 135 &&
+  chosen c l b t h m (arg_of l (b.term + t) 2) && top c l b (arg_of l (b.term + t) 2) = 136 &&
+  of_two c l b h 33 x (arg_of l (b.term + h) 1) && zero c l b (arg_of l (b.term + h) 1) &&
+  (breadth c l b x = 68 && top c l b m = 133 || breadth c l b x = 132 && top c l b m = 134)
+
+let spec counted (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
+= if q <> 120 then of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y
+  else if d = 87 then of_two c l b w 27 x y
+  else if d = 88 then of_one c l b w 19 (arg_of l (b.term + w) 0) && of_two c l b (arg_of l (b.term + w) 0) 27 x y
+  else d >= 89 && d <= 92 && of_two c l b w (if d = 89 then 128 else if d = 90 then 129 else if d = 91 then 130 else 131) x y
+
+let spec on_whole (c : core) (p : usize) : bool
+= means c.class c.oname p >= 120 && means c.class c.oname p <= 123
+
+(* A comparison of whole numbers has its terms where one of the machine's has. *)
+let spec alike (q : u8) : u8 = if q = 120 then 69 else q
+
 let spec one_of (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u32 @opaque
-= if means c.class c.oname p = 81 then arg_of l (b.term + w) 1 else if capped c k p then arg_of l (b.term + arg_of l (b.term + unfloored c l b w) 2) 0 else left l b (means c.class c.oname p) (means c.class k.detail p) w
+= if means c.class c.oname p = 81 then arg_of l (b.term + w) 1 else if capped c k p then arg_of l (b.term + arg_of l (b.term + unfloored c l b w) 2) 0 else left l b (alike (means c.class c.oname p)) (means c.class k.detail p) w
 
 let spec two_of (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u32 @opaque
-= if means c.class c.oname p = 81 then arg_of l (b.term + w) 2 else if capped c k p then arg_of l (b.term + arg_of l (b.term + unfloored c l b w) 2) 1 else right l b (means c.class c.oname p) (means c.class k.detail p) w
+= if means c.class c.oname p = 81 then arg_of l (b.term + w) 2 else if capped c k p then arg_of l (b.term + arg_of l (b.term + unfloored c l b w) 2) 1 else right l b (alike (means c.class c.oname p)) (means c.class k.detail p) w
 
 let spec of_them (c : core) (k : code) (l : logic) (b : base) (h : base) (v : u32) (p : usize) (w : u32) (i : u8) (j : u8) : u8 @opaque
 = if means c.class c.oname p = 81 then wider i j
   else if means c.class c.oname p = 8 then (if i <> 0 && j <> 0 && of_two c l b w 27 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) then 250 else 0)
+  else if on_whole c p then
+    (if i <> 0 && j <> 0 && counted c l b (means c.class c.oname p) (means c.class k.detail p) w (one_of c k l b p w) (two_of c k l b p w) then 250 else 0)
   else if capped c k p then summed c k l b h v p w i j else of_both c k l b p w i j
 
 let spec parted (c : core) (k : code) (l : logic) (n : notes) (h : base) (b : base) (p : usize) (w : u32) : bool @opaque
@@ -510,6 +552,7 @@ let spec binder (c : core) (p : usize) : bool
 let spec on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool @opaque
 = if binder c p then quantified c k l n (home c k l g) b p v w
   else if means c.class c.oname p = 104 then fetched c k l n g b s p w
+  else if means c.class c.oname p = 119 then has k p 1 && opened c l b w (arg_of l (b.term + arg_of l (b.term + w) 0) 1)
   else has k p 1 && (same_value c k l p || before c s p)
 
 let spec next_place (c : core) (k : code) (l : logic) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : place @opaque
@@ -519,10 +562,12 @@ let spec next_value (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p
 = operand k (if binder c p then closes n (home c k l g) p else p) (if means c.class c.oname p = 104 then 1 else 0)
 
 let spec next_term (c : core) (l : logic) (b : base) (p : usize) (w : u32) : u32 @opaque
-= if binder c p then arg_of l (b.term + arg_of l (b.term + w) 1) 1 else if means c.class c.oname p = 104 then arg_of l (b.term + w) 1 else w
+= if binder c p then arg_of l (b.term + arg_of l (b.term + w) 1) 1 else if means c.class c.oname p = 104 then arg_of l (b.term + w) 1
+  else if means c.class c.oname p = 119 then arg_of l (b.term + arg_of l (b.term + w) 0) 1 else w
 
 let spec of_one_on (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) (i : u8) : u8 @opaque
-= if i = 0 then 0 else if binder c p then 250 else if means c.class c.oname p = 104 then typed c k l g v else i
+= if i = 0 then 0 else if binder c p then 250 else if means c.class c.oname p = 104 then typed c k l g v
+  else if means c.class c.oname p = 119 then (if i <= 68 then 250 else 0) else i
 
 let spec equates (l : logic) (u : u32) : bool @opaque
 = let p = start l.nend u in
@@ -721,6 +766,14 @@ with given_long
     let x = the_source k s v in
     if is_measurable n b x && the_long k b x = w then 65 else 0)
 
+let is_whole (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool
+  ensures result = whole c k l b p w
+with whole
+= let tb : usize = b.term in
+  let q = the_top c l b w in
+  meaning c.class k.detail p = 132 && (q = 124 || q = 136) &&
+  is_same_number l.names (from_row l.nend (row k.detail p) + 7) 34 (from_row l.nend (row l.top (tb + w)) + 23) 32
+
 let is_plain (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u8
   ensures result = plain c k l b p w
 with plain
@@ -729,6 +782,7 @@ with plain
   if q = 68 && d = 85 then (if the_top c l b w = 21 then 250 else 0)
   else if q = 68 && d = 86 then (if the_top c l b w = 56 then 250 else 0)
   else if (q = 67 || q = 68) && does_spell c k l b p w then the_number_size l (from_row l.nend (row k.detail p) + 6)
+  else if q = 118 && is_whole c k l b p w then 250
   else 0
 
 let is_of_both (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) (i : u8) (j : u8) : u8
@@ -1030,13 +1084,40 @@ with summed
           the_size c l t <= r && is_most l.names (from_row l.nend t) (from_row l.nend (row l.top (tb + m)) + 30) &&
           does_hold_it 74 z i j r then z else 0
 
+let is_opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
+  ensures result = opened c l b w x
+with opened
+= let tb : usize = b.term in
+  let u = nth_arg l (tb + w) 0 in
+  let t = nth_arg l (tb + w) 1 in
+  let h = nth_arg l (tb + t) 0 in
+  let m = nth_arg l (tb + t) 1 in
+  let f = nth_arg l (tb + u) 0 in
+  let y = nth_arg l (tb + t) 2 in
+  let z = nth_arg l (tb + h) 1 in
+  let r = the_breadth c l b x in
+  is_of_two c l b w 126 u t && is_of_two c l b u 41 f x && the_top c l b f = 135 &&
+  is_chosen c l b t h m y && the_top c l b y = 136 && is_of_two c l b h 33 x z && is_zero c l b z &&
+  (r = 68 && the_top c l b m = 133 || r = 132 && the_top c l b m = 134)
+
+let is_counted (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool
+  ensures result = counted c l b q d w x y
+with counted
+= let tb : usize = b.term in
+  if q <> 120 then is_of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y
+  else if d = 87 then is_of_two c l b w 27 x y
+  else if d = 88 then (
+    let z = nth_arg l (tb + w) 0 in
+    is_of_one c l b w 19 z && is_of_two c l b z 27 x y)
+  else d >= 89 && d <= 92 && is_of_two c l b w (if d = 89 then 128 else if d = 90 then 129 else if d = 91 then 130 else 131) x y
+
 let the_one (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u32
   ensures result = one_of c k l b p w
 with one_of
 = let q = meaning c.class c.oname p in
   let t = meaning c.class k.detail p in
   let tb : usize = b.term in
-  if q = 81 then nth_arg l (tb + w) 1 else if q = 74 && t = 117 then nth_arg l (tb + nth_arg l (tb + the_unfloored c l b w) 2) 0 else the_left l b q t w
+  if q = 81 then nth_arg l (tb + w) 1 else if q = 74 && t = 117 then nth_arg l (tb + nth_arg l (tb + the_unfloored c l b w) 2) 0 else the_left l b (if q = 120 then 69 else q) t w
 
 let the_two (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u32
   ensures result = two_of c k l b p w
@@ -1044,7 +1125,7 @@ with two_of
 = let q = meaning c.class c.oname p in
   let t = meaning c.class k.detail p in
   let tb : usize = b.term in
-  if q = 81 then nth_arg l (tb + w) 2 else if q = 74 && t = 117 then nth_arg l (tb + nth_arg l (tb + the_unfloored c l b w) 2) 1 else the_right l b q t w
+  if q = 81 then nth_arg l (tb + w) 2 else if q = 74 && t = 117 then nth_arg l (tb + nth_arg l (tb + the_unfloored c l b w) 2) 1 else the_right l b (if q = 120 then 69 else q) t w
 
 let the_wider (i : u8) (j : u8) : u8
   ensures result = wider i j
@@ -1057,6 +1138,8 @@ with of_them
 = let tb : usize = b.term in
   if meaning c.class c.oname p = 81 then the_wider i j
   else if meaning c.class c.oname p = 8 then (if i <> 0 && j <> 0 && is_of_two c l b w 27 (nth_arg l (tb + w) 0) (nth_arg l (tb + w) 1) then 250 else 0)
+  else if meaning c.class c.oname p >= 120 && meaning c.class c.oname p <= 123 then
+    (if i <> 0 && j <> 0 && is_counted c l b (meaning c.class c.oname p) (meaning c.class k.detail p) w (the_one c k l b p w) (the_two c k l b p w) then 250 else 0)
   else if meaning c.class c.oname p = 74 && meaning c.class k.detail p = 117 then is_summed c k l b h v p w i j else is_of_both c k l b p w i j
 
 let the_arm (k : code) (h : base) (y : u32) : u32
@@ -1088,6 +1171,9 @@ with on_one
 = let q = meaning c.class c.oname p in
   if q = 9 || q = 10 then is_quantified c k l n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } b p v w
   else if q = 104 then is_fetched c k l n g b s p w
+  else if q = 119 then (
+    let tb : usize = b.term in
+    does_have k p 1 && is_opened c l b w (nth_arg l (tb + nth_arg l (tb + w) 0) 1))
   else does_have k p 1 && (is_same_value c k l p || is_before c s p)
 
 let the_next_place (c : core) (k : code) (l : logic) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : place
@@ -1109,13 +1195,15 @@ let the_next_term (c : core) (l : logic) (b : base) (p : usize) (w : u32) : u32
 with next_term
 = let q = meaning c.class c.oname p in
   let tb : usize = b.term in
-  if q = 9 || q = 10 then nth_arg l (tb + nth_arg l (tb + w) 1) 1 else if q = 104 then nth_arg l (tb + w) 1 else w
+  if q = 9 || q = 10 then nth_arg l (tb + nth_arg l (tb + w) 1) 1 else if q = 104 then nth_arg l (tb + w) 1
+  else if q = 119 then nth_arg l (tb + nth_arg l (tb + w) 0) 1 else w
 
 let of_that_one (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) (i : u8) : u8
   ensures result = of_one_on c k l g p v i
 with of_one_on
 = let q = meaning c.class c.oname p in
-  if i = 0 then 0 else if q = 9 || q = 10 then 250 else if q = 104 then the_typed c k l g v else i
+  if i = 0 then 0 else if q = 9 || q = 10 then 250 else if q = 104 then the_typed c k l g v
+  else if q = 119 then (if i <= 68 then 250 else 0) else i
 
 let is_equating (l : logic) (u : u32) : bool
   ensures result = equates l u

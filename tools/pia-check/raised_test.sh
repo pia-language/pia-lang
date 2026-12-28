@@ -171,14 +171,17 @@ code 8 13 4 92
 
 # The same of what a function's own claims say, and a callee's, where no term is
 # written down for the parts: `old`, an `if`, a sum that stops at the most its
-# type has and the equality of a generic's elements. No rule says what an array is after a write, or that what a
-# quantifier reads of one is a number of its type.
+# type has, the equality of a generic's elements and arithmetic on whole numbers.
+# No rule says what an array is after a write, or that what a quantifier reads of
+# one is a number of its type.
 core=$tmp/own.core
 "$piac" --verify --no-lint --core-file="$core" "$own" >/dev/null ||
   fail "piac, on own"
 expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 13 ] || fail "$(asks "$core") goals of claims ask what the code says, not 13"
-renamed "pia_contract.old 11" "scf.if 12" "scf.yield 12" "pia.add 11" \
-  "pia.load 7" "smt.ite 11" "pia_contract.assert 12" "pia.eq<t> 12"
-code 13 13 4 100
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of claims ask what the code says, not 14"
+renamed "pia_contract.old 12" "scf.if 13" "scf.yield 13" "pia.add 12" \
+  "pia.load 8" "smt.ite 11" "pia_contract.assert 13" "pia.eq<t> 13" \
+  "pia.exact.cmp 13" "pia.exact.convert 13" "pia.exact.add 13" "pia.exact.sub 13" \
+  "pia.exact.mul 13" "pia.exact.constant 13" "smt.int.sub 13" "const.bv2int 13"
+code 14 16 4 139
 echo PASS
