@@ -12,6 +12,9 @@
    - it is the length of a buffer whose length is marked; or
    - it is what an operation here gives, of values that are marked too, and its
      term is that operator over their terms; or
+   - it is how many bits of a marked value of 8, 16, 32 or 64 of them are 1, or
+     are 0 before the first 1, and its term is the sum or the ladder of tests
+     that piac writes for that (tests/lean/Counts.lean); or
    - it is an element that the code loads, and its term reads, at the term of
      the index, the array that the buffer has there; or
    - it is what an `if` gives, and its term picks between those of what the
@@ -110,6 +113,42 @@ interface Values = sig
   (** What an operation of class q goes by of its second operand, of term y and
       size j: how far a shift to the left is, and the size for the others. *)
   let spec reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (y : u32) -> (j : u8) -> u8
+  (** The first operand of the first operand of term w, and so on, d times. *)
+  let spec down : (l : logic) -> (b : base) -> (w : u32) -> (d : u8) -> u32
+  (** The n digits at p spell v. *)
+  let spec spelt : (t : [u8]) -> (p : near) -> (n : int{0..65}) -> (v : u64) -> bool
+  (** Term t is the literal v. *)
+  let spec exactly : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (v : u64) -> bool
+  (** Term w is v shifted down by k, and v with only the bits of m kept. *)
+  let spec slid : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (v : u32) -> (k : u8) -> bool
+  let spec cut : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (v : u32) -> (m : u64) -> bool
+  (** Term w is v and what `slid` makes of it. *)
+  let spec folds : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (v : u32) -> (k : u8) -> bool
+  (** The lowest n bits of m. *)
+  let spec low : (n : u8) -> (m : u64) -> u64
+  (** Term w is i where bit k of x is 1, and otherwise its last operand. *)
+  let spec rung : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (k : u8) -> (i : u8) -> bool
+  (** Term w is the first i, from i on, for which x has bit i of n, counted from
+      the top one when `high`, or n for none. *)
+  let spec ladder : (c : core) -> (l : logic) -> (b : base) -> (high : bool) -> (n : u8) -> (w : u32) -> (x : u32) -> (i : u8) -> bool
+  (** Term w has in every two bits how many of those of x are 1, in every four
+      how many of v's, which counts by two, says, and in every eight. *)
+  let spec twos : (c : core) -> (l : logic) -> (b : base) -> (n : u8) -> (w : u32) -> (x : u32) -> bool
+  let spec fours : (c : core) -> (l : logic) -> (b : base) -> (n : u8) -> (w : u32) -> (v : u32) -> bool
+  let spec eights : (c : core) -> (l : logic) -> (b : base) -> (n : u8) -> (w : u32) -> (v : u32) -> bool
+  (** Term w has the bytes of v added up in the lowest, by halves of 2 * k bits. *)
+  let spec folded : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (v : u32) -> (k : u8) -> bool
+  (** Term w is how many of the n bits of x are 1. *)
+  let spec summed : (c : core) -> (l : logic) -> (b : base) -> (n : u8) -> (w : u32) -> (x : u32) -> bool
+  (** The bits of the type named s, when it is all the numbers of 8, 16, 32 or
+      64 of them and none below 0, or 0. *)
+  let spec unsigned : (c : core) -> (l : logic) -> (s : usize) -> u8
+  (** What term w counts the bits of, for an operation of class q on n bits. *)
+  let spec tally_of : (l : logic) -> (b : base) -> (q : u8) -> (n : u8) -> (w : u32) -> u32
+  (** Term w is what an operation of class q gives of the n bits of x. *)
+  let spec tallied : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (n : u8) -> (w : u32) -> (x : u32) -> bool
+  (** Value v, which operation o gives alone, is marked for the bits it counts. *)
+  let spec tallies : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
   (** Value v, which operation o gives alone, is marked for what o says of its
       operands. *)
   let spec made_so : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
@@ -216,6 +255,12 @@ interface Values = sig
     ensures result = little c l b t
   let the_reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (y : u32) -> (j : u8) -> u8
     ensures result = reach c l b q y j
+  let is_unsigned : (c : core) -> (l : logic) -> (s : usize) -> u8
+    ensures result = unsigned c l s
+  let the_tally : (l : logic) -> (b : base) -> (q : u8) -> (n : u8) -> (w : u32) -> u32
+    ensures result = tally_of l b q n w
+  let is_tallied : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (n : u8) -> (w : u32) -> (x : u32) -> bool
+    ensures result = tallied c l b q n w x
   let is_zero : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> bool
     ensures result = zero c l b t
   let is_measurable : (n : notes) -> (b : base) -> (v : u32) -> bool
@@ -270,6 +315,89 @@ interface Values = sig
     requires f < len c.fname
     ensures result ==> steady c k l n f b
 end
+
+let rec spec down (l : logic) (b : base) (w : u32) (d : u8) : u32 @opaque
+  decreases d
+= if d = 0 then w else down l b (arg_of l (b.term + w) 0) (d - 1)
+
+let rec spec spelt (t : [u8]) (p : near) (n : int{0..65}) (v : u64) : bool @opaque
+  decreases n
+= n <> 0 && flag t (p + n - 1) = 48 + v % 10 && (if v < 10 then n = 1 else spelt t p (n - 1) (v / 10))
+
+let spec exactly (c : core) (l : logic) (b : base) (t : u32) (v : u64) : bool @opaque
+= let p : near = start l.nend (get l.top (b.term + t)) + 30 in
+  top c l b t = 29 && spelt l.names p (wide_as l.names p) v && flag l.names (p + wide_as l.names p) = 62
+
+let spec slid (c : core) (l : logic) (b : base) (w : u32) (v : u32) (k : u8) : bool @opaque
+= of_two c l b w 48 v (arg_of l (b.term + w) 1) && little c l b (arg_of l (b.term + w) 1) = k
+
+let spec cut (c : core) (l : logic) (b : base) (w : u32) (v : u32) (m : u64) : bool @opaque
+= of_two c l b w 46 v (arg_of l (b.term + w) 1) && exactly c l b (arg_of l (b.term + w) 1) m
+
+let spec folds (c : core) (l : logic) (b : base) (w : u32) (v : u32) (k : u8) : bool @opaque
+= of_two c l b w 42 v (arg_of l (b.term + w) 1) && slid c l b (arg_of l (b.term + w) 1) v k
+
+let spec low (n : u8) (m : u64) : u64
+= if n = 8 then m % 0x100 else if n = 16 then m % 0x1_0000 else if n = 32 then m % 0x1_0000_0000 else m
+
+let spec rung (c : core) (l : logic) (b : base) (w : u32) (x : u32) (k : u8) (i : u8) : bool @opaque
+= let t = arg_of l (b.term + w) 0 in
+  let y = arg_of l (b.term + w) 1 in
+  let f = arg_of l (b.term + t) 0 in
+  let one = arg_of l (b.term + t) 1 in
+  chosen c l b w t y (arg_of l (b.term + w) 2) && little c l b y = i && of_two c l b t 27 f one && little c l b one = 1 &&
+  of_two c l b f 46 (arg_of l (b.term + f) 0) one && slid c l b (arg_of l (b.term + f) 0) x k
+
+let rec spec ladder (c : core) (l : logic) (b : base) (high : bool) (n : u8) (w : u32) (x : u32) (i : u8) : bool @opaque
+  decreases (if i < n then n - i else 0)
+= if i >= n then little c l b w = n
+  else rung c l b w x (if high then n - 1 - i else i) i && ladder c l b high n (arg_of l (b.term + w) 2) x (i + 1)
+
+let spec twos (c : core) (l : logic) (b : base) (n : u8) (w : u32) (x : u32) : bool @opaque
+= let y = arg_of l (b.term + w) 1 in
+  let z = arg_of l (b.term + y) 0 in
+  of_two c l b w 42 x y && of_one c l b y 43 z && slid c l b (arg_of l (b.term + z) 0) x 1 &&
+  cut c l b z (arg_of l (b.term + z) 0) (low n 0x5555_5555_5555_5555)
+
+let spec fours (c : core) (l : logic) (b : base) (n : u8) (w : u32) (v : u32) : bool @opaque
+= let y = arg_of l (b.term + w) 0 in
+  let z = arg_of l (b.term + w) 1 in
+  of_two c l b w 42 y z && cut c l b y v (low n 0x3333_3333_3333_3333) && slid c l b (arg_of l (b.term + z) 0) v 2 &&
+  cut c l b z (arg_of l (b.term + z) 0) (low n 0x3333_3333_3333_3333)
+
+let spec eights (c : core) (l : logic) (b : base) (n : u8) (w : u32) (v : u32) : bool @opaque
+= folds c l b (arg_of l (b.term + w) 0) v 4 && cut c l b w (arg_of l (b.term + w) 0) (low n 0x0f0f_0f0f_0f0f_0f0f)
+
+let rec spec folded (c : core) (l : logic) (b : base) (w : u32) (v : u32) (k : u8) : bool @opaque
+  decreases k
+= if k < 8 then w = v
+  else folds c l b w (arg_of l (b.term + w) 0) k && folded c l b (arg_of l (b.term + w) 0) v (k / 2)
+
+let spec summed (c : core) (l : logic) (b : base) (n : u8) (w : u32) (x : u32) : bool @opaque
+= let u = arg_of l (b.term + w) 0 in
+  let z = down l b u (if n = 64 then 3 else if n = 32 then 2 else if n = 16 then 1 else 0) in
+  let y = down l b z 2 in
+  let v = down l b y 2 in
+  cut c l b w u 127 && folded c l b u z (n / 2) && eights c l b n z y && fours c l b n y v && twos c l b n v x
+
+let spec unsigned (c : core) (l : logic) (s : usize) : u8 @opaque
+= let p : near = start l.nend s + 9 in
+  if s < len c.class && c.class.[s] >= 96 && c.class.[s] <= 99 && flag l.names p = 48 && flag l.names (p + 1) = 44
+  then (if c.class.[s] = 96 then 8 else if c.class.[s] = 97 then 16 else if c.class.[s] = 98 then 32 else 64) else 0
+
+let spec tally_of (l : logic) (b : base) (q : u8) (n : u8) (w : u32) : u32 @opaque
+= down l b w (if q <> 140 then 4 else if n = 64 then 9 else if n = 32 then 8 else if n = 16 then 7 else 6)
+
+let spec tallied (c : core) (l : logic) (b : base) (q : u8) (n : u8) (w : u32) (x : u32) : bool @opaque
+= n >= 8 && breadth c l b w <> 0 &&
+  (if q = 140 then summed c l b n w x else (q = 138 || q = 139) && ladder c l b (q = 138) n w x 0)
+
+let spec tallies (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool @opaque
+= let x = operand k o 0 in
+  let m = unsigned c l (get k.types (b.value + x)) in
+  has k o 1 && known n b x && flag n.size (b.value + x) <= m +| 1 &&
+  tallied c l b (means c.class c.oname o) m (term_at k b v) (term_at k b x) &&
+  flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
 
 let spec known (n : notes) (b : base) (v : u32) : bool = flag n.size (b.value + v) <> 0
 
@@ -498,7 +626,8 @@ let spec made (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : bas
   (named c k l n b v || passed c k n b i v ||
    v < int lo + get k.gives o &&
    (if q = 81 then picked c k l n b i v (v - lo)
-    else get k.gives o = 1 && (if q = 83 then measured c k l n b o v else if q = 104 then fetched c k l n f b o v else made_so c k l n b o v)))
+    else get k.gives o = 1 && (if q = 83 then measured c k l n b o v else if q = 104 then fetched c k l n f b o v
+      else if q >= 138 && q <= 140 then tallies c k l n b o v else made_so c k l n b o v)))
 
 let spec counted (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) : bool @opaque
 = let w = long_at k b v in
@@ -774,6 +903,156 @@ with chosen
 = let at : usize = b.term + w in
   meaning c.class l.top at = 36 && is_takes l at 3 && nth_arg l at 0 = t && nth_arg l at 1 = x && nth_arg l at 2 = y
 
+let rec the_down (l : logic) (b : base) (w : u32) (d : u8) : u32
+  ensures result = down l b w d
+  decreases d
+with down
+= let tb : usize = b.term in
+  if d = 0 then w else the_down l b (nth_arg l (tb + w) 0) (d - 1)
+
+let rec is_spelt (t : [u8]) (p : near) (n : int{0..65}) (v : u64) : bool
+  ensures result = spelt t p n v
+  decreases n
+with spelt
+= if n = 0 then false
+  else (
+    let at : usize = p + (n - 1) in
+    let d : u64 = mark t at in
+    if d <> 48 + v % 10 then false else if v < 10 then n = 1 else is_spelt t p (n - 1) (v / 10))
+
+let is_exactly (c : core) (l : logic) (b : base) (t : u32) (v : u64) : bool
+  ensures result = exactly c l b t v
+with exactly
+= let tb : usize = b.term in
+  let p : near = from_row l.nend (row l.top (tb + t)) + 30 in
+  let n = the_width l.names p in
+  the_top c l b t = 29 && is_spelt l.names p n v && mark l.names (p + n) = 62
+
+let is_slid (c : core) (l : logic) (b : base) (w : u32) (v : u32) (k : u8) : bool
+  ensures result = slid c l b w v k
+with slid
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + w) 1 in
+  is_of_two c l b w 48 v y && the_little c l b y = k
+
+let is_cut (c : core) (l : logic) (b : base) (w : u32) (v : u32) (m : u64) : bool
+  ensures result = cut c l b w v m
+with cut
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + w) 1 in
+  is_of_two c l b w 46 v y && is_exactly c l b y m
+
+let does_fold (c : core) (l : logic) (b : base) (w : u32) (v : u32) (k : u8) : bool
+  ensures result = folds c l b w v k
+with folds
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + w) 1 in
+  is_of_two c l b w 42 v y && is_slid c l b y v k
+
+let the_low (n : u8) (m : u64) : u64
+  ensures result = low n m
+= if n = 8 then m % 0x100 else if n = 16 then m % 0x1_0000 else if n = 32 then m % 0x1_0000_0000 else m
+
+let is_rung (c : core) (l : logic) (b : base) (w : u32) (x : u32) (k : u8) (i : u8) : bool
+  ensures result = rung c l b w x k i
+with rung
+= let tb : usize = b.term in
+  let t = nth_arg l (tb + w) 0 in
+  let y = nth_arg l (tb + w) 1 in
+  let f = nth_arg l (tb + t) 0 in
+  let one = nth_arg l (tb + t) 1 in
+  let g = nth_arg l (tb + f) 0 in
+  is_chosen c l b w t y (nth_arg l (tb + w) 2) && the_little c l b y = i && is_of_two c l b t 27 f one && the_little c l b one = 1 &&
+  is_of_two c l b f 46 g one && is_slid c l b g x k
+
+let rec is_ladder (c : core) (l : logic) (b : base) (high : bool) (n : u8) (w : u32) (x : u32) (i : u8) : bool
+  ensures result = ladder c l b high n w x i
+  decreases (if i < n then n - i else 0)
+with ladder
+= if i >= n then the_little c l b w = n
+  else (
+    let tb : usize = b.term in
+    let k : u8 = if high then n - 1 - i else i in
+    is_rung c l b w x k i && is_ladder c l b high n (nth_arg l (tb + w) 2) x (i + 1))
+
+let has_twos (c : core) (l : logic) (b : base) (n : u8) (w : u32) (x : u32) : bool
+  ensures result = twos c l b n w x
+with twos
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + w) 1 in
+  let z = nth_arg l (tb + y) 0 in
+  let u = nth_arg l (tb + z) 0 in
+  is_of_two c l b w 42 x y && is_of_one c l b y 43 z && is_slid c l b u x 1 && is_cut c l b z u (the_low n 0x5555_5555_5555_5555)
+
+let has_fours (c : core) (l : logic) (b : base) (n : u8) (w : u32) (v : u32) : bool
+  ensures result = fours c l b n w v
+with fours
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + w) 0 in
+  let z = nth_arg l (tb + w) 1 in
+  let u = nth_arg l (tb + z) 0 in
+  let m = the_low n 0x3333_3333_3333_3333 in
+  is_of_two c l b w 42 y z && is_cut c l b y v m && is_slid c l b u v 2 && is_cut c l b z u m
+
+let has_eights (c : core) (l : logic) (b : base) (n : u8) (w : u32) (v : u32) : bool
+  ensures result = eights c l b n w v
+with eights
+= let tb : usize = b.term in
+  let u = nth_arg l (tb + w) 0 in
+  does_fold c l b u v 4 && is_cut c l b w u (the_low n 0x0f0f_0f0f_0f0f_0f0f)
+
+let rec is_folded (c : core) (l : logic) (b : base) (w : u32) (v : u32) (k : u8) : bool
+  ensures result = folded c l b w v k
+  decreases k
+with folded
+= if k < 8 then w = v
+  else (
+    let tb : usize = b.term in
+    let u = nth_arg l (tb + w) 0 in
+    does_fold c l b w u k && is_folded c l b u v (k / 2))
+
+let is_summed (c : core) (l : logic) (b : base) (n : u8) (w : u32) (x : u32) : bool
+  ensures result = summed c l b n w x
+with summed
+= let tb : usize = b.term in
+  let u = nth_arg l (tb + w) 0 in
+  let z = the_down l b u (if n = 64 then 3 else if n = 32 then 2 else if n = 16 then 1 else 0) in
+  let y = the_down l b z 2 in
+  let v = the_down l b y 2 in
+  is_cut c l b w u 127 && is_folded c l b u z (n / 2) && has_eights c l b n z y && has_fours c l b n y v && has_twos c l b n v x
+
+let is_unsigned (c : core) (l : logic) (s : usize) : u8
+  ensures result = unsigned c l s
+with unsigned
+= let p : int{0..0x1_0000_0008} = from_row l.nend s + 9 in
+  if s >= len c.class then 0
+  else (
+    let q = c.class.[s] in
+    if q < 96 || q > 99 || mark l.names p <> 48 || mark l.names (p + 1) <> 44 then 0
+    else if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else 64)
+
+let the_tally (l : logic) (b : base) (q : u8) (n : u8) (w : u32) : u32
+  ensures result = tally_of l b q n w
+with tally_of
+= the_down l b w (if q <> 140 then 4 else if n = 64 then 9 else if n = 32 then 8 else if n = 16 then 7 else 6)
+
+let is_tallied (c : core) (l : logic) (b : base) (q : u8) (n : u8) (w : u32) (x : u32) : bool
+  ensures result = tallied c l b q n w x
+with tallied
+= n >= 8 && the_breadth c l b w <> 0 &&
+  (if q = 140 then is_summed c l b n w x else (q = 138 || q = 139) && is_ladder c l b (q = 138) n w x 0)
+
+let does_tally (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool
+  ensures result = tallies c k l n b o v
+with tallies
+= let vb : usize = b.value in
+  let x = the_operand k o 0 in
+  let m = is_unsigned c l (row k.types (vb + x)) in
+  let i = mark n.size (vb + x) in
+  does_have k o 1 && is_known n b x && i <= m +| 1 &&
+  is_tallied c l b (meaning c.class c.oname o) m (the_term k b v) (the_term k b x) &&
+  mark n.size (vb + v) = the_size c l (row k.types (vb + v))
+
 let does_cover (n : notes) (b : base) (v : u32) (y : u32) : bool
   ensures result = covers n b v y
 with covers
@@ -905,6 +1184,7 @@ with made
   else if some <> 1 then false
   else if q = 83 then is_measured c k l n b o v
   else if q = 104 then is_fetched c k l n f b o v
+  else if q >= 138 && q <= 140 then does_tally c k l n b o v
   else is_made_so c k l n b o v
 
 let is_counted (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) : bool
@@ -1162,10 +1442,11 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
     let q : u8 = if i = 0 then 0 else meaning c.class c.oname o in
     (if some <> 1 || q <> 104 then ()
      else give_held c l b own held still (the_operand k o 0) (the_state k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } f b o) (nth_arg l (tb + the_term k b v) 0) least);
-    let s : u8 = if some <> 1 || i = 0 then 0 else if q = 83 then 65 else if q = 104 then the_size c l (row k.types at) else size_made c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } b o v in
+    let s : u8 = if some <> 1 || i = 0 then 0 else if q = 83 then 65 else if q = 104 || q >= 138 && q <= 140 then the_size c l (row k.types at) else size_made c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } b o v in
     put size at s;
     if s <> 0 && (if q = 83 then is_measured c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } b o v
                   else if q = 104 then is_fetched c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } f b o v
+                  else if q >= 138 && q <= 140 then does_tally c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } b o v
                   else is_made_so c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still } b o v) then ()
     else if take_name c l own (tb + the_term k b v) (the_value b v) least then put size at (the_size c l (row k.types at))
     else put size at 0)

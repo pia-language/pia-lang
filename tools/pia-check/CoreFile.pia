@@ -327,8 +327,8 @@ classes [
   [ 108; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 108; "pia.empty" ];
   [ 110; "pia.band" ]; [ 111; "pia.bor" ]; [ 112; "pia.bxor" ];
   [ 113; "pia.shl" ]; [ 114; "pia.shr" ];
-  [ 108; "pia.clz" ];
-  [ 108; "pia.ctz" ]; [ 108; "pia.popcount" ];
+  [ 138; "pia.clz" ];
+  [ 139; "pia.ctz" ]; [ 140; "pia.popcount" ];
   [ 118; "pia.exact.constant" ]; [ 119; "pia.exact.convert" ];
   [ 120; "pia.exact.cmp" ]; [ 121; "pia.exact.add" ];
   [ 122; "pia.exact.sub" ]; [ 123; "pia.exact.mul" ];

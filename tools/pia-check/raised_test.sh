@@ -15,6 +15,7 @@ quiet=$9
 bound=${10}
 own=${11}
 written=${12}
+tally=${13}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -198,4 +199,16 @@ expect 0 "$core" "1 more ask for something that no rule here says yet"
 renamed "smt.array.store 13" "pia.store 3" "smt.ite 15" "scf.if 11" "scf.for 14" \
   "scf.yield 14" "func.call 15"
 code 16 38 7 87
+
+# The same of how many bits of a number are 1, and how many are 0 before the
+# first 1, which are a ladder of tests and sums of parts in a goal. No rule says
+# how far a shift by such a number goes.
+core=$tmp/tally.core
+"$piac" --verify --no-lint --core-file="$core" "$tally" >/dev/null ||
+  fail "piac, on tally"
+expect 0 "$core" "2 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 9 ] || fail "$(asks "$core") goals of bits ask what the code says, not 9"
+renamed "pia.clz 7" "pia.ctz 7" "pia.popcount 5" "smt.ite 5" "smt.bv.ashr 1" \
+  "value=#smt.bv<6148914691236517205 7" "value=#smt.bv<3855 5" "value=#smt.bv<13 3" "!pia.int<0, 0"
+code 9 22 0 44
 echo PASS

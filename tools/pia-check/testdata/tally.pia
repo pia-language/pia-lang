@@ -1,0 +1,24 @@
+(* What a goal says of the bits that a number has: how many are 0 before the
+   first 1, from the top or from the bottom, and how many are 1. *)
+let above (x : u8) : int{0..8}
+  ensures result = clz x
+= clz x
+
+let below (x : u16) : int{0..16}
+  ensures result = ctz x
+= ctz x
+
+let ones (a : u8) (b : u16) (c : u32) (d : u64) : u16
+  ensures result = popcount a + popcount b + popcount c + popcount d
+= popcount a + popcount b + popcount c + popcount d
+
+let wide (x : u64) : int{0..64} = 64 - clz x
+
+let same (x : u32) (y : u32) : bool
+  ensures result = (popcount (x & y) = 1)
+= popcount (x & y) = 1
+
+\ No rule says how far a shift by such a number goes.
+let lowest (x : u8) : u8
+  requires x > 0
+= 1 << ctz x
