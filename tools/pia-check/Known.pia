@@ -1,0 +1,78 @@
+(* Pia.Check.Known: which numbers of the graph solver's kernels are known
+   before it starts (ADR 0122, amendment 2): a literal's, and one that is
+   given as it is. *)
+module Pia.Check.Known : Known
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { wide, is_wide, means, takes, arg_of, meaning, is_takes, nth_arg }
+import Pia.Check.World.World { size, world }
+import Pia.Check.Numbers.Numbers { pair, val, small, is_small }
+import Pia.Check.Bounds.Bounds { named }
+import Pia.Check.Operators.Operators { node }
+import Pia.Check.Lines.Lines { line, reading, num_at, sums_to, numbered, worked }
+import Pia.Check.Sayings.Sayings { valued, value_at }
+
+interface Known = sig
+  (** The numbers that are given as they are: k is the one that its node says. *)
+  let spec given_so : (who : [u32]) -> (nodes : [node]) -> (set : [pair]) -> (v : [int]) -> bool
+  let spec put_at : (set : [pair]) -> (a : u32) -> int
+  let learn_numbers : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (set : [pair]) -> (known : inout mutable [bool]) -> (num : inout mutable [pair]) -> (spec v : [int]) -> unit
+    requires (h ==> world class l tb nt && valued class l tb nt who v && given_so who nodes set v) && len nodes = len v && len who = len v && len known = len v && len num = len v && len v < 0xFFFF'FFFF
+    ensures len known = old (len known) && len num = old (len num) && (h ==> numbered known num v)
+end
+
+let spec put_at (set : [pair]) (a : u32) : int = if a < len set then val set.[a] else 0
+
+let spec given_so (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) : bool @opaque
+= len v = len who && len nodes = len who && forall (k in 0 .. len who). who.[k] = 0xFFFF_FFFF ==> v.[k] = put_at set nodes.[k].a
+
+let lemma given_at (h : bool) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (k : u32) : unit
+  requires (h ==> given_so who nodes set v) && k < len who && len nodes = len who && len v = len who
+  ensures h && who.[k] = 0xFFFF_FFFF ==> v.[k] = put_at set nodes.[k].a
+  with given_so
+= ()
+
+let lemma more_known (h : bool) (known : [bool]) (num : [pair]) (now : [bool]) (nums : [pair]) (v : [int]) (k : u32) : unit
+  requires (h ==> numbered known num v) && len known = len v && len num = len v && len now = len v && len nums = len v && k < len v
+  requires forall (i in 0 .. len v). i <> k ==> now.[i] = known.[i] && nums.[i] = num.[i]
+  requires h && now.[k] ==> v.[k] = val nums.[k]
+  ensures h ==> numbered now nums v
+  with numbered
+= ()
+
+let lemma none_known (known : [bool]) (num : [pair]) (v : [int]) : unit
+  requires forall (i in 0 .. len known). known.[i] = false
+  ensures numbered known num v
+  with numbered
+= ()
+
+let keep (spec h : bool) (known : inout mutable [bool]) (num : inout mutable [pair]) (k : u32) (n : pair) (spec v : [int]) : unit
+  requires (h ==> numbered known num v) && len known = len v && len num = len v && k < len v && (h && small n ==> v.[k] = val n)
+  ensures len known = old (len known) && len num = old (len num) && (h ==> numbered known num v)
+  with numbered
+= if is_small n then (
+    num.[k] <- n;
+    known.[k] <- true
+  ) else ()
+
+let learn_numbers (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (known : inout mutable [bool]) (num : inout mutable [pair]) (spec v : [int]) : unit
+= for i in 0 .. len known
+    invariant len known = old (len known)
+    invariant forall (j in 0 .. i). known.[j] = false
+  do known.[i] <- false done;
+  none_known known num v;
+  for k in 0 .. len who
+    invariant len known = old (len known) && len num = old (len num) && (h ==> numbered known num v)
+  do
+    let t = who.[k] in
+    if t = 0xFFFF_FFFF then (
+      let a = nodes.[k].a in
+      given_at h who nodes set v k;
+      if a < len set then keep h known num k set.[a] v else ()
+    )
+    else if t < nt && is_wide (meaning class l.sort (tb + t)) then (
+      let n = named h class l tb nt t in
+      value_at h class l tb nt who v k;
+      keep h known num k n v
+    ) else ()
+  done

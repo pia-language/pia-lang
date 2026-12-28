@@ -1,0 +1,45 @@
+(* Pia.Task.Spread (#988, ADR 0119, section 7b): what a `spread` calls. piac
+   makes a function of its body, which runs a part of the range, and a call of
+   `__pia_spread` of the loop (src/codegen/Spreads.h). `pia_binary` links this
+   module into every program, and libpia_spread.a has it for others.
+
+   In a task of a crew, the crew's workers help. Any other thread has a crew of
+   the process's own for that, one worker for each processor but the thread's
+   own, which the first spread starts and which ends with the process. *)
+module Pia.Task.Spread @trusted : Spreads
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Heap.Heaps
+import Pia.Sys.Thread.Threads as Os
+import Pia.Task.Crew.Crews { hand, run, of_a_crew, share_out, serve }
+
+interface Spreads @abi(c) = sig
+  (** Runs `body env lo hi` for parts of `0 .. n` that together are all of it, each once, on the threads there are. `body` is the address of a C function. *)
+  let __pia_spread : (body : u64) -> (env : u64) -> (n : u64) -> unit
+    costs stack <= 4096
+end
+
+(* Whether the crew was started, and how many processors there are. *)
+let begun : atomic u64 = atomic_new 0
+let processors : atomic u64 = atomic_new 0
+
+let start_crew (n : int{1..1023}) : unit
+= match Os.spawn (let [n] (x : u32) : u32 =>
+    (match run n (let (k : borrowed inout mutable hand) : u32 => (serve k; 0)) with
+     | Ok r -> r
+     | Err _ -> x)) 0 with
+  | Err _ -> ()
+  | Ok h -> Os.leave_running h
+
+let count () : int{1..1024}
+= let n = atomic_load relaxed processors in
+  if n >= 1 && n <= 1024 then n
+  else (let now = Os.cores in atomic_store relaxed processors now; now)
+
+let __pia_spread (body : u64) (env : u64) (n : u64) : unit
+= if of_a_crew then share_out body env n 1
+  else
+    (let hands = count in
+     (if hands > 1 && n > 1 && atomic_load relaxed begun = 0 && atomic_swap relaxed begun 1 = 0 then start_crew (hands - 1));
+     share_out body env n hands)

@@ -76,6 +76,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   sigs_ = sema::collectSignatures(program, types_, diags_);
   if (diags_.hasErrors())
     return nullptr;
+  hiding_ = sema::typesThatHideLoans(sigs_, types_);
   collectLinear(program);
   collectSealed(program);
   collectCrossing(program);
@@ -169,12 +170,22 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
         generics.push_back(&sigs_.at(it->second));
   nameStandIns(generics);
   // Each generic body is checked once, at its definition, against what
-  // its constraints promise (ADR 0034, "Definition check").
+  // its constraints promise (ADR 0034, "Definition check"). The file's own
+  // generics are checked with every imported one already checked, whose
+  // proofs then discharge the calls they make at stand-ins; so piac lets
+  // imports wait for an instance only in a file with no generics of its
+  // own (#1803).
+  bool ownGenerics = llvm::any_of(generics, [&](const sema::FuncSig *g) {
+    return fromModule(*g->item).empty();
+  });
+  bool importsOnUse =
+      options_.checkImportsOnUse ||
+      (options_.checkImportsOnUseWithoutGenerics && !ownGenerics);
   for (const syntax::NodePtr &item : program.kids)
     if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
       if (sigs_.at(it->second).isGeneric() && !isTheoryFact(*item) &&
           mayBeSelected(sigs_.at(it->second))) {
-        if (options_.checkImportsOnUse && !fromModule(*item).empty())
+        if (importsOnUse && !fromModule(*item).empty())
           uncheckedImports_[sigs_.at(it->second).name].push_back(it->second);
         else
           checkDefinition(it->second);
@@ -218,11 +229,53 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
       genFunction(key);
     }
   }
+  // An instance made outside that queue, as a higher-order function's
+  // specialisation is, still needs its imported generic checked, so that
+  // the generic's proof discharges it (#1803).
+  for (bool more = true; more && !diags_.hasErrors();) {
+    more = false;
+    std::vector<std::string> reached;
+    module_.walk([&](mlir::func::FuncOp fn) {
+      if (auto of = fn->getAttrOfType<mlir::StringAttr>("pia.instance_of"))
+        if (uncheckedImports_.contains(of.getValue().str()))
+          reached.push_back(of.getValue().str());
+    });
+    for (const std::string &name : reached) {
+      auto generic = uncheckedImports_.find(name);
+      if (generic == uncheckedImports_.end())
+        continue;
+      std::vector<std::string> symbols = std::move(generic->second);
+      uncheckedImports_.erase(generic);
+      for (const std::string &symbol : symbols)
+        checkDefinition(symbol);
+      more = true;
+    }
+    while (!diags_.hasErrors() && !pendingInstances_.empty()) {
+      std::string key = pendingInstances_.front();
+      pendingInstances_.pop_front();
+      if (llvm::StringRef(key).starts_with(kDefinition))
+        checkDefinition(key.substr(std::strlen(kDefinition)));
+      else
+        genFunction(key);
+    }
+  }
+  if (diags_.hasErrors())
+    return nullptr;
+  // A state of cells that nothing uses is checked too.
+  if (options_.moduleState)
+    for (const auto &[name, c] : options_.moduleState->cells)
+      if (c.module.empty())
+        cellsStart(c);
   if (diags_.hasErrors())
     return nullptr;
   checkOneTask(program);
   checkBlocking(program);
+  checkLocked(program);
+  checkAcquires(program);
   checkShared(program);
+  for (auto f : module_.getOps<mlir::func::FuncOp>())
+    if (!f->hasAttr("pia.generic_proof"))
+      checkMigrates(program, f);
   checkGenerators(program);
   resolveCosts();
   resolveStacks();
@@ -721,7 +774,34 @@ Gen::carried(std::initializer_list<const Node *> nodes) {
   return out;
 }
 
+// The variables that call `n` passes at `positions`: `f g.small` rebinds `g`.
+static void argumentsAt(const Node &n, const std::vector<size_t> &positions,
+                        std::set<std::string> &out) {
+  for (size_t i : positions) {
+    if (i + 1 >= n.kids.size())
+      continue;
+    const Node *a = n.kids[i + 1].get();
+    while (a->kind == NodeKind::Field && !a->kids.empty())
+      a = a->kids[0].get();
+    if (a->kind == NodeKind::Name)
+      out.insert(a->text);
+  }
+}
+
 void Gen::resolve(const Pending &pending, std::set<std::string> &out) {
+  for (const auto &[name, calls] : pending.calls)
+    if (BindingPtr f = lookup(name))
+      for (const Node *n : calls) {
+        const sema::FuncSig *apply = applyFor(f->type, n->kids.size() - 1);
+        if (!apply)
+          continue;
+        std::vector<size_t> through;
+        // Its first parameter is the closure.
+        for (size_t i : threaded(*apply))
+          if (i)
+            through.push_back(i - 1);
+        argumentsAt(*n, through, out);
+      }
   for (const std::string &name : pending.refMaps)
     if (BindingPtr b = lookup(name); b && b->refMap)
       out.insert(b->refMap->text);
@@ -731,6 +811,27 @@ void Gen::resolve(const Pending &pending, std::set<std::string> &out) {
       for (auto &[field, target] : b->refs)
         out.insert(target->name);
     }
+}
+
+// The parameters of `lam` that it says it writes. `carried` drops buffers.
+static std::vector<size_t> threadedByLambda(const Node &lam) {
+  std::vector<size_t> out;
+  size_t at = 0;
+  for (const syntax::NodePtr &p : lam.kids) {
+    if (p->kind != NodeKind::LParam)
+      continue;
+    const Node *annot = p->kids.size() > 1 ? p->kids[1].get() : nullptr;
+    if (annot && annot->kind == NodeKind::Annot && !annot->kids.empty()) {
+      // A type parameter is deduced, so a call passes nothing for it.
+      if (annot->kids.size() > 1 && annot->kids[1]->kind == NodeKind::TypeKind)
+        continue;
+      const std::string &mods = annot->kids[0]->text;
+      if (sema::hasModifier(mods, "inout") || sema::hasModifier(mods, "out"))
+        out.push_back(at);
+    }
+    ++at;
+  }
+  return out;
 }
 
 // The locals that `root` assigns (`collectAssigned`); the containers
@@ -747,6 +848,9 @@ void Gen::collectWrites(const Node &root, std::set<std::string> &out,
   std::map<std::string, std::string> inner;
   // Each callee's threaded positions, found once per walk.
   std::map<std::string, std::vector<size_t>> byCallee;
+  // A lambda bound inside `root` is no function yet: its own parameters say
+  // what a call of it threads (#2125).
+  std::map<std::string, std::vector<size_t>> lambdas;
   // Its own stack: an operand can be a chain of thousands of operators.
   std::vector<const Node *> todo{&root};
   while (!todo.empty()) {
@@ -756,6 +860,9 @@ void Gen::collectWrites(const Node &root, std::set<std::string> &out,
       todo.push_back(k.get());
     if (n.kind == NodeKind::Apply && !n.kids.empty()) {
       collectCall(n, byCallee, out, pending);
+      if (n.kids[0]->kind == NodeKind::Name)
+        if (auto it = lambdas.find(n.kids[0]->text); it != lambdas.end())
+          argumentsAt(n, it->second, out);
       continue;
     }
     if (n.kind == NodeKind::LetIn && n.kids.size() > 3) {
@@ -764,6 +871,8 @@ void Gen::collectWrites(const Node &root, std::set<std::string> &out,
           r != refLets_.end() && r->second.mode == "inout")
         out.insert(r->second.source->name);
       const Node &v = *n.kids[3];
+      if (v.kind == NodeKind::Lambda)
+        lambdas[n.text] = threadedByLambda(v);
       if (v.kind == NodeKind::Index && !v.kids.empty() &&
           v.kids[0]->kind == NodeKind::Name)
         inner[n.text] = v.kids[0]->text;
@@ -853,16 +962,9 @@ void Gen::collectCall(const Node &n,
     auto it = byCallee.find(callee);
     if (it == byCallee.end())
       it = byCallee.emplace(callee, threadedArgs(callee)).first;
-    for (size_t i : it->second) {
-      if (i + 1 >= n.kids.size())
-        continue;
-      // `f g.small` rebinds `g`.
-      const Node *a = n.kids[i + 1].get();
-      while (a->kind == NodeKind::Field && !a->kids.empty())
-        a = a->kids[0].get();
-      if (a->kind == NodeKind::Name)
-        out.insert(a->text);
-    }
+    argumentsAt(n, it->second, out);
+    // A closure in scope: its type says which `apply` it is.
+    pending.calls[fn->text].push_back(&n);
   }
   // A closure that writes a capture is threaded through each use, and so
   // is what it writes (ADR 0044, section 6).
@@ -1572,6 +1674,11 @@ bool Gen::isStructuralEq(const sema::FuncSig &sig) const {
 // function of the module keeps it, and only they write it, so the
 // wrapper assumes it.
 bool Gen::bindStates(const Node &item) {
+  // A wrapper that holds the locks of `@locked` states takes them in the order
+  // the module defines them, and binds each once it has its lock.
+  for (const std::string &name : sema::statesLocked(item))
+    if (!bindState(item, *options_.moduleState->states.at(name), false))
+      return false;
   llvm::StringRef flags(item.flags);
   size_t at = flags.find("state_entry:");
   if (at == llvm::StringRef::npos)
@@ -1621,8 +1728,21 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
     init.push_back(b_.getI64IntegerAttr(v));
   std::string symbol =
       cat("__pia_state_", (prefix.empty() ? "" : cat(prefix, "$")), decl.name);
+  if (decl.locked)
+    if (auto why = whyStays(mlir::cast<ArrayType>(t).getElementType(),
+                            &Crossing::sendable)) {
+      fail(*decl.type,
+           cat("'", decl.name,
+               "' is @locked, so its value goes from one thread to another: ",
+               *why));
+      return false;
+    }
+  if (decl.locked)
+    create<StateLockOp>(loc(item), b_.getStringAttr(symbol), mlir::UnitAttr());
   auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
                             b_.getArrayAttr(init));
+  if (decl.locked)
+    op->setAttr("pia.locked", b_.getUnitAttr());
   if (decl.perThread)
     op->setAttr("pia.per_thread", b_.getStringAttr(decl.name));
   BindingPtr b = bind(decl.name, op.getResult(), t, true);
@@ -1758,6 +1878,14 @@ bool Gen::perThread(const std::string &key) const {
     return d->second->perThread;
   const sema::StaticFamily *family = staticFamily(key.substr(0, key.find('<')));
   return family && family->perThread;
+}
+
+bool Gen::lockedState(const std::string &key) const {
+  const sema::ModuleState *ms = options_.moduleState;
+  if (!ms)
+    return false;
+  auto d = ms->states.find(key);
+  return d != ms->states.end() && d->second->locked;
 }
 
 bool Gen::hasStaticRef(const Node &n) {
@@ -2136,6 +2264,11 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
         for (mlir::StringAttr field : self.getFieldNames())
           if (staticFamily(field.str()))
             options_.collect->captured[sig.name].insert(field.str());
+    // A wrapper that holds their locks binds them, so its callers do not
+    // reach them.
+    for (const std::string &s : sema::statesLocked(orig))
+      if (staticFamily(s))
+        options_.collect->captured[sig.name].insert(s);
   }
   if (!fp && !hasStaticRef(orig))
     return true;
@@ -2332,6 +2465,27 @@ bool Gen::shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
   return true;
 }
 
+// Named by the module that owns the static, `module` or, when that is empty,
+// this one, so every object that uses an instance names one global (ADR 0120,
+// section 2).
+std::string Gen::staticSymbol(const std::string &module,
+                              const std::string &key) {
+  std::string prefix = module.empty() ? moduleName_ : module;
+  std::replace(prefix.begin(), prefix.end(), '.', '$');
+  // An imported static's key carries its module's name already.
+  std::string own = key;
+  if (!module.empty() && llvm::StringRef(own).starts_with(cat(module, ".")))
+    own = own.substr(module.size() + 1);
+  std::string symbol =
+      cat("__pia_static_", (prefix.empty() ? "" : cat(prefix, "$")));
+  for (char c : own)
+    symbol += std::isalnum(static_cast<unsigned char>(c)) || c == '.' ||
+                      c == '_' || c == '$'
+                  ? c
+                  : '_';
+  return symbol;
+}
+
 // Binds each instance to its global, whose value between calls into the
 // module meets the family's invariant (the initial value was proved to,
 // and every function that takes the buffer keeps it).
@@ -2346,10 +2500,6 @@ bool Gen::bindInstances(const Node &item,
         return false;
       continue;
     }
-    // Named by the module that owns the static, so every object that
-    // uses an instance names one global (ADR 0120, section 2).
-    std::string prefix = f && !f->module.empty() ? f->module : moduleName_;
-    std::replace(prefix.begin(), prefix.end(), '.', '$');
     Type t = f ? instanceType(*f, inst) : Type();
     if (!t)
       return false;
@@ -2361,18 +2511,7 @@ bool Gen::bindInstances(const Node &item,
     llvm::SmallVector<mlir::Attribute> init;
     for (int64_t v : scalars)
       init.push_back(b_.getI64IntegerAttr(v));
-    // An imported family's key carries its module's name already.
-    std::string own = key;
-    if (f && !f->module.empty() &&
-        llvm::StringRef(own).starts_with(cat(f->module, ".")))
-      own = own.substr(f->module.size() + 1);
-    std::string symbol =
-        cat("__pia_static_", (prefix.empty() ? "" : cat(prefix, "$")));
-    for (char c : own)
-      symbol += std::isalnum(static_cast<unsigned char>(c)) || c == '.' ||
-                        c == '_' || c == '$'
-                    ? c
-                    : '_';
+    std::string symbol = staticSymbol(f ? f->module : "", key);
     auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
                               b_.getArrayAttr(init));
     if (f->perThread)

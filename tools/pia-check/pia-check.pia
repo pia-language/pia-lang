@@ -4,9 +4,11 @@
    and no goal assumes what comes later, 1 when a goal is missing, not proved
    or assumes that, and 2 when the file cannot be read or is no core file. A
    fact that no rule answers for is tried with Pia.Check.Solver, from the facts
-   before it. With --require-facts the status is 1 too when a goal assumes a
+   before it. It says too how many goals ask what Pia.Check.Raised has the code
+   meet. With --require-facts the status is 1 too when a goal assumes a
    fact that is still left, and each function with one is named. With --solve it
-   says how many goals Pia.Check.Solver proves again. *)
+   says how many goals Pia.Check.Solver proves again, and how many the graph
+   solver does, Pia.Check.Graph. *)
 import Pia.Mem.Alloc.Allocators
 import Pia.Sys.Pages.Pages as G
 import Pia.Sys.Fs.Fs as F
@@ -29,6 +31,19 @@ import Pia.Check.Numbers.Numbers { pair }
 import Pia.Check.Solver.Solver as Z
 import Pia.Check.Grown.Grown { growth }
 import Pia.Check.Instances.Instances as I
+import Pia.Check.Rounds.Rounds
+import Pia.Check.Kernels.Kernels
+import Pia.Check.Claims.Claims
+import Pia.Check.Equality.Equality
+import Pia.Check.Order.Order as O
+import Pia.Check.Sums.Sums as H
+import Pia.Check.Operators.Operators
+import Pia.Check.Sayings.Sayings
+import Pia.Check.Reasons.Reasons
+import Pia.Check.Laying.Laying { laying }
+import Pia.Check.Graph.Graph as Y
+import Pia.Check.Values.Values
+import Pia.Check.Raised.Raised as J
 
 (** What is asked of a file besides the check: nothing, that a rule answers
     for each fact, or that the goals are tried with the solver here. *)
@@ -68,8 +83,11 @@ says "say_rounds" " more are a loop's invariant, what its variable is after it, 
 says "say_after" " more follow from the facts before them, as the solver here proves"
 says "say_assumed" " more are what an assume in the program says, which nothing proves"
 says "say_trusted" " more are taken on the compiler's word"
+says "say_met" " goals ask what the rules here say of the code"
+says "say_unmet" " more ask for something that no rule here says yet"
 says "say_solved" " goals proved here again without Z3"
 says "say_open" " goals that this does not reach"
+says "say_graphed" " of those proved by the graph solver, which goes first"
 says "say_own" " functions by their own goals"
 says "say_instance" " by the proof of the generic they come from"
 says "say_lean" " by Lean"
@@ -281,12 +299,34 @@ let turn_to (r : region) (class : [u8]) (l : R.logic) (f : usize) (w : inout mut
 = let n = rows_in l.tend f in
   I.begin_with class l (if f = 0 || f > len l.tend then 0 else l.tend.[f - 1]) (if n > 0xffff_ffff then 0 else n) w
 
-(* Tries each goal of c that piac proved with Pia.Check.Solver, and says how
-   many it proves and how many it does not. *)
-let solve (r : region) (class : [u8]) (o : F.file) (c : R.core) (l : R.logic) (w : inout mutable growth r)
+(* The same with the graph solver, whose room y and z is. *)
+let graphs (r : region) (q : region) (p : region) (class : [u8]) (l : R.logic) (f : usize) (x : u32) (ask : u32) (no : bool) (w : inout mutable growth r) (y : inout mutable laying q) (z : inout mutable Y.room p) : bool
+= let tb : u32 = if f = 0 || f > len l.tend then 0 else l.tend.[f - 1] in
+  let xb : u32 = if f = 0 || f > len l.xend then 0 else l.xend.[f - 1] in
+  let n = rows_in l.tend f in
+  let none : [u32; 1] = zeros in
+  (* How many times a goal may be split in two. *)
+  let cases : u32 = 256 in
+  if n > 0xffff_ffff || n > len y.loc then false
+  else if Y.refute class l tb xb n x ask no none.[0 .. 0] cases y z then true
+  else if I.add_all class l xb x ask no w = false then false
+  else (
+    let m : mutable R.logic = l in
+    m.top <- w.top;
+    m.sort <- w.sort;
+    m.aend <- w.aend;
+    m.arg <- w.arg;
+    let k : usize = w.rows in
+    k <= len w.via && k <= len y.loc && Y.refute class m 0 xb k x ask no w.via.[0 .. k] cases y z)
+
+(* Tries each goal of c that piac proved, first with the graph solver and then,
+   where that does not prove it, with Pia.Check.Solver. Says how many are proved
+   here, how many of them by the graph solver, and how many are not. *)
+let solve (r : region) (q : region) (p : region) (class : [u8]) (o : F.file) (c : R.core) (l : R.logic) (w : inout mutable growth r) (y : inout mutable laying q) (z : inout mutable Y.room p)
       (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : inout mutable [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : unit
 = let solved : mutable usize = 0 in
   let left : mutable usize = 0 in
+  let graphed : mutable usize = 0 in
   for f in 0 .. len c.fname do
     if f >= len c.how || f >= len c.fend || f >= len l.tend || f >= len l.xend || c.how.[f] >= 7 then ()
     else (
@@ -296,13 +336,19 @@ let solve (r : region) (class : [u8]) (o : F.file) (c : R.core) (l : R.logic) (w
         else
           for g in (if op = 0 then 0 else c.oend.[op - 1]) .. c.oend.[op] do
             if g >= len l.asks || g >= len l.facts || g >= len c.status || l.asks.[g] = 0 || c.status.[g] <> 0 then ()
-            else if settles class l f l.facts.[g] (l.asks.[g] - 1) false w reps says lit need lo hi then solved <- solved +| 1
-            else left <- left +| 1
+            else (
+              if graphs class l f l.facts.[g] (l.asks.[g] - 1) false w y z then (
+                solved <- solved +| 1;
+                graphed <- graphed +| 1)
+              else if settles class l f l.facts.[g] (l.asks.[g] - 1) false w reps says lit need lo hi then solved <- solved +| 1
+              else left <- left +| 1)
           done
       done)
   done;
   put_number o solved;
   say_solved o;
+  put_number o graphed;
+  say_graphed o;
   put_number o left;
   say_open o
 
@@ -379,9 +425,20 @@ let use_solver (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
                 way = b6.[3 * wide .. 4 * wide]; body = b6.[4 * wide .. 5 * wide]; met = b6.[5 * wide .. 6 * wide]; nth = b6.[6 * wide .. 7 * wide];
                 image = cast b4.[28 * wide .. 32 * wide]; under = cast b4.[32 * wide .. 36 * wide];
                 own = 0; mine = 0; rows = 0; args = 0; made = 0; full = false } in
-              (if goals then solve class o c l w reps says lit need lo hi
-               else derive class c l m1 m2 m3 m4 follows w reps says lit need lo hi);
-              Ok)
+              if goals then (
+                match G.map s (Y.laid_bytes wide) with
+                | Err _ -> Err
+                | Ok b7 ->
+                  match G.map s (Y.room_bytes ()) with
+                  | Err _ -> Err
+                  | Ok b8 ->
+                    let y : mutable laying r = Y.laying_in b7 wide in
+                    let z : mutable Y.room r = Y.room_in b8 in
+                    solve class o c l w y z reps says lit need lo hi;
+                    Ok)
+              else (
+                derive class c l m1 m2 m3 m4 follows w reps says lit need lo hi;
+                Ok))
 
 (* Says how many facts are what a call promises, how many need no word but
    what the functions in specifications mean, how many a goal proved, how
@@ -556,6 +613,41 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             (if named then say_leftovers o b n words c l said wordless proved rounds follows else ());
             Ok rest))
 
+(* Says how many goals ask what the rules say that the code k has to meet, and
+   how many no rule answers for. *)
+let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) : result unit unit
+= let values = len k.said in
+  let names = len c.class in
+  let ops = len c.oname in
+  let fns = len c.fname in
+  if values > 0x4000_0000 || names > 0xffff_ffff || ops > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then Err
+  else (
+    match G.map s (2 * values + 1) with
+    | Err _ -> Err
+    | Ok m1 ->
+      match G.map s (4 * (values + 2 * names + 4 * ops + fns) + 1) with
+      | Err _ -> Err
+      | Ok m2 ->
+        let a = 4 * values in
+        let e = a + 4 * names in
+        let size : mutable [u8] = m1.[0 .. values] in
+        let long : mutable [u8] = m1.[values .. 2 * values] in
+        let by : mutable [u32] = cast m2.[0 .. a] in
+        let own : mutable [u32] = cast m2.[a .. e] in
+        let one : mutable [u32] = cast m2.[e .. e + 4 * ops] in
+        let two : mutable [u32] = cast m2.[e + 4 * ops .. e + 8 * ops] in
+        let since : mutable [u32] = cast m2.[e + 8 * ops .. e + 12 * ops] in
+        let calls : mutable [u32] = cast m2.[e + 12 * ops .. e + 16 * ops] in
+        let j = e + 16 * ops in
+        let held : mutable [u32] = cast m2.[j .. j + 4 * names] in
+        let pure : mutable [u32] = cast m2.[j + 4 * names .. j + 4 * names + 4 * fns] in
+        let some, left = J.count c k l size long by own one two since calls pure held in
+        put_number o some;
+        say_met o;
+        put_number o left;
+        say_unmet o;
+        Ok)
+
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
    rule here answers for all of it. When it is Solve, tries the goals too. *)
 let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) (mode : asked) : u8
@@ -568,6 +660,9 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
     if v.ok then (
       say_placed o;
       let strict = (match mode with | Strict -> true | _ -> false) in
+      match tell_goals s o c (R.code_of n w) l with
+      | Err -> (say_memory o; 2)
+      | Ok ->
       match tell_facts s o b n w c l at strict with
       | Err -> (say_memory o; 2)
       | Ok rest ->

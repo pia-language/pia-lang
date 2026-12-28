@@ -1,0 +1,47 @@
+(* Boxes that go between threads (ADR 0132, section 7): a block goes back to
+   the heap of the thread that took it, whichever thread gives it back.
+   tests/std/heap_threads_run_test runs it. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Box.Boxes { box, make, unbox, get, ok, full }
+import Pia.Sys.Thread.Threads { thread, spawn, join }
+
+(* What goes between threads says what holds of it: a box that has a value. *)
+let parcel = type { b : box u64 } where ok b && full b
+
+let pack (x : u64) : result parcel Pia.Mem.Alloc.oom
+= match make x with
+  | Err e -> Err e
+  | Ok b -> Ok { b = b }
+
+(* What a thread is given: a box, which it ends, and makes one of its own. *)
+let job = type { p : parcel }
+let open (g : moved job) : u64
+= match g with | { p } -> match p with | { b } -> unbox b
+let drop (g : moved job) : unit = let _ = open g in ()
+let apply (g : moved job) (n : u32) : result parcel Pia.Mem.Alloc.oom
+= pack (open g +| 1)
+
+(* A `ticket` may hide a loan, as `keep` says. A thread may return one that
+   borrows nothing, and `join` need not say that it might (#2129). *)
+let ticket = type { n : u32 }
+let keep (t : type) (x : moved t) : borrowed(x) ticket = { n = 1 }
+let ticketed () : u32
+= match spawn (let (n : u32) : ticket => { n = n }) 7 with
+  | Err _ -> 0
+  | Ok t -> let h = join t in h.n
+
+let main () : i32
+= let bad : mutable i32 = if ticketed () = 7 then 0 else 5 in
+  for i in 0 .. 1000 do
+    match pack i with
+    | Err _ -> bad <- 1
+    | Ok p ->
+      let j : job = { p = p } in
+      match spawn j 0 with
+      | Err _ -> bad <- 2
+      | Ok t ->
+        match join t with
+        | Err _ -> bad <- 3
+        | Ok q -> match q with | { b } -> if unbox b <> i + 1 then bad <- 4
+  done;
+  bad

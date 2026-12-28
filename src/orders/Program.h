@@ -11,6 +11,8 @@
 #include "llvm/IR/Module.h"
 
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -29,6 +31,18 @@ struct Verdict {
   uint64_t runs = 0;
   std::string why;         // what went wrong, or why nothing is known
   std::vector<Step> steps; // the order that goes wrong
+  // With this seed, Pia.Task's `run_deterministic` takes that order.
+  std::optional<uint64_t> seed;
+};
+
+// What the calls of some functions do to memory. Such a function is generic,
+// and its first argument is the address of a cell that starts with 32 bytes of
+// words for threads to change, and holds data after those.
+struct Calls {
+  std::set<std::string> functions; // their full names
+  // One for each different call in any order: a tuple in Lean of its name, the
+  // other numbers it is given, those that it returns, and its steps.
+  std::set<std::string> seen;
 };
 
 // Takes `module` apart to run it: each of its `@anyorder` functions, or its
@@ -37,7 +51,8 @@ struct Verdict {
 // `error` says why nothing could be run.
 std::vector<Verdict> checkProgram(std::unique_ptr<llvm::LLVMContext> context,
                                   std::unique_ptr<llvm::Module> module,
-                                  uint64_t maxRuns, std::string &error);
+                                  uint64_t maxRuns, std::string &error,
+                                  Calls *calls = nullptr);
 
 // How `v` reads: one line, or the order that goes wrong.
 std::string report(const Verdict &v);

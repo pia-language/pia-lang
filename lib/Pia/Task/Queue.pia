@@ -5,6 +5,15 @@
    and then its frame, whose type only `Pia.Task` knows. The queue links the
    nodes themselves, so waking a task takes no memory and cannot fail.
 
+   A line keeps the addresses of tasks, so no task may end while it stands in
+   one, or its cell would go back while a line still names it. The queue counts
+   the lines that each task stands in, and stops the program rather than let
+   that happen.
+
+   tests/lean/Queue.lean has these rules, one step for each function, and proves
+   that no line and no queue names a task that has gone, that a task is never in
+   the queue twice, and that none is lost.
+
    Trusted for this: a cell stays at its address from `install` until its task
    is joined, and only one side reads it at a time. Everything that follows an
    address needs `held` of it, which nothing proves: whoever puts a cell there
@@ -56,10 +65,11 @@ interface Queues = sig
     costs stack <= 1024
   (** Tasks that wait in a line for something another will do, first in, first
       out, linked through their own cells, so waiting takes no memory. *)
-  let line = type { first : u64; last : u64 } @sealed
+  let line = type { first : u64; last : u64 } @linear @sealed @sendable
   let no_line : () -> line
   (** Says that the task that stops next waits at the end of `l`, until `call`
-      reaches it: no `wake` does. *)
+      reaches it: no `wake` does. It has to stop before it stands in a line
+      again and before it ends, or it stops the program. *)
   let stand : (l : inout mutable line) -> unit
     costs stack <= 1024
   (** Lets the first task in `l` go on, if there is one, and says whether
@@ -69,18 +79,31 @@ interface Queues = sig
   (** Lets every task in `l` go on. *)
   let dismiss : (l : inout mutable line) -> unit
     costs stack <= 1024
-  (** Takes the task that runs now out of `l`, if it is the first there. One
-      that stood in several lines, alone in each, leaves the others so when it
-      goes on. *)
+  (** As `stand`, for a task that waits in several lines at once. Each has to
+      be empty, and nobody else may stand there until the task has gone. When
+      it goes on it leaves the others with `quit`. *)
+  let stand_alone : (l : inout mutable line) -> unit
+    costs stack <= 1024
+  (** Takes the task that runs now out of `l`, if it is the first there. *)
   let quit : (l : inout mutable line) -> unit
     costs stack <= 1024
-  (** Says that the memory of the task that runs now has gone back: once it
-      stops, the queue does not look at it again. *)
+  (** Ends a line. One that a task still waits in stops the program. *)
+  let no_more : (l : moved line) -> unit
+    costs stack <= 1024
+  (** Says that the memory of the task that runs now goes back, now or before it
+      stops: the queue does not look at it again. *)
   let vanish : () -> unit
     costs stack <= 1024
-  (** A line of just the task that runs now, which does not say that it waits:
-      for a line kept by whoever may have no room for it. *)
-  let alone : () -> line
+  (** For a list of waiting tasks that is not a line: the task that runs now,
+      which stands in it, and who is called from it. Whoever keeps the list
+      calls each one once. *)
+  let myself : () -> u64
+    ensures held result
+    costs stack <= 1024
+  let stand_apart : () -> unit
+    costs stack <= 1024
+  let call_from : (at : u64) -> unit
+    requires held at
     costs stack <= 1024
   (** What brings news from outside the program, such as input (#79). `look`
       wakes the tasks that it has news for, and waits for some only when `idle`.
@@ -107,6 +130,17 @@ interface Queues = sig
     costs stack <= 1024
   let restore : (was : u64) -> unit
     costs stack <= 1024
+  (** Which of the `n` tasks in the queue goes next, from 0: the first, or as
+      the seed has it. In an `@anyorder` function it is each of them in turn,
+      since the search takes the place of a call of this one (#81). *)
+  let draw : (n : u64{1..}) -> u64
+    ensures result < n
+    costs stack <= 1024
+  (** How many turns the `n` tasks in the queue take before `run`'s own goes on
+      after a `pause`: one, or as the seed has it. In an `@anyorder` function
+      it is each number of them that there can be. *)
+  let share : (n : u64) -> u64
+    costs stack <= 1024
 end
 
 (* Whether a task's cell is at `at`. *)
@@ -132,6 +166,11 @@ let done_with : u64 = 3
 let lining : u64 = 4
 let lined : u64 = 5
 
+(* Stops the program: no task can go on, one is waited for, and none waits for
+   news, so they wait for each other; or a line would keep the address of a task
+   after that has gone. *)
+let stuck () : unit ensures false = extern "abort"
+
 (* Where a buffer is. *)
 let meta address_of (b : syntax) : string =
   let n = name b in
@@ -154,8 +193,11 @@ let next_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].next
 let set_next (at : u64) (n : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].next <- n
 let waiter_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].waiter
 let set_waiter (at : u64) (n : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].waiter <- n
-let state_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].state
-let set_state (at : u64) (s : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].state <- s
+let word_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].state
+let set_word (at : u64) (s : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].state <- s
+(* `state` is how many lines the task stands in, times 8, and what it does. *)
+let state_of (at : u64) : u64 = word_of at % 8
+let set_state (at : u64) (s : u64) : unit = set_word at ((word_of at / 8 * 8) +| s)
 
 (* The queue, the task that runs now, and what the one that stops next waits
    for: a task, or a wake. *)
@@ -170,6 +212,7 @@ let gone : mutable bool = false
    is not a task: by a number that is no address, with its links here. *)
 let root : u64 = 1
 let root_next : mutable u64 = 0
+let root_lines : mutable u64 = 0
 let roused : mutable bool = false
 
 (* How many tasks are in the queue. *)
@@ -189,11 +232,12 @@ let mix (s : u64) : u64 @overflow(wrap)
   let b : u64 = a ^ (a >> 7) in
   b ^ (b << 17)
 
-(* A number below `n`, or zero when the order is first in, first out. *)
 let draw (n : u64{1..}) : u64
-  ensures result < n
 = if dice = 0 then 0
   else (let d = mix dice in dice <- d; d % n)
+
+(* `run`'s own task is one of those to draw from. *)
+let share (n : u64) : u64 = if dice = 0 then 1 else draw (n +| 1)
 
 let enqueue (n : u64) : unit
 = waiting <- waiting +| 1;
@@ -225,33 +269,67 @@ let parked () : u64
 = let on = parking in parking <- 0; assume on = 0 || held on; on
 let rested () : bool = let r = resting in resting <- false; r
 
-let line = type { first : u64; last : u64 } @sealed
+let line = type { first : u64; last : u64 } @linear @sealed @sendable
 let no_line () : line = { first = 0; last = 0 }
 
 let after (n : u64) : u64 = if n = root then root_next else next_of n
 let link (n : u64) (to : u64) : unit = if n = root then root_next <- to else set_next n to
+let me () : u64 = if running = 0 then root else running
 
-let stand (l : inout mutable line) : unit
-= let n = if running = 0 then root else running in
-  link n 0;
-  (if l.last = 0 then l.first <- n else link l.last n);
-  l.last <- n;
+(* How many lines the task at `n` stands in. *)
+let lines_of (n : u64) : u64 = if n = root then root_lines else word_of n / 8
+let one_more (n : u64) : unit
+= if n = root then root_lines <- root_lines +| 1 else set_word n (word_of n +| 8)
+let one_less (n : u64) : unit
+= if n = root then root_lines <- root_lines -| 1 else set_word n (word_of n -| 8)
+
+(* The task that stops next waits in a line. *)
+let stands (n : u64) : unit
+= one_more n;
   (if n = root then roused <- false else set_state n lining);
   resting <- true
 
-let alone () : line
-= let n = if running = 0 then root else running in { first = n; last = n }
+(* The task at `n`, which was in a line, goes on. It may be asleep for another
+   reason, if it did not leave the line. *)
+let called (n : u64) : unit
+= one_less n;
+  if n = root then roused <- true
+  else
+    (let s = state_of n in
+     if s = lined || s = asleep then (set_state n ready; enqueue n)
+     else set_state n woken)
+
+(* A task has one link, so it stands behind others in one line only. *)
+let stand (l : inout mutable line) : unit
+= let n = me in
+  (if lines_of n > 0 || (l.first <> 0 && l.last = 0) then stuck);
+  link n 0;
+  (if l.last = 0 then l.first <- n else link l.last n);
+  l.last <- n;
+  stands n
+
+(* A line with a first and no last has one task in it, whose link says nothing
+   of this line. *)
+let stand_alone (l : inout mutable line) : unit
+= let n = me in
+  (if l.first <> 0 then stuck);
+  l.first <- n;
+  stands n
+
+let myself () : u64 = let n = me in assume held n; n
+let stand_apart () : unit = (if lines_of me > 0 then stuck); stands me
+let call_from (at : u64) : unit = called at
+
+(* Takes the first out of the line. *)
+let shorten (l : inout mutable line) : unit
+= let n = l.first in
+  l.first <- (if l.last = 0 then 0 else after n);
+  if l.first = 0 then l.last <- 0
 
 let call (l : inout mutable line) : bool
 = let n = l.first in
   if n = 0 then false
-  else
-    (l.first <- after n;
-     (if l.first = 0 then l.last <- 0);
-     (if n = root then roused <- true
-      else if state_of n = lined then (set_state n ready; enqueue n)
-      else set_state n woken);
-     true)
+  else (shorten l; called n; true)
 
 let dismiss (l : inout mutable line) : unit
 = let left : mutable u64 = 18'446'744'073'709'551'615 in
@@ -263,16 +341,23 @@ let dismiss (l : inout mutable line) : unit
   done
 
 let quit (l : inout mutable line) : unit
-= let n = if running = 0 then root else running in
+= let n = me in
   if l.first = n then
-    (l.first <- after n;
-     if l.first = 0 then l.last <- 0)
+    (shorten l;
+     one_less n;
+     (* In no line any more, and not called: it has nothing to wait for. *)
+     if n <> root && lines_of n = 0 && state_of n = lining then
+       (set_state n ready;
+        resting <- false))
+
+let no_more (l : moved line) : unit
+= let { first; last = _ } = l in if first <> 0 then stuck
 
 let over (at : u64) : bool = state_of at = done_with
 let park (at : u64) : unit = parking <- at
 let self () : u64 = running
 let sleep () : unit = resting <- true
-let vanish () : unit = gone <- true
+let vanish () : unit = (if lines_of me > 0 then stuck); gone <- true
 let vanished () : bool = let g = gone in gone <- false; g
 
 let wake (at : u64) : unit
@@ -305,7 +390,8 @@ let turn () : bool @reenters
      let rest = rested in
      (if vanished then ()
       else if d then
-       (set_state n done_with;
+       ((if lines_of n > 0 then stuck);
+        set_state n done_with;
         let j = waiter_of n in
         if j <> 0 then enqueue j)
       else if on <> 0 && over on = false then set_waiter on n
@@ -349,10 +435,6 @@ let glance () : unit @reenters
 = turns <- turns +| 1;
   if turns >= 64 then (let _ = news false in ())
 
-(* No task can go on, one is waited for, and none waits for news: they wait for
-   each other. *)
-let stuck () : unit ensures false = extern "abort"
-
 (* Lets the others run: until what `run`'s own task waits for is there, or for
    one turn if it only paused. A task stops a bounded number of times, which is
    all that `left` stands for. *)
@@ -361,12 +443,9 @@ let settle () : unit @reenters
   let rest = rested in
   glance;
   if on = 0 && rest = false then
-    (if dice = 0 then (let _ = turn () in ())
-     else
-       (* `run`'s own task is one of those to draw from. *)
-       for i in 0 .. draw (waiting +| 1) do
-         (let _ = turn () in ())
-       done)
+    (for i in 0 .. share waiting do
+       (let _ = turn () in ())
+     done)
   else
     (let left : mutable u64 = 18'446'744'073'709'551'615 in
      while (if on <> 0 then over on else was_woken) = false

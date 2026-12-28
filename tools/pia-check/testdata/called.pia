@@ -1,0 +1,78 @@
+(* Goals of calls that ask what the function called requires of the arguments,
+   for the rule of Pia.Check.Asked, also where a `requires` reads a buffer or
+   calls a specification function, before and after a write, and goals about an
+   element that the code loads. One has a quantifier, which no rule reads
+   yet. *)
+let part (xs : [u8]) (lo : usize) (n : usize) : u8
+  requires n >= 1 && lo + n <= len xs
+  requires lo < 100 || n * 2 - 1 < 9 || n / 3 <> 0
+= xs.[lo + n - 1]
+
+let odd (x : u32) (up : bool) : u32
+  requires x % 2 = 1
+  requires up = false || x < 0xffff_ffff
+= if up then x / 2 else x
+
+let ends (xs : [u8]) : u32
+  requires len xs > 7
+= let last = part xs (len xs - 1) 1 in
+  let first = part xs.[0 .. 4] 0 4 in
+  odd 7 (last < first)
+
+let spec small (x : u32) (hi : u32) : bool = x < hi
+
+let spec most (x : u32) (y : u32) : u32 = if x < y then y else x
+
+let next (x : u32) (y : u32) : u32
+  requires small x y
+  requires most y x - 1 < 99
+= if x < y then x else y
+
+let after () : u32 = next 3 5
+
+let spec short (xs : [u8]) : bool = len xs < 10
+
+let count (xs : [u8]) : usize
+  requires short xs
+= len xs
+
+let counted (xs : [u8]) : usize
+  requires len xs < 7
+= count xs
+
+let low (xs : [u8]) : u8
+  requires len xs > 0
+  requires xs.[0] < 9 || short xs
+= xs.[0]
+
+let twice (xs : inout mutable [u8]) : u8
+  requires len xs > 1 && xs.[0] < 5
+= let x = low xs in
+  xs.[0] <- 3;
+  let y = low xs in
+  if x < y then x else y
+
+let calm (xs : [u8]) : usize
+  requires forall (i in 0 .. len xs). xs.[i] < 9
+= len xs
+
+let still (xs : [u8]) : usize
+  requires forall (i in 0 .. len xs). xs.[i] < 9
+= calm xs
+
+let next_to (xs : [u8]) : u16
+  requires len xs > 2
+  ensures result > xs.[1]
+= xs.[1] + 1
+
+let fill (xs : inout mutable [u8]) : unit
+  requires len xs > 0
+  ensures len xs = old (len xs) && xs.[0] = 3
+= xs.[0] <- 3
+
+let again (xs : inout mutable [u8]) : u8
+  requires len xs > 1 && xs.[0] < 5
+= let x = low xs in
+  fill xs;
+  let y = low xs in
+  if x < y then x else y

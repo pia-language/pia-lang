@@ -1,0 +1,48 @@
+(* What the layer under locks refuses (#81): data that is taken and not given
+   back, or given back twice, a right that nobody gave out, and data that is
+   read after the right to read it was given back.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Handover.pia
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: handover_errors.pia:[[#]]:8: error: 'g' has the @linear type Pia.Sync.Handover.gap, so it must be consumed on every path
+// CHECK: handover_errors.pia:[[#]]:9: error: 'g' was moved to 'Pia.Sync.Handover.put<count>'
+// CHECK: handover_errors.pia:[[#]]:17: error: Pia.Sync.Handover.gap is sealed
+// CHECK: handover_errors.pia:[[#]]:3: error: 'k' has the @linear type Pia.Sync.Handover.number, so it must be consumed on every path
+// CHECK: handover_errors.pia:[[#]]:14: error: 'glass' is lent to 'it', so it cannot be moved
+// CHECK-NOT: error:
+*)
+import Pia.Sync.Handover.Handovers { slot, desk, board, gap, draw, take, put, start_read, look, end_read }
+
+let count = type { n : u32 }
+
+let keeps (s : borrowed slot count) : unit
+= let (g, c) = take s in ()
+
+let twice (s : borrowed slot count) : unit
+= let (g, c) = take s in
+  put s g c;
+  put s g { n = 1 }
+
+let forged (s : borrowed slot count) : unit
+= let g : gap = { at = s.at } in put s g { n = 1 }
+
+(* A number that is never used would leave all the later ones waiting. *)
+let leaves (d : borrowed desk count) : unit
+= let k = draw d in ()
+
+(* The data is read after others may write it. *)
+let late (b : borrowed board count) : u32
+= let glass = start_read b (draw b) in
+  let it = look b glass in
+  end_read b glass;
+  it.[0].n

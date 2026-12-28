@@ -1077,8 +1077,11 @@ R Gen::genRecordLit(const Node &n, Type expected) {
     // An array field is the record's own: one read from a mutable local
     // is copied, so a later write to the local does not reach it. A
     // mutable record's are copied from anywhere, so a write to the record
-    // does not reach what it was built from (#1770).
-    if (own && !contract_ && !ghost_) {
+    // does not reach what it was built from (#1770). What a lambda writes
+    // of a captured array is the variable's own.
+    if (init->flags == "inout") {
+      // Lent in place.
+    } else if (own && !contract_ && !ghost_) {
       if (!nested && !makesArrays(fv))
         c->value = ownArrays(loc(fv), c->value);
     } else if (auto at = mlir::dyn_cast<ArrayType>(ft);
@@ -1501,6 +1504,11 @@ R Gen::genAssign(const Node &n) {
   }
   if (place.kind == NodeKind::Name) {
     BindingPtr b = lookup(place.text);
+    if (place.flags == sema::kCellsRefFlag)
+      return fail(place, cat("'", place.text,
+                             "' is made of atomic cells: write one with "
+                             "'atomic_store', as in 'atomic_store release ",
+                             place.text, " v'"));
     if (!b)
       return fail(place, cat("unknown name '", place.text, "'"));
     if (b->spec && mlir::isa<ArrayType>(b->type))
@@ -1658,6 +1666,11 @@ R Gen::genAssign(const Node &n) {
       return fail(obj, "only a named array or slice can be written");
     BindingPtr b = lookup(obj.text);
     if (!b) {
+      if (obj.flags == sema::kCellsRefFlag)
+        return fail(obj, cat("'", obj.text,
+                             "' is made of atomic cells: write one with "
+                             "'atomic_store', as in 'atomic_store release ",
+                             obj.text, ".[i] v'"));
       if (consts_.count(obj.text) || embeds_.count(obj.text))
         return fail(obj, cat("cannot write to '", obj.text,
                              "': it is fixed read-only data"));

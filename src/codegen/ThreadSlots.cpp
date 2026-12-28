@@ -304,6 +304,15 @@ void defineThreadSlots(llvm::Module &m) {
   // readWord names it.
   llvm::appendToCompilerUsed(m, {m.getNamedGlobal("__pia_thread_slot")});
   for (llvm::CallInst *call : calls) {
+    // The entry block is cut in two here. A local's stack is part of the
+    // frame only where the first part makes it.
+    llvm::BasicBlock *whole = call->getParent();
+    if (whole->isEntryBlock())
+      for (llvm::Instruction &i : llvm::make_early_inc_range(
+               llvm::make_range(call->getIterator(), whole->end())))
+        if (auto *local = llvm::dyn_cast<llvm::AllocaInst>(&i);
+            local && llvm::isa<llvm::ConstantInt>(local->getArraySize()))
+          local->moveBefore(call->getIterator());
     llvm::IRBuilder<> b(call);
     llvm::Value *was = readWord(b);
     llvm::Instruction *slow = llvm::SplitBlockAndInsertIfThen(

@@ -260,4 +260,7 @@ interface Posix = sig
   let madv_reuse : i32
     costs calls <= 0
     costs iterations <= 0
+  let madv_huge : i32
+    costs calls <= 0
+    costs iterations <= 0
 end

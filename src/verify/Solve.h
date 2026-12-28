@@ -87,6 +87,9 @@ struct Query {
   std::vector<Symbol> symbols;
   bool truncated = false;           // an unfolding stopped at the fuel
   bool lostSpecCall = false;        // a spec function's call has any value
+  // The assertions left out as unrelated to the goal (#2112): when it is
+  // not proved without them, it is asked again with them.
+  size_t unrelated = 0;
   std::vector<std::string> axioms;  // the axioms it was given
   std::vector<std::string> assumes; // the `assume`s it asserts
   // A generic's proof over sorts (ADR 0043): which axioms it used is not
@@ -218,6 +221,9 @@ struct SolverCost {
 };
 SolverCost solverCost(z3::solver &solver);
 unsigned long long rlimitCount(z3::solver &solver);
+
+// `script` with only what it says of numbers (Solve.cpp).
+std::string numbersOnly(const std::string &script);
 
 // The declarations and assertions of a query, without `(check-sat)`.
 std::string scriptOf(const std::string &smtlib);

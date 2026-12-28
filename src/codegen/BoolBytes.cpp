@@ -3,7 +3,6 @@
 #include "dialect/PiaDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -50,8 +49,7 @@ bool widenable(mlir::Operation *op) {
     return true;
   mlir::Dialect *d = op->getDialect();
   return d && mlir::isa<mlir::memref::MemRefDialect, mlir::func::FuncDialect,
-                        mlir::scf::SCFDialect, mlir::cf::ControlFlowDialect,
-                        mlir::async::AsyncDialect>(d);
+                        mlir::scf::SCFDialect, mlir::cf::ControlFlowDialect>(d);
 }
 
 // A bool read from a byte: any byte but zero is true, so bytes written by C

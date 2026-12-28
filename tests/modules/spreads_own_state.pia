@@ -1,0 +1,37 @@
+(* A function that uses a state its thread has of its own may not start a
+   spread, itself or through what it calls: the task may stop there, and
+   another task of the thread use the state (ADR 0119, section 7b).
+// RUN: piac --emit=interface -o %t %S/Inputs/spreads_hook.pia
+// RUN: not piac --emit=obj -o %t.o --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+module Spreads.Own : Owns
+
+import Spreads.Hook.Filler
+
+interface Owns = sig
+  let apart : (xs : inout mutable [u32]) -> u32
+  let calls : (xs : inout mutable [u32]) -> u32
+  let starts : (xs : inout mutable [u32]) -> u32
+end
+
+let own : mutable u32 @per_thread = 0
+let get () : u32 = own
+
+let fills (xs : inout mutable [u32]) : unit = Spreads.Hook.fill xs
+
+(* This one is fine: each call of `get` finds the state again. *)
+let apart (xs : inout mutable [u32]) : u32
+= let a = get () in
+  fills xs;
+  a +| get ()
+
+(* CHECK: spreads_own_state.pia":[[@LINE+2]]:1): error: a function that uses a state of its thread's own, @per_thread, cannot start a spread: a task may stop there while another uses the state
+*)
+let calls (xs : inout mutable [u32]) : u32 = fills xs; own
+
+(* CHECK: spreads_own_state.pia":[[@LINE+3]]:1): error: a function that uses a state of its thread's own, @per_thread, cannot start a spread
+   CHECK-NOT: error:
+*)
+let starts (xs : inout mutable [u32]) : u32
+= spread i in 0 .. len xs do xs.[i] <- 2 done;
+  own

@@ -1,0 +1,19 @@
+(* `run`'s own task stands in the queue too: after its `pause` it may go on
+   before the task it spawned has begun (#81). *)
+import Pia.Task.Tasks { run, pause, spawn, join }
+
+let made : mutable u64 = 0
+
+let make () : unit @suspends = made <- 7; wait pause
+
+let both () : bool @suspends
+= made <- 0;
+  match spawn (make ()) with
+  | Err f -> run f; true
+  | Ok a ->
+    wait pause;
+    let got = made in
+    wait (join a);
+    got = 7
+
+let root_goes_first () : bool @anyorder = run (both ())

@@ -4,6 +4,7 @@
 #ifndef PIA_IRGEN_GEN_H
 #define PIA_IRGEN_GEN_H
 
+#include "irgen/Access.h"
 #include "irgen/Boxes.h"
 #include "irgen/Generators.h"
 #include "irgen/IRGen.h"
@@ -219,6 +220,11 @@ struct Binding {
   // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2): a ref
   // to an element of its lender, in place, which it may not consume.
   std::string refMode;
+  // Such a binder's loans of the places it refers through, where all that
+  // the source holds is from `program`. They keep the source as it is while
+  // the binder is used, and a value read from the binder does not carry them:
+  // it borrows what it would if read from the source itself.
+  std::vector<std::shared_ptr<Binding>> refPlaces;
 };
 using BindingPtr = std::shared_ptr<Binding>;
 
@@ -407,6 +413,14 @@ private:
                   std::is_same_v<OpTy, CopyOp> ||
                   std::is_same_v<OpTy, mlir::func::CallOp>)
       noteSpreadAccess(op);
+    // So is every op of code that may run beside a task (checkTaskCells).
+    if constexpr (std::is_same_v<OpTy, LoadOp> ||
+                  std::is_same_v<OpTy, StoreOp> ||
+                  std::is_same_v<OpTy, CopyOp> ||
+                  std::is_same_v<OpTy, mlir::func::CallOp> ||
+                  std::is_same_v<OpTy, mlir::func::CallIndirectOp> ||
+                  std::is_same_v<OpTy, BoxCallOp>)
+      noteTaskAccess(op);
     return op;
   }
 
@@ -556,6 +570,8 @@ private:
     std::set<std::string> refMaps;
     // Arguments that may be closures: what a closure writes.
     std::set<std::string> closures;
+    // Calls by the name they call: a local's `apply` says what they write.
+    std::map<std::string, std::vector<const Node *>> calls;
   };
 
   void resolve(const Pending &pending, std::set<std::string> &out);
@@ -736,6 +752,7 @@ private:
   // Whether each thread has its own of the state, or the instance of a
   // generic type's static, whose buffer is the parameter `key`.
   bool perThread(const std::string &key) const;
+  bool lockedState(const std::string &key) const;
 
   static bool hasStaticRef(const Node &n);
 
@@ -880,6 +897,8 @@ private:
   bool runsApart(const sema::FuncSig &sig);
 
   bool takesNoCode(const sema::FuncSig &sig);
+  // Whether it is lent a value that a task waits with (`@waits`), to write.
+  bool mayWait(const sema::FuncSig &sig);
 
   static std::optional<uint64_t> foreignStack(const sema::FuncSig &sig);
 
@@ -1257,6 +1276,13 @@ private:
 
   std::optional<Value> genCellValue(const Node &n, AtomicType cell);
 
+  std::optional<std::pair<AtomicType, int64_t>>
+  cellsStart(const sema::CellState &c);
+  // A state made of atomic cells, where it is named (ADR 0132, section 9).
+  R genCells(const Node &n);
+  // What names the global of the instance `key` of a static.
+  std::string staticSymbol(const std::string &module, const std::string &key);
+
   R genAtomic(const Node &n, const std::string &name, Type expected,
               std::optional<OverflowMode> mode);
 
@@ -1595,6 +1621,9 @@ private:
   // What its calls returned as such memory, and for each other value that a
   // call returned, or left in an argument, those it may hold buffers of.
   llvm::DenseSet<Value> lentOut_;
+  // The buffers of which a task was lent a slice, `xs.[a .. b]`: what writes
+  // them while it may run is asked to keep to other cells (checkTaskCells).
+  std::set<const Binding *> lentInParts_;
   llvm::DenseMap<Value, std::vector<Value>> givenBack_;
 
   static void sourceKeys(Value v, std::vector<llvm::StringRef> path,
@@ -1650,54 +1679,63 @@ private:
   void placesOf(Value v, const std::vector<llvm::StringRef> &path,
                 std::vector<StorageKey> &out, bool lentToWrite = true);
 
-  BindingPtr stillHeldBy(const Node &n, const std::vector<StorageKey> &places,
-                         const BindingPtr &but, bool toRead = false);
+  bool checkHandedOut(const Node &n, const TV &result);
 
-  bool checkHandedOut(const Node &n, const TV &result, bool atEnd = false);
-
-  bool checkStatesApart(const Node &n, const sema::FuncSig &sig, Value result);
+  bool checkLeftRecords(const Node &n, const sema::FuncSig &sig);
 
   void mayKeep(const Node &a, Value v, const sema::Param &p);
-
-  bool checkKept(const Node &a, Value v, llvm::StringRef param, bool lent,
-                 bool named);
 
   void whenGenerated(const Node &n, Value v, std::function<bool(Value)> check);
 
   // What a call may have kept, marked where its argument was made (#2085).
   struct Kept {
     mlir::UnrealizedConversionCastOp at;
+    const Node *node;
     std::string param;
-    bool lent; // to be written
+    bool lent;    // to be written, as the parameter or its type says
+    bool toWrite; // as the parameter's modifier does
   };
   std::vector<Kept> kept_;
-  // The call whose results placesOf does not follow to its arguments.
-  mlir::Operation *notThrough_ = nullptr;
+  // Where the body returns a value, and the expression whose value it is.
+  std::vector<std::pair<mlir::UnrealizedConversionCastOp, const Node *>>
+      returned_;
 
-  void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent);
+  void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
+                bool toWrite);
 
-  bool lastsRound(Value v, mlir::Operation *loop);
+  void noteReturned(const Node &n, Value v);
 
-  void placesNextRound(Value v, mlir::Operation *loop,
-                       std::vector<StorageKey> &out);
+  struct MemoryUses;
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
 
   bool keptPartApart(const Kept &k, mlir::Operation *call, mlir::Operation *op,
                      unsigned i);
 
-  bool checkKeptUses(const Node &body, mlir::func::FuncOp fn,
-                     const sema::FuncSig &sig, Value result);
+  bool checkMemory(const Node &body, mlir::func::FuncOp fn,
+                   const sema::FuncSig &sig, Value result, bool apart);
 
-  void shareTaken(const sema::FuncSig &sig,
-                  const std::vector<const Node *> &args,
-                  std::vector<BindingPtr> &result);
+  struct Views;
+
+  void forgetOtherNames(mlir::func::FuncOp fn);
+
+  bool mayHold(Type to, Type from);
+
+  bool mayFill(Type t);
+
+  void enterWithStates(const Node &loop);
+
+  bool mixStates(const std::vector<BindingPtr> &states);
+
+  void shareTaken(const BindingPtr &s, Type t, const BindingPtr &taker,
+                  std::vector<BindingPtr> &out);
 
   void lentByState(const BindingPtr &s, Location l, Value v);
 
-  void sharedLeaves(Location l, Value v, Type t,
-                    llvm::SmallVectorImpl<Value> &out,
-                    llvm::SmallVectorImpl<mlir::Operation *> &made);
+  void sharedPaths(Type t, access::Path &path, std::vector<access::Path> &out);
+
+  void writablePaths(Type t, bool lent, access::Path &path,
+                     std::vector<access::Path> &out);
 
   bool runWhenGenerated();
 
@@ -1759,6 +1797,8 @@ private:
     std::string mode;
   };
   using Captures = std::vector<Capture>;
+
+  bool takesOver(const Node &item, const Captures &caps, const Capture &one);
 
   // A function type as written: its parameters, its result, and the
   // contracts on its innermost arrow.
@@ -1832,6 +1872,12 @@ private:
   std::string typeAlias(Type t, const std::string &name);
 
   bool inferResult(sema::FuncSig &sig, const Node &at);
+
+  // What the body of `sig` gives when it is generated on its own, and whether
+  // it had no errors; nothing of it stays. `asParams` holds it to what its
+  // parameters' modifiers let it do with them.
+  std::pair<Type, bool> tryBody(const sema::FuncSig &sig, const Node &at,
+                                bool asParams);
 
   bool settleViewResult(sema::FuncSig &sig, const Node &at);
 
@@ -2571,6 +2617,13 @@ private:
 
   void checkShared(const Node &program);
 
+  bool holdsOne(const std::set<const void *> &marked, Type t,
+                unsigned depth = 0);
+  bool migrates(Type t);
+  bool sharesThread(mlir::func::FuncOp f);
+
+  void checkMigrates(const Node &within, mlir::func::FuncOp f);
+
   const Sealed *sealedElsewhere(RecordType rt);
 
   bool mayBuild(RecordType rt, const Node &at, llvm::StringRef what);
@@ -2705,8 +2758,8 @@ private:
 
   // A recursive variant's element in a buffer (ADR 0047), as codegen lays
   // it out (CoreTypes::addDatatypes): an LLVM struct of its tag and every
-  // constructor's payload leaves, in order, a slice as its memref
-  // descriptor and spec-only state as a bit, each at its natural
+  // constructor's payload leaves, in order, a slice as its address and
+  // length and spec-only state as nothing, each at its natural
   // alignment. `fills` is each field's value in the element a cast starts
   // with: the first constructor, its integers at their defaults, its
   // slices empty. None when a leaf is one a cast cannot make from bytes,
@@ -2847,6 +2900,11 @@ private:
   template <typename Args>
   bool checkTaskLoans(const Node &n, const sema::FuncSig &sig,
                       const Args &args) {
+    if (!contract_ && !ghost_ && isConcurrent(sig.result))
+      for (const auto &a : args)
+        if (BindingPtr b =
+                a->kind == NodeKind::Index ? bufferNamed(*a) : nullptr)
+          lentInParts_.insert(b.get());
     if (contract_ || ghost_ ||
         !(llvm::StringRef(n.flags).contains(kWaitedCall) ||
           (sig.item && hasFlag(*sig.item, "task_start"))))
@@ -2893,6 +2951,7 @@ private:
   Lenders lendersOf(const Node &n);
 
   Lenders loansOf(const Node &n);
+  static Lenders heldLenders(const Binding &b);
 
   static BindingPtr endsEarly(const Lenders &from);
 
@@ -2939,6 +2998,8 @@ private:
   static bool writableValue(const Binding &b);
 
   void passLenders(const Node &n, const Node &other);
+
+  R genInstead(const Node &n, syntax::NodePtr made, Type expected = Type());
 
   void noteLenders(const Node &n, const TV &r);
 
@@ -3133,6 +3194,17 @@ private:
                       const std::string &where, Lenders &from);
 
   void keepsType(Type t);
+
+  bool hidesLoans(Type t, unsigned depth = 0);
+
+  bool canBorrow(Type t, unsigned depth = 0);
+
+  Lenders hiddenLoans(const sema::FuncSig &sig,
+                      const std::vector<const Node *> &args);
+
+  void handOnHidden(const sema::FuncSig &sig,
+                    const std::vector<const Node *> &args,
+                    const Lenders &hidden, Lenders &result);
 
   BindingPtr readOnlyLender(const Node &a, Type t);
 
@@ -3403,6 +3475,30 @@ private:
 
   void noteSpreadAccess(mlir::Operation *op);
 
+  // --- the cells lent to tasks (#76), in TaskCells.cpp ---------------------
+
+  struct TaskCells;
+
+  void noteTaskAccess(mlir::Operation *op);
+
+  void whoHolds(mlir::Region &in, llvm::SetVector<Value> &held);
+
+  static bool stillHeld(const llvm::SetVector<Value> &held, mlir::Operation *p);
+
+  Value sayAgain(Value v, mlir::Operation *p,
+                 llvm::ArrayRef<mlir::Operation *> varied,
+                 mlir::IRMapping &map);
+
+  std::optional<std::pair<Value, Value>>
+  cellsAt(Location l, const TaskCells &c, mlir::Operation *p,
+          llvm::ArrayRef<mlir::Operation *> varied, mlir::IRMapping &map);
+
+  bool apartFromTask(const Node &n, const TaskCells &a, const TaskCells &loan,
+                     llvm::ArrayRef<mlir::Operation *> varied,
+                     mlir::Operation *earlier);
+
+  bool checkTaskCells(const Node &n, mlir::Region &in);
+
   void collectWrittenBuffers(const Node &n, std::set<std::string> &out);
 
   const Node *strayUse(const Node &n, const Node *parent,
@@ -3528,6 +3624,9 @@ private:
 
   void checkOneTask(const Node &program);
   void checkBlocking(const Node &program);
+  void checkLocked(const Node &program);
+  void checkAcquires(const Node &program);
+  std::optional<std::optional<unsigned>> acquiredLevel(const Node &a);
 
   // The `@owns` attributes of the function being generated.
   std::vector<const Node *> owns_;
@@ -3855,6 +3954,8 @@ private:
   // Exported function symbols (ADR 0039), each with its module's path, or
   // empty for a plain C name.
   std::map<std::string, std::string> exports_;
+  // The interface entry of each, by symbol.
+  std::map<std::string, const Node *> entries_;
   // The module whose functions the code being generated may call by their
   // own names: the module of an imported generic function or concept.
   std::string adlModule_;
@@ -3942,6 +4043,9 @@ private:
   // The result types of calls that keep the loans of what is moved into them
   // (Binding::kept), and the records in them.
   std::set<const void *> keptTypes_;
+  // The names of the record types that may hold a loan their fields do not
+  // show (sema::typesThatHideLoans), whichever function is generated first.
+  std::map<std::string, bool> hiding_;
   llvm::DenseSet<const Node *> operands_; // see markOperand
   std::set<const Node *> writable_; // borrowed buffers that may be written
   // The `let`s irgen makes, for a pattern's binders and the like, which
@@ -4002,6 +4106,8 @@ private:
   std::set<std::string> linearGenerics_; // generic types marked `@linear`
   // The same for `@concurrent`.
   std::set<const void *> concurrent_;
+  std::set<const void *> migrates_; // types marked `@migrates`
+  std::set<const void *> waits_;    // types marked `@waits` or `@migrates`
   std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
   // Types that say whether they may cross to another task, by name (#75).
@@ -4059,6 +4165,7 @@ private:
   const Node *threadsafe_ = nullptr; // `@threadsafe` on it, or null
   const Node *anyOrder_ = nullptr;   // `@anyorder` on it, or null
   const Node *blocking_ = nullptr;   // `@blocking` on it, or null
+  const Node *acquires_ = nullptr;   // `@acquires` on it, or null
   const Node *serial_ = nullptr;     // `@serial` on it, or null
   // `@length(n)` on a foreign declaration: the C function returns a
   // pointer to `n` elements, which the call turns into a slice.

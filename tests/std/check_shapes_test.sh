@@ -23,7 +23,7 @@ report="$("$piac" --test --no-lint --cases="$made" "${paths[@]}" "$src")" &&
 [ "$(tail -1 <<<"$report")" = "wrote 6 rows to $made/check_shapes.cases.pia" ]
 diff "$rows" "$made/check_shapes.cases.pia"
 diff - <(sed -n '/ proved, /,$p' <<<"$report" | sed "s|^$src:[0-9:]* ||; /^wrote /d") <<'EXPECTED'
-293 proved, 0 failed, 0 skipped
+280 proved, 0 failed, 0 skipped
 failed: the property 'overs' does not hold at xs = [0; 0; 10], result = 0 [run 5; 0 rows discarded, seed 4261695617024323900; made smaller in 66 replays]
   call: overs [0; 0; 10]
 failed: the property 'c_abs' does not hold at x = -1.00000012, result = -1.00000012 [run 7; 0 rows discarded, seed 473950502813959864; made smaller in 95 replays]

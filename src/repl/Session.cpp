@@ -1291,13 +1291,29 @@ struct Session::Impl {
       }
       items.push_back(std::move(it));
     }
+    // Each cell is an object of its own, so a session's cells of one would be
+    // others in the next.
+    for (const NodePtr &k : a.tree->kids)
+      if (k->loc.offset >= a.cellOffset && syntax::cellsItem(*k) &&
+          k->kids[0]->kids.empty()) {
+        error(r.events,
+              cat("'", k->text,
+                  "' is state made of atomic cells, which a session's own "
+                  "state cannot be: declare it in a module and import that, "
+                  "or as a static of a generic type"),
+              where(a, k->loc.line, k->loc.column));
+        r.ok = false;
+        return r;
+      }
     // A session's own state is kept, reset and carried over as one value.
     for (const NodePtr &k : a.tree->kids)
       if (k->loc.offset >= a.cellOffset && isStateItem(*k) &&
-          sema::stateMark(*k, "per_thread")) {
+          (sema::stateMark(*k, "per_thread") ||
+           sema::stateMark(*k, "locked"))) {
         error(r.events,
-              cat("'", k->text,
-                  "' is @per_thread, which a session's own state cannot be: "
+              cat("'", k->text, "' is ",
+                  sema::stateMark(*k, "locked") ? "@locked" : "@per_thread",
+                  ", which a session's own state cannot be: "
                   "declare it in a module and import that, or as a static of "
                   "a generic type"),
               where(a, k->loc.line, k->loc.column));
@@ -1590,6 +1606,7 @@ struct Session::Impl {
     // type, is threaded by IRGen, and its storage is the session's.
     std::vector<std::pair<syntax::SourceLoc, std::string>> stateErrors;
     sema::ModuleState moduleState;
+    moduleState.cells = sema::takeCells(*a.tree, ownStatics, stateErrors);
     moduleState.families =
         sema::rewriteStatics(*a.tree, ownStatics, stateErrors);
     for (const auto &[name, f] : moduleState.families)

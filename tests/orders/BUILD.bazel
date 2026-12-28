@@ -1,8 +1,11 @@
-load("//tools/piac:pia.bzl", "pia_anyorder_test")
+load("//tools/piac:pia.bzl", "pia_anyorder_test", "pia_calls")
 load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
-# docs/library.md shows this one, and its test compares the two.
-exports_files(["ticket.pia"])
+# docs/library.md shows these, and its test compares them.
+exports_files([
+    "tasks_early.pia",
+    "ticket.pia",
+])
 
 # Programs whose `@anyorder` functions are run in every order their threads allow
 # (#81).
@@ -41,6 +44,129 @@ pia_anyorder_test(
     fails = "'no_count_lost' failed: it is false",
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "tasks_test",
+    src = "tasks.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+pia_anyorder_test(
+    name = "tasks_early_test",
+    src = "tasks_early.pia",
+    fails = "write `run_deterministic 16402` for `run`",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+pia_anyorder_test(
+    name = "tasks_root_test",
+    src = "tasks_root.pia",
+    fails = "goes on before the 1 in the queue",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+pia_anyorder_test(
+    name = "tasks_stuck_test",
+    src = "tasks_stuck.pia",
+    fails = "'ends' failed: it aborts",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Sync:signal",
+    ],
+)
+
+pia_anyorder_test(
+    name = "desk_test",
+    src = "desk.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+# What tests/lean/DeskCalls.lean reads.
+pia_calls(
+    name = "desk_calls",
+    src = "desk.pia",
+    functions = [
+        "Pia.Sync.Handover.draw",
+        "Pia.Sync.Handover.called",
+        "Pia.Sync.Handover.take_turn",
+        "Pia.Sync.Handover.end_turn",
+    ],
+    target_compatible_with = PIA_TARGETS,
+    visibility = ["//tests/lean:__pkg__"],
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+pia_anyorder_test(
+    name = "slot_test",
+    src = "slot.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+# What tests/lean/SlotCalls.lean reads.
+pia_calls(
+    name = "slot_calls",
+    src = "slot.pia",
+    functions = [
+        "Pia.Sync.Handover.take",
+        "Pia.Sync.Handover.put",
+    ],
+    target_compatible_with = PIA_TARGETS,
+    visibility = ["//tests/lean:__pkg__"],
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+# What tests/lean/BoardCalls.lean reads.
+pia_calls(
+    name = "board_calls",
+    src = "board.pia",
+    functions = [
+        "Pia.Sync.Handover.draw",
+        "Pia.Sync.Handover.may_read",
+        "Pia.Sync.Handover.may_write",
+        "Pia.Sync.Handover.look",
+        "Pia.Sync.Handover.start_read",
+        "Pia.Sync.Handover.end_read",
+        "Pia.Sync.Handover.start_write",
+        "Pia.Sync.Handover.end_write",
+    ],
+    target_compatible_with = PIA_TARGETS,
+    visibility = ["//tests/lean:__pkg__"],
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+pia_anyorder_test(
+    name = "spread_test",
+    src = "spread.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_anyorder_test(
+    name = "spread_lost_test",
+    src = "spread_lost.pia",
+    fails = "'none_lost' failed: it is false",
+    target_compatible_with = PIA_TARGETS,
 )
 
 pia_anyorder_test(
@@ -92,14 +218,48 @@ pia_anyorder_test(
         target_compatible_with = PIA_TARGETS,
         deps = [
             "//lib/Pia/Sys:thread",
+            "//lib/Pia/Task:board",
+            "//lib/Pia/Task:finish",
             "//lib/Pia/Task:idle",
+            "//lib/Pia/Task:inbox",
             "//lib/Pia/Task:queue",
             "//lib/Pia/Task:shared",
         ],
     )
     for name in [
+        "finish",
         "idle",
+        "inbox",
         "shared",
+        "spread_board",
+    ]
+]
+
+pia_anyorder_test(
+    name = "spin_test",
+    src = "spin.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sync:spin",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+# The desk and the board of Pia.Sync.Handover: a lock that serves threads in
+# turn, and one writer beside two readers.
+[
+    pia_anyorder_test(
+        name = name + "_test",
+        src = name + ".pia",
+        target_compatible_with = PIA_TARGETS,
+        deps = [
+            "//lib/Pia/Sync:handover",
+            "//lib/Pia/Sys:thread",
+        ],
+    )
+    for name in [
+        "board",
+        "line",
     ]
 ]
 

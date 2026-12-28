@@ -125,10 +125,12 @@ struct Op {
 };
 
 // A value of the code: its type, and 1 more than the term that goals have for
-// it, or 0 when none reads it or it is not one number or `bool`.
+// it, or 0 when none reads it or it is not one number or `bool`, and the same
+// for its length when it is a buffer.
 struct Code {
   std::string type = {};
   std::uint32_t term = 0;
+  std::uint32_t length = 0;
 };
 
 struct Function {

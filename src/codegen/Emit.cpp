@@ -7,6 +7,7 @@
 #include "codegen/Codegen.h"
 #include "codegen/DebugInfo.h"
 #include "codegen/RowReads.h"
+#include "codegen/Spreads.h"
 #include "codegen/StackCheck.h"
 #include "codegen/Stages.h"
 #include "codegen/TailReturns.h"
@@ -28,6 +29,7 @@
 #include "support/Cat.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
@@ -41,6 +43,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IRReader/IRReader.h"
@@ -423,6 +426,87 @@ void lowerOrdered(llvm::Module &m) {
 }
 
 } // namespace
+// The bodies of the two routines around code that uses a `@locked` state. Who
+// wants the lock reads it until it is 0 before trying to swap in a 1, so that
+// waiting threads share its cache line and do not take it from each other. Now
+// and then it lets another thread run, since the one that has the lock may have
+// been stopped.
+static void defineStateLock(llvm::Module &m) {
+  llvm::Function *take = m.getFunction(kStateTake);
+  llvm::Function *give = m.getFunction(kStateGive);
+  llvm::LLVMContext &ctx = m.getContext();
+  llvm::IRBuilder<> b(m);
+  llvm::Type *word = b.getInt32Ty();
+  const llvm::Align whole(4);
+  auto begin = [&](llvm::Function *f) {
+    f->setLinkage(llvm::GlobalValue::InternalLinkage);
+    // What -g said of it is of a declaration.
+    f->setSubprogram(nullptr);
+    b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "entry", f));
+  };
+  if (take && take->isDeclaration()) {
+    // The wait is a function of its own, so that what takes a free lock is
+    // short enough to go where it is called.
+    llvm::Function *slow = llvm::Function::Create(
+        take->getFunctionType(), llvm::GlobalValue::InternalLinkage,
+        "__pia_state_wait", m);
+    slow->addFnAttr(llvm::Attribute::NoInline);
+    slow->addFnAttr(llvm::Attribute::Cold);
+    auto swap = [&](llvm::Value *lock) {
+      llvm::Value *was =
+          b.CreateAtomicRMW(llvm::AtomicRMWInst::Xchg, lock, b.getInt32(1),
+                            whole, llvm::AtomicOrdering::Acquire);
+      return b.CreateICmpEQ(was, b.getInt32(0));
+    };
+    begin(take);
+    auto *wait = llvm::BasicBlock::Create(ctx, "wait", take);
+    auto *mine = llvm::BasicBlock::Create(ctx, "mine", take);
+    b.CreateCondBr(swap(take->getArg(0)), mine, wait,
+                   llvm::MDBuilder(ctx).createBranchWeights(1000, 1));
+    b.SetInsertPoint(wait);
+    b.CreateCall(slow, {take->getArg(0)});
+    b.CreateBr(mine);
+    b.SetInsertPoint(mine);
+    b.CreateRetVoid();
+
+    begin(slow);
+    llvm::Value *lock = slow->getArg(0);
+    auto *entry = b.GetInsertBlock();
+    auto *turn = llvm::BasicBlock::Create(ctx, "turn", slow);
+    auto *rest = llvm::BasicBlock::Create(ctx, "rest", slow);
+    auto *read = llvm::BasicBlock::Create(ctx, "read", slow);
+    auto *again = llvm::BasicBlock::Create(ctx, "again", slow);
+    auto *done = llvm::BasicBlock::Create(ctx, "done", slow);
+    b.CreateBr(turn);
+    b.SetInsertPoint(turn);
+    llvm::PHINode *turns = b.CreatePHI(word, 3);
+    llvm::Value *next = b.CreateAdd(turns, b.getInt32(1));
+    turns->addIncoming(b.getInt32(0), entry);
+    turns->addIncoming(next, read);
+    turns->addIncoming(next, again);
+    b.CreateCondBr(
+        b.CreateICmpEQ(b.CreateAnd(next, b.getInt32(63)), b.getInt32(0)), rest,
+        read);
+    b.SetInsertPoint(rest);
+    b.CreateCall(m.getOrInsertFunction("sched_yield", word));
+    b.CreateBr(read);
+    b.SetInsertPoint(read);
+    llvm::LoadInst *now = b.CreateAlignedLoad(word, lock, whole);
+    now->setAtomic(llvm::AtomicOrdering::Monotonic);
+    b.CreateCondBr(b.CreateICmpEQ(now, b.getInt32(0)), again, turn);
+    b.SetInsertPoint(again);
+    b.CreateCondBr(swap(lock), done, turn);
+    b.SetInsertPoint(done);
+    b.CreateRetVoid();
+  }
+  if (give && give->isDeclaration()) {
+    begin(give);
+    b.CreateAlignedStore(b.getInt32(0), give->getArg(0), whole)
+        ->setAtomic(llvm::AtomicOrdering::Release);
+    b.CreateRetVoid();
+  }
+}
+
 // The bodies of the two routines that a call of a `@serial` foreign function
 // is between: they take and give back one lock, which every module of the
 // program shares. The thread that holds it may take it again, since C may call
@@ -859,6 +943,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   lowerOrdered(*m);
   probeStringLists(*m);
   defineSerialLock(*m);
+  defineStateLock(*m);
   markEffects(*m);
   markIndirectCalls(*m);
   nameStackDepths(*m);
@@ -1074,18 +1159,20 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
   unit->setTargetTriple(tm->getTargetTriple());
   unit->setDataLayout(tm->createDataLayout());
   llvm::Linker linker(*unit);
-  for (const std::string &path : paths) {
+  // The modules in the unit, by the names in their certificates.
+  llvm::StringSet<> present;
+  auto add = [&](const std::string &path, bool runtime) {
     llvm::SMDiagnostic diag;
     std::unique_ptr<llvm::Module> m = llvm::parseIRFile(path, diag, llvmCtx);
     if (!m) {
       error = cat(path, ": ", diag.getMessage().str());
-      return nullptr;
+      return false;
     }
     // Each module was written for the same target by the same piac.
     if (m->getTargetTriple() != unit->getTargetTriple()) {
       error = cat(path, " was compiled for ", m->getTargetTriple().str(),
                   ", not ", unit->getTargetTriple().str());
-      return nullptr;
+      return false;
     }
     // Bitcode compiled before its goals were solved assumes them all, so
     // it is linked only once `--check-proofs` has marked it (#1690).
@@ -1094,7 +1181,7 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
           cert::decode(std::string_view(text.data(), text.size()), error);
       if (!c) {
         error = cat(path, ": ", error);
-        return nullptr;
+        return false;
       }
       if (!c->manifest.empty() && !c->manifestChecked) {
         error = cat(path, ": ",
@@ -1103,13 +1190,38 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
                     " was compiled before its goals were proved, and no proof "
                     "of them was checked; run piac --check-proofs with "
                     "--bitcode-from= and --bitcode=, and link what it writes");
-        return nullptr;
+        return false;
       }
+      if (!c->module.empty() && !present.insert(c->module).second && runtime)
+        return true;
     }
     if (linker.linkInModule(std::move(m))) {
       error = cat("cannot link ", path);
-      return nullptr;
+      return false;
     }
+    return true;
+  };
+  for (const std::string &path : paths)
+    if (!add(path, /*runtime=*/false))
+      return nullptr;
+  const llvm::Function *spreads = unit->getFunction(kSpreadRuntime);
+  if (spreads && spreads->isDeclaration() && !options.spreadRuntime.empty()) {
+    llvm::StringSet<> had;
+    for (const llvm::GlobalValue &g : unit->global_values())
+      if (!g.isDeclaration())
+        had.insert(g.getName());
+    for (const std::string &path : options.spreadRuntime)
+      if (!add(path, /*runtime=*/true))
+        return nullptr;
+    // They are this unit's own. Another object of the program may have them
+    // too, so no name of theirs may be taken twice.
+    if (!options.keepLinkSymbols)
+      for (llvm::GlobalValue &g : unit->global_values())
+        if (g.hasExternalLinkage() && !g.isDeclaration() &&
+            !had.contains(g.getName()))
+          g.setLinkage(g.getName().starts_with("pia$w$")
+                           ? llvm::GlobalValue::WeakODRLinkage
+                           : llvm::GlobalValue::InternalLinkage);
   }
   // Every caller of a Pia link symbol is in the unit, so LLVM may inline
   // it, specialise it or drop it once inlined everywhere.
@@ -1150,6 +1262,21 @@ static void dropAssumes(llvm::Module &module) {
   }
 }
 
+// Keeps the names of a module's states in a Mach-O object. For arm64, LLVM
+// lays the small globals of a module out as one, and only in ELF does it leave
+// each its name, by which the debuggers' commands find the memory the heaps
+// share (tools/debug/pia_fibres.py). The optimiser is done with them by now.
+static void keepStateNames(llvm::Module &module) {
+  if (!module.getTargetTriple().isOSBinFormatMachO())
+    return;
+  llvm::SmallVector<llvm::GlobalValue *> states;
+  for (llvm::GlobalVariable &g : module.globals())
+    if (!g.isDeclaration() && (g.getName().starts_with("__pia_state_") ||
+                               g.getName().starts_with("__pia_static_")))
+      states.push_back(&g);
+  llvm::appendToCompilerUsed(module, states);
+}
+
 bool emitObject(llvm::Module &module, const Options &options,
                 llvm::raw_pwrite_stream &os, std::string &error,
                 bool assembly) {
@@ -1162,6 +1289,7 @@ bool emitObject(llvm::Module &module, const Options &options,
   // 0119, section 3).
   keepUnwindRules(module);
   defineThreadSlots(module);
+  keepStateNames(module);
   if (hasStackBounds(module)) {
     switchForeignCalls(module);
     bindSupportEagerly(module);

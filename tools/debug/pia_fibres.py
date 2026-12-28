@@ -17,16 +17,18 @@ left (lib/Pia/Coro/Switch.pia). Its words start with the ones `sign` writes
 in lib/Pia/Coro.pia: a mark, their own address and the block's size.
 
 The program keeps no list of its coroutines, which would cost every one of
-them. They are found where their stacks are: in the used part of the default
-heap of u64 (lib/Pia/Mem/Heap.pia), or, for a stack too large for its tiers,
-at the start of a mapping. Nothing is written to the program and no code of
-it is run, so this works on a core file too.
+them. They are found where their stacks are: in the used part of the pool that
+every type's blocks up to 32 KiB are cut from (lib/Pia/Mem/Spans.pia), in that
+of the process's heap of larger blocks (lib/Pia/Mem/Heap.pia), or, for a stack
+too large for either, at the start of a mapping. Nothing is written to the
+program and no code of it is run, so this works on a core file too.
 
 A task of Pia.Task (#77) has no stack. While it is stopped, all of it is in a
 frame, which the debug info describes, and `pia fibre 3` prints the third one's
 instead of showing a stack. Its cell (lib/Pia/Task.pia, and Scope.pia for a
 scope's) is lent by the object cache of its type, which holds nothing else, so
-each block that the cache's books say is lent is a task.
+each block that the cache's books say is lent is a task. One over 32 KiB is in
+the heap all types share, where the function that runs it tells it apart.
 
 A kind of coroutine is a reader: a function in READERS that takes the target
 and gives its Fibres. Each debugger is a Target (memory, symbols, frames) and
@@ -37,22 +39,36 @@ import re
 import struct
 
 MARK = b"PiaCoro1"
+SWITCH = "__pia$Pia$Coro$Switch$switch"
 # The words of a coroutine, as lib/Pia/Coro.pia lays them out.
 RESUMER, OWN, STATE, SIGN, WORDS = 0, 8, 16, 17, 24
 STATES = {0: "suspended", 1: "ended", 2: "cancelled"}
-HEAP = "__pia_static_Pia$Mem$Heap$typed.default_usize_"
-# A tier of the heap: its slab's bytes, then after 14 words how many spans it
-# has and how many of them were ever used. A span is 64 units.
-TIERS, TIER, SPANS, USED = 4, 19, 14, 15
-UNITS = (8, 512, 32768, 2097152)
-# In a tier, also where the free blocks of each span are, a bit for each, and
+# The memory blocks are cut from: a static that is 0 until it is made, then its
+# slabs, by the bytes of a unit of each. A global holds each field of a static:
+# 12 for a slab, of which the first is its bytes, an address and a length, and
+# two say how many spans of 64 units it has and how many were ever used.
+POOL = "__pia_state_Pia$Mem$Spans$runs.pool$", (16384,)
+FAR = "__pia_state_Pia$Mem$Heap$local.far$", (8, 512, 32768, 2097152)
+SLAB, SPANS, USED = 12, 7, 8
+# In a slab, also where the free blocks of each span are, a bit for each, and
 # the span's class: its blocks are 1 << class units. Class 7 has none.
-FREE, CLASS = 2, 4
+FREE, CLASS = 1, 2
+# Each thread's heap of a type, in a static that has ENTRY bytes for each of
+# THREADS threads (docs/codegen.md, "A state for each thread").
+# An entry is a block of words: 1 once the heap is made, a word it does not use
+# then, and its tiers, by the bytes of a unit of each.
+# A tier has the words of its slab, then where each of its runs starts in the
+# pool, in units of RUN bytes, plus one: an address and a length. 32 spans of
+# the first tier are a run, and one of the second.
+TIERS, TIER, RUN = ((8, 32), (512, 1)), 25, 16384
+ENTRY, THREADS = 640, 1024
+TIER_FREE, TIER_CLASS, TIER_USED, TIER_RUNS = 2, 4, 15, 19
 # The object caches of tasks' cells, one for each type of frame.
 CELLS = "__pia_static_Pia$Mem$Cache$objects.cache_Pia.Task."
 CELL = ("cell_", "Scope.cell_")
 # A cell starts with the queue's node (lib/Pia/Task/Queue.pia): the function
-# that runs the task, the next in the queue, who joins it, and its state.
+# that runs the task, the next in the queue, who joins it, and its state, to
+# which 8 is added for each line that it stands in.
 # Where the frame is depends on that function.
 RUNNERS = {"Pia.Task.step<": 32, "Pia.Task.Scope.turn<": 48}
 TASK_STATES = {0: "ready", 1: "waiting", 2: "ready", 3: "ended", 4: "waiting",
@@ -67,6 +83,10 @@ REGISTERS = {
 }
 # Files whose frames are how a coroutine waits, not where.
 INSIDE = ("lib/Pia/Coro.pia", "lib/Pia/Coro/Switch.pia")
+
+
+UNKNOWN = ("this program's heap is laid out in a way pia_fibres.py does not "
+           "know; use the one that came with the piac that built it")
 
 
 class PiaError(Exception):
@@ -101,41 +121,98 @@ def words(target, at, n):
     return struct.unpack("<%dQ" % n, target.read(at, 8 * n))
 
 
-def tiers(target, at):
-    """The tiers in use of the heap whose static is at `at`, each with the
-    bytes of a unit."""
-    made, *rest = words(target, at, 2 + TIERS * TIER)
-    if made != 1:
-        return
-    for t in range(TIERS):
-        tier = rest[1 + t * TIER:][:TIER]
-        size, spans, used = tier[1], tier[SPANS], tier[USED]
-        if size != spans * 64 * UNITS[t] or used > spans:
-            raise PiaError(
-                "this program's heap is laid out in a way pia_fibres.py does "
-                "not know; use the one that came with the piac that built it")
-        # A tier is unmapped when it holds nothing.
-        if used:
-            yield tier, UNITS[t]
+def slabs(target):
+    """The slabs in use that the types share, each as its bytes, how many of
+    its spans were ever used, where their free blocks and their classes are,
+    and the bytes of a unit."""
+    for name, units in (POOL, FAR):
+        def field(which):
+            # LLVM names a field's global anew when it splits one.
+            at = target.symbol(name + which) or \
+                target.symbol(name + which + ".0")
+            if at is None:
+                raise PiaError(UNKNOWN)
+            return at
+
+        try:
+            made = target.read(field("0"), 1)
+        except PiaError:
+            # A program that switches stacks has both. Without their names
+            # (#2157), coroutines would be missing from the list.
+            if target.symbol(SWITCH) is not None:
+                raise PiaError(UNKNOWN)
+            continue
+        if made != b"\1":
+            continue
+        for t, unit in enumerate(units):
+            first = 1 + t * SLAB
+            base, size, free, classes, spans, used = (
+                words(target, field("%d%s" % (first + n, part)), 1)[0]
+                for n, part in ((0, "$a"), (0, "$l"), (FREE, "$a"),
+                                (CLASS, "$a"), (SPANS, ""), (USED, "")))
+            if size != spans * 64 * unit or used > spans:
+                raise PiaError(UNKNOWN)
+            # A slab is unmapped when it holds nothing.
+            if used:
+                yield base, used, free, classes, unit
 
 
 def heap_ranges(target):
-    """The parts of u64's default heap that may hold blocks."""
-    at = target.symbol(HEAP)
-    if at is not None:
-        for tier, unit in tiers(target, at):
-            yield tier[0], tier[USED] * 64 * unit
+    """The memory that may hold blocks."""
+    for base, used, _, _, unit in slabs(target):
+        yield base, used * 64 * unit
+
+
+def blocks(target, used, free, classes, unit):
+    """The blocks lent of a slab's first `used` spans: each one's span, and
+    how many bytes into it the block is."""
+    if not used:
+        return
+    free = words(target, free, used)
+    classes = target.read(classes, used)
+    for span, (bits, c) in enumerate(zip(free, classes)):
+        for j in range(64 >> c if c < 7 else 0):
+            if not bits >> j & 1:
+                yield span, (j << c) * unit
 
 
 def lent(target, at):
-    """The address of each block that the heap whose static is at `at` lends."""
-    for tier, unit in tiers(target, at):
-        free = words(target, tier[FREE], tier[USED])
-        classes = target.read(tier[CLASS], tier[USED])
-        for span, (bits, c) in enumerate(zip(free, classes)):
-            for j in range(64 >> c if c < 7 else 0):
-                if not bits >> j & 1:
-                    yield tier[0] + (span * 64 + (j << c)) * unit
+    """The address of each block that the heaps whose static is at `at` lend
+    out of their own tiers. A thread that ended leaves its heap to the next one
+    that has its number, so every entry counts."""
+    static = target.read(at, ENTRY * THREADS)
+    for entry in range(0, len(static), ENTRY):
+        made, _, *tiers = struct.unpack_from(
+            "<%dQ" % (2 + len(TIERS) * TIER), static, entry)
+        if made == 1:
+            yield from lent_by(target, tiers)
+        elif made:
+            raise PiaError(UNKNOWN)
+
+
+def lent_by(target, tiers):
+    """The address of each block that a heap with these tiers lends."""
+    for t, (unit, spans) in enumerate(TIERS):
+        tier = tiers[t * TIER:][:TIER]
+        used, runs = tier[TIER_USED], tier[TIER_RUNS:TIER_RUNS + 2]
+        if used > runs[1] * spans:
+            raise PiaError(UNKNOWN)
+        count = (used + spans - 1) // spans
+        starts = struct.unpack("<%dI" % count, target.read(runs[0], 4 * count))\
+            if count else ()
+        for span, inner in blocks(target, used, tier[TIER_FREE],
+                                  tier[TIER_CLASS], unit):
+            run = tier[0] + (starts[span // spans] - 1) * RUN
+            yield run + span % spans * 64 * unit + inner
+
+
+def lent_far(target):
+    """The address of each block of the heap that all types share, which has
+    those over 32 KiB."""
+    for base, used, free, classes, unit in slabs(target):
+        if unit in FAR[1]:
+            for span, inner in blocks(target, used, free, classes, unit):
+                yield base + span * 64 * unit + inner
 
 
 def signed(target, at):
@@ -237,17 +314,16 @@ def frame_of(target, name, at):
 def stackless(target):
     """The tasks of Pia.Task and Pia.Task.Scope."""
     found = {}
-    for symbol, static in target.symbols(CELLS):
-        if not symbol[len(CELLS):].startswith(CELL):
-            continue
-        if words(target, static, 1)[0] != 1:
-            continue
-        for at in lent(target, static):
+    heaps = [static for symbol, static in target.symbols(CELLS)
+             if symbol[len(CELLS):].startswith(CELL)]
+    for cells in [lent(target, h) for h in heaps] + \
+            ([lent_far(target)] if heaps else []):
+        for at in cells:
             go, _, waiter, state = words(target, at, 4)
             name, offset = runner(target, go)
             if name is None:
                 continue
-            f = Fibre("frame", at, TASK_STATES.get(state, "in an unknown state"),
+            f = Fibre("frame", at, TASK_STATES.get(state % 8, "in an unknown state"),
                       name=name)
             f.waiter = waiter
             f.frame = frame_of(target, name, at + offset)

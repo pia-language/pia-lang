@@ -169,3 +169,42 @@ let kept_length (xs : inout mutable [u64]) : u64
 = let _ = run (let [inout xs] (i : u64) : u64 =>
                  (if len xs > 0 then xs.[0] <- 2; 0)) in
   xs.[1]
+
+(* A lambda writes the array it captures, not a copy, so a slice taken before
+   sees it, and so does what follows a branch or a loop that calls it (#2125,
+   #2141). *)
+let array_seen () : i32
+  ensures result = 7
+= let a : mutable [i32; 1] = [1] in
+  let s = a.[0 .. 1] in
+  let g = (let [inout a] (u : i32) : unit ensures a.[0] = u => a.[0] <- u) in
+  g 7;
+  s.[0]
+
+let array_in_branch (c : bool) : i32
+  ensures result = (if c then 7 else 1)
+= let a : mutable [i32; 1] = [1] in
+  (if c then
+    (let g = (let [inout a] (u : i32) : unit ensures a.[0] = u => a.[0] <- u) in
+     g 7));
+  a.[0]
+
+let array_in_loop () : i32
+  ensures result = 7
+= let a : mutable [i32; 1] = [7] in
+  for i in 0 .. 2 invariant a.[0] = 7 do
+    let g = (let [inout a] (u : i32) : unit ensures a.[0] = u => a.[0] <- u) in
+    g 7
+  done;
+  a.[0]
+
+(* A branch hands on what a lambda is given to write. *)
+let given_in_branch (k : inout mutable u32) (n : u32) : unit
+  ensures k = (if n = 3 then n else old k)
+= let f = let [n] (x : inout mutable u32) : unit ensures x = n => x <- n in
+  if n = 3 then f k
+
+let given_and_made (k : inout mutable u32) (n : u32) : unit
+  ensures k = (if n = 3 then 3 else old k)
+= if n = 3 then
+    (let f = let (x : inout mutable u32) : unit ensures x = 3 => x <- 3 in f k)

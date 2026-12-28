@@ -16,10 +16,10 @@ std::string formatLoc(Location loc) {
 }
 
 // A callee as the program names it: a function that takes module state is
-// `__pia_stateful_<name>` behind its entry wrapper (ADR 0120).
+// `__pia_stateful_<name>` behind its entry wrapper (ADR 0120), and one that
+// names a `@locked` state is behind the wrapper that holds the lock.
 std::string shownCallee(llvm::StringRef callee) {
-  callee.consume_front("__pia_stateful_");
-  return callee.str();
+  return std::string(sema::behindWrapper(callee));
 }
 
 llvm::SmallVector<Operation *> invariantOps(mlir::func::FuncOp fn) {
@@ -269,7 +269,7 @@ bool closureParam(mlir::func::FuncOp f, Type t) {
 // of them, so a function that has one never defines a value.
 bool isAtomicOp(Operation *op) {
   return mlir::isa<AtomicNewOp, AtomicLoadOp, AtomicStoreOp, AtomicRmwOp,
-                   AtomicCasOp, FenceOp>(op);
+                   AtomicCasOp, FenceOp, StateLockOp>(op);
 }
 
 // An imported function of scalars: to the solver, an uninterpreted
@@ -1659,6 +1659,8 @@ Value Encoder::boundAtMost(Value part, Value whole) {
 Operation *Encoder::assertTerm(Value t) {
   facts_.push_back(t);
   auto a = create<mlir::smt::AssertOp>(t);
+  if (Operation *o = origin_ ? origin_ : step_)
+    origins_[a] = o;
   if (trackSteps_ && step_)
     steps_[a] = step_;
   lastAssert_ = a;

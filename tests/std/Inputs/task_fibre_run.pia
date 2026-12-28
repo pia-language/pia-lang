@@ -90,8 +90,8 @@ let nap (k : borrowed inout mutable fibre) : u32
   | Err _ -> 0
   | Ok h -> sleep; rest k; note 3; wake at; sleep; rest k; note 4; join k h; 1
 
-let took (r : result u32 Pia.Mem.Alloc.oom) : u32 = match r with | Ok n -> n | Err _ -> 0
-let took (r : result u64 Pia.Mem.Alloc.oom) : u64 = match r with | Ok n -> n | Err _ -> 0
+let took (f : type) (r : result u32 f) : u32 = match r with | Ok n -> n | Err _ -> 0
+let took (f : type) (r : result u64 f) : u64 = match r with | Ok n -> n | Err _ -> 0
 
 (* Many at once, each on a stack of its own. *)
 let crowd (k : borrowed inout mutable fibre) : u32

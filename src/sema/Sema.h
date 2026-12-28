@@ -35,6 +35,11 @@ struct IntLiteral {
 };
 std::optional<IntLiteral> parseIntLiteral(std::string_view spelling);
 
+// The number in `@level(2)`, a type that gives a lock its level
+// (docs/concurrency.md, "Locks"). Null for any other type name, or for a
+// number over 65535.
+std::optional<unsigned> lockLevel(std::string_view name);
+
 // A type as Pia spells it: `u8`, `int{-3..5}`, `[u8; 4]`, `bool`, `unit`,
 // or a record's name.
 std::string typeName(mlir::Type type);
@@ -606,6 +611,15 @@ bool isFunctionParam(const syntax::Node &param);
 // Defines the type items of `program` alone, as for the prelude's types.
 void defineTypeItems(const syntax::Node &program, TypeResolver &types,
                      syntax::Diagnostics &diags);
+
+// The names of the record types that some function of `sigs` returns, or
+// writes into a parameter, as `borrowed(x)`: a value of one may hold a loan
+// that its fields do not show, as a coroutine does. False for one that only
+// ever borrows from an `x` whose type is one of its arguments, as a `box t`
+// does from a `t`: it may hold a loan only where that type can.
+std::map<std::string, bool>
+typesThatHideLoans(const std::map<std::string, FuncSig> &sigs,
+                   const TypeResolver &types);
 
 // Defines every type item, in order, then collects the signature of every
 // top-level function. Items outside the subset are reported here, so IRGen

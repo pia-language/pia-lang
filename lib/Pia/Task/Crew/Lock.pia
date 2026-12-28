@@ -1,0 +1,141 @@
+(* Pia.Task.Crew.Lock (#986, ADR 0119, section 7a): locks between tasks that
+   several OS threads run. A lock owns its data, which only a function under
+   the lock reaches. Who finds it taken stops, so its worker runs others
+   meanwhile, and stands in a line in the order they came.
+
+   Whoever is done with the lock hands it to the first in the line and lets that
+   one run at once, in its own place. The lock is never free in between, so
+   nobody overtakes the line, and one task is woken for each lock given back.
+
+   Trusted for this: the lock's memory is its own from `mutex_of` to
+   `into_inner`; the line is touched only with the word before it held
+   (Pia.Sync.Handover), for a few steps; what a task keeps on its stack for the
+   line stays there while it stands in it; and only the task that has the lock
+   reads or writes the data. *)
+module Pia.Task.Crew.Lock @trusted : Locks
+
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Sync.Handover.Handovers { grab }
+import Pia.Task.Queue.Queues { address }
+import Pia.Task.Crew.Line.Lines { line, door_at, stand, call }
+import Pia.Task.Crew.Crews { hand, wait_at, open_door, rest, spend }
+
+interface Locks = sig
+  (** A lock's memory: its words, the data, and enough that no two locks share a cache line. *)
+  let cell = let (t : type) => type { words : [u64; 4]; it : t; apart : [u64; 12] } @linear @sealed
+  (** A lock on a `t`, which one task reaches at a time. *)
+  let mutex = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Cells
+  (** What `lock` is made of. `held at` says that a lock's cell is at `at`, which nothing outside this module proves. *)
+  let spec held : (at : u64) -> bool
+  let seize : (k : borrowed inout mutable hand) -> (at : u64) -> unit @reenters
+    requires held at
+    costs stack <= 3072
+  let hand_on : (k : borrowed inout mutable hand) -> (at : u64) -> unit @reenters
+    requires held at
+    costs stack <= 3072
+  let enter : (t : type) -> (at : u64) -> borrowed(program) t
+    requires held at
+  let leave : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
+    requires held at
+  (** A lock on `x`, or `x` again when there is no memory. *)
+  let mutex_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (mutex t) t
+  (** Runs `f` on the data, once it is this task's turn. *)
+  let lock : (t : type where Sendable t) -> (r : type) -> (k : borrowed inout mutable hand) -> (m : borrowed mutex t) -> (f : (it : inout mutable t) -> r) -> r @reenters
+  (** The data, once no task can reach the lock any more. *)
+  let into_inner : (t : type) -> (m : moved mutex t) -> borrowed(program) t
+end
+
+let cell = let (t : type) => type { words : [u64; 4]; it : t; apart : [u64; 12] } @linear @sealed
+let mutex = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+
+let theory Cells = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Cells = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Cells.here at
+
+(* A lock's words are the one that Pia.Sync.Handover takes, whether a task has the
+   lock, and those of the line. *)
+let taken (at : u64) : bool = let w : [u64] = unsafe view (at +| 8) 1 in w.[0] <> 0
+let take_it (at : u64) (now : bool) : unit = let w : mutable [u64] = unsafe view (at +| 8) 1 in w.[0] <- (if now then 1 else 0)
+let queue (at : u64) (door : u64) : unit
+  requires Pia.Task.Queue.held door
+= let l : mutable [line] = unsafe view (at +| 16) 1 in
+  let it : mutable line = l.[0] in
+  stand it door;
+  l.[0] <- it
+let first (at : u64) : u64
+  ensures Pia.Task.Queue.held result
+= let l : mutable [line] = unsafe view (at +| 16) 1 in
+  let it : mutable line = l.[0] in
+  let door = call it in
+  l.[0] <- it;
+  door
+
+let seize (k : borrowed inout mutable hand) (at : u64) : unit
+= let place : mutable [u64; 2] = zeros in
+  assume Pia.Sync.Handover.held at;
+  grab at;
+  if taken at = false then (take_it at true; Pia.Sync.Handover.release at)
+  else
+    (let door = door_at place in
+     queue at door;
+     Pia.Sync.Handover.release at;
+     wait_at k door)
+
+let hand_on (k : borrowed inout mutable hand) (at : u64) : unit
+= assume Pia.Sync.Handover.held at;
+  grab at;
+  let door = first at in
+  (if door = 0 then take_it at false);
+  Pia.Sync.Handover.release at;
+  if door <> 0 then (open_door k door; rest k) else spend k
+
+let enter (t : type) (at : u64) : borrowed(program) t
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let leave (t : type) (at : u64) (x : borrowed(program) moved t) : unit
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+(* The cell's type gives its size. Where its parts are is settled here, since a
+   record may lay its fields out in another order. *)
+let mutex_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (mutex t) t
+= match Pia.Mem.Cache.take<cell t> with
+  | Err _ -> Err x
+  | Ok lease ->
+    let { slot; i; _ } = lease in
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    let w : mutable [u64] = unsafe view at 4 in
+    for j in 0 .. 4 do w.[j] <- 0 done;
+    assume held at;
+    leave<t> at x;
+    Ok { at = at; block = i }
+
+let lock (t : type where Sendable t) (r : type) (k : borrowed inout mutable hand) (m : borrowed mutex t) (f : (it : inout mutable t) -> r) : r
+= let at = m.at in
+  assume held at;
+  seize k at;
+  let it : mutable t = enter<t> at in
+  let made = f it in
+  leave<t> at it;
+  hand_on k at;
+  made
+
+let into_inner (t : type) (m : moved mutex t) : borrowed(program) t
+= let { at; block } = m in
+  assume held at;
+  let x = enter<t> at in
+  let slot : mutable [cell t] = unsafe view at 1 in
+  Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+  x

@@ -1,6 +1,6 @@
 #!/bin/sh
 # A release links what piac compiles without Bazel (#895): a spread with
-# the shipped spread runtime, lib/libmlir_async_runtime, and on macOS a
+# the shipped spread runtime, lib/libpia_spread.a, and on macOS a
 # spread placed on the GPU with the Metal shim, lib/libpia_metal_shim.a,
 # each with plain `cc` and run. So does a C program that embeds a session
 # (docs/embedding.md), with lib/libpia and include/embed/pia.h. <dir> is laid out as a release tarball
@@ -26,10 +26,10 @@ fail() {
 # cell it checks is right.
 cp "$here/../debug/smooth.pia" .
 "$dir/piac" --emit=obj -o smooth.o smooth.pia
-cc -o smooth smooth.o -L"$lib" -lmlir_async_runtime -Wl,-rpath,"$lib" ||
-  fail "smooth.pia did not link with $lib/libmlir_async_runtime"
+cc -o smooth smooth.o -L"$lib" -lpia_spread -lpthread ||
+  fail "smooth.pia did not link with $lib/libpia_spread.a"
 ./smooth || fail "smooth exited $?"
-echo "ok: a spread links with lib/libmlir_async_runtime and runs"
+echo "ok: a spread links with lib/libpia_spread.a and runs"
 
 # The `pia` tool runs from lib/libpia, also through a link, as pia-update
 # installs it.
@@ -52,8 +52,8 @@ if ! xcrun -sdk macosx metal --version > /dev/null 2>&1; then
 fi
 cp "$here/glow.pia" .
 "$dir/piac" --emit=obj -o glow.o glow.pia
-cc -o glow glow.o -L"$lib" -lpia_metal_shim -lmlir_async_runtime \
-  -Wl,-rpath,"$lib" -framework Metal -framework Foundation ||
+cc -o glow glow.o -L"$lib" -lpia_metal_shim -lpia_spread \
+  -framework Metal -framework Foundation ||
   fail "glow.pia did not link with $lib/libpia_metal_shim.a"
 ./glow || fail "glow exited $?"
 echo "ok: a spread on the GPU links with lib/libpia_metal_shim.a and runs"

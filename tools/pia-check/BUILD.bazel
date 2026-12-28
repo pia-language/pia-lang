@@ -229,6 +229,51 @@ pia_library(
 )
 
 pia_library(
+    name = "values",
+    src = "Values.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":literals",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "states",
+    src = "States.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "asked",
+    src = "Asked.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
+    name = "raised",
+    src = "Raised.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":states",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "numbers",
     src = "Numbers.pia",
     target_compatible_with = PIA_TARGETS,
@@ -372,29 +417,44 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     visibility = ["//visibility:public"],
     deps = [
+        ":asked",
         ":calls",
         ":carried",
         ":cells",
+        ":claims",
         ":core_file",
         ":coverage",
         ":elements",
-        ":entry",
         ":ends",
+        ":entry",
+        ":equality",
         ":exits",
         ":facts",
+        ":graph",
         ":grown",
         ":instances",
+        ":kernels",
         ":laws",
+        ":laying",
         ":literals",
         ":loops",
         ":meaning",
         ":nested",
         ":numbers",
+        ":operators",
+        ":order",
+        ":raised",
         ":ranges",
+        ":reasons",
+        ":rounds",
+        ":sayings",
         ":sizes",
         ":solver",
+        ":states",
         ":steps",
+        ":sums",
         ":terms",
+        ":values",
         ":views",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Sys:fs",
@@ -402,11 +462,275 @@ pia_binary(
     ],
 )
 
+# The core of the graph solver (ADR 0122, amendment 2): the rounds that its
+# kernels share facts through. rounds_run.pia uses it as a kernel will, and
+# exits with 0 when the rounds and the answer's facts are what they should be.
+pia_library(
+    name = "rounds",
+    src = "Rounds.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "rounds_run",
+    src = "testdata/rounds_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":rounds"],
+)
+
+sh_test(
+    name = "rounds_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :rounds_run)"],
+    data = [":rounds_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# What a kernel is, and the loop that runs one with the rounds.
+pia_library(
+    name = "kernels",
+    src = "Kernels.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":rounds"],
+)
+
+# The graph solver's first kernel, equality.
+# equality_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "equality",
+    src = "Equality.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "equality_run",
+    src = "testdata/equality_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":equality",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "equality_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :equality_run)"],
+    data = [":equality_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Its second, order.
+# order_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "order",
+    src = "Order.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "order_run",
+    src = "testdata/order_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":order",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "order_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :order_run)"],
+    data = [":order_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# What the kernels that answer one question at a time share, and the claims
+# that some of them do.
+pia_library(
+    name = "asking",
+    src = "Asking.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_library(
+    name = "claims",
+    src = "Claims.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+# Its third, sums: rows of counts and terms, each with a bound.
+# sums_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "sums",
+    src = "Sums.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":kernels",
+        ":numbers",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "sums_run",
+    src = "testdata/sums_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":kernels",
+        ":numbers",
+        ":rounds",
+        ":sums",
+    ],
+)
+
+sh_test(
+    name = "sums_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :sums_run)"],
+    data = [":sums_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Its fourth, state: what a cell holds after writes.
+# memory_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "memory",
+    src = "Memory.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":claims",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "memory_run",
+    src = "testdata/memory_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":claims",
+        ":kernels",
+        ":memory",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "memory_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :memory_run)"],
+    data = [":memory_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Its fifth, operators: how what they make compares.
+# operators_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "operators",
+    src = "Operators.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":claims",
+        ":kernels",
+        ":rounds",
+        ":world",
+    ],
+)
+
+pia_binary(
+    name = "operators_run",
+    src = "testdata/operators_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":kernels",
+        ":operators",
+        ":rounds",
+        ":world",
+    ],
+)
+
+sh_test(
+    name = "operators_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :operators_run)"],
+    data = [":operators_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Two kernels as one, run with equality and order.
+# both_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "both",
+    src = "Both.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "both_run",
+    src = "testdata/both_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":both",
+        ":equality",
+        ":kernels",
+        ":order",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "both_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :both_run)"],
+    data = [":both_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 sh_test(
     name = "check_test",
     size = "small",
     srcs = ["check_test.sh"],
     args = [
+        "$(rootpath core_files.sh)",
         "$(rootpath //tools/piac)",
         "$(rootpath :pia-check)",
         "$(rootpath testdata/covered.pia)",
@@ -433,6 +757,72 @@ sh_test(
         "$(rootpath testdata/views.pia)",
         "$(rootpath testdata/counted.pia)",
         "$(rootpath testdata/assumed.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/aborts.pia",
+        "testdata/again.pia",
+        "testdata/asked.pia",
+        "testdata/assumed.pia",
+        "testdata/calls.pia",
+        "testdata/carried.pia",
+        "testdata/cells.pia",
+        "testdata/counted.pia",
+        "testdata/covered.pia",
+        "testdata/division.pia",
+        "testdata/elements.pia",
+        "testdata/held.pia",
+        "testdata/inner.pia",
+        "testdata/made.pia",
+        "testdata/meaning.pia",
+        "testdata/names.pia",
+        "testdata/nested.pia",
+        "testdata/ranges.pia",
+        "testdata/sizes.pia",
+        "testdata/slices.pia",
+        "testdata/theory.pia",
+        "testdata/told.pia",
+        "testdata/views.pia",
+        "testdata/whiles.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "raised_test",
+    size = "small",
+    srcs = ["raised_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/raised.pia)",
+        "$(rootpath testdata/reached.pia)",
+        "$(rootpath testdata/called.pia)",
+        "$(rootpath testdata/kept.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/called.pia",
+        "testdata/kept.pia",
+        "testdata/raised.pia",
+        "testdata/reached.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "solve_test",
+    size = "small",
+    srcs = ["solve_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
         "$(rootpath testdata/solved.pia)",
         "$(rootpath testdata/summed.pia)",
         "$(rootpath testdata/quantified.pia)",
@@ -441,38 +831,260 @@ sh_test(
         "$(rootpath testdata/followed.pia)",
     ],
     data = [
-        "testdata/aborts.pia",
-        "testdata/calls.pia",
-        "testdata/carried.pia",
-        "testdata/cells.pia",
-        "testdata/assumed.pia",
-        "testdata/counted.pia",
-        "testdata/covered.pia",
-        "testdata/division.pia",
-        "testdata/names.pia",
-        "testdata/inner.pia",
-        "testdata/again.pia",
-        "testdata/asked.pia",
-        "testdata/held.pia",
-        "testdata/made.pia",
-        "testdata/nested.pia",
-        "testdata/elements.pia",
-        "testdata/meaning.pia",
+        "core_files.sh",
+        "testdata/followed.pia",
+        "testdata/indexed.pia",
         "testdata/quantified.pia",
-        "testdata/ranges.pia",
-        "testdata/sizes.pia",
-        "testdata/slices.pia",
         "testdata/solved.pia",
         "testdata/summed.pia",
-        "testdata/theory.pia",
-        "testdata/told.pia",
-        "testdata/views.pia",
-        "testdata/whiles.pia",
+        "testdata/worked.pia",
         ":pia-check",
         "//tools/piac",
-        "testdata/worked.pia",
-        "testdata/indexed.pia",
-        "testdata/followed.pia",
     ],
     target_compatible_with = PIA_TARGETS,
+)
+
+# What stands between a core file's goal and the kernels: tables laid by a
+# search that is not trusted, and here the checks that look at each entry. First
+# what a fact says, of the values of numbers.
+pia_library(
+    name = "sayings",
+    src = "Sayings.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":rounds",
+        ":sums",
+        ":terms",
+        ":world",
+    ],
+)
+
+# Rows of counts and numbers, and what they add up to.
+pia_library(
+    name = "lines",
+    src = "Lines.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":numbers",
+        ":sums",
+    ],
+)
+
+# A term that is a sum, a difference or a multiple, as rows.
+pia_library(
+    name = "defined",
+    src = "Defined.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":lines",
+        ":numbers",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":world",
+    ],
+)
+
+# The numbers whose value is known, from literals and ranges.
+pia_library(
+    name = "known",
+    src = "Known.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":bounds",
+        ":core_file",
+        ":lines",
+        ":numbers",
+        ":operators",
+        ":sayings",
+        ":terms",
+        ":world",
+    ],
+)
+
+# Terms with the same operator and equal arguments.
+pia_library(
+    name = "twins",
+    src = "Twins.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":world",
+    ],
+)
+
+# What an operator's node is worth.
+pia_library(
+    name = "worth",
+    src = "Worth.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":operators",
+        ":world",
+    ],
+)
+
+# A term and the operator's node that it stands for, tied by a rule.
+pia_library(
+    name = "ties",
+    src = "Ties.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":defined",
+        ":lines",
+        ":numbers",
+        ":operators",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":world",
+        ":worth",
+    ],
+)
+
+# The value that a world gives to every number.
+pia_library(
+    name = "valuing",
+    src = "Valuing.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":known",
+        ":numbers",
+        ":operators",
+        ":sayings",
+        ":terms",
+        ":ties",
+        ":world",
+        ":worth",
+    ],
+)
+
+# The kernels' tables say what the facts say.
+pia_library(
+    name = "told",
+    src = "Told.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":equality",
+        ":numbers",
+        ":operators",
+        ":order",
+        ":sayings",
+        ":sums",
+        ":ties",
+        ":valuing",
+        ":world",
+        ":worth",
+    ],
+)
+
+# Each first rule has a reason that holds up.
+pia_library(
+    name = "reasons",
+    src = "Reasons.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":defined",
+        ":lines",
+        ":numbers",
+        ":operators",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":ties",
+        ":told",
+        ":twins",
+        ":world",
+    ],
+)
+
+# All of that looked at, and then the kernels.
+pia_library(
+    name = "front",
+    src = "Front.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":both",
+        ":claims",
+        ":core_file",
+        ":equality",
+        ":kernels",
+        ":known",
+        ":lines",
+        ":numbers",
+        ":operators",
+        ":order",
+        ":reasons",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":ties",
+        ":told",
+        ":valuing",
+        ":world",
+    ],
+)
+
+# The search that lays the tables.
+pia_library(
+    name = "laying",
+    src = "Laying.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":bounds",
+        ":claims",
+        ":core_file",
+        ":equality",
+        ":numbers",
+        ":operators",
+        ":order",
+        ":reasons",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":ties",
+        ":world",
+    ],
+)
+
+# A goal of a core file, laid, looked at and tried.
+pia_library(
+    name = "graph",
+    src = "Graph.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":equality",
+        ":front",
+        ":kernels",
+        ":laying",
+        ":numbers",
+        ":operators",
+        ":order",
+        ":reasons",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":world",
+    ],
 )

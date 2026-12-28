@@ -1,0 +1,61 @@
+(* Pia.Sync.Spin: locks between threads, for a few steps at a time (#80, ADR
+   0027). Like a lock of `Pia.Sync` it owns its data, which only a function
+   under the lock reaches. Unlike one it keeps its thread until the lock is
+   free, so it needs no task, and an iteration of a `spread` may take it.
+
+   Each lock has a level, the last part of its type: `spin_mutex pool
+   @level(2)`. What runs under one may take only locks of higher levels, and may
+   not block or wait, which piac checks (`@acquires`). So locks are taken in
+   rising order everywhere, and no two threads wait for each other. `lock2`
+   takes two of one level, always in the same order.
+
+   Nothing here is trusted. The data is in a slot of Pia.Sync.Handover, and who
+   takes it from there has to put it back, since the gap is `@linear`. *)
+module Pia.Sync.Spin : Spins
+import Pia.Sync.Handover.Handovers { slot, slot_of, take, put, close }
+
+interface Spins = sig
+  (** A lock of level `l` on a `t`, which one thread reaches at a time. *)
+  let spin_mutex = let (t : type) (l : type) => type { data : slot t } @linear @sealed
+  (** A lock of level `l` on `x`, or `x` again when there is no memory: `spin_of<@level(2)> x`. *)
+  let spin_of : (l : type) -> (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (spin_mutex t l) t
+  (** Runs `f` on the data, once no other thread has the lock. *)
+  let lock : (t : type where Sendable t) -> (l : type) -> (r : type) -> (m : borrowed spin_mutex t l) -> (f : (it : inout mutable t) -> r) -> r
+  (** Runs `f` on the data of two different locks of one level. *)
+  let lock2 : (t : type where Sendable t) -> (u : type where Sendable u) -> (l : type) -> (r : type) -> (a : borrowed spin_mutex t l) -> (b : borrowed spin_mutex u l) -> (f : (x : inout mutable t) -> (y : inout mutable u) -> r) -> r
+    requires a.data.at <> b.data.at
+  (** The data, once no thread can reach the lock any more. *)
+  let into_inner : (t : type) -> (l : type) -> (m : moved spin_mutex t l) -> borrowed(program) t
+end
+
+let spin_mutex = let (t : type) (l : type) => type { data : slot t } @linear @sealed
+
+let spin_of (l : type) (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (spin_mutex t l) t
+= match slot_of<t> x with
+  | Err back -> Err back
+  | Ok s -> Ok { data = s }
+
+let lock (t : type where Sendable t) (l : type) (r : type) (m : borrowed spin_mutex t l) (f : (it : inout mutable t) -> r) : r @acquires(l)
+= let (gap, x) = take<t> m.data in
+  let it : mutable t = x in
+  let made = f it in
+  put<t> m.data gap it;
+  made
+
+(* The lock at the lower address is taken first, whichever that is. *)
+let lock2 (t : type where Sendable t) (u : type where Sendable u) (l : type) (r : type) (a : borrowed spin_mutex t l) (b : borrowed spin_mutex u l) (f : (x : inout mutable t) -> (y : inout mutable u) -> r) : r @acquires(l)
+= let ((p, x), (q, y)) =
+    if a.data.at < b.data.at then (let first = take<t> a.data in (first, take<u> b.data))
+    else (let first = take<u> b.data in (take<t> a.data, first)) in
+  let one : mutable t = x in
+  let two : mutable u = y in
+  let made = f one two in
+  put<t> a.data p one;
+  put<u> b.data q two;
+  made
+
+let into_inner (t : type) (l : type) (m : moved spin_mutex t l) : borrowed(program) t
+= let { data } = m in
+  let (gap, x) = take<t> data in
+  close<t> data gap;
+  x

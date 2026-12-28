@@ -1,0 +1,10 @@
+(* A lambda that borrows a value with one owner cannot end it (#80).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let token = type { n : u32 } @linear
+let use (f : (x : u32) -> u32) : u32 = f 1
+let spend (t : moved token) : u32 = let { n } = t in n
+
+(* CHECK: borrowed_capture_moved.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'closure#.t' holds a loan of a value its record does not own, so it cannot be moved to 't' of 'spend'
+*)
+let ends (t : borrowed token) : u32 = use (let [borrowed t] (x : u32) : u32 => spend t)

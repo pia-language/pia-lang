@@ -1,0 +1,49 @@
+(* A lambda that takes over what it captures (#1866, ADR 0044, step 7): its
+   body moves a value that has one owner on, so who calls it gives up the
+   closure, and it runs once.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+(* A value that must be consumed, and one that a drop ends. *)
+let ticket = type { n : u8 } @linear
+let tear (t : moved ticket) : u8 = let { n } = t in n
+
+let token = type { id : u8 }
+let drop (t : moved token) : unit = match t with | { id } -> ()
+let spend (t : moved token) : u8 = t.id
+
+let two (t : moved ticket) (lim : u8) (y : u8) : u8
+= let once = let [moved t, lim] (x : u8) : u8 => (let n = tear t in if x < lim then n else x) in
+  once y
+
+(* It only moves the token here. *)
+let spent (t : moved token) : u8
+= let once = let [moved t] (x : u8) : u8 => spend t +| x in
+  once 1
+
+(* It only reads it here, so it can be called again, and its end drops it. *)
+let seen (t : moved token) : u8
+= let look = let [moved t] (x : u8) : u8 => t.id +| x in
+  look 1 +| look 2
+
+let meta Run (f : type) : concept = sig
+  let apply : (g : moved f) -> (x : u8) -> u8
+end
+
+(* Runs it, or hands it back. *)
+let maybe (f : type where Run f) (g : moved f) (now : bool) : result u8 f
+= if now then Ok (apply g 1) else Err g
+
+let either (t : moved ticket) (now : bool) : u8
+= match maybe (let [moved t] (x : u8) : u8 => tear t +| x) now with
+  | Ok n -> n
+  | Err back -> back 2
+
+(* One that a lambda within it takes over in turn. *)
+let nested (t : moved ticket) : u8
+= let outer = let [moved t] (x : u8) : u8 =>
+    (let inner = let [moved t] (y : u8) : u8 => tear t +| y in inner x) in
+  outer 3
+
+(* CHECK: 0 failed, 0 skipped
+*)

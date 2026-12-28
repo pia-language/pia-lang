@@ -1,0 +1,18 @@
+(* A call that the compiler makes in place of the one written, as `apply f x`
+   for `f x` of a local lambda, borrows for the written one, so its result
+   cannot outlive what it views (#2132).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+(* CHECK: made_call_loans_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: this value is borrowed from 'xs', so it cannot outlive 'xs', whose scope ends here
+*)
+let given (k : u32) : [u32]
+= let xs : [u32; 2] = [k; 2] in
+  let f = let (s : [u32]) : [u32] => s in f xs.[0 .. 2]
+
+(* CHECK: made_call_loans_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: this value is borrowed from 'ys', so it cannot outlive 'ys', whose scope ends here
+*)
+let captured (k : u32) : [u32]
+= let xs : [u32; 2] = [k; 2] in
+  let ys = xs.[0 .. 2] in
+  let f = let [borrowed ys] (u : u32) : [u32] => ys in f 1

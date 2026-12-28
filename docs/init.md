@@ -38,7 +38,7 @@ Registries cover most of what static initializers are used for, with nothing to 
 
 ## `@init`: the run-time hook
 
-When a module's state genuinely has to be built at run time, each state's initial value may be any expression, computed when the program starts, and the module may declare one initialiser that runs after them (Dean, 2026-12-10, amending the form below to fit [ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md)'s states, which each have an initial value):
+When a module's state genuinely has to be built at run time, each state's initial value may be any expression, computed when the program starts unless it is a constant, and the module may declare one initialiser that runs after them (Dean, 2026-12-10, amending the form below to fit [ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md)'s states, which each have an initial value):
 
 ```text
 \ glyphs.pia

@@ -1,0 +1,23 @@
+(* An exported function that may take a lock says so in its interface, with a
+   level no higher than any it takes (#80).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+module Desk : Desks
+interface Desks = sig
+  (* CHECK-DAG: acquires_interface.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'silent' may take a lock of level 2, through 'held', which its interface must say; write '@acquires(2)' after its type, so that importers do not call it under a lock of that level or a higher one
+  *)
+  let silent : (n : u32) -> u32
+  (* CHECK-DAG: acquires_interface.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'high' may take a lock of level 2, through 'held', and its interface says '@acquires(3)'; write '@acquires(2)' after its type
+  *)
+  let high : (n : u32) -> u32 @acquires(3)
+  let exact : (n : u32) -> u32 @acquires(2)
+  let lower : (n : u32) -> u32 @acquires(1)
+  let none : (n : u32) -> u32
+end
+let held (n : u32) (f : (x : u32) -> u32) : u32 @acquires(2) = f n
+let inner (n : u32) : u32 = held n (let (x : u32) : u32 => x)
+let silent (n : u32) : u32 = inner n
+let high (n : u32) : u32 = inner n
+let exact (n : u32) : u32 = inner n
+let lower (n : u32) : u32 = inner n
+let none (n : u32) : u32 = n

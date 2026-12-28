@@ -1,0 +1,35 @@
+(* The equality kernel, run by Kernels.pia's loop from another module: the
+   terms are x, y, z, f x, f z and u, 0 to 5. *)
+module Equality.Run
+
+import Pia.Check.Rounds.Rounds { rule, met, traced_none }
+import Pia.Check.Kernels.Kernels { note, decide }
+import Pia.Check.Equality.Equality { link, equality }
+
+(* x = y and y = z are given, and a rule says that f x = f z where x = z. So
+   the kernel finds x = z, the rounds f x = f z, and nothing finds x = u. *)
+let main () : u8
+  with met
+= let links : [link; 5] = [{ fact = 0; a = 0; b = 1 }; { fact = 1; a = 1; b = 2 }; { fact = 2; a = 0; b = 2 }; { fact = 3; a = 3; b = 4 }; { fact = 4; a = 0; b = 5 }] in
+  let x : equality = { links = links } in
+  let s : mutable [bool; 5] = [true; true; false; false; false] in
+  let place : mutable [u32; 5] = zeros in
+  let log : mutable [u32; 5] = zeros in
+  let pos : mutable [u32; 12] = zeros in
+  let by : mutable [u32; 12] = zeros in
+  let root : mutable [u32; 6] = zeros in
+  let acc : mutable [i64; 6] = zeros in
+  let rules : mutable [rule; 8] = [{ lo = 0; hi = 1; fact = 3 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }] in
+  let goal : mutable [u32; 8] = zeros in
+  let at : mutable [u32; 8] = zeros in
+  let via : mutable [note; 16] = zeros in
+  let needs : mutable [u32; 16] = zeros in
+  needs.[0] <- 2;
+  let spec v : [int; 6] = [7; 7; 7; 8; 8; 9] in
+  let spec w : [bool; 5] = [true; true; true; true; false] in
+  traced_none s place log rules.[0 .. 1] needs.[0 .. 1];
+  let r = decide x true s place log pos by root acc rules goal at via needs 1 1 v w in
+  if r.full then 1
+  else if s.[2] = false || s.[3] = false then 2
+  else if s.[4] then 3
+  else if r.rules = 2 && r.needs = 3 && r.steps = 2 then 0 else 4

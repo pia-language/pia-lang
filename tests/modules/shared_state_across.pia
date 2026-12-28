@@ -1,0 +1,25 @@
+(* A module's `@locked` state and tables of atomic cells, used by an importer
+   from every thread at once (ADR 0132, section 9). The interface carries a
+   generic type's table beside the type, and a `@locked` state's functions
+   without a mark, since any task may call them.
+// RUN: piac --emit=interface -o %t %S/Inputs/desk_shared.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Demo.Desk.Desks.piai
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Desk.Desks
+
+let seat (i : usize) : u32 @threadsafe
+= let d = Demo.Desk.sit i in Demo.Desk.sat d
+
+let all (xs : inout mutable [u32]) : unit
+= spread i in 0 .. len xs do xs.[i] <- seat i +| Demo.Desk.ticket () done
+
+let main () : i32 = if Demo.Desk.ticket () <= 7 then 0 else 1
+
+(*
+// PIAI: let ticket
+// PIAI-NOT: one_task
+// PIAI: let desk.sits (t : type) : [atomic u32; 4]
+// PIAI-NEXT: = zeros
+// CHECK: 0 failed, 0 skipped
+*)

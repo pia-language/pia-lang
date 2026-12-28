@@ -180,6 +180,11 @@ bool touches(const Event &e) {
 // at one time, or it is a race.
 bool atomic(const Event &e) { return touches(e) && e.order != Order::Plain; }
 
+// Whether it is a number the program asked for.
+bool chosen(const Event &e) {
+  return e.kind == Kind::Choice || e.kind == Kind::Turns;
+}
+
 bool samePlace(const Event &x, const Event &y) {
   return atomic(x) && atomic(y) && x.place == y.place && x.life == y.life;
 }
@@ -308,16 +313,18 @@ std::optional<Id> race(const Graph &g, Id e) {
   return found;
 }
 
-// Whether an atomic event shares only a part of its place with another, of
-// which the model says nothing.
-bool splits(const Graph &g, const Event &x) {
-  bool found = false;
-  g.each([&](Id a) {
-    const Event &y = g[a];
-    found |= atomic(y) && y.life == x.life && overlap(x, y) &&
-             (x.place != y.place || x.size != y.size);
-  });
-  return atomic(x) && found;
+// An atomic event that shares only a part of its place with the atomic `x`,
+// of which the model says nothing.
+std::optional<Id> splits(const Graph &g, const Event &x) {
+  std::optional<Id> found;
+  if (atomic(x))
+    g.each([&](Id a) {
+      const Event &y = g[a];
+      if (atomic(y) && y.life == x.life && overlap(x, y) &&
+          (x.place != y.place || x.size != y.size))
+        found = a;
+    });
+  return found;
 }
 
 // Leaves a thread's code.
@@ -438,6 +445,29 @@ private:
       e.where = where;
       step(e);
     }
+    uint64_t choose(uint64_t among, Kind kind) override {
+      if (among < 2)
+        return 0;
+      Event e;
+      e.kind = kind;
+      e.place = among;
+      e = step(e);
+      // After some turns of the others, they are what goes on.
+      choice_ = kind == Kind::Turns && e.value > 0 ? -1 : at_ - 1;
+      return e.value;
+    }
+    void leads(int where) override {
+      if (choice_ >= 0)
+        g_[{me_, choice_}].where = where;
+      choice_ = -1;
+    }
+    void note(uint64_t what, uint64_t value) override {
+      Event e;
+      e.kind = Kind::Note;
+      e.place = what;
+      e.value = value;
+      step(e);
+    }
     int number() const override { return me_; }
     void await(bool ok, int reads) override {
       if (ok || at_ < int(g_.threads[me_].size()))
@@ -469,7 +499,7 @@ private:
   private:
     Event step(const Event &e) {
       if (at_ == int(g_.threads[me_].size())) {
-        if (atomic(e)) {
+        if (atomic(e) || chosen(e)) {
           out_.how = Reached::Wants;
           out_.event = e;
           throw Stop();
@@ -489,6 +519,7 @@ private:
     Graph &g_;
     int me_;
     int at_ = 0;
+    int choice_ = -1; // the one that has not led anywhere yet
     Reached out_;
   };
 
@@ -600,11 +631,12 @@ private:
     return result_.failure || !result_.complete;
   }
 
-  // Goes on from `g`, to which the atomic event `added` was the last to come.
+  // Goes on from `g`, to which the atomic event or choice `added` was the last
+  // to come.
   void visit(Graph g, std::optional<Id> added) {
     if (over())
       return;
-    if (added) {
+    if (added && !chosen(g[*added])) {
       if (!allowed(g, *added))
         return;
       if (std::optional<Id> other = race(g, *added)) {
@@ -712,15 +744,23 @@ private:
     return race(g, me);
   }
 
-  // The runs in which thread `t` does the atomic `e` next.
+  // The runs in which thread `t` does `e` next, an atomic event or a choice.
   void add(Graph g, int t, Event e) {
     Id me{t, int(g.threads[t].size())};
     e.stamp = g.next++;
     g.threads[t].push_back(e);
     g.place(me);
+    if (chosen(e)) {
+      for (uint64_t v = 0; v < e.place && !over(); ++v) {
+        g[me].value = v;
+        visit(g, me);
+      }
+      return;
+    }
     Held held = holds(g, me);
     g[me].life = lives_.try_emplace(held.by, int(lives_.size())).first->second;
-    if (splits(g, g[me])) {
+    if (std::optional<Id> other = splits(g, g[me])) {
+      result_.split = {g[*other].where, e.where};
       result_.complete = false;
       return;
     }
@@ -841,9 +881,12 @@ private:
   }
 
   // Whether `e`, when it was added, saw the newest write of its place, or
-  // was it: among the events there were then, and those `w` needs.
+  // was it: among the events there were then, and those `w` needs. Of what a
+  // thread chose, only the first counts, or each would come again.
   static bool addedNewest(const Graph &g, Id e, const Clock &needs, Id w) {
     const Event &x = g[e];
+    if (chosen(x))
+      return x.value == 0;
     if (!atomic(x))
       return true;
     auto was = [&](Id a) {

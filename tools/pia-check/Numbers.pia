@@ -101,12 +101,64 @@ let scale (c : int{-0x1_0000..0x1_0000}) (a : pair) : pair
 with small, val, whole
 = product c a.h a.l
 
+let spec split (q : int) (r : int) : int @opaque = q * 0x4000_0000 + r
+
+let spec made (c : int) (x : int) : int @opaque = c * x
+
+(* c times l, where l is x * 2^30 + y and c * x is u * 2^30 + v. *)
+let lemma split_by (c : int) (x : int) (y : int) (u : int) (v : int) : unit
+  requires made c x = split u v
+  ensures made c (split x y) = whole u (v * 0x4000_0000 + made c y)
+with split, whole, made
+= ()
+
+let lemma whole_sum (c : int) (h : int) (l : int) (ch : int) (u : int) (k : int) : unit
+  requires ch = made c h && whole u k = made c l
+  ensures (ch + u) * 0x1000_0000_0000_0000 + k = c * whole h l
+with whole, made
+= ()
+
+let halves (l : int{-0x800_0000_0000_0000..0x800_0000_0000_0000}) : (q : int{-0x2000_0000..0x2000_0000}, r : int{-0x3FFF_FFFF..0x3FFF_FFFF})
+  ensures split q r = l
+with split
+= (l / 0x4000_0000, l % 0x4000_0000)
+
+let make (c : int{-0x2000_0000..0x2000_0000}) (x : int{-0x4000_0000..0x4000_0000}) : int{-0x800_0000_0000_0000..0x800_0000_0000_0000}
+  ensures result = made c x
+with made
+= c * x
+
+(* c times l, when that is too great for one word. *)
+let widely (c : int{-0x2000_0000..0x2000_0000}) (l : int{-0x800_0000_0000_0000..0x800_0000_0000_0000}) : (h : int{-0x2000_0000..0x2000_0000}, k : int{-0x1800_0000_0000_0000..0x1800_0000_0000_0000})
+  ensures whole h k = made c l
+= let x, y = halves l in
+  let cx = make c x in
+  let u, v = halves cx in
+  let cy = make c y in
+  split_by c x y u v;
+  (u, v * 0x4000_0000 + cy)
+
+let taken (c : int{-0x2000_0000..0x2000_0000}) (h : int{-0x4000_0000..0x4000_0000}) (l : int{-0x800_0000_0000_0000..0x800_0000_0000_0000}) : pair
+  ensures val result = c * whole h l
+= let u, k = widely c l in
+  let ch = make c h in
+  whole_sum c h l ch u k;
+  carry (ch + u) k
+
+let spread_out (c : int{-0x2000_0000..0x2000_0000}) (a : pair) : pair
+  requires small a && -0x4000_0000 <= a.h && a.h <= 0x4000_0000
+  ensures val result = c * val a
+with small, val, whole
+= taken c a.h a.l
+
 let times (c : i64) (a : pair) : pair
 with small, val
 = if c = 1 then a
   else if c = -1 then minus a
   else if -0x1_0000 <= c && c <= 0x1_0000 && -0x1000_0000_0000 <= a.l && a.l <= 0x1000_0000_0000 then
     scale c a
+  else if -0x2000_0000 <= c && c <= 0x2000_0000 && -0x4000_0000 <= a.h && a.h <= 0x4000_0000 && is_small a then
+    spread_out c a
   else { h = max i64; l = 0 }
 
 let rec spec spelt (b : [u8]) (p : int{0..0x1_ffff_ffff}) (n : u32) : int @opaque

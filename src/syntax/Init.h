@@ -78,6 +78,16 @@ struct ModuleInit {
   std::vector<InitEntry> graph() const;
 };
 
+// Whether `n`, a state's initial value, is a constant its global starts as,
+// so no init computes it: a literal, or a constructor or a record of
+// constants. A plain name may be a function of no parameters, so it is not.
+bool constantState(const Node &n);
+
+// Whether `item` is a state of atomic cells, `let hits : atomic u64 =
+// atomic_new 0`, or a table of them, `let box.inbox (t : type) : [atomic u64;
+// 16] = zeros` (ADR 0132, section 9). Every thread may use one at once.
+bool cellsItem(const Node &item);
+
 // The init entries an artifact's header lists.
 std::vector<InitEntry> initEntries(const Node &header);
 

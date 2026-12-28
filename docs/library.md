@@ -32,7 +32,7 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Coro.Switch`](../lib/Pia/Coro/Switch.pia) | The switch between stacks under coroutines: `prepare c stack f x` makes the context of a new stack that runs `f x`, `switch from to` suspends the running code in `from` and goes on with `to`, and `start from to stack f x` does both, for an `f` that captures from the frame that calls it, and `enter c` and `leave` around a resume say where the thread's own stack was left, for the C calls made meanwhile; a trusted `@lower` to assembly on x86_64 and arm64, tested by filling every register a call must keep ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), section 5). It proves nothing of which stack is live, which the coroutines built on it do |
 | [`Pia.Coro`](../lib/Pia/Coro.pia) | Coroutines on stacks of their own: `make` starts one, `resume` runs it to its next `yield` or its end, and `cancel` ends it and gives its stack back. A body suspends at any depth, through its `yielder`, on a stack as large as its code needs; `make_committed` takes the stack's memory when it is made, `on_big_stack` runs a call with no bound, and `make_deep` sizes the stack by the arguments, for a recursion. `lend` and `next` pass a slice of the coroutine's own buffer ([below](#pia-coro), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)) |
 | [`Pia.Coro.Step`](../lib/Pia/Coro/Step.pia) | `step y d`, what running a generator gives: `Yielded` of a value on the way, or `Done` with what it ended with |
-| [`Pia.Coro.Memory`](../lib/Pia/Coro/Memory.pia) | The memory under a stack: `commit at n` has the system back a range with memory now and says whether it could, and `guarded n` maps a stack with a page below it that no code may touch. `Pia.Coro` calls both |
+| [`Pia.Coro.Memory`](../lib/Pia/Coro/Memory.pia) | The memory under a stack: `commit at n` has the system back a range with memory now and says whether it could, and `guarded n` maps a stack with a page below it that no code may touch. `Pia.Coro` calls both. `take_signals at` has the calling thread handle its signals on such a stack, which `Pia.Task.Crew` and `Pia.Task.Fibre` do |
 | [`Pia.Math`](../lib/Pia/Math.pia) | `sqrt` on `f32` and `f64`, proved correctly rounded over its bits and compiled to the hardware instruction by `@lower` ([ADR 0078](adr/0078-pia-lib-ops-with-proved-substitutions.md)) |
 | [`Pia.Time`](../lib/Pia/Time.pia) | C++'s `<chrono>` durations, as types a metaprogram makes over a ratio |
 | [`Pia.Test.Arb`](../lib/Pia/Test/Arb.pia) | Random values for tests: a source of recorded choices that a replay repeats, the concept `Arbitrary`, generators for integers, `bool`, floats, slices, options and UTF-8 text, combinators, and `@derive(arbitrary)` for records, distinct types, fixed arrays, variants and recursive types, each proved to return a value its type allows ([ADR 0101](adr/0101-property-based-tests.md), [meta](meta.md#random-values)) |
@@ -111,6 +111,8 @@ $ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Pages.pia
 ```
 
 ```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Spans.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Tiers.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Heap.pia
 ```
 
@@ -194,6 +196,8 @@ A coroutine runs on the thread that resumes it, and one at a time. A call of a C
 
 **A call that nothing bounds** runs on a stack of its own. `on_big_stack n f x` maps n bytes with a page below them that no code may touch, runs `f x` there and gives the stack back. Running past the end stops the program, as on a thread's stack, and never writes to other memory. The caller's own bound counts only the way there and back, so a coroutine can call a recursive parser it has no bound for. `--trust-report` lists each use.
 
+**A body that owns a `@linear` value**, such as another coroutine, takes it as a parameter: `make_owning c undo body` runs `body c k x`. A coroutine can be cancelled before its body begins, and then `undo c` consumes what the body never had. A body that captures such a value itself is refused by `make`.
+
 **Memory as a stack grows.** A stack is address space until its pages are touched, so a system that is out of memory when a stack grows ends the program, as it does for any thread. `make_committed` and `make_deep_committed` have the system back the whole stack when it is made, so the lack is `Err OutOfMemory` there. On Linux that uses `MADV_POPULATE_WRITE`, or locking the pages where the kernel is older than 5.14, and on macOS locking them. A system set to overcommit may still end another process to find the memory.
 
 ### Algorithms
@@ -225,7 +229,7 @@ Allocators, boxes, vectors, maps and sets, with no garbage collector and every a
 | --- | --- |
 | [`Pia.Mem.Alloc`](../lib/Pia/Mem/Alloc.pia) | `oom`, the one way an allocation fails; the concept `Allocator a t r`, an allocator of `t`s lent from the region `r`; the bump allocator `bump t r`; and `heap`, the process's heap over malloc and free, which a box over a concept leases an object too large for its line from (`make Heap v`) |
 | [`Pia.Mem.Box`](../lib/Pia/Mem/Box.pia) | `box t`, an owning box of one `t` in a slot of its type's object cache ([`Pia.Mem.Cache`](../lib/Pia/Mem/Cache.pia), [ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), section 6), so it names no region and no allocator: `make v` boxes v, or returns `OutOfMemory`, and `unbox`, `free` and a box's drop give its slot back. Its fullness is spec-only state, so a use after `release` is a failed goal; its type parameter is `@unsized`, so it may be a concept, and `box Shape` holds any type that meets `Shape` ([tour](tour.md#boxes-over-concepts), [ADR 0046](adr/0046-box-over-a-type-or-a-concept.md)) |
-| [`Pia.Mem.Cache`](../lib/Pia/Mem/Cache.pia) | One object cache per type, for boxes ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), section 6): the static `objects.cache t`, a [`Pia.Mem.Heap`](../lib/Pia/Mem/Heap.pia) that lends only slots of one `t`, in tier 0's spans of 64 same-sized slots, made by its first `take` from a sealed permit and kept apart from the default heaps by its own owner `home`. `take` lends one slot, `give` takes it back, and `trim<t>` gives the cache's idle pages back to the system at once; without it, a cache keeps at most 1 MiB of idle pages ([#1258](https://github.com/pia-language/pia-lang/issues/1258)). `@trusted` for one fact, that a lease of its owner was taken from its type's cache, modelled in `tests/lean/Tokens.lean` |
+| [`Pia.Mem.Cache`](../lib/Pia/Mem/Cache.pia) | One object cache per type on each thread, for boxes ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), section 6; [ADR 0132](adr/0132-types-share-spans-through-one-span-pool.md), section 7): the static `objects.cache t`, a heap ([`Pia.Mem.Heap`](../lib/Pia/Mem/Heap.pia)'s `local`) that lends only slots of one `t`, on runs of the pool every type shares ([`Pia.Mem.Spans`](../lib/Pia/Mem/Spans.pia)), made by its thread's first `take` from a sealed permit and kept apart from the default heaps by its own owner `home`. `take` lends one slot, `give` takes it back, on whichever thread it is called, and `trim<t>` gives the pool's idle pages back to the system at once; without it, a cache keeps one idle run, and the pool a few idle spans for whichever type needs them next ([#1258](https://github.com/pia-language/pia-lang/issues/1258), [#2026](https://github.com/pia-language/pia-lang/issues/2026)). `@trusted` for one fact, that a lease of its owner was taken from its type's cache on the thread its number names, proved in `tests/lean/Threads.lean` |
 | [`Pia.Mem.Blocks`](../lib/Pia/Mem/Blocks.pia) | The protocol of every freeing allocator ([ADR 0100](adr/0100-freeing-allocators.md)), as the theory `Blocks`: a `heap` of live blocks, `none`, `live`, `take` and `give`, with a block going free to live to free; modelled in Lean by sets of block numbers, so the heap has no bound. Each allocator keeps a spec-only `heap` and says what `take` and `give` do as the theory's `take` and `give` |
 | [`Pia.Mem.Capacity`](../lib/Pia/Mem/Capacity.pia) | How big a buffer to take for n bytes ([ADR 0114](adr/0114-owned-strings-and-maps-that-give-back-what-they-hold.md), section 1), by the target's cache line, page and caches (`Target.cache_line`, `Target.page_size`, `Target.l1d_bytes`, `Target.l2_bytes`, [ADR 0049](adr/0049-targets-are-theories.md)): `capacity_for n` rounds n up to a whole line up to a quarter of L1 data, to a whole page then a line up to L2, and to a whole eighth of L2 then a line past it. It is proved at least n, at least a line, a whole number of lines (`multiple`, `multiple_is`), and to grow with n (`capacity_grows`), on every target; `sized` and `sized_grows` say the same for any line, page and caches, and `round_up` is the rounding under them |
 | [`Pia.Mem.Pool`](../lib/Pia/Mem/Pool.pia) | A freeing allocator ([ADR 0100](adr/0100-freeing-allocators.md)): `pool t r`, blocks of `size` elements over a caller's buffer, with its free list as side metadata, 8 bytes a block; `reset`, `take`, which hands out a block that was not live or `OutOfMemory` with nothing changed, and `give`, which takes it back; and `lease t r`, the `@linear` block every freeing allocator hands out, whose slice cannot be used once it is given back; and the `Freeing a t r` concept (`ready`, `blocks`, `owner`, `take`, `give`), so code generic over any allocator that frees is proved against the laws of `Pia.Mem.Blocks`. A lease is `@sealed`: only Pool, Slab, Heap and SparseHash make one. `Lease a t r` is `Freeing` where holding a lease proves its block live, `hold m b` ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), section 6), so many boxes can share one allocator; `Pia.Mem.Heap.typed` meets it. A pool's id is at least 0 |
@@ -238,7 +242,9 @@ Allocators, boxes, vectors, maps and sets, with no garbage collector and every a
 | [`Pia.Mem.Flat`](../lib/Pia/Mem/Flat.pia) | The flat map and set on their element types' default heaps ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), step 10): `empty<k, v>` makes a `Pia.Mem.Map.flat_map` over handles to the default heaps of `k` and `v` (`Pia.Mem.Heap.global`), and `empty<k>` a `flat_set` over one of `k`'s, both with no allocator to name. Use and free them with `Pia.Mem.Map`'s functions. It is a module of its own so that Map, and the trees built on it, need not import the heap |
 | [`Pia.Mem.HashMap`](../lib/Pia/Mem/HashMap.pia) | Unordered maps and sets over `Hash` ([ADR 0092](adr/0092-maps-and-sets.md), step 4): `flat_hash_map k v ka va ga r` and `flat_hash_set k ka ga r`, C++'s `std::unordered_map` and `std::unordered_set` laid out as Abseil's flat tables, with keys (and values) inline in a linearly probed table that wraps at its last slot and a byte of each key's hash per slot. Each buffer is a lease from a `Freeing` allocator of its element type, taken once, by move, when the map is made, by default a [`Pia.Mem.Heap`](../lib/Pia/Mem/Heap.pia) `typed`; growth takes new leases and gives the old ones back; an `erase` keeps its slot for the next insert, as C++'s containers do, and `compact m ?` shrinks the table to the fewest buckets its entries need and gives the old one back ([#1075](https://github.com/pia-language/pia-lang/issues/1075)); and `free` gives every lease back and ends the allocators, while `reclaim` gives every lease back and returns the allocators, ready, for the next map's `with_capacity`, so a program that makes and frees many maps makes its heaps once. Its invariant `valid` says, through the opaque `held`, that the allocators are ready and the leases live in them. Keys and values that hold memory, as their [`Release`](../lib/Pia/Mem/Release.pia) instance says ([ADR 0114](adr/0114-owned-strings-and-maps-that-give-back-what-they-hold.md)), hold it from the tag allocator `ga`, and `valid` also says each live entry's blocks are `ga`'s and no two entries share one, so `erase`, an overwrite, `retain` and `free` give them back; keys are moved into and out of their slots, never copied, so a `@linear` key such as a `Pia.Text.String` string can be one, though a key or value passed to `insert` must still hold nothing for now (`holding x = false`: an inline string, or any number); `extend`, `from_entries` and `from_keys` take entries that hold nothing, and `copy` clones each key through `Pia.Mem.Release.Clone` into blocks of the new map's tag allocator, taking values that hold nothing. A write through `find`'s view is unchecked by the map, so after one, `values_written` proves that values which hold nothing (every number) keep it valid. `with_capacity`, `size`, `contains`, `get`, `insert`, `erase`, `from_entries`, `from_keys` and `free`; `empty<k, v>` (and `empty<k>` for a set) makes one on its element types' default heaps, `Pia.Mem.Heap.global`. Entries are reached three ways ([ADR 0103](adr/0103-loans-end-at-writes-unless-kept.md), section 4): moved out by `take` (the key must be there), `consume`, or `move m k d` into anything that meets `Assignable`, such as an option cell, leased by `find` (a one-slot view of a map's value), or written in place by `update m k { val = v }`; and indexed with the key proved present: `m.[k]` reads the value (`value`), `m.[k] <- v` writes it, and `let r = m.[k]` lends a `ref` through `index` that reads through to the value (`read`) and that `r <- v` writes at the slot `index` found (`set`), each with a contract over the map's model, while `s.[x]` reads a set's element and never writes it; and upserted in one search by `let e = entry m k ?`, which finds `k`'s slot or makes room for it and returns a `spot`, after which `e <- v` writes or inserts with no second search and no failure (`put_at`), and `let e, inserted = insert m k v ?` gives `k`'s `spot` and whether it added `k` (a tuple, [ADR 0112](adr/0112-core-tuples-and-multiple-results.md)), so `e <- w` after it overwrites with no second search; and walked by `for e in m`, which visits every entry through `begin`, `more`, `item`, `advance` and `left` over a cursor, the slot it is at. `retain m f` keeps exactly the entries whose keys `f` accepts, sweeping until a sweep erases nothing, and `extend m src ?` grows `m` once to hold both and inserts what it lacks, so on success `m` holds the union; both work on sets too. The set operators are walked and built with no view value ([ADR 0105](adr/0105-ranges-walks-and-set-operators.md), section 4): `for x in a & b` visits the elements both sets have, `a - b` those of `a` that `b` lacks, `a | b` each element of either once, and `a ^ b` those of exactly one, allocating nothing, and `extend s (a | b) ?` inserts every element of the operation into `s` with one fallible call. Each element is proved to be one of the operation's. Maps take the operators by key, and values fold from left to right: an entry of `a & b`, or of `a | b` whose key both have, has `b`'s value, and `extend m (a | b) ?` gives a key `m` lacks the value the walk would. A key hashes to its slot, so it is never written in place: `update m k { key = k2; val = v }` (or `update s k k2` for a set) inserts the new key and takes the old one, and leaves every key as it was when the allocation fails; whole containers swap in O(1) with `swap a b`, which ends every loan from either, and `copy b km vm gm ?` makes a new one from other allocators with the same keys and values, so a copy is never implicit; while a lease is live, `insert`, `erase` and the rest that move entries are rejected at build time. A search is proved to find a key exactly when the table holds one, an erase shifts keys back so no tombstone is left, and the table grows at three quarters' load, once, to twice its buckets: a search wraps from the last slot to the first, so every search meets an empty slot and an insert never grows twice. The kernels are proved once for every `Hash` key type. Both refine `Pia.Theory.Assoc` ([ADR 0129](adr/0129-a-catalogue-of-reusable-theories.md)): every writer says what it does to `view m`, an associative map (to `true` for the set), under the invariant `agree m`, so they meet `HashedAssociative` and `HashedSet` ([map_theory](../tests/std/map_theory.pia)). The node tables are [`Pia.Mem.NodeHash`](../lib/Pia/Mem/NodeHash.pia); the sparse ones are [`Pia.Mem.SparseHash`](../lib/Pia/Mem/SparseHash.pia) |
 | [`Pia.Mem.NodeHash`](../lib/Pia/Mem/NodeHash.pia) | The node unordered maps and sets ([ADR 0092](adr/0092-maps-and-sets.md), step 4): `hash_map k v ka va ia ga r` and `hash_set k ka ia ga r`, C++'s `std::unordered_map` and `std::unordered_set`, whose entries never move while they are in the map. The table is a linear-probing table of keys, entry ids and tags, run by `Pia.Mem.HashMap`'s kernels with the ids as its values; each entry is a key and a value at its id in a [`Pia.Mem.Nodes`](../lib/Pia/Mem/Nodes.pia) store, on segments of 64 entries, and an erase that empties a segment gives its blocks back to the allocators at once ([#1075](https://github.com/pia-language/pia-lang/issues/1075)), while the table keeps its buckets, as a flat table does. A rehash moves keys and ids, never an entry. Four `Freeing` allocators (keys, values, `u32` ids and tag bytes), by default [`Pia.Mem.Heap`](../lib/Pia/Mem/Heap.pia) `typed`s, are taken once, by move, by `with_capacity`; the store and the table share them, growth gives the old table back and `free` gives every lease back and closes them. An element passed in must hold nothing (`holding x = false`, true of every number), as for the flat tables. The model is `stored` and `valued` (x's key is paired with an entry whose value is y). `with_capacity`, `size`, `contains`, `get`, `insert` (`let e, inserted = insert m k v ?`), `put`, `entry` and `put_at` (`let e = entry m k ?` then `e <- v`), `erase`, `take`, `consume`, `free`, `reclaim` (which frees and hands the allocators back, ready), and `for e in m` and `for x in s`. The kernels that link the table's ids to the store's entries are proved once for every `Hash` key type, and the records see them only through the opaque `shaped`, so every record function is proved once too, not at each instance. Every operation states its cost ([ADR 0062](adr/0062-cost-bounds-in-contracts.md#amendment-2026-12-10-key-weights)), as `Pia.Mem.HashMap`'s do: a search costs a hash and one step of `1 + cost of same` per entry; `insert` and `entry` cost a search, at most one rebuild when the table grows, through `heft`, what hashing every stored key costs, plus the node store's `prepare`; `erase`, `take` and `consume` cost a search, the backward shift and the store's `remove`. `find`, indexing, `update`, `retain`, `extend`, the set operators, `from_entries`, `from_keys` and `copy` follow; the node sparse tables are `Pia.Mem.NodeSparse` `empty<k, v>` (and `empty<k>` for a set) makes one on its element types' default heaps, `Pia.Mem.Heap.global`. Both refine `Pia.Theory.Assoc` as the dense tables do, so they meet `HashedAssociative` and `HashedSet`. |
-| [`Pia.Mem.Heap`](../lib/Pia/Mem/Heap.pia) | The heap over mapped pages ([ADR 0100](adr/0100-freeing-allocators.md), amended), TCMalloc's size classes and free lists proved: four tiers of [`Pia.Mem.Slab`](../lib/Pia/Mem/Slab.pia) over bytes from [`Pia.Sys.Pages`](../lib/Pia/Sys/Pages.pia), with units of 8 B, 512 B, 32 KiB and 2 MiB, so `take h n` hands out a lease of at least n bytes and at most twice n up to 128 MiB, and `give` takes it back, both O(1). A block over 128 MiB is mapped on its own when it is taken and unmapped when it is given back, as TCMalloc and jemalloc map huge allocations, up to 64 live at once per heap, so a map grows until memory runs out, not its largest size class (#1030). A freed block of whole 16 KiB pages stays charged to the process while the heap keeps no more than 4 MiB of such blocks, so taking it again costs no system call, and past that it is released to the system (#1153). Smaller blocks give memory back by the page while the heap runs ([#1258](https://github.com/pia-language/pia-lang/issues/1258)): once no block of a 16 KiB page (up to 512 B) or of a 32 KiB span (up to 32 KiB) is live, it joins a queue that keeps the last 1 MiB of each kind charged, and the oldest past that is released, so dropping a million boxes leaves at most that much. `trim h` releases every idle page at once, on a heap, a `typed` or a `global t`; the heap's addresses stay reserved until `close`. `make s n0 n1 n2 n3` maps each tier and its books and gives the heap an owner no other allocator has, a negative number counted by the module state `minted`, committed as they are touched; one `Pia.Mem.Blocks` heap says which blocks of all four tiers are live. `typed t r` lends elements of any scalar type `t` from it, `n * size_of t` bytes cast to `[t]`, made with `of_heap`, and is a `Freeing` and a `Lease` instance, whose `hold` is the one fact the file trusts, proved in `tests/lean/Tokens.lean`; `take_leases m n` lends a directory of n empty leases of `t` from the same bytes, and `give_leases` takes it back once every lease is gone from it, for segmented containers ([ADR 0116](adr/0116-red-black-tree-map-on-segmented-storage.md)). A heap, and a `typed` holding one, is `@linear`: it is never copied, so two copies can never hand out the same block, it is handed on only by moving it, and `close` ends it: it requires the heap well formed and unmaps every tier that lends no block, so making and freeing heaps runs in bounded address space, while a tier that still lends one gives its pages back and stays mapped. Each element type has a default heap ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), section 7), the static `typed.default t`, which maps nothing until it is first taken from. It reserves the target's `Target.heap_bytes` of address space (32 GiB on both targets; `piac --heap-bytes` changes it), in one MAP_NORESERVE mapping whose spans are committed only as a tier uses them, so a type's heap grows as it is used ([#1375](https://github.com/pia-language/pia-lang/issues/1375)): a sixteenth for blocks up to 512 B, at most the 1 GiB a block number can name (16M boxes of 64 B), an eighth up to 32 KiB, a quarter up to 2 MiB and a half up to 128 MiB. Where the system refuses that much address space it asks for half, down to 256 MiB. `share<t>` gives a handle to it, `global t`, a `Freeing` instance with spec-only books of the blocks the handle holds, so a lease of the shared heap is proved live in the handle that took it (`tests/lean/Handles.lean`); code that names no allocator, such as a container's `empty`, takes from it and still frees. Each type's static starts with a `permit`, `@linear @sealed`, which `start` spends to make that type's heap, so no two default heaps of one type exist; every default heap has the owner `home`, below every owner `make` mints, and a lease of `t` goes back only to a heap of `t` (`tests/lean/Tokens.lean` models it). No `unsafe` and no malloc |
+| [`Pia.Mem.Spans`](../lib/Pia/Mem/Spans.pia) | The one pool of pages that every type's heap cuts its small blocks from ([ADR 0132](adr/0132-types-share-spans-through-one-span-pool.md), [#2026](https://github.com/pia-language/pia-lang/issues/2026)): 16 KiB units in spans of 1 MiB. `share h ?` gives a `runs`, a handle of no bytes whose spec-only books say which runs it holds, `take g c lim ?` lends a run of one or two units and `give` takes it back. A span with no run lent stays charged while few are idle, and past that each `give` returns one to the system, so the system is asked seldom. Past its first 8 MiB the pool is mapped with 2 MiB pages where the system has them (Linux), and gives them back whole |
+| [`Pia.Mem.Tiers`](../lib/Pia/Mem/Tiers.pia) | One type's blocks of 8 B to 32 KiB, on runs of that pool: a [`Pia.Mem.Slab`](../lib/Pia/Mem/Slab.pia) whose spans lie wherever the pool had room. A tier reserves no address space for blocks, takes a run when a block of it is first lent and gives it back when none is, but for the last, and its books start inside one page and move to larger ones as it grows, so a type with a few boxes costs a page of books and a run. Two live blocks never overlap, in one tier or in two types', which is proved from what the pool promises alone |
+| [`Pia.Mem.Heap`](../lib/Pia/Mem/Heap.pia) | The heap over mapped pages ([ADR 0100](adr/0100-freeing-allocators.md), amended), TCMalloc's size classes and free lists proved: four tiers of [`Pia.Mem.Slab`](../lib/Pia/Mem/Slab.pia) over bytes from [`Pia.Sys.Pages`](../lib/Pia/Sys/Pages.pia), with units of 8 B, 512 B, 32 KiB and 2 MiB, so `take h n` hands out a lease of at least n bytes and at most twice n up to 128 MiB, and `give` takes it back, both O(1). A block over 128 MiB is mapped on its own when it is taken and unmapped when it is given back, as TCMalloc and jemalloc map huge allocations, up to 64 live at once per heap, so a map grows until memory runs out, not its largest size class (#1030). A freed block of whole 16 KiB pages stays charged to the process while the heap keeps no more than 4 MiB of such blocks, so taking it again costs no system call, and past that it is released to the system (#1153). Smaller blocks give memory back by the page while the heap runs ([#1258](https://github.com/pia-language/pia-lang/issues/1258)): once no block of a 16 KiB page (up to 512 B) or of a 32 KiB span (up to 32 KiB) is live, it joins a queue that keeps the last 1 MiB of each kind charged, and the oldest past that is released, so dropping a million boxes leaves at most that much. `trim h` releases every idle page at once, on a heap, a `typed` or a `global t`; the heap's addresses stay reserved until `close`. `make s n0 n1 n2 n3` maps each tier and its books and gives the heap an owner no other allocator has, a negative number counted by the atomic module state `minted`, committed as they are touched; one `Pia.Mem.Blocks` heap says which blocks of all four tiers are live. `typed t r` lends elements of any scalar type `t` from it, `n * size_of t` bytes cast to `[t]`, made with `of_heap`, and is a `Freeing` and a `Lease` instance, whose `hold` is the one fact the file trusts, proved in `tests/lean/Tokens.lean`; `take_leases m n` lends a directory of n empty leases of `t` from the same bytes, and `give_leases` takes it back once every lease is gone from it, for segmented containers ([ADR 0116](adr/0116-red-black-tree-map-on-segmented-storage.md)). A heap, and a `typed` holding one, is `@linear`: it is never copied, so two copies can never hand out the same block, it is handed on only by moving it, and `close` ends it: it requires the heap well formed and unmaps every tier that lends no block, so making and freeing heaps runs in bounded address space, while a tier that still lends one gives its pages back and stays mapped. Each element type has a default heap ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), section 7), the static `typed.default t`, which takes nothing until it is first taken from. Its blocks up to 32 KiB lie in two [`Pia.Mem.Tiers`](../lib/Pia/Mem/Tiers.pia) on runs of one pool that every type shares ([ADR 0132](adr/0132-types-share-spans-through-one-span-pool.md), [#2026](https://github.com/pia-language/pia-lang/issues/2026)), at most 4 GiB of blocks up to 512 B for one type; larger ones come from one heap for the process. The pool and that heap reserve the target's `Target.heap_bytes` of address space between them (512 GiB on both targets; `piac --heap-bytes` changes it), committed only as it is used, and ask for half as much where the system refuses it. `share<t>` gives a handle to it, `global t`, a `Freeing` instance with spec-only books of the blocks the handle holds, so a lease of the shared heap is proved live in the handle that took it (`tests/lean/Threads.lean`); code that names no allocator, such as a container's `empty`, takes from it and still frees. Each thread has a default heap of its own for each type ([ADR 0132](adr/0132-types-share-spans-through-one-span-pool.md), section 7), so a take touches nothing that threads share. A lease may move to another thread, and `give` there puts the block in the inbox of the thread that took it, with one atomic swap and no loop; that thread takes up to two blocks home at each of its takes. A thread's heap starts as a `permit`, `@linear @sealed`, which its first take spends, so it makes each once. Every default heap has the owner `home`, below every owner `make` mints, and a lease of `t` goes back only to a heap of `t`. No `unsafe` and no malloc |
 | [`Pia.Mem.Nodes`](../lib/Pia/Mem/Nodes.pia) | The entry store under the node maps and sets ([ADR 0092](adr/0092-maps-and-sets.md), amendment of 2026-12-08): `nodes k v ka va ia r` keeps each entry's key and value by id on segments of `1 << bits` entries (64 by default), taken from `Freeing` allocators given once to `make`. `store g x y` puts an entry under a free id and returns it, `get_key`, `get_value` and `set_value` read and write it, and `remove g w` frees the id, giving the segment's key and value leases back to the allocators as soon as its last entry goes, so an emptied node table holds no entry memory. Ids stay put while the store grows. The model is `used`, `key` and `value`, opaque, and the books are behind the opaque `books`, so an importer's goals never see the segments or masks. Its operations state their costs ([ADR 0062](adr/0062-cost-bounds-in-contracts.md#amendment-2026-12-10-key-weights)), so an importer imports `Pia.Math.Cost.Scan` too: `remove` costs at most 35 calls and no loop step, and `prepare`, which readies the slot `place` fills, drops at most one full segment per open-stack entry and skips at most one stale hole per hole (`scan` steps), then grows the books at most once, seven steps a segment (`books_steps`) |
 | [`Pia.Mem.Shared`](../lib/Pia/Mem/Shared.pia) | One allocator shared by many boxes ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), section 6), such as a heap a request makes for its budget. `share` puts it in a cell, a one-element buffer, and hands out a `maker`, the one `@linear` handle that takes blocks, and a `giver`, which boxes copy to give theirs back. `make_in c g v` boxes v as a `box_in t a r`, or returns `OutOfMemory` once the budget is spent; `get_in`, `set_in` and `drop_in` use it. No handle threads the allocator's state: each give is proved by `hold` on the box's own lease (`Pia.Mem.Pool.Lease`). `unshare` hands the allocator back, ready and with no live block, only when it is `vacant`, a check at run time, and otherwise returns the maker; `end_cell` then ends a local cell, which would otherwise still own the allocator. A box over a concept is made in the shared allocator too: with Shared, Pool and Alloc imported, `S.box_in C a r` is a box over `C` whose object is in a block of the allocator's words (`block_in`), and `make_in c g v` makes one and `drop_in` drops the object and gives the block back (`free_block`); each of `C`'s requirements is called on it as on a `box C`, and `x.b` lends the box itself. `@trusted` for the one fact it assumes when it reads the cell: the allocator is ready with the handle's owner, which every function here keeps |
 | [`Pia.Mem.Segments`](../lib/Pia/Mem/Segments.pia) | A growable array over equal segments that never move ([ADR 0116](adr/0116-red-black-tree-map-on-segmented-storage.md)), the storage under the red-black tree map: `segs t r` holds a [`Pia.Mem.Heap`](../lib/Pia/Mem/Heap.pia) `typed` and a directory of its leases from `take_leases`, each segment `1 << bits` elements, so element i is a shift and a mask away, `get g i` and `put g i x`. `grow` adds a segment, and when the directory is full takes one twice as long and moves the leases into it, so no element is ever copied and an index stays good while the array grows; `shrink` gives the highest segment back; `make a bits` takes the allocator once and `free` gives every segment and the directory back and closes it. `put` and `grow` say every other element keeps its value (`at`), and the directory's books are behind the opaque `whole`, so an importer's goals never unfold them |
@@ -302,6 +308,8 @@ $ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Pages.pia
 ```
 
 ```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Spans.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Tiers.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Heap.pia
 ```
 
@@ -673,8 +681,9 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Sys.Fs`](../lib/Pia/Sys/Fs.pia) | Files and folders over `Pia.Sys.Posix`, written once for both targets: a `@linear` `file` that must be closed exactly once, `open_read`, `create`, `read_some`, `write_all` and `close`; a folder's entries by name, `open_folder`, `next_entry` and `close_folder`; and `make_folder`, `remove_folder`, `remove` and `rename`. Each fails with a decoded `errno` |
 | [`Pia.Sys.Parts`](../lib/Pia/Sys/Parts.pia) | One file that several threads or tasks write at once, each its own bytes: `whole` makes a `file` into a `@linear` `part`, which `split` and `join` cut and mend, `places` lends a part's bytes for a `spread` to slice, and `write_at` and `read_at` say where they go. Two writes are proved to be of different bytes ([below](#one-file-several-writers)) |
 | [`Pia.Sys.Process`](../lib/Pia/Sys/Process.pia) | Other programs: `start program args env` gives a `@linear` `process`, which must be waited for exactly once, `start_to` sends its output and errors to files, and `wait` says whether it `Exited` with a status or was `Killed` by a signal. There is no shell, and the environment is the one given, such as `main`'s own |
-| [`Pia.Sys.Thread`](../lib/Pia/Sys/Thread.pia) | Threads of the operating system, for writing schedulers on: `spawn g n` starts one that runs `g n` and gives a `@linear` handle, `join` waits for it and is what it returned, and `cores` is how many can run at once. What the body captures and what it returns are `Sendable`, and what it borrows stays lent until the `join`. The body may use no module state but what is [`@per_thread`](tour.md#module-state), so it takes no memory from the default heaps yet. At most 1,022 threads run beside the first. Programs use `spread` or `Pia.Task`. [Every order](#every-order) of a small program's threads can be checked |
+| [`Pia.Sys.Thread`](../lib/Pia/Sys/Thread.pia) | Threads of the operating system, for writing schedulers on: `spawn g n` starts one that runs `g n` and gives a `@linear` handle, `join` waits for it and is what it returned, and `cores` is how many can run at once. What the body captures and what it returns are `Sendable`, and what it borrows stays lent until the `join`. The body may use no module state that belongs to one thread, but it may use what is [`@per_thread`, `@locked` or atomic](tour.md#module-state), so it boxes values and fills containers as any code does. At most 1,022 threads run beside the first. Programs use `spread` or `Pia.Task`. [Every order](#every-order) of a small program's threads can be checked |
 | [`Pia.Sys.Bell`](../lib/Pia/Sys/Bell.pia) | A thread sleeps until another wakes it, over a pipe: `ring` counts, so one that comes before the `hear` is not lost. Schedulers wake their workers with it |
+| [`Pia.Sys.Helper`](../lib/Pia/Sys/Helper.pia) | A thread that does one job after another for whoever has the other end of its socket: `hire`, `hand_over`, `dismiss`, and `pack` and `unpack` for a job and what it returned. Both `Offload` modules are made of it |
 | [`Pia.Sys.Pages`](../lib/Pia/Sys/Pages.pia) | Memory from the system with no `unsafe`: `map s n`, n bytes of zeroed pages (or none) borrowed from the address space `s` and committed as they are touched, `release b`, which lets the system drop whole pages and stop charging them to the process (`MADV_DONTNEED` on Linux, `MADV_FREE_REUSABLE` on macOS, where `MADV_DONTNEED` frees nothing), and `reuse b`, which charges them again before they are used; mmap and madvise are contracted externs ([ADR 0100](adr/0100-freeing-allocators.md), amended) |
 | [`Pia.Sys.Net`](../lib/Pia/Sys/Net.pia) | Sockets that never block ([#79](https://github.com/pia-language/pia-lang/issues/79)), on Linux and macOS: `address` over `V4` and `V6` hosts, `listen_at`, `accept_one`, `start_connect`, `pair`, `receive`, `send_some`, `finish` and `close`. Programs use `Pia.Io`, which waits for them |
 | [`Pia.Sys.Poll`](../lib/Pia/Sys/Poll.pia) | Which descriptors are ready ([#79](https://github.com/pia-language/pia-lang/issues/79)), over epoll on Linux and kqueue on macOS: `open_poller`, `attach` and `detach`, `changes`, which waits for some, and `now`, a clock that only goes forward. Programs use `Pia.Io` |
@@ -684,14 +693,33 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Exec`](../lib/Pia/Exec.pia) | Senders, receivers and fork/join ([ADR 0106](adr/0106-senders-and-receivers.md), steps 1 and 3), C++'s `std::execution` with proofs. `Protocol`: the `Receiver`, `Sender` and `Scheduler` concepts, `completion t e` (`Value`, `Error`, `Stopped`), `connect`, `start_op` and `run`, the senders `just` and `now`, and the `inline` scheduler; a receiver is a `@linear` record its completions take `moved`, so each operation completes it exactly once. `Fork`: the `Monoid` and `Commutative_monoid` concepts, whose laws each instance proves, `fork` (cut points for `k` parts), `bulk` (a `spread` that folds each part), `join` and `reduce`, whose result is proved equal to the sequential `fold_map`, once for every monoid ([Fork and join](#fork-and-join)) |
 | [`Pia.Task`](../lib/Pia/Task.pia) | [Functions that wait](tour.md#functions-that-wait), run as tasks ([#78](https://github.com/pia-language/pia-lang/issues/78)): `pause`, where a task stops, the concept `Task t r` that the frame of each such function meets, `run`, which runs a task to its end on the calling thread ([Running a task](#running-a-task)), `run_deterministic`, which has the tasks take turns in an order drawn from a seed, and `spawn` and `join`, which start others beside it and wait for them ([Tasks beside each other](#tasks-beside-each-other)). One thread runs them all: a scheduler over several is [designed](concurrency.md#the-scheduler-is-pia), not built |
 | [`Pia.Task.Fibre`](../lib/Pia/Task/Fibre.pia) | Green threads: tasks that each have a stack of their own, so an ordinary function can stop at any depth of calls ([Green threads](#green-threads), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). `run`, `spawn` and `join` as for `Pia.Task`, `rest`, which lets the others run, `await`, which runs a function that waits, and `spawn_deep`, for a body whose stack depends on its arguments |
-| [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. Programs use `Pia.Task` |
+| [`Pia.Task.Crew`](../lib/Pia/Task/Crew.pia) | Green threads that several OS threads run ([Green threads on several OS threads](#green-threads-on-several-os-threads), ADR 0119, section 7). `run n g` runs a body and all that it spawns on `n` workers, each with a queue of its own that the others take from when they have nothing to do. `spawn`, `join`, `rest` and `spawn_deep` are as for `Pia.Task.Fibre`, with a `hand` for the `fibre`. What a task uses after it stopped must be `Sendable`, since it may go on in another OS thread. `spawn_local` starts a task that stays in one OS thread ([Tasks that stay in one OS thread](#tasks-that-stay)). A module that makes tasks wait uses `wait_at` and `open_door` |
+| [`Pia.Task.Crew.Lock`](../lib/Pia/Task/Crew/Lock.pia) | Locks between tasks of a crew. `mutex_of x` makes one that owns its data, `lock k m f` runs `f` on the data once it is this task's turn, and `into_inner` gives the data back. Tasks have their turns in the order they came |
+| [`Pia.Task.Crew.Chan`](../lib/Pia/Task/Crew/Chan.pia) | Channels between tasks of a crew, as `Pia.Chan` has them for tasks of one OS thread. `make n` gives the two ends of one with room for `n` values, `send k s x` waits for room and `recv k r` for a value, `clone` makes another sender, and `close` ends one end |
+| [`Pia.Task.Crew.Scope`](../lib/Pia/Task/Crew/Scope.pia) | Any number of tasks of a crew behind one handle ([Many tasks and what they tell each other](#many-tasks-of-a-crew)). `make`, or `make_bounded n` for at most `n` at a time, `start k s body`, which waits for room, and `close k s`, which waits until all have ended |
+| [`Pia.Task.Crew.Signal`](../lib/Pia/Task/Crew/Signal.pia) | What tasks of a crew tell each other without a value: an `event` (`set`, `clear`, `until`), a `semaphore` (`acquire` gives a permit that has to be released) and a `barrier` (`arrive`) |
+| [`Pia.Task.Crew.Promise`](../lib/Pia/Task/Crew/Promise.pia) | A value that one task of a crew gives and others wait for: `make_promise` gives a promise, which has to be kept with `keep`, and a future, for `take` or `read`. A `once` is set at most once, by `offer` or by the first task that calls `read_or` |
+| [`Pia.Task.Crew.Io`](../lib/Pia/Task/Crew/Io.pia) | Sockets and time for tasks of a crew ([Sockets and time for a crew](#sockets-and-time-for-a-crew)), as `Pia.Io` has them for tasks of one OS thread. `listen`, `accept`, `connect`, `read`, `write_all`, `sleep`, `limit_to`, `stop`, each given the hand |
+| [`Pia.Task.Crew.Offload`](../lib/Pia/Task/Crew/Offload.pia) | Threads for what blocks ([Work that blocks a crew](#work-that-blocks-a-crew)), as `Pia.Io.Offload` has them for tasks of one OS thread: `open_pool`, `offload` and `close_pool` |
+| [`Pia.Task.Crew.Net`](../lib/Pia/Task/Crew/Net.pia) | What the two above ask the system for: each worker's poller and its timers, and the gate at a socket where tasks wait |
+| [`Pia.Task.Crew.Line`](../lib/Pia/Task/Crew/Line.pia) | For writing more of these: tasks that wait for the same thing, first in, first out, each in a place on its own stack |
+| [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. A `line` is what tasks wait in, and a task that would end while one still names it stops the program. Programs use `Pia.Task` |
 | [`Pia.Task.Scope`](../lib/Pia/Task/Scope.pia) | As many tasks as a program starts, behind one handle: `make`, `start`, which starts a task in a scope, and `close`, which waits until all have ended ([Any number of tasks](#any-number-of-tasks)) |
 | [`Pia.Task.Deque`](../lib/Pia/Task/Deque.pia) | A worker's queue of tasks, for schedulers over several threads, on a buffer of 288 atomic words: `push`, which only its owner calls, `take`, which any thread may, and `steal`, which moves the front half to another deque. Every index is proved, and so is that each call ends, whatever other threads do. That each task is taken once is proved for small cases under RC11 and both targets' memory models ([deque](../tests/memory/deque.pia)) and tested on threads; the proof for any number of threads waits for the [model checker](concurrency.md). `Pia.Task` does not use it yet |
+| [`Pia.Task.Board`](../lib/Pia/Task/Board.pia) | Where a `spread` says that it has parts left to run, on a buffer of 128 atomic words: `put_up`, `come_in`, which any worker with nothing else to do may call, `shut` and `leave`, which says who was the last |
+| [`Pia.Task.Spread`](../lib/Pia/Task/Spread.pia) | What a `spread` runs on ([What runs a spread](#pia-task-spread)). Programs do not call it: piac makes the call of each loop |
 | [`Pia.Task.Idle`](../lib/Pia/Task/Idle.pia) | Which workers of a scheduler sleep, on a buffer of atomic words, so that a new task wakes one of them and not all. `rest` puts a worker on the list, `rouse` gives the one to wake, or none while a worker hunts for tasks, and `hunt` and `found` start and end that. That no task waits while every worker sleeps is proved for any number of workers, given that threads agree on the order of their steps, which is proved for small cases under RC11 and both targets' memory models ([idle](../tests/memory/idle.pia)) |
+| [`Pia.Task.Finish`](../lib/Pia/Task/Finish.pia) | One task waits for the end of another on any thread, in one word of the task that ends: `await`, `finish`, which gives the task that waits, and `over`. Of the two that come, the second always sees the first |
 | [`Pia.Task.Shared`](../lib/Pia/Task/Shared.pia) | The queue that all workers share, first in, first out and of any length: `put`, which any thread may call and which never waits, `take` and `some`. The tasks are linked, so it takes no memory. Trusted, since it follows their addresses |
+| [`Pia.Task.Inbox`](../lib/Pia/Task/Inbox.pia) | The tasks that other threads have for one worker, which alone may run them: `post`, which says whether the worker sleeps and has to be woken, `empty_out`, and `doze`, which refuses a worker that has a task there. Trusted, since it follows the tasks' addresses |
+| [`Pia.Task.Turns`](../lib/Pia/Task/Turns.pia) | Whose turn it is on a worker of `Pia.Task.Crew`, with the proofs that every task has one ([Every task has its turn](#every-turn)) and that a unit that is given back wakes one task, which finds it. Nothing in it is trusted |
+| [`Pia.Task.Nook`](../lib/Pia/Task/Nook.pia) | Data that the tasks of one thread share, for writing what they wait for on ([#81](https://github.com/pia-language/pia-lang/issues/81)): `take` gives the data and a `@linear` right to `put` it back, `start_read` lends it where it is to any number that only read, `share` makes another hold on it, and `leave` gives the data to the last one that goes. Channels, signals and promises are built on it, with nothing trusted in them |
+| [`Pia.Task.Ring`](../lib/Pia/Task/Ring.pia) | Room for a fixed number of values, first in, first out: `room`, `add_last`, `take_first` and `free`. Values are moved in and out, never copied |
 | [`Pia.Task.Cancel`](../lib/Pia/Task/Cancel.pia) | A token that asks tasks to stop: `make`, `cancel`, `is_cancelled`, `check`, which fails with `Cancelled`, and `pause_or`, which pauses first ([Cancelling a task](#cancelling-a-task)) |
 | [`Pia.Chan`](../lib/Pia/Chan.pia) | Channels between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)): `make`, `send`, which moves a value in and waits for room, `recv`, `select`, which receives from whichever of two has a value, `clone` for another sender, and `close` for each end. The tasks of one thread share it; what a second thread runs may not reach it ([Channels between tasks](#channels-between-tasks)) |
 | [`Pia.Sync`](../lib/Pia/Sync.pia) | Locks between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)) that own their data: `mutex_of`, `lock` and `lock2`, `rwlock_of`, `read` and `write`, and `into_inner`, which ends one ([Locks that own their data](#locks-that-own-their-data)) |
+| [`Pia.Sync.Handover`](../lib/Pia/Sync/Handover.pia) | Data that one thread hands to the next, for writing locks on ([#81](https://github.com/pia-language/pia-lang/issues/81)): a `slot` gives it to who asks first, a `desk` in the order of the numbers that threads draw, and a `board` in that order too, to many readers at once ([Writing a lock](#writing-a-lock)) |
+| [`Pia.Sync.Spin`](../lib/Pia/Sync/Spin.pia) | Locks between threads, for a few steps at a time ([#80](https://github.com/pia-language/pia-lang/issues/80)): `spin_of<@level(n)> x`, `lock`, `lock2` and `into_inner`. They are taken in rising order of level, which piac checks ([Locks between threads](#locks-between-threads)) |
 | [`Pia.Sync.Signal`](../lib/Pia/Sync/Signal.pia) | What else tasks wait for: an `event` that `set` says has happened and `until` waits for, a `semaphore` whose permits `acquire` and `release` hand round, and a `barrier` that `arrive` waits at until all have come. All three are for the tasks of one thread ([Events, permits and barriers](#events-permits-and-barriers)) |
 | [`Pia.Sync.Promise`](../lib/Pia/Sync/Promise.pia) | A value to come: a `promise`, which one task has to `keep`, and its `future`, which others `read` or one may `take`; and `once`, a value that is set at most once ([Promises](#promises)) |
 | [`Pia.Io`](../lib/Pia/Io.pia) | Tasks that wait for the world outside ([#79](https://github.com/pia-language/pia-lang/issues/79)): `open_io` gives a thread its loop, `sleep` stops a task for a while, `listen`, `accept`, `connect`, `read` and `write_all` talk to other programs, `limit_to` and `stop` end a wait, a `group` ends many, and `close_io` ends the loop ([Tasks that sleep](#tasks-that-sleep), [Streams](#streams), [Stopping many waits at once](#stopping-many-waits-at-once)) |
@@ -816,7 +844,7 @@ let largest_of_two (xs : borrowed [u32]) (ys : borrowed [u32]) : u32 @suspends
 ```
 
 - **What a task returns is what its function promised.** `join`'s contract is the spawned function's own `ensures`, about the arguments it was given, so the caller proves with it as if it had called the function.
-- **A task may borrow.** `spawn (largest xs)` lends `xs` to the task for as long as its handle, `other`, lives. Writing to `xs` before the `join` is an error, by name, in a call, through another view of it or in a `spread`, and so is returning the handle past the end of `xs`. A task may only read what it borrows: one that takes an `inout` parameter is refused.
+- **A task may borrow.** `spawn (largest xs)` lends `xs` to the task for as long as its handle, `other`, lives. Writing to `xs` before the `join` is an error, by name, in a call, through another view of it or in a `spread`, and so is returning the handle past the end of `xs`. A task may also write a slice it is lent as `inout mutable`: see [below](#tasks-that-write-one-buffer). Any other `inout` parameter is refused.
 - **A task may own.** A `moved` parameter goes into the task with the call that makes it, and the function's body answers for it as in any call: a `@linear` value is consumed on every path, and one with a `drop` is dropped where its owner ends. The task is `@linear`, so it cannot be left unfinished and lose what it holds. What a task returns may be owned too, and belongs to who joins it. So one task can hand another a handle to join: `ended (h : moved task (largest'frame) u32)`.
 - **What it borrows stays put and stays the same.** Two things cannot be lent. An array that the spawning function holds itself is in that function's frame, which may move while the function waits: borrow one from the caller, or keep it on the heap. And [module state](tour.md#module-state) may be changed by any task while this one is stopped, so no function that waits may borrow it, spawned or not: give it a copy, or have it read the state itself after each `wait`.
 - **It takes what may cross to another task.** The task's frame and its result are `Sendable`, which their fields decide ([concurrency](concurrency.md#types-sendable-and-shareable)). A handle of a `@trusted` module that is not marked `@sendable` stays where it was made; `run` still takes it.
@@ -860,6 +888,42 @@ let look_at_all (xs : [u32]) (n : u32) : unit @suspends
 - **What the tasks borrow stays lent until then.** `xs` cannot be written between the first `start` and the `close`. As with `spawn`, a task cannot lend an array of its own, which lies in a frame that may move.
 - **A task in a scope returns nothing.** What it has to say goes through a [channel](#channels-between-tasks), a [promise](#promises) or a [lock](#locks-that-own-their-data). Use `spawn` and `join` for a task whose result, and what its contract says of it, you need.
 - **Memory follows the tasks that are alive.** Each gives its memory back when it ends, not when the scope closes, so a server can run one task for each request in a single scope. With no memory for one more, `start` gives it back, and `run` runs it at once.
+
+### Tasks that write one buffer
+
+A task may write a slice of a buffer that its caller lent, while other tasks write other slices of it. `piac` proves that no two of them can reach the same cell:
+
+<!-- example: tiles.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { run, pause }
+import Pia.Task.Scope.Scopes { scope, make, start, close }
+
+let fill (xs : inout mutable [u8]) (k : u8) : unit @suspends
+= for i in 0 .. len xs do
+    xs.[i] <- k;
+    if i % 64 = 0 then wait pause
+  done
+
+let fill_tiles (xs : borrowed inout mutable [u8]) (n : int{0..1000}) : unit @suspends
+  requires len xs = 256 * n + 1
+= match make with
+  | Err _ -> ()
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    for i in 0 .. n do
+      match start s (fill xs.[256 * i .. 256 * i + 256] 1) with
+      | Ok -> ()
+      | Err f -> run f
+    done;
+    xs.[256 * n] <- 2;
+    wait (close s)
+```
+
+- **Each tile is its task's until the scope closes.** The last cell is in no tile, so writing it beside the tasks is proved. With tiles of 257 cells the proof fails, and gives an `n` and a length for which two tasks meet.
+- **What a task may only read, others may read too.** Only a pair of which one writes is asked about. So tasks can share an input, and each write a part of the output.
+- **`join` says what was written.** The `ensures` of `fill` about its slice is known once the task has been joined. Before that, reading the slice is an error, because the task may not have written it yet. After a `close` nothing is known of the cells, since a scope does not keep what its tasks promised.
+- **The proof looks at the ends of the slices.** It has to see them in the loop's variable and in values from before the loop, as `256 * i` is. An end that is carried from one turn to the next in a mutable variable is refused, and so is a view that an `if` chose.
 
 ### Tasks that sleep
 
@@ -1072,8 +1136,10 @@ let main () : i32
 Some calls keep their thread waiting whatever the program does: a flush to a disk, or a wait for another program. A function that `wait`s may not make one, because every task on its thread would stop ([`@blocking`](codegen.md)). `Pia.Io.Offload` runs it on another thread, and only the task that asked waits:
 
 ```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Nook.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Sync/Signal.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Thread.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Helper.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Io/Offload.pia
 ```
 
@@ -1104,7 +1170,7 @@ let flush (fd : i32) : bool
 ```
 
 - **A pool has a limit.** `open_pool l 4` has at most four threads. Each starts when a job needs it and stays for the next, and a job that finds them all busy waits for its turn.
-- **A job is a lambda that takes a `u32`**, which it may ignore. It may borrow what its caller holds, since the caller waits until it is done. What it captures and what it returns must be [`Sendable`](concurrency.md#types-sendable-and-shareable), and it may not use module state, the default heaps among it.
+- **A job is a lambda that takes a `u32`**, which it may ignore. It may borrow what its caller holds, since the caller waits until it is done. What it captures and what it returns must be [`Sendable`](concurrency.md#types-sendable-and-shareable), and it may use module state only if each thread has its own (`@per_thread`), as the default heaps are, or it is `@locked`.
 - **`offload` fails with `trouble`** when there is no memory for the job or no thread could be started. The job has then not run.
 - **The pool ends last.** It is `@linear` and each job borrows it, so `close_pool` comes after every job, and it ends the threads.
 
@@ -1199,6 +1265,7 @@ let first_of (stop : borrowed token) : result u32 cancelled @suspends
 `Pia.Chan` moves values from one task to another. `make<t> n` gives the two ends of a channel with room for `n` values: any number of tasks send, and one receives. `send` waits while there is no room and `recv` while there is nothing:
 
 ```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Ring.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Chan.pia
 ```
 
@@ -1249,13 +1316,14 @@ let both () : u32 @suspends
 - **More senders.** `clone tx` is another sender, closed on its own, and tasks may also borrow one sender between them. A receiver is for one task at a time, so lending it to a spawned task is an error.
 - **From two at once.** `wait (select a b)` waits for either of two receivers, and gives `First x`, `Second y`, or `Neither` once both channels have ended. When both have values it takes from each in turn, so a busy channel cannot hold back a quiet one.
 - **First come, first served.** Values arrive in the order they were sent, and tasks that wait for room get it in the order they came. Waiting takes no memory: a task stands in line through its own frame, and the values lie in the block that `make` allocated.
-- **It is trusted.** The proof covers the ring of values. That its memory stays until both ends are closed, and that no value is read before it is there, is assumed for now and listed in the [trust report](verifier.md). The model checker ([#81](https://github.com/pia-language/pia-lang/issues/81)) is to prove it.
+- **Nothing in it is trusted.** The values are in a proved ring, `Pia.Task.Ring`. Who may use the channel's memory, and when it ends, is what `Pia.Task.Nook` says, and [`Nook.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Nook.lean) proves its rules: the memory stays until both ends are closed. What is trusted is that each function of that small module does the one step the Lean file gives it, which the [trust report](verifier.md) lists.
 
 ### Locks that own their data
 
 A lock in `Pia.Sync` owns what it guards. The only way to reach the data is to hand `lock` a function, which gets it to change and cannot keep it, so no code can forget the lock. What the data's type says of itself, its `where`, holds whenever nobody has the lock:
 
 ```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sync/Handover.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Sync.pia
 ```
 
@@ -1287,12 +1355,138 @@ let two_tasks () : u32 @suspends
 ```
 
 - **The type is the lock's invariant.** The function may assume `free + used = 8` and has to leave it so. Without `used = p.used + 1` the proof fails, with a counterexample.
-- **Nobody waits while they have a lock.** The function is a lambda, and those cannot `wait`, so a lock is given back soon. Nor can it capture another lock, so no two tasks can each hold what the other wants, and locks need no order that the program declares.
-- **`lock2 a b f` takes two**, for a payment between two accounts. It always takes them in the same order. They must be different locks, which `if a.at = b.at then ... else ...` settles.
+- **Nobody waits while they have a lock.** The function is a lambda, and those cannot `wait`, so a lock is given back soon. Taking another lock would be a wait too, so no two tasks can each hold what the other wants, and locks need no order that the program declares.
+- **`lock2 a b f` takes two**, for a payment between two accounts. It always takes them in the same order. They must be different locks, which `if a.data.at = b.data.at then ... else ...` settles.
 - **`rwlock_of x` makes a lock for many readers.** `read l f` runs beside other readers and lends the data to `f`. `write l f` runs alone.
 - **First come, first served.** Each task draws a number and is served in that order, a writer among readers too, so none is overtaken for ever. Waiting stops the task and not its thread.
 - **The lock is `@linear`.** `into_inner` ends it and gives the data back, once no task borrows it. A lock on a box or a map is fine, and what it holds is `Sendable`.
-- **It is trusted** that only the task whose turn it is reaches the data. The model checker ([#81](https://github.com/pia-language/pia-lang/issues/81)) is to prove it.
+- **The lock trusts nothing.** That only the task whose turn it is reaches the data follows from the layer below it, which is proved for any number of tasks ([Writing a lock](#writing-a-lock)).
+
+### Locks between threads
+
+A lock of `Pia.Sync` makes a task wait, so only tasks can take one. `Pia.Sync.Spin` has locks for code that is no task, such as an iteration of a `spread`. A thread that finds one taken tries again until it is free, so they are for a few steps at a time. Each has a level, which is the last part of its type:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sync/Handover.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sync/Spin.pia
+```
+
+<!-- example: ledger.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Sync.Spin.Spins { spin_mutex, spin_of, lock, into_inner }
+
+let count = type { n : u64 }
+let books = type { sales : u64; items : u64 } where sales <= items
+
+(* A lock of level 2, taken under one of level 1. *)
+let sell (day : borrowed spin_mutex books @level(1)) (all : borrowed spin_mutex count @level(2)) : unit
+= lock day (let [borrowed all] (b : inout mutable books) : unit =>
+    if b.items < 1'000'000 then (
+      b <- { sales = b.sales + 1; items = b.items + 1 };
+      lock all (let (c : inout mutable count) : unit => c.n <- c.n +| 1)))
+
+let busy (n : usize) : u64
+= match spin_of<@level(1)> { sales = 0; items = 0 } with
+  | Err _ -> 0
+  | Ok day ->
+    match spin_of<@level(2)> { n = 0 } with
+    | Err _ -> (let { sales; _ } = into_inner day in sales)
+    | Ok all ->
+      spread i in 0 .. n do sell day all done;
+      let { sales; _ } = into_inner day in
+      let { n = sold } = into_inner all in
+      sold
+```
+
+- **Levels only go up.** What runs under a lock may take only locks of higher levels. So two threads cannot each hold what the other wants. piac follows the calls, through functions and across modules, and refuses the program otherwise:
+
+<!-- example: back.pia -->
+<!-- expect: fail -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Sync.Spin.Spins { spin_mutex, lock }
+
+let count = type { n : u64 }
+
+let wrong (a : borrowed spin_mutex count @level(1)) (b : borrowed spin_mutex count @level(2)) : unit
+= lock b (let [borrowed a] (y : inout mutable count) : unit =>
+    lock a (let (x : inout mutable count) : unit => x.n <- 0))
+```
+
+```console
+$ piac --verify --iface-path=. back.pia
+back.pia:7:5: error: this runs under the lock of level 2 that 'Pia.Sync.Spin.lock' takes, and it calls 'Pia.Sync.Spin.lock', which takes one of level 1; a function under a lock must end soon and take only locks of higher levels, so that no two threads wait for each other
+      lock a (let (x : inout mutable count) : unit => x.n <- 0))
+      ^
+```
+
+- **An exported function says what it takes.** Its interface has `@acquires(n)` after its type, where `n` is no higher than any level it takes, as in `let sell : (id : u32) -> unit @acquires(1)`. piac says which number to write if it is missing. A function that is exported with its definition, such as a generic one, needs none, and neither does `main`, which nothing imports.
+- **`lock2 a b f` takes two of one level**, always in the same order. They must be different locks, so it requires `a.data.at <> b.data.at`.
+- **What runs under a lock ends soon.** It cannot `wait`, call a function that is [`@blocking`](codegen.md#foreign-functions), start a `spread`, or call through a function reference or a box, since piac does not know what that would take.
+- **A function of another module may keep a box and call it.** An importer is not told what the boxed function takes, so a module that does that should give its function `@acquires(n)` with the lowest level it allows.
+- **The rest is as for a `mutex`**: the type's `where` is what the lock promises, the lock is `@linear`, and what it holds is `Sendable`.
+- **The lock trusts nothing.** That one thread at a time reaches the data follows from the layer below, which the next section shows. [`tests/orders/spin.pia`](../tests/orders/spin.pia) also runs three threads that take one lock in [every order](#every-order).
+
+### Writing a lock
+
+`Pia.Sync.Handover` is the layer that the locks of `Pia.Sync` and `Pia.Sync.Spin` are written on, for code that needs a lock of its own kind. This one serves threads in the order in which they came:
+
+<!-- example: line.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Sync.Handover.Handovers { desk, desk_of, draw, take_turn, end_turn, close_desk }
+
+(* Runs f on the data, once every thread that came before has had it. *)
+let in_turn (t : type) (d : borrowed desk t) (f : (it : inout mutable t) -> unit) : unit
+= let (pen, x) = take_turn d (draw d) in
+  let it : mutable t = x in
+  f it;
+  end_turn d pen it
+
+let count = type { n : u64 }
+
+let visits (n : usize) : u64
+= match desk_of { n = 0 } with
+  | Err _ -> 0
+  | Ok d ->
+    spread i in 0 .. n do
+      in_turn d (let (c : inout mutable count) : unit => c.n <- c.n +| 1)
+    done;
+    let (pen, c) = take_turn d (draw d) in
+    close_desk d pen;
+    c.n
+```
+
+- **`draw` gives a number**, and `take_turn` waits until it is called. It gives the data, and with it a `pen`, the right to give the data back and call the next number.
+- **Numbers and pens are `@linear`, and only a desk makes one.** So a thread cannot leave without giving the data back, give it back twice, or do so at another desk. Each of these is an error:
+
+<!-- example: leaves.pia -->
+<!-- expect: fail -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Sync.Handover.Handovers { desk, draw, take_turn }
+
+let count = type { n : u64 }
+
+let peek (d : borrowed desk count) : u64
+= let (pen, c) = take_turn d (draw d) in
+  c.n
+```
+
+```console
+$ piac --verify --iface-path=. leaves.pia
+leaves.pia:6:8: error: 'pen' has the @linear type Pia.Sync.Handover.pen, so it must be consumed on every path out of its scope, by passing it as 'moved' or returning it; nothing consumes it
+  = let (pen, c) = take_turn d (draw d) in
+         ^
+```
+
+- **A `slot` is the same without numbers**: `take` gives its data to whichever thread comes first, with a `gap`, which `put` fills again. `Pia.Sync.Spin` keeps its data in one.
+- **A `board` is a desk that many may read at once.** `start_read` gives a `glass`, through which `look` lends the data until `end_read` takes the glass back. `start_write` gives the data and a pen, once all earlier numbers are done. `Pia.Sync`'s `rwlock` keeps its data on one.
+- **To wait without holding the thread**, ask `called`, or `may_read` and `may_write`, and `wait pause` between. That is how the locks of `Pia.Sync` wait.
+- **The proof is for any number of threads.** [`Handover.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Handover.lean) proves that one thread at a time has the data, or several that only read it, that each knows of every earlier write to it, and that while a thread waits for its number, another can go on. It counts with loads that see old values, as the memory model allows.
+- **The steps are read from the code.** [`Slot.lean`](../tests/lean/Slot.lean), [`Desk.lean`](../tests/lean/Desk.lean) and [`Board.lean`](../tests/lean/Board.lean) start from what the memory model says of a run. They prove that no two threads race for the data, however many there are, if each call takes the steps that they list for its function. Those are then compared with the steps of the compiled functions, which `piac --every-order --calls` writes down as it runs a small program in every order.
+- **What is still trusted** is that a call does with other numbers what it does with those of the small programs.
 
 ### Events, permits and barriers
 
@@ -1334,7 +1528,7 @@ let three () : u32 @suspends
 - **A wake hands over what was waited for.** A permit that comes back goes to the first task in line, so none that is woken finds that another was quicker, and none is overtaken for ever.
 - **An `event` happens once, for all.** `set e` lets every task in `until e` go on, and those that come later do not wait. `clear e` starts over. An event with a `mutex` beside it does what a condition variable does, and no wake is lost: whoever comes after `set` sees that it is set.
 - **A `barrier` for n tasks** holds each one in `arrive b` until all n have come. It gives `true` to the last, which can then do what one task has to do, and it is ready for the next round.
-- **It is trusted** as the locks are.
+- **Nothing in it is trusted.** It is written on `Pia.Task.Nook`, which says who may use the memory and when it ends. [`Nook.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Nook.lean) proves its rules.
 
 ### Promises
 
@@ -1370,8 +1564,8 @@ let ask (n : u32) : u32 @suspends
 
 - **A promise is kept.** It is `@linear`, so a task that has one gives a value on every path. No one who waits finds that the promise was dropped, and `take` has no error to handle.
 - **`take f` ends the future** and gives the value to one task. `read f g` runs `g` on it and leaves it there, for any number of tasks.
-- **`once` is a value set at most once**, by whichever task is first. `offer o x` sets it, or gives `x` back. `read o g` waits until it is set. `read_or o make g` does not wait: it makes the value if there is none.
-- **It is trusted** as the locks are.
+- **`once` is a value set at most once**, by whichever task is first. `offer o x` sets it, or gives `x` back. `read o g` waits until it is set. `read_or o make g` does not wait: it makes the value if there is none. While `g` runs, the value may be read again.
+- **Nothing in it is trusted**, as with channels and events. A promise and its future each have a hold on one `Pia.Task.Nook`, and whichever goes last ends it.
 
 ### Green threads
 
@@ -1429,7 +1623,358 @@ let main () : i32
 - **Both kinds of task take turns in one queue.** `await k (g a)` runs a function that waits on this green thread's stack and gives what `g` promised. `join k h` also takes the handle of a task that `Pia.Task.spawn` started, with its `ensures`. A function that waits joins a green thread with `wait (joined h)`.
 - **Every green thread is joined, once.** Its handle is `@linear`, and what its body borrows stays lent for as long as the handle lives. `join` gives the body's result but not a contract about it: a body that has something to prove to its caller is a function that waits, or returns a type that says it.
 
-Choose a function that waits when the stops are in the function itself or a few calls down, since its frame holds only what it still needs and no stack is made. Choose a green thread when the code that stops is deep in a recursion, or behind functions that should not have to say that they wait. One OS thread runs them all.
+Choose a function that waits when the stops are in the function itself or a few calls down, since its frame holds only what it still needs and no stack is made. Choose a green thread when the code that stops is deep in a recursion, or behind functions that should not have to say that they wait. One OS thread runs them all. The next section has those that several run.
+
+### Green threads on several OS threads
+
+`Pia.Task.Crew` runs green threads on several OS threads at once, its workers. A body takes a `hand` where one of `Pia.Task.Fibre` takes a `fibre`, and any function that it passes the hand to can stop the task. The task goes on with whichever worker has time for it.
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Bell.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Deque.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Finish.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Idle.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Inbox.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Turns.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Shared.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Board.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Line.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Net.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew.pia
+```
+
+<!-- example: crew.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run, spawn, join, rest }
+
+let total (k : borrowed inout mutable hand) (xs : borrowed [u32]) : u64
+= let s : mutable u64 = 0 in
+  for i in 0 .. len xs do
+    s <- s +| xs.[i];
+    (if i % 1024 = 0 then rest k)
+  done;
+  s
+
+(* Each half in a task of its own, or here if there is no memory for one. *)
+let halves (k : borrowed inout mutable hand) (xs : borrowed [u32]) : u64
+= let m = len xs / 2 in
+  let low = xs.[0 .. m] in
+  let high = xs.[m .. len xs] in
+  match spawn k (let [borrowed low] (k : borrowed inout mutable hand) : u64 => total k low) with
+  | Err _ -> total k xs
+  | Ok other ->
+    let mine = total k high in
+    mine +| join k other
+
+let main () : i32
+= let xs : [u32; 6] = [1; 2; 3; 4; 5; 6] in
+  match run 4 (let [borrowed xs] (k : borrowed inout mutable hand) : u64 => halves k xs) with
+  | Err _ -> 1
+  | Ok n -> if n = 21 then 0 else 2
+```
+
+- **What a task uses after a stop is `Sendable`.** A call that is lent the hand may come back on another OS thread. So piac looks at each such call, and refuses the program if the function uses a value after it that belongs to one thread, such as the yielder of a generator it runs in. A value that is done with before the call may be of any type. The check is within one function, because its caller lent the hand too and is asked the same. What a task captures and returns is `Sendable` as well, which `spawn` asks.
+- **No task waits while a worker sleeps.** A worker takes from the front of its own queue. When that is empty it takes half of another's, and it sleeps when it finds nothing. A task that is queued wakes one sleeper, unless a worker is looking for tasks already.
+- **No task is kept from its turn**{ #every-turn }. Queues are first in, first out. A task that was waiting for another runs as soon as that one ends, three such in a row at most, and one turn in 61 goes to the queue that all workers share. A worker with room moves some of that queue behind its own tasks as well. A task that finds its locks free and its sockets full never has to wait, so it lets the others run after 128 such calls. The worker asks [`Pia.Task.Turns`](../lib/Pia/Task/Turns.pia) whose turn it is, and there it is proved that a task with `p` others before it in a worker's queue runs within `8 * (p + 1) + 8 * (p / 60) + 19` of that worker's turns, whatever the others do.
+- **Who waits, waits on its own stack.** A function that other modules call, that takes a `hand` to write and no type parameter, states how much stack it needs, as in `costs stack <= 4096`. It runs on the stack of the task that calls it, which has to be made large enough, and compiling the module checks the number. A call of one that states nothing is an error.
+- **A state of the module's own is out of reach**, unless every thread may use it: one that is [`@locked`, `@per_thread` or of atomic cells](tour.md#module-state). `spawn` refuses a body that uses any other.
+- **A signal is handled on a stack of its own.** Each worker has one of 64 KiB while the crew runs, unless its thread had one before, and so does the thread that runs green threads. A handler that is installed with `SA_ONSTACK` runs there, so the stack of a task has room for the task and no more.
+- **`run n g` is one of the workers itself**, and starts `n - 1` OS threads. `Pia.Sys.Thread.cores ()` is how many can run at once. It is `Err` if it has no memory or cannot start them all, and then `g` did not run.
+- **It is trusted** for its queues, as `Pia.Sys.Thread` is. The orders in which workers can meet in them are searched by the tests of `Pia.Task.Deque`, `Pia.Task.Shared`, `Pia.Task.Idle`, `Pia.Task.Inbox` and `Pia.Task.Finish`.
+
+#### Tasks that stay in one OS thread { #tasks-that-stay }
+
+A generator, a coroutine or a slice of a file's bytes belongs to one thread, so a task that keeps one over a stop cannot move. `spawn_local` starts a task that the worker which starts it runs from beginning to end. Its body takes a `local`, which is no `hand`. For whatever takes a hand, `with_hand` lends it one:
+
+<!-- example: crew_local.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, make, resume, yield, cancel }
+import Pia.Coro.Step.Steps { step }
+import Pia.Task.Crew.Crews { hand, local, run, spawn_local, with_hand, join, rest }
+
+let odd (y : borrowed inout mutable yielder u64 u8) (x : moved u8) : u64
+= for i in 0 .. 100 do
+    (match yield y (i * 2 + 1) with | Ok _ -> () | Err _ -> ())
+  done;
+  0
+
+(* Its generator outlives each stop. *)
+let add_odds (l : borrowed inout mutable local) (n : u64) : u64
+= match make (let (y : borrowed inout mutable yielder u64 u8) (x : moved u8) : u64 => odd y x) with
+  | Err _ -> 0
+  | Ok made ->
+    let g : mutable = made in
+    let sum : mutable u64 = 0 in
+    for i in 0 .. n do
+      (if g.live then
+        (match resume g 0u8 with
+         | Yielded x -> sum <- sum +| x
+         | Done _ -> ()));
+      with_hand l (let (k : borrowed inout mutable hand) : unit => rest k)
+    done;
+    cancel g;
+    sum
+
+let start (k : borrowed inout mutable hand) : u64
+= match spawn_local k (let (l : borrowed inout mutable local) : u64 => add_odds l 10) with
+  | Err _ -> 0
+  | Ok h -> join k h
+
+let main () : i32
+= match run 4 (let (k : borrowed inout mutable hand) : u64 => start k) with
+  | Err _ -> 1
+  | Ok n -> if n = 100 then 0 else 2
+```
+
+With `spawn` and a `hand` piac refuses `add_odds`, since the generator is used after a stop. What such a task returns is still `Sendable`, because the task that joins it may be in another thread by then. No other worker takes tasks that stay, so use them for what cannot move and not to place work. Each other pick of a worker looks among them first, and a task that another thread lets go on comes back through its worker's inbox.
+
+The locks and channels of `Pia.Sync` and `Pia.Chan` are for tasks of one OS thread. Tasks of a crew have their own, which take the hand:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Lock.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Chan.pia
+```
+
+<!-- example: crew_chan.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run, spawn, join }
+import Pia.Task.Crew.Lock.Locks { mutex, mutex_of, lock, into_inner }
+import Pia.Task.Crew.Chan.Chans { sender, receiver, make, send, recv, close }
+
+let squares (k : borrowed inout mutable hand) (s : moved sender u64) : u64
+= for i in 1 .. 101 do
+    match send k s (i * i) with | Ok -> () | Err _ -> ()
+  done;
+  close k s;
+  100
+
+(* Adds what arrives to a sum that others may reach too. *)
+let gather (k : borrowed inout mutable hand) (r : borrowed receiver u64) (sum : borrowed mutex u64) : unit
+= let more : mutable bool = true in
+  for i in 0 .. 1000 do
+    if more then
+      (match recv k r with
+       | Ok x -> lock k sum (let [x] (s : inout mutable u64) : unit => s <- s +| x)
+       | Err _ -> more <- false)
+  done
+
+let both (k : borrowed inout mutable hand) : u64
+= match mutex_of<u64> 0 with
+  | Err x -> x
+  | Ok sum ->
+    ((match make<u64> 8 with
+      | Err _ -> ()
+      | Ok e ->
+        let { tx; rx } = e in
+        match spawn k (let [moved tx] (k : borrowed inout mutable hand) : u64 => squares k tx) with
+        | Err body -> (close k rx; let _ = body k in ())
+        | Ok h ->
+          gather k rx sum;
+          close k rx;
+          let _ = join k h in ());
+     into_inner sum)
+
+let main () : i32
+= match run 2 (let (k : borrowed inout mutable hand) : u64 => both k) with
+  | Err _ -> 1
+  | Ok n -> if n = 338350 then 0 else 2
+```
+
+- **A lock is handed on, not let go.** The task that is done gives it to the one that has waited longest, which runs at once in its place. So nobody overtakes, and each time the lock is given back one task wakes, not all.
+- **A task that waits takes no memory** beyond its own stack, and its worker runs others. A task that wakes another runs that one next on the same worker, whose cache has what the two share. A chain of them makes way for the rest after three.
+- **A function under a lock cannot wait**, since it is not given the hand, so a task never stops with a lock taken.
+- **A channel ends from both sides.** `recv` is `Err Closed` once every sender is closed and all they sent is received. `send` gives its value back once the receiver is closed.
+- **`spawn` gives the body back** when it has no memory for a stack, so what the body owns, such as the sender above, is not lost: call it to run it here.
+
+#### Many tasks and what they tell each other { #many-tasks-of-a-crew }
+
+A `scope` holds any number of tasks, so a program need not keep a handle for each. Closing it waits until all have ended. One made by `make_bounded n` has room for `n` tasks at a time, and `start` waits while it is full. So a producer goes no faster than its tasks end, and their stacks take no more memory than `n` of them do. Here a hundred tasks start, eight at a time, each asks for a value that the first of them makes, and the main one is told when all are done:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Scope.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Signal.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Promise.pia
+```
+
+<!-- example: crew_scope.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run }
+import Pia.Task.Crew.Lock.Locks { mutex, mutex_of, lock, into_inner }
+import Pia.Task.Crew.Scope.Scopes { scope, make_bounded, start, close }
+import Pia.Task.Crew.Promise.Promises { once, make_once, read_or }
+
+let rates = type { low : u64; high : u64 }
+
+let load_rates () : rates = { low = 2; high = 3 }
+
+let charge (k : borrowed inout mutable hand) (o : borrowed once rates) (sum : borrowed mutex u64) (units : u64) : unit
+= let cost = read_or k o load_rates (let [units] (r : borrowed rates) : u64 =>
+    @wrap (units * (if units < 50 then r.low else r.high))) in
+  lock k sum (let [cost] (s : inout mutable u64) : unit => s <- s +| cost)
+
+let charge_all (k : borrowed inout mutable hand) (o : borrowed once rates) (sum : borrowed mutex u64) : unit
+= match make_bounded 8 with
+  | Err _ -> ()
+  | Ok made ->
+    let s : mutable scope = made in
+    for units in 0 .. 100 do
+      match start k s (let [borrowed o, borrowed sum, units] (k : borrowed inout mutable hand) : unit =>
+        charge k o sum units) with
+      | Ok -> ()
+      | Err _ -> charge k o sum units
+    done;
+    close k s
+
+let total (k : borrowed inout mutable hand) : u64
+= match mutex_of<u64> 0 with
+  | Err x -> x
+  | Ok sum ->
+    (match make_once<rates> with
+     | Err _ -> ()
+     | Ok o ->
+       charge_all k o sum;
+       let _ = Pia.Task.Crew.Promise.into_inner o in ());
+    into_inner sum
+
+let main () : i32
+= match run 4 (let (k : borrowed inout mutable hand) : u64 => total k) with
+  | Err _ -> 1
+  | Ok n -> if n = 13625 then 0 else 2
+```
+
+- **What a scope's tasks borrow stays lent until it is closed**, such as `o` and `sum` above. A scope is `@linear`, so it is closed on every path.
+- **`until k e` waits for an event** that another task says has happened with `set k e`. All that wait then go on, queued as one piece of news, so a thousand tasks that wait for one event do not wake each worker a thousand times. The barrier and the promise do the same.
+- **A permit is `@linear`**, so a task that `acquire`s one of a semaphore has to `release` it. Permits go to tasks in the order they came.
+- **A promise is `@linear`** too, so whoever has it keeps it, and a task that waits for its future is not left waiting because a path forgot it. This does not say that tasks cannot wait for each other in a ring.
+
+#### Sockets and time for a crew
+
+`Pia.Task.Crew.Io` is the `Pia.Io` of a crew. Its functions take the hand in place of a loop, since the workers are the loop. This server gives each connection a task of its own, which owns the stream:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Io.pia
+```
+
+<!-- example: crew_echo.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Mem.Alloc.Allocators
+import Pia.Sys.Net.Net { address, host }
+import Pia.Task.Crew.Crews { hand, run, spawn, join }
+import Pia.Task.Crew.Io.Ios { stream, listener, listen, address_of, accept, connect, read, write_all, close }
+
+(* Sends back what comes, until the other side has ended. *)
+let echo (k : borrowed inout mutable hand) (s : moved stream) : unit
+= let buf : mutable [u8; 256] = zeros in
+  let more : mutable bool = true in
+  for i in 0 .. 1000 do
+    if more then
+      (match read k s buf with
+       | Err _ -> more <- false
+       | Ok n ->
+         if n = 0 then more <- false
+         else (match write_all k s buf.[0 .. n] with | Ok -> () | Err _ -> more <- false))
+  done;
+  close k s
+
+let ask (k : borrowed inout mutable hand) (at : address) : u8
+= match connect k at 1'000'000'000 with
+  | Err _ -> 0
+  | Ok s ->
+    let said : [u8; 1] = [42] in
+    let back : mutable [u8; 1] = [0] in
+    (match write_all k s said with | Ok -> () | Err _ -> ());
+    let n = read k s back in
+    close k s;
+    match n with | Ok _ -> back.[0] | Err _ -> 0
+
+let both (k : borrowed inout mutable hand) (l : borrowed listener) (at : address) : u8
+= match spawn k (let [at] (k : borrowed inout mutable hand) : u8 => ask k at) with
+  | Err _ -> 0
+  | Ok client ->
+    (match accept k l with
+     | Err _ -> ()
+     | Ok s ->
+       match spawn k (let [moved s] (k : borrowed inout mutable hand) : u8 => (echo k s; 0)) with
+       | Err body -> let _ = body k in ()
+       | Ok h -> let _ = join k h in ());
+    join k client
+
+let served (k : borrowed inout mutable hand) : u8
+= match listen k { host = V4 0x7F00'0001; port = 0 } 16 with
+  | Err _ -> 0
+  | Ok l ->
+    let n : u8 = (match address_of l with | Err _ -> 0 | Ok at -> both k l at) in
+    close k l;
+    n
+
+let main () : i32
+= match run 2 (let (k : borrowed inout mutable hand) : u8 => served k) with
+  | Err _ -> 1
+  | Ok n -> if n = 42 then 0 else 2
+```
+
+- **Each worker asks the system for its own sockets.** A socket belongs to the worker whose task first waited for it, and its news wakes that worker alone. When the task has moved to another worker, its socket follows. An idle worker sleeps once for its sockets, its timers and its bell, and a busy one looks for news every 61 turns, or every 488 while more than 128 tasks stand in its own queue. [`bench/pingpong`](performance.md#one-operation-at-a-time) compares such a server with Go's and Tokio's.
+- **A call waits only if there is nothing to do yet.** It tries first, so a stream with bytes ready costs the system call and nothing more.
+- **A new connection wakes one task** of those that wait in `accept`, and that one lets in the next, so a hundred tasks may wait for one listener.
+- **`limit_to` ends a wait with `Timed_out`**, and `stop`, from any task, with `Stopped`.
+
+#### Work that blocks a crew
+
+A call that keeps its thread waiting would stop a worker, and every task that waits for it. So piac refuses a `@blocking` function wherever a task's `hand` is, as it does for a `fibre` or a `local`: `@waits` on their types says that who is lent one shares its thread. `Pia.Task.Crew.Offload` runs the call on another thread, as [`Pia.Io.Offload`](#work-that-blocks) does for tasks of one OS thread:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Offload.pia
+```
+
+<!-- example: crew_flush.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Crew.Crews { hand, run }
+import Pia.Task.Crew.Offload.Offloads { pool, open_pool, offload, close_pool }
+
+let fsync (fd : i32) : i32 @threadsafe @blocking
+  ensures true
+= extern "fsync"
+
+(* Whether what was written to `fd` is on the disk. *)
+let flushed (k : borrowed inout mutable hand) (p : borrowed pool) (fd : i32) : bool
+= match offload k p (let [fd] (n : u32) : bool => fsync fd = 0) with
+  | Ok ok -> ok
+  | Err _ -> false
+
+let flush (fd : i32) : bool
+= let g = let [fd] (k : borrowed inout mutable hand) : bool =>
+    match open_pool 4 with
+    | Err _ -> false
+    | Ok p -> let ok = flushed k p fd in close_pool k p; ok in
+  match run 4 g with
+  | Ok ok -> ok
+  | Err _ -> false
+```
+
+What `Pia.Io.Offload` asks of a job and of the pool's end holds here too. [The test](../tests/std/Inputs/task_crew_offload_run.pia) has 1,000 tasks on four workers share four such threads.
+
+#### What runs a spread { #pia-task-spread }
+
+A [`spread`](tour.md#parallel-loops) may be anywhere, in a task or not. Its loop is a call of `Pia.Task.Spread`, which cuts the range into parts, eight for each worker, and starts on them itself. It puts the loop up on a board, `Pia.Task.Board`, where a worker that has no task to run finds it and takes parts too.
+
+- **In a task, the crew's workers help.** When no part is left, the task waits for those that others are still on, and its worker runs other tasks meanwhile. The task goes on on the same worker, so a `spread` asks nothing of what the function holds.
+- **On any other thread, a crew of the process's own helps.** The first such spread starts it, with one worker fewer than there are processors, and it sleeps when there is nothing to run.
+- **Tasks come first.** A worker looks at the board only when no task can go on, and leaves the loop between two parts if one can.
+- **A spread takes no memory.** What it needs is in the frame of the function that has it, and its stack is counted in that function's bound, 4,096 bytes with what `Pia.Task.Spread` calls. An iteration runs on its thread's own stack, as a C function does.
+- **Eight can be on the board at once.** One more runs its iterations itself, in order.
+
+Every program that `pia_binary` or coal builds has it linked. Elsewhere, link `libpia_spread.a` from the `lib/` beside `piac`: `cc -o prog prog.o -L$PIA/lib -lpia_spread -lpthread`.
 
 ### Fork and join
 
@@ -1533,7 +2078,7 @@ pia_anyorder_test(
 )
 ```
 
-Without Bazel, compile what the file imports with `piac --emit=bc`, and give each of those to `piac --test` as `--test-link=thread.bc`. Every other build leaves an `@anyorder` function out, so it can stand beside the code it checks.
+Without Bazel, `piac --test --iface-path=dir` runs it too. It takes the code of a module that the file imports from `dir`, where the library of a download has `Pia.Sys.Thread.bc` beside the interface. For a module of your own, compile it with `piac --emit=bc`, and give each one the program needs as `--test-link=thread.bc`; then those alone are linked. In an editor, `pia-lsp` runs the functions once their goals are proved, and marks one that fails with its order ([VS Code](getting-started.md#vs-code)). Every other build leaves an `@anyorder` function out, so it can stand beside the code it checks.
 
 The test prints `'no_count_lost' is true in every order (6)`: three threads can take the lock in six orders. If `leave` stores `relaxed`, nothing orders one thread's addition before the next one's load, and the report is an order in which an addition is lost. It ends like this, where `a`, `b` and `c` are the three cells:
 
@@ -1546,10 +2091,61 @@ The test prints `'no_count_lost' is true in every order (6)`: three threads can 
   thread 0  tests/orders/ticket_relaxed.pia:39  reads 2 from c (relaxed)
 ```
 
-- **What it finds.** An order in which the function is false, two threads that use one word of plain memory with nothing to say which is first, and threads that wait for each other for good.
-- **What it runs.** The code that `piac` makes, before LLVM optimises it, so the library's code is checked with the program's. Threads come from `Pia.Sys.Thread`. A program that calls another foreign function, or runs a `spread`, is reported as not known. So is one whose started threads use [`@per_thread`](tour.md#module-state) state: a thread may go on with what one that ended left there, and that is not searched. The first thread may use its own.
+- **What it finds.** An order in which the function is false, two threads that use one word of plain memory with nothing to say which is first, and threads that wait for each other for good. A program that aborts goes wrong too.
+- **What it runs.** The code that `piac` makes, before LLVM optimises it, so the library's code is checked with the program's. Threads come from `Pia.Sys.Thread`, and from a `spread`, each iteration of which takes a thread of its own. A program that calls another foreign function is reported as not known. So is one whose started threads use [`@per_thread`](tour.md#module-state) state: a thread may go on with what one that ended left there, and that is not searched. The first thread may use its own.
 - **What a pass says.** The function is true, with this many threads and these inputs. It says nothing about more threads. A pass is a check of one function, not a proved contract, and no certificate lists it.
 - **Loops that wait.** A loop that reads again until another thread writes takes no turn that would change nothing, so a lock's loop does not make the search endless. The count `left` above, which only shows that the loop ends, does not matter, nor does calling `sched_yield` once in so many of them; a loop that counts its turns for another reason is run for each number of them. The search gives up after a million orders, or `--max-orders=<n>`, and a function that it did not finish does not pass.
+- **Tasks too.** Each time [`Pia.Task`](#tasks-beside-each-other) picks the task that goes on, every task in the queue is tried, not only the one that has waited longest ([below](#every-turn)).
 - **Relaxed loads.** Pia's memory model lets a `relaxed` load take effect after what its thread writes later, unless it is written `@ordered (atomic_load relaxed c)`. The search cannot run such an order. Where one could matter it names the load and the function does not pass; make the load `acquire` or `@ordered`.
 
 Keep these functions as small as the claim allows: the number of orders grows very fast with the threads and with the atomic steps that each takes. `fails = "..."` on the rule makes a test of a file that must go wrong, with words that the report holds.
+
+#### Every turn of the tasks { #every-turn }
+
+Tasks on one thread cannot race, but what they do can still depend on which goes first. `run` is first in, first out, so a program may be right only because of the order in which it happened to spawn them. An `@anyorder` function that calls `run` is tried with every choice the queue could make:
+
+<!-- example: tasks_early.pia -->
+<!-- source: tests/orders/tasks_early.pia -->
+<!-- untested: //tests/orders:tasks_early_test proves and runs it -->
+```ocaml
+(* Tasks that take turns in Pia.Task's queue (#81). `take` reads what `make`
+   leaves for it, but does not wait for it. The queue is first in, first out,
+   so a run of the program shows nothing: only the other order does. *)
+import Pia.Task.Tasks { run, pause, spawn, join }
+
+let made : mutable u64 = 0
+
+let make () : unit @suspends = wait pause; made <- 7
+let take () : u64 @suspends = wait pause; wait pause; made
+
+let both () : bool @suspends
+= made <- 0;
+  match spawn (make ()) with
+  | Err f -> run f; true
+  | Ok a ->
+    match spawn (take ()) with
+    | Err f -> let _ = run f in wait (join a); true
+    | Ok b ->
+      let got = wait (join b) in
+      wait (join a);
+      got = 7
+
+let made_before_taken () : bool @anyorder = run (both ())
+```
+
+It is true each time the program runs, and `piac --test` says that it need not be:
+
+```text
+'made_before_taken' failed: it is false, in this order:
+  thread 0  tests/orders/tasks_early.pia:8  lets task 1 of the 2 in the queue go on
+  thread 0  tests/orders/tasks_early.pia:9  lets task 1 of the 2 in the queue go on
+  thread 0  tests/orders/tasks_early.pia:9  lets task 2 of the 2 in the queue go on
+  thread 0  tests/orders/tasks_early.pia:9  lets task 2 of the 2 in the queue go on
+To take this order again, write `run_deterministic 16402` for `run`.
+```
+
+Each line is a choice, with the line of the function that was picked. The last line gives a seed for [`run_deterministic`](#tasks-beside-each-other), which takes these turns in an ordinary program, so you can step through the order in a debugger. It is there when the function calls `run` once and starts no threads. The fix is to say what `take` needs: a [promise](#promises), a [channel](#channels-between-tasks), or the `join` of `make` before it. A wake-up that comes before anyone waits for it shows the same way. All tasks then wait, the queue ends the program, and the report says that `it aborts`.
+
+- **The task that `run` was given** is one of those that take turns. After a `pause` it goes on before the others, or after any number of their turns, though `run` itself always gives them one.
+- **`run_deterministic` tries the orders of some seeds.** Use it in a test of a large program, and `@anyorder` for a small one, where a pass covers them all.
+- **A task that asks again and again**, with `wait pause` in a loop until another has done something, can go first any number of times, so the search stops at its limit and the function does not pass. Wait for an event or a promise instead.

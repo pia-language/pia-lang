@@ -185,6 +185,14 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
                  "function or the lemma, or prove the fact by induction in a "
                  "lemma";
   }
+  // No spec's body or axiom is asked about. A term the query could not keep
+  // is a constant called any!N (numbersOnly).
+  if (job.cells && !v.proved)
+    out.hint = llvm::StringRef(job.script).contains("any!")
+                   ? "this is decided by the ends of the slices alone; where "
+                     "they come from memory or a call, say what they are in an "
+                     "'assert' before it"
+                   : "";
   if (v.withoutAxioms) {
     std::string bare = "the counterexample leaves out the theory axioms this "
                        "goal uses: with them, the solver found no proof and "
@@ -299,6 +307,29 @@ static void writeGoalFile(const Job &job, const solve::Options &options,
     llvm::sys::fs::remove(tmp);
 }
 
+// Leaves in the counterexample of `job` only the
+// values its script still speaks of: any other could be shown to break what
+// the function requires.
+static void showOnlyAsked(Job &job) {
+  const llvm::StringRef script = job.script;
+  auto asked = [&](const Decl &d) {
+    if (d.folded)
+      return false;
+    for (size_t at = 0;
+         (at = script.find(d.exported, at)) != llvm::StringRef::npos;) {
+      at += d.exported.size();
+      if (at == script.size() || llvm::StringRef(" )|\n").contains(script[at]))
+        return true;
+    }
+    return false;
+  };
+  std::erase_if(job.query.decls, [&](const Decl &d) { return !asked(d); });
+  job.query.symbols.clear();
+  for (const auto *list : {&job.query.decls, &job.query.witnesses})
+    for (const Decl &d : *list)
+      job.query.symbols.push_back({d.exported, d.sort});
+}
+
 // The budget of a guarded goal of a spec function asked without its guards.
 // One that needs them does not hold then, and Z3 can search for a model of
 // its arrays until the wall clock stops it (#2006), only for the goal to be
@@ -306,14 +337,20 @@ static void writeGoalFile(const Job &job, const solve::Options &options,
 // prove without their guards, the dearest takes 4.6M.
 constexpr unsigned kUnguardedRlimit = 5000000;
 
+// The budget of the goal that the cells of a task are apart from others. It
+// compares the ends of slices, beside the facts about numbers alone
+// (numbersOnly).
+constexpr unsigned kCellsRlimit = 20000000;
+
 // The budget a job is solved in. The proof cache's keys hold it, so what asks
 // the cache for a job before it is encoded has to ask with this one: a hit
 // under another budget would leave out the Presburger stage's translation of
 // a goal that is then solved.
 static unsigned rlimitOf(const Job &job, unsigned rlimit) {
-  if (!job.unguarded)
+  if (!job.unguarded && !job.cells)
     return rlimit;
-  return rlimit ? std::min(rlimit, kUnguardedRlimit) : kUnguardedRlimit;
+  const unsigned own = job.unguarded ? kUnguardedRlimit : kCellsRlimit;
+  return rlimit ? std::min(rlimit, own) : own;
 }
 
 void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
@@ -350,9 +387,24 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
         options.presburger && !p.guards, known, p.trackPremises, p.guards,
         /*paramDefs=*/false,
         // The fallback shows them, or askGuarded's query does.
-        /*showBodies=*/false, coreFile, job.outcome);
+        /*showBodies=*/false, coreFile, job.outcome,
+        // A goal file is solved as written, with nothing to fall back on,
+        // and a task's cells are asked with the numbers alone (#1398).
+        /*dropUnrelated=*/options.goalsDir.empty() && !p.trackPremises &&
+            !job.cells);
     job.script = scriptOf(job.query.smtlib);
     job.encoded = !job.query.smtlib.empty() && job.query.reached;
+    if (job.cells && job.encoded) {
+      try {
+        job.script = solve::numbersOnly(job.script);
+      } catch (const z3::exception &) {
+        // The goal is asked with every fact then.
+      }
+      job.query.defined.clear();
+      job.query.quantifiesBuffers = false;
+      showOnlyAsked(job);
+      return;
+    }
     if (!job.query.theories && !job.query.leftUnshown)
       return;
     if (p.witnessFn && job.query.theories) {

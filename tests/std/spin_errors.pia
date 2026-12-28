@@ -1,0 +1,56 @@
+(* What a spin lock refuses (#80): a lock of its own level or a lower one
+   under it, wherever that one is kept. An iteration of a spread may take one.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Handover.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Spin.pia
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: spin_errors.pia:[[#]]:5: error: this runs under the lock of level 2 that 'Pia.Sync.Spin.lock' takes, and it calls 'Pia.Sync.Spin.lock', which takes one of level 1;
+// CHECK: spin_errors.pia:[[#]]:62: error: this runs under the lock of level 1 that 'Pia.Sync.Spin.lock' takes, and it calls 'Pia.Sync.Spin.lock', which takes one of level 1, through 'bump';
+// CHECK: spin_errors.pia:[[#]]:24: error: this runs under the lock of level 1 that 'Pia.Sync.Spin.lock2' takes, and it calls 'Pia.Sync.Spin.lock', which takes one of level 1, through 'bump';
+// CHECK-NOT: error:
+*)
+import Pia.Sync.Spin.Spins { spin_mutex, lock, lock2 }
+
+let count = type { n : u64 }
+let outer = type { n : u64; inner : spin_mutex count @level(1) } @linear
+
+let bump (m : borrowed spin_mutex count @level(1)) : unit
+= lock m (let (c : inout mutable count) : unit => c.n <- c.n +| 1)
+
+let fine (a : borrowed spin_mutex count @level(1)) (b : borrowed spin_mutex count @level(1)) (n : usize) : u64
+  requires n <= 8
+= bump a;
+  bump b;
+  spread i in 0 .. n do bump a done;
+  lock a (let (c : inout mutable count) : u64 => c.n)
+
+(* The lock in the data of another, going up and going down. *)
+let rising (a : borrowed spin_mutex outer @level(0)) : unit
+= lock a (let (c : inout mutable outer) : unit =>
+    lock c.inner (let (d : inout mutable count) : unit => d.n <- d.n +| 1))
+
+let falling (a : borrowed spin_mutex outer @level(2)) : unit
+= lock a (let (c : inout mutable outer) : unit =>
+    lock c.inner (let (d : inout mutable count) : unit => d.n <- d.n +| 1))
+
+(* Through a function. *)
+let hidden (a : borrowed spin_mutex outer @level(1)) : unit
+= lock a (let (c : inout mutable outer) : unit => (c.n <- 0; bump c.inner))
+
+(* One of many, under two. *)
+let among (a : borrowed spin_mutex count @level(1)) (b : borrowed spin_mutex count @level(1)) (cs : [spin_mutex count @level(1)]) : unit
+  requires a.data.at <> b.data.at
+= lock2 a b (let [borrowed cs] (x : inout mutable count) (y : inout mutable count) : unit =>
+    if len cs > 0 then bump cs.[0])

@@ -305,6 +305,8 @@ struct CoreTerms {
   // The term of each value of the code, as the query of the first outcome
   // whose facts or claim read it has it.
   llvm::DenseMap<Value, std::pair<size_t, uint32_t>> values;
+  // The same of the length of each buffer.
+  llvm::DenseMap<Value, std::pair<size_t, uint32_t>> lengths;
   std::set<std::pair<std::string, unsigned>> widths; // of functions encoded
   // How the arguments of each specification function's calls were made.
   std::map<std::pair<std::string, unsigned>, std::set<std::string>> calledAs;
@@ -334,7 +336,8 @@ Query buildQuery(
     bool allAxioms = false, bool vacuity = false, bool presburgerStage = false,
     const std::function<bool(const std::string &)> &known = nullptr,
     bool trackPremises = false, bool guards = false, bool paramDefs = false,
-    bool showBodies = true, CoreTerms *coreFile = nullptr, size_t outcome = 0);
+    bool showBodies = true, CoreTerms *coreFile = nullptr, size_t outcome = 0,
+    bool dropUnrelated = false);
 
 // The consistency check's query for a trusted theory: its axioms and those
 // they bring, encoded as a goal's axioms are.

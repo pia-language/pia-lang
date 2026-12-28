@@ -4,6 +4,8 @@
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
 // RUN: not piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s 2>&1 | FileCheck %s
@@ -33,3 +35,22 @@ let escapes (n : u32) : result (thread u32) Pia.Sys.Thread.failure
   (* CHECK: thread_loans.pia:[[@LINE+2]]:3: error: this value is borrowed from 'ys', so it cannot outlive 'ys', whose scope ends here
   *)
   spawn (let [borrowed ys] (n : u32) : u32 => ys.[0]) 0
+
+(* A thread keeps its loans when a call gives it back inside another value,
+   whose type names only what the other field borrows (#2129). *)
+let one = type { v : [u32] }
+let held = let (s : type) (t : type) => type { a : s; b : t }
+let both (s : type) (t : type) (a : moved s) (b : moved t) : borrowed(b) held s t
+= { a = a; b = b }
+
+let wrapped (n : u32) (zs : [u32]) : u32
+= let ys : mutable [u32; 4] = [n; 2; 3; 4] in
+  match spawn (let [borrowed ys] (n : u32) : u32 => ys.[0]) 0 with
+  | Err _ -> 0
+  | Ok h ->
+    let b : one = { v = zs } in
+    let p = both h b in
+    (* CHECK: thread_loans.pia:[[@LINE+2]]:5: error: 'ys' is lent to 'p'
+    *)
+    ys.[0] <- 7;
+    match p with | { a = hh; b = _ } -> join hh

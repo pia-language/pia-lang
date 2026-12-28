@@ -1,0 +1,715 @@
+(* Pia.Check.Order: the graph solver's kernel for order, which answers whether
+   one term is at most another, or less (ADR 0122, amendment 2). From a term
+   it goes along the claims that are known, and finds each term that a chain
+   of them leads up to, and whether one of the chain is strict. That less
+   leaves nothing less than itself needs no rule of its own: it is the claim
+   x < x, whose fact is one that no world has. *)
+module Pia.Check.Order : Order
+
+import Pia.Check.Rounds.Rounds { rule, met }
+import Pia.Check.Kernels.Kernels { filled, note, news, good }
+
+interface Order = sig
+  (** A fact that says that a is less than b, or at most b if not strict. *)
+  let claim = type { fact : u32; a : u32; b : u32; strict : bool }
+  (** The kernel: the claims that there are to ask about. It meets
+      Pia.Check.Kernels's Kernel. *)
+  let order = type { claims : borrowed [claim] }
+  (** The claims name terms below n and facts below m. *)
+  let spec listed : (claims : [claim]) -> (n : usize) -> (m : usize) -> bool
+  let spec holds : (l : claim) -> (v : [int]) -> bool
+    requires l.a < len v && l.b < len v
+  (** A claim's fact is so in w just where the values of its terms are in order. *)
+  let spec ordered : (claims : [claim]) -> (v : [int]) -> (w : [bool]) -> bool
+  (** A chain of at most c known claims leads from a up to b, and has a strict
+      one if hard. *)
+  let spec chain : (claims : [claim]) -> (s : [bool]) -> (c : u32) -> (a : u32) -> (b : u32) -> (hard : bool) -> bool
+  let spec still : (l : claim) -> (hard : bool) -> bool
+  (** No chain of known claims, however long, says what claim g does. *)
+  let spec unsaid : (claims : [claim]) -> (s : [bool]) -> (g : u32) -> bool
+    requires g < len claims
+  (** Each of the first c claims is known, or no chain says it. *)
+  let spec quiet : (claims : [claim]) -> (s : [bool]) -> (c : u32) -> bool
+    requires c <= len claims
+  let spec apt : (x : order) -> (n : usize) -> (m : usize) -> bool
+  let spec fair : (x : order) -> (v : [int]) -> (w : [bool]) -> bool
+  (** The notes on rule j show why its claim holds: the claims that via has
+      where needs has their facts lead down from the greater term to the
+      lesser. *)
+  let spec says : (x : order) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> bool
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+  let spec law : (x : order) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> (v : [int]) -> (w : [bool]) -> bool
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+    requires apt x (len v) (len w) && fair x v w && says x (len v) rules goal at via needs j
+    ensures result && good w rules needs j
+  let spec kept : (x : order) -> (n : usize) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (j : u32) -> (q : u32) -> bool
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+    requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
+    requires says x n rules goal at via needs j && rules.[j].hi <= q && q <= len needs
+    requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
+    requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
+    ensures result && says x n more goals ats now wants j
+  (** No claim follows by a chain that is not known. *)
+  let spec spent : (x : order) -> (s : [bool]) -> bool
+  let ask : (x : order) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (acc : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
+    requires len by = len pos && len pos = 2 * len notes && len acc = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
+    requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
+    ensures len pos = old (len pos) && len by = old (len by) && len notes = old (len notes) && len acc = old (len acc)
+    ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
+    ensures j0 <= result.rules && result.rules <= len rules && q0 <= result.needs && result.needs <= len needs
+    ensures forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
+    ensures forall (i in 0 .. q0). needs.[i] = old (needs.[i]) && via.[i] = old (via.[i])
+    ensures forall (i in q0 .. result.needs). needs.[i] < len s
+    ensures forall (j in j0 .. result.rules). says x (len notes) rules goal at via needs j
+    ensures forall (j in j0 .. result.rules). news s rules needs j result.needs
+    ensures result.full = false && result.rules = j0 ==> spent x s
+  (* What the law is made of: the way down from the greater term. *)
+  let spec runs : (claims : [claim]) -> (via : [note]) -> (lo : u32) -> (hi : u32) -> (b : u32) -> (t : u32) -> bool
+  let spec edge : (claims : [claim]) -> (via : [note]) -> (lo : u32) -> (hi : u32) -> bool
+  let spec said : (claims : [claim]) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> bool
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+  let spec runs_kept : (claims : [claim]) -> (via : [note]) -> (now : [note]) -> (lo : u32) -> (hi : u32) -> (b : u32) -> (t : u32) -> bool
+    requires len via = len now && hi <= len via && runs claims via lo hi b t
+    requires forall (k in 0 .. hi). now.[k] = via.[k]
+    ensures result && runs claims now lo hi b t && (edge claims via lo hi ==> edge claims now lo hi)
+  let spec below : (claims : [claim]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (b : u32) -> (t : u32) -> (v : [int]) -> (w : [bool]) -> bool
+    requires ordered claims v w && runs claims via lo hi b t && hi <= len via && len needs = len via && t < len v && b < len v
+    requires forall (k in lo .. hi). via.[k].it < len claims && needs.[k] = claims.[via.[k].it].fact && needs.[k] < len w && w.[needs.[k]]
+    ensures result && v.[t] <= v.[b] && (edge claims via lo hi ==> v.[t] < v.[b])
+end
+
+(* The claims name terms below n and facts below m. *)
+let spec listed (claims : [claim]) (n : usize) (m : usize) : bool
+= n < 0x7FFF'FFFF && m < 0xFFFF'FFFF && len claims < 0xFFFF'FFFF
+  && (forall (k in 0 .. len claims). claims.[k].a < n && claims.[k].b < n && claims.[k].fact < m)
+
+let spec holds (l : claim) (v : [int]) : bool
+= if l.strict then v.[l.a] < v.[l.b] else v.[l.a] <= v.[l.b]
+
+(* A claim's fact is so in w just where the values of its terms are in order. *)
+let spec ordered (claims : [claim]) (v : [int]) (w : [bool]) : bool
+= forall (k in 0 .. len claims). claims.[k].a < len v && claims.[k].b < len v && claims.[k].fact < len w
+    && w.[claims.[k].fact] = holds claims.[k] v
+
+(* The claims that via has at lo .. hi lead down from b to t. *)
+let rec spec runs (claims : [claim]) (via : [note]) (lo : u32) (hi : u32) (b : u32) (t : u32) : bool @opaque
+  decreases hi - lo
+= if hi <= lo then t = b
+  else hi <= len via && via.[hi - 1].it < len claims && claims.[via.[hi - 1].it].a = t && runs claims via lo (hi - 1) b claims.[via.[hi - 1].it].b
+
+(* And one of them is strict. *)
+let rec spec edge (claims : [claim]) (via : [note]) (lo : u32) (hi : u32) : bool @opaque
+  decreases hi - lo
+= hi > lo && hi <= len via && via.[hi - 1].it < len claims && (claims.[via.[hi - 1].it].strict || edge claims via lo (hi - 1))
+
+let rec spec runs_kept (claims : [claim]) (via : [note]) (now : [note]) (lo : u32) (hi : u32) (b : u32) (t : u32) : bool
+  decreases hi
+  with runs, edge
+= if hi <= lo then true else runs_kept claims via now lo (hi - 1) b claims.[via.[hi - 1].it].b
+
+let lemma runs_none (claims : [claim]) (via : [note]) (lo : u32) (b : u32) : unit
+  ensures runs claims via lo lo b b
+  with runs
+= ()
+
+let lemma runs_more (claims : [claim]) (via : [note]) (lo : u32) (hi : u32) (b : u32) (t : u32) : unit
+  requires lo <= hi && hi < len via && len via < 0xFFFF'FFFF && via.[hi].it < len claims && runs claims via lo hi b t && claims.[via.[hi].it].b = t
+  ensures runs claims via lo (hi + 1) b claims.[via.[hi].it].a
+  ensures claims.[via.[hi].it].strict || edge claims via lo hi ==> edge claims via lo (hi + 1)
+  with runs, edge
+= ()
+
+(* Where each fact on the way is so, t is no greater than b, and less where one
+   of them is strict. *)
+let rec spec below (claims : [claim]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) (b : u32) (t : u32) (v : [int]) (w : [bool]) : bool
+  decreases hi
+  with runs, edge
+= if hi <= lo then true else below claims via needs lo (hi - 1) b claims.[via.[hi - 1].it].b v w
+
+(* A search from a term has two places for each term t: t itself, for a chain
+   to t, and t + n for one with a strict claim. By a claim, the place p comes
+   from this one. *)
+let spec prior (l : claim) (n : usize) (p : u32) : usize = if p < n || l.strict then l.a else l.a + n
+let spec leads_to (l : claim) (n : usize) (p : u32) : bool
+  requires n < 0x7FFF'FFFF
+= p = l.b || p = l.b + n
+
+let spec back (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (p : u32) : bool @opaque
+  requires p < len pos && len by = len pos
+= n < 0x7FFF'FFFF && by.[p] < len claims && claims.[by.[p]].fact < len s && s.[claims.[by.[p]].fact] && leads_to claims.[by.[p]] n p
+  && prior claims.[by.[p]] n p < len pos && 0 < pos.[prior claims.[by.[p]] n p] && pos.[prior claims.[by.[p]] n p] < pos.[p]
+
+(* The first c places have no turn, or are the first, or come from another. *)
+let spec backed (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (a : u32) (c : u32) : bool @opaque
+  requires len by = len pos && c <= len pos
+= forall (t in 0 .. c). pos.[t] = 0 || t = a || back claims s n pos by t
+
+let spec tree (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (a : u32) (m : u32) : bool @opaque
+  requires len by = len pos
+= len pos < 0xFFFF'FFFF && a < len pos && pos.[a] = 1 && m >= 1 && (forall (t in 0 .. len pos). pos.[t] <= m) && backed claims s n pos by a (len pos)
+
+let lemma backed_at (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (a : u32) (c : u32) (t : u32) : unit
+  requires len by = len pos && c <= len pos && t < c && backed claims s n pos by a c
+  ensures pos.[t] = 0 || t = a || back claims s n pos by t
+  with backed
+= ()
+
+let lemma backed_none (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (a : u32) : unit
+  requires len by = len pos
+  ensures backed claims s n pos by a 0
+  with backed
+= ()
+
+let lemma backed_more (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (a : u32) (c : u32) : unit
+  requires len by = len pos && c < len pos && backed claims s n pos by a c
+  requires pos.[c] = 0 || c = a || back claims s n pos by c
+  ensures backed claims s n pos by a (c + 1)
+  with backed
+= ()
+
+let lemma back_kept (claims : [claim]) (s : [bool]) (n : usize) (was : [u32]) (pos : [u32]) (old_by : [u32]) (by : [u32]) (t : u32) (p : u32) : unit
+  requires t < len was && len old_by = len was && len pos = len was && len by = len was && back claims s n was old_by t && t <> p
+  requires p < len was && was.[p] = 0 && was.[t] > 0
+  requires forall (i in 0 .. len was). i = p || (pos.[i] = was.[i] && by.[i] = old_by.[i])
+  ensures back claims s n pos by t
+  with back
+= let q = prior claims.[old_by.[t]] n t in
+  assert (pos.[q] = was.[q] && by.[t] = old_by.[t] && pos.[t] = was.[t])
+
+let lemma back_all (claims : [claim]) (s : [bool]) (n : usize) (was : [u32]) (pos : [u32]) (old_by : [u32]) (by : [u32]) (a : u32) (p : u32) (c : u32) : unit
+  requires len old_by = len was && len pos = len was && len by = len was && c <= len was && len was < 0xFFFF'FFFF
+  requires p < len was && was.[p] = 0 && back claims s n pos by p
+  requires forall (i in 0 .. len was). i = p || (pos.[i] = was.[i] && by.[i] = old_by.[i])
+  requires backed claims s n was old_by a (len was)
+  ensures backed claims s n pos by a c
+  decreases c
+= if c = 0 then backed_none claims s n pos by a else (
+    back_all claims s n was pos old_by by a p (c - 1);
+    backed_at claims s n was old_by a (len was) (c - 1);
+    if c - 1 <> p && c - 1 <> a && was.[c - 1] > 0 then back_kept claims s n was pos old_by by (c - 1) p else ();
+    backed_more claims s n pos by a (c - 1)
+  )
+
+let lemma tree_more (claims : [claim]) (s : [bool]) (n : usize) (was : [u32]) (pos : [u32]) (old_by : [u32]) (by : [u32]) (a : u32) (m : int{0..0xFFFF'FFFE}) (p : u32) (k : u32) : unit
+  requires len old_by = len was && len pos = len was && len by = len was && len was < 0xFFFF'FFFF
+  requires listed claims n (len s) && tree claims s n was old_by a m && p < len was && was.[p] = 0
+  requires k < len claims && s.[claims.[k].fact] && leads_to claims.[k] n p && prior claims.[k] n p < len was && was.[prior claims.[k] n p] > 0
+  requires pos.[p] = m + 1 && by.[p] = k
+  requires forall (i in 0 .. len was). i = p || (pos.[i] = was.[i] && by.[i] = old_by.[i])
+  ensures tree claims s n pos by a (m + 1)
+  with tree, back
+= assert (back claims s n pos by p);
+  back_all claims s n was pos old_by by a p (len was)
+
+let spec left (pos : [u32]) (n : usize) : usize
+  requires n <= len pos
+  ensures result <= n
+  decreases n
+= if n = 0 then 0 else left pos (n - 1) + (if pos.[n - 1] = 0 then 1 else 0)
+
+let lemma left_less (a : [u32]) (b : [u32]) (p : u32) (n : usize) : unit
+  requires len a = len b && n <= len a && p < len a && a.[p] = 0 && b.[p] > 0
+  requires forall (i in 0 .. len a). i = p || a.[i] = b.[i]
+  ensures left a n = left b n + (if p < n then 1 else 0)
+  decreases n
+= if n = 0 then () else left_less a b p (n - 1)
+
+(* What claim k leads to from a place that is reached is reached. *)
+let spec led (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (k : usize) : bool @opaque
+  requires listed claims n (len s) && len pos = 2 * n && k < len claims
+= s.[claims.[k].fact] ==>
+    (pos.[claims.[k].a] > 0 ==> pos.[claims.[k].b] > 0)
+    && (pos.[prior claims.[k] n (claims.[k].b + n)] > 0 ==> pos.[claims.[k].b + n] > 0)
+
+(* So it is of the first c claims. *)
+let spec whole (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (c : usize) : bool @opaque
+  requires listed claims n (len s) && len pos = 2 * n && c <= len claims
+= forall (k in 0 .. c). led claims s n pos k
+
+let lemma led_kept (claims : [claim]) (s : [bool]) (n : usize) (was : [u32]) (pos : [u32]) (k : usize) : unit
+  requires listed claims n (len s) && len pos = 2 * n && len was = len pos && k < len claims
+  requires forall (i in 0 .. len pos). pos.[i] = was.[i]
+  ensures led claims s n was k ==> led claims s n pos k
+  with led
+= let l = claims.[k] in
+  let far = l.b + n in
+  let from = prior l n far in
+  assert (pos.[l.a] = was.[l.a]);
+  assert (pos.[l.b] = was.[l.b]);
+  assert (pos.[from] = was.[from]);
+  assert (pos.[far] = was.[far])
+
+let lemma whole_kept (claims : [claim]) (s : [bool]) (n : usize) (was : [u32]) (pos : [u32]) (c : usize) : unit
+  requires listed claims n (len s) && len pos = 2 * n && len was = len pos && c <= len claims
+  requires forall (i in 0 .. len pos). pos.[i] = was.[i]
+  ensures whole claims s n was c ==> whole claims s n pos c
+  decreases c
+  with whole
+= if c = 0 then () else (
+    whole_kept claims s n was pos (c - 1);
+    led_kept claims s n was pos (c - 1)
+  )
+
+let lemma whole_more (claims : [claim]) (s : [bool]) (n : usize) (was : [u32]) (pos : [u32]) (c : usize) : unit
+  requires listed claims n (len s) && len pos = 2 * n && len was = len pos && c < len claims && led claims s n pos c
+  requires forall (i in 0 .. len pos). pos.[i] = was.[i]
+  ensures whole claims s n was c ==> whole claims s n pos (c + 1)
+  with whole
+= whole_kept claims s n was pos c
+
+(* Gives the place p a turn, by claim k. *)
+let reach (claims : [claim]) (s : [bool]) (n : usize) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (a : u32) (m : int{0..0xFFFF'FFFE}) (p : u32) (k : u32) : unit
+  requires len by = len pos && len pos < 0xFFFF'FFFF && listed claims n (len s) && tree claims s n pos by a m && p < len pos && pos.[p] = 0
+  requires k < len claims && s.[claims.[k].fact] && leads_to claims.[k] n p && prior claims.[k] n p < len pos && pos.[prior claims.[k] n p] > 0
+  ensures len pos = old (len pos) && len by = old (len by) && tree claims s n pos by a (m + 1)
+  ensures left pos (len pos) + 1 = old (left pos (len pos)) && pos.[p] > 0
+= pos.[p] <- m + 1;
+  by.[p] <- k;
+  tree_more claims s n (old pos) pos (old by) by a m p k;
+  left_less (old pos) pos p (len pos)
+
+(* Follows claim k once, to either place of its greater term. *)
+let follow (claims : [claim]) (s : [bool]) (n : usize) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (a : u32) (m0 : u32) (k : u32) : u32
+  requires len by = len pos && len pos = 2 * n && listed claims n (len s) && tree claims s n pos by a m0 && m0 + left pos (len pos) <= len pos
+  requires k < len claims
+  ensures len pos = old (len pos) && len by = old (len by) && tree claims s n pos by a result && result >= m0
+  ensures result + left pos (len pos) = m0 + old (left pos (len pos))
+  ensures result = m0 ==> (forall (i in 0 .. len pos). pos.[i] = old (pos.[i]))
+  ensures result = m0 && old (whole claims s n pos k) ==> whole claims s n pos (k + 1)
+  with led
+= let m : mutable u32 = m0 in
+  let l = claims.[k] in
+  if s.[l.fact] then (
+    if pos.[l.a] > 0 && pos.[l.b] = 0 then (
+      reach claims s n pos by a m l.b k;
+      m <- m + 1
+    ) else ();
+    let hard : u32 = l.b + n in
+    let from : u32 = if l.strict then l.a else l.a + n in
+    if pos.[from] > 0 && pos.[hard] = 0 then (
+      reach claims s n pos by a m hard k;
+      m <- m + 1
+    ) else ()
+  ) else ();
+  if m = m0 then whole_more claims s n (old pos) pos k else ();
+  m
+
+let sweep (claims : [claim]) (s : [bool]) (n : usize) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (a : u32) (m0 : u32) : u32
+  requires len by = len pos && len pos = 2 * n && listed claims n (len s) && tree claims s n pos by a m0 && m0 + left pos (len pos) <= len pos
+  ensures len pos = old (len pos) && len by = old (len by) && tree claims s n pos by a result && result >= m0
+  ensures result + left pos (len pos) = m0 + old (left pos (len pos))
+  ensures result = m0 ==> whole claims s n pos (len claims)
+  with whole
+= let m : mutable u32 = m0 in
+  for k in 0 .. len claims
+    invariant len pos = old (len pos) && len by = old (len by) && tree claims s n pos by a m && m >= m0
+    invariant m + left pos (len pos) = m0 + old (left pos (len pos))
+    invariant m = m0 ==> whole claims s n pos k
+  do m <- follow claims s n pos by a m k done;
+  m
+
+let lemma left_all (pos : [u32]) (x : u32) (n : usize) : unit
+  requires n <= len pos && x < len pos && pos.[x] > 0
+  ensures left pos n + (if x < n then 1 else 0) <= n
+  decreases n
+= if n = 0 then () else left_all pos x (n - 1)
+
+let lemma tree_one (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (a : u32) : unit
+  requires len by = len pos && a < len pos && pos.[a] = 1
+  requires len pos < 0xFFFF'FFFF
+  requires forall (t in 0 .. len pos). t = a || pos.[t] = 0
+  ensures tree claims s n pos by a 1
+  with tree, backed
+= ()
+
+(** Finds every place that chains of known claims lead to from a. *)
+let search (claims : [claim]) (s : [bool]) (n : usize) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (a : u32) : u32
+  requires len by = len pos && len pos = 2 * n && a < n && listed claims n (len s)
+  ensures len pos = old (len pos) && len by = old (len by) && tree claims s n pos by a result
+  ensures whole claims s n pos (len claims)
+= for t in 0 .. len pos
+    invariant len pos = old (len pos) && forall (i in 0 .. t). pos.[i] = 0
+  do pos.[t] <- 0 done;
+  pos.[a] <- 1;
+  tree_one claims s n pos by a;
+  left_all pos a (len pos);
+  let m : mutable u32 = 1 in
+  let more : mutable bool = true in
+  while more
+    invariant len pos = old (len pos) && len by = old (len by) && tree claims s n pos by a m
+    invariant m + left pos (len pos) <= len pos
+    invariant more = false ==> whole claims s n pos (len claims)
+    decreases left pos (len pos) + (if more then 1 else 0)
+  do
+    let c = sweep claims s n pos by a m in
+    more <- c > m;
+    m <- c
+  done;
+  m
+
+(* The claims that a kernel used, and the facts that say them. *)
+let spec told (claims : [claim]) (s : [bool]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) : bool
+= hi <= len via && len needs = len via
+  && (forall (k in lo .. hi). via.[k].it < len claims && needs.[k] = claims.[via.[k].it].fact && needs.[k] < len s && s.[needs.[k]])
+
+let write_step (claims : [claim]) (s : [bool]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (hi : u32) (b : u32) (t : u32) (k : u32) : unit
+  requires lo <= hi && hi < len via && len via < 0xFFFF'FFFF && runs claims via lo hi b t && told claims s via needs lo hi
+  requires k < len claims && claims.[k].b = t && claims.[k].fact < len s && s.[claims.[k].fact]
+  ensures len via = old (len via) && len needs = old (len needs) && told claims s via needs lo (hi + 1)
+  ensures runs claims via lo (hi + 1) b claims.[k].a
+  ensures claims.[k].strict || old (edge claims via lo hi) ==> edge claims via lo (hi + 1)
+  ensures forall (q in 0 .. hi). via.[q] = old (via.[q]) && needs.[q] = old (needs.[q])
+= via.[hi].it <- k;
+  needs.[hi] <- claims.[k].fact;
+  assert (runs_kept claims (old via) via lo hi b t);
+  runs_more claims via lo hi b t
+
+let lemma root_in (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (a : u32) (m : u32) : unit
+  requires len by = len pos && tree claims s n pos by a m
+  ensures a < len pos && pos.[a] > 0
+  with tree
+= ()
+
+let lemma tree_at (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (a : u32) (m : u32) (p : u32) : unit
+  requires len by = len pos && p < len pos && tree claims s n pos by a m && pos.[p] > 0 && p <> a
+  ensures by.[p] < len claims && claims.[by.[p]].fact < len s && s.[claims.[by.[p]].fact] && leads_to claims.[by.[p]] n p
+  ensures prior claims.[by.[p]] n p < len pos && 0 < pos.[prior claims.[by.[p]] n p] && pos.[prior claims.[by.[p]] n p] < pos.[p]
+  with tree, back
+= backed_at claims s n pos by a (len pos) p
+
+let spec term (n : usize) (p : u32) : usize = if p < n then p else p - n
+
+(* The claim that gave p its place goes from the term of the one before. *)
+let lemma terms_at (claims : [claim]) (n : usize) (m : usize) (k : u32) (p : u32) : unit
+  requires listed claims n m && k < len claims && leads_to claims.[k] n p
+  ensures claims.[k].b = term n p && claims.[k].a = term n (prior claims.[k] n p)
+  ensures p < n || claims.[k].strict || prior claims.[k] n p >= n
+= ()
+
+(** Goes back from the place p of b to a, and writes the claims it took from lo
+    on. full says that there was no room. *)
+let walk (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (a : u32) (m : u32) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (b : u32) (p : u32) : (full : bool, hi : u32)
+  requires len by = len pos && len pos = 2 * n && a < n && b < n && listed claims n (len s) && tree claims s n pos by a m
+  requires (p = b || p = b + n) && pos.[p] > 0
+  requires len needs = len via && len via < 0xFFFF'FFFF && lo <= len via
+  ensures len via = old (len via) && len needs = old (len needs) && lo <= hi && hi <= len via && told claims s via needs lo hi
+  ensures full = false ==> runs claims via lo hi b a && (p >= n ==> edge claims via lo hi)
+  ensures forall (k in 0 .. lo). via.[k] = old (via.[k]) && needs.[k] = old (needs.[k])
+= let q : mutable u32 = p in
+  let hi : mutable u32 = lo in
+  runs_none claims via lo b;
+  while q <> a && hi < len via
+    invariant len via = old (len via) && len needs = old (len needs) && q < len pos && pos.[q] > 0 && lo <= hi && hi <= len via
+    invariant runs claims via lo hi b (term n q) && told claims s via needs lo hi
+    invariant p >= n ==> q >= n || edge claims via lo hi
+    invariant forall (k in 0 .. lo). via.[k] = old (via.[k]) && needs.[k] = old (needs.[k])
+    decreases pos.[q]
+  do
+    tree_at claims s n pos by a m q;
+    let k = by.[q] in
+    terms_at claims n (len s) k q;
+    let u : u32 = if q < n || claims.[k].strict then claims.[k].a else claims.[k].a + n in
+    write_step claims s via needs lo hi b claims.[k].b k;
+    hi <- hi + 1;
+    q <- u
+  done;
+  (q <> a, hi)
+
+(* Whether what comes before a claim still has to be strict. *)
+let spec still (l : claim) (hard : bool) : bool @opaque = hard && l.strict = false
+
+(** A chain of at most c known claims leads from a up to b, and has a strict one
+    if hard. *)
+let rec spec chain (claims : [claim]) (s : [bool]) (c : u32) (a : u32) (b : u32) (hard : bool) : bool @opaque
+  decreases c
+= (a = b && hard = false)
+  || (c > 0 && exists (k in 0 .. len claims). claims.[k].fact < len s && s.[claims.[k].fact] && claims.[k].b = b
+        && chain claims s (c - 1) a claims.[k].a (still claims.[k] hard))
+
+let spec seen (n : usize) (pos : [u32]) (b : u32) (hard : bool) : bool @opaque
+  requires len pos = 2 * n && b < n && n < 0x7FFF'FFFF
+= pos.[if hard then b + n else b] > 0
+
+(* A chain that ends in claim k ends in a place that is reached, if the one
+   without it does. *)
+let spec shut (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) (k : u32) (hard : bool) : bool
+  requires len pos = 2 * n && listed claims n (len s) && k < len claims
+= s.[claims.[k].fact] && chain claims s c a claims.[k].a (still claims.[k] hard) ==> seen n pos claims.[k].b hard
+
+let lemma shut_one (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) (k : u32) (hard : bool) : unit
+  requires len pos = 2 * n && listed claims n (len s) && whole claims s n pos (len claims) && k < len claims
+  requires chain claims s c a claims.[k].a (still claims.[k] hard) ==> seen n pos claims.[k].a (still claims.[k] hard)
+  ensures shut claims s n pos a c k hard
+  with whole, led, seen, still
+= ()
+
+let spec all_shut (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) (j : u32) (hard : bool) : bool @opaque
+  requires len pos = 2 * n && listed claims n (len s) && j <= len claims
+= forall (k in 0 .. j). shut claims s n pos a c k hard
+
+let lemma shut_all (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) (j : u32) : unit
+  requires len pos = 2 * n && listed claims n (len s) && whole claims s n pos (len claims) && j <= len claims
+  requires all_seen claims s n pos a c n false
+  requires all_seen claims s n pos a c n true
+  ensures all_shut claims s n pos a c j false
+  ensures all_shut claims s n pos a c j true
+  decreases j
+  with still, all_shut, all_seen
+= if j = 0 then () else (
+    shut_all claims s n pos a c (j - 1);
+    let k = j - 1 in
+    assert (still claims.[k] false = false);
+    assert (chain claims s c a claims.[k].a false ==> seen n pos claims.[k].a false);
+    assert (chain claims s c a claims.[k].a true ==> seen n pos claims.[k].a true);
+    shut_one claims s n pos a c k false;
+    if still claims.[k] true then shut_one claims s n pos a c k true else shut_one claims s n pos a c k true
+  )
+
+let lemma stays_one (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) (b : u32) (hard : bool) : unit
+  requires len pos = 2 * n && a < n && pos.[a] > 0 && listed claims n (len s) && b < n
+  requires c > 0 ==> all_shut claims s n pos a (c - 1) (len claims) hard
+  ensures chain claims s c a b hard ==> seen n pos b hard
+  with chain, seen, all_shut
+= ()
+
+let spec all_seen (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) (j : u32) (hard : bool) : bool @opaque
+  requires len pos = 2 * n && j <= n && n < 0x7FFF'FFFF
+= forall (b in 0 .. j). chain claims s c a b hard ==> seen n pos b hard
+
+let lemma none_seen (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) (hard : bool) : unit
+  requires len pos = 2 * n && n < 0x7FFF'FFFF
+  ensures all_seen claims s n pos a c 0 hard
+  with all_seen
+= ()
+
+let lemma one_seen (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) (j : u32) (hard : bool) : unit
+  requires len pos = 2 * n && j < n && n < 0x7FFF'FFFF && all_seen claims s n pos a c j hard
+  requires chain claims s c a j hard ==> seen n pos j hard
+  ensures all_seen claims s n pos a c (j + 1) hard
+  with all_seen
+= ()
+
+let lemma stays_all (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) (j : u32) (hard : bool) : unit
+  requires len pos = 2 * n && a < n && pos.[a] > 0 && listed claims n (len s) && j <= n
+  requires c > 0 ==> all_shut claims s n pos a (c - 1) (len claims) hard
+  ensures all_seen claims s n pos a c j hard
+  decreases j
+= if j = 0 then none_seen claims s n pos a c hard else (
+    stays_all claims s n pos a c (j - 1) hard;
+    stays_one claims s n pos a c (j - 1) hard;
+    one_seen claims s n pos a c (j - 1) hard
+  )
+
+(* What is reached is closed, so a chain does not leave it. *)
+let lemma stays (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (a : u32) (c : u32) : unit
+  requires len pos = 2 * n && a < n && pos.[a] > 0 && listed claims n (len s) && whole claims s n pos (len claims)
+  ensures all_seen claims s n pos a c n false
+  ensures all_seen claims s n pos a c n true
+  decreases c
+= if c = 0 then () else (
+    stays claims s n pos a (c - 1);
+    shut_all claims s n pos a (c - 1) (len claims)
+  );
+  stays_all claims s n pos a c n false;
+  stays_all claims s n pos a c n true
+
+(** No chain of known claims, however long, says what claim g does. *)
+let spec unsaid (claims : [claim]) (s : [bool]) (g : u32) : bool @opaque
+= forall (c in 0 .. 0xFFFF'FFFF). chain claims s c claims.[g].a claims.[g].b claims.[g].strict = false
+
+let lemma unsaid_so_far (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (g : u32) (c : u32) : unit
+  requires len pos = 2 * n && listed claims n (len s) && whole claims s n pos (len claims)
+  requires g < len claims && pos.[claims.[g].a] > 0 && seen n pos claims.[g].b claims.[g].strict = false
+  ensures forall (i in 0 .. c). chain claims s i claims.[g].a claims.[g].b claims.[g].strict = false
+  decreases c
+  with all_seen
+= if c = 0 then () else (
+    unsaid_so_far claims s n pos g (c - 1);
+    stays claims s n pos claims.[g].a (c - 1)
+  )
+
+let lemma not_said (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (g : u32) : unit
+  requires len pos = 2 * n && listed claims n (len s) && whole claims s n pos (len claims)
+  requires g < len claims && pos.[claims.[g].a] > 0 && pos.[if claims.[g].strict then claims.[g].b + n else claims.[g].b] = 0
+  ensures unsaid claims s g
+  with unsaid, seen
+= unsaid_so_far claims s n pos g 0xFFFF'FFFF
+
+(** The rule j says claim goal.[j], since the claims that via has where needs
+    has their facts lead from its lesser term to its greater, one of them
+    strict if it is. *)
+let spec said (claims : [claim]) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) : bool @opaque
+= goal.[j] < len claims && rules.[j].fact = claims.[goal.[j]].fact && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs
+  && runs claims via rules.[j].lo rules.[j].hi claims.[goal.[j]].b claims.[goal.[j]].a
+  && (claims.[goal.[j]].strict ==> edge claims via rules.[j].lo rules.[j].hi)
+  && (forall (k in rules.[j].lo .. rules.[j].hi). via.[k].it < len claims && needs.[k] = claims.[via.[k].it].fact)
+
+let spec answer (claims : [claim]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (q : u32) : bool
+  requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+= said claims n rules goal at via needs j && news s rules needs j q
+
+(* What is written after q leaves the rules before. *)
+let lemma answer_kept (claims : [claim]) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) (r : u32) : unit
+  requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+  requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
+  requires answer claims n s rules goal at via needs j q && q <= r && r <= len via
+  requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
+  requires forall (k in 0 .. q). now.[k] = via.[k] && wants.[k] = needs.[k]
+  ensures answer claims n s more goals ats now wants j r
+  with said, news
+= assert (runs_kept claims via now rules.[j].lo rules.[j].hi claims.[goal.[j]].b claims.[goal.[j]].a)
+
+let spec answers (claims : [claim]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : bool @opaque
+= len goal = len rules && len at = len rules && len via = len needs && j1 <= len rules
+  && (forall (j in j0 .. j1). answer claims n s rules goal at via needs j q)
+
+let lemma answers_kept (claims : [claim]) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j0 : u32) (j1 : u32) (q : u32) (r : u32) : unit
+  requires len goal = len rules && len at = len rules && len via = len needs && j0 <= j1 && j1 <= len rules
+  requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
+  requires answers claims n s rules goal at via needs j0 j1 q && q <= r && r <= len via
+  requires forall (j in 0 .. j1). more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
+  requires forall (k in 0 .. q). now.[k] = via.[k] && wants.[k] = needs.[k]
+  ensures answers claims n s more goals ats now wants j0 j1 r
+  decreases j1 - j0
+  with answers
+= if j0 = j1 then () else (
+    answers_kept claims n s rules more goal goals at ats via now needs wants j0 (j1 - 1) q r;
+    answer_kept claims n s rules more goal goals at ats via now needs wants (j1 - 1) q r
+  )
+
+let lemma answers_none (claims : [claim]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (q : u32) : unit
+  requires len goal = len rules && len at = len rules && len via = len needs && j0 <= len rules
+  ensures answers claims n s rules goal at via needs j0 j0 q
+  with answers
+= ()
+
+let lemma answers_more (claims : [claim]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j : u32) (q : u32) : unit
+  requires len goal = len rules && len at = len rules && len via = len needs && j0 <= j && j < len rules
+  requires answers claims n s rules goal at via needs j0 j q && answer claims n s rules goal at via needs j q
+  ensures answers claims n s rules goal at via needs j0 (j + 1) q
+  with answers
+= ()
+
+(* Writes the rule for claim g, whose place p is reached. *)
+let ask_one (claims : [claim]) (s : [bool]) (n : usize) (pos : [u32]) (by : [u32]) (m : u32) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (spec j0 : u32) (j : u32) (lo : u32) (g : u32) (p : u32) : (full : bool, hi : u32)
+  requires len by = len pos && len pos = 2 * n && listed claims n (len s) && g < len claims && s.[claims.[g].fact] = false
+  requires tree claims s n pos by claims.[g].a m && p = (if claims.[g].strict then claims.[g].b + n else claims.[g].b) && pos.[p] > 0
+  requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && j0 <= j && j < len rules
+  requires answers claims n s rules goal at via needs j0 j lo
+  ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
+  ensures lo <= hi && hi <= len via
+  ensures forall (i in 0 .. len rules). i = j || (rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i]))
+  ensures forall (k in 0 .. lo). needs.[k] = old (needs.[k]) && via.[k] = old (via.[k])
+  ensures forall (k in lo .. hi). needs.[k] < len s
+  ensures answers claims n s rules goal at via needs j0 (if full then j else j + 1) hi
+  with said, news
+= let full, hi = walk claims s n pos by claims.[g].a m via needs lo claims.[g].b p in
+  if full then (
+    answers_kept claims n s rules rules goal goal at at (old via) via (old needs) needs j0 j lo hi;
+    (true, hi)
+  ) else (
+    rules.[j] <- { lo = lo; hi = hi; fact = claims.[g].fact };
+    goal.[j] <- g;
+    at.[j] <- 0;
+    answers_kept claims n s (old rules) rules (old goal) goal (old at) at (old via) via (old needs) needs j0 j lo hi;
+    answers_more claims n s rules goal at via needs j0 j hi;
+    (false, hi)
+  )
+
+(* Each of the first c claims is known, or no chain says it. *)
+let spec quiet (claims : [claim]) (s : [bool]) (c : u32) : bool @opaque
+= forall (g in 0 .. c). claims.[g].fact < len s && (s.[claims.[g].fact] || unsaid claims s g)
+
+let lemma quiet_none (claims : [claim]) (s : [bool]) : unit
+  ensures quiet claims s 0
+  with quiet
+= ()
+
+let lemma quiet_more (claims : [claim]) (s : [bool]) (c : u32) : unit
+  requires c < len claims && quiet claims s c && claims.[c].fact < len s && (s.[claims.[c].fact] || unsaid claims s c)
+  ensures quiet claims s (c + 1)
+  with quiet
+= ()
+
+(** Asks every claim whose fact is not known. If that adds no rule, and all
+    fits, no chain of known claims says one that is not. *)
+let ask_all (claims : [claim]) (s : [bool]) (n : usize) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
+  requires len by = len pos && len pos = 2 * n && listed claims n (len s)
+  requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
+  ensures len pos = old (len pos) && len by = old (len by)
+  ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
+  ensures j0 <= result.rules && result.rules <= len rules && q0 <= result.needs && result.needs <= len needs
+  ensures forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
+  ensures forall (k in 0 .. q0). needs.[k] = old (needs.[k]) && via.[k] = old (via.[k])
+  ensures forall (k in q0 .. result.needs). needs.[k] < len s
+  ensures answers claims n s rules goal at via needs j0 result.rules result.needs
+  ensures result.full = false && result.rules = j0 ==> quiet claims s (len claims)
+= let j : mutable u32 = j0 in
+  let q : mutable u32 = q0 in
+  let full : mutable bool = false in
+  let from : mutable u32 = 0 in
+  let have : mutable bool = false in
+  let m : mutable u32 = 0 in
+  answers_none claims n s rules goal at via needs j0 q0;
+  quiet_none claims s;
+  for g in 0 .. len claims
+    invariant len pos = old (len pos) && len by = old (len by)
+    invariant len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
+    invariant j0 <= j && j <= len rules && q0 <= q && q <= len needs
+    invariant forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
+    invariant forall (k in 0 .. q0). needs.[k] = old (needs.[k]) && via.[k] = old (via.[k])
+    invariant forall (k in q0 .. q). needs.[k] < len s
+    invariant answers claims n s rules goal at via needs j0 j q
+    invariant have ==> tree claims s n pos by from m && whole claims s n pos (len claims)
+    invariant full = false && j = j0 ==> quiet claims s g
+  do
+    if full = false && s.[claims.[g].fact] = false then (
+      if have = false || from <> claims.[g].a then (
+        m <- search claims s n pos by claims.[g].a;
+        from <- claims.[g].a;
+        have <- true
+      ) else ();
+      let p : u32 = if claims.[g].strict then claims.[g].b + n else claims.[g].b in
+      if pos.[p] = 0 then (
+        root_in claims s n pos by from m;
+        not_said claims s n pos g;
+        if j = j0 then quiet_more claims s g else ()
+      ) else if j < len rules then (
+        let short, hi = ask_one claims s n pos by m rules goal at via needs j0 j q g p in
+        q <- hi;
+        full <- short;
+        if short then () else j <- j + 1
+      ) else full <- true
+    ) else if full = false && j = j0 then quiet_more claims s g else ()
+  done;
+  { rules = j; needs = q; full = full }
+
+(* Each of them is one that the kernel's contract speaks of. *)
+let lemma answers_each (claims : [claim]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : unit
+  requires len goal = len rules && len at = len rules && len via = len needs && j1 <= len rules
+  requires answers claims n s rules goal at via needs j0 j1 q
+  ensures forall (j in j0 .. j1). said claims n rules goal at via needs j
+  ensures forall (j in j0 .. j1). news s rules needs j q
+  with answers
+= ()
+
+let spec apt (x : order) (n : usize) (m : usize) : bool = listed x.claims n m
+let spec fair (x : order) (v : [int]) (w : [bool]) : bool = ordered x.claims v w
+let spec spent (x : order) (s : [bool]) : bool
+= len x.claims < 0xFFFF'FFFF && quiet x.claims s (len x.claims)
+
+let spec says (x : order) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) : bool
+= said x.claims n rules goal at via needs j
+
+let spec law (x : order) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (v : [int]) (w : [bool]) : bool
+  with said, met, good
+= if met w rules needs j then below x.claims via needs rules.[j].lo rules.[j].hi x.claims.[goal.[j]].b x.claims.[goal.[j]].a v w else true
+
+let spec kept (x : order) (n : usize) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) : bool
+  with said
+= runs_kept x.claims via now rules.[j].lo rules.[j].hi x.claims.[goal.[j]].b x.claims.[goal.[j]].a
+
+let ask (x : order) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
+= let f = ask_all x.claims s (len notes) pos by rules goal at via needs j0 q0 in
+  answers_each x.claims (len notes) s rules goal at via needs j0 f.rules f.needs;
+  f

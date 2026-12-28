@@ -30,6 +30,7 @@
 #include "mlir/Target/SMTLIB/ExportSMTLIB.h"
 #include "pia-solve/Signature.h"
 #include "sema/Sema.h"
+#include "sema/State.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Checks.h"
@@ -258,10 +259,15 @@ public:
   Value anyIndex() const { return anyIndex_; }
 
   bool reachedTarget() const { return done_; }
+  // The assertions about default heaps the target goal does not reach
+  // (#2112), which buildQuery leaves out of the query.
+  const std::vector<Operation *> &unrelated() const { return unrelated_; }
   // The assertion of the target goal's negation, once it is reached.
   mlir::smt::AssertOp goalAssertion() const { return goalAssert_; }
   // The term of each value of the code that is one number or `bool`.
   const llvm::DenseMap<Value, Value> &env() const { return env_; }
+  // The term of the length of each buffer of the code.
+  const llvm::DenseMap<Value, Value> &lengths() const { return lengths_; }
   // The negated goal with its witnesses named, if it has any (#1264).
   Value leadTerm() const { return leadTerm_; }
   const Race &race() const { return race_; }
@@ -1645,6 +1651,12 @@ private:
   llvm::DenseSet<Value> nestedDefs_;
   unsigned unknowns_ = 0; // values demand() could not encode
   bool done_ = false;
+  // Each assertion's op of the function (#2112): the op being stepped,
+  // or the goal's own op for a goal assumed.
+  llvm::DenseMap<Operation *, Operation *> origins_;
+  Operation *origin_ = nullptr;
+  std::vector<Operation *> unrelated_;
+  void findUnrelated(Operation *goalOp);
   // Theories (ADR 0036): the theory functions the query applies, the
   // negated goal (axioms are asserted before it, so it stays last for
   // slicing), and the axioms sent.

@@ -1,0 +1,88 @@
+(* Pia.Task.Board (#988, ADR 0119, section 7b): where a `spread` says that
+   it has parts to run, and a worker with nothing else to do finds them. A board
+   has eight places. A spread takes a free one for the address of its record,
+   which is in its caller's frame, so nobody may read the record once the
+   caller has gone on.
+
+   The one word of a place has all that this needs: the address, whether any
+   part is left to take, and how many threads are at the spread, the caller
+   first. A worker comes in by one more, in the same step that sees the address
+   and that parts are left. Whoever finds none left shuts the place, so after
+   that nobody comes in, and the last to leave empties it. If that is a worker
+   it still has the address, and the caller waits for it, at a door
+   (Pia.Task.Finish) in the record. tests/orders/spread_board.pia searches the
+   orders. Nothing here is trusted. *)
+module Pia.Task.Board : Boards
+
+interface Boards = sig
+  (** The words of a board. Zeros are an empty one. *)
+  let words : usize
+    ensures result = 128
+  (** Puts a spread's record up, with the caller at it, and is its place, or 8 if all are taken. *)
+  let put_up : (b : borrowed [atomic u64]) -> (at : u64) -> int{0..8}
+    requires len b = 128 && 0 < at && at < 0x1'0000'0000'0000 && at % 2 = 0
+  (** Comes in at a place, and is the record's address, or zero if there is nothing to do. *)
+  let come_in : (b : borrowed [atomic u64]) -> (i : int{0..7}) -> u64
+    requires len b = 128
+  (** Says that no part is left. Whoever says so is still in. *)
+  let shut : (b : borrowed [atomic u64]) -> (i : int{0..7}) -> unit
+    requires len b = 128
+  (** Leaves, and is whether that was the last one. The caller leaves only once the place is shut. Unless it is the last, it waits for whoever is. *)
+  let leave : (b : borrowed [atomic u64]) -> (i : int{0..7}) -> bool
+    requires len b = 128
+  (** Whether any spread has parts left. *)
+  let some : (b : borrowed [atomic u64]) -> bool
+    requires len b = 128
+end
+
+let words : usize = 128
+
+(* A place is a line of its own. Its word: 1 if it is shut, the address, which
+   is even, and above those 48 bits how many are in. *)
+let one : u64 = 0x1'0000'0000'0000
+let is_open (w : u64) : bool = w % 2 = 0 && w % 0x1'0000'0000'0000 <> 0
+
+let put_up (b : borrowed [atomic u64]) (at : u64) : int{0..8}
+= let mine : mutable int{0..8} = 8 in
+  for i in 0 .. 8 do
+    if mine = 8 && atomic_load relaxed b.[i * 16] = 0 && atomic_cas seq_cst relaxed b.[i * 16] 0 (one + at) = 0 then mine <- i
+  done;
+  mine
+
+(* It tries again only when another thread changed the word in between. *)
+let come_in (b : borrowed [atomic u64]) (i : int{0..7}) : u64
+= let w : mutable u64 = atomic_load seq_cst b.[i * 16] in
+  let at : mutable u64 = 0 in
+  let left : mutable u64 = max u64 in
+  while at = 0 && left > 0 && is_open w && w < 0xFFFF'0000'0000'0000
+    decreases left
+  do
+    left <- left - 1;
+    let was = atomic_cas seq_cst relaxed b.[i * 16] w (w + one) in
+    if was = w then at <- w % 0x1'0000'0000'0000 else w <- was
+  done;
+  at
+
+let shut (b : borrowed [atomic u64]) (i : int{0..7}) : unit
+= let w : mutable u64 = atomic_load relaxed b.[i * 16] in
+  let left : mutable u64 = max u64 in
+  while left > 0 && w % 2 = 0
+    decreases left
+  do
+    left <- left - 1;
+    w <- atomic_cas acq_rel relaxed b.[i * 16] w (w + 1)
+  done
+
+(* What each did before it left is there for the last. *)
+let leave (b : borrowed [atomic u64]) (i : int{0..7}) : bool
+= let was = @wrap (atomic_add acq_rel b.[i * 16] 0xFFFF'0000'0000'0000) in
+  let last = was / 0x1'0000'0000'0000 = 1 in
+  (if last then atomic_store release b.[i * 16] 0);
+  last
+
+let some (b : borrowed [atomic u64]) : bool
+= let yes : mutable bool = false in
+  for i in 0 .. 8 do
+    if yes = false then yes <- is_open (atomic_load seq_cst b.[i * 16])
+  done;
+  yes

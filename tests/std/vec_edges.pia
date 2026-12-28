@@ -14,6 +14,8 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Vec.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
@@ -83,21 +85,22 @@ let any_u64 (x : u64) : result usize Pia.Mem.Alloc.oom = any_default x
    push costs 2 iterations plus what it takes out of the potential
    `phi`, so the loop keeps `spent iterations + phi` within 3 per push,
    and `n` pushes cost at most `3n` iterations of their own, however
-   often the vector grows. A push makes at most 34 calls, the heap's
-   take and give included, and may add a span to the heap, which
-   `closing` counts: what ending the heap costs, paid by `free`. Over
-   any Freeing allocator, so it is proved once, over sorts. *)
+   often the vector grows. A push makes at most 147 calls, the heap's
+   take and give included, as if every one made its thread's heap. It
+   may add a span to the heap, which `closing` counts: what ending the
+   heap costs, paid by `free`. Over any Freeing allocator, so it is
+   proved once, over sorts. *)
 let pushes (r : region) (a : type where Pia.Mem.Pool.Freeing a u16 r) (v : inout mutable Pia.Mem.Vec.vec u16 a r) (n : usize) : unit @allow(range_requires)
   requires Pia.Mem.Vec.valid v && v.len = 0 && len v.buf.slot = 0 && n <= 1000000
   ensures Pia.Mem.Vec.valid v
   ensures closing v.alloc <= old (closing v.alloc) + n
-  costs calls <= 35 * n
+  costs calls <= 148 * n
   costs iterations <= 3 * n
 = for i in 0 .. n
     invariant Pia.Mem.Vec.valid v && v.len <= i
     invariant closing v.alloc <= old (closing v.alloc) + i
     invariant spent iterations + Pia.Mem.Vec.phi v.len (len v.buf.slot) <= 3 * i
-    invariant spent calls <= 35 * i
+    invariant spent calls <= 148 * i
   do
     (match Pia.Mem.Vec.push v 7 with | Ok () -> () | Err _ -> ())
   done
@@ -108,7 +111,7 @@ let pushes (r : region) (a : type where Pia.Mem.Pool.Freeing a u16 r) (v : inout
    stage decides the saturating sums (#1043). *)
 let grow (r : region) (a : type where Pia.Mem.Pool.Freeing a u16 r) (m : moved a) (n : usize) : result unit Pia.Mem.Alloc.oom @allow(range_requires)
   requires ready m && n <= 1000000
-  costs calls <= 40 + 2 * old (closing m) + 36 * n
+  costs calls <= 153 + 2 * old (closing m) + 149 * n
   costs iterations <= 2 + 2 * old (closing m) + 4 * n
 = let v : mutable Pia.Mem.Vec.vec u16 a r = Pia.Mem.Vec.with_capacity<u16> m 0? in
   pushes v n;
@@ -122,5 +125,5 @@ let grow_on_heap (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result unit
 
 (*
 // CHECK-NOT: failed
-// CHECK: 352 proved, 0 failed, 0 skipped
+// CHECK: 350 proved, 0 failed, 0 skipped
 *)

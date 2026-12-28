@@ -108,10 +108,12 @@ void Gen::genFunction(const std::string &name) {
   // one task's too.
   llvm::SmallVector<mlir::Attribute> tasks;
   for (const sema::Param &p : sig.params)
-    if (p.isStatic && !perThread(p.name))
+    if (p.isStatic && !perThread(p.name) && !lockedState(p.name))
       tasks.push_back(b_.getStringAttr(p.name));
   if (!tasks.empty())
     fn->setAttr("pia.task_statics", b_.getArrayAttr(tasks));
+  if (resultAttr(sig.item, "spreads"))
+    fn->setAttr("pia.may_spread", b_.getUnitAttr());
   // And those it may change without taking them (shareStatics).
   if (const Options::StaticFootprints *fp = options_.footprints) {
     if (fp->reenters.count(sig.name))
@@ -468,6 +470,7 @@ void Gen::genFunction(const std::string &name) {
   threadsafe_ = nullptr;
   anyOrder_ = nullptr;
   blocking_ = nullptr;
+  acquires_ = nullptr;
   serial_ = nullptr;
   length_ = nullptr;
   solver_.clear();
@@ -1035,6 +1038,19 @@ void Gen::genFunction(const std::string &name) {
   }
   if (blocking_)
     fn->setAttr("pia.blocking", b_.getUnitAttr());
+  if (acquires_ &&
+      (isExtern || isSpec || isLemma || fn->hasAttr("pia.suspends"))) {
+    fail(*acquires_, "@acquires is for a Pia function that takes a lock and "
+                     "gives it back, without waiting between the two");
+    return;
+  }
+  if (acquires_) {
+    std::optional<std::optional<unsigned>> level = acquiredLevel(*acquires_);
+    if (!level)
+      return;
+    if (*level)
+      fn->setAttr("pia.acquires", b_.getI32IntegerAttr(**level));
+  }
   if (serial_ && !isExtern) {
     fail(*serial_, "@serial is only for a foreign declaration, "
                    "'= extern \"symbol\"': Pia code takes a lock of "
@@ -1103,6 +1119,7 @@ void Gen::genFunction(const std::string &name) {
       freshResult_,
       !isSpec && !ghost_ && !isExtern && lendsFresh(sig) ? &sig : nullptr);
   lentOut_.clear();
+  lentInParts_.clear();
   givenBack_.clear();
   // Slices its caller may write (#2074, #2077).
   llvm::SaveAndRestore<const sema::FuncSig *> handsOut(
@@ -1114,6 +1131,7 @@ void Gen::genFunction(const std::string &name) {
   borrowedFrom_.clear();
   whenGenerated_.clear();
   kept_.clear();
+  returned_.clear();
   R body = closureUnpacks_.count(sig.name)
                ? genClosureUnpack(bodyNode, sig, entry)
            : closureStores_.count(sig.name) ? genClosureStore(bodyNode, entry)
@@ -1130,17 +1148,17 @@ void Gen::genFunction(const std::string &name) {
       !checkSpreadAccesses(bodyNode, *entry->getParent(), nullptr))
     return;
   spread_.reset();
-  if (!body)
+  if (!body || !checkTaskCells(bodyNode, *entry->getParent()))
     return;
+  bool apart = !isSpec && !ghost_ && !launchItem_;
   if (!runWhenGenerated() ||
-      !checkKeptUses(bodyNode,
-                     mlir::cast<mlir::func::FuncOp>(entry->getParentOp()), sig,
-                     body->value))
-    return;
-  if (!isSpec && !ghost_ && !launchItem_ &&
-      !checkStatesApart(bodyNode, sig, body->value))
+      !checkMemory(bodyNode,
+                   mlir::cast<mlir::func::FuncOp>(entry->getParentOp()), sig,
+                   body->value, apart) ||
+      (apart && !checkLeftRecords(bodyNode, sig)))
     return;
   if (!isSpec && !ghost_) {
+    forgetOtherNames(mlir::cast<mlir::func::FuncOp>(entry->getParentOp()));
     // A slice of a local array's storage stored in what the caller
     // passed would point into this frame once it returns (#960).
     for (const sema::Param &p : sig.params) {
@@ -1332,6 +1350,12 @@ void Gen::genFunction(const std::string &name) {
       }
       // What the lender itself borrows outlives the loan of it.
       if (l->region && !l->regionOf.empty() && l->regionOf == sig.resultLender)
+        continue;
+      // So does a result whose type hides its loans: with no `borrowed`, it
+      // holds what every argument lends at each caller (#2129).
+      if (l->region && !l->regionOf.empty() && sig.resultLender.empty() &&
+          sig.resultRegions.empty() && hidesLoans(sig.result) &&
+          viewsOnlyProgram(sig.result))
         continue;
       if (l->region && !l->regionOf.empty()) {
         fail(bodyNode, cat("'", name, "' returns a value borrowed from what '",
@@ -1565,6 +1589,11 @@ void Gen::genFunction(const std::string &name) {
   popScope();
   for (const Counter &k : costs_)
     genCostGoal(k);
+  // The locks that a wrapper took (bindStates), the last one first.
+  auto held = fn.getOps<StateLockOp>();
+  llvm::SmallVector<StateLockOp> locks(held.begin(), held.end());
+  for (StateLockOp lock : llvm::reverse(locks))
+    create<StateLockOp>(l, lock.getSymbolAttr(), b_.getUnitAttr());
   create<mlir::func::ReturnOp>(l, rets);
   if (!debugSets_.empty())
     fn->setLoc(
@@ -1639,6 +1668,9 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
     fn->setAttr("pia.trusted_contract", b_.getUnitAttr());
   if (saysReenters(&item))
     fn->setAttr("pia.reenters", b_.getUnitAttr());
+  if (const Node *a = resultAttr(&item, "acquires"))
+    if (auto level = acquiredLevel(*a); level && *level)
+      fn->setAttr("pia.acquires", b_.getI32IntegerAttr(**level));
   for (const char *mark : {"changes", "reads"})
     if (const Node *said = resultAttr(&item, mark)) {
       llvm::SmallVector<llvm::StringRef> names;
@@ -2266,6 +2298,32 @@ bool Gen::genCase(const Node &a, bool isLemma, mlir::func::FuncOp fn) {
   return true;
 }
 
+// The level that `@acquires(2)`, or `@acquires(l)` for a type parameter `l`,
+// names. No level while `l` stands for every type, since each instance is
+// checked by itself. Null after an error.
+std::optional<std::optional<unsigned>> Gen::acquiredLevel(const Node &a) {
+  if (a.kids.size() == 1 && a.kids[0]->kind == NodeKind::IntLit) {
+    if (auto level = sema::lockLevel(cat("@level(", a.kids[0]->text, ")")))
+      return level;
+  } else if (a.kids.size() == 1 && a.kids[0]->kind == NodeKind::Name) {
+    Type t = types_.resolve(
+        *syntax::makeNode(NodeKind::TypeName, a.kids[0]->loc, a.kids[0]->text));
+    if (!t)
+      return std::nullopt;
+    if (standIns_.contains(t))
+      return std::optional<unsigned>();
+    if (auto level = sema::lockLevel(typeName(t)))
+      return level;
+    fail(a, cat("'", a.kids[0]->text, "' is ", typeName(t),
+                ", and a lock's level is written '@level(2)'"));
+    return std::nullopt;
+  }
+  fail(a, "@acquires takes the lowest level of the locks the function may "
+          "take, from 0 to 65535, as in '@acquires(2)', or the type "
+          "parameter that is one");
+  return std::nullopt;
+}
+
 bool Gen::genAttributes(const Node &attrs) {
   for (const syntax::NodePtr &a : attrs.kids) {
     if (a->text == "overflow" && a->kids.size() == 1 &&
@@ -2426,6 +2484,10 @@ bool Gen::genAttributes(const Node &attrs) {
     // change its statics (ADR 0120). Read by saysReenters.
     if (a->text == "reenters" && a->kids.empty())
       continue;
+    // `@spreads`: a call runs a `spread` on this machine's threads. Written
+    // by piac into interfaces (staticEffects).
+    if (a->text == "spreads" && a->kids.empty())
+      continue;
     // `@changes("M.t.s")`: the statics of generic types an imported
     // function may change (#1840), as its interface says; `@reads(...)`,
     // those it only reads.
@@ -2469,6 +2531,13 @@ bool Gen::genAttributes(const Node &attrs) {
     // (docs/concurrency.md, "Blocking calls").
     if (a->text == "blocking" && a->kids.empty()) {
       blocking_ = a.get();
+      continue;
+    }
+    // `@acquires(n)` on a function: it may take locks of level n and up,
+    // and the functions it is given run under one of level n, so they may
+    // only take higher ones (docs/concurrency.md, "Locks").
+    if (a->text == "acquires") {
+      acquires_ = a.get();
       continue;
     }
     // `@serial` on a foreign declaration: any task may call it, and each
@@ -2683,7 +2752,7 @@ R Gen::genLetIn(const Node &n, Type expected) {
     if (body->kind == NodeKind::Name && body->text == n.text)
       body->text = *symbol;
     renameNames(*body, rename, nullptr);
-    return genExpr(*keep(std::move(body)), expected);
+    return genInstead(n, std::move(body), expected);
   }
   // `let h : (x : u8) -> u8 requires x < 100 = succ in h y`: a local
   // reference to a function (ADR 0071). It is fixed, so every call
@@ -2818,7 +2887,7 @@ R Gen::genLetIn(const Node &n, Type expected) {
     // In a generic's instance at unit, `let r = f x in e` runs `f x`, and
     // each `r` in `e` is `()`.
     if (types_.standsForUnit())
-      return genExpr(*keep(withUnit(*n.kids[4], n.text)), expected);
+      return genInstead(n, withUnit(*n.kids[4], n.text), expected);
     // In an instance the type may be a parameter's, which the generic cannot
     // tell from any other (#1958).
     if (!inInstance_)
@@ -2958,6 +3027,11 @@ R Gen::genLetIn(const Node &n, Type expected) {
       pre.push_back(f);
       ls.push_back(part(ref.source, pre));
     }
+    Lenders held = ref.source->lenders;
+    if (ref.source->selfLoan)
+      addLenders(held, {ref.source->selfLoan});
+    if (!held.empty() && !endsEarly(held))
+      b->refPlaces = ls;
     addLenders(ls, ref.source->lenders);
     b->lenders = std::move(ls);
     if (ref.mode == "inout") {

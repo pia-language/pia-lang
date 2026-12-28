@@ -114,8 +114,8 @@
 //   piac --costly-clauses=N ...     likewise for a goal for which Z3 made
 //                                   N clauses or more (ADR 0113); 0 off
 //   piac --target=<triple> --cpu=<name> -O<n>   code generation options
-//   piac --heap-bytes=N ...         address space each default heap
-//                                   reserves, the model's heap_bytes
+//   piac --heap-bytes=N ...         address space the default heaps
+//                                   reserve, the model's heap_bytes
 //                                   (#1375; 256 MiB to 512 GiB)
 //   piac -g ...                     DWARF debug info: a line for each
 //                                   instruction (#658, docs/codegen.md)
@@ -316,10 +316,12 @@ int usage() {
          "       piac --emit=imports [-o <file>] <file.pia>\n"
          "       piac --emit=lean [-o <Statements.lean>] <file.pia>\n"
          "       piac --emit=spirv -o <out.spv> <file.mlir>\n"
-         "       piac --link [--emit=asm] [--keep-symbols] -o <out.o> "
+         "       piac --link [--emit=asm] [--keep-symbols] "
+         "[--spread-runtime=<module.bc>]... -o <out.o> "
          "[--target=<triple>] "
          "[--cpu=<name>] [-O<n>] [-g] <module.bc>...\n"
-         "       piac --every-order [--max-orders=<n>] <module.bc>...\n"
+         "       piac --every-order [--max-orders=<n>] [--calls=<f>,<g>...] "
+         "<module.bc>...\n"
          "       piac --emit=(obj|bc|asm|llvm|core|msl) [-o <out>] "
          "[--target=<triple>] [--cpu=<name>] [-O<n>] [-g] [--lower=on|off]\n"
          "             [--optimise-from=proved|trusted] "
@@ -389,13 +391,21 @@ std::string statementHash(const std::string &text) {
   return llvm::toHex(digest, /*LowerCase=*/true);
 }
 
+// The name of the file's module, or "" for a program. An attribute of the
+// file, such as `@trusted`, may stand before its `module` line.
+std::string moduleName(const pia::syntax::Node &tree) {
+  for (const pia::syntax::NodePtr &item : tree.kids)
+    if (item->kind == pia::syntax::NodeKind::ModuleHeader)
+      return item->text;
+  return {};
+}
+
 // The Lean namespace of a file's statements: its module, or else its file
 // name, as in `Pia.Drop` or `gauss`.
 std::string leanNamespace(const pia::syntax::Node &tree,
                           const std::string &file) {
-  if (!tree.kids.empty() &&
-      tree.kids[0]->kind == pia::syntax::NodeKind::ModuleHeader)
-    return tree.kids[0]->text;
+  if (std::string name = moduleName(tree); !name.empty())
+    return name;
   std::string base = file.substr(file.find_last_of('/') + 1);
   base = base.substr(0, base.find('.'));
   std::string ns;
@@ -2656,12 +2666,53 @@ int migrateMain(int argc, char **argv) {
   return failed ? 1 : 0;
 }
 
+// The folder of the proved library that ships with this piac.
+std::string libraryDir(const char *argv0) {
+  static int marker;
+  llvm::SmallString<256> dir(llvm::sys::fs::getMainExecutable(argv0, &marker));
+  llvm::sys::path::remove_filename(dir);
+  llvm::sys::path::append(dir, "lib", "pia");
+  return dir.str().str();
+}
+
 #ifndef PIA_NO_MLIR
+// The bitcode in `dir` of Pia.Task.Spread and of every module under it, by
+// their lists of imports. None where the library has no such module.
+std::vector<std::string> shippedSpreadRuntime(const std::string &dir) {
+  std::vector<std::string> found;
+  std::set<std::string> seen{"Pia.Task.Spread"};
+  std::vector<std::string> next{"Pia.Task.Spread"};
+  while (!next.empty()) {
+    std::string module = std::move(next.back());
+    next.pop_back();
+    std::string stem = dir;
+    stem += "/";
+    stem += module;
+    auto list = llvm::MemoryBuffer::getFile(stem + ".imports");
+    if (!list || !llvm::sys::fs::exists(stem + ".bc"))
+      return {};
+    found.push_back(stem + ".bc");
+    llvm::SmallVector<llvm::StringRef> lines;
+    (*list)->getBuffer().split(lines, '\n', /*MaxSplit=*/-1,
+                               /*KeepEmpty=*/false);
+    for (llvm::StringRef line : lines)
+      if (line.consume_front("import ")) {
+        std::string name = line.trim().rsplit('.').first.str();
+        if (seen.insert(name).second)
+          next.push_back(std::move(name));
+      }
+  }
+  return found;
+}
+
 // `piac --link -o <out.o> <a.bc> <b.bc> ...`: links the bitcode that
 // `--emit=obj --bitcode=` wrote for each of a program's Pia modules, and
 // optimises and compiles it as one unit (ADR 0076, step 6). It proves
 // nothing: each module was proved when it was compiled, and the
 // certificates and witness symbols it carries still check the link.
+//
+// If one of them has a `spread`, it takes the modules that run one from
+// `--spread-runtime=` or else from the library this piac ships with.
 int linkMain(int argc, char **argv) {
   pia::codegen::Options options;
   std::string output;
@@ -2679,6 +2730,8 @@ int linkMain(int argc, char **argv) {
       assembly = true;
     else if (arg == "--keep-symbols")
       options.keepLinkSymbols = true;
+    else if (arg.starts_with("--spread-runtime="))
+      options.spreadRuntime.push_back(arg.substr(17));
     else if (arg.rfind("--target=", 0) == 0) {
       options.triple = arg.substr(9);
       namedTarget = true;
@@ -2699,6 +2752,8 @@ int linkMain(int argc, char **argv) {
   // the host's (#882).
   if (namedTarget && !namedCpu)
     options.cpu = pia::codegen::defaultCpu(options.triple);
+  if (options.spreadRuntime.empty() && !namedTarget)
+    options.spreadRuntime = shippedSpreadRuntime(libraryDir(argv[0]));
   llvm::LLVMContext llvmCtx;
   std::string error;
   std::unique_ptr<llvm::Module> unit =
@@ -2733,10 +2788,16 @@ int everyOrderMain(int argc, char **argv) {
   options.optimiseUnit = false;
   uint64_t most = 1'000'000;
   std::vector<std::string> inputs;
+  pia::orders::Calls calls;
   for (int i = 1; i < argc; ++i) {
     llvm::StringRef arg = argv[i];
     if (arg == "--every-order")
       continue;
+    if (arg.consume_front("--calls=")) {
+      for (llvm::StringRef f : llvm::split(arg, ','))
+        calls.functions.insert(f.str());
+      continue;
+    }
     if (arg.consume_front("--max-orders=")) {
       if (arg.getAsInteger(10, most) || most == 0)
         return usage();
@@ -2754,14 +2815,21 @@ int everyOrderMain(int argc, char **argv) {
       pia::codegen::linkBitcode(inputs, *context, options, error);
   if (unit) {
     std::vector<pia::orders::Verdict> all = pia::orders::checkProgram(
-        std::move(context), std::move(unit), most, error);
+        std::move(context), std::move(unit), most, error,
+        calls.functions.empty() ? nullptr : &calls);
     if (error.empty()) {
       int status = 0;
       for (const pia::orders::Verdict &v : all) {
-        std::cout << pia::orders::report(v);
+        // What is asked for with --calls is Lean, so the rest is a comment.
+        std::cout << (calls.functions.empty() ? "" : "-- ")
+                  << pia::orders::report(v);
         if (!v.holds && status != 1)
           status = v.failed ? 1 : 2;
       }
+      if (!calls.functions.empty() && status == 0)
+        std::cout << "def calls : List (String × List Nat × List Nat × List "
+                     "Act) := [\n  "
+                  << llvm::join(calls.seen, ",\n  ") << "]\n";
       return status;
     }
   }
@@ -2879,12 +2947,7 @@ int main(int argc, char **argv) {
   // Beside piac's own file, as the toolchain's download has it.
   for (int i = 1; i < argc; ++i)
     if (std::string_view(argv[i]) == "--library-dir") {
-      static int marker;
-      llvm::SmallString<256> dir(
-          llvm::sys::fs::getMainExecutable(argv[0], &marker));
-      llvm::sys::path::remove_filename(dir);
-      llvm::sys::path::append(dir, "lib", "pia");
-      std::cout << dir.str().str() << "\n";
+      std::cout << libraryDir(argv[0]) << "\n";
       return 0;
     }
   // Goal files, decided by the solving code pia-solve is built from, with
@@ -2996,8 +3059,8 @@ int main(int argc, char **argv) {
   bool namedTarget = false, namedCpu = false;
 #endif
   // Values the build gives the target's model of `Target` in place of its
-  // own (#1375): `--heap-bytes` sets how much address space each default
-  // heap reserves. The model is then proved against the axioms here.
+  // own (#1375): `--heap-bytes` sets how much address space the
+  // default heaps reserve. The model is then proved against the axioms here.
   std::map<std::string, int64_t> targetValues;
   // Each flag's effect, on one line, keyed by the flag or, for a flag that
   // takes a value, by its prefix up to '=' (#728). A setter gets the value
@@ -3604,9 +3667,7 @@ int main(int argc, char **argv) {
     if (codegen) {
       pia::cert::Certificate cert;
       cert.tested = tested;
-      if (!tree->kids.empty() &&
-          tree->kids[0]->kind == pia::syntax::NodeKind::ModuleHeader)
-        cert.module = tree->kids[0]->text;
+      cert.module = moduleName(*tree);
       cert.abi = pia::cert::kAbiVersion;
       cert.target = cg.triple;
       cert.prover = std::string(pia::version::prover());
@@ -3689,7 +3750,8 @@ int main(int argc, char **argv) {
          std::any_of(tree->kids.begin(), tree->kids.end(),
                      [](const pia::syntax::NodePtr &k) {
                        return pia::sema::isStateItem(*k) ||
-                              pia::sema::isImportedStatic(*k);
+                              pia::sema::isImportedStatic(*k) ||
+                              pia::syntax::cellsItem(*k);
                      }))) {
       std::vector<std::pair<pia::syntax::SourceLoc, std::string>> errs;
       moduleState = pia::sema::moduleState(*tree, statics, &moduleInit, errs,
@@ -3745,6 +3807,10 @@ int main(int argc, char **argv) {
         irgenOptions.checked = pia::testmode::checkedProperties(runCases);
       }
       irgenOptions.verifyOnly = verifyOnly;
+      // An imported generic's own module proved it: in a file with no
+      // generics of its own, its definition is checked only once the file
+      // makes an instance of it (#1803).
+      irgenOptions.checkImportsOnUseWithoutGenerics = true;
       std::vector<pia::syntax::Diagnostic> explanations;
       auto sameFile = [&](const std::string &a, const std::string &b) {
         auto base = [](const std::string &p) {
@@ -4147,7 +4213,14 @@ int main(int argc, char **argv) {
           }
           int orders = 0;
           if (!anyOrder.empty() && test.harnessPath.empty()) {
-            // The search runs a program with a `main`, compiled as written.
+            // The search runs a program with a `main`, compiled as written,
+            // and what it imports from beside the interfaces, unless the
+            // command names bitcode.
+            if (llvm::none_of(test.links, [](llvm::StringRef path) {
+                  return path.ends_with(".bc");
+                }))
+              llvm::append_range(test.links, pia::syntax::importedBitcode(
+                                                 imported, ifacePaths));
             pia::irgen::Options runs = irgenOptions;
             runs.entryPoints.clear();
             runs.exportMain = true;

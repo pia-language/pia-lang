@@ -12,7 +12,7 @@
 # iteration on a worker thread, reads the index and the slices there, and
 # finds the program's thread waiting in the function the spread is in; it
 # links with the spread runtime, the second argument
-# (src/runtime/async/BUILD.bazel).
+# (src/runtime/spread/BUILD.bazel).
 # odds.pia and frame.pia stop where a generator is walked, and read what is
 # in its frame and on no stack: the line it is stopped at and its locals.
 # waits.pia does the same for a task and its chain of waits, and held.pia
@@ -25,7 +25,7 @@
 # objects, so Bazel compiles them: the rest of the arguments are the objects of
 # //tests/debug:fibres, :nested and :tasks.
 #
-#   tests/debug/debugger_test.sh <piac> <libmlir_async_runtime.{so,dylib}>
+#   tests/debug/debugger_test.sh <piac> <libpia_spread.a>
 #     <objects>...
 set -eu
 # Absolute, since the script works in a directory of its own.
@@ -283,7 +283,7 @@ EOF
 # iteration where i is 4, on whichever thread runs it; the body is
 # `smooth.spread`, and the program's thread waits in `smooth`.
 "$piac" --emit=obj -g -O0 -o smooth.o smooth.pia
-cc -o smooth smooth.o -L"$runtime" -lmlir_async_runtime -Wl,-rpath,"$runtime"
+cc -o smooth smooth.o -L"$runtime" -lpia_spread -lpthread
 if [ "$(uname)" = Darwin ]; then
   dsymutil smooth
   lldb --batch -o 'breakpoint set -f smooth.pia -l 5 -c "i == 4"' -o run \
@@ -294,7 +294,7 @@ if [ "$(uname)" = Darwin ]; then
 ^ *len = 8$
 \) i = 4$
 \) 15$
-frame #1: .*smooth\.spread\.dispatch at smooth\.pia:3
+frame #1: .*smooth\.spread\.part at smooth\.pia:3
 frame #[0-9]+: .*smooth`smooth\(xs=.*\) at smooth\.pia:3
 frame #[0-9]+: .*__pia_main at smooth\.pia:12'
 else
@@ -302,11 +302,11 @@ else
     -ex 'info threads' -ex 'info args' -ex 'info locals' -ex 'p xs.ptr[i]' \
     -ex 'bt 3' -ex 'thread 1' -ex 'bt -3' -ex kill ./smooth > smooth.txt 2>&1 || true
   expect='hit Breakpoint 1, smooth\.spread \(xs=\.\.\., ys=\.\.\.\) at smooth\.pia:5$
-"llvm-worker-[0-9]+" 
+^\* [0-9]+ .*smooth\.spread \(
 ^xs = \{ptr = 0x[0-9a-f]+, len = 8\}$
 ^i = 4$
 = 15$
-^#1  .* in smooth\.spread\.dispatch \(\) at smooth\.pia:3$
+^#1  .* in smooth\.spread\.part \(\) at smooth\.pia:3$
 ^#[0-9]+ +0x[0-9a-f]+ in smooth \(xs=\.\.\., ys=\.\.\.\) at smooth\.pia:3$
 ^#[0-9]+ +0x[0-9a-f]+ in __pia_main \(\) at smooth\.pia:12$'
 fi

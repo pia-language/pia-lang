@@ -168,6 +168,63 @@ let again (x : u8) : u64 = Demo.First.see x
         self.assertEqual([value(x) for x in r[3:5]], ["5", "6"])
         self.assertFalse(r[5]["ok"])
 
+    # State that every thread uses, `@locked` or made of atomic cells: in an
+    # object, in another object and a cell that use the same table, and from a
+    # `spread` in a cell.
+    def test_shared_state(self):
+        modules = {"desk": """module Demo.Desk : Desks
+
+interface Desks = sig
+  let desk = type { n : u64 }
+  let ticket : () -> u64
+  let sit : (t : type) -> (x : t) -> u64
+  let sit8 : (x : u8) -> u64
+end
+
+let desk = type { n : u64 }
+let last : mutable u64 @locked = 0
+let desk.sits (t : type) : [atomic u64; 4] = zeros
+let ticket () : u64 = last <- last +| 1; last
+let sit (t : type) (x : t) : u64
+= @wrap (atomic_add relaxed (desk.sits t).[3] 1)
+let sit8 (x : u8) : u64 = sit x
+""", "room": """module Demo.Room : Rooms
+import Demo.Desk.Desks
+
+interface Rooms = sig
+  let again : (x : u8) -> u64
+end
+
+let again (x : u8) : u64 = Demo.Desk.sit x
+"""}
+        objects = []
+        for name, text in modules.items():
+            source = os.path.join(self.dir, name + ".pia")
+            with open(source, "w") as f:
+                f.write(text)
+            objects.append(compile_module(self.dir, source))
+        r, _ = session([
+            "import Demo.Desk.Desks", "import Demo.Room.Rooms",
+            "Demo.Desk.sit8 1", "Demo.Room.again 1", "Demo.Desk.sit 1u8",
+            "Demo.Desk.sit 1u16",
+            "let all (n : usize) : unit = spread i in 0 .. n do "
+            "let _ = Demo.Desk.ticket () in () done",
+            "all 5000", "Demo.Desk.ticket ()",
+        ], "--iface-path=" + self.dir, *("--module=" + o for o in objects))
+        self.assertEqual([value(x) for x in r[2:6]], ["0", "1", "2", "0"])
+        self.assertEqual(value(r[8]), "5001")
+        r, _ = session([
+            "let last : mutable u64 @locked = 0",
+            "let hits : atomic u64 = atomic_new 0",
+            "let mark = type { n : u64 }",
+            "let mark.seen (t : type) : [atomic u64; 4] = zeros",
+            "let see (t : type) (x : t) : u64 "
+            "= @wrap (atomic_add relaxed (mark.seen t).[1] 1)",
+            "see 1u8", "see 2u8", "see 1u16",
+        ])
+        self.assertEqual([x["ok"] for x in r[:2]], [False, False])
+        self.assertEqual([value(x) for x in r[5:]], ["0", "1", "0"])
+
     # An imported generic is looked at only in a cell that uses an instance
     # of it, and so is a definition of the session's own (#1783).
     def test_unused_imports_cost_no_goals(self):
@@ -199,7 +256,7 @@ let first (t : type) (xs : [t]) : usize ensures result <= len xs
         self.assertEqual(goals[2], goals[0])
         self.assertEqual(goals[4], goals[0])
 
-    # A module that spreads: its object calls the async runtime (#2019).
+    # A module that spreads: its object calls __pia_spread (#2019).
     def test_spread(self):
         source = os.path.join(self.dir, "fill.pia")
         with open(source, "w") as f:

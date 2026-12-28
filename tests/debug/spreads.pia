@@ -1,9 +1,9 @@
-(* `piac -g` for a spread (#658): MLIR's async lowering outlines the body
-   into a function of its own, run by the runtime's workers. Codegen names
-   it after the function the spread is in (`scale.spread`, and the
-   `.dispatch` and `.task` that hand blocks to the workers), and gives it
-   back the index and the buffers the body reads, which became its
-   arguments. The RUN lines are at the end, so the lines stay put.
+(* `piac -g` for a spread (#658): the body becomes a function of its own,
+   which the workers run, named after the function the spread is in
+   (`scale.spread`, and `scale.spread.part`, which the runtime calls and which
+   reads its arguments from the caller's record). The buffers that the body
+   reads are its arguments and keep their names, and the index has its own.
+   The RUN lines are at the end, so the lines stay put.
 *)
 module DebugSpreads : Run
 
@@ -30,8 +30,7 @@ let shift (xs : [u32]) (ys : out mutable [u32]) : unit
 (*
 // RUN: piac --emit=llvm --no-lint -g -O0 %s | FileCheck %s
 // CHECK-DAG: define internal void @"__pia$DebugSpreads$scale.spread"(
-// CHECK-DAG: define internal void @"__pia$DebugSpreads$scale.spread.dispatch"(
-// CHECK-DAG: define internal ptr @"__pia$DebugSpreads$scale.spread.task"(
+// CHECK-DAG: define internal void @"__pia$DebugSpreads$scale.spread.part"(
 // CHECK-DAG: define internal void @"__pia$DebugSpreads$shift.spread"(
 // CHECK-DAG: [[SCALE:![0-9]+]] = distinct !DISubprogram(name: "scale.spread", {{.*}}line: 19,
 // CHECK-DAG: !DILocalVariable(name: "xs", arg: {{[0-9]+}}, scope: [[SCALE]],

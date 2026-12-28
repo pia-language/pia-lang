@@ -24,6 +24,8 @@ bool isImportedStatic(const Node &item) {
       item.flags.find("from:") == std::string::npos ||
       item.text.find('.') == std::string::npos || item.kids[0]->kids.empty())
     return false;
+  if (syntax::cellsItem(item))
+    return true;
   const Node &ret = *item.kids[1];
   return ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
          ret.kids[0]->kind == NodeKind::Annot &&
@@ -67,6 +69,32 @@ std::vector<std::string> statesTaken(const Node &item) {
     size_t end = std::min(list.find(',', at), list.size());
     out.push_back(list.substr(at, end - at));
     at = end + 1;
+  }
+  return out;
+}
+
+std::string_view behindWrapper(std::string_view name) {
+  if (name.starts_with(kStatefulPrefix))
+    name.remove_prefix(std::string_view(kStatefulPrefix).size());
+  if (name.starts_with(kLockedPrefix)) {
+    name.remove_prefix(std::string_view(kLockedPrefix).size());
+    name.remove_prefix(name.find('_') + 1);
+  }
+  return name;
+}
+
+std::vector<std::string> statesLocked(const Node &item) {
+  std::vector<std::string> out;
+  size_t at = item.flags.find(kStateLocks);
+  if (at == std::string::npos)
+    return out;
+  at += std::string_view(kStateLocks).size();
+  size_t end = std::min(item.flags.find(' ', at), item.flags.size());
+  while (at < end) {
+    size_t comma = std::min(item.flags.find(',', at), end);
+    if (comma > at)
+      out.push_back(item.flags.substr(at, comma - at));
+    at = comma + 1;
   }
   return out;
 }
@@ -403,6 +431,7 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     d.loc = k->loc;
     d.type = syntax::clone(*k->kids[1]->kids[0]->kids[1]);
     d.perThread = stateMark(*k, "per_thread");
+    d.locked = stateMark(*k, "locked");
     if (!importedFrom(*k).empty())
       rw.imported.insert(d.name);
     for (NodePtr &c : k->kids[2]->kids) {
@@ -460,15 +489,26 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     rw.scan(*n.kids[3], f.used, f.written, f.names);
     return f;
   };
-  // Adds what `from` uses and writes to `to`; says whether it grew.
-  auto merge = [](Facts &to, const Facts &from) {
+  // Adds what `from` uses and writes to `to`, but for the states it `binds`
+  // itself; says whether it grew.
+  auto merge = [](Facts &to, const Facts &from,
+                  const std::set<std::string> &binds = {}) {
     size_t before = to.used.size() + to.written.size();
-    to.used.insert(from.used.begin(), from.used.end());
-    to.written.insert(from.written.begin(), from.written.end());
+    for (const std::string &s : from.used)
+      if (!binds.contains(s))
+        to.used.insert(s);
+    for (const std::string &s : from.written)
+      if (!binds.contains(s))
+        to.written.insert(s);
     return to.used.size() + to.written.size() != before;
   };
+  // The `@locked` states that each item's wrapper binds, so that no caller of
+  // it takes them.
+  std::vector<std::set<std::string>> bound;
   for (Node *n : items) {
     own.push_back(factsOf(*n));
+    std::vector<std::string> states = statesLocked(*n);
+    bound.emplace_back(states.begin(), states.end());
     merge(facts[n->text], own.back());
   }
   // An imported generic names its own module's functions in full. A name of
@@ -490,7 +530,7 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     for (size_t i = 0; i < items.size(); ++i) {
       for (const std::string &m : own[i].names)
         if (auto g = facts.find(m); g != facts.end() && !unsure(i, m))
-          changed |= merge(own[i], g->second);
+          changed |= merge(own[i], g->second, bound[i]);
       changed |= merge(facts[items[i]->text], own[i]);
     }
   }
@@ -774,6 +814,110 @@ void flagState(Node &n, const std::string &name) {
     flagState(*k, name);
 }
 
+// The body of the wrapper `w`: a call of `inner`, which takes what it takes.
+NodePtr callBehind(const Node &w, const std::string &inner) {
+  syntax::SourceLoc at = w.kids[3]->loc;
+  NodePtr call = makeNode(NodeKind::Apply, at);
+  call->add(makeNode(NodeKind::Name, at, inner));
+  const Node &ps = *w.kids[0];
+  bool unit = ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit;
+  // Type and region parameters are deduced at the call, not passed (#1200).
+  auto deduced = [](const Node &p) {
+    if (p.kind != NodeKind::Param || p.kids.empty() ||
+        p.kids[0]->kind != NodeKind::Annot || p.kids[0]->kids.size() < 2)
+      return false;
+    const Node &t = *p.kids[0]->kids[1];
+    return t.kind == NodeKind::TypeKind ||
+           (t.kind == NodeKind::TypeName && t.text == "region");
+  };
+  if (!unit)
+    for (const NodePtr &p : ps.kids)
+      if (!deduced(*p))
+        call->add(makeNode(NodeKind::Name, p->loc, p->text));
+  // A function that takes nothing is called by its bare name.
+  return call->kids.size() == 1 ? std::move(call->kids[0]) : std::move(call);
+}
+
+// The plain names in `n` that are in `names`.
+void namedIn(const Node &n, const std::set<std::string> &names,
+             std::set<std::string> &out) {
+  if (n.kind == NodeKind::Quote)
+    return;
+  if (isPlainName(n) && names.contains(n.text))
+    out.insert(n.text);
+  for (const NodePtr &k : n.kids)
+    namedIn(*k, names, out);
+}
+
+// `@locked` states (ADR 0132, section 9). Each function that names one runs
+// from its start to its end with the state's lock held: it is renamed, and a
+// wrapper under its old name takes the lock, binds the state, calls it and
+// gives the lock back. So its callers, unlike those of a function that uses
+// any other state, take no state for it and know nothing of what it did, and
+// may be on any thread. IRGen checks what runs under the lock
+// (Gen::checkLocked).
+void lockStates(Node &program, Errors &errors) {
+  std::vector<std::string> order;
+  std::set<std::string> locked;
+  for (const NodePtr &k : program.kids)
+    if (isStateItem(*k) && stateMark(*k, "locked")) {
+      if (stateMark(*k, "per_thread"))
+        errors.emplace_back(k->loc, cat("'", k->text,
+                                        "' is @per_thread, so no other thread "
+                                        "reaches it, and @locked has nothing "
+                                        "to keep out"));
+      if (locked.insert(k->text).second)
+        order.push_back(k->text);
+    }
+  if (locked.empty())
+    return;
+  std::vector<NodePtr> wrappers;
+  for (NodePtr &k : program.kids) {
+    if (k->kind != NodeKind::LetItem || isStateItem(*k) ||
+        k->flags.find("meta") != std::string::npos || !importedFrom(*k).empty())
+      continue;
+    std::set<std::string> told, used;
+    namedIn(*k->kids[2], locked, told);
+    if (!told.empty()) {
+      errors.emplace_back(
+          k->kids[2]->loc,
+          cat("the contract of '", k->text, "' names '", *told.begin(),
+              "', which is @locked: another thread may change it as soon as '",
+              k->text, "' returns, so a caller can know nothing of it"));
+      continue;
+    }
+    namedIn(*k->kids[3], locked, used);
+    if (used.empty())
+      continue;
+    if (k->flags.find("spec") != std::string::npos ||
+        k->flags.find("lemma") != std::string::npos) {
+      errors.emplace_back(k->loc, cat("'", k->text, "' names '", *used.begin(),
+                                      "', which is @locked, and never runs, so "
+                                      "it cannot take the lock"));
+      continue;
+    }
+    if (k->text == "main") {
+      errors.emplace_back(k->loc, cat("'main' names '", *used.begin(),
+                                      "', which is @locked, and would keep the "
+                                      "lock until the program ends; name it in "
+                                      "a function that 'main' calls"));
+      continue;
+    }
+    NodePtr w = syntax::clone(*k);
+    k->text = cat(kLockedPrefix, wrappers.size(), "_", k->text);
+    // What `f` promises of itself is of the function its callers call.
+    w->kids[3] = callBehind(*w, k->text);
+    std::string flag = kStateLocks;
+    for (const std::string &s : order)
+      if (used.contains(s))
+        flag += cat((flag.back() == ':' ? "" : ","), s);
+    w->flags += cat((w->flags.empty() ? "" : " "), flag);
+    wrappers.push_back(std::move(w));
+  }
+  for (NodePtr &w : wrappers)
+    program.kids.push_back(std::move(w));
+}
+
 } // namespace
 
 void indexStates(ModuleState &ms) {
@@ -784,6 +928,137 @@ void indexStates(ModuleState &ms) {
       toValue(d.entryInvariant, d.name);
     }
   }
+}
+
+namespace {
+
+// `box.inbox X` and `hits` where they name states of cells.
+void nameCells(NodePtr &n, const std::map<std::string, CellState> &cells) {
+  if (n->kind == NodeKind::Quote)
+    return;
+  bool applied = n->kind == NodeKind::Apply && n->kids.size() >= 2;
+  const Node &head = applied ? *n->kids[0] : *n;
+  std::string name;
+  if (head.kind == NodeKind::Field && head.kids.size() == 1 &&
+      isPlainName(*head.kids[0]))
+    name = cat(head.kids[0]->text, ".", head.text);
+  else if (isPlainName(head))
+    name = head.text;
+  auto c = name.empty() ? cells.end() : cells.find(name);
+  if (c != cells.end() &&
+      (applied ? n->kids.size() - 1 : 0) == c->second.params.size()) {
+    NodePtr ref = makeNode(NodeKind::Name, n->loc, name);
+    ref->flags = kCellsRefFlag;
+    for (size_t i = 1; applied && i < n->kids.size(); ++i)
+      ref->add(std::move(n->kids[i]));
+    n = std::move(ref);
+    return;
+  }
+  for (NodePtr &k : n->kids)
+    nameCells(k, cells);
+}
+
+} // namespace
+
+std::map<std::string, CellState>
+takeCells(Node &program, const std::set<std::string> &declared,
+          Errors &errors) {
+  std::map<std::string, CellState> cells;
+  std::set<std::string> types;
+  for (const NodePtr &k : program.kids)
+    if (k->kind == NodeKind::LetItem &&
+        (isTypeItem(*k) || isGenericTypeItem(*k)))
+      types.insert(k->text);
+  for (auto it = program.kids.begin(); it != program.kids.end();) {
+    Node &k = **it;
+    if (!syntax::cellsItem(k)) {
+      ++it;
+      continue;
+    }
+    CellState c;
+    c.name = k.text;
+    c.module = importedFrom(k);
+    c.loc = k.loc;
+    auto wrong = [&](syntax::SourceLoc at, const std::string &why) {
+      errors.emplace_back(at, cat("'", k.text, "' ", why));
+    };
+    size_t dot = k.text.rfind('.');
+    if (dot != std::string::npos && !types.contains(k.text.substr(0, dot)))
+      wrong(k.loc, cat("names '", k.text.substr(0, dot),
+                       "', which is not a type this module defines; a static "
+                       "belongs to a type of its own module (ADR 0120)"));
+    for (const NodePtr &p : k.kids[0]->kids)
+      c.params.push_back(p->text);
+    if (!c.params.empty() && dot == std::string::npos)
+      wrong(k.loc, "takes a type, so it is a static: name it after a type of "
+                   "this module, as 'let box.inbox (t : type) : ...'");
+    const Node &annot = *k.kids[1]->kids[0];
+    if (!annot.kids[0]->text.empty())
+      wrong(annot.loc, cat("is made of atomic cells, which every thread may "
+                           "change: remove '",
+                           annot.kids[0]->text, "'"));
+    if (!k.kids[2]->kids.empty())
+      wrong(k.kids[2]->kids[0]->loc,
+            "is made of atomic cells, and another thread may change one at any "
+            "time, so it takes no contract; bound each cell by its type, as "
+            "in 'atomic int{0..64}'");
+    for (const NodePtr &a : k.kids[1]->kids[1]->kids)
+      if (a->text == "per_thread" || a->text == "locked")
+        wrong(a->loc, cat("is made of atomic cells, which every thread may use "
+                          "at once: remove '@",
+                          a->text, "'"));
+    const Node &type = *annot.kids[1];
+    const Node &value = *k.kids[3];
+    if (type.kind == NodeKind::ArrayType) {
+      c.table = true;
+      c.cell = syntax::clone(*type.kids[0]);
+      std::optional<int64_t> n =
+          type.kids.size() == 2 ? literal(*type.kids[1]) : std::nullopt;
+      if (!n || *n < 1)
+        wrong(type.loc, "needs the number of its cells, a literal of at least "
+                        "1, as in '[atomic u64; 64]'");
+      else
+        c.count = static_cast<uint64_t>(*n);
+      if (value.kind != NodeKind::Name || value.text != "zeros")
+        wrong(value.loc, "is a table of atomic cells, which starts as 'zeros'");
+    } else {
+      c.cell = syntax::clone(type);
+      if (value.kind == NodeKind::Apply && value.kids.size() == 2 &&
+          value.kids[0]->text == "atomic_new" && literal(*value.kids[1]))
+        c.first = syntax::clone(*value.kids[1]);
+      else
+        wrong(value.loc, "is an atomic cell, which starts as 'atomic_new' of a "
+                         "literal, as in 'atomic_new 0'");
+    }
+    cells[c.name] = std::move(c);
+    it = program.kids.erase(it);
+  }
+  if (cells.empty())
+    return cells;
+  // The names of dotted ones are fields still, as those of statics are; an
+  // imported item means only its own module's.
+  std::map<std::string, CellState> theirs;
+  for (auto &[name, c] : cells)
+    if (!c.module.empty()) {
+      CellState shape;
+      shape.params = c.params;
+      theirs[name] = std::move(shape);
+    }
+  for (NodePtr &k : program.kids) {
+    const bool own = importedFrom(*k).empty();
+    nameCells(k, own ? cells : theirs);
+    if (own)
+      syntax::preorder(*k, [&](const Node &n) {
+        if (n.kind == NodeKind::Name && n.flags == kCellsRefFlag &&
+            theirs.contains(n.text))
+          errors.emplace_back(n.loc, cat("'", n.text, "' is state of the ",
+                                         "module ", cells[n.text].module,
+                                         ", which only its own functions read "
+                                         "or write (ADR 0120)"));
+        return true;
+      });
+  }
+  return cells;
 }
 
 void addThreadedStates(const Node &program,
@@ -902,6 +1177,12 @@ rewriteStatics(Node &program, const std::set<std::string> &declared,
     if (ok) {
       f.type = syntax::clone(*ret.kids[0]->kids[1]);
       f.perThread = stateMark(k, "per_thread");
+      if (stateMark(k, "locked"))
+        errors.emplace_back(
+            k.loc, cat("'", k.text,
+                       "' is a static of a generic type, which cannot be "
+                       "@locked yet: @locked is for a state of the module, or "
+                       "a static of a type with no parameters"));
       for (const NodePtr &c : k.kids[2]->kids) {
         if (c->kind == NodeKind::Invariant && !f.invariant)
           f.invariant = syntax::clone(*c->kids[0]);
@@ -998,7 +1279,9 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
                         const syntax::ModuleInit *init, Errors &errors,
                         const std::vector<std::string> &entries) {
   ModuleState out;
+  out.cells = takeCells(program, declared, errors);
   out.families = rewriteStatics(program, declared, errors);
+  lockStates(program, errors);
   // The functions entered from outside: `main` and those an interface
   // lists, as written, before their states are added.
   std::set<std::string> listed{"main"};
@@ -1012,8 +1295,13 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   std::map<std::string, std::vector<NodePtr>> before;
   for (const NodePtr &k : program.kids)
     if (k->kind == NodeKind::LetItem && listed.count(k->text) &&
-        !isStateItem(*k))
-      before[k->text].push_back(syntax::clone(*k));
+        !isStateItem(*k)) {
+      NodePtr entry = syntax::clone(*k);
+      // The locks are taken by the function behind this one.
+      if (size_t at = entry->flags.find(kStateLocks); at != std::string::npos)
+        entry->flags.erase(at);
+      before[k->text].push_back(std::move(entry));
+    }
 
   // Read before its states are taken out of the program.
   std::set<std::string> reentering;
@@ -1038,22 +1326,37 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
                       "' is @per_thread, and its type has a drop, which would "
                       "run for one thread's only: a thread that starts takes "
                       "over what an ended one left"));
+    if (decl.locked && init &&
+        std::count(init->drops.begin(), init->drops.end(), decl.name))
+      errors.emplace_back(
+          k->loc, cat("'", decl.name,
+                      "' is @locked, and its type has a drop, which would run "
+                      "after 'main' while other threads may still use it"));
     std::optional<int64_t> v = literal(*k->kids[3]);
     if (v) {
       decl.init = {*v};
       continue;
     }
+    if (syntax::constantState(*k->kids[3])) {
+      decl.initExpr = syntax::clone(*k->kids[3]);
+      continue;
+    }
     // A value computed at run time: the module's init stores it before
     // anything reads the state (ADR 0033).
-    if (decl.perThread) {
+    if (decl.perThread || decl.locked) {
       if (constantInit(*k->kids[3])) {
         decl.initExpr = syntax::clone(*k->kids[3]);
         continue;
       }
       errors.emplace_back(
-          k->loc, cat("'", decl.name,
-                      "' is @per_thread, so each thread's own starts as the "
-                      "initial value, which must be a constant"));
+          k->loc,
+          decl.perThread
+              ? cat("'", decl.name,
+                    "' is @per_thread, so each thread's own starts as the "
+                    "initial value, which must be a constant")
+              : cat("'", decl.name,
+                    "' is @locked, so it holds its initial value before any "
+                    "thread takes the lock, and that must be a constant"));
     }
     decl.dynamic = true;
     decl.init = {0};
@@ -1331,29 +1634,9 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
                                 "names the module's state; exporting state "
                                 "is not built yet (ADR 0039, section 7)"));
     syntax::SourceLoc at = w->kids[3]->loc;
-    NodePtr call = makeNode(NodeKind::Apply, at);
-    call->add(makeNode(NodeKind::Name, at, inner));
     // IRGen passes the states the wrapper binds.
     const std::vector<std::string> &states = statesOf(name);
-    const Node &ps = *w->kids[0];
-    bool unit = ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit;
-    // Type and region parameters are deduced at the call, not passed
-    // (#1200).
-    auto deduced = [](const Node &p) {
-      if (p.kind != NodeKind::Param || p.kids.empty() ||
-          p.kids[0]->kind != NodeKind::Annot || p.kids[0]->kids.size() < 2)
-        return false;
-      const Node &t = *p.kids[0]->kids[1];
-      return t.kind == NodeKind::TypeKind ||
-             (t.kind == NodeKind::TypeName && t.text == "region");
-    };
-    if (!unit)
-      for (const NodePtr &p : ps.kids)
-        if (!deduced(*p))
-          call->add(makeNode(NodeKind::Name, p->loc, p->text));
-    // A function that takes nothing is called by its bare name.
-    NodePtr body =
-        call->kids.size() == 1 ? std::move(call->kids[0]) : std::move(call);
+    NodePtr body = callBehind(*w, inner);
     std::string flag = boundFlag(states);
     flag = flag.substr(0, flag.find(' ')); // only `main` stores
     if (name == "main" && launch) {

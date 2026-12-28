@@ -682,7 +682,13 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
     if (p.kind != N::Param || p.kids.empty() || p.kids[0]->kind != N::Annot)
       return refuse(p.loc, "each parameter needs a name and a type");
     const std::string &mods = p.kids[0]->kids[0]->text;
-    if (!mods.empty() && mods != "in" && mods != "borrowed" && mods != "moved")
+    // The task writes the cells it is lent. Nobody else reads or writes them
+    // until it has ended (checkTaskCells in TaskCells.cpp).
+    const bool writes =
+        p.kids[0]->kids[1]->kind == N::SliceType &&
+        (mods == "inout mutable" || mods == "borrowed inout mutable");
+    if (!mods.empty() && mods != "in" && mods != "borrowed" &&
+        mods != "moved" && !writes)
       return refuse(p.loc, cat("it takes '", p.text, "' as '", mods,
                                "', and what makes a task runs between its "
                                "steps, so the task may only read what it is "

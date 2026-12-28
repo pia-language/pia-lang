@@ -1,0 +1,29 @@
+(* What a state made of atomic cells may not be (ADR 0132, section 9).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let box = let (t : type) => type { v : t }
+(* CHECK-DAG: cells_errors.pia:[[@LINE+2]]:9: error: 'a' is made of atomic cells, which every thread may change: remove 'mutable'
+*)
+let a : mutable atomic u64 = atomic_new 0
+(* CHECK-DAG: cells_errors.pia:[[@LINE+2]]:9: error: 'b' needs the number of its cells, a literal of at least 1, as in '[atomic u64; 64]'
+*)
+let b : [atomic u64; 0] = zeros
+(* CHECK-DAG: cells_errors.pia:[[@LINE+2]]:27: error: 'c' is a table of atomic cells, which starts as 'zeros'
+*)
+let c : [atomic u64; 4] = [1; 2; 3; 4]
+(* CHECK-DAG: cells_errors.pia:[[@LINE+2]]:22: error: 'd' is an atomic cell, which starts as 'atomic_new' of a literal, as in 'atomic_new 0'
+*)
+let d : atomic u64 = 0
+(* CHECK-DAG: cells_errors.pia:[[@LINE+2]]:20: error: 'e' is made of atomic cells, which every thread may use at once: remove '@locked'
+*)
+let e : atomic u64 @locked = atomic_new 0
+(* CHECK-DAG: cells_errors.pia:[[@LINE+2]]:1: error: 'f' takes a type, so it is a static: name it after a type of this module, as 'let box.inbox (t : type) : ...'
+*)
+let f (t : type) : atomic u64 = atomic_new 0
+(* CHECK-DAG: cells_errors.pia:[[@LINE+2]]:20: error: 'g' is made of atomic cells, and another thread may change one at any time, so it takes no contract; bound each cell by its type, as in 'atomic int{0..64}'
+*)
+let g : atomic u64 invariant g < 3 = atomic_new 0
+(* CHECK-DAG: cells_errors.pia:[[@LINE+2]]:1: error: 'none.h' names 'none', which is not a type this module defines; a static belongs to a type of its own module (ADR 0120)
+*)
+let none.h : atomic u64 = atomic_new 0

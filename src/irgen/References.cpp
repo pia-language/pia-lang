@@ -45,7 +45,7 @@ R Gen::genReferenceLet(const Node &n, Type expected) {
   if (body->kind == NodeKind::Name && body->text == n.text)
     body->text = *symbol;
   renameNames(*body, rename, nullptr);
-  return genExpr(*keep(std::move(body)), expected);
+  return genInstead(n, std::move(body), expected);
 }
 
 // The function type a reference to `arrow` holds at run time, or null
@@ -331,7 +331,7 @@ R Gen::genFieldReferenceCall(const Node &n, Type expected) {
     call->add(syntax::makeNode(NodeKind::Name, fnp->loc, *resolved));
     for (size_t i = 1; i < n.kids.size(); ++i)
       call->add(syntax::clone(*n.kids[i]));
-    return genApply(*keep(std::move(call)), expected);
+    return genInstead(n, std::move(call), expected);
   }
   R f = genField(*fnp);
   if (!f)
@@ -356,7 +356,7 @@ R Gen::genFieldReferenceCall(const Node &n, Type expected) {
     call->add(syntax::clone(fn));
     for (size_t i = 1; i <= passed; ++i)
       call->add(syntax::clone(*n.kids[i]));
-    return genApply(*keep(std::move(call)), expected);
+    return genInstead(n, std::move(call), expected);
   }
   if (!ft)
     return fail(fn, cat("'.", fn.text, "' is ", typeName(f->type),

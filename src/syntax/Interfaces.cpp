@@ -521,7 +521,8 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       // the call (#1840).
       if (a->kind == N::Attribute &&
           (a->text == "collective" || a->text == "changes" ||
-           a->text == "reads" || a->text == "reenters" || a->text == "frame"))
+           a->text == "reads" || a->text == "reenters" ||
+           a->text == "spreads" || a->text == "frame" || a->text == "acquires"))
         attrs->add(clone(*a));
       // `@trusted`: its module's proof of its contract may rest on a
       // trusted item, so callers' facts from it are trusted (ADR 0098).
@@ -688,6 +689,13 @@ bool suspendsSig(const Node &val) {
   return false;
 }
 
+// A `spread` that this machine's threads run.
+bool spreadsHere(const Node &n) {
+  return n.kind == N::Spread &&
+         std::none_of(n.kids[2]->kids.begin(), n.kids[2]->kids.end(),
+                      [](const NodePtr &a) { return a->text == "place"; });
+}
+
 } // namespace
 
 bool isReenters(const Node &n) {
@@ -790,8 +798,10 @@ void qualifyCalls(Node &n, const std::string &module,
 
 // Whether an item is a static, `let node.count : mutable u32 = 0` or a
 // generic type's `let box.cache (t : type) : mutable ... = ...` (ADR 0120,
-// section 2): a dotted name whose result is `mutable`.
+// section 2): a dotted name whose result is `mutable`, or atomic cells.
 bool staticItem(const Node &item) {
+  if (item.text.find('.') != std::string::npos && cellsItem(item))
+    return true;
   return item.text.find('.') != std::string::npos && item.kids.size() >= 4 &&
          item.kids[1]->kind == N::RetAnnot && !item.kids[1]->kids.empty() &&
          item.kids[1]->kids[0]->kind == N::Annot &&
@@ -862,12 +872,13 @@ bool waits(const Node &n) {
 // Module state (ADR 0120), `let s : mutable t = e`, or a static of a generic
 // type, `let box.cache (t : type) : mutable T = e`: every task shares it.
 bool sharedStateItem(const Node &item) {
-  // A state that each thread has its own of is no reason for a function to be
-  // one task's (ADR 0132, section 7).
+  // A state that each thread has its own of, or that one uses at a time, is no
+  // reason for a function to be one task's (ADR 0132, sections 7 and 9).
   if (item.kids.size() > 1 && item.kids[1]->kind == N::RetAnnot &&
       item.kids[1]->kids.size() > 1)
     for (const NodePtr &a : item.kids[1]->kids[1]->kids)
-      if (a->kind == N::Attribute && a->text == "per_thread")
+      if (a->kind == N::Attribute &&
+          (a->text == "per_thread" || a->text == "locked"))
         return false;
   if (metaprogramItem(item) || item.kids.size() < 4 ||
       item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty() ||
@@ -1739,6 +1750,7 @@ void merge(StaticEffects &into, const StaticEffects &from) {
   into.changes.insert(from.changes.begin(), from.changes.end());
   into.reads.insert(from.reads.begin(), from.reads.end());
   into.reenters |= from.reenters;
+  into.spreads |= from.spreads;
 }
 
 // What each definition may do to its caller's statics (#1840), named by the
@@ -1921,6 +1933,8 @@ EffectGraph effectGraph(const Node &resolved) {
               .insert(arg->text.substr(1, arg->text.size() - 2));
       if (isReenters(n))
         d.does.reenters = true;
+      if ((n.kind == N::Attribute && n.text == "spreads") || spreadsHere(n))
+        d.does.spreads = true;
       // Code behind a function reference, `borrowed (a -> b)` or a type's
       // field or argument, or behind a box over a concept, `box C` or
       // `view e`, which `widen` and `make` give without naming it.
@@ -2023,7 +2037,7 @@ EffectGraph effectGraph(const Node &resolved) {
     more = false;
     for (EffectDef &d : defs) {
       const size_t before = d.does.changes.size() + d.does.reads.size();
-      const bool reentered = d.does.reenters;
+      const bool reentered = d.does.reenters, spread = d.does.spreads;
       auto add = [&](const std::vector<size_t> &ids) {
         for (size_t i : ids)
           if (&defs[i] != &d)
@@ -2043,7 +2057,7 @@ EffectGraph effectGraph(const Node &resolved) {
       if (derives)
         add(metas);
       more |= d.does.changes.size() + d.does.reads.size() != before ||
-              d.does.reenters != reentered;
+              d.does.reenters != reentered || d.does.spreads != spread;
     }
   }
   return graph;
@@ -2077,7 +2091,8 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
       StaticEffects does;
       for (size_t i : ids)
         merge(does, defs[i].does);
-      if (does.reenters || !does.changes.empty() || !does.reads.empty())
+      if (does.reenters || does.spreads || !does.changes.empty() ||
+          !does.reads.empty())
         out[k->text] = std::move(does);
     }
   }
@@ -2538,7 +2553,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           if (k->kids.size() > 1 && k->kids[1]->kind == N::Attrs)
             for (const NodePtr &a : k->kids[1]->kids) {
               if (isReenters(*a))
-                does.reenters = false;
+                does.reenters = does.spreads = false;
               if (a->text == "changes" || a->text == "reads")
                 for (const NodePtr &arg : a->kids) {
                   std::string s = arg->text.substr(1, arg->text.size() - 2);
@@ -2560,6 +2575,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           mark("reads", does.reads);
           if (does.reenters)
             marks += " @reenters";
+          else if (does.spreads)
+            marks += " @spreads";
         }
       if (marks.empty())
         continue;
@@ -2855,14 +2872,15 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         }
       }
     }
-    // A static of a listed type (ADR 0120, section 2) goes with it, as a
-    // generic definition does: importers instantiate this module's generic
+    // A static of a listed generic type (ADR 0120, section 2) goes with it, as
+    // a generic definition does: importers instantiate this module's generic
     // functions, which thread its instances, and lay out each instance's
     // constant initial value. Only this module's functions may name it
-    // (sema::moduleState); importers' own code may not.
+    // (sema::moduleState); importers' own code may not. A plain type's
+    // static is one state, bound by this module's own functions.
     for (size_t i = 0; i < program.kids.size(); ++i) {
       const Node &def = *program.kids[i];
-      if (def.kind != N::LetItem || !staticItem(def) ||
+      if (def.kind != N::LetItem || !staticItem(def) || !genericItem(def) ||
           !listed.count(def.text.substr(0, def.text.find('.'))))
         continue;
       uint32_t end = i + 1 < program.kids.size()
@@ -3025,6 +3043,36 @@ std::string importList(const Node &program, Diagnostics &diags) {
     }
   }
   return cat(module, provided, imported);
+}
+
+std::vector<std::string>
+importedBitcode(const std::vector<InterfaceArtifact> &imported,
+                const std::vector<std::string> &paths) {
+  std::vector<std::string> modules, found;
+  for (const InterfaceArtifact &a : imported)
+    modules.push_back(a.module);
+  std::set<std::string> seen;
+  while (!modules.empty()) {
+    std::string module = std::move(modules.back());
+    modules.pop_back();
+    if (!seen.insert(module).second)
+      continue;
+    for (const std::string &dir : paths) {
+      std::string beside = cat(dir, "/", module);
+      if (!std::ifstream(beside + ".bc"))
+        continue;
+      found.push_back(beside + ".bc");
+      std::ifstream imports(beside + ".imports");
+      std::string word, name;
+      for (std::string line; std::getline(imports, line);) {
+        std::istringstream words(line);
+        if (words >> word >> name && word == "import")
+          modules.push_back(name.substr(0, name.rfind('.')));
+      }
+      break;
+    }
+  }
+  return found;
 }
 
 std::string importedDefinitionText(const std::string &qualified) {

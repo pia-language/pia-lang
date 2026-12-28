@@ -166,7 +166,41 @@ let next () : bool @threadsafe
 
   The initial value is a constant, since no init runs as a thread starts. A thread that starts after another has ended may take over the state that one left, which keeps a cache or a heap in use, so rely on the invariant and not on the initial value. A type with a `drop` is refused, because nothing would drop what an ended thread left. A `spread` body may not use such a state, nor may a function that uses one itself wait in the middle, because it might go on in another thread. [codegen.md](codegen.md#a-state-for-each-thread) says how the threads are numbered.
 
-- **Initial values computed when the program starts.** A state's initial value may be any expression, such as a call. Its global then starts as zero, and the module's init stores the value before anything reads the state, so the invariant is proved from the initial value's contract instead of assumed ([ADR 0033](adr/0033-module-initialisation-and-registries.md), [tests/codegen/state_init_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/state_init_run.pia)):
+- **A state that every thread uses, one at a time.** Mark a state `@locked` and it has a lock of its own. A function that names the state takes the lock when it is called and gives it back when it returns, so its body relies on the invariant and must keep it, as for any state, and it may be `@threadsafe` ([tests/verify/locked_state.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/locked_state.pia)):
+
+```ocaml
+let till = type { coins : u32; sales : u32 }
+let till.main : mutable till @locked invariant till.main.sales <= till.main.coins
+= { coins = 0; sales = 0 }
+
+let sell (price : int{1..100}) : bool @threadsafe
+= if till.main.coins > 1'000'000 then false
+  else (till.main <- { coins = till.main.coins + price;
+                       sales = till.main.sales + 1 };
+        true)
+```
+
+  A caller knows nothing of the state, since another thread may change it as soon as the call returns, so a contract cannot name it. While the lock is held a function must not wait for a thread that may want it. piac refuses a call that would take the same lock again, two locks taken in both orders by two functions, a `spread`, a `@blocking` function and a call through a function reference or a box. The lock is for short work, because a thread that waits for it spins. For a lock around a value that you make and pass on, use [`Pia.Sync`](library.md). The initial value is a constant, and the type has no `drop` and is `Sendable`. A static of a generic type cannot be `@locked` yet.
+
+- **A state made of atomic cells.** Every thread may use an `atomic t` at once, so a state of one, or a table of them, needs neither a lock nor `mutable`. A cell starts as `atomic_new` of a literal and a table as `zeros` ([tests/verify/cells_state.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/cells_state.pia)):
+
+```ocaml
+let hits : atomic u64 = atomic_new 0
+let flags : [atomic u32; 64] = zeros
+
+let hit () : u64 @threadsafe = @wrap (atomic_add relaxed hits 1)
+let raise (i : int{0..63}) : unit @threadsafe = atomic_store release flags.[i] 1
+
+let list = let (t : type) => type { head : t }
+let list.made (t : type) : [atomic u32; 8] = zeros
+
+let make (t : type) (x : t) : list t @threadsafe
+= let _ = @wrap (atomic_add relaxed (list.made t).[0] 1) in { head = x }
+```
+
+  Only the atomic operations read or write a cell, and a load may give any value of the cell's type, so a bound goes in that type, as in `atomic int{1..9}`, not in an invariant. A generic type has one table per instance.
+
+- **Initial values computed when the program starts.** A state's initial value may be any expression, such as a call. A constant (a literal, a constructor such as `Empty` or `Full 3`, a record of constants) is laid out in the state's global, and nothing runs. For anything else the global starts as zero, and the module's init stores the value before anything reads the state, so the invariant is proved from the initial value's contract instead of assumed ([ADR 0033](adr/0033-module-initialisation-and-registries.md), [tests/codegen/state_init_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/state_init_run.pia)):
 
 ```ocaml
 let square (x : int{0..1000}) : u32
@@ -241,7 +275,7 @@ let take () : borrowed(program) mutable [u8] =
 - **What a call may keep.** A parameter that borrows from `program` may be kept in a state when the call returns, and lent again by a later one. So the caller does not use what it lent such a call to write (`borrowed(program) mutable [u8]`, or a record with a `mutable` field), and does not write what it lent to be read. Where the call was lent a part of a buffer, as `a.[0 .. k]`, the rest may still be used, and that a later use does not overlap the part is a goal. A parameter that is not kept is declared without `program`, as `borrowed mutable [u8]`, and its caller goes on as before ([tests/verify/kept.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/kept.pia), [tests/irgen/kept_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/kept_errors.pia)).
 - **Statics across modules.** An interface that lists a generic type lists its statics too, so a generic function of that module that another module instantiates reaches the instance it needs. Only the owning module's functions read or write a static; the importer names it nowhere. Each instance is one weak global named by the owning module, `__pia_static_Demo$Tally$box.n_u8_`, so every object that uses `box.n u8` shares one value ([tests/modules/statics_across.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/statics_across.pia), [tally_run_test.sh](https://github.com/pia-language/pia-lang/blob/main/tests/modules/tally_run_test.sh)).
 - **A call may change a static its caller holds.** Two modules that use `box.count u64` use one state, so a call into another module may change what the caller knows. `piac --emit=interface` works out which exported functions do, through what they call and drop, and records it after the function's type: `let touch : (n : u64) -> u64 @changes("Demo.Counter.holder.count")`. At a call of `touch`, each instance of that static the caller holds must meet its invariant, and afterwards only the invariant is known ([static_changes.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/static_changes.pia)). A call of a function reference, or through a box over a concept, runs code the caller cannot name, so it does the same to every static the caller holds, and an exported function that makes one is marked `@reenters` ([statics_reentered.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/statics_reentered.pia)). One that only reads such a static is marked `@reads("...")`, and one with no mark touches none. You do not write the marks. If piac finds, when it proves the module, that a function does more than its interface was given, it says which mark to add by hand.
-- **Default heaps are statics.** Each element type's default heap is the library's static `Pia.Mem.Heap.typed.default t`, which maps nothing until it is first taken from, and each type's box cache is the static `objects.cache t`. So `Pia.Mem.Box.make v ?` and a container's `empty<t>` ([the standard library](library.md#memory)) name no allocator, and still give back every block they take ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), sections 6 and 7). This is where a C or C++ program's static pools and per-class allocators go.
+- **Default heaps are statics.** Each element type's default heap is the library's static `Pia.Mem.Heap.typed.default t`, which takes nothing until it is first taken from, and each type's box cache is the static `objects.cache t`. Each thread has its own of both, so boxing a value waits for nobody, and a box that moves to another thread goes back to the thread that made it. All of them cut their blocks from one pool of pages, so memory that one type gives back is there for the next. So `Pia.Mem.Box.make v ?` and a container's `empty<t>` ([the standard library](library.md#memory)) name no allocator, and still give back every block they take ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), sections 6 and 7). This is where a C or C++ program's static pools and per-class allocators go.
 - **For now** a state is private, and passing one as an `inout` argument is not supported: move it out and store it back. Exported `fixed` state and instances shared between images are the next steps of ADR 0120. The REPL does not take `@init` yet, though it runs the inits of modules it [imports](repl.md#imports).
 
 ## Integers
@@ -557,7 +591,7 @@ let two (m : borrowed mutable [u8]) : u8 =
 
 A loan follows a value wherever it goes. A payload that `match` binds is lent from what its variant was, so `match find m x with Some w -> ...` keeps `m` lent while `w` is live, just as binding the option with `let` first does. A view of a buffer that a record holds from a region may be lent from the record itself, as `find (m : borrowed t r) : borrowed(m) mutable option [v]` is, so a call that may move the record's buffers ends it. An interface lists such a result, and a `@keeps` parameter, exactly as the definition does (`tests/verify/borrow_match_lease.pia`, `tests/irgen/borrow_match_errors.pia`, `tests/verify/borrow_interface.pia`). Matching a value the function only borrows binds its payload as a loan too, even a `@linear` one: an arm reads it and consumes nothing, since the caller still owns it, a view of it is lent from the matched value and may be returned, and moving it out is an error (`tests/verify/borrow_match_linear.pia`, `tests/irgen/borrow_match_linear_errors.pia`). A caller of a function that returns a view knows what its `ensures` says of each element, `result.[k]`, of the view it got (`tests/verify/call_slice_result.pia`). A read-only parameter's slices are its caller's, so they follow the same rule. Stored in an `inout` record, `m.k <- w`, they need the record to say so, `(m : borrowed(w) inout mutable holder)`, also when the store goes through a slice of the record's buffer (`tests/irgen/store_through_view_errors.pia`), and a record of a region may not keep them, directly or through a value of the region's type passed on, unless the parameter says its slices are in that region, `(w : borrowed(r) [u8])`. A result with no `borrowed` of its own, such as `let tail (w : [u8]) : [u8] = w.[1 ..]`, holds whatever the call's arguments with slices borrow, however they are passed, and the arrays given for its fixed array parameters, so `h.k <- tail buf.[0 .. 4]` keeps `buf` lent to `h` like any other loan. A result that names a lender holds only that loan, so a function whose type says `borrowed(a)` may not return a view of anything else a parameter lent; leave `borrowed(a)` out when it may return either. An array with no name, such as one a call returns, lives in the frame of the function that made it, so a slice of it may be used there and not returned or stored in a parameter (`tests/irgen/unnamed_array_errors.pia`, `tests/irgen/result_lender_errors.pia`, `tests/irgen/param_store_lent_errors.pia`, `tests/irgen/param_return_lent_errors.pia`, `tests/irgen/param_region_lent_errors.pia`). Two loans that a call's result takes from one value, `lend p` twice, may view the same elements, so they may not overlap in time when either can be written: while `let a : mutable = lend p` is still used, `p` lends no other result, and while any loan of `p` is still used, it lends no result that may be written. Take them one after the other, or split the buffer into views that do not overlap first (`tests/irgen/loan_overlap_errors.pia`).
 
-A function that takes a value `moved` may keep it, and with it whatever the value borrows, where the result's type does not show it: a coroutine keeps its body on a stack of its own. `: borrowed(v)` of a `moved` v says so. `v` ends in the call, and its result borrows what `v` borrowed, so it may not outlive that. No later call shows what the hidden value reads, so while the result is used nothing may write what it borrows, not even one element. A value that borrows nothing leaves the result free. What is moved there may not be a lambda that captures an `inout` variable, since its writes would be out of sight too (`tests/verify/borrowed_moved.pia`, `tests/irgen/borrowed_moved_errors.pia`):
+A function that takes a value `moved` may keep it, and with it whatever the value borrows, where the result's type does not show it: a coroutine keeps its body on a stack of its own. `: borrowed(v)` of a `moved` v says so. `v` ends in the call, and its result borrows what `v` borrowed, so it may not outlive that. No later call shows what the hidden value reads, so while the result is used nothing may write what it borrows, not even one element. A value that borrows nothing leaves the result free. A function that is passed such a value need not say that it holds a loan: whatever it returns or writes that may hold the value is taken to borrow the same (`tests/irgen/hidden_loan_errors.pia`). What is moved there may not be a lambda that captures an `inout` variable, since its writes would be out of sight too (`tests/verify/borrowed_moved.pia`, `tests/irgen/borrowed_moved_errors.pia`):
 
 ```ocaml
 let guess = type { n : u8 }
@@ -1462,7 +1496,7 @@ let eighth (x : u32) : u32
 
 `quarter`'s bound is proved like any other contract, for every size its frames could have. `eighth`'s is a number, so the compiler checks it instead: when it writes the object it adds up the frames it laid out, inlined and spilled as they are, and refuses to write one that needs more, naming the chain of calls.
 
-A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function runs on the thread's own stack when a function with a stack bound calls it: the call crosses over and back, and counts 256 bytes. `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`, says how much it uses, and the call then runs in place. A function of another module whose interface states no bound crosses over the same way, unless it takes a function, a box or a coroutine: it could then suspend the stack it is called from, and the bound is an error.
+A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function runs on the thread's own stack when a function with a stack bound calls it: the call crosses over and back, and counts 256 bytes. `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`, says how much it uses, and the call then runs in place. A function of another module whose interface states no bound crosses over the same way, unless it takes a function, a box, a coroutine or the `hand` of a task to write: it could then suspend the stack it is called from, and the bound is an error.
 
 `@frame(n)` promises that a function's own frame is at most n bytes. The compiler refuses the object if it is larger, and the proof may use the number, so a bound over frames becomes one in bytes. In an interface's entry it holds for the module's importers too, and the definition must promise as much ([tests/std/frame_import.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/frame_import.pia)). That is how a caller of a recursive function gets a number, and how code finds, before it makes a stack, how large it has to be:
 
@@ -1650,6 +1684,25 @@ let five (x : u8) : u8
 = let add5 = adder 5 in add5 x
 
 let small (x : u8) : bool = let is_small = below 9 in is_small x
+```
+
+A lambda whose body moves on what it owns, such as one that consumes a `@linear` value, runs once. Calling it gives it up, as passing it `moved` does, so a second call is an error, and so is a path that never calls it or passes it on when what it owns must be consumed. A function that takes one and does not run it hands it back:
+
+```ocaml
+let ticket = type { n : u8 } @linear
+let tear (t : moved ticket) : u8 = let { n } = t in n
+
+let meta Run (f : type) : concept = sig
+  let apply : (g : moved f) -> (x : u8) -> u8
+end
+
+let maybe (f : type where Run f) (g : moved f) (now : bool) : result u8 f
+= if now then Ok (apply g 1) else Err g
+
+let either (t : moved ticket) (now : bool) : u8
+= match maybe (let [moved t] (x : u8) : u8 => tear t +| x) now with
+  | Ok n -> n
+  | Err back -> back 2
 ```
 
 A top-level function is a value too, and a `let` of a function type holds a **reference** to it ([ADR 0071](adr/0071-function-references.md)). There is no address operator: the name is the value, and a reference can be copied but never makes a copy of the function. Only an instance of a generic function is a function, so its types are named, `sort<u32>`. A lambda that captures nothing is one as well. When the arrow has a contract, the function is proved against it once, where the reference is made, and every call through the reference sees only the arrow's contract, so `grow` below knows `result > x` but not that `h y` is `y + 1`:
@@ -1925,7 +1978,11 @@ let clear_basins (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usiz
   done
 ```
 
-A `spread` may run inside another, as when a body calls a function that spreads. An iteration already running on a worker thread then runs the inner loop's iterations on that thread, one after another, since the outer loop keeps the cores busy.
+A `spread` may run inside another, as when a body calls a function that spreads. The thread that comes to the inner loop starts on its iterations, and any thread that has run out of work helps.
+
+What runs the iterations are the workers of [`Pia.Task.Crew`](library.md#green-threads-on-several-os-threads). In a task of a crew they are that crew's own, and while the task waits for the last iterations its worker runs other tasks. Elsewhere the program has a crew for this, a thread for each processor beside the one that spreads, which starts with the first spread.
+
+Since another task may run on the same thread before a spread ends, a function may not start one while it holds the lock of a `@locked` state, nor if it uses a `@per_thread` state itself. A function that starts one through any of its calls is marked `@spreads` in its module's interface, by piac, so importers are held to the same.
 
 A body that reads a cell another iteration writes is a race, and a failed goal:
 

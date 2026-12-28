@@ -1,0 +1,485 @@
+(* Pia.Check.Rounds: the fixed point that the graph solver's kernels share
+   facts through (ADR 0122, amendment 2). A fact is a number, and a rule says
+   that a fact follows once the facts it needs are known: a kernel that finds
+   out something adds a rule for it. Rules are tried in rounds until one adds
+   nothing. What is proved is that this ends, that it adds only what is so in
+   every world that keeps the rules, that it ends with the same facts whatever
+   the order, and that the facts marked for an answer are enough for it. *)
+module Pia.Check.Rounds : Rounds
+
+interface Rounds = sig
+  (** A rule: its fact follows from those that needs has at lo .. hi. *)
+  let rule = type { lo : u32; hi : u32; fact : u32 }
+  (** The facts that rule j needs are all in s. *)
+  let spec met : (s : [bool]) -> (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> bool
+    requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs
+  (** The rules name facts and spans that are there. *)
+  let spec fit : (n : usize) -> (rules : [rule]) -> (needs : [u32]) -> bool
+  (** s keeps the first m rules: what one gives is in s when what it needs is. *)
+  let spec closed : (s : [bool]) -> (rules : [rule]) -> (needs : [u32]) -> (m : usize) -> bool
+    requires fit (len s) rules needs && m <= len rules
+  (** Every fact in a is in b. *)
+  let spec inside : (a : [bool]) -> (b : [bool]) -> bool
+    requires len a = len b
+  (** How many of the first n facts are known. *)
+  let spec count : (s : [bool]) -> (n : usize) -> usize
+    requires n <= len s
+    ensures result <= n
+  (** The facts that rule j needs are in s, and were learnt before step p. *)
+  let spec backed : (s : [bool]) -> (pos : [u32]) -> (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> (p : u32) -> bool
+    requires len pos = len s && j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs
+  (** The first t of log are the steps taken: step p is a rule whose needs were
+      known before it and whose fact has the place p + 1 in pos. A fact that was
+      given has the place 0. *)
+  let spec traced : (s : [bool]) -> (pos : [u32]) -> (log : [u32]) -> (t : u32) -> (rules : [rule]) -> (needs : [u32]) -> bool
+    requires fit (len s) rules needs && len pos = len s
+  (** What was known keeps its place. *)
+  let spec placed : (was : [bool]) -> (before : [u32]) -> (pos : [u32]) -> bool
+    requires len was = len pos && len before = len pos
+  (** The facts that rule j needs are all marked. *)
+  let spec covered : (need : [bool]) -> (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> bool
+    requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs
+  (** Each step whose fact is needed has what it was given by needed too. *)
+  let spec explained : (s : [bool]) -> (pos : [u32]) -> (log : [u32]) -> (t : u32) -> (need : [bool]) -> (rules : [rule]) -> (needs : [u32]) -> bool
+    requires fit (len s) rules needs && len pos = len s && len need = len s && traced s pos log t rules needs
+  (** A table of rules that has another's, and maybe more after them. *)
+  let spec grown : (rules : [rule]) -> (needs : [u32]) -> (more : [rule]) -> (wants : [u32]) -> bool
+  (** Before any step. *)
+  let lemma traced_none : (s : [bool]) -> (pos : [u32]) -> (log : [u32]) -> (rules : [rule]) -> (needs : [u32]) -> unit
+    requires fit (len s) rules needs && len pos = len s && len log = len s && len s < 0xFFFF'FFFF
+    requires forall (i in 0 .. len s). pos.[i] = 0
+    ensures traced s pos log 0 rules needs
+  (** Rounds until one adds nothing. The facts it ends with keep every rule, and
+      are in every world w that has the first facts and keeps the rules, so there
+      is one such set, whatever order the rules are in. log has the steps taken,
+      t0 of them before this. *)
+  let settle : (s : borrowed inout mutable [bool]) -> (pos : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) -> (t0 : u32) -> (rules : [rule]) -> (needs : [u32]) -> (spec w : [bool]) -> u32
+    requires fit (len s) rules needs && len pos = len s && len w = len s && len log = len s && len s < 0xFFFF'FFFF
+    requires traced s pos log t0 rules needs && t0 <= count s (len s)
+    requires inside s w && closed w rules needs (len rules)
+    ensures len s = old (len s) && len pos = old (len pos) && len log = old (len log)
+    ensures inside (old s) s && inside s w && placed (old s) (old pos) pos
+    ensures traced s pos log result rules needs && t0 <= result && result <= count s (len s)
+    ensures closed s rules needs (len rules)
+  (** Marks what the answer goal used. *)
+  let explain : (s : [bool]) -> (pos : [u32]) -> (log : [u32]) -> (t : u32) -> (need : borrowed inout mutable [bool]) -> (rules : [rule]) -> (needs : [u32]) -> (goal : u32) -> unit
+    requires fit (len s) rules needs && len pos = len s && len need = len s && goal < len s && s.[goal]
+    requires traced s pos log t rules needs
+    requires forall (i in 0 .. len need). need.[i] = false
+    ensures len need = old (len need) && need.[goal] && inside need s
+    ensures explained s pos log t need rules needs
+  (** What an answer used is enough for it: the answer is so in every world that
+      keeps the rules and has the given facts among those marked. *)
+  let lemma enough : (s : [bool]) -> (pos : [u32]) -> (log : [u32]) -> (t : u32) -> (need : [bool]) -> (w : [bool]) -> (rules : [rule]) -> (needs : [u32]) -> (goal : u32) -> unit
+    requires fit (len s) rules needs && len pos = len s && len need = len s && len w = len s && goal < len s
+    requires traced s pos log t rules needs && inside need s && need.[goal]
+    requires explained s pos log t need rules needs
+    requires closed w rules needs (len rules)
+    requires forall (x in 0 .. len s). need.[x] && pos.[x] = 0 ==> w.[x]
+    ensures w.[goal]
+  (** The steps taken hold with more rules after the first ones, so a kernel may
+      add rules between rounds, and nothing is done again. *)
+  let lemma traced_grown : (s : [bool]) -> (pos : [u32]) -> (log : [u32]) -> (t : u32) -> (rules : [rule]) -> (needs : [u32]) -> (more : [rule]) -> (wants : [u32]) -> unit
+    requires fit (len s) rules needs && fit (len s) more wants && len pos = len s
+    requires grown rules needs more wants && traced s pos log t rules needs
+    ensures traced s pos log t more wants
+end
+
+(* The facts that rule j needs are all in s. *)
+let spec met (s : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) : bool @opaque
+= forall (k in rules.[j].lo .. rules.[j].hi). needs.[k] < len s && s.[needs.[k]]
+
+(* The rules name facts and spans that are there. *)
+let spec fit (n : usize) (rules : [rule]) (needs : [u32]) : bool
+= n < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && len needs < 0xFFFF'FFFF
+  && (forall (j in 0 .. len rules). rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs)
+  && (forall (k in 0 .. len needs). needs.[k] < n)
+  && (forall (j in 0 .. len rules). rules.[j].fact < n)
+
+(* s keeps every rule: what a rule gives is in s when what it needs is. *)
+let spec closed (s : [bool]) (rules : [rule]) (needs : [u32]) (m : usize) : bool
+= forall (j in 0 .. m). met s rules needs j ==> s.[rules.[j].fact]
+
+(* Every fact in a is in b. *)
+let spec inside (a : [bool]) (b : [bool]) : bool
+= forall (i in 0 .. len a). a.[i] ==> b.[i]
+
+let spec count (s : [bool]) (n : usize) : usize
+  decreases n
+= if n = 0 then 0 else count s (n - 1) + (if s.[n - 1] then 1 else 0)
+
+(* One more fact, one more in the count. *)
+let lemma count_more (a : [bool]) (b : [bool]) (p : u32) (n : usize) : unit
+  requires len a = len b && n <= len a && p < len a && a.[p] = false && b.[p]
+  requires forall (i in 0 .. len a). i = p || a.[i] = b.[i]
+  ensures count b n = count a n + (if p < n then 1 else 0)
+  decreases n
+= if n = 0 then () else count_more a b p (n - 1)
+
+(* A rule met by fewer facts is met by more. *)
+let lemma met_more (a : [bool]) (b : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) : unit
+  requires len a = len b && fit (len a) rules needs && j < len rules && inside a b && met a rules needs j
+  ensures met b rules needs j
+  with met
+= ()
+
+let ready (s : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) : bool
+  requires fit (len s) rules needs && j < len rules
+  ensures result = met s rules needs j
+  with met
+= let k : mutable u32 = rules.[j].lo in
+  while k < rules.[j].hi && s.[needs.[k]]
+    invariant rules.[j].lo <= k && k <= rules.[j].hi
+    invariant forall (i in rules.[j].lo .. k). s.[needs.[i]]
+    decreases rules.[j].hi - k
+  do k <- k + 1 done;
+  k = rules.[j].hi
+
+(* Adds one fact. *)
+let learn (s : borrowed inout mutable [bool]) (p : u32) : unit
+  requires p < len s && s.[p] = false
+  ensures len s = old (len s) && s.[p] && count s (len s) = old (count s (len s)) + 1
+  ensures forall (i in 0 .. len s). i = p || s.[i] = old (s.[i])
+= s.[p] <- true;
+  count_more (old s) s p (len s)
+
+(* A rule that any world w keeps gives only what is so in w. *)
+let lemma sound_step (s : [bool]) (w : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) : unit
+  requires len s = len w && fit (len s) rules needs && j < len rules
+  requires inside s w && closed w rules needs (len rules) && met s rules needs j
+  ensures w.[rules.[j].fact]
+= met_more s w rules needs j
+
+(* Rule j's facts were known, and learnt before step p. *)
+let spec backed (s : [bool]) (pos : [u32]) (rules : [rule]) (needs : [u32]) (j : u32) (p : u32) : bool @opaque
+= forall (k in rules.[j].lo .. rules.[j].hi). needs.[k] < len s && s.[needs.[k]] && pos.[needs.[k]] <= p
+
+(* Step p of the log is a rule, whose fact has the place p + 1. *)
+let spec traced (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) : bool @opaque
+= len log = len s && t <= len log && len log < 0xFFFF'FFFF
+  && (forall (p in 0 .. t). log.[p] < len rules && s.[rules.[log.[p]].fact] && pos.[rules.[log.[p]].fact] = p + 1)
+  && (forall (p in 0 .. t). backed s pos rules needs log.[p] p)
+  && (forall (i in 0 .. len s). s.[i] ==> pos.[i] <= t && (pos.[i] = 0 || rules.[log.[pos.[i] - 1]].fact = i))
+
+let lemma count_room (s : [bool]) (p : u32) (n : usize) : unit
+  requires n <= len s && p < n && s.[p] = false
+  ensures count s n < n
+  decreases n
+= if p = n - 1 then () else count_room s p (n - 1)
+
+(* Learning a fact leaves what the steps before it were given by. *)
+let lemma backed_kept (a : [bool]) (b : [bool]) (was : [u32]) (now : [u32]) (rules : [rule]) (needs : [u32]) (j : u32) (p : u32) : unit
+  requires len a = len b && len was = len a && len now = len a && fit (len a) rules needs && j < len rules
+  requires inside a b && backed a was rules needs j p
+  requires forall (i in 0 .. len a). a.[i] ==> now.[i] = was.[i]
+  ensures backed b now rules needs j p
+  with backed
+= ()
+
+let lemma backed_all (a : [bool]) (b : [bool]) (was : [u32]) (now : [u32]) (old_log : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) : unit
+  requires len a = len b && len was = len a && len now = len a && fit (len a) rules needs
+  requires t <= len log && len old_log = len log && inside a b
+  requires forall (i in 0 .. len a). a.[i] ==> now.[i] = was.[i]
+  requires forall (q in 0 .. t). log.[q] = old_log.[q] && log.[q] < len rules
+  requires forall (q in 0 .. t). backed a was rules needs old_log.[q] q
+  ensures forall (q in 0 .. t). backed b now rules needs log.[q] q
+  decreases t
+= if t = 0 then () else (
+    backed_all a b was now old_log log (t - 1) rules needs;
+    backed_kept a b was now rules needs log.[t - 1] (t - 1)
+  )
+
+(* A rule that is met has its facts behind it. *)
+let lemma backed_now (s : [bool]) (pos : [u32]) (rules : [rule]) (needs : [u32]) (j : u32) (t : u32) : unit
+  requires len pos = len s && fit (len s) rules needs && j < len rules && met s rules needs j
+  requires forall (i in 0 .. len s). s.[i] ==> pos.[i] <= t
+  ensures backed s pos rules needs j t
+  with backed, met
+= ()
+
+(* The three parts of the next lemma: the steps, *)
+let lemma steps_next (a : [bool]) (b : [bool]) (was : [u32]) (now : [u32]) (old_log : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) (j : u32) (f : u32) : unit
+  requires len a = len b && len was = len a && len now = len a && len old_log = len a && len log = len a && t < len a && len a < 0xFFFF'FFFF
+  requires fit (len a) rules needs && j < len rules && f = rules.[j].fact && f < len a
+  requires traced a was old_log t rules needs && met a rules needs j
+  requires a.[f] = false && b.[f] && now.[f] = t + 1 && log.[t] = j
+  requires forall (i in 0 .. len a). i = f || (b.[i] = a.[i] && now.[i] = was.[i])
+  requires forall (q in 0 .. len a). q = t || log.[q] = old_log.[q]
+  ensures forall (p in 0 .. t + 1). log.[p] < len rules && b.[rules.[log.[p]].fact] && now.[rules.[log.[p]].fact] = p + 1
+  with traced
+= ()
+
+(* what each was given by, *)
+let lemma given_next (a : [bool]) (b : [bool]) (was : [u32]) (now : [u32]) (old_log : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) (j : u32) (f : u32) : unit
+  requires len a = len b && len was = len a && len now = len a && len old_log = len a && len log = len a && t < len a && len a < 0xFFFF'FFFF
+  requires fit (len a) rules needs && j < len rules && f = rules.[j].fact && f < len a
+  requires traced a was old_log t rules needs && met a rules needs j
+  requires a.[f] = false && b.[f] && now.[f] = t + 1 && log.[t] = j
+  requires forall (i in 0 .. len a). i = f || (b.[i] = a.[i] && now.[i] = was.[i])
+  requires forall (q in 0 .. len a). q = t || log.[q] = old_log.[q]
+  requires forall (p in 0 .. t + 1). log.[p] < len rules
+  ensures forall (p in 0 .. t + 1). backed b now rules needs log.[p] p
+  with traced
+= backed_now a was rules needs j t;
+  backed_kept a b was now rules needs j t;
+  backed_all a b was now old_log log t rules needs
+
+(* and the place of each fact. *)
+let lemma places_next (a : [bool]) (b : [bool]) (was : [u32]) (now : [u32]) (old_log : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) (j : u32) (f : u32) : unit
+  requires len a = len b && len was = len a && len now = len a && len old_log = len a && len log = len a && t < len a && len a < 0xFFFF'FFFF
+  requires fit (len a) rules needs && j < len rules && f = rules.[j].fact && f < len a
+  requires traced a was old_log t rules needs && met a rules needs j
+  requires a.[f] = false && b.[f] && now.[f] = t + 1 && log.[t] = j
+  requires forall (i in 0 .. len a). i = f || (b.[i] = a.[i] && now.[i] = was.[i])
+  requires forall (q in 0 .. len a). q = t || log.[q] = old_log.[q]
+  ensures forall (i in 0 .. len b). b.[i] ==> now.[i] <= t + 1 && (now.[i] = 0 || rules.[log.[now.[i] - 1]].fact = i)
+  with traced
+= assert (forall (i in 0 .. len a). a.[i] && was.[i] > 0 ==> log.[was.[i] - 1] = old_log.[was.[i] - 1]);
+  ()
+
+(* A trace is its three parts. *)
+let lemma traced_by (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) : unit
+  requires fit (len s) rules needs && len pos = len s && len log = len s && t <= len log && len log < 0xFFFF'FFFF
+  requires forall (p in 0 .. t). log.[p] < len rules && s.[rules.[log.[p]].fact] && pos.[rules.[log.[p]].fact] = p + 1
+  requires forall (p in 0 .. t). backed s pos rules needs log.[p] p
+  requires forall (i in 0 .. len s). s.[i] ==> pos.[i] <= t && (pos.[i] = 0 || rules.[log.[pos.[i] - 1]].fact = i)
+  ensures traced s pos log t rules needs
+  with traced
+= ()
+
+(* The steps so far, and one more: rule j gives a fact that was not known. *)
+let lemma traced_next (a : [bool]) (b : [bool]) (was : [u32]) (now : [u32]) (old_log : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) (j : u32) (f : u32) : unit
+  requires len a = len b && len was = len a && len now = len a && len old_log = len a && len log = len a && t < len a && len a < 0xFFFF'FFFF
+  requires fit (len a) rules needs && j < len rules && f = rules.[j].fact && f < len a
+  requires traced a was old_log t rules needs && met a rules needs j
+  requires a.[f] = false && b.[f] && now.[f] = t + 1 && log.[t] = j
+  requires forall (i in 0 .. len a). i = f || (b.[i] = a.[i] && now.[i] = was.[i])
+  requires forall (q in 0 .. len a). q = t || log.[q] = old_log.[q]
+  ensures traced b now log (t + 1) rules needs
+= steps_next a b was now old_log log t rules needs j f;
+  given_next a b was now old_log log t rules needs j f;
+  places_next a b was now old_log log t rules needs j f;
+  traced_by b now log (t + 1) rules needs
+
+(* Step t: rule j gives its fact. *)
+let take (s : borrowed inout mutable [bool]) (pos : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (t : u32) (rules : [rule]) (needs : [u32]) (j : u32) : unit
+  requires fit (len s) rules needs && len pos = len s && t < len s && len log = len s && len s < 0xFFFF'FFFF && traced s pos log t rules needs
+  requires j < len rules && s.[rules.[j].fact] = false && met s rules needs j
+  ensures len s = old (len s) && len pos = old (len pos) && len log = old (len log)
+  ensures s.[rules.[j].fact] && count s (len s) = old (count s (len s)) + 1
+  ensures forall (i in 0 .. len s). i = rules.[j].fact || s.[i] = old (s.[i])
+  ensures forall (i in 0 .. len s). i = rules.[j].fact || pos.[i] = old (pos.[i])
+  ensures traced s pos log (t + 1) rules needs
+= let p = rules.[j].fact in
+  learn s p;
+  pos.[p] <- t + 1;
+  log.[t] <- j;
+  traced_next (old s) s (old pos) pos (old log) log t rules needs j p
+
+let lemma traced_none (s : [bool]) (pos : [u32]) (log : [u32]) (rules : [rule]) (needs : [u32]) : unit
+  with traced
+= ()
+
+(* What was known keeps its place. *)
+let spec placed (was : [bool]) (before : [u32]) (pos : [u32]) : bool
+= forall (i in 0 .. len was). was.[i] ==> pos.[i] = before.[i]
+
+(** Tries each rule once, in order, and gives the number of steps so far. w is
+    any world that keeps the rules: what was so there still is. *)
+let round (s : borrowed inout mutable [bool]) (pos : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (t0 : u32) (rules : [rule]) (needs : [u32]) (spec w : [bool]) : u32
+  requires fit (len s) rules needs && len pos = len s && len w = len s
+  requires traced s pos log t0 rules needs && t0 <= count s (len s) && len log = len s && len s < 0xFFFF'FFFF
+  requires inside s w && closed w rules needs (len rules)
+  ensures len s = old (len s) && len pos = old (len pos) && len log = old (len log)
+  ensures inside (old s) s && inside s w && result >= t0
+  ensures forall (i in 0 .. len s). old (s.[i]) ==> pos.[i] = old (pos.[i])
+  ensures traced s pos log result rules needs
+  ensures count s (len s) = old (count s (len s)) + (result - t0)
+  ensures result = t0 ==> closed s rules needs (len rules)
+= let t : mutable u32 = t0 in
+  for j in 0 .. len rules
+    invariant len s = old (len s) && len pos = old (len pos) && len log = old (len log)
+    invariant inside (old s) s && inside s w && t >= t0
+    invariant forall (i in 0 .. len s). old (s.[i]) ==> pos.[i] = old (pos.[i])
+    invariant traced s pos log t rules needs
+    invariant count s (len s) = old (count s (len s)) + (t - t0)
+    invariant t = t0 ==> closed s rules needs j
+  do
+    if s.[rules.[j].fact] = false && ready s rules needs j then (
+      sound_step s w rules needs j;
+      count_room s rules.[j].fact (len s);
+      take s pos log t rules needs j;
+      t <- t + 1
+    ) else ()
+  done;
+  t
+
+(** Rounds until one adds nothing. The facts it ends with keep every rule, and
+    are in every world that has the first facts and keeps the rules, so there is
+    one such set, whatever order the rules are in. log has the steps taken, t0 of
+    them before this. *)
+let settle (s : borrowed inout mutable [bool]) (pos : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (t0 : u32) (rules : [rule]) (needs : [u32]) (spec w : [bool]) : u32
+= let t : mutable u32 = t0 in
+  let more : mutable bool = true in
+  while more
+    invariant len s = old (len s) && len pos = old (len pos) && len log = old (len log)
+    invariant inside (old s) s && inside s w && placed (old s) (old pos) pos
+    invariant traced s pos log t rules needs && t0 <= t && t <= count s (len s)
+    invariant more = false ==> closed s rules needs (len rules)
+    decreases len s - count s (len s) + (if more then 1 else 0)
+  do
+    let n = round s pos log t rules needs w in
+    more <- n > t;
+    t <- n
+  done;
+  t
+
+(* The facts of each needed step above p are needed too. *)
+let spec covered (need : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) : bool @opaque
+= forall (k in rules.[j].lo .. rules.[j].hi). needs.[k] < len need && need.[needs.[k]]
+
+let mark (s : [bool]) (pos : [u32]) (need : borrowed inout mutable [bool]) (rules : [rule]) (needs : [u32]) (j : u32) (p : u32) : unit
+  requires fit (len s) rules needs && len pos = len s && len need = len s && j < len rules && backed s pos rules needs j p
+  ensures len need = old (len need) && inside (old need) need && covered need rules needs j
+  ensures forall (i in 0 .. len need). need.[i] ==> old (need.[i]) || (s.[i] && pos.[i] <= p)
+  with backed, covered
+= for k in rules.[j].lo .. rules.[j].hi
+    invariant inside (old need) need
+    invariant forall (x in rules.[j].lo .. k). need.[needs.[x]]
+    invariant forall (i in 0 .. len need). need.[i] ==> old (need.[i]) || (s.[i] && pos.[i] <= p)
+  do need.[needs.[k]] <- true done
+
+let lemma covered_more (a : [bool]) (b : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) : unit
+  requires len a = len b && fit (len a) rules needs && j < len rules && inside a b && covered a rules needs j
+  ensures covered b rules needs j
+  with covered
+= ()
+
+let lemma covered_all (a : [bool]) (b : [bool]) (log : [u32]) (lo : u32) (t : u32) (rules : [rule]) (needs : [u32]) : unit
+  requires len a = len b && fit (len a) rules needs && inside a b && t <= len log && lo <= t
+  requires forall (q in lo .. t). log.[q] < len rules
+  ensures forall (q in lo .. t). covered a rules needs log.[q] ==> covered b rules needs log.[q]
+  decreases t - lo
+= if lo = t then () else (
+    covered_all a b log (lo + 1) t rules needs;
+    if covered a rules needs log.[lo] then covered_more a b rules needs log.[lo] else ()
+  )
+
+(* Looks at step p, once those after it are done. *)
+let step (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (need : borrowed inout mutable [bool]) (rules : [rule]) (needs : [u32]) (p : u32) : unit
+  requires fit (len s) rules needs && len pos = len s && len need = len s && p < t
+  requires traced s pos log t rules needs && inside need s
+  requires forall (q in p + 1 .. t). need.[rules.[log.[q]].fact] ==> covered need rules needs log.[q]
+  ensures len need = old (len need) && inside (old need) need && inside need s
+  ensures forall (q in p .. t). need.[rules.[log.[q]].fact] ==> covered need rules needs log.[q]
+  with traced
+= if need.[rules.[log.[p]].fact] then (
+    mark s pos need rules needs log.[p] p;
+    covered_all (old need) need log (p + 1) t rules needs
+  ) else ()
+
+(* Each step whose fact is needed has what it was given by needed too. *)
+let spec explained (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (need : [bool]) (rules : [rule]) (needs : [u32]) : bool @opaque
+  with traced
+= forall (q in 0 .. t). need.[rules.[log.[q]].fact] ==> covered need rules needs log.[q]
+
+(** Marks what the answer goal used. *)
+let explain (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (need : borrowed inout mutable [bool]) (rules : [rule]) (needs : [u32]) (goal : u32) : unit
+  with traced, explained
+= need.[goal] <- true;
+  let p : mutable u32 = t in
+  while p > 0
+    invariant p <= t && need.[goal] && inside need s
+    invariant forall (q in p .. t). need.[rules.[log.[q]].fact] ==> covered need rules needs log.[q]
+    decreases p
+  do
+    p <- p - 1;
+    step s pos log t need rules needs p
+  done
+
+(* A needed step's fact is in w when what it needs is. *)
+let lemma one_met (s : [bool]) (pos : [u32]) (need : [bool]) (w : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) (p : u32) : unit
+  requires fit (len s) rules needs && len pos = len s && len need = len s && len w = len s && j < len rules
+  requires backed s pos rules needs j p && covered need rules needs j
+  requires forall (x in 0 .. len s). need.[x] && pos.[x] <= p ==> w.[x]
+  ensures met w rules needs j
+  with backed, covered, met
+= ()
+
+(* What step p says: its fact is in w, if it is needed and those before are. *)
+let lemma at_step (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (need : [bool]) (w : [bool]) (rules : [rule]) (needs : [u32]) (p : u32) : unit
+  requires fit (len s) rules needs && len pos = len s && len need = len s && len w = len s && p < t
+  requires traced s pos log t rules needs && inside need s && explained s pos log t need rules needs
+  requires closed w rules needs (len rules)
+  requires forall (x in 0 .. len s). need.[x] && pos.[x] <= p ==> w.[x]
+  ensures forall (x in 0 .. len s). need.[x] && pos.[x] = p + 1 ==> w.[x]
+  with traced, explained
+= if need.[rules.[log.[p]].fact] then one_met s pos need w rules needs log.[p] p else ()
+
+(* What is needed and learnt by step p is in w. *)
+let lemma so_far (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (need : [bool]) (w : [bool]) (rules : [rule]) (needs : [u32]) (p : u32) : unit
+  requires fit (len s) rules needs && len pos = len s && len need = len s && len w = len s && p <= t
+  requires traced s pos log t rules needs && inside need s && explained s pos log t need rules needs
+  requires closed w rules needs (len rules)
+  requires forall (x in 0 .. len s). need.[x] && pos.[x] = 0 ==> w.[x]
+  ensures forall (x in 0 .. len s). need.[x] && pos.[x] <= p ==> w.[x]
+  decreases p
+= if p = 0 then () else (
+    so_far s pos log t need w rules needs (p - 1);
+    at_step s pos log t need w rules needs (p - 1)
+  )
+
+(* No fact is learnt after the last step. *)
+let lemma by_then (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) (i : u32) : unit
+  requires fit (len s) rules needs && len pos = len s && traced s pos log t rules needs && i < len s && s.[i]
+  ensures pos.[i] <= t
+  with traced
+= ()
+
+(** What an answer used is enough for it: the answer is so in every world that
+    keeps the rules and has the given facts among those marked. *)
+let lemma enough (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (need : [bool]) (w : [bool]) (rules : [rule]) (needs : [u32]) (goal : u32) : unit
+= by_then s pos log t rules needs goal;
+  so_far s pos log t need w rules needs t
+
+(* A table of rules that has another's, and maybe more after them. *)
+let spec grown (rules : [rule]) (needs : [u32]) (more : [rule]) (wants : [u32]) : bool
+= len rules <= len more && len needs <= len wants
+  && (forall (j in 0 .. len rules). more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact)
+  && (forall (k in 0 .. len needs). wants.[k] = needs.[k])
+
+let lemma backed_grown (s : [bool]) (pos : [u32]) (rules : [rule]) (needs : [u32]) (more : [rule]) (wants : [u32]) (j : u32) (p : u32) : unit
+  requires len pos = len s && fit (len s) rules needs && fit (len s) more wants && j < len rules
+  requires grown rules needs more wants && backed s pos rules needs j p
+  ensures backed s pos more wants j p
+  with backed
+= ()
+
+let lemma all_grown (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) (more : [rule]) (wants : [u32]) : unit
+  requires len pos = len s && fit (len s) rules needs && fit (len s) more wants && t <= len log
+  requires grown rules needs more wants
+  requires forall (p in 0 .. t). log.[p] < len rules
+  requires forall (p in 0 .. t). backed s pos rules needs log.[p] p
+  ensures forall (p in 0 .. t). backed s pos more wants log.[p] p
+  decreases t
+= if t = 0 then () else (
+    all_grown s pos log (t - 1) rules needs more wants;
+    backed_grown s pos rules needs more wants log.[t - 1] (t - 1)
+  )
+
+(* What a trace says apart from what each step was given by. *)
+let lemma trace_steps (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) : unit
+  requires fit (len s) rules needs && len pos = len s && traced s pos log t rules needs
+  ensures len log = len s && t <= len log
+  ensures forall (p in 0 .. t). log.[p] < len rules && s.[rules.[log.[p]].fact] && pos.[rules.[log.[p]].fact] = p + 1
+  ensures forall (p in 0 .. t). backed s pos rules needs log.[p] p
+  ensures forall (i in 0 .. len s). s.[i] ==> pos.[i] <= t && (pos.[i] = 0 || rules.[log.[pos.[i] - 1]].fact = i)
+  with traced
+= ()
+
+(** The steps taken hold with more rules after the first ones, so a kernel may
+    add rules between rounds, and nothing is done again. *)
+let lemma traced_grown (s : [bool]) (pos : [u32]) (log : [u32]) (t : u32) (rules : [rule]) (needs : [u32]) (more : [rule]) (wants : [u32]) : unit
+= trace_steps s pos log t rules needs;
+  all_grown s pos log t rules needs more wants;
+  traced_by s pos log t more wants

@@ -1,0 +1,22 @@
+(* A `spread`: each iteration runs beside the others, so in any order, and what
+   follows it comes after them all (#81). *)
+@trusted
+
+let raise_to (top : borrowed [atomic u32]) (x : u32) : unit
+  requires len top = 1
+= let _ = atomic_max relaxed top.[0] x in ()
+
+let highest (top : borrowed [atomic u32]) (n : u32) : unit
+  requires len top = 1
+= spread i in 0 .. n do
+    raise_to top (i +| 1)
+  done
+
+let program (top : borrowed [atomic u32]) : bool
+  requires len top = 1
+= highest top 3;
+  atomic_load relaxed top.[0] = 3
+
+let finds_highest () : bool @anyorder
+= let words : mutable [u32; 1] = zeros in
+  program (cast words.[..])

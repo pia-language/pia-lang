@@ -769,6 +769,7 @@ bool emitWithDebugInfo(llvm::Module &m, llvm::TargetMachine &tm,
 static constexpr llvm::StringLiteral kThreadStack = "__pia_thread_stack";
 static constexpr llvm::StringLiteral kEnter = "__pia_enter_stack";
 static constexpr llvm::StringLiteral kLeave = "__pia_leave_stack";
+static constexpr llvm::StringLiteral kRunPart = "__pia_run_part";
 static constexpr llvm::StringLiteral kOnThread = "__pia_call_on_thread";
 static constexpr llvm::StringLiteral kCrossOver = "__pia_cross_over";
 
@@ -908,6 +909,13 @@ static bool isForeign(const llvm::Function *f) {
          !isSupport(f->getName());
 }
 
+// The function `call` names, also where the two disagree on its type: two
+// modules may give one C function types of their own, and a linked unit
+// declares it once.
+static llvm::Function *namedBy(const llvm::CallInst *call) {
+  return llvm::dyn_cast<llvm::Function>(call->getCalledOperand());
+}
+
 // Has `call` go through `call_on_thread`: its arguments travel in a record in
 // the caller's frame, and a routine of its own makes the call as it was
 // written, whatever its convention, and puts the result there.
@@ -925,7 +933,7 @@ static void crossTo(llvm::CallInst *call) {
   auto *over = llvm::Function::Create(
       llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), {ptr}, false),
       llvm::GlobalValue::InternalLinkage,
-      cat(call->getCalledFunction()->getName().str(), ".on_thread"), m);
+      cat(namedBy(call)->getName().str(), ".on_thread"), m);
   over->addFnAttr(llvm::Attribute::NoInline);
   over->setUWTableKind(llvm::UWTableKind::Async);
   {
@@ -983,7 +991,7 @@ void switchForeignCalls(llvm::Module &m) {
   while (!next.empty())
     for (llvm::Instruction &i : llvm::instructions(next.pop_back_val()))
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&i)) {
-        llvm::Function *callee = call->getCalledFunction();
+        llvm::Function *callee = namedBy(call);
         if (isForeign(callee))
           foreign.push_back(call);
         else
@@ -1010,6 +1018,18 @@ void switchForeignCalls(llvm::Module &m) {
     llvm::GlobalVariable *g = threadStack(m);
     llvm::IRBuilder<> b(routine(*f));
     b.CreateStore(b.getInt64(0), b.CreateThreadLocalAddress(g));
+    b.CreateRetVoid();
+  }
+  // `run_part code env lo hi`: calls the part of a spread that `code` is the
+  // address of (Spreads.h). It is C to the code that calls it, so it runs on
+  // the thread's own stack.
+  if (llvm::Function *f = m.getFunction(kRunPart); f && f->isDeclaration()) {
+    llvm::IRBuilder<> b(routine(*f));
+    llvm::Type *ptr = llvm::PointerType::get(m.getContext(), 0);
+    b.CreateCall(
+        llvm::FunctionType::get(b.getVoidTy(), {ptr, word, word}, false),
+        b.CreateIntToPtr(f->getArg(0), ptr),
+        {b.CreateIntToPtr(f->getArg(1), ptr), f->getArg(2), f->getArg(3)});
     b.CreateRetVoid();
   }
 }

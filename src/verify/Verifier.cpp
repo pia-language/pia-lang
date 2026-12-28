@@ -26,6 +26,7 @@
 #include "mlir/Target/SMTLIB/ExportSMTLIB.h"
 #include "pia-solve/Signature.h"
 #include "sema/Sema.h"
+#include "sema/State.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Checks.h"
@@ -600,12 +601,13 @@ template <typename T> std::string textOf(T what) {
 // the encoder made it, before any is folded or exported; `markedOnly` leaves
 // out those with no mark, and those it has read. `loops` gets what each loop
 // before the goal does.
-core::Asked
-coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
-          const llvm::DenseMap<Operation *, uint32_t> &indexOf,
-          llvm::SmallVectorImpl<std::pair<Operation *, core::Loop>> *loops,
-          bool markedOnly = false,
-          llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *values = nullptr) {
+core::Asked coreTerms(
+    core::Terms &terms, mlir::Block &block, const Encoder &enc,
+    const llvm::DenseMap<Operation *, uint32_t> &indexOf,
+    llvm::SmallVectorImpl<std::pair<Operation *, core::Loop>> *loops,
+    bool markedOnly = false,
+    llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *values = nullptr,
+    llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *lengths = nullptr) {
   llvm::DenseMap<Value, uint32_t> made;
   // A bound variable is named by how many are bound around it, so a
   // quantifier is one term wherever it stands.
@@ -687,10 +689,12 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
         break;
     }
   }
-  if (values)
-    for (const auto &[v, said] : enc.env())
-      if (auto it = made.find(said); it != made.end())
-        values->emplace_back(v, it->second);
+  for (const auto &[to, of] :
+       {std::pair(values, &enc.env()), std::pair(lengths, &enc.lengths())})
+    if (to)
+      for (const auto &[v, said] : *of)
+        if (auto it = made.find(said); it != made.end())
+          to->emplace_back(v, it->second);
   for (Value v : enc.made())
     if (v && v.getDefiningOp<mlir::smt::DeclareFunOp>())
       out.facts = terms.fact({out.facts, term(v), 0, "new"}) + 1;
@@ -821,7 +825,8 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
                  bool presburgerStage,
                  const std::function<bool(const std::string &)> &known,
                  bool trackPremises, bool guards, bool paramDefs,
-                 bool showBodies, CoreTerms *coreFile, size_t outcome) {
+                 bool showBodies, CoreTerms *coreFile, size_t outcome,
+                 bool dropUnrelated) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -848,6 +853,14 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
   enc.setProbes(module->hasAttr(kProbeArms));
 
   enc.run();
+  // What the goal does not reach is left out (#2112); verifyModule asks
+  // the goal again with it when it is not proved.
+  size_t unrelated = 0;
+  if (dropUnrelated && target >= 0 && !coreFile)
+    for (Operation *a : enc.unrelated()) {
+      a->erase();
+      ++unrelated;
+    }
   if (target >= 0) enc.addAxioms(allAxioms);
   enc.constantsFirst();
   b.setInsertionPointToEnd(block);
@@ -856,20 +869,32 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
 #else
   b.create<mlir::smt::YieldOp>(b.getUnknownLoc());
 #endif
+  // And so are the terms and constants only those assertions read, which
+  // export, the Presburger stage and Z3's parser would each walk again.
+  // A lead term is read only once it is exported below, so with one they
+  // stay.
+  if (unrelated && !enc.leadTerm())
+    for (Operation &op : llvm::make_early_inc_range(llvm::reverse(*block)))
+      if (op.use_empty() &&
+          !mlir::isa<mlir::smt::AssertOp, mlir::smt::YieldOp>(op) &&
+          mlir::isa<mlir::smt::SMTDialect>(op.getDialect()))
+        op.erase();
   Query q;
   if (coreFile && enc.goalAssertion()) {
     auto indexOf = coreIndex(fn);
     llvm::SmallVector<std::pair<Operation *, core::Loop>> loops;
-    llvm::SmallVector<std::pair<Value, uint32_t>> values;
+    llvm::SmallVector<std::pair<Value, uint32_t>> values, lengths;
     std::lock_guard<std::mutex> lock(coreFile->mutex);
     coreFile->goals[{outcome, allAxioms}] =
         coreTerms(coreFile->functions[fn], *block, enc, indexOf, &loops,
-                  /*markedOnly=*/false, &values);
-    for (const auto &[v, said] : values) {
-      auto [at, fresh] = coreFile->values.try_emplace(v, outcome, said);
-      if (!fresh && outcome < at->second.first)
-        at->second = {outcome, said};
-    }
+                  /*markedOnly=*/false, &values, &lengths);
+    for (const auto &[from, to] : {std::pair(&values, &coreFile->values),
+                                   std::pair(&lengths, &coreFile->lengths)})
+      for (const auto &[v, said] : *from) {
+        auto [at, fresh] = to->try_emplace(v, outcome, said);
+        if (!fresh && outcome < at->second.first)
+          at->second = {outcome, said};
+      }
     for (const auto &[loop, said] : loops) {
       auto [at, fresh] = coreFile->loops.try_emplace(loop, outcome, said);
       if (!fresh && outcome < at->second.first)
@@ -915,6 +940,7 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
   q.theories = enc.usesTheories();
   q.quantifiesBuffers = enc.quantifiesBuffers();
   q.truncated = enc.truncated();
+  q.unrelated = unrelated;
   q.lostSpecCall = enc.lostSpecCall();
   q.opaque = enc.opaqueHidden();
   q.axioms = enc.sentAxioms();
@@ -1083,6 +1109,11 @@ bool selects(const std::string &spec, const std::string &where,
   // type parameters' sorts, so its name selects that proof (#1216).
   llvm::StringRef name(function);
   name.consume_front("definition of ");
+  // An exported function that reaches module state is two: its body, and
+  // the wrapper under its name that binds the state (sema/State.h). Its
+  // name selects both; the wrapper's goals alone would prove from the
+  // body's contract, unproved.
+  name.consume_front(sema::kStatefulPrefix);
   // An overload's symbol is its name and parameter types, as `sqrt(f32)`;
   // its plain name selects every overload, and the symbol only that one.
   return name == s || name.starts_with(cat(spec, "("));
@@ -1878,10 +1909,11 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     auto number = [&](mlir::ValueRange values) {
       for (Value v : values) {
         valueAt.try_emplace(v, f.values.size());
-        auto said = terms.values.find(v);
+        auto said = terms.values.find(v), length = terms.lengths.find(v);
         f.values.push_back(
             {textOf(v.getType()),
-             said == terms.values.end() ? 0 : said->second.second + 1});
+             said == terms.values.end() ? 0 : said->second.second + 1,
+             length == terms.lengths.end() ? 0 : length->second.second + 1});
       }
     };
     fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
@@ -2169,6 +2201,16 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     bool guarded;
   };
   std::vector<SpecGoal> specGoals;
+  // A goal asked without the assertions it does not reach (#2112), asked
+  // again with them when that fails.
+  struct WholeGoal {
+    size_t outcome;
+    mlir::func::FuncOp fn;
+    size_t goal;
+    unsigned width;
+    bool guards;
+  };
+  std::vector<WholeGoal> wholeGoals;
   // Encodes the pending goals' queries in parallel, then, in the order
   // they were listed, does what the encoding used to do inline: the
   // outcomes' axioms and premises, --dump-smt and the vacuity list. So
@@ -2214,6 +2256,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     for (const PendingJob &p : pending) {
       Job &job = jobs[p.job];
       Outcome &out = outcomes[job.outcome];
+      if (job.query.unrelated && job.encoded)
+        wholeGoals.push_back({job.outcome, p.fn, p.goal, p.width, p.guards});
       if (options.dumpSmt && !job.query.smtlib.empty())
         llvm::errs() << "; " << out.where << ": " << out.claim << "\n"
                      << withStrategy(job.query.smtlib, job.strategy) << "\n";
@@ -2464,6 +2508,73 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   // is asked again before settleGenerics reads its outcomes, so that a goal
   // the guards prove does not stop the proof (#1165), and before it drops
   // outcomes, which would move the ones specGoals names.
+  // The goals asked without what they do not reach that were not proved,
+  // asked again with everything (#2112). What the first try took is added
+  // to the second's, as askGuarded does.
+  auto askWhole = [&]() {
+    std::vector<Job> again;
+    struct Spent {
+      double ms;
+      unsigned long long cost, clauses;
+    };
+    std::vector<Spent> spent;
+    for (const WholeGoal &wg : wholeGoals) {
+      Outcome &out = outcomes[wg.outcome];
+      if (out.status == Status::Proved)
+        continue;
+      std::vector<Goal> unused;
+      Job job{wg.outcome,
+              buildQuery(module, scan, wg.fn, wg.width,
+                         static_cast<int>(wg.goal), unused, /*allAxioms=*/false,
+                         /*vacuity=*/false, options.presburger && !wg.guards,
+                         nullptr, /*trackPremises=*/false, wg.guards,
+                         /*paramDefs=*/false, /*showBodies=*/true, coreTerms,
+                         wg.outcome),
+              wg.width, ""};
+      job.script = scriptOf(job.query.smtlib);
+      job.encoded = !job.query.smtlib.empty() && job.query.reached;
+      job.autoSlice = wg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
+      job.strategy = strategyOf(wg.fn);
+      if (job.query.theories) {
+        std::vector<Goal> unused2;
+        Query all = buildQuery(
+            module, scan, wg.fn, wg.width, static_cast<int>(wg.goal), unused2,
+            /*allAxioms=*/true, /*vacuity=*/false,
+            /*presburgerStage=*/false, nullptr,
+            /*trackPremises=*/false, wg.guards,
+            /*paramDefs=*/false, /*showBodies=*/true, coreTerms, wg.outcome);
+        if (all.axioms.size() > job.query.axioms.size()) {
+          job.fallbackScript = scriptOf(all.smtlib);
+          job.fallback = std::move(all);
+        }
+      }
+      spent.push_back({out.ms, out.cost, out.clauses});
+      Outcome fresh;
+      fresh.kind = out.kind;
+      fresh.where = out.where;
+      fresh.function = out.function;
+      fresh.claim = out.claim;
+      fresh.generic = out.generic;
+      fresh.axioms = job.query.axioms;
+      fresh.premises = job.query.assumes;
+      for (const std::string &c : job.query.contracts)
+        fresh.premises.push_back(cat("contract ", c));
+      out = std::move(fresh);
+      again.push_back(std::move(job));
+    }
+    wholeGoals.clear();
+    if (again.empty())
+      return;
+    solveAll(again, outcomes, options, st);
+    for (size_t k = 0; k < again.size(); ++k) {
+      Outcome &out = outcomes[again[k].outcome];
+      out.ms += spent[k].ms;
+      if (options.reportCost) {
+        out.cost += spent[k].cost;
+        out.clauses += spent[k].clauses;
+      }
+    }
+  };
   auto askGuarded = [&]() {
     std::map<Operation *, size_t> firstFailed;
     for (const SpecGoal &sg : specGoals)
@@ -2542,6 +2653,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       threads = std::max(threads, solveAll(jobs, outcomes, options, st));
       jobs.clear();
     }
+    askWhole();
     askGuarded();
     std::map<std::string, bool> held;
     for (size_t k = 0; k < firstPass; ++k)
@@ -3032,6 +3144,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         job.autoSlice = fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
         job.strategy = strategyOf(fn);
         job.unguarded = p.guardedSpec && !p.guards;
+        job.cells = g.op->hasAttr("pia.cells");
         job.key = std::move(key);
         // An entry made without --check-goal-keys has no hash to check.
         if (known)
@@ -3054,6 +3167,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         if (jobs.size() >= kGoalBatch || scriptBytes(jobs) >= kBatchBytes) {
           threads = std::max(threads, solveAll(jobs, outcomes, options, st));
           jobs.clear();
+          askWhole();
         }
       }
     }
@@ -3061,6 +3175,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   if (firstPass == fnOrder.size()) settleGenerics();
   encodePending();
   st.threads = std::max(threads, solveAll(jobs, outcomes, options, st));
+  askWhole();
   askGuarded();
   if (writeManifest) {
     for (auto &[o, key] : manifestGoals) {

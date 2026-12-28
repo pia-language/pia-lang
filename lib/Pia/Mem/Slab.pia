@@ -133,7 +133,17 @@ interface Slabs = sig
     costs calls <= 0
     costs iterations <= 0
   let retire : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (s : usize) -> unit
-    requires core p && s < p.used && p.cls.[s] < 7 && p.bits.[s] = full p.cls.[s] && p.idle < p.n
+    requires core p && s < p.used && p.cls.[s] < 7 && p.bits.[s] <> 0 && p.idle < p.n
+    ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used
+    ensures listed p
+    ensures placed_in p
+    ensures masks p
+    ensures p.cls.[s] = 7
+    ensures forall (y in 0 .. p.used). y = s || (p.cls.[y] = old p.cls.[y] && p.bits.[y] = old p.bits.[y])
+    costs calls <= 0
+    costs iterations <= 0
+  let vacate : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (s : usize) -> unit
+    requires core p && s < p.used && p.cls.[s] < 7 && p.bits.[s] = 0 && p.idle < p.n
     ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used
     ensures listed p
     ensures placed_in p
@@ -165,6 +175,7 @@ interface Slabs = sig
     ensures core p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = Pia.Mem.Blocks.Blocks.take (old p.heap) result
     ensures p.used = old p.used
     ensures result & 7 = c && taken p result && taken (old p) result = false
+    ensures (result >> 9) = old p.lst.[(old p.tops.[c] - 1) * 8 + c]
     ensures forall (x : u64). x <> result ==> taken p x = taken (old p) x
     costs calls <= 1
     costs iterations <= 0
@@ -179,6 +190,10 @@ interface Slabs = sig
   let lemma low : (t : type) -> (r : region) -> (p : slab t r) -> (i : u64) -> unit
     requires ok p && Pia.Mem.Blocks.Blocks.live p.heap i
     ensures i < 4294967296
+  (** What a taken block's number says: a class, and a block that a span of it has. *)
+  let lemma parts : (t : type) -> (r : region) -> (p : slab t r) -> (i : u64) -> unit
+    requires ok p && Pia.Mem.Blocks.Blocks.live p.heap i
+    ensures (i & 7) < 7 && ((i >> 3) & 63) < (64 >> (i & 7))
   (** A taken block lies in the spans of the slab, below p.n * 64, so its number is below p.n * 512. *)
   let lemma within : (t : type) -> (r : region) -> (p : slab t r) -> (i : u64) -> unit
     requires ok p && Pia.Mem.Blocks.Blocks.live p.heap i
@@ -227,7 +242,7 @@ interface Slabs = sig
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.used = old p.used
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i
-    costs calls <= 4
+    costs calls <= 2
     costs iterations <= 0
   (** Gives back the lease of block b.i & m, for an allocator that numbers its blocks with tags in the bits m clears, as Pia.Mem.Heap does its tiers. *)
   let give_masked : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> (m : u64) -> unit
@@ -235,7 +250,7 @@ interface Slabs = sig
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.used = old p.used
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) (b.i & m)
-    costs calls <= 2
+    costs calls <= 1
     costs iterations <= 0
   let lemma empty : (t : type) -> (r : region) -> (p : slab t r) -> unit
     requires shape p && p.used = 0 && p.idle = 0
@@ -292,7 +307,32 @@ interface Slabs = sig
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.heap = Pia.Mem.Blocks.Blocks.none && p.used = 0
     costs calls <= 0
-    costs iterations <= 7
+    costs iterations <= 0
+  (** Bytes of a region, for a slab to lie over. Sealed, since a pool lends one view of all its memory to each heap that holds runs of it. *)
+  let area = let (r : region) => type { bytes : borrowed(r) mutable [u8] } @linear @sealed("Pia.Mem.Spans", "Pia.Mem.Tiers", "Pia.Mem.Heap")
+  (** The bytes the books of n spans take, packed: 45 a span, and 56 for tops and cnt. *)
+  let spec books : (n : usize) -> usize
+  (** An empty slab of n spans over mem, its books packed into b, or OutOfMemory when b is not aligned for u64s. *)
+  let over : (r : region) -> (m : moved mutable area r) -> (b : moved mutable area r) -> (n : usize) -> (id : int) -> result (slab u8 r) Pia.Mem.Alloc.oom
+    requires 1 <= n && n <= 8388608 && n * 64 <= len m.bytes && len b.bytes = books n && id >= 0
+    ensures (match result with | Ok p -> ok p && p.n = n && p.id = id && p.heap = Pia.Mem.Blocks.Blocks.none && p.used = 0 && len p.mem = len m.bytes | Err _ -> true)
+    costs calls <= 2
+    costs iterations <= 0
+  (** Books of n spans that no slab uses yet, for `widen`; all but tops and cnt, which a slab keeps. *)
+  let shelf = let (r : region) => type { bits : borrowed(r) mutable [u64]; cls : borrowed(r) mutable [u8]; pos : borrowed(r) mutable [u32]; lst : borrowed(r) mutable [u32] } @linear @sealed
+  let spec holds : (r : region) -> (e : shelf r) -> (n : usize) -> bool
+  (** The books of n spans, packed into b, or OutOfMemory when b is not aligned for u64s. *)
+  let lay : (r : region) -> (b : moved mutable area r) -> (n : usize) -> result (shelf r) Pia.Mem.Alloc.oom
+    requires n <= 8388608 && len b.bytes = books n
+    ensures (match result with | Ok e -> holds e n | Err _ -> true)
+    costs calls <= 0
+    costs iterations <= 0
+  (** The slab with room for n spans, no fewer than it has: its books move to e, and no block does. Its tops and cnt stay where they are. *)
+  let widen : (r : region) -> (p : inout mutable slab u8 r) -> (e : moved mutable shelf r) -> (n : usize) -> unit
+    requires ok p && p.n <= n && n <= 8388608 && n * 64 <= len p.mem && holds e n
+    ensures ok p && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used && p.n = n
+    costs calls <= 4
+    costs iterations <= 0
 end
 
 
@@ -507,7 +547,6 @@ let clear (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0
 let retire (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usize) : unit
   with listed, placed_in, masks
 = let c = p.cls.[s] in
-  full_bits c;
   let k = p.pos.[s] in
   let t0 = p.tops.[c] in
   let f = (t0 - 1) * 8 + c in
@@ -522,6 +561,27 @@ let retire (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usiz
   let b = p.lst.[l] in
   p.lst.[f] <- b;
   p.pos.[b] <- f;
+  p.lst.[l] <- s;
+  p.pos.[s] <- l;
+  p.cnt.[c] <- n0 - 1;
+  let d = p.idle in
+  let q = d * 8 + 7 in
+  p.lst.[q] <- s;
+  p.pos.[s] <- q;
+  p.cls.[s] <- 7;
+  p.idle <- d + 1
+
+(* Moves span s, which was all lent and is all free now, to the idle
+   spans: retire for a class whose block is the whole span. *)
+let vacate (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usize) : unit
+  with listed, placed_in, masks
+= let c = p.cls.[s] in
+  let k = p.pos.[s] in
+  let n0 = p.cnt.[c] in
+  let l = (n0 - 1) * 8 + c in
+  let b = p.lst.[l] in
+  p.lst.[k] <- b;
+  p.pos.[b] <- k;
   p.lst.[l] <- s;
   p.pos.[s] <- l;
   p.cnt.[c] <- n0 - 1;
@@ -616,6 +676,12 @@ let lemma low (t : type) (r : region) (p : slab t r) (i : u64) : unit
   with taken, span
 = agreeing p i
 
+let lemma parts (t : type) (r : region) (p : slab t r) (i : u64) : unit
+  requires ok p && Pia.Mem.Blocks.Blocks.live p.heap i
+  ensures (i & 7) < 7 && ((i >> 3) & 63) < (64 >> (i & 7))
+  with taken, span, blk, cl
+= agreeing p i
+
 (* The code twin of the spec `size`, which code cannot call. *)
 let bsize (i : u64) : int{1..128} @allow(duplicate_function, generic_candidate)
 = let one : int{1..128} = 1 in one << (i & 7)
@@ -705,13 +771,14 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
        say listed, placed_in and masks of the final p. *)
     p.heap <- Pia.Mem.Blocks.Blocks.give p.heap i;
     (with listed, placed_in, masks in assert (core p));
-    refill p s nb;
     let c : int{0..6} = p.cls.[s] in
     full_bits p.cls.[s];
     (* mask c, written out so that give makes one call fewer. *)
     let c8 : u8 = c in
     let whole : u64 = 18446744073709551615u64 >> (64u8 - (64u8 >> c8)) in
-    (if nb = whole && p.idle < p.n then retire p s else ());
+    (if nb = whole && p.idle < p.n then
+       (if p.bits.[s] = 0 then vacate p s else retire p s)
+     else refill p s nb);
     assert (forall (x : u64). taken p x = (x <> i && taken (old p) x));
     gave p (old p) i
 
@@ -783,14 +850,14 @@ let renew (t : type) (r : region) (@keeps p : inout mutable slab t r) : unit
   forgot p
 
 (* Every span unused, so every block free: the slab's state before its
-   first take, from buffers of the right lengths. *)
+   first take, from buffers of the right lengths. No loop, since a take may
+   make a heap, and `Pia.Mem.Pool.Freeing` gives it a number of steps. *)
 let reset (t : type) (r : region) (p : inout mutable slab t r) : unit
   with taken
-= for c in 0 .. 7
-    invariant len p.tops = 7 && len p.cnt = 7
-    invariant forall (d in 0 .. c). p.tops.[d] = 0 && p.cnt.[d] = 0
-    invariant spent iterations <= c && spent calls = 0
-  do p.tops.[c] <- 0; p.cnt.[c] <- 0 done;
+= p.tops.[0] <- 0; p.tops.[1] <- 0; p.tops.[2] <- 0; p.tops.[3] <- 0;
+  p.tops.[4] <- 0; p.tops.[5] <- 0; p.tops.[6] <- 0;
+  p.cnt.[0] <- 0; p.cnt.[1] <- 0; p.cnt.[2] <- 0; p.cnt.[3] <- 0;
+  p.cnt.[4] <- 0; p.cnt.[5] <- 0; p.cnt.[6] <- 0;
   p.used <- 0;
   p.idle <- 0;
   empty p;
@@ -798,6 +865,235 @@ let reset (t : type) (r : region) (p : inout mutable slab t r) : unit
   (with listed, placed_in, masks in assert (core p));
   assert (forall (x : u64). taken p x = false);
   fresh p
+
+let area = let (r : region) => type { bytes : borrowed(r) mutable [u8] } @linear @sealed("Pia.Mem.Spans", "Pia.Mem.Tiers", "Pia.Mem.Heap")
+
+let spec books (n : usize) : usize = if n <= 8388608 then n * 45 + 56 else 0
+
+(* memcpy(3) of a book: d starts with what s holds. d is memory no span
+   has used yet, apart from s, as two arguments of one call are. *)
+let copy_words (d : inout mutable [u64]) (s : [u64]) (n : usize) : unit @threadsafe
+  requires n = len s * 8 && len s <= len d
+  ensures len d = old (len d) && (forall (k in 0 .. len s). d.[k] = s.[k])
+  costs calls <= 0
+  costs iterations <= 0
+= extern "memcpy"
+let copy_halves (d : inout mutable [u32]) (s : [u32]) (n : usize) : unit @threadsafe
+  requires n = len s * 4 && len s <= len d
+  ensures len d = old (len d) && (forall (k in 0 .. len s). d.[k] = s.[k])
+  costs calls <= 0
+  costs iterations <= 0
+= extern "memcpy"
+let copy_bytes (d : inout mutable [u8]) (s : [u8]) (n : usize) : unit @threadsafe
+  requires n = len s && len s <= len d
+  ensures len d = old (len d) && (forall (k in 0 .. len s). d.[k] = s.[k])
+  costs calls <= 0
+  costs iterations <= 0
+= extern "memcpy"
+
+(* A slab over new books, on its own so that no goal about it carries how
+   its books lie in their buffer. *)
+let emptied (r : region) (q : moved slab u8 r) : slab u8 r
+  requires q.n <= 8388608 && len q.bits = q.n && len q.cls = q.n && len q.pos = q.n && len q.tops = 7 && len q.cnt = 7 && q.id >= 0
+  requires (if q.n <= 8388608 then q.n * 64 <= len q.mem && len q.lst = q.n * 8 else false)
+  ensures result.n = q.n && result.id = q.id && len result.mem = len q.mem
+  ensures shape result
+  ensures listed result
+  ensures placed_in result
+  ensures masks result
+  ensures agree result
+  ensures result.heap = Pia.Mem.Blocks.Blocks.none && result.used = 0
+  costs calls <= 1
+  costs iterations <= 0
+= let p : mutable = q in
+  reset p;
+  p
+
+(* The books lie packed, u64s first and bytes last, so each is aligned
+   when b is. A heap's first books share one page this way. *)
+let over (r : region) (m : moved mutable area r) (b : moved mutable area r) (n : usize) (id : int) : result (slab u8 r) Pia.Mem.Alloc.oom
+= match b with | { bytes = bb } ->
+  match m with | { bytes = mm } ->
+  let b1 : mutable = bb.[0 .. n * 8] in
+  let bits : [u64] = cast b1 in
+  let b2 : mutable = bb.[n * 8 .. n * 40] in
+  let lst : [u32] = cast b2 in
+  let b3 : mutable = bb.[n * 40 .. n * 44] in
+  let pos : [u32] = cast b3 in
+  let b4 : mutable = bb.[n * 44 .. n * 44 + 28] in
+  let tops : [u32] = cast b4 in
+  let b5 : mutable = bb.[n * 44 + 28 .. n * 44 + 56] in
+  let cnt : [u32] = cast b5 in
+  if len bits = n && len lst = n * 8 && len pos = n && len tops = 7 && len cnt = 7 then
+    Ok (emptied { mem = mm; bits = bits; cls = bb.[n * 44 + 56 .. n * 45 + 56]; pos = pos; lst = lst; tops = tops; cnt = cnt; n = n; used = 0; idle = 0; heap = Pia.Mem.Blocks.Blocks.none; id = id })
+  else Err OutOfMemory
+
+(* p's books start with q's, which has no more spans and as many in use. *)
+let spec starts (t : type) (r : region) (p : slab t r) (q : slab t r) : bool @opaque =
+  shape p && shape q && p.used = q.used && p.idle = q.idle && q.n <= p.n
+  && (forall (c in 0 .. 7). p.tops.[c] = q.tops.[c] && p.cnt.[c] = q.cnt.[c])
+  && (forall (y in 0 .. q.n). p.bits.[y] = q.bits.[y] && p.cls.[y] = q.cls.[y] && p.pos.[y] = q.pos.[y])
+  && (forall (y in 0 .. len q.lst). p.lst.[y] = q.lst.[y])
+
+(* What listed says of place k, and placed_in of span y. *)
+let spec at_place (t : type) (r : region) (p : slab t r) (k : usize) : bool @opaque =
+  if shape p && k < len p.lst then
+    (if (k & 7) < 7 then (k >> 3) < p.cnt.[k & 7] else (k >> 3) < p.idle) ==> (p.lst.[k] < p.used && p.pos.[p.lst.[k]] = k)
+  else false
+
+let spec in_place (t : type) (r : region) (p : slab t r) (y : usize) : bool @opaque =
+  if shape p && y < p.used then
+    p.cls.[y] < 8 && (p.pos.[y] & 7) = p.cls.[y]
+    && (if p.cls.[y] < 7 then (p.pos.[y] >> 3) < p.cnt.[p.cls.[y]] else (p.pos.[y] >> 3) < p.idle)
+    && p.pos.[y] < len p.lst && p.lst.[p.pos.[y]] = y
+  else false
+
+let lemma listed_one (t : type) (r : region) (p : slab t r) (q : slab t r) (k : usize) : unit
+  requires starts p q && listed q && k < len p.lst
+  ensures at_place p k
+  with starts, listed, at_place
+= let c = k & 7 in
+  if k < len q.lst then (assert (p.lst.[k] = q.lst.[k]); assert (c < 7 ==> p.cnt.[c] = q.cnt.[c])) else assert (c < 7 ==> p.cnt.[c] = q.cnt.[c])
+
+let lemma placed_one (t : type) (r : region) (p : slab t r) (q : slab t r) (y : usize) : unit
+  requires starts p q && placed_in q && y < p.used
+  ensures in_place p y
+  with starts, placed_in, in_place
+= let c = q.cls.[y] in
+  let k = q.pos.[y] in
+  assert (p.cls.[y] = c && p.pos.[y] = k && k < len q.lst);
+  assert (p.lst.[k] = q.lst.[k]);
+  assert (c < 7 ==> p.cnt.[c] = q.cnt.[c])
+
+let lemma starts_listed (t : type) (r : region) (p : slab t r) (q : slab t r) : unit
+  requires starts p q && listed q
+  ensures listed p
+  with listed
+= (with starts in assert (shape p));
+  for k in 0 .. len p.lst
+    invariant forall (z in 0 .. k). at_place p z
+  do listed_one p q k done;
+  (with at_place in assert (forall (z in 0 .. len p.lst). (if (z & 7) < 7 then (z >> 3) < p.cnt.[z & 7] else (z >> 3) < p.idle) ==>
+        (p.lst.[z] < p.used && p.pos.[p.lst.[z]] = z)))
+
+let lemma starts_placed (t : type) (r : region) (p : slab t r) (q : slab t r) : unit
+  requires starts p q && placed_in q
+  ensures placed_in p
+  with placed_in
+= (with starts in assert (shape p));
+  for y in 0 .. p.used
+    invariant forall (z in 0 .. y). in_place p z
+  do placed_one p q y done;
+  (with in_place in assert (forall (z in 0 .. p.used). p.cls.[z] < 8 && (p.pos.[z] & 7) = p.cls.[z]
+        && (if p.cls.[z] < 7 then (p.pos.[z] >> 3) < p.cnt.[p.cls.[z]] else (p.pos.[z] >> 3) < p.idle)
+        && p.pos.[z] < len p.lst && p.lst.[p.pos.[z]] = z))
+
+(* What masks says of span s. *)
+let spec mask_at (t : type) (r : region) (p : slab t r) (s : usize) : bool @opaque =
+  if shape p && s < p.used then
+    p.cls.[s] < 8
+    && (p.cls.[s] < 7 ==> ((p.bits.[s] & ~(full p.cls.[s])) = 0
+                           && ((p.pos.[s] >> 3) < p.tops.[p.cls.[s]]) = (p.bits.[s] <> 0)))
+  else false
+
+let lemma masked_one (t : type) (r : region) (p : slab t r) (q : slab t r) (s : usize) : unit
+  requires starts p q && masks q && s < p.used
+  ensures mask_at p s
+  with starts, masks, mask_at
+= let c = q.cls.[s] in
+  assert (p.cls.[s] = c && p.pos.[s] = q.pos.[s] && p.bits.[s] = q.bits.[s]);
+  assert (c < 7 ==> p.tops.[c] = q.tops.[c])
+
+let lemma starts_masks (t : type) (r : region) (p : slab t r) (q : slab t r) : unit
+  requires starts p q && masks q
+  ensures masks p
+  with masks
+= (with starts in assert (shape p));
+  for s in 0 .. p.used
+    invariant forall (z in 0 .. s). mask_at p z
+  do masked_one p q s done;
+  (with mask_at in assert (forall (z in 0 .. p.used). p.cls.[z] < 8
+        && (p.cls.[z] < 7 ==> ((p.bits.[z] & ~(full p.cls.[z])) = 0
+                               && ((p.pos.[z] >> 3) < p.tops.[p.cls.[z]]) = (p.bits.[z] <> 0)))))
+
+let lemma starts_taken (t : type) (r : region) (p : slab t r) (q : slab t r) (x : u64) : unit
+  requires starts p q
+  ensures taken p x = taken q x
+  with starts, taken
+= ()
+
+(* A slab whose books start with another's says the same of every block. *)
+let lemma carried (t : type) (r : region) (p : slab t r) (q : slab t r) : unit
+  requires starts p q && ok q && p.heap = q.heap
+  ensures listed p && placed_in p && masks p && agree p
+  with agree
+= starts_listed p q; starts_placed p q; starts_masks p q;
+  forall_taken p q
+
+let lemma forall_taken (t : type) (r : region) (p : slab t r) (q : slab t r) : unit
+  requires starts p q
+  ensures forall (x : u64). taken p x = taken q x
+  with starts, taken
+= ()
+
+let shelf = let (r : region) => type { bits : borrowed(r) mutable [u64]; cls : borrowed(r) mutable [u8]; pos : borrowed(r) mutable [u32]; lst : borrowed(r) mutable [u32] } @linear @sealed
+
+(* Books with room for n spans that start with p's. *)
+let spec begun (r : region) (bits : [u64]) (cls : [u8]) (pos : [u32]) (lst : [u32]) (p : slab u8 r) (n : usize) : bool @opaque =
+  shape p && p.n <= n && n <= 8388608
+  && (if n <= 8388608 then len bits = n && len cls = n && len pos = n && len lst = n * 8 else false)
+  && (forall (y in 0 .. p.n). bits.[y] = p.bits.[y] && cls.[y] = p.cls.[y] && pos.[y] = p.pos.[y])
+  && (forall (y in 0 .. len p.lst). lst.[y] = p.lst.[y])
+
+let lemma begins (r : region) (bits : [u64]) (cls : [u8]) (pos : [u32]) (lst : [u32]) (p : slab u8 r) (n : usize) : unit
+  requires shape p && p.n <= n && n <= 8388608
+  requires (if n <= 8388608 then len bits = n && len cls = n && len pos = n && len lst = n * 8 else false)
+  requires forall (y in 0 .. p.n). bits.[y] = p.bits.[y]
+  requires forall (y in 0 .. p.n). cls.[y] = p.cls.[y]
+  requires forall (y in 0 .. p.n). pos.[y] = p.pos.[y]
+  requires forall (y in 0 .. len p.lst). lst.[y] = p.lst.[y]
+  ensures begun bits cls pos lst p n
+  with begun
+= ()
+
+let spec holds (r : region) (e : shelf r) (n : usize) : bool =
+  if n <= 8388608 then len e.bits = n && len e.cls = n && len e.pos = n && len e.lst = n * 8 else false
+
+(* The books lie as over lays them. *)
+let lay (r : region) (b : moved mutable area r) (n : usize) : result (shelf r) Pia.Mem.Alloc.oom
+= match b with | { bytes = bb } ->
+  let b6 : mutable = bb.[0 .. n * 8] in
+  let bits : [u64] = cast b6 in
+  let b7 : mutable = bb.[n * 8 .. n * 40] in
+  let lst : [u32] = cast b7 in
+  let b8 : mutable = bb.[n * 40 .. n * 44] in
+  let pos : [u32] = cast b8 in
+  if len bits = n && len lst = n * 8 && len pos = n then
+    Ok { bits = bits; cls = bb.[n * 44 + 56 .. n * 45 + 56]; pos = pos; lst = lst }
+  else Err OutOfMemory
+
+(* The four copies are made here, not in a function of their own, because
+   a heap widens inside a take, whose calls `Pia.Mem.Pool.Freeing`
+   bounds. *)
+let widen (r : region) (p : inout mutable slab u8 r) (e : moved mutable shelf r) (n : usize) : unit
+= match e with
+  | { bits = b1; cls = c1; pos = p1; lst = l1 } ->
+    let bits : mutable = b1 in
+    let cls : mutable = c1 in
+    let pos : mutable = p1 in
+    let lst : mutable = l1 in
+    copy_words bits p.bits (p.n * 8);
+    copy_halves lst p.lst (p.n * 32);
+    copy_halves pos p.pos (p.n * 4);
+    copy_bytes cls p.cls p.n;
+    begins bits cls pos lst p n;
+    p.bits <- bits;
+    p.lst <- lst;
+    p.pos <- pos;
+    p.cls <- cls;
+    p.n <- n;
+    (with begun, starts in assert (starts p (old p)));
+    carried p (old p)
 
 let fill1 (xs : inout mutable [u8]) (v : u8) : unit
   requires len xs >= 1

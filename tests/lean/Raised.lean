@@ -1,0 +1,312 @@
+/-
+When a goal asks what the code says (Values.pia, Asked.pia and Raised.pia in
+tools/pia-check, ADR 0122, amendment 1).
+
+`Values.pia` marks the values of a function whose terms are known to be right,
+one operation at a time, and `Raised.pia` holds a goal's question to them. Here
+the code is a list of steps, each of which gives a value from those before it,
+and its values are whole numbers and truths. A term counts in a bit vector, and
+is right when the number it stands for, read with its sign, is the value. A
+buffer's length is a value here too, which a slice makes by a difference.
+
+`marked_sound` says that there is a way to read the constants under which every
+marked value's term is right, and `met_sound` that the claim of a goal that is
+met holds when its question has no answer. `image_sound` is the rule of
+`Asked.pia` for what a call asks for, `kept_sound` and `lowered_ends` those for
+what a loop keeps. `room_needed` is #2078, a product
+that its term has no room for, and `own_needed` two values of one name.
+-/
+namespace Pia.Raised
+
+/-- x stands for n, a number of b bits. -/
+def Right {w : Nat} (x : BitVec w) (n : Int) (b : Nat) : Prop := x.toInt = n ∧ n.natAbs < 2 ^ b
+
+theorem wider {w b c : Nat} {x : BitVec w} {n : Int} (h : Right x n b) (hc : b ≤ c) : Right x n c :=
+  ⟨h.1, Nat.lt_of_lt_of_le h.2 (Nat.pow_le_pow_right (by decide) hc)⟩
+
+/-- A number with room to spare is not changed by the sort's modulus. -/
+theorem kept {w b : Nat} {n : Int} (h : n.natAbs < 2 ^ b) (hb : b < w) : n.bmod (2 ^ w) = n := by
+  have h1 : 2 ^ b ≤ 2 ^ (w - 1) := Nat.pow_le_pow_right (by decide) (by omega)
+  have h2 : 2 ^ w = 2 * 2 ^ (w - 1) := by
+    rw [← Nat.pow_succ']; congr 1; omega
+  apply Int.bmod_eq_of_le <;> rw [h2] <;> omega
+
+theorem sum_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (ha : a < s) (hb : b < s) (hs : s < w) : Right (x + y) (m + n) s := by
+  have h1 := (wider hx (show a ≤ s - 1 by omega)).2
+  have h2 := (wider hy (show b ≤ s - 1 by omega)).2
+  have h3 : 2 ^ s = 2 * 2 ^ (s - 1) := by rw [← Nat.pow_succ']; congr 1; omega
+  have h4 : (m + n).natAbs < 2 ^ s := by omega
+  exact ⟨by rw [BitVec.toInt_add, hx.1, hy.1, kept h4 hs], h4⟩
+
+theorem minus_right {w b : Nat} {y : BitVec w} {n : Int} (hy : Right y n b) (hs : b < w) : Right (-y) (-n) b := by
+  have h : (-n).natAbs < 2 ^ b := by have := hy.2; omega
+  exact ⟨by rw [BitVec.toInt_neg, hy.1, kept h hs], h⟩
+
+/-- piac writes a - b as a + (-b). -/
+theorem less_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (ha : a < s) (hb : b < s) (hs : s < w) : Right (x + -y) (m - n) s := by
+  have := sum_right hx (minus_right hy (by omega)) ha hb hs
+  rwa [← Int.sub_eq_add_neg] at this
+
+theorem product_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (hs : a + b ≤ s) (hw : s < w) : Right (x * y) (m * n) s := by
+  have h : (m * n).natAbs < 2 ^ s := by
+    rw [Int.natAbs_mul]
+    have h1 : m.natAbs * n.natAbs < 2 ^ a * 2 ^ b :=
+      Nat.mul_lt_mul_of_lt_of_le hx.2 (Nat.le_of_lt hy.2) (Nat.two_pow_pos b)
+    rw [← Nat.pow_add] at h1
+    exact Nat.lt_of_lt_of_le h1 (Nat.pow_le_pow_right (by decide) hs)
+  exact ⟨by rw [BitVec.toInt_mul, hx.1, hy.1, kept h hw], h⟩
+
+/-- By 0 SMT-LIB has another quotient than Lean, and the code none at all. -/
+theorem quotient_right {w a s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : y.toInt = n)
+    (_h0 : n ≠ 0) (hs : a ≤ s) (hw : a < w) : Right (x.sdiv y) (m.tdiv n) s := by
+  have h : (m.tdiv n).natAbs < 2 ^ a := by
+    rw [Int.natAbs_tdiv]; exact Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hx.2
+  exact wider ⟨by rw [BitVec.toInt_sdiv, hx.1, hy, kept h hw], h⟩ hs
+
+theorem remainder_right {w a s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : y.toInt = n)
+    (hs : a ≤ s) : Right (x.srem y) (m.tmod n) s := by
+  have h : (m.tmod n).natAbs < 2 ^ a := by
+    rw [Int.natAbs_tmod]; exact Nat.lt_of_le_of_lt (Nat.mod_le _ _) hx.2
+  exact wider ⟨by rw [BitVec.toInt_srem, hx.1, hy], h⟩ hs
+
+theorem same_right {w a b : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b) :
+    x = y ↔ m = n := by
+  rw [← hx.1, ← hy.1]; exact BitVec.toInt_inj.symm
+
+theorem below_right {w a b : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b) :
+    x.slt y = true ↔ m < n := by
+  rw [BitVec.slt_iff_toInt_lt, hx.1, hy.1]
+
+theorem up_to_right {w a b : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b) :
+    x.sle y = true ↔ m ≤ n := by
+  rw [BitVec.sle_iff_toInt_le, hx.1, hy.1]
+
+/-- `room` in Values.pia: a number of n digits is below 10 ^ n. -/
+theorem room_enough (n : Nat) : 10 ^ n ≤ 2 ^ ((10 * n + 2) / 3) := by
+  match n with
+  | 0 => decide
+  | 1 => decide
+  | 2 => decide
+  | n + 3 =>
+    have := room_enough n
+    have h : (10 * (n + 3) + 2) / 3 = (10 * n + 2) / 3 + 10 := by omega
+    rw [h, Nat.pow_add, Nat.pow_add]
+    exact Nat.mul_le_mul this (by decide)
+
+/-- #2078: 2 ^ 44 three times has a product that 132 bits take for 0. -/
+theorem room_needed : ∃ x : BitVec 132, x.toInt = 2 ^ 44 ∧ x * x * x = 0 ∧ x.toInt * x.toInt * x.toInt ≠ 0 :=
+  ⟨BitVec.ofNat 132 (2 ^ 44), by decide, by decide, by decide⟩
+
+/-! ### Values, one step at a time -/
+
+/-- What a value is, or what a term stands for: a number or a truth. -/
+inductive Val where
+  | num : Int → Val
+  | truth : Bool → Val
+deriving DecidableEq
+
+/-- A step gives a value a name of its own, or works it out from others. -/
+inductive Step where
+  | fresh : Step
+  | made : (f : List Val → Val) → (args : List Nat) → Step
+  | picked : (cond yes no : Nat) → Step
+
+/-- What the term of a value is: a constant, or an operator over the terms of
+values. A term that is not over them is one that no rule marks. -/
+inductive Term where
+  | const : Nat → Term
+  | over : (f : List Val → Val) → List Term → Term
+  | ite : Term → Term → Term → Term
+
+/-- What a term stands for when each constant c is `r c`. -/
+def Term.read (r : Nat → Val) : Term → Val
+  | .const c => r c
+  | .over f args => f (args.map (Term.read r))
+  | .ite c x y => if c.read r = .truth true then x.read r else y.read r
+
+/-- `env` is what the values are when the code has run: a value that a step works
+out is what it gives. Of an `if`, only what the branch it took yields is there. -/
+def Ran (code : Nat → Step) (env : Nat → Val) : Prop :=
+  ∀ v, match code v with
+    | .fresh => True
+    | .made f args => env v = f (args.map env)
+    | .picked c x y => env v = if env c = .truth true then env x else env y
+
+/-- `stands` in Values.pia. `rank` is the order in which the values are there: an
+`if` gives its result after its branches. -/
+def Stands (code : Nat → Step) (term : Nat → Term) (mark : Nat → Bool) (own : Nat → Nat) (rank : Nat → Nat) (v : Nat) : Prop :=
+  match code v with
+    | .fresh => ∃ c, term v = .const c ∧ own c = v
+    | .made f args => term v = .over f (args.map term) ∧ ∀ a ∈ args, mark a = true ∧ rank a < rank v
+    | .picked c x y => term v = .ite (term c) (term x) (term y) ∧
+        ∀ a ∈ [c, x, y], mark a = true ∧ rank a < rank v
+
+/-- Every marked value's term stands for what it is, with each constant read as
+the value whose name it is. -/
+theorem marked_sound {code : Nat → Step} {term : Nat → Term} {mark : Nat → Bool} {own rank : Nat → Nat}
+    {env : Nat → Val} (ran : Ran code env) (steady : ∀ v, mark v = true → Stands code term mark own rank v) :
+    ∀ v, mark v = true → (term v).read (fun c => env (own c)) = env v := by
+  have all : ∀ n v, rank v < n → mark v = true → (term v).read (fun c => env (own c)) = env v := by
+    intro n
+    induction n with
+    | zero => intro v h; omega
+    | succ n ih =>
+      intro v hv hm
+      have hs := steady v hm
+      have hr := ran v
+      unfold Stands at hs
+      cases hc : code v with
+      | fresh =>
+        rw [hc] at hs
+        obtain ⟨c, ht, ho⟩ := hs
+        rw [ht, Term.read, ho]
+      | made f args =>
+        rw [hc] at hs hr
+        obtain ⟨ht, ha⟩ := hs
+        rw [ht, Term.read, hr]
+        congr 1
+        rw [List.map_map]
+        apply List.map_congr_left
+        intro a h
+        exact ih a (by have := (ha a h).2; omega) (ha a h).1
+      | picked c x y =>
+        rw [hc] at hs hr
+        obtain ⟨ht, ha⟩ := hs
+        have go : ∀ a ∈ [c, x, y], (term a).read (fun c => env (own c)) = env a := fun a h =>
+          ih a (by have := (ha a h).2; omega) (ha a h).1
+        rw [ht, Term.read, hr, go c (by simp), go x (by simp), go y (by simp)]
+  intro v
+  exact all (rank v + 1) v (by omega)
+
+/-- Two values that are not the same may have one name only when `own` does not
+say whose it is: no reading of the name is right for both. -/
+theorem own_needed : ∃ (env : Nat → Val) (term : Nat → Term), term 0 = .const 0 ∧ term 1 = .const 0 ∧
+    ∀ r : Nat → Val, ¬((term 0).read r = env 0 ∧ (term 1).read r = env 1) :=
+  ⟨fun v => .num v, fun _ => .const 0, rfl, rfl, by
+    intro r ⟨h0, h1⟩
+    simp only [Term.read] at h0 h1
+    rw [h0] at h1
+    simp at h1⟩
+
+/-! ### What a call asks for -/
+
+/-- `image` in Asked.pia: term w says value v of the code of a function that is
+called, with the term `actual p` in the place of each parameter p. A step's
+operands are said one by one, so a value may be said in two ways. -/
+inductive Says (code : Nat → Step) (param : Nat → Prop) (actual : Nat → Term) : Nat → Term → Prop where
+  | arg {p : Nat} : param p → Says code param actual p (actual p)
+  | made {v : Nat} {f : List Val → Val} {args : List Nat} {ts : List Term} : code v = .made f args →
+      (len : ts.length = args.length) → (∀ i (h : i < args.length), Says code param actual args[i] (ts[i]'(len ▸ h))) →
+      Says code param actual v (.over f ts)
+
+/-- Such a term stands for what the value is when the function runs with those
+arguments. So a goal that says it of the operand of a `requires` asks that the
+function's precondition holds at the call. -/
+theorem image_sound {code : Nat → Step} {param : Nat → Prop} {actual : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (args : ∀ p, param p → (actual p).read r = env p) {v : Nat} {w : Term}
+    (h : Says code param actual v w) : w.read r = env v := by
+  induction h with
+  | arg hp => exact args _ hp
+  | @made v f vs ts hc len _ ih =>
+    have hr := ran v
+    rw [hc] at hr
+    rw [Term.read, hr]
+    congr 1
+    apply List.ext_getElem (by simp [len])
+    intro i h1 h2
+    simp only [List.getElem_map]
+    exact ih i (by simpa using h2)
+
+/-- The argument has to be that of the parameter's own place. -/
+theorem place_needed : ∃ (actual : Nat → Term) (env r : Nat → Val),
+    (∀ p, p < 2 → (actual p).read r = env (1 - p)) ∧ (actual 0).read r ≠ env 0 :=
+  ⟨fun p => .const p, fun p => .num (1 - p), fun p => .num p, by
+    intro p hp
+    simp only [Term.read]
+    congr 1
+    omega, by simp [Term.read]⟩
+
+/-! ### What a loop keeps -/
+
+/-- `keeps` in Asked.pia: `env k` is what the values of the condition's code
+are in iteration k. A goal on entry says the invariant with what the loop is
+given for its parameters, and one after an iteration with what the body yields,
+the variable of a `for` with a step more. Proved, they give it in every
+iteration. -/
+theorem kept_sound {code : Nat → Step} {param : Nat → Prop} {env : Nat → Nat → Val} (ran : ∀ k, Ran code (env k)) {v : Nat}
+    (entry : ∃ actual w r, (∀ p, param p → Term.read r (actual p) = env 0 p) ∧ Says code param actual v w ∧
+      w.read r = .truth true)
+    (after : ∀ k, env k v = .truth true → ∃ actual w r, (∀ p, param p → Term.read r (actual p) = env (k + 1) p) ∧
+      Says code param actual v w ∧ w.read r = .truth true) :
+    ∀ k, env k v = .truth true := by
+  intro k
+  induction k with
+  | zero =>
+    obtain ⟨_, _, _, args, says, holds⟩ := entry
+    rw [← image_sound (ran 0) args says, holds]
+  | succ k ih =>
+    obtain ⟨_, _, _, args, says, holds⟩ := after k ih
+    rw [← image_sound (ran (k + 1)) args says, holds]
+
+/-- `lowers` in Asked.pia: a measure that is never below 0 and less after each
+iteration leaves no loop that goes on for ever. -/
+theorem lowered_ends {m : Nat → Int} (low : ∀ k, 0 ≤ m k) (less : ∀ k, m (k + 1) < m k) : False := by
+  have all : ∀ k : Nat, m k + k ≤ m 0 := by
+    intro k
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      have := less k
+      omega
+  have h := all ((m 0).toNat + 1)
+  have := low ((m 0).toNat + 1)
+  have := low 0
+  omega
+
+/-! ### The goal -/
+
+/-- What a goal asks for: `leaf` is one of its parts. -/
+inductive Ask where
+  | leaf : Prop → Ask
+  | both : Ask → Ask → Ask
+
+def Ask.holds : Ask → Prop
+  | .leaf p => p
+  | .both a b => a.holds ∧ b.holds
+
+/-- `only` in Raised.pia: each part is true, a condition of a branch that is
+taken, or the negation of the claim. -/
+def Only (taken : Prop → Prop) (claim : Prop) : Ask → Prop
+  | .leaf p => p = True ∨ taken p ∨ p = ¬claim
+  | .both a b => Only taken claim a ∧ Only taken claim b
+
+/-- A goal is proved when no reading of the constants has the facts and what it
+asks. Then the claim holds where the code gets to: the facts do, and so does each
+condition on the way. In a loop a world is one iteration, and `taken` has the
+bounds of its variable, its condition, and the constant that is true when the
+iteration is reached, which no value reads. -/
+theorem met_sound {World : Type} {facts : World → Prop} {taken : World → Prop → Prop} {claim : World → Prop}
+    {ask : World → Ask} (met : ∀ w, Only (taken w) (claim w) (ask w)) (proved : ∀ w, ¬(facts w ∧ (ask w).holds))
+    (w : World) (hf : facts w) (ht : ∀ p, taken w p → p) : claim w := by
+  apply Classical.byContradiction
+  intro hn
+  have all : ∀ a, Only (taken w) (claim w) a → a.holds := by
+    intro a
+    induction a with
+    | leaf p =>
+      intro h
+      rcases h with h | h | h
+      · rw [Ask.holds, h]; trivial
+      · exact ht p h
+      · rw [Ask.holds, h]; exact hn
+    | both a b iha ihb => intro h; exact ⟨iha h.1, ihb h.2⟩
+  exact proved w ⟨hf, all _ (met w)⟩
+
+/-- One more part, and a goal may be proved whose claim is false. -/
+theorem only_needed : ∃ (claim extra : Prop), ¬(Ask.both (.leaf extra) (.leaf ¬claim)).holds ∧ ¬claim :=
+  ⟨False, False, fun h => h.1, id⟩
+
+end Pia.Raised

@@ -88,7 +88,7 @@ def _target_args(ctx):
 
 def _heap_args(ctx):
     """`--heap-bytes` when the build sets //tools/piac:heap_bytes (#1375):
-    the address space each default heap reserves, in place of the target
+    the address space the default heaps reserve, in place of the target
     model's `heap_bytes`. It applies to every module of the build, the
     library's heap included, so a whole program agrees on it."""
     n = ctx.attr._heap_bytes[BuildSettingInfo].value
@@ -101,9 +101,10 @@ def _debug_args(ctx):
     the objects carry DWARF for gdb and lldb, and the code is as written, so
     a debugger steps line by line. Only the target configuration's mode
     counts, so piac itself, a tool, stays optimised. A module whose rule says
-    `debug` gets them in every mode."""
+    `debug` gets them in every mode, and one that says `debug_opt_level` that
+    `-O` with them."""
     if ctx.var.get("COMPILATION_MODE") == "dbg" or getattr(ctx.attr, "debug", False):
-        return ["-g", "-O0"]
+        return ["-g", "-O%d" % getattr(ctx.attr, "debug_opt_level", 0)]
     return []
 
 PiaInfo = provider(
@@ -357,7 +358,7 @@ object and bitcode carry DWARF for gdb and lldb (docs/codegen.md, "Debug
 info").
 
 `bazel build --//tools/piac:heap_bytes=<n>` sets how much address space
-each type's default heap reserves (`piac --heap-bytes`, #1375) for every
+the default heaps reserve (`piac --heap-bytes`, #1375) for every
 module of the build; 0, the default, keeps the target model's.
 
 `embeds` declares binary files available to `@embed(file = "...")` (ADR 0070).
@@ -374,6 +375,7 @@ the certificate then says how what rests on foreign code was tested (ADR
         "embeds": attr.label_list(allow_files = True),
         "allow_unproved": attr.string_list(),
         "debug": attr.bool(doc = "Compile with `-g -O0` in every mode, not only `-c dbg`."),
+        "debug_opt_level": attr.int(doc = "The `-O` that goes with `-g` in a debug build. A function that a task waits in runs on the task's stack, so its `costs stack` bound has to hold there too, and code that is not optimised can need ten times as much."),
         "lean_receipts": attr.label_list(allow_files = True),
         "evidence": attr.label(allow_single_file = True),
         "solver_rlimit": attr.int(default = 1200000000),
@@ -451,11 +453,13 @@ def _pia_link_impl(ctx):
     args.add("-o", obj)
     args.add_all(_target_args(ctx))
     args.add_all(_debug_args(ctx))
+    runtime = ctx.attr._spread_runtime[PiaInfo].bitcode
+    args.add_all(runtime, format_each = "--spread-runtime=%s")
     args.add_all(bitcode)
     ctx.actions.run(
         executable = ctx.executable._piac,
         arguments = [args],
-        inputs = bitcode,
+        inputs = depset(transitive = [bitcode, runtime]),
         outputs = [obj],
         mnemonic = "PiaLink",
         progress_message = "Optimising %s as one unit" % ctx.label,
@@ -474,10 +478,16 @@ within one module; under `bazel build -c dbg` it keeps their debug info
 and optimises nothing (`-g -O0`). Each module was proved when pia_library compiled it,
 and its certificate and witness symbols come along unchanged. Put it in a
 cc_library's or cc_binary's `srcs` in place of the pia_library targets,
-never beside them, since it defines the same symbols.
+never beside them, since it defines the same symbols. If one of them has a
+`spread`, the modules that run one, `Pia.Task.Spread` and those under it, are
+part of the unit too.
 """,
     attrs = {
         "deps": attr.label_list(providers = [PiaInfo], mandatory = True),
+        "_spread_runtime": attr.label(
+            default = "//lib/Pia/Task:spread",
+            providers = [PiaInfo],
+        ),
         "_linux": attr.label(default = "@platforms//os:linux"),
         "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
         "_piac": attr.label(
@@ -493,9 +503,9 @@ def pia_binary(name, src, deps = [], embeds = [], cc_deps = [], **kwargs):
 
     It is the module `<name>_main`, built by pia_library, with its whole
     closure optimised as one unit by pia_link, linked as a cc_binary with
-    `cc_deps`, such as the runtime a `spread` runs on,
-    `@llvm-project//mlir:mlir_async_runtime`. Other keyword arguments go to
-    the cc_binary.
+    `cc_deps`, and with the runtime of a `spread`
+    (//lib/Pia/Task:spread_runtime) for an object among them that has one.
+    Other keyword arguments go to the cc_binary.
     """
     pia_library(
         name = name + "_main",
@@ -516,7 +526,7 @@ def pia_binary(name, src, deps = [], embeds = [], cc_deps = [], **kwargs):
     cc_binary(
         name = name,
         srcs = [":" + name + "_linked"],
-        deps = cc_deps,
+        deps = cc_deps + [Label("//lib/Pia/Task:spread_runtime")],
         **kwargs
     )
 
@@ -608,7 +618,9 @@ def pia_test(name, src, deps = [], srcs = [], run_proved = False, cases = None, 
         **kwargs
     )
 
-def _pia_anyorder_test_impl(ctx):
+# The bitcode of a file's `@anyorder` functions, which piac proves first, and
+# that of what it imports.
+def _anyorder_bitcode(ctx):
     src = ctx.file.src
     own = ctx.actions.declare_file(ctx.label.name + ".bc")
     imported = [dep[PiaInfo].interfaces for dep in ctx.attr.deps]
@@ -626,7 +638,10 @@ def _pia_anyorder_test_impl(ctx):
         resource_set = _piac_resources,
         progress_message = "Proving %s and compiling its @anyorder functions" % src.short_path,
     )
-    bitcode = depset([own], transitive = [dep[PiaInfo].bitcode for dep in ctx.attr.deps])
+    return depset([own], transitive = [dep[PiaInfo].bitcode for dep in ctx.attr.deps])
+
+def _pia_anyorder_test_impl(ctx):
+    bitcode = _anyorder_bitcode(ctx)
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     lines = [
         "#!/bin/sh",
@@ -671,6 +686,54 @@ function, and the test fails when it is reached.
         "deps": attr.label_list(providers = [PiaInfo]),
         "fails": attr.string(),
         "max_orders": attr.int(default = 1000000),
+        "_linux": attr.label(default = "@platforms//os:linux"),
+        "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
+        "_piac": attr.label(
+            default = "//tools/piac",
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
+def _pia_calls_impl(ctx):
+    bitcode = _anyorder_bitcode(ctx)
+    out = ctx.actions.declare_file(ctx.label.name + ".lean")
+    ctx.actions.run_shell(
+        command = """
+out=$1; shift
+"$@" > "$out" 2>&1 || { cat "$out"; exit 1; }
+""",
+        arguments = [
+            out.path,
+            ctx.executable._piac.path,
+            "--every-order",
+            "--calls=" + ",".join(ctx.attr.functions),
+        ] + [f.path for f in bitcode.to_list()],
+        inputs = bitcode,
+        tools = [ctx.executable._piac],
+        outputs = [out],
+        mnemonic = "PiaCalls",
+        progress_message = "Reading the calls that %s makes" % ctx.file.src.short_path,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+pia_calls = rule(
+    implementation = _pia_calls_impl,
+    doc = """Writes down what the calls of `functions` do to memory (#81).
+
+The `@anyorder` functions of `src` are run in every order, as pia_anyorder_test
+runs them, and must be true in each. `<name>.lean` is a Lean list, `calls`, of
+each different call of the functions: its name, the numbers it was given and
+returned, and its reads and writes, for a lean_check_test to compare with the
+steps that a proof is about. Each function is generic, named in full, and its
+first argument holds the address of a cell of 32 bytes of words with data after
+them, as in Pia.Sync.Handover.
+""",
+    attrs = {
+        "src": attr.label(allow_single_file = [".pia", ".pia.md"], mandatory = True),
+        "deps": attr.label_list(providers = [PiaInfo]),
+        "functions": attr.string_list(mandatory = True),
         "_linux": attr.label(default = "@platforms//os:linux"),
         "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
         "_piac": attr.label(

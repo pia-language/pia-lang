@@ -1,5 +1,5 @@
 (* Pia.Task, Pia.Task.Queue (#78), Pia.Task.Deque, Pia.Task.Idle,
-   Pia.Task.Shared, Pia.Sys.Bell and Pia.Task.Fibre (#986): `run`, `spawn`
+   Pia.Task.Shared, Pia.Sys.Bell, Pia.Task.Fibre and Pia.Task.Crew (#986): `run`, `spawn`
    and `join` are proved once, for every task.
 // RUN: FileCheck %s < %S/../../lib/Pia/task.goals
 // RUN: FileCheck --check-prefix=QUEUE %s < %S/../../lib/Pia/Task/queue.goals
@@ -8,6 +8,7 @@
 // RUN: FileCheck --check-prefix=SHARED %s < %S/../../lib/Pia/Task/shared.goals
 // RUN: FileCheck --check-prefix=BELL %s < %S/../../lib/Pia/Sys/bell.goals
 // RUN: FileCheck --check-prefix=FIBRE %s < %S/../../lib/Pia/Task/fibre.goals
+// RUN: FileCheck --check-prefix=CREW %s < %S/../../lib/Pia/Task/crew.goals
 *)
 
 (*
@@ -17,13 +18,15 @@
 // QUEUE-NOT: failed
 // QUEUE: {{[0-9]+}} proved, 0 failed, 0 skipped
 // DEQUE-NOT: failed
-// DEQUE: 45 proved, 0 failed, 0 skipped
+// DEQUE: 47 proved, 0 failed, 0 skipped
 // IDLE-NOT: failed
-// IDLE: 44 proved, 0 failed, 0 skipped
+// IDLE: 66 proved, 0 failed, 0 skipped
 // SHARED-NOT: failed
 // SHARED: 18 proved, 0 failed, 0 skipped
 // BELL-NOT: failed
 // BELL: proved, 0 failed, 0 skipped
 // FIBRE-NOT: failed
 // FIBRE: proved, 0 failed, 0 skipped
+// CREW-NOT: failed
+// CREW: proved, 0 failed, 0 skipped
 *)

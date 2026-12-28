@@ -3,6 +3,7 @@
 Editor support for [Pia](https://github.com/pia-language/pia-lang), from the `pia-lsp` language server ([ADR 0021](../../docs/adr/0021-language-server.md)):
 
 - **Proofs in the editor.** When you open or save a file, the verifier runs in the background. A goal it cannot prove is an error on the expression that raised it, with the counterexample: `not proved: '+' does not overflow u8, counterexample: a = 248, b = 248, result = 496`. Skipped goals show as information.
+- **Every order of the threads.** A function marked `@anyorder` runs in [every order](../../docs/library.md#every-order) once the file is proved. One that fails in some order is an error on its name, with the order step by step, and each step on a line of the file links there.
 - **Hover** on a name shows its definition with its contracts. Hover on an operator, call or index shows each goal there and how it was proved (`intervals`, `presburger`, `smt`).
 - **Quick fix for shadowing** (ADR 0022): the lightbulb on a "shadows ..." error renames the new binding and its uses to the suggested name, such as `x'`.
 - **Rename**, **find references** and highlighting of a name's uses, by scope.
@@ -43,7 +44,7 @@ To work on the extension itself, open this folder in VS Code and press F5 to sta
 | Setting | Default | |
 | --- | --- | --- |
 | `pia.server.path` | `pia-lsp` | The server binary |
-| `pia.server.args` | `[]` | Extra arguments, such as `--timeout-ms=5000` (per goal), or `--iface-path=<dir>` for each directory with interfaces that your files import |
+| `pia.server.args` | `[]` | Extra arguments, such as `--timeout-ms=5000` (per goal), or `--iface-path=<dir>` for each directory with interfaces that your files import, or `--piac=<file>` for the `piac` that runs `@anyorder` functions (default: the one beside the server) |
 | `pia.verify.on` | `save` | `save`, `change` or `off`. **Pia: Verify This File** runs it on demand |
 | `pia.verify.showProved` | `false` | Also show proved goals, as hints |
 | `pia.trace.server` | `off` | Log the LSP traffic in the Pia output channel |

@@ -1,0 +1,244 @@
+(* Pia.Check.Asking: how a kernel of the graph solver that answers one question
+   at a time asks them all (ADR 0122, amendment 2). Such a kernel says what
+   the notes on one rule show, that this holds in every fair world, and how to
+   find them for one question. The rest of what Pia.Check.Kernels's Kernel
+   needs is here. *)
+module Pia.Check.Asking : Asking
+
+import Pia.Check.Rounds.Rounds { rule, met }
+import Pia.Check.Kernels.Kernels { filled, note, news, good }
+
+interface Asking = sig
+  (** Whether there are notes, up to hi, and with at what they show. *)
+  let finding = type { ok : bool; at : u32; hi : u32 }
+  let meta Finder : (k : type) -> concept
+  (** The facts needed from lo to hi are so in w. *)
+  let spec backed : (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (w : [bool]) -> bool
+    requires hi <= len needs
+  (** The rule j is for the question goal.[j], and its notes show its fact. *)
+  let spec is_shown : (k : type where Finder k) -> (x : k) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> bool
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+  (** So every fair world keeps it. *)
+  let spec shown_good : (k : type where Finder k) -> (x : k) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> (v : [int]) -> (w : [bool]) -> bool
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+    requires apt x (len v) (len w) && fair x v w && is_shown x (len v) rules goal at via needs j
+    ensures result && good w rules needs j
+  (** And what is written after q leaves that. *)
+  let spec says_kept : (k : type where Finder k) -> (x : k) -> (n : usize) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (j : u32) -> (q : u32) -> bool
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+    requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
+    requires is_shown x n rules goal at via needs j && rules.[j].hi <= q && q <= len needs
+    requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
+    requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
+    ensures result && is_shown x n more goals ats now wants j
+  (** Asks every question whose fact is not known. Each may leave on the shelf
+      what is of use to the next ones. *)
+  let ask_all : (k : type where Finder k) -> (x : k) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (shelf : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
+    requires apt x (len acc) (len s) && asks x < 0xFFFF'FFFF
+    requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
+    ensures len acc = old (len acc)
+    ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
+    ensures j0 <= result.rules && result.rules <= len rules && q0 <= result.needs && result.needs <= len needs
+    ensures forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
+    ensures forall (i in 0 .. q0). needs.[i] = old (needs.[i]) && via.[i] = old (via.[i])
+    ensures forall (i in q0 .. result.needs). needs.[i] < len s
+    ensures forall (j in j0 .. result.rules). is_shown x (len acc) rules goal at via needs j
+    ensures forall (j in j0 .. result.rules). news s rules needs j result.needs
+  (* What ask_all is made of: a generic is exported with all that it calls. *)
+  let spec met_so : (w : [bool]) -> (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> bool
+    requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs
+    requires met w rules needs j
+    ensures result && backed needs rules.[j].lo rules.[j].hi w
+  let spec answer : (k : type where Finder k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> (q : u32) -> bool
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+  let spec answers : (k : type where Finder k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j0 : u32) -> (j1 : u32) -> (q : u32) -> bool
+  let lemma answer_kept : (k : type where Finder k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (j : u32) -> (q : u32) -> (r : u32) -> unit
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
+    requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
+    requires answer x n s rules goal at via needs j q && q <= r && r <= len via
+    requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
+    requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
+    ensures answer x n s more goals ats now wants j r
+  let lemma answers_kept : (k : type where Finder k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (j0 : u32) -> (j1 : u32) -> (q : u32) -> (r : u32) -> unit
+    requires len goal = len rules && len at = len rules && len via = len needs && j0 <= j1 && j1 <= len rules
+    requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
+    requires answers x n s rules goal at via needs j0 j1 q && q <= r && r <= len via
+    requires forall (j in 0 .. j1). more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
+    requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
+    ensures answers x n s more goals ats now wants j0 j1 r
+  let lemma answers_none : (k : type where Finder k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j0 : u32) -> (q : u32) -> unit
+    requires len goal = len rules && len at = len rules && len via = len needs && j0 <= len rules
+    ensures answers x n s rules goal at via needs j0 j0 q
+  let lemma answers_more : (k : type where Finder k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j0 : u32) -> (j : u32) -> (q : u32) -> unit
+    requires len goal = len rules && len at = len rules && len via = len needs && j0 <= j && j < len rules
+    requires answers x n s rules goal at via needs j0 j q && answer x n s rules goal at via needs j q
+    ensures answers x n s rules goal at via needs j0 (j + 1) q
+  let lemma answers_each : (k : type where Finder k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j0 : u32) -> (j1 : u32) -> (q : u32) -> unit
+    requires len goal = len rules && len at = len rules && len via = len needs && j1 <= len rules
+    requires answers x n s rules goal at via needs j0 j1 q
+    ensures forall (j in j0 .. j1). is_shown x n rules goal at via needs j
+    ensures forall (j in j0 .. j1). news s rules needs j q
+  let lemma answered : (k : type where Finder k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> (g : u32) -> unit
+    requires apt x n (len s) && g < asks x && fact x g < len s && s.[fact x g] = false
+    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs && len via < 0xFFFF'FFFF
+    requires goal.[j] = g && rules.[j].fact = fact x g && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len via
+    requires shown x n via needs rules.[j].lo rules.[j].hi at.[j] g
+    requires backed needs rules.[j].lo rules.[j].hi s
+    ensures answer x n s rules goal at via needs j rules.[j].hi
+  let ask_one : (k : type where Finder k) -> (x : k) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (shelf : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (spec j0 : u32) -> (j : u32) -> (lo : u32) -> (g : u32) -> (bool, u32)
+    requires apt x (len acc) (len s) && g < asks x && fact x g < len s && s.[fact x g] = false
+    requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && j0 <= j && j < len rules
+    requires answers x (len acc) s rules goal at via needs j0 j lo
+    ensures len acc = old (len acc) && len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
+    ensures lo <= result.1 && result.1 <= len via
+    ensures forall (i in 0 .. len rules). i = j || (rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i]))
+    ensures forall (i in 0 .. lo). needs.[i] = old (needs.[i]) && via.[i] = old (via.[i])
+    ensures forall (i in lo .. result.1). needs.[i] < len s
+    ensures answers x (len acc) s rules goal at via needs j0 (if result.0 then j + 1 else j) result.1
+end
+
+(** The facts needed from lo to hi are so in w. *)
+let spec backed (needs : [u32]) (lo : u32) (hi : u32) (w : [bool]) : bool @opaque
+= forall (i in lo .. hi). needs.[i] < len w && w.[needs.[i]]
+
+(** A kernel x that has questions, each whether its fact follows. *)
+let meta Finder (k : type) : concept = sig
+  let spec apt : (x : k) -> (n : usize) -> (m : usize) -> bool
+  let spec fair : (x : k) -> (v : [int]) -> (w : [bool]) -> bool
+  (* How many questions there are, and the fact that each asks for. *)
+  let spec asks : (x : k) -> usize
+  let spec fact : (x : k) -> (g : u32) -> u32
+    requires g < asks x
+  let how_many : (x : k) -> usize
+    ensures result = asks x
+  let fact_of : (x : k) -> (g : u32) -> u32
+    requires g < asks x
+    ensures result = fact x g
+  let spec facts_fit : (x : k) -> (n : usize) -> (m : usize) -> (g : u32) -> bool
+    requires apt x n m && g < asks x
+    ensures result && fact x g < m
+  (* The notes from lo to hi, and at, show the fact of the question g. *)
+  let spec shown : (x : k) -> (n : usize) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (at : u32) -> (g : u32) -> bool
+    requires lo <= hi && hi <= len via && len needs = len via && len via < 0xFFFF'FFFF && g < asks x
+  let spec shown_so : (x : k) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (at : u32) -> (g : u32) -> (v : [int]) -> (w : [bool]) -> bool
+    requires lo <= hi && hi <= len via && len needs = len via && len via < 0xFFFF'FFFF && g < asks x
+    requires apt x (len v) (len w) && fair x v w && shown x (len v) via needs lo hi at g
+    requires backed needs lo hi w
+    ensures result && fact x g < len w && w.[fact x g]
+  let spec shown_kept : (x : k) -> (n : usize) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (lo : u32) -> (hi : u32) -> (at : u32) -> (g : u32) -> bool
+    requires lo <= hi && hi <= len via && len needs = len via && len via < 0xFFFF'FFFF && g < asks x && len now = len via && len wants = len via
+    requires shown x n via needs lo hi at g && forall (i in 0 .. hi). now.[i] = via.[i] && wants.[i] = needs.[i]
+    ensures result && shown x n now wants lo hi at g
+  (* Finds such notes for g, of what is known in s, and writes them from lo on.
+     shelf is room to keep what one question says of those after it: ask_all
+     asks in the order of their numbers, of one s. *)
+  let try : (x : k) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (shelf : borrowed inout mutable [i64]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (lo : u32) -> (g : u32) -> finding
+    requires apt x (len acc) (len s) && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && g < asks x
+    ensures len acc = old (len acc) && len via = old (len via) && len needs = old (len needs) && lo <= result.hi && result.hi <= len via
+    ensures forall (i in 0 .. lo). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
+    ensures result.ok ==> shown x (len acc) via needs lo result.hi result.at g
+    ensures result.ok ==> backed needs lo result.hi s
+end
+
+(** The rule j is for the question goal.[j], and its notes show its fact. *)
+let spec is_shown (k : type where Finder k) (x : k) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) : bool @opaque
+= goal.[j] < asks x && rules.[j].fact = fact x goal.[j] && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len via && len via < 0xFFFF'FFFF
+  && shown x n via needs rules.[j].lo rules.[j].hi at.[j] goal.[j]
+
+let spec met_so (w : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) : bool
+  with met, backed
+= true
+
+let spec shown_good (k : type where Finder k) (x : k) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (v : [int]) (w : [bool]) : bool
+  with is_shown, good
+= facts_fit x (len v) (len w) goal.[j]
+  && (if met w rules needs j then met_so w rules needs j && shown_so x via needs rules.[j].lo rules.[j].hi at.[j] goal.[j] v w else true)
+
+let spec says_kept (k : type where Finder k) (x : k) (n : usize) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) : bool
+  with is_shown
+= shown_kept x n via now needs wants rules.[j].lo rules.[j].hi at.[j] goal.[j]
+
+let spec answer (k : type where Finder k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (q : u32) : bool
+= is_shown x n rules goal at via needs j && news s rules needs j q
+
+(* What is written after q leaves the rules before. *)
+let lemma answer_kept (k : type where Finder k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) (r : u32) : unit
+  with news
+= assert (says_kept x n rules more goal goals at ats via now needs wants j q)
+
+let spec answers (k : type where Finder k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : bool @opaque
+= len goal = len rules && len at = len rules && len via = len needs && j1 <= len rules
+  && (forall (j in j0 .. j1). answer x n s rules goal at via needs j q)
+
+let lemma answers_kept (k : type where Finder k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j0 : u32) (j1 : u32) (q : u32) (r : u32) : unit
+  decreases j1 - j0
+  with answers
+= if j0 = j1 then () else (
+    answers_kept x n s rules more goal goals at ats via now needs wants j0 (j1 - 1) q r;
+    answer_kept x n s rules more goal goals at ats via now needs wants (j1 - 1) q r
+  )
+
+let lemma answers_none (k : type where Finder k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (q : u32) : unit
+  with answers
+= ()
+
+let lemma answers_more (k : type where Finder k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j : u32) (q : u32) : unit
+  with answers
+= ()
+
+(* The rule written for g is one that its notes show. *)
+let lemma answered (k : type where Finder k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (g : u32) : unit
+  with is_shown, news, backed
+= ()
+
+(* Writes the rule for the question g, if there is what shows it. *)
+let ask_one (k : type where Finder k) (x : k) (s : [bool]) (acc : borrowed inout mutable [i64]) (shelf : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (spec j0 : u32) (j : u32) (lo : u32) (g : u32) : (bool, u32)
+  with backed
+= let f = try x s acc shelf via needs lo g in
+  let hi = f.hi in
+  if f.ok = false then (
+    answers_kept x (len acc) s rules rules goal goal at at (old via) via (old needs) needs j0 j lo lo;
+    (false, lo)
+  ) else (
+    rules.[j] <- { lo = lo; hi = hi; fact = fact_of x g };
+    goal.[j] <- g;
+    at.[j] <- f.at;
+    answers_kept x (len acc) s (old rules) rules (old goal) goal (old at) at (old via) via (old needs) needs j0 j lo hi;
+    answered x (len acc) s rules goal at via needs j g;
+    answers_more x (len acc) s rules goal at via needs j0 j hi;
+    (true, hi)
+  )
+
+(* Each of them is one that the kernel's contract speaks of. *)
+let lemma answers_each (k : type where Finder k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : unit
+  with answers
+= ()
+
+(** Asks every question whose fact is not known. *)
+let ask_all (k : type where Finder k) (x : k) (s : [bool]) (acc : borrowed inout mutable [i64]) (shelf : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
+= let j : mutable u32 = j0 in
+  let q : mutable u32 = q0 in
+  let full : mutable bool = false in
+  let n = how_many x in
+  answers_none x (len acc) s rules goal at via needs j0 q0;
+  for g in 0 .. n
+    invariant len acc = old (len acc)
+    invariant len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
+    invariant j0 <= j && j <= len rules && q0 <= q && q <= len needs
+    invariant forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
+    invariant forall (i in 0 .. q0). needs.[i] = old (needs.[i]) && via.[i] = old (via.[i])
+    invariant forall (i in q0 .. q). needs.[i] < len s
+    invariant answers x (len acc) s rules goal at via needs j0 j q
+  do
+    let f = fact_of x g in
+    assert (facts_fit x (len acc) (len s) g);
+    if s.[f] = false then (
+      if j < len rules then (
+        let got, hi = ask_one x s acc shelf rules goal at via needs j0 j q g in
+        q <- hi;
+        if got then j <- j + 1 else ()
+      ) else full <- true
+    ) else ()
+  done;
+  answers_each x (len acc) s rules goal at via needs j0 j q;
+  { rules = j; needs = q; full = full }

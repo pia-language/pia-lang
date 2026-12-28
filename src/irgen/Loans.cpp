@@ -328,6 +328,16 @@ Gen::Lenders Gen::lendersOf(const Node &n) {
   return out;
 }
 
+// What a value read from `b` borrows: its loans, but for the places that a
+// pattern's binder refers through (`Binding::refPlaces`).
+Gen::Lenders Gen::heldLenders(const Binding &b) {
+  Lenders out = b.lenders;
+  llvm::erase_if(out, [&](const BindingPtr &x) {
+    return llvm::is_contained(b.refPlaces, x);
+  });
+  return out;
+}
+
 Gen::Lenders Gen::loansOf(const Node &n) {
   auto it = lent_.find(&n);
   if (it != lent_.end())
@@ -336,10 +346,9 @@ Gen::Lenders Gen::loansOf(const Node &n) {
   // `#payload #match0 Ok`.
   if (n.kind == NodeKind::Name && !contract_ && !ghost_)
     if (BindingPtr b = lookup(n.text)) {
-      if (!b->selfLoan)
-        return b->lenders;
-      Lenders out = b->lenders;
-      addLenders(out, {b->selfLoan});
+      Lenders out = heldLenders(*b);
+      if (b->selfLoan)
+        addLenders(out, {b->selfLoan});
       return out;
     }
   return {};
@@ -602,6 +611,19 @@ void Gen::passLenders(const Node &n, const Node &other) {
     lent_[&n] = std::move(l);
 }
 
+// Generates `made` in place of `n`. What its value borrows is recorded on the
+// nodes of `made`, and the checks of the code around `n` ask for `n`'s.
+R Gen::genInstead(const Node &n, syntax::NodePtr made, Type expected) {
+  const Node &m = *keep(std::move(made));
+  R v = genExpr(m, expected);
+  if (!v)
+    return v;
+  passLenders(n, m);
+  if (passedOn_.contains(&m))
+    passedOn_.insert(&n);
+  return v;
+}
+
 // What `n`'s value, just generated, is borrowed from: a local that holds
 // a borrow, a part of one, or either branch's. A call records its own.
 // A copied value, such as an integer read from a borrowed slice, borrows
@@ -698,7 +720,7 @@ void Gen::noteLenders(const Node &n, const TV &r) {
   case NodeKind::Name:
     if (n.flags.empty())
       if (BindingPtr b = lookup(n.text)) {
-        l = b->lenders;
+        l = heldLenders(*b);
         if (b->selfLoan)
           addLenders(l, {b->selfLoan});
         w = writableValue(*b);
@@ -1491,6 +1513,7 @@ void Gen::rebound(const BindingPtr &b, const Node &v, Type field) {
 void Gen::enterLoop(Location l, const Node &body) {
   if (contract_ || ghost_)
     return;
+  enterWithStates(body);
   std::set<Binding *> remade;
   auto store = [&](const Node &place, const Node &value, bool assigned) {
     BindingPtr h = rootOf(place);
@@ -1672,7 +1695,8 @@ void Gen::forgetLoans(Location l, const BindingPtr &lender, Type elem,
         // A task borrows nothing of a state (checkTaskLoans): only the slot
         // it lies in may be from one.
         if (!internalName(name) && !moved_.count(x) && itemNow_ &&
-            !lender->state && !lender->ofState && isConcurrent(x->type))
+            !lender->state && !lender->ofState && isConcurrent(x->type) &&
+            !lentInParts_.contains(lender.get()))
           failAt(*itemNow_, l,
                  cat("'", lender->name, "' is lent to '", x->name,
                      "', so nobody writes it until '", x->name,
@@ -1735,6 +1759,100 @@ void Gen::keepsType(Type t) {
     for (Type f : rt.getFieldTypes())
       if (mlir::isa<RecordType>(f))
         keptTypes_.insert(f.getAsOpaquePointer());
+}
+
+// Whether a value of type `t` may hold a loan that its fields do not show, as
+// a coroutine holds what its body borrows. Some function returns or writes
+// one as `borrowed(x)`, and only that says so (#2129).
+bool Gen::hidesLoans(Type t, unsigned depth) {
+  if (!t || depth > 8)
+    return false;
+  if (Type e = elementType(t))
+    return hidesLoans(e, depth + 1);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return false;
+  llvm::StringRef base = rt.getName().split('<').first;
+  auto it = hiding_.find(base.str());
+  if (it == hiding_.end())
+    it = hiding_.find(base.substr(base.rfind('.') + 1).str());
+  // A slice from any region but `program`, or a field that is a loan, shows
+  // that the value borrows, and the checks of the callee follow it.
+  if (it != hiding_.end() && viewsOnlyProgram(rt, false) &&
+      !holdsLentReferences(rt)) {
+    const sema::Instance *in = types_.instanceOf(rt);
+    if (it->second || !in ||
+        llvm::any_of(in->args, [&](Type a) { return canBorrow(a, depth + 1); }))
+      return true;
+  }
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+    if (!rt.isSpecField(i) && hidesLoans(f, depth + 1))
+      return true;
+  return false;
+}
+
+// Whether a value of type `t` can hold any loan that ends before the program
+// does, shown or not. A type nobody knows more of, such as a type parameter,
+// can.
+bool Gen::canBorrow(Type t, unsigned depth) {
+  if (t && copied(t))
+    return false;
+  if (!t || depth > 8 || !viewsOnlyProgram(t, false) || hidesLoans(t, depth))
+    return true;
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return !elementType(t) || canBorrow(elementType(t), depth + 1);
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
+    Type e = elementType(f);
+    if (!rt.isSpecField(i) && canBorrow(e ? e : f, depth + 1))
+      return true;
+  }
+  return false;
+}
+
+// What the arguments of a call of `sig` borrow that the callee cannot see: a
+// value whose type hides a loan gives no sign there that it holds one. A
+// linear value the callee only reads stays with the caller.
+Gen::Lenders Gen::hiddenLoans(const sema::FuncSig &sig,
+                              const std::vector<const Node *> &args) {
+  Lenders hidden;
+  if (contract_ || ghost_)
+    return hidden;
+  for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+    const sema::Param &p = sig.params[i];
+    bool leaves = sema::hasModifier(p.modifiers, "moved") || writes(p);
+    if (!p.spec && !p.isStatic && hidesLoans(p.type) &&
+        (leaves || !isLinear(p.type)))
+      addLenders(hidden, lendersOf(*args[i]));
+  }
+  return hidden;
+}
+
+// No check of the callee's body, and no part of its type, says where such
+// a loan goes. So each result, and each argument it writes, that can hide a
+// loan may now hold every one of `hidden` (#2129).
+void Gen::handOnHidden(const sema::FuncSig &sig,
+                       const std::vector<const Node *> &args,
+                       const Lenders &hidden, Lenders &result) {
+  if (hidden.empty())
+    return;
+  if (hidesLoans(sig.result)) {
+    addLenders(result, hidden);
+    keepsType(sig.result);
+  }
+  for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+    const sema::Param &p = sig.params[i];
+    if (p.spec || !writes(p) || !hidesLoans(p.type))
+      continue;
+    BindingPtr b = rootOf(*args[i]);
+    if (!b)
+      continue;
+    Lenders from = hidden;
+    llvm::erase_if(from, [&](const BindingPtr &x) { return x == b; });
+    lendInto(b, from);
+    if (!from.empty())
+      keepsType(p.type);
+  }
 }
 
 // Whether a `t` holds a slice that no region lends: a field `[u8]`, and not
@@ -1907,7 +2025,9 @@ bool Gen::notKept(const BindingPtr &b, const Node &at,
   for (const auto &scope : scopes_)
     for (const auto &[name, x] : scope) {
       if (!x || x == b || through.count(x.get()) ||
-          name.find('#') != std::string::npos || !keeps(x))
+          name.find('#') != std::string::npos ||
+          (isConcurrent(x->type) && lentInParts_.contains(b.get())) ||
+          !keeps(x))
         continue;
       const Node *use = usedAfter(x, at, /*inLoops=*/true);
       if (!use)
@@ -2037,9 +2157,9 @@ bool Gen::wroteThrough(const Node &at, const BindingPtr &b,
 }
 
 // A call ran a lambda that writes what it captures, and left `closure`:
-// each referenced variable sees its field's value. A slice is written in
-// place, so the variable stays the view it was, and what lent it and
-// what it lent see the write too (#1735); anything else is a new value.
+// each referenced variable sees its field's value. A slice or an array is
+// written in place, so the variable stays the buffer it was, and what lent it
+// and what it lent see the write too (#1735); anything else is a new value.
 bool Gen::capturesWritten(
     const Node &n, const std::vector<std::pair<std::string, BindingPtr>> &refs,
     Value closure) {
@@ -2054,15 +2174,21 @@ bool Gen::capturesWritten(
     Type t = rt.getFieldTypes()[*i];
     Value now = create<FieldOp>(l, t, closure, field).getResult();
     Value was = target->value;
-    if (auto st = mlir::dyn_cast<SliceType>(t)) {
+    if (mlir::isa<SliceType, ArrayType>(t)) {
+      Type element = elementType(t);
       create<contract::HavocOthersOp>(l, was, now, Value(), Value(), Value(),
                                       Value())
           ->setAttr("pia.written", b_.getUnitAttr());
       Value self = fieldSource(bufferOf(was));
-      if (!wroteThrough(n, target, llvm::ArrayRef<Value>(self),
-                        st.getElementType(), was, /*named=*/true))
+      if (!wroteThrough(n, target, llvm::ArrayRef<Value>(self), element, was,
+                        /*named=*/true))
         return false;
-      forgetBorrowers(l, target, st.getElementType(), {}, nullptr, false, was);
+      // The verifier sees it in a slice of an array taken here, as it does an
+      // assignment of the whole array.
+      forgetBorrowers(l, target, element,
+                      mlir::isa<ArrayType>(t) ? llvm::ArrayRef<Value>(was)
+                                              : llvm::ArrayRef<Value>(),
+                      nullptr, false, was);
     } else {
       target->value = now;
       if (holdsSlice(t)) {

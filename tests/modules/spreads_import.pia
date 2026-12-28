@@ -1,0 +1,44 @@
+(* A task may stop where a spread starts, and its thread goes on with another
+   task (ADR 0119, section 7b). piac marks a function that starts one, itself
+   or through its calls, `@spreads` in the interface. So an importer may not
+   call it while it has a lock. Other state keeps its facts over the call.
+// RUN: piac --emit=interface -o %t %S/Inputs/spreads_hook.pia
+// RUN: FileCheck --check-prefix=IFACE --input-file=%t/Spreads.Hook.Filler.piai %s
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+module Spreads.Use : Uses
+
+import Spreads.Hook.Filler
+
+interface Uses = sig
+  let plain_used : (xs : inout mutable [u32]) -> u32
+  let first_used : (xs : [u32]) -> u32
+  let locked_used : (xs : inout mutable [u32]) -> u32
+end
+
+let shared : mutable u32 @locked = 0
+let plain : mutable u32 = 0
+
+let plain_used (xs : inout mutable [u32]) : u32
+= plain <- 1;
+  Spreads.Hook.fill xs;
+  assert (plain = 1);
+  plain
+
+let first_used (xs : [u32]) : u32
+= shared <- 1;
+  Spreads.Hook.first xs
+
+let locked_used (xs : inout mutable [u32]) : u32
+= shared <- 1;
+  (* CHECK: spreads_import.pia:[[@LINE+3]]:{{[0-9]+}}: error: this runs with the lock of 'shared' held, since 'locked_used' names that @locked state, and it calls 'Spreads.Hook.fill_both', which starts a spread, where a task may stop while others want the lock
+     CHECK-NOT: error:
+  *)
+  Spreads.Hook.fill_both xs.[0 .. 0] xs.[0 ..];
+  shared
+
+(* IFACE: let fill : {{.*}} -> unit @spreads
+   IFACE: let fill_both : {{.*}} -> unit @spreads
+   IFACE: let first : {{.*}} -> u32{{$}}
+   IFACE: end
+*)

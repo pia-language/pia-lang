@@ -1,0 +1,295 @@
+(* Pia.Check.Defined: the first rules of the graph solver that are about sums
+   (ADR 0122, amendment 2). A claim of two numbers is a row, and what a sum, a
+   difference, or a product by a known number makes is two rows, where what it
+   comes to has room. As in Pia.Check.Sayings, the rules are laid by a search
+   that is not trusted, and what is here finds that one can break in no world. *)
+module Pia.Check.Defined : Defined
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { wide, is_wide, means, takes, arg_of, meaning, is_takes, nth_arg }
+import Pia.Check.World.World { size, fits, roomy, exact, product, world, fair_at, tells, power, power_next }
+import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less, minus }
+import Pia.Check.Rounds.Rounds { rule }
+import Pia.Check.Claims.Claims { how, claim }
+import Pia.Check.Sums.Sums { row, part, keeps, prod }
+import Pia.Check.Lines.Lines { line, reading, num_at, sums_to, numbered, sorted, read_row, worked }
+import Pia.Check.Sayings.Sayings { saying, valued, meant, all_meant, meant_at, value_at }
+
+interface Defined = sig
+  (** The claim that a fact makes of a and b, as a bound of a - b, or the row
+      that it says holds, read as a bound of the line x. *)
+  let bound_of : (spec h : bool) -> (known : [bool]) -> (num : [pair]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (a : u32) -> (b : u32) -> (f : saying) -> (spec v : [int]) -> reading
+    requires (h ==> numbered known num v) && len known = len v && len num = len v && a < len v && b < len v
+    requires forall (i in 0 .. len parts). parts.[i].term < len v
+    ensures result.ok ==> small result.much
+    ensures result.ok && h ==> meant claims rows parts f v = (v.[a] - v.[b] <= val result.much)
+  (** Rule j breaks in no world, by what the numbers a and b of the kernels are
+      apart: a claim of them and a row say so, or both numbers are known. *)
+  let linear : (spec h : bool) -> (known : [bool]) -> (num : [pair]) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> (a : u32) -> (b : u32) -> (spec v : [int]) -> bool
+    requires (h ==> numbered known num v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+    requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
+    ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
+  (** Rule j breaks in no world, by what the term of number t is made of those
+      of a and b: its row says that t is at least that, or at most when `most`,
+      and what it needs says that this has room. *)
+  let built : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (known : [bool]) -> (num : [pair]) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> (t : u32) -> (a : u32) -> (b : u32) -> (most : bool) -> (spec v : [int]) -> bool
+    requires (h ==> world class l tb nt && valued class l tb nt who v && numbered known num v) && len who = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+    requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
+    ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
+  (* What Pia.Check.Ties takes from here. *)
+  let spec top_of : (z : u8) -> int
+  let spec modest : (z : u8) -> (n : int) -> bool
+  let is_modest : (z : u8) -> (n : pair) -> bool
+    ensures result ==> small n && val n < top_of z
+  let few : (n : int{-1..0}) -> pair
+    ensures small result && val result = n
+  let nothing : () -> reading
+    ensures small result.much && result.ok = false
+  let lemma need_at : (h : bool) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (i : u32) -> (v : [int]) -> unit
+    requires (h ==> all_meant say claims rows parts needs lo hi v) && lo <= i && i < hi && hi <= len needs
+    ensures h ==> needs.[i] < len say && meant claims rows parts say.[needs.[i]] v
+  let row_of : (spec h : bool) -> (known : [bool]) -> (num : [pair]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (f : saying) -> (x : line) -> (spec v : [int]) -> reading
+    requires (h ==> numbered known num v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+    ensures result.ok ==> small result.much
+    ensures result.ok && h ==> meant claims rows parts f v = (sums_to x v <= val result.much)
+end
+
+let apart (a : u32) (b : u32) (spec v : [int]) : line
+  requires a < len v && b < len v
+  ensures sums_to result v = v.[a] - v.[b]
+  with sums_to, prod
+= { a = a; ca = 1; b = b; cb = -1; c = 0; cc = 0 }
+
+let few (n : int{-1..0}) : pair
+  with small, val
+= { h = 0; l = n }
+
+let nothing () : reading
+= { ok = false; much = few 0 }
+
+let bound_of (spec h : bool) (known : [bool]) (num : [pair]) (claims : [claim]) (rows : [row]) (parts : [part]) (a : u32) (b : u32) (f : saying) (spec v : [int]) : reading
+  with meant
+= match f with
+  | Claimed c ->
+    if c < len claims && claims.[c].a = a && claims.[c].b = b then
+      (match claims.[c].how with
+        | Less -> { ok = true; much = few (-1) }
+        | Most -> { ok = true; much = few 0 }
+        | _ -> nothing ())
+    else nothing ()
+  | Rowed g ->
+    let x = apart a b v in
+    let y = sorted x v in
+    read_row h known num rows parts g y v
+  | _ -> nothing ()
+
+(* What rule needs, where it is so. *)
+let lemma need_at (h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (i : u32) (v : [int]) : unit
+= if h then meant_at say claims rows parts needs lo hi i v else ()
+
+let lemma never_meant (claims : [claim]) (rows : [row]) (parts : [part]) (v : [int]) : unit
+  ensures meant claims rows parts Never v = false
+  with meant
+= ()
+
+let linear (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (a : u32) (b : u32) (spec v : [int]) : bool
+= let r = rules.[j] in
+  if a >= len known || b >= len known then false
+  else if r.lo = r.hi then (
+    let n = worked h known num (apart a b v) v in
+    let f = bound_of h known num claims rows parts a b say.[r.fact] v in
+    n.ok && f.ok && less f.much n.much = false
+  )
+  else if r.hi - r.lo = 1 && needs.[r.lo] < len say then (
+    let n = bound_of h known num claims rows parts a b say.[needs.[r.lo]] v in
+    need_at (h && all_meant say claims rows parts needs r.lo r.hi v) say claims rows parts needs r.lo r.hi r.lo v;
+    match say.[r.fact] with
+    | Never ->
+      let m = worked h known num (apart a b v) v in
+      n.ok && m.ok && less n.much m.much
+    | _ ->
+      let f = bound_of h known num claims rows parts a b say.[r.fact] v in
+      n.ok && f.ok && less f.much n.much = false
+  )
+  else false
+
+(* How many times a sum counts each of two terms. *)
+let few_times = int{-0x1000_0000..0x1000_0000}
+
+let times_of = type { ok : bool; a : few_times; b : few_times }
+
+let spec made_of (x : times_of) (p : int) (q : int) : int @opaque = prod x.a p + prod x.b q
+
+(* What a number of the sort z may be far from 0: less than 2^67, which every
+   sort has room for, and less than 2^86 where it has 132 bits. *)
+let spec top_of (z : u8) : int = if z = 66 then 0x400_0000 * 0x1000_0000_0000_0000 else 0x80 * 0x1000_0000_0000_0000
+
+let spec modest (z : u8) (n : int) : bool = 0 - top_of z < n && n < top_of z
+
+let is_modest (z : u8) (n : pair) : bool
+  with small, val
+= let top : pair = { h = if z = 66 then 0x400_0000 else 0x80; l = 0 } in
+  is_small n && is_small top && less n top
+
+(* The number of a kernel's number, where that is known and a few. *)
+let factor (spec h : bool) (known : [bool]) (num : [pair]) (k : u32) (spec v : [int]) : (ok : bool, c : few_times)
+  requires (h ==> numbered known num v) && len known = len v && len num = len v && k < len v
+  ensures ok && h ==> v.[k] = c
+  with numbered, val
+= let n = num.[k] in
+  if known.[k] && n.h = 0 && -0x1000_0000 <= n.l && n.l <= 0x1000_0000 then (true, n.l) else (false, 0)
+
+let lemma sum_exact (x : int) (y : int) : unit
+  ensures made_of { ok = true; a = 1; b = 1 } x y = x + y && made_of { ok = true; a = -1; b = 0 } x y = 0 - x
+  with made_of, prod
+= ()
+
+let lemma scaled_exact (x : int) (y : int) (c : few_times) : unit
+  ensures made_of { ok = true; a = c; b = 0 } x y = product x c && made_of { ok = true; a = c; b = 0 } x y = product c x && made_of { ok = true; a = 0; b = c } x y = product c y
+  with made_of, prod, product
+= ()
+
+(* The sort of the term that number t is. *)
+let spec sort_at (class : [u8]) (l : logic) (tb : u32) (who : [u32]) (t : u32) : u8
+= if t < len who then means class l.sort (tb + who.[t]) else 0
+
+let sort_of (class : [u8]) (l : logic) (tb : u32) (who : [u32]) (t : u32) : u8
+  ensures result = sort_at class l tb who t
+= if t < len who then meaning class l.sort (tb + who.[t]) else 0
+
+(* What row t makes of a and b, its arguments' numbers. *)
+let shape (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (known : [bool]) (num : [pair]) (t : u32) (a : u32) (b : u32) (spec v : [int]) : times_of
+  requires (h ==> world class l tb nt && valued class l tb nt who v && numbered known num v) && len who = len v && len known = len v && len num = len v
+  ensures result.ok ==> t < len v && a < len v && b < len v
+  ensures result.ok && h && modest (sort_at class l tb who t) (made_of result v.[a] v.[b]) ==> v.[t] = made_of result v.[a] v.[b]
+  with exact
+= let no : times_of = { ok = false; a = 0; b = 0 } in
+  if t >= len who || a >= len who || b >= len who then no else (
+    let u = who.[t] in
+    if u >= nt || who.[a] >= nt then no else (
+      let r : usize = tb + u in
+      let k = meaning class l.top r in
+      value_at h class l tb nt who v t;
+      value_at h class l tb nt who v a;
+      value_at h class l tb nt who v b;
+      fair_at h class l tb nt u;
+      if is_wide (meaning class l.sort r) = false || nth_arg l r 0 <> who.[a] || is_wide (meaning class l.sort (tb + who.[a])) = false then no
+      else if k = 43 && is_takes l r 1 then (
+        sum_exact v.[a] v.[b];
+        { ok = true; a = -1; b = 0 }
+      )
+      else if is_takes l r 2 = false || who.[b] >= nt || nth_arg l r 1 <> who.[b] || is_wide (meaning class l.sort (tb + who.[b])) = false then no
+      else if k = 42 then (
+        sum_exact v.[a] v.[b];
+        { ok = true; a = 1; b = 1 }
+      )
+      else if k = 58 then (
+        let some, c = factor h known num b v in
+        let some', c' = factor h known num a v in
+        scaled_exact v.[a] v.[b] c;
+        scaled_exact v.[a] v.[b] c';
+        if some then { ok = true; a = c; b = 0 }
+        else if some' then { ok = true; a = 0; b = c' }
+        else no
+      )
+      else no
+    )
+  )
+
+let lemma turned (c : int) (d : int) (x : int) : unit
+  requires d = 0 - c
+  ensures prod d x = 0 - prod c x
+  with prod
+= ()
+
+let spec taken (some : bool) (x : int) : int @opaque = if some then x else 0
+
+let lemma less_once (some : bool) (c : int) (x : int) : unit
+  requires c = (if some then -1 else 0)
+  ensures prod c x = 0 - taken some x && taken true x = x && taken false x = 0
+  with prod, taken
+= ()
+
+let lemma made_is (x : times_of) (p : int) (q : int) : unit
+  ensures made_of x p q = prod x.a p + prod x.b q
+  with made_of
+= ()
+
+let lemma three (x : line) (v : [int]) : unit
+  requires x.a < len v && x.b < len v && x.c < len v
+  ensures sums_to x v = prod x.ca v.[x.a] + prod x.cb v.[x.b] + prod x.cc v.[x.c]
+  with sums_to
+= ()
+
+let flip (c : few_times) : few_times
+  ensures int result = 0 - int c
+= 0 - c
+
+(* The line the other way round. *)
+let turned_line (x : line) (spec v : [int]) : line
+  requires x.a < len v && x.b < len v && x.c < len v && -0x1000_0000 <= x.ca && x.ca <= 0x1000_0000 && -0x1000_0000 <= x.cb && x.cb <= 0x1000_0000 && -1 <= x.cc && x.cc <= 1
+  ensures sums_to result v = 0 - sums_to x v
+= let y : line = { a = x.a; ca = flip x.ca; b = x.b; cb = flip x.cb; c = x.c; cc = flip x.cc } in
+  three x v;
+  three y v;
+  turned x.ca y.ca v.[x.a];
+  turned x.cb y.cb v.[x.b];
+  turned x.cc y.cc v.[x.c];
+  y
+
+(* What x makes of a and b, less t if `with_t`. *)
+let plain_line (x : times_of) (t : u32) (a : u32) (b : u32) (with_t : bool) (spec v : [int]) : line
+  requires t < len v && a < len v && b < len v
+  ensures result.a < len v && result.b < len v && result.c < len v && result.ca = x.a && result.cb = x.b && -1 <= result.cc && result.cc <= 0
+  ensures sums_to result v = made_of x v.[a] v.[b] - taken with_t v.[t]
+= let c : i32 = if with_t then -1 else 0 in
+  let y : line = { a = a; ca = x.a; b = b; cb = x.b; c = t; cc = c } in
+  three y v;
+  made_is x v.[a] v.[b];
+  less_once with_t c v.[t];
+  y
+
+(* The same, or the other way round. *)
+let line_of (x : times_of) (t : u32) (a : u32) (b : u32) (with_t : bool) (turn : bool) (spec v : [int]) : line
+  requires t < len v && a < len v && b < len v
+  ensures sums_to result v = (if turn then 0 - (made_of x v.[a] v.[b] - taken with_t v.[t]) else made_of x v.[a] v.[b] - taken with_t v.[t])
+= let y = plain_line x t a b with_t v in
+  if turn then turned_line y v else y
+
+(* The fact f says that the line x is at most the number given. *)
+let row_of (spec h : bool) (known : [bool]) (num : [pair]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : saying) (x : line) (spec v : [int]) : reading
+  with meant
+= match f with
+  | Rowed g ->
+    let y = sorted x v in
+    read_row h known num rows parts g y v
+  | _ -> nothing ()
+
+(* What rule j needs says that what x makes of a and b has room in the sort z. *)
+let has_room (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (z : u8) (x : times_of) (t : u32) (a : u32) (b : u32) (spec v : [int]) : bool
+  requires (h ==> numbered known num v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+  requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && t < len v && a < len v && b < len v
+  ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> modest z (made_of x v.[a] v.[b])
+= let r = rules.[j] in
+  if r.hi - r.lo < 2 then false
+  else if needs.[r.lo] >= len say || needs.[r.lo + 1] >= len say then false else (
+    need_at (h && all_meant say claims rows parts needs r.lo r.hi v) say claims rows parts needs r.lo r.hi r.lo v;
+    need_at (h && all_meant say claims rows parts needs r.lo r.hi v) say claims rows parts needs r.lo r.hi (r.lo + 1) v;
+    less_once false 0 v.[t];
+    let up = line_of x t a b false false v in
+    let down = line_of x t a b false true v in
+    let n = row_of h known num claims rows parts say.[needs.[r.lo]] up v in
+    let m = row_of h known num claims rows parts say.[needs.[r.lo + 1]] down v in
+    n.ok && m.ok && is_modest z n.much && is_modest z m.much
+  )
+
+let built (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (t : u32) (a : u32) (b : u32) (most : bool) (spec v : [int]) : bool
+= let x = shape h class l tb nt who known num t a b v in
+  if x.ok = false then false else (
+    less_once true (-1) v.[t];
+    let room = has_room h known num say claims rows parts rules needs j (sort_of class l tb who t) x t a b v in
+    let y = line_of x t a b true most v in
+    let f = row_of h known num claims rows parts say.[rules.[j].fact] y v in
+    let z = few 0 in
+    room && f.ok && less f.much z = false
+  )

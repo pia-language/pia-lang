@@ -214,8 +214,9 @@ std::optional<Gen::RecLayout> Gen::recLayout(RecType rec) {
     uint64_t size = 0;
     uint64_t align = 0;
     int64_t fill = 0;
-    if (mlir::isa<UnboundedIntType, RealType, SortType>(f) ||
-        f == types_.boolType()) {
+    if (mlir::isa<UnboundedIntType, RealType, SortType>(f)) {
+      align = 1; // Spec-only: no bytes.
+    } else if (f == types_.boolType()) {
       size = align = 1;
     } else if (auto it = mlir::dyn_cast<IntType>(f)) {
       size = align = scalarBytes(f);
@@ -224,13 +225,13 @@ std::optional<Gen::RecLayout> Gen::recLayout(RecType rec) {
     } else if (auto ft = mlir::dyn_cast<mlir::FloatType>(f)) {
       size = align = ft.getWidth() / 8;
     } else if (auto sl = mlir::dyn_cast<SliceType>(f)) {
-      // One descriptor, so its elements must be one buffer: plain, or
-      // a recursive value, not records that split into several.
+      // An address and a length, so its elements must be one buffer:
+      // plain, or a recursive value, not records that split into several.
       Type e = sl.getElementType();
       if (!mlir::isa<IntType, mlir::FloatType, RecType>(e) &&
           e != types_.boolType())
         return std::nullopt;
-      size = 40;
+      size = 16;
       align = 8;
     } else {
       return std::nullopt;
@@ -354,15 +355,20 @@ R Gen::genSizeOf(const Node &n, Type expected) {
   // unknown, so it holds at every size (#1513).
   if (checking_ && (standIns_.contains(t) || mentionsStandIn(t)))
     return TV{standInSize(loc(n), t), Type(types_.usize())};
-  // Unit holds nothing.
-  if (bytes == 0 && !isUnit(t))
+  // A record with a function reference, such as a lambda that captured one,
+  // is as big as an `unsafe view` has it.
+  if (bytes == 0)
+    bytes = rawBytes(t);
+  // Unit holds nothing, and nor does a lambda that captures nothing.
+  auto rec = mlir::dyn_cast<RecordType>(t);
+  if (bytes == 0 && !isUnit(t) && !(rec && transforms::holdsNoCode(rec)))
     return fail(a, cat("'size_of ", a.text,
                        "' is known only for integer, "
                        "float and bool types, and at each instance of a type "
                        "parameter"));
   auto lit = syntax::makeNode(NodeKind::IntLit, n.loc, std::to_string(bytes));
-  return genExpr(*keep(std::move(lit)),
-                 expected ? expected : Type(types_.usize()));
+  return genInstead(n, std::move(lit),
+                    expected ? expected : Type(types_.usize()));
 }
 
 // When `have`, a slice's length, is that of `x.[0 .. k * s]`, with `s`

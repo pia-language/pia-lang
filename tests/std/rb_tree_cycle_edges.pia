@@ -13,6 +13,8 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Segments.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/RbTree.pia
@@ -30,7 +32,7 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 1598 proved, 0 failed, 0 skipped
+// CHECK: 1595 proved, 0 failed, 0 skipped
 *)
 
 import Pia.Core.Order.Ops

@@ -1,5 +1,5 @@
-// Runs collectives.pia, compiled by piac --emit=obj, on MLIR's async
-// runtime (ADR 0086): each phase of a spread is a parallel loop, so the
+// Runs collectives.pia, compiled by piac --emit=obj, on Pia.Task's workers
+// (ADR 0086): each phase of a spread is a parallel loop, so the
 // results match a sequential run step for step.
 
 #include <stdint.h>

@@ -1,0 +1,48 @@
+(* What stays allowed around values that hide a loan (#2129): one passed on
+   within the life of what it borrows, one whose loan is of a parameter, and a
+   number read from one, and a type that hides only what its argument borrows.
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let ticket = type { n : u32 }
+let one = type { v : [u32] }
+
+let start (t : type) (x : moved t) : borrowed(x) ticket = { n = 1 }
+let id (t : type) (x : moved t) : t = x
+let count (h : ticket) : u32
+  ensures result = h.n
+= h.n
+
+let within (k : u32) : u32
+= let xs : mutable [u32; 2] = [k; 2] in
+  let a : one = { v = xs.[0 .. 2] } in
+  let h = id (start a) in
+  let n = count h in
+  xs.[0] <- 3;
+  n
+
+let from_param (ys : [u32]) : borrowed(ys) ticket
+= let b : one = { v = ys } in id (start b)
+
+let fresh (n : u32) : ticket
+= let h : ticket = { n = n } in id h
+(* A box of numbers, as no number borrows, hides none (#2152): what `next`
+   returns is not lent from the row it was given to. *)
+let cup = let (t : type) (r : region) => type { at : borrowed(r) mutable [t] } @linear
+let box = let (t : type) => type { c : cup t program } @linear
+let keep (t : type) (at : moved cup t program) (v : moved t) : borrowed(v) box t = { c = at }
+let drop (b : moved box u32) : unit = let { c } = b in let { at } = c in ()
+let row = type { b : box u32; k : u32 } @linear
+let shelf = type { r : row; n : u32 } @linear
+let next (q : inout mutable row) (x : moved box u32) : borrowed(program) box u32
+= q.k <- 0; x
+let f (s : moved shelf) (more : moved box u32) : borrowed(program) shelf
+= let c : mutable shelf = s in
+  let x = next c.r more in
+  c.n <- 2;
+  let { r; n } = c in
+  let { b; k } = r in
+  drop b;
+  { r = { b = x; k = k }; n = n }
+(* CHECK: 7 proved, 0 failed, 0 skipped
+*)

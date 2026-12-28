@@ -15,7 +15,11 @@
    The first word is the whole state: whether a worker hunts, the worker that
    slept last, and a count that changes at each sleep, so that a worker which
    woke and slept again meanwhile is not taken for the one read before. The
-   workers under it are linked through a word each. Nothing here is trusted. *)
+   workers under it are linked through a word each, which also says whether the
+   worker is on the list, and whether it sleeps there. One that wakes for a
+   reason of its own, such as input that came, stays on the list as awake, since
+   it can take itself out of the middle no better than anyone, and whoever finds
+   it there passes over it. Nothing here is trusted. *)
 module Pia.Task.Idle : Idlers
 
 interface Idlers = sig
@@ -30,6 +34,9 @@ interface Idlers = sig
     requires len q >= 1
   (** Worker `me` is about to sleep, and hunts no more if it did, as `hunting` says. If the result is true then nobody hunts, and before it sleeps the worker looks at the queues once more, and calls `rouse` if one has a task. Whoever is roused, itself too, hunts when it wakes. *)
   let rest : (q : borrowed [atomic u64]) -> (me : int{1..1024}) -> (hunting : bool) -> bool
+    requires len q > 15 + me
+  (** A worker that slept is awake: true if nobody roused it, so it does not hunt. It is false if one did, whose ring it may have heard or not yet. *)
+  let leave : (q : borrowed [atomic u64]) -> (me : int{1..1024}) -> bool
     requires len q > 15 + me
   (** Called after a task was queued: the number of a sleeping worker to wake, which hunts from now on, or zero if one hunts already or none sleeps. *)
   let rouse : (q : borrowed [atomic u64]) -> int{0..1024}
@@ -74,7 +81,15 @@ let found (q : borrowed [atomic u64]) : unit
     if was = s then left <- 0 else s <- was
   done
 
-let rest (q : borrowed [atomic u64]) (me : int{1..1024}) (hunting : bool) : bool
+(* A worker's word: zero while it is off the list, and otherwise the one under
+   it and whether it sleeps. *)
+let entry (below : int{0..2047}) (asleep : bool) : u64 = (if asleep then 4097 else 4096) + below * 2
+let listed (e : u64) : bool = e / 4096 % 2 = 1
+let under (e : u64) : int{0..2047} = e / 2 % 2048
+
+(* Goes on the list, on top. *)
+let enter (q : borrowed [atomic u64]) (me : int{1..1024}) (hunting : bool) : bool
+  requires len q > 15 + me
 = let s : mutable u64 = atomic_load seq_cst q.[0] in
   let left : mutable u64 = max u64 in
   let others : mutable bool = false in
@@ -83,16 +98,33 @@ let rest (q : borrowed [atomic u64]) (me : int{1..1024}) (hunting : bool) : bool
   do
     left <- left - 1;
     others <- hunts s && hunting = false;
-    atomic_store relaxed q.[15 + me] (last s);
+    atomic_store relaxed q.[15 + me] (entry (last s) true);
     let n = sleeps s in
     let was = atomic_cas seq_cst seq_cst q.[0] s (state others me (if n = 4503599627370495 then 0 else n + 1)) in
     if was = s then left <- 0 else s <- was
   done;
   others = false
 
+(* Only the worker itself changes its word while it is on the list, but for
+   the one that takes it off, after which it is zero. *)
+let rest (q : borrowed [atomic u64]) (me : int{1..1024}) (hunting : bool) : bool
+= let e = atomic_load relaxed q.[15 + me] in
+  if listed e && atomic_cas seq_cst seq_cst q.[15 + me] e (entry (under e) true) = e then
+    (if hunting then (found q; true)
+     else (let s = atomic_load seq_cst q.[0] in hunts s = false))
+  else enter q me hunting
+
+let leave (q : borrowed [atomic u64]) (me : int{1..1024}) : bool
+= let e = atomic_load relaxed q.[15 + me] in
+  listed e && atomic_cas seq_cst seq_cst q.[15 + me] e (entry (under e) false) = e
+
+(* Takes workers off the list until one is asleep. From the first on nobody
+   else is roused, as this one has said that it hunts, so it takes that back if
+   all were awake. *)
 let rouse (q : borrowed [atomic u64]) : int{0..1024}
 = let s : mutable u64 = atomic_load seq_cst q.[0] in
   let left : mutable u64 = max u64 in
+  let mine : mutable bool = false in
   let who : mutable int{0..1024} = 0 in
   while left > 0
     invariant 15 + who < len q
@@ -100,11 +132,21 @@ let rouse (q : borrowed [atomic u64]) : int{0..1024}
   do
     left <- left - 1;
     let top = last s in
-    if hunts s || top = 0 || top > 1024 || 15 + top >= len q then left <- 0
+    if hunts s && mine = false then left <- 0
+    else if top = 0 || top > 1024 || 15 + top >= len q then
+      (if mine then
+         (let was = atomic_cas seq_cst seq_cst q.[0] s (state false top (sleeps s)) in
+          if was = s then left <- 0 else s <- was)
+       else left <- 0)
     else
-      (let below = atomic_load relaxed q.[15 + top] in
-       let was = atomic_cas seq_cst seq_cst q.[0] s (state true (below % 2048) (sleeps s)) in
-       if was = s then (who <- top; left <- 0) else s <- was)
+      (let below = under (atomic_load relaxed q.[15 + top]) in
+       let now = state true below (sleeps s) in
+       let was = atomic_cas seq_cst seq_cst q.[0] s now in
+       if was = s then
+         (mine <- true;
+          s <- now;
+          if atomic_swap seq_cst q.[15 + top] 0 % 2 = 1 then (who <- top; left <- 0))
+       else s <- was)
   done;
   who
 

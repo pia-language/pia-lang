@@ -1,0 +1,27 @@
+(* Pia.Task.Finish (#986, ADR 0119): one task waits for the end of another,
+   both on any thread. They meet in one word of the task that ends: zero until
+   either of the two has come, then the address of the one that waits, and one
+   once the task has ended. Each comes once, with one read-modify-write, so
+   whoever is second sees the first: either the task that waits finds the end,
+   and goes on, or the task that ends finds who waits, and has it run. tests/orders/finish.pia
+   searches the orders. *)
+module Pia.Task.Finish : Finishes
+
+interface Finishes = sig
+  (** Whether the task has ended. All it wrote before that is seen then, and its words may be given back. *)
+  let over : (w : borrowed [atomic u64]) -> bool
+    requires len w = 1
+  (** Says that the task at `x` waits for the end. If it is false the task has ended already, and `x` goes on. If it is true `x` stops, and may run elsewhere before this returns. *)
+  let await : (w : borrowed [atomic u64]) -> (x : u64{2..}) -> bool
+    requires len w = 1
+  (** Says that the task has ended, and gives the one that waits for it, to run now, or zero. The word may be gone when this returns. *)
+  let finish : (w : borrowed [atomic u64]) -> u64
+    requires len w = 1
+end
+
+let over (w : borrowed [atomic u64]) : bool = atomic_load acquire w.[0] = 1
+
+let await (w : borrowed [atomic u64]) (x : u64{2..}) : bool
+= atomic_cas acq_rel acquire w.[0] 0 x = 0
+
+let finish (w : borrowed [atomic u64]) : u64 = atomic_swap acq_rel w.[0] 1

@@ -2,14 +2,14 @@
    the first entries of a slice that the caller keeps: no entry is due before
    its parent, the entry at (k - 1) / 2.
 
-   An entry is a line of waiting tasks, which only `Pia.Task.Queue` reads. *)
+   An entry has the address of a waiting task, which only `Pia.Task.Queue`
+   reads. *)
 module Pia.Io.Timers : Timing
 
-import Pia.Task.Queue.Queues { line }
 
 interface Timing = sig
-  (** Who is to be woken, and when: `who`, and where `gate` is not 0 those who wait at the socket whose gate is there. *)
-  let timer = type { due : u64; who : line; gate : u64 }
+  (** Who is to be woken, and when: `who`, if it is not 0, and where `gate` is not 0 those who wait at the socket whose gate is there. *)
+  let timer = type { due : u64; who : u64; gate : u64 }
   (** The parent of entry `k`. *)
   let spec up : (k : usize) -> usize
   (** Whether the first `n` make a heap: none is due before its parent. *)
@@ -36,7 +36,7 @@ interface Timing = sig
     ensures heaped xs (n - 1)
 end
 
-let timer = type { due : u64; who : line; gate : u64 }
+let timer = type { due : u64; who : u64; gate : u64 }
 
 (* The parent of `k`. What its arithmetic is good for is said one entry at a
    time, in `up_child`, so that no goal has it under a `forall`. *)

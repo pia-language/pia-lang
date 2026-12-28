@@ -7,7 +7,7 @@ module CoroRun : Run
 
 import Pia.Mem.Alloc.Allocators
 import Pia.Coro.Memory.Memory
-import Pia.Coro.Coroutines { yielder, coro, cancelled, lent, make, make_deep, make_committed, on_big_stack, yield, resume, lend, next, cancel }
+import Pia.Coro.Coroutines { yielder, coro, cancelled, lent, make, make_owning, make_deep, make_committed, on_big_stack, yield, resume, lend, next, cancel }
 import Pia.Coro.Stack.Frames
 import Pia.Coro.Step.Steps { step }
 
@@ -24,6 +24,7 @@ interface Run @abi(c) = sig
   let sinking : (n : u32) -> (most : u64) -> u64
   let sink : (n : u32) -> (bytes : int{16384..1099511627776}) -> u64
   let kept : (n : u64) -> (most : u64) -> u64
+  let staged : (n : u64) -> (most : u64) -> u64
   let backs : (at : u64) -> (bytes : u64) -> bool
 end
 
@@ -245,6 +246,37 @@ let kept (n : u64) (most : u64) : u64
   match make_committed count with
   | Ok c -> drain c most
   | Err _ -> 0
+
+(* A stage whose body owns the coroutine that it reads from (#1866), and adds 10
+   to what that yields. *)
+let staged (n : u64) (most : u64) : u64
+= let source = let [n] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let i : mutable u64 = 0 in
+     let over : mutable bool = false in
+     while i < n && over = false decreases n - i do
+       (match yield k i with | Ok _ -> () | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     7) in
+  match make source with
+  | Err _ -> 0
+  | Ok c ->
+    match make_owning c (let (c : moved coro u64 u64 u64) : unit => cancel c)
+      (let (c : moved coro u64 u64 u64) (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+      (let g : mutable = c in
+       let last : mutable u64 = 0 in
+       let over : mutable bool = false in
+       let left : mutable u64 = max u64 in
+       while g.live && over = false && left > 0 decreases left do
+         (match resume g 0 with
+          | Yielded y -> (match yield k (y +| 10) with | Ok _ -> () | Err _ -> over <- true)
+          | Done d -> last <- d);
+         left <- left - 1
+       done;
+       cancel g;
+       last)) with
+    | Ok s -> drain s most
+    | Err _ -> 0
 
 (* Whether the system can back that range with memory. *)
 let backs (at : u64) (bytes : u64) : bool = Pia.Coro.Memory.commit at bytes

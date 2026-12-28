@@ -1,0 +1,89 @@
+(* The state kernel, run by Kernels.pia's loop from another module. The terms
+   are i, j, k, x and y, 0 to 4, then what a memory b holds at i, 5, what the
+   first memory a holds there, 6, what b holds at k, 7, a term l, 8, what the
+   memory between holds at l, 9, a term z, 10, and what a memory c holds at i,
+   11. *)
+module Memory.Run
+
+import Pia.Check.Rounds.Rounds { rule, met, traced_none }
+import Pia.Check.Kernels.Kernels { note, decide }
+import Pia.Check.Claims.Claims { how, claim, claims_so }
+import Pia.Check.Memory.Memory { store, read, memory, wrote_to, last, writes_so, reads_so }
+
+(* One step of the walk back from the memory m. *)
+let lemma back (mems : [store]) (v : [int]) (m : u32) (i : int) : unit
+  requires m < len mems && mems.[m].at < len v && mems.[m].to < len v && (mems.[m].own || mems.[m].from < m)
+  ensures last mems v m i = (if mems.[m].own || wrote_to mems v m i then m else last mems v mems.[m].from i)
+  with last
+= ()
+
+(* x is written to a at j, and then y at k, which gives b. A call may then write
+   the cells from k on that are before z, which gives c. That i is not j and is
+   less than k is given, and a rule says that l is j where b holds at i what a
+   does. So the kernel finds that, that b holds y at k and that c holds at i what
+   b does, the rounds that l is j, and the kernel then that the memory between
+   holds x at l. Nothing finds that b holds y at i, which this world does not
+   have. *)
+let main () : u8
+  with met, claims_so, writes_so, reads_so
+= let mems : [store; 4] = [
+    { own = true; span = false; from = 0; at = 0; to = 0; value = 0 };
+    { own = false; span = false; from = 0; at = 1; to = 1; value = 3 };
+    { own = false; span = false; from = 1; at = 2; to = 2; value = 4 };
+    { own = false; span = true; from = 2; at = 2; to = 10; value = 0 }
+  ] in
+  let reads : [read; 12] = [
+    { yes = false; mem = 0; at = 0 };
+    { yes = false; mem = 0; at = 0 };
+    { yes = false; mem = 0; at = 0 };
+    { yes = false; mem = 0; at = 0 };
+    { yes = false; mem = 0; at = 0 };
+    { yes = true; mem = 2; at = 0 };
+    { yes = true; mem = 0; at = 0 };
+    { yes = true; mem = 2; at = 2 };
+    { yes = false; mem = 0; at = 0 };
+    { yes = true; mem = 1; at = 8 };
+    { yes = false; mem = 0; at = 0 };
+    { yes = true; mem = 3; at = 0 }
+  ] in
+  let claims : [claim; 8] = [
+    { fact = 0; a = 0; b = 1; how = Apart };
+    { fact = 1; a = 0; b = 2; how = Less };
+    { fact = 2; a = 5; b = 6; how = Same };
+    { fact = 3; a = 7; b = 4; how = Same };
+    { fact = 4; a = 9; b = 3; how = Same };
+    { fact = 5; a = 8; b = 1; how = Same };
+    { fact = 6; a = 5; b = 4; how = Same };
+    { fact = 7; a = 11; b = 5; how = Same }
+  ] in
+  let x : memory = { mems = mems; reads = reads; claims = claims } in
+  let s : mutable [bool; 8] = [true; true; false; false; false; false; false; false] in
+  let place : mutable [u32; 8] = zeros in
+  let log : mutable [u32; 8] = zeros in
+  let pos : mutable [u32; 24] = zeros in
+  let by : mutable [u32; 24] = zeros in
+  let notes : mutable [u32; 12] = zeros in
+  let acc : mutable [i64; 12] = zeros in
+  let rules : mutable [rule; 8] = [{ lo = 0; hi = 1; fact = 5 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }] in
+  let goal : mutable [u32; 8] = zeros in
+  let at : mutable [u32; 8] = zeros in
+  let via : mutable [note; 16] = zeros in
+  let needs : mutable [u32; 16] = zeros in
+  needs.[0] <- 2;
+  let spec v : [int; 12] = [0; 1; 2; 7; 8; 5; 5; 8; 1; 7; 6; 5] in
+  let spec w : [bool; 8] = [true; true; true; true; true; true; false; true] in
+  back mems v 0 0;
+  back mems v 1 0;
+  back mems v 2 0;
+  back mems v 3 0;
+  back mems v 1 1;
+  back mems v 2 2;
+  assert (claims_so claims v w);
+  assert (writes_so mems reads v);
+  assert (reads_so mems reads v);
+  traced_none s place log rules.[0 .. 1] needs.[0 .. 1];
+  let r = decide x true s place log pos by notes acc rules goal at via needs 1 1 v w in
+  if r.full then 1
+  else if s.[2] = false || s.[3] = false || s.[4] = false || s.[5] = false || s.[7] = false then 2
+  else if s.[6] then 3
+  else if r.rules = 5 && r.steps = 5 then 0 else 4

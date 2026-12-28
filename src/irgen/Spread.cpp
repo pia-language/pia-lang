@@ -1,6 +1,8 @@
 // Gen's methods for spread, collectives and the GPU.
 #include "irgen/Gen.h"
 
+#include "llvm/ADT/StringSet.h"
+
 namespace pia::irgen {
 
 void Gen::noteSpreadAccess(mlir::Operation *op) {
@@ -1091,12 +1093,44 @@ void Gen::checkOneTask(const Node &program) {
   };
   // Each function once for a call, so recursion ends and hides nothing.
   std::set<mlir::Operation *> seen, visited;
-  std::function<Reach(mlir::Operation *)> reach =
-      [&](mlir::Operation *op) -> Reach {
+  std::function<Reach(mlir::Operation *)> reach;
+  auto within = [&](mlir::func::FuncOp f) {
+    Reach found;
+    f.walk([&](mlir::Operation *inner) {
+      Reach r = reach(inner);
+      if (r.foreign.empty() && !r.reference)
+        return mlir::WalkResult::advance();
+      found = std::move(r);
+      return mlir::WalkResult::interrupt();
+    });
+    return found;
+  };
+  // The functions that `v` holds; false where one is not known here.
+  std::function<bool(Value, llvm::SmallVectorImpl<mlir::func::FuncOp> &)>
+      codeIn = [&](Value v, llvm::SmallVectorImpl<mlir::func::FuncOp> &named) {
+        if (!holdsCode(v.getType()))
+          return true;
+        if (auto code = v.getDefiningOp<mlir::func::ConstantOp>()) {
+          auto g = module_.lookupSymbol<mlir::func::FuncOp>(code.getValue());
+          if (!g || g->hasAttr("pia.one_task") ||
+              (g->hasAttr(PiaDialect::getImportAttrName()) &&
+               llvm::any_of(g.getArgumentTypes(),
+                            [&](Type t) { return holdsCode(t); })))
+            return false;
+          if (seen.insert(g).second)
+            named.push_back(g);
+          return true;
+        }
+        auto record = v.getDefiningOp<RecordOp>();
+        return record && llvm::all_of(record->getOperands(), [&](Value part) {
+                 return codeIn(part, named);
+               });
+      };
+  reach = [&](mlir::Operation *op) -> Reach {
     // Module state reached without a parameter, as an exported function's
     // wrapper does.
     if (auto state = mlir::dyn_cast<StateOp>(op);
-        state && !op->hasAttr("pia.per_thread"))
+        state && !op->hasAttr("pia.per_thread") && !op->hasAttr("pia.locked"))
       return {state.getSymbol().str()};
     // A box over a concept dispatches to its object's function.
     if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
@@ -1112,22 +1146,35 @@ void Gen::checkOneTask(const Node &program) {
       return {it == sigs_.end() ? f.getSymName().str() : it->second.source(),
               false, f->hasAttr(PiaDialect::getImportAttrName())};
     }
-    if (!seen.insert(f).second)
-      return {};
-    // What another module does with a function it is given is not seen.
-    if (f->hasAttr(PiaDialect::getImportAttrName()) &&
-        llvm::any_of(f.getArgumentTypes(),
-                     [&](Type t) { return holdsCode(t); }))
-      return {"", true};
-    Reach found;
-    f.walk([&](mlir::Operation *inner) {
-      Reach r = reach(inner);
-      if (r.foreign.empty() && !r.reference)
-        return mlir::WalkResult::advance();
-      found = std::move(r);
-      return mlir::WalkResult::interrupt();
-    });
-    return found;
+    // Another module may call a function that it is given, which is looked at
+    // where the call here names it.
+    if (f->hasAttr(PiaDialect::getImportAttrName()))
+      for (Value v : call.getOperands()) {
+        llvm::SmallVector<mlir::func::FuncOp> named;
+        if (!codeIn(v, named))
+          return {"", true};
+        for (mlir::func::FuncOp g : named)
+          if (Reach r = within(g); !r.foreign.empty() || r.reference)
+            return r;
+      }
+    return seen.insert(f).second ? within(f) : Reach{};
+  };
+  // What only a loop's invariant reads. Every loop of a function states the
+  // invariants of the statics that the function reaches, a loop inside a
+  // spread too, and that runs nothing.
+  std::function<bool(mlir::Operation *)> stated =
+      [&](mlir::Operation *op) -> bool {
+    if (mlir::isa<contract::InvariantOp>(op))
+      return true;
+    if (mlir::isa<mlir::scf::YieldOp>(op))
+      return mlir::isa<mlir::scf::IfOp>(op->getParentOp()) &&
+             stated(op->getParentOp());
+    // A match in an invariant takes out more than its arm uses.
+    if (op->use_empty())
+      return mlir::isOpTriviallyDead(op);
+    return llvm::all_of(op->getUsers(), stated) &&
+           (!mlir::isa<mlir::func::CallOp>(op) ||
+            op->hasAttr("pia.in_contract"));
   };
   module_.walk([&](mlir::scf::ForOp loop) {
     if (!loop->hasAttr("pia.spread"))
@@ -1145,7 +1192,8 @@ void Gen::checkOneTask(const Node &program) {
           auto own = fn ? fn.getArgAttrOfType<mlir::StringAttr>(
                               arg.getArgNumber(), "pia.per_thread")
                         : mlir::StringAttr();
-          if (!own || !told.insert(op->getLoc().getAsOpaquePointer()).second)
+          if (!own || stated(op) ||
+              !told.insert(op->getLoc().getAsOpaquePointer()).second)
             continue;
           failAt(program, op->getLoc(),
                  cat("a spread cannot use '", own.str(),
@@ -1269,8 +1317,9 @@ void Gen::checkOneTask(const Node &program) {
   });
 }
 
-// A function that waits shares its thread with other tasks, so it may not
-// call, through any number of calls, a foreign function declared `@blocking`
+// A function that waits, or that is lent what lets a task stop (`@waits` on its
+// type), shares its thread with other tasks, so it may not call, through any
+// number of calls, a foreign function declared `@blocking`
 // (docs/concurrency.md, "Blocking calls"). `@allow(blocking)` on it, or on a
 // function between the two, accepts that. What a function reference or a box
 // holds is not known here, so a call through one is not checked.
@@ -1289,7 +1338,7 @@ void Gen::checkBlocking(const Node &program) {
     if (f->hasAttr("pia.blocking"))
       return f;
     // One that waits is checked by itself.
-    if (f->hasAttr("pia.suspends") || !seen.insert(f).second)
+    if (sharesThread(f) || !seen.insert(f).second)
       return {};
     mlir::func::FuncOp found;
     f.walk([&](mlir::Operation *inner) {
@@ -1304,7 +1353,8 @@ void Gen::checkBlocking(const Node &program) {
     return it == sigs_.end() ? f.getSymName().str() : it->second.source();
   };
   for (auto fn : module_.getOps<mlir::func::FuncOp>()) {
-    if (!fn->hasAttr("pia.suspends") || fn->hasAttr("pia.may_block"))
+    if (fn->hasAttr("pia.may_block") || fn->hasAttr("pia.spec") ||
+        fn->hasAttr("pia.lemma") || !sharesThread(fn))
       continue;
     fn.walk([&](mlir::Operation *op) {
       seen.clear();
@@ -1321,6 +1371,356 @@ void Gen::checkBlocking(const Node &program) {
               "thread from going on; mark the function that waits "
               "@allow(blocking) to accept that"));
     });
+  }
+}
+
+// What runs with the lock of a `@locked` state held (ADR 0132, section 9), from
+// the call in the wrapper that took it on. It must end soon, without waiting
+// for another thread that may want the lock: so it may not name the state
+// again through another function, nor take the locks of this module's states
+// in two orders. The locks of another module's states come after this one's,
+// since imports have no cycle and what is not known here, a function reference
+// or a box, may not be called.
+void Gen::checkLocked(const Node &program) {
+  auto funcs = module_.getOps<mlir::func::FuncOp>();
+  auto nameOf = [&](mlir::func::FuncOp f) {
+    auto it = sigs_.find(f.getSymName().str());
+    std::string name =
+        it == sigs_.end() ? f.getSymName().str() : it->second.source();
+    return std::string(sema::behindWrapper(name));
+  };
+  auto stateOf = [](llvm::StringRef symbol) {
+    symbol.consume_front("__pia_state_");
+    return symbol.substr(symbol.rfind('$') + 1).str();
+  };
+  auto locksOf = [](mlir::func::FuncOp f) {
+    llvm::SmallVector<llvm::StringRef> out;
+    for (auto lock : f.getOps<StateLockOp>())
+      if (!lock.getGive())
+        out.push_back(lock.getSymbol());
+    return out;
+  };
+  // The locks taken while each is held, where, and by which function's lock.
+  std::map<std::string, std::map<std::string, std::pair<Location, std::string>>>
+      after;
+  for (auto fn : funcs) {
+    llvm::SmallVector<llvm::StringRef> held = locksOf(fn);
+    if (held.empty())
+      continue;
+    for (size_t i = 0; i + 1 < held.size(); ++i)
+      after[held[i].str()].try_emplace(held[i + 1].str(), fn.getLoc(),
+                                       nameOf(fn));
+    auto refuse = [&](Location at, const std::string &why) {
+      failAt(program, at,
+             cat("this runs with the lock of '", stateOf(held.back()),
+                 "' held, since '", nameOf(fn), "' names that @locked state, ",
+                 why));
+    };
+    llvm::DenseSet<mlir::Operation *> seen;
+    std::function<void(mlir::func::FuncOp)> follow = [&](mlir::func::FuncOp f) {
+      f.walk([&](mlir::Operation *op) {
+        Location at = op->getLoc();
+        if (op->hasAttr("pia.in_contract"))
+          return;
+        if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op)) {
+          refuse(at, "and it calls through a function reference or a "
+                     "box, whose function may want the lock too");
+          return;
+        }
+        if (op->hasAttr("pia.spread")) {
+          refuse(at, "and it starts a spread, whose threads may want "
+                     "the lock too");
+          return;
+        }
+        auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+        auto next =
+            call ? module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee())
+                 : mlir::func::FuncOp();
+        if (!next || next->hasAttr("pia.spec") || next->hasAttr("pia.lemma"))
+          return;
+        std::string name = nameOf(next);
+        // The function that calls a borrowed closure.
+        if (llvm::StringRef(name).ends_with("@call")) {
+          refuse(at, "and it calls through a function reference or a "
+                     "box, whose function may want the lock too");
+          return;
+        }
+        if (next->hasAttr("pia.blocking")) {
+          refuse(at, cat("and it calls '", name,
+                         "', which is @blocking, so whoever wants the "
+                         "lock may wait for long"));
+          return;
+        }
+        if (next->hasAttr("pia.acquires")) {
+          refuse(at, cat("and it calls '", name,
+                         "', which takes another lock (@acquires)"));
+          return;
+        }
+        // A function with a body here may reenter through what it calls, which
+        // is refused there.
+        if (next->hasAttr("pia.may_spread")) {
+          refuse(at, cat("and it calls '", name,
+                         "', which starts a spread, where a task may stop "
+                         "while others want the lock"));
+          return;
+        }
+        if (next->hasAttr("pia.suspends") || next->hasAttr("pia.reenters") ||
+            (next->hasAttr("pia.may_reenter") && next.isDeclaration())) {
+          refuse(at, cat("and it calls '", name,
+                         "', which may wait or run code that wants the "
+                         "lock too"));
+          return;
+        }
+        if (next->hasAttr(PiaDialect::getImportAttrName()) &&
+            llvm::any_of(next.getArgumentTypes(),
+                         [&](Type t) { return holdsCode(t); })) {
+          refuse(at, cat("and it gives '", name,
+                         "' of another module a function to call, "
+                         "which may want the lock too"));
+          return;
+        }
+        llvm::SmallVector<llvm::StringRef> wanted = locksOf(next);
+        for (llvm::StringRef w : wanted) {
+          if (llvm::is_contained(held, w)) {
+            refuse(at, cat("and it calls '", name,
+                           "', which takes that lock again and would "
+                           "wait for ever; give the function the "
+                           "state's value as an 'inout' parameter"));
+            return;
+          }
+          for (llvm::StringRef h : held)
+            after[h.str()].try_emplace(w.str(), at, nameOf(fn));
+        }
+        if (seen.insert(next).second)
+          follow(next);
+      });
+    };
+    follow(fn);
+  }
+  // Two states whose locks are each taken while the other's is held.
+  for (const auto &[first, taken] : after)
+    for (const auto &[next, how] : taken) {
+      std::set<std::string> reached;
+      std::vector<std::string> todo{next};
+      while (!todo.empty()) {
+        std::string s = todo.back();
+        todo.pop_back();
+        if (!reached.insert(s).second)
+          continue;
+        if (auto it = after.find(s); it != after.end())
+          for (const auto &[t, where] : it->second)
+            todo.push_back(t);
+      }
+      if (!reached.contains(first))
+        continue;
+      std::string other = "other code takes";
+      if (auto back = after[next].find(first); back != after[next].end())
+        other = cat("'", back->second.second, "' takes");
+      failAt(program, how.first,
+             cat("'", how.second, "' takes the lock of '", stateOf(next),
+                 "' while it holds that of '", stateOf(first), "', and ", other,
+                 " them the other way round, so two threads could wait for "
+                 "each other for ever; a function that names both takes them "
+                 "in the order the module defines them"));
+      return;
+    }
+}
+
+// Locks that keep their thread are taken in rising order of level, so no two
+// threads wait for each other for ever (docs/concurrency.md, "Locks"). A
+// function marked `@acquires(n)` runs the functions it is given under a lock
+// of level n: what they reach may only take higher ones, and may not block,
+// start a spread or call code that is not known here. All else it reaches
+// takes locks of level n or higher. Each instance of a generic is checked with
+// the functions it was given. An exported function that may take a lock says
+// so in its interface, with a level no higher than any it takes.
+void Gen::checkAcquires(const Node &program) {
+  auto funcs = module_.getOps<mlir::func::FuncOp>();
+  if (llvm::none_of(
+          funcs,
+          [](mlir::func::FuncOp f) { return f->hasAttr("pia.acquires"); }) &&
+      llvm::none_of(entries_, [](const auto &e) {
+        return attributeOf(*e.second->kids[1], "acquires");
+      }))
+    return;
+  auto levelOf = [](mlir::func::FuncOp f) -> std::optional<int64_t> {
+    if (auto a = f->getAttrOfType<mlir::IntegerAttr>("pia.acquires"))
+      return a.getInt();
+    return std::nullopt;
+  };
+  // An instance's name ends with the lambdas it was made for.
+  auto nameOf = [&](mlir::func::FuncOp f) {
+    auto it = sigs_.find(f.getSymName().str());
+    std::string name =
+        it == sigs_.end() ? f.getSymName().str() : it->second.source();
+    return name.substr(0, name.find_first_of("[@"));
+  };
+  auto calleeOf = [&](mlir::Operation *op) -> mlir::func::FuncOp {
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+    if (!call || op->hasAttr("pia.in_contract"))
+      return {};
+    auto f = module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    return f && !f->hasAttr("pia.spec") && !f->hasAttr("pia.lemma")
+               ? f
+               : mlir::func::FuncOp();
+  };
+  // The functions that an instance was given, by symbol.
+  auto givenTo = [&](llvm::StringRef symbol) {
+    llvm::StringSet<> given;
+    for (const auto &[key, names] : givenFunctions_)
+      if (symbol == key || symbol.starts_with(cat(key, "<")))
+        given.insert(names.begin(), names.end());
+    return given;
+  };
+
+  struct Found {
+    std::string what;  // empty for nothing
+    std::string via;   // the function that is called at `at`
+    Location at;       // the first call on the way that the program wrote
+    bool under = true; // whether it runs under the lock
+    bool named = true; // whether `via` would name what the call names
+    bool known = true; // whether it is known what is called in the end
+  };
+  for (auto fn : funcs) {
+    std::optional<int64_t> held = levelOf(fn);
+    if (!held || fn.isExternal())
+      continue;
+    llvm::StringSet<> given = givenTo(fn.getSymName());
+    auto isGiven = [&](mlir::func::FuncOp f) {
+      llvm::StringRef name = f.getSymName();
+      return given.contains(name) ||
+             given.contains(name.take_front(name.find('<')));
+    };
+    // Each function is followed once under the lock and once outside it.
+    llvm::DenseSet<mlir::Operation *> seen[2];
+    std::function<Found(mlir::Operation *, bool)> reach =
+        [&](mlir::Operation *op, bool under) -> Found {
+      Location at = op->getLoc();
+      Found nothing{"", "", at};
+      Found unknown{"calls through a function reference or a box, whose "
+                    "function may take any lock",
+                    "",
+                    at,
+                    true,
+                    false,
+                    false};
+      if (under) {
+        if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
+          return unknown;
+        if (op->hasAttr("pia.spread"))
+          return {"starts a spread, whose threads may wait for the lock", "",
+                  at};
+      }
+      mlir::func::FuncOp f = calleeOf(op);
+      if (!f)
+        return nothing;
+      under |= isGiven(f);
+      if (std::optional<int64_t> level = levelOf(f)) {
+        if (under ? *level > *held : *level >= *held)
+          return nothing;
+        return {
+            cat("calls '", nameOf(f), "', which takes one of level ", *level),
+            "", at, under, false};
+      }
+      if (under && f->hasAttr("pia.blocking"))
+        return {cat("calls '", nameOf(f),
+                    "', which is @blocking, so whoever wants the lock may "
+                    "wait for long"),
+                "", at, true, false};
+      if (!seen[under].insert(f).second)
+        return nothing;
+      // What another module does with a function it is given is not seen.
+      if (under && f->hasAttr(PiaDialect::getImportAttrName()) &&
+          llvm::any_of(f.getArgumentTypes(),
+                       [&](Type t) { return holdsCode(t); }))
+        return unknown;
+      auto it = sigs_.find(f.getSymName().str());
+      bool own = it == sigs_.end() || !it->second.item ||
+                 fromModule(*it->second.item).empty();
+      Found found = nothing;
+      f.walk([&](mlir::Operation *inner) {
+        Found deeper = reach(inner, under);
+        if (deeper.what.empty())
+          return mlir::WalkResult::advance();
+        found = std::move(deeper);
+        if (own) {
+          found.at = inner->getLoc();
+          mlir::func::FuncOp next = calleeOf(inner);
+          found.via = next && found.named && found.known ? nameOf(next) : "";
+        }
+        found.named = true;
+        return mlir::WalkResult::interrupt();
+      });
+      return found;
+    };
+    fn.walk([&](mlir::Operation *op) {
+      seen[0].clear();
+      seen[1].clear();
+      Found r = reach(op, false);
+      if (r.what.empty())
+        return;
+      if (!r.under) {
+        r.at = op->getLoc();
+        mlir::func::FuncOp callee = calleeOf(op);
+        r.via = levelOf(callee) ? "" : nameOf(callee);
+      }
+      std::string via = r.via.empty() ? "" : cat(", through '", r.via, "'");
+      if (r.under)
+        failAt(program, r.at,
+               cat("this runs under the lock of level ", *held, " that '",
+                   nameOf(fn), "' takes, and it ", r.what, via,
+                   "; a function under a lock must end soon and take only "
+                   "locks of higher levels, so that no two threads wait for "
+                   "each other"));
+      else
+        failAt(program, r.at,
+               cat("'", nameOf(fn), "' says '@acquires(", *held, ")', and it ",
+                   r.what, via, "; write the lowest level it takes"));
+    });
+  }
+
+  // The lowest level of the locks that a function may take. `main` need not
+  // say one: nothing imports it, so nothing calls it under a lock.
+  for (const auto &[symbol, entry] : entries_) {
+    if (entry->text == "main" && !attributeOf(*entry->kids[1], "acquires"))
+      continue;
+    auto fn = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
+    if (!fn)
+      continue;
+    std::optional<int64_t> lowest;
+    std::string by;
+    llvm::DenseSet<mlir::Operation *> seen;
+    std::function<void(mlir::func::FuncOp)> follow = [&](mlir::func::FuncOp f) {
+      if (!seen.insert(f).second)
+        return;
+      if (std::optional<int64_t> level = levelOf(f)) {
+        if (!lowest || *level < *lowest) {
+          lowest = level;
+          by = nameOf(f);
+        }
+        return;
+      }
+      f.walk([&](mlir::Operation *op) {
+        if (mlir::func::FuncOp callee = calleeOf(op))
+          follow(callee);
+      });
+    };
+    follow(fn);
+    const Node *said = attributeOf(*entry->kids[1], "acquires");
+    std::optional<std::optional<unsigned>> promised;
+    if (said && !(promised = acquiredLevel(*said)))
+      continue;
+    if (lowest && (!said || int64_t(**promised) > *lowest))
+      diags_.error(
+          entry->loc,
+          cat("'", entry->text, "' may take a lock of level ", *lowest,
+              by == entry->text ? "" : cat(", through '", by, "'"),
+              said ? cat(", and its interface says '@acquires(", **promised,
+                         ")'")
+                   : ", which its interface must say",
+              "; write '@acquires(", *lowest,
+              ")' after its type, so that importers do not call it under a "
+              "lock of that level or a higher one"));
   }
 }
 

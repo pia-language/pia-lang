@@ -1,0 +1,8 @@
+module Toy.Lent
+interface Boxes = sig
+  let box = type { v : [u32; 4] }
+  let peek : (b : borrowed box) -> borrowed(b) [u32]
+end
+
+let box = type { v : [u32; 4] }
+let peek (b : borrowed box) : borrowed(b) [u32] = b.v.[0 .. 4]

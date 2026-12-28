@@ -63,6 +63,8 @@ exports_files([
     "Rows.pia",
     "OptRows.pia",
     "Slab.pia",
+    "Spans.pia",
+    "Tiers.pia",
     "SparseHash.pia",
     "Vec.pia",
 ])
@@ -240,6 +242,41 @@ pia_library(
     ],
 )
 
+# The one pool of runs every type's heap cuts its blocks from, a slab of
+# 16 KiB units whose spans of 1 MiB go back to the system (ADR 0132,
+# #2026). tests/std/spans.pia checks its goals and tests/std:spans_run_test
+# runs programs over it.
+pia_library(
+    name = "spans",
+    src = "Spans.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
+        ":slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+# One size tier of a type's heap: a slab whose memory is runs of the pool,
+# with books that start in one page and grow (ADR 0132, #2026).
+pia_library(
+    name = "tiers",
+    src = "Tiers.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
+        ":slab",
+        ":spans",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
 # The heap over mapped pages (ADR 0100, amended): four tiers of slabs by
 # size class, 8 B to 128 MiB. tests/std/heap_alloc.pia checks its goals and
 # tests/std:mem_heap_run_test takes and gives blocks of each tier.
@@ -252,6 +289,8 @@ pia_library(
         ":blocks",
         ":pool",
         ":slab",
+        ":spans",
+        ":tiers",
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Sys:posix",
     ],

@@ -1,0 +1,102 @@
+(* What the verifier knows of a buffer is forgotten when it is written by
+   another name: a view that a call lent, or one that a loop hands on
+   (#2124, #2128). Each function that claims the write changed nothing
+   fails.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let full = type | Full
+let store = let (r : region) => type { n : u32 }
+let cell = type { at : [i32] }
+let take (r : region) (s : borrowed inout mutable store r) (n : usize) : borrowed(r) out mutable [i32] @length(n)
+  ensures len result = n || len result = 0
+= extern "take"
+
+let make (@keeps xs : borrowed inout mutable [i32]) (k : i32) : borrowed(xs) result cell full
+  requires len xs > 0
+  ensures (match result with | Ok c -> len c.at = len xs && c.at.[0] = k | Err _ -> true)
+= xs.[0] <- k;
+  if k = 5 then Err Full else Ok { at = xs }
+
+(* The two parts are apart by the sums that say where they are. *)
+let apart (r : region) (s : borrowed inout mutable store r) (a : usize{1..}) (b : usize{1..}) : result unit full
+  requires a <= 100 && b <= 100
+= let all : mutable = take s 200 in
+  if len all = 0 then Err Full else (
+  let p : mutable = all.[a .. a + b] in
+  let c = make all.[0 .. a] 3? in
+  let d = make p 4? in
+  assert c.at.[0] = 3;
+  Ok ())
+
+(* These are where the caller's bounds hold. *)
+let proved_apart (r : region) (s : borrowed inout mutable store r) (a : usize{1..}) (b : usize) : result unit full
+  requires a <= b && b < 200
+= let all : mutable = take s 200 in
+  if len all = 0 then Err Full else (
+  let p : mutable = all.[b .. 200] in
+  let c = make all.[0 .. a] 3? in
+  let d = make p 4? in
+  assert c.at.[0] = 3;
+  Ok ())
+
+(* These may share an element.
+// CHECK: views_written.pia:[[@LINE+9]]:3: failed: the assertion holds
+*)
+let overlap (r : region) (s : borrowed inout mutable store r) (a : usize{1..}) (b : usize) : result unit full
+  requires a <= 100 && b < 200
+= let all : mutable = take s 200 in
+  if len all = 0 then Err Full else (
+  let p : mutable = all.[b .. 200] in
+  let c = make all.[0 .. a] 3? in
+  let d = make p 4? in
+  assert c.at.[0] = 3;
+  Ok ())
+
+let view = type { at : [i32] }
+let row = type { arr : [i32; 1]; k : i32 }
+
+let mk (xs : borrowed [i32]) : borrowed(xs) view
+  ensures result.at = xs
+= { at = xs }
+
+let poke (v : inout mutable view) : unit
+  requires len v.at > 0
+= v.at.[0] <- 7
+
+(* A call writes a record's array through a view of it.
+// CHECK: views_written.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let array_stale () : i32
+  ensures result = 1
+= let b : mutable row = { arr = [1]; k = 0 } in
+  let w : mutable view = mk b.arr in
+  poke w;
+  b.arr.[0]
+
+(* A view copied from another in a loop is of what that one is.
+// CHECK: views_written.pia:[[@LINE+10]]:5: failed: the assertion holds
+*)
+let copied_stale () : unit
+= let xs : mutable [i32; 1] = [1] in
+  let ys : [i32; 1] = [1] in
+  let h : view = { at = xs } in
+  let w : mutable view = { at = ys } in
+  for i in 0 .. 2 invariant len w.at = 1 && len h.at = 1 do
+    let before = w.at.[0] in
+    xs.[0] <- 2 +| xs.[0];
+    assert w.at.[0] = before;
+    w <- h
+  done
+
+(* Two records in one may view one buffer, also where a loop has it.
+// CHECK: views_written.pia:[[@LINE+9]]:5: failed: the assertion holds
+*)
+let pair = type { a : view; b : view }
+let pair_stale () : unit
+= let xs : mutable [i32; 1] = [1] in
+  let h : mutable pair = { a = mk xs; b = mk xs } in
+  for i in 0 .. 2 invariant len h.a.at = 1 && len h.b.at = 1 do
+    let before = h.b.at.[0] in
+    poke h.a;
+    assert h.b.at.[0] = before
+  done

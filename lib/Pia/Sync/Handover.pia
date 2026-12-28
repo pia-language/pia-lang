@@ -1,0 +1,360 @@
+(* Pia.Sync.Handover: handing data from one thread to the next (#81), the layer
+   that locks between threads are built on.
+
+   Three things keep data in memory that threads share. A `slot` gives it to
+   whichever thread asks first. A `desk` gives it to threads in the order in
+   which they drew a number. A `board` does too, but lets those that only read
+   it do so at once. In all three, who takes the data also gets a `@linear`
+   value of no bytes, the right to give it back, so a thread that has the data
+   cannot forget to, do it twice, or do it where it did not take it.
+
+   This is the only trusted part of a lock built here. Each function is one
+   atomic step beside one read or write of the data, and Handover.lean in
+   tests/lean proves, for any number of threads, that such steps keep these:
+   one thread at a time has the data, it knows of every earlier write to it, and
+   while a thread waits at a desk, the one whose turn it is can go on.
+   tests/orders runs the compiled functions in every order of three threads, and
+   Slot.lean, Desk.lean and Board.lean prove from the steps that they took there
+   that no two threads race for the data, however many there are. *)
+module Pia.Sync.Handover @trusted : Handovers
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Task.Queue.Queues { address }
+
+interface Handovers = sig
+  (** The memory of a slot or a desk: its words, and the data. *)
+  let cell = let (t : type) => type { word : [u64; 4]; it : t } @linear @sealed
+  (** A `t` that one thread at a time takes, whichever comes first. *)
+  let slot = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  (** The right to fill the slot at `at`, which is empty. *)
+  let gap = type { spec at : u64 } @linear @sealed @sendable
+  (** A `t` that threads take in the order of their numbers. *)
+  let desk = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number; spec id : u64 } @linear @sealed @sendable @shareable
+  (** A place in the line at the desk `id`, which nobody else has. *)
+  let number = type { spec id : u64; n : u64 } @linear @sealed @sendable
+  (** The right to give back what the desk or board `id` holds, and call the next number. *)
+  let pen = type { spec id : u64; n : u64 } @linear @sealed @sendable
+  (** A `t` that threads read at once, or one writes, in the order of their numbers. *)
+  let board = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number; spec id : u64 } @linear @sealed @sendable @shareable
+  (** The right to read what the board `id` holds. *)
+  let glass = type { spec id : u64 } @linear @sealed @sendable
+
+  (** A slot with `x` in it, or `x` again when there is no memory. *)
+  let slot_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (slot t) t
+  (** Takes the data, once no other thread has it. *)
+  let take : (t : type) -> (s : borrowed slot t) -> borrowed(program) (gap, t)
+    ensures result.0.at = s.at
+  (** Puts it back. *)
+  let put : (t : type) -> (s : borrowed slot t) -> (g : moved gap) -> (x : borrowed(program) moved t) -> unit
+    requires g.at = s.at
+  (** Ends an empty slot. *)
+  let close : (t : type) -> (s : moved slot t) -> (g : moved gap) -> unit
+    requires g.at = s.at
+
+  (** A desk with `x` at it, or `x` again when there is no memory. *)
+  let desk_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (desk t) t
+  (** The next number. *)
+  let draw : (t : type) -> (d : borrowed desk t) -> number
+    ensures result.id = d.id
+  (** Whether it is this number's turn. *)
+  let called : (t : type) -> (d : borrowed desk t) -> (k : borrowed number) -> bool
+    requires k.id = d.id
+  (** Takes the data, once it is this number's turn. *)
+  let take_turn : (t : type) -> (d : borrowed desk t) -> (k : moved number) -> borrowed(program) (pen, t)
+    requires k.id = d.id
+    ensures result.0.id = d.id
+  (** Puts it back, and calls the next number. *)
+  let end_turn : (t : type) -> (d : borrowed desk t) -> (p : moved pen) -> (x : borrowed(program) moved t) -> unit
+    requires p.id = d.id
+  (** Ends a desk whose data was taken. *)
+  let close_desk : (t : type) -> (d : moved desk t) -> (p : moved pen) -> unit
+    requires p.id = d.id
+
+  (** A board with `x` on it, or `x` again when there is no memory. *)
+  let board_of : (t : type where Sendable t && Shareable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (board t) t
+  (** The next number. *)
+  let draw : (t : type) -> (b : borrowed board t) -> number
+    ensures result.id = b.id
+  (** Whether this number may read. *)
+  let may_read : (t : type) -> (b : borrowed board t) -> (k : borrowed number) -> bool
+    requires k.id = b.id
+  (** Whether this number may write. *)
+  let may_write : (t : type) -> (b : borrowed board t) -> (k : borrowed number) -> bool
+    requires k.id = b.id
+  (** Starts to read, once this number may, and lets the next one read too. *)
+  let start_read : (t : type) -> (b : borrowed board t) -> (k : moved number) -> glass
+    requires k.id = b.id
+    ensures result.id = b.id
+  (** The data, as long as the glass is not given back. *)
+  let look : (t : type) -> (b : borrowed board t) -> (g : borrowed glass) -> borrowed(g) [t]
+    requires g.id = b.id
+    ensures len result = 1
+  (** Ends reading. *)
+  let end_read : (t : type) -> (b : borrowed board t) -> (g : moved glass) -> unit
+    requires g.id = b.id
+  (** Takes the data, once all earlier numbers are done. *)
+  let start_write : (t : type) -> (b : borrowed board t) -> (k : moved number) -> borrowed(program) (pen, t)
+    requires k.id = b.id
+    ensures result.0.id = b.id
+  (** Puts it back, and calls the next number. *)
+  let end_write : (t : type) -> (b : borrowed board t) -> (p : moved pen) -> (x : borrowed(program) moved t) -> unit
+    requires p.id = b.id
+  (** Ends a board whose data was taken. *)
+  let close_board : (t : type) -> (b : moved board t) -> (p : moved pen) -> unit
+    requires p.id = b.id
+
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Cells
+  (** What the above is made of, each for a cell of this module: `held at` says that one is at `at`. *)
+  let spec held : (at : u64) -> bool
+  let cell_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (slot t) t
+  let enter : (t : type) -> (at : u64) -> borrowed(program) t
+    requires held at
+  let leave : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
+    requires held at
+  let free : (t : type) -> (at : u64) -> (block : Pia.Mem.Pool.number) -> unit
+    requires held at
+  let grab : (at : u64) -> unit
+    requires held at
+  let release : (at : u64) -> unit
+    requires held at
+  let next : (at : u64) -> u64
+    requires held at
+  let turn : (at : u64) -> (which : usize) -> u64
+    requires held at && (which = 1 || which = 2)
+  let await : (at : u64) -> (which : usize) -> (n : u64) -> unit
+    requires held at && (which = 1 || which = 2)
+  let pass : (at : u64) -> (which : usize) -> unit
+    requires held at && (which = 1 || which = 2)
+  let call : (at : u64) -> (n : u64) -> unit
+    requires held at
+end
+
+let cell = let (t : type) => type { word : [u64; 4]; it : t } @linear @sealed
+let slot = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+let gap = type { spec at : u64 } @linear @sealed @sendable
+let desk = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number; spec id : u64 } @linear @sealed @sendable @shareable
+let number = type { spec id : u64; n : u64 } @linear @sealed @sendable
+let pen = type { spec id : u64; n : u64 } @linear @sealed @sendable
+let board = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number; spec id : u64 } @linear @sealed @sendable @shareable
+let glass = type { spec id : u64 } @linear @sealed @sendable
+
+let theory Cells = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Cells = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Cells.here at
+
+(* Lets the system run another thread. *)
+let give_way () : i32 @threadsafe
+  ensures true
+= extern "sched_yield"
+
+(* A slot's word is 1 while it is empty. Who wants the data reads until it is 0
+   before trying to swap in a 1, so that waiting threads share the word and do
+   not take it from each other. The count only shows the prover an end: it is
+   more tries than a machine can make. *)
+let grab (at : u64) : unit
+  requires held at
+= let w : [atomic u32] = unsafe view at 1 in
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  let got : mutable bool = false in
+  while left > 0 && got = false
+    decreases left
+  do
+    left <- left - 1;
+    if atomic_load relaxed w.[0] = 0 && atomic_swap acquire w.[0] 1 = 0 then got <- true
+    else if left % 64 = 0 then (let _ = give_way in ())
+  done
+
+let release (at : u64) : unit
+  requires held at
+= let w : [atomic u32] = unsafe view at 1 in atomic_store release w.[0] 0
+
+(* The words of a desk or a board: the next number, whose turn it is to write,
+   and, for a board, whose turn it is to read. *)
+let next (at : u64) : u64
+  requires held at
+= let w : [atomic u64] = unsafe view at 3 in @wrap (atomic_add relaxed w.[0] 1)
+
+let turn (at : u64) (which : usize) : u64
+  requires held at && (which = 1 || which = 2)
+= let w : [atomic u64] = unsafe view at 3 in atomic_load relaxed w.[which]
+
+let await (at : u64) (which : usize) (n : u64) : unit
+  requires held at && (which = 1 || which = 2)
+= let w : [atomic u64] = unsafe view at 3 in
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  while left > 0 && atomic_load acquire w.[which] <> n
+    decreases left
+  do
+    left <- left - 1;
+    if left % 64 = 0 then (let _ = give_way in ())
+  done
+
+(* Readers end in any order, so a turn is counted up and not set. *)
+let pass (at : u64) (which : usize) : unit
+  requires held at && (which = 1 || which = 2)
+= let w : [atomic u64] = unsafe view at 3 in
+  let _ = @wrap (atomic_add release w.[which] 1) in ()
+
+let call (at : u64) (n : u64) : unit
+  requires held at
+= let w : [atomic u64] = unsafe view at 3 in atomic_store release w.[1] n
+
+(* The data, taken out of the cell and put back. The type of the cell gives its
+   size. Where its parts are is settled here, since a record may lay its fields
+   out in another order: the words at `at`, and the data 32 bytes on. *)
+let enter (t : type) (at : u64) : borrowed(program) t
+  requires held at
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let leave (t : type) (at : u64) (x : borrowed(program) moved t) : unit
+  requires held at
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+let cell_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (slot t) t
+= match Pia.Mem.Cache.take<cell t> with
+  | Err _ -> Err x
+  | Ok lease ->
+    let { slot = there; i; _ } = lease in
+    let bytes : [u8] = cast there in
+    let at = address bytes in
+    let w : mutable [u64] = unsafe view at 4 in
+    for k in 0 .. 4 do w.[k] <- 0 done;
+    assume held at;
+    leave<t> at x;
+    Ok { at = at; block = i }
+
+let free (t : type) (at : u64) (block : Pia.Mem.Pool.number) : unit
+  requires held at
+= let there : mutable [cell t] = unsafe view at 1 in
+  Pia.Mem.Cache.give<cell t> { slot = there; i = block; owner = Pia.Mem.Cache.home }
+
+let slot_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (slot t) t
+= cell_of<t> x
+
+let take (t : type) (s : borrowed slot t) : borrowed(program) (gap, t)
+= let at = s.at in
+  assume held at;
+  grab at;
+  ({ at = at }, enter<t> at)
+
+let put (t : type) (s : borrowed slot t) (g : moved gap) (x : borrowed(program) moved t) : unit
+= let { _ } = g in
+  let at = s.at in
+  assume held at;
+  leave<t> at x;
+  release at
+
+let close (t : type) (s : moved slot t) (g : moved gap) : unit
+= let { _ } = g in
+  let { at; block } = s in
+  assume held at;
+  free<t> at block
+
+(* A desk's id is told to nobody, so no number of another desk, such as an
+   earlier one at the same address, can be shown to be one of this desk. *)
+let desk_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (desk t) t
+= match cell_of<t> x with
+  | Err back -> Err back
+  | Ok s ->
+    let { at; block } = s in
+    Ok { at = at; block = block; id = at }
+
+let draw (t : type) (d : borrowed desk t) : number
+= let at = d.at in
+  assume held at;
+  { id = d.id; n = next at }
+
+let called (t : type) (d : borrowed desk t) (k : borrowed number) : bool
+= let at = d.at in
+  assume held at;
+  turn at 1 = k.n
+
+let take_turn (t : type) (d : borrowed desk t) (k : moved number) : borrowed(program) (pen, t)
+= let { n; _ } = k in
+  let at = d.at in
+  assume held at;
+  await at 1 n;
+  ({ id = d.id; n = n }, enter<t> at)
+
+let end_turn (t : type) (d : borrowed desk t) (p : moved pen) (x : borrowed(program) moved t) : unit
+= let { n; _ } = p in
+  let at = d.at in
+  assume held at;
+  leave<t> at x;
+  call at (n +| 1)
+
+let close_desk (t : type) (d : moved desk t) (p : moved pen) : unit
+= let { n; _ } = p in
+  let { at; block; _ } = d in
+  assume held at;
+  free<t> at block
+
+let board_of (t : type where Sendable t && Shareable t) (x : borrowed(program) moved t) : borrowed(program) result (board t) t @allow(generic_candidate)
+= match cell_of<t> x with
+  | Err back -> Err back
+  | Ok s ->
+    let { at; block } = s in
+    Ok { at = at; block = block; id = at }
+
+let draw (t : type) (b : borrowed board t) : number
+= let at = b.at in
+  assume held at;
+  { id = b.id; n = next at }
+
+let may_read (t : type) (b : borrowed board t) (k : borrowed number) : bool
+= let at = b.at in
+  assume held at;
+  turn at 2 = k.n
+
+let may_write (t : type) (b : borrowed board t) (k : borrowed number) : bool @allow(metaprogram_candidate)
+= let at = b.at in
+  assume held at;
+  turn at 1 = k.n
+
+let start_read (t : type) (b : borrowed board t) (k : moved number) : glass
+= let { n; _ } = k in
+  let at = b.at in
+  assume held at;
+  await at 2 n;
+  pass at 2;
+  { id = b.id }
+
+let look (t : type) (b : borrowed board t) (g : borrowed glass) : borrowed(g) [t]
+= let at = b.at in unsafe view (at +| 32) 1
+
+let end_read (t : type) (b : borrowed board t) (g : moved glass) : unit
+= let { _ } = g in
+  let at = b.at in
+  assume held at;
+  pass at 1
+
+let start_write (t : type) (b : borrowed board t) (k : moved number) : borrowed(program) (pen, t)
+= let { n; _ } = k in
+  let at = b.at in
+  assume held at;
+  await at 1 n;
+  ({ id = b.id; n = n }, enter<t> at)
+
+let end_write (t : type) (b : borrowed board t) (p : moved pen) (x : borrowed(program) moved t) : unit
+= let { n; _ } = p in
+  let at = b.at in
+  assume held at;
+  leave<t> at x;
+  pass at 2;
+  pass at 1
+
+let close_board (t : type) (b : moved board t) (p : moved pen) : unit
+= let { n; _ } = p in
+  let { at; block; _ } = b in
+  assume held at;
+  free<t> at block

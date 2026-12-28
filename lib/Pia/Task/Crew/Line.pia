@@ -1,0 +1,52 @@
+(* Pia.Task.Crew.Line (#986, ADR 0119, section 7a): tasks of a crew that wait
+   for the same thing, first in, first out. A line takes no memory: each task
+   has its place on its own stack, two words, the next place and the door that
+   it waits at (Pia.Task.Finish).
+
+   Trusted for this: a place stays where it is until the task was called, and
+   one thread at a time uses a line. *)
+module Pia.Task.Crew.Line @trusted : Lines
+
+import Pia.Task.Queue.Queues { held, address }
+
+interface Lines = sig
+  (** The first place and the last one, or zeros. *)
+  let line = type { first : u64; last : u64 } @sealed @sendable
+  let no_line : () -> line
+  (** The door of a place, whose two words are zero before a task stands there. *)
+  let door_at : (place : borrowed [u64]) -> u64
+    requires len place = 2
+    ensures held result
+  (** Puts the task that will wait at `door` last. *)
+  let stand : (l : inout mutable line) -> (door : u64) -> unit
+    requires held door
+  (** Takes the first out, and is its door, which whoever calls it opens, or zero if nobody stands there. *)
+  let call : (l : inout mutable line) -> u64
+    ensures held result
+end
+
+let line = type { first : u64; last : u64 } @sealed @sendable
+let no_line () : line = { first = 0; last = 0 }
+
+(* A door is the second word of its place, and names it. *)
+let door_at (place : borrowed [u64]) : u64
+= let door = address (cast place) +| 8 in assume held door; door
+
+let next (door : u64) : u64 = let w : [u64] = unsafe view (door -| 8) 1 in w.[0]
+let set_next (door : u64) (x : u64) : unit = let w : mutable [u64] = unsafe view (door -| 8) 1 in w.[0] <- x
+
+(* One that comes from another line still names who was behind it there. *)
+let stand (l : inout mutable line) (door : u64) : unit
+= set_next door 0;
+  let last = l.last in
+  (if last = 0 then l.first <- door else set_next last door);
+  l.last <- door
+
+let call (l : inout mutable line) : u64
+= let first = l.first in
+  (if first <> 0 then
+    (let after = next first in
+     l.first <- after;
+     if after = 0 then l.last <- 0));
+  assume held first;
+  first

@@ -359,7 +359,7 @@ At `-O0` with `-g`, each local has a stack slot, so a function uses more stack t
 
 ## Threads: a spread
 
-A `spread` runs its iterations on every core ([ADR 0060](adr/0060-spread-v0-ownership-and-runtime.md)). MLIR's async runtime splits the range into blocks and hands them to a pool of worker threads, so the body runs in a function of its own on each worker. With `-g` that function is named after the one the spread is in, `smooth.spread` here, and it shows the spread's index and the buffers the body reads as its own variables. The functions that hand blocks to the workers are `smooth.spread.dispatch` and `smooth.spread.task`.
+A `spread` runs its iterations on every core ([ADR 0060](adr/0060-spread-v0-ownership-and-runtime.md)). The runtime cuts the range into parts and shares them out between the program's thread and a set of workers, so the body runs in a function of its own on each of them. With `-g` that function is named after the one the spread is in, `smooth.spread` here, and it shows the spread's index and the buffers the body reads as its own variables. `smooth.spread.part`, which calls it, runs one part of the range.
 
 `tests/debug/smooth.pia` smooths a slice: each iteration averages a cell with its neighbours.
 
@@ -381,90 +381,89 @@ let main () : i32 =
   if ys.[3] = 12 then 0 else 1
 ```
 
-A spread calls the runtime, so the program links with it, `libmlir_async_runtime`. In Bazel, a `pia_binary` takes it as a C dependency:
+A spread calls the runtime ([`Pia.Task.Spread`](library.md#pia-task-spread)), so the program links with it. In Bazel, a `pia_binary` does that by itself:
 
 ```python
 pia_binary(
     name = "smooth",
     src = "smooth.pia",
-    cc_deps = ["@llvm-project//mlir:mlir_async_runtime"],
 )
 ```
 
-Outside Bazel, link the one each release ships in `lib/`, beside `piac` (`~/.local/pia/lib` after `pia-update`): `cc -o smooth smooth.o -L$PIA/lib -lmlir_async_runtime -Wl,-rpath,$PIA/lib`, where `$PIA` is the directory `piac` is in. It is `libmlir_async_runtime.so` on Linux and `libmlir_async_runtime.dylib` on macOS, with everything it needs linked in, and the rpath lets the program find it when it runs.
+Outside Bazel, link the one each release ships in `lib/`, beside `piac` (`~/.local/pia/lib` after `pia-update`): `cc -o smooth smooth.o -L$PIA/lib -lpia_spread -lpthread`, where `$PIA` is the directory `piac` is in. It is an archive, so the program needs nothing else when it runs.
 
 ### In gdb
 
-Every iteration stops at a breakpoint in the body, on whichever thread runs it (the program's own thread runs blocks too), so give the breakpoint a condition to stop the one you want. `info threads` shows the workers, each in its own iteration, and the program's own thread waiting for them:
+Every iteration stops at a breakpoint in the body, on whichever thread runs it (the program's own thread runs parts too), so give the breakpoint a condition to stop the one you want. `info threads` shows them all, each in its own iteration. Thread 1 is the program's own:
 
 ```text
 (gdb) break smooth.pia:5 if i == 4
-Breakpoint 1 at 0x18a9: file smooth.pia, line 5.
+Breakpoint 1 at 0x26b1: file smooth.pia, line 5.
 (gdb) run
 [Thread debugging using libthread_db enabled]
 Using host libthread_db library "/lib/x86_64-linux-gnu/libthread_db.so.1".
-[New Thread 0x7ffff71ff6c0 (LWP 15566)]
-[New Thread 0x7ffff69fe6c0 (LWP 15567)]
-[New Thread 0x7ffff61fd6c0 (LWP 15568)]
-[New Thread 0x7ffff59fc6c0 (LWP 15569)]
-[Switching to Thread 0x7ffff71ff6c0 (LWP 15566)]
+[New Thread 0x7f877daf66c0 (LWP 759)]
+[New Thread 0x7f874e1ec6c0 (LWP 760)]
+[New Thread 0x7f874d9eb6c0 (LWP 761)]
+[Switching to Thread 0x7f874d9eb6c0 (LWP 761)]
 
-Thread 2 "llvm-worker-0" hit Breakpoint 1, smooth.spread (xs=..., ys=...) at smooth.pia:5
+Thread 4 "smooth" hit Breakpoint 1, smooth.spread (xs=..., ys=...) at smooth.pia:5
 5	    let t : u64 = s + xs.[i] + xs.[i + 1] in
 (gdb) info threads
-  Id   Target Id                                         Frame 
-  1    Thread 0x7ffff79fd780 (LWP 15563) "smooth"        0x00007ffff7698e31 in __futex_abstimed_wait_common64 (private=0, cancel=true, abstime=0x0, op=393, expected=0, futex_word=0x55555556b6e8) at ./nptl/futex-internal.c:57
-* 2    Thread 0x7ffff71ff6c0 (LWP 15566) "llvm-worker-0" smooth.spread (xs=..., ys=...) at smooth.pia:5
-  3    Thread 0x7ffff69fe6c0 (LWP 15567) "llvm-worker-1" smooth.spread (xs=..., ys=...) at smooth.pia:5
-  4    Thread 0x7ffff61fd6c0 (LWP 15568) "llvm-worker-2" smooth.spread (xs=..., ys=...) at smooth.pia:5
-  5    Thread 0x7ffff59fc6c0 (LWP 15569) "llvm-worker-3" smooth.spread (xs=..., ys=...) at smooth.pia:5
+  Id   Target Id                                Frame 
+  1    Thread 0x7ffff7fad740 (LWP 756) "smooth" 0x00005555555566b4 in smooth.spread (xs=..., ys=...) at smooth.pia:5
+  2    Thread 0x7f877daf66c0 (LWP 759) "smooth" smooth.spread (xs=..., ys=...) at smooth.pia:5
+  3    Thread 0x7f874e1ec6c0 (LWP 760) "smooth" 0x00005555555566b4 in smooth.spread (xs=..., ys=...) at smooth.pia:5
+* 4    Thread 0x7f874d9eb6c0 (LWP 761) "smooth" smooth.spread (xs=..., ys=...) at smooth.pia:5
 ```
 
-The index and the slices are the body's own variables, read in the thread that stopped:
+The index and the slices are the body's own variables, read in the thread that stopped (`t` has no value yet at line 5):
 
 ```text
 (gdb) info args
-xs = {ptr = 0x555555556050, len = 8}
-ys = {ptr = 0x7fffffffb390, len = 8}
+xs = {ptr = 0x55555557c020, len = 8}
+ys = {ptr = 0x7fffffff9ab8, len = 8}
 (gdb) info locals
-t = 140737339449680
+t = 140220696657920
 s = 12
 i = 4
 (gdb) p xs.ptr[i]
 $1 = 15
 (gdb) bt 3
 #0  smooth.spread (xs=..., ys=...) at smooth.pia:5
-#1  0x0000555555555ca7 in smooth.spread.dispatch () at smooth.pia:3
-#2  0x0000555555555f6d in smooth.spread.task.resume () at smooth.pia:3
+#1  0x0000555555556785 in smooth.spread.part () at smooth.pia:3
+#2  0x000055555555a52f in __pia_run_part ()
 ```
 
-The worker's stack starts in the runtime, so `bt 3` shows just its top. The program's thread is where `smooth` waits for the workers to finish the spread, at its line 3, and `bt -3` shows the outermost frames:
+Below `smooth.spread.part` is the runtime, so `bt 3` shows just the top. The program's thread runs parts of the spread until none is left, and then waits for the others inside the same call. `bt -5` shows its outermost frames, from `smooth`'s line 3 down to `main`:
 
 ```text
 (gdb) thread 1
-[Switching to thread 1 (Thread 0x7ffff79fd780 (LWP 15563))]
-#0  0x00007ffff7698e31 in __futex_abstimed_wait_common64 (private=0, cancel=true, abstime=0x0, op=393, expected=0, futex_word=0x55555556b6e8) at ./nptl/futex-internal.c:57
-warning: 57	./nptl/futex-internal.c: No such file or directory
-(gdb) bt -3
-#7  0x0000555555555606 in smooth (xs=..., ys=...) at smooth.pia:3
-#8  0x000055555555574f in __pia_main () at smooth.pia:12
-#9  0x000055555555576e in main () at smooth.pia:9
+[Switching to thread 1 (Thread 0x7ffff7fad740 (LWP 756))]
+#0  0x00005555555566b4 in smooth.spread (xs=..., ys=...) at smooth.pia:5
+5	    let t : u64 = s + xs.[i] + xs.[i + 1] in
+(gdb) bt -5
+#6  0x0000555555559ee6 in __pia$Pia$Task$Crew$share_out ()
+#7  0x0000555555556c2a in __pia$Pia$Task$Spread$__pia_spread ()
+#8  0x00005555555564e1 in smooth (xs=..., ys=...) at smooth.pia:3
+#9  0x00005555555565c4 in __pia_main () at smooth.pia:12
+#10 0x00005555555565e6 in main () at smooth.pia:9
 ```
 
 `thread <n>` switches to another worker, and `thread apply all bt 3` shows each one's iteration. `set scheduler-locking step` keeps the other threads stopped while you step one.
 
 ### In lldb
 
-The condition goes in `-c`. lldb names each worker too:
+The condition goes in `-c`. Here the program's own thread has the iteration, and the first worker is just starting:
 
 ```text
 (lldb) breakpoint set -f smooth.pia -l 5 -c "i == 4"
-Breakpoint 1: where = smooth`smooth.spread + 313 at smooth.pia:5:23, address = 0x00000000000018a9
+Breakpoint 1: where = smooth`smooth.spread + 193 at smooth.pia:5:23, address = 0x00000000000026b1
 (lldb) run
-Process 15608 launched: '/home/me/smooth/smooth' (x86_64)
-Process 15608 stopped
-* thread #2, name = 'llvm-worker-0', stop reason = breakpoint 1.1
-    frame #0: 0x00005555555558a9 smooth`smooth.spread(xs=[u32] @ 0x00007ffff71fe0f0, ys=[u32] @ 0x00007ffff71fe100) at smooth.pia:5:23
+Process 923 launched: '/home/me/smooth/smooth' (x86_64)
+Process 923 stopped
+* thread #1, name = 'smooth', stop reason = breakpoint 1.1
+    frame #0: 0x00005555555566b1 smooth`smooth.spread(xs=[u32] @ 0x00007fffffff9610, ys=[u32] @ 0x00007fffffff9620) at smooth.pia:5:23
    2   	  requires len ys = len xs && len xs >= 2
    3   	= spread i in 1 .. len xs - 1 do
    4   	    let s : u64 = xs.[i - 1] in
@@ -474,46 +473,44 @@ Process 15608 stopped
    7   	  done
    8
 (lldb) thread list
-Process 15608 stopped
-  thread #1: tid = 15608, 0x00007ffff7698e31 libc.so.6`__GI___futex_abstimed_wait_cancelable64 [inlined] __futex_abstimed_wait_common64(private=<unavailable>, cancel=true, abstime=0x0000000000000000, op=393, expected=0, futex_word=0x000055555556b6e8) at futex-internal.c:57:12, name = 'smooth'
-* thread #2: tid = 15615, 0x00005555555558a9 smooth`smooth.spread(xs=[u32] @ 0x00007ffff71fe0f0, ys=[u32] @ 0x00007ffff71fe100) at smooth.pia:5:23, name = 'llvm-worker-0', stop reason = breakpoint 1.1
-  thread #3: tid = 15616, 0x00007ffff769d211 libc.so.6`pthread_create@GLIBC_2.2.5 at pthread_create.c:780:12, name = 'llvm-worker-1'
-  thread #4: tid = 15617, 0x00007ffff7c8d950 libmlir_async_runtime.so`llvm::Twine::isNull() const + 32, name = 'llvm-worker-0'
+Process 923 stopped
+* thread #1: tid = 923, 0x00005555555566b1 smooth`smooth.spread(xs=[u32] @ 0x00007fffffff9610, ys=[u32] @ 0x00007fffffff9620) at smooth.pia:5:23, name = 'smooth', stop reason = breakpoint 1.1
+  thread #2: tid = 930, 0x00007ffff7d1b36b libc.so.6`pipe2 at syscall-template.S:120, name = 'smooth'
 ```
 
 ```text
 (lldb) frame variable
 ([u32]) xs = {
-  ptr = 0x0000555555556050
+  ptr = 0x000055555557c020
   len = 8
 }
 ([u32]) ys = {
-  ptr = 0x00007fffffffb3c0
+  ptr = 0x00007fffffff9af8
   len = 8
 }
-(unsigned long) t = 140737339449680
+(unsigned long) t = 36
 (unsigned long) s = 12
 (unsigned long) i = 4
 (lldb) p xs.ptr[i]
 (unsigned int) 15
-(lldb) thread backtrace -c 3
-* thread #2, name = 'llvm-worker-0', stop reason = breakpoint 1.1
-  * frame #0: 0x00005555555558a9 smooth`smooth.spread(xs=[u32] @ 0x00007ffff71fe0f0, ys=[u32] @ 0x00007ffff71fe100) at smooth.pia:5:23
-    frame #1: 0x0000555555555ca7 smooth`smooth.spread.dispatch at smooth.pia:3:3
-    frame #2: 0x0000555555555f6d smooth`smooth.spread.task.resume at smooth.pia:3:3
 ```
 
-`thread select 1` goes to the program's thread, waiting in `smooth` at line 3 (libc's frames cut):
+The whole stack of the program's thread, from the iteration out to `main` (libc's frames cut):
 
 ```text
-(lldb) thread select 1
 (lldb) thread backtrace
-* thread #1, name = 'smooth'
-    frame #5: 0x00007ffff7c7f6b7 libmlir_async_runtime.so`void std::condition_variable::wait<mlirAsyncRuntimeAwaitAllInGroup::$_0>(std::unique_lock<std::mutex>&, mlirAsyncRuntimeAwaitAllInGroup::$_0) + 71
-    frame #6: 0x00007ffff7c7f608 libmlir_async_runtime.so`mlirAsyncRuntimeAwaitAllInGroup + 88
-    frame #7: 0x0000555555555606 smooth`smooth(xs=[u32] @ 0x00007fffffffb328, ys=[u32] @ 0x00007fffffffb338) at smooth.pia:3:3
-    frame #8: 0x000055555555574f smooth`__pia_main at smooth.pia:12:3
-    frame #9: 0x000055555555576e smooth`main at smooth.pia:9:1
+* thread #1, name = 'smooth', stop reason = breakpoint 1.1
+  * frame #0: 0x00005555555566b1 smooth`smooth.spread(xs=[u32] @ 0x00007fffffff9610, ys=[u32] @ 0x00007fffffff9620) at smooth.pia:5:23
+    frame #1: 0x0000555555556785 smooth`smooth.spread.part at smooth.pia:3:3
+    frame #2: 0x000055555555a52f smooth`__pia_run_part + 15
+    frame #3: 0x000055555555a358 smooth`__pia_run_part.on_thread.14 + 24
+    frame #4: 0x000055555555a299 smooth`__pia_cross_over + 25
+    frame #5: 0x000055555555a2dc smooth`__pia_call_on_thread + 60
+    frame #6: 0x0000555555559ee6 smooth`__pia$Pia$Task$Crew$share_out + 822
+    frame #7: 0x0000555555556c2a smooth`__pia$Pia$Task$Spread$__pia_spread + 1178
+    frame #8: 0x00005555555564e1 smooth`smooth(xs=[u32] @ 0x00007fffffff9a88, ys=[u32] @ 0x00007fffffff9a98) at smooth.pia:3:3
+    frame #9: 0x00005555555565c4 smooth`__pia_main at smooth.pia:12:3
+    frame #10: 0x00005555555565e6 smooth`main at smooth.pia:9:1
 ```
 
 ## GPU kernels

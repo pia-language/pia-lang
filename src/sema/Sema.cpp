@@ -269,6 +269,16 @@ std::string typeName(mlir::Type t) {
   return out;
 }
 
+std::optional<unsigned> lockLevel(std::string_view name) {
+  llvm::StringRef n(name);
+  if (!n.consume_front("@level(") || !n.consume_back(")"))
+    return std::nullopt;
+  std::optional<IntLiteral> lit = parseIntLiteral(n);
+  if (!lit || !lit->suffix.empty() || lit->value.getActiveBits() > 16)
+    return std::nullopt;
+  return lit->value.getZExtValue();
+}
+
 bool hasModifier(std::string_view modifiers, std::string_view word) {
   size_t pos = 0;
   while (pos < modifiers.size()) {
@@ -505,6 +515,15 @@ mlir::Type TypeResolver::resolve(const Node &type) {
         if (auto p = it->find(type.text); p != it->end()) return p->second;
       if (mlir::Type t = builtin(type.text)) return t;
       if (mlir::Type t = named(type.text)) return t;
+      // `@level(2)`: a type that only tells the levels of locks apart.
+      if (type.text.starts_with("@level(")) {
+        std::optional<unsigned> level = lockLevel(type.text);
+        if (level)
+          return SortType::get(context(), cat("@level(", *level, ")"));
+        diags_.error(type.loc, "a lock's level is a number from 0 to 65535, "
+                               "as in '@level(2)'");
+        return {};
+      }
       if (type.text == "range")
         return rangeType();
       if (isTypeFunction(type.text)) {
@@ -1333,7 +1352,8 @@ static mlir::Type buildType(const std::string &name, const Node &value,
                              "[i8; 16] } @lower(\"memref<4x4xi8>\", data)'");
     else if (attr->text != "linear" && attr->text != "sealed" &&
              attr->text != "concurrent" && attr->text != "sendable" &&
-             attr->text != "shareable" && attr->text != "local")
+             attr->text != "shareable" && attr->text != "local" &&
+             attr->text != "migrates" && attr->text != "waits")
       diags.error(attr->loc, cat("the attribute @", attr->text,
                                  " on a type is not supported yet"));
   }
@@ -2373,6 +2393,91 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
   }
   if (!sig.typeArgs.empty()) types.replaceTypeScopes(std::move(saved));
   return ok;
+}
+
+// Adds the record types that the written type `n` names to `out`. `lent` is
+// the type parameter that the lender's type is, or empty.
+static void recordNames(const Node &n, const FuncSig &sig,
+                        const TypeResolver &types, llvm::StringRef lent,
+                        std::map<std::string, bool> &out) {
+  if (n.kind == NodeKind::Annot) {
+    recordNames(*n.kids[1], sig, types, lent, out);
+    return;
+  }
+  // `box t` names its type in its first kid, `box<t>` in its text.
+  bool applied = n.kind == NodeKind::TypeApp && !n.kids.empty() &&
+                 n.kids[0]->kind == NodeKind::TypeName;
+  const std::string &name = applied ? n.kids[0]->text : n.text;
+  llvm::ArrayRef<syntax::NodePtr> args(n.kids);
+  if (applied)
+    args = args.drop_front();
+  if ((applied || n.kind == NodeKind::TypeName ||
+       n.kind == NodeKind::TypeInst) &&
+      !llvm::is_contained(sig.typeParams, name)) {
+    // A variant holds what its payloads do, and `result (coro y v d) e`
+    // names the one that hides a loan.
+    const Generic *g = types.generic(name);
+    mlir::Type t = g ? mlir::Type() : types.named(name);
+    bool variant = g ? g->value && !g->value->kids.empty() &&
+                           g->value->kids[0]->kind == NodeKind::Variants
+                     : t && types.isVariant(t);
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    bool always =
+        lent.empty() || llvm::none_of(args, [&](const syntax::NodePtr &k) {
+          return k && k->kind == NodeKind::TypeName && k->text == lent;
+        });
+    // A name that means nothing here, as an importer may not know every type
+    // its interfaces name, stands for each type whose last name it is.
+    if (g && !variant)
+      out[g->name] |= always;
+    else if (rt && !variant)
+      out[rt.getName().split('<').first.str()] |= always;
+    else if (!g && !t)
+      out[name.substr(name.rfind('.') + 1)] |= always;
+  }
+  for (const syntax::NodePtr &k : args)
+    if (k)
+      recordNames(*k, sig, types, lent, out);
+}
+
+// The type parameter of `sig` that the type of its parameter `name` is, or
+// empty where it is any other type.
+static llvm::StringRef typeParamOf(const FuncSig &sig, llvm::StringRef name) {
+  for (const syntax::NodePtr &p : sig.item->kids[0]->kids) {
+    if (p->text != name || p->kids.empty())
+      continue;
+    const Node *t = p->kids[0].get();
+    while (t && t->kind == NodeKind::Annot)
+      t = t->kids[1].get();
+    if (t && t->kind == NodeKind::TypeName &&
+        llvm::is_contained(sig.typeParams, t->text))
+      return t->text;
+  }
+  return "";
+}
+
+std::map<std::string, bool>
+typesThatHideLoans(const std::map<std::string, FuncSig> &sigs,
+                   const TypeResolver &types) {
+  std::map<std::string, bool> out;
+  for (const auto &entry : sigs) {
+    const FuncSig &sig = entry.second;
+    if (!sig.item || sig.item->kids.size() < 2)
+      continue;
+    auto lent = [&](const Node &annot) {
+      const Node *a = findLentAnnot(annot);
+      const Node *lender = a ? a->kids[0]->kids[0].get() : nullptr;
+      if (lender && lender->flags != "region" && lender->text != "program")
+        recordNames(*a, sig, types, typeParamOf(sig, lender->text), out);
+    };
+    const Node &ret = *sig.item->kids[1];
+    if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty())
+      lent(*ret.kids[0]);
+    for (const syntax::NodePtr &p : sig.item->kids[0]->kids)
+      if (!p->kids.empty())
+        lent(*p->kids[0]);
+  }
+  return out;
 }
 
 std::map<std::string, FuncSig> collectSignatures(const Node &program,

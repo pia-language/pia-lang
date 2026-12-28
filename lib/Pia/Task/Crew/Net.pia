@@ -1,0 +1,466 @@
+(* Pia.Task.Crew.Net (#986, ADR 0119, section 7a): what the workers of a crew
+   ask the system for. Each worker that has tasks which wait for a socket or for
+   a time has a port of its own: a poller, and what is due when. Only its worker
+   uses a port, so it needs no lock, and the worker sleeps in it, once for all
+   of them and its bell.
+
+   A socket has a gate, which any worker may come to, under a spin word: who
+   waits there to read and to write, and for how long. A socket is attached to
+   the port of the worker whose task first waits for it. So the sockets spread
+   over the workers as their tasks do, and one worker is woken for each change.
+
+   The system tells of a change once. A task that found nothing to read could
+   miss the change that comes before it stands at the gate. So the gate counts
+   the changes of each direction: a task reads the count, tries its call, and
+   stands only if the count is still the same, else it tries again.
+
+   A gate is never given back while the crew runs, since a worker may still hold
+   news of a socket that was closed: it goes to the next socket, whose task then
+   looks once in vain. Trusted for that, for a port having one thread, and for
+   the words of a gate being where they are said to be. *)
+module Pia.Task.Crew.Net @trusted : Nets
+
+import Pia.Io.Timers.Timing { timer, heaped, none, kept, set_timer, soonest, drop_soonest }
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Pool.Pools
+import Pia.Sync.Handover.Handovers { grab }
+import Pia.Sys.Fs.Fs { errno }
+import Pia.Sys.Poll.Poll { poller, event, open_poller, close_poller, attach, changes, now }
+import Pia.Task.Queue.Queues { address, held }
+import Pia.Task.Crew.Line.Lines { line, no_line, stand, call }
+
+interface Nets = sig
+  (** Why a task does not wait: the system said so, or there was no memory. *)
+  let refusal = type | Told of errno | No_room @sendable @shareable
+  (** A number that no other crew has. *)
+  let new_crew : () -> u64
+  (** A port, for a worker of the crew numbered `crew`, whose bell is heard by the descriptor `ear`. Zero never is one. *)
+  let open_port : (ear : i32) -> (crew : u64) -> result u64 refusal
+  (** After every worker has stopped. *)
+  let close_port : (port : u64) -> unit
+    requires held port
+  (** What the system has for the port's tasks, each of whom goes on `ready`, and whether the bell was rung. With `idle` it sleeps until there is something, though it may come back with nothing. *)
+  let news : (port : u64) -> (idle : bool) -> (ready : inout mutable line) -> bool
+    requires held port
+  (** Lets the task at `door` through in `ns` from now, or says that there is no memory to note it in. *)
+  let ring_at : (port : u64) -> (door : u64) -> (ns : u64) -> bool
+    requires held port && held door
+  (** A gate for a new socket. With `one`, news to read lets one task through, the first in line, who calls `next_in` once it has taken what it came for. *)
+  let open_gate : (port : u64) -> (one : bool) -> result u64 refusal
+    requires held port
+    ensures (match result with | Ok g -> held g | Err _ -> true)
+  (** There may be more to read at a gate for one at a time: the next who waits there, if anybody does, goes on `ready`. *)
+  let next_in : (gate : u64) -> (ready : inout mutable line) -> unit
+    requires held gate
+  (** Nobody waits at the gate, and its socket is closed. *)
+  let close_gate : (port : u64) -> (gate : u64) -> unit
+    requires held port && held gate
+  (** How often there was news of one direction. *)
+  let ticks : (gate : u64) -> (reads : bool) -> u64
+    requires held gate
+  (** What became of a task that would wait: it stands at the gate; there was news since it read `seen`, so it tries again; its time is up; the gate was stopped; or the system refused. *)
+  let stood = type | Stands | Try_again | Too_late | Halted | Refused of errno
+  let stand_at : (port : u64) -> (gate : u64) -> (fd : i32) -> (reads : bool) -> (seen : u64) -> (door : u64) -> stood
+    requires held port && held gate && held door
+  (** Nobody waits at the gate past `ns` from now, or, with `ns` zero, for as long as it takes. False if there is no memory to note it in. *)
+  let limit : (port : u64) -> (gate : u64) -> (ns : u64) -> bool
+    requires held port && held gate
+  (** Nobody waits at the gate any more. Those who did go on `ready`. *)
+  let halt : (gate : u64) -> (ready : inout mutable line) -> unit
+    requires held gate
+end
+
+let refusal = type | Told of errno | No_room @sendable @shareable
+
+(* The crews so far, which tell a socket of this crew from one that an earlier
+   crew left behind. *)
+let crews : atomic u64 = atomic_new 0
+let new_crew () : u64 @threadsafe = (@wrap (atomic_add relaxed crews 1)) +| 1
+
+(* The first `count` of `due` say what is to happen when. `spare` is the first
+   of the gates that no socket has now, each of which has the next in its word
+   for the limit. `used` says whether a socket was ever attached. *)
+let room = type { sys : poller; crew : u64; spare : u64; used : bool; due : Pia.Mem.Pool.lease timer program; count : usize; block : Pia.Mem.Pool.number } @linear @sealed
+
+(* What a cell at `at` keeps, taken out of it and put back. *)
+let out_of (t : type) (at : u64) : t
+  requires held at
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let into (t : type) (at : u64) (x : moved t) : unit
+  requires held at
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+(* The room of the port at `at`, which goes back with `store`. *)
+let fetch (at : u64) : room
+  requires held at
+  ensures result.count <= len result.due.slot && heaped result.due.slot result.count && 0 < len result.due.slot
+= let r : room = out_of at in
+  assume r.count <= len r.due.slot && heaped r.due.slot r.count && 0 < len r.due.slot;
+  r
+
+let store (at : u64) (r : moved room) : unit
+  requires held at && r.count <= len r.due.slot && heaped r.due.slot r.count && 0 < len r.due.slot
+= into at r
+
+(* Room for `n` timers. *)
+let timers (n : usize) : result (Pia.Mem.Pool.lease timer program) Pia.Mem.Alloc.oom
+  requires 0 < n && n <= 1'073'741'824
+  ensures (match result with | Ok b -> len b.slot = n | Err _ -> true)
+= let g : mutable Pia.Mem.Heap.global timer = Pia.Mem.Heap.share<timer>? in
+  let b = Pia.Mem.Heap.take g n in
+  Pia.Mem.Heap.close g;
+  b
+
+let give_timers (b : moved Pia.Mem.Pool.lease timer program) : unit
+= match Pia.Mem.Heap.share<timer> with
+  | Ok h ->
+    let g : mutable Pia.Mem.Heap.global timer = h in
+    assume Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks g) b.i && b.owner = Pia.Mem.Heap.owner g;
+    Pia.Mem.Heap.give g b;
+    Pia.Mem.Heap.close g
+  | Err _ -> (assume false; let { slot; _ } = b in ())
+
+let copy (xs : [timer]) (ys : inout mutable [timer]) (n : usize) : unit
+  requires n <= len xs && n <= len ys
+  ensures forall (k in 0 .. n). ys.[k] = xs.[k]
+= for k in 0 .. n
+    invariant forall (j in 0 .. k). ys.[j] = xs.[j]
+  do ys.[k] <- xs.[k] done
+
+(* The same timers with twice the room, or as they were with no memory for it. *)
+let grown (due : moved Pia.Mem.Pool.lease timer program) (count : usize) : Pia.Mem.Pool.lease timer program
+  requires count <= len due.slot && heaped due.slot count && 0 < len due.slot
+  ensures count <= len result.slot && heaped result.slot count && 0 < len result.slot
+= let n = len due.slot in
+  if n > 536'870'912 then due
+  else
+    (match timers (2 * n) with
+     | Err _ -> due
+     | Ok b ->
+       let more : mutable Pia.Mem.Pool.lease timer program = b in
+       copy due.slot more.slot n;
+       kept due.slot more.slot count;
+       give_timers due;
+       more)
+
+(* The room again, with one timer more. *)
+let noted (r : moved room) (x : timer) : room
+  requires r.count < len r.due.slot && heaped r.due.slot r.count
+  ensures result.count <= len result.due.slot && heaped result.due.slot result.count && 0 < len result.due.slot
+= let { sys; crew; spare; used; due; count; block } = r in
+  let all : mutable Pia.Mem.Pool.lease timer program = due in
+  set_timer all.slot count x;
+  { sys = sys; crew = crew; spare = spare; used = used; due = all; count = count + 1; block = block }
+
+(* The port notes that `what` is due at `due`: a gate, or a door plus one. *)
+let note (port : u64) (due : u64) (what : u64) : bool
+  requires held port
+= let { sys; crew; spare; used; due = all; count; block } = fetch port in
+  let r : room = { sys = sys; crew = crew; spare = spare; used = used; due = if count = len all.slot then grown all count else all; count = count; block = block } in
+  if count < len r.due.slot then (store port (noted r { due = due; who = 0; gate = what }); true)
+  else (store port r; false)
+
+let ring_at (port : u64) (door : u64) (ns : u64) : bool = note port (now +| ns +| 1) (door +| 1)
+
+(* A gate is sixteen words: the spin word; how often there was news for readers
+   and for writers, which a task reads with no lock; the lines of the two; until
+   when anybody waits, or zero; when a timer is due that looks at it, or zero;
+   whether it was stopped; the crew whose poller tells of its socket; its block;
+   the crew that has its timer; whether news lets in one reader; the poller that
+   tells of its socket; and how many times in a row a task waited here on
+   another worker than that one's. *)
+let cell = type { words : [u64; 16] }
+
+let word (at : u64) (i : int{0..15}) : u64 = let w : [u64] = unsafe view at 16 in w.[i]
+let set (at : u64) (i : int{0..15}) (x : u64) : unit = let w : mutable [u64] = unsafe view at 16 in w.[i] <- x
+
+let ticks (gate : u64) (reads : bool) : u64
+= let w : [atomic u64] = unsafe view (gate +| (if reads then 8 else 16)) 1 in atomic_load acquire w.[0]
+
+let tick (gate : u64) (reads : bool) : unit
+= let w : [atomic u64] = unsafe view (gate +| (if reads then 8 else 16)) 1 in
+  let n = atomic_load relaxed w.[0] in
+  atomic_store release w.[0] (if n = max u64 then 0 else n + 1)
+
+(* The first `most` tasks of one line go on another, in their order. *)
+let pass_on (from : u64) (most : u64) (ready : inout mutable line) : unit
+= let w : mutable [line] = unsafe view from 1 in
+  let l : mutable line = w.[0] in
+  let left : mutable u64 = most in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let door = call l in
+    if door = 0 then left <- 0 else stand ready door
+  done;
+  w.[0] <- l
+
+let lock (gate : u64) : unit = assume Pia.Sync.Handover.held gate; grab gate
+let unlock (gate : u64) : unit = assume Pia.Sync.Handover.held gate; Pia.Sync.Handover.release gate
+
+(* Everyone at the gate goes on, to look again. *)
+let rouse (gate : u64) (ready : inout mutable line) : unit
+= tick gate true;
+  tick gate false;
+  pass_on (gate +| 24) (max u64) ready;
+  pass_on (gate +| 40) (max u64) ready
+
+let halt (gate : u64) (ready : inout mutable line) : unit
+= lock gate;
+  set gate 9 1;
+  rouse gate ready;
+  unlock gate
+
+(* No change of a socket is told twice, and one that is told after its gate has
+   the next socket only has a task of that look in vain. *)
+let tell (e : event) (ready : inout mutable line) : unit
+= lock e.tag;
+  (if e.reads then (tick e.tag true; pass_on (e.tag +| 24) (if word e.tag 13 = 1 then 1 else max u64) ready));
+  (if e.writes then (tick e.tag false; pass_on (e.tag +| 40) (max u64) ready));
+  unlock e.tag
+
+let next_in (gate : u64) (ready : inout mutable line) : unit
+= lock gate;
+  pass_on (gate +| 24) 1 ready;
+  unlock gate
+
+(* A timer of the gate was due at `due`, and it is `t` now. When it is to look
+   again, or zero for never. One that is not the last that was set was left
+   behind by a limit that came sooner. *)
+let struck (gate : u64) (due : u64) (t : u64) (ready : inout mutable line) : u64
+= lock gate;
+  let until = word gate 7 in
+  let again : u64 =
+    if word gate 8 <> due then 0
+    else if until > t then (set gate 8 until; until)
+    else (set gate 8 0; (if until > 0 then rouse gate ready); 0) in
+  unlock gate;
+  again
+
+(* Those whose time has come, and how many timers are left. One set again is due
+   after `t`, so `n` turns see each that was due. *)
+let ring (xs : inout mutable [timer]) (n : usize) (t : u64) (ready : inout mutable line) : usize
+  requires n <= len xs && heaped xs n
+  ensures result <= n && heaped xs result && len xs = old (len xs)
+= let m : mutable usize = n in
+  let left : mutable usize = n in
+  while left > 0 && m > 0
+    invariant m <= n && heaped xs m && len xs = old (len xs)
+    decreases left
+  do
+    let x = soonest xs m in
+    if x.due > t then left <- 0
+    else
+      (left <- left - 1;
+       drop_soonest xs m;
+       m <- m - 1;
+       if x.gate % 2 = 1 then
+         (let door = x.gate - 1 in
+          assume held door;
+          stand ready door)
+       else
+         (let again = struck x.gate x.due t ready in
+          if again > 0 then
+            (set_timer xs m { due = again; who = 0; gate = x.gate };
+             m <- m + 1)))
+  done;
+  m
+
+(* The longest that a worker sleeps at a time, a minute, in milliseconds. *)
+let longest : u64 = 60'000
+
+(* How long to wait for news: until the first timer, rounded up, or not at all. *)
+let patience (xs : [timer]) (n : usize) (idle : bool) : int{0..60000}
+  requires n <= len xs && heaped xs n
+= if idle = false then 0
+  else if n = 0 then longest
+  else
+    (let due = (soonest xs n).due in
+     let t = now in
+     if due <= t then 0
+     else (let ms = (due - t) / 1'000'000 in if ms >= longest then longest else ms + 1))
+
+let news (port : u64) (idle : bool) (ready : inout mutable line) : bool
+= let r : mutable room = fetch port in
+  let rang : mutable bool = false in
+  (if idle || r.used then
+    (let found : mutable [event; 64] = zeros in
+     let n = changes r.sys found (patience r.due.slot r.count idle) in
+     for i in 0 .. n
+       invariant len found = 64
+     do
+       (if found.[i].tag = 1 then rang <- true else tell found.[i] ready)
+     done));
+  (if r.count > 0 then r.count <- ring r.due.slot r.count now ready);
+  store port r;
+  rang
+
+let open_port (ear : i32) (crew : u64) : result u64 refusal
+= match open_poller with
+  | Err e -> Err (Told e)
+  | Ok p ->
+    match attach p ear 1 with
+    | Err e -> (close_poller p; Err (Told e))
+    | Ok ->
+      match timers 16 with
+      | Err _ -> (close_poller p; Err No_room)
+      | Ok t ->
+        match Pia.Mem.Cache.take<room> with
+        | Err _ -> (close_poller p; give_timers t; Err No_room)
+        | Ok { slot; i; _ } ->
+          let bytes : [u8] = cast slot in
+          let at = address bytes in
+          assume held at;
+          none t.slot;
+          store at { sys = p; crew = crew; spare = 0; used = false; due = t; count = 0; block = i };
+          Ok at
+
+let drop_gate (at : u64) : unit
+= let n = word at 11 in
+  assume n <= 4'611'686'018'427'387'903;
+  let block : Pia.Mem.Pool.number = n in
+  let slot : mutable [cell] = unsafe view at 1 in
+  Pia.Mem.Cache.give<cell> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+
+let close_port (port : u64) : unit
+= let { sys; spare; due; block; _ } = fetch port in
+  close_poller sys;
+  give_timers due;
+  let at : mutable u64 = spare in
+  let left : mutable u64 = max u64 in
+  while at <> 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let next = word at 7 in
+    drop_gate at;
+    at <- next
+  done;
+  let slot : mutable [room] = unsafe view port 1 in
+  Pia.Mem.Cache.give<room> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+
+(* One that another socket had keeps its counts of news and the time of its last
+   timer, and is in nobody's crew yet. *)
+let open_gate (port : u64) (one : bool) : result u64 refusal
+= let r : mutable room = fetch port in
+  let at = r.spare in
+  if at <> 0 then
+    (r.spare <- word at 7;
+     store port r;
+     set at 7 0;
+     set at 13 (if one then 1 else 0);
+     assume held at;
+     Ok at)
+  else
+    (store port r;
+     match Pia.Mem.Cache.take<cell> with
+     | Err _ -> Err No_room
+     | Ok { slot; i; _ } ->
+       let bytes : [u8] = cast slot in
+       let new = address bytes in
+       for k in 0 .. 16 do set new k 0 done;
+       set new 11 i;
+       set new 13 (if one then 1 else 0);
+       assume held new;
+       Ok new)
+
+let close_gate (port : u64) (gate : u64) : unit
+= let r : mutable room = fetch port in
+  lock gate;
+  set gate 7 r.spare;
+  set gate 9 0;
+  set gate 10 0;
+  unlock gate;
+  r.spare <- gate;
+  store port r
+
+(* Nobody waits at the gate past the time `until`. It takes a timer only when it
+   has none in this crew that is due by then. *)
+let ends_by (port : u64) (gate : u64) (until : u64) : bool
+  requires held port && held gate
+= let r : room = fetch port in
+  let crew = r.crew in
+  store port r;
+  lock gate;
+  let armed : u64 = if word gate 12 = crew then word gate 8 else 0 in
+  let more = until > 0 && (armed = 0 || armed > until) in
+  set gate 7 until;
+  (if more then (set gate 8 until; set gate 12 crew));
+  unlock gate;
+  if more = false then true
+  else if note port until gate then true
+  else (lock gate; set gate 8 0; set gate 7 0; unlock gate; false)
+
+let stood = type | Stands | Try_again | Too_late | Halted | Refused of errno
+
+(* A socket's home is the poller that tells of it. Its news has the task run on
+   that worker, so where a task went on with another one, which had nothing to
+   do, the socket follows it once it has waited there a few times in a row.
+   Else the first worker would keep all that it ever accepted, and the others
+   would have to come for each piece of news. Several tasks wait at a listener,
+   which stays. *)
+let home_of (sys : borrowed poller) : u64 = if sys.raw < 0 then 0 else sys.raw
+
+let settle (sys : borrowed poller) (gate : u64) : unit
+= set gate 14 (home_of sys);
+  set gate 15 0
+
+let strays (sys : borrowed poller) (gate : u64) : bool
+= if word gate 14 = home_of sys || word gate 13 = 1 then (set gate 15 0; false)
+  else
+    (let n = word gate 15 +| 1 in
+     set gate 15 n;
+     n >= 4)
+
+(* The poller that it leaves is of this crew, so it is open. What that one still
+   has to tell only has a task look in vain, and the next one tells at once of
+   what there is already. *)
+let leave_home (gate : u64) (fd : i32) : unit
+= let raw = word gate 14 in
+  if raw <= 0x7FFF'FFFF then
+    (let old' : poller = { raw = raw } in
+     detach old' fd;
+     match old' with | { _ } -> ())
+
+let stand_at (port : u64) (gate : u64) (fd : i32) (reads : bool) (seen : u64) (door : u64) : stood
+= let r : mutable room = fetch port in
+  let crew = r.crew in
+  lock gate;
+  (* The system tells at once of what there is already. *)
+  let told : result unit errno =
+    if word gate 10 <> crew then (r.used <- true; set gate 10 crew; settle r.sys gate; attach r.sys fd gate)
+    else if strays r.sys gate then (r.used <- true; leave_home gate fd; settle r.sys gate; attach r.sys fd gate)
+    else Ok () in
+  let until = word gate 7 in
+  (* A limit set in an earlier crew went with that crew's timers. *)
+  let lost = until > 0 && word gate 12 <> crew in
+  let how : stood =
+    (match told with
+     | Err e -> (set gate 10 0; Refused e)
+     | Ok ->
+       if word gate 9 = 1 then Halted
+       else if lost || ticks gate reads <> seen then Try_again
+       else if until > 0 && now >= until then Too_late
+       else
+         (let w : mutable [line] = unsafe view (gate +| (if reads then 24 else 40)) 1 in
+          let l : mutable line = w.[0] in
+          stand l door;
+          w.[0] <- l;
+          Stands)) in
+  unlock gate;
+  store port r;
+  match how with
+  | Try_again -> (if lost = false || ends_by port gate until then how else Refused (Other 12))
+  | _ -> how
+
+let limit (port : u64) (gate : u64) (ns : u64) : bool
+= ends_by port gate (if ns = 0 then 0 else now +| ns)

@@ -1,22 +1,23 @@
-(* A thread's body may not use the default heaps, which belong to one thread
-   (#986). thread_loans.pia has what a thread borrows.
+(* A thread's body may not use the state of another module that belongs to one
+   thread, as the queue of tasks does (#986). thread_loans.pia has what a thread borrows.
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
 // RUN: not piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s 2>&1 | FileCheck %s
 *)
-import Pia.Mem.Alloc.Allocators
-import Pia.Mem.Heap.Heaps
-(* CHECK: thread_errors.pia:[[@LINE+2]]:1: error: {{.*}} is a function reference, and the lambda it takes uses the module state 'Pia.Mem.Heap.typed.default<usize>'
-*)
+import Pia.Task.Queue.Queues { self }
 import Pia.Sys.Thread.Threads { thread, spawn, join }
 
-let allocates () : u32
-= match spawn (let (n : u32) : u32 =>
-    match Pia.Mem.Heap.share<u64> with | Err _ -> 0 | Ok m -> (Pia.Mem.Heap.close m; 1)) 0 with
+(* CHECK: thread_errors.pia:[[@LINE+3]]:39: error: 'Pia.Sys.Thread.begin' is @threadsafe, so it may run on several threads at once, but it reaches 'Pia.Task.Queue.self', which only one task may call
+*)
+let asks () : u64
+= match spawn (let (n : u32) : u64 => self ()) 0 with
   | Err _ -> 0
   | Ok h -> join h

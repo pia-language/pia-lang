@@ -27,7 +27,7 @@ TEST(CoreFile, Layout) {
                    {{0, 0, "pre", {fact + 1, no + 1}}, {3, 2, "less"}}});
   // `f` has a parameter; its first operation reads that, and has a region
   // with an argument and one result; the second is in there.
-  f.values = {{"i1", a + 1}, {"u8"}, {"i1", no + 1}, {"u8", 1}};
+  f.values = {{"i1", a + 1}, {"u8", 0, a + 1}, {"i1", no + 1}, {"u8", 1}};
   f.params = 1;
   f.ops[0].operands = {0};
   f.ops[0].results = 1;
@@ -45,7 +45,7 @@ TEST(CoreFile, Layout) {
   std::string bytes = write({f, g});
 
   frame::Reader r{bytes};
-  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x0c", 8)));
+  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x0d", 8)));
   // Strings in order: "", "S", "a", "ax", "d", "f", "func.call", "g", "i1",
   // "less", "no", "pia.import", "pre", "scf.if", "u8". Then how many
   // functions, operations, goals, terms, arguments, facts, operands and
@@ -74,9 +74,9 @@ TEST(CoreFile, Layout) {
     EXPECT_EQ(r.u32(), n);
   // Operations: attributes, region, results, how many values there are by
   // then, and where their operands end; then the operands, the types, and the
-  // terms, of which one that no goal reads is left out.
-  for (std::uint32_t n :
-       {0, 4, 0, 1, 1, 1, 3, 4, 1, 3, 0, 2, 0, 8, 14, 8, 14, 1, 0, 2, 0})
+  // terms, of which one that no goal reads is left out, and the lengths.
+  for (std::uint32_t n : {0, 4,  0, 1,  1, 1, 3, 4, 1, 3, 0, 2, 0,
+                          8, 14, 8, 14, 1, 0, 2, 0, 0, 1, 0, 0})
     EXPECT_EQ(r.u32(), n);
   // Where each string ends, then their bytes.
   for (std::uint32_t n : {0, 1, 2, 4, 5, 6, 15, 16, 18, 22, 24, 34, 37, 43, 45})
@@ -125,7 +125,7 @@ TEST(CoreFile, Loop) {
 }
 
 TEST(CoreFile, EmptyModule) {
-  EXPECT_EQ(write({}), std::string("PIACOR\0\x0c", 8) + std::string(36, '\0'));
+  EXPECT_EQ(write({}), std::string("PIACOR\0\x0d", 8) + std::string(36, '\0'));
 }
 
 } // namespace

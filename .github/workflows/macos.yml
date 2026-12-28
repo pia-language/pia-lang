@@ -1,7 +1,8 @@
 # Keeps macOS testing main: one commit at a time, re-running the jobs GitHub
 # found no machine for until that commit is done, then main's newest. The
 # rules are in tools/ci/macos_main.py; the runs it starts are ci.yml's, named
-# "macOS on main". This job itself takes seconds, on Linux.
+# "macOS on main". It also files a failed run that no issue names yet. This
+# job itself takes seconds, on Linux.
 name: macOS on main
 
 on:
@@ -22,6 +23,8 @@ permissions:
   actions: write
   checks: read
   contents: read
+  # Files "macOS tests fail on main" when ci.yml's own job was skipped (#2158).
+  issues: write
 
 concurrency:
   group: macos-main

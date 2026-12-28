@@ -125,12 +125,14 @@ pia_library(
     src = "Chan.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        "//lib/Pia/Core:option",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
-        "//lib/Pia/Mem:cache",
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:nook",
         "//lib/Pia/Task:queue",
+        "//lib/Pia/Task:ring",
         ":task",
     ],
 )
@@ -164,11 +166,7 @@ pia_library(
     src = "Sync.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
-        "//lib/Pia/Mem:alloc",
-        "//lib/Pia/Mem:blocks",
-        "//lib/Pia/Mem:cache",
-        "//lib/Pia/Mem:pool",
-        "//lib/Pia/Task:queue",
+        "//lib/Pia/Sync:handover",
         ":task",
     ],
 )

@@ -135,3 +135,26 @@ let deferred () : borrowed(program) mutable [u8] =
   (box.held u8).m <- [];
   (defer ((box.held u8).m <- p);
    p)
+
+let box.other (t : type) : mutable hold program = { m = []; n = 0 }
+
+let shift () : unit =
+  let p : mutable = (box.held u8).m in
+  (box.held u8).m <- [];
+  (box.other u8).m <- p
+
+(* A call may move what one state held to another (#2114). *)
+(* CHECK: handout_errors.pia:[[@LINE+6]]:3: error: 'after_shift' returns a slice that its caller may write and that the state 'box.other<u8>' still holds
+*)
+let after_shift () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.held u8).m in
+  shift ();
+  (box.held u8).m <- [];
+  p
+
+(* CHECK: handout_errors.pia:[[@LINE+3]]:3: error: 'put_back' leaves in 'box.held<u8>' a slice to write that the state 'box.other<u8>' still holds
+*)
+let put_back () : unit =
+  let p : mutable = (box.held u8).m in
+  shift ();
+  (box.held u8).m <- p

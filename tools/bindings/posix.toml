@@ -99,7 +99,7 @@ functions = [
   "eventfd", "syscall", "__errno_location",
 ]
 constants = [
-  "SOCK_NONBLOCK", "SOCK_CLOEXEC", "MSG_NOSIGNAL",
+  "MADV_HUGEPAGE", "SOCK_NONBLOCK", "SOCK_CLOEXEC", "MSG_NOSIGNAL",
   "EPOLLIN", "EPOLLOUT", "EPOLLERR", "EPOLLHUP", "EPOLLRDHUP", "EPOLLET",
   "EPOLLONESHOT", "EPOLL_CTL_ADD", "EPOLL_CTL_MOD", "EPOLL_CTL_DEL",
   "EPOLL_CLOEXEC", "EFD_NONBLOCK", "EFD_CLOEXEC", "MAP_POPULATE",
@@ -122,6 +122,8 @@ errno = "__errno_location"
 # MADV_NORMAL, says.
 madv_release = "MADV_DONTNEED"
 madv_reuse = "MADV_NORMAL"
+# Ask for 2 MiB pages, which one TLB entry covers (#2026).
+madv_huge = "MADV_HUGEPAGE"
 
 [arm64_macos]
 headers = [
@@ -150,6 +152,8 @@ errno = "__error"
 # again before they are used (#1074), as macOS's own malloc does.
 madv_release = "MADV_FREE_REUSABLE"
 madv_reuse = "MADV_FREE_REUSE"
+# macOS has no advice for large pages: MADV_NORMAL, 0, says so.
+madv_huge = "MADV_NORMAL"
 
 # Interface rows whose names are not the C symbol they declare: one C
 # variadic function at another arity.

@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 
 # The built-in theory `Target` (ADR 0049), compiled into piac as a string.
@@ -60,9 +60,12 @@ cc_library(
         "Spread.cpp",
         "Suspends.cpp",
         "Target.cpp",
+        "TaskCells.cpp",
         "Theories.cpp",
+        "Views.cpp",
     ],
     hdrs = [
+        "Access.h",
         "Boxes.h",
         "Generators.h",
         "Gen.h",
@@ -95,5 +98,23 @@ cc_library(
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:SCFDialect",
         "@llvm-project//mlir:Support",
+    ],
+)
+
+cc_test(
+    name = "access_test",
+    size = "small",
+    srcs = ["AccessTest.cpp"],
+    copts = PIA_MLIR_COPTS,
+    deps = [
+        ":irgen",
+        "//src/dialect",
+        "@googletest//:gtest_main",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:ArithDialect",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:SCFDialect",
     ],
 )

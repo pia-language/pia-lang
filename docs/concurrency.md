@@ -375,7 +375,7 @@ Generic code that takes a function, such as `map`, should work for both colours.
 
 A foreign call that blocks, such as `read` on a pipe or a long `fsync`, would stall a worker thread and every task queued on it. Foreign declarations ([stdlib.md](stdlib.md#8-posix-trusted-declarations-and-typed-wrappers)) say so with `@blocking`. Calling a `@blocking` function from `@suspends` code is an error unless it goes through `Pia.Io.Offload.offload`, which runs it on a separate blocking pool and suspends until it returns. This is Tokio's `spawn_blocking` and Go's handoff of a blocked `M`, made a compile-time rule.
 
-**As built** so far (#79): `@blocking` on a foreign declaration, the mark it gives each function that reaches one in an interface, and the error in a function that waits ([codegen.md](codegen.md)). `@allow(blocking)` on the function that waits accepts the call. `Pia.Io.Offload` is the pool ([library](library.md#work-that-blocks)): it belongs to one loop, starts its threads as jobs need them up to a limit, and each tells the loop through a socket that its job is done.
+**As built** so far (#79): `@blocking` on a foreign declaration, the mark it gives each function that reaches one in an interface, and the error in a function that waits ([codegen.md](codegen.md)). `@allow(blocking)` on the function that waits accepts the call. A function that is lent a green thread's `fibre`, `hand` or `local` is refused the call too, by `@waits` on their types (#986), and `Pia.Task.Crew.Offload` is the pool for tasks of several workers ([library](library.md#work-that-blocks-a-crew)). `Pia.Io.Offload` is the pool for one loop's tasks ([library](library.md#work-that-blocks)): it belongs to one loop, starts its threads as jobs need them up to a limit, and each tells the loop through a socket that its job is done.
 
 ### The scheduler is Pia
 
@@ -387,7 +387,7 @@ The scheduler lives in `Pia.Task`, written in Pia over the core ([ADR 0023](adr/
 - **I/O**: `Pia.Io` wraps `kqueue`/`kevent` on macOS (epoll or io_uring on a later Linux port). A task that waits on a descriptor parks until `kevent` reports it ready. **As built** so far (#79): the loop over both epoll and kqueue, its timers, [`sleep`](library.md#tasks-that-sleep), [streams](library.md#streams) over TCP, and [groups](library.md#stopping-many-waits-at-once), which one `stop` ends.
 - **Timers**: a heap of what is due when, whose order is proved ([`Pia.Io.Timers`](library.md#the-system-and-the-gpu), built). The same call that waits for descriptors waits no longer than until the first is due.
 - **Stacks**: a task's stack is sized by its proved `stack` bound and lent by the stack allocator, from the default heap unless the scope is given another. Allocators are explicit `@linear` values ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
-- **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `Sendable`; `spawn_local` keeps one on its worker. The deques' release and acquire order everything on a moved stack.
+- **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `Sendable` ([`Pia.Task.Crew`](library.md#green-threads-on-several-os-threads), built); [`spawn_local`](library.md#tasks-that-stay) keeps one on its worker (built). The deques' release and acquire order everything on a moved stack.
 - **Progress**: every segment between suspensions terminates, because every loop and recursion is proved to, and the run queues are first in, first out, so a runnable task is never starved. Bounds on a segment's length are opt-in `costs` clauses.
 - **Deterministic mode**: `Pia.Task.run_deterministic seed f` runs every task on one thread in an order chosen by `seed`. It is for tests, for replaying a counterexample trace from the model checker, and for the doc examples.
 
@@ -433,11 +433,13 @@ let take () : bool @suspends =
 
 ### Lock levels rule out lock-order deadlocks
 
-Every lock has a static level, written `@level(n)`. A task may only acquire a lock whose level is greater than every lock it already holds. The type checker tracks the set of held levels through `lock` bodies and across calls. A function's interface records the highest level it may acquire, as `@acquires(n)`, inferred inside a module and written in exported interfaces. A call to a function that acquires level 2 while holding level 3 is a compile error.
+Every lock has a static level, written `@level(n)`. A task may only acquire a lock whose level is greater than every lock it already holds. The type checker tracks the set of held levels through `lock` bodies and across calls. A function's interface records the lowest level it may acquire, as `@acquires(n)`, inferred inside a module and written in exported interfaces. A call to a function that acquires level 2 while holding level 3 is a compile error.
 
 Acquiring in a fixed order is the classic lock-ordering argument, and it makes lock-order cycles impossible. Linux's lockdep checks it at run time; Pia checks it at compile time. Levels are numbers, not a declared lattice, which keeps the check simple. Locks of equal level may not be nested. Two locks of the same level that must be held together, such as two accounts in a transfer, are taken with `lock2`, which orders them by address and is proved once in the library.
 
-**As built** ([`Pia.Sync`](library.md#locks-that-own-their-data)), `mutex` and `rwlock` need no levels. Taking one waits, and the function under a lock can neither wait nor capture another lock, so no task asks for a lock while it has one. `lock2` is the one way to hold two. Levels are for `spin_mutex`, whose `lock` does not wait and so could be nested. It is not built yet.
+**As built** ([`Pia.Sync`](library.md#locks-that-own-their-data)), `mutex` and `rwlock` need no levels. Taking one waits, and the function under a lock cannot wait, so no task asks for a lock while it has one. `lock2` is the one way to hold two.
+
+Levels are for `spin_mutex` ([`Pia.Sync.Spin`](library.md#locks-between-threads)), whose `lock` does not wait and so can be nested. The level is part of the lock's type, `spin_mutex pool @level(2)`, so a function that is given a lock knows its level, and a lock without one has no type. `@level(2)` stands where a type does, but no value has it. The library's `lock` says `@acquires(l)` of its lock's level `l`. piac follows what the function it was given may reach and refuses a lock of that level or a lower one, a `@blocking` call, a `spread`, and a call through a function reference or a box. The number in an interface is the lowest level the function may take, because that is the one a caller's locks must be below. An exported function without it that may take a lock is an error, with the number to write.
 
 Deadlocks through channels, joins and barriers cannot be ruled out by levels. They have their own checks (section 5).
 
@@ -503,9 +505,17 @@ Two places ask for them:
 hold.pia:12:9: error: hold'frame does not meet Sendable: a value of 'pin' is for one task at a time, since its module does not mark the type @shareable
 ```
 
-Who writes what is a separate question, for the borrow checker: what a live task borrows is written by nobody until it is joined, and an iteration of a `spread` writes only cells it is proved to own.
+A task that several OS threads run (`Pia.Task.Crew`) may stop in one thread and go on in another, with all that its stack holds. The type of what lets it stop says so with `@migrates`, `let hand = type { at : u64 } @linear @sealed @migrates`. At each call that is lent such a value to write, piac asks that whatever the function uses afterwards is `Sendable`, and names the first thing that is not:
 
-Module-level mutable state is shared by every task in the program, so it must be `shareable`. A module-level `let mutable` of a plain type is a compile error when the module is used from more than one task. The fix is to wrap it in a `mutex` or make it `atomic`, to keep it inside a task, or to mark it [`@per_thread`](tour.md#module-state), so that each OS thread has its own. For `spread` this is built. A body may not call a function that uses its module's state, even to read it. An importer does not see another module's state, so the interface marks each function that uses it `@one_task`, and the rule is the same there.
+```console
+give.pia:7:3: error: this call may come back on another thread, and what it finds there again must be Sendable: a value of 'Pia.Coro.yielder<u8, u8>' stays with the task that made it, since its module does not mark the type @sendable
+  = rest k;
+    ^
+```
+
+Who writes what is a separate question, for the borrow checker: what a live task borrows is written by nobody until it is joined, what it borrows to write is reached by nobody else ([proved](library.md#tasks-that-write-one-buffer) from the ends of the slices, #76), and an iteration of a `spread` writes only cells it is proved to own.
+
+Module-level mutable state is shared by every task in the program, so it must be `shareable`. A module-level `let mutable` of a plain type is a compile error when the module is used from more than one task. The fix is to mark it [`@locked`](tour.md#module-state), so that the functions that name it run one at a time, to make it of [atomic cells](tour.md#module-state), to keep it inside a task, or to mark it [`@per_thread`](tour.md#module-state), so that each OS thread has its own. For `spread` this is built. A body may not call a function that uses its module's state, even to read it. An importer does not see another module's state, so the interface marks each function that uses it `@one_task`, and the rule is the same there.
 
 ### Disjointness: FPL first
 
@@ -549,7 +559,15 @@ A foreign function is opaque. Its declaration says whether it may be called conc
 
 ## 4. The model checker
 
-**What is built** is the search, for whole programs: `piac --test` runs a function marked `@anyorder`, whose threads come from `Pia.Sys.Thread`, in every order that RC11 allows, and prints one that goes wrong ([library](library.md#every-order)). It works on the program's LLVM IR and not on `pia_par`, so what it checks is the code that runs, and it finds each run once and remembers none (TruSt, POPL 2022). It is a check of one function with its number of threads. The rest of this section is the design: goals that a certificate lists, any number of tasks, and tasks as well as threads.
+**What is built** is the search, for whole programs: `piac --test` runs a function marked `@anyorder`, whose threads come from `Pia.Sys.Thread` or a `spread`, in every order that RC11 allows, and prints one that goes wrong ([library](library.md#every-order)). It works on the program's LLVM IR and not on `pia_par`, so what it checks is the code that runs, and it finds each run once and remembers none (TruSt, POPL 2022). For tasks on `Pia.Task`'s queue it tries each task that could go on at each turn. Where the turns alone make a function go wrong, it gives a seed with which `run_deterministic` takes them again. It is a check of one function with its number of threads.
+
+For any number of threads, `Pia.Sync.Handover` is built. Each of its functions is one atomic step beside one read or write of the data, and a file in Lean proves what such steps keep, whatever number of threads takes them. What a thread may do next is a `@linear` value, so a lock written on this layer, such as `mutex`, `rwlock` or `spin_mutex`, is checked by ownership alone and states no invariant ([library](library.md#writing-a-lock)). That each function does its step is trusted, and the search runs them with three threads.
+
+Between the tasks of one thread, `Pia.Task.Nook` does the same work. A `nook` is a hold on data that several tasks share: `take` gives the data and a `@linear` right to put it back, and the last hold to go gets the data. Several may read the data where it is, and nobody takes it meanwhile. `Pia.Chan`, `Pia.Sync.Signal` and `Pia.Sync.Promise` are written on it with nothing trusted, and [`Nook.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Nook.lean) proves its rules: whoever has a hold reads memory that is still there, one taker at a time has the data, and nobody reads what is out.
+
+Under both is `Pia.Task.Queue`, the run queue and the lines that tasks wait in. It is trusted too, and [`Queue.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Queue.lean) proves its rules for any number of tasks: no line names a task that has gone, no task is in the queue twice, and none is lost. A program that breaks a rule of a line, such as a task that ends while it stands in one, is stopped.
+
+The rest of this section is the design: goals that a certificate lists, any number of tasks, and tasks as well as threads.
 
 The model checker pass, already planned in [ADR 0014](adr/0014-concurrency-model.md), covers what the type system cannot. It runs on the `pia_par` dialect after coroutine lowering, so each task is a state machine and each transition is the code between two synchronisation points.
 
@@ -562,7 +580,7 @@ The model checker pass, already planned in [ADR 0014](adr/0014-concurrency-model
 **How it works:**
 
 - **Exhaustive, never bounded.** It explores every interleaving, using dynamic partial-order reduction (DPOR, as in Nidhugg, GenMC and Rust's Loom) and symmetry between identical tasks. A search that hits its state limit is *unproved*, not proved. A bounded check is a test, and Pia does not count tests as proofs.
-- **Small models, parametric results.** Checking a mutex for 2 or 3 tasks proves it for any number of tasks only when a cutoff argument justifies it. For the library primitives that argument is written once as a lemma. For user code, a parametric claim the checker cannot justify is unproved.
+- **Small models, parametric results.** Checking a mutex for 2 or 3 tasks proves it for any number of tasks only when a cutoff argument justifies it. For the library primitives that argument is written once as a lemma. For the slots, desks and boards of `Pia.Sync.Handover`, which the library's locks are made of, it is built: the proof is about the steps of one call, whatever the number of threads, and those steps are read from the compiled code ([library](library.md#writing-a-lock)). For user code, a parametric claim the checker cannot justify is unproved.
 - **Abstraction.** The data inside tasks is abstracted to what the protocol reads, the rest being havoc, with contracts carried over as assumptions. Without that, the state space is the product of every task's variables.
 - **Counterexamples are schedules.** A failure is a sequence of task steps. `piac` prints it with source locations, the language server shows it in the editor, and `Pia.Task.run_deterministic` replays it.
 
@@ -661,13 +679,13 @@ Modules are verified separately ([ADR 0010](adr/0010-modules-interfaces-and-proo
 | --- | --- | --- |
 | Suspension | `@suspends` | the caller must be `@suspends` or use `run` |
 | Blocking | `@blocking` | the caller must `offload` it |
-| Lock levels | `@acquires(3)` | the caller's held levels must be below 3 |
+| Lock levels | `@acquires(3)`, the lowest it takes | the caller's held levels must be below 3 |
 | Concurrency of calls | `@threadsafe`, `@serial` | whether two tasks may call it at once |
 | Concepts of exported types | `Sendable`, `Shareable` | whether a value may cross a task boundary |
 | Module-state footprint | which shared primitives a function touches | rules 4 and 6 across modules |
 | Channel protocols | `@protocol((recv; send)* ; close)` on a channel-end parameter | deadlock goals across modules |
 
-A change to any of these changes the interface hash, so a library whose function starts acquiring a higher-level lock, or stops being `@threadsafe`, no longer loads against a binary built for the old one. The ABI evolution rules apply as before. Interfaces refine safely when a function acquires lower levels (or none), suspends where it used to block, or becomes `@threadsafe` where it was `@serial`.
+A change to any of these changes the interface hash, so a library whose function starts acquiring a lower-level lock, or stops being `@threadsafe`, no longer loads against a binary built for the old one. The ABI evolution rules apply as before. Interfaces refine safely when a function acquires only higher levels (or none), suspends where it used to block, or becomes `@threadsafe` where it was `@serial`.
 
 The certificate records each race and deadlock goal with its stage: `types`, `presburger`, `smt`, `topology`, `protocol` (with the pattern it matched) or `mc`. Model-checker results also record the state count and the reduction used, and are only recorded when the search was exhaustive. The trust section gains:
 

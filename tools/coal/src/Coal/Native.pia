@@ -65,14 +65,13 @@ Coal.Text.word "k_ext_o" ".o"
 Coal.Text.word "k_c_folder" "c"
 Coal.Text.word "k_colon" ": "
 Coal.Text.word "k_line" "\n"
-Coal.Text.word "k_calls_async" "mlirAsyncRuntime"
+Coal.Text.word "k_calls_spread" "__pia_spread"
 Coal.Text.word "k_calls_metal" "pia_gpu_"
-Coal.Text.word "k_async_so" "libmlir_async_runtime.so"
-Coal.Text.word "k_async_dylib" "libmlir_async_runtime.dylib"
+Coal.Text.word "k_spread_a" "libpia_spread.a"
 Coal.Text.word "k_metal_a" "libpia_metal_shim.a"
 Coal.Text.word "k_l" "-L"
 Coal.Text.word "k_rpath" "-Wl,-rpath,"
-Coal.Text.word "k_async" "-lmlir_async_runtime"
+Coal.Text.word "k_spread" "-lpia_spread"
 Coal.Text.word "k_sessions" "-lpia"
 Coal.Text.word "k_sessions_module" "Pia.Repl"
 Coal.Text.word "k_metal" "-lpia_metal_shim"
@@ -212,7 +211,7 @@ let link_in (w : Coal.Depend.packages) (flag : [u8]) (b : inout mutable Coal.Com
 
 let called (object : [u8]) : runtime
 = if Coal.Text.holds object k_calls_metal then Gpu
-  else if Coal.Text.holds object k_calls_async then Cpu
+  else if Coal.Text.holds object k_calls_spread then Cpu
   else Neither
 
 let at_runtime (s : Coal.Site.site) (w : [u8]) (q : inout mutable Coal.Path.place) : bool
@@ -220,10 +219,9 @@ let at_runtime (s : Coal.Site.site) (w : [u8]) (q : inout mutable Coal.Path.plac
   Coal.Path.exists' q
 
 let shipped (s : Coal.Site.site) (q : inout mutable Coal.Path.place) : runtime
-= let linux = at_runtime s k_async_so q in
-  let macos = at_runtime s k_async_dylib q in
+= let cpu = at_runtime s k_spread_a q in
   let metal = at_runtime s k_metal_a q in
-  if metal then Gpu else if linux || macos then Cpu else Neither
+  if metal then Gpu else if cpu then Cpu else Neither
 
 let sessions () : [u8] = k_sessions_module
 
@@ -240,7 +238,7 @@ let on_sessions (wanted : bool) (flag : [u8]) (b : inout mutable Coal.Command.ba
 = if wanted then (Coal.Command.part b flag; Coal.Command.word b k_sessions)
 
 let on_cpu (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
-= Coal.Command.part b flag; Coal.Command.word b k_async
+= Coal.Command.part b flag; Coal.Command.word b k_spread
 
 let on_gpu (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
 = Coal.Command.part b flag; Coal.Command.word b k_metal;

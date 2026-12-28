@@ -1,144 +1,109 @@
 #include "comptime/SpreadRuntime.h"
 
+#include <algorithm>
+#include <atomic>
 #include <condition_variable>
-#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <utility>
 
-#include "mlir/ExecutionEngine/AsyncRuntime.h"
+#include "llvm/Support/ThreadPool.h"
+#include "llvm/Support/Threading.h"
 
 namespace pia::comptime {
 
 namespace {
 
-namespace rt = mlir::runtime;
+using Part = void (*)(uint64_t env, uint64_t lo, uint64_t hi);
 
-// The tasks of one outermost spread, and of the spreads inside it, that a
-// worker has not left yet. A task marks itself done in its group and then
-// frees its frame, which is still the spread's code.
-class Running {
+llvm::ThreadPoolInterface &pool() {
+  static llvm::DefaultThreadPool threads(llvm::hardware_concurrency());
+  return threads;
+}
+
+// One spread: its parts, which whoever is free takes, and who is at it.
+class Job {
 public:
-  void enter() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    ++count_;
+  Job(Part part, uint64_t env, uint64_t n, uint64_t grain)
+      : part_(part), env_(env), n_(n), grain_(grain) {}
+
+  // Takes parts until none is left.
+  void work() {
+    for (;;) {
+      uint64_t lo = next_.fetch_add(grain_, std::memory_order_relaxed);
+      if (lo >= n_)
+        return;
+      part_(env_, lo, std::min(n_, lo + grain_));
+    }
   }
-  void leave() {
+
+  // A thread of the pool, which may come when the spread is over.
+  void help() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (over_)
+        return;
+      ++inside_;
+    }
+    work();
     std::lock_guard<std::mutex> lock(mutex_);
-    if (--count_ == 0)
-      none_.notify_all();
+    if (--inside_ == 0)
+      left_.notify_all();
   }
-  void wait() {
+
+  // Waits for those that are at it. No thread is in the spread's code, or
+  // reads what it captured, afterwards.
+  void end() {
     std::unique_lock<std::mutex> lock(mutex_);
-    none_.wait(lock, [&] { return count_ == 0; });
+    over_ = true;
+    left_.wait(lock, [&] { return inside_ == 0; });
   }
 
 private:
+  const Part part_;
+  const uint64_t env_, n_, grain_;
+  std::atomic<uint64_t> next_{0};
   std::mutex mutex_;
-  std::condition_variable none_;
-  size_t count_ = 0;
+  std::condition_variable left_;
+  unsigned inside_ = 0;
+  bool over_ = false;
 };
 
-// Where this thread is: the outermost spread it runs a part of, whether as
-// one of its workers, and otherwise how many spreads it has open.
-struct Place {
-  std::shared_ptr<Running> running;
-  bool worker = false;
-  unsigned open = 0;
-};
-thread_local Place place;
+// How many threads were asked to help and have not come yet. A cell that
+// spreads little and often would ask faster than they come.
+std::atomic<unsigned> asked{0};
 
-struct Task {
-  rt::CoroHandle handle;
-  rt::CoroResume resume;
-  std::shared_ptr<Running> running;
-};
-
-void runTask(void *p) {
-  std::unique_ptr<Task> task(static_cast<Task *>(p));
-  Place before = std::exchange(place, Place{task->running, true, 0});
-  task->resume(task->handle);
-  place = std::move(before);
-  task->running->leave();
-}
-
-// A task that runTask runs, counted from now on.
-void *counted(rt::CoroHandle handle, rt::CoroResume resume) {
-  if (!place.running)
-    place.running = std::make_shared<Running>();
-  place.running->enter();
-  return new Task{handle, resume, place.running};
-}
-
-rt::AsyncGroup *createGroup(int64_t size) {
-  if (!place.worker && place.open++ == 0)
-    place.running = std::make_shared<Running>();
-  return rt::mlirAsyncRuntimeCreateGroup(size);
-}
-
-void awaitAllInGroup(rt::AsyncGroup *group) {
-  rt::mlirAsyncRuntimeAwaitAllInGroup(group);
-  if (place.worker || --place.open > 0)
+void spread(uint64_t body, uint64_t env, uint64_t n) {
+  // The code of the loop's body, whose address compiled code passes as a word.
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  auto part = reinterpret_cast<Part>(body);
+  unsigned threads = pool().getMaxConcurrency();
+  if (n < 2 || threads < 2) {
+    if (n > 0)
+      part(env, 0, n);
     return;
-  std::exchange(place.running, nullptr)->wait();
-}
-
-void execute(rt::CoroHandle handle, rt::CoroResume resume) {
-  rt::mlirAsyncRuntimeExecute(counted(handle, resume), runTask);
-}
-
-void awaitTokenAndExecute(rt::AsyncToken *token, rt::CoroHandle handle,
-                          rt::CoroResume resume) {
-  rt::mlirAsyncRuntimeAwaitTokenAndExecute(token, counted(handle, resume),
-                                           runTask);
-}
-
-void awaitValueAndExecute(rt::AsyncValue *value, rt::CoroHandle handle,
-                          rt::CoroResume resume) {
-  rt::mlirAsyncRuntimeAwaitValueAndExecute(value, counted(handle, resume),
-                                           runTask);
-}
-
-void awaitAllInGroupAndExecute(rt::AsyncGroup *group, rt::CoroHandle handle,
-                               rt::CoroResume resume) {
-  rt::mlirAsyncRuntimeAwaitAllInGroupAndExecute(group, counted(handle, resume),
-                                                runTask);
+  }
+  auto job = std::make_shared<Job>(
+      part, env, n, std::max<uint64_t>(1, n / (uint64_t(threads) * 8)));
+  uint64_t helpers = std::min<uint64_t>(threads - 1, n - 1);
+  for (uint64_t i = 0; i < helpers && asked.load() < 4 * threads; ++i) {
+    ++asked;
+    pool().async([job] {
+      --asked;
+      job->help();
+    });
+  }
+  job->work();
+  job->end();
 }
 
 } // namespace
 
 llvm::orc::SymbolMap spreadRuntime(llvm::orc::MangleAndInterner interner) {
   llvm::orc::SymbolMap map;
-  auto add = [&](const char *name, auto *function) {
-    map[interner(name)] = {llvm::orc::ExecutorAddr::fromPtr(function),
-                           llvm::JITSymbolFlags::Exported |
-                               llvm::JITSymbolFlags::Callable};
-  };
-  add("mlirAsyncRuntimeCreateGroup", createGroup);
-  add("mlirAsyncRuntimeAwaitAllInGroup", awaitAllInGroup);
-  add("mlirAsyncRuntimeExecute", execute);
-  add("mlirAsyncRuntimeAwaitTokenAndExecute", awaitTokenAndExecute);
-  add("mlirAsyncRuntimeAwaitValueAndExecute", awaitValueAndExecute);
-  add("mlirAsyncRuntimeAwaitAllInGroupAndExecute", awaitAllInGroupAndExecute);
-#define PIA_AS_IT_IS(name) add(#name, rt::name)
-  PIA_AS_IT_IS(mlirAsyncRuntimeAddRef);
-  PIA_AS_IT_IS(mlirAsyncRuntimeDropRef);
-  PIA_AS_IT_IS(mlirAsyncRuntimeCreateToken);
-  PIA_AS_IT_IS(mlirAsyncRuntimeCreateValue);
-  PIA_AS_IT_IS(mlirAsyncRuntimeAddTokenToGroup);
-  PIA_AS_IT_IS(mlirAsyncRuntimeEmplaceToken);
-  PIA_AS_IT_IS(mlirAsyncRuntimeEmplaceValue);
-  PIA_AS_IT_IS(mlirAsyncRuntimeSetTokenError);
-  PIA_AS_IT_IS(mlirAsyncRuntimeSetValueError);
-  PIA_AS_IT_IS(mlirAsyncRuntimeIsTokenError);
-  PIA_AS_IT_IS(mlirAsyncRuntimeIsValueError);
-  PIA_AS_IT_IS(mlirAsyncRuntimeIsGroupError);
-  PIA_AS_IT_IS(mlirAsyncRuntimeAwaitToken);
-  PIA_AS_IT_IS(mlirAsyncRuntimeAwaitValue);
-  PIA_AS_IT_IS(mlirAsyncRuntimeGetValueStorage);
-  PIA_AS_IT_IS(mlirAsyncRuntimGetNumWorkerThreads);
-#undef PIA_AS_IT_IS
+  map[interner("__pia_spread")] = {llvm::orc::ExecutorAddr::fromPtr(spread),
+                                   llvm::JITSymbolFlags::Exported |
+                                       llvm::JITSymbolFlags::Callable};
   return map;
 }
 

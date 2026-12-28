@@ -60,7 +60,7 @@ cc_library(
     deps = select({
         "@platforms//os:macos": [
             "//src/runtime/metal",
-            "@llvm-project//mlir:mlir_async_runtime",
+            "//lib/Pia/Task:spread_runtime",
         ],
         "//conditions:default": [],
     }),

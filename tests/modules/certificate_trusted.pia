@@ -1,0 +1,16 @@
+(* The certificate names its module when an attribute of the file stands
+   before the `module` line (#2142).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=obj -o %t/m.o %s
+// RUN: pia-cert dump %t/m.o | FileCheck %s
+// CHECK: module Named.First
+*)
+@trusted
+
+module Named.First : Bytes
+
+interface Bytes = sig
+  let same : (x : u8) -> u8
+end
+
+let same (x : u8) : u8 = x
