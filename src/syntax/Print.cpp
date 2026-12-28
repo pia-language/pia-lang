@@ -114,7 +114,8 @@ private:
 
   // What opens a parameter's parentheses: `spec ` or `@keeps `.
   static std::string mark(const std::string &flags) {
-    if (flags.empty())
+    // Expansion marks it again, from the function's `@lower`.
+    if (flags.empty() || flags == kByReference)
       return "";
     if (flags != "spec" && flags != "keeps" && flags != "unsized")
       throw Unprintable{cat("a parameter marked '", flags, "'")};
