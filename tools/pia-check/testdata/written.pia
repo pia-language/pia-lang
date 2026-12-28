@@ -1,0 +1,31 @@
+(* What a buffer has after it was written: where a branch or a loop left it, and
+   where another buffer was. *)
+let put (xs : inout mutable [u8]) (i : usize) (v : u8) : unit
+  requires i < len xs
+  ensures xs.[i] = v
+= xs.[i] <- v
+
+let both (xs : inout mutable [u8]) (ys : inout mutable [u8]) (b : bool) : unit
+  requires len xs > 1 && len ys > 1
+  ensures xs.[0] = 1 && xs.[1] = (if b then 2 else 3)
+= xs.[0] <- 1;
+  (if b then xs.[1] <- 2 else xs.[1] <- 3);
+  ys.[0] <- 4
+
+\ Neither the branch nor the loop has to do with xs.
+let apart (xs : inout mutable [u8]) (ys : inout mutable [u8]) (b : bool) : unit
+  requires len xs > 0 && len ys > 0
+  ensures xs.[0] = 7
+= xs.[0] <- 7;
+  (if b then ys.[0] <- 1 else ());
+  for i in 0 .. len ys do ys.[i] <- 0 done;
+  put ys 0 5
+
+\ The view may be a part of xs, so what it is written is not followed.
+let view (xs : inout mutable [u8]) : unit
+  requires len xs > 0
+  ensures len xs > 0
+= xs.[0] <- 7;
+  let ys : mutable = xs.[0 .. 1] in
+  ys.[0] <- 8;
+  assert xs.[0] <= 255
