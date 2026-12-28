@@ -152,6 +152,13 @@ public:
   // `call` does something to `m` here: it concerns whatever may be `m`.
   void concerns(const Memory &m, mlir::Operation *call) {
     for (auto &[cell, reaches] : point_.holds) {
+      // Most cells hold no reach of `m` that the call goes through: they
+      // stay as they are, uncopied (#2166).
+      bool touched = llvm::any_of(reaches, [&](const Reach &r) {
+        return !(r.memory < m) && !(m < r.memory) && r.through.count(call);
+      });
+      if (!touched)
+        continue;
       Reaches out;
       for (Reach r : reaches) {
         if (!(r.memory < m) && !(m < r.memory))
@@ -207,14 +214,32 @@ private:
   // may be that memory on the way to `here`.
   bool leaveOut(Point &here, const Point &there) {
     bool changed = false;
+    // The calls each reach gains, found first: a cell whose reaches gain
+    // none is left as it is, rather than copied and compared, since a
+    // function that holds many heaps has thousands of cells (#2166).
+    std::vector<std::pair<const Reach *, std::set<mlir::Operation *>>> gains;
     for (auto &[cell, reaches] : here.holds) {
-      Reaches out;
-      for (Reach r : reaches) {
+      gains.clear();
+      for (const Reach &r : reaches) {
+        auto it = there.states.find(r.memory);
+        if (it == there.states.end())
+          continue;
         auto was = here.states.find(r.memory);
-        if (auto it = there.states.find(r.memory); it != there.states.end())
-          analysis_.onlyThere(was == here.states.end() ? nullptr : &was->second,
-                              it->second, r.through);
-        out.insert(std::move(r));
+        std::set<mlir::Operation *> through = r.through;
+        analysis_.onlyThere(was == here.states.end() ? nullptr : &was->second,
+                            it->second, through);
+        if (through != r.through)
+          gains.push_back({&r, std::move(through)});
+      }
+      if (gains.empty())
+        continue;
+      Reaches out;
+      auto gain = gains.begin();
+      for (const Reach &r : reaches) {
+        Reach next = r;
+        if (gain != gains.end() && gain->first == &r)
+          next.through = std::move((gain++)->second);
+        out.insert(std::move(next));
       }
       changed |= out < reaches || reaches < out;
       reaches = std::move(out);
@@ -231,8 +256,11 @@ private:
       // A slot that one path left alone holds what it did at first.
       if (added && analysis_.isSlot(cell.first))
         it->second = held({}, cell);
-      for (const Reach &r : reaches)
-        changed |= it->second.insert(r).second;
+      for (const Reach &r : reaches) {
+        size_t had = it->second.size();
+        it->second.insert(it->second.end(), r);
+        changed |= it->second.size() != had;
+      }
     }
     for (auto &[cell, reaches] : into.holds)
       if (analysis_.isSlot(cell.first) && !from.holds.count(cell))
@@ -391,17 +419,24 @@ private:
     for (mlir::Value result : op->getResults()) {
       if (analysis_.castSource(result))
         continue;
-      for (Path &path : buffersIn(result.getType())) {
-        Reaches all = {Reach{Memory::of(result, path), {}}};
+      std::vector<Path> paths = buffersIn(result.getType());
+      if (paths.empty())
+        continue;
+      // Which of its buffers a call gave back, it does not say: each of the
+      // result's buffers may be any of those it was lent. Worked out once
+      // for all of them, since a heap is dozens of buffers (#2166).
+      Reaches lent;
+      for (mlir::Value from : analysis_.lentFrom(result))
+        for (Path &its : buffersIn(from.getType()))
+          for (Reach r : reach(from, its)) {
+            r.through.insert(op);
+            lent.insert(lent.end(), std::move(r));
+          }
+      for (Path &path : paths) {
+        Reaches all = lent;
+        all.insert(Reach{Memory::of(result, path), {}});
         if (load && analysis_.isSlot(load.getBuffer()))
           all.merge(held(point_, {load.getBuffer(), path}));
-        // Which of its buffers a call gave back, it does not say.
-        for (mlir::Value from : analysis_.lentFrom(result))
-          for (Path &its : buffersIn(from.getType()))
-            for (Reach r : reach(from, its)) {
-              r.through.insert(op);
-              all.insert(std::move(r));
-            }
         given.push_back({{result, path}, std::move(all)});
       }
     }
@@ -415,7 +450,20 @@ private:
       for (mlir::Value v : op->getOperands())
         if (analysis_.isSlot(v) && !llvm::is_contained(slots, v))
           slots.push_back(v);
-      Point was = point_;
+      // What the slots held, and the states of that memory: all that
+      // `written` reads of the point before the op, rather than a copy of
+      // the whole point at every op that writes memory (#2166).
+      Point was;
+      for (mlir::Value slot : slots)
+        for (const Path &path : buffersIn(slotType(slot))) {
+          Cell cell{slot, path};
+          Reaches reaches = held(point_, cell);
+          for (const Reach &r : reaches)
+            if (auto it = point_.states.find(r.memory);
+                it != point_.states.end())
+              was.states.try_emplace(r.memory, it->second);
+          was.holds.emplace(std::move(cell), std::move(reaches));
+        }
       for (mlir::Value slot : slots)
         written(op, slot, slots, was, given);
     }
