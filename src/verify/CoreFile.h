@@ -131,6 +131,10 @@ struct Op {
   // Of a call, which operands it may write what they hold of: bit i for
   // operand i, and bit 31 for any from the 32nd on.
   std::uint32_t writes = 0;
+  // Which operands it may keep after it returns, in the same way, and which of
+  // those it may keep to write (ADR 0141).
+  std::uint32_t keeps = 0;
+  std::uint32_t keepsToWrite = 0;
 };
 
 // A value of the code: its type, and 1 more than the term that goals have for

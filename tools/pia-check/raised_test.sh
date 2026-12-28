@@ -92,7 +92,7 @@ done
 # another, but for those that only the product, a `requires` or a `return`
 # reads.
 code() {
-  uses=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * $(word 1) + 6 * $(word 2)))
+  uses=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * $(word 1) + 8 * $(word 2)))
   terms=$((uses + $(word 7) + $(word 8)))
   wanted "$1" "$terms" "$(word 8)" "$2"
   wanted "$1" $((terms + $(word 8))) "$(word 8)" "$3"
@@ -389,7 +389,7 @@ expect 0 "$core" "0 more say something else, such as what a result is of what a 
 [ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
 renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
   "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
-terms=$((9 + 9 * $(word 1) + 13 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + $(word 7) + $(word 8)))
+terms=$((9 + 9 * $(word 1) + 15 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + $(word 7) + $(word 8)))
 wanted 44 $((terms - $(word 8))) "$(word 8)" 12
 wanted 44 "$terms" "$(word 8)" 17
 wanted 44 $((terms + $(word 8))) "$(word 8)" 2

@@ -114,13 +114,13 @@ with required
 
 let spec constant_so (c : core) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
-  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152
+  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 203
 
 let is_constant_so (c : core) (o : usize) : bool
   ensures result = constant_so c o
 with constant_so
 = let q = meaning c.class c.oname o in
-  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152
+  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 203
 
 let spec constant_there (c : core) (calls : [u32]) (same : [u32]) (o : usize) : bool @opaque
 = let h : usize = if get calls o = 0 then 0 else get calls o - 1 in
@@ -204,14 +204,14 @@ with counts
 
 let spec states (c : core) (k : code) (g : usize) (o : usize) (m : usize) : bool @opaque
 = get c.how m = 7 && get c.how g <> 7 && get c.why m = get c.fname g && start c.fend g < get c.fend g && int o + 1 = get c.fend g &&
-  means c.class c.oname o = 108 && counts k g o m
+  means c.class c.oname o = 203 && counts k g o m
 
 let does_state (c : core) (k : code) (g : usize) (o : usize) (m : usize) : bool
   requires g < len c.fname && m < len c.fname && o < max usize
   ensures result = states c k g o m
 with states
 = row c.how m = 7 && row c.how g <> 7 && row c.why m = row c.fname g && from_row c.fend g < row c.fend g && o + 1 = row c.fend g &&
-  meaning c.class c.oname o = 108 && does_count k g o m
+  meaning c.class c.oname o = 203 && does_count k g o m
 
 let spec returns (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (o : usize) (r : u32) (i : u32) (j : u32) : bool @opaque
 = let p : u64 = get k.takes g in

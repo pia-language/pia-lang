@@ -1,0 +1,819 @@
+(* Pia.Check.Access: who else may hold a piece of memory (ADR 0141, section
+   6). It follows one piece at a time through the operations of a function, as
+   the core file lists them: each after the one that it is nested in. A run goes
+   through them in any way that the code allows, and more: a condition may
+   choose either arm, and what is nested in any other operation may come round
+   again any number of times.
+
+   For each operation it is given how much another holder may do with the memory
+   before it, after it, and where a round of it starts, and `clear` checks that
+   each of these allows what may come next. That needs no search. The law is
+   `never_shared`: in every run, however long, when an operation reads the
+   memory nobody else may write it, and when one writes it nobody else may hold
+   it. *)
+module Pia.Check.Access : Access
+
+interface Access = sig
+  (** What an operation does to the memory: nothing, reads it, writes it, gives
+      it to another holder to read, or to write, is where a proof says that nobody
+      else may hold it, or write it, or writes it and then gives it to another
+      to read, from 0 to 7. Who gives it away may do with it what the other
+      may. *)
+  let deed = u8
+  (** What another holder may do with it: 0 for nothing, 1 to read it, or 2 to
+      write it too. *)
+  let level = u8
+  (** The operations: `up` is 1 more than the one that each is nested in, or 0,
+      `part` which of its regions it is in, and `arms` is 1 where a run goes
+      through one region of it at most, and once. *)
+  let code (r : region) = type { up : borrowed(r) [u32]; part : borrowed(r) [u32]; arms : borrowed(r) [u8]; does : borrowed(r) [deed] }
+  (** What another holder may do before each operation, after it, and where a
+      round of it starts. *)
+  let told (r : region) = type { came : borrowed(r) [level]; went : borrowed(r) [level]; round : borrowed(r) [level] }
+  (** Where a run is: before an operation, or after it. *)
+  let place = type { op : u32; past : bool }
+  let spec after : (d : deed) -> (l : level) -> level
+  (** Whether an operation may do it where another holder may do l. *)
+  let spec fine : (d : deed) -> (l : level) -> bool
+  (** The rows, or a safe answer past the end. *)
+  let spec up_at : (r : region) -> (c : code r) -> (i : u32) -> u32
+  let spec part_at : (r : region) -> (c : code r) -> (i : u32) -> u32
+  let spec does_at : (r : region) -> (c : code r) -> (i : u32) -> deed
+  let spec arms_at : (r : region) -> (c : code r) -> (i : u32) -> bool
+  let spec level_at : (a : [level]) -> (i : u32) -> level
+  (** They are in the same region of the same operation, or both in none. *)
+  let spec beside : (r : region) -> (c : code r) -> (i : u32) -> (j : u32) -> bool
+  (** j is the first of its region, i the last, and j the next after i. *)
+  let spec first : (r : region) -> (c : code r) -> (j : u32) -> bool
+  let spec last : (r : region) -> (c : code r) -> (i : u32) -> bool
+  let spec next : (r : region) -> (c : code r) -> (i : u32) -> (j : u32) -> bool
+  (** y may come right after x. *)
+  let spec follows : (r : region) -> (c : code r) -> (x : place) -> (y : place) -> bool
+  (** A run from before the first operation. *)
+  let spec run : (r : region) -> (c : code r) -> (p : [place]) -> bool
+  let spec moved_on : (r : region) -> (c : code r) -> (x : place) -> (y : place) -> (h : level) -> level
+  (** What another holder may do when a run is at its place k, from l. *)
+  let spec truly : (r : region) -> (c : code r) -> (l : level) -> (p : [place]) -> (k : usize) -> level
+  (** The rows are as many; and what is said before, after and in operation i
+      allows what may come next. *)
+  let spec even : (r : region) -> (c : code r) -> bool
+  let spec opened : (r : region) -> (q : region) -> (c : code r) -> (t : told q) -> (j : u32) -> bool
+  let spec passed : (r : region) -> (q : region) -> (c : code r) -> (t : told q) -> (j : u32) -> bool
+  let spec left : (r : region) -> (q : region) -> (c : code r) -> (t : told q) -> (i : u32) -> bool
+  let spec done_right : (r : region) -> (q : region) -> (c : code r) -> (t : told q) -> (i : u32) -> bool
+  let spec checked : (r : region) -> (q : region) -> (c : code r) -> (t : told q) -> (l : level) -> bool
+  let clear : (r : region) -> (q : region) -> (c : code r) -> (t : told q) -> (l : level) -> (seen : inout mutable [u32]) -> (kept : inout mutable [u8]) -> bool
+    ensures result ==> checked c t l
+  let lemma never_shared : (r : region) -> (q : region) -> (c : code r) -> (t : told q) -> (l : level) -> (p : [place]) -> (k : usize) -> unit
+    requires checked c t l && run c p && k < len p
+    ensures p.[k].op < len c.does
+    ensures p.[k].past = false ==> fine c.does.[p.[k].op] (truly c l p k)
+end
+
+let spec after (d : deed) (l : level) : level
+= if (d = 3 || d = 7) && l = 0 then 1 else if d = 4 then 2 else if d = 5 then 0 else if d = 6 && l = 2 then 1 else l
+
+let spec fine (d : deed) (l : level) : bool = (d = 1 || d = 3 ==> l <= 1) && (d = 2 || d = 4 || d = 7 ==> l = 0)
+
+let spec even (r : region) (c : code r) : bool
+= len c.part = len c.up && len c.arms = len c.up && len c.does = len c.up && len c.up < 0xFFFF_FFFF
+
+let spec level_at (a : [level]) (i : u32) : level = if i < len a then a.[i] else 2
+let spec up_at (r : region) (c : code r) (i : u32) : u32 = if i < len c.up then c.up.[i] else 0
+let spec part_at (r : region) (c : code r) (i : u32) : u32 = if i < len c.part then c.part.[i] else 0
+let spec does_at (r : region) (c : code r) (i : u32) : deed = if i < len c.does then c.does.[i] else 0
+let spec arms_at (r : region) (c : code r) (i : u32) : bool = i < len c.arms && c.arms.[i] = 1
+
+let spec beside (r : region) (c : code r) (i : u32) (j : u32) : bool @opaque
+= up_at c i = up_at c j && part_at c i = part_at c j
+
+let spec first (r : region) (c : code r) (j : u32) : bool @opaque
+= forall (k in 0 .. j). beside c k j = false
+
+let spec last (r : region) (c : code r) (i : u32) : bool @opaque
+= forall (k in 0 .. len c.up). k > i ==> beside c k i = false
+
+let spec next (r : region) (c : code r) (i : u32) (j : u32) : bool @opaque
+= i < j && beside c i j && forall (k in 0 .. j). k > i ==> beside c k j = false
+
+let spec follows (r : region) (c : code r) (x : place) (y : place) : bool @opaque
+= y.op < len c.up &&
+  (if y.past then (if x.past then up_at c x.op = int y.op + 1 && last c x.op else x.op = y.op)
+   else if x.past then
+     next c x.op y.op ||
+     (last c x.op && first c y.op && up_at c x.op > 0 && up_at c x.op = up_at c y.op && arms_at c (up_at c x.op - 1) = false)
+   else up_at c y.op = int x.op + 1 && first c y.op)
+
+let spec run (r : region) (c : code r) (p : [place]) : bool @opaque
+= len p > 0 && p.[0] = { op = 0; past = false } && len c.up > 0
+  && forall (k in 1 .. len p). p.[k - 1].op < len c.up && follows c p.[k - 1] p.[k]
+
+(* What is so at y, from what is so at x. *)
+let spec moved_on (r : region) (c : code r) (x : place) (y : place) (h : level) : level
+= if x.past = false && y.past && y.op = x.op then after (does_at c x.op) h else h
+
+let spec truly (r : region) (c : code r) (l : level) (p : [place]) (k : usize) : level
+  decreases k
+= if k = 0 || k >= len p then l
+  else moved_on c p.[k - 1] p.[k] (truly c l p (k - 1))
+
+(* What may come before j allows what is said there: where the operation that
+   it is in starts, or goes round again. *)
+let spec opened (r : region) (q : region) (c : code r) (t : told q) (j : u32) : bool @opaque
+= first c j && up_at c j > 0 ==>
+    level_at t.came (up_at c j - 1) <= level_at t.came j && (arms_at c (up_at c j - 1) = false ==> level_at t.round (up_at c j - 1) <= level_at t.came j)
+
+(* Or the one beside it ends. *)
+let spec passed (r : region) (q : region) (c : code r) (t : told q) (j : u32) : bool @opaque
+= forall (i in 0 .. j). next c i j ==> level_at t.went i <= level_at t.came j
+
+(* And what may come after i, where it is the last. *)
+let spec left (r : region) (q : region) (c : code r) (t : told q) (i : u32) : bool @opaque
+= last c i && up_at c i > 0 ==>
+    level_at t.went i <= level_at t.went (up_at c i - 1) && (arms_at c (up_at c i - 1) = false ==> level_at t.went i <= level_at t.round (up_at c i - 1))
+
+let spec done_right (r : region) (q : region) (c : code r) (t : told q) (i : u32) : bool @opaque
+= fine (does_at c i) (level_at t.came i) && after (does_at c i) (level_at t.came i) <= level_at t.went i
+
+let spec checked (r : region) (q : region) (c : code r) (t : told q) (l : level) : bool @opaque
+= even c && len c.up > 0 && l <= level_at t.came 0 &&
+  (forall (i in 0 .. len c.up). done_right c t i) &&
+  (forall (i in 0 .. len c.up). opened c t i) &&
+  (forall (i in 0 .. len c.up). passed c t i) &&
+  (forall (i in 0 .. len c.up). left c t i)
+
+(* The law. *)
+let spec said (q : region) (t : told q) (x : place) : level = if x.past then level_at t.went x.op else level_at t.came x.op
+
+let lemma one (r : region) (q : region) (c : code r) (t : told q) (l : level) (i : u32) : unit
+  requires checked c t l && i < len c.up
+  ensures done_right c t i && opened c t i && passed c t i && left c t i && even c
+  with checked
+= ()
+
+let lemma start (r : region) (q : region) (c : code r) (t : told q) (l : level) (p : [place]) : unit
+  requires checked c t l && run c p
+  ensures len p > 0 && p.[0] = { op = 0; past = false } && len c.up > 0 && l <= level_at t.came 0 && even c
+  with checked, run
+= ()
+
+let lemma along (r : region) (c : code r) (p : [place]) (k : usize) : unit
+  requires run c p && 0 < k && k < len p
+  ensures p.[k - 1].op < len c.up && follows c p.[k - 1] p.[k]
+  with run
+= ()
+
+let lemma up_to (d : deed) (a : level) (b : level) : unit
+  requires a <= b
+  ensures after d a <= after d b
+= ()
+
+let lemma before_it (r : region) (c : code r) (i : u32) (j : u32) : unit
+  requires next c i j
+  ensures i < j
+  with next
+= ()
+
+(* The ways to go on, each as `checked` allows it. *)
+let lemma nested (r : region) (q : region) (c : code r) (t : told q) (i : u32) (j : u32) : unit
+  requires opened c t j && first c j && up_at c j = int i + 1
+  ensures level_at t.came i <= level_at t.came j
+  with opened
+= ()
+
+let lemma onward (r : region) (q : region) (c : code r) (t : told q) (i : u32) (j : u32) : unit
+  requires passed c t j && next c i j
+  ensures level_at t.went i <= level_at t.came j
+  with passed
+= before_it c i j
+
+let lemma again (r : region) (q : region) (c : code r) (t : told q) (i : u32) (j : u32) : unit
+  requires left c t i && opened c t j && last c i && first c j && up_at c i > 0 && up_at c i = up_at c j && arms_at c (up_at c i - 1) = false
+  ensures level_at t.went i <= level_at t.came j
+  with opened, left
+= ()
+
+let lemma outward (r : region) (q : region) (c : code r) (t : told q) (i : u32) (j : u32) : unit
+  requires left c t i && last c i && up_at c i = int j + 1
+  ensures level_at t.went i <= level_at t.went j
+  with left
+= ()
+
+let lemma through (r : region) (q : region) (c : code r) (t : told q) (i : u32) (h : level) : unit
+  requires done_right c t i && h <= level_at t.came i
+  ensures after (does_at c i) h <= level_at t.went i && fine (does_at c i) h
+  with done_right
+= up_to (does_at c i) h (level_at t.came i)
+
+(* One step of a run. *)
+let lemma allowed (r : region) (q : region) (c : code r) (t : told q) (l : level) (x : place) (y : place) (h : level) : unit
+  requires checked c t l && x.op < len c.up && follows c x y && h <= said t x
+  ensures y.op < len c.up && moved_on c x y h <= said t y
+  with follows
+= one c t l x.op;
+  one c t l y.op;
+  if x.past then (
+    if y.past then outward c t x.op y.op
+    else if next c x.op y.op then onward c t x.op y.op
+    else again c t x.op y.op)
+  else if y.past then through c t x.op h
+  else nested c t x.op y.op
+
+let lemma covered (r : region) (q : region) (c : code r) (t : told q) (l : level) (p : [place]) (k : usize) : unit
+  requires checked c t l && run c p && k < len p
+  ensures p.[k].op < len c.up
+  ensures truly c l p k <= said t p.[k]
+  decreases k
+= start c t l p;
+  if k = 0 then ()
+  else (
+    covered c t l p (k - 1);
+    along c p k;
+    allowed c t l p.[k - 1] p.[k] (truly c l p (k - 1)))
+
+let lemma never_shared (r : region) (q : region) (c : code r) (t : told q) (l : level) (p : [place]) (k : usize) : unit
+  with done_right
+= covered c t l p k;
+  one c t l p.[k].op
+
+(* The check. `seen` has 1 more than the last operation yet in each one, and
+   `kept` says of an operation that another follows it (1), or that what may
+   come after it is checked (2). *)
+(* v is 1 more than k. *)
+let spec above (v : u32) (k : u32) : bool @opaque = v = int k + 1
+
+let lemma is_above (v : u32) (k : u32) : unit
+  requires v = int k + 1
+  ensures above v k
+  with above
+= ()
+
+let below (v : u32) : u32
+  requires v > 0
+  ensures above v result
+= let k = v - 1 in
+  is_above v k;
+  k
+
+let spec tip (r : region) (c : code r) (seen : [u32]) (j : u32) (p : u32) : bool @opaque
+= p < len seen && seen.[p] <= j && (seen.[p] > 0 ==> up_at c (seen.[p] - 1) = p)
+
+let spec behind (r : region) (c : code r) (seen : [u32]) (k : u32) : bool @opaque
+= up_at c k < len seen && k < seen.[up_at c k] && part_at c k <= part_at c (seen.[up_at c k] - 1)
+
+let spec seen_so (r : region) (c : code r) (seen : [u32]) (j : u32) : bool @opaque
+= (forall (p in 0 .. len seen). tip c seen j p) && (forall (k in 0 .. j). behind c seen k)
+
+let spec noted (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) (k : u32) : bool @opaque
+= k < len kept && (kept.[k] = 1 ==> last c k = false) && (kept.[k] = 2 ==> left c t k)
+
+let spec kept_so (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) (j : u32) : bool @opaque
+= forall (k in 0 .. j). noted c t kept k
+
+let lemma so_at (r : region) (c : code r) (seen : [u32]) (j : u32) (k : u32) : unit
+  requires seen_so c seen j && k < j
+  ensures up_at c k < len seen && k < seen.[up_at c k] && part_at c k <= part_at c (seen.[up_at c k] - 1)
+  with seen_so, behind
+= ()
+
+let lemma tip_at (r : region) (c : code r) (seen : [u32]) (j : u32) (p : u32) : unit
+  requires seen_so c seen j && p < len seen
+  ensures seen.[p] <= j && (seen.[p] > 0 ==> up_at c (seen.[p] - 1) = p)
+  with seen_so, tip
+= ()
+
+let lemma tip_is (r : region) (c : code r) (seen : [u32]) (j : u32) (p : u32) (k : u32) : unit
+  requires seen_so c seen j && p < len seen && seen.[p] = int k + 1
+  ensures k < j && up_at c k = p
+= tip_at c seen j p
+
+let lemma tip_before (r : region) (c : code r) (seen : [u32]) (j : u32) (p : u32) (s : u32) (k : u32) : unit
+  requires seen_so c seen j && p < len seen && seen.[p] = s && above s k
+  ensures seen.[p] = int k + 1 && k < j && up_at c k = p
+  with above
+= tip_is c seen j p k
+
+(* What is beside j and before it is k, the last seen there, or before it. *)
+let lemma no_later_at (r : region) (c : code r) (seen : [u32]) (j : u32) (k : u32) (i : u32) : unit
+  requires behind c seen i && up_at c j < len seen && seen.[up_at c j] = int k + 1
+  ensures beside c i j ==> i <= k && part_at c j <= part_at c k
+  with behind, beside
+= ()
+
+let lemma no_later (r : region) (c : code r) (seen : [u32]) (j : u32) (k : u32) (n : u32) : unit
+  requires seen_so c seen j && up_at c j < len seen && seen.[up_at c j] = int k + 1 && n <= j
+  ensures forall (i in 0 .. n). beside c i j ==> i <= k && part_at c j <= part_at c k
+  decreases n
+= if n = 0 then () else (
+    no_later c seen j k (n - 1);
+    behind_at c seen j (n - 1);
+    no_later_at c seen j k (n - 1))
+
+let lemma no_one (r : region) (c : code r) (seen : [u32]) (j : u32) (n : u32) : unit
+  requires seen_so c seen j && up_at c j < len seen && seen.[up_at c j] = 0 && n <= j
+  ensures forall (i in 0 .. n). beside c i j = false
+  decreases n
+= if n = 0 then () else (
+    no_one c seen j (n - 1);
+    so_at c seen j (n - 1);
+    not_beside c (n - 1) j)
+
+let lemma not_beside (r : region) (c : code r) (i : u32) (j : u32) : unit
+  requires up_at c i <> up_at c j
+  ensures beside c i j = false
+  with beside
+= ()
+
+let lemma is_beside (r : region) (c : code r) (i : u32) (j : u32) : unit
+  requires up_at c i = up_at c j && part_at c i = part_at c j
+  ensures beside c i j && beside c j i
+  with beside
+= ()
+
+let lemma is_first (r : region) (c : code r) (j : u32) : unit
+  requires forall (i in 0 .. j). beside c i j = false
+  ensures first c j && forall (i in 0 .. j). next c i j = false
+  with first, next
+= ()
+
+let lemma is_next (r : region) (c : code r) (k : u32) (j : u32) : unit
+  requires k < j && j < len c.up && beside c k j && beside c j k && forall (i in 0 .. j). beside c i j ==> i <= k
+  ensures last c k = false && first c j = false && forall (i in 0 .. j). next c i j ==> i = k
+  with first, next, last
+= ()
+
+(* The operation j is the first in p. *)
+let lemma none_yet (r : region) (c : code r) (seen : [u32]) (j : u32) : unit
+  requires seen_so c seen j && up_at c j < len seen && seen.[up_at c j] = 0
+  ensures first c j && forall (i in 0 .. j). next c i j = false
+= no_one c seen j j;
+  is_first c j
+
+(* It is the first in its region, and k the last seen in one before. *)
+let lemma none_beside (r : region) (c : code r) (j : u32) (k : u32) : unit
+  requires (forall (i in 0 .. j). beside c i j ==> i <= k && part_at c j <= part_at c k) && part_at c k < part_at c j
+  ensures forall (i in 0 .. j). beside c i j = false
+= ()
+
+let lemma anew (r : region) (c : code r) (seen : [u32]) (j : u32) (k : u32) : unit
+  requires seen_so c seen j && up_at c j < len seen && seen.[up_at c j] = int k + 1 && part_at c k < part_at c j
+  ensures k < j && up_at c k = up_at c j && first c j && forall (i in 0 .. j). next c i j = false
+= tip_is c seen j (up_at c j) k;
+  no_later c seen j k j;
+  none_beside c j k;
+  is_first c j
+
+let lemma none_after (r : region) (c : code r) (j : u32) (k : u32) : unit
+  requires forall (i in 0 .. j). beside c i j ==> i <= k && part_at c j <= part_at c k
+  ensures forall (i in 0 .. j). beside c i j ==> i <= k
+= ()
+
+(* The one before it is k, the last seen. *)
+let lemma beside_it (r : region) (c : code r) (seen : [u32]) (j : u32) (k : u32) : unit
+  requires seen_so c seen j && j < len c.up && up_at c j < len seen && seen.[up_at c j] = int k + 1 && part_at c k = part_at c j
+  ensures k < j && last c k = false && first c j = false
+  ensures forall (i in 0 .. j). next c i j ==> i = k
+= tip_is c seen j (up_at c j) k;
+  no_later c seen j k j;
+  is_beside c k j;
+  none_after c j k;
+  is_next c k j
+
+(* What is seen once j is too. *)
+let spec rest_kept (seen : [u32]) (now : [u32]) (u : u32) : bool @opaque
+= len now = len seen && u < len seen && forall (p in 0 .. len seen). p <> u ==> now.[p] = seen.[p]
+
+let spec with_it (seen : [u32]) (now : [u32]) (u : u32) (j : u32) : bool @opaque
+= rest_kept seen now u && u < len now && now.[u] = int j + 1
+
+let lemma rest_at (seen : [u32]) (now : [u32]) (u : u32) (p : u32) : unit
+  requires rest_kept seen now u && p < len seen
+  ensures len now = len seen && u < len seen && (p <> u ==> now.[p] = seen.[p])
+  with rest_kept
+= ()
+
+let lemma with_u (seen : [u32]) (now : [u32]) (u : u32) (j : u32) : unit
+  requires with_it seen now u j
+  ensures len now = len seen && u < len seen && now.[u] = int j + 1
+  with with_it, rest_kept
+= ()
+
+let lemma with_at (seen : [u32]) (now : [u32]) (u : u32) (j : u32) (p : u32) : unit
+  requires with_it seen now u j && p < len seen
+  ensures len now = len seen && (p = u ==> now.[p] = int j + 1) && (p <> u ==> now.[p] = seen.[p])
+  with with_it
+= rest_at seen now u p
+
+(* j is in no region before that of the last seen beside it. *)
+let spec in_order (r : region) (c : code r) (seen : [u32]) (j : u32) : bool @opaque
+= up_at c j < len seen && (seen.[up_at c j] > 0 ==> part_at c (seen.[up_at c j] - 1) <= part_at c j)
+
+let lemma tip_more (r : region) (c : code r) (seen : [u32]) (now : [u32]) (j : u32) (p : u32) : unit
+  requires tip c seen j p && len now = len seen && j < 0xFFFF_FFFF
+  requires (if p = up_at c j then now.[p] = int j + 1 else now.[p] = seen.[p])
+  ensures tip c now (j + 1) p
+  with tip
+= ()
+
+let lemma behind_more (r : region) (c : code r) (seen : [u32]) (now : [u32]) (j : u32) (k : u32) : unit
+  requires behind c seen k && k < j && len now = len seen && j < 0xFFFF_FFFF
+  requires up_at c k = up_at c j ==> now.[up_at c k] = int j + 1 && part_at c (seen.[up_at c j] - 1) <= part_at c j
+  requires up_at c k <> up_at c j ==> now.[up_at c k] = seen.[up_at c k]
+  ensures behind c now k
+  with behind
+= ()
+
+let lemma behind_now (r : region) (c : code r) (now : [u32]) (j : u32) : unit
+  requires up_at c j < len now && now.[up_at c j] = int j + 1
+  ensures behind c now j
+  with behind
+= ()
+
+let lemma tips_more (r : region) (c : code r) (seen : [u32]) (now : [u32]) (j : u32) (n : u32) : unit
+  requires with_it seen now (up_at c j) j && j < 0xFFFF_FFFF && n <= len seen
+  requires forall (p in 0 .. n). tip c seen j p
+  ensures forall (p in 0 .. n). tip c now (j + 1) p
+  decreases n
+= if n = 0 then () else (
+    tips_more c seen now j (n - 1);
+    with_at seen now (up_at c j) j (n - 1);
+    tip_more c seen now j (n - 1))
+
+let lemma ordered (r : region) (c : code r) (seen : [u32]) (j : u32) : unit
+  requires in_order c seen j
+  ensures up_at c j < len seen && (seen.[up_at c j] > 0 ==> part_at c (seen.[up_at c j] - 1) <= part_at c j)
+  with in_order
+= ()
+
+let lemma none_before (r : region) (c : code r) (seen : [u32]) (j : u32) : unit
+  requires up_at c j < len seen && seen.[up_at c j] = 0
+  ensures in_order c seen j
+  with in_order
+= ()
+
+let lemma one_before (r : region) (c : code r) (seen : [u32]) (j : u32) (k : u32) : unit
+  requires up_at c j < len seen && seen.[up_at c j] = int k + 1 && part_at c k <= part_at c j
+  ensures in_order c seen j
+  with in_order
+= ()
+
+let lemma all_behind (r : region) (c : code r) (seen : [u32]) (now : [u32]) (j : u32) (n : u32) : unit
+  requires with_it seen now (up_at c j) j && j < 0xFFFF_FFFF && n <= j && seen_so c seen j && in_order c seen j
+  ensures forall (k in 0 .. n). behind c now k
+  decreases n
+= if n = 0 then () else (
+    all_behind c seen now j (n - 1);
+    so_at c seen j (n - 1);
+    behind_at c seen j (n - 1);
+    with_at seen now (up_at c j) j (up_at c (n - 1));
+    ordered c seen j;
+    behind_more c seen now j (n - 1))
+
+let lemma behind_at (r : region) (c : code r) (seen : [u32]) (j : u32) (k : u32) : unit
+  requires seen_so c seen j && k < j
+  ensures behind c seen k
+  with seen_so
+= ()
+
+let lemma all_tips (r : region) (c : code r) (seen : [u32]) (j : u32) : unit
+  requires seen_so c seen j
+  ensures forall (p in 0 .. len seen). tip c seen j p
+  with seen_so
+= ()
+
+let lemma so_now (r : region) (c : code r) (now : [u32]) (j : u32) : unit
+  requires j < 0xFFFF_FFFF && behind c now j
+  requires forall (p in 0 .. len now). tip c now (j + 1) p
+  requires forall (k in 0 .. j). behind c now k
+  ensures seen_so c now (j + 1)
+  with seen_so
+= ()
+
+let lemma seen_more (r : region) (c : code r) (seen : [u32]) (now : [u32]) (j : u32) : unit
+  requires seen_so c seen j && j < 0xFFFF_FFFF && with_it seen now (up_at c j) j && len seen <= 0xFFFF_FFFF && up_at c j < len seen && in_order c seen j
+  ensures seen_so c now (j + 1)
+= all_tips c seen j;
+  tips_more c seen now j (len seen);
+  all_behind c seen now j j;
+  with_at seen now (up_at c j) j (up_at c j);
+  behind_now c now j;
+  so_now c now j
+
+let lemma zero_tip (r : region) (c : code r) (seen : [u32]) (p : u32) : unit
+  requires p < len seen && seen.[p] = 0
+  ensures tip c seen 0 p
+  with tip
+= ()
+
+let lemma zero_tips (r : region) (c : code r) (seen : [u32]) (n : u32) : unit
+  requires n <= len seen && forall (p in 0 .. len seen). seen.[p] = 0
+  ensures forall (p in 0 .. n). tip c seen 0 p
+  decreases n
+= if n = 0 then () else (
+    zero_tips c seen (n - 1);
+    zero_tip c seen (n - 1))
+
+let lemma none_yet_seen (r : region) (c : code r) (seen : [u32]) : unit
+  requires forall (p in 0 .. len seen). tip c seen 0 p
+  ensures seen_so c seen 0
+  with seen_so
+= ()
+
+let lemma none_seen (r : region) (c : code r) (seen : [u32]) : unit
+  requires len seen <= 0xFFFF_FFFF && forall (p in 0 .. len seen). seen.[p] = 0
+  ensures seen_so c seen 0
+= zero_tips c seen (len seen);
+  none_yet_seen c seen
+
+(* What each comparison shows. *)
+let lemma is_opened (r : region) (q : region) (c : code r) (t : told q) (j : u32) : unit
+  requires first c j && up_at c j > 0 ==>
+    level_at t.came (up_at c j - 1) <= level_at t.came j && (arms_at c (up_at c j - 1) = false ==> level_at t.round (up_at c j - 1) <= level_at t.came j)
+  ensures opened c t j
+  with opened
+= ()
+
+let lemma is_passed (r : region) (q : region) (c : code r) (t : told q) (j : u32) (k : u32) : unit
+  requires (forall (i in 0 .. j). next c i j ==> i = k) && level_at t.went k <= level_at t.came j
+  ensures passed c t j
+  with passed
+= ()
+
+let lemma none_passed (r : region) (q : region) (c : code r) (t : told q) (j : u32) : unit
+  requires forall (i in 0 .. j). next c i j = false
+  ensures passed c t j
+  with passed
+= ()
+
+let lemma is_left (r : region) (q : region) (c : code r) (t : told q) (i : u32) : unit
+  requires last c i && up_at c i > 0 ==>
+    level_at t.went i <= level_at t.went (up_at c i - 1) && (arms_at c (up_at c i - 1) = false ==> level_at t.went i <= level_at t.round (up_at c i - 1))
+  ensures left c t i
+  with left
+= ()
+
+let lemma kept_at (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) (j : u32) (k : u32) : unit
+  requires kept_so c t kept j && k < j
+  ensures noted c t kept k
+  with kept_so
+= ()
+
+let lemma note_kept (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) (now : [u8]) (k : u32) : unit
+  requires noted c t kept k && len now = len kept && now.[k] = kept.[k]
+  ensures noted c t now k
+  with noted
+= ()
+
+let lemma note_new (r : region) (q : region) (c : code r) (t : told q) (now : [u8]) (k : u32) : unit
+  requires k < len now && (now.[k] = 1 ==> last c k = false) && (now.[k] = 2 ==> left c t k)
+  ensures noted c t now k
+  with noted
+= ()
+
+let lemma kept_put (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) (now : [u8]) (j : u32) (k : u32) (n : u32) : unit
+  requires kept_so c t kept j && n <= j && len now = len kept && noted c t now k
+  requires forall (i in 0 .. len kept). i <> k ==> now.[i] = kept.[i]
+  ensures forall (i in 0 .. n). noted c t now i
+  decreases n
+= if n = 0 then () else (
+    kept_put c t kept now j k (n - 1);
+    kept_at c t kept j (n - 1);
+    if n - 1 = k then () else (
+      noted_in c t kept (n - 1);
+      note_kept c t kept now (n - 1)))
+
+let lemma noted_in (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) (k : u32) : unit
+  requires noted c t kept k
+  ensures k < len kept && (kept.[k] = 1 ==> last c k = false) && (kept.[k] = 2 ==> left c t k)
+  with noted
+= ()
+
+let lemma kept_all (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) (j : u32) : unit
+  requires forall (i in 0 .. j). noted c t kept i
+  ensures kept_so c t kept j
+  with kept_so
+= ()
+
+let lemma kept_next (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) (j : u32) : unit
+  requires kept_so c t kept j && noted c t kept j && j < 0xFFFF_FFFF
+  ensures kept_so c t kept (j + 1)
+  with kept_so
+= ()
+
+(* Notes v for k. *)
+let note (r : region) (q : region) (c : code r) (t : told q) (kept : inout mutable [u8]) (j : u32) (k : u32) (v : u8) : unit
+  requires kept_so c t kept j && k < len kept && (v = 1 ==> last c k = false) && (v = 2 ==> left c t k)
+  ensures len kept = old (len kept) && kept_so c t kept j && noted c t kept k
+= kept.[k] <- v;
+  note_new c t kept k;
+  kept_put c t (old kept) kept j k j;
+  kept_all c t kept j
+
+let lemma seen_from (r : region) (c : code r) (seen : [u32]) (now : [u32]) (j : u32) (u : u32) : unit
+  requires seen_so c seen j && j < 0xFFFF_FFFF && with_it seen now u j && u = up_at c j && len seen <= 0xFFFF_FFFF && u < len seen && in_order c seen j
+  ensures seen_so c now (j + 1)
+= seen_more c seen now j
+
+let put_seen (seen : inout mutable [u32]) (j : u32) (u : u32) : unit
+  requires j < 0xFFFF_FFFF && u < len seen
+  ensures len seen = old (len seen) && with_it (old seen) seen u j
+= let v = j + 1 in
+  seen.[u] <- v;
+  is_above v j;
+  rest_is (old seen) seen u;
+  is_with (old seen) seen u j v
+
+let see (r : region) (c : code r) (seen : inout mutable [u32]) (j : u32) (u : u32) : unit
+  requires seen_so c seen j && j < 0xFFFF_FFFF && len seen <= 0xFFFF_FFFF && u = up_at c j && u < len seen && in_order c seen j
+  ensures len seen = old (len seen) && seen_so c seen (j + 1)
+= put_seen seen j u;
+  seen_from c (old seen) seen j u
+
+let lemma rest_is (seen : [u32]) (now : [u32]) (u : u32) : unit
+  requires len now = len seen && u < len seen && forall (p in 0 .. len seen). p <> u ==> now.[p] = seen.[p]
+  ensures rest_kept seen now u
+  with rest_kept
+= ()
+
+let lemma is_with (seen : [u32]) (now : [u32]) (u : u32) (j : u32) (v : u32) : unit
+  requires rest_kept seen now u && u < len now && now.[u] = v && above v j
+  ensures with_it seen now u j
+  with with_it, above
+= ()
+
+(* The comparisons. *)
+let suits (d : deed) (a : level) (b : level) : bool
+  ensures result ==> fine d a && after d a <= b
+= if ((d = 1 || d = 3) && a > 1) || ((d = 2 || d = 4 || d = 7) && a > 0) then false
+  else (
+    let n : level = (if (d = 3 || d = 7) && a = 0 then 1 else if d = 4 then 2 else if d = 5 then 0 else if d = 6 && a = 2 then 1 else a) in
+    n <= b)
+
+let lemma is_done (r : region) (q : region) (c : code r) (t : told q) (i : u32) : unit
+  requires fine (does_at c i) (level_at t.came i) && after (does_at c i) (level_at t.came i) <= level_at t.went i
+  ensures done_right c t i
+  with done_right
+= ()
+
+let spec sized (r : region) (q : region) (c : code r) (t : told q) : bool
+= even c && len t.came = len c.up && len t.went = len c.up && len t.round = len c.up
+
+(* Whether j may come where the one that it is in starts, and goes round. *)
+let opens (r : region) (q : region) (c : code r) (t : told q) (j : u32) (u : u32) : bool
+  requires sized c t && j < len c.up && u = up_at c j && u <= j
+  ensures result ==> opened c t j
+= if u > 0 && (t.came.[u - 1] > t.came.[j] || (c.arms.[u - 1] <> 1 && t.round.[u - 1] > t.came.[j])) then false
+  else (
+    is_opened c t j;
+    true)
+
+(* Whether what comes after the one that i is in allows what is after i. *)
+let leaves (r : region) (q : region) (c : code r) (t : told q) (i : u32) (u : u32) : bool
+  requires sized c t && i < len c.up && u = up_at c i && u <= i
+  ensures result ==> left c t i
+= if u > 0 && (t.went.[i] > t.went.[u - 1] || (c.arms.[u - 1] <> 1 && t.went.[i] > t.round.[u - 1])) then false
+  else (
+    is_left c t i;
+    true)
+
+let lemma not_first (r : region) (q : region) (c : code r) (t : told q) (j : u32) : unit
+  requires first c j = false
+  ensures opened c t j
+  with opened
+= ()
+
+(* The three ways to stand where j does: first of all, after k, or in a region
+   after that of k. *)
+let alone (r : region) (q : region) (c : code r) (t : told q) (seen : [u32]) (j : u32) (u : u32) : bool
+  requires sized c t && j < len c.up && u = up_at c j && u <= j && seen_so c seen j && u < len seen && seen.[u] = 0
+  ensures result ==> opened c t j && passed c t j && in_order c seen j
+= none_yet c seen j;
+  none_passed c t j;
+  none_before c seen j;
+  opens c t j u
+
+let after_it (r : region) (q : region) (c : code r) (t : told q) (seen : [u32]) (kept : inout mutable [u8]) (j : u32) (u : u32) (k : u32) : bool
+  requires sized c t && j < len c.up && u = up_at c j && seen_so c seen j && u < len seen && seen.[u] = int k + 1 && part_at c k = part_at c j
+  requires len kept = len c.up && kept_so c t kept j
+  ensures len kept = old (len kept) && kept_so c t kept j
+  ensures result ==> opened c t j && passed c t j && in_order c seen j
+= beside_it c seen j k;
+  one_before c seen j k;
+  not_first c t j;
+  note c t kept j k 1;
+  if t.went.[k] > t.came.[j] then false
+  else (
+    is_passed c t j k;
+    true)
+
+let after_part (r : region) (q : region) (c : code r) (t : told q) (seen : [u32]) (kept : inout mutable [u8]) (j : u32) (u : u32) (k : u32) : bool
+  requires sized c t && j < len c.up && u = up_at c j && u <= j && seen_so c seen j && u < len seen && seen.[u] = int k + 1 && part_at c k < part_at c j
+  requires len kept = len c.up && kept_so c t kept j
+  ensures len kept = old (len kept) && kept_so c t kept j
+  ensures result ==> opened c t j && passed c t j && in_order c seen j
+= anew c seen j k;
+  one_before c seen j k;
+  none_passed c t j;
+  if u > k || leaves c t k u = false then false
+  else (
+    note c t kept j k 2;
+    opens c t j u)
+
+let put_new (r : region) (q : region) (c : code r) (t : told q) (kept : inout mutable [u8]) (j : u32) : unit
+  requires kept_so c t kept j && j < len kept && j < 0xFFFF_FFFF
+  ensures len kept = old (len kept) && kept_so c t kept (j + 1)
+= note c t kept j j 0;
+  kept_next c t kept j
+
+(* The check at the operation j. *)
+let look (r : region) (q : region) (c : code r) (t : told q) (seen : inout mutable [u32]) (kept : inout mutable [u8]) (j : u32) : bool
+  requires sized c t && j < len c.up && len kept = len c.up && len seen > len c.up && len seen <= 0xFFFF_FFFF
+  requires seen_so c seen j && kept_so c t kept j
+  ensures len seen = old (len seen) && len kept = old (len kept)
+  ensures result ==> seen_so c seen (j + 1) && kept_so c t kept (j + 1) && done_right c t j && opened c t j && passed c t j
+= let u = c.up.[j] in
+  if u > j || suits c.does.[j] t.came.[j] t.went.[j] = false then false
+  else (
+    is_done c t j;
+    let s = seen.[u] in
+    let ok = (if s = 0 then alone c t seen j u
+              else (
+                let k = below s in
+                tip_before c seen j u s k;
+                if c.part.[k] = c.part.[j] then after_it c t seen kept j u k
+                else if c.part.[k] < c.part.[j] then after_part c t seen kept j u k
+                else false)) in
+    if ok then (
+      put_new c t kept j;
+      see c seen j u;
+      true)
+    else false)
+
+(* And at its end, once all are seen. *)
+let ends (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) (j : u32) : bool
+  requires sized c t && j < len c.up && len kept = len c.up && kept_so c t kept (len c.up)
+  ensures result ==> left c t j
+= kept_at c t kept (len c.up) j;
+  noted_in c t kept j;
+  let v = kept.[j] in
+  if v = 2 then true
+  else if v = 1 then (
+    not_last c t j;
+    true)
+  else (
+    let u = c.up.[j] in
+    if u > j then false else leaves c t j u)
+
+let lemma not_last (r : region) (q : region) (c : code r) (t : told q) (i : u32) : unit
+  requires last c i = false
+  ensures left c t i
+  with left
+= ()
+
+let lemma all_checked (r : region) (q : region) (c : code r) (t : told q) (l : level) : unit
+  requires even c && len c.up > 0 && l <= level_at t.came 0
+  requires forall (i in 0 .. len c.up). done_right c t i
+  requires forall (i in 0 .. len c.up). opened c t i
+  requires forall (i in 0 .. len c.up). passed c t i
+  requires forall (i in 0 .. len c.up). left c t i
+  ensures checked c t l
+  with checked
+= ()
+
+let lemma none_kept (r : region) (q : region) (c : code r) (t : told q) (kept : [u8]) : unit
+  ensures kept_so c t kept 0
+  with kept_so
+= ()
+
+let clear (r : region) (q : region) (c : code r) (t : told q) (l : level) (seen : inout mutable [u32]) (kept : inout mutable [u8]) : bool
+= let n = len c.up in
+  if n = 0 || n >= 0xFFFF_FFFF || len c.part <> n || len c.arms <> n || len c.does <> n then false
+  else if len t.came <> n || len t.went <> n || len t.round <> n || len kept <> n || len seen <> n + 1 then false
+  else if l > t.came.[0] then false
+  else (
+    for p in 0 .. len seen
+      invariant len seen = n + 1 && forall (i in 0 .. p). seen.[i] = 0
+    do seen.[p] <- 0 done;
+    none_seen c seen;
+    none_kept c t kept;
+    let ok : mutable bool = true in
+    let m : u32 = n in
+    for j in 0 .. m
+      invariant len seen = n + 1 && len kept = n && (ok ==> seen_so c seen j && kept_so c t kept j)
+      invariant ok ==> forall (i in 0 .. j). done_right c t i
+      invariant ok ==> forall (i in 0 .. j). opened c t i
+      invariant ok ==> forall (i in 0 .. j). passed c t i
+    do
+      if ok then ok <- look c t seen kept j else ()
+    done;
+    if ok = false then false
+    else (
+      for j in 0 .. m
+        invariant ok ==> forall (i in 0 .. j). left c t i
+      do
+        if ok then ok <- ends c t kept j else ()
+      done;
+      if ok then (
+        all_checked c t l;
+        true)
+      else false))

@@ -201,7 +201,7 @@ let spec apart (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32)
 let spec element_kept (c : core) (k : code) (b : base) (p : usize) : bool @opaque
 = let d = means c.class k.detail p in
   let q = means c.class k.types (b.value + operand k p 0) in
-  d <> 146 && d <> 147 && q <> 107 && q <> 109
+  d <> 146 && d <> 147 && q <> 107 && q <> 109 && q <> 202
 
 let spec unwritten (c : core) (k : code) (b : base) (y : days) (p : usize) (a : usize) : bool @opaque
 = let q = means c.class c.oname p in
@@ -260,7 +260,7 @@ let spec filled (c : core) (k : code) (l : logic) (n : notes) (b : base) (p : us
 = let d = means c.class k.detail p in
   let x = operand k p 0 in
   if d = 147 then little c l b u = 0
-  else if means c.class k.types (b.value + x) = 109 then measurable n b x && u = long_at k b x
+  else if means c.class k.types (b.value + x) = 109 || means c.class k.types (b.value + x) = 202 then measurable n b x && u = long_at k b x
   else d = 146 && little c l b u = 1
 
 let spec fills (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (p : usize) (w : u32) : bool @opaque
@@ -323,7 +323,7 @@ with element_kept
 = let d = meaning c.class k.detail p in
   let vb : usize = b.value in
   let q = meaning c.class k.types (vb + the_operand k p 0) in
-  d <> 146 && d <> 147 && q <> 107 && q <> 109
+  d <> 146 && d <> 147 && q <> 107 && q <> 109 && q <> 202
 
 let is_unwritten (c : core) (k : code) (b : base) (y : days) (p : usize) (a : usize) : bool
   ensures result = unwritten c k b y p a
@@ -450,7 +450,7 @@ with filled
   let vb : usize = b.value in
   let x = the_operand k p 0 in
   if d = 147 then the_little c l b u = 0
-  else if meaning c.class k.types (vb + x) = 109 then is_measurable n b x && u = the_long k b x
+  else if meaning c.class k.types (vb + x) = 109 || meaning c.class k.types (vb + x) = 202 then is_measurable n b x && u = the_long k b x
   else d = 146 && the_little c l b u = 1
 
 let does_fill (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (p : int{0..0xffff_ffff_ffff}) (w : u32) : bool

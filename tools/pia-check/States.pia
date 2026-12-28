@@ -96,7 +96,7 @@ let spec gentle (c : core) (k : code) (calls : [u32]) (o : usize) : bool @opaque
 
 let spec reads (c : core) (k : code) (calls : [u32]) (pure : [u32]) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
-  q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q = 150 || q = 143 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 ||
+  q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q = 150 || q = 143 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 203 ||
   q = 8 && (harmless c calls pure o || gentle c k calls o)
 
 let spec loops (c : core) (o : usize) : bool = means c.class c.oname o = 101 || means c.class c.oname o = 102
@@ -122,7 +122,7 @@ let spec timed (c : core) (k : code) (calls : [u32]) (pure : [u32]) (since : [u3
 let spec opening (c : core) (k : code) (f : usize) : u64 = 2 * get k.vend f + 2 * start c.fend f + 2
 
 let spec no_buffer (c : core) (k : code) (lo : usize) (hi : usize) : bool @opaque
-= forall (x in lo .. hi). means c.class k.types x <> 107 && means c.class k.types x <> 109
+= forall (x in lo .. hi). means c.class k.types x <> 107 && means c.class k.types x <> 109 && means c.class k.types x <> 202
 
 let spec unused (k : code) (o : usize) (v : u32) : bool @opaque
 = forall (u in start k.uend o .. get k.uend o). get k.uses u <> v
@@ -178,7 +178,7 @@ let does_read (c : core) (k : code) (calls : [u32]) (pure : [u32]) (o : usize) :
   ensures result = reads c k calls pure o
 with reads
 = let q = meaning c.class c.oname o in
-  q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q = 150 || q = 143 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 ||
+  q >= 1 && q <= 6 || q = 9 || q = 10 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q = 150 || q = 143 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 203 ||
   q = 8 && (is_harmless c calls pure o || is_gentle c k calls o)
 
 let does_loop (c : core) (o : usize) : bool
@@ -293,8 +293,8 @@ let has_no_buffer (c : core) (k : code) (lo : usize) (hi : usize) : bool
 with no_buffer
 = let ok : mutable bool = true in
   for x in lo .. (if hi < lo then lo else hi)
-    invariant ok ==> (forall (y in lo .. x). means c.class k.types y <> 107 && means c.class k.types y <> 109)
-  do ok <- ok && meaning c.class k.types x <> 107 && meaning c.class k.types x <> 109 done;
+    invariant ok ==> (forall (y in lo .. x). means c.class k.types y <> 107 && means c.class k.types y <> 109 && means c.class k.types y <> 202)
+  do ok <- ok && meaning c.class k.types x <> 107 && meaning c.class k.types x <> 109 && meaning c.class k.types x <> 202 done;
   ok
 
 let is_unused (k : code) (o : usize) (v : u32) : bool
@@ -404,7 +404,7 @@ let note_still (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : ino
     else (
       for v in 0 .. row k.takes f do
         let t = meaning c.class k.types (vb + v) in
-        if t = 107 || t = 109 then put still (vb + v) whose else ()
+        if t = 107 || t = 109 || t = 202 then put still (vb + v) whose else ()
       done)
   done;
   \ A call spares a buffer as long as the function called does, so this goes

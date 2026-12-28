@@ -47,6 +47,8 @@ interface Typed = sig
   let spec of_lengths : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   let is_of_lengths : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
     ensures result = of_lengths c l b s x w y
+  (** The class of a type, with 109 for a slice of any elements. *)
+  let spec kind : (q : u8) -> u8
   (** They are those of a number of the type s, an index, or a slice's length. *)
   let spec of_numbers : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   (** They are those of term w, which is an element of what the value of row at
@@ -158,14 +160,23 @@ with of_lengths
 = let p = the_inner c l s in
   p <= 0x1_0000_0ff0 && are_slices_at l.names p && is_whole c l b x w y
 
+(* The class of a type, with 109 for a slice of any elements. *)
+let spec kind (q : u8) : u8 @opaque
+= if q = 202 then 109 else q
+
+let the_kind (q : u8) : u8
+  ensures result = kind q
+with kind
+= if q = 202 then 109 else q
+
 let spec of_numbers (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
-= let q = flag c.class s in
+= let q = kind (flag c.class s) in
   q >= 96 && q <= 100 && bounds c l b (start l.nend s + 9) x w y || (q = 94 || q = 109) && whole c l b x w y
 
 let is_of_numbers (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool
   ensures result = of_numbers c l b s x w y
 with of_numbers
-= let q = mark c.class s in
+= let q = the_kind (mark c.class s) in
   if q >= 96 && q <= 100 then are_bounds c l b (from_row l.nend s + 9) x w y
   else (q = 94 || q = 109) && is_whole c l b x w y
 
@@ -186,7 +197,7 @@ with by_place
 
 let spec by_type (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let s : usize = get k.types at in
-  let q = flag c.class s in
+  let q = kind (flag c.class s) in
   (if q = 109 then get k.long at else get k.said at) = int w + 1 && of_numbers c l b s x w y ||
   (q = 107 || q = 109) && by_place c k l b at x w y
 
@@ -194,7 +205,7 @@ let is_by_type (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u3
   ensures result = by_type c k l b at x w y
 with by_type
 = let s : usize = row k.types at in
-  let q = mark c.class s in
+  let q = the_kind (mark c.class s) in
   let w' : u64 = w in
   let it : u64 = if q = 109 then row k.long at else row k.said at in
   it = w' + 1 && is_of_numbers c l b s x w y || (q = 107 || q = 109) && is_by_place c k l b at x w y

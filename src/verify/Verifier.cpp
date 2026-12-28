@@ -2184,6 +2184,11 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
         o.callee = call.getCallee().str();
         o.writes = writesOf(call, FunctionIndex::callee(&scan.functions, call));
+        if (auto keeps =
+                call->getAttrOfType<mlir::DenseI32ArrayAttr>("pia.may_keep")) {
+          o.keeps = keeps[0];
+          o.keepsToWrite = keeps[1];
+        }
       }
       for (size_t i : outcomesOf.lookup(op))
         o.goals.push_back({static_cast<uint32_t>(outcomes[i].kind),

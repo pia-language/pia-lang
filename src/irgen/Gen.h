@@ -1832,6 +1832,8 @@ private:
   void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
                 bool toWrite, Argument to);
 
+  void noteMayKeep(mlir::func::CallOp call, const Kept &k);
+
   void noteReturned(const Node &n, Value v);
 
   void noteAsserted(contract::WritableOp w, std::string name, bool needless,

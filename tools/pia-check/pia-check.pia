@@ -1,4 +1,4 @@
-(* pia-check [--require-facts | --solve] <file>: checks the core file that
+(* pia-check [--require-facts | --require-kept | --solve] <file>: checks the core file that
    `piac --core-file=<file>` wrote, as Pia.Check.Coverage and Pia.Check.Facts
    do. Its status is 0 when the coverage of the functions' contracts is checked
    and no goal assumes what comes later, 1 when a goal is missing, not proved
@@ -6,7 +6,9 @@
    fact that no rule answers for is tried with Pia.Check.Solver, from the facts
    before it. It says too how many goals ask what Pia.Check.Raised has the code
    meet. With --require-facts the status is 1 too when a goal assumes a
-   fact that is still left, and each function with one is named. With --solve it
+   fact that is still left, and each function with one is named. With
+   --require-kept it is 1 when a call may keep memory that Pia.Check.Held does
+   not show to be nobody else's where that matters. With --solve it
    says how many goals Pia.Check.Solver proves again, and how many the graph
    solver does, Pia.Check.Graph. *)
 import Pia.Mem.Alloc.Allocators
@@ -47,10 +49,11 @@ import Pia.Check.Raised.Raised as J
 import Pia.Check.Typed.Typed as Kinds
 import Pia.Check.Returns.Returns as Back
 import Pia.Check.Always.Always as U
+import Pia.Check.Held.Held as HD
 
 (** What is asked of a file besides the check: nothing, that a rule answers
     for each fact, or that the goals are tried with the solver here. *)
-let asked = type | Count | Strict | Solve
+let asked = type | Count | Strict | Kept | Solve
 
 let put (o : F.file) (b : [u8]) : unit =
   match F.write_all o b with | Ok -> () | Err _ -> ()
@@ -63,7 +66,7 @@ let meta says (f : string) (s : string) : item =
        let $!t : [u8; $n] = [ $bs ] in
        put o $!t )
 
-says "say_usage" "usage: pia-check [--require-facts | --solve] <core file>"
+says "say_usage" "usage: pia-check [--require-facts | --require-kept | --solve] <core file>"
 says "say_unread" "pia-check: the file cannot be read"
 says "say_memory" "pia-check: out of memory"
 says "say_format" "pia-check: not a core file this pia-check reads"
@@ -97,6 +100,9 @@ says "say_untold" " more are not known to"
 says "say_typed" " more that calls rely on are what the types of a contract say"
 says "say_back" " more are what a function gives by its own code"
 says "say_untyped" " more say something else, such as what a result is of what a call is given"
+says "say_kept" " operands that a call may keep are used by nobody else where that matters"
+says "say_who" ": a call may keep memory that somebody else may hold where that matters"
+says "say_shared" " more may be, for all that the rules here show"
 says "say_solved" " goals proved here again without Z3"
 says "say_open" " goals that this does not reach"
 says "say_graphed" " of those proved by the graph solver, which goes first"
@@ -775,8 +781,40 @@ let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (
           K.find c l by off u born high shut clear whose at new;
           tell_goals s o c k l { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = [] }))
 
+(* Says of how many operands that a call may keep the rules show that nobody
+   else holds them where that matters, and gives of how many they do not. With
+   `names` it names the functions of those. *)
+let tell_kept (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (names : bool) : result usize unit
+  requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+= let k = R.code_of n w in
+  let values = len k.said in
+  let ops = len c.oname in
+  if values > 0x4000_0000 || ops > 0x4000_0000 || size_of u32 <> 4 then Err
+  else (
+    match G.map s (2 * values + 6 * ops + 1) with
+    | Err _ -> Err
+    | Ok m1 ->
+      match G.map s (4 * ops + 4) with
+      | Err _ -> Err
+      | Ok m2 ->
+        let a = 2 * values in
+        let seen : mutable [u32] = cast m2.[0 .. 4 * ops + 4] in
+        let some : mutable usize = 0 in
+        let left : mutable usize = 0 in
+        for f in 0 .. len c.fname do
+          let more, rest = HD.count c k f m1.[0 .. values] m1.[values .. a] m1.[a .. a + ops] m1.[a + ops .. a + 2 * ops]
+            m1.[a + 2 * ops .. a + 3 * ops] m1.[a + 3 * ops .. a + 4 * ops] m1.[a + 4 * ops .. a + 5 * ops] seen m1.[a + 5 * ops .. a + 6 * ops] in
+          some <- some +| more;
+          left <- left +| rest;
+          if names && rest > 0 then (put o (name b n w c.fname.[f]); say_who o) else ()
+        done;
+        (if some > 0 then (put_number o some; say_kept o) else ());
+        (if left > 0 then (put_number o left; say_shared o) else ());
+        Ok left)
+
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
-   rule here answers for all of it. When it is Solve, tries the goals too. *)
+   rule here answers for all of it, or when it is Kept, for all that calls may
+   keep. When it is Solve, tries the goals too. *)
 let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) (mode : asked) : u8
   requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
   requires len c.fname = n.fns && len c.oname = n.ops && len c.kind = n.goals && len c.class = n.names
@@ -790,11 +828,15 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       match tell_code s o c (R.code_of n w) l with
       | Err -> (say_memory o; 2)
       | Ok ->
+      match tell_kept s o b n w c (match mode with | Kept -> true | _ -> false) with
+      | Err -> (say_memory o; 2)
+      | Ok shared ->
       match tell_facts s o b n w c l at strict with
       | Err -> (say_memory o; 2)
       | Ok rest ->
         match mode with
         | Strict -> if rest > 0 then 1 else 0
+        | Kept -> if shared > 0 then 1 else 0
         | Solve -> (
           match G.map s 1 with
           | Err _ -> (say_memory o; 2)
@@ -873,16 +915,18 @@ let check_file (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         | Ok n -> run s o b.[0 .. n] mode) in
     (match F.close f with | Ok -> got | Err _ -> got)
 
-(* What the option a asks for: `--require-facts`, `--solve` or, when it is
-   neither, nothing. *)
+let is_text (a : [u8]) (b : [u8]) : bool
+= let same : mutable bool = len a = len b in
+  for i in 0 .. len b do if i < len a && a.[i] = b.[i] then () else same <- false done;
+  same
+
+(* What the option a asks for: `--require-facts`, `--require-kept`, `--solve`
+   or, when it is none of these, nothing. *)
 let mode_of (a : [u8]) : asked
-= let flag : [u8; 15] = [45; 45; 114; 101; 113; 117; 105; 114; 101; 45; 102; 97; 99; 116; 115] in
-  let other : [u8; 7] = [45; 45; 115; 111; 108; 118; 101] in
-  let strict : mutable bool = len a = 15 in
-  let solves : mutable bool = len a = 7 in
-  for i in 0 .. 15 do if i < len a && a.[i] = flag.[i] then () else strict <- false done;
-  for i in 0 .. 7 do if i < len a && a.[i] = other.[i] then () else solves <- false done;
-  if strict then Strict else if solves then Solve else Count
+= let facts : [u8; 15] = [45; 45; 114; 101; 113; 117; 105; 114; 101; 45; 102; 97; 99; 116; 115] in
+  let kept : [u8; 14] = [45; 45; 114; 101; 113; 117; 105; 114; 101; 45; 107; 101; 112; 116] in
+  let proves : [u8; 7] = [45; 45; 115; 111; 108; 118; 101] in
+  if is_text a facts then Strict else if is_text a kept then Kept else if is_text a proves then Solve else Count
 
 let main (args : [[u8]]) : u8 =
   let o : F.file = { raw = 1 } in
