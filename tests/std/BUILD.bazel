@@ -180,6 +180,7 @@ filegroup(
         "//lib/Pia/Task:finish",
         "//lib/Pia/Task:queue",
         "//lib/Pia:io",
+        "//lib/Pia/Io:console",
         "//lib/Pia/Io:files",
         "//lib/Pia/Io:offload",
         "//lib/Pia/Io:timers",
@@ -1048,6 +1049,38 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_spawn_run)"],
     data = [":task_spawn_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# `print`, and a `main` that returns a result (#2238): hello.pia is hello
+# world, and console_run.pia has an init to run before `main`.
+[
+    pia_binary(
+        name = name,
+        src = "Inputs/%s.pia" % name,
+        target_compatible_with = PIA_TARGETS,
+        deps = [
+            "//lib/Pia/Io:console",
+            "//lib/Pia/Sys:fs",
+        ],
+    )
+    for name in [
+        "hello",
+        "console_run",
+    ]
+]
+
+sh_test(
+    name = "console_run_test",
+    srcs = ["console_run_test.sh"],
+    args = [
+        "$(rootpath :hello)",
+        "$(rootpath :console_run)",
+    ],
+    data = [
+        ":console_run",
+        ":hello",
+    ],
     target_compatible_with = PIA_TARGETS,
 )
 

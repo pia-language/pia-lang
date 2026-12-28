@@ -31,6 +31,12 @@ struct LexOptions {
 std::vector<Token> tokenize(std::string_view source, Diagnostics &diags,
                             const LexOptions &options = {});
 
+// How long the raw string literal that `text` starts with is, `R"(...)"` or
+// `R"re(...)re"`: 0 where there is none, and npos where it has no end. The
+// word is as in C++, at most 16 characters and none of them a blank, a quote,
+// a parenthesis or a backslash.
+size_t rawStringSize(std::string_view text);
+
 // Whether a file name names a literate Pia file (`*.pia.md`).
 bool isLiterateFileName(std::string_view path);
 

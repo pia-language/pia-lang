@@ -158,6 +158,7 @@ py_test(
         "//lib/Pia:Chan.pia",
         "//lib/Pia:Exec.pia",
         "//lib/Pia:Io.pia",
+        "//lib/Pia/Io:Console.pia",
         "//lib/Pia/Io:Files.pia",
         "//lib/Pia/Io:Offload.pia",
         "//lib/Pia/Io:Timers.pia",

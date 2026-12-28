@@ -1,5 +1,6 @@
 // Gen's methods for if, for, ranges and pipelines.
 #include "irgen/Gen.h"
+#include "irgen/Suspends.h"
 
 namespace pia::irgen {
 
@@ -65,6 +66,17 @@ R Gen::genIf(const Node &n, Type expected) {
     rt = tv.type;
   } else if (mlir::isa<IntType>(tv.type) && mlir::isa<IntType>(ev.type)) {
     rt = join(mlir::cast<IntType>(tv.type), mlir::cast<IntType>(ev.type));
+  } else if (!frames_.empty() && frames_.back().function == kMainResult &&
+             n.kids[0]->kind == NodeKind::Apply &&
+             n.kids[0]->kids[0]->text == "#is" && isUnit(tv.type)) {
+    // The `if` of a `?` in a `main` with no type (genTry).
+    const sema::Instance *made = types_.instanceOf(ev.type);
+    return fail(n, cat("'main' passes on errors with '?', so it returns ",
+                       typeName(ev.type),
+                       ", and here it ends with unit; "
+                       "write its type, ': result unit ",
+                       made ? typeName(made->args[1]) : "e",
+                       "', and end it with 'Ok'"));
   } else {
     return fail(n, cat("the branches of 'if' have different types: ",
                        typeName(tv.type), " and ", typeName(ev.type)));

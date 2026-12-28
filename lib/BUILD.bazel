@@ -84,6 +84,7 @@ pia_library_folder(
         "//lib/Pia/Llm:tokenizer",
         "//lib/Pia/Math:cost",
         "//lib/Pia/Math:log",
+        "//lib/Pia/Io:console",
         "//lib/Pia/Io:files",
         "//lib/Pia/Io:offload",
         "//lib/Pia/Io:timers",

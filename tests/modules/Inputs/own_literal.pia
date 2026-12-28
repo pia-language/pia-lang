@@ -1,0 +1,13 @@
+(* A module's own type named `literal` is an ordinary type, and a function of
+   it is an ordinary function. *)
+module Own.Literal : L
+
+interface L = sig
+  let literal = type { v : u8 }
+  let get : (l : literal) -> u8
+    ensures result = l.v
+end
+
+let literal = type { v : u8 }
+
+let get (l : literal) : u8 = l.v

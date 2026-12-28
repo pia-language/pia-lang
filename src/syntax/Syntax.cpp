@@ -45,6 +45,109 @@ const SourceOrigin *sourceOrigin(uint32_t index) {
   return index <= all.all.size() ? &all.all[index - 1] : nullptr;
 }
 
+namespace {
+
+int hexDigit(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
+  return -1;
+}
+
+// Decodes the escape whose backslash is at `i`, and moves `i` to its last
+// character. False if Pia has no such escape; `byte` is then the character
+// after the backslash.
+bool decodeEscape(std::string_view s, size_t &i, char &byte) {
+  char e = s[++i];
+  byte = e;
+  switch (e) {
+  case 'n':
+    byte = '\n';
+    return true;
+  case 't':
+    byte = '\t';
+    return true;
+  case 'r':
+    byte = '\r';
+    return true;
+  case '0':
+    byte = '\0';
+    return true;
+  case '"':
+  case '\\':
+    return true;
+  case 'x': {
+    // The closing quote is not a digit, so this stays inside the literal.
+    if (i + 2 >= s.size() || hexDigit(s[i + 1]) < 0 || hexDigit(s[i + 2]) < 0)
+      return false;
+    byte = static_cast<char>(hexDigit(s[i + 1]) * 16 + hexDigit(s[i + 2]));
+    i += 2;
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
+std::string stringValue(std::string_view spelling) {
+  std::string out;
+  for (size_t i = 1; i + 1 < spelling.size(); ++i) {
+    char byte = spelling[i];
+    if (byte == '\\' && i + 2 < spelling.size())
+      decodeEscape(spelling, i, byte);
+    out += byte;
+  }
+  return out;
+}
+
+std::string stringSpelling(std::string_view bytes) {
+  std::string out = "\"";
+  for (char c : bytes) {
+    if (c == '\n')
+      out += "\\n";
+    else if (c == '\t')
+      out += "\\t";
+    else if (c == '\r')
+      out += "\\r";
+    else if (c == '\0')
+      out += "\\0";
+    else {
+      if (c == '"' || c == '\\')
+        out += '\\';
+      out += c;
+    }
+  }
+  return out += '"';
+}
+
+std::string escapedSpelling(std::string_view token) {
+  if (token.empty() || token[0] != 'R')
+    return std::string(token);
+  // R " delimiter ( text ) delimiter "
+  size_t open = token.find('(');
+  std::string_view text = token.substr(open + 1, token.size() - 2 * open - 1);
+  std::string bytes;
+  for (size_t i = 0; i < text.size(); ++i)
+    if (text[i] != '\r' || i + 1 == text.size() || text[i + 1] != '\n')
+      bytes += text[i];
+  return stringSpelling(bytes);
+}
+
+size_t badEscape(std::string_view spelling) {
+  for (size_t i = 1; i + 2 < spelling.size(); ++i) {
+    size_t at = i;
+    char byte;
+    if (spelling[i] == '\\' && !decodeEscape(spelling, i, byte))
+      return at;
+  }
+  return std::string_view::npos;
+}
+
 const char *nodeKindName(NodeKind kind) {
   switch (kind) {
 #define PIA_NODE_NAME(name) \
@@ -74,6 +177,7 @@ bool isCoreBuiltin(std::string_view name) {
       "eq",  "ne",  "lt",      "gt",      "le",  "ge",
       "and", "or",  "implies", "iff",     "len", "old",
       "band", "bor", "bxor", "bnot", "shl", "shr", "abort",
+      "join_literals",
       "clz", "ctz", "popcount", "bswap", "rotl", "rotr",
       // Atomics (ADR 0052). Their orders are not reserved: an order is
       // read from the order position of these builtins alone, so a

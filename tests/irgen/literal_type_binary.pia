@@ -1,0 +1,20 @@
+(* What is left of string literals in a program (ADR 0145, section 3): the text
+   that it reads, joined, with no symbol, and nothing of the pieces.
+// RUN: piac --emit=llvm --no-lint %s | FileCheck %s --implicit-check-not=unread --implicit-check-not='c"disk full' --implicit-check-not='c"error: "'
+
+// CHECK: @[[TEXT:.*]] = private {{.*}}constant [17 x i8] c"error: disk full\0A"
+// CHECK: define {{.*}}$show"
+*)
+module Shown : Show
+
+interface Show = sig
+  let show : (n : u8) -> [u8]
+  let size : (n : u8) -> usize
+end
+
+let line (what : literal) : [u8] = "error: " ++ what ++ "\n"
+
+let show (n : u8) : [u8] = line "disk full"
+
+(* Only its length is read. *)
+let size (n : u8) : usize = len "unread"

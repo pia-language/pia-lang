@@ -101,6 +101,9 @@ class Tok:
     end: int
 
 
+RAW_STRING = re.compile(r'R"([^\x00-\x20()\\"\x7f-\uffff]{0,16})\(')
+
+
 def _is_ident_start(c):
     return c.isalpha() or c == "_"
 
@@ -256,6 +259,16 @@ class Lexer:
             start, line = self.pos, self.line
             column = self.pos - self.line_start + 1
             prev = text[start - 1] if start > 0 else ""
+
+            # A raw string literal, `R"re(...)re"` (ADR 0145, section 6).
+            raw = RAW_STRING.match(self.text, self.pos)
+            if raw:
+                end = self.text.find(')' + raw.group(1) + '"', raw.end())
+                if end < 0:
+                    self.error("unterminated raw string literal")
+                self.advance(end + len(raw.group(1)) + 2 - self.pos)
+                self.emit("STRING", start, line, column)
+                continue
 
             if _is_ident_start(c):
                 self.scan_ident()
