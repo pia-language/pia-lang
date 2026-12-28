@@ -156,6 +156,8 @@ interface Values = sig
   let base_of : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> base
   let is_known : (n : notes) -> (b : base) -> (v : u32) -> bool
     ensures result = known n b v
+  let the_size : (c : core) -> (l : logic) -> (s : usize) -> u8
+    ensures result = sized c l s
   let the_number_size : (l : logic) -> (p : near) -> u8
     ensures result = number_size l p
   let the_breadth : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> u8

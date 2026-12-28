@@ -90,28 +90,28 @@ renamed "scf.for 9" "scf.while 8" "scf.condition 9" "pia.load 12" \
 code 14 46 9 71
 
 # The same of what a call asks for, which is read from the code of the function
-# called. Which of two `requires` a goal is for is the order of the goals.
+# called, and applies a specification function's name where that calls one. Which
+# of two `requires` a goal is for is the order of the goals.
 core=$tmp/called.core
 "$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
   fail "piac, on called"
 expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 13 ] || fail "$(asks "$core") goals of calls ask what the code says, not 13"
-renamed "func.call 7" "pia_contract.requires 7" "pia.len 9" "pia.constant 1" \
-  "pia.add 8" "pia.sub 7" "pia.mul 11" "pia.div 9" "pia.rem 12" "pia.cmp 7" \
-  "predicate=1 11" "arith.andi 11" "arith.ori 10" "arith.cmpi 12" \
-  "arith.constant 12" "pia.slice 11"
-code 13 25 3 74
+[ "$(asks "$core")" = 15 ] || fail "$(asks "$core") goals of calls ask what the code says, not 15"
+renamed "func.call 7" "pia_contract.requires 7" "pia.len 11" "pia.constant 1" \
+  "pia.add 10" "pia.sub 8" "pia.mul 13" "pia.div 11" "pia.rem 14" "pia.cmp 8" \
+  "predicate=1 13" "arith.andi 13" "arith.ori 12" "arith.cmpi 14" \
+  "arith.constant 14" "pia.slice 13" "smt.apply_func 13"
+code 15 27 3 89
 
 # The same of what a loop keeps, on entry and after an iteration, and of its
-# measure. An invariant that calls a function, no rule reads yet, and a sum that
-# is only returned has no term.
+# measure. A sum that is only returned has no term.
 core=$tmp/kept.core
 "$piac" --verify --no-lint --core-file="$core" "$kept" >/dev/null ||
   fail "piac, on kept"
-expect 0 "$core" "3 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of what loops keep ask what the code says, not 16"
-renamed "scf.for 9" "scf.while 7" "scf.condition 9" "scf.yield 12" \
-  "pia.sub 8" "pia.add 11" "pia.cmp 4" "pia.mul 14" "arith.andi 14" \
-  "scf.if 14" "pia.to_index 10" "pia.from_index 13" "pia.convert 14"
-code 16 36 0 68
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of what loops keep ask what the code says, not 18"
+renamed "scf.for 9" "scf.while 9" "scf.condition 11" "scf.yield 13" \
+  "pia.sub 10" "pia.add 13" "pia.cmp 6" "pia.mul 16" "arith.andi 16" \
+  "scf.if 16" "pia.to_index 11" "pia.from_index 15" "pia.convert 16"
+code 18 38 0 72
 echo PASS
