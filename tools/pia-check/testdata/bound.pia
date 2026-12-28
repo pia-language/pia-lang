@@ -1,0 +1,46 @@
+(* Goals that ask what a quantifier over one variable says: a call's
+   precondition, and what a loop keeps of a buffer that it writes and of one that
+   it does not (ADR 0122, amendment 1). *)
+module Bound
+
+let spec less (xs : [u8]) (i : usize) (m : u8) : bool @opaque
+= i < len xs && xs.[i] < m
+
+let first (bs : [bool]) (xs : [u8]) (m : u8) : unit
+  requires forall (i in 0 .. len bs). bs.[i]
+  requires exists (i in 0 .. len xs). less xs i m
+= ()
+
+let twice (bs : [bool]) (xs : [u8]) (m : u8) : unit
+  requires forall (i in 0 .. len bs). bs.[i]
+  requires exists (i in 0 .. len xs). less xs i m
+= first bs xs m
+
+let fill (bs : [bool]) (cs : inout mutable [bool]) : unit
+  requires len bs = len cs
+  requires forall (i in 0 .. len bs). bs.[i]
+= for i in 0 .. len bs
+    invariant forall (j in 0 .. i). bs.[j]
+    invariant forall (j in 0 .. i). cs.[j] = bs.[j]
+  do cs.[i] <- bs.[i] done
+
+(* No rule says what the outer variable is in the inner one's body. *)
+let least (bs : [bool]) : unit
+  requires forall (i in 0 .. len bs). forall (j in 0 .. len bs). bs.[i] = bs.[j]
+= ()
+
+let above (bs : [bool]) : unit
+  requires forall (i in 0 .. len bs). forall (j in 0 .. len bs). bs.[i] = bs.[j]
+= least bs
+
+(* A query leaves the space out of the name `near(u8, u8)`. *)
+let spec near (a : u8) (b : u8) : bool = a <= b +| 9
+let spec near (a : u16) (b : u16) : bool = a <= b +| 9
+
+let close (k : u8) (m : u8) : unit
+  requires near k m
+= ()
+
+let closer (k : u8) (m : u8) : unit
+  requires near k m
+= close k m

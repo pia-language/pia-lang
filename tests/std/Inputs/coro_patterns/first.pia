@@ -1,0 +1,55 @@
+(* The first answer ends the search: each task looks through a share of the
+   numbers, and one that finds what they look for says so, which the others see
+   the next time they ask. *)
+module Patterns.First : Firsts
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run, rest }
+import Pia.Task.Crew.Scope.Scopes as S { scope }
+import Pia.Task.Crew.Signal.Signals { event, make_event, set, is_set, close }
+
+interface Firsts @abi(c) = sig
+  (** Whether one of `xs` is `x`. *)
+  let some_is : (xs : [u32]) -> (x : u32) -> bool
+end
+
+let look (k : borrowed inout mutable hand) (xs : borrowed [u32]) (x : u32) (found : borrowed event) : unit
+= let i : mutable usize = 0 in
+  while i < len xs
+    decreases len xs - i
+  do
+    (if xs.[i] = x then set k found);
+    i <- i + 1;
+    if i % 1024 = 0 then
+      (if is_set found then i <- len xs else rest k)
+  done
+
+let search (k : borrowed inout mutable hand) (xs : borrowed [u32]) (x : u32) (found : borrowed event) : unit
+= match S.make with
+  | Err _ -> look k xs x found
+  | Ok made ->
+    let s : mutable scope = made in
+    let share = len xs / 8 + 1 in
+    for i in 0 .. 8 do
+      let lo = if i * share < len xs then i * share else len xs in
+      let hi = if len xs - lo > share then lo + share else len xs in
+      let part = xs.[lo .. hi] in
+      match S.start k s (let [borrowed part, x, borrowed found] (k : borrowed inout mutable hand) : unit => look k part x found) with
+      | Ok -> ()
+      | Err _ -> look k part x found
+    done;
+    S.close k s
+
+let find (k : borrowed inout mutable hand) (xs : borrowed [u32]) (x : u32) : bool
+= match make_event with
+  | Err _ -> false
+  | Ok found ->
+    search k xs x found;
+    let yes = is_set found in
+    close found;
+    yes
+
+let some_is (xs : [u32]) (x : u32) : bool
+= match run 4 (let [borrowed xs, x] (k : borrowed inout mutable hand) : bool => find k xs x) with
+  | Err _ -> false
+  | Ok yes -> yes

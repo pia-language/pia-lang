@@ -209,7 +209,7 @@ void piaOrdersGoesOn(uint32_t where) { running->thread->leads(int(where)); }
 
 // A call that `Calls` asks for starts, is given a number, returns, or returns
 // a number.
-enum Told : uint64_t { Enters, Given, Returns, Gives };
+enum Told : uint64_t { Enters, Given, Returns, Gives, Buffer };
 void piaOrdersTells(uint64_t what, uint64_t value) {
   ++running->changes;
   ask([&](Thread &t) { t.note(what, value); });
@@ -929,10 +929,15 @@ void askForCalls(llvm::Module &m, const std::vector<std::string> &names) {
   llvm::FunctionCallee tells = m.getOrInsertFunction(
       "pia.orders.tells", llvm::Type::getVoidTy(m.getContext()), i64, i64);
   for (llvm::Function &f : m) {
-    // `f#2<u32>` is an instance of the second of the functions named `f`.
-    auto is = llvm::find(names, f.getName().take_until([](char c) {
-      return c == '<' || c == '#';
-    }));
+    // `f#2<u32>` is an instance of the second of the functions named `f`, and
+    // `__pia$M$f` is the code of `M.f` where it is not generic.
+    std::string called =
+        f.getName()
+            .take_until([](char c) { return c == '<' || c == '#'; })
+            .str();
+    if (llvm::StringRef own = called; own.consume_front("__pia$"))
+      called = llvm::join(llvm::split(own, '$'), ".");
+    auto is = llvm::find(names, called);
     if (f.isDeclaration() || is == names.end())
       continue;
     llvm::IRBuilder<> b(&*f.getEntryBlock().getFirstInsertionPt());
@@ -941,7 +946,9 @@ void askForCalls(llvm::Module &m, const std::vector<std::string> &names) {
     };
     tell(Enters, b.getInt64(uint64_t(is - names.begin())));
     for (llvm::Argument &a : f.args())
-      if (a.getType() == i64)
+      if (a.getType()->isPointerTy())
+        tell(Buffer, b.CreatePtrToInt(&a, i64));
+      else if (a.getType() == i64)
         tell(Given, &a);
     for (llvm::BasicBlock &block : f) {
       auto *r = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator());
@@ -949,8 +956,8 @@ void askForCalls(llvm::Module &m, const std::vector<std::string> &names) {
         continue;
       b.SetInsertPoint(r);
       llvm::Value *v = r->getReturnValue();
-      if (v && v->getType() == i64)
-        tell(Gives, v);
+      if (v && (v->getType() == i64 || v->getType()->isIntegerTy(1)))
+        tell(Gives, b.CreateZExt(v, i64));
       if (auto *s =
               v ? llvm::dyn_cast<llvm::StructType>(v->getType()) : nullptr)
         for (unsigned k = 0; k < s->getNumElements(); ++k)
@@ -1172,7 +1179,24 @@ void readCalls(const std::vector<Event> &thread,
   std::string name;
   std::vector<std::string> given, gives, steps;
   std::optional<uint64_t> cell;
-  bool inside = false;
+  // Where each buffer that it is given starts, and how many words it has.
+  std::vector<std::pair<uint64_t, uint64_t>> buffers;
+  bool inside = false, sized = true;
+  // Where `place` is among the words, if it is one, with those of one buffer
+  // after those of the one before it.
+  auto word = [&](uint64_t place) -> std::optional<uint64_t> {
+    if (buffers.empty())
+      return place >= *cell && place - *cell < kWords
+                 ? std::optional((place - *cell) / 8)
+                 : std::nullopt;
+    uint64_t before = 0;
+    for (auto [at, words] : buffers) {
+      if (place >= at && (place - at) / 8 < words)
+        return before + (place - at) / 8;
+      before += words;
+    }
+    return std::nullopt;
+  };
   for (size_t i = 0; i < thread.size(); ++i) {
     const Event &e = thread[i];
     if (e.kind == Kind::Note) {
@@ -1181,10 +1205,18 @@ void readCalls(const std::vector<Event> &thread,
         name = names[e.value];
         given.clear(), gives.clear(), steps.clear();
         cell.reset();
-        inside = true;
+        buffers.clear();
+        inside = sized = true;
+        break;
+      case Buffer:
+        buffers.emplace_back(e.value, 0);
+        sized = false;
         break;
       case Given:
-        if (cell)
+        // The number after a buffer is its length.
+        if (!sized)
+          buffers.back().second = e.value, sized = true;
+        if (cell || !buffers.empty())
           given.push_back(std::to_string(e.value));
         else
           cell = e.value;
@@ -1206,20 +1238,22 @@ void readCalls(const std::vector<Event> &thread,
       steps.emplace_back(".other");
       continue;
     }
-    uint64_t at = e.place - cell.value_or(0);
     bool writes = e.kind == Kind::Write;
-    if (e.place < cell.value_or(0)) {
-      steps.emplace_back(".other");
-    } else if (at >= kWords) {
-      steps.push_back(cat(".use ", writes ? "true" : "false"));
+    std::optional<uint64_t> at;
+    if (cell || !buffers.empty())
+      at = word(e.place);
+    if (!at) {
+      bool data = cell && buffers.empty() && e.place >= *cell;
+      steps.push_back(data ? cat(".use ", writes ? "true" : "false")
+                           : std::string(".other"));
     } else if (e.updates && !writes) {
       // Its other half comes next.
       ++i;
-      steps.push_back(cat(".swap ", order(e.order), " ", at / 8, " ", e.value,
-                          " ", thread[i].value));
+      steps.push_back(cat(".swap ", order(e.order), " ", *at, " ", e.value, " ",
+                          thread[i].value));
     } else {
       steps.push_back(cat(writes ? ".store " : ".load ", order(e.order), " ",
-                          at / 8, " ", e.value));
+                          *at, " ", e.value));
     }
   }
 }

@@ -9,11 +9,11 @@
    had seen all but 256 of those taken when it wrote that, so the taker does
    too, and never finds more than 256 between the two. Nothing here is trusted: each function proves
    its indices and that it ends, whatever other threads write. That each task
-   is taken once is a claim about every thread's steps together: small cases of
-   it are proved under RC11 and each target's own model in
-   tests/memory/deque.pia, this code with two or three threads is run in every
-   order they allow in tests/orders (#81), and task_deque_run_test tries it on
-   real threads. *)
+   is taken once is a claim about every thread's steps together:
+   tests/lean/Deque.lean proves it of any number of threads, from the steps
+   that this code takes when tests/orders runs it in every order (#81). Small
+   cases are proved under RC11 and each target's own model in
+   tests/memory/deque.pia, and task_deque_run_test tries it on real threads. *)
 module Pia.Task.Deque : Deques
 
 interface Deques = sig

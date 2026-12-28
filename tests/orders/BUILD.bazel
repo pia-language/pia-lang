@@ -277,3 +277,49 @@ pia_anyorder_test(
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Sys:thread"],
 )
+
+# What tests/lean/DequeCalls.lean and StealCalls.lean read.
+[
+    pia_calls(
+        name = name + "_calls",
+        src = name + ".pia",
+        functions = [
+            "Pia.Task.Deque.push",
+            "Pia.Task.Deque.steal",
+            "Pia.Task.Deque.take",
+        ],
+        target_compatible_with = PIA_TARGETS,
+        visibility = ["//tests/lean:__pkg__"],
+        deps = [
+            "//lib/Pia/Sys:thread",
+            "//lib/Pia/Task:deque",
+        ],
+    )
+    for name in [
+        "deque",
+        "deque_steal",
+    ]
+]
+
+# What the library gives tasks to wait for each other with, in every order that
+# the tasks can take turns.
+pia_anyorder_test(
+    name = "tasks_chan_test",
+    src = "tasks_chan.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:chan",
+        "//lib/Pia:task",
+    ],
+)
+
+pia_anyorder_test(
+    name = "tasks_signals_test",
+    src = "tasks_signals.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Sync:promise",
+        "//lib/Pia/Sync:signal",
+    ],
+)

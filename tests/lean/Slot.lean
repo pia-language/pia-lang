@@ -206,8 +206,39 @@ theorem no_race {a b} (ha : (G.act a).isUse = true) (hb : (G.act b).isUse = true
     · exact in_call _ _ _
   · exact .inr (S.no_race uj uk e)
 
+/-- Two threads take what a slot holds and put it back, one after the other. -/
+def twoTakes : List (SlotOp × List Act) := [
+  (.take, [.swap .acquire 0 0 1, .use false]),
+  (.put, [.use true, .store .release 0 0]),
+  (.take, [.swap .acquire 0 0 1, .use false]),
+  (.put, [.use true, .store .release 0 0])]
+
+/-- `SlotRun` allows a real run: Desk.lean says why that matters. -/
+theorem possible : ∃ (G : Graph) (R : SlotRun G), ∃ j k, R.ended j ∧ R.ended k ∧ j ≠ k := by
+  have k : Coherent (twoTakes.map Prod.snd).flatten := by decide
+  have h : Laid (twoTakes.map Prod.snd) := by decide
+  refine ⟨Graph.ofList _ k, {
+    Call := Fin (twoTakes.map Prod.snd).length
+    op := fun c => (twoTakes.map Prod.fst)[c]
+    trace := fun c => (twoTakes.map Prod.snd)[c]
+    fits := by decide
+    ev := h.ev k, ev_act := h.ev_act k, ev_one := h.ev_one k, po := h.po k
+    words := h.words k, uses := h.uses k
+    Num := Fin 2
+    take := fun n => if n = 0 then (0 : Fin 4) else (2 : Fin 4)
+    take_op := by decide
+    take_one := by decide
+    take_all := by decide
+    ended := fun _ => True
+    put := fun n => if n = 0 then (1 : Fin 4) else (3 : Fin 4)
+    put_op := by decide
+    put_all := by decide
+    put_after := fun n _ i j => h.calls k _ _ i j (by revert n; decide) },
+    (0 : Fin 2), (1 : Fin 2), trivial, trivial, (by decide : (0 : Fin 2) ≠ 1)⟩
+
 end SlotRun
 end Rc11
 open Rc11
 
 #print axioms Rc11.SlotRun.no_race
+#print axioms Rc11.SlotRun.possible

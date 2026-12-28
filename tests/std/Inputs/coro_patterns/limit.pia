@@ -1,0 +1,53 @@
+(* A time limit: a task reads what another sends, and gives up when nothing has
+   come for a while. The other one keeps a pace: it rests between two sends. *)
+module Patterns.Limit : Limits
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, run, spawn, join }
+import Pia.Task.Crew.Io.Ios { stream, pair, read, write_all, limit_to, sleep, close }
+
+interface Limits @abi(c) = sig
+  (** How many of `n` bytes, sent `pace` nanoseconds apart, come before `most` nanoseconds go by with none. *)
+  let heard : (n : u8) -> (pace : u64) -> (most : u64) -> u64
+end
+
+let speak (k : borrowed inout mutable hand) (s : moved stream) (n : u8) (pace : u64) : unit
+= let one : [u8; 1] = [1] in
+  for i in 0 .. n do
+    (match sleep k pace with | Ok -> () | Err _ -> ());
+    match write_all k s one with | Ok -> () | Err _ -> ()
+  done;
+  close k s
+
+let listen_to (k : borrowed inout mutable hand) (s : moved stream) (most : u64) : u64
+= let buf : mutable [u8; 64] = zeros in
+  let sum : mutable u64 = 0 in
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    (match limit_to k s most with | Ok -> () | Err _ -> left <- 0);
+    match read k s buf with
+    | Err _ -> left <- 0
+    | Ok n -> if n = 0 then left <- 0 else sum <- sum +| n
+  done;
+  close k s;
+  sum
+
+let both (k : borrowed inout mutable hand) (n : u8) (pace : u64) (most : u64) : u64
+= match pair k with
+  | Err _ -> 0
+  | Ok two ->
+    let { a; b } = two in
+    match spawn k (let [n, pace, moved b] (k : borrowed inout mutable hand) : unit => speak k b n pace) with
+    | Err body -> (body k; listen_to k a most)
+    | Ok other ->
+      let sum = listen_to k a most in
+      join k other;
+      sum
+
+let heard (n : u8) (pace : u64) (most : u64) : u64
+= match run 2 (let [n, pace, most] (k : borrowed inout mutable hand) : u64 => both k n pace most) with
+  | Err _ -> 0
+  | Ok sum -> sum

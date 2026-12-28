@@ -12,9 +12,12 @@ buffer's length is a value here too, which a slice makes by a difference.
 `marked_sound` says that there is a way to read the constants under which every
 marked value's term is right, and `met_sound` that the claim of a goal that is
 met holds when its question has no answer. `image_sound` is the rule of
-`Asked.pia` for what a call asks for, `kept_sound` and `lowered_ends` those for
-what a loop keeps. `room_needed` is #2078, a product
-that its term has no room for, and `own_needed` two values of one name.
+`Asked.pia` for what a call asks for, `said_sound` and `old_sound` those for what
+a function's own `ensures` or `assert` does, `kept_sound` and `lowered_ends` those for
+what a loop keeps, and the second for what a recursive call does too.
+`every_right` and `some_right` are that of a quantifier over one variable.
+`room_needed` is #2078, a product that its term has no room for, `left_needed`
+#2086, a shift past its width, and `own_needed` two values of one name.
 -/
 namespace Pia.Raised
 
@@ -71,6 +74,87 @@ theorem remainder_right {w a s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x
   have h : (m.tmod n).natAbs < 2 ^ a := by
     rw [Int.natAbs_tmod]; exact Nat.lt_of_le_of_lt (Nat.mod_le _ _) hx.2
   exact wider ⟨by rw [BitVec.toInt_srem, hx.1, hy], h⟩ hs
+
+/-- A number's bits, sign and all, are those of its term, cut to s. -/
+theorem bits_right {w a s : Nat} {x : BitVec w} {m : Int} (hx : Right x m a) (ha : a < s) (hs : s ≤ w) :
+    x = (BitVec.ofInt s m).signExtend w := by
+  apply BitVec.eq_of_toInt_eq
+  rw [BitVec.toInt_signExtend_of_le hs, BitVec.toInt_ofInt, kept hx.2 ha, hx.1]
+
+theorem cut_right {w s : Nat} (z : BitVec s) (hs : s ≤ w) : Right (z.signExtend w) z.toInt s := by
+  refine ⟨BitVec.toInt_signExtend_of_le hs, ?_⟩
+  have h1 := BitVec.two_mul_toInt_lt (x := z)
+  have h2 := BitVec.le_two_mul_toInt (x := z)
+  have h3 : 0 < 2 ^ s := Nat.two_pow_pos s
+  have h4 : ((2 ^ s : Nat) : Int) = 2 ^ s := Int.natCast_pow 2 s
+  omega
+
+/-- The code takes the bits that both numbers have, and either, and one only, of
+their two's complements, and any count of bits that has room for them says the
+same. -/
+theorem and_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (ha : a < s) (hb : b < s) (hs : s < w) :
+    Right (x &&& y) (BitVec.ofInt s m &&& BitVec.ofInt s n).toInt s := by
+  rw [bits_right hx ha (by omega), bits_right hy hb (by omega), ← BitVec.signExtend_and]
+  exact cut_right _ (by omega)
+
+theorem or_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (ha : a < s) (hb : b < s) (hs : s < w) :
+    Right (x ||| y) (BitVec.ofInt s m ||| BitVec.ofInt s n).toInt s := by
+  rw [bits_right hx ha (by omega), bits_right hy hb (by omega), ← BitVec.signExtend_or]
+  exact cut_right _ (by omega)
+
+theorem xor_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (ha : a < s) (hb : b < s) (hs : s < w) :
+    Right (x ^^^ y) (BitVec.ofInt s m ^^^ BitVec.ofInt s n).toInt s := by
+  rw [bits_right hx ha (by omega), bits_right hy hb (by omega), ← BitVec.signExtend_xor]
+  exact cut_right _ (by omega)
+
+/-- What a term says that stands for a number that is not below 0. -/
+theorem count_right {w k : Nat} {y : BitVec w} (hy : y.toInt = k) : y.toNat = k := by
+  have h := BitVec.toInt_eq_toNat_cond y
+  have := y.isLt
+  split at h <;> omega
+
+/-- A shift by less than 0 has no meaning in the code. -/
+theorem right_right {w a k s : Nat} {x y : BitVec w} {m : Int} (hx : Right x m a) (hy : y.toInt = k)
+    (hs : a ≤ s) : Right (x.sshiftRight' y) (m / 2 ^ k) s := by
+  have h : (m / 2 ^ k).natAbs < 2 ^ a := by
+    have h1 := hx.2
+    have h2 : (0 : Int) < 2 ^ k := Int.pow_pos (by decide)
+    have h3 : m / 2 ^ k * 2 ^ k ≤ m := Int.ediv_mul_le _ (by omega)
+    have h4 : m < (m / 2 ^ k + 1) * 2 ^ k := Int.lt_ediv_add_one_mul_self _ h2
+    generalize m / 2 ^ k = q at *
+    by_cases hq : 0 ≤ q
+    · have : q * 1 ≤ q * 2 ^ k := Int.mul_le_mul_of_nonneg_left (by omega) hq
+      omega
+    · have : (q + 1) * 2 ^ k ≤ (q + 1) * 1 := Int.mul_le_mul_of_nonpos_left (by omega) (by omega)
+      omega
+  refine wider ⟨?_, h⟩ hs
+  rw [BitVec.sshiftRight', count_right hy, BitVec.toInt_sshiftRight, hx.1, Int.shiftRight_eq_div_pow]
+  simp
+
+/-- A shift to the left has to be by a number that is known, as its term has
+room for so many bits only. -/
+theorem left_right {w a k s : Nat} {x y : BitVec w} {m : Int} (hx : Right x m a) (hy : y.toInt = k)
+    (hs : a + k ≤ s) (hw : s < w) : Right (x <<< y) (m * 2 ^ k) s := by
+  have h : (m * 2 ^ k).natAbs < 2 ^ s := by
+    rw [Int.natAbs_mul, Int.natAbs_pow]
+    have h1 : m.natAbs * 2 ^ k < 2 ^ a * 2 ^ k := Nat.mul_lt_mul_of_pos_right hx.2 (Nat.two_pow_pos k)
+    rw [← Nat.pow_add] at h1
+    exact Nat.lt_of_lt_of_le h1 (Nat.pow_le_pow_right (by decide) hs)
+  refine ⟨?_, h⟩
+  have e : x <<< y = BitVec.ofInt w (m * 2 ^ k) := by
+    rw [BitVec.shiftLeft_eq', count_right hy, BitVec.shiftLeft_eq_mul_twoPow, BitVec.ofInt_mul, ← hx.1, BitVec.ofInt_toInt]
+    congr 1
+    apply BitVec.eq_of_toNat_eq
+    simp [BitVec.toNat_twoPow, BitVec.toNat_ofInt]
+    have h2 : (2 : Int) ^ k % 2 ^ w = ((2 ^ k % 2 ^ w : Nat) : Int) := by simp
+    rw [h2, Int.toNat_natCast]
+  rw [e, BitVec.toInt_ofInt, kept h hw]
+
+/-- #2086: past the width a term says 0, and the code's number is not. -/
+theorem left_needed : ∃ x y : BitVec 68, x.toInt = 1 ∧ y.toInt = 68 ∧ (x <<< y).toInt = 0 := ⟨1, 68, by decide, by decide, by decide⟩
 
 theorem same_right {w a b : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b) :
     x = y ↔ m = n := by
@@ -228,6 +312,100 @@ theorem place_needed : ∃ (actual : Nat → Term) (env r : Nat → Val),
     simp only [Term.read]
     congr 1
     omega, by simp [Term.read]⟩
+
+/-- `says` in Asked.pia: in a function's own code each value that is marked
+stands for itself, and the others are read from what gives them. So a goal that
+says it of the operand of an `ensures` or an `assert` asks for its claim. -/
+theorem said_sound {code : Nat → Step} {marked : Nat → Prop} {term : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (right : ∀ v, marked v → (term v).read r = env v) {v : Nat} {w : Term}
+    (h : Says code marked term v w) : w.read r = env v :=
+  image_sound ran right h
+
+/-- `on_entry` in Asked.pia: what `old` is of is read in the state that the
+function was called in, where only a parameter is what it is here. `was` is what
+the same code gives there. -/
+theorem old_sound {code : Nat → Step} {param marked : Nat → Prop} {term : Nat → Term} {env was : Nat → Val} {r : Nat → Val}
+    (ran : Ran code was) (right : ∀ v, marked v → (term v).read r = env v) (same : ∀ p, param p → was p = env p) {v : Nat} {w : Term}
+    (h : Says code (fun p => param p ∧ marked p) term v w) : w.read r = was v :=
+  image_sound ran (fun p hp => (right p hp.2).trans (same p hp.1).symm) h
+
+/-- A value that is marked here may be another there. -/
+theorem entry_needed : ∃ (term : Nat → Term) (env was r : Nat → Val),
+    (∀ v, (term v).read r = env v) ∧ (term 0).read r ≠ was 0 :=
+  ⟨fun v => .const v, fun _ => .num 1, fun _ => .num 0, fun _ => .num 1, fun _ => by simp [Term.read], by simp [Term.read]⟩
+
+/-- `summed` in Asked.pia: a sum that stops at the most, u, its type has. -/
+theorem summed_right {w a b s : Nat} {x y z : BitVec w} {m n u : Int} (hx : Right x m a) (hy : Right y n b) (hz : z.toInt = u)
+    (h0 : 0 ≤ m) (h1 : 0 ≤ n) (hu : 0 ≤ u) (ha : a < s) (hb : b < s) (hs : s < w) :
+    Right (if z.slt (x + y) then z else x + y) (min (m + n) u) s := by
+  have h := sum_right hx hy ha hb hs
+  have hl : z.slt (x + y) = decide (u < m + n) := by
+    rw [BitVec.slt_eq_decide, hz, h.1]
+  have h2 := h.2
+  rw [hl]
+  by_cases hc : u < m + n
+  · simp only [hc, decide_true, ite_true]
+    refine ⟨by rw [hz]; omega, by omega⟩
+  · simp only [hc, decide_false]
+    refine ⟨by simp only [Bool.false_eq_true, ite_false]; rw [h.1]; omega, by omega⟩
+
+/-- `floored` in Asked.pia: piac may write 0 for where a sum is below 0, which one
+of numbers that are not never is. -/
+theorem floored_right {w a b s : Nat} {x y z t : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (h0 : 0 ≤ m) (h1 : 0 ≤ n) (ha : a < s) (hb : b < s) (hs : s < w) (hz : z.toInt = 0) :
+    (if (x + y).slt z then z else t) = t := by
+  have h := sum_right hx hy ha hb hs
+  have hl : (x + y).slt z = false := by
+    rw [BitVec.slt_eq_decide, hz, h.1]; exact decide_eq_false (by omega)
+  simp [hl]
+
+/-! ### What a quantifier says -/
+
+/-- `ranged` in Asked.pia: the numbers of the variable's type each have a term,
+and a term within the range stands for one of them. `Right` for a bound variable
+is what `image` starts from in the quantifier's body. -/
+theorem within {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    (fits : ∀ n, lo ≤ n → n ≤ hi → n.natAbs < 2 ^ b) (z : BitVec w) :
+    (x.sle z = true ∧ z.sle y = true) ↔ (lo ≤ z.toInt ∧ z.toInt ≤ hi ∧ Right z z.toInt b) := by
+  rw [BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le, hx, hy]
+  exact ⟨fun h => ⟨h.1, h.2, rfl, fits _ h.1 h.2⟩, fun h => ⟨h.1, h.2.1⟩⟩
+
+theorem has_term {w b : Nat} {n : Int} (h : n.natAbs < 2 ^ b) (hb : b < w) : Right (BitVec.ofInt w n) n b :=
+  ⟨by rw [BitVec.toInt_ofInt, kept h hb], h⟩
+
+/-- `quantified` in Asked.pia, of a `forall`. -/
+theorem every_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    (fits : ∀ n, lo ≤ n → n ≤ hi → n.natAbs < 2 ^ b) (hb : b < w) {p : BitVec w → Prop} {q : Int → Prop}
+    (body : ∀ z n, Right z n b → (p z ↔ q n)) :
+    (∀ z, (x.sle z = true ∧ z.sle y = true) → p z) ↔ ∀ n, lo ≤ n → n ≤ hi → q n := by
+  constructor
+  · intro h n h1 h2
+    have r := has_term (w := w) (fits n h1 h2) hb
+    refine (body _ _ r).1 (h _ ((within hx hy fits _).2 ?_))
+    rw [r.1]
+    exact ⟨h1, h2, r⟩
+  · intro h z hz
+    have r := (within hx hy fits z).1 hz
+    exact (body _ _ r.2.2).2 (h _ r.1 r.2.1)
+
+/-- The same of an `exists`. -/
+theorem some_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    (fits : ∀ n, lo ≤ n → n ≤ hi → n.natAbs < 2 ^ b) (hb : b < w) {p : BitVec w → Prop} {q : Int → Prop}
+    (body : ∀ z n, Right z n b → (p z ↔ q n)) :
+    (∃ z, (x.sle z = true ∧ z.sle y = true) ∧ p z) ↔ ∃ n, lo ≤ n ∧ n ≤ hi ∧ q n := by
+  constructor
+  · intro ⟨z, hz, h⟩
+    have r := (within hx hy fits z).1 hz
+    exact ⟨_, r.1, r.2.1, (body _ _ r.2.2).1 h⟩
+  · intro ⟨n, h1, h2, h⟩
+    have r := has_term (w := w) (fits n h1 h2) hb
+    refine ⟨_, (within hx hy fits _).2 ?_, (body _ _ r).2 h⟩
+    rw [r.1]
+    exact ⟨h1, h2, r⟩
+
+/-- The range has to be the type's own: one that leaves a number out says less. -/
+theorem range_needed : ∃ q : Int → Prop, (∀ n, 0 ≤ n → n ≤ 1 → q n) ∧ ¬∀ n, 0 ≤ n → n ≤ 2 → q n :=
+  ⟨fun n => n ≤ 1, fun _ _ h => h, fun h => by have := h 2 (by decide) (by decide); omega⟩
 
 /-! ### What a loop keeps -/
 
