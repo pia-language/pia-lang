@@ -23,3 +23,23 @@ let twice (ys : inout mutable [u8; 4]) (i : int{0..3}) : u8
 = assert ys.[i] > 3;
   ys.[0] <- 7;
   if ys.[i] > 3 then ys.[i] else 4
+
+let meta Less (t : type) : concept = sig
+  let less : (a : t) -> (b : t) -> bool
+end
+
+(* Calls what has no body, so it is not known to write nothing, but `xs` is one
+   that it does not write. *)
+let spec all_less (t : type where Less t) (xs : [t]) (v : t) : bool
+= forall (i in 0 .. len xs). less xs.[i] v
+
+(* So `xs` holds the same in the loop as when `all_less` was called. *)
+let count (t : type where Less t) (xs : [t]) (v : t) : usize
+  requires all_less xs v
+= let n : mutable usize = 0 in
+  while n < len xs
+    invariant n <= len xs
+    invariant forall (k in 0 .. n). less xs.[k] v
+    decreases len xs - n
+  do n <- n + 1 done;
+  n

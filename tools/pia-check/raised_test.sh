@@ -148,14 +148,15 @@ code 16 24 0 51
 
 # The same of a buffer that a function never writes, whose array is one before a
 # write to another and after it. It is not when an operand of what writes, or of
-# what gives a buffer, is that one.
+# what gives a buffer, is that one. A call has it for an operand where the
+# function called does not write it.
 core=$tmp/quiet.core
 "$piac" --verify --no-lint --core-file="$core" "$quiet" >/dev/null ||
   fail "piac, on quiet"
 expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 14"
-renamed "pia.store 11" "pia.load 7"
-code 14 18 4 56
+[ "$(asks "$core")" = 20 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 20"
+renamed "pia.store 17" "pia.load 11"
+code 20 30 5 94
 
 # The same of a quantifier over one variable, in what a call requires and in what
 # a loop keeps, whose body stands in another's and whose range is its type's. No

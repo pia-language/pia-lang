@@ -13,7 +13,10 @@
    A parameter's buffer that no operation of its function may write has one
    state throughout, whatever is written elsewhere (`hushed`): each operation
    that has it for an operand reads only, and gives no buffer, which might be a
-   part of it, but for `old`, which only contracts have. That no other parameter shares it is what a call's goals ask, for
+   part of it, but for `old`, which only contracts have. A call may have it too,
+   where it is a parameter of the function called that has one state throughout:
+   a specification that reads a buffer and calls what has no body, such as a
+   concept's requirement, is not known to be pure. That no other parameter shares it is what a call's goals ask, for
    those that may be written.
 
    A function is known to be pure when each of its operations reads only, a loop
@@ -51,9 +54,15 @@ interface States = sig
   let spec no_buffer : (c : core) -> (k : code) -> (lo : usize) -> (hi : usize) -> bool
   (** Value v, counted in its function, is no operand of operation o. *)
   let spec unused : (k : code) -> (o : usize) -> (v : u32) -> bool
+  (** Operand u, counted in the file, is not value v or is one that function g,
+      whose call's operands start at lo, has one state throughout for. *)
+  let spec spared : (c : core) -> (k : code) -> (still : [u32]) -> (g : usize) -> (lo : usize) -> (u : usize) -> (v : u32) -> bool
+  (** Operation o calls a function of the file, with a body, that has one state
+      throughout for value v. *)
+  let spec spares : (c : core) -> (k : code) -> (calls : [u32]) -> (still : [u32]) -> (o : usize) -> (v : u32) -> bool
   (** Operation o does not have value v, counted in its function, or it reads
-      only and gives nothing that may be a part of v. *)
-  let spec lets : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (f : usize) -> (o : usize) -> (v : u32) -> bool
+      only or spares v, and gives nothing that may be a part of v. *)
+  let spec lets : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> (f : usize) -> (o : usize) -> (v : u32) -> bool
   (** The rule for what `still` of Pia.Check.Values says of the value at `at`,
       of function f. *)
   let spec quiet : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> (f : usize) -> (at : usize) -> bool
@@ -110,17 +119,28 @@ let spec no_buffer (c : core) (k : code) (lo : usize) (hi : usize) : bool @opaqu
 let spec unused (k : code) (o : usize) (v : u32) : bool @opaque
 = forall (u in start k.uend o .. get k.uend o). get k.uses u <> v
 
-let spec lets (c : core) (k : code) (calls : [u32]) (pure : [u32]) (f : usize) (o : usize) (v : u32) : bool @opaque
+let spec spared (c : core) (k : code) (still : [u32]) (g : usize) (lo : usize) (u : usize) (v : u32) : bool @opaque
+= get k.uses u <> v ||
+  u >= lo && u - lo < get k.takes g && start k.vend g + (u - lo) < get k.vend g &&
+  get still (start k.vend g + (u - lo)) = opening c k g
+
+let spec spares (c : core) (k : code) (calls : [u32]) (still : [u32]) (o : usize) (v : u32) : bool @opaque
+= let g : usize = if get calls o = 0 then 0 else get calls o - 1 in
+  means c.class c.oname o = 8 && get calls o <> 0 && g < len c.fname && get c.fname g = get c.callee o &&
+  get c.how g < 7 && start c.fend g < get c.fend g &&
+  (forall (u in start k.uend o .. get k.uend o). spared c k still g (start k.uend o) u v)
+
+let spec lets (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (o : usize) (v : u32) : bool @opaque
 = let vb : usize = start k.vend f in
   let from = if o = start c.fend f then get k.takes f else start k.made o in
   unused k o v || means c.class c.oname o = 115 ||
-  no_buffer c k (vb + from) (vb + get k.made o) && reads c calls pure o
+  no_buffer c k (vb + from) (vb + get k.made o) && (reads c calls pure o || spares c k calls still o v)
 
 let spec quiet (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (at : usize) : bool @opaque
 = let vb : usize = start k.vend f in
   get still at = 0 ||
   at >= vb && at - vb < get k.takes f && get still at = opening c k f &&
-  (forall (o in start c.fend f .. get c.fend f). lets c k calls pure f o (at - vb))
+  (forall (o in start c.fend f .. get c.fend f). lets c k calls pure still f o (at - vb))
 
 let spec quiet_in (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) : bool @opaque
 = forall (at in 0 .. len still). at >= start k.vend f && at < get k.vend f ==> quiet c k calls pure still f at
@@ -271,29 +291,57 @@ with unused
   do ok <- ok && row k.uses u <> v done;
   ok
 
-let does_let (c : core) (k : code) (calls : [u32]) (pure : [u32]) (f : usize) (o : usize) (v : u32) : bool
-  ensures result ==> lets c k calls pure f o v
+let is_spared (c : core) (k : code) (still : [u32]) (g : usize) (lo : usize) (u : usize) (v : u32) : bool
+  requires lo <= u
+  ensures result ==> spared c k still g lo u v
+with spared
+= if row k.uses u <> v then true
+  else (
+    let i = u - lo in
+    let vb : usize = from_row k.vend g in
+    let hi : usize = row k.vend g in
+    i < row k.takes g && vb < hi && i < hi - vb && row still (vb + i) = the_opening c k g)
+
+let does_spare (c : core) (k : code) (calls : [u32]) (still : [u32]) (o : usize) (v : u32) : bool
+  ensures result ==> spares c k calls still o v
+with spares
+= let at = row calls o in
+  if at = 0 || meaning c.class c.oname o <> 8 then false
+  else (
+    let g : usize = at - 1 in
+    if g >= len c.fname || row c.fname g <> row c.callee o || row c.how g >= 7 || from_row c.fend g >= row c.fend g then false
+    else (
+      let lo : usize = from_row k.uend o in
+      let hi : usize = row k.uend o in
+      let ok : mutable bool = true in
+      for u in lo .. (if hi < lo then lo else hi)
+        invariant ok ==> (forall (y in lo .. u). spared c k still g lo y v)
+      do ok <- ok && is_spared c k still g lo u v done;
+      ok))
+
+let does_let (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (o : usize) (v : u32) : bool
+  ensures result ==> lets c k calls pure still f o v
 with lets
 = if is_unused k o v || meaning c.class c.oname o = 115 then true
-  else if does_read c calls pure o = false then false
+  else if does_read c calls pure o = false && does_spare c k calls still o v = false then false
   else (
     let vb : usize = from_row k.vend f in
     let from = if o = from_row c.fend f then row k.takes f else from_row k.made o in
     has_no_buffer c k (vb + from) (vb + row k.made o))
 
 (* Every operation of function f lets its value v be. *)
-let all_let (c : core) (k : code) (calls : [u32]) (pure : [u32]) (f : usize) (v : u32) : bool
-  ensures result ==> (forall (o in start c.fend f .. get c.fend f). lets c k calls pure f o v)
+let all_let (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (v : u32) : bool
+  ensures result ==> (forall (o in start c.fend f .. get c.fend f). lets c k calls pure still f o v)
 = let lo : usize = from_row c.fend f in
   let hi : usize = row c.fend f in
   let ok : mutable bool = true in
   let o : mutable usize = lo in
   while ok && o < hi
     invariant lo <= o && (o <= hi || o = lo)
-    invariant ok ==> (forall (p in lo .. o). lets c k calls pure f p v)
+    invariant ok ==> (forall (p in lo .. o). lets c k calls pure still f p v)
     decreases (if ok && o < hi then hi - o + 1 else 0)
   do
-    ok <- does_let c k calls pure f o v;
+    ok <- does_let c k calls pure still f o v;
     o <- o + 1
   done;
   ok
@@ -310,7 +358,7 @@ with quiet
 = let vb : usize = from_row k.vend f in
   if row still at = 0 then true
   else if at < vb || at - vb >= row k.takes f || row still at <> the_opening c k f then false
-  else all_let c k calls pure f (at - vb)
+  else all_let c k calls pure still f (at - vb)
 
 let all_quiet (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) : bool
   ensures result ==> quiet_in c k calls pure still f
@@ -339,8 +387,26 @@ let note_still (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : ino
     else (
       for v in 0 .. row k.takes f do
         let t = meaning c.class k.types (vb + v) in
-        if t <> 107 && t <> 109 then ()
-        else if all_let c k calls pure f v then put still (vb + v) whose
-        else ()
+        if t = 107 || t = 109 then put still (vb + v) whose else ()
       done)
-  done
+  done;
+  \ A call spares a buffer as long as the function called does, so this goes
+  \ round until no more are found that may be written, or gives up on all.
+  let left : mutable u32 = 100 in
+  let more : mutable bool = true in
+  while more && left > 0
+    invariant len still = old (len still)
+    decreases left
+  do
+    more <- false;
+    left <- left - 1;
+    for f in 0 .. len c.fname do
+      let vb : usize = from_row k.vend f in
+      for v in 0 .. row k.takes f do
+        if row still (vb + v) = 0 then ()
+        else if all_let c k calls pure still f v then ()
+        else (put still (vb + v) 0; more <- true)
+      done
+    done
+  done;
+  if more then (for v in 0 .. len still do put still v 0 done) else ()
