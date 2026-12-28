@@ -91,19 +91,20 @@ code 14 46 9 71
 
 # The same of what a call asks for, which is read from the code of the function
 # called, and applies a specification function's name where that calls one. An
-# array it reads is what the buffer has there, before a write or after. Which of
-# two `requires` a goal is for is the order of the goals.
+# array it reads is what the buffer has there, before a write or after, as is
+# that of an element that the code loads. Which of two `requires` a goal is for
+# is the order of the goals.
 core=$tmp/called.core
 "$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
   fail "piac, on called"
 expect 0 "$core" "3 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 27 ] || fail "$(asks "$core") goals of calls ask what the code says, not 27"
-renamed "func.call 10" "pia_contract.requires 10" "pia.len 18" "pia.constant 2" \
-  "pia.add 22" "pia.sub 20" "pia.mul 25" "pia.div 23" "pia.rem 26" "pia.cmp 12" \
-  "predicate=1 25" "arith.andi 25" "arith.ori 21" "arith.cmpi 26" \
-  "arith.constant 26" "pia.slice 21" "smt.apply_func 21" \
-  "pia.load 22" "pia.store 25" "smt.array.select 24"
-code 27 33 8 129
+[ "$(asks "$core")" = 30 ] || fail "$(asks "$core") goals of calls ask what the code says, not 30"
+renamed "func.call 13" "pia_contract.requires 13" "pia.len 21" "pia.constant 2" \
+  "pia.add 23" "pia.sub 23" "pia.mul 28" "pia.div 26" "pia.rem 29" "pia.cmp 14" \
+  "predicate=1 28" "arith.andi 26" "arith.ori 24" "arith.cmpi 29" \
+  "arith.constant 29" "pia.slice 24" "smt.apply_func 24" \
+  "pia.load 22" "pia.store 28" "smt.array.select 25"
+code 30 45 9 147
 # In `again`, two calls ask the same of one buffer, which a call writes in
 # between, so each reads an array of its own: the goal of the second does not
 # count when it passes the first one's array.
@@ -114,7 +115,7 @@ swap=$(words "$args" "$(word 5)" | awk '{ x[NR] = $1 }
 [ -n "$swap" ] || fail "no two arrays for what one buffer has"
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((args + ${swap% *})) "${swap#* }"
-[ "$(asks "$tmp/bad.core")" = 26 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 26"
+[ "$(asks "$tmp/bad.core")" = 29 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 29"
 
 # The same of what a loop keeps, on entry and after an iteration, and of its
 # measure. A sum that is only returned has no term.

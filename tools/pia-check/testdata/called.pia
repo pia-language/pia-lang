@@ -1,7 +1,8 @@
 (* Goals of calls that ask what the function called requires of the arguments,
    for the rule of Pia.Check.Asked, also where a `requires` reads a buffer or
-   calls a specification function, before and after a write. One has a
-   quantifier, which no rule reads yet. *)
+   calls a specification function, before and after a write, and goals about an
+   element that the code loads. One has a quantifier, which no rule reads
+   yet. *)
 let part (xs : [u8]) (lo : usize) (n : usize) : u8
   requires n >= 1 && lo + n <= len xs
   requires lo < 100 || n * 2 - 1 < 9 || n / 3 <> 0
@@ -58,6 +59,11 @@ let calm (xs : [u8]) : usize
 let still (xs : [u8]) : usize
   requires forall (i in 0 .. len xs). xs.[i] < 9
 = calm xs
+
+let next_to (xs : [u8]) : u16
+  requires len xs > 2
+  ensures result > xs.[1]
+= xs.[1] + 1
 
 let fill (xs : inout mutable [u8]) : unit
   requires len xs > 0

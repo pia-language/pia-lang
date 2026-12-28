@@ -246,7 +246,6 @@ pia_library(
     deps = [
         ":core_file",
         ":terms",
-        ":values",
     ],
 )
 
@@ -256,7 +255,6 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
-        ":states",
         ":terms",
         ":values",
     ],

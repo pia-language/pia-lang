@@ -17,16 +17,11 @@ module Pia.Check.States : States
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, row, mark, meaning, from_row, put }
-import Pia.Check.Values.Values { base, notes, owned, is_owned }
 
 interface States = sig
-  (** `since` has for each operation 0 when nothing before it in its function
-      may have written a buffer, or else 1 more than the last operation that may
-      have, counted in the function. `calls` has 1 more than the function that a
-      call calls. `pure` is not 0 for a function that is known to write nothing.
-      `held` has for each name 1 more than the value whose contents it
-      stands for, or 0. *)
-  let states = type { since : [u32]; calls : [u32]; pure : [u32]; held : [u32] }
+  (** `calls` has for each operation 1 more than the function that a call
+      calls. `pure` is not 0 for a function that is known to write nothing. *)
+  let states = type { calls : [u32]; pure : [u32] }
   (** Operation o calls a function that writes nothing. *)
   let spec harmless : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (o : usize) -> bool
   (** Operation o writes no buffer. *)
@@ -39,19 +34,10 @@ interface States = sig
   (** Operation o, of a function whose first is lo, is no end of a branch or of
       a loop's body, or nothing since that started may have written. *)
   let spec same_on : (c : core) -> (since : [u32]) -> (lo : u32) -> (o : usize) -> bool
-  (** The rule for what `since` says of operation o, with lo the first of its
+  (** The rule for what `since` of Pia.Check.Values says of operation o, with lo the first of its
       function. *)
   let spec dated : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (since : [u32]) -> (lo : u32) -> (o : usize) -> bool
   let spec timed : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (since : [u32]) -> bool
-  (** Whose name is that of what a buffer has in the state that operation o of
-      function f is in. The names of values and loops, Pia.Check.Values has. *)
-  let spec of_state : (k : code) -> (since : [u32]) -> (f : usize) -> (b : base) -> (o : usize) -> u64
-  (** Term w is what value v has in that state. *)
-  let spec contents : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (held : [u32]) -> (v : u32) -> (state : u64) -> (w : u32) -> bool
-  let the_state : (k : code) -> (since : [u32]) -> (f : usize) -> (b : base) -> (o : usize) -> u64
-    ensures result = of_state k since f b o
-  let is_contents : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (held : [u32]) -> (v : u32) -> (state : u64) -> (w : u32) -> bool
-    ensures result = contents c l n b held v state w
   (** Works `calls`, `pure` and `since` out, with a word for each name to work
       in. What it finds is for `check_calm` and `check_timed` to judge. *)
   let note_states : (c : core) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (at : inout mutable [u32]) -> unit
@@ -89,25 +75,6 @@ let spec dated (c : core) (calls : [u32]) (pure : [u32]) (since : [u32]) (lo : u
 
 let spec timed (c : core) (calls : [u32]) (pure : [u32]) (since : [u32]) : bool @opaque
 = forall (f in 0 .. len c.fname) (o in 0 .. len c.oname). o < get c.fend f ==> dated c calls pure since (start c.fend f) o
-
-let spec of_state (k : code) (since : [u32]) (f : usize) (b : base) (o : usize) : u64
-= 2 * get k.vend f + 2 * b.op + 2 * get since o + 2
-
-let spec contents (c : core) (l : logic) (n : notes) (b : base) (held : [u32]) (v : u32) (state : u64) (w : u32) : bool @opaque
-= owned c l n b w state && get held (get l.top (b.term + w)) = int v + 1
-
-let the_state (k : code) (since : [u32]) (f : usize) (b : base) (o : usize) : u64
-= let ob : u64 = b.op in
-  let to : u64 = row k.vend f in
-  let on : u64 = row since o in
-  2 * to + 2 * ob + 2 * on + 2
-
-let is_contents (c : core) (l : logic) (n : notes) (b : base) (held : [u32]) (v : u32) (state : u64) (w : u32) : bool
-with contents
-= let tb : usize = b.term in
-  let x : u64 = v in
-  let y : u64 = row held (row l.top (tb + w)) in
-  is_owned c l n b w state && y = x + 1
 
 let is_harmless (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool
   ensures result = harmless c calls pure o
