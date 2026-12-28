@@ -743,6 +743,11 @@ std::vector<uint32_t> itemStarts(std::string_view text) {
                text[i + 1] == ')') {
       --comment;
       ++i;
+    } else if (comment == 0 && c == 'R' &&
+               (i == 0 || !identChar(text[i - 1]))) {
+      size_t size = syntax::rawStringSize(text.substr(i));
+      if (size && size != std::string_view::npos)
+        i += static_cast<uint32_t>(size) - 1;
     } else if (comment == 0 && c == '"') {
       string = true;
     }

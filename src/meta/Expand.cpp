@@ -1424,22 +1424,7 @@ class Expander {
       return true;
     }
     // The string as a literal's spelling, which IRGen decodes.
-    std::string spelling = "\"";
-    for (char c : v->s) {
-      if (c == '\n')
-        spelling += "\\n";
-      else if (c == '\t')
-        spelling += "\\t";
-      else if (c == '\r')
-        spelling += "\\r";
-      else if (c == '\0')
-        spelling += "\\0";
-      else if (c == '"' || c == '\\')
-        spelling += std::string("\\") + c;
-      else
-        spelling += c;
-    }
-    spelling += "\"";
+    std::string spelling = syntax::stringSpelling(v->s);
     lower->kids[0] = makeNode(NodeKind::StringLit, lower->loc, spelling);
     return true;
   }

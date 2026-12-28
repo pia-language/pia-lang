@@ -157,6 +157,14 @@ enum class NodeKind : uint8_t {
 // have stands for its own character, once badEscape has reported it.
 std::string stringValue(std::string_view spelling);
 
+// A string literal's spelling, quotes included, whose value is `bytes`.
+std::string stringSpelling(std::string_view bytes);
+
+// The spelling with escapes of a string literal's token, which a raw one,
+// `R"re(...)re"`, does not have. A line end in a raw one is `\n`, however the
+// file writes it. So the parser is the last to know that a literal was raw.
+std::string escapedSpelling(std::string_view token);
+
 // Where in a string literal's spelling its first unknown escape starts, or
 // npos. The escapes are \n, \t, \r, \0, \", \\ and \x with two hex digits.
 size_t badEscape(std::string_view spelling);

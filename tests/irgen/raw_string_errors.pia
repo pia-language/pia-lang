@@ -1,0 +1,10 @@
+(* Raw string literals that do not end, or are not ones (ADR 0145, section 6).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+// RUN: printf 'let f () : [u8] = R"a b(c)a b"\n' > %t/word.pia
+// RUN: not piac --verify %t/word.pia 2>&1 | FileCheck %s --check-prefix=WORD
+
+// CHECK: raw_string_errors.pia:[[@LINE+4]]:19: error: unterminated raw string literal: 'R"re(' ends at the first ')re"', with the same word, or none, in both
+// WORD: word.pia:1:19: error: 'R' is not a function
+*)
+
+let f () : [u8] = R"re(a)" ++ "b"

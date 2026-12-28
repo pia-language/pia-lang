@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-Status: Proposed. Dean asked for string literals and `print` in the next minor release ([#2238](https://github.com/pia-language/pia-lang/issues/2238)), and chose on the [design doc](https://claude.ai/artifact/U6P8zd9Q1ztb2YP7A6692H) that a `print` that fails returns the error, that every function is imported, `print` too, and that literals have a type of their own. The rest is for review. All of it is built. Builds on [ADR 0028](0028-error-propagation-and-cleanup.md) (errors), [ADR 0039](0039-module-and-interface-syntax.md) (imports) and [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (slices of slices).
+Status: Proposed. Dean asked for string literals and `print` in the next minor release ([#2238](https://github.com/pia-language/pia-lang/issues/2238)), and chose on the [design doc](https://claude.ai/artifact/U6P8zd9Q1ztb2YP7A6692H) that a `print` that fails returns the error, that every function is imported, `print` too, that literals have a type of their own, and that there are raw ones. The rest is for review. All of it is built. Builds on [ADR 0028](0028-error-propagation-and-cleanup.md) (errors), [ADR 0039](0039-module-and-interface-syntax.md) (imports) and [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (slices of slices).
 
 ## Context
 
@@ -87,6 +87,20 @@ let run (command : [u8]) : u8 =
 
 It means the comparisons it stands for: the length, and then each byte. So inside an arm the verifier knows the length and every byte of what was matched, and no invariant is written.
 
+### 6. Raw string literals
+
+Dean asked for raw literals on the design doc, as C++ has them, so that a regular expression or a page of text is not written in escapes. `R"(` starts one and `)"` ends it:
+
+```ocaml
+let number = R"(\d+\.\d+)"
+let call = R"re("\((\w+)\)")re"
+```
+
+- **Every character is itself**, with no escapes. Blanks and line ends stay as written, the first line end too. A line end is one `\n` whatever the file uses, so a checkout on Windows does not change the program.
+- **A word before `(`** and after `)` lets the text hold `)"`. It is C++'s: at most 16 characters, and no blank, quote, parenthesis or backslash.
+- **It is a string literal** in every other way: its type, `++`, patterns, and in metaprograms and attributes.
+- **`R` stays a name.** Only `R"`, a word and `(` with nothing between them start a raw literal. A constructor or metaprogram `R` applied to a string that has a `(` so near its start needs a space now, `R "(a)"`.
+
 ## How it is built
 
 1. String literals, one reader of escapes, and the migration rule `string-escapes`.
@@ -94,6 +108,7 @@ It means the comparisons it stands for: the length, and then each byte. So insid
 3. String patterns.
 4. `coal new` makes a package that says hello, and the book's first chapter.
 5. The type `literal` and its operations.
+6. Raw string literals.
 
 ## Consequences
 

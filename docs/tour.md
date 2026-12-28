@@ -543,6 +543,28 @@ let command (s : [u8]) : u8 =
 
 Two slices are not compared with `=`: use `equal` from [`Pia.Core.Algo.Search`](../lib/Pia/Core/Algo/Search.pia).
 
+#### Raw string literals
+
+Text full of quotes and backslashes, such as a regular expression, is easier to read as a raw string literal. As in C++, it starts with `R"(` and ends with `)"`, and every character between them is itself: a backslash is only a backslash, and line ends and blanks stay. When the text holds `)"`, put a word of your choice on both ends:
+
+<!-- example: raw.pia -->
+```ocaml
+let number = R"(\d+\.\d+)"
+
+let same () : bool
+  ensures result
+= number = "\\d+\\.\\d+"
+
+let call = R"re("\((\w+)\)")re"
+
+let page = R"html(<p>
+  Level: "fine"
+</p>
+)html"
+```
+
+The word has at most 16 characters, none of them a blank, a quote, a parenthesis or a backslash. A line end in the text is one `\n`, also in a file that ends its lines with `\r\n`. A raw literal is a string literal in every other way ([tests/verify/raw_strings.pia](../tests/verify/raw_strings.pia)).
+
 #### Literals as a type
 
 The type of a string literal is `literal`: text that the compiler knows in full. It is a `[u8]` wherever one is expected, but a `[u8]` is never a `literal`. So a function can say that it takes only text written in the program:

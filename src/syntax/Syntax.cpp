@@ -105,6 +105,39 @@ std::string stringValue(std::string_view spelling) {
   return out;
 }
 
+std::string stringSpelling(std::string_view bytes) {
+  std::string out = "\"";
+  for (char c : bytes) {
+    if (c == '\n')
+      out += "\\n";
+    else if (c == '\t')
+      out += "\\t";
+    else if (c == '\r')
+      out += "\\r";
+    else if (c == '\0')
+      out += "\\0";
+    else {
+      if (c == '"' || c == '\\')
+        out += '\\';
+      out += c;
+    }
+  }
+  return out += '"';
+}
+
+std::string escapedSpelling(std::string_view token) {
+  if (token.empty() || token[0] != 'R')
+    return std::string(token);
+  // R " delimiter ( text ) delimiter "
+  size_t open = token.find('(');
+  std::string_view text = token.substr(open + 1, token.size() - 2 * open - 1);
+  std::string bytes;
+  for (size_t i = 0; i < text.size(); ++i)
+    if (text[i] != '\r' || i + 1 == text.size() || text[i + 1] != '\n')
+      bytes += text[i];
+  return stringSpelling(bytes);
+}
+
 size_t badEscape(std::string_view spelling) {
   for (size_t i = 1; i + 2 < spelling.size(); ++i) {
     size_t at = i;
