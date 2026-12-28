@@ -1645,6 +1645,14 @@ void printTrustReport(
          << "of '" << c.getCallee().str() << "'\n";
       ++n;
     });
+    f.walk([&](mlir::func::CallOp c) {
+      if (!c->hasAttr("pia.releases"))
+        return;
+      os << pia::verify::formatLoc(c.getLoc()) << ": trusted: '"
+         << c->getAttrOfType<mlir::StringAttr>("pia.releases").getValue().str()
+         << "' makes a secret public\n";
+      ++n;
+    });
     f.walk([&](pia::ViewOp v) {
       os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe view "
          << "of foreign memory in '" << f.getSymName().str() << "'\n";

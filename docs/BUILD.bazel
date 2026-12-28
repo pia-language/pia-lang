@@ -3,6 +3,7 @@ exports_files([
     "cases/binary-search.pia.md",
     "cases/therac-25.pia.md",
     "cases/cloudbleed.pia.md",
+    "cases/coal.md",
     "cases/crowdstrike.pia.md",
     "cases/rust-str-repeat.pia.md",
     "cases/rust-vecdeque.pia.md",

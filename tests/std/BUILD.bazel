@@ -146,6 +146,7 @@ filegroup(
         "//lib/Pia/Mem:hash_keyed",
         "//lib/Pia:exec",
         "//lib/Pia:fn",
+        "//lib/Pia:leak",
         "//lib/Pia:linalg",
         "//lib/Pia:math",
         "//lib/Pia:par",
@@ -242,6 +243,7 @@ lit_tests(
         "//lib/Pia/Core:Order.pia",
         "//lib/Pia/Core:Ratio.pia",
         "//lib/Pia:Time.pia",
+        "//lib/Pia:Leak.pia",
         "//lib/Pia:Par.pia",
         "//lib/Pia:Exec.pia",
         "//lib/Pia:Chan.pia",
@@ -580,6 +582,22 @@ pia_library(
     src = "Inputs/task_self.pia",
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Task:queue"],
+)
+
+# Inputs/leak_run.pia: secrets as compiled code (ADR 0104).
+pia_binary(
+    name = "leak_run",
+    src = "Inputs/leak_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:leak"],
+)
+
+sh_test(
+    name = "leak_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :leak_run)"],
+    data = [":leak_run"],
+    target_compatible_with = PIA_TARGETS,
 )
 
 # Inputs/task_chan_run.pia: channels between tasks (#80).
@@ -953,6 +971,34 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :wait_overloads_run)"],
     data = [":wait_overloads_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/wait_overloads_task_run.pia: functions of one name that wait, each run
+# as a task (#2215).
+pia_library(
+    name = "two_overloads",
+    src = "Inputs/two_overloads.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+pia_binary(
+    name = "wait_overloads_task_run",
+    src = "Inputs/wait_overloads_task_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":two_overloads",
+        "//lib/Pia:task",
+        "//lib/Pia/Task:scope",
+    ],
+)
+
+sh_test(
+    name = "wait_overloads_task_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :wait_overloads_task_run)"],
+    data = [":wait_overloads_task_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

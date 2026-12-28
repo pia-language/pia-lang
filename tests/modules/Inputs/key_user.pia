@@ -1,0 +1,9 @@
+(* What an importer may do with a secret: make one, combine, state facts. *)
+import Keys.Keyring
+
+let mix (a : Keys.key) (b : Keys.key) : Keys.key
+  ensures result.raw = a.raw ^ b.raw ^ 1
+= a ^ b ^ { raw = 1 }
+
+let told (a : Keys.key) (b : Keys.key) : u32
+= Keys.open_key (a ^ b)

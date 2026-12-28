@@ -2691,6 +2691,34 @@ private:
 
   void collectSealed(const Node &program);
 
+  // --- `@secret` (ADR 0104) ----------------------------------------------
+
+  // The record types marked `@secret`, by name, with the module that
+  // defines each: code of any other module may not read their fields, so
+  // it can branch on a secret, index by one or divide by one only through
+  // that module's functions. Contracts read them. `releases` are the
+  // module's functions that make a secret public, which the attribute
+  // names; the trust report lists every call of one.
+  struct Secret {
+    std::string module;
+    std::vector<std::string> releases;
+  };
+
+  void collectSecret(const Node &program);
+
+  const Secret *secretElsewhere(Type t);
+
+  bool holdsSecret(Type t, unsigned depth = 0);
+
+  bool secretOfPlain(Type t);
+
+  bool mayRead(RecordType rt, const Node &at);
+
+  R noSecretOp(const Node &n, const std::string &op, Type t);
+
+  void markRelease(const Node &n, mlir::func::CallOp call,
+                   const std::string &callee);
+
   // --- `Sendable` and `Shareable` (#75) ----------------------------------
 
   // What a type says of itself: whether its values may be moved to another
@@ -4209,6 +4237,7 @@ private:
   std::set<const void *> waits_;    // types marked `@waits` or `@migrates`
   std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
+  std::map<std::string, Secret> secret_; // types marked `@secret`, by name
   // Types that say whether they may cross to another task, by name (#75).
   std::map<std::string, Crossing> crossing_;
   std::set<std::string> readFields_; // "type.field", borrowed to be read

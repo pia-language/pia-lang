@@ -1,0 +1,56 @@
+(* Pia.Leak (ADR 0104, step 1): the module's own goals, then an importer
+   that proves what it computes from secrets from the interface alone. The
+   trust report lists the two calls that make a secret public.
+// RUN: FileCheck --check-prefix=MOD %s < %S/../../lib/Pia/leak.goals
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Leak.pia
+// RUN: piac --verify --trust-report --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Leak.Leak { secret, hide, hide_all, reveal, reveal_all, same_bytes, select, same, less, wrapping_add, rotate_left, to_u8, to_u32, flip }
+
+(* A tag check says whether the tags are the same, and its time nothing. *)
+let tag_ok (tag : [u8]) (want : [secret u8]) : bool
+  requires len tag = 16 && len want = 16
+  ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
+= reveal (same_bytes (hide_all tag) want)
+
+(* Operators work on secrets, and their overflow is still a goal. *)
+let average (a : secret u32) (b : secret u32) : secret u32
+  requires a.raw <= 1000 && b.raw <= 1000
+  ensures result.raw = (a.raw + b.raw) / 2
+= (a + b) >> 1
+
+let largest (a : secret u32) (b : secret u32) : secret u32
+  ensures result.raw = (if a.raw < b.raw then b.raw else a.raw)
+= select (less a b) b a
+
+(* The conditions of secrets combine as secrets. *)
+let in_range (x : secret u8) : secret bool
+  ensures result.raw <==> x.raw >= 48 && x.raw <= 57
+= flip (less x (hide 48u8)) & less x (hide 58u8)
+
+(* A quarter of ChaCha20's quarter round. *)
+let quarter (a : secret u32) (b : secret u32) (d : secret u32) : secret u32
+  ensures result.raw = rotl (d.raw ^ (@wrap (a.raw + b.raw))) 16
+= rotate_left (d ^ wrapping_add a b) 16
+
+let word (b : secret u8) (c : secret u8) : secret u32
+  ensures result.raw = b.raw + 256 * c.raw
+= (to_u32 b | (to_u32 c << 8))
+
+(* A ciphertext is public once it is made. *)
+let encrypt (out_ : inout mutable [secret u8]) (key : [secret u8]) : borrowed(out_) [u8]
+  requires len key = len out_
+  ensures len result = len out_
+= for i in 0 .. len out_ invariant len out_ = old (len out_) do
+    out_.[i] <- out_.[i] ^ key.[i]
+  done;
+  reveal_all out_
+
+(*
+// MOD: {{[0-9]+}} proved, 0 failed, 0 skipped
+// CHECK: leak.pia:15:3: trusted: 'Pia.Leak.reveal (Pia.Leak.same_bytes (Pia.Leak.hide_all tag) want)' makes a secret public
+// CHECK: trusted: 'Pia.Leak.reveal_all out_' makes a secret public
+// CHECK: 2 trusted items
+// CHECK: 0 failed, 0 skipped
+*)

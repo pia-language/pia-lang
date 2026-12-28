@@ -1358,9 +1358,10 @@ static mlir::Type buildType(const std::string &name, const Node &value,
                              "holds its elements, as in 'type { data : "
                              "[i8; 16] } @lower(\"memref<4x4xi8>\", data)'");
     else if (attr->text != "linear" && attr->text != "sealed" &&
-             attr->text != "concurrent" && attr->text != "sendable" &&
-             attr->text != "shareable" && attr->text != "local" &&
-             attr->text != "migrates" && attr->text != "waits")
+             attr->text != "secret" && attr->text != "concurrent" &&
+             attr->text != "sendable" && attr->text != "shareable" &&
+             attr->text != "local" && attr->text != "migrates" &&
+             attr->text != "waits")
       diags.error(attr->loc, cat("the attribute @", attr->text,
                                  " on a type is not supported yet"));
   }

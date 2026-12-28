@@ -903,6 +903,24 @@ private:
   Value viewArray(Value root, Value off, Value len, bool reuse = false,
                   unsigned stride = 1);
 
+  // The slices of `root` that quantified claims pass, each `stride` apart,
+  // as one function from an offset and a length to an array (boundView).
+  struct BoundView {
+    Value root, fun;
+    unsigned stride;
+  };
+  std::vector<BoundView> boundViews_;
+  // The slices from 0 outside quantifiers, which are their root.
+  llvm::SmallVector<std::pair<Value, Value>> wholeViews_;
+
+  Value boundView(Value root, Value off, Value len, unsigned stride);
+
+  Value applyBoundView(const BoundView &v, Value off, Value len);
+
+  const BoundView *boundViewOf(Value arr);
+
+  void throughBoundView(Value &arr, Value &at);
+
   Value writtenThrough(Value root, Value off, Value len);
 
   void writtenByLambda(Value buffer, Value now);
@@ -1050,6 +1068,10 @@ private:
     // A spec call's parameters whose arguments are elements read from a
     // buffer, which meet their type's invariant (#1504).
     llvm::DenseSet<Value> loaded;
+    // A spec call's slice parameters whose arguments' ends read a
+    // quantifier's variables: that the slice is inside its buffer
+    // (sliceWithin).
+    llvm::DenseMap<Value, Value> within;
   };
   llvm::SmallVector<Value> made_;
   Value anyIndex_;        // see runContract
@@ -1149,10 +1171,6 @@ private:
   void noteElements(Value buffer, Type element);
   Value anyLength(Value lengths);
   static bool feedsCall(LoadOp ld);
-  static bool feedsIndex(LoadOp ld);
-  // The loads under a quantifier that are indices, counted as they are
-  // encoded: showByBody is for a spec whose body has one.
-  unsigned indexLoads_ = 0;
   llvm::SmallVector<Value> bodyLoadRanges_;
   llvm::DenseMap<Value, Value> goalVersion_;
   llvm::DenseMap<Value, Value> plainVersion_; // goalVersion_ reversed
@@ -1459,6 +1477,8 @@ private:
   void defineOverParams(mlir::func::FuncOp callee, unsigned k);
 
   std::pair<Value, Value> bufferArg(Value actual, Demand &d);
+
+  Value sliceWithin(Value actual, Value len, Demand &d);
 
   bool outsideIn(Value v, Demand &d);
 

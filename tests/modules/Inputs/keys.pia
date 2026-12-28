@@ -1,0 +1,15 @@
+(* A module with a secret type of its own (ADR 0104): its code reads the
+   field, and `open_key` is the one way out for anyone else's. *)
+module Keys : Keyring
+
+interface Keyring = sig
+  let key = type { raw : u32 } @secret(open_key)
+  let bxor_key : (a : key) -> (b : key) -> key
+    ensures result.raw = a.raw ^ b.raw
+  let open_key : (k : key) -> u32
+    ensures result = k.raw
+end
+
+let key = type { raw : u32 } @secret(open_key)
+let bxor_key (a : key) (b : key) : key = { raw = a.raw ^ b.raw }
+let open_key (k : key) : u32 = k.raw

@@ -206,6 +206,7 @@ pia_library_folder(
         "//lib/Pia:fn",
         "//lib/Pia:gpu",
         "//lib/Pia:io",
+        "//lib/Pia:leak",
         "//lib/Pia:linalg",
         "//lib/Pia:math",
         "//lib/Pia:par",
