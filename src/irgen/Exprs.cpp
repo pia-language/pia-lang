@@ -179,6 +179,8 @@ R Gen::genExprOf(const Node &n, Type expected) {
     return genCleanup(n, expected);
   case NodeKind::LetIn:
     return genLetIn(n, expected);
+  case NodeKind::Reading:
+    return genReading(n, expected);
   case NodeKind::Reveal:
     return genReveal(n, expected);
   case NodeKind::Assert:

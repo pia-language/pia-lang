@@ -662,6 +662,8 @@ ValuePtr Interpreter::eval(const Node &n, const EnvPtr &env) {
         return eval(*n.kids[2], env);
       return unitValue();
     }
+    case NodeKind::Reading:
+      return eval(*n.kids[1], env);
     case NodeKind::Sequence:
       eval(*n.kids[0], env);
       return eval(*n.kids[1], env);

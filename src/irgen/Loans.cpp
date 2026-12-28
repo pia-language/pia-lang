@@ -529,6 +529,7 @@ BindingPtr Gen::arraysWithin(const BindingPtr &b) {
 // The same for each array that `n`, with the value `v`, may be.
 void Gen::arrayLenders(const Node &n, Value v, Lenders &out) {
   switch (n.kind) {
+  case NodeKind::Reading:
   case NodeKind::Sequence:
     arrayLenders(*n.kids.back(), v, out);
     return;
@@ -775,6 +776,7 @@ void Gen::noteLenders(const Node &n, const TV &r) {
     for (const syntax::NodePtr &k : n.kids)
       addLenders(l, lendersOf(*k));
     break;
+  case NodeKind::Reading:
   case NodeKind::Sequence:
     l = lendersOf(*n.kids.back());
     w = writable(*n.kids.back());
@@ -2363,6 +2365,8 @@ bool Gen::loanApart(const BindingPtr &b, const Node &at,
 bool Gen::notLent(const BindingPtr &b, const Node &at, const std::string &how) {
   if (contract_ || ghost_ || writingBack_)
     return true;
+  if (!notRead(b, at, how))
+    return false;
   for (const auto &[w, src] : walking_)
     if (w == b) {
       fail(at, cat("'", b->name, "' is lent to the walk at ", where(*src),

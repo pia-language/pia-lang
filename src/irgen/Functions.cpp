@@ -1135,6 +1135,7 @@ void Gen::genFunction(const std::string &name) {
   borrowedFrom_.clear();
   whenGenerated_.clear();
   kept_.clear();
+  readings_.clear();
   returned_.clear();
   R body = closureUnpacks_.count(sig.name)
                ? genClosureUnpack(bodyNode, sig, entry)

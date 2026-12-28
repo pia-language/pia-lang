@@ -1,0 +1,16 @@
+(* `read` is no keyword: it starts a block only where a statement starts and a
+   `do` follows its operand (ADR 0141).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let read (x : u8) : bool = x > 3
+
+let count (n : u8) : u8 =
+  let i : mutable = n in
+  while read i
+    decreases i
+  do i <- i - 1 done;
+  read i do (if read i then 1 else 0) done
+
+(*
+// CHECK: 0 failed
+*)

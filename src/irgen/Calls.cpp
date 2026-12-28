@@ -2016,7 +2016,9 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
     if ((isOut || (isInout && !param.keeps)) && !param.spec &&
         args[i]->kind == NodeKind::Name && args[i]->flags.empty())
       if (BindingPtr b = lookup(args[i]->text))
-        if (!notLent(
+        if (!notRead(b, *args[i],
+                     cat("passed to '", sig.name, "', which may write it,")) ||
+            !notLent(
                 b, *args[i],
                 isOut
                     ? cat("passed to '", param.name, "', which makes it anew,")
@@ -2185,6 +2187,9 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
     }
     if (b && b->isMutable && !path.empty() &&
         !notLent(b, *root, "given a new field"))
+      return std::nullopt;
+    if (b && !notRead(b, *root,
+                      cat("passed to '", sig.name, "', which may write it,")))
       return std::nullopt;
     if (!b || !b->isMutable)
       return fail(

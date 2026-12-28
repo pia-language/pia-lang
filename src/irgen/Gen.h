@@ -1816,14 +1816,29 @@ private:
   std::vector<std::pair<mlir::UnrealizedConversionCastOp, const Node *>>
       returned_;
 
+  // A `read` block (ADR 0141): `x`, whose value is that of `begin`, is only
+  // read from there to `end`, which is null while the block is generated.
+  struct Reading {
+    BindingPtr x;
+    const Node *node;
+    mlir::UnrealizedConversionCastOp begin, end;
+  };
+  std::vector<Reading> readings_;
+
   void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
                 bool toWrite, Argument to);
 
   void noteReturned(const Node &n, Value v);
 
   struct MemoryUses;
+  struct ReadUses;
+
+  bool checkReadings(const Node &body, mlir::func::FuncOp fn,
+                     const std::vector<Kept> &kept);
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
+
+  bool readPartApart(const Reading &r, mlir::Operation *op, unsigned i);
 
   bool keptPartApart(const Kept &k, mlir::Operation *call, mlir::Operation *op,
                      unsigned i);
@@ -1839,6 +1854,10 @@ private:
   bool asksWho(mlir::func::FuncOp fn, const sema::FuncSig &sig);
 
   R genWritable(const Node &n, bool readable);
+
+  R genReading(const Node &n, Type expected);
+
+  bool notRead(const BindingPtr &b, const Node &at, const std::string &how);
 
   struct Views;
 
