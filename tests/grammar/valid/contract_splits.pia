@@ -1,0 +1,9 @@
+(* Where a contract ends and `= body` starts, when the last clause ends in a
+   quantifier or an `if`, which run as far right as they can (#2222). *)
+let quantified () : unit ensures forall (m : u8). (m <= 255) = ()
+
+let nested () : unit ensures forall (m : u8). exists (n : u8). (m = n) = ()
+
+let implied () : unit ensures true && forall (m : u8). m <= 5 ==> (m <= 9) = ()
+
+let chosen (x : bool) : unit requires x ensures if x then x else (x) = ()

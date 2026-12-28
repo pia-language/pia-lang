@@ -1,0 +1,2 @@
+(* An `=` inside parentheses belongs to the predicate, so this has no body. *)
+let f (a : bool) (b : bool) : bool ensures (a = b)
