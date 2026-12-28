@@ -140,8 +140,8 @@ Gen::Stored Gen::storedBy(mlir::func::FuncOp fn, const sema::FuncSig &sig,
 
 // Whether `p` is the hidden parameter for a module's state.
 bool Gen::isStateParam(const sema::Param &p) const {
-  return p.isStatic ||
-         (options_.moduleState && options_.moduleState->states.count(p.name));
+  return p.isStatic || (options_.moduleState &&
+                        options_.moduleState->states.contains(p.name));
 }
 
 // Whether the body of `fn` is in another module or in C. What stands for it
@@ -170,7 +170,7 @@ Gen::Stored Gen::saidOf(const sema::FuncSig &sig, const sema::Param &p) {
     for (const syntax::NodePtr &attrs : sig.item->kids[1]->kids)
       if (attrs && attrs->kind == NodeKind::Attrs)
         if (auto mark = syntax::storesMark(*attrs)) {
-          out.kept = mark->kept.count(p.name) != 0;
+          out.kept = mark->kept.contains(p.name);
           out.derived = mark->derived && !out.kept;
         }
   return out;
@@ -228,12 +228,12 @@ void Gen::checkStores(const Node &program) {
         if (sig.item == item.get())
           for (size_t i = 0; i < sig.params.size(); ++i) {
             names.insert(sig.params[i].name);
-            if (says && !says->kept.count(sig.params[i].name))
+            if (says && !says->kept.contains(sig.params[i].name))
               hold(sig, i, *mark, item->text, false);
           }
       if (says && !names.empty())
         for (const std::string &x : says->kept)
-          if (!names.count(x))
+          if (!names.contains(x))
             fail(*mark, cat("@stores names '", x,
                             "', which is no parameter of '", item->text, "'"));
     }
@@ -258,12 +258,13 @@ void Gen::checkStores(const Node &program) {
            t->kind == NodeKind::ArrowType; t = t->kids[1].get(), ++i) {
         const std::string &x = t->kids[0]->text;
         names.insert(x);
-        if (says ? !says->kept.count(x) : found->count(i) != 0 && !found->at(i))
+        if (says ? !says->kept.contains(x)
+                 : found->count(i) != 0 && !found->at(i))
           notKept.insert(i);
       }
       if (says)
         for (const std::string &x : says->kept)
-          if (!names.count(x))
+          if (!names.contains(x))
             fail(*k, cat("@stores names '", x, "', which is no parameter of '",
                          k->text, "'"));
       for (const auto &[symbol, sig] : sigs_)

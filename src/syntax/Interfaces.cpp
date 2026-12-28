@@ -3078,7 +3078,7 @@ std::vector<InterfaceArtifact::Derived> InterfaceArtifact::derived() const {
            t = t->kids[1].get(), ++i)
         if (t->kids[0]->kids.size() > 1 && !plainType(*t->kids[0]->kids[1]))
           out.push_back({cat(module, ".", k->text), i, t->kids[0]->text,
-                         mark->kept.count(t->kids[0]->text) != 0});
+                         mark->kept.contains(t->kids[0]->text)});
     }
   }
   return out;

@@ -64,7 +64,7 @@ public:
       more = false;
       for (const NodePtr &item : program.kids)
         if (item->kind == N::LetItem && item->kids.size() > 3 &&
-            !lasting_.count(item->text) &&
+            !lasting_.contains(item->text) &&
             (item->kids[3]->kind == N::TypeValue ||
              item->kids[3]->kind == N::Lambda) &&
             fromProgram(*item->kids[3]))
@@ -80,7 +80,7 @@ public:
         if (auto name = n.kind == N::TypeName
                             ? std::optional<std::string>(n.text)
                             : qualifiedName(n))
-          found |= *name == "program" || lasting_.count(*name) != 0;
+          found |= *name == "program" || lasting_.contains(*name);
     });
     return found;
   }
@@ -95,7 +95,7 @@ public:
     auto reach = [&](const std::vector<const Node *> &defs, size_t i) {
       for (const Node *def : defs)
         if (seen.insert({def, i}).second)
-          todo.push_back({def, i});
+          todo.emplace_back(def, i);
     };
     reach(it->second, param);
     while (!todo.empty()) {
@@ -144,7 +144,7 @@ private:
       std::optional<StoresMark> says;
       if (def.kids[1]->kids.size() > 1)
         says = storesMark(*def.kids[1]->kids[1]);
-      out.kept = says ? says->kept.count(p.text) != 0 : fromProgram(*p.kids[0]);
+      out.kept = says ? says->kept.contains(p.text) : fromProgram(*p.kids[0]);
       return out;
     }
     std::set<std::string> params, locals;
@@ -177,11 +177,11 @@ private:
       todo.pop_back();
       auto visit = [&](const NodePtr &k, const Sink &to) {
         if (k)
-          todo.push_back({k.get(), to});
+          todo.emplace_back(k.get(), to);
       };
       switch (n->kind) {
       case N::Name:
-        if (!held.count(n->text))
+        if (!held.contains(n->text))
           break;
         out.kept |= sink.kept;
         out.through.insert(sink.through.begin(), sink.through.end());
@@ -215,7 +215,7 @@ private:
             "+", "-",  "*", "/",  "%",  "<",  "<=",
             ">", ">=", "=", "<>", "!=", "&&", "||"};
         for (const NodePtr &k : n->kids)
-          visit(k, plainOps.count(n->text) ? dropped : kept);
+          visit(k, plainOps.contains(n->text) ? dropped : kept);
         break;
       }
       case N::Sequence:
@@ -262,10 +262,11 @@ private:
         const Node *root = n->kids[0].get();
         while (root->kind == N::Field)
           root = root->kids[0].get();
-        const bool local = root->kind == N::Name && locals.count(root->text) &&
-                           !params.count(root->text);
+        const bool local = root->kind == N::Name &&
+                           locals.contains(root->text) &&
+                           !params.contains(root->text);
         const bool same =
-            n->kids[0]->kind == N::Name && held.count(n->kids[0]->text);
+            n->kids[0]->kind == N::Name && held.contains(n->kids[0]->text);
         visit(n->kids[0], dropped);
         visit(n->kids[1], local  ? Sink{false, root->text, {}}
                           : same ? dropped
@@ -298,8 +299,8 @@ private:
           n.kids[1]->text == "loan")
         return visit(n.kids[2], sink);
     }
-    bool known =
-        defs != items_.end() && !params.count(*name) && !locals.count(*name);
+    bool known = defs != items_.end() && !params.contains(*name) &&
+                 !locals.contains(*name);
     // The value may come back in what the call returns, unless that is a
     // number.
     bool number = known;
@@ -344,7 +345,7 @@ bool plainType(const Node &t) {
       "u8",  "u16",  "u32",   "u64",   "u128", "i8",  "i16", "i32",
       "i64", "i128", "usize", "isize", "bool", "f32", "f64", "unit"};
   return t.kind == N::UnitType ||
-         (t.kind == N::TypeName && t.kids.empty() && names.count(t.text));
+         (t.kind == N::TypeName && t.kids.empty() && names.contains(t.text));
 }
 
 std::optional<StoresMark> storesMark(const Node &attrs) {
