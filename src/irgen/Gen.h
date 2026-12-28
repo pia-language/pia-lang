@@ -2064,7 +2064,9 @@ private:
 
   std::vector<sema::FuncSig *> hofsCalleesFirst();
 
-  void proveOnce(const sema::FuncSig &hof);
+  std::string proveOnce(const sema::FuncSig &hof);
+
+  static std::string onlyInstanceKnows(const sema::FuncSig &generic);
 
   bool headClash(const Node &p, Type t, const std::vector<std::string> &tps);
 

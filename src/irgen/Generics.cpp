@@ -272,7 +272,8 @@ const std::string &Gen::standInName(const std::string &t,
 void Gen::checkDefinition(const std::string &symbol) {
   const sema::FuncSig &generic = sigs_.at(symbol);
   // A value parameter has no stand-in: `vec u8 n` is a type only for a
-  // known n, so each instance is checked and proved on its own.
+  // known n, so each instance is checked and proved on its own. `run`
+  // notes it for the report once it knows which instances were made.
   if (!generic.valueParams.empty())
     return;
   AdlScope adl(adlModule_, scopeModule(*generic.item));
@@ -429,6 +430,14 @@ Value Gen::standInSize(Location l, Type t) {
   if (!contract_ && !ghost_)
     derivedAssume(l, cmp(l, CmpPredicate::ge, s, counterConst(l, 1)));
   return s;
+}
+
+// Why a generic with a value parameter is proved only at its instances.
+std::string Gen::onlyInstanceKnows(const sema::FuncSig &generic) {
+  for (const std::string &name : generic.valueParams)
+    if (!sema::isLiteralParam(name))
+      return cat("only an instance knows its value parameter '", name, "'");
+  return "it takes a literal";
 }
 
 // Records why `generic` is proved only at its instances, for the report.
