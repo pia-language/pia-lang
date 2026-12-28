@@ -24,7 +24,7 @@ let fill (bs : [bool]) (cs : inout mutable [bool]) : unit
     invariant forall (j in 0 .. i). cs.[j] = bs.[j]
   do cs.[i] <- bs.[i] done
 
-(* No rule says what the outer variable is in the inner one's body. *)
+(* The inner one's body reads the variable of the outer one. *)
 let least (bs : [bool]) : unit
   requires forall (i in 0 .. len bs). forall (j in 0 .. len bs). bs.[i] = bs.[j]
 = ()

@@ -284,10 +284,24 @@ pia_library(
 )
 
 pia_library(
+    name = "always",
+    src = "Always.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":core_file",
+        ":meaning",
+        ":nested",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":always",
         ":asked",
         ":core_file",
         ":needed",
@@ -442,6 +456,7 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     visibility = ["//visibility:public"],
     deps = [
+        ":always",
         ":asked",
         ":calls",
         ":carried",
@@ -818,7 +833,7 @@ sh_test(
 
 sh_test(
     name = "raised_test",
-    size = "small",
+    size = "medium",
     srcs = ["raised_test.sh"],
     args = [
         "$(rootpath core_files.sh)",
@@ -835,10 +850,14 @@ sh_test(
         "$(rootpath testdata/written.pia)",
         "$(rootpath testdata/tally.pia)",
         "$(rootpath testdata/needed.pia)",
+        "$(rootpath testdata/always.pia)",
+        "$(rootpath testdata/distances.pia)",
     ],
     data = [
         "core_files.sh",
+        "testdata/always.pia",
         "testdata/called.pia",
+        "testdata/distances.pia",
         "testdata/kept.pia",
         "testdata/needed.pia",
         "testdata/raised.pia",

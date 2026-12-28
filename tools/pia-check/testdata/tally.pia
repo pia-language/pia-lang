@@ -18,7 +18,7 @@ let same (x : u32) (y : u32) : bool
   ensures result = (popcount (x & y) = 1)
 = popcount (x & y) = 1
 
-\ No rule says how far a shift by such a number goes.
+\ A shift by such a number goes no further than the size of a number.
 let lowest (x : u8) : u8
   requires x > 0
 = 1 << ctz x
