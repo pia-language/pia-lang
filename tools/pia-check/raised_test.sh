@@ -29,6 +29,7 @@ passed=${23}
 returned=${24}
 emptied=${25}
 repeated=${26}
+arrays=${27}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -179,7 +180,7 @@ core=$tmp/quiet.core
 expect 0 "$core" "1 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 25 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 25"
 renamed "pia.store 20" "pia.load 15"
-code 25 38 7 119
+code 25 38 7 118
 
 # The same of a quantifier over one variable, in what a call requires and in what
 # a loop keeps, whose body stands in another's and whose range is its type's. It
@@ -425,4 +426,22 @@ line=" goals ask what the rules here say"
 [ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of sums that go round ask what the code says, not 12"
 renamed "overflow=1 11" "overflow=2 11" "smt.bv.smod 11" "smt.bv<65536> 11" "pia.len 6"
 code 12 28 4 91
+
+# What a function has in arrays of its own: zeros, a copy, a table with a name and
+# one without, and what a loop leaves alone. And a claim that calls what reads an
+# element, whose goal says first that it is in its type's range. One counts no
+# more when a table lists another number, or the range is another type's.
+core=$tmp/arrays.core
+"$piac" --verify --no-lint --core-file="$core" "$arrays" >/dev/null ||
+  fail "piac, on arrays"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 32 ] || fail "$(asks "$core") goals of a function's own arrays ask what the code says, not 32"
+renamed "pia.region 30" "pia.copy 31" "pia.const_array 30" "scf.for 22" "smt.array.broadcast 28" \
+  "smt.array.store 26" "smt.implies 30" "smt.bv<255> 30" "!pia.int<0,.255> 27"
+for list in "1 : i128, 2 : i128, 4 31" "label=.table 31" "9 : i128, 7 31"; do
+  LC_ALL=C sed "s/${list% *}/$(echo "${list% *}" | sed 's/.$/3/')/" "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = "${list##* }" ] ||
+    fail "$(asks "$tmp/bad.core") goals ask what the code says with another ${list% *}, not ${list##* }"
+done
+code 32 57 10 116
 echo PASS

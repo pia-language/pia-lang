@@ -608,6 +608,17 @@ theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat
     (after : u = if c then s else t) : u v = if c then x else y := by
   cases c <;> simp_all
 
+/-- `born` in Written.pia: a region is new and all zeros, which
+`smt.array.broadcast` gives; and `copied`: a `pia.copy` leaves in one array what
+the other has, and what is written to that one later is not seen here. -/
+theorem copied_right {V : Type} {s t u : Bufs V} {v x : Nat} {a : Nat → V} (had : s x = a) (copy : t v = s x)
+    (later : u v = t v) : u v = a := by
+  rw [later, copy, had]
+
+/-- What the array copied has after the copy may be something else. -/
+theorem copy_before_needed : ∃ (s t u : Bufs Nat), t 0 = s 1 ∧ u 0 = t 0 ∧ u 0 ≠ u 1 :=
+  ⟨fun _ _ => 0, fun _ _ => 0, fun v _ => v, rfl, rfl, fun h => by simpa using congrFun h 0⟩
+
 /-- The array that constant data's term is: the numbers listed, each put at its
 place in turn, over zeros. -/
 def listed (xs : List Int) : Nat → Nat → Int
@@ -976,20 +987,25 @@ theorem passed_needed : ∃ (x : Term) (r s : Nat → Val), x.read r ≠ x.read 
 
 /-! ### The goal -/
 
-/-- What a goal asks for: `leaf` is one of its parts. -/
+/-- What a goal asks for: `leaf` is one of its parts. With `under` it negates an
+`implies` of the first, whose second is what the other negates. -/
 inductive Ask where
   | leaf : Prop → Ask
   | both : Ask → Ask → Ask
+  | under : Ask → Ask → Ask
 
 def Ask.holds : Ask → Prop
   | .leaf p => p
   | .both a b => a.holds ∧ b.holds
+  | .under a b => ¬(a.holds → ¬b.holds)
 
 /-- `only` in Raised.pia: each part is true, a condition of a branch that is
-taken, or the negation of the claim. -/
+taken, or the negation of the claim. That an element of a buffer is in its type's
+range is one that is true (`elements_right`). -/
 def Only (taken : Prop → Prop) (claim : Prop) : Ask → Prop
   | .leaf p => p = True ∨ taken p ∨ p = ¬claim
   | .both a b => Only taken claim a ∧ Only taken claim b
+  | .under a b => Only taken claim a ∧ Only taken claim b
 
 /-- A goal is proved when no reading of the constants has the facts and what it
 asks. Then the claim holds where the code gets to: the facts do, and so does each
@@ -1011,10 +1027,16 @@ theorem met_sound {World : Type} {facts : World → Prop} {taken : World → Pro
       · exact ht p h
       · rw [Ask.holds, h]; exact hn
     | both a b iha ihb => intro h; exact ⟨iha h.1, ihb h.2⟩
+    | under a b iha ihb => intro h g; exact g (iha h.1) (ihb h.2)
   exact proved w ⟨hf, all _ (met w)⟩
 
 /-- One more part, and a goal may be proved whose claim is false. -/
 theorem only_needed : ∃ (claim extra : Prop), ¬(Ask.both (.leaf extra) (.leaf ¬claim)).holds ∧ ¬claim :=
   ⟨False, False, fun h => h.1, id⟩
+
+/-- What an `implies` says first has to be true too: where it is not, the goal has
+no answer and says nothing of the claim. -/
+theorem under_needed : ∃ (claim extra : Prop), ¬(Ask.under (.leaf extra) (.leaf ¬claim)).holds ∧ ¬claim :=
+  ⟨False, False, fun h => h fun e => e.elim, id⟩
 
 end Pia.Raised

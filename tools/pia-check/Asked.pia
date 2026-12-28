@@ -2003,8 +2003,8 @@ let give_there (c : core) (k : code) (l : logic) (one : [u32]) (two : [u32]) (si
     let i = row by (vb + x) in
     let o = ob + (if i = 0 then 0 else i - 1) in
     if i <> 0 && meaning c.class c.oname o = 115 && does_have k o 1 && the_operand k o 0 < s.day.given then
-      give_then c k l b s.day one two since own held still (the_operand k o 0) 0 w least
-    else give_then c k l b s.day one two since own held still x s.since w least)
+      give_then c k l b s.day by one two since own held still (the_operand k o 0) 0 w least
+    else give_then c k l b s.day by one two since own held still x s.since w least)
 
 (* The place s in the state that operation p is in, as `the_here`. *)
 let its_own (k : code) (since : [u32]) (g : usize) (b : base) (s : place) (p : usize) : place

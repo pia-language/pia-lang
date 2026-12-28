@@ -26,7 +26,8 @@
 
    piac asks for a contradiction from what holds there and the claim's
    negation. A goal is met when each part of what it asks is true, the
-   condition of a branch that the operation is in, what holds in an iteration of
+   condition of a branch that the operation is in, that an element of a buffer is
+   in its type's range (Pia.Check.Contents), what holds in an iteration of
    a loop that it is in, a condition outside which what the operation gives does
    not matter (Pia.Check.Needed), or that negation: with no other part, no world
    where the claim is false can be left out. What a quantifier says first may be
@@ -91,9 +92,10 @@ interface Raised = sig
       invariant on entry, and the end of its body for one after an iteration
       and for a measure. *)
   let spec point : (c : core) -> (n : notes) -> (b : base) -> (i : u32) -> (g : usize) -> u32
-  (** Every part of term t is true, such a condition at operation h, or the
-      negation of what goal g of operation i claims, to a depth of d. *)
-  let spec only : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (h : u32) -> (g : usize) -> (t : u32) -> (d : u32) -> bool
+  (** Every part of term t, or with `no` of its negation, is true, such a
+      condition at operation h, or the negation of what goal g of operation i
+      claims, to a depth of d. *)
+  let spec only : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (h : u32) -> (g : usize) -> (t : u32) -> (no : bool) -> (d : u32) -> bool
   (** The rule. *)
   let spec met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : grounds) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
   let is_met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : grounds) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
@@ -215,19 +217,19 @@ let spec point (c : core) (n : notes) (b : base) (i : u32) (g : usize) : u32 @op
   else if get c.kind g = 2 && g = start c.oend o then j
   else if y = 0 then 0 else y - 1
 
-let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (d : u32) : bool @opaque
+let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (no : bool) (d : u32) : bool @opaque
   decreases d
 = let x = arg_of l (b.term + t) 0 in
   let y = arg_of l (b.term + t) 1 in
-  let p = arg_of l (b.term + x) 0 in
-  let z = arg_of l (b.term + x) 1 in
-  top c l b t = 21 || around c k l n f b h t || of_one c l b t 19 x && claims c k l n f b i g x ||
-  d > 0 && of_one c l b t 19 x && of_two c l b x 20 p z && only c k l n f b i h g p (d - 1) && claims c k l n f b i g z ||
-  d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x (d - 1) && only c k l n f b i h g y (d - 1)
+  if no then claims c k l n f b i g t ||
+    d > 0 && of_two c l b t 20 x y && only c k l n f b i h g x false (d - 1) && only c k l n f b i h g y true (d - 1)
+  else top c l b t = 21 || around c k l n f b h t || Seen.held_range c k l n f b b t ||
+    d > 0 && of_one c l b t 19 x && only c k l n f b i h g x true (d - 1) ||
+    d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x false (d - 1) && only c k l n f b i h g y false (d - 1)
 
 let spec met (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
 = steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && always c l m.said n.fine && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
-  get c.status g = 0 && get l.asks g <> 0 && after l (start l.xend f) (get m.said.last f) (get l.facts g) && only c k l n f b i (point c n b i g) g (get l.asks g - 1) 64
+  get c.status g = 0 && get l.asks g <> 0 && after l (start l.xend f) (get m.said.last f) (get l.facts g) && only c k l n f b i (point c n b i g) g (get l.asks g - 1) false 64
 
 let rec is_around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool
   ensures result ==> around c k l n f b i t
@@ -380,19 +382,20 @@ with point
   else if kind = 2 && g = from_row c.oend o then j
   else if y = 0 then 0 else y - 1
 
-let rec is_only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (d : u32) : bool
-  ensures result ==> only c k l n f b i h g t d
+let rec is_only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (no : bool) (d : u32) : bool
+  ensures result ==> only c k l n f b i h g t no d
   decreases d
 with only
 = let tb : usize = b.term in
   let x = nth_arg l (tb + t) 0 in
   let y = nth_arg l (tb + t) 1 in
-  let p = nth_arg l (tb + x) 0 in
-  let z = nth_arg l (tb + x) 1 in
-  if the_top c l b t = 21 then true
-  else if d > 0 && is_of_two c l b t 18 x y && is_only c k l n f b i h g x (d - 1) && is_only c k l n f b i h g y (d - 1) then true
-  else if is_of_one c l b t 19 x && does_claim c k l n f b i g x then true
-  else if d > 0 && is_of_one c l b t 19 x && is_of_two c l b x 20 p z && is_only c k l n f b i h g p (d - 1) && does_claim c k l n f b i g z then true
+  if no then (
+    if does_claim c k l n f b i g t then true
+    else d > 0 && is_of_two c l b t 20 x y && is_only c k l n f b i h g x false (d - 1) && is_only c k l n f b i h g y true (d - 1))
+  else if the_top c l b t = 21 then true
+  else if d > 0 && is_of_two c l b t 18 x y && is_only c k l n f b i h g x false (d - 1) && is_only c k l n f b i h g y false (d - 1) then true
+  else if d > 0 && is_of_one c l b t 19 x && is_only c k l n f b i h g x true (d - 1) then true
+  else if Seen.is_held_range c k l n f b b t then true
   else is_around c k l n f b h t
 
 let is_met (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (f : usize) (b : base) (i : u32) (g : usize) : bool
@@ -401,7 +404,7 @@ with met
   let o = ob + i in
   let t = row l.asks g in
   if t = 0 || row c.status g <> 0 || g < from_row c.oend o || g >= row c.oend o then false
-  else is_after l (from_row l.xend f) (row m.said.last f) (row l.facts g) && is_only c k l n f b i (the_point c n b i g) g (t - 1) 64
+  else is_after l (from_row l.xend f) (row m.said.last f) (row l.facts g) && is_only c k l n f b i (the_point c n b i g) g (t - 1) false 64
 
 let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (z : terms) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
