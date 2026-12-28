@@ -14,6 +14,7 @@ shifted=$8
 quiet=$9
 bound=${10}
 own=${11}
+written=${12}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -101,14 +102,14 @@ code 14 44 9 71
 core=$tmp/called.core
 "$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
   fail "piac, on called"
-expect 0 "$core" "3 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 30 ] || fail "$(asks "$core") goals of calls ask what the code says, not 30"
-renamed "func.call 13" "pia_contract.requires 13" "pia.len 21" "pia.constant 2" \
-  "pia.add 23" "pia.sub 23" "pia.mul 28" "pia.div 26" "pia.rem 29" "pia.cmp 14" \
-  "predicate=1 28" "arith.andi 26" "arith.ori 24" "arith.cmpi 29" \
-  "arith.constant 29" "pia.slice 24" "smt.apply_func 24" \
-  "pia.load 22" "pia.store 28" "smt.array.select 25"
-code 30 38 9 147
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 33 ] || fail "$(asks "$core") goals of calls ask what the code says, not 33"
+renamed "func.call 14" "pia_contract.requires 14" "pia.len 21" "pia.constant 2" \
+  "pia.add 26" "pia.sub 26" "pia.mul 31" "pia.div 29" "pia.rem 32" "pia.cmp 14" \
+  "predicate=1 31" "arith.andi 29" "arith.ori 25" "arith.cmpi 32" \
+  "arith.constant 31" "pia.slice 26" "smt.apply_func 26" \
+  "pia.load 22" "pia.store 29" "smt.array.select 25"
+code 33 40 10 176
 # In `again`, two calls ask the same of one buffer, which a call writes in
 # between, so each reads an array of its own: the goal of the second does not
 # count when it passes the first one's array.
@@ -119,7 +120,7 @@ swap=$(words "$args" "$(word 5)" | awk '{ x[NR] = $1 }
 [ -n "$swap" ] || fail "no two arrays for what one buffer has"
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((args + ${swap% *})) "${swap#* }"
-[ "$(asks "$tmp/bad.core")" = 29 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 29"
+[ "$(asks "$tmp/bad.core")" = 32 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 32"
 
 # The same of what a loop keeps, on entry and after an iteration, and of its
 # measure. A sum that is only returned has no term, so its goal has the only one.
@@ -153,37 +154,48 @@ code 16 24 0 51
 core=$tmp/quiet.core
 "$piac" --verify --no-lint --core-file="$core" "$quiet" >/dev/null ||
   fail "piac, on quiet"
-expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 24 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 24"
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 25 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 25"
 renamed "pia.store 20" "pia.load 15"
-code 24 37 7 109
+code 25 38 7 119
 
 # The same of a quantifier over one variable, in what a call requires and in what
-# a loop keeps, whose body stands in another's and whose range is its type's. No
-# rule says what a variable of one around it is.
+# a loop keeps, whose body stands in another's and whose range is its type's. It
+# may say first that what it reads or calls gives numbers of their types. No rule
+# says what a variable of one around it is, or reads a definition stated there.
 core=$tmp/bound.core
 "$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
   fail "piac, on bound"
 expect 0 "$core" "3 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 8 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 8"
-renamed "pia_contract.forall 4" "pia_contract.exists 7" "pia_contract.yield 3" \
-  "smt.forall 4" "smt.exists 7" "smt.implies 3" "bound 3" "near_u8.u8_ 7"
-code 8 13 4 92
+[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 12"
+renamed "pia_contract.forall 6" "pia_contract.exists 11" "pia_contract.yield 5" \
+  "smt.forall 6" "smt.exists 11" "smt.implies 5" "bound 5" "near_u8.u8_ 11"
+code 12 20 5 129
 
 # The same of what a function's own claims say, and a callee's, where no term is
 # written down for the parts: `old`, an `if`, a sum that stops at the most its
 # type has, the equality of a generic's elements, arithmetic on whole numbers and
 # the length of a buffer that an `if` picks.
-# No rule says what an array is after a write, or that what a quantifier reads of
-# one is a number of its type.
 core=$tmp/own.core
 "$piac" --verify --no-lint --core-file="$core" "$own" >/dev/null ||
   fail "piac, on own"
-expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 15 ] || fail "$(asks "$core") goals of claims ask what the code says, not 15"
-renamed "pia_contract.old 13" "scf.if 13" "scf.yield 13" "pia.add 13" \
-  "pia.load 8" "smt.ite 11" "pia_contract.assert 14" "pia.eq<t> 14" \
-  "pia.exact.cmp 14" "pia.exact.convert 14" "pia.exact.add 14" "pia.exact.sub 14" \
-  "pia.exact.mul 14" "pia.exact.constant 14" "smt.int.sub 14" "const.bv2int 14"
-code 15 19 7 145
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of claims ask what the code says, not 17"
+renamed "pia_contract.old 13" "scf.if 15" "scf.yield 15" "pia.add 14" \
+  "pia.load 8" "smt.ite 13" "pia_contract.assert 16" "pia.eq<t> 16" \
+  "pia.exact.cmp 16" "pia.exact.convert 16" "pia.exact.add 16" "pia.exact.sub 16" \
+  "pia.exact.mul 16" "pia.exact.constant 16" "smt.int.sub 16" "const.bv2int 16"
+code 17 20 7 184
+
+# The same of what a buffer has after a write: what was stored, the choice of
+# what two branches left, and what it had where a branch, a loop or a call has
+# only to do with another. No rule says what a view of it leaves there.
+core=$tmp/written.core
+"$piac" --verify --no-lint --core-file="$core" "$written" >/dev/null ||
+  fail "piac, on written"
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of writes ask what the code says, not 16"
+renamed "smt.array.store 13" "pia.store 3" "smt.ite 15" "scf.if 11" "scf.for 14" \
+  "scf.yield 14" "func.call 15"
+code 16 38 7 87
 echo PASS

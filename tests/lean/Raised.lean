@@ -470,6 +470,69 @@ theorem lowered_ends {m : Nat → Int} (low : ∀ k, 0 ≤ m k) (less : ∀ k, m
   have := low 0
   omega
 
+/-! ### What a buffer has after a write -/
+
+/-- What the buffers have: `s v i` is element `i` of buffer `v`. -/
+abbrev Bufs (V : Type) := Nat → Nat → V
+
+/-- What an `smt.array.store` gives. -/
+def putAt {V : Type} (a : Nat → V) (i : Nat) (x : V) : Nat → V := fun j => if j = i then x else a j
+
+/-- `puts` in Written.pia: a `pia.store` to buffer `v` leaves there what was
+there with `x` at `i`. -/
+theorem put_right {V : Type} {s t : Bufs V} {v i : Nat} {x : V} {w : Nat → V} (had : s v = w)
+    (wrote : ∀ j, t v j = if j = i then x else s v j) : t v = putAt w i x := by
+  funext j
+  rw [wrote j, had]
+  rfl
+
+/-- What code may do to the buffers: one operation, two after each other, one of
+two branches, or a body any number of times, from none. -/
+inductive Does {V : Type} : (Nat → (Bufs V → Bufs V → Prop)) → List Nat → Bufs V → Bufs V → Prop where
+  | none (step ops s) : Does step ops s s
+  | more (step ops) {s t u} (o : Nat) : o ∈ ops → step o s t → Does step ops t u → Does step ops s u
+
+/-- `same_since`: whatever operations of an `if`, a loop or a quantifier run, in
+whatever order and however often, a buffer that none has to do with has what it
+had before. -/
+theorem kept_since {V : Type} {step : Nat → (Bufs V → Bufs V → Prop)} {ops : List Nat} {s t : Bufs V} {v : Nat}
+    (leaves : ∀ o ∈ ops, ∀ s t, step o s t → t v = s v) (ran : Does step ops s t) : t v = s v := by
+  induction ran with
+  | none => rfl
+  | more o mem did _ ih => rw [ih, leaves o mem _ _ did]
+
+/-- An operation that writes only what it works on leaves a parameter `v` that is
+no operand of it, where the other parameters are no part of `v`. -/
+theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (writes : ∀ u, t u ≠ s u → u ∈ operands)
+    (apart : ∀ u ∈ operands, u ≠ v) : t v = s v := by
+  apply Classical.byContradiction
+  intro h
+  exact apart v (writes v h) rfl
+
+/-- `meets`: after an `if`, a buffer has what the branch taken left there. -/
+theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat → V} (one : s v = x) (two : t v = y)
+    (after : u = if c then s else t) : u v = if c then x else y := by
+  cases c <;> simp_all
+
+/-- An operation that has the buffer may change it. -/
+theorem apart_needed : ∃ (s t : Bufs Nat) (v : Nat), (∀ u, t u ≠ s u → u ∈ [v]) ∧ t v ≠ s v :=
+  ⟨fun _ _ => 0, fun u _ => if u = 0 then 1 else 0, 0,
+    fun u h => by
+      by_cases hu : u = 0
+      · simp [hu]
+      · exact absurd (by funext i; simp [hu]) h,
+    fun h => by have := congrFun h 0; simp at this⟩
+
+/-- `freed` in Asked.pia: a quantifier may say first that what it reads are
+numbers of their types. That is so of every element where the array has only
+such, so the quantifier says no less without it. -/
+theorem freed_right {D : Type} {ok body : D → Prop} (sure : ∀ d, ok d) : (∀ d, ok d → body d) ↔ ∀ d, body d :=
+  ⟨fun h d => h d (sure d), fun h d _ => h d⟩
+
+/-- Another condition may leave out what the code says. -/
+theorem freed_needed : ∃ (ok body : Nat → Prop), (∀ d, ok d → body d) ∧ ¬∀ d, body d :=
+  ⟨fun _ => False, fun _ => False, fun _ h => h, fun h => h 0⟩
+
 /-! ### The goal -/
 
 /-- What a goal asks for: `leaf` is one of its parts. -/
