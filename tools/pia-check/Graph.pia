@@ -110,11 +110,11 @@ let grant (spec h : bool) (via : [u32]) (given : borrowed inout mutable [guess])
   done;
   n
 
-(* How many cases a goal of j rules may be split into: a small one takes less
-   time for each, so it may have more. *)
+(* How many cases a goal of j rules may be split into: the more there are,
+   the longer each case takes. No fewer than a quarter of `tries`. *)
 let cases_of (tries : u32) (j : u32) : u32
 = let more = 3_000_000 / (j +| 1) in
-  if tries < more then more else tries
+  if more < tries / 4 then tries / 4 else more
 
 (* Has the kernels look at what is laid, for a world h that has the n guesses. *)
 let look (r : region) (q : region) (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (n : u32) (tries : u32) (w : inout mutable laying q) (g : inout mutable room r) : bool

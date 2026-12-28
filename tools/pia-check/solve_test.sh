@@ -1,9 +1,9 @@
 #!/bin/sh
-# pia-check's own solver on core files (--solve): goals are proved again where
+# pia-check's own solvers on core files (--solve): goals are proved again where
 # they follow by logic, equality, sums, instances and what operators make, and
-# not when an operator or a fact that they need is another; the graph solver
-# proves those of the same; and a fact that no rule bears out is one that
-# follows from the facts before it.
+# not when an operator or a fact that they need is another; the graph solver goes
+# first, and the other proves one that it leaves; and a fact that no rule bears
+# out is one that follows from the facts before it.
 set -eu
 . "$1"
 piac=$2
@@ -31,7 +31,7 @@ solves() {
 # operator that it does not know in the place of one that they need, as many as
 # is said after the operator's name in each of the others.
 graphs() {
-  "$check" --solve "$1" | sed -n 's/ of all these goals proved by the graph solver.*//p'
+  "$check" --solve "$1" | sed -n 's/ of those proved by the graph solver.*//p'
 }
 graphed() {
   file=$1
@@ -95,9 +95,9 @@ done
 core=$tmp/worked.core
 "$piac" --verify --no-lint --core-file="$core" "$worked" >/dev/null ||
   fail "piac, on worked"
-[ "$(solves "$core")" = 27 ] || fail "--solve proves $(solves "$core") of what operators make, not 27"
+[ "$(solves "$core")" = 28 ] || fail "--solve proves $(solves "$core") of what operators make, not 28"
 graphed "$core" 28 "smt.bv.and 25" "smt.bv.or 26" "smt.bv.xor 26" "smt.bv.shl 26" "smt.bv.ashr 25" "smt.bv.mul 18"
-for op in "smt.bv.and 24" "smt.bv.or 25" "smt.bv.xor 25" "smt.bv.shl 25" "smt.bv.ashr 24" "smt.bv.mul 18"; do
+for op in "smt.bv.and 25" "smt.bv.or 26" "smt.bv.xor 26" "smt.bv.shl 26" "smt.bv.ashr 25" "smt.bv.mul 18"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
@@ -105,13 +105,13 @@ done
 
 # Two indexes that are one number, remainders, products turned round, of more
 # than 68 bits and of numbers that may be negative, and a shift by a number that
-# is not known, with each of their goals.
+# is not known, with each of their goals. One goal is left to the second solver.
 core=$tmp/indexed.core
 "$piac" --verify --no-lint --core-file="$core" "$indexed" >/dev/null ||
   fail "piac, on indexed"
-[ "$(solves "$core")" = 19 ] || fail "--solve proves $(solves "$core") by whole numbers, not 19"
+[ "$(solves "$core")" = 20 ] || fail "--solve proves $(solves "$core") by whole numbers, not 20"
 graphed "$core" 19 "smt.bv.mul 10" "smt.array.select 18" "smt.bv.add 16" "smt.bv.shl 17"
-for op in "smt.bv.sdiv 17" "smt.bv.mul 9" "smt.array.select 18" "smt.bv.add 15" "smt.bv.shl 17"; do
+for op in "smt.bv.mul 10" "smt.array.select 19" "smt.bv.add 17" "smt.bv.shl 18"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"

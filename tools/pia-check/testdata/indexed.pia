@@ -39,3 +39,9 @@ let signed (a : i32) (b : i32) : i64
 let bit_of (s : int{0..63}) : u64
   ensures result >= 1
 = let one : u64 = 1 in one << s
+
+(* The graph solver has no room for this product, and the solver after it
+   proves the goal. *)
+let wide (a : u64) (b : u64) : u64
+  requires a < 4294967296 && b < 4294967296
+= a * b
