@@ -519,6 +519,6 @@ let decode_ref (s : [u8]) (m : int{2..8}) (t : borrowed inout mutable [u8]) (dst
     codegen erases the spec state. *)
 let decode (s : [u8]) (m : int{2..8}) (t : borrowed inout mutable [u8]) (dst : borrowed inout mutable [u8]) : result usize lzw_error
 = let spec zu : [usize; 1] = zeros in
-  let spec zw : [int{3..12}; 1] = zeros in
+  let spec zw : [int{3..12}; 1] = [3] in
   let spec zc : [int{0..4095}; 1] = zeros in
   decode_ref s m t dst s 0 zu zw zc zu zu false

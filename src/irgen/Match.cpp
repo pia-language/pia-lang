@@ -83,6 +83,17 @@ void Gen::shownVariants(Type t, std::set<std::string> &seen,
       shownVariants(field, seen, out);
 }
 
+// `payload` with the constructor `ctor`. Code marks what it makes, since it
+// proved that the payload is of its type (keepsType), which a contract or a
+// lemma did not.
+Value Gen::makeRec(Location l, RecType rec, llvm::StringRef ctor,
+                   mlir::ValueRange payload) {
+  auto made = create<RecMakeOp>(l, rec, b_.getStringAttr(ctor), payload);
+  if (!contract_ && !ghost_)
+    made->setAttr("pia.kept", b_.getUnitAttr());
+  return made.getResult();
+}
+
 // A variant value: its tag, the payload in its constructor's field, and a
 // fixed value in every other payload field, which nothing reads.
 R Gen::genCtor(const Node &n, const sema::Ctor &c, std::optional<TV> payload) {
@@ -96,9 +107,7 @@ R Gen::genCtor(const Node &n, const sema::Ctor &c, std::optional<TV> payload) {
         return std::nullopt;
       operands.push_back(payload->value);
     }
-    return TV{create<RecMakeOp>(l, rec, b_.getStringAttr(c.name), operands)
-                  .getResult(),
-              rec};
+    return TV{makeRec(l, rec, c.name, operands), rec};
   }
   auto rt = mlir::cast<RecordType>(c.variant);
   llvm::SmallVector<Value> fields;
@@ -285,8 +294,7 @@ Value Gen::defaultValue(Location l, Type t) {
           break;
         payload.push_back(d);
       }
-      out = create<RecMakeOp>(l, rec, b_.getStringAttr(c->name), payload)
-                .getResult();
+      out = makeRec(l, rec, c->name, payload);
       break;
     }
     defaulting_.erase(t);
