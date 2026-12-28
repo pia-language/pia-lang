@@ -1,0 +1,61 @@
+(* String literals in ordinary code (#2238): read-only bytes that last as
+   long as the program, a `[u8]` by default and a `[u8; n]` where an array is
+   expected. The verifier knows the length and every byte.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let greeting = "Hello\n"
+let named : [u8] = "abc"
+let table : [u8; 4] = "a\0\x7F\\"
+let nothing = ""
+
+let size () : usize ensures result = 6 = len greeting
+let first () : u8 ensures result = 72 = greeting.[0]
+let newline () : u8 ensures result = 10 = greeting.[5]
+let zero () : u8 ensures result = 0 = table.[1]
+let del () : u8 ensures result = 127 = table.[2]
+let none () : usize ensures result = 0 = len nothing
+
+(* The characters are their UTF-8 bytes. *)
+let accent () : usize ensures result = 2 = len "é"
+let direct () : u8 ensures result = 108 = "Hello".[2]
+
+let last (s : [u8]) : u8
+  requires len s > 0
+  ensures result = s.[len s - 1]
+= s.[len s - 1]
+
+let of_literal () : u8 ensures result = 99 = last "abc"
+let of_name () : u8 ensures result = 99 = last named
+let deduced () : u8 ensures result = 98 = let t = "abc" in t.[1]
+
+(* A mutable array starts as a copy, so the literal is never written. *)
+let written () : u8
+  ensures result = 97
+= let t : mutable [u8; 3] = "abc" in
+  t.[0] <- 66;
+  named.[0]
+
+let choose (b : bool) : [u8]
+  ensures len result = 3
+= if b then "yes" else "no!"
+
+let lent () : borrowed(program) [u8]
+  ensures len result = 3
+= "abc"
+
+let label = type { text : [u8]; code : [u8; 2] }
+let made () : label
+  ensures len result.text = 5 && result.code.[1] = 98
+= { text = "label"; code = "ab" }
+
+(* In a contract. *)
+let is_a (c : u8) : bool
+  ensures result <==> c = "a".[0]
+= c = 97
+
+(* CHECK-NOT: failed
+   CHECK: string_literals.pia:[[@LINE+3]]:20: failed: the index is within bounds
+   CHECK: 1 failed, 0 skipped
+*)
+let past () : u8 = "Hello".[5]

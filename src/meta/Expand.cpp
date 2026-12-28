@@ -212,6 +212,25 @@ class Expander {
     }
   }
 
+  // Reports each escape in a string literal that Pia does not have. The
+  // parser keeps them, so that `piac migrate` can read a program with one.
+  void checkEscapes(const Node &n) {
+    if (n.kind == NodeKind::StringLit)
+      if (size_t at = syntax::badEscape(n.text); at != std::string::npos) {
+        syntax::SourceLoc l = n.loc;
+        l.offset += at;
+        l.column += at;
+        const bool hex = n.text[at + 1] == 'x';
+        diags_.error(l, hex ? "'\\x' takes two hex digits, as in '\\x41'"
+                            : cat("there is no escape '\\",
+                                  n.text.substr(at + 1, 1),
+                                  "'; a string has \\n, \\t, \\r, \\0, \\\", "
+                                  "\\\\ and \\x41, and a backslash is '\\\\'"));
+      }
+    for (const NodePtr &k : n.kids)
+      checkEscapes(*k);
+  }
+
   void run() {
     for (const NodePtr &item : program_.kids) {
       if (item->kind == NodeKind::ModuleHeader)
@@ -223,6 +242,7 @@ class Expander {
     declare(preludeProgram(), /*isPrelude=*/true);
     if (callsLitmus(program_))
       declare(litmusProgram(), /*isPrelude=*/true);
+    checkEscapes(program_);
     declare(program_, /*isPrelude=*/false);
     if (!options_.reexpand)
       checkListedMetaprograms();
@@ -1410,6 +1430,10 @@ class Expander {
         spelling += "\\n";
       else if (c == '\t')
         spelling += "\\t";
+      else if (c == '\r')
+        spelling += "\\r";
+      else if (c == '\0')
+        spelling += "\\0";
       else if (c == '"' || c == '\\')
         spelling += std::string("\\") + c;
       else

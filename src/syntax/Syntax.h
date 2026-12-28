@@ -152,6 +152,15 @@ enum class NodeKind : uint8_t {
 #undef PIA_NODE_ENUM
 };
 
+// The value of a string literal from its spelling, quotes included: the bytes
+// between the quotes, with each escape decoded. An escape that Pia does not
+// have stands for its own character, once badEscape has reported it.
+std::string stringValue(std::string_view spelling);
+
+// Where in a string literal's spelling its first unknown escape starts, or
+// npos. The escapes are \n, \t, \r, \0, \", \\ and \x with two hex digits.
+size_t badEscape(std::string_view spelling);
+
 const char *nodeKindName(NodeKind kind);
 
 struct Node;

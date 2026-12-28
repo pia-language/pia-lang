@@ -1784,7 +1784,8 @@ R Gen::genAssign(const Node &n) {
                              "' is made of atomic cells: write one with "
                              "'atomic_store', as in 'atomic_store release ",
                              obj.text, ".[i] v'"));
-      if (consts_.count(obj.text) || embeds_.count(obj.text))
+      if (consts_.count(obj.text) || texts_.count(obj.text) ||
+          embeds_.count(obj.text))
         return fail(obj, cat("cannot write to '", obj.text,
                              "': it is fixed read-only data"));
       return fail(obj, cat("unknown name '", obj.text, "'"));

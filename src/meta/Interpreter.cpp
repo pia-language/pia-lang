@@ -183,20 +183,6 @@ const std::map<std::string, size_t> &metaBuiltins() {
   return table;
 }
 
-std::string unescape(const std::string &spelling) {
-  std::string out;
-  for (size_t i = 1; i + 1 < spelling.size(); ++i) {
-    char c = spelling[i];
-    if (c == '\\' && i + 2 < spelling.size()) {
-      char e = spelling[++i];
-      out += e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e;
-    } else {
-      out += c;
-    }
-  }
-  return out;
-}
-
 // The type item a `type_decl` value holds: `let name = type ...`.
 const Node *typeItem(const Value &v) {
   if (v.kind != K::Syntax || !v.syntax) return nullptr;
@@ -606,7 +592,7 @@ ValuePtr Interpreter::eval(const Node &n, const EnvPtr &env) {
     case NodeKind::BoolLit:
       return boolValue(n.text == "true");
     case NodeKind::StringLit:
-      return strValue(unescape(n.text));
+      return strValue(syntax::stringValue(n.text));
     case NodeKind::Unit:
       return unitValue();
     case NodeKind::Name:
@@ -810,7 +796,7 @@ bool Interpreter::matches(const Node &p, const ValuePtr &v, EnvPtr &env) {
       if (p.text == "true" || p.text == "false")
         return v->kind == K::Bool && v->b == (p.text == "true");
       if (!p.text.empty() && p.text[0] == '"')
-        return v->kind == K::Str && v->s == unescape(p.text);
+        return v->kind == K::Str && v->s == syntax::stringValue(p.text);
       Node lit;
       lit.kind = NodeKind::IntLit;
       lit.text = p.text;
@@ -1312,7 +1298,8 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
         bool named = arg->kind == NodeKind::NamedArg && !arg->kids.empty();
         const Node &v = named ? *arg->kids[0] : *arg;
         ValuePtr value;
-        if (v.kind == NodeKind::StringLit) value = strValue(unescape(v.text));
+        if (v.kind == NodeKind::StringLit)
+          value = strValue(syntax::stringValue(v.text));
         else if (v.kind == NodeKind::IntLit || v.kind == NodeKind::BoolLit ||
                  (v.kind == NodeKind::Neg && !v.kids.empty() &&
                   v.kids[0]->kind == NodeKind::IntLit))
@@ -1560,7 +1547,8 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
   if (name == "text") {
     if (args[0]->kind == K::Str) return args[0];
     const Node &n = needSyntax(args[0]);
-    if (n.kind == NodeKind::StringLit) return strValue(unescape(n.text));
+    if (n.kind == NodeKind::StringLit)
+      return strValue(syntax::stringValue(n.text));
     return strValue(needComment(args[0]).text);
   }
   if (name == "style") return strValue(syntax::commentStyle(needComment(args[0])));

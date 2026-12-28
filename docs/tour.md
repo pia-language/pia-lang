@@ -498,6 +498,30 @@ let clear_head (xs : out mutable [u8]) (n : usize) : unit
 
 Constant data cannot be passed to an `out` or `inout` parameter. For now the elements must be integer literals.
 
+### String literals
+
+A string literal is an array of bytes. On its own it is a slice, `[u8]`, of read-only data that lasts as long as the program. Where an array is expected it is one, and its length must be the array's. The verifier knows the length and every byte, so an index past the end of a literal does not prove:
+
+<!-- example: greeting.pia -->
+```ocaml
+let greeting = "Hello, world!\n"
+
+let size () : usize
+  ensures result = 14
+= len greeting
+
+let magic : [u8; 4] = "\x7FELF"
+
+let is_elf (file : [u8]) : bool
+  requires len file >= 4
+  ensures result ==> file.[1] = 69
+=
+  file.[0] = magic.[0] && file.[1] = magic.[1]
+    && file.[2] = magic.[2] && file.[3] = magic.[3]
+```
+
+The characters are stored as UTF-8, so `len "é"` is 2, and no zero byte is added at the end: write `"name\0"` for a C function that wants one. The escapes are `\n`, `\t`, `\r`, `\0`, `\"`, `\\` and `\x41`, a byte in two hex digits. Any other is an error ([tests/irgen/string_literal_errors.pia](../tests/irgen/string_literal_errors.pia)). A `mutable [u8; n]` that starts as a literal is a copy, so writing it leaves the literal as it was ([tests/verify/string_literals.pia](../tests/verify/string_literals.pia)). Two slices are not compared with `=`: use `equal` from [`Pia.Core.Algo.Search`](../lib/Pia/Core/Algo/Search.pia).
+
 In a specification, `[e for i < n]` builds an array from its elements: element `i` is `e`, for each `i` below `n`, which must be the array's length, as its type from the context says ([ADR 0088](adr/0088-theories-cross-module-boundaries.md), section 5). A spec function can return one, and the prover sees each element:
 
 ```ocaml

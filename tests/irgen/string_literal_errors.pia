@@ -1,0 +1,34 @@
+(* What a string literal cannot be (#2238), and the escapes it cannot have.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// RUN: printf 'let f () : [u8] = "a\\qb"\n' > %t/escape.pia
+// RUN: not piac --verify %t/escape.pia 2>&1 | FileCheck %s --check-prefix=ESCAPE
+// RUN: printf 'let f () : [u8] = "a\\x4gb"\n' > %t/hex.pia
+// RUN: not piac --verify %t/hex.pia 2>&1 | FileCheck %s --check-prefix=HEX
+
+// ESCAPE: escape.pia:1:21: error: there is no escape '\q'; a string has \n, \t, \r, \0, \", \\ and \x41, and a backslash is '\\'
+// HEX: hex.pia:1:21: error: '\x' takes two hex digits, as in '\x41'
+*)
+
+let greeting = "abc"
+
+let fill (x : inout mutable [u8]) : unit = ()
+
+(* CHECK: string_literal_errors.pia:[[@LINE+2]]:32: error: this string literal is 3 bytes, and [u8; 4] holds 4
+*)
+let short (b : u8) : [u8; 4] = "abc"
+
+(* CHECK: string_literal_errors.pia:[[@LINE+2]]:33: error: a string literal is bytes, 'u8', and [i8; 3] holds i8
+*)
+let signed (b : u8) : [i8; 3] = "abc"
+
+(* CHECK: string_literal_errors.pia:[[@LINE+2]]:23: error: expected i32, found [u8]
+*)
+let number () : i32 = "abc"
+
+(* CHECK: string_literal_errors.pia:[[@LINE+2]]:26: error: cannot write to 'greeting': it is fixed read-only data
+*)
+let write_it () : unit = greeting.[0] <- 1
+
+(* CHECK: string_literal_errors.pia:[[@LINE+2]]:30: error: constant data cannot be passed to 'x', which is 'out' or 'inout'
+*)
+let pass_it () : unit = fill "abc"

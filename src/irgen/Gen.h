@@ -667,6 +667,14 @@ private:
 
   std::optional<mlir::ArrayAttr> constValues(const Node &lit, ArrayType arr);
 
+  static bool isByte(Type t);
+
+  mlir::ArrayAttr byteValues(llvm::StringRef text);
+
+  R genString(const Node &n, Type expected);
+
+  R textValue(const Node &n, mlir::ArrayAttr bytes, mlir::StringAttr label);
+
   struct Constant {
     ArrayType type;
     mlir::ArrayAttr values;
@@ -2717,8 +2725,6 @@ private:
                         const sema::TypeResolver::TypeLowering &tl,
                         mlir::func::FuncOp fn, unsigned i);
 
-  static std::string unescapeString(const std::string &spelling);
-
   // --- FFI (#55) -------------------------------------------------------
 
   static bool externSymbol(const Node &body, std::string &symbol);
@@ -3987,6 +3993,8 @@ private:
   std::map<std::string, llvm::SmallVector<mlir::Attribute>> debugBoxes_;
   std::map<std::string, sema::FuncSig> sigs_;
   std::map<std::string, Constant> consts_;
+  // `let greeting = "Hello"`: the bytes of each constant `[u8]`.
+  std::map<std::string, mlir::ArrayAttr> texts_;
   std::map<std::string, EmbedEntry> embeds_;
   // Exported function symbols (ADR 0039), each with its module's path, or
   // empty for a plain C name.

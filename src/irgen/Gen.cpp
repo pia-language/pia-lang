@@ -714,7 +714,7 @@ bool Gen::checkFresh(const std::string &name, syntax::SourceLoc at) {
   else if (!adlModule_.empty() && adlModule_ != moduleName_ &&
            !types_.builtin(name) && !sema::isCoreBuiltin(name))
     return true;
-  else if (consts_.count(name))
+  else if (consts_.count(name) || texts_.count(name))
     what = cat("the constant '", name, "'");
   else if (embeds_.count(name))
     what = cat("the embedded blob '", name, "'");
@@ -737,7 +737,7 @@ bool Gen::checkFresh(const std::string &name, syntax::SourceLoc at) {
 std::string Gen::primed(const std::string &name) {
   std::string p = cat(name, "'");
   while (lookup(p) || overloads_.count(p) || consts_.count(p) ||
-         embeds_.count(p) || types_.named(p))
+         texts_.count(p) || embeds_.count(p) || types_.named(p))
     p += "'";
   return p;
 }
@@ -1372,8 +1372,21 @@ void Gen::collectConstants(const Node &program) {
     const sema::FuncSig &sig = it->second;
     auto arr = mlir::dyn_cast_or_null<ArrayType>(sig.result);
     const Node &body = *sig.item->kids[3];
+    // `let greeting = "Hello"`: a slice of constant bytes.
+    auto slice = mlir::dyn_cast_or_null<SliceType>(sig.result);
+    if (sig.params.empty() && body.kind == NodeKind::StringLit &&
+        sig.item->kids[2]->kids.empty() &&
+        (!sig.result || (slice && isByte(slice.getElementType())))) {
+      texts_[sig.name] = byteValues(syntax::stringValue(body.text));
+      if (listed.count(sig.name))
+        ++it;
+      else
+        it = sigs_.erase(it);
+      continue;
+    }
     // One with contracts stays a function, so they are proved.
-    if (!sig.params.empty() || !arr || body.kind != NodeKind::ListLit ||
+    if (!sig.params.empty() || !arr ||
+        (body.kind != NodeKind::ListLit && body.kind != NodeKind::StringLit) ||
         !sig.item->kids[2]->kids.empty()) {
       ++it;
       continue;
@@ -1602,6 +1615,44 @@ bool Gen::isZeros(const Node &n) {
          !lookup("zeros") && overloadSet("zeros").empty();
 }
 
+// Whether `t` is `u8`, a string literal's element.
+bool Gen::isByte(Type t) {
+  auto i = mlir::dyn_cast<IntType>(t);
+  return i && i.getLo() == 0 && i.getHi() == 255;
+}
+
+mlir::ArrayAttr Gen::byteValues(llvm::StringRef text) {
+  llvm::SmallVector<mlir::Attribute> values;
+  for (unsigned char c : text.bytes())
+    values.push_back(b_.getIntegerAttr(b_.getIntegerType(kWidth), c));
+  return b_.getArrayAttr(values);
+}
+
+// `"abc"`: constant data, an array where one is expected and otherwise a
+// `[u8]` of all of it, whose length and bytes the verifier knows.
+R Gen::genString(const Node &n, Type expected) {
+  if (auto arr = mlir::dyn_cast_or_null<ArrayType>(expected)) {
+    auto values = constValues(n, arr);
+    if (!values)
+      return std::nullopt;
+    return TV{create<ConstArrayOp>(loc(n), arr, *values, mlir::StringAttr())
+                  .getResult(),
+              arr};
+  }
+  return textValue(n, byteValues(syntax::stringValue(n.text)),
+                   mlir::StringAttr());
+}
+
+R Gen::textValue(const Node &n, mlir::ArrayAttr bytes, mlir::StringAttr label) {
+  Type u8 = types_.builtin("u8");
+  auto slice = SliceType::get(&ctx_, u8);
+  if (bytes.empty())
+    return TV{create<EmptyOp>(loc(n), slice).getResult(), slice};
+  auto arr = ArrayType::get(&ctx_, bytes.size(), u8);
+  Value data = create<ConstArrayOp>(loc(n), arr, bytes, label);
+  return coerce(TV{data, arr}, slice, n);
+}
+
 // The values of an array literal of integer literals, checked against
 // the array type.
 std::optional<mlir::ArrayAttr> Gen::constValues(const Node &lit,
@@ -1611,6 +1662,20 @@ std::optional<mlir::ArrayAttr> Gen::constValues(const Node &lit,
     fail(lit, cat("constant arrays of ", typeName(arr.getElementType()),
                   " are not supported yet"));
     return std::nullopt;
+  }
+  if (lit.kind == NodeKind::StringLit) {
+    if (!isByte(elem)) {
+      fail(lit, cat("a string literal is bytes, 'u8', and ", typeName(arr),
+                    " holds ", typeName(elem)));
+      return std::nullopt;
+    }
+    std::string text = syntax::stringValue(lit.text);
+    if (text.size() != arr.getLength()) {
+      fail(lit, cat("this string literal is ", plural(text.size(), "byte"),
+                    ", and ", typeName(arr), " holds ", arr.getLength()));
+      return std::nullopt;
+    }
+    return byteValues(text);
   }
   if (lit.kids.size() != arr.getLength()) {
     fail(lit,

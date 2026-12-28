@@ -139,6 +139,8 @@ R Gen::genExprOf(const Node &n, Type expected) {
     auto op = create<ConstArrayOp>(loc(n), arr, *values, mlir::StringAttr());
     return TV{op.getResult(), arr};
   }
+  case NodeKind::StringLit:
+    return genString(n, expected);
   case NodeKind::ArrayFor:
     return genArrayFor(n, expected);
   case NodeKind::RecordLit:
@@ -347,6 +349,8 @@ R Gen::genName(const Node &n, Type expected) {
                                    b_.getStringAttr(n.text));
     return TV{op.getResult(), c->second.type};
   }
+  if (auto t = texts_.find(n.text); t != texts_.end())
+    return textValue(n, t->second, b_.getStringAttr(n.text));
   if (auto e = embeds_.find(n.text); e != embeds_.end()) {
     auto op = create<EmbedOp>(loc(n), e->second.type,
                               b_.getStringAttr(e->second.symbol),
