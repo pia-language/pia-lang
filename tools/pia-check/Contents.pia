@@ -1,0 +1,98 @@
+(* Pia.Check.Contents: what a contract says of buffers that no call sees (ADR
+   0122, amendment 1).
+
+   A buffer that a loop writes, or one that the function makes, has a constant for
+   what is in it then, which the goals of the function's body read. The rows of the
+   contract named `cells` say of those too, by their names in the goals, that each
+   element is in its type's range. No value of the contract is such a constant, so
+   Pia.Check.Typed does not know them.
+
+   A constant of the goals may be read as anything, and the notes of
+   Pia.Check.Values say as what: `own` has the state that the name is for, and
+   `held` whose contents it is there. Every rule for the goals reads it so. The
+   buffer's elements are in the range of their type in every state, so the row is
+   true when it has the bounds of that type.
+
+   tests/lean/Raised.lean proves it (`elements_right`). *)
+module Pia.Check.Contents : Contents
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
+import Pia.Check.Values.Values { base, notes, base_of, top, the_top }
+import Pia.Check.Typed.Typed { between, is_between, of_elements, is_of_elements, is_typed_row }
+
+interface Contents = sig
+  (** The notes have name t for the contents of a value of function f, whose
+      values are at b, in some state. *)
+  let spec stands_for : (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (t : usize) -> bool
+  (** The rule for row e of the contract at h: it has the bounds of the elements
+      of a slice or an array. *)
+  let spec held_row : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (h : base) -> (e : usize) -> bool
+  let is_held_row : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (h : base) -> (e : usize) -> bool
+    ensures result ==> held_row c k l n f b h e
+  (** How many rows of the contracts of f, the first of which is m, say so, of
+      those that Pia.Check.Typed does not know. *)
+  let tally : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (m : usize) -> usize
+end
+
+let spec stands_for (k : code) (n : notes) (f : usize) (b : base) (t : usize) : bool @opaque
+= let s = get n.own t in
+  let v : u64 = get n.held t in
+  let hi : u64 = get k.vend f in
+  let ob : u64 = b.op in
+  s >= 2 * hi + 2 * ob + 2 && s % 2 = 0 && v <> 0 && b.value + v <= hi
+
+let does_stand (k : code) (n : notes) (f : usize) (b : base) (t : usize) : bool
+  ensures result = stands_for k n f b t
+with stands_for
+= let s : u64 = row n.own t in
+  let v : u64 = row n.held t in
+  let vb : u64 = b.value in
+  let ob : u64 = b.op in
+  let hi : u64 = row k.vend f in
+  s >= 2 * hi + 2 * ob + 2 && s % 2 = 0 && v <> 0 && vb + v <= hi
+
+let spec held_row (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (h : base) (e : usize) : bool @opaque
+= let z = get l.term e in
+  let i = arg_of l (h.term + z) 0 in
+  let x = arg_of l (h.term + i) 0 in
+  let w = arg_of l (h.term + i) 1 in
+  let y = arg_of l (h.term + arg_of l (h.term + z) 1) 1 in
+  let j = arg_of l (h.term + w) 0 in
+  let t : usize = get l.top (h.term + j) in
+  let v = get n.held t in
+  let s : usize = get k.types (b.value + (if v = 0 then 0 else v - 1)) in
+  (flag c.class s = 107 || flag c.class s = 109) && means c.class l.axiom e = 32 && between c l h z x w y && top c l h w = 37 && takes l (h.term + w) 2 && top c l h j = 22 &&
+  stands_for k n f b t && of_elements c l h s x w y
+
+let is_held_row (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (h : base) (e : usize) : bool
+with held_row
+= let tb : usize = h.term in
+  let vb : usize = b.value in
+  let z = row l.term e in
+  let i = nth_arg l (tb + z) 0 in
+  let x = nth_arg l (tb + i) 0 in
+  let w = nth_arg l (tb + i) 1 in
+  let y = nth_arg l (tb + nth_arg l (tb + z) 1) 1 in
+  let j = nth_arg l (tb + w) 0 in
+  let t : usize = row l.top (tb + j) in
+  let v = row n.held t in
+  let s : usize = row k.types (vb + (if v = 0 then 0 else v - 1)) in
+  if mark c.class s <> 107 && mark c.class s <> 109 then false
+  else if meaning c.class l.axiom e <> 32 || v = 0 || does_stand k n f b t = false then false
+  else is_between c l h z x w y && the_top c l h w = 37 && is_takes l (tb + w) 2 && the_top c l h j = 22 &&
+    is_of_elements c l h s x w y
+
+let tally (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (m : usize) : usize
+= let some : mutable usize = 0 in
+  let g : mutable usize = m in
+  while g < len c.fname && row c.how g = 7 && row c.why g = row c.fname f
+    decreases len c.fname - g
+  do
+    let h = base_of c k l g in
+    for e in from_row l.xend g .. row l.xend g do
+      if is_held_row c k l n f b h e && is_typed_row c k l h g e = false then some <- some +| 1 else ()
+    done;
+    g <- g + 1
+  done;
+  some

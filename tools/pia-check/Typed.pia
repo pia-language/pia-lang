@@ -26,6 +26,8 @@ interface Typed = sig
   let spec numbers_at : (t : [u8]) -> (p : near) -> bool
   (** Term z says that w is at least x and at most y. *)
   let spec between : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let is_between : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+    ensures result = between c l b z x w y
   (** The literals x and y are the bounds of the type whose first is spelt at p,
       and the term w has room for both. *)
   let spec bounds : (c : core) -> (l : logic) -> (b : base) -> (p : near) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
@@ -35,6 +37,8 @@ interface Typed = sig
   let spec inner : (c : core) -> (l : logic) -> (s : usize) -> near
   (** The bounds are those of the elements of a buffer of the type s. *)
   let spec of_elements : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let is_of_elements : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+    ensures result = of_elements c l b s x w y
   (** They are those of a number of the type s, an index, or a slice's length. *)
   let spec of_numbers : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   (** The bounds x and y are those of term w, which is the value of row at, its

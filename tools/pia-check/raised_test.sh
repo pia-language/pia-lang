@@ -107,6 +107,14 @@ renamed "scf.for 9" "scf.while 8" "scf.condition 9" "pia.load 12" \
   "smt.bv.neg 8" "pia.to_index 4"
 code 14 44 9 71
 
+# Two rows of its contracts are about a buffer as a loop leaves it, which only
+# the function's own goals read. They count while the bounds are its elements'.
+line=" more that calls rely on are what the types of a contract say"
+expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") rows are what a type says, not 16"
+renamed "smt.array.select 7" "smt.and 0" "!pia.slice 5"
+line=" goals ask what the rules here say"
+
 # The same of what a call asks for, which is read from the code of the function
 # called, and applies a specification function's name where that calls one. An
 # array it reads is what the buffer has there, before a write or after, as is
@@ -352,7 +360,7 @@ expect 0 "$core" "2 more say something else, such as what a result is of what a 
 renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
   "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
 wanted 44 $((terms - $(word 8))) "$(word 8)" 12
-wanted 44 "$terms" "$(word 8)" 21
+wanted 44 "$terms" "$(word 8)" 17
 wanted 44 $((terms + $(word 8))) "$(word 8)" 2
 
 # What a contract says that a function gives: the term its code makes of the

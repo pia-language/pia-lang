@@ -705,7 +705,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let new' : mutable [u32] = cast m4.[2 * t4 .. 3 * t4] in
           let first : mutable [u32] = cast m4.[3 * t4 .. 3 * t4 + 4 * names] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold = J.count c k l size long by own one two since calls pure held still z first pair' slot new' w in
+          let some, left, borne, bare, other, told, untold, seen = J.count c k l size long by own one two since calls pure held still z first pair' slot new' w in
           put_number o some;
           say_met o;
           put_number o left;
@@ -721,12 +721,12 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           put_number o untold;
           say_untold o;
           let typed, untyped = Kinds.tally_types c k l in
-          put_number o typed;
+          put_number o (typed +| seen);
           say_typed o;
           let back = tally_back s c k l calls pure first size long by own one two since held still in
           put_number o back;
           say_back o;
-          put_number o (untyped -| back);
+          put_number o (untyped -| back -| seen);
           say_untyped o;
           Ok))
 
