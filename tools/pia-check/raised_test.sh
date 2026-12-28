@@ -16,6 +16,7 @@ bound=${10}
 own=${11}
 written=${12}
 tally=${13}
+under=${14}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -32,9 +33,9 @@ renamed() {
       fail "$(asks "$tmp/bad.core") goals ask what the code says without ${op% *}, not ${op#* }"
   done
 }
-# needed <goals> <first> <words> <needed>: how many of the words, each a term or
+# wanted <goals> <first> <words> <needed>: how many of the words, each a term or
 # an operand, have a goal count no more when they are another.
-needed() {
+wanted() {
   lost=0
   i=0
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
@@ -75,11 +76,11 @@ done
 # another, but for those that only the product, a `requires` or a `return`
 # reads.
 code() {
-  uses=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 2 * $(word 1) + 5 * $(word 2)))
+  uses=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * $(word 1) + 6 * $(word 2)))
   terms=$((uses + $(word 7) + $(word 8)))
-  needed "$1" "$terms" "$(word 8)" "$2"
-  needed "$1" $((terms + $(word 8))) "$(word 8)" "$3"
-  needed "$1" "$uses" "$(word 7)" "$4"
+  wanted "$1" "$terms" "$(word 8)" "$2"
+  wanted "$1" $((terms + $(word 8))) "$(word 8)" "$3"
+  wanted "$1" "$uses" "$(word 7)" "$4"
 }
 code 14 27 1 91
 
@@ -167,11 +168,11 @@ code 25 38 7 119
 core=$tmp/bound.core
 "$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
   fail "piac, on bound"
-expect 0 "$core" "3 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 12"
-renamed "pia_contract.forall 6" "pia_contract.exists 11" "pia_contract.yield 5" \
-  "smt.forall 6" "smt.exists 11" "smt.implies 5" "bound 5" "near_u8.u8_ 11"
-code 12 20 5 129
+expect 0 "$core" "2 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 13 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 13"
+renamed "pia_contract.forall 7" "pia_contract.exists 12" "pia_contract.yield 6" \
+  "smt.forall 7" "smt.exists 12" "smt.implies 6" "bound 6" "near_u8.u8_ 12"
+code 13 25 6 138
 
 # The same of what a function's own claims say, and a callee's, where no term is
 # written down for the parts: `old`, an `if`, a sum that stops at the most its
@@ -211,4 +212,17 @@ expect 0 "$core" "2 more ask for something that no rule here says yet"
 renamed "pia.clz 7" "pia.ctz 7" "pia.popcount 5" "smt.ite 5" "smt.bv.ashr 1" \
   "value=#smt.bv<6148914691236517205 7" "value=#smt.bv<3855 5" "value=#smt.bv<13 3" "!pia.int<0, 0"
 code 9 22 0 44
+
+# The same of what matters only under a condition: the right side of an `&&`, an
+# `||` or a `==>` in a contract or a specification. No rule says when a value
+# that is read twice matters. A call of what a concept asks for leaves a buffer as
+# it was, since it may write none of its operands.
+core=$tmp/under.core
+"$piac" --verify --no-lint --core-file="$core" "$under" >/dev/null ||
+  fail "piac, on needed"
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 22 ] || fail "$(asks "$core") goals under a condition ask what the code says, not 22"
+renamed "arith.andi 17" "arith.ori 17" "arith.xori 19" "arith.constant 19" \
+  "value=true 0" "pia_contract.ensures 19" "pia_contract.yield 22" "func.call 21"
+code 22 52 2 102
 echo PASS

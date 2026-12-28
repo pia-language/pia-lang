@@ -122,6 +122,9 @@ struct Op {
   // the arguments of its regions, in that order.
   std::uint32_t results = 0;
   std::uint32_t values = 0;
+  // Of a call, which operands it may write what they hold of: bit i for
+  // operand i, and bit 31 for any from the 32nd on.
+  std::uint32_t writes = 0;
 };
 
 // A value of the code: its type, and 1 more than the term that goals have for
@@ -140,6 +143,9 @@ struct Function {
   std::vector<Op> ops;
   std::vector<Code> values;
   std::uint32_t params = 0; // how many of them are its parameters
+  // A specification, in whose code the right side of `&&`, `||` and `==>` is
+  // worked out whatever the left is, though its goals assume the left.
+  bool spec = false;
   Terms terms;
   // For a contract, 1 more than its last clause: facts over constants for
   // the parameters, the results and the buffers after a call, whose `axiom`

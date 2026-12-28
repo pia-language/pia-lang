@@ -8,7 +8,7 @@ namespace pia::verify::core {
 
 namespace {
 // What starts a core file: a name, a zero and the format.
-constexpr std::string_view kMagic{"PIACOR\0\x0d", 8};
+constexpr std::string_view kMagic{"PIACOR\0\x0e", 8};
 } // namespace
 
 std::uint32_t Terms::term(Term t) {
@@ -195,11 +195,13 @@ std::string write(const std::vector<Function> &functions) {
   std::size_t operandEnd = 0, valueEnd = 0;
   column(fs, [](const Function &f) { return f.params; });
   column(fs, [&](const Function &f) { return valueEnd += f.values.size(); });
+  column(fs, [](const Function &f) { return std::uint32_t(f.spec); });
   column(os, [&](const Op &op) { return strings.at(op.detail); });
   column(os, [](const Op &op) { return op.region; });
   column(os, [](const Op &op) { return op.results; });
   column(os, [](const Op &op) { return op.values; });
   column(os, [&](const Op &op) { return operandEnd += op.operands.size(); });
+  column(os, [](const Op &op) { return op.writes; });
   for (const Op *op : os)
     for (std::uint32_t v : op->operands)
       frame::putU32(out, v);

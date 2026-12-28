@@ -348,8 +348,8 @@ expect 2 "$tmp/bad.core" "not a core file"
 # The code: an operand is a value made before its operation, and what the
 # operations of a function make are its values.
 code=$((before + 4 * facts))
-row=$((code + 2 * fns))
-operands=$((row + 5 * ops))
+row=$((code + 3 * fns))
+operands=$((row + 6 * ops))
 o=0
 while [ "$(word $((row + 4 * ops + o)))" = 0 ]; do o=$((o + 1)); done
 there=$(word "$code")
@@ -461,7 +461,7 @@ expect 0 "$core" "
 terms=$(word 4)
 column=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
 strings=$((column + 3 * terms + $(word 5) + 4 * $(word 6)))
-strings=$((strings + 2 * $(word 1) + 5 * $(word 2) + $(word 7) + 3 * $(word 8)))
+strings=$((strings + 3 * $(word 1) + 6 * $(word 2) + $(word 7) + 3 * $(word 8)))
 text=$((8 + 4 * (strings + $(word 0))))
 # variable <n>: the first term that is the variable `bound <n>`.
 variable() {

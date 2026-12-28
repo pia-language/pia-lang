@@ -37,6 +37,8 @@ TEST(CoreFile, Layout) {
   f.ops[1].operands = {2, 0};
   f.ops[1].results = 1;
   f.ops[1].values = 4;
+  f.ops[1].writes = 2;
+  f.spec = true;
   arrange(f);
   Function g;
   g.name = "g";
@@ -45,7 +47,7 @@ TEST(CoreFile, Layout) {
   std::string bytes = write({f, g});
 
   frame::Reader r{bytes};
-  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x0d", 8)));
+  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x0e", 8)));
   // Strings in order: "", "S", "a", "ax", "d", "f", "func.call", "g", "i1",
   // "less", "no", "pia.import", "pre", "scf.if", "u8". Then how many
   // functions, operations, goals, terms, arguments, facts, operands and
@@ -69,14 +71,16 @@ TEST(CoreFile, Layout) {
   // Facts: the one before, term, operation, axiom.
   for (std::uint32_t n : {0, 0, 2, 3})
     EXPECT_EQ(r.u32(), n);
-  // The code. Functions: how many parameters, and where their values end.
-  for (std::uint32_t n : {1, 0, 4, 4})
+  // The code. Functions: how many parameters, where their values end, and
+  // which are specifications.
+  for (std::uint32_t n : {1, 0, 4, 4, 1, 0})
     EXPECT_EQ(r.u32(), n);
   // Operations: attributes, region, results, how many values there are by
-  // then, and where their operands end; then the operands, the types, and the
-  // terms, of which one that no goal reads is left out, and the lengths.
-  for (std::uint32_t n : {0, 4,  0, 1,  1, 1, 3, 4, 1, 3, 0, 2, 0,
-                          8, 14, 8, 14, 1, 0, 2, 0, 0, 1, 0, 0})
+  // then, where their operands end, and which of them they may write; then the
+  // operands, the types, and the terms, of which one that no goal reads is left
+  // out, and the lengths.
+  for (std::uint32_t n : {0, 4, 0,  1, 1,  1, 3, 4, 1, 3, 0, 2, 0, 2,
+                          0, 8, 14, 8, 14, 1, 0, 2, 0, 0, 1, 0, 0})
     EXPECT_EQ(r.u32(), n);
   // Where each string ends, then their bytes.
   for (std::uint32_t n : {0, 1, 2, 4, 5, 6, 15, 16, 18, 22, 24, 34, 37, 43, 45})
@@ -125,7 +129,7 @@ TEST(CoreFile, Loop) {
 }
 
 TEST(CoreFile, EmptyModule) {
-  EXPECT_EQ(write({}), std::string("PIACOR\0\x0d", 8) + std::string(36, '\0'));
+  EXPECT_EQ(write({}), std::string("PIACOR\0\x0e", 8) + std::string(36, '\0'));
 }
 
 } // namespace

@@ -1,0 +1,40 @@
+(* Goals that hold under a condition. In a contract and in a specification `&&`,
+   `||` and `==>` work both of their sides out, and the goals of the right one
+   may assume that the left one leaves the answer open. *)
+let spec shares (a : u8) (b : u8) : bool = b >= 1 && a % b = 0
+
+let spec free (a : u8) (b : u8) : bool = b = 0 || a / b = 0
+
+let spec halves (a : u8) (b : u8) : bool = b > 0 ==> a / b <= a
+
+\ The condition is two operations away.
+let spec far (a : u8) (b : u8) : bool = b >= 1 && (a % b) + 1 = 1
+
+\ One condition is inside another.
+let spec inner (a : u8) (b : u8) : bool = a >= 1 && (b >= 1 && a % b = 0)
+
+let spec below (x : u8) : bool
+  requires x < 100
+= x + 1 <= 100
+
+\ A contract is like a specification.
+let next (x : u8) : u8
+  ensures x < 100 ==> below x
+= if x < 100 then x + 1 else x
+
+let part (a : u8) (b : u8) : u8
+  ensures b > 0 && result = a / b || b = 0
+= if b > 0 then a / b else 0
+
+\ No rule says when a value that is read twice matters.
+let spec twice (a : u8) (b : u8) : bool = b >= 1 && (let r = a % b in r <= r)
+
+(* What a buffer has where a call is made of what a concept asks for, which may
+   write none of its operands. *)
+let meta Like (t : type) : concept = sig
+  let like : (x : borrowed t) -> (y : borrowed t) -> bool
+end
+
+let find (t : type where Like t) (xs : [t]) (ks : [u8]) : u8
+  requires len xs >= 1 && len ks >= 1 && ks.[0] < 100
+= if like xs.[0] xs.[len xs - 1] then ks.[0] + 1 else ks.[0] + 2

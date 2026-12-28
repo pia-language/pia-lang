@@ -1844,6 +1844,30 @@ static std::string detailOf(Operation *op) {
   return out;
 }
 
+// Which operands a call may write what they hold of, as core::Op::writes. What
+// has no body here is known by its modifiers alone if it is abstract, such as a
+// concept's requirement; other code, as C's, may write any buffer it is given.
+static uint32_t writesOf(mlir::func::CallOp call, mlir::func::FuncOp callee) {
+  const bool any = !callee || call->hasAttr("pia.unsafe") ||
+                   (callee.isExternal() &&
+                    !callee->hasAttr(PiaDialect::getAbstractAttrName()));
+  uint32_t out = 0;
+  for (auto [i, v] : llvm::enumerate(call.getOperands())) {
+    // A number is given by what it is.
+    if (mlir::isa<IntType>(v.getType()) || v.getType().isIntOrFloat())
+      continue;
+    auto mods = any ? mlir::StringAttr()
+                    : callee.getArgAttrOfType<mlir::StringAttr>(
+                          i, PiaDialect::getModifiersAttrName());
+    auto has = [&](const char *word) {
+      return mods && sema::hasModifier(mods.getValue(), word);
+    };
+    if (any || has("out") || has("inout") || has("mutable"))
+      out |= uint32_t(1) << std::min<size_t>(i, 31);
+  }
+  return out;
+}
+
 // The module as its core file holds it, with its goals' outcomes. `dropped`
 // says which shared proofs did not hold, so that their goals were dropped.
 static std::vector<core::Function>
@@ -1862,6 +1886,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
   for (auto fn : module.getOps<mlir::func::FuncOp>()) {
     core::Function f;
     f.name = fn.getSymName().str();
+    f.spec = fn->hasAttr(PiaDialect::getSpecAttrName());
     llvm::StringRef mark = elsewhereMark(fn);
     if (mark == "pia.proved_by") {
       f.settled = core::Settled::Copy;
@@ -1926,8 +1951,10 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       o.name = op->getName().getStringRef().str();
       if (op->getParentOp() != fn)
         o.parent = indexOf.at(op->getParentOp()) + 1;
-      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
         o.callee = call.getCallee().str();
+        o.writes = writesOf(call, FunctionIndex::callee(&scan.functions, call));
+      }
       for (size_t i : outcomesOf.lookup(op))
         o.goals.push_back({static_cast<uint32_t>(outcomes[i].kind),
                            static_cast<uint32_t>(outcomes[i].status),
