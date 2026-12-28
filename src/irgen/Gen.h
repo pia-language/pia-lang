@@ -1729,7 +1729,8 @@ private:
 
   struct Views;
 
-  void forgetOtherNames(mlir::func::FuncOp fn);
+  bool forgetOtherNames(const Node &code, const sema::FuncSig &sig,
+                        mlir::func::FuncOp fn);
 
   bool mayHold(Type to, Type from);
 
@@ -2646,6 +2647,8 @@ private:
   };
 
   void collectCrossing(const Node &program);
+
+  bool isHandle(Type t) const;
 
   std::optional<std::string> whyStays(Type t, bool Crossing::*may,
                                       std::set<const void *> inside = {});

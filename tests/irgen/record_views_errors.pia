@@ -1,0 +1,38 @@
+(* A call may not be given one buffer twice where it may write it and the
+   compiler cannot say which elements each argument has: by a record in an
+   array, or by what a call lent (#2195, tests/verify/record_views_apart.pia).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+
+let made (s : borrowed mutable [u8]) : borrowed(s) mutable view = { m = s }
+
+let both (r : region) (s : region) (vs : inout mutable [view r]) (us : inout mutable [view s]) : unit = ()
+
+let beside (r : region) (vs : borrowed mutable [view r]) (x : borrowed(r) mutable [u8]) : unit = ()
+
+let one (r : region) (v : moved view r) (x : borrowed(r) mutable [u8]) : unit = ()
+
+(* CHECK: record_views_errors.pia:[[@LINE+6]]:{{[0-9]+}}: error: the arguments for 'vs' and 'us' of 'both' may share storage, and 'vs' may be written: pass views of one buffer that do not overlap
+*)
+let two_arrays () : unit =
+  let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  let us : mutable [view; 1] = [{ m = a }] in
+  both vs us
+
+(* CHECK: record_views_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: the arguments for 'vs' and 'x' of 'beside' may share storage
+*)
+let array_and_buffer () : unit =
+  let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  beside vs a
+
+(* CHECK: record_views_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: the arguments for 'x' and 'v' of 'one' may share storage
+*)
+let lent_by_a_call () : unit =
+  let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  one (made a) a
+
+(* CHECK-NOT: error:
+*)

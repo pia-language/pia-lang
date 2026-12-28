@@ -1599,8 +1599,8 @@ void Gen::genFunction(const std::string &name) {
     create<StateLockOp>(l, lock.getSymbolAttr(), b_.getUnitAttr());
   create<mlir::func::ReturnOp>(l, rets);
   // What is forgotten depends on what is read later, and its contract is.
-  if (!isSpec && !ghost_)
-    forgetOtherNames(fn);
+  if (!isSpec && !ghost_ && !forgetOtherNames(bodyNode, sig, fn))
+    return;
   if (!debugSets_.empty())
     fn->setLoc(
         mlir::FusedLoc::get(&ctx_, {fn.getLoc()}, b_.getArrayAttr(debugSets_)));
