@@ -113,7 +113,9 @@ struct Op {
   std::string callee; // the function a call names, or empty
   Loop loop = {};     // for a loop that a goal comes after
   std::vector<Goal> goals = {};
-  std::string detail = {};  // its attributes, "predicate=0 : i64"
+  // Its attributes, "predicate=0 : i64", or what a store does to its slot,
+  // "pia.fills" or "pia.moved_out".
+  std::string detail = {};
   std::uint32_t region = 0; // which of its parent's regions it is in
   // What it works on, by the numbers of Function::values.
   std::vector<std::uint32_t> operands = {};
@@ -129,11 +131,14 @@ struct Op {
 
 // A value of the code: its type, and 1 more than the term that goals have for
 // it, or 0 when none reads it or it is not one number or `bool`, and the same
-// for its length when it is a buffer.
+// for its length when it is a buffer. In a contract, `inner` is the same for
+// what its elements have beside their contents: the lengths of the slices it
+// holds, or which of its slots are full.
 struct Code {
   std::string type = {};
   std::uint32_t term = 0;
   std::uint32_t length = 0;
+  std::uint32_t inner = 0;
 };
 
 struct Function {

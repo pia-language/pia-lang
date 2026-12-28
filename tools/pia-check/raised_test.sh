@@ -27,6 +27,7 @@ promised=${21}
 given=${22}
 passed=${23}
 returned=${24}
+emptied=${25}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -350,15 +351,29 @@ renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.
   "smt.int.sub 11"
 code 12 26 14 41
 
-# Of the same file, the rows of its contracts that say what a type does. Seven
+# The same of what the elements of a buffer have beside their contents: which of
+# its slots are full, before and after a store that fills one or moves one out,
+# in a branch and in a loop, and how long the slices are that it holds.
+core=$tmp/emptied.core
+"$piac" --verify --no-lint --core-file="$core" "$emptied" >/dev/null ||
+  fail "piac, on emptied"
+expect 0 "$core" "0 more are not known to"
+[ "$(asks "$core")" = 10 ] || fail "$(asks "$core") calls assume a contract of what slots hold, not 10"
+renamed "pia.fills 9" "pia.moved_out 7" "smt.array.store 6" "smt.ite 9" "!pia.slice 9"
+code 10 20 10 48
+wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 4
+
+# Of the file before, the rows of its contracts that say what a type does. Seven
 # more say what a function gives. One counts no more when the type, a bound or
 # the value is another's.
+core=$tmp/passed.core
 line=" more that calls rely on are what the types of a contract say"
 expect 0 "$core" "7 more are what a function gives by its own code"
 expect 0 "$core" "2 more say something else, such as what a result is of what a call is given"
 [ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
 renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
   "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
+terms=$((9 + 9 * $(word 1) + 13 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + $(word 7) + $(word 8)))
 wanted 44 $((terms - $(word 8))) "$(word 8)" 12
 wanted 44 "$terms" "$(word 8)" 17
 wanted 44 $((terms + $(word 8))) "$(word 8)" 2

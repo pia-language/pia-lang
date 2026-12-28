@@ -12,10 +12,12 @@
    Pia.Check.Written. A number may also be read from the operations that give it
    (`tells` of Pia.Check.Asked), constant data from what it lists
    (Pia.Check.Listed), and a buffer that an `if` gives is what each branch
-   yields, where that ends. Where the caller reads such an array only later, its
-   name stands for what the buffer has then, which is the same if nothing has
-   written it since. A constant that only the call's facts name may be what the
-   call gives, as it stands for nothing else.
+   yields, where that ends. What a contract says of the slots of a buffer, or of
+   the lengths of the slices it holds, is held to those in the same way. Where
+   the caller reads such an array only later, its name stands for what the buffer
+   has then, which is the same if nothing has written it since. A constant that
+   only the call's facts name may be what the call gives, as it stands for
+   nothing else.
 
    tests/lean/CallFacts.lean proves the rule (`given_sound`). *)
 module Pia.Check.Given : Given
@@ -25,8 +27,8 @@ import Pia.Check.Terms.Terms { arg_of, nth_arg, get, flag, means, start, row, ma
 import Pia.Check.Calls.Calls { work }
 import Pia.Check.Listed.Listed { constant, is_constant }
 import Pia.Check.Asked.Asked { buffer, is_buffer, is_old, was, is_an_old, the_was, tells, does_tell }
-import Pia.Check.Values.Values { base, notes, known, is_known, measurable, is_measurable, term_at, the_term, long_at, the_long, operand, the_operand, the_value, ends_it, does_end_it, chosen, is_chosen, has, does_have, owned, is_owned, of_length, the_length, of_value, contents, is_contents, take_name }
-import Pia.Check.Written.Written { days, day_of, the_day, state_at, leaves, does_leave, goes_on, does_go_on, has_then, is_has_then, give_then }
+import Pia.Check.Values.Values { base, notes, known, is_known, measurable, is_measurable, term_at, the_term, long_at, the_long, operand, the_operand, the_value, ends_it, does_end_it, chosen, is_chosen, has, does_have, owned, is_owned, of_length, the_length, of_value, take_name }
+import Pia.Check.Written.Written { days, day_of, the_day, told, is_told, slots_of, the_slots, leaves, does_leave, goes_on, does_go_on, has_then, is_has_then, give_then }
 
 interface Given = sig
   (** How many operands operation o has. *)
@@ -74,7 +76,7 @@ interface Given = sig
   let is_said : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (x : u32) -> (s : u32) -> (y : usize) -> (w : u32) -> bool
     ensures result = said_is c k l n f b o x s y w
   (** Contract m says that its constant t is value v, or its length or what it
-      has, and w is that at the call o of function f. For a length it may be a
+      or its elements have, and w is that at the call o of function f. For a length it may be a
       constant that stands for that alone, as piac makes a new one for each slice
       that a call gives back, a parameter's too, whose length it knows. *)
   let spec given_as : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> (w : u32) -> (v : u32) -> bool
@@ -255,20 +257,19 @@ with runs_on
 
 let spec has_later (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (x : u32) (s : u32) (w : u32) : bool @opaque
 = let z = state_of l n b y w in
-  s < z && contents c l n b x (state_at y z) w && runs_on c k b y x (b.op + s) (b.op + z)
+  s < z && told c l n b y x z w && runs_on c k b y x (b.op + s) (b.op + z)
 
 let does_have_later (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (x : u32) (s : u32) (w : u32) : bool
   ensures result = has_later c k l n b y x s w
 with has_later
 = let z = the_state_of l n b y w in
   let ob : usize = b.op in
-  let on : u64 = z in
-  if s >= z || is_contents c l n b x (y.dawn +| 2 * on) w = false then false
+  if s >= z || is_told c l n b y x z w = false then false
   else does_run_on c k b y x (ob + s) (ob + z)
 
 let rec spec has_what (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (x : u32) (s : u32) (w : u32) (d : u8) : bool @opaque
   decreases d
-= has_then c k l n b y (was c k n b y x) (if is_old c k n b y x then 0 else s) w || constant c k l n b y.given x w || has_later c k l n b y x s w ||
+= has_then c k l n b y (was c k n b y x) (if is_old c k n b y x then 0 else s) w || y.slots = 0 && constant c k l n b y.given x w || has_later c k l n b y x s w ||
   d <> 0 && branched c k l n b y.given x s w &&
   has_what c k l n b y (yielded k n b y.given x false) (get n.since (branch k n b x false)) (arg_of l (b.term + w) 1) (d - 1) &&
   has_what c k l n b y (yielded k n b y.given x true) (get n.since (branch k n b x true)) (arg_of l (b.term + w) 2) (d - 1)
@@ -277,7 +278,7 @@ let rec does_have_what (c : core) (k : code) (l : logic) (n : notes) (b : base) 
   ensures result = has_what c k l n b y x s w d
   decreases d
 with has_what, branch, yielded
-= if is_has_then c k l n b y (the_was c k n b y x) (if is_an_old c k n b y x then 0 else s) w || is_constant c k l n b y.given x w || does_have_later c k l n b y x s w then true
+= if is_has_then c k l n b y (the_was c k n b y x) (if is_an_old c k n b y x then 0 else s) w || y.slots = 0 && is_constant c k l n b y.given x w || does_have_later c k l n b y x s w then true
   else if d = 0 || is_branched c k l n b y.given x s w = false then false
   else (
     let tb : usize = b.term in
@@ -299,7 +300,8 @@ let spec given_as (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
 = let y : usize = start k.vend m + v in
   let x = stand_in k f b o v in
   get k.long y = int t + 1 && (long_is k n b x w || owned c l n b w (of_length b x)) ||
-  get k.said y = int t + 1 && said_is c k l n f b o x (state_for c k n.since b o v) y w
+  get k.said y = int t + 1 && said_is c k l n f b o x (state_for c k n.since b o v) y w ||
+  get k.inner y = int t + 1 && has_what c k l n b (slots_of k (day_of k f b)) x (state_for c k n.since b o v) w 8
 
 let is_given_as (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) (v : u32) : bool
   ensures result = given_as c k l n f b o m t w v
@@ -309,10 +311,12 @@ with given_as
   let y = lo + v in
   let long = row k.long y = t' + 1 in
   let said = row k.said y = t' + 1 in
-  if long = false && said = false then false
+  let inner = row k.inner y = t' + 1 in
+  if long = false && said = false && inner = false then false
   else (
     let x = the_stand_in k f b o v in
-    long && (is_long k n b x w || is_owned c l n b w (the_length b x)) || said && is_said c k l n f b o x (the_state_for c k n.since b o v) y w)
+    long && (is_long k n b x w || is_owned c l n b w (the_length b x)) || said && is_said c k l n f b o x (the_state_for c k n.since b o v) y w ||
+    inner && does_have_what c k l n b (the_slots k (the_day k f b)) x (the_state_for c k n.since b o v) w 8)
 
 let spec given (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) : bool @opaque
 = exists (v in 0 .. get k.takes m). given_as c k l n f b o m t w v
@@ -410,7 +414,14 @@ let give_arrays (c : core) (k : code) (l : logic) (w : work) (f : usize) (b : ba
         else (
           let x = the_stand_in k f b o v in
           let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
-          give_what c k l n b y own held x (the_state_for c k since b o v) (u - 1) least 8)
+          give_what c k l n b y own held x (the_state_for c k since b o v) (u - 1) least 8);
+        let i = row k.inner (vb + v) in
+        let z = if i = 0 then 0 else row w.subst (off + (i - 1)) in
+        if z = 0 then ()
+        else (
+          let x = the_stand_in k f b o v in
+          let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
+          give_what c k l n b (the_slots k y) own held x (the_state_for c k since b o v) (z - 1) least 8)
       done)
   done
 

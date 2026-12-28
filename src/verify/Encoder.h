@@ -254,10 +254,11 @@ public:
   llvm::ArrayRef<Value> made() const { return made_; }
   // What runContract has for each parameter, then for each result, then for
   // each parameter again as the call leaves it: its type, its term or, for a
-  // buffer, that of its contents, and a buffer's length. Null for none.
+  // buffer, that of its contents, a buffer's length, and what innerLengths_
+  // has for it. Null for none.
   struct Stated {
     Type type;
-    Value term, length;
+    Value term, length, inner;
   };
   llvm::ArrayRef<Stated> stated() const { return stated_; }
   // The specification functions called, when the steps are kept.
