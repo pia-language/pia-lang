@@ -1,0 +1,219 @@
+(* Pia.Check.Given: whether a call's facts are about what the call has (ADR
+   0122, amendment 1).
+
+   Pia.Check.Calls holds the facts of a call to the contract of the function
+   called, with a term of the caller for each constant of the contract. The core
+   file says what each of those constants is: the parameters of the contract,
+   its results, and the parameters again as the call leaves them, are its
+   values, each with its term, and a buffer with the terms of what it has and of
+   its length. Here the caller's term has to be what the call has there: the
+   term of the operand or the result, that of its length, or the array that the
+   buffer has where the call starts, or after it, by Pia.Check.Values and
+   Pia.Check.Written.
+
+   tests/lean/CallFacts.lean proves the rule (`given_sound`). *)
+module Pia.Check.Given : Given
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from_row }
+import Pia.Check.Calls.Calls { work }
+import Pia.Check.Values.Values { base, notes, known, is_known, measurable, is_measurable, term_at, the_term, long_at, the_long, operand, the_operand, the_value }
+import Pia.Check.Written.Written { days, day_of, the_day, has_then, is_has_then, give_then }
+
+interface Given = sig
+  (** How many operands operation o has. *)
+  let spec wants : (k : code) -> (o : usize) -> u32
+  let the_wants : (k : code) -> (o : usize) -> u32
+    ensures result = wants k o
+  (** The value of the caller, whose first operation is at b, that value v of a
+      contract is at the call o: an operand, a result, or an operand again. *)
+  let spec stand_in : (k : code) -> (f : usize) -> (b : base) -> (o : usize) -> (v : u32) -> u32
+  (** The state that the buffers of value v are in: where the call starts for an
+      operand, and after it for the rest. *)
+  let spec state_for : (c : core) -> (k : code) -> (since : [u32]) -> (b : base) -> (o : usize) -> (v : u32) -> u32
+  (** Term w is the length of value x of function f. *)
+  let spec long_is : (k : code) -> (n : notes) -> (b : base) -> (x : u32) -> (w : u32) -> bool
+  let is_long : (k : code) -> (n : notes) -> (b : base) -> (x : u32) -> (w : u32) -> bool
+    ensures result = long_is k n b x w
+  (** Term w is value x of function f, or what x has in state s where the
+      contract's value in row y is a buffer. *)
+  let spec said_is : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (s : u32) -> (y : usize) -> (w : u32) -> bool
+  let is_said : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (s : u32) -> (y : usize) -> (w : u32) -> bool
+    ensures result = said_is c k l n f b x s y w
+  (** Contract m says that its constant t is value v, or its length or what it
+      has, and w is that at the call o of function f. *)
+  let spec given_as : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> (w : u32) -> (v : u32) -> bool
+  let spec given : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> (w : u32) -> bool
+  (** The term that `w` has for the contract's t, if that is a constant, is so
+      given. *)
+  let spec put_right : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : work) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> bool
+  (** Contract m has a value for each operand and result of operation o, and one
+      more for each operand. *)
+  let spec as_many : (k : code) -> (o : usize) -> (m : usize) -> bool
+  (** The rule: the call has a term for each constant that its facts read. *)
+  let spec all_given : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : work) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> bool
+  let are_given : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : work) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> bool
+    ensures result ==> all_given c k l n w f b o m
+  (** Has the arrays that the calls of function f have in `w` be what the
+      buffers have then, if their names are nobody's yet. *)
+  let give_arrays : (c : core) -> (k : code) -> (l : logic) -> (w : work) -> (f : usize) -> (b : base) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> unit
+    ensures len own = old (len own) && len held = old (len held)
+  (** How many calls of function f have what their facts say, and how many not. *)
+  let tally_calls : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : work) -> (f : usize) -> (b : base) -> (usize, usize)
+end
+
+let spec wants (k : code) (o : usize) : u32
+= if get k.uend o >= start k.uend o then get k.uend o - start k.uend o else 0
+
+let the_wants (k : code) (o : usize) : u32
+  ensures result = wants k o
+= let hi = row k.uend o in
+  let lo = from_row k.uend o in
+  if hi >= lo then hi - lo else 0
+
+let spec stand_in (k : code) (f : usize) (b : base) (o : usize) (v : u32) : u32 @opaque
+= let p = wants k o in
+  let r = get k.gives o in
+  if v < p then operand k o v
+  else if v - p < r then (if o = b.op then get k.takes f else get k.made (if o = 0 then 0 else o - 1)) +| (v - p)
+  else operand k o (v - p - r)
+
+let the_stand_in (k : code) (f : usize) (b : base) (o : usize) (v : u32) : u32
+  ensures result = stand_in k f b o v
+with stand_in
+= let ob : usize = b.op in
+  let p = the_wants k o in
+  let r = row k.gives o in
+  if v < p then the_operand k o v
+  else if v - p < r then (if o = ob then row k.takes f else row k.made (if o = 0 then 0 else o - 1)) +| (v - p)
+  else the_operand k o (v - p - r)
+
+let spec state_for (c : core) (k : code) (since : [u32]) (b : base) (o : usize) (v : u32) : u32 @opaque
+= if v < wants k o then get since o
+  else if get c.parent (o +| 1) = get c.parent o && get k.region (o +| 1) = get k.region o then get since (o +| 1)
+  else if o >= b.op && o - b.op < 0xffff_ffff then o - b.op + 1 else 0
+
+let the_state_for (c : core) (k : code) (since : [u32]) (b : base) (o : usize) (v : u32) : u32
+  ensures result = state_for c k since b o v
+with state_for
+= let ob : usize = b.op in
+  let next = o +| 1 in
+  if v < the_wants k o then row since o
+  else if row c.parent next = row c.parent o && row k.region next = row k.region o then row since next
+  else if o >= ob && o - ob < 0xffff_ffff then o - ob + 1 else 0
+
+let spec long_is (k : code) (n : notes) (b : base) (x : u32) (w : u32) : bool @opaque
+= measurable n b x && long_at k b x = w
+
+let is_long (k : code) (n : notes) (b : base) (x : u32) (w : u32) : bool
+with long_is
+= is_measurable n b x && the_long k b x = w
+
+let spec said_is (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (s : u32) (y : usize) (w : u32) : bool @opaque
+= if get k.long y = 0 then known n b x && term_at k b x = w else has_then c k l n b (day_of k f b) x s w
+
+let is_said (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (s : u32) (y : usize) (w : u32) : bool
+with said_is
+= if row k.long y = 0 then is_known n b x && the_term k b x = w else is_has_then c k l n b (the_day k f b) x s w
+
+let spec given_as (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) (v : u32) : bool @opaque
+= let y : usize = start k.vend m + v in
+  let x = stand_in k f b o v in
+  get k.long y = int t + 1 && long_is k n b x w ||
+  get k.said y = int t + 1 && said_is c k l n f b x (state_for c k n.since b o v) y w
+
+let is_given_as (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) (v : u32) : bool
+  ensures result = given_as c k l n f b o m t w v
+with given_as
+= let lo : usize = from_row k.vend m in
+  let t' : u64 = t in
+  let y = lo + v in
+  let long = row k.long y = t' + 1 in
+  let said = row k.said y = t' + 1 in
+  if long = false && said = false then false
+  else (
+    let x = the_stand_in k f b o v in
+    long && is_long k n b x w || said && is_said c k l n f b x (the_state_for c k n.since b o v) y w)
+
+let spec given (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) : bool @opaque
+= exists (v in 0 .. get k.takes m). given_as c k l n f b o m t w v
+
+let is_given (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) : bool
+  ensures result ==> given c k l n f b o m t w
+with given
+= let found : mutable bool = false in
+  for v in 0 .. row k.takes m
+    invariant found ==> given c k l n f b o m t w
+  do (if found || is_given_as c k l n f b o m t w v = false then () else found <- true) done;
+  found
+
+let spec put_right (c : core) (k : code) (l : logic) (n : notes) (w : work) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) : bool @opaque
+= let u = get w.subst (get w.off o + t) in
+  u = 0 || means c.class l.top (start l.tend m + t) <> 22 || given c k l n f b o m t (u - 1)
+
+let is_put_right (c : core) (k : code) (l : logic) (n : notes) (w : work) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) : bool
+  ensures result ==> put_right c k l n w f b o m t
+with put_right
+= let off : usize = row w.off o in
+  let kb : usize = from_row l.tend m in
+  let u = row w.subst (off + t) in
+  u = 0 || meaning c.class l.top (kb + t) <> 22 || is_given c k l n f b o m t (u - 1)
+
+let spec as_many (k : code) (o : usize) (m : usize) : bool @opaque
+= int (get k.takes m) = 2 * int (wants k o) + get k.gives o
+
+let is_as_many (k : code) (o : usize) (m : usize) : bool
+  ensures result = as_many k o m
+with as_many
+= let p : u64 = the_wants k o in
+  let r : u64 = row k.gives o in
+  row k.takes m = 2 * p + r
+
+let spec all_given (c : core) (k : code) (l : logic) (n : notes) (w : work) (f : usize) (b : base) (o : usize) (m : usize) : bool @opaque
+= as_many k o m &&
+  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==> put_right c k l n w f b o m t)
+
+let are_given (c : core) (k : code) (l : logic) (n : notes) (w : work) (f : usize) (b : base) (o : usize) (m : usize) : bool
+with all_given
+= let kb = from_row l.tend m in
+  let ke = row l.tend m in
+  if is_as_many k o m = false then false
+  else if ke < kb then true
+  else (
+    let ok : mutable bool = true in
+    for t in 0 .. ke - kb
+      invariant ok ==> (forall (s in 0 .. t). put_right c k l n w f b o m s)
+    do ok <- ok && is_put_right c k l n w f b o m t done;
+    ok)
+
+let give_arrays (c : core) (k : code) (l : logic) (w : work) (f : usize) (b : base) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+= let least = the_value b 0 in
+  let y = the_day k f b in
+  for o in from_row c.fend f .. row c.fend f
+    invariant len own = old (len own) && len held = old (len held)
+  do
+    let m : usize = row w.by o in
+    if m = 0 then ()
+    else (
+      let off : usize = row w.off o in
+      let vb : usize = from_row k.vend (m - 1) in
+      for v in 0 .. row k.takes (m - 1)
+        invariant len own = old (len own) && len held = old (len held)
+      do
+        let t = row k.said (vb + v) in
+        let u = if t = 0 then 0 else row w.subst (off + (t - 1)) in
+        if u = 0 || row k.long (vb + v) = 0 then ()
+        else give_then c k l b y one two since own held still (the_stand_in k f b o v) (the_state_for c k since b o v) (u - 1) least
+      done)
+  done
+
+let tally_calls (c : core) (k : code) (l : logic) (n : notes) (w : work) (f : usize) (b : base) : (usize, usize)
+= let some : mutable usize = 0 in
+  let left : mutable usize = 0 in
+  for o in from_row c.fend f .. row c.fend f do
+    let m : usize = row w.by o in
+    if m = 0 then ()
+    else if are_given c k l n w f b o (m - 1) then some <- some +| 1
+    else left <- left +| 1
+  done;
+  (some, left)

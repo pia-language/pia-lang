@@ -710,13 +710,14 @@ template <typename T> std::string textOf(T what) {
 // the encoder made it, before any is folded or exported; `markedOnly` leaves
 // out those with no mark, and those it has read. `loops` gets what each loop
 // before the goal does.
-core::Asked coreTerms(
-    core::Terms &terms, mlir::Block &block, const Encoder &enc,
-    const llvm::DenseMap<Operation *, uint32_t> &indexOf,
-    llvm::SmallVectorImpl<std::pair<Operation *, core::Loop>> *loops,
-    bool markedOnly = false,
-    llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *values = nullptr,
-    llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *lengths = nullptr) {
+core::Asked
+coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
+          const llvm::DenseMap<Operation *, uint32_t> &indexOf,
+          llvm::SmallVectorImpl<std::pair<Operation *, core::Loop>> *loops,
+          bool markedOnly = false,
+          llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *values = nullptr,
+          llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *lengths = nullptr,
+          std::vector<core::Code> *stated = nullptr) {
   llvm::DenseMap<Value, uint32_t> made;
   // A bound variable is named by how many are bound around it, so a
   // quantifier is one term wherever it stands.
@@ -807,6 +808,14 @@ core::Asked coreTerms(
   for (Value v : enc.made())
     if (v && v.getDefiningOp<mlir::smt::DeclareFunOp>())
       out.facts = terms.fact({out.facts, term(v), 0, "new"}) + 1;
+  if (stated) {
+    auto said = [&](Value v) {
+      auto it = v ? made.find(v) : made.end();
+      return it == made.end() ? 0 : it->second + 1;
+    };
+    for (const Encoder::Stated &s : enc.stated())
+      stated->push_back({textOf(s.type), said(s.term), said(s.length)});
+  }
   if (loops)
     for (const Encoder::LoopTerms &l : enc.loops()) {
       core::Term made{"made", "", {}};
@@ -897,7 +906,8 @@ void withEncoder(mlir::ModuleOp module, const ModuleScan &scan,
 core::Asked statedTerms(mlir::ModuleOp module, const ModuleScan &scan,
                         mlir::func::FuncOp fn, unsigned width,
                         core::Terms &terms,
-                        llvm::function_ref<void(Encoder &)> state) {
+                        llvm::function_ref<void(Encoder &)> state,
+                        std::vector<core::Code> *stated = nullptr) {
   core::Asked out;
   withEncoder(module, scan, fn, width, [&](Encoder &enc, mlir::Block &block) {
     state(enc);
@@ -905,7 +915,8 @@ core::Asked statedTerms(mlir::ModuleOp module, const ModuleScan &scan,
     // The facts of the calls in a body, and the ranges of the parameters, are
     // theirs to state.
     out = coreTerms(terms, block, enc, {}, /*loops=*/nullptr,
-                    /*markedOnly=*/true);
+                    /*markedOnly=*/true, /*values=*/nullptr,
+                    /*lengths=*/nullptr, stated);
   });
   return out;
 }
@@ -2157,15 +2168,19 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.name = cat(what, name, " ", width);
       f.settled = settled;
       f.why = name;
-      f.contract =
-          statedTerms(module, scan, fn, width, f.terms, [&](Encoder &enc) {
-            if (fn.isExternal())
-              enc.runAbstract(settled == core::Settled::Meaning);
-            else if (settled == core::Settled::Meaning)
-              enc.runMeaning(terms.calledAs[key]);
-            else
-              enc.runContract(terms.buffers[key]);
-          }).facts;
+      f.contract = statedTerms(
+                       module, scan, fn, width, f.terms,
+                       [&](Encoder &enc) {
+                         if (fn.isExternal())
+                           enc.runAbstract(settled == core::Settled::Meaning);
+                         else if (settled == core::Settled::Meaning)
+                           enc.runMeaning(terms.calledAs[key]);
+                         else
+                           enc.runContract(terms.buffers[key]);
+                       },
+                       settled == core::Settled::Contract ? &f.values : nullptr)
+                       .facts;
+      f.params = f.values.size();
       // Nothing to say of a call.
       if (f.contract == 0)
         return;
