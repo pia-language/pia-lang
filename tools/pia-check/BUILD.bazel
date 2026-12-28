@@ -412,6 +412,7 @@ pia_library(
         ":contents",
         ":core_file",
         ":given",
+        ":inlined",
         ":needed",
         ":promises",
         ":reached",
@@ -976,6 +977,7 @@ sh_test(
         "$(rootpath testdata/emptied.pia)",
         "$(rootpath testdata/repeated.pia)",
         "$(rootpath testdata/arrays.pia)",
+        "$(rootpath testdata/inside.pia)",
     ],
     data = [
         "core_files.sh",
@@ -991,6 +993,7 @@ sh_test(
         "testdata/reached.pia",
         "testdata/repeated.pia",
         "testdata/arrays.pia",
+        "testdata/inside.pia",
         "testdata/shifted.pia",
         "testdata/stopped.pia",
         "testdata/bound.pia",

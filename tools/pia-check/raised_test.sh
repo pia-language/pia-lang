@@ -30,6 +30,7 @@ returned=${24}
 emptied=${25}
 repeated=${26}
 arrays=${27}
+inside=${28}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -127,11 +128,14 @@ core=$tmp/called.core
 "$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
   fail "piac, on called"
 expect 0 "$core" "0 more ask for something that no rule here says yet"
+# Four goals still count when `smt.apply_func` has another name everywhere: the
+# row of the called function's contract then says the same of it, and that row is
+# what no longer counts.
 [ "$(asks "$core")" = 33 ] || fail "$(asks "$core") goals of calls ask what the code says, not 33"
 renamed "func.call 14" "pia_contract.requires 14" "pia.len 22" "pia.constant 2" \
   "pia.add 26" "pia.sub 26" "pia.mul 31" "pia.div 29" "pia.rem 32" "pia.cmp 14" \
   "predicate=1 31" "arith.andi 29" "arith.ori 25" "arith.cmpi 32" \
-  "arith.constant 31" "pia.slice 26" "smt.apply_func 26" \
+  "arith.constant 31" "pia.slice 26" "smt.apply_func 30" \
   "pia.load 22" "pia.store 29" "smt.array.select 25"
 code 33 40 10 176
 # In `again`, two calls ask the same of one buffer, which a call writes in
@@ -192,7 +196,7 @@ core=$tmp/bound.core
 expect 0 "$core" "1 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 14"
 renamed "pia_contract.forall 7" "pia_contract.exists 13" "pia_contract.yield 6" \
-  "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 13"
+  "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 14"
 code 14 25 7 169
 
 # The same of what a function's own claims say, and a callee's, where no term is
@@ -444,4 +448,15 @@ for list in "1 : i128, 2 : i128, 4 31" "label=.table 31" "9 : i128, 7 31"; do
     fail "$(asks "$tmp/bad.core") goals ask what the code says with another ${list% *}, not ${list##* }"
 done
 code 32 57 10 116
+
+# What a call asks for of what another function gives, where the goal has that
+# function's code and not its name. One counts no more when the code of either
+# says something else, or the call passes another number.
+core=$tmp/inside.core
+"$piac" --verify --no-lint --core-file="$core" "$inside" >/dev/null ||
+  fail "piac, on inside"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 8 ] || fail "$(asks "$core") goals of calls in calls ask what the code says, not 8"
+renamed "func.call 5" "scf.if 5" "pia.cmp 6" "pia.sub 6" "smt.ite 7" "smt.eq 5" "always 5"
+code 8 26 0 46
 echo PASS
