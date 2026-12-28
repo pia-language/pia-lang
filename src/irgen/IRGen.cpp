@@ -603,6 +603,46 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
   return generateWithTypeTheories(*second, filename, ctx, diags, options);
 }
 
+// Generates `source`. A call that may keep what it is given is judged by its
+// function's body (Gen::keeps), which may come later, as an instance does, or
+// be the caller's own. Where that decides whether the program is refused, a
+// second run is told what the first one found.
+mlir::OwningOpRef<mlir::ModuleOp>
+runSettled(const syntax::Node &source, std::string_view filename,
+           mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
+           const Options &options, std::vector<TypeTheoryReq> *requests,
+           llvm::function_ref<void(Gen &)> prepare) {
+  const size_t said = diags.count();
+  auto size = [](const auto *list) { return list ? list->size() : 0; };
+  const size_t asked = size(requests), widened = size(options.viewWidens),
+               embedded = size(options.resolvedEmbeds),
+               explained = size(options.explanations);
+  std::map<Gen::Argument, Gen::Keeps> known;
+  {
+    Gen gen(ctx, filename, diags, options);
+    gen.setTypeTheoryRequests(requests);
+    prepare(gen);
+    auto module = gen.run(source);
+    if (!module || !gen.leftKeptOpen())
+      return module;
+    known = gen.settleKept();
+  }
+  diags.truncate(said);
+  auto cut = [](auto *list, size_t to) {
+    if (list)
+      list->erase(list->begin() + to, list->end());
+  };
+  cut(requests, asked);
+  cut(options.viewWidens, widened);
+  cut(options.resolvedEmbeds, embedded);
+  cut(options.explanations, explained);
+  Gen gen(ctx, filename, diags, options);
+  gen.setTypeTheoryRequests(requests);
+  gen.setKnownKept(std::move(known));
+  prepare(gen);
+  return gen.run(source);
+}
+
 mlir::OwningOpRef<mlir::ModuleOp>
 generateOnce(const syntax::Node &program, std::string_view filename,
              mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
@@ -686,15 +726,15 @@ generateOnce(const syntax::Node &program, std::string_view filename,
       references.push_back(mlir::StringAttr::get(
           &ctx, cat(r.theory, " ", r.model, " ", std::string(filename), ":",
                     r.loc.line, ":", r.loc.column)));
-    Gen gen(ctx, filename, diags, options);
-    gen.setTheoryInfo(std::move(info));
-    gen.setTypeTheoryRequests(discoveredTypeTheories);
-    gen.setRegionInfo(regions);
-    gen.setTrusted(isTrustedFile(program));
     const size_t before = diags.count();
     const size_t requests =
         discoveredTypeTheories ? discoveredTypeTheories->size() : 0;
-    auto module = gen.run(*flat);
+    auto module = runSettled(*flat, filename, ctx, diags, options,
+                             discoveredTypeTheories, [&](Gen &gen) {
+                               gen.setTheoryInfo(info);
+                               gen.setRegionInfo(regions);
+                               gen.setTrusted(isTrustedFile(program));
+                             });
     // A copy in a model only explains a failed goal, and may be refused
     // where the program is not, such as when it makes a value of a type that
     // holds the theory's sort (#1807) or when an adapter names the type it
@@ -718,11 +758,11 @@ generateOnce(const syntax::Node &program, std::string_view filename,
       (*module)->setAttr("pia.refines", mlir::ArrayAttr::get(&ctx, refines));
     return module;
   }
-  Gen gen(ctx, filename, diags, options);
-  gen.setTypeTheoryRequests(discoveredTypeTheories);
-  gen.setRegionInfo(std::move(regions));
-  gen.setTrusted(isTrustedFile(program));
-  return gen.run(source);
+  return runSettled(source, filename, ctx, diags, options,
+                    discoveredTypeTheories, [&](Gen &gen) {
+                      gen.setRegionInfo(regions);
+                      gen.setTrusted(isTrustedFile(program));
+                    });
 }
 } // namespace
 

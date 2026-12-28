@@ -375,11 +375,13 @@ bool Gen::checkLeftRecords(const Node &n, const sema::FuncSig &sig) {
   return true;
 }
 
-// The argument `v` is for a parameter that borrows from `program`, so the
-// callee may keep it in a state.
-void Gen::mayKeep(const Node &a, Value v, const sema::Param &p) {
+// The argument `v` is for the parameter `i` of `sig`, which borrows from
+// `program`, so the callee may keep it in a state.
+void Gen::mayKeep(const Node &a, Value v, const sema::FuncSig &sig,
+                  unsigned i) {
+  const sema::Param &p = sig.params[i];
   bool lent = sema::hasModifier(p.modifiers, "mutable");
-  noteKept(a, v, p.name, lent || writes(p), lent);
+  noteKept(a, v, p.name, lent || writes(p), lent, {sig.name, i});
   if (!lent || !mlir::isa<SliceType>(v.getType()))
     return;
   whenGenerated(

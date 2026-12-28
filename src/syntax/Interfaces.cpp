@@ -2,6 +2,7 @@
 #include "support/Cat.h"
 #include "syntax/Compilation.h"
 #include "syntax/Init.h"
+#include "syntax/Stores.h"
 
 #include "syntax/Tolerance.h"
 
@@ -522,7 +523,9 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       if (a->kind == N::Attribute &&
           (a->text == "collective" || a->text == "changes" ||
            a->text == "reads" || a->text == "reenters" ||
-           a->text == "spreads" || a->text == "frame" || a->text == "acquires"))
+           a->text == "spreads" || a->text == "frame" ||
+           a->text == "acquires" || a->text == "stores" ||
+           a->text == "derived"))
         attrs->add(clone(*a));
       // `@trusted`: its module's proof of its contract may rest on a
       // trusted item, so callers' facts from it are trusted (ADR 0098).
@@ -1742,16 +1745,18 @@ std::map<std::string, std::string> blockingFunctions(const Node &resolved) {
   return reaching(resolved, Seek::Blocking);
 }
 
-bool allowsBlocking(const Node &item) {
+bool allowsLint(const Node &item, std::string_view name) {
   if (item.kids.size() < 2 || item.kids[1]->kids.size() < 2)
     return false;
   for (const NodePtr &a : item.kids[1]->kids[1]->kids)
     if (a->kind == N::Attribute && a->text == "allow")
       for (const NodePtr &k : a->kids)
-        if (k->text == "blocking")
+        if (k->text == name)
           return true;
   return false;
 }
+
+bool allowsBlocking(const Node &item) { return allowsLint(item, "blocking"); }
 
 namespace {
 
@@ -2118,6 +2123,8 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
         out[k->text] = std::move(does);
     }
   }
+  for (auto &[name, keeps] : storedArguments(resolved))
+    out[name].keeps = std::move(keeps);
   return out;
 }
 
@@ -2300,6 +2307,25 @@ bool needsGenerated(const Node &program) {
     if (item->kind == N::Interface && !undefinedExports(program, *item).empty())
       return true;
   return false;
+}
+
+// `@derived(stores("x"))`: the arguments that a call of the entry `k` may keep,
+// as piac worked them out (ADR 0141).
+static std::string keepsMark(const Node &k,
+                             const std::map<size_t, bool> &keeps) {
+  if (keeps.empty() || storesMark(*k.kids[1]))
+    return {};
+  std::string names;
+  size_t i = 0;
+  for (const Node *t = k.kids[0]->kids[1].get(); t->kind == N::ArrowType;
+       t = t->kids[1].get(), ++i)
+    if (auto it = keeps.find(i); it != keeps.end() && it->second) {
+      // An importer refuses a parameter with no name.
+      if (t->kids[0]->text.empty())
+        return {};
+      names += cat(names.empty() ? "\"" : ", \"", t->kids[0]->text, "\"");
+    }
+  return cat(" @derived(stores(", names, "))");
 }
 
 std::vector<InterfaceArtifact>
@@ -2598,6 +2624,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
             marks += " @reenters";
           else if (does.spreads)
             marks += " @spreads";
+          marks += keepsMark(*k, does.keeps);
         }
       if (marks.empty())
         continue;
@@ -3017,6 +3044,42 @@ std::string InterfaceArtifact::identity() const {
     if (l.substr(0, 8) != "@source " && l.substr(0, 9) != "@imports ")
       out += l;
     line = next;
+  }
+  // What keepsMark writes: names in quotes, which hold no parenthesis.
+  static constexpr std::string_view kMark = " @derived(stores(";
+  for (size_t at = 0; (at = out.find(kMark, at)) != std::string::npos;) {
+    size_t end = out.find("))", at);
+    if (end == std::string::npos)
+      break;
+    out.erase(at, end + 2 - at);
+  }
+  return out;
+}
+
+std::vector<InterfaceArtifact::Derived> InterfaceArtifact::derived() const {
+  std::vector<Derived> out;
+  if (text.find("@derived(stores(") == std::string::npos)
+    return out;
+  Diagnostics ignored; // whoever imports it reports them
+  NodePtr tree = parseProgram(text, ignored);
+  if (!tree)
+    return out;
+  for (const NodePtr &item : tree->kids) {
+    if (item->kind != N::Interface)
+      continue;
+    for (const NodePtr &k : item->kids) {
+      if (k->kind != N::SigVal || k->kids.size() < 2)
+        continue;
+      auto mark = storesMark(*k->kids[1]);
+      if (!mark || !mark->derived)
+        continue;
+      unsigned i = 0;
+      for (const Node *t = k->kids[0]->kids[1].get(); t->kind == N::ArrowType;
+           t = t->kids[1].get(), ++i)
+        if (t->kids[0]->kids.size() > 1 && !plainType(*t->kids[0]->kids[1]))
+          out.push_back({cat(module, ".", k->text), i, t->kids[0]->text,
+                         mark->kept.count(t->kids[0]->text) != 0});
+    }
   }
   return out;
 }

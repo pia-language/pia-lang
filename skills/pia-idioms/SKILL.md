@@ -30,6 +30,7 @@ Lints are opinions, never errors. They print to stderr as `file:line:col: warnin
 | `box_dispatch` | `area b` on a `box Shape` nothing says the type of | `requires is<square> b`, `if is<square> b then area b else ...`, or a generic `(t : type where Shape t)` when the types are known when compiling | the code must be polymorphic at run time (a UI toolkit): `@allow(box_dispatch)` |
 | `repeated_contract` | a definition repeats its interface's contract exactly (parameter names aside) | delete the definition's `requires`/`ensures`/`costs`/`reads`; it takes the interface's (ADR 0077) | never; a stronger contract is not flagged |
 | `double_probe` | `if contains m k then m.[k] <- v else insert m k v ?`: the map is searched twice for one key | `let e = entry m k ? in (if e.found then e <- e + 1 else e <- 1)` to write or insert; `consume m k` to remove; `find m k` to read (ADR 0103) | the container's own implementation, such as `consume` built from `contains` and `take` |
+| `derived_mark` | going on with what was lent to `M.f`, whose parameter borrows from `program`, where only piac's `@derived(stores())` says that `f` does not keep it | `@stores()` after `f`'s type in `M`'s interface, if you own `M` and mean it to stay so | the other module is not yours, and a refused build after an upgrade is acceptable: `@allow(derived_mark)` |
 
 To keep a form deliberately, put `@allow(name)` on the function's return annotation, with a comment saying why:
 

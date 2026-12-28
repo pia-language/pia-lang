@@ -83,6 +83,16 @@ Modules::load(const std::vector<std::string> &paths,
         return cat("'", o->path, "' provides another '", name,
                    "' than the interface artifact the session read: compile "
                    "the module and its interface from the same source");
+    // The marks that piac worked out are not in the hash (ADR 0141).
+    for (const auto &read : a.derived())
+      for (const cert::Derived &d : o->cert.derived)
+        if (d.function == read.function && d.param == read.param && d.kept &&
+            !read.kept)
+          return cat("a call of '", d.function, "' in '", o->path,
+                     "' may keep '", d.name,
+                     "', and the interface artifact the session read says that "
+                     "it does not: compile the module and its interface from "
+                     "the same source");
     want(o);
   }
   // By index, since `need` grows, which would invalidate the iterators of a
