@@ -1,0 +1,88 @@
+(* A function is proved as if each buffer it may write were apart from every
+   other that it is given, so a call proves it of what a record or an array
+   holds too, and not only of the buffers it names (#2195).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+
+let poke (g : region) (r : inout mutable view g) : unit
+  ensures len r.m = old (len r.m)
+= if len r.m > 0 then r.m.[0] <- 7 else ()
+
+let give (g : region) (x : moved view g) : unit =
+  let w : mutable view g = { m = x.m } in
+  poke w
+
+(* Proved: `x` is not what `v` holds. *)
+let beside (r : region) (v : inout mutable view r) (x : borrowed(r) mutable [u8]) : i32
+  requires len x > 0
+  requires x.[0] = 1
+  ensures result = 1
+= poke v; x.[0]
+
+(* The record views the buffer beside it.
+   CHECK: record_views_apart.pia:[[@LINE+6]]:3: failed: the arguments for 'v' and 'x' of 'beside' do not overlap
+*)
+let same_buffer () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let v : mutable = { m = a } in
+  beside v a
+
+let beside_moved (r : region) (v : moved view r) (u : moved view r) : i32
+  requires len u.m > 0
+  requires u.m.[0] = 1
+  ensures result = 1
+= give v; u.m.[0]
+
+(* Two records of one buffer.
+   CHECK: record_views_apart.pia:[[@LINE+7]]:3: failed: the arguments for 'v' and 'u' of 'beside_moved' do not overlap
+*)
+let two_records () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let v = { m = a } in
+  let u = { m = a } in
+  beside_moved v u
+
+(* Two parts of it that share no element are apart.
+   CHECK: record_views_apart.pia:[[@LINE+6]]:3: proved: the arguments for 'v' and 'x' of 'beside' do not overlap
+*)
+let two_parts () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let v : mutable = { m = a.[2 ..] } in
+  beside v a.[0 .. 2]
+
+let beside_all (r : region) (vs : borrowed mutable [view r]) (x : borrowed(r) mutable [u8]) : i32
+  requires len vs > 0 && len x > 0
+  requires x.[0] = 1
+  ensures result = 1
+= let v = vs.[0] in give v; x.[0]
+
+(* What the elements of an array view is another buffer.
+   CHECK: record_views_apart.pia:{{[0-9]+}}:{{[0-9]+}}: proved: the precondition of 'beside_all' holds
+*)
+let another_buffer () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let b : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = b }] in
+  beside_all vs a
+
+(* An `@keeps` parameter is no exception.
+   CHECK: record_views_apart.pia:{{[0-9]+}}:3: failed: the arguments for 'm' and 'v' of 'kept' do not overlap
+*)
+let kept (@keeps m : borrowed inout mutable view) (v : borrowed(m) inout mutable view) : unit
+  requires len m.m > 0
+  ensures len m.m = old (len m.m) && m.m.[0] = old m.m.[0]
+= poke v
+
+let beside_its_view () : unit =
+  let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let m : mutable = { m = a } in
+  let v : mutable = { m = a } in
+  kept m v
+
+(* CHECK: 3 failed, 0 skipped
+*)

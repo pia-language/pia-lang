@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-Status: Proposed. Dean asked how Pia's features map to bare metal software, and how they are plugged in or switched off, such as threads in a DSP kernel (2026-12-28). Dean then decided on the [design doc](https://claude.ai/artifact/2whyQzKvcaHQcS4huzdLmC) that a bare target starts empty and lists what it has, that QEMU's arm64 `virt` is the first board, that a profile with interrupt handlers refuses floats unless it asks for them, and that device registers come next ([ADR 0143](0143-device-registers-and-board-maps.md)). Dean then asked for the checks to run against a model of the device or target instead of being built into the compiler (2026-12-28), which is section 2. The rest of this ADR is for review. Nothing here is built. Builds on [ADR 0049](0049-targets-are-theories.md) (targets are theories), [ADR 0119](0119-coroutines-on-stacks-proved-big-enough.md) (stack bounds) and [ADR 0141](0141-what-may-be-read-and-written.md) (derived marks).
+Status: Accepted (Dean, 2026-12-28). Dean asked how Pia's features map to bare metal software, and how they are plugged in or switched off, such as threads in a DSP kernel (2026-12-28). Dean then decided on the [design doc](https://claude.ai/artifact/2whyQzKvcaHQcS4huzdLmC) that a bare target starts empty and lists what it has, that QEMU's arm64 `virt` is the first board, that a profile with interrupt handlers refuses floats unless it asks for them, and that device registers come next ([ADR 0143](0143-device-registers-and-board-maps.md)). Dean then asked for the checks to run against a model of the device or target instead of being built into the compiler (2026-12-28), which is section 2. Nothing here is built. Builds on [ADR 0049](0049-targets-are-theories.md) (targets are theories), [ADR 0119](0119-coroutines-on-stacks-proved-big-enough.md) (stack bounds) and [ADR 0141](0141-what-may-be-read-and-written.md) (derived marks).
 
 ## Context
 
@@ -128,15 +128,15 @@ Without floats, `piac` refuses `f32`, `f64` and `simd` in code, and tells LLVM t
 
 ## Steps
 
-| Step | What | Size |
-| --- | --- | --- |
-| 1 | The two target models, no red zone, and the compiler's own calls supplied in Pia | S |
-| 2 | Needs and offers: the check, the rules of the core operations, and `Pia.Target`'s axioms behind their offers | L |
-| 3 | The Apple GPU as a model, with its rules out of `Place.cpp`; its tests stay as they are | M |
-| 4 | `@seam` and the derived mark `@uses`, in interfaces and certificates | M |
-| 5 | Profiles: the value, the flag, the Bazel attribute, and the check at the line | M |
-| 6 | Limits, no-float code, and the checks of the object and the image | M |
-| 7 | The pages seam closed, and a QEMU kernel that keeps a hash map on the default heap | M |
+| Step | What | Size | Issue |
+| --- | --- | --- | --- |
+| 1 | The two target models, no red zone, and the compiler's own calls supplied in Pia | S | [#2245](https://github.com/pia-language/pia-lang/issues/2245) |
+| 2 | Needs and offers: the check, the rules of the core operations, and `Pia.Target`'s axioms behind their offers | L | [#2246](https://github.com/pia-language/pia-lang/issues/2246) |
+| 3 | The Apple GPU as a model, with its rules out of `Place.cpp`; its tests stay as they are | M | [#2247](https://github.com/pia-language/pia-lang/issues/2247) |
+| 4 | `@seam` and the derived mark `@uses`, in interfaces and certificates | M | [#2248](https://github.com/pia-language/pia-lang/issues/2248) |
+| 5 | Profiles: the value, the flag, the Bazel attribute, and the check at the line | M | [#2249](https://github.com/pia-language/pia-lang/issues/2249) |
+| 6 | Limits, no-float code, and the checks of the object and the image | M | [#2250](https://github.com/pia-language/pia-lang/issues/2250) |
+| 7 | The pages seam closed, and a QEMU kernel that keeps a hash map on the default heap | M | [#2251](https://github.com/pia-language/pia-lang/issues/2251) |
 
 Sizes compare the steps with each other; they are not durations. CI boots each step's kernels in QEMU.
 

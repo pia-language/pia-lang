@@ -16,7 +16,6 @@
 #include <functional>
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -2821,6 +2820,161 @@ Value stringList(OpBuilder &b, Location loc, Value addresses, Value lengths,
   return list;
 }
 
+// A value as C passes it: its type, and how C extends one narrower than an
+// int at the call (Apple arm64, and x86_64 System V as clang and GCC compile
+// it).
+struct CValue {
+  Type type;
+  std::optional<llvm::StringRef> ext;
+  // Declared both signed and unsigned, so each call extends its own.
+  bool mixed = false;
+};
+
+// A C function's signature, as one declaration or all of them give it.
+struct CSignature {
+  llvm::SmallVector<CValue> args;
+  std::optional<CValue> result;
+};
+
+// The function type a symbol is declared with, on a `pia.foreign` whose own
+// C types are others.
+constexpr llvm::StringLiteral kDeclaredType = "pia.c_type";
+
+// What a Pia declaration is called in the module if its own name is the C
+// symbol's.
+constexpr llvm::StringLiteral kRenamed = "pia$ffi$";
+
+// The integer registers of Apple arm64. A later argument is on the stack,
+// where it takes its own width.
+constexpr size_t kCRegisters = 8;
+
+CSignature signatureInC(ForeignOp op, const mlir::TypeConverter &types) {
+  auto ptr = mlir::LLVM::LLVMPointerType::get(op.getContext());
+  auto value = [&](Type t) -> CValue {
+    Type c = types.convertType(t);
+    if (c && mlir::isa<mlir::MemRefType, mlir::FunctionType>(c))
+      return {ptr, std::nullopt};
+    auto i = mlir::dyn_cast<IntType>(t);
+    unsigned width = i ? reprOf(i).width : 0;
+    if (t.isInteger(1))
+      return {c, mlir::LLVM::LLVMDialect::getZExtAttrName()};
+    if (!i || width >= 32)
+      return {c, std::nullopt};
+    return {c, i.isSigned() ? mlir::LLVM::LLVMDialect::getSExtAttrName()
+                            : mlir::LLVM::LLVMDialect::getZExtAttrName()};
+  };
+  CSignature sig;
+  // C takes a list of strings as one pointer, not Pia's two buffers.
+  for (auto [i, a] : llvm::enumerate(op.getArgs()))
+    if (!llvm::is_contained(stringLists(op), int64_t(i) - 1))
+      sig.args.push_back(value(a.getType()));
+  // C takes an `inout` scalar by address and returns nothing for it.
+  llvm::ArrayRef<int64_t> inout = inoutArgs(op);
+  for (int64_t i : inout)
+    sig.args[i] = {ptr, std::nullopt};
+  if (op.getNumResults() > inout.size())
+    sig.result = value(op.getResult(0).getType());
+  // A @deref function returns a pointer in C, and its call loads the
+  // result through it.
+  if (op->hasAttr("pia.deref"))
+    sig.result = CValue{ptr, std::nullopt};
+  return sig;
+}
+
+// Makes `all`, what earlier declarations of a C function say of one value,
+// say what `one` does too. False if C would pass the two differently.
+bool agreeInC(CValue &all, const CValue &one) {
+  if (all.type != one.type) {
+    auto a = mlir::dyn_cast<mlir::IntegerType>(all.type);
+    auto b = mlir::dyn_cast<mlir::IntegerType>(one.type);
+    auto isPtr = [](Type t) {
+      return mlir::isa<mlir::LLVM::LLVMPointerType>(t);
+    };
+    if (a && b && std::max(a.getWidth(), b.getWidth()) == 8 &&
+        std::min(a.getWidth(), b.getWidth()) == 1) {
+      // A bool is a byte.
+      all.type = a.getWidth() == 8 ? a : b;
+    } else if ((isPtr(all.type) && b && b.getWidth() == 64) ||
+               (isPtr(one.type) && a && a.getWidth() == 64)) {
+      all.type = isPtr(all.type) ? all.type : one.type;
+    } else {
+      return false;
+    }
+  }
+  if (all.ext != one.ext)
+    all.mixed = true;
+  return true;
+}
+
+std::string nameInC(const CValue &v) {
+  if (mlir::isa<mlir::LLVM::LLVMPointerType>(v.type))
+    return "an address";
+  if (v.type.isInteger(1))
+    return "a bool";
+  if (auto i = mlir::dyn_cast<mlir::IntegerType>(v.type))
+    return cat("an integer of ", i.getWidth(), " bits");
+  return v.type.isF32() ? "an f32" : "an f64";
+}
+
+// Adds the declaration `one` of a C function to `all`, the earlier ones.
+// Returns what C would do differently for the two, or nothing. The first
+// `named` arguments alone are compared if the function is variadic. `there`
+// and `here` are the Pia functions that make the declarations.
+std::string mergeInC(CSignature &all, const CSignature &one,
+                     std::optional<int64_t> named, llvm::StringRef there,
+                     llvm::StringRef here) {
+  auto both = [&](const std::string &a, const std::string &b) {
+    return cat(a, " in '", there.str(), "' and ", b, " in '", here.str(), "'");
+  };
+  if (!named && all.args.size() != one.args.size())
+    return cat("the number of arguments is ",
+               both(cat(all.args.size()), cat(one.args.size())));
+  size_t count = named ? size_t(*named) : all.args.size();
+  for (size_t i = 0; i < count; ++i) {
+    CValue before = all.args[i];
+    if (!agreeInC(all.args[i], one.args[i]))
+      return cat("argument ", i + 1, " is ",
+                 both(nameInC(before), nameInC(one.args[i])));
+    if (all.args[i].mixed && i >= kCRegisters)
+      return cat("argument ", i + 1, " is signed in one of '", there.str(),
+                 "' and '", here.str(), "' and unsigned in the other");
+  }
+  // A caller may leave a result unread.
+  if (!all.result) {
+    all.result = one.result;
+  } else if (one.result) {
+    CValue before = *all.result;
+    if (!agreeInC(*all.result, *one.result))
+      return cat("the result is ", both(nameInC(before), nameInC(*one.result)));
+  }
+  return "";
+}
+
+// `v`, one of the C types of a declaration, as the `type` that C passes it
+// at for another declaration of the function.
+Value asInC(mlir::ConversionPatternRewriter &rw, Location loc, Value v,
+            Type type, bool isSigned) {
+  Type from = v.getType();
+  if (from == type)
+    return v;
+  if (mlir::isa<mlir::FunctionType>(from) ||
+      mlir::isa<mlir::FunctionType>(type))
+    return make<mlir::UnrealizedConversionCastOp>(rw, loc, type, v)
+        .getResult(0);
+  if (mlir::isa<mlir::LLVM::LLVMPointerType>(type))
+    return make<mlir::LLVM::IntToPtrOp>(rw, loc, type, v);
+  if (mlir::isa<mlir::LLVM::LLVMPointerType>(from))
+    return make<mlir::LLVM::PtrToIntOp>(rw, loc, type, v);
+  if (type.isInteger(1))
+    return make<mlir::LLVM::ICmpOp>(
+        rw, loc, mlir::LLVM::ICmpPredicate::ne, v,
+        make<mlir::LLVM::ConstantOp>(rw, loc, from,
+                                     rw.getIntegerAttr(from, 0)));
+  if (isSigned)
+    return make<mlir::LLVM::SExtOp>(rw, loc, type, v);
+  return make<mlir::LLVM::ZExtOp>(rw, loc, type, v);
+}
+
 // `pia.foreign`: a call of the C function, which the pre-pass in
 // lowerToCore declared. A buffer is passed as a pointer to its first
 // element (#55), and an `inout` scalar as the address of a stack slot,
@@ -2843,6 +2997,8 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       rw.setInsertionPoint(op);
     }
     llvm::SmallVector<Value> args;
+    // Which of them are signed integers.
+    llvm::SmallVector<bool> isSigned;
     Value addresses;
     for (auto [i, v] : llvm::enumerate(adaptor.getArgs())) {
       if (auto m = mlir::dyn_cast<mlir::MemRefType>(v.getType())) {
@@ -2871,6 +3027,8 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
         }
       }
       args.push_back(v);
+      auto t = mlir::dyn_cast<IntType>(op.getArgs()[i].getType());
+      isSigned.push_back(t && t.isSigned());
     }
     // A bool is a byte in memory, as C's is, and an i1 as a value; a
     // function reference is its address.
@@ -2902,8 +3060,15 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
     // declared with.
     for (Value &v : args)
       if (mlir::isa<mlir::FunctionType>(v.getType()))
-        v = make<mlir::UnrealizedConversionCastOp>(rw, loc, ptr, v)
-                .getResult(0);
+        v = asInC(rw, loc, v, ptr, false);
+    // Another declaration of the symbol may give it other types that C
+    // passes alike.
+    mlir::FunctionType declared;
+    if (auto t = op->getAttrOfType<mlir::TypeAttr>(kDeclaredType)) {
+      declared = mlir::cast<mlir::FunctionType>(t.getValue());
+      for (auto [i, type] : llvm::enumerate(declared.getInputs()))
+        args[i] = asInC(rw, loc, args[i], type, isSigned[i]);
+    }
     // A `@serial` function's call, with the read through what it returned,
     // holds the lock (Emit.cpp's defineSerialLock).
     auto lock = [&](llvm::StringRef routine) {
@@ -2932,6 +3097,15 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       rw.replaceOp(op, all);
       return mlir::success();
     };
+    // C's own result as the type this declaration gives it, if it reads it.
+    auto own = llvm::drop_end(op.getResultTypes(), slots.size());
+    auto returned = [&](mlir::ValueRange got) {
+      llvm::SmallVector<Value> values;
+      for (auto [v, t] : llvm::zip(got, own))
+        values.push_back(
+            asInC(rw, loc, v, getTypeConverter()->convertType(t), false));
+      return values;
+    };
     if (op->hasAttr("pia.variadic") || op->hasAttr("pia.deref")) {
       auto module = op->getParentOfType<mlir::ModuleOp>();
       auto callee = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(op.getSymbol());
@@ -2940,7 +3114,7 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       lock(kSerialEnter);
       auto call = make<mlir::LLVM::CallOp>(rw, loc, callee, args);
       if (!op->hasAttr("pia.deref"))
-        return finish(call->getResults());
+        return finish(returned(call->getResults()));
       // C returned a pointer to the result: read it here, so that the
       // pointer never reaches Pia (ADR 0057, section 5).
       Type result = getTypeConverter()->convertType(op.getResult(0).getType());
@@ -2949,23 +3123,21 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
     }
     // A function reference is a pointer in the declaration, so that one
     // symbol may be called at several function types (`dlsym` is).
-    llvm::SmallVector<Type> wanted, results;
-    for (Type t : llvm::drop_end(op.getResultTypes(), slots.size())) {
-      Type c = getTypeConverter()->convertType(t);
-      wanted.push_back(c);
-      results.push_back(c && mlir::isa<mlir::FunctionType>(c) ? Type(ptr) : c);
+    llvm::SmallVector<Type> results;
+    if (declared) {
+      results.assign(declared.getResults().begin(),
+                     declared.getResults().end());
+    } else {
+      for (Type t : own) {
+        Type c = getTypeConverter()->convertType(t);
+        results.push_back(c && mlir::isa<mlir::FunctionType>(c) ? Type(ptr)
+                                                                : c);
+      }
     }
     lock(kSerialEnter);
     auto call =
         make<mlir::func::CallOp>(rw, loc, op.getSymbol(), results, args);
-    llvm::SmallVector<Value> values;
-    for (auto [v, t] : llvm::zip_equal(call.getResults(), wanted))
-      values.push_back(
-          v.getType() == t
-              ? Value(v)
-              : make<mlir::UnrealizedConversionCastOp>(rw, loc, t, v)
-                    .getResult(0));
-    return finish(values);
+    return finish(returned(call.getResults()));
   }
 };
 
@@ -4519,115 +4691,128 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
                 mlir::LLVM::LLVMVoidType::get(ctx),
                 {mlir::LLVM::LLVMPointerType::get(ctx)}));
       }
-    std::set<std::string> declared;
-    // A symbol's named parameters if it is variadic (ADR 0051), and
-    // whether it is @deref, so that every call of it agrees.
-    std::map<std::string, std::pair<std::optional<int64_t>, bool>> shapeOf;
+    // What the declarations of a C symbol say together. They agree on its
+    // named parameters if it is variadic (ADR 0051), and on @deref.
+    struct Symbol {
+      ForeignOp first;
+      std::optional<int64_t> named;
+      bool deref;
+      CSignature sig;
+    };
+    llvm::MapVector<mlir::StringAttr, Symbol> symbols;
+    bool disagree = false;
     for (ForeignOp op : foreign) {
-      std::string sym = op.getSymbol().str();
+      llvm::StringRef sym = op.getSymbol();
       std::optional<int64_t> named;
       if (auto v = op->getAttrOfType<mlir::IntegerAttr>("pia.variadic"))
         named = v.getInt();
       bool deref = op->hasAttr("pia.deref");
-      if (auto [it, fresh] = shapeOf.try_emplace(sym, named, deref);
-          !fresh && it->second.first != named)
-        return op.emitError()
-               << "the C symbol '" << sym
-               << "' is declared both with and without @variadic, or with "
-                  "different numbers of named parameters";
-      else if (!fresh && it->second.second != deref)
-        return op.emitError() << "the C symbol '" << sym
-                              << "' is declared both with and without @deref";
+      CSignature sig = signatureInC(op, types);
+      auto [it, fresh] = symbols.try_emplace(op.getSymbolAttr(),
+                                             Symbol{op, named, deref, sig});
+      Symbol &all = it->second;
+      if (!fresh) {
+        if (all.named != named)
+          return op.emitError()
+                 << "the C symbol '" << sym
+                 << "' is declared both with and without @variadic, or with "
+                    "different numbers of named parameters";
+        if (all.deref != deref)
+          return op.emitError() << "the C symbol '" << sym
+                                << "' is declared both with and without @deref";
+        auto declares = [&](ForeignOp call) {
+          llvm::StringRef name =
+              call->getParentOfType<mlir::func::FuncOp>().getSymName();
+          name.consume_front(kRenamed);
+          return name;
+        };
+        std::string why =
+            mergeInC(all.sig, sig, named, declares(all.first), declares(op));
+        if (!why.empty()) {
+          op.emitError() << "the C symbol '" << sym
+                         << "' is declared twice, with types that C passes "
+                            "differently: "
+                         << why;
+          disagree = true;
+        }
+        continue;
+      }
       if (auto own = module.lookupSymbol<mlir::func::FuncOp>(sym);
           own && !own->hasAttr("pia.c")) {
         if (!own->hasAttr("pia.extern"))
           return own.emitError() << "the C symbol '" << sym
                                  << "' is also the name of a Pia function";
-        std::string renamed = cat("pia$ffi$", sym);
+        std::string renamed = cat(kRenamed.str(), sym.str());
         if (mlir::failed(mlir::SymbolTable::replaceAllSymbolUses(
                 own, mlir::StringAttr::get(ctx, renamed), module)))
           return mlir::failure();
         own.setSymName(renamed);
       }
-      if (!declared.insert(sym).second) continue;
-      auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
-      auto cType = [&](Type t) -> Type {
-        Type c = types.convertType(t);
-        if (c && mlir::isa<mlir::MemRefType, mlir::FunctionType>(c))
-          return ptr;
-        return c;
-      };
-      // C extends small integers at the call (Apple arm64, and x86_64
-      // System V as clang and GCC compile it).
-      auto ext = [&](Type t) -> std::optional<llvm::StringRef> {
-        auto i = mlir::dyn_cast<IntType>(t);
-        unsigned width = i ? reprOf(i).width : 0;
-        if (t.isInteger(1))
-          return mlir::LLVM::LLVMDialect::getZExtAttrName();
-        if (!i || width >= 32)
-          return std::nullopt;
-        return i.isSigned() ? mlir::LLVM::LLVMDialect::getSExtAttrName()
-                            : mlir::LLVM::LLVMDialect::getZExtAttrName();
-      };
-      // C takes a list of strings as one pointer, not Pia's two buffers.
-      llvm::SmallVector<Value> passed;
-      for (auto [i, a] : llvm::enumerate(op.getArgs()))
-        if (!llvm::is_contained(stringLists(op), int64_t(i) - 1))
-          passed.push_back(a);
-      llvm::SmallVector<Type> args, results;
-      for (Value a : passed)
-        args.push_back(cType(a.getType()));
-      // C takes an `inout` scalar by address and returns nothing for it.
-      llvm::ArrayRef<int64_t> inout = inoutArgs(op);
-      for (int64_t i : inout)
-        args[i] = ptr;
-      auto own = llvm::drop_end(op.getResultTypes(), inout.size());
-      for (Type t : own)
-        results.push_back(cType(t));
-      auto extArg = [&](size_t i) -> std::optional<llvm::StringRef> {
-        if (llvm::is_contained(inout, static_cast<int64_t>(i)))
-          return std::nullopt;
-        return ext(passed[i].getType());
-      };
+    }
+    if (disagree)
+      return mlir::failure();
+    // The types each symbol is declared with, of its named arguments.
+    llvm::DenseMap<mlir::StringAttr, mlir::FunctionType> declared;
+    for (auto &[name, all] : symbols) {
       OpBuilder b(ctx);
       b.setInsertionPointToEnd(module.getBody());
+      llvm::SmallVector<CValue> &args = all.sig.args;
+      std::optional<CValue> &result = all.sig.result;
+      if (all.named)
+        args.resize(*all.named);
+      llvm::SmallVector<Type> in, out;
+      for (CValue &a : args) {
+        // Each call extends the argument its own way, to an int.
+        if (a.mixed)
+          a = {b.getI32Type(), std::nullopt};
+        in.push_back(a.type);
+      }
+      if (result) {
+        if (result->mixed)
+          result->ext.reset();
+        out.push_back(result->type);
+      }
+      auto type = b.getFunctionType(in, out);
+      declared[name] = type;
+      auto finish = [&](auto decl) {
+        decl->setAttr("pia.c", b.getUnitAttr());
+        for (auto [i, a] : llvm::enumerate(args))
+          if (a.ext)
+            decl.setArgAttr(i, *a.ext, b.getUnitAttr());
+        if (result && result->ext)
+          decl.setResultAttr(0, *result->ext, b.getUnitAttr());
+      };
+      Location loc = all.first.getLoc();
       // A C variadic function is an llvm.func with `...`, because
       // func.func cannot say so, and the calling convention differs:
       // Apple arm64 passes the variadic arguments on the stack, and
       // x86_64 System V counts vector registers in %al.
-      // A @deref function returns a pointer in C, so it is an llvm.func
-      // too, and its call loads the result through it.
-      if (named || deref) {
-        if (named)
-          args.resize(*named);
-        Type result = results.empty() ? Type(mlir::LLVM::LLVMVoidType::get(ctx))
-                                      : results.front();
-        if (deref)
-          result = ptr;
-        auto decl = make<mlir::LLVM::LLVMFuncOp>(
-            b, op.getLoc(), sym,
-            mlir::LLVM::LLVMFunctionType::get(result, args,
-                                              /*isVarArg=*/named.has_value()));
-        decl->setAttr("pia.c", b.getUnitAttr());
-        for (size_t i = 0; i < passed.size(); ++i)
-          if (!named || static_cast<int64_t>(i) < *named)
-            if (auto e = extArg(i))
-              decl.setArgAttr(i, *e, b.getUnitAttr());
-        if (!deref)
-          for (Type t : own)
-            if (auto e = ext(t))
-              decl.setResultAttr(0, *e, b.getUnitAttr());
+      // A @deref function is an llvm.func too, since its call loads the
+      // result through the pointer.
+      if (all.named || all.deref) {
+        finish(make<mlir::LLVM::LLVMFuncOp>(
+            b, loc, name.getValue(),
+            mlir::LLVM::LLVMFunctionType::get(
+                out.empty() ? Type(mlir::LLVM::LLVMVoidType::get(ctx))
+                            : out.front(),
+                in, /*isVarArg=*/all.named.has_value())));
         continue;
       }
-      auto decl = make<mlir::func::FuncOp>(
-          b, op.getLoc(), sym, b.getFunctionType(args, results));
+      auto decl = make<mlir::func::FuncOp>(b, loc, name.getValue(), type);
       decl.setPrivate();
-      decl->setAttr("pia.c", b.getUnitAttr());
-      for (size_t i = 0; i < passed.size(); ++i)
-        if (auto e = extArg(i))
-          decl.setArgAttr(i, *e, b.getUnitAttr());
-      for (auto [i, t] : llvm::enumerate(own))
-        if (auto e = ext(t)) decl.setResultAttr(i, *e, b.getUnitAttr());
+      finish(decl);
+    }
+    for (ForeignOp op : foreign) {
+      mlir::FunctionType type = declared[op.getSymbolAttr()];
+      CSignature sig = signatureInC(op, types);
+      llvm::SmallVector<Type> in, out;
+      for (const CValue &a :
+           llvm::ArrayRef(sig.args).take_front(type.getNumInputs()))
+        in.push_back(a.type);
+      if (sig.result)
+        out.push_back(sig.result->type);
+      if (mlir::FunctionType::get(ctx, in, out) != type)
+        op->setAttr(kDeclaredType, mlir::TypeAttr::get(type));
     }
     // What each C function is trusted to use of the stack (ADR 0119): the
     // most any declaration of it says.

@@ -1160,7 +1160,6 @@ void Gen::genFunction(const std::string &name) {
       (apart && !checkLeftRecords(bodyNode, sig)))
     return;
   if (!isSpec && !ghost_) {
-    forgetOtherNames(mlir::cast<mlir::func::FuncOp>(entry->getParentOp()));
     // A slice of a local array's storage stored in what the caller
     // passed would point into this frame once it returns (#960).
     for (const sema::Param &p : sig.params) {
@@ -1599,6 +1598,9 @@ void Gen::genFunction(const std::string &name) {
   for (StateLockOp lock : llvm::reverse(locks))
     create<StateLockOp>(l, lock.getSymbolAttr(), b_.getUnitAttr());
   create<mlir::func::ReturnOp>(l, rets);
+  // What is forgotten depends on what is read later, and its contract is.
+  if (!isSpec && !ghost_ && !forgetOtherNames(bodyNode, sig, fn))
+    return;
   if (!debugSets_.empty())
     fn->setLoc(
         mlir::FusedLoc::get(&ctx_, {fn.getLoc()}, b_.getArrayAttr(debugSets_)));

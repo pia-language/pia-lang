@@ -576,7 +576,7 @@ let swap (xs : borrowed inout mutable [u8; 2]) : unit
 
 `old e` in a postcondition is the value of `e` when the function was called.
 
-A buffer a function may write shares no storage with any other buffer it is given. The function is proved as if each parameter were its own buffer, so every call proves it: two views of one buffer must overlap in no element, and passing the same buffer twice is a failed goal. Codegen relies on it too, and tells LLVM the buffers do not alias, so a loop over them vectorises with no run-time overlap check:
+A buffer a function may write shares no storage with any other buffer it is given. The function is proved as if each parameter were its own buffer, so every call proves it: two views of one buffer must overlap in no element, and passing the same buffer twice is a failed goal. What a record or an array holds counts too, as in `f v a` where `v` is `{ at = a }`. Codegen relies on it too, and tells LLVM the buffers do not alias, so a loop over them vectorises with no run-time overlap check:
 
 ```ocaml
 let add_into (src : [u8]) (dst : inout mutable [u8]) : unit

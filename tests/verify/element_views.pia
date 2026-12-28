@@ -1,0 +1,214 @@
+(* A view kept in an element of a buffer still views what it was made of: a write
+   through it, however it is read back, is seen there (#2192).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+
+let maybe = let (t : type) => type | Nothing | Just of t
+
+let outer = let (r : region) => type { vs : borrowed(r) mutable [view r]; n : u8 }
+
+let poke (g : region) (r : inout mutable view g) : unit
+  ensures len r.m = old (len r.m)
+= if len r.m > 0 then r.m.[0] <- 7 else ()
+
+let set (x : borrowed mutable [u8]) : unit =
+  let w : mutable = { m = x } in
+  poke w
+
+let give (g : region) (x : moved view g) : unit =
+  let w : mutable view g = { m = x.m } in
+  poke w
+
+let first (r : region) (vs : [view r]) : view r
+  requires len vs > 0
+= vs.[0]
+
+let set_first (r : region) (vs : borrowed mutable [view r]) : unit
+  requires len vs > 0
+= let v = vs.[0] in
+  give v
+
+let put (r : region) (vs : inout mutable [view r]) (x : borrowed(r) mutable [u8]) : unit
+  requires len vs > 0
+= vs.[0] <- { m = x }
+
+let size (r : region) (vs : borrowed mutable [view r]) : usize = len vs
+
+(* A view read from an element, and moved to a call that writes through it.
+   CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let by_move () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  let v = vs.[0] in
+  give v;
+  a.[0]
+
+(* Its slice alone.
+   CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let by_slice () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  set vs.[0].m;
+  a.[0]
+
+(* A view stored in the array after it was made.
+   CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stored () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let b : mutable [u8; 4] = [2; 2; 2; 2] in
+  let vs : mutable [view; 2] = [{ m = b.[0 .. 2] }; { m = b.[2 ..] }] in
+  vs.[1] <- { m = a };
+  set vs.[1].m;
+  a.[0]
+
+(* The array's elements by another name: a slice, a copy, a record.
+   CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let sliced () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  let s = vs.[0 ..] in
+  set s.[0].m;
+  a.[0]
+
+(* CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let copied () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  let us : mutable [view; 1] = vs in
+  set us.[0].m;
+  a.[0]
+
+(* CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let in_record () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  let o : mutable = { vs = vs.[0 ..]; n = 1 } in
+  set o.vs.[0].m;
+  a.[0]
+
+(* In a loop.
+   CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let in_loop () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  for i in 0 .. 1 do set vs.[i].m done;
+  a.[0]
+
+(* An element read again sees the write too, and so does one read before it.
+   CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let read_again () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  set vs.[0].m;
+  if len vs.[0].m > 0 then vs.[0].m.[0] else 1
+
+(* CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let read_before () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  let u = vs.[0] in
+  set vs.[0].m;
+  if len u.m > 0 then u.m.[0] else 1
+
+(* A call returns an element, writes through one, or puts one in the array.
+   CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let returned () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  let v = first vs in
+  give v;
+  a.[0]
+
+(* CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let written_by_call () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  set_first vs;
+  a.[0]
+
+(* CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let put_by_call () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let b : mutable [u8; 4] = [2; 2; 2; 2] in
+  let vs : mutable [view; 1] = [{ m = b }] in
+  put vs a;
+  set vs.[0].m;
+  a.[0]
+
+(* A payload of a variant.
+   CHECK: element_views.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let in_variant () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [maybe view; 1] = [Just { m = a }] in
+  (match vs.[0] with | Just v -> give v | Nothing -> ());
+  a.[0]
+
+(* Only the contract reads what the element views, or what a call's result does.
+   CHECK: element_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let contract_reads (a : inout mutable [u8]) : unit
+  requires len a > 0
+  ensures a.[0] = old a.[0]
+= let vs : mutable [view; 1] = [{ m = a }] in
+  let v = vs.[0] in
+  give v
+
+let made (s : borrowed mutable [u8]) : borrowed(s) mutable view
+  ensures len result.m = len s
+= { m = s }
+
+(* CHECK: element_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let contract_reads_lent (a : inout mutable [u8]) : unit
+  requires len a > 0
+  ensures a.[0] = old a.[0]
+= let v = made a in
+  give v
+
+(* What no element views is as it was, and a call that writes nothing changes
+   nothing.
+   CHECK: element_views.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let other () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let b : mutable [u8; 4] = [2; 2; 2; 2] in
+  let vs : mutable [view; 1] = [{ m = b }] in
+  set vs.[0].m;
+  a.[0]
+
+(* CHECK: element_views.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let only_read () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let vs : mutable [view; 1] = [{ m = a }] in
+  let n = size vs in
+  a.[0]
