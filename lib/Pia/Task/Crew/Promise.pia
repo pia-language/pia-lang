@@ -45,6 +45,10 @@ interface Promises = sig
   let wait_until_there : (k : borrowed inout mutable hand) -> (at : u64) -> unit @reenters
     requires held at
     costs stack <= 3072
+  (** For `Pia.Task.Crew.Frames.Promise`: whether the value is still to come, and the task that waits at `door` stands in line for it now. *)
+  let waits_for : (at : u64) -> (door : u64) -> bool
+    requires held at && Pia.Task.Queue.held door
+    costs stack <= 1024
   let is_there : (at : u64) -> bool
     requires held at
   let say_so : (k : borrowed hand) -> (at : u64) -> unit
@@ -136,19 +140,22 @@ let is_there (at : u64) : bool
   unlock at;
   match was with | There -> true | _ -> false
 
-let wait_until_there (k : borrowed inout mutable hand) (at : u64) : unit
-= let place : mutable [u64; 2] = zeros in
-  lock at;
+let waits_for (at : u64) (door : u64) : bool
+= lock at;
   match how_far at with
-  | There -> (unlock at; spend k)
+  | There -> (unlock at; false)
   | _ ->
-    let door = door_at place in
     let l : mutable [line] = unsafe view (at +| 16) 1 in
     let all : mutable line = l.[0] in
     stand all door;
     l.[0] <- all;
     unlock at;
-    wait_at k door
+    true
+
+let wait_until_there (k : borrowed inout mutable hand) (at : u64) : unit
+= let place : mutable [u64; 2] = zeros in
+  let door = door_at place in
+  if waits_for at door then wait_at k door else spend k
 
 (* Says that the value is there, and lets every task that waits for it go on.
    Any of them may take it, and the cell with it, from when the words are

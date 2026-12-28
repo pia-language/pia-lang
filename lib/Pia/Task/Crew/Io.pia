@@ -62,6 +62,20 @@ interface Ios = sig
   (** Waits for `ns` nanoseconds at least. *)
   let sleep : (k : borrowed inout mutable hand) -> (ns : u64) -> result unit trouble @reenters
     costs stack <= 3072
+  (** For `Pia.Task.Crew.Frames.Io`, what the functions above are made of. `stands` says whether the task that waits at `door` stands at the gate now; if not, there was news since `seen`. *)
+  let stands : (k : borrowed hand) -> (gate : u64) -> (sock : borrowed socket) -> (reads : bool) -> (seen : u64) -> (door : u64) -> result bool trouble
+    requires held gate && held door
+  let stands_until : (k : borrowed hand) -> (ns : u64) -> (door : u64) -> result unit trouble
+    requires held door
+  let ticks : (gate : u64) -> (reads : bool) -> u64
+    requires held gate
+  let next_try : (e : errno) -> int{0..2}
+  let gated : (k : borrowed hand) -> (s : moved socket) -> (one : bool) -> result stream trouble
+  let asked = type { raw : i32; go : int{0..2}; why : errno } @sendable
+  let ask : (l : borrowed listener) -> asked
+  (** Lets the next in line at a listener's gate go on, since one piece of news may be of many connections. *)
+  let let_next : (k : borrowed hand) -> (gate : u64) -> unit
+    requires held gate
 end
 
 let trouble = type | System of errno | No_memory | Timed_out | Stopped @sendable @shareable
@@ -84,23 +98,28 @@ let next_try (e : errno) : int{0..2}
   | Interrupted -> 1
   | _ -> 0
 
-(* Waits until there was news at the gate since `seen`, of one direction. The
-   worker that runs the task may be another one afterwards. *)
-let await (k : borrowed inout mutable hand) (gate : u64) (sock : borrowed socket) (reads : bool) (seen : u64) : result unit trouble @reenters
+let stands (k : borrowed hand) (gate : u64) (sock : borrowed socket) (reads : bool) (seen : u64) (door : u64) : result bool trouble
 = match port_of k with
   | Err e -> Err (because e)
   | Ok port ->
-    let place : mutable [u64; 2] = zeros in
-    let door = door_at place in
-    assume held gate;
     match Net.stand_at port gate sock.raw reads seen door with
-    | Stands -> (wait_at k door; Ok ())
-    | Try_again -> Ok ()
+    | Stands -> Ok true
+    | Try_again -> Ok false
     | Too_late -> Err Timed_out
     | Halted -> Err Stopped
     | Refused e -> Err (System e)
 
-let ticks (gate : u64) (reads : bool) : u64 = assume held gate; Net.ticks gate reads
+(* Waits until there was news at the gate since `seen`, of one direction. The
+   worker that runs the task may be another one afterwards. *)
+let await (k : borrowed inout mutable hand) (gate : u64) (sock : borrowed socket) (reads : bool) (seen : u64) : result unit trouble @reenters
+  requires held gate
+= let place : mutable [u64; 2] = zeros in
+  let door = door_at place in
+  match stands k gate sock reads seen door with
+  | Err e -> Err e
+  | Ok yes -> (if yes then wait_at k door); Ok ()
+
+let ticks (gate : u64) (reads : bool) : u64 = Net.ticks gate reads
 
 let gated (k : borrowed hand) (s : moved socket) (one : bool) : result stream trouble
 = match port_of k with
@@ -160,10 +179,16 @@ let ask (l : borrowed listener) : asked
   | Ok s -> (let { raw; _ } = s in { raw = raw; go = 0; why = Again })
   | Err e -> { raw = -1; go = next_try e; why = e }
 
+let let_next (k : borrowed hand) (gate : u64) : unit
+= let l : mutable line = no_line in
+  Net.next_in gate l;
+  open_doors k l
+
 (* The counts here and below only show the prover an end: they are more tries
    than a machine can make. *)
 let accept (k : borrowed inout mutable hand) (l : borrowed listener) : result stream trouble
-= let left : mutable u64 = max u64 in
+= assume held l.gate;
+  let left : mutable u64 = max u64 in
   let seen : mutable u64 = ticks l.gate true in
   let got : mutable asked = ask l in
   let bar : mutable result unit trouble = Ok () in
@@ -179,17 +204,14 @@ let accept (k : borrowed inout mutable hand) (l : borrowed listener) : result st
   match bar with
   | Err e -> Err e
   | Ok ->
-    \ One piece of news may be of many connections, so each lets in the next.
-    let l' : mutable line = no_line in
-    assume held l.gate;
-    Net.next_in l.gate l';
-    open_doors k l';
+    let_next k l.gate;
     spend k;
     if got.raw >= 0 then gated k { raw = got.raw } false else Err (System got.why)
 
 (* Until the connection stands, or something went wrong. *)
 let arrive (k : borrowed inout mutable hand) (s : borrowed stream) : result unit trouble @reenters
-= let left : mutable u64 = max u64 in
+= assume held s.gate;
+  let left : mutable u64 = max u64 in
   let end' : mutable result unit trouble = Ok () in
   while left > 0
     decreases left
@@ -237,7 +259,8 @@ let connect (k : borrowed inout mutable hand) (to' : Pia.Sys.Net.address) (ns : 
         | Ok -> Ok s
 
 let read (k : borrowed inout mutable hand) (s : borrowed stream) (buf : out mutable [u8]) : result usize trouble
-= let left : mutable u64 = max u64 in
+= assume held s.gate;
+  let left : mutable u64 = max u64 in
   let seen : mutable u64 = ticks s.gate true in
   let got : mutable result usize errno = Pia.Sys.Net.receive s.sock buf in
   let go : mutable int{0..2} = (match got with | Ok _ -> 0 | Err e -> next_try e) in
@@ -263,7 +286,8 @@ let read (k : borrowed inout mutable hand) (s : borrowed stream) (buf : out muta
     | Err e -> Err (System e)
 
 let write_all (k : borrowed inout mutable hand) (s : borrowed stream) (buf : [u8]) : result unit trouble
-= let left : mutable u64 = max u64 in
+= assume held s.gate;
+  let left : mutable u64 = max u64 in
   let d : mutable usize = 0 in
   let went : mutable result unit trouble = Ok () in
   while d < len buf && left > 0
@@ -298,10 +322,14 @@ let halt (k : borrowed hand) (gate : u64) : unit
 let stop (k : borrowed hand) (s : borrowed stream) : unit = halt k s.gate
 let stop (k : borrowed hand) (l : borrowed listener) : unit = halt k l.gate
 
-let sleep (k : borrowed inout mutable hand) (ns : u64) : result unit trouble
+let stands_until (k : borrowed hand) (ns : u64) (door : u64) : result unit trouble
 = match port_of k with
   | Err e -> Err (because e)
-  | Ok port ->
-    let place : mutable [u64; 2] = zeros in
-    let door = door_at place in
-    if Net.ring_at port door ns then (wait_at k door; Ok ()) else Err No_memory
+  | Ok port -> if Net.ring_at port door ns then Ok () else Err No_memory
+
+let sleep (k : borrowed inout mutable hand) (ns : u64) : result unit trouble
+= let place : mutable [u64; 2] = zeros in
+  let door = door_at place in
+  match stands_until k ns door with
+  | Err e -> Err e
+  | Ok -> wait_at k door; Ok ()

@@ -868,6 +868,7 @@ sh_test(
         "$(rootpath testdata/stopped.pia)",
         "$(rootpath testdata/ended.pia)",
         "$(rootpath testdata/kinds.pia)",
+        "$(rootpath testdata/ranged.pia)",
     ],
     data = [
         "core_files.sh",
@@ -879,6 +880,7 @@ sh_test(
         "testdata/kept.pia",
         "testdata/needed.pia",
         "testdata/raised.pia",
+        "testdata/ranged.pia",
         "testdata/reached.pia",
         "testdata/shifted.pia",
         "testdata/stopped.pia",

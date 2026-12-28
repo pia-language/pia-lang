@@ -226,11 +226,12 @@ let hash_of (t : type where Message.Message t) (r : u8) (spec x : t) (b : [u8]) 
 = Message.joined<t> x b b.[0 .. 0];
   Keccak.shake<t> r x b b.[0 .. 0] d
 
-(* One entry of the matrix, drawn from its stream. *)
-let draw_entry (key : [u8; 1952]) (r : usize) (s : usize) (a : out mutable [zq; 256]) : bool
-  requires r < 6 && s < 5
-  ensures result = Sample.full (entry_of (Message.Bytes.seen key) (5 * r + s))
-  ensures result ==> (forall (e in 0 .. 256). a.[e] = Sample.uniform_at (entry_of (Message.Bytes.seen key) (5 * r + s)) e)
+(* n tries at one entry of the matrix, from as much of its stream as they
+   take. *)
+let draw_tries (key : [u8; 1952]) (r : usize) (s : usize) (n : usize) (a : out mutable [zq; 256]) : bool
+  requires r < 6 && s < 5 && n <= 336
+  ensures result = (Sample.count (entry_of (Message.Bytes.seen key) (5 * r + s)) n >= 256)
+  ensures result ==> (forall (e in 0 .. 256). a.[e] = Sample.pick (entry_of (Message.Bytes.seen key) (5 * r + s)) e n)
 = let seed : mutable [u8; 34] = zeros in
   let stream : mutable [u8; 1008] = zeros in
   Message.seen_bytes key 0;
@@ -239,9 +240,20 @@ let draw_entry (key : [u8; 1952]) (r : usize) (s : usize) (a : out mutable [zq; 
   do seed.[i] <- key.[i] done;
   seed.[32] <- s;
   seed.[33] <- r;
-  hash_of 168 (entry_of (Message.Bytes.seen key) (5 * r + s)).e seed stream;
-  Sample.uniform_same (entry_of (Message.Bytes.seen key) (5 * r + s)) stream;
-  Sample.uniform stream a
+  hash_of 168 (entry_of (Message.Bytes.seen key) (5 * r + s)).e seed stream.[0 .. 3 * n];
+  Sample.uniform_same (entry_of (Message.Bytes.seen key) (5 * r + s)) stream.[0 .. 3 * n] n;
+  Sample.uniform stream.[0 .. 3 * n] n a
+
+(* One entry of the matrix. Five blocks of its stream, 280 tries, are enough
+   for nearly every one, and the sixth is only hashed for the rest. *)
+let draw_entry (key : [u8; 1952]) (r : usize) (s : usize) (a : out mutable [zq; 256]) : bool
+  requires r < 6 && s < 5
+  ensures result = Sample.full (entry_of (Message.Bytes.seen key) (5 * r + s))
+  ensures result ==> (forall (e in 0 .. 256). a.[e] = Sample.uniform_at (entry_of (Message.Bytes.seen key) (5 * r + s)) e)
+= if draw_tries key r s 280 a then (
+    Sample.enough (entry_of (Message.Bytes.seen key) (5 * r + s)) 280;
+    true)
+  else draw_tries key r s 336 a
 
 let draw_challenge (sign : [u8; 3309]) (a : out mutable [zq; 256]) : bool
   ensures result = Sample.done_ball (toss_of (Message.Bytes.seen sign))
@@ -303,25 +315,33 @@ let lemma dot_next (k : pair) (r : usize) (s : usize) (j : usize) : unit
   with dot
 = ()
 
-(* One more column of a row. *)
-let add_column (key : [u8; 1952]) (spec k : pair) (r : usize) (s : usize) (z : [zq; 1280]) (acc : inout mutable [zq; 256]) : bool
+(* One more column of a row, whose sums are taken modulo q at the end. *)
+let add_column (key : [u8; 1952]) (spec k : pair) (r : usize) (s : usize) (z : [zq; 1280]) (acc : inout mutable [u64; 256]) : bool
   requires r < 6 && s < 5
   requires k.key = Message.Bytes.seen key
   requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
-  requires forall (e in 0 .. 256). acc.[e] = dot k r s e
+  requires forall (e in 0 .. 256). Ring.left acc.[e] = dot k r s e && acc.[e] <= s * 70231372333056
   ensures result = Sample.full (entry_of k.key (5 * r + s))
-  ensures result ==> (forall (e in 0 .. 256). acc.[e] = dot k r (s + 1) e)
+  ensures result ==> (forall (e in 0 .. 256). Ring.left acc.[e] = dot k r (s + 1) e && acc.[e] <= (s + 1) * 70231372333056)
 = let a : mutable [zq; 256] = zeros in
   if draw_entry key r s a then (
-    for j in 0 .. 256
-      invariant forall (e in 0 .. j). acc.[e] = dot k r (s + 1) e
-      invariant forall (e in j .. 256). acc.[e] = dot k r s e
-    do
-      dot_next k r s j;
-      acc.[j] <- Ring.plus acc.[j] (Ring.times a.[j] z.[256 * s + j])
-    done;
+    add_products k r s a z acc;
     true)
   else false
+
+let add_products (spec k : pair) (r : usize) (s : usize) (a : [zq; 256]) (z : [zq; 1280]) (acc : inout mutable [u64; 256]) : unit
+  requires r < 6 && s < 5
+  requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
+  requires forall (e in 0 .. 256). a.[e] = Sample.uniform_at (entry_of k.key (5 * r + s)) e
+  requires forall (e in 0 .. 256). Ring.left acc.[e] = dot k r s e && acc.[e] <= s * 70231372333056
+  ensures forall (e in 0 .. 256). Ring.left acc.[e] = dot k r (s + 1) e && acc.[e] <= (s + 1) * 70231372333056
+= for j in 0 .. 256
+    invariant forall (e in 0 .. j). Ring.left acc.[e] = dot k r (s + 1) e && acc.[e] <= (s + 1) * 70231372333056
+    invariant forall (e in j .. 256). Ring.left acc.[e] = dot k r s e && acc.[e] <= s * 70231372333056
+  do
+    dot_next k r s j;
+    acc.[j] <- Ring.gain acc.[j] a.[j] z.[256 * s + j]
+  done
 
 let add_row (key : [u8; 1952]) (spec k : pair) (r : usize) (z : [zq; 1280]) (acc : out mutable [zq; 256]) : bool
   requires r < 6
@@ -330,16 +350,21 @@ let add_row (key : [u8; 1952]) (spec k : pair) (r : usize) (z : [zq; 1280]) (acc
   ensures result = (forall (n in 5 * r .. 5 * r + 5). Sample.full (entry_of k.key n))
   ensures result ==> (forall (e in 0 .. 256). acc.[e] = dot k r 5 e)
 = let ok : mutable bool = true in
+  let sums : mutable [u64; 256] = zeros in
   for j in 0 .. 256
-    invariant forall (e in 0 .. j). acc.[e] = dot k r 0 e
+    invariant forall (e in 0 .. j). Ring.left sums.[e] = dot k r 0 e && sums.[e] <= 0
   do
     dot_none k r j;
-    acc.[j] <- 0
+    Ring.none_left 0;
+    sums.[j] <- 0
   done;
   for s in 0 .. 5
     invariant ok = (forall (n in 5 * r .. 5 * r + s). Sample.full (entry_of k.key n))
-    invariant ok ==> (forall (e in 0 .. 256). acc.[e] = dot k r s e)
-  do if ok then ok <- add_column key k r s z acc else () done;
+    invariant ok ==> (forall (e in 0 .. 256). Ring.left sums.[e] = dot k r s e && sums.[e] <= s * 70231372333056)
+  do if ok then ok <- add_column key k r s z sums else () done;
+  for j in 0 .. 256
+    invariant ok ==> (forall (e in 0 .. j). acc.[e] = dot k r 5 e)
+  do acc.[j] <- Ring.rest sums.[j] done;
   ok
 
 let read_that (key : [u8; 1952]) (r : usize) (a : out mutable [zq; 256]) : unit
