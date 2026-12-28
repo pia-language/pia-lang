@@ -785,7 +785,7 @@ bool Encoder::skipLoop(Operation *loop) {
       skipped(kind, op, claim, "the loop could not be encoded");
   });
   for (Value r : loop->getResults())
-    if (auto v = havoc(r.getType()))
+    if (auto v = havocFor(r))
       env_[r] = *v;
   for (Value buffer : writtenBuffers(loop))
     havocArray(buffer);

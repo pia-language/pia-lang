@@ -1371,8 +1371,10 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
     // comes in a few rounds or not at all. Where a sort has no end of
     // values, such as stacks that differ in size, each round finds one more
     // and costs more than the last, and Z3's own bound, 1000, is minutes
-    // away (#1732).
-    if (!q.axioms.empty() || job.fallback)
+    // away (#1732). So is a recursive type, whose values the query tells from
+    // its datatype's other terms (Encoder::printOk, #2221).
+    if (!q.axioms.empty() || job.fallback ||
+        job.script->find(".lent ((x ") != std::string::npos)
       p.set("smt.mbqi.max_iterations", kModelRounds);
     return p;
   };

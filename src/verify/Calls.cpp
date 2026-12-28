@@ -275,6 +275,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       }
     }
     for (auto r : entry.getOps<contract::RequiresOp>()) {
+      if (r->hasAttr("pia.of_rec") && recsKept(r.getPredicate(), call))
+        continue;
       // A precondition the verifier cannot encode is an unknown bool:
       // the goal fails, and assuming it later assumes nothing.
       Value p = demand(r.getPredicate(), pre);
@@ -436,7 +438,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       walkFacedView(call, r);
       continue;
     }
-    if (auto v = havoc(r.getType()))
+    if (auto v = havocFor(r))
       env_[r] = *v;
   }
   // A theory's abstract function is uninterpreted; a record result is

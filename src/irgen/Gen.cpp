@@ -370,7 +370,8 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
 }
 
 // A pia.datatype for each recursive variant made (ADR 0047), first in
-// the module: its constructors in tag order and their payload types.
+// the module: its constructors in tag order and their payload types. One
+// that a quantifier ranges over has `pia.wheres` too (quantifyRecursive).
 void Gen::declareDatatypes() {
   OpBuilder::InsertionGuard guard(b_);
   b_.setInsertionPointToStart(module_.getBody());
@@ -382,8 +383,22 @@ void Gen::declareDatatypes() {
       payloads.push_back(
           mlir::TypeAttr::get(c->payload ? c->payload : b_.getNoneType()));
     }
-    create<DatatypeOp>(module_.getLoc(), b_.getStringAttr(rec.getName()),
-                       b_.getArrayAttr(names), b_.getArrayAttr(payloads));
+    auto d =
+        create<DatatypeOp>(module_.getLoc(), b_.getStringAttr(rec.getName()),
+                           b_.getArrayAttr(names), b_.getArrayAttr(payloads));
+    if (!quantifiedRecs_.contains(rec.getName().str()))
+      continue;
+    // Each constructor's `where` functions, or "" for one with none.
+    for (bool own : {false, true}) {
+      llvm::SmallVector<mlir::Attribute> wheres;
+      for (const sema::Ctor *c : types_.ctorsOf(rec)) {
+        std::string where = whereOf(rec, *c, own);
+        if (!module_.lookupSymbol<mlir::func::FuncOp>(where))
+          where.clear();
+        wheres.push_back(b_.getStringAttr(where));
+      }
+      d->setAttr(own ? "pia.owns" : "pia.wheres", b_.getArrayAttr(wheres));
+    }
   }
 }
 
@@ -1633,10 +1648,14 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
   // A region's elements start as zero.
   Type elem = arr.getElementType();
   if (isZeros(value)) {
-    if (!contract_ && !ghost_ && arr.getLength() > 0 && holdsRefined(elem)) {
-      Value first = create<LoadOp>(l, elem, storage,
-                                   create<mlir::arith::ConstantIndexOp>(l, 0));
-      if (!keepsType(l, first, elem, "zero", Keep::made))
+    if (arr.getLength() > 0 && ((!contract_ && !ghost_) || specArray_)) {
+      if (holdsRefined(elem)) {
+        Value first = create<LoadOp>(
+            l, elem, storage, create<mlir::arith::ConstantIndexOp>(l, 0));
+        if (!keepsType(l, first, elem, "zero", Keep::made))
+          return std::nullopt;
+      }
+      if (!keepsZeros(l, elem))
         return std::nullopt;
     }
     return TV{storage, arr};
@@ -1658,7 +1677,9 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
       R c = coerce(*e, elem, k);
       if (!c)
         return c;
-      if (!keepsType(loc(k), c->value, elem, "the element"))
+      if (!keepsType(loc(k), c->value, elem, "the element") ||
+          (specArray_ && !keepsRecs(loc(k), c->value, elem, "the element",
+                                    Keep::slot, /*spec=*/true)))
         return std::nullopt;
       Value at =
           create<mlir::arith::ConstantIndexOp>(loc(k), static_cast<int64_t>(i));

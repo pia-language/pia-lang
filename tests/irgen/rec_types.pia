@@ -35,14 +35,14 @@ let rec bag = type | Bag of vec bag
 
 (*
 // CHECK-LABEL: func.func @leaf() -> !pia.rec<"tree">
-// CHECK: pia.rec_make "Leaf" : <"tree">
+// CHECK: pia.rec_make "Leaf" {pia.kept} : <"tree">
 *)
 let leaf () : tree = Leaf
 
 (*
 // CHECK-LABEL: func.func @node
 // CHECK: %[[P:.*]] = pia.record(%{{.*}}, %{{.*}}, %{{.*}} : {{.*}}) : !tree_Node
-// CHECK: pia.rec_make "Node"(%[[P]] : !tree_Node) : <"tree">
+// CHECK: pia.rec_make "Node"(%[[P]] : !tree_Node) {pia.kept} : <"tree">
 *)
 let node (l : box tree) (k : u32) (r : box tree) : tree =
   Node { left = l; key = k; right = r }

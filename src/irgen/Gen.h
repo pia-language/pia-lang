@@ -1079,8 +1079,19 @@ private:
   enum class Keep { slot, payload, made, madePayload };
   Value slotHeld(Location l, Value v);
   bool keepsType(Location l, Value v, Type t, llvm::StringRef where,
-                 Keep how = Keep::slot);
+                 Keep how = Keep::slot, bool spec = false);
+  bool keepsRecs(Location l, Value v, Type t, llvm::StringRef where, Keep how,
+                 bool spec);
+  bool keepsFacts(Location l, Value v, Type t, llvm::StringRef where, Keep how);
+  bool keepsZeros(Location l, Type t);
   bool keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves);
+  bool quantifyRecursive(Type t);
+  bool fieldRefined(RecordType rec, unsigned i,
+                    llvm::function_ref<bool()> says);
+  bool refinesElements(Type t);
+  bool statesPayload(const std::string &name, Type payload);
+  static std::string whereOf(RecType rec, const sema::Ctor &c,
+                             bool own = false);
 
   bool keepSealed(llvm::ArrayRef<BindingPtr> vars);
   bool keepSealed(Value v, Type t);
@@ -1283,6 +1294,8 @@ private:
   Value placeholderReference(Location l, mlir::FunctionType ft);
 
   Value defaultValue(Location l, Type t);
+  Value makeRec(Location l, RecType rec, llvm::StringRef ctor,
+                mlir::ValueRange payload);
   Value fromLeaves(Location l, Type t, llvm::ArrayRef<int64_t> &leaves,
                    llvm::SmallVectorImpl<Value> *made = nullptr);
   llvm::SmallVector<int64_t> startingLeaves(Location l, Type t);
@@ -4274,6 +4287,22 @@ private:
   unsigned loopDepth_ = 0;
   // How many quantifiers enclose the expression being generated.
   unsigned quantifierDepth_ = 0;
+  // Whether what a type says of its value counts the elements of its slices
+  // (typeFacts), as the range of a quantifier does. In code each element was
+  // checked when it was stored (keepsType).
+  bool sliceFacts_ = false;
+  // Whether it counts what a recursive value's payload says: of none, of those
+  // that spec fields hold, or of all. Only code shows it of what it makes.
+  enum class Recs { none, spec, all };
+  Recs recs_ = Recs::spec;
+  Recs recsIn(RecordType rec, unsigned i) const;
+  // Whether it counts nothing else, and is within a recursive value.
+  bool onlyRecs_ = false, inRec_ = false;
+  // Whether the array being made is spec state (genLocalArray).
+  bool specArray_ = false;
+  // The recursive types that a quantifier or an axiom ranges over, and
+  // those that they hold (quantifyRecursive).
+  std::set<std::string> quantifiedRecs_;
   // What each expression generated so far is borrowed from (#70).
   std::map<const Node *, std::vector<BindingPtr>> lent_;
   // The arrays with no name that slices view (arrayLender).

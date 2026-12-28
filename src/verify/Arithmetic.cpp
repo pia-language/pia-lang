@@ -1221,6 +1221,19 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         (!afterIteration_ || feedsCall(ld)))
       if (Value r = elementRange(ld, x, it))
         bodyLoadRanges_.push_back(r);
+    // An element that the buffer has is a value of its recursive type.
+    if (auto rt = mlir::dyn_cast<RecType>(ld.getType());
+        rt && bodyLoadBlock_ && b_.getInsertionBlock() == bodyLoadBlock_ &&
+        recQuantified(rt)) {
+      using P = mlir::smt::BVCmpPredicate;
+      Value fact = recFact(ld.getResult(), x);
+      Value len = lengths.lookup(ld.getBuffer());
+      if (auto o = ld.getBuffer().getDefiningOp<contract::OldOp>(); o && !len)
+        len = lengths_.lookup(o.getValue());
+      if (fact && len)
+        bodyLoadRanges_.push_back(implies(
+            andOf(cmp(P::sge, in[1], bv(0)), cmp(P::slt, in[1], len)), fact));
+    }
     out.push_back(x);
     return true;
   }

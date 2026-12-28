@@ -345,6 +345,8 @@ struct RecMakeLowering : mlir::OpConversionPattern<RecMakeOp> {
       mlir::ConversionPatternRewriter &rw) const override {
     auto made = make<RecMakeOp>(rw, op.getLoc(), op.getType(),
                                 op.getCtorAttr(), flatten(adaptor.getPayload()));
+    if (auto kept = op->getAttr("pia.kept"))
+      made->setAttr("pia.kept", kept);
     rw.replaceOp(op, made.getResult());
     return mlir::success();
   }

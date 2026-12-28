@@ -699,12 +699,21 @@ void Gen::genFunction(const std::string &name) {
 
   // A parameter whose record type refines its fields holds them: the
   // caller proves them, and the body assumes them (ADR 0036).
-  for (size_t i = 0; i < sig.params.size(); ++i)
+  // So does one of a recursive type, which a contract may make of anything.
+  // What code made is of its type, so a call need not show it (#2221).
+  for (size_t i = 0; i < sig.params.size(); ++i) {
+    llvm::SaveAndRestore recs(recs_, isAxiom ? Recs::none : Recs::all);
     if (!refine(entry->getArgument(i), sig.params[i].type, false))
       return;
+  }
 
   if (isAxiom) {
     fn->setAttr(PiaDialect::getAxiomAttrName(), b_.getUnitAttr());
+    // An axiom speaks of every value of its parameters' types, and of no
+    // other term (#2221).
+    for (const auto &p : sig.params)
+      if (!quantifyRecursive(p.type))
+        return;
     genAxiom(item, sig);
     return;
   }
@@ -1768,15 +1777,30 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
 // `ensures`) per refined field of `v`'s record type, and of the records
 // in its fields, with the field's name standing for the field.
 bool Gen::refined(Type t) {
+  if (mlir::isa<RecType>(t))
+    return holdsRefined(t);
   auto rec = mlir::dyn_cast<RecordType>(t);
   if (!rec)
     return false;
   if (types_.refinements(rec.getName().str()))
     return true;
-  for (Type ft : rec.getFieldTypes())
-    if (refined(ft))
+  auto fields = rec.getFieldTypes();
+  for (unsigned i = 0; i < fields.size(); ++i)
+    if (fieldRefined(rec, i, [&] { return refined(fields[i]); }))
       return true;
   return false;
+}
+
+// Whether what recursive values say counts in the field `i` of `rec`: a spec
+// field may hold one that no code made.
+Gen::Recs Gen::recsIn(RecordType rec, unsigned i) const {
+  return recs_ == Recs::spec && rec.isSpecField(i) ? Recs::all : recs_;
+}
+
+bool Gen::fieldRefined(RecordType rec, unsigned i,
+                       llvm::function_ref<bool()> says) {
+  llvm::SaveAndRestore recs(recs_, recsIn(rec, i));
+  return says();
 }
 
 void Gen::noteArgRecords(Type t) {
@@ -1822,9 +1846,34 @@ bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop,
   auto says = [&](Type x) { return facts ? holdsRefined(x) : refined(x); };
   if (!says(t))
     return true;
+  if (mlir::isa<RecType>(t)) {
+    llvm::SmallVector<Value> holds;
+    if (!typeFacts(v, t, holds, absent))
+      return false;
+    // The type's own text has no one place for it, so the function's name has.
+    Location l = b_.getInsertionBlock()
+                     ->getParent()
+                     ->getParentOfType<mlir::func::FuncOp>()
+                     .getLoc();
+    for (Value p : holds) {
+      mlir::Operation *said;
+      if (loop)
+        said = create<contract::InvariantOp>(l, p);
+      else if (ensures)
+        said = create<contract::EnsuresOp>(l, p);
+      else
+        said = create<contract::RequiresOp>(l, p);
+      if (!loop && !ensures)
+        said->setAttr("pia.invariant", b_.getUnitAttr());
+      said->setAttr("pia.of_rec", b_.getUnitAttr());
+    }
+    return true;
+  }
   auto rec = mlir::cast<RecordType>(t);
   const bool variant = types_.isVariant(rec);
-  for (auto [name, ft] : llvm::zip(rec.getFieldNames(), rec.getFieldTypes()))
+  for (const auto &[i, name, ft] :
+       llvm::enumerate(rec.getFieldNames(), rec.getFieldTypes())) {
+    llvm::SaveAndRestore recs(recs_, recsIn(rec, i));
     if (says(ft)) {
       Location l = b_.getUnknownLoc();
       Value gone = absent;
@@ -1845,8 +1894,9 @@ bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop,
                 : !refine(f, ft, ensures, gone, loop))
         return false;
     }
+  }
   const auto *refs = types_.refinements(rec.getName().str());
-  if (!refs)
+  if (!refs || (onlyRecs_ && !inRec_))
     return true;
   for (const auto &[field, pred] : *refs) {
     Location l = loc(*pred);
@@ -1928,24 +1978,59 @@ bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop,
 bool Gen::holdsRefined(Type t) {
   if (auto arr = mlir::dyn_cast<ArrayType>(t))
     return holdsRefined(arr.getElementType());
+  if (auto slice = mlir::dyn_cast<SliceType>(t))
+    return sliceFacts_ && holdsRefined(slice.getElementType());
+  if (auto r = mlir::dyn_cast<RecType>(t))
+    return recs_ == Recs::all &&
+           llvm::any_of(types_.ctorsOf(r), [&](const sema::Ctor *c) {
+             return c->payload && holdsRefined(c->payload);
+           });
   auto rec = mlir::dyn_cast<RecordType>(t);
-  return rec && (refined(t) || llvm::any_of(rec.getFieldTypes(), [&](Type ft) {
-                   return holdsRefined(ft);
-                 }));
+  return rec &&
+         (refined(t) ||
+          llvm::any_of(llvm::enumerate(rec.getFieldTypes()), [&](auto f) {
+            return fieldRefined(rec, f.index(),
+                                [&] { return holdsRefined(f.value()); });
+          }));
 }
 
 // What `t` says of its value `v`, as predicates: a record's refinements and
-// invariant, and those of each element of a fixed array.
+// invariant, and those of each element of a buffer.
 bool Gen::typeFacts(Value v, Type t, llvm::SmallVectorImpl<Value> &facts,
                     Value absent) {
   if (!holdsRefined(t))
     return true;
+  // Of a recursive value, what its constructor's payload says.
+  if (auto rec = mlir::dyn_cast<RecType>(t)) {
+    Location l = b_.getUnknownLoc();
+    llvm::SaveAndRestore inside(inRec_, true);
+    auto ctors = types_.ctorsOf(rec);
+    Type tt = IntType::get(&ctx_, llvm::APInt(kWidth, 0),
+                           llvm::APInt(kWidth, ctors.size() - 1));
+    for (const sema::Ctor *c : ctors) {
+      if (!c->payload || !holdsRefined(c->payload))
+        continue;
+      Value k =
+          create<ConstantOp>(l, tt,
+                             b_.getIntegerAttr(b_.getIntegerType(kWidth),
+                                               llvm::APInt(kWidth, c->tag)));
+      Value gone = cmp(l, CmpPredicate::ne, create<RecTagOp>(l, tt, v), k);
+      if (absent)
+        gone = create<mlir::arith::OrIOp>(l, absent, gone);
+      auto p = create<RecPayloadOp>(l, mlir::TypeRange{c->payload}, v,
+                                    b_.getStringAttr(c->name));
+      if (!typeFacts(p->getResult(0), c->payload, facts, gone))
+        return false;
+    }
+    return true;
+  }
   auto arr = mlir::dyn_cast<ArrayType>(t);
-  if (!arr)
+  auto slice = mlir::dyn_cast<SliceType>(t);
+  if (!arr && !slice)
     return refine(v, t, false, absent, false, &facts);
   Location l = b_.getUnknownLoc();
-  Type elem = arr.getElementType();
-  if (arr.getLength() <= 16) {
+  Type elem = arr ? arr.getElementType() : slice.getElementType();
+  if (arr && arr.getLength() <= 16) {
     for (uint64_t i = 0; i < arr.getLength(); ++i) {
       Value at =
           create<mlir::arith::ConstantIndexOp>(l, static_cast<int64_t>(i));
@@ -1958,19 +2043,34 @@ bool Gen::typeFacts(Value v, Type t, llvm::SmallVectorImpl<Value> &facts,
   OpBuilder::InsertionGuard guard(b_);
   Block *block = b_.createBlock(&q->getRegion(0), {}, {types_.usize()}, {l});
   Value i = block->getArgument(0);
-  Value size = create<ConstantOp>(
-      l, types_.usize(),
-      b_.getIntegerAttr(b_.getIntegerType(kWidth),
-                        llvm::APInt(kWidth, arr.getLength())));
+  Value size =
+      slice ? create<FromIndexOp>(l, types_.usize(),
+                                  create<LenOp>(l, b_.getIndexType(), v))
+                  .getResult()
+            : create<ConstantOp>(
+                  l, types_.usize(),
+                  b_.getIntegerAttr(b_.getIntegerType(kWidth),
+                                    llvm::APInt(kWidth, arr.getLength())))
+                  .getResult();
   Value inBounds = cmp(l, CmpPredicate::lt, i, size);
   llvm::SmallVector<Value> each;
   ++quantifierDepth_;
-  bool ok =
-      typeFacts(create<LoadOp>(l, elem, v, toIndex(l, i)), elem, each, absent);
+  Value x = create<LoadOp>(l, elem, v, toIndex(l, i));
+  bool ok = typeFacts(x, elem, each, absent);
+  // A slot whose element was moved out keeps empty slices, which need not
+  // meet what the element's type says.
+  Value held = ok && slice && viewsStorage(elem) ? slotHeld(l, x) : Value();
   --quantifierDepth_;
   if (!ok)
     return false;
-  create<contract::YieldOp>(l, implies(l, inBounds, allOf(l, each)));
+  if (each.empty()) {
+    q->erase();
+    return true;
+  }
+  Value all = allOf(l, each);
+  if (held)
+    all = implies(l, held, all);
+  create<contract::YieldOp>(l, implies(l, inBounds, all));
   facts.push_back(q->getResult(0));
   return true;
 }
@@ -2027,15 +2127,41 @@ Value Gen::slotHeld(Location l, Value v) {
 // were checked when they were stored, so the goal may use what their types
 // say.
 bool Gen::keepsType(Location l, Value v, Type t, llvm::StringRef where,
-                    Keep how) {
-  if (contract_ || ghost_ || !holdsRefined(t))
+                    Keep how, bool spec) {
+  if (contract_ || ghost_)
+    return true;
+  {
+    llvm::SaveAndRestore recs(recs_, Recs::none);
+    if (!keepsFacts(l, v, t, where, how))
+      return false;
+  }
+  // A spec array's elements were asked for one by one (genLocalArray).
+  if (how == Keep::made && mlir::isa<ArrayType>(t))
+    return true;
+  return keepsRecs(l, v, t, where, how, spec);
+}
+
+// The same of what `v` holds of recursive types, asked apart: the verifier
+// knows it of what code made, so it is a goal where spec state holds one that
+// a contract made (#2221).
+bool Gen::keepsRecs(Location l, Value v, Type t, llvm::StringRef where,
+                    Keep how, bool spec) {
+  llvm::SaveAndRestore recs(recs_, spec ? Recs::all : Recs::spec);
+  llvm::SaveAndRestore only(onlyRecs_, true);
+  return keepsFacts(l, v, t, where, how);
+}
+
+bool Gen::keepsFacts(Location l, Value v, Type t, llvm::StringRef where,
+                     Keep how) {
+  if (!holdsRefined(t))
     return true;
   // An element, or what a call gives back, as it is. A constructor is not a
   // slot: its payload is taken to meet the `where` even with empty slices,
   // which an element moved out of its slot left there.
   if (mlir::Operation *op = v.getDefiningOp();
-      op && how == Keep::slot && mlir::isa<LoadOp, mlir::func::CallOp>(op) &&
-      !mlir::isa<ArrayType>(t))
+      op && how == Keep::slot && !mlir::isa<ArrayType>(t) &&
+      (mlir::isa<LoadOp>(op) ||
+       (mlir::isa<mlir::func::CallOp>(op) && !onlyRecs_)))
     return true;
   llvm::SmallVector<Value> facts, given;
   if (!typeFacts(v, t, facts))
@@ -2043,7 +2169,7 @@ bool Gen::keepsType(Location l, Value v, Type t, llvm::StringRef where,
   if (facts.empty())
     return true;
   llvm::SetVector<Value> loads;
-  bool made = how == Keep::made || how == Keep::madePayload;
+  bool made = how != Keep::slot && how != Keep::payload;
   if (!made)
     loadsWithin(v, loads);
   for (Value x : loads) {
@@ -2073,10 +2199,50 @@ bool Gen::keepsType(Location l, Value v, Type t, llvm::StringRef where,
   // has one is not proved by its generic's proof (dischargedByGeneric).
   if (made)
     a->setAttr("pia.type_default", b_.getUnitAttr());
+  if (onlyRecs_)
+    a->setAttr("pia.of_rec", b_.getUnitAttr());
   a->setAttr("pia.claim",
              b_.getStringAttr(cat(where, " meets the 'where' of its type '",
                                   typeName(t), "'")));
   return true;
+}
+
+// The same for what a zero `t` holds, also when its slices are empty: an
+// integer is in its type's range (#2316), and a recursive value, its type's
+// first constructor with a zero payload, meets what the payload says (#2315).
+bool Gen::keepsZeros(Location l, Type t) {
+  if (auto arr = mlir::dyn_cast<ArrayType>(t))
+    return arr.getLength() == 0 || keepsZeros(l, arr.getElementType());
+  if (auto record = mlir::dyn_cast<RecordType>(t))
+    return llvm::all_of(record.getFieldTypes(),
+                        [&](Type ft) { return keepsZeros(l, ft); });
+  if (auto it = mlir::dyn_cast<IntType>(t);
+      it && !it.contains(llvm::APInt(kWidth, 0))) {
+    auto a = create<contract::AssertOp>(l, boolConst(l, false));
+    a->setAttr("pia.type_default", b_.getUnitAttr());
+    a->setAttr("pia.claim", b_.getStringAttr(cat("zero is in the range of '",
+                                                 typeName(t), "'")));
+    return true;
+  }
+  auto rec = mlir::dyn_cast<RecType>(t);
+  if (!rec)
+    return true;
+  const sema::Ctor *c = types_.ctorsOf(rec).front();
+  if (!c->payload)
+    return true;
+  llvm::SaveAndRestore recs(recs_, Recs::none);
+  if (holdsRefined(c->payload)) {
+    // Only the goal reads it, so codegen erases it as it does spec state.
+    auto zeros = create<RegionOp>(l, ArrayType::get(&ctx_, 1, c->payload));
+    zeros->setAttr(PiaDialect::getSpecStateAttrName(), b_.getUnitAttr());
+    Value payload = create<LoadOp>(l, c->payload, zeros,
+                                   create<mlir::arith::ConstantIndexOp>(l, 0));
+    if (!keepsFacts(l, payload, c->payload,
+                    cat("the zero payload of '", c->name, "'"),
+                    Keep::madePayload))
+      return false;
+  }
+  return keepsZeros(l, c->payload);
 }
 
 // The same for the value that a `cast` fills its view with, `t` made of
@@ -2092,6 +2258,77 @@ bool Gen::keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves) {
   Value v = fromLeaves(l, t, leaves);
   // What has no default has no layout that a cast can fill (elementBytes).
   return !v || keepsType(l, v, t, "the default a cast fills in", how);
+}
+
+// Has the verifier tell the values that a recursive type has from the other
+// terms of its datatype, for a quantifier or an axiom over it (#2221). Ranges
+// are the verifier's to state. What a payload's records say of it is a spec
+// function here, `tree.Node.where`, which declareDatatypes names.
+bool Gen::quantifyRecursive(Type t) {
+  llvm::SaveAndRestore slices(sliceFacts_, true);
+  llvm::SaveAndRestore recs(recs_, Recs::none);
+  if (auto arr = mlir::dyn_cast<ArrayType>(t))
+    return quantifyRecursive(arr.getElementType());
+  if (auto slice = mlir::dyn_cast<SliceType>(t))
+    return quantifyRecursive(slice.getElementType());
+  if (auto record = mlir::dyn_cast<RecordType>(t))
+    return llvm::all_of(record.getFieldTypes(),
+                        [&](Type ft) { return quantifyRecursive(ft); });
+  auto rec = mlir::dyn_cast<RecType>(t);
+  if (!rec || !quantifiedRecs_.insert(rec.getName().str()).second)
+    return true;
+  for (const sema::Ctor *c : types_.ctorsOf(rec)) {
+    if (!c->payload)
+      continue;
+    if (!quantifyRecursive(c->payload))
+      return false;
+    if (refinesElements(c->payload) &&
+        !statesPayload(whereOf(rec, *c), c->payload))
+      return false;
+    llvm::SaveAndRestore own(sliceFacts_, false);
+    if (!statesPayload(whereOf(rec, *c, /*own=*/true), c->payload))
+      return false;
+  }
+  return true;
+}
+
+// Whether `t` says more of the elements of a slice in it than their ranges.
+bool Gen::refinesElements(Type t) {
+  if (auto slice = mlir::dyn_cast<SliceType>(t))
+    return holdsRefined(slice.getElementType());
+  if (auto arr = mlir::dyn_cast<ArrayType>(t))
+    return refinesElements(arr.getElementType());
+  auto rec = mlir::dyn_cast<RecordType>(t);
+  return rec && llvm::any_of(rec.getFieldTypes(),
+                             [&](Type ft) { return refinesElements(ft); });
+}
+
+// A spec function `name` for what `payload` says of its value, if anything.
+bool Gen::statesPayload(const std::string &name, Type payload) {
+  if (!holdsRefined(payload))
+    return true;
+  Location l = b_.getUnknownLoc();
+  OpBuilder::InsertionGuard guard(b_);
+  b_.setInsertionPointToEnd(module_.getBody());
+  auto fn = create<mlir::func::FuncOp>(
+      l, name, b_.getFunctionType({payload}, {b_.getI1Type()}));
+  fn.setPrivate();
+  fn->setAttr(PiaDialect::getSpecAttrName(), b_.getUnitAttr());
+  Block *entry = fn.addEntryBlock();
+  b_.setInsertionPointToStart(entry);
+  llvm::SmallVector<Value> facts;
+  ++quantifierDepth_;
+  bool typed = typeFacts(entry->getArgument(0), payload, facts);
+  --quantifierDepth_;
+  if (!typed)
+    return false;
+  create<mlir::func::ReturnOp>(l, allOf(l, facts));
+  return true;
+}
+
+// With `own`, the one that says nothing of its slices' elements.
+std::string Gen::whereOf(RecType rec, const sema::Ctor &c, bool own) {
+  return cat(rec.getName().str(), ".", c.name, own ? ".own" : ".where");
 }
 
 Value Gen::allOf(Location l, llvm::ArrayRef<Value> facts) {
@@ -2115,8 +2352,11 @@ bool Gen::keepSealed(Value v, Type t) {
   auto rec = mlir::dyn_cast<RecordType>(t);
   if (!rec || !refined(t) || types_.isVariant(rec))
     return true;
-  if (sealedElsewhere(rec))
+  if (sealedElsewhere(rec)) {
+    // The verifier follows a recursive value through a loop.
+    llvm::SaveAndRestore recs(recs_, Recs::none);
     return refine(v, t, false, {}, /*loop=*/true);
+  }
   for (auto [name, ft] : llvm::zip(rec.getFieldNames(), rec.getFieldTypes()))
     if (refined(ft) &&
         !keepSealed(create<FieldOp>(b_.getUnknownLoc(), ft, v, name), ft))
@@ -3060,9 +3300,9 @@ R Gen::genLetIn(const Node &n, Type expected) {
   } else if (ownStorage && isSpecLet) {
     // Its value is specification, which may read other spec state, and
     // its storage is marked for codegen to erase.
-    contract_ = true;
+    contract_ = specArray_ = true;
     v = genLocalArray(valueNode, localArray);
-    contract_ = false;
+    contract_ = specArray_ = false;
     // Its elements are values of their type as any others are.
     if (v && !keepsType(loc(valueNode), v->value, localArray, "the spec array",
                         Keep::made))
@@ -3435,7 +3675,13 @@ R Gen::genQuantifier(const Node &n, size_t index) {
   // It ranges over the values the type has, so what a record's `where` and
   // its fields' say of one is part of the range (#2210).
   llvm::SmallVector<Value> facts;
-  bool typed = typeFacts(x, t, facts);
+  bool typed = false;
+  {
+    // The verifier says it of the recursive values in one.
+    llvm::SaveAndRestore slices(sliceFacts_, true);
+    llvm::SaveAndRestore recs(recs_, Recs::none);
+    typed = typeFacts(x, t, facts) && quantifyRecursive(t);
+  }
   R inner = !typed      ? R()
             : innermost ? genPredicate(*n.kids.back())
                         : genQuantifier(n, index + 1);

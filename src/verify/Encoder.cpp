@@ -1355,10 +1355,15 @@ const Encoder::RecInfo *Encoder::recInfo(llvm::StringRef name) {
   std::set<std::string> used = recUsed_;
   RecInfo info;
   info.sort = recSort(name);
+  auto wheres = d->getAttrOfType<mlir::ArrayAttr>("pia.wheres");
+  auto owns = d->getAttrOfType<mlir::ArrayAttr>("pia.owns");
+  info.quantified = static_cast<bool>(wheres);
   for (auto [i, c] :
        llvm::enumerate(d.getCtors().getAsValueRange<mlir::StringAttr>())) {
     RecCtor rc;
     rc.name = cat(info.sort, ".", smtSymbol(c));
+    rc.where = wheres && !mlir::cast<mlir::StringAttr>(wheres[i]).empty();
+    rc.own = owns && !mlir::cast<mlir::StringAttr>(owns[i]).empty();
     if (Type p = d.payloadOf(i)) {
       if (mlir::isa<RecordType>(p))
         transforms::recordLeaves(p, rc.leaves);
@@ -1456,6 +1461,327 @@ Value Encoder::recMeasure(llvm::StringRef kind, Value v, RecType t) {
   return recApply(cat(recSort(t.getName()), ".", kind.str()), {v}, intType());
 }
 
+// Whether a quantifier or an axiom ranges over `t`.
+bool Encoder::recQuantified(RecType t) {
+  const RecInfo *ri = recInfo(t.getName());
+  return ri && ri->ok && ri->quantified;
+}
+
+// That `v` is a value of `t`: its integers and lengths are in their ranges,
+// its records' `where`s hold, and so on for every value it holds (#2221).
+// The datatype has other terms, `Leaf 256` of a u8, which no program makes.
+// `rec.tree.ok` is defined with the datatype (printOk).
+Value Encoder::recOk(Value v, RecType t) {
+  defineOk(t);
+  return recApply(cat(recSort(t.getName()), ".ok"), {v}, boolType());
+}
+
+// Defines what `ok` and `lent` say of `t` and of each type it holds, once per
+// query.
+void Encoder::defineOk(RecType t) {
+  llvm::SmallVector<std::string> work{t.getName().str()};
+  while (!work.empty()) {
+    std::string name = work.pop_back_val();
+    const RecInfo *ri = recInfo(name);
+    if (!ri || !recOk_.insert(name).second)
+      continue;
+    work.append(ri->holds.begin(), ri->holds.end());
+    for (auto d : module_.getOps<DatatypeOp>())
+      if (d.getSymName() == name && d->hasAttr("pia.wheres")) {
+        defineWheres(d, /*own=*/false);
+        defineWheres(d, /*own=*/true);
+        defineAlls(d);
+      }
+  }
+}
+
+// What holds of any value whose buffers are memory: their elements are values.
+// A contract may make `Node { left = b; key = 300 }`, of which `ok` is false.
+Value Encoder::recLent(Value v, RecType t) {
+  defineOk(t);
+  return recApply(cat(recSort(t.getName()), ".lent"), {v}, boolType());
+}
+
+// What the constructors' spec functions say, each once per query:
+// `forall x. rec.tree.Node.own x = <the body, of x's fields>`. One the
+// encoding cannot model stays unknown. Without `own` it is what follows from
+// `rec.tree.Node.where x`, of the elements of buffers too. As in defineAlls, no
+// query has to prove that, and with an `=` some that fail never ended.
+void Encoder::defineWheres(DatatypeOp d, bool own) {
+  auto wheres =
+      d->getAttrOfType<mlir::ArrayAttr>(own ? "pia.owns" : "pia.wheres");
+  const char *said = own ? ".own" : ".where";
+  RecType t = RecType::get(ctx_, d.getSymName());
+  for (auto [i, name] :
+       llvm::enumerate(wheres.getAsValueRange<mlir::StringAttr>())) {
+    if (name.empty())
+      continue;
+    auto fn = module_.lookupSymbol<mlir::func::FuncOp>(name);
+    const RecInfo *ri = recInfo(d.getSymName());
+    if (!fn || fn.isExternal() || !ri || !ri->ok)
+      continue;
+    const RecCtor &c = ri->ctors[i];
+    mlir::Block &entry = fn.getBody().front();
+    if (entry.getNumArguments() != c.leaves.size())
+      continue;
+    unsigned before = unknowns_;
+    bool failed = false;
+    llvm::SmallVector<Value> applied;
+    auto body = [&](OpBuilder &ob, Location, mlir::ValueRange vars) -> Value {
+      OpBuilder::InsertionGuard g(b_);
+      b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
+      ++quantifierDepth_;
+      Demand args;
+      unsigned k = 0;
+      auto field = [&](unsigned at) {
+        Value f = recApply(cat(c.name, ".", at), {vars[0]}, c.sorts[at]);
+        return c.wide[at]
+                   ? recApply(cat(bufSort(c.wide[at]), ".at"), {f}, c.wide[at])
+                   : f;
+      };
+      for (auto [arg, leaf] : llvm::zip(entry.getArguments(), c.leaves)) {
+        if (!mlir::isa<ArrayType, SliceType>(leaf)) {
+          args.values[arg] = field(k++);
+          continue;
+        }
+        args.arrays[arg] = field(k);
+        args.lengths[arg] = field(k + 1);
+        if (holdsSlices(leaf))
+          args.inner[arg] = field(k + 2);
+        k += holdsSlices(leaf) ? 3 : 2;
+      }
+      size_t mark = pendingDefs_.size();
+      auto ret = mlir::cast<mlir::func::ReturnOp>(entry.getTerminator());
+      Value p = demand(ret.getOperand(0), args);
+      if (!p) {
+        failed = true;
+        p = boolConst(true);
+      }
+      Value holds = recApply(cat(c.name, said), {vars[0]}, boolType());
+      Value says = own ? eq(holds, p) : implies(holds, p);
+      for (size_t k = mark; k < pendingDefs_.size(); ++k) {
+        nestedDefs_.erase(pendingDefs_[k]);
+        says = andOf(says, pendingDefs_[k]);
+      }
+      pendingDefs_.resize(mark);
+      --quantifierDepth_;
+      return says;
+    };
+    auto patterns = [&](OpBuilder &ob, Location,
+                        mlir::ValueRange vars) -> mlir::ValueRange {
+      OpBuilder::InsertionGuard g(b_);
+      b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
+      applied.push_back(recApply(cat(c.name, said), {vars[0]}, boolType()));
+      return mlir::ValueRange(applied);
+    };
+    OpBuilder::InsertionGuard guard(b_);
+    b_.setInsertionPointToEnd(solverBlock_);
+    auto q = create<mlir::smt::ForallOp>(mlir::TypeRange{sortOf(t)}, body,
+                                         llvm::ArrayRef<llvm::StringRef>{"x"},
+                                         patterns);
+    markOrigin(q, kFromData);
+    if (failed || unknowns_ != before) {
+      eraseTerm(q);
+      continue;
+    }
+    assertTerm(q.getResult());
+  }
+}
+
+// What `rec.tree.Node.0.all h n` gives, for each buffer of a constructor: the
+// first n elements of the handle h are values of their type. It holds of a
+// buffer with none.
+void Encoder::defineAlls(DatatypeOp d) {
+  using P = mlir::smt::BVCmpPredicate;
+  const RecInfo *ri = recInfo(d.getSymName());
+  if (!ri || !ri->ok)
+    return;
+  for (const RecCtor &c : ri->ctors) {
+    unsigned k = 0;
+    for (auto [at, leaf] : llvm::enumerate(c.leaves)) {
+      Type element = bufferElement(leaf), wide = c.wide[k];
+      if (element && typedElement(element)) {
+        std::string all = cat(c.name, ".", k, ".all");
+        Type handle = c.sorts[k];
+        auto cell = [&](mlir::ValueRange vars) -> Value {
+          return create<mlir::smt::ArraySelectOp>(
+              sortOf(element),
+              recApply(cat(bufSort(wide), ".at"), {vars[0]}, wide), vars[2]);
+        };
+        auto held = [&](mlir::ValueRange vars) {
+          return recApply(all, {vars[0], vars[1]}, boolType());
+        };
+        auto state = [&](llvm::ArrayRef<Type> sorts,
+                         llvm::ArrayRef<llvm::StringRef> names, auto says,
+                         auto triggers) {
+          llvm::SmallVector<Value> terms;
+          auto body = [&](OpBuilder &ob, Location, mlir::ValueRange vars) {
+            OpBuilder::InsertionGuard guard(b_);
+            b_.setInsertionPoint(ob.getInsertionBlock(),
+                                 ob.getInsertionPoint());
+            return says(vars);
+          };
+          auto patterns = [&](OpBuilder &ob, Location, mlir::ValueRange vars) {
+            OpBuilder::InsertionGuard guard(b_);
+            b_.setInsertionPoint(ob.getInsertionBlock(),
+                                 ob.getInsertionPoint());
+            triggers(vars, terms);
+            return mlir::ValueRange(terms);
+          };
+          OpBuilder::InsertionGuard guard(b_);
+          b_.setInsertionPointToEnd(solverBlock_);
+          auto q = create<mlir::smt::ForallOp>(mlir::TypeRange(sorts), body,
+                                               names, patterns);
+          markOrigin(q, kFromData);
+          assertTerm(q.getResult());
+        };
+        state(
+            {handle, bvType(), bvType()}, {"h", "n", "i"},
+            [&](mlir::ValueRange vars) -> Value {
+              Value x = cell(vars);
+              Value inside =
+                  andOf(held(vars), andOf(cmp(P::sge, vars[2], bv(0)),
+                                          cmp(P::slt, vars[2], vars[1])));
+              auto rt = mlir::dyn_cast<RecType>(element);
+              auto it = mlir::dyn_cast<IntType>(element);
+              return implies(inside, rt ? recOk(x, rt)
+                                        : inRange(x, it ? it : indexRange()));
+            },
+            [&](mlir::ValueRange vars, llvm::SmallVectorImpl<Value> &terms) {
+              terms.push_back(held(vars));
+              terms.push_back(cell(vars));
+            });
+        state(
+            {handle, bvType()}, {"h", "n"},
+            [&](mlir::ValueRange vars) -> Value {
+              return implies(eq(vars[1], bv(0)), held(vars));
+            },
+            [&](mlir::ValueRange vars, llvm::SmallVectorImpl<Value> &terms) {
+              terms.push_back(held(vars));
+            });
+      }
+      k += !element ? 1 : holdsSlices(leaf) ? 3 : 2;
+    }
+  }
+}
+
+// The definitions of `rec.tree.ok` for the datatypes of `order`. Of a buffer
+// it says `rec.tree.Node.0.all h n` (defineAlls). The walk says `ok` of each
+// value that code makes or reads, so no query has to prove `all`. A definition
+// of it, by a `forall` in `ok` itself, made claims that do not hold run for
+// minutes where this gives up in a second or two.
+void Encoder::printOk(llvm::raw_ostream &os,
+                      llvm::ArrayRef<std::string> order) {
+  auto number = [&](const APInt &v) {
+    llvm::SmallString<24> digits;
+    v.sextOrTrunc(width_).toStringUnsigned(digits);
+    return cat("(_ bv", digits.str().str(), " ", width_, ")");
+  };
+  auto ranged = [&](const std::string &x, IntType t) {
+    return cat(" (bvsle ", number(t.getLo()), " ", x, ") (bvsle ", x, " ",
+               number(t.getHi()), ")");
+  };
+  // That `x`, a field or an element of type `t`, is a value of it.
+  auto holds = [&](const std::string &x, Type t) -> std::string {
+    if (auto it = mlir::dyn_cast<IntType>(t))
+      return ranged(x, it);
+    if (mlir::isa<mlir::IndexType>(t))
+      return ranged(x, indexRange());
+    if (auto r = mlir::dyn_cast<RecType>(t))
+      return cat(" (", recSort(r.getName()), ".ok ", x, ")");
+    return "";
+  };
+  std::set<std::string> done;
+  std::function<void(const std::string &)> define = [&](const std::string &n) {
+    if (!done.insert(n).second)
+      return;
+    const RecInfo &ri = recs_.at(n);
+    // And what is so of any whose buffers are memory (recLent).
+    std::string body, lent;
+    auto both = [&](const std::string &s) {
+      body += s;
+      lent += s;
+    };
+    for (auto [i, c] : llvm::enumerate(ri.ctors)) {
+      if (i + 1 < ri.ctors.size())
+        both(cat("(ite ((_ is ", c.name, ") x) "));
+      both("(and true");
+      if (c.where) {
+        os << "(declare-fun " << c.name << ".where (" << ri.sort << ") Bool)\n";
+        body += cat(" (", c.name, ".where x)");
+      }
+      if (c.own) {
+        os << "(declare-fun " << c.name << ".own (" << ri.sort << ") Bool)\n";
+        body += cat(" (", c.name, ".own x)");
+      }
+      unsigned k = 0;
+      // Its own records' `where`, and that its lengths are lengths.
+      std::string own = c.own ? cat(" (", c.name, ".own x)") : "";
+      std::map<int, std::string> lengths;
+      for (const auto &[at, leaf, group] : llvm::enumerate(c.leaves, c.group)) {
+        std::string field = cat("(", c.name, ".", k, " x)");
+        Type element = bufferElement(leaf);
+        if (!element) {
+          // One held with no buffer between is of another type, declared
+          // first: a type holds its own values through a buffer.
+          if (auto r = mlir::dyn_cast<RecType>(leaf))
+            define(r.getName().str());
+          body += holds(field, leaf);
+          ++k;
+          continue;
+        }
+        std::string len = cat("(", c.name, ".", k + 1, " x)");
+        if (auto a = mlir::dyn_cast<ArrayType>(leaf))
+          body += cat(" (= ", len, " ",
+                      number(APInt(kBoundWidth, a.getLength())), ")");
+        else
+          body += ranged(len, indexRange());
+        own += ranged(len, indexRange());
+        // The field buffers of one buffer of records share its length.
+        if (group >= 0)
+          if (auto [first, added] = lengths.try_emplace(group, len); !added)
+            body += cat(" (= ", first->second, " ", len, ")");
+        if (typedElement(element)) {
+          std::string all = cat(c.name, ".", k, ".all");
+          os << "(declare-fun " << all << " (" << bufSort(c.wide[k])
+             << " (_ BitVec " << width_ << ")) Bool)\n";
+          std::string elements = cat(" (", all, " ", field, " ", len, ")");
+          body += elements;
+          lent +=
+              cat(" (=> (and", ranged(len, indexRange()), ")", elements, ")");
+        }
+        k += holdsSlices(leaf) ? 3 : 2;
+      }
+      if (c.where)
+        lent += cat(" (=> (and true", own, ") (", c.name, ".where x))");
+      both(")");
+      if (i + 1 < ri.ctors.size())
+        both(" ");
+    }
+    both(std::string(ri.ctors.size() - 1, ')'));
+    os << "(define-fun " << ri.sort << ".ok ((x " << ri.sort << ")) Bool "
+       << body << ")\n";
+    os << "(define-fun " << ri.sort << ".lent ((x " << ri.sort << ")) Bool "
+       << lent << ")\n";
+  };
+  for (const std::string &n : order)
+    if (recOk_.contains(n))
+      define(n);
+}
+
+Type Encoder::bufferElement(Type t) {
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return a.getElementType();
+  if (auto s = mlir::dyn_cast<SliceType>(t))
+    return s.getElementType();
+  return {};
+}
+
+// Whether a type has fewer values than its sort.
+bool Encoder::typedElement(Type t) {
+  return mlir::isa<IntType, mlir::IndexType, RecType>(t);
+}
+
 // The facts that `child`, a component of `holder`, is smaller, when
 // `cond` holds.
 void Encoder::recSmaller(Value child, RecType ct, Value holder, RecType ht,
@@ -1529,8 +1855,8 @@ void Encoder::runRecursive(RecType t) {
       Value len = recApply(cat(c.name, ".", k + 1), {x}, c.sorts[k + 1]);
       assertTerm(inRange(len, indexRange()));
       if (group >= 0)
-        if (auto [at, first] = lengths.try_emplace(group, len); !first)
-          assertTerm(eq(at->second, len));
+        if (auto [first, added] = lengths.try_emplace(group, len); !added)
+          assertTerm(eq(first->second, len));
       Value held = recApply(cat(bufSort(c.wide[k]), ".at"), {field}, c.wide[k]);
       if (RecType ct = recElement(leaf))
         recSmaller(create<mlir::smt::ArraySelectOp>(sortOf(ct), held, i), ct, x,
@@ -1629,6 +1955,8 @@ std::string Encoder::recDecls() {
       os << ")";
     os << ")\n";
   }
+  if (!recOk_.empty())
+    printOk(os, order);
   // The measures, whose facts the walk asserts (recSmaller).
   for (llvm::StringRef kind : {"depth", "size"}) {
     if (kind == "depth" ? !recDepth_ : !recSize_)
@@ -1908,8 +2236,10 @@ Value Encoder::exactCmp(CmpPredicate p, Value a, Value c, bool real) {
   return create<mlir::smt::IntCmpOp>(boolType(), ip, a, c);
 }
 
-// A fresh value of a Pia type, with its range assumed.
-std::optional<Value> Encoder::havoc(Type t, const std::string &display) {
+// A fresh value of a Pia type, with its range assumed: that of `of`, if given,
+// which says whether one of a recursive type was checked.
+std::optional<Value> Encoder::havoc(Type t, const std::string &display,
+                                    Value of) {
   Type sort = sortOf(t);
   if (!sort)
     return std::nullopt;
@@ -1921,7 +2251,121 @@ std::optional<Value> Encoder::havoc(Type t, const std::string &display) {
     assertTerm(inRange(v, it));
   if (mlir::isa<mlir::IndexType>(t))
     assertTerm(inRange(v, indexRange()));
+  if (auto rt = mlir::dyn_cast<RecType>(t); rt && recQuantified(rt)) {
+    assertTerm(of ? recFact(of, v) : recLent(v, rt));
+  }
   return v;
+}
+
+std::optional<Value> Encoder::havocFor(Value v, const std::string &display) {
+  return havoc(v.getType(), display, v);
+}
+
+// What is known of `term`, the value `v` of a recursive type.
+Value Encoder::recFact(Value v, Value term) {
+  auto rt = mlir::cast<RecType>(v.getType());
+  return recKept(v) ? recOk(term, rt) : recLent(term, rt);
+}
+
+// Whether every way to `v`, of a recursive type, starts at a value that code
+// made, that a caller gave or that a buffer held: `rec.tree.ok` holds of it,
+// since a goal asks it of what goes there (Gen::keepsType, Gen::refine). What
+// a contract, a spec function or a lemma makes in place is any term of the
+// datatype, also when a loop carries it.
+bool Encoder::recKept(Value v) {
+  if (!mlir::isa<RecType>(v.getType()))
+    return true;
+  llvm::SmallVector<Value> work{v};
+  llvm::DenseSet<Value> seen;
+  while (!work.empty()) {
+    Value x = work.pop_back_val();
+    if (!seen.insert(x).second)
+      continue;
+    if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(x)) {
+      mlir::Operation *at = arg.getOwner()->getParentOp();
+      unsigned k = arg.getArgNumber();
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(at)) {
+        if (k < loop.getNumInductionVars())
+          return false;
+        work.push_back(loop.getInitArgs()[k - 1]);
+        work.push_back(loop.getBody()->getTerminator()->getOperand(k - 1));
+      } else if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(at)) {
+        if (arg.getOwner() == loop.getBeforeBody()) {
+          work.push_back(loop.getInits()[k]);
+          work.push_back(loop.getYieldOp().getOperand(k));
+        } else {
+          work.push_back(loop.getConditionOp().getArgs()[k]);
+        }
+      } else if (!mlir::isa<mlir::func::FuncOp, contract::ForallOp,
+                            contract::ExistsOp>(at)) {
+        return false;
+      }
+      continue;
+    }
+    mlir::Operation *op = x.getDefiningOp();
+    unsigned k = mlir::cast<mlir::OpResult>(x).getResultNumber();
+    if (mlir::isa<RecMakeOp>(op)) {
+      if (!op->hasAttr("pia.kept"))
+        return false;
+    } else if (auto p = mlir::dyn_cast<RecPayloadOp>(op)) {
+      work.push_back(p.getInput());
+    } else if (auto old = mlir::dyn_cast<contract::OldOp>(op)) {
+      work.push_back(old.getValue());
+    } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
+      auto f = calleeOf(call);
+      if (!f || isSpecFunction(f))
+        return false;
+    } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+      work.push_back(branch.thenYield().getOperand(k));
+      work.push_back(branch.elseYield().getOperand(k));
+    } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+      work.push_back(loop.getInitArgs()[k]);
+      work.push_back(loop.getBody()->getTerminator()->getOperand(k));
+    } else if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(op)) {
+      work.push_back(loop.getConditionOp().getArgs()[k]);
+    } else if (auto pick = mlir::dyn_cast<mlir::arith::SelectOp>(op)) {
+      work.push_back(pick.getTrueValue());
+      work.push_back(pick.getFalseValue());
+    } else if (!mlir::isa<LoadOp>(op)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether `claim`, which says that recursive values are of their types, says
+// it only of ones that are known to be (recKept): with `call`, of the
+// arguments that its callee's parameters stand for.
+bool Encoder::recsKept(Value claim, mlir::func::CallOp call) {
+  llvm::SmallVector<Value> work{claim};
+  llvm::DenseSet<Value> seen;
+  bool found = false;
+  while (!work.empty()) {
+    Value x = work.pop_back_val();
+    mlir::Operation *op = x.getDefiningOp();
+    if (!op || !seen.insert(x).second)
+      continue;
+    bool kept = true;
+    op->walk([&](mlir::Operation *in) {
+      if (!mlir::isa<RecTagOp, RecPayloadOp>(in))
+        return;
+      found = true;
+      Value v = in->getOperand(0);
+      while (auto p = v.getDefiningOp<RecPayloadOp>())
+        v = p.getInput();
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v);
+          arg && call &&
+          mlir::isa<mlir::func::FuncOp>(arg.getOwner()->getParentOp()))
+        v = call.getOperand(arg.getArgNumber());
+      kept &= recKept(v);
+    });
+    if (!kept)
+      return false;
+    op->walk([&](mlir::Operation *in) {
+      work.append(in->operand_begin(), in->operand_end());
+    });
+  }
+  return found;
 }
 
 IntType Encoder::indexRange() {
@@ -1978,7 +2422,7 @@ void Encoder::declareParam(mlir::BlockArgument arg, unsigned index) {
     }
     return;
   }
-  if (auto v = havoc(t, name)) {
+  if (auto v = havocFor(arg, name)) {
     env_[arg] = *v;
     symbolsOf(index).value = declaredName(*v);
   }

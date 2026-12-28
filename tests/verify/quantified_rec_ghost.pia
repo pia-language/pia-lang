@@ -1,0 +1,322 @@
+(* What a contract, a lemma or spec state holds of a recursive type may be a
+   value that breaks a `where` (#2221). A quantifier over the type ranges over
+   its values alone, so it says nothing of such a one, and a goal asks that
+   what goes into a call or into spec state is no such one.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let box = let (t : type) => type { slot : [t]; owner : int }
+let span = type { lo : u8; hi : u8 } where lo <= hi
+let rec tree = type
+  | Leaf of u8
+  | Range of span
+  | Node of { left : box tree; key : u8 }
+let spec good (t : tree) : bool = match t with | Leaf x -> true | Range r -> r.lo <= r.hi | Node n -> true
+let spec w (t : tree) : u8 @opaque = match t with | Leaf x -> x | Range r -> r.lo | Node n -> n.key
+
+(* What a lemma or a spec function is given meets the `where`, as of any
+   record: its proof took it as given. *)
+let lemma by_lemma (t : tree) : unit
+  requires forall (u : tree). w u >= 0
+  ensures good t
+= ()
+
+let lemma lemma_argument (a : u8) (b : u8) : unit
+  requires forall (u : tree). w u >= 0
+  ensures a <= b
+= by_lemma (Range { lo = a; hi = b })
+
+let spec by_spec (t : tree) : bool
+  requires forall (u : tree). w u >= 0
+  ensures good t
+= true
+
+let spec_argument (a : u8) (b : u8) : unit
+  requires by_spec (Range { lo = a; hi = b })
+  ensures a <= b
+= ()
+
+(* Neither a loop nor an `if` makes it a value. *)
+let lemma lemma_loop (a : u8) (b : u8) : unit
+  requires forall (u : tree). w u >= 0
+  ensures a <= b
+= (let t : mutable = Range { lo = a; hi = b } in
+   for i in 0 .. 1
+     invariant (match t with
+                | Leaf x -> false | Range r -> r.lo = a && r.hi = b
+                | Node z -> false)
+   do
+     t <- Range { lo = a; hi = b }
+   done)
+
+let lemma lemma_if (a : u8) (b : u8) (c : bool) : unit
+  requires forall (u : tree). w u >= 0
+  ensures a <= b
+= let t = if c then Range { lo = a; hi = b } else Range { lo = a; hi = b } in
+  assert (match t with | Leaf x -> true | Range r -> r.lo <= r.hi | Node n -> true)
+
+(* What spec state holds is of its type: whatever writes it or gives it on is
+   asked for that. *)
+let holder = type { n : u8; spec m : tree }
+
+let field (h : holder) : unit
+  requires forall (u : tree). w u >= 0
+  ensures (match h.m with
+           | Leaf x -> true | Range r -> r.lo <= r.hi | Node n -> true)
+= ()
+
+let element (xs : [holder]) : unit
+  requires len xs > 0 && (forall (u : tree). w u >= 0)
+  ensures (match xs.[0].m with
+           | Leaf x -> true | Range r -> r.lo <= r.hi | Node n -> true)
+= ()
+
+let spec in_record (h : holder) : bool
+  requires forall (u : tree). w u >= 0
+  ensures (match h.m with
+           | Leaf x -> true | Range r -> r.lo <= r.hi | Node n -> true)
+= true
+
+let parameter (spec t : tree) : unit
+  requires forall (u : tree). w u >= 0
+  ensures good t
+= ()
+
+let to_parameter (a : u8) (b : u8) : unit
+  requires forall (u : tree). w u >= 0
+  ensures a <= b
+= parameter (Range { lo = a; hi = b })
+
+let each (xs : [holder]) : unit
+  requires (forall (u : tree). w u >= 0)
+           && (forall (j in 0 .. len xs). good xs.[j].m)
+= ()
+
+let to_each (xs : inout mutable [holder]) (a : u8) (b : u8) : unit
+  requires len xs > 0 && (forall (u : tree). w u >= 0)
+= xs.[0] <- { n = 0; m = Range { lo = a; hi = b } };
+  each xs
+
+let array (a : u8) (b : u8) : unit
+  requires forall (u : tree). w u >= 0
+= let spec s : mutable [tree; 2] = [Leaf 0; Leaf 0] in
+  s.[0] <- Range { lo = a; hi = b };
+  assert (forall (j in 0 .. 2). good s.[j])
+
+let store (h : inout mutable holder) (a : u8) (b : u8) : unit
+= h.m <- Range { lo = a; hi = b }
+
+let made_holder (a : u8) (b : u8) : holder
+= { n = 0; m = Range { lo = a; hi = b } }
+
+let give_holder (a : u8) (b : u8) : unit
+  requires forall (u : tree). w u >= 0
+  ensures a <= b
+= let h : holder = { n = 0; m = Range { lo = a; hi = b } } in
+  field h
+
+let spec made (a : u8) (b : u8) : tree = Range { lo = a; hi = b }
+
+let of_result (a : u8) (b : u8) : unit
+  requires forall (u : tree). w u >= 0
+= let spec s : mutable [tree; 2] = [Leaf 0; made a b] in
+  parameter s.[1]
+
+(* A callee's contract may read what was stored, also past a slice's end. *)
+let lemma first (xs : [tree]) : unit
+  requires len xs > 0 && (forall (u : tree). w u >= 0)
+  ensures good xs.[0]
+= ()
+
+let to_first (a : u8) (b : u8) : unit
+  requires forall (u : tree). w u >= 0
+  ensures a <= b
+= let spec s : mutable [tree; 2] = [Leaf 0; Leaf 0] in
+  s.[0] <- Range { lo = a; hi = b };
+  first s
+
+let spec first_is (xs : [tree]) : bool
+  requires len xs > 0 && (forall (u : tree). w u >= 0)
+  ensures good xs.[0]
+= true
+
+let to_first_is (a : u8) (b : u8) : unit
+  requires forall (u : tree). w u >= 0
+  ensures a <= b
+= let spec s : mutable [tree; 2] = [Leaf 0; Leaf 0] in
+  s.[0] <- Range { lo = a; hi = b };
+  assert (first_is s)
+
+let lemma past (xs : [tree]) (i : usize) : unit
+  requires (forall (u : tree). w u >= 0) && (i < len xs || good xs.[i] = false)
+  ensures i < len xs
+= ()
+
+let to_past (a : u8) (b : u8) : unit
+  requires a > b && (forall (u : tree). w u >= 0)
+  ensures 1 = 2
+= let spec s : mutable [tree; 2] = [Leaf 0; Leaf 0] in
+  s.[1] <- Range { lo = a; hi = b };
+  past s.[0 .. 1] 1
+
+(* An array that starts as zeros is shown to hold values (#2315). *)
+let never = type { lo : u8; hi : u8 } where lo < hi && hi < lo
+let rec bare = type
+  | No of never
+  | Nor of { left : box bare; bad : never }
+
+let spec low (t : bare) : u8 @opaque =
+  match t with | No r -> r.lo | Nor n -> n.bad.lo
+
+let zeroed () : unit
+  requires forall (u : bare). low u >= 0
+  ensures 1 = 2
+= let spec s : mutable [bare; 2] = zeros in
+  assert (match s.[0] with
+          | No r -> r.lo < r.hi && r.hi < r.lo
+          | Nor n -> n.bad.lo < n.bad.hi && n.bad.hi < n.bad.lo)
+
+(* Code that a lemma calls is given values too. *)
+let same (t : tree) : tree
+  ensures result = t
+= t
+
+let lemma by_code (a : u8) (b : u8) : unit
+  requires forall (u : tree). w u >= 0
+  ensures a <= b
+= let t = same (Range { lo = a; hi = b }) in assert (good t)
+
+(* So does a spec field of a payload. *)
+let rec top = type
+  | End
+  | More of { spec m : tree; key : u8; up : box top }
+
+let spec key (t : top) : u8 @opaque =
+  match t with | End -> 0 | More n -> n.key
+
+let within (t : top) : unit
+  requires forall (u : top). key u >= 0
+  ensures (match t with
+           | End -> true
+           | More n -> (match n.m with
+                        | Leaf x -> true | Range r -> r.lo <= r.hi
+                        | Node z -> true))
+= ()
+
+(* Of the values that code has, and those a lemma was shown, it speaks. *)
+let lemma to_lemma (t : tree) : unit
+  requires forall (u : tree). w u > 2
+  ensures w t > 2
+= ()
+
+let lemma made_there (a : u8) : unit
+  requires a <= 9 && (forall (u : tree). w u > 2)
+  ensures w (Range { lo = a; hi = 9 }) > 2
+= to_lemma (Range { lo = a; hi = 9 })
+
+let from_code (xs : [tree]) (t : tree) : unit
+  requires len xs > 1 && (forall (u : tree). w u > 2)
+  ensures w xs.[1] > 2 && w t > 2
+= to_lemma xs.[1];
+  to_lemma t
+
+let of_spec (spec t : tree) : unit
+  requires forall (u : tree). w u > 2
+  ensures w t > 2
+= to_lemma t
+
+let carried (xs : [tree]) (d : tree) : unit
+  requires len xs > 1 && (forall (u : tree). w u > 2)
+= let t : mutable = d in
+  for i in 0 .. 2 do t <- xs.[i] done;
+  assert w t > 2
+
+(* Each element of a buffer is one too, in a claim about all of them. *)
+let elements (xs : [tree]) : unit
+  requires forall (x : tree). w x > 2
+  ensures forall (j in 0 .. len xs). w xs.[j] > 2
+= ()
+
+let stored (xs : inout mutable [tree]) : unit
+  requires len xs > 1 && (forall (u : tree). w u > 2)
+  ensures forall (j in 0 .. len xs). w xs.[j] > 2
+= xs.[0] <- Leaf 3
+
+(* Of what code made, nothing is asked again. *)
+let made_by_code (a : u8) : tree = Range { lo = a; hi = 255 }
+
+let keep_made (h : inout mutable holder) (a : u8) : unit
+  requires forall (u : tree). w u >= 0
+= let t = made_by_code a in
+  h.m <- t;
+  field h
+
+let keep_each (xs : [holder]) (h : inout mutable holder) : unit
+= for i in 0 .. len xs do h.m <- xs.[i].m done
+
+(* With no `where`, only ranges are in question, and spec state keeps those. *)
+let rec plain = type
+  | One of u8
+  | Many of { left : box plain; key : u8 }
+
+let plains = type { n : u8; spec m : plain }
+
+let spec v (t : plain) : u8 @opaque =
+  match t with | One x -> x | Many n -> n.key
+
+let lemma plain_elements (xs : [plain]) (h : plains) : unit
+  requires forall (u : plain). v u > 2
+  ensures (forall (j in 0 .. len xs). v xs.[j] > 2) && v h.m > 2
+= ()
+
+(*
+// CHECK: quantified_rec_ghost.pia:20:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:26:3: failed: the precondition of 'by_lemma' holds
+// CHECK: quantified_rec_ghost.pia:25:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:30:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:34:12: failed: the precondition of 'by_spec' holds
+// CHECK: quantified_rec_ghost.pia:35:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:41:3: failed: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:55:3: failed: the assertion holds
+// CHECK: quantified_rec_ghost.pia:53:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:63:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:69:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:75:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:81:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:87:3: failed: the precondition of 'parameter' holds
+// CHECK: quantified_rec_ghost.pia:86:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:96:3: failed: the element meets the 'where' of its type 'holder'
+// CHECK: quantified_rec_ghost.pia:102:3: failed: the element meets the 'where' of its type 'tree'
+// CHECK: quantified_rec_ghost.pia:103:3: proved: the assertion holds
+// CHECK: quantified_rec_ghost.pia:105:1: failed: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:108:1: failed: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:115:3: failed: the precondition of 'field' holds
+// CHECK: quantified_rec_ghost.pia:113:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:121:45: failed: the element meets the 'where' of its type 'tree'
+// CHECK: quantified_rec_ghost.pia:127:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:134:3: failed: the element meets the 'where' of its type 'tree'
+// CHECK: quantified_rec_ghost.pia:132:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:139:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:146:3: failed: the element meets the 'where' of its type 'tree'
+// CHECK: quantified_rec_ghost.pia:147:3: proved: the assertion holds
+// CHECK: quantified_rec_ghost.pia:144:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:151:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:158:3: failed: the element meets the 'where' of its type 'tree'
+// CHECK: quantified_rec_ghost.pia:156:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:173:36: failed: the zero payload of 'No' meets the 'where' of its type 'never'
+// CHECK: quantified_rec_ghost.pia:174:3: proved: the assertion holds
+// CHECK: quantified_rec_ghost.pia:172:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:180:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:186:11: failed: the precondition of 'same' holds
+// CHECK: quantified_rec_ghost.pia:186:46: proved: the assertion holds
+// CHECK: quantified_rec_ghost.pia:185:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:198:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:208:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:213:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:218:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:224:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:231:3: proved: the assertion holds
+// CHECK: quantified_rec_ghost.pia:236:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:241:3: proved: the postcondition holds
+// CHECK: quantified_rec_ghost.pia:268:3: proved: the postcondition holds
+// CHECK: 84 proved, 16 failed, 0 skipped
+*)
