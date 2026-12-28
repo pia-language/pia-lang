@@ -1,0 +1,101 @@
+(* Events, permits, barriers and promises (#81), whichever task goes on at each
+   turn: no wake-up is lost, and each lets go on as many as it should. The tasks
+   stop before they wait for one, so it may come before they do. *)
+import Pia.Task.Tasks { run, spawn, join, pause }
+import Pia.Sync.Signal.Signals { semaphore, event, barrier, make_semaphore, make_event, make_barrier, acquire, release, set, until, arrive, close }
+import Pia.Sync.Promise.Promises { promise, future, make_promise, keep, take }
+
+let ready : mutable u32 = 0
+let inside : mutable u32 = 0
+let most : mutable u32 = 0
+
+let hear (e : borrowed event) : u32 @suspends
+= wait pause;
+  wait (until e);
+  ready
+
+let event_goes () : bool @suspends
+= ready <- 0;
+  match make_event with
+  | Err _ -> true
+  | Ok e ->
+    let ok = (match spawn (hear e) with
+      | Err f -> (set e; let _ = run f in true)
+      | Ok a ->
+        (match spawn (hear e) with
+         | Err f -> (set e; let _ = run f in let _ = wait (join a) in true)
+         | Ok b ->
+           (wait pause;
+            ready <- 7;
+            set e;
+            let x = wait (join a) in
+            let y = wait (join b) in
+            x = 7 && y = 7))) in
+    close e;
+    ok
+
+let work (s : borrowed semaphore) : unit @suspends
+= wait pause;
+  let p = wait (acquire s) in
+  inside <- inside +| 1;
+  (if inside > most then most <- inside);
+  wait pause;
+  inside <- inside -| 1;
+  release p
+
+let two_permits () : bool @suspends
+= inside <- 0;
+  most <- 0;
+  match make_semaphore 2 with
+  | Err _ -> true
+  | Ok s ->
+    (match spawn (work s) with
+     | Err f -> run f
+     | Ok a ->
+       (match spawn (work s) with
+        | Err f -> run f
+        | Ok b -> (wait (work s); wait (join b)));
+       wait (join a));
+    close s;
+    inside = 0 && most <= 2
+
+(* Says whether all had come when it went on, and whether it was the last. *)
+let come (b : borrowed barrier) : u32 @suspends
+= wait pause;
+  ready <- ready +| 1;
+  let last = wait (arrive b) in
+  (if ready = 3 then 10 else 0) +| (if last then 1 else 0)
+
+let all_come () : bool @suspends
+= ready <- 0;
+  match make_barrier 3 with
+  | Err _ -> true
+  | Ok b ->
+    let sum = (match spawn (come b) with
+      | Err f -> (run f; 0)
+      | Ok h ->
+        (match spawn (come b) with
+         | Err f -> (let x = run f in x +| wait (join h))
+         | Ok g ->
+           (let x = wait (come b) in
+            let y = wait (join h) in
+            x +| y +| wait (join g)))) in
+    close b;
+    sum = 31
+
+let answer (p : moved promise u32) : unit @suspends
+= wait pause;
+  keep p 9
+
+let promise_kept () : bool @suspends
+= match make_promise<u32> with
+  | Err _ -> true
+  | Ok { promise = p; future = f } ->
+    (match spawn (answer p) with
+     | Err late -> (run late; wait (take f) = 9)
+     | Ok a -> (wait pause; let x = wait (take f) in wait (join a); x = 9))
+
+let all_hear () : bool @anyorder = run (event_goes ())
+let two_at_most () : bool @anyorder = run (two_permits ())
+let goes_when_all_come () : bool @anyorder = run (all_come ())
+let answered_once () : bool @anyorder = run (promise_kept ())

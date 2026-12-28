@@ -258,6 +258,7 @@ inductive BoardOp
   | endRead
   | startWrite (n : Nat)
   | endWrite (n : Nat)
+deriving DecidableEq
 
 /-- A step that counts up the word `w`. -/
 def Act.countsUp (w : Nat) : Act → Prop
@@ -699,8 +700,66 @@ theorem no_race {a b} (ha : (G.act a).isUse = true) (hb : (G.act b).isUse = true
       · exact .inl x
     exact .inr (B.no_race uj uk e wr)
 
+/-- One thread writes what a board holds, and then another reads it. -/
+def writeThenRead : List (BoardOp × List Act) := [
+  (.draw 0, [.swap .relaxed 0 0 1]),
+  (.draw 1, [.swap .relaxed 0 1 2]),
+  (.startWrite 0, [.load .acquire 1 0, .use false]),
+  (.endWrite 0, [.use true, .swap .release 2 0 1, .swap .release 1 0 1]),
+  (.startRead 1, [.load .acquire 2 1, .swap .release 2 1 2]),
+  (.endRead, [.swap .release 1 1 2])]
+
+/-- `BoardRun` allows a real run: Desk.lean says why that matters. -/
+theorem possible : ∃ (G : Graph) (R : BoardRun G), ∃ j k, R.ended j ∧ R.ended k ∧
+    R.writer j ∧ ¬ R.writer k := by
+  have k : Coherent (writeThenRead.map Prod.snd).flatten := by decide
+  have h : Laid (writeThenRead.map Prod.snd) := by decide
+  refine ⟨Graph.ofList _ k, {
+    Call := Fin (writeThenRead.map Prod.snd).length
+    op := fun c => (writeThenRead.map Prod.fst)[c]
+    trace := fun c => (writeThenRead.map Prod.snd)[c]
+    fits := by decide
+    ev := h.ev k, ev_act := h.ev_act k, ev_one := h.ev_one k, po := h.po k
+    words := h.words k
+    Num := Fin 2
+    val := Fin.val
+    draw := fun n => if n = 0 then (0 : Fin 6) else (1 : Fin 6)
+    draw_op := by decide
+    draw_one := by decide
+    draw_all := ?_
+    writer := fun n => n = 0
+    started := fun _ => True
+    start := fun n => if n = 0 then (2 : Fin 6) else (4 : Fin 6)
+    start_read := by decide
+    start_write := by decide
+    read_all := ?_
+    write_all := ?_
+    ended := fun _ => True
+    stop := fun n => if n = 0 then (3 : Fin 6) else (5 : Fin 6)
+    stop_one := by decide
+    stop_read := by decide
+    stop_write := by decide
+    end_read_all := by decide
+    end_write_all := ?_
+    stop_after := fun n _ => ⟨trivial, fun i j => h.calls k _ _ i j ?_⟩
+    reads := fun _ _ => False
+    read_started := fun _ _ r => r.elim
+    uses := fun e u => .inl (h.uses k e u) },
+    (0 : Fin 2), (1 : Fin 2), trivial, trivial, rfl, (by decide : ¬ (1 : Fin 2) = 0)⟩
+  all_goals first
+    | (intro c n; revert c; intro (c : Fin 6) e
+       rcases c with ⟨_ | _ | _ | _ | _ | _ | c, l⟩ <;> first
+         | cases e; done
+         | exact ⟨0, rfl⟩
+         | exact ⟨1, rfl⟩
+         | exact ⟨0, trivial, rfl, rfl⟩
+         | exact ⟨1, trivial, by decide, rfl⟩
+         | omega)
+    | (revert n; decide)
+
 end BoardRun
 end Rc11
 open Rc11
 
 #print axioms Rc11.BoardRun.no_race
+#print axioms Rc11.BoardRun.possible

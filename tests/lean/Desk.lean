@@ -47,15 +47,18 @@ def Act.writes : Act → Option (Nat × Nat)
   | swap _ w _ v => some (w, v)
   | _ => none
 
-/-- Only what this file's code uses: leaving an order out proves less, not more. -/
+/-- Only what the code of these files uses: leaving an order out proves less, not more. -/
 def Act.acquires : Act → Prop
   | load .acquire _ _ => True
   | swap .acquire _ _ _ => True
+  | swap .acq_rel _ _ _ => True
   | _ => False
 
 def Act.releases : Act → Prop
   | store .release _ _ => True
+  | store .seq_cst _ _ => True
   | swap .release _ _ _ => True
+  | swap .acq_rel _ _ _ => True
   | _ => False
 
 /-- `b` ends a chain of swaps that starts at the write `a`, each of which read what
@@ -74,7 +77,7 @@ structure Graph where
   /-- The write of 0 to each word, before anyone else has the cell. -/
   first : Nat → E
   first_act : ∀ w, act (first w) = .store .relaxed w 0
-  first_hb : ∀ w e, e ≠ first w → hb (first w) e
+  first_hb : ∀ w e, (∀ u, e ≠ first u) → hb (first w) e
   /-- The write that a read saw. -/
   rf : E → E
   rf_val : ∀ r x, (act r).reads = some x → (act (rf r)).writes = some x
@@ -86,11 +89,14 @@ structure Graph where
   pos_first : ∀ w, pos (first w) = 0
   pos_inj : ∀ a b w v u, (act a).writes = some (w, v) → (act b).writes = some (w, u) → pos a = pos b → a = b
   atomic : ∀ e o w old new, act e = .swap o w old new → pos e = pos (rf e) + 1
-  /-- What happens before a write of the same word is a write before it, or read one. -/
+  /-- What happens before a write of the same word is a write before it, or read one,
+  and a read sees the last write that happens before it, or a later one. -/
   write_write : ∀ a b w v u, (act a).writes = some (w, v) → (act b).writes = some (w, u) →
     hb a b → pos a < pos b
   read_write : ∀ r e w v u, (act r).reads = some (w, v) → (act e).writes = some (w, u) →
     hb r e → pos (rf r) < pos e
+  write_read : ∀ e r w v u, (act e).writes = some (w, v) → (act r).reads = some (w, u) →
+    hb e r → pos e ≤ pos (rf r)
 
 /-- The steps of a run that matter: `took k` read the number `k` as the turn, and
 `put k` wrote the next one. -/
@@ -195,6 +201,7 @@ inductive Op
   | look
   | take (n : Nat)
   | put (n : Nat)
+deriving DecidableEq
 
 def Op.fits : Op → List Act → Prop
   | draw n, t => t = [.swap .relaxed 0 n (n + 1)]
@@ -387,7 +394,303 @@ theorem no_race {a b} (ha : (G.act a).isUse = true) (hb : (G.act b).isUse = true
   · exact .inr (R.desk.no_race uj uk e)
 
 end Run
+
+/-! The rules leave room for real runs: were they to contradict each other, all of
+the above would hold of nothing. A list of steps, taken one after the other, is a
+`Graph` when each read is of what was written last. `Run.possible` has two threads
+at a desk, and the files that follow this one have a run each. -/
+
+/-- The last step before `i` that writes the word that `i` reads or writes. -/
+def lastWrite (l : List Act) (i : Fin l.length) : Option (Fin l.length) :=
+  let word (a : Act) := (a.reads.or a.writes).map Prod.fst
+  (List.finRange l.length).reverse.find? fun j =>
+    decide (j < i) && l[j].writes.isSome && word l[j] == word l[i]
+
+/-- Which write of its word it is. -/
+def countWrites (l : List Act) (i : Fin l.length) : Nat :=
+  match l[i].writes with
+  | none => 0
+  | some x => ((List.finRange l.length).filter fun j =>
+      decide (j ≤ i) && l[j].writes.map Prod.fst == some x.1).length
+
+def lastPos (l : List Act) (i : Fin l.length) : Nat :=
+  match lastWrite l i with
+  | none => 0
+  | some j => countWrites l j
+
+/-- What `Graph.ofList` needs of the list, which `decide` finds. -/
+structure Coherent (l : List Act) : Prop where
+  val : ∀ i : Fin l.length, ∀ x ∈ l[i].reads, match lastWrite l i with
+    | none => x.2 = 0
+    | some j => l[j].writes = some x ∧ j < i
+  some_pos : ∀ i : Fin l.length, l[i].writes.isSome → 0 < countWrites l i
+  grows : ∀ i j : Fin l.length, i < j → l[i].writes.isSome →
+    l[i].writes.map Prod.fst = l[j].writes.map Prod.fst → countWrites l i < countWrites l j
+  swaps : ∀ i : Fin l.length, l[i].reads.isSome → l[i].writes.isSome →
+    countWrites l i = lastPos l i + 1
+  after : ∀ i j : Fin l.length, i < j → l[i].reads.isSome →
+    l[i].reads.map Prod.fst = l[j].writes.map Prod.fst → lastPos l i < countWrites l j
+  before : ∀ i j : Fin l.length, i < j → l[i].writes.isSome →
+    l[i].writes.map Prod.fst = l[j].reads.map Prod.fst → countWrites l i ≤ lastPos l j
+
+namespace OfList
+variable {l : List Act}
+
+/-- The first writes, one for each word, and then the steps. -/
+def act (l : List Act) : Nat ⊕ Fin l.length → Act
+  | .inl w => .store .relaxed w 0
+  | .inr i => l[i]
+
+def hb (l : List Act) : Nat ⊕ Fin l.length → Nat ⊕ Fin l.length → Prop
+  | .inl _, .inr _ => True
+  | .inr i, .inr j => i < j
+  | _, .inl _ => False
+
+def rf (l : List Act) : Nat ⊕ Fin l.length → Nat ⊕ Fin l.length
+  | .inl w => .inl w
+  | .inr i => match lastWrite l i with
+    | none => .inl (((l[i].reads).map Prod.fst).getD 0)
+    | some j => .inr j
+
+def pos (l : List Act) : Nat ⊕ Fin l.length → Nat
+  | .inl _ => 0
+  | .inr i => countWrites l i
+
+theorem trans {a b c} : hb l a b → hb l b c → hb l a c := by
+  cases a <;> cases b <;> cases c <;> simp [hb]
+  exact Nat.lt_trans
+
+theorem pos_rf (i) : pos l (rf l (.inr i)) = lastPos l i := by
+  simp only [rf, lastPos]; split <;> rfl
+
+theorem rf_before (h : Coherent l) (i x) (r : l[i].reads = some x) :
+    hb l (rf l (.inr i)) (.inr i) := by
+  have v := h.val i x r
+  simp only [rf]
+  split <;> rename_i q
+  · trivial
+  · rw [q] at v; exact v.2
+
+theorem leads (h : Coherent l) {a b} (d : Leads (act l) (rf l) a b) : a = b ∨ hb l a b := by
+  induction d with
+  | self => exact .inl rfl
+  | @swap b o w old new q _ ih =>
+    right
+    cases b with
+    | inl _ => cases q
+    | inr i =>
+      have := rf_before h i (w, old) (by simp only [act] at q; rw [q]; rfl)
+      rcases ih with e | ih
+      · rw [e]; exact this
+      · exact trans ih this
+
+end OfList
+
+open OfList in
+def Graph.ofList (l : List Act) (h : Coherent l) : Graph where
+  E := Nat ⊕ Fin l.length
+  act := OfList.act l
+  hb := OfList.hb l
+  trans := OfList.trans
+  irrefl a := by cases a <;> simp [OfList.hb]
+  first := .inl
+  first_act _ := rfl
+  first_hb w e q := by
+    cases e with
+    | inl u => exact absurd rfl (q u)
+    | inr i => trivial
+  rf := OfList.rf l
+  rf_val r x q := by
+    cases r with
+    | inl w => cases q
+    | inr i =>
+      have q : l[i].reads = some x := q
+      have v := h.val i x q
+      simp only [OfList.rf]
+      split <;> rename_i z <;> rw [z] at v
+      · have v : x.2 = 0 := v
+        simp only [OfList.act, q, Act.writes, Option.map_some, Option.getD_some]
+        rw [← v]
+      · exact v.1
+  sync r e a b d := by
+    cases r with
+    | inl w => exact a.elim
+    | inr i =>
+      have ⟨x, q⟩ : ∃ x, l[i].reads = some x := by
+        have a : l[i].acquires := a
+        revert a; cases l[i] <;> simp [Act.acquires, Act.reads]
+      have := rf_before h i x q
+      rcases leads h d with e | e
+      · rw [e]; exact this
+      · exact OfList.trans e this
+  pos := OfList.pos l
+  pos_first _ := rfl
+  pos_inj a b w v u p q e := by
+    cases a <;> cases b
+    · simp only [OfList.act, Act.writes, Option.some.injEq, Prod.mk.injEq] at p q
+      rw [p.1, q.1]
+    · rename_i i
+      have := h.some_pos i (by rw [show l[i].writes = _ from q]; rfl)
+      simp only [OfList.pos] at e; omega
+    · rename_i i _
+      have := h.some_pos i (by rw [show l[i].writes = _ from p]; rfl)
+      simp only [OfList.pos] at e; omega
+    · rename_i i j
+      have p : l[i].writes = _ := p
+      have q : l[j].writes = _ := q
+      simp only [OfList.pos] at e
+      rcases Nat.lt_trichotomy i j with s | s | s
+      · have := h.grows i j s (by rw [p]; rfl) (by rw [p, q]; rfl); omega
+      · rw [Fin.ext s]
+      · have := h.grows j i s (by rw [q]; rfl) (by rw [p, q]; rfl); omega
+  atomic e o w old new q := by
+    cases e with
+    | inl _ => cases q
+    | inr i =>
+      have q : l[i] = _ := q
+      rw [pos_rf]
+      exact h.swaps i (by rw [q]; rfl) (by rw [q]; rfl)
+  write_write a b w v u p q s := by
+    cases a <;> cases b
+    · exact s.elim
+    · rename_i j
+      exact h.some_pos j (by rw [show l[j].writes = _ from q]; rfl)
+    · exact s.elim
+    · rename_i i j
+      have p : l[i].writes = _ := p
+      have q : l[j].writes = _ := q
+      exact h.grows i j s (by rw [p]; rfl) (by rw [p, q]; rfl)
+  read_write r e w v u p q s := by
+    cases r <;> cases e
+    · exact s.elim
+    · cases p
+    · exact s.elim
+    · rename_i i j
+      have p : l[i].reads = _ := p
+      have q : l[j].writes = _ := q
+      rw [pos_rf]
+      exact h.after i j s (by rw [p]; rfl) (by rw [p, q]; rfl)
+  write_read e r w v u p q s := by
+    cases e <;> cases r
+    · exact s.elim
+    · exact Nat.zero_le _
+    · exact s.elim
+    · rename_i i j
+      have p : l[i].writes = _ := p
+      have q : l[j].reads = _ := q
+      rw [pos_rf]
+      exact h.before i j s (by rw [p]; rfl) (by rw [p, q]; rfl)
+
+/-- Where the steps of call `c` start when the calls `ts` run one after the other. -/
+def start (ts : List (List Act)) (c : Nat) : Nat := ((ts.take c).map List.length).sum
+
+/-- What `decide` finds of such calls. -/
+structure Laid (ts : List (List Act)) : Prop where
+  steps : ∀ c : Fin ts.length, ∀ i : Fin ts[c].length, ts.flatten[start ts c + i]? = some ts[c][i]
+  one : ∀ c d : Fin ts.length, ∀ (i : Fin ts[c].length) (j : Fin ts[d].length),
+    start ts c + i = start ts d + j → c = d
+  all : ∀ k : Fin ts.flatten.length, ∃ c : Fin ts.length, ∃ i : Fin ts[c].length, k.val = start ts c + i
+  next : ∀ c d : Fin ts.length, c < d → ∀ i : Fin ts[c].length, start ts c + i < start ts d
+
+namespace Laid
+variable {ts : List (List Act)} (h : Laid ts) (k : Coherent ts.flatten)
+
+def ev (c : Fin ts.length) (i : Fin ts[c].length) : (Graph.ofList ts.flatten k).E :=
+  .inr ⟨start ts c + i, (List.getElem?_eq_some_iff.mp (h.steps c i)).1⟩
+
+theorem ev_act (c i) : (Graph.ofList ts.flatten k).act (h.ev k c i) = ts[c][i] :=
+  (List.getElem?_eq_some_iff.mp (h.steps c i)).2
+
+theorem ev_one (c d i j) (e : h.ev k c i = h.ev k d j) : c = d := by
+  exact h.one c d i j (Fin.mk.inj (Sum.inr.inj e))
+
+theorem po (c i j) (l : i < j) : (Graph.ofList ts.flatten k).hb (h.ev k c i) (h.ev k c j) :=
+  Nat.add_lt_add_left l _
+
+theorem calls (c d i j) (l : c < d) : (Graph.ofList ts.flatten k).hb (h.ev k c i) (h.ev k d j) :=
+  Nat.lt_of_lt_of_le (h.next c d l i) (Nat.le_add_right _ _)
+
+theorem is_ev (e : Fin ts.flatten.length) : ∃ c i, (.inr e : (Graph.ofList ts.flatten k).E) = h.ev k c i := by
+  have ⟨c, i, q⟩ := h.all e
+  exact ⟨c, i, congrArg Sum.inr (Fin.ext q)⟩
+
+theorem words (e x) (w : ((Graph.ofList ts.flatten k).act e).writes = some x) :
+    e = (Graph.ofList ts.flatten k).first x.1 ∨ ∃ c i, e = h.ev k c i := by
+  cases e with
+  | inl u =>
+    have w : some (u, 0) = some x := w
+    simp only [Option.some.injEq] at w
+    exact .inl (by rw [← w]; rfl)
+  | inr e => exact .inr (h.is_ev k e)
+
+theorem uses (e) (w : ((Graph.ofList ts.flatten k).act e).isUse = true) : ∃ c i, e = h.ev k c i := by
+  cases e with
+  | inl u => cases w
+  | inr e => exact h.is_ev k e
+
+end Laid
+
+instance (l : List Act) (i : Fin l.length) (x : Nat × Nat) : Decidable (match lastWrite l i with
+    | none => x.2 = 0
+    | some j => l[j].writes = some x ∧ j < i) := by
+  split <;> infer_instance
+
+instance (l : List Act) : Decidable (Coherent l) :=
+  decidable_of_iff (_ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _)
+    ⟨fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩, fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩⟩
+
+instance (ts : List (List Act)) : Decidable (Laid ts) :=
+  decidable_of_iff (_ ∧ _ ∧ _ ∧ _)
+    ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
+
+/-- Two threads draw a number, and then have their turns. -/
+def twoTurns : List (Op × List Act) := [
+  (.draw 0, [.swap .relaxed 0 0 1]),
+  (.draw 1, [.swap .relaxed 0 1 2]),
+  (.take 0, [.load .acquire 1 0, .use false]),
+  (.put 0, [.use true, .store .release 1 1]),
+  (.take 1, [.load .acquire 1 1, .use false]),
+  (.put 1, [.use true, .store .release 1 2])]
+
+theorem Run.possible : ∃ (G : Graph) (R : Run G), ∃ j k, R.ended j ∧ R.ended k ∧ j ≠ k := by
+  have k : Coherent (twoTurns.map Prod.snd).flatten := by decide
+  have h : Laid (twoTurns.map Prod.snd) := by decide
+  refine ⟨Graph.ofList _ k, {
+    Call := Fin (twoTurns.map Prod.snd).length
+    op := fun c => (twoTurns.map Prod.fst)[c]
+    trace := fun c => (twoTurns.map Prod.snd)[c]
+    fits := by decide
+    ev := h.ev k, ev_act := h.ev_act k, ev_one := h.ev_one k, po := h.po k
+    words := h.words k, uses := h.uses k
+    Num := Fin 2
+    val := Fin.val
+    draw := fun n => if n = 0 then (0 : Fin 6) else (1 : Fin 6)
+    draw_op := by decide
+    draw_one := by decide
+    draw_all := ?_
+    taken := fun _ => True
+    take := fun n => if n = 0 then (2 : Fin 6) else (4 : Fin 6)
+    take_op := by decide
+    take_all := ?_
+    ended := fun _ => True
+    put := fun n => if n = 0 then (3 : Fin 6) else (5 : Fin 6)
+    put_op := by decide
+    put_all := ?_
+    put_after := fun n _ => ⟨trivial, fun i j => h.calls k _ _ i j ?_⟩ },
+    (0 : Fin 2), (1 : Fin 2), trivial, trivial, (by decide : (0 : Fin 2) ≠ 1)⟩
+  all_goals first
+    | (intro c n; revert c; intro (c : Fin 6) e
+       rcases c with ⟨_ | _ | _ | _ | _ | _ | c, l⟩ <;> first
+         | cases e; done
+         | exact ⟨0, rfl⟩
+         | exact ⟨1, rfl⟩
+         | exact ⟨0, trivial, rfl⟩
+         | exact ⟨1, trivial, rfl⟩
+         | omega)
+    | (revert n; decide)
+
 end Rc11
 open Rc11
 
 #print axioms Rc11.Run.no_race
+#print axioms Rc11.Run.possible
