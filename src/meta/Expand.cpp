@@ -2119,11 +2119,47 @@ void addFrameLemmas(Node &program, Diagnostics &diags) {
   }
 }
 
+// A function's parameter of function type is replaced by the function it is
+// given, in a copy of the callee for each (ADR 0044). A lowering's text names
+// the parameter, `$go`, so where `@lower` splices one the callee keeps it: it
+// takes the function by reference (ADR 0071), an address (#2187).
+void markSplicedFunctions(Node &program) {
+  for (NodePtr &item : program.kids) {
+    if (item->kind != NodeKind::LetItem || item->kids.size() < 4 ||
+        item->kids[1]->kind != NodeKind::RetAnnot ||
+        item->kids[1]->kids.size() < 2)
+      continue;
+    for (const NodePtr &a : item->kids[1]->kids[1]->kids) {
+      if (a->text != "lower" || a->kids.size() != 1 ||
+          a->kids[0]->kind != NodeKind::StringLit)
+        continue;
+      const std::string &text = a->kids[0]->text;
+      for (NodePtr &p : item->kids[0]->kids) {
+        if (p->kind != NodeKind::Param || !p->flags.empty())
+          continue;
+        const std::string splice = cat("$", p->text);
+        for (size_t at = text.find(splice); at != std::string::npos;
+             at = text.find(splice, at + 1)) {
+          size_t end = at + splice.size();
+          char c = end < text.size() ? text[end] : ' ';
+          if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' ||
+              c == '\'')
+            continue;
+          p->flags = syntax::kByReference;
+          break;
+        }
+      }
+    }
+  }
+}
+
 bool expand(Node &program, Diagnostics &diags, const Options &options) {
   size_t before = diags.errors().size();
   Expander(program, diags, options).run();
-  if (diags.errors().size() == before)
+  if (diags.errors().size() == before) {
     addFrameLemmas(program, diags);
+    markSplicedFunctions(program);
+  }
   return diags.errors().size() == before;
 }
 

@@ -2137,7 +2137,8 @@ bool isFunctionParam(const Node &p) {
   return p.kind == NodeKind::Param && !p.kids.empty() &&
          p.kids[0]->kind == NodeKind::Annot &&
          p.kids[0]->kids[1]->kind == NodeKind::ArrowType &&
-         !hasModifier(p.kids[0]->kids[0]->text, "borrowed");
+         !hasModifier(p.kids[0]->kids[0]->text, "borrowed") &&
+         p.flags.find(syntax::kByReference) == std::string::npos;
 }
 
 mlir::Type TypeResolver::borrowedReference(mlir::Type ref, const Node *arrow) {
