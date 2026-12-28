@@ -1,0 +1,121 @@
+(* Pia.Task.Crew.Frames.Chan and .Lock (#78): functions that wait and green
+   threads that share channels and a lock, on four workers.
+   tests/std/task_crew_waits_run_test runs it. *)
+import Pia.Task.Tasks { pause }
+import Pia.Task.Crew.Crews { hand }
+import Pia.Task.Crew.Chan.Chans { sender, receiver }
+import Pia.Task.Crew.Lock.Locks { mutex, mutex_of, into_inner }
+import Pia.Task.Crew.Frames.Frames { spawn, join_from, in_place_from }
+import Pia.Task.Crew.Frames.Chan.Chans { send, recv, close }
+import Pia.Task.Crew.Frames.Lock.Locks { lock }
+
+let feed (tx : moved sender u64) (n : u64) : u64 @suspends
+= let sent : mutable u64 = 0 in
+  for i in 0 .. n do
+    match wait (send tx i) with
+    | Ok -> sent <- sent +| 1
+    | Err _ -> ()
+  done;
+  close tx;
+  sent
+
+let sum (rx : moved receiver u64) : u64 @suspends
+= let s : mutable u64 = 0 in
+  let left : mutable u64 = 1'000'000 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match wait (recv rx) with
+    | Ok x -> s <- s +| x
+    | Err _ -> left <- 0
+  done;
+  close rx;
+  s
+
+let bump (m : borrowed mutex u64) (n : u32) : unit @suspends
+= for i in 0 .. n do
+    wait (lock m (let (it : inout mutable u64) : unit => it <- it +| 1));
+    (if i % 7 = 0 then wait pause)
+  done
+
+(* Room for one, so each side waits for the other at nearly each value. *)
+let both_frames (k : borrowed inout mutable hand) : int{0..1}
+= match Pia.Task.Crew.Chan.make<u64> 1 with
+  | Err _ -> 0
+  | Ok two ->
+    let { tx; rx } = two in
+    match spawn (feed tx 5000) with
+    | Err f -> (let _ = in_place_from k (sum rx) in let _ = in_place_from k f in 0)
+    | Ok a ->
+      match spawn (sum rx) with
+      | Err f -> (let _ = in_place_from k f in let _ = join_from k a in 0)
+      | Ok b ->
+        let sent = join_from k a in
+        let got = join_from k b in
+        if sent = 5000 && got = 12'497'500 then 1 else 0
+
+(* A frame sends, and a green thread receives. *)
+let to_green (k : borrowed inout mutable hand) : int{0..1}
+= match Pia.Task.Crew.Chan.make<u64> 2 with
+  | Err _ -> 0
+  | Ok two ->
+    let { tx; rx } = two in
+    match spawn (feed tx 3000) with
+    | Err f -> (Pia.Task.Crew.Chan.close k rx; let _ = in_place_from k f in 0)
+    | Ok a ->
+      let s : mutable u64 = 0 in
+      let left : mutable u64 = 1'000'000 in
+      (while left > 0
+        decreases left
+      do
+        left <- left - 1;
+        match Pia.Task.Crew.Chan.recv k rx with
+        | Ok x -> s <- s +| x
+        | Err _ -> left <- 0
+      done);
+      Pia.Task.Crew.Chan.close k rx;
+      let sent = join_from k a in
+      if sent = 3000 && s = 4'498'500 then 1 else 0
+
+(* A green thread that runs a frame in place waits where the frame does. *)
+let in_green (k : borrowed inout mutable hand) : int{0..1}
+= match Pia.Task.Crew.Chan.make<u64> 1 with
+  | Err _ -> 0
+  | Ok two ->
+    let { tx; rx } = two in
+    match spawn (feed tx 3000) with
+    | Err f -> (Pia.Task.Crew.Chan.close k rx; let _ = in_place_from k f in 0)
+    | Ok a ->
+      let got = in_place_from k (sum rx) in
+      let _ = join_from k a in
+      if got = 4'498'500 then 1 else 0
+
+let locked (k : borrowed inout mutable hand) : int{0..1}
+= match mutex_of<u64> 0 with
+  | Err _ -> 0
+  | Ok m ->
+    (match spawn (bump m 4000) with
+     | Err f -> in_place_from k f
+     | Ok a ->
+       match spawn (bump m 4000) with
+       | Err f -> (in_place_from k f; join_from k a)
+       | Ok b ->
+         (for i in 0 .. 4000 do
+           Pia.Task.Crew.Lock.lock k m (let (it : inout mutable u64) : unit => it <- it +| 1)
+         done);
+         join_from k a;
+         join_from k b);
+    if into_inner m = 12000 then 1 else 0
+
+let all (k : borrowed inout mutable hand) : u32
+= let a = both_frames k in
+  let b = to_green k in
+  let c = in_green k in
+  let d = locked k in
+  (a * 1 + b * 2 + c * 4 + d * 8)
+
+let main () : i32
+= match Pia.Task.Crew.run 4 (let (k : borrowed inout mutable hand) : u32 => all k) with
+  | Err _ -> 99
+  | Ok n -> if n = 15 then 0 else if n < 15 then 100 + n else 98

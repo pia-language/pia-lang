@@ -1,0 +1,53 @@
+(* Pia.Task.Crew.Frames.Signal (#78, ADR 0119): the events, semaphores and
+   barriers of a crew (Pia.Task.Crew.Signal) for functions that wait. Such tasks
+   and green threads may wait for the same one, and stand in one line.
+
+   Trusted for this: the hand is put away before the task stops, and a permit is
+   made only once this task has one. *)
+module Pia.Task.Crew.Frames.Signal @trusted : Signals
+
+import Pia.Task.Tasks { pause }
+import Pia.Task.Crew.Crews { place_here, hand_here, put_away }
+import Pia.Task.Crew.Signal.Signals { event, semaphore, permit, barrier, waits_for, waits_for_permit, waits_for_others, permit_of, give_back }
+import Pia.Task.Crew.Frames.Frames { stop_at, go_on }
+
+interface Signals = sig
+  (** Says that `e` has happened, and lets every task that waits for it go on. *)
+  let set : (e : borrowed event) -> unit
+  (** Waits until `e` has happened, which it may have already. *)
+  let until : (e : borrowed event) -> unit @suspends
+  (** A permit, once one is free. Tasks get them in the order they came. *)
+  let acquire : (s : borrowed semaphore) -> borrowed(s) permit @suspends
+  (** Gives a permit back, to the first task that waits for one. *)
+  let release : (p : moved permit) -> unit @suspends
+  (** Waits until as many tasks have come as the barrier is for. True for the last one to come. The barrier can then be used again. *)
+  let arrive : (b : borrowed barrier) -> bool @suspends
+end
+
+let set (e : borrowed event) : unit
+= let k = hand_here place_here in
+  Pia.Task.Crew.Signal.set k e;
+  put_away k
+
+let until (e : borrowed event) : unit @suspends
+= let door = place_here in
+  if waits_for e door then wait (stop_at door) else wait go_on
+
+let acquire (s : borrowed semaphore) : borrowed(s) permit @suspends
+= let door = place_here in
+  (if waits_for_permit s door then wait (stop_at door) else wait go_on);
+  permit_of s door
+
+let release (p : moved permit) : unit @suspends
+= let k = hand_here place_here in
+  let went = give_back k p in
+  put_away k;
+  if went then wait pause else wait go_on
+
+let arrive (b : borrowed barrier) : bool @suspends
+= let door = place_here in
+  let k = hand_here door in
+  let more = waits_for_others k b door in
+  put_away k;
+  (if more then wait (stop_at door) else wait go_on);
+  more = false

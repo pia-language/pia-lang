@@ -1,0 +1,89 @@
+(* Pia.Task.Crew.Frames (#78): functions that wait, as tasks that four workers
+   run. tests/std/task_crew_frames_run_test runs it. *)
+import Pia.Task.Tasks { pause }
+import Pia.Task.Crew.Crews { hand }
+import Pia.Task.Crew.Frames.Frames { task, run, spawn, join, join_from, in_place, in_place_from }
+
+(* Stops as it goes, so another worker may well do the next part. *)
+let part (xs : borrowed [u32]) : u64 @suspends
+= let s : mutable u64 = 0 in
+  for i in 0 .. len xs do
+    s <- s +| xs.[i];
+    (if i % 16 = 15 then wait pause)
+  done;
+  s
+
+let halves (xs : borrowed [u32]) : u64 @suspends
+= let m = len xs / 2 in
+  let l = xs.[0 .. m] in
+  let h = xs.[m .. len xs] in
+  match spawn (part l) with
+  | Err f -> (let a = wait (in_place f) in let b = wait (part h) in a +| b)
+  | Ok a ->
+    let y = wait (part h) in
+    let x = wait (join a) in
+    x +| y
+
+let rounds (xs : borrowed [u32]) (want : u64) (n : u32) : u32 @suspends
+= let right : mutable u32 = 0 in
+  for r in 0 .. n do
+    let got = wait (halves xs) in
+    if got = want then right <- right +| 1
+  done;
+  right
+
+let four (xs : borrowed [u32]) (want : u64) : u32 @suspends
+= match spawn (rounds xs want 500) with
+  | Err f -> wait (in_place f)
+  | Ok a ->
+    match spawn (rounds xs want 500) with
+    | Err f -> (let x = wait (in_place f) in let y = wait (join a) in x +| y)
+    | Ok b ->
+      let z = wait (rounds xs want 500) in
+      let x = wait (join a) in
+      let y = wait (join b) in
+      x +| y +| z
+
+(* Each waits for the other without a stop, which ends only if two workers run
+   them at the same time. *)
+let flags : [atomic u32; 2] = zeros
+let meet (mine : int{0..1}) : bool @suspends
+= atomic_store release flags.[mine] 1;
+  let left : mutable u64 = 20'000'000'000 in
+  while left > 0 && atomic_load acquire flags.[1 - mine] = 0
+    decreases left
+  do left <- left - 1 done;
+  left > 0
+
+let together () : bool @suspends
+= match spawn (meet 0) with
+  | Err f -> (let _ = wait (in_place f) in false)
+  | Ok h ->
+    let mine = wait (meet 1) in
+    let its = wait (join h) in
+    mine && its
+
+(* A green thread and a frame in one crew. *)
+let mixed (k : borrowed inout mutable hand) (xs : borrowed [u32]) (want : u64) : u32
+= let right : mutable u32 = 0 in
+  for r in 0 .. 200 do
+    match spawn (halves xs) with
+    | Err f -> (let _ = in_place_from k f in ())
+    | Ok h -> (let got = join_from k h in if got = want then right <- right +| 1)
+  done;
+  let got = in_place_from k (rounds xs want 50) in
+  right +| got
+
+let main () : i32
+= let xs : mutable [u32; 200] = zeros in
+  let want : mutable u64 = 0 in
+  (for i in 0 .. 200 do
+    xs.[i] <- i * 7;
+    want <- want +| xs.[i]
+  done);
+  let ys = xs.[..] in
+  let w = want in
+  let a = (match run 4 (four ys w) with | Err f -> (let _ = Pia.Task.run f in 1) | Ok n -> if n = 1500 then 0 else 2) in
+  let b = (match run 2 (together) with | Err f -> (let _ = Pia.Task.run f in 3) | Ok ok -> if ok then 0 else 4) in
+  let c = (match Pia.Task.Crew.run 4 (let [borrowed ys, w] (k : borrowed inout mutable hand) : u32 => mixed k ys w) with | Err _ -> 5 | Ok n -> if n = 250 then 0 else 6) in
+  if a <> 0 then a else if b <> 0 then b else c
