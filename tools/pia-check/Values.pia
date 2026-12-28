@@ -110,7 +110,8 @@ interface Values = sig
   let spec made_by : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> u32
   (** Whose name is that of value v, of its length, and of the condition that an
       iteration of the loop at operation i is reached. The values of a function
-      come first, then its loops, and those of the next function after. *)
+      come first, then its loops and the states its buffers are in, and those of
+      the next function after. *)
   let spec of_value : (b : base) -> (v : u32) -> u64
   let spec of_length : (b : base) -> (v : u32) -> u64
   let spec of_loop : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> u64
@@ -208,6 +209,12 @@ interface Values = sig
     ensures result = same_number t p e q e'
   (** Works out the notes of function f. What it finds is for `check` to
       judge. *)
+  let the_value : (b : base) -> (v : u32) -> u64
+    ensures result = of_value b v
+  (** Has name t be `whose`, if it is a constant that has been nobody's in this
+      function, whose names are from `least` on. *)
+  let take_name : (c : core) -> (l : logic) -> (own : inout mutable [u32]) -> (t : usize) -> (whose : u64) -> (least : u64) -> bool
+    ensures len own = old (len own)
   let find : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> unit
     ensures len size = old (len size) && len long = old (len long) && len by = old (len by) && len own = old (len own) && len one = old (len one) && len two = old (len two)
   let check : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> bool
@@ -222,9 +229,9 @@ let spec measurable (n : notes) (b : base) (v : u32) : bool = flag n.long (b.val
 let spec long_at (k : code) (b : base) (v : u32) : u32
 = if get k.long (b.value + v) = 0 then 0 else get k.long (b.value + v) - 1
 
-let spec of_value (b : base) (v : u32) : u64 = 2 * (b.value + v) + b.op + 1
-let spec of_length (b : base) (v : u32) : u64 = 2 * (b.value + v) + b.op + 2
-let spec of_loop (k : code) (f : usize) (b : base) (i : u32) : u64 = 2 * get k.vend f + b.op + i + 1
+let spec of_value (b : base) (v : u32) : u64 = 2 * (b.value + v) + 2 * b.op + 1
+let spec of_length (b : base) (v : u32) : u64 = 2 * (b.value + v) + 2 * b.op + 2
+let spec of_loop (k : code) (f : usize) (b : base) (i : u32) : u64 = 2 * get k.vend f + 2 * (b.op + i) + 1
 
 let spec term_at (k : code) (b : base) (v : u32) : u32
 = if get k.said (b.value + v) = 0 then 0 else get k.said (b.value + v) - 1
@@ -452,21 +459,20 @@ let the_long (k : code) (b : base) (v : u32) : u32
   if t = 0 then 0 else t - 1
 
 let the_value (b : base) (v : u32) : u64
-  ensures result = of_value b v
 = let ob : u64 = b.op in
   let vb : u64 = b.value in
-  2 * (vb + v) + ob + 1
+  2 * (vb + v) + 2 * ob + 1
 
 let the_length (b : base) (v : u32) : u64
   ensures result = of_length b v
 = let ob : u64 = b.op in
   let vb : u64 = b.value in
-  2 * (vb + v) + ob + 2
+  2 * (vb + v) + 2 * ob + 2
 
 let the_loop (k : code) (f : usize) (b : base) (i : u32) : u64
 = let ob : u64 = b.op in
   let to : u64 = row k.vend f in
-  2 * to + ob + i + 1
+  2 * to + 2 * (ob + i) + 1
 
 let the_term (k : code) (b : base) (v : u32) : u32
 = let lo : usize = b.value in
@@ -854,7 +860,6 @@ let size_made (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usiz
 (* Gives the constant that is term t to `whose`, when it is no other's in this
    function, which has no owner from before `least`. *)
 let take_name (c : core) (l : logic) (own : inout mutable [u32]) (t : usize) (whose : u64) (least : u64) : bool
-  ensures len own = old (len own)
 = let s : usize = row l.top t in
   if meaning c.class l.top t <> 22 || s >= len own || whose > 0xffff_ffff then false
   else if own.[s] >= least then own.[s] = whose

@@ -13,8 +13,10 @@
    - an operation gives v, and w is its operator over terms that say its
      operands, with the room for it that Pia.Check.Values asks for; or
    - a call of a specification function gives v, and w applies the name that
-     piac has for that function to terms that say the arguments. One that takes
-     a buffer, no rule here reads yet.
+     piac has for that function to terms that say the arguments. A buffer has
+     two, what it holds and its length; or
+   - an element of a buffer is v, and w reads the array that the buffer holds
+     in the state there, by Pia.Check.States.
 
    The first goal of a call answers for the first `requires` that the function
    states, and so on.
@@ -30,7 +32,8 @@ module Pia.Check.Asked : Asked
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
-import Pia.Check.Values.Values { base, notes, known, term_at, measurable, long_at, operand, has, top, breadth, number_size, spells, bare, worked, joined, holds_it, of_two, zero, ends_it, is_of_two, is_zero, does_end_it, made_by, base_of, is_known, the_term, is_measurable, the_long, the_operand, does_have, the_top, the_breadth, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
+import Pia.Check.Values.Values { take_name, the_value, base, notes, known, term_at, measurable, long_at, operand, has, top, breadth, number_size, spells, bare, worked, joined, holds_it, of_two, zero, ends_it, is_of_two, is_zero, does_end_it, made_by, base_of, is_known, the_term, is_measurable, the_long, the_operand, does_have, the_top, the_breadth, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
+import Pia.Check.States.States { states, of_state, contents, the_state, is_contents }
 
 interface Asked = sig
   (** Where the operations and the values of function g start. *)
@@ -48,10 +51,11 @@ interface Asked = sig
       `skip`: the parameters of a function called, the arguments; what a loop
       hands its body, what it is given or, `later`, what its body yields. Where
       the loop `turns`, the value before those is its variable. The others below
-      `past` have no term, and an operation gives each from there on. *)
-  let place = type { op : usize; loop : usize; low : u32; first : u32; count : u32; skip : u32; past : u32; turns : bool; later : bool }
+      `past` have no term, and an operation gives each from there on. `state`
+      is the one that buffers are in there. *)
+  let place = type { op : usize; loop : usize; low : u32; first : u32; count : u32; skip : u32; past : u32; turns : bool; later : bool; state : u64 }
   (** The place of the parameters of function g at the call o. *)
-  let spec at_call : (k : code) -> (g : usize) -> (o : usize) -> place
+  let spec at_call : (k : code) -> (g : usize) -> (o : usize) -> (state : u64) -> place
   (** An operand or value v itself stands for v there, and which. *)
   let spec comes : (s : place) -> (v : u32) -> bool
   let spec source : (k : code) -> (s : place) -> (v : u32) -> u32
@@ -80,38 +84,50 @@ interface Asked = sig
   let spec same_name : (t : [u8]) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
   (** Name h is what a query calls the specification function named u. *)
   let spec names_it : (l : logic) -> (h : u32) -> (u : u32) -> bool
-  (** Term w applies the specification function that operation p calls to as many
-      terms as p has operands. *)
+  (** The value that is number `at` in the file is a buffer. *)
+  let spec buffer : (c : core) -> (k : code) -> (at : usize) -> bool
+  (** Term w is what v, which has a value there, holds in the state there. *)
+  let spec holds : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : [u32]) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> bool
+  (** Terms w and z are what v holds there and its length. *)
+  let spec both : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : [u32]) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> (z : u32) -> bool
+  (** Term w reads what the first operand of operation p holds there. *)
+  let spec loaded : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : [u32]) -> (b : base) -> (s : place) -> (p : usize) -> (w : u32) -> bool
+  (** Term w applies the specification function that operation p calls. *)
   let spec applies : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> bool
   (** The size of value v of function g's code at a place, where w says it,
       and else 0, to a depth of d. Of a call, the terms of the first `a`
-      arguments are looked at already. *)
-  let spec image : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> (a : u32) -> (d : u32) -> u8
+      arguments are looked at already, which are its first `e` terms but for its
+      name. *)
+  let spec image : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : [u32]) -> (g : usize) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> (a : u32) -> (e : u32) -> (d : u32) -> u8
   (** How many `requires` there are between operations lo and p. *)
   let spec asked_before : (c : core) -> (lo : usize) -> (p : usize) -> usize
   (** Operation p is the `requires` of function g that has j before it. *)
   let spec asks_nth : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : usize) -> (j : usize) -> bool
   (** Term w says that what the function called by o asks for in its `requires`
       with j before it is so. *)
-  let spec wants : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (j : usize) -> (w : u32) -> bool
+  let spec wants : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (o : usize) -> (j : usize) -> (w : u32) -> bool
   (** The place of what the loop at operation j of function f hands its body,
       on entry or `later`, and that the loop is one that has it. *)
-  let spec at_loop : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (later : bool) -> place
+  let spec at_loop : (c : core) -> (k : code) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (j : u32) -> (later : bool) -> place
   let spec has_place : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (s : place) -> bool
   (** Term z says that the invariant at operation i of function f, or, for
       `lower`, that its measure is less than it was but not below 0, on entry to
       the loop or, `later`, after an iteration. *)
-  let spec keeps : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (later : bool) -> (z : u32) -> bool
-  let spec lowers : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (z : u32) -> bool
-  let does_keep : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (later : bool) -> (z : u32) -> bool
-    ensures result ==> keeps c k l n f b i later z
-  let does_lower : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (z : u32) -> bool
-    ensures result ==> lowers c k l n f b i z
-  let does_want : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (j : usize) -> (w : u32) -> bool
-    ensures result ==> wants c k l n b o j w
+  let spec keeps : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (i : u32) -> (later : bool) -> (z : u32) -> bool
+  let spec lowers : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (i : u32) -> (z : u32) -> bool
+  let does_keep : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (i : u32) -> (later : bool) -> (z : u32) -> bool
+    ensures result ==> keeps c k l n m f b i later z
+  let does_lower : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (i : u32) -> (z : u32) -> bool
+    ensures result ==> lowers c k l n m f b i z
+  let does_want : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : states) -> (f : usize) -> (b : base) -> (o : usize) -> (j : usize) -> (w : u32) -> bool
+    ensures result ==> wants c k l n m f b o j w
   (** Notes which operation gives each value, and which function each call
       calls, with a word for each name to work in. *)
   let note_calls : (c : core) -> (k : code) -> (l : logic) -> (by : inout mutable [u32]) -> (at : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> unit
+  (** Gives the arrays that goal g of operation i asks about to the buffers that
+      the code reads there. What it notes is for the rules above to judge. *)
+  let note_held : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> (size : [u8]) -> (long : [u8]) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (calls : [u32]) -> (pure : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> unit
+    ensures len own = old (len own) && len held = old (len held)
 end
 
 let spec home (c : core) (k : code) (l : logic) (g : usize) : base
@@ -131,8 +147,8 @@ let spec needs (q : u8) (i : u8) (j : u8) : u8
   else if q = 77 || q = 78 then i
   else 250
 
-let spec at_call (k : code) (g : usize) (o : usize) : place
-= { op = o; loop = o; low = 0; first = 0; count = get k.takes g; skip = 0; past = get k.takes g; turns = false; later = false }
+let spec at_call (k : code) (g : usize) (o : usize) (state : u64) : place
+= { op = o; loop = o; low = 0; first = 0; count = get k.takes g; skip = 0; past = get k.takes g; turns = false; later = false; state = state }
 
 let spec comes (s : place) (v : u32) : bool @opaque
 = v < s.low || s.turns && s.later = false && v < s.first && v + 1 = s.first || s.first <= v && v - s.first < s.count
@@ -202,11 +218,23 @@ let spec names_it (l : logic) (h : u32) (u : u32) : bool @opaque
   flag l.names q = 99 && flag l.names (q + 1) = 111 && flag l.names (q + 2) = 110 && flag l.names (q + 3) = 115 &&
   flag l.names (q + 4) = 116 && flag l.names (q + 5) = 32 && same_name l.names p (q +| to) (get l.nend u - p)
 
-let spec applies (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool @opaque
-= top c l b w = 41 && operands k p < 0xffff_ffff && takes l (b.term + w) (operands k p + 1) &&
-  names_it l (get l.top (b.term + arg_of l (b.term + w) 0)) (get c.callee p)
+let spec buffer (c : core) (k : code) (at : usize) : bool
+= means c.class k.types at = 107 || means c.class k.types at = 109
 
-let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (d : u32) : u8 @opaque
+let spec holds (c : core) (k : code) (l : logic) (n : notes) (h : [u32]) (b : base) (s : place) (v : u32) (w : u32) : bool @opaque
+= v < s.past && comes s v && contents c l n b h (source k s v) s.state w
+
+let spec both (c : core) (k : code) (l : logic) (n : notes) (h : [u32]) (b : base) (s : place) (v : u32) (w : u32) (z : u32) : bool @opaque
+= holds c k l n h b s v w && given_long k n b s v z <> 0
+
+let spec loaded (c : core) (k : code) (l : logic) (n : notes) (h : [u32]) (b : base) (s : place) (p : usize) (w : u32) : bool @opaque
+= has k p 2 && of_two c l b w 37 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) &&
+  holds c k l n h b s (operand k p 0) (arg_of l (b.term + w) 0)
+
+let spec applies (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool @opaque
+= top c l b w = 41 && names_it l (get l.top (b.term + arg_of l (b.term + w) 0)) (get c.callee p)
+
+let rec spec image (c : core) (k : code) (l : logic) (n : notes) (h : [u32]) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8 @opaque
   decreases d
 = let i = get n.by ((home c k l g).value + v) in
   let p : usize = (home c k l g).op + (if i = 0 then 0 else i - 1) in
@@ -214,17 +242,23 @@ let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
   else if d = 0 || i = 0 || gives_it c k l g (i - 1) v = false then 0
   else if means c.class c.oname p = 8 then
     (if applies c k l b p w = false then 0
-     else if a >= operands k p then sized c l (get k.types ((home c k l g).value + v))
-     else if image c k l n g b s (operand k p a) (arg_of l (b.term + w) (a + 1)) 0 (d - 1) = 0 then 0
-     else image c k l n g b s v w (a + 1) (d - 1))
+     else if a >= operands k p then (if takes l (b.term + w) (e +| 1) then sized c l (get k.types ((home c k l g).value + v)) else 0)
+     else if buffer c k ((home c k l g).value + operand k p a) then
+       (if both c k l n h b s (operand k p a) (arg_of l (b.term + w) (e +| 1)) (arg_of l (b.term + w) (e +| 2))
+        then image c k l n h g b s v w (a + 1) (e +| 2) (d - 1) else 0)
+     else if image c k l n h g b s (operand k p a) (arg_of l (b.term + w) (e +| 1)) 0 0 (d - 1) = 0 then 0
+     else image c k l n h g b s v w (a + 1) (e +| 1) (d - 1))
+  else if means c.class c.oname p = 104 then
+    (if loaded c k l n h b s p w && image c k l n h g b s (operand k p 1) (arg_of l (b.term + w) 1) 0 0 (d - 1) <> 0
+     then sized c l (get k.types ((home c k l g).value + v)) else 0)
   else if has k p 0 then plain c k l b p w
   else if has k p 1 then (
     if means c.class c.oname p = 83 then (if operand k p 0 < s.past then given_long k n b s (operand k p 0) w else 0)
-    else if same_value c k l p then image c k l n g b s (operand k p 0) w 0 (d - 1) else 0)
+    else if same_value c k l p then image c k l n h g b s (operand k p 0) w 0 0 (d - 1) else 0)
   else if has k p 2 then
     of_both c k l b p w
-      (image c k l n g b s (operand k p 0) (left l b (means c.class c.oname p) (means c.class k.detail p) w) 0 (d - 1))
-      (image c k l n g b s (operand k p 1) (right l b (means c.class c.oname p) (means c.class k.detail p) w) 0 (d - 1))
+      (image c k l n h g b s (operand k p 0) (left l b (means c.class c.oname p) (means c.class k.detail p) w) 0 0 (d - 1))
+      (image c k l n h g b s (operand k p 1) (right l b (means c.class c.oname p) (means c.class k.detail p) w) 0 0 (d - 1))
   else 0
 
 let rec spec asked_before (c : core) (lo : usize) (p : usize) : usize @opaque
@@ -248,12 +282,12 @@ let spec asks_nth (c : core) (k : code) (l : logic) (g : usize) (p : usize) (j :
 = start c.fend g <= p && p < get c.fend g && means c.class c.oname p = 1 && get c.parent p = 0 &&
   asked_before c (start c.fend g) p = j
 
-let spec wants (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (j : usize) (w : u32) : bool @opaque
+let spec wants (c : core) (k : code) (l : logic) (n : notes) (m : states) (f : usize) (b : base) (o : usize) (j : usize) (w : u32) : bool @opaque
 = let g : usize = if get n.one o = 0 then 0 else get n.one o - 1 in
   get n.one o <> 0 && g < len c.fname && get c.fname g = get c.callee o && has k o (get k.takes g) &&
-  exists (p in 0 .. len c.oname). asks_nth c k l g p j && has k p 1 && image c k l n g b (at_call k g o) (operand k p 0) w 0 40 = 250
+  exists (p in 0 .. len c.oname). asks_nth c k l g p j && has k p 1 && image c k l n m.held g b (at_call k g o (of_state k m.since f b o)) (operand k p 0) w 0 0 40 = 250
 
-let spec at_loop (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u32) (later : bool) : place @opaque
+let spec at_loop (c : core) (k : code) (n : notes) (m : states) (f : usize) (b : base) (j : u32) (later : bool) : place @opaque
 = let o : usize = b.op + j in
   let lo = made_by k f b j in
   let r = get k.gives o in
@@ -261,7 +295,8 @@ let spec at_loop (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u
   let to = get k.made o in
   { op = if later then b.op + (if get n.two o = 0 then 0 else get n.two o - 1) else o; loop = o; low = lo;
     first = lo +| r +| (if t then 1 else 0); count = if t then r else to -| lo -| r -| r; skip = if t && later = false then 3 else 0;
-    past = to; turns = t; later = later }
+    past = to; turns = t; later = later;
+    state = of_state k m.since f b (if later then b.op + (if get n.two o = 0 then 0 else get n.two o - 1) else o) }
 
 let spec has_place (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u32) (s : place) : bool @opaque
 = let o : usize = b.op + j in
@@ -270,14 +305,14 @@ let spec has_place (c : core) (k : code) (n : notes) (f : usize) (b : base) (j :
   has k s.op (s.skip +| s.count) &&
   (s.later ==> get n.two o <> 0 && ends_it c k b j (get n.two o - 1) (if s.turns then 0 else 1))
 
-let spec keeps (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (later : bool) (z : u32) : bool @opaque
+let spec keeps (c : core) (k : code) (l : logic) (n : notes) (m : states) (f : usize) (b : base) (i : u32) (later : bool) (z : u32) : bool @opaque
 = let p = get c.parent (b.op + i) in
   let j : u32 = if p = 0 then 0 else p - 1 in
   means c.class c.oname (b.op + i) = 3 && has k (b.op + i) 1 && p <> 0 &&
-  has_place c k n f b j (at_loop c k n f b j later) &&
-  image c k l n f b (at_loop c k n f b j later) (operand k (b.op + i) 0) z 0 40 = 250
+  has_place c k n f b j (at_loop c k n m f b j later) &&
+  image c k l n m.held f b (at_loop c k n m f b j later) (operand k (b.op + i) 0) z 0 0 40 = 250
 
-let spec lowers (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (z : u32) : bool @opaque
+let spec lowers (c : core) (k : code) (l : logic) (n : notes) (m : states) (f : usize) (b : base) (i : u32) (z : u32) : bool @opaque
 = let p = get c.parent (b.op + i) in
   let j : u32 = if p = 0 then 0 else p - 1 in
   let v = operand k (b.op + i) 0 in
@@ -286,8 +321,8 @@ let spec lowers (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
   means c.class c.oname (b.op + i) = 4 && has k (b.op + i) 1 && p <> 0 && known n b v &&
   of_two c l b z 18 x y && of_two c l b x 35 (term_at k b v) (arg_of l (b.term + x) 1) && zero c l b (arg_of l (b.term + x) 1) &&
   of_two c l b y 33 (arg_of l (b.term + y) 0) (term_at k b v) &&
-  has_place c k n f b j (at_loop c k n f b j true) &&
-  image c k l n f b (at_loop c k n f b j true) v (arg_of l (b.term + y) 0) 0 40 <> 0
+  has_place c k n f b j (at_loop c k n m f b j true) &&
+  image c k l n m.held f b (at_loop c k n m f b j true) v (arg_of l (b.term + y) 0) 0 0 40 <> 0
 
 let the_left (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
   ensures result = left l b q d w
@@ -425,16 +460,37 @@ with names_it
     mark l.names at = 99 && mark l.names (at + 1) = 111 && mark l.names (at + 2) = 110 && mark l.names (at + 3) = 115 &&
     mark l.names (at + 4) = 116 && mark l.names (at + 5) = 32 && is_same_name l.names p (q +| to) n)
 
+let is_buffer (c : core) (k : code) (at : usize) : bool
+  ensures result = buffer c k at
+= let q = meaning c.class k.types at in
+  q = 107 || q = 109
+
+let does_hold (c : core) (k : code) (l : logic) (n : notes) (h : [u32]) (b : base) (s : place) (v : u32) (w : u32) : bool
+  ensures result = holds c k l n h b s v w
+with holds
+= v < s.past && does_come s v && is_contents c l n b h (the_source k s v) s.state w
+
+let is_both (c : core) (k : code) (l : logic) (n : notes) (h : [u32]) (b : base) (s : place) (v : u32) (w : u32) (z : u32) : bool
+  ensures result = both c k l n h b s v w z
+with both
+= does_hold c k l n h b s v w && is_given_long k n b s v z <> 0
+
+let does_load (c : core) (k : code) (l : logic) (n : notes) (h : [u32]) (b : base) (s : place) (p : usize) (w : u32) : bool
+  ensures result = loaded c k l n h b s p w
+with loaded
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + w) 0 in
+  let z = nth_arg l (tb + w) 1 in
+  does_have k p 2 && is_of_two c l b w 37 y z && does_hold c k l n h b s (the_operand k p 0) y
+
 let does_apply (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool
   ensures result = applies c k l b p w
 with applies
 = let tb : usize = b.term in
-  let n = the_operands k p in
-  the_top c l b w = 41 && n < 0xffff_ffff && is_takes l (tb + w) (n + 1) &&
-  does_name l (row l.top (tb + nth_arg l (tb + w) 0)) (row c.callee p)
+  the_top c l b w = 41 && does_name l (row l.top (tb + nth_arg l (tb + w) 0)) (row c.callee p)
 
-let rec find_image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (d : u32) : u8
-  ensures result = image c k l n g b s v w a d
+let rec find_image (c : core) (k : code) (l : logic) (n : notes) (h : [u32]) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8
+  ensures result = image c k l n h g b s v w a e d
   decreases d
 with image
 = if v < s.past then is_given c k l n b s v w
@@ -449,20 +505,29 @@ with image
       let x = the_operand k p 0 in
       if meaning c.class c.oname p = 8 then
         (if does_apply c k l b p w = false then 0
-         else if a >= the_operands k p then the_size c l (row k.types (vb + v))
          else (
            let tb : usize = b.term in
-           if find_image c k l n g b s (the_operand k p a) (nth_arg l (tb + w) (a + 1)) 0 (d - 1) = 0 then 0
-           else find_image c k l n g b s v w (a + 1) (d - 1)))
+           if a >= the_operands k p then (if is_takes l (tb + w) (e +| 1) then the_size c l (row k.types (vb + v)) else 0)
+           else (
+             let y = the_operand k p a in
+             let z = nth_arg l (tb + w) (e +| 1) in
+             if is_buffer c k (vb + y) then
+               (if is_both c k l n h b s y z (nth_arg l (tb + w) (e +| 2))
+                then find_image c k l n h g b s v w (a + 1) (e +| 2) (d - 1) else 0)
+             else if find_image c k l n h g b s y z 0 0 (d - 1) = 0 then 0
+             else find_image c k l n h g b s v w (a + 1) (e +| 1) (d - 1))))
+      else if meaning c.class c.oname p = 104 then (
+        let tb : usize = b.term in
+        if does_load c k l n h b s p w && find_image c k l n h g b s (the_operand k p 1) (nth_arg l (tb + w) 1) 0 0 (d - 1) <> 0 then the_size c l (row k.types (vb + v)) else 0)
       else if does_have k p 0 then is_plain c k l b p w
       else if does_have k p 1 then (
         if meaning c.class c.oname p = 83 then (if x < s.past then is_given_long k n b s x w else 0)
-        else if is_same_value c k l p then find_image c k l n g b s x w 0 (d - 1) else 0)
+        else if is_same_value c k l p then find_image c k l n h g b s x w 0 0 (d - 1) else 0)
       else if does_have k p 2 then (
         let q = meaning c.class c.oname p in
-        let e = meaning c.class k.detail p in
-        let i' = find_image c k l n g b s x (the_left l b q e w) 0 (d - 1) in
-        let j' = find_image c k l n g b s (the_operand k p 1) (the_right l b q e w) 0 (d - 1) in
+        let t = meaning c.class k.detail p in
+        let i' = find_image c k l n h g b s x (the_left l b q t w) 0 0 (d - 1) in
+        let j' = find_image c k l n h g b s (the_operand k p 1) (the_right l b q t w) 0 0 (d - 1) in
         is_of_both c k l b p w i' j')
       else 0))
 
@@ -490,7 +555,7 @@ with asks_nth
   done;
   if found then at else len c.oname
 
-let does_want (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (j : usize) (w : u32) : bool
+let does_want (c : core) (k : code) (l : logic) (n : notes) (m : states) (f : usize) (b : base) (o : usize) (j : usize) (w : u32) : bool
 with wants
 = let g' = row n.one o in
   if g' = 0 then false
@@ -503,11 +568,11 @@ with wants
       if p >= len c.oname then false
       else (
         let to = row k.takes g in
-        let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false } in
-        does_have k p 1 && find_image c k l n g b s (the_operand k p 0) w 0 40 = 250)))
+        let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; state = the_state k m.since f b o } in
+        does_have k p 1 && find_image c k l n m.held g b s (the_operand k p 0) w 0 0 40 = 250)))
 
-let the_place (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u32) (later : bool) : place
-  ensures result = at_loop c k n f b j later
+let the_place (c : core) (k : code) (n : notes) (m : states) (f : usize) (b : base) (j : u32) (later : bool) : place
+  ensures result = at_loop c k n m f b j later
 with at_loop
 = let ob : usize = b.op in
   let o = ob + j in
@@ -518,7 +583,8 @@ with at_loop
   let y = row n.two o in
   let at : usize = if later then ob + (if y = 0 then 0 else y - 1) else o in
   { op = at; loop = o; low = lo; first = lo +| r +| (if t then 1 else 0); count = if t then r else to -| lo -| r -| r;
-    skip = if t && later = false then 3 else 0; past = to; turns = t; later = later }
+    skip = if t && later = false then 3 else 0; past = to; turns = t; later = later;
+    state = the_state k m.since f b at }
 
 let does_have_place (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u32) (s : place) : bool
   ensures result = has_place c k n f b j s
@@ -536,17 +602,17 @@ with has_place
   does_have k s.op (s.skip +| s.count) &&
   (s.later = false || (if y = 0 then false else does_end_it c k b j (y - 1) (if s.turns then 0 else 1)))
 
-let does_keep (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (later : bool) (z : u32) : bool
+let does_keep (c : core) (k : code) (l : logic) (n : notes) (m : states) (f : usize) (b : base) (i : u32) (later : bool) (z : u32) : bool
 with keeps
 = let ob : usize = b.op in
   let o = ob + i in
   let p = row c.parent o in
   if p = 0 || meaning c.class c.oname o <> 3 || does_have k o 1 = false then false
   else (
-    let s = the_place c k n f b (p - 1) later in
-    does_have_place c k n f b (p - 1) s && find_image c k l n f b s (the_operand k o 0) z 0 40 = 250)
+    let s = the_place c k n m f b (p - 1) later in
+    does_have_place c k n f b (p - 1) s && find_image c k l n m.held f b s (the_operand k o 0) z 0 0 40 = 250)
 
-let does_lower (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (z : u32) : bool
+let does_lower (c : core) (k : code) (l : logic) (n : notes) (m : states) (f : usize) (b : base) (i : u32) (z : u32) : bool
 with lowers
 = let ob : usize = b.op in
   let tb : usize = b.term in
@@ -560,8 +626,8 @@ with lowers
   if p = 0 || meaning c.class c.oname o <> 4 || does_have k o 1 = false || is_known n b v = false then false
   else if (is_of_two c l b z 18 x y && is_of_two c l b x 35 (the_term k b v) nil && is_zero c l b nil && is_of_two c l b y 33 w (the_term k b v)) = false then false
   else (
-    let s = the_place c k n f b (p - 1) true in
-    does_have_place c k n f b (p - 1) s && find_image c k l n f b s v w 0 40 <> 0)
+    let s = the_place c k n m f b (p - 1) true in
+    does_have_place c k n f b (p - 1) s && find_image c k l n m.held f b s v w 0 0 40 <> 0)
 
 let note_calls (c : core) (k : code) (l : logic) (by : inout mutable [u32]) (at : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) : unit
 = for f in 0 .. len c.fname do
@@ -583,3 +649,93 @@ let note_calls (c : core) (k : code) (l : logic) (by : inout mutable [u32]) (at 
       if row k.gives o = 1 && o - lo < 0xffff_ffff then put by (vb + from) (o - lo + 1) else ()
     done
   done
+
+(* Has term w be what v holds there, if its name is nobody's yet. *)
+let give_held (c : core) (k : code) (l : logic) (b : base) (s : place) (own : inout mutable [u32]) (held : inout mutable [u32]) (v : u32) (w : u32) (least : u64) : unit
+  ensures len own = old (len own) && len held = old (len held)
+= if v >= s.past || does_come s v = false then ()
+  else (
+    let at : usize = b.term + w in
+    let name : usize = row l.top at in
+    let x = the_source k s v in
+    if row own name >= least || x = 0xffff_ffff then ()
+    else if take_name c l own at s.state least then put held name (x + 1)
+    else ())
+
+(* The same walk as `find_image`. *)
+let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) (least : u64) : unit
+  ensures len own = old (len own) && len held = old (len held)
+  decreases d
+= let vb : usize = from_row k.vend g in
+  let i = row by (vb + v) in
+  if v < s.past || d = 0 || i = 0 then ()
+  else if does_give c k l g (i - 1) v = false then ()
+  else (
+    let ob : usize = from_row c.fend g in
+    let tb : usize = b.term in
+    let p = ob + (i - 1) in
+    let q = meaning c.class c.oname p in
+    let x = the_operand k p 0 in
+    if q = 8 then (
+      if a >= the_operands k p || does_apply c k l b p w = false then ()
+      else (
+        let y = the_operand k p a in
+        let z = nth_arg l (tb + w) (e +| 1) in
+        if is_buffer c k (vb + y) then (
+          give_held c k l b s own held y z least;
+          note_image c k l by own held g b s v w (a + 1) (e +| 2) (d - 1) least)
+        else (
+          note_image c k l by own held g b s y z 0 0 (d - 1) least;
+          note_image c k l by own held g b s v w (a + 1) (e +| 1) (d - 1) least)))
+    else if q = 104 then (
+      give_held c k l b s own held x (nth_arg l (tb + w) 0) least;
+      note_image c k l by own held g b s (the_operand k p 1) (nth_arg l (tb + w) 1) 0 0 (d - 1) least)
+    else if does_have k p 1 then (if is_same_value c k l p then note_image c k l by own held g b s x w 0 0 (d - 1) least else ())
+    else if does_have k p 2 then (
+      let t = meaning c.class k.detail p in
+      note_image c k l by own held g b s x (the_left l b q t w) 0 0 (d - 1) least;
+      note_image c k l by own held g b s (the_operand k p 1) (the_right l b q t w) 0 0 (d - 1) least)
+    else ())
+
+(* The same for z, what goal g of operation i claims. *)
+let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (calls : [u32]) (pure : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+  ensures len own = old (len own) && len held = old (len held)
+= let ob : usize = b.op in
+  let tb : usize = b.term in
+  let o = ob + i in
+  let kind = row c.kind g in
+  let from : usize = from_row c.oend o in
+  let least = the_value b 0 in
+  let g' = row one o in
+  let u = row c.parent o in
+  if kind = 0 then (
+    if g' = 0 || g < from then ()
+    else (
+      let h : usize = g' - 1 in
+      let p = find_nth c k l h (g - from) in
+      let to = row k.takes h in
+      let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; state = the_state k since f b o } in
+      if p >= len c.oname then () else note_image c k l by own held h b s (the_operand k p 0) z 0 0 40 least))
+  else if u = 0 || kind <> 2 && kind <> 3 then ()
+  else (
+    let s = the_place c k { size = size; long = long; by = by; own = own; one = one; two = two } { since = since; calls = calls; pure = pure; held = held } f b (u - 1) (kind = 3 || g > from) in
+    let w = if kind = 3 then nth_arg l (tb + nth_arg l (tb + z) 1) 0 else z in
+    note_image c k l by own held f b s (the_operand k o 0) w 0 0 40 least)
+
+let rec note_parts (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (t : u32) (d : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (calls : [u32]) (pure : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+  ensures len own = old (len own) && len held = old (len held)
+  decreases d
+= let at : usize = b.term + t in
+  let q = meaning c.class l.top at in
+  let x = nth_arg l at 0 in
+  let y = nth_arg l at 1 in
+  if q = 19 then note_claim c k l f b i g x size long by one two since calls pure own held
+  else if q <> 18 || d = 0 then ()
+  else (
+    note_parts c k l f b i g x (d - 1) size long by one two since calls pure own held;
+    note_parts c k l f b i g y (d - 1) size long by one two since calls pure own held)
+
+let note_held (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (calls : [u32]) (pure : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+= let t = row l.asks g in
+  if t = 0 || row c.status g <> 0 then ()
+  else note_parts c k l f b i g (t - 1) 64 size long by one two since calls pure own held

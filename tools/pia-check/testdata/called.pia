@@ -1,7 +1,7 @@
 (* Goals of calls that ask what the function called requires of the arguments,
-   for the rule of Pia.Check.Asked, also where a `requires` calls a specification
-   function, and one of such a function that takes a buffer, which no rule reads
-   yet. *)
+   for the rule of Pia.Check.Asked, also where a `requires` reads a buffer or
+   calls a specification function, before and after a write. One has a
+   quantifier, which no rule reads yet. *)
 let part (xs : [u8]) (lo : usize) (n : usize) : u8
   requires n >= 1 && lo + n <= len xs
   requires lo < 100 || n * 2 - 1 < 9 || n / 3 <> 0
@@ -38,3 +38,35 @@ let count (xs : [u8]) : usize
 let counted (xs : [u8]) : usize
   requires len xs < 7
 = count xs
+
+let low (xs : [u8]) : u8
+  requires len xs > 0
+  requires xs.[0] < 9 || short xs
+= xs.[0]
+
+let twice (xs : inout mutable [u8]) : u8
+  requires len xs > 1 && xs.[0] < 5
+= let x = low xs in
+  xs.[0] <- 3;
+  let y = low xs in
+  if x < y then x else y
+
+let calm (xs : [u8]) : usize
+  requires forall (i in 0 .. len xs). xs.[i] < 9
+= len xs
+
+let still (xs : [u8]) : usize
+  requires forall (i in 0 .. len xs). xs.[i] < 9
+= calm xs
+
+let fill (xs : inout mutable [u8]) : unit
+  requires len xs > 0
+  ensures len xs = old (len xs) && xs.[0] = 3
+= xs.[0] <- 3
+
+let again (xs : inout mutable [u8]) : u8
+  requires len xs > 1 && xs.[0] < 5
+= let x = low xs in
+  fill xs;
+  let y = low xs in
+  if x < y then x else y

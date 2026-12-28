@@ -240,11 +240,23 @@ pia_library(
 )
 
 pia_library(
+    name = "states",
+    src = "States.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "asked",
     src = "Asked.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":states",
         ":terms",
         ":values",
     ],
@@ -257,6 +269,7 @@ pia_library(
     deps = [
         ":asked",
         ":core_file",
+        ":states",
         ":terms",
         ":values",
     ],
@@ -439,6 +452,7 @@ pia_binary(
         ":sayings",
         ":sizes",
         ":solver",
+        ":states",
         ":steps",
         ":sums",
         ":terms",

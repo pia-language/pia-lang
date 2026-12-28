@@ -232,7 +232,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
   let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 `( 0 )))))))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<" 109 `( 0 ))))))))))) in
   let chain = let (test) (begins) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -319,7 +319,17 @@ classes [
   [ 99; "!pia.int<-9223372036854775808, 9223372036854775807>" ];
   [ 94; "index" ];
   [ 101; "scf.for" ]; [ 102; "scf.while" ]; [ 103; "scf.condition" ];
-  [ 104; "pia.load" ]; [ 105; "pia.store" ]; [ 106; "pia.slice" ] ]
+  [ 104; "pia.load" ]; [ 105; "pia.store" ]; [ 106; "pia.slice" ];
+  [ 108; "func.return" ]; [ 108; "pia_contract.old" ];
+  [ 108; "pia_contract.reveal" ]; [ 108; "pia_contract.yield" ];
+  [ 108; "pia_contract.reads" ];
+  [ 108; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 108; "pia.empty" ];
+  [ 108; "pia.shr" ]; [ 108; "pia.shl" ]; [ 108; "pia.band" ];
+  [ 108; "pia.bor" ]; [ 108; "pia.bxor" ]; [ 108; "pia.clz" ];
+  [ 108; "pia.ctz" ]; [ 108; "pia.popcount" ];
+  [ 108; "pia.exact.constant" ]; [ 108; "pia.exact.convert" ];
+  [ 108; "pia.exact.cmp" ]; [ 108; "pia.exact.add" ];
+  [ 108; "pia.exact.sub" ]; [ 108; "pia.exact.mul" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
