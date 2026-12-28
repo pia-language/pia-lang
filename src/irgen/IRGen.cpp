@@ -449,7 +449,7 @@ generateGenerators(const syntax::Node &programIn, std::string_view filename,
         if ((isGenerator(*item) || isTask(*item)) &&
             (*now)[item->text] != frames[item->text]) {
           diags.error(item->loc,
-                      cat("the frame of '", item->text,
+                      cat("the frame of '", taskName(item->text),
                           "' would hold a frame of its own, so it has no size; "
                           "let that one go before the next stop"));
           break;

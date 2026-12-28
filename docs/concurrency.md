@@ -369,7 +369,7 @@ Error propagation and scope cleanup are designed separately (ADR 0028, in review
 
 `Pia.Task.run (f : () -> T @suspends) : T` starts a scheduler, runs `f` to completion, and returns. `main` may itself be `@suspends`, in which case piac calls `run` for it, where the program imports `Pia.Task`. A non-suspending function cannot `wait`.
 
-Overloads of one name may differ in it: `step (n : u32)` may be an ordinary function and `step (b : bool)` one that waits, and an interface says `@suspends` on the second entry alone. The arguments' types choose one, and piac then holds the call to it: `wait` on one that waits, and none on one that never does. A function to run as a task has no overloads yet ([#2215](https://github.com/pia-language/pia-lang/issues/2215)).
+Overloads of one name may differ in it: `step (n : u32)` may be an ordinary function and `step (b : bool)` one that waits, and an interface says `@suspends` on the second entry alone. The arguments' types choose one, and piac then holds the call to it: `wait` on one that waits, and none on one that never does. `run (step true)` runs the one its arguments choose as a task, if every overload waits. One that has an overload that never waits needs a name of its own to be run as a task.
 
 Generic code that takes a function, such as `map`, should work for both colours. That needs effect polymorphism over `@suspends` in generics ([ADR 0009](adr/0009-generics-concepts-adapters.md)), which is designed with M9. Until then, the library has `map` and `map_wait`.
 

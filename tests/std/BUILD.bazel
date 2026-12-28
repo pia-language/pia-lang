@@ -955,6 +955,34 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/wait_overloads_task_run.pia: functions of one name that wait, each run
+# as a task (#2215).
+pia_library(
+    name = "two_overloads",
+    src = "Inputs/two_overloads.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+pia_binary(
+    name = "wait_overloads_task_run",
+    src = "Inputs/wait_overloads_task_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":two_overloads",
+        "//lib/Pia:task",
+        "//lib/Pia/Task:scope",
+    ],
+)
+
+sh_test(
+    name = "wait_overloads_task_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :wait_overloads_task_run)"],
+    data = [":wait_overloads_task_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_slices_run.pia: tasks that each write a slice of one buffer
 # (#76).
 pia_binary(
