@@ -80,11 +80,14 @@ let spec win (s : [u8]) (q : usize) : u32
 let spec field (n : int{0..16}) (r : int{0..7}) : u32 =
   (let one : u32 = 1 in ((one << n) - 1) << r)
 
-(** A bit of s is the matching bit of the window that holds it. *)
+(** A bit of s is the matching bit of the window that holds it. The shift
+    is by `(k - 8 * q) & 31`, which the requires keep equal to `k - 8 * q`:
+    the mask tells the verifier that the amount is not negative, so it
+    needs no case for a shift past the window (#2201). *)
 let lemma window_bit (s : [u8]) (k : usize) (q : usize) : unit
   requires q <= 2305843009213693951 && 8 * q <= k && k - 8 * q < 24
   requires k < nbits s
-  ensures bit s k = ((win s q >> (k - 8 * q)) & 1)
+  ensures bit s k = ((win s q >> ((k - 8 * q) & 31)) & 1)
 = let j : usize = k - 8 * q in
   if j < 8 then assert k / 8 = q && k % 8 = j
   else if j < 16 then assert k / 8 = q + 1 && k % 8 = j - 8
@@ -115,7 +118,7 @@ let lemma mask_step (w : u32) (r : usize) (n : int{1..16}) : unit
 let lemma window_bits (s : [u8]) (pos : usize) (n : int{0..16}) (q : usize) : unit
   requires q <= 2305843009213693951 && 8 * q <= pos && pos - 8 * q + n <= 24
   requires pos + n <= nbits s
-  ensures bits_at s pos n = ((win s q >> (pos - 8 * q)) & (pow2 n - 1))
+  ensures bits_at s pos n = ((win s q >> ((pos - 8 * q) & 31)) & (pow2 n - 1))
   decreases n
 = if n > 0 then (
     let m : int{0..15} = n - 1 in
