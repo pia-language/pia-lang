@@ -25,6 +25,7 @@ kinds=${19}
 ranged=${20}
 promised=${21}
 given=${22}
+passed=${23}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -309,7 +310,7 @@ line=" promises that calls rely on are what a goal of the function called claims
 expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
 expect 0 "$core" "0 more are of one that is proved another way"
 [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
-code 9 50 29 54
+code 9 33 29 54
 facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
 wanted 9 $((facts + $(word 6))) "$(word 6)" 15
 wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
@@ -323,5 +324,20 @@ core=$tmp/given.core
 line=" calls assume a contract of what they pass and what they get back"
 expect 0 "$core" "0 more are not known to"
 [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls assume a contract of what they have, not 3"
-code 3 13 4 11
+code 3 12 4 11
+
+# The same of what a call passes that is no parameter: constant data, which is
+# read from the attribute that lists it, a buffer that an `if` chose, what a
+# buffer had on entry, numbers that a specification works out, and buffers of a
+# fixed length.
+core=$tmp/passed.core
+"$piac" --verify --no-lint --core-file="$core" "$passed" >/dev/null ||
+  fail "piac, on passed"
+line=" calls assume a contract of what they pass and what they get back"
+expect 0 "$core" "0 more are not known to"
+[ "$(asks "$core")" = 6 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 6"
+renamed "values=.109 5" "i128,.97 5" "pia.const_array 5" "pia.slice 5" "scf.if 5" \
+  "pia_contract.old 5" "smt.array.store 5" "smt.ite 5" "pia.exact.sub 5" \
+  "smt.int.sub 5"
+code 6 14 9 28
 echo PASS

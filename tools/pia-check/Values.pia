@@ -342,6 +342,10 @@ interface Values = sig
     ensures result = of_one c l b w q x
   let the_width : (t : [u8]) -> (p : near) -> int{0..65}
     ensures result = wide_as t p
+  let the_down : (l : logic) -> (b : base) -> (w : u32) -> (d : u8) -> u32
+    ensures result = down l b w d
+  let is_exactly : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (v : u64) -> bool
+    ensures result = exactly c l b t v
   let is_same_number : (t : [u8]) -> (p : near) -> (e : u8) -> (q : near) -> (e' : u8) -> bool
     ensures result = same_number t p e q e'
   (** Works out the notes of function f. What it finds is for `check` to

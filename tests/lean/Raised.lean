@@ -579,10 +579,34 @@ theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (w
   intro h
   exact apart v (writes v h) rfl
 
-/-- `meets`: after an `if`, a buffer has what the branch taken left there. -/
+/-- `meets`, and `branched` in Given.pia: after an `if`, a buffer has what the branch taken left there. -/
 theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat → V} (one : s v = x) (two : t v = y)
     (after : u = if c then s else t) : u v = if c then x else y := by
   cases c <;> simp_all
+
+/-- The array that constant data's term is: the numbers listed, each put at its
+place in turn, over zeros. -/
+def listed (xs : List Int) : Nat → Nat → Int
+  | 0 => fun _ => 0
+  | k + 1 => fun j => if j = k then xs.getD k 0 else listed xs k j
+
+/-- `lists` and `cleared` in Listed.pia: after as many as there are, each place
+has the number that the list has there. -/
+theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs xs.length j = xs.getD j 0 := by
+  have : ∀ k, j < k → listed xs k j = xs.getD j 0 := by
+    intro k
+    induction k with
+    | zero => intro h; omega
+    | succ k ih =>
+      intro h
+      by_cases e : j = k
+      · simp [listed, e]
+      · simp only [listed, ite_eq_right e]; exact ih (by omega)
+  exact this _ h
+
+/-- A slice that starts further on has other numbers at the same places. -/
+theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed xs xs.length j :=
+  ⟨[1, 2], 1, 0, by decide, by decide⟩
 
 /-- An operation that has the buffer may change it. -/
 theorem apart_needed : ∃ (s t : Bufs Nat) (v : Nat), (∀ u, t u ≠ s u → u ∈ [v]) ∧ t v ≠ s v :=
