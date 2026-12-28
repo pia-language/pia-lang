@@ -31,7 +31,7 @@ let main () = print "Hello, world!\n"
 
 `Pia.Io.Console` exports `print`, to standard output, and `print_error`, to standard error. Each takes a `[u8]`, writes exactly those bytes, and returns `result unit Pia.Sys.Fs.errno`. They are ordinary Pia over `Pia.Sys.Fs.write_all`, and the compiler knows nothing of how they work.
 
-A `print` can fail: the disk is full, or the reader of a pipe has gone. What each language does with a hello world whose output is `/dev/full`:
+A `print` can fail: the disk is full, or the program was started with standard output closed. What each language does with a hello world whose output is `/dev/full`:
 
 | Language | What it says | Exit status |
 | --- | --- | --- |
