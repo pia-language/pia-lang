@@ -729,7 +729,9 @@ theorem between_right {w b : Nat} {lo hi n : Int} {x y z : BitVec w} (hx : x.toI
     (hz : Right z n b) : (x.sle z = true ∧ z.sle y = true) ↔ (lo ≤ n ∧ n ≤ hi) := by
   rw [BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le, hx, hy, hz.1]
 
-/-- The same of each element of a buffer, whose array has its term at each place. -/
+/-- The same of each element of a buffer, whose array has its term at each place.
+For `held_row` in Contents.pia the array is one that the goals name, read as what
+the buffer has in the state that the name is for. -/
 theorem elements_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
     {a : Int → BitVec w} {xs : Int → Int} (ha : ∀ j, Right (a j) (xs j) b) (typed : ∀ j, lo ≤ xs j ∧ xs j ≤ hi) :
     ∀ j, x.sle (a j) = true ∧ (a j).sle y = true :=

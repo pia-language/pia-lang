@@ -325,6 +325,18 @@ pia_library(
 )
 
 pia_library(
+    name = "contents",
+    src = "Contents.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":typed",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "returns",
     src = "Returns.pia",
     target_compatible_with = PIA_TARGETS,
@@ -396,6 +408,7 @@ pia_library(
         ":always",
         ":asked",
         ":calls",
+        ":contents",
         ":core_file",
         ":given",
         ":needed",

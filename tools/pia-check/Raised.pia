@@ -47,6 +47,7 @@ import Pia.Check.Always.Always { terms, always, check_always, after, is_after }
 import Pia.Check.Promises.Promises as P
 import Pia.Check.Calls.Calls { work }
 import Pia.Check.Given.Given { give_arrays, tally_calls }
+import Pia.Check.Contents.Contents as Seen
 import Pia.Check.States.States { calm, timed, hushed, note_states, note_still, check_calm, check_timed, check_hushed }
 
 interface Raised = sig
@@ -106,7 +107,7 @@ interface Raised = sig
       for each term to work in. The last two are how many calls assume a
       contract, by `w`, of what they pass and get back (Pia.Check.Given), and
       how many are not known to. *)
-  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (z : terms) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (z : terms) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize)
 end
 
 let rec spec around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool @opaque
@@ -398,7 +399,7 @@ with met
   if t = 0 || row c.status g <> 0 || g < from_row c.oend o || g >= row c.oend o then false
   else is_after l (from_row l.xend f) (row m.said.last f) (row l.facts g) && is_only c k l n f b i (the_point c n b i g) g (t - 1) 64
 
-let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (z : terms) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize)
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (z : terms) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let borne : mutable usize = 0 in
@@ -406,6 +407,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
   let other : mutable usize = 0 in
   let told : mutable usize = 0 in
   let untold : mutable usize = 0 in
+  let seen : mutable usize = 0 in
   note_states c k since calls pure own;
   note_calls c k l by own one two;
   note_still c k calls pure still;
@@ -443,6 +445,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       done;
       let told', untold' = tally_calls c k l n w f b in
       (if good && right then (told <- told +| told'; untold <- untold +| untold') else untold <- untold +| told' +| untold');
+      (if first <> 0 && good && right then seen <- seen +| Seen.tally c k l n f b (first - 1) else ());
       if first = 0 then ()
       else if row c.how f <> 0 then other <- other +| P.promised c l f (first - 1)
       else if good && right then (
@@ -451,4 +454,4 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
         bare <- bare +| not')
       else bare <- bare +| P.promised c l f (first - 1))
   done;
-  (some, left, borne, bare, other, told, untold)
+  (some, left, borne, bare, other, told, untold, seen)
