@@ -1,0 +1,240 @@
+# 144. Functions share a named state: interfaces list it, `@changes` promises what a call moves, the theory guards each step, and sides say what other threads may do
+
+Date: 2026-12-28
+
+Status: Proposed. Dean asked for contracts that depend on each other through a shared state, such as a pop that is valid only when the container is not empty, from functions up to theories and models (2026-12-28). On the [design doc](https://claude.ai/artifact/F7WkEVB8seUJBRkjbRvdD7) Dean decided that a function says what it changes with a mark, `@changes(steps)`, that a step's guard is written once, on the theory's step, and that threads belong in this ADR, built last. Nothing is built, except that piac now refuses a guard it would not check ([#2205](https://github.com/pia-language/pia-lang/issues/2205)). Builds [ADR 0039](0039-module-and-interface-syntax.md) section 7 (module state in interfaces), and extends [ADR 0036](0036-library-theories.md) (theories) and [ADR 0141](0141-what-may-be-read-and-written.md) (the walk, derived marks).
+
+## Context
+
+A push and a pop belong together: each is valid only in some states of the container, and each leaves it in another. Pia can say this today with a theory whose sort is the container's history, as long as everything is in one module. These programs were run with piac `0.2.0+1608` (main at fe5767ad):
+
+| Program | What piac says |
+| --- | --- |
+| A stack value that carries its state, `items : Stack.items`, with `pop` requiring `count > 0` | proved, and a second pop after one push is refused |
+| The same over module state, with an unrelated call between push and pop | proved |
+| Generic code over a concept whose `pop` requires `count (items s) > 0` | proved, and code that pops without asking is refused |
+| Those contracts in the module's interface | error: exporting state is not built yet |
+| Module state whose type is only a theory's sort | error: spec-only state cannot be a whole module state |
+| An invariant that ties one state to another | error: an invariant can name only its own state |
+| A sender and a receiver that each carry the queue's depth | fails: after a send, the receiver's copy still says 0 |
+| A contract that names `@locked` state | error: another thread may change it as soon as the function returns |
+
+So it stops at the interface, at the second handle, and at the second thread. The library pays for that: `Pia.Task.Crew.Chan` cannot say that a receive takes what a send put there, and its `pull` has to `assume` that the slot it reads is full.
+
+## Decision
+
+A **state** is a value of a theory's sort that has a name and no bytes at run time. A **step** is a function of the theory from one state to the next, such as `push` or `pop`. Contracts say which step a function takes.
+
+### 1. A step's guard is written once, on the step
+
+```text
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0                 \ when this step is allowed
+
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+```
+
+- **Where it is a goal.** Code that applies a guarded step, to assign a state or in an `assert`, proves the guard there. So every function that pops, in every module, gets the same goal, and none can forget it.
+- **In a contract**, `ensures steps = Stack.pop (old steps)` is well formed only where the guard follows from what stands before it: the function's `requires`, and the clauses to its left. Otherwise it is an error that names the guard. An importer reads the need for a value to pop in `requires`, and never has to look into the theory for it.
+- **In an axiom**, a guarded step is applied only under its guard, as `pop_count` does. The model gives the step a definition for every state, and what it says where the guard fails is never used.
+- **A total step has no guard.** A drain promises an empty stack and can do that from any stack, so its function has no `requires` (Dean, 2026-12-28).
+
+### 2. An interface lists a state, and `@changes` says what a call moves
+
+```text
+module Undo : History
+
+interface History = sig
+  let steps : fixed Stack.items          \ others name it in contracts, never write it
+
+  let push : (e : edit) -> unit @changes(steps)
+    requires Stack.count steps < 64
+    ensures steps = Stack.push (old steps)
+
+  let pop : () -> edit @changes(steps)
+    requires Stack.count steps > 0
+    ensures steps = Stack.pop (old steps)
+
+  let last : () -> edit                  \ no mark: steps is unchanged
+    requires Stack.count steps > 0
+end
+
+let data : mutable [edit; 64] = zeros
+let used : mutable u32 = 0
+let steps : mutable Stack.items
+  invariant used <= 64 && Stack.count steps = used
+  = Stack.none
+```
+
+- **A state with no bytes.** Module state may have a theory's sort, or another spec-only type. Only spec code reads it, the assignment `steps <- Stack.pop steps` is erased, and it needs no storage, lock or `@init`.
+- **An invariant may name other states of its module.** It is a goal wherever one of them has changed and a call or a return could let others see it. That is what ties the bytes to the state: a `pop` that changes `used` and forgets `steps` fails.
+- **`fixed`, as ADR 0039 has it.** An importer names the state in contracts, assertions and invariants, and only the owning module assigns it.
+- **`@changes(s)` is a promise.** For a state that an interface lists, the mark is written by hand and is in the interface hash. A listed state that a function may change and does not name is an error at the function, with the call or the assignment that changes it. A listed state that is not named is proved to be as it was, and callers may use that.
+- **Other states** keep the derived mark of ADR 0141: piac works `@changes` out from the body.
+- **Part of a parameter.** `@changes(d.depth)` on an `inout d` says that every other field is as it was, which authors write out by hand today.
+- **In a concept**, a requirement may carry `@changes`, and each instance is proved to change nothing else.
+- **Calls back.** Before code that may come back, through a function reference or a box, the invariant must hold, and after it only the invariant is known. That is today's rule, with `@reenters`.
+
+Because a state says what a call does, it also shows when a call does nothing. A lint, `redundant_call`, warns about a call that is proved to leave each state it may change as it was, when nothing uses its result: the second of two drains. To keep proofs cheap, it asks only where a postcondition fixes the new state without `old`, as those of `drain`, `clear` and `close` do.
+
+### 3. A state may have a name of its own
+
+A queue has a sender and a receiver. Neither value can hold the queue's state, because the other would not see it change. So the owning module declares one state for each name, in the way that a generic type has one static for each type:
+
+```text
+let line (id : int) : mutable Chan.chan = Chan.empty
+
+let sender = type { at : u64; spec id : int } @linear @sealed
+let receiver = type { at : u64; spec id : int } @linear @sealed
+
+interface Queue = sig
+  let line (id : int) : fixed Chan.chan
+
+  let make : () -> ends
+    ensures result.tx.id = result.rx.id && old (unused result.tx.id)
+    ensures Chan.waiting (line result.rx.id) = 0
+
+  let send : (t : borrowed sender) -> (x : u32) -> unit @changes(line t.id)
+    ensures line t.id = Chan.send (old (line t.id))
+
+  let recv : (r : borrowed receiver) -> u32 @changes(line r.id)
+    requires Chan.waiting (line r.id) > 0
+    ensures line r.id = Chan.recv (old (line r.id))
+end
+```
+
+- **Every other name is unchanged.** `@changes(line t.id)` says that `line k` is as it was for each `k` other than `t.id`.
+- **Only the owner makes names.** `unused k` holds of a name that nothing has been given, and `make` proves it of the one it hands out. Names are spec-only integers that are never used again, so two queues cannot share one.
+- **Only states with no bytes** may have a name. One with bytes would be a container.
+
+Passing the states of all queues by hand, as one extra parameter, already proves what matters: a send then a receive is allowed when the ids are equal and refused when they differ, and a send to one queue leaves another's count as it was.
+
+### 4. Sides: what other threads may do
+
+Where another thread can move a state, a fact is of use only if that thread cannot break it. The theory says which **side** may take each step, and how many may hold it:
+
+```text
+let theory Chan = sig
+  let sort chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+
+  let side sender @many = send           \ any number of holders
+  let side receiver = recv               \ one holder
+  ...
+end
+
+let receiver = type { at : u64; spec id : int } @linear @sealed @side(Chan.receiver id)
+```
+
+- **A clause must stand.** A clause about a state that threads share gets one more goal: it still holds after any step that somebody else may take, with that step's guard assumed. Somebody else is every other side, and the function's own side too when it is `@many`. A clause that does not stand is an error that names the step.
+- **What follows.** `waiting c > 0` stands for the only receiver, since a send never lowers it. "There is room" does not stand for one of many senders. A sender that needs it takes a step of its own, `reserve`, and holds what it reserved.
+- **Who holds a side.** A value of a type marked `@side`. The type must be `@linear` and `@sealed`, so the value cannot be copied and only the owner makes it. For a side that is not `@many`, the owner proves that it makes one for each name.
+- **`old` in a shared state** means the state just before the function's own step, not at the call. A postcondition such as `line r.id = Chan.recv (old (line r.id))` does not stand, as senders go on sending. The function promises what does, for example of the values this receiver has taken.
+- **Where the bytes are shared as well**, the link between them and the state still rests on a trusted `assume` with a Lean model behind it, as in `Pia.Sync` today. This ADR gives those assumes one place and a state to speak of. It does not remove them.
+
+Until this step is built, a contract cannot name a state that threads share, which is today's rule.
+
+`side` is special only after `let` in a theory, so it does not become a reserved word. `@many`, `@side` and `@owns` are attributes.
+
+### 5. A state may own memory
+
+A freed block goes on its heap's list, and its first word becomes a link. From then on only that heap's push and pop may touch it:
+
+```text
+let listed (h : int) : mutable List.blocks @owns(List.on) = List.none
+
+let pop : (h : borrowed heap) -> lease @changes(listed h.id)
+  requires List.count (listed h.id) > 0
+  ensures listed h.id = List.pop (old (listed h.id))
+  ensures result.i = List.head (old (listed h.id))
+```
+
+`List.on s b` says that block `b` is on the list `s`. While it is true, the state holds the block's memory: ADR 0141's walk counts it as one more holder, so `writable x` is false of a listed block, and a write to one is allowed only in a function marked with `@changes` of its state. Any other write is an error that names the list. When `pop` takes the block off, its memory belongs to the lease that `pop` returns.
+
+### 6. One name from the theory to the bytes
+
+| Level | What it says of the state | What piac proves |
+| --- | --- | --- |
+| Theory | its sort, its steps, their guards and sides | the axioms are consistent, by the model |
+| Model | what a state is, such as a count or a Lean `List` | every axiom, and that a state exists |
+| Concept | that any stack has an `items` view, and which step each function takes | each instance takes that step and no other |
+| Interface | the states a module lets others name, and what each function changes | nothing else that is listed changes |
+| Function | which step it takes, and what it needs first | the guard, and that the bytes still match |
+| Module state | the invariant that ties bytes to the state | it holds between calls |
+| Box over a concept | the same contract, through a call nobody can name | only the invariant is known after code that may come back |
+
+### 7. How it is checked
+
+`@changes` is a second analysis on ADR 0141's walk. Its states are "as it was" and "may have changed", they join to the second, and a call's summary is its mark.
+
+Pia's own checker ([#1632](https://github.com/pia-language/pia-lang/issues/1632)) needs three rules that raise goals, and no new kernel:
+
+| Where | The goal |
+| --- | --- |
+| A step is taken | its guard holds at that point |
+| A function returns | each listed state outside its `@changes` is as it was |
+| A clause names a state that threads share | it stands after every step of the others |
+
+Two theorems join `tests/lean`. `state_sound` in `Contract.lean` covers interfaces that say nothing of a module's state, so it gets a version for listed states. And the rule for clauses that stand is proved over any order of the threads' steps.
+
+What could make it unsound, and the rule that stops it:
+
+| Risk | Rule |
+| --- | --- |
+| A function changes a listed state and does not say so | no mark is a promise that is proved, and the error names the change |
+| Two queues get the same name | only the owner makes names, and proves each one unused |
+| Code called through a reference or a box changes the state | the invariant holds before the call, and only it is known after |
+| Another thread changes the state between two lines | a clause may say only what stands |
+| Two values claim one receiver's side | the holder is `@linear` and `@sealed`, and the owner proves that it makes one |
+| A guard is assumed and never proved | a step with a guard is refused until step 1 checks it, as it is now |
+| The state says one thing and the bytes another | the invariant is a goal of the module that owns both |
+
+## Steps
+
+| Step | What | Waits for | Size |
+| --- | --- | --- | --- |
+| 1 | Guards: a `requires` on a theory's step is a goal wherever code takes it, and a condition on contracts and axioms that apply it. It replaces today's refusal | nothing | S |
+| 2 | Listed states: states with no bytes, invariants over several states, states in interfaces, `@changes` as a promise, also for a part of a parameter and in a concept, and the `redundant_call` lint | nothing | L |
+| 3 | States with a name, and `unused` | 2 | M |
+| 4 | Sides, `@side`, and the goal that a clause stands | 1, 3 | L |
+| 5 | States that own memory, `@owns` | 2, and steps 2 and 3 of ADR 0141 | M |
+| 6 | The library stated this way: the heap's free list, then `Crew.Chan` and `Handover` | 4, 5 | M |
+
+Sizes compare the steps with each other; they are not durations. Each step brings its rule in Pia's own checker, and that rule's proof in Lean, in the same pull request.
+
+## Alternatives
+
+- **A `writes steps` clause** instead of the mark. It reads like `requires`, but piac already writes `@changes` in interfaces, and ADR 0141 already makes a mark written by hand a promise (Dean, 2026-12-28).
+- **Each function's own `requires`** instead of a guard on the step. That is today's way, and nothing notices a function that forgets it (Dean, 2026-12-28).
+- **Ghost tokens for shares of a protocol's state**, as in Verus's [tokenized state machines](https://verus-lang.github.io/verus/state_machines/tokenized.html). The handles that a program already has play that part here, so there is nothing extra to pass around.
+- **Threads in an ADR of their own.** Listed states and sides use the same names and the same mark, and channels and the heap need both (Dean, 2026-12-28).
+
+## Before you propose an ADR
+
+- **Strongest guarantee by default.** With no mark, a function is proved to change no listed state. A clause about a shared state that does not stand is an error, not a warning.
+- **No version numbers.** Every step adds syntax or marks, so each goes to a minor release.
+- **Deferred steps.** What ships without the later steps is refused, not weaker. Without step 3, two handles on one state cannot be stated. Without step 4, no contract names a state that threads share. Without step 5, a listed block is guarded as it is today. Leaving a redundant call out of the program is not in these steps, only the warning: the owner would first have to prove that the call changes no private bytes either. Nothing claims it.
+- **No workarounds in public APIs.** No parameter exists to carry a state. A handle's `id` is spec-only and says which state the handle is about.
+- **Benchmarks.** None promised. States have no bytes and their assignments are erased, so step 6 must leave the instruction counts of the heap and channel benchmarks as they are.
+
+## Consequences
+
+- Push and pop depend on each other through the theory, and neither names the other. A new function on the same state joins by saying which step it takes.
+- A module can tell its importers what its functions do to a state without showing how it is stored.
+- Listing a state is a commitment: a function that starts to change it breaks the interface, and the hash says so.
+- **Proof cost is the main risk.** Each listed state could add a fact to each call. Sharing statics too widely has timed out goals before, so a call carries only the states that the goal reaches, and step 2 is measured on the library before it lands.
+- A clause that does not stand is a new kind of error. It often shows a race that was handled by hand, as `Crew.Chan`'s count of room set aside was.
+- Theories with a guard on an abstract step, which piac refuses since #2205, are accepted again from step 1. No program that is accepted today changes its meaning, so no migration rule is needed.

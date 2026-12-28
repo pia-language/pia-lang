@@ -285,3 +285,4 @@ nav:
       - adr/0139-embedded-repl-sessions.md
       - adr/0140-whose-keys-coal-trusts.md
       - adr/0141-what-may-be-read-and-written.md
+      - adr/0144-shared-state-contracts.md
