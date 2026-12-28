@@ -1,4 +1,4 @@
-# 145. The storage engine runs a query's proved code inside its block scan, starts run-time pipelines on proved block stages, and is one engine in memory and on disk
+# 146. The storage engine runs a query's proved code inside its block scan, starts run-time pipelines on proved block stages, and is one engine in memory and on disk
 
 Date: 2026-12-28
 
