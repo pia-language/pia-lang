@@ -62,11 +62,13 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Writing theories and proofs with code.** State machines from a table, and tactics.
 
-**A language for control rules.** A table of rules that compiles only if no rule can overflow the tank.
+**A language for control rules.** A table of rules that compiles only if no rule can overflow the tank. Then two larger languages to read: regular expressions, and the layers and tiles of a neural network.
 
 **How Pia compiles, and how to extend it.** MLIR, `@lower` and proved lowerings.
 
 **Project: the whole controller.** Everything so far, in one package.
+
+**Port and prove.** Take a short C function from one of the [case studies](../cases/index.md), port it, find the bug from its counterexample, and prove the fix.
 
 ## Appendices
 
