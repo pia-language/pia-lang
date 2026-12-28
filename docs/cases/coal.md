@@ -118,6 +118,6 @@ coal's own source has no `extern`, no `unsafe` and no `assume`. It still trusts 
 - **The programs it runs**: `piac` and the solver, which decide whether a goal holds, and `pia-cert`, `git` and the C compiler.
 - **The operating system**, through the contracts that `Pia.Sys` states for its calls.
 - **Whoever can read the signing key.** The key coal makes for your machine catches a proof that was damaged, or copied from somewhere else. It does not stop someone who can already read your files.
-- **The code around the gate.** The contract speaks about the bytes the gate was handed. That those bytes belong to the object being linked is ordinary code in coal, covered by tests and not by the gate's contract.
+- **The code around the gate.** The contract speaks about the bytes the gate was handed. That those bytes belong to the object being linked is ordinary code in coal, which the gate's contract does not cover.
 
 [What a proved build guarantees](../threat-model.md) has the full list for any Pia program.
