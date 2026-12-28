@@ -10,6 +10,9 @@ raised=$4
 reached=$5
 called=$6
 kept=$7
+shifted=$8
+quiet=$9
+bound=${10}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -104,7 +107,7 @@ renamed "func.call 13" "pia_contract.requires 13" "pia.len 21" "pia.constant 2" 
   "predicate=1 28" "arith.andi 26" "arith.ori 24" "arith.cmpi 29" \
   "arith.constant 29" "pia.slice 24" "smt.apply_func 24" \
   "pia.load 22" "pia.store 28" "smt.array.select 25"
-code 30 45 9 147
+code 30 44 9 147
 # In `again`, two calls ask the same of one buffer, which a call writes in
 # between, so each reads an array of its own: the goal of the second does not
 # count when it passes the first one's array.
@@ -118,14 +121,50 @@ put "$tmp/bad.core" $((args + ${swap% *})) "${swap#* }"
 [ "$(asks "$tmp/bad.core")" = 29 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 29"
 
 # The same of what a loop keeps, on entry and after an iteration, and of its
-# measure. A sum that is only returned has no term.
+# measure. A sum that is only returned has no term, so its goal has the only one.
 core=$tmp/kept.core
 "$piac" --verify --no-lint --core-file="$core" "$kept" >/dev/null ||
   fail "piac, on kept"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of what loops keep ask what the code says, not 18"
-renamed "scf.for 9" "scf.while 9" "scf.condition 11" "scf.yield 13" \
-  "pia.sub 10" "pia.add 13" "pia.cmp 6" "pia.mul 16" "arith.andi 16" \
-  "scf.if 16" "pia.to_index 11" "pia.from_index 15" "pia.convert 16"
-code 18 38 0 72
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 19 ] || fail "$(asks "$core") goals of what loops keep ask what the code says, not 19"
+renamed "scf.for 10" "scf.while 10" "scf.condition 12" "scf.yield 14" \
+  "pia.sub 11" "pia.add 13" "pia.cmp 7" "pia.mul 17" "arith.andi 17" \
+  "scf.if 17" "pia.to_index 12" "pia.from_index 16" "pia.convert 17"
+code 19 40 0 74
+
+# The same of operators on bits, of how far a shift is, of results that no other
+# goal reads and of a recursive call's measure. No rule says that a term has room
+# for a shift to the left by a number that is not known: that is two goals.
+core=$tmp/shifted.core
+"$piac" --verify --no-lint --core-file="$core" "$shifted" >/dev/null ||
+  fail "piac, on shifted"
+expect 0 "$core" "2 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of shifts ask what the code says, not 16"
+renamed "pia.band 13" "pia.bor 14" "pia.bxor 14" "pia.shl 11" "pia.shr 11" \
+  "pia.add 15" "pia_contract.decreases 15" "func.call 15" "smt.bv.and 13" \
+  "smt.bv.or 14" "smt.bv.xor 14" "smt.bv.shl 13" "smt.bv.ashr 12"
+code 16 48 0 51
+
+# The same of a buffer that a function never writes, whose array is one before a
+# write to another and after it. It is not when an operand of what writes, or of
+# what gives a buffer, is that one.
+core=$tmp/quiet.core
+"$piac" --verify --no-lint --core-file="$core" "$quiet" >/dev/null ||
+  fail "piac, on quiet"
+expect 0 "$core" "2 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 14"
+renamed "pia.store 11" "pia.load 7"
+code 14 34 4 56
+
+# The same of a quantifier over one variable, in what a call requires and in what
+# a loop keeps, whose body stands in another's and whose range is its type's. No
+# rule says what a variable of one around it is.
+core=$tmp/bound.core
+"$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
+  fail "piac, on bound"
+expect 0 "$core" "3 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 8 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 8"
+renamed "pia_contract.forall 4" "pia_contract.exists 7" "pia_contract.yield 3" \
+  "smt.forall 4" "smt.exists 7" "smt.implies 3" "bound 3" "near_u8.u8_ 7"
+code 8 13 4 92
 echo PASS
