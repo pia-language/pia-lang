@@ -8,6 +8,7 @@ cc_library(
     name = "migrate",
     srcs = [
         "Migrate.cpp",
+        "rules/AbstractTakesNoClause.cpp",
         "rules/AxiomNeverApplies.cpp",
         "rules/BoxStates.cpp",
         "rules/BoxTakesTypeHeap.cpp",

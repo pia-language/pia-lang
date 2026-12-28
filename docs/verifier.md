@@ -881,7 +881,7 @@ let lemma block_bound (a : Lip.layer) (b : Lip.layer) : unit
 **What a theory holds.**
 
 - `let sort s` declares a new uninterpreted sort, and `let sort s = t` is another name for the type `t`.
-- `let spec f : (a : t) -> r` is an abstract function, with no body. Its parameters are named.
+- `let spec f : (a : t) -> r` is an abstract function, with no body. Its parameters are named. It takes no `requires` or `ensures`, since nothing would check one: an axiom states the fact, and the model proves it ([theory_clauses](../tests/irgen/theory_clauses.pia)).
 - A `let spec` with a body defines a spec function as usual.
 - `let axiom name params requires ... ensures ...` states a fact for all values of its parameters. It has no body.
 - A `let lemma` is proved from the axioms, as any lemma is.

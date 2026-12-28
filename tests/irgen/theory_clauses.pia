@@ -1,0 +1,36 @@
+(* An abstract spec function has no body, and no goal is raised where it is
+   used, so a contract clause on one would never be checked: it is an error,
+   and an axiom says the same and is proved by the model (#2205).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let theory T = sig
+  let sort s
+  let spec size : (x : s) -> int
+  let spec pop : (x : s) -> s
+    requires size x > 0
+    ensures size result = size x - 1
+  let spec twice : (x : s) -> s
+    decreases size x
+  let spec one : s
+    ensures size result = 1
+
+  (* Clauses on an axiom, and on a function with a body, are checked.
+  *)
+  let axiom size_low (x : s) ensures size x >= 0
+  let spec half (n : int) : int requires n >= 0 = n / 2
+end
+
+let model m : T = struct
+  let sort s = u8
+  let spec size (x : u8) : int = x
+  let spec pop (x : u8) : u8 = 0
+  let spec twice (x : u8) : u8 = x
+  let spec one : u8 = 1
+end
+
+(* CHECK: theory_clauses.pia:10:5: error: the abstract spec function 'pop' cannot take 'requires', which nothing would check: put it on the axioms it is for, and on the functions whose contracts use 'pop'
+   CHECK: theory_clauses.pia:11:5: error: the abstract spec function 'pop' cannot take 'ensures', which nothing would check: state it as an axiom, 'let axiom name params ensures ...', which the model proves
+   CHECK: theory_clauses.pia:13:5: error: the abstract spec function 'twice' cannot take a contract clause, since it has no body
+   CHECK: theory_clauses.pia:15:5: error: the abstract spec function 'one' cannot take 'ensures'
+   CHECK-NOT: error:
+*)
