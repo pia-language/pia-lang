@@ -41,9 +41,9 @@
 // SUMS-NOT: failed
 // SUMS: 591 proved, 0 failed, 0 skipped
 // COMBINE-NOT: failed
-// COMBINE: 626 proved, 0 failed, 0 skipped
+// COMBINE: 686 proved, 0 failed, 0 skipped
 // VERIFY-NOT: failed
-// VERIFY: 161 proved, 0 failed, 0 skipped
+// VERIFY: 173 proved, 0 failed, 0 skipped
 *)
 
 (*

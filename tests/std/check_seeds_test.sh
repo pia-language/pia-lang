@@ -17,7 +17,7 @@ chmod +x "$TEST_TMPDIR/cc"
 export CC="$TEST_TMPDIR/cc" HARNESS="$harness"
 report="$("$piac" --test --no-lint "${paths[@]}" "$src")" && exit 1
 diff - <(sed -n '/ proved, /,$p' <<<"$report" | sed "s|^$src:[0-9:]* ||") <<'EXPECTED'
-106 proved, 0 failed, 0 skipped
+108 proved, 0 failed, 0 skipped
 passed: the property 'place' held in 100 runs [316 rows discarded, seed 2070846067572402154, 100 rows made from the solver's; its proof rests on the contract of the extern 'place']
 failed: the property 'within' does not hold at xs = [0; 0; 7; 7], n = 4, x = 8, result = 4 [run 2; 0 rows discarded, seed 1346686901511160768, 2 rows made from the solver's; made smaller in 193 replays]
   call: within [0; 0; 7; 7] 4 8

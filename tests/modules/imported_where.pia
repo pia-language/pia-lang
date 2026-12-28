@@ -1,0 +1,46 @@
+(* What a call gives a function or a lemma of another module meets the
+   `where` of its type, since the module proved its contract with that
+   given (#2299).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/imported_where.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Where.Spans.Spans as S
+
+let false_by_function () : unit
+  ensures 1 = 2
+= let _ = S.width { lo = 7; hi = 3 } in ()
+
+let false_by_lemma (a : u8) (b : u8) : unit
+  ensures a <= b
+= S.ordered { lo = a; hi = b }
+
+let false_by_recursive (a : u8) (b : u8) : unit
+  ensures a <= b
+= S.ordered_line (S.Line { lo = a; hi = b })
+
+(* A value of the type needs nothing more, whoever made it. *)
+let of_parameter (s : S.span) : u8 = S.width s
+
+let of_parts (a : u8) (b : u8) : u8
+  requires a <= b
+= S.ordered { lo = a; hi = b };
+  S.width { lo = a; hi = b }
+
+let of_call (s : S.span) : u8
+= let t : mutable = s in
+  S.widen t; S.width t
+
+let of_element (xs : [S.span]) : u8
+  requires len xs > 0
+= S.width xs.[0]
+
+let of_shape (s : S.shape) : unit
+= S.ordered_line s
+
+(*
+// CHECK: imported_where.pia:12:11: failed: the precondition of 'Where.Spans.width' holds
+// CHECK: imported_where.pia:16:3: failed: the precondition of 'Where.Spans.ordered' holds
+// CHECK: imported_where.pia:20:3: failed: the precondition of 'Where.Spans.ordered_line' holds
+// CHECK: 11 proved, 3 failed, 0 skipped
+*)

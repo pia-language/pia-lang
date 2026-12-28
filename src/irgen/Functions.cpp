@@ -629,6 +629,16 @@ void Gen::genFunction(const std::string &name) {
                                    sig.name.substr(6)));
     return;
   }
+  // A parameter whose record type refines its fields holds them: the
+  // caller proves them, and the body assumes them (ADR 0036), also one in
+  // another module (#2299).
+  // So does one of a recursive type, which a contract may make of anything.
+  // What code made is of its type, so a call need not show it (#2221).
+  for (size_t i = 0; i < sig.params.size(); ++i) {
+    llvm::SaveAndRestore recs(recs_, isAxiom ? Recs::none : Recs::all);
+    if (!refine(entry->getArgument(i), sig.params[i].type, false))
+      return;
+  }
   // An imported function's body is in another module (ADR 0039).
   if (hasFlag(item, "import")) {
     // An imported spec function or lemma has no code in its module, so
@@ -695,16 +705,6 @@ void Gen::genFunction(const std::string &name) {
   if (!claim_.empty() && !isLemma) {
     fail(item, "@claim applies only to a lemma");
     return;
-  }
-
-  // A parameter whose record type refines its fields holds them: the
-  // caller proves them, and the body assumes them (ADR 0036).
-  // So does one of a recursive type, which a contract may make of anything.
-  // What code made is of its type, so a call need not show it (#2221).
-  for (size_t i = 0; i < sig.params.size(); ++i) {
-    llvm::SaveAndRestore recs(recs_, isAxiom ? Recs::none : Recs::all);
-    if (!refine(entry->getArgument(i), sig.params[i].type, false))
-      return;
   }
 
   if (isAxiom) {
