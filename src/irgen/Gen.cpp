@@ -311,6 +311,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
       checkMigrates(program, f);
   checkSecrets(program);
   checkGenerators(program);
+  checkPacked();
   resolveCosts();
   resolveStacks();
   if (diags_.hasErrors())

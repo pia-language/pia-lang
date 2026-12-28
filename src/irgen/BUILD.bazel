@@ -96,6 +96,7 @@ cc_library(
         "//src/transforms",
         "//src/verify:strategy",
         "//src/verify:triggers",
+        "//src/verify:varying",
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:ArithDialect",
         "@llvm-project//mlir:FuncDialect",

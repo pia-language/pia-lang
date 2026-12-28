@@ -163,8 +163,6 @@ std::string smtSymbol(llvm::StringRef name);
 
 bool closureParam(mlir::func::FuncOp f, Type t);
 
-bool isAtomicOp(Operation *op);
-
 bool contractOnly(mlir::func::FuncOp f);
 
 bool returnsScalars(mlir::func::FuncOp f);

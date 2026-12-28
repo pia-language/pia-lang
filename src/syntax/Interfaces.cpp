@@ -937,16 +937,8 @@ bool waits(const Node &n) {
 }
 
 // Module state (ADR 0120), `let s : mutable t = e`, or a static of a generic
-// type, `let box.cache (t : type) : mutable T = e`: every task shares it.
-bool sharedStateItem(const Node &item) {
-  // A state that each thread has its own of, or that one uses at a time, is no
-  // reason for a function to be one task's (ADR 0132, sections 7 and 9).
-  if (item.kids.size() > 1 && item.kids[1]->kind == N::RetAnnot &&
-      item.kids[1]->kids.size() > 1)
-    for (const NodePtr &a : item.kids[1]->kids[1]->kids)
-      if (a->kind == N::Attribute &&
-          (a->text == "per_thread" || a->text == "locked"))
-        return false;
+// type, `let box.cache (t : type) : mutable T = e`.
+bool stateItem(const Node &item) {
   if (metaprogramItem(item) || item.kids.size() < 4 ||
       item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty() ||
       item.kids[1]->kids[0]->kind != N::Annot ||
@@ -958,6 +950,40 @@ bool sharedStateItem(const Node &item) {
                               p->kids[0]->kids.size() > 1 &&
                               p->kids[0]->kids[1]->kind == N::TypeKind;
                      });
+}
+
+// The type that an alias's value applies, `cell` in `let ids = cell u64`.
+std::optional<std::string> appliedType(const Node &value) {
+  const Node *n = &value;
+  while ((n->kind == N::Apply || n->kind == N::TypeApp) && !n->kids.empty())
+    n = n->kids[0].get();
+  if (n->kind == N::TypeName)
+    return n->text;
+  return dotted(*n);
+}
+
+// Whether an item is a state that every task shares.
+bool sharedStateItem(const Node &item) {
+  // A state that each thread has its own of, or that one uses at a time, is no
+  // reason for a function to be one task's (ADR 0132, sections 7 and 9).
+  if (item.kids.size() > 1 && item.kids[1]->kind == N::RetAnnot &&
+      item.kids[1]->kids.size() > 1)
+    for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+      if (a->kind == N::Attribute &&
+          (a->text == "per_thread" || a->text == "locked"))
+        return false;
+  return stateItem(item);
+}
+
+// Whether `n` may give another value each time it runs with the same
+// operands, though it names no foreign function and no state: an atomic
+// operation, which another task may come before, memory at an address, `unsafe
+// view`, and what a GPU answers.
+bool variesHere(const Node &n) {
+  if (n.kind == N::Name)
+    return n.text == "fence" || n.text == "unsafe" ||
+           (n.text.starts_with("atomic_") && isCoreBuiltin(n.text));
+  return n.kind == N::Attribute && n.text == "place";
 }
 
 // The prefix of the function that an operator calls on a type which defines
@@ -1428,6 +1454,14 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     if (oneTask && seek != Seek::Blocking && w.empty() &&
         sharedStateItem(*item))
       w = cat("the module state '", item->text, "'");
+    // Other tasks, or an earlier call, may have changed what these hold
+    // (#2305, #2308).
+    if (seek == Seek::Impure && w.empty()) {
+      if (stateItem(*item) || cellsItem(*item))
+        w = cat("the module state '", item->text, "'");
+      else if (containsNode(*item, variesHere))
+        w = cat("an atomic, 'unsafe' or a GPU in '", item->text, "'");
+    }
     if (!oneTask && w.empty() && hasWord(item->flags, "trusted"))
       w = cat("the contract of '", item->text, "', which its module trusts");
     if (w.empty() && item->kids.size() > 3) {
@@ -1477,6 +1511,13 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
       continue;
     std::set<std::string> &used = uses[keyOf(*item)];
     namesIn(*item, used);
+    // A static, `node.count`, is a field of a name until it is resolved.
+    preorder(*item, [&](const Node &n) {
+      if (n.kind == N::Field)
+        if (auto name = dotted(n))
+          used.insert(std::move(*name));
+      return true;
+    });
     // An imported generic names its own module's items by their last names
     // (#2082).
     if (size_t at = item->flags.find("from:"); at != std::string::npos) {
@@ -1563,7 +1604,17 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
   // type or constructor that holds it, or a function that takes or gives
   // it, so it uses the drop of every type it reaches that way.
   std::map<std::string, std::set<std::string>> holds, dropsOf, signature;
+  // What `let ids = cell u64` names, so that its drop is `cell`'s too.
+  std::map<std::string, std::string> aliasOf;
   for (const Node *item : defs) {
+    if (item->kids.size() > 3 && item->kids[0]->kids.empty()) {
+      const Node *value = item->kids[3].get();
+      if (value->kind == N::TypeValue && value->flags == "alias")
+        value = value->kids[0].get();
+      if (value->kind != N::TypeValue)
+        if (auto name = appliedType(*value))
+          aliasOf[baseOf(item->text)] = baseOf(*name);
+    }
     if (item->kids.size() > 3) {
       const Node *value = item->kids[3].get();
       if (value->kind == N::Lambda && !value->kids.empty())
@@ -1591,6 +1642,13 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     if (!type)
       continue;
     dropsOf[baseOf(type->text)].insert(item->text);
+  }
+  for (const auto &[name, drops] : std::map(dropsOf)) {
+    std::set<std::string> seen{name};
+    for (auto a = aliasOf.find(name);
+         a != aliasOf.end() && seen.insert(a->second).second;
+         a = aliasOf.find(a->second))
+      dropsOf[a->second].insert(drops.begin(), drops.end());
   }
   if (!dropsOf.empty())
     for (auto &[key, used] : uses) {
@@ -1915,12 +1973,7 @@ EffectGraph effectGraph(const Node &resolved) {
         if (k->kind == N::Variants)
           for (const NodePtr &c : k->kids)
             constructors[item->text].push_back(c->text);
-    while ((value->kind == N::Apply || value->kind == N::TypeApp) &&
-           !value->kids.empty())
-      value = value->kids[0].get();
-    if (value->kind == N::TypeName)
-      aliasOf[item->text] = value->text;
-    else if (auto name = dotted(*value))
+    if (auto name = appliedType(*value))
       aliasOf[item->text] = *name;
   }
   bool derives = false;

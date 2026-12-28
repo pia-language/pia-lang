@@ -1,0 +1,33 @@
+(* A module whose functions may give different results for the same arguments:
+   varying_imports.pia says what an importer may take of them. *)
+module Varies : Calls
+interface Calls = sig
+  let node = type { v : u8 }
+  let state : (x : u8) -> u8
+  let set : (x : u8) -> unit
+  let static : (x : u8) -> u8
+  let own : (x : u8) -> u8
+  let cell : (x : u8) -> u8
+  let local : (x : u8) -> u8
+  let write : (x : inout mutable u8) -> unit
+  let foreign : (x : u8) -> u8
+  let through : (x : u8) -> u8
+  let plain : (x : u8) -> u8
+end
+let node = type { v : u8 }
+let n : mutable u8 = 0
+let node.count : mutable u8 = 0
+let mine : mutable u8 @per_thread = 0
+let ticks : atomic u8 = atomic_new 0
+let rand (x : u8) : u8 = extern "rand_u8"
+
+let state (x : u8) : u8 = n
+let set (x : u8) : unit = (n <- x; node.count <- x; mine <- x)
+let static (x : u8) : u8 = node.count
+let own (x : u8) : u8 = mine
+let cell (x : u8) : u8 = @wrap (atomic_add relaxed ticks 1)
+let local (x : u8) : u8 = let c = atomic_new x in atomic_load relaxed c
+let write (x : inout mutable u8) : unit = x <- @wrap (atomic_add relaxed ticks 1)
+let foreign (x : u8) : u8 = unsafe rand x
+let through (x : u8) : u8 = if x = 0 then 0 else cell x
+let plain (x : u8) : u8 = x / 2
