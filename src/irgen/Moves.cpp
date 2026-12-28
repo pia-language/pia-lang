@@ -544,7 +544,7 @@ bool Gen::secretOfPlain(Type t) {
   if (!rt || rt.getFieldTypes().size() != 1 ||
       plainBytes(rt.getFieldTypes()[0]) == 0)
     return false;
-  return secret_.count(rt.getName().split('<').first.str()) &&
+  return secret_.contains(rt.getName().split('<').first.str()) &&
          !types_.refinements(rt.getName().str());
 }
 
