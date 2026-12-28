@@ -40,4 +40,5 @@ let drive (t : type) (r : type where Task t r) (n : u32) (first : moved t) : r @
 
 let two () : u64 = drive 1 (twice 5)
 
-// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+(* CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
