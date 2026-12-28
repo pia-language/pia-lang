@@ -70,6 +70,31 @@ bool unfoldArrow(Node &item, syntax::Diagnostics &diags) {
   return true;
 }
 
+// An abstract function has no body to prove a clause of, and nothing raises
+// a goal where it is used, so a clause on one would say something that piac
+// never checks (#2205). An axiom says it, and the model proves the axiom.
+void refuseClauses(const Node &item, syntax::Diagnostics &diags) {
+  const std::string start =
+      cat("the abstract spec function '", item.text, "' cannot take ");
+  for (const NodePtr &c : item.kids[2]->kids) {
+    if (c->kind == NodeKind::Requires)
+      diags.error(c->loc,
+                  cat(start,
+                      "'requires', which nothing would check: put it on "
+                      "the axioms it is for, and on the functions "
+                      "whose contracts use '",
+                      item.text, "'"));
+    else if (c->kind == NodeKind::Ensures)
+      diags.error(c->loc, cat(start, "'ensures', which nothing would check: "
+                                     "state it as an axiom, 'let axiom name "
+                                     "params ensures ...', which the model "
+                                     "proves"));
+    else
+      diags.error(c->loc,
+                  cat(start, "a contract clause, since it has no body"));
+  }
+}
+
 // Names the theory's members by their qualified names inside its items,
 // and reports a parameter or binder that would shadow one.
 void qualify(Node &n, const Theory &t, syntax::Diagnostics &diags) {
@@ -650,6 +675,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       } else if (hasFlag(*m, "abstract")) {
         t.abstracts.insert(cat(t.name, ".", m->text));
         if (!unfoldArrow(*m, diags)) continue;
+        refuseClauses(*m, diags);
         if (m->kids[0]->kids.empty())
           t.constants.insert(cat(t.name, ".", m->text));
       } else if (hasFlag(*m, "axiom") && hasFlag(*m, "rec")) {

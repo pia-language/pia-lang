@@ -82,6 +82,9 @@ Rule bumpGivesUp();
 
 // #1741: a type's attributes come after it; one before the '=' was ignored.
 Rule typeAttributesAfter();
+// #2205: a clause on a theory's abstract function was never checked, and is
+// an error.
+Rule abstractTakesNoClause();
 
 } // namespace pia::migrate
 
