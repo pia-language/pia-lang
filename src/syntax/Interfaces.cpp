@@ -3045,6 +3045,36 @@ std::string importList(const Node &program, Diagnostics &diags) {
   return cat(module, provided, imported);
 }
 
+std::vector<std::string>
+importedBitcode(const std::vector<InterfaceArtifact> &imported,
+                const std::vector<std::string> &paths) {
+  std::vector<std::string> modules, found;
+  for (const InterfaceArtifact &a : imported)
+    modules.push_back(a.module);
+  std::set<std::string> seen;
+  while (!modules.empty()) {
+    std::string module = std::move(modules.back());
+    modules.pop_back();
+    if (!seen.insert(module).second)
+      continue;
+    for (const std::string &dir : paths) {
+      std::string beside = cat(dir, "/", module);
+      if (!std::ifstream(beside + ".bc"))
+        continue;
+      found.push_back(beside + ".bc");
+      std::ifstream imports(beside + ".imports");
+      std::string word, name;
+      for (std::string line; std::getline(imports, line);) {
+        std::istringstream words(line);
+        if (words >> word >> name && word == "import")
+          modules.push_back(name.substr(0, name.rfind('.')));
+      }
+      break;
+    }
+  }
+  return found;
+}
+
 std::string importedDefinitionText(const std::string &qualified) {
   auto it = definitionTexts().find(qualified);
   return it == definitionTexts().end() ? std::string() : it->second;

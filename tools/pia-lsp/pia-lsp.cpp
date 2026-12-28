@@ -6,6 +6,8 @@
 //   pia-lsp --iface-path=<dir>    where imports find interface artifacts, as
 //                                 piac's flag; may be given more than once.
 //                                 The library beside the binary comes last
+//   pia-lsp --piac=<file>         the piac that runs `@anyorder` functions
+//                                 (default: the one beside the binary)
 //   pia-lsp --version
 //
 // Built with -DPIA_NO_MLIR it has only the front-end features: syntax
@@ -22,6 +24,7 @@
 int main(int argc, char **argv) {
   unsigned timeoutMs = 10000;
   std::vector<std::string> ifacePaths;
+  std::string piac;
   pia::lsp::ServerOptions options;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -40,11 +43,16 @@ int main(int argc, char **argv) {
       ifacePaths.push_back(arg.substr(ifaceFlag.size()));
       continue;
     }
+    const std::string piacFlag = "--piac=";
+    if (arg.starts_with(piacFlag)) {
+      piac = arg.substr(piacFlag.size());
+      continue;
+    }
     // VS Code passes --stdio. It is the only transport, so it changes nothing.
     if (arg == "--stdio")
       continue;
     std::cerr << "usage: pia-lsp [--stdio] [--timeout-ms=<n>] "
-                 "[--iface-path=<dir>]... [--version]\n";
+                 "[--iface-path=<dir>]... [--piac=<file>] [--version]\n";
     return 2;
   }
 #ifndef PIA_NO_MLIR
@@ -54,7 +62,16 @@ int main(int argc, char **argv) {
                                             const std::string &path) {
     return pia::lsp::checkProofs(source, path, timeoutMs, ifacePaths);
   };
+  if (piac.empty())
+    piac = pia::lsp::installedPiac();
+  if (!piac.empty())
+    options.orders = [piac, ifacePaths](std::string_view source,
+                                        const std::string &path,
+                                        const std::function<bool()> &stopped) {
+      return pia::lsp::checkOrders(source, path, piac, ifacePaths, stopped);
+    };
 #else
+  (void)piac;
   (void)timeoutMs;
   (void)ifacePaths;
 #endif

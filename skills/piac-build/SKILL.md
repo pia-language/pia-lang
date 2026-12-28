@@ -194,7 +194,7 @@ When you change piac itself so that old source breaks, add the rule in the same 
 | Tool | Use |
 | --- | --- |
 | `pia repl`, `pia repl --json`, `pia mcp` | cell-by-cell sessions with a JIT (`pia-repl`, `pia-mcp`) |
-| `pia-lsp` | the language server, over stdio: diagnostics, lints with quick fixes, hover, definitions, rename and a deep proof check (`--timeout-ms=N` per goal, default 10000) |
+| `pia-lsp` | the language server, over stdio: diagnostics, lints with quick fixes, hover, definitions, rename and a deep proof check, then a run of `@anyorder` functions in every order (`--timeout-ms=N` per goal, default 10000) |
 | `pia-opt` | `mlir-opt` with the Pia dialects registered, for compiler work |
 
 ## Diagnosing overloads and metaprograms

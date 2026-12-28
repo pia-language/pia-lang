@@ -1,6 +1,7 @@
 // pia-lsp's server: the Language Server Protocol over a byte stream
 // (ADR 0021). Front-end features run on the request thread; proofs run on
-// a worker thread when a ProofChecker is given.
+// a worker thread when a ProofChecker is given, and the search of a proved
+// file's `@anyorder` functions on another.
 
 #ifndef PIA_LSP_SERVER_H
 #define PIA_LSP_SERVER_H
@@ -26,6 +27,7 @@ std::string uriToPath(const std::string &uri);
 
 struct ServerOptions {
   ProofChecker checker; // empty in a build without MLIR
+  OrdersChecker orders; // empty without a piac to run
   std::string version = "0.2.0";
 };
 

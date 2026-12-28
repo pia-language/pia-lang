@@ -2078,7 +2078,7 @@ pia_anyorder_test(
 )
 ```
 
-Without Bazel, compile what the file imports with `piac --emit=bc`, and give each of those to `piac --test` as `--test-link=thread.bc`. Every other build leaves an `@anyorder` function out, so it can stand beside the code it checks.
+Without Bazel, `piac --test --iface-path=dir` runs it too. It takes the code of a module that the file imports from `dir`, where the library of a download has `Pia.Sys.Thread.bc` beside the interface. For a module of your own, compile it with `piac --emit=bc`, and give each one the program needs as `--test-link=thread.bc`; then those alone are linked. In an editor, `pia-lsp` runs the functions once their goals are proved, and marks one that fails with its order ([VS Code](getting-started.md#vs-code)). Every other build leaves an `@anyorder` function out, so it can stand beside the code it checks.
 
 The test prints `'no_count_lost' is true in every order (6)`: three threads can take the lock in six orders. If `leave` stores `relaxed`, nothing orders one thread's addition before the next one's load, and the report is an order in which an addition is lost. It ends like this, where `a`, `b` and `c` are the three cells:
 
