@@ -44,3 +44,50 @@ let looped (v : view program) : unit =
     fill w;
     w <- v
   done
+
+(* Nor may it give a copy away to be written. *)
+let give (r : region) (v : moved view r) : unit = let w : mutable view r = { m = v.m } in
+  fill w
+
+(* CHECK: read_only_record_errors.pia:[[@LINE+3]]:8: error: this holds a slice of 'v', which this function borrows read-only
+*)
+let moved_on (r : region) (v : view r) : unit = let w = v in
+  give w
+
+(* What the elements of a buffer lend is not for it to write either (#2192). *)
+(* CHECK: read_only_record_errors.pia:[[@LINE+4]]:8: error: this holds a slice of 'vs', which this function borrows read-only, so it cannot be written through; take 'vs' 'borrowed mutable'
+*)
+let element (r : region) (vs : [view r]) : unit
+  requires len vs > 0 = let w : mutable = { m = vs.[0].m } in
+  fill w
+
+(* CHECK: read_only_record_errors.pia:[[@LINE+4]]:8: error: this holds a slice of 'vs', which this function borrows read-only
+*)
+let element_moved (r : region) (vs : [view r]) : unit
+  requires len vs > 0 = let v = vs.[0] in
+  give v
+
+(* Putting it in an element first changes nothing. *)
+(* CHECK: read_only_record_errors.pia:[[@LINE+4]]:8: error: this holds a slice of 's', which this function borrows read-only
+*)
+let put_in (s : [u8]) : unit = let vs : mutable [view; 1] = [{ m = s }] in
+  let w : mutable = { m = vs.[0].m } in
+  fill w
+
+(* CHECK: read_only_record_errors.pia:[[@LINE+5]]:8: error: this holds a slice of 'v', which this function borrows read-only
+*)
+let put_there (r : region) (us : inout mutable [view r]) (v : view r) : unit
+  requires len us > 0 = us.[0] <- v;
+  let w : mutable = { m = us.[0].m } in
+  fill w
+
+(* An element that shares a plain slice does not lend it for writing. *)
+let part = type { d : [u8] }
+let fill_part (p : inout mutable part) : unit =
+  if len p.d > 0 then p.d.[0] <- 9 else ()
+
+(* CHECK: read_only_record_errors.pia:[[@LINE+4]]:13: error: this holds a slice that an element of a buffer shares, which is read-only; to write through it, keep it in a field declared 'borrowed(r) mutable'
+*)
+let shared (ps : inout mutable [part]) : unit
+  requires len ps > 0 = let p : mutable = ps.[0] in
+  fill_part p

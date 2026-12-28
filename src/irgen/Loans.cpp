@@ -1878,6 +1878,22 @@ bool Gen::holdsPlainSlice(Type t, unsigned depth) {
   return false;
 }
 
+// Whether an element of the buffer type `t` lends a slice for writing.
+bool Gen::elementsLendToWrite(Type t, unsigned depth) {
+  Type e = elementType(t);
+  if (e && depth <= 8 && elementsLendToWrite(e, depth + 1))
+    return true;
+  auto rt = mlir::dyn_cast_or_null<RecordType>(e ? e : t);
+  if (!rt || depth > 8 || (!e && depth == 0))
+    return false;
+  for (auto [i, name] : llvm::enumerate(rt.getFieldNames()))
+    if (!rt.isSpecField(i) && !rt.isLentField(i) &&
+        (lendsToWrite(rt, name) ||
+         elementsLendToWrite(rt.getFieldTypes()[i], depth + 1)))
+      return true;
+  return false;
+}
+
 // The buffers in `p` that its function may write though it hands no new value
 // back, as leaves in the order ScalarizeRecords gives them: every one of a
 // `mutable` parameter, and of a `moved` one those that a region lends to be
@@ -1903,7 +1919,8 @@ mlir::DenseI64ArrayAttr Gen::mayWriteLeaves(const sema::Param &p) {
     llvm::SmallVector<Type> leaves;
     transforms::recordLeaves(t, leaves);
     for (Type u : leaves) {
-      if (written && mlir::isa<ArrayType, SliceType>(u))
+      if (mlir::isa<ArrayType, SliceType>(u) &&
+          (written || elementsLendToWrite(u)))
         marks.push_back(leaf);
       ++leaf;
     }
