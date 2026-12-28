@@ -1,0 +1,60 @@
+(* A `match` on bytes with string literals as patterns (ADR 0145). An arm
+   knows the length and each byte of what it matched, and the last arm takes
+   the rest.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let run (command : [u8]) : u8
+  ensures len command = 0 ==> result = 0
+  ensures (len command = 4 && command.[0] = 116 && command.[1] = 101
+           && command.[2] = 115 && command.[3] = 116) <==> result = 2
+= match command with
+  | "" -> 0
+  | "build" -> 1
+  | "test" -> 2
+  | "é" -> 3
+  | _ -> 64
+
+(* What an arm knows, and a name for what it matched. *)
+let third (s : [u8]) : u8
+  requires len s > 0
+= match s with
+  | "abc" -> s.[2]
+  | "xy" as t -> t.[1]
+  | other -> other.[0]
+
+let magic (m : [u8; 4]) : bool
+  ensures result ==> m.[1] = 69
+= match m with
+  | "\x7FELF" -> true
+  | _ -> false
+
+(* In a record and in a tuple. *)
+let entry = type { key : [u8]; n : u8 }
+let level (e : entry) : u8
+= match e with
+  | { key = "low"; n } -> n
+  | { key = "high"; n = 0 } -> 255
+  | _ -> 1
+
+let pair (a : [u8]) (b : bool) : u8
+= match (a, b) with
+  | ("on", true) -> 1
+  | _ -> 0
+
+(* In a spec function, and a contract through it. *)
+let spec code (s : [u8]) : int
+= match s with
+  | "a" -> 1
+  | _ -> 2
+let one () : u8 ensures result = code "a" = 1
+let two () : u8 ensures result = code "ab" = 2
+
+(* CHECK-NOT: failed
+   CHECK: string_patterns.pia:[[@LINE+5]]:14: failed: the index is within bounds
+   CHECK: 1 failed, 0 skipped
+*)
+let past (s : [u8]) : u8
+= match s with
+  | "abc" -> s.[3]
+  | _ -> 0

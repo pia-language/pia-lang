@@ -1,0 +1,21 @@
+(* A string literal is one constant in read-only data, shared by every use
+   with the same bytes (#2238).
+// RUN: piac --emit=llvm --no-lint %s | FileCheck %s
+*)
+let greeting = "Hello\n"
+
+let send (fd : i32) (s : [u8]) (n : usize) : i64 = extern "write"
+
+let twice () : unit =
+  let _ = unsafe send 1 greeting (len greeting) in
+  let _ = unsafe send 2 "é\0" 3 in
+  let _ = unsafe send 1 "é\0" 3 in
+  ()
+
+let main () : unit = twice
+
+(* CHECK-DAG: constant [6 x i8] c"Hello\0A"
+   CHECK-DAG: constant [3 x i8] c"\C3\A9\00"
+   CHECK-NOT: c"\C3\A9\00"
+   CHECK: @write(i32 1, ptr {{.*}}@__pia_const_greeting, i64 6)
+*)

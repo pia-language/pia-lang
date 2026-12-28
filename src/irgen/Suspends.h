@@ -50,6 +50,15 @@ void expandWaits(syntax::Node &program, syntax::Diagnostics &diags);
 // reports the `main`.
 void runMain(syntax::Node &program);
 
+// A `main` whose type is not written as a unit, `bool` or integer may return
+// a `result` (#2238). Its code becomes `main'result`, and `main` is an `i32`
+// that calls it: IRGen turns what it returns into the exit status, 0 for
+// `Ok`, and 1 for an `Err` after a line on standard error that names it
+// (Gen::genMainStatus). It comes after runMain, and before module state too.
+void reportMain(syntax::Node &program);
+inline constexpr const char *kMainResult = "main'result";
+inline constexpr const char *kMainSay = "__pia_main_say";
+
 // Whether an interface's `entry` has the attribute `kListedSuspends`.
 bool listsSuspends(const syntax::Node &entry);
 

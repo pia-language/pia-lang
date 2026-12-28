@@ -1,0 +1,37 @@
+(* An array of arrays of records, or a slice of either, is one buffer of rows for
+   each field of the record, at any depth (#2196).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let pt = type { x : u8; y : u16 }
+let grid = type { rows : [[pt; 2]; 3]; n : usize }
+
+let read (xs : [[pt; 3]; 2]) : u8
+  requires xs.[1].[2].x = 5
+  ensures result = 5
+= xs.[1].[2].x
+
+let of_slices (xs : [[pt]]) : u8
+  requires len xs > 0 && len xs.[0] > 0
+  ensures result = xs.[0].[0].x
+= xs.[0].[0].x
+
+let three_deep () : u8
+  ensures result = 3
+= let vs : [[[pt; 2]; 1]; 2] =
+    [[[{ x = 1; y = 2 }; { x = 3; y = 4 }]]; [[{ x = 5; y = 6 }; { x = 7; y = 8 }]]] in
+  vs.[0].[0].[1].x
+
+(* A row is written whole, and the others stay. *)
+let row (xs : inout mutable [[pt; 2]]) : unit
+  requires len xs > 1
+  ensures len xs = old (len xs) && xs.[1].[0].x = 7 && xs.[0] = old (xs.[0])
+= xs.[1] <- [{ x = 7; y = 0 }; { x = 0; y = 0 }]
+
+(* The same in a field, and in an element of a buffer of such records. *)
+let in_field (bs : [grid]) : u8
+  requires len bs > 1 && bs.[1].rows.[2].[1].x = 3
+  ensures result = 3
+= bs.[1].rows.[2].[1].x
+
+(* CHECK: 0 failed, 0 skipped
+*)

@@ -38,6 +38,8 @@ trusts="coal: not proved, trusted as C code: libpia"
 cd "$work"
 run 0 new quote
 cd quote
+# Without `print`, whose modules this test does not have.
+printf 'module Quote.Main\nlet main () : u8 = 0\n' >src/Quote/Main.pia
 run 0 run --library="$library"
 ! grep -qF "$trusts" "$work/log" || fail "a program without sessions trusts libpia"
 

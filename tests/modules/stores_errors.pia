@@ -1,0 +1,51 @@
+(* A call of another module's function that keeps what it is given ends the
+   caller's use of it, and so does one whose interface does not say. A
+   function that keeps more than it says is refused (ADR 0141).
+// RUN: piac --emit=interface -o %t %S/Inputs/stores_keeper.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Hoard.keeping
+
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let puts (x : borrowed(program) mutable [u8]) : unit
+  requires len x > 0
+= extern "puts"
+
+let kept () : unit =
+  let b : mutable = calloc 4 1 in
+  Hoard.keep b;
+  (*
+  // CHECK: stores_errors.pia:[[@LINE+2]]:3: error: this was lent to 'x', which borrows from 'program'
+  *)
+  b.[0] <- 2
+
+let second () : unit =
+  let a : mutable = calloc 4 1 in
+  let b : mutable = calloc 4 1 in
+  Hoard.through a b;
+  (*
+  // CHECK: stores_errors.pia:[[@LINE+2]]:3: error: this was lent to 'y', which borrows from 'program'
+  *)
+  b.[0] <- 2
+
+let twice () : unit =
+  let a : mutable = calloc 4 1 in
+  let b : mutable = calloc 4 1 in
+  Hoard.both a b;
+  (*
+  // CHECK: stores_errors.pia:[[@LINE+2]]:3: error: this was lent to 'x', which borrows from 'program'
+  *)
+  a.[0] <- 2
+
+let foreign () : unit =
+  let b : mutable = calloc 4 1 in
+  puts b;
+  (*
+  // CHECK: stores_errors.pia:[[@LINE+2]]:3: error: this was lent to 'x', which borrows from 'program'
+  *)
+  b.[0] <- 2
+

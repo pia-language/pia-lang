@@ -161,7 +161,7 @@ void blend(uint8_t pr, uint8_t pg, uint8_t pb, uint8_t pa,
            uint8_t qr, uint8_t qg, uint8_t qb, uint8_t qa, struct pixel *out);
 ```
 
-A buffer of records is passed as one buffer per field, in declaration order. A slice of records has one length, passed after its first field's pointer, which every field buffer shares (`{pia.length_of}` marks the others):
+A buffer of records is passed as one buffer per field, in declaration order, and so is a buffer of arrays of records: `[[pt; 2]; 8]` is 8 rows of two `x`s and 8 rows of two `y`s. A slice of records has one length, passed after its first field's pointer, which every field buffer shares (`{pia.length_of}` marks the others):
 
 ```c
 // opaque_all (xs : out mutable [pixel]) (v : u8) : unit
@@ -356,6 +356,24 @@ let find (xs : [u32]) (x : u32) : usize
 ```
 
 LLVM folds the `if` into arithmetic on the compare, `i + zext (xs.[i] <> x)` (`setne` and `add` on x86), so the address of each step's load waits on the load before it, and a search runs at the latency of a load per element where a branch would let the CPU run ahead. Yet the loop only goes round when the compare is true, so its step there is always `i + 1`. After LLVM's pipeline, codegen gives each loop header's phi the value its step has on the backedge, given the latch's branch, and the latch's guard `c && i < n` its bound check given `c` (`StepOnBackedgesPass`, `src/codegen/Backedges.cpp`, #1091). The value read after the loop keeps the folded form. On a cloud Xeon, `find` above went from 2.1 to 0.5 ns per element over 65,536 keys, and from 3.5 to 1.7 over 16 million; a sparse hash map's miss at 10 million keys from 116 to 51 ns, and a flat hash map's from 34 to 27, with hits no slower. `tests/codegen/backedge_steps.pia` checks it, and a hash map's tag-then-key probe.
+
+## The upper half of a product
+
+Pia has no builtin for the upper 64 bits of a 64 by 64 bit product. Code writes it as long multiplication with 32-bit digits, which it can prove, and LLVM knows that sum as one instruction, `mulx` or `umulh`:
+
+```ocaml
+let high (x : u64) (y : u64) : u64
+= let m : u64 = 4294967295 in
+  let a : u64 = (x & m) * (y & m) in
+  let b : u64 = (x >> 32) * (y & m) in
+  let c : u64 = (x & m) * (y >> 32) in
+  let d : u64 = (x >> 32) * (y >> 32) in
+  let t : u64 = b + (a >> 32) in
+  let u : u64 = c + (t & m) in
+  d + (t >> 32) + (u >> 32)
+```
+
+When a function has a few of them, LLVM's SLP vectoriser would pack them into a vector, which x86-64 and arm64 can only work out from 32-bit pieces again. So piac hides each from the vectorisers and puts it back after the pipeline (#2266, `src/codegen/HighProducts.cpp`, tests/codegen/high_products.pia).
 
 ## Recursion that returns a variant
 

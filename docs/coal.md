@@ -13,14 +13,17 @@ $ cd tally
 $ coal run
 key 9eeabb83f2ec504caf63ba671e86b5626d7fffb874fab5719298846ef6cae2d5
 coal: made this machine's key in /home/you/.coal/key/
-coal: built 1 module, 1 compiled; 2 new goals, 2 solved; every goal has a signed proof
+coal: built 4 modules, 1 compiled; 6 new goals, 6 solved; every goal has a signed proof
+Hello, world!
 ```
 
 `coal new` writes a `coal.toml`, a `.gitignore` and `src/Tally/Main.pia`:
 
-<!-- example: Main.pia -->
+<!-- untested: needs the library; tools/coal/tests/library_test.sh builds and runs it -->
 ```ocaml
 module Tally.Main
+
+import Pia.Io.Console.Console { print }
 
 (** The larger of a and b. *)
 let larger (a : u32) (b : u32) : u32
@@ -28,8 +31,10 @@ let larger (a : u32) (b : u32) : u32
   ensures result = a || result = b
 = if a < b then b else a
 
-let main () : u8 = if larger 2 3 = 3 then 0 else 1
+let main () = print "Hello, world!\n"
 ```
+
+The other three modules are the library's, for [`print`](library.md#text-to-the-screen).
 
 | Command | What it does |
 | --- | --- |
@@ -190,7 +195,7 @@ coal names the goal, links nothing and says how to see more:
 ```text
 $ coal build
 src/Tally/Main.pia:5:3: unproved: the postcondition holds in 'larger'
-piac: error: build/obj/Tally.Main.pending.o: 1 of 2 goals have no signed proof, so the object is not checked; prove them with piac --verify
+piac: error: build/obj/Tally.Main.pending.o: 1 of 6 goals have no signed proof, so the object is not checked; prove them with piac --verify
 coal: Tally.Main is not proved; `piac --verify --iface-path=build/iface src/Tally/Main.pia` shows why
 ```
 

@@ -1,0 +1,23 @@
+(* A module whose functions take and return literals (ADR 0145, section 3).
+   They are exported with their definitions, as generics are. *)
+module Log : Log
+
+interface Log = sig
+  let write : (text : [u8]) -> usize
+    ensures result = len text
+  let line : (what : literal) -> usize
+    ensures result = len what + 7
+  let title : (name : literal) -> literal
+  let tag : (t : type) -> (name : literal) -> (x : t) -> t
+end
+
+let write (text : [u8]) : usize = len text
+
+let line (what : literal) : usize = write ("error: " ++ what)
+
+let title (name : literal) : literal = "# " ++ name
+
+let tag (t : type) (name : literal) (x : t) : t = let _ = write name in x
+
+(* An instance, so that `line` is proved here too. *)
+let one () : usize ensures result = 9 = line (title "")

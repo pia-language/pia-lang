@@ -56,7 +56,16 @@ let main (args : [[u8]]) (env : [[u8]]) : u8 = if len env = 0 then 1 else 0
 
 A program sees its environment only this way, so a function that depends on it says so in its parameters. [`Pia.Sys.Process`](library.md) starts another program with the arguments and the environment it is given: `start program args env` hands this one's on ([tests/std/Inputs/process_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/Inputs/process_run.pia)).
 
-The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
+A program that says hello imports `print` ([text to the screen](library.md#text-to-the-screen)):
+
+<!-- untested: needs Pia.Io.Console's interface artifact; docs/library.md proves it and tests/std/console_run_test.sh runs it -->
+```ocaml
+import Pia.Io.Console.Console { print }
+
+let main () = print "Hello, world!\n"
+```
+
+The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. It may also be a `result` of one of these: `Ok` gives the exit status, and an `Err` ends the program with 1 after a line on standard error that names it, `pia: main failed: NoSpace`. So `main` can use `?`, and when its type is not written, the first `?` settles the error it returns ([tests/irgen/main_result.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_result.pia)). `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
 
 ### No shadowing
 
@@ -272,7 +281,7 @@ let take () : borrowed(program) mutable [u8] =
   p
 ```
 
-- **What a call may keep.** A parameter that borrows from `program` may be kept in a state when the call returns, and lent again by a later one. So the caller does not use what it lent such a call to write (`borrowed(program) mutable [u8]`, or a record with a `mutable` field), and does not write what it lent to be read. Where the call was lent a part of a buffer, as `a.[0 .. k]`, the rest may still be used, and that a later use does not overlap the part is a goal. A parameter that is not kept is declared without `program`, as `borrowed mutable [u8]`, and its caller goes on as before ([tests/verify/kept.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/kept.pia), [tests/irgen/kept_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/kept_errors.pia)).
+- **What a call may keep.** A parameter that borrows from `program` may be kept in a state when the call returns, and lent again by a later one. So the caller does not use what it lent such a call to write (`borrowed(program) mutable [u8]`, or a record with a `mutable` field), and does not write what it lent to be read. Where the call was lent a part of a buffer, as `a.[0 .. k]`, the rest may still be used, and that a later use does not overlap the part is a goal. piac reads from the function's body whether the call keeps it, also through the functions that it calls, so a caller in the same module goes on as before where it does not ([ADR 0141](adr/0141-what-may-be-read-and-written.md)). A function that returns what it was given counts as one that may keep it. For a caller in another module, `piac --emit=interface` works it out from the source and writes it after the function's type: `@derived(stores("x"))` where a call may keep the argument for `x`, `@derived(stores())` where it keeps nothing. To promise it, write `@stores()` or `@stores("x")` there yourself, and piac refuses a body that keeps more. A caller that goes on only because of a mark that is not promised gets the lint `derived_mark`; `--trust-report` lists each such mark, and if the function later keeps the argument, the link is refused until the caller is proved again ([marks_link.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/marks_link.pia)). A C function has no body to read, so its declaration says it by `@stores()`, and without that a call may keep what it is given ([tests/modules/stores.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/stores.pia), [stores_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/stores_errors.pia), [tests/verify/kept.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/kept.pia), [tests/irgen/kept_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/kept_errors.pia)).
 - **Statics across modules.** An interface that lists a generic type lists its statics too, so a generic function of that module that another module instantiates reaches the instance it needs. Only the owning module's functions read or write a static; the importer names it nowhere. Each instance is one weak global named by the owning module, `__pia_static_Demo$Tally$box.n_u8_`, so every object that uses `box.n u8` shares one value ([tests/modules/statics_across.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/statics_across.pia), [tally_run_test.sh](https://github.com/pia-language/pia-lang/blob/main/tests/modules/tally_run_test.sh)).
 - **A call may change a static its caller holds.** Two modules that use `box.count u64` use one state, so a call into another module may change what the caller knows. `piac --emit=interface` works out which exported functions do, through what they call and drop, and records it after the function's type: `let touch : (n : u64) -> u64 @changes("Demo.Counter.holder.count")`. At a call of `touch`, each instance of that static the caller holds must meet its invariant, and afterwards only the invariant is known ([static_changes.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/static_changes.pia)). A call of a function reference, or through a box over a concept, runs code the caller cannot name, so it does the same to every static the caller holds, and an exported function that makes one is marked `@reenters` ([statics_reentered.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/statics_reentered.pia)). One that only reads such a static is marked `@reads("...")`, and one with no mark touches none. You do not write the marks. If piac finds, when it proves the module, that a function does more than its interface was given, it says which mark to add by hand.
 - **Default heaps are statics.** Each element type's default heap is the library's static `Pia.Mem.Heap.typed.default t`, which takes nothing until it is first taken from, and each type's box cache is the static `objects.cache t`. Each thread has its own of both, so boxing a value waits for nobody, and a box that moves to another thread goes back to the thread that made it. All of them cut their blocks from one pool of pages, so memory that one type gives back is there for the next. So `Pia.Mem.Box.make v ?` and a container's `empty<t>` ([the standard library](library.md#memory)) name no allocator, and still give back every block they take ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), sections 6 and 7). This is where a C or C++ program's static pools and per-class allocators go.
@@ -497,6 +506,92 @@ let clear_head (xs : out mutable [u8]) (n : usize) : unit
 ```
 
 Constant data cannot be passed to an `out` or `inout` parameter. For now the elements must be integer literals.
+
+### String literals
+
+A string literal is an array of bytes. On its own it is a slice, `[u8]`, of read-only data that lasts as long as the program. Where an array is expected it is one, and its length must be the array's. The verifier knows the length and every byte, so an index past the end of a literal does not prove:
+
+<!-- example: greeting.pia -->
+```ocaml
+let greeting = "Hello, world!\n"
+
+let size () : usize
+  ensures result = 14
+= len greeting
+
+let magic : [u8; 4] = "\x7FELF"
+
+let is_elf (file : [u8]) : bool
+  requires len file >= 4
+  ensures result ==> file.[1] = 69
+=
+  file.[0] = magic.[0] && file.[1] = magic.[1]
+    && file.[2] = magic.[2] && file.[3] = magic.[3]
+```
+
+The characters are stored as UTF-8, so `len "é"` is 2, and no zero byte is added at the end: write `"name\0"` for a C function that wants one. The escapes are `\n`, `\t`, `\r`, `\0`, `\"`, `\\` and `\x41`, a byte in two hex digits. Any other is an error ([tests/irgen/string_literal_errors.pia](../tests/irgen/string_literal_errors.pia)). A `mutable [u8; n]` that starts as a literal is a copy, so writing it leaves the literal as it was ([tests/verify/string_literals.pia](../tests/verify/string_literals.pia)).
+
+A `match` on bytes takes string literals as patterns. It means the comparisons it stands for, the length and then each byte, so an arm knows both of what it matched, and `s.[2]` needs no check there. The last arm takes the rest ([tests/verify/string_patterns.pia](../tests/verify/string_patterns.pia)):
+
+```ocaml
+let command (s : [u8]) : u8 =
+  match s with
+  | "build" -> 1
+  | "run" -> s.[2] - 108
+  | _ -> 64
+```
+
+Two slices are not compared with `=`: use `equal` from [`Pia.Core.Algo.Search`](../lib/Pia/Core/Algo/Search.pia).
+
+#### Raw string literals
+
+Text full of quotes and backslashes, such as a regular expression, is easier to read as a raw string literal. As in C++, it starts with `R"(` and ends with `)"`, and every character between them is itself: a backslash is only a backslash, and line ends and blanks stay. When the text holds `)"`, put a word of your choice on both ends:
+
+<!-- example: raw.pia -->
+```ocaml
+let number = R"(\d+\.\d+)"
+
+let same () : bool
+  ensures result
+= number = "\\d+\\.\\d+"
+
+let call = R"re("\((\w+)\)")re"
+
+let page = R"html(<p>
+  Level: "fine"
+</p>
+)html"
+```
+
+The word has at most 16 characters, none of them a blank, a quote, a parenthesis or a backslash. A line end in the text is one `\n`, also in a file that ends its lines with `\r\n`. A raw literal is a string literal in every other way ([tests/verify/raw_strings.pia](../tests/verify/raw_strings.pia)).
+
+#### Literals as a type
+
+The type of a string literal is `literal`: text that the compiler knows in full. It is a `[u8]` wherever one is expected, but a `[u8]` is never a `literal`. So a function can say that it takes only text written in the program:
+
+<!-- example: complain.pia -->
+```ocaml
+(* A program's own would call `print_error`. *)
+let write (text : [u8]) : usize
+  ensures result = len text
+= len text
+
+let complain (what : literal) : usize
+  ensures result = len what + 8
+= write ("error: " ++ what ++ "\n")
+
+let no_tank () : usize
+  ensures result = 20
+= complain "no such tank"
+
+let title (name : literal) : literal = "# " ++ name
+
+let name_of (title : literal) : [u8] = title.[2 ..]
+```
+
+`++` joins two literals while compiling, so `no_tank` passes one constant, `"error: no such tank\n"`. What is made of literals alone may be returned as a `literal`, as in `title`. Such a function has no contract. A cut `s.[lo .. hi]` whose bounds are known while compiling is a literal too, and `=` compares the bytes of two literals. Anything that depends on the running program is a `[u8]`: a cut at an index known only then, a choice with `if`, or a `let` that says `[u8]`. Passing one where a `literal` belongs is an error ([tests/irgen/literal_type_errors.pia](../tests/irgen/literal_type_errors.pia)).
+
+A function that takes a `literal` is made and proved for each one that it is given, as a generic is for each type ([tests/verify/literal_type.pia](../tests/verify/literal_type.pia)), also when another module exports it ([tests/modules/literals.pia](../tests/modules/literals.pia)). The program holds only the text that it reads when it runs, with no symbol. So do not look for a literal in a binary by name, and do not hide a secret in one.
 
 In a specification, `[e for i < n]` builds an array from its elements: element `i` is `e`, for each `i` below `n`, which must be the array's length, as its type from the context says ([ADR 0088](adr/0088-theories-cross-module-boundaries.md), section 5). A spec function can return one, and the prover sees each element:
 

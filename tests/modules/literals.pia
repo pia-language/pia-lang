@@ -1,0 +1,34 @@
+(* Functions of literals across modules (ADR 0145, section 3): an importer
+   makes and proves them for its own literals, a result may be cut and joined
+   further, and a type of either side's own named `literal` is another.
+// RUN: mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/log.pia
+// RUN: piac --emit=interface -o %t %S/Inputs/own_literal.pia
+// RUN: piac --verify %S/Inputs/log.pia | FileCheck %s --check-prefix=LIB
+// RUN: piac --verify %S/Inputs/own_literal.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: printf 'import Log.Log { line }\nlet f (s : [u8]) : usize = line s\n' > %t/bytes.pia
+// RUN: not piac --verify --iface-path=%t %t/bytes.pia 2>&1 | FileCheck %s --check-prefix=BYTES
+
+// LIB: not proved generically: 'tag' is proved at each instance, since it takes a literal, and nothing here gives it one
+// LIB: 0 failed, 0 skipped
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+// BYTES: bytes.pia:2:33: error: 'what' of 'Log.line' takes a string literal, but this text is known only when the program runs
+*)
+import Log.Log { line, title }
+import Own.Literal.L
+
+let literal = type { n : u16 }
+let mine (x : literal) : u16 ensures result = x.n = x.n
+
+let three () : usize ensures result = 10 = line "abc"
+
+let heading () : [u8]
+  ensures len result = 4 && result.[0] = 35
+= title "ab"
+
+let both () : usize ensures result = 11 = line (Log.title "ab")
+let joined () : usize ensures result = 11 = line (title "a" ++ "!")
+let four () : u8 ensures result = 4 = Log.tag "ab" 4u8
+let theirs () : u8 ensures result = 3 = Own.Literal.get { v = 3u8 }

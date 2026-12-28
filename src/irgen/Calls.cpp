@@ -162,6 +162,11 @@ R Gen::genApply(const Node &n, Type expected) {
     return genDrop(n);
   if (n.flags == "slots")
     return genSlotsEnd(n);
+  if (const sema::FuncSig *f = literalFunction(n)) {
+    std::optional<std::string> t = needLiteral(
+        n, cat("'", f->source(), "' makes a string literal from others"));
+    return t ? textValue(n, *t) : std::nullopt;
+  }
   // `drop x` in an instance at a type with no drop, which its concept's
   // `drop` allows.
   if (const Node &f = *n.kids[0];
@@ -417,6 +422,8 @@ R Gen::genApply(const Node &n, Type expected) {
   }
   if (fn.flags == "prelude" && (fn.text == "#is" || fn.text == "#payload"))
     return genMatchBuiltin(n);
+  if (fn.flags == "prelude" && fn.text == "#status" && argc == 1)
+    return genMainStatus(n);
   if (fn.flags == "prelude" && fn.text == "#overflow" && argc == 2)
     return genModeExpr(n, expected);
   if (fn.flags == "prelude" && fn.text == "#ordered" && argc == 1)
@@ -659,6 +666,10 @@ R Gen::genApply(const Node &n, Type expected) {
                          ", as in 'costs ", c, " <= ...'"));
     }
   }
+  // `greeting ()`, of the constant `let greeting () = "Hello"`.
+  if (!local && !targs && argc == 1 && n.kids[1]->kind == NodeKind::Unit &&
+      (texts_.contains(fn.text) || consts_.contains(fn.text)))
+    return genExpr(fn, expected);
   if (!local && !targs && fn.flags.empty())
     if (std::string q = containerCallee(n); !q.empty())
       return genQualifiedCall(n, q, expected);
@@ -668,6 +679,10 @@ R Gen::genApply(const Node &n, Type expected) {
       return fail(fn, cat("'", fn.text, "' is not a function, and ", from,
                           ", which defines the type of its first "
                           "argument, does not export one"));
+  // What a first program meets (#2238).
+  if (fn.text == "print")
+    return fail(fn, "'print' is not a function here; it is in the library: "
+                    "'import Pia.Io.Console.Console { print }'");
   return fail(fn, cat("'", fn.text, "' is not a function"));
 }
 
@@ -1984,7 +1999,7 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                         sayProgram(x)));
     if (llvm::is_contained(param.regions, "program") && !param.spec &&
         !contract_ && !ghost_)
-      mayKeep(*args[i], c->value, param);
+      mayKeep(*args[i], c->value, sig, i);
     bool isOut = sema::hasModifier(param.modifiers, "out");
     bool isInout = !isOut && sema::hasModifier(param.modifiers, "inout");
     if ((isOut || (isInout && !param.keeps)) && !param.spec &&
@@ -2605,6 +2620,16 @@ R Gen::genGenericCall(const Node &n, const sema::FuncSig &generic,
       return fail(
           p, cat("parameter '", p.text, "' needs a type annotation for now"));
     const Node &annot = *p.kids[0];
+    if (sema::isLiteral(annot, types_)) {
+      std::optional<std::string> t =
+          needLiteral(*args[i], cat("'", p.text, "' of '", generic.source(),
+                                    "' takes a string literal"));
+      if (!t)
+        return std::nullopt;
+      bound.emplace(sema::literalParam(p.text), literalType(*t));
+      early[i] = textValue(*args[i], *t);
+      continue;
+    }
     if (!mentionsUnbound(*annot.kids[1], params, bound))
       continue;
     // A spec parameter's argument is specification (ADR 0058), whether

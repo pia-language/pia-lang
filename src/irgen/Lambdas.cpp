@@ -559,7 +559,7 @@ std::string Gen::typeAlias(Type t, const std::string &name) {
 // and its type is the result. Errors there come again when the function
 // is generated, so they are dropped.
 std::pair<Type, bool> Gen::tryBody(const sema::FuncSig &sig, const Node &at,
-                                   bool asParams) {
+                                   bool asParams, bool report) {
   OpBuilder::InsertionGuard guard(b_);
   b_.setInsertionPointToEnd(module_.getBody());
   llvm::SmallVector<Type> argTypes;
@@ -590,6 +590,8 @@ std::pair<Type, bool> Gen::tryBody(const sema::FuncSig &sig, const Node &at,
   pushScope();
   for (size_t i = 0; i < sig.params.size(); ++i) {
     const sema::Param &p = sig.params[i];
+    if (bindLiteral(sig, p))
+      continue;
     BindingPtr b = bind(p.name, entry->getArgument(i), p.type,
                         asParams && sema::hasModifier(p.modifiers, "mutable"));
     if (asParams) {
@@ -601,7 +603,8 @@ std::pair<Type, bool> Gen::tryBody(const sema::FuncSig &sig, const Node &at,
   size_t errors = diags_.count();
   R r = genExpr(*sig.item->kids[3], Type());
   const bool clean = diags_.count() == errors;
-  diags_.truncate(errors);
+  if (r || !report)
+    diags_.truncate(errors);
   types_.replaceTypeScopes(std::move(savedTypes));
   scopes_ = std::move(savedScopes);
   frames_ = std::move(savedFrames);
@@ -1307,6 +1310,9 @@ std::vector<sema::FuncSig *> Gen::hofsCalleesFirst() {
 // effectful arrow, or one with a `requires`, is left to the
 // specialisations, since the generic proof cannot assume it yet.
 void Gen::proveOnce(const sema::FuncSig &hof) {
+  // One that takes a literal is made, and proved, for each it is given.
+  if (llvm::any_of(hof.valueParams, sema::isLiteralParam))
+    return;
   // A spec function has no goals of its own to share.
   if (hasFlag(*hof.item, "spec") || hasFlag(*hof.item, "import"))
     return;
@@ -2003,6 +2009,7 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
     sig.name = key;
     sig.item = item.get();
     sig.typeParams = hof.typeParams;
+    sig.valueParams = hof.valueParams;
     synthesized_.push_back(std::move(item));
     if (!sig.isGeneric()) {
       if (!sema::resolveSignature(sig, types_, diags_))

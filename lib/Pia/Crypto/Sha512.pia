@@ -22,7 +22,8 @@ interface Sha512 = sig
   let k : [u64; 80]
   (** How long a message may be. *)
   let spec fits : (t : type where Message.Message t) -> (x : t) -> bool
-  let key : (t : int{0..79}) -> u64
+  let key : (t : usize) -> u64
+    requires t < 80
     ensures result = k.[t]
   (** 5.1.1: the blocks of a message of n bytes, and byte i of it padded. *)
   let blocks : (n : int{0..1152921504606846975}) -> usize
@@ -47,6 +48,10 @@ interface Sha512 = sig
   let spec sched : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (t : usize) -> u64
     requires t < 80 && fits<t> x && n < blocks (Message.span x)
   (** Steps 2 and 3: s after t rounds of block n. *)
+  let in_order : (h : u64) -> (a : u64) -> (b : u64) -> (c : u64) -> (w : u64) -> u64
+  let first : (s : state) -> (c : u64) -> (w : u64) -> u64
+  let second : (s : state) -> u64
+  let both : (x : u64) -> (y : u64) -> u64
   let round : (s : state) -> (c : u64) -> (w : u64) -> state
   let spec rounds : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (s : state) -> (t : usize) -> state
     requires t <= 80 && fits<t> x && n < blocks (Message.span x)
@@ -76,6 +81,13 @@ interface Sha512 = sig
   let compress : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (s : state) -> (w : inout mutable [u64; 80]) -> state
     requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
     ensures same result (plus (rounds<t> x n s 80) s)
+  let turn : (t : type where Message.Message t) -> (spec x : t) -> (n : usize) -> (spec s : state) -> (r : state) -> (spec t : usize) -> (cw : u64) -> state
+    requires t < 80 && fits<t> x && n < blocks (Message.span x)
+    requires same r (rounds<t> x n s t) && cw = both k.[t] (sched<t> x n t)
+    ensures same result (rounds<t> x n s (t + 1))
+  let quick : (s : state) -> (spec c : u64) -> (spec w : u64) -> (cw : u64) -> state
+    requires cw = both c w
+    ensures same result (round s c w)
   let lemma digest_at : (t : type where Message.Message t) -> (x : t) -> (s : state) -> (i : usize) -> unit
     requires fits<t> x && i < 64
     requires same s (chain<t> x (blocks (Message.span x)))
@@ -86,12 +98,41 @@ interface Sha512 = sig
   let lemma rounds_next : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (s : state) -> (t : usize) -> unit
     requires 1 <= t && t <= 80 && fits<t> x && n < blocks (Message.span x)
     ensures same (rounds<t> x n s t) (round (rounds<t> x n s (t - 1)) k.[t - 1] (sched<t> x n (t - 1)))
-  let schedule : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (w : inout mutable [u64; 80]) -> unit
+  let opened : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (w : inout mutable [u64; 80]) -> unit
     requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
-    ensures forall (t in 0 .. 80). w.[t] = sched<t> x n t
+    ensures forall (t in 0 .. 16). w.[t] = sched<t> x n t
+  let more : (t : type where Message.Message t) -> (spec x : t) -> (n : usize) -> (w : inout mutable [u64; 80]) -> (i : usize) -> unit
+    requires i <= 56 && fits<t> x && n < blocks (Message.span x)
+    requires forall (t in 0 .. i + 16). w.[t] = sched<t> x n t
+    ensures forall (t in 0 .. i + 24). w.[t] = sched<t> x n t
+  let fed : (t : type where Message.Message t) -> (spec x : t) -> (n : usize) -> (w : [u64; 80]) -> (i : usize) -> u64
+    requires i < 80 && fits<t> x && n < blocks (Message.span x) && w.[i] = sched<t> x n i
+    ensures result = both k.[i] (sched<t> x n i)
+  let eight : (t : type where Message.Message t) -> (spec x : t) -> (n : usize) -> (spec s : state) -> (r : state) -> (w : [u64; 80]) -> (i : usize) -> state
+    requires i <= 72 && fits<t> x && n < blocks (Message.span x)
+    requires same r (rounds<t> x n s i) && (forall (t in 0 .. i + 8). w.[t] = sched<t> x n t)
+    ensures same result (rounds<t> x n s (i + 8))
   let load : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (t : int{0..15}) -> u64
     requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
     ensures result = sched<t> x n t
+  (** The same where the word lies in m, from byte i. *)
+  let inner : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (t : int{0..15}) -> (i : usize) -> u64
+    requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
+    requires n <= 1152921504606846975 && int (len p) + int i = int n * 128 + int t * 8 && i <= len m && 8 <= len m - i
+    ensures result = sched<t> x n t
+  let narrow : (t : usize) -> int{0..15}
+    requires t < 16
+    ensures int result = int t
+  let place : (i : usize) -> (t : usize) -> usize
+    requires t < 16 && i <= 2305843009213693951
+    ensures int result = int i + int t * 8
+  let lemma placed : (p : int) -> (i : int) -> (n : int) -> (t : int) -> unit
+    requires p + i = n * 128
+    ensures p + (i + t * 8) = n * 128 + t * 8
+  let sixteen : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (i : usize) -> (w : inout mutable [u64; 80]) -> unit
+    requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
+    requires n <= 1152921504606846975 && int (len p) + int i = int n * 128 && i <= len m && 128 <= len m - i
+    ensures forall (j in 0 .. 16). w.[j] = sched<t> x n j
   let next : (t : type where Message.Message t) -> (spec x : t) -> (n : usize) -> (w : [u64; 80]) -> (t : usize) -> u64
     requires 16 <= t && t < 80 && fits<t> x && n < blocks (Message.span x)
     requires forall (j in 0 .. t). w.[j] = sched<t> x n j
@@ -107,6 +148,10 @@ interface Sha512 = sig
       = mixed (sched<t> x n (t - 2)) (sched<t> x n (t - 7)) (sched<t> x n (t - 15)) (sched<t> x n (t - 16)))
   let part : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (i : usize) -> u32
     requires fits<t> x && Message.split<t> x p m && i + 4 <= blocks (Message.span x) * 128
+    ensures result = half<t> x i
+  let within : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (spec i : usize) -> (at : usize) -> u32
+    requires fits<t> x && Message.split<t> x p m && at <= len m && 4 <= len m - at && i = len p + at
+    requires i + 4 <= blocks (Message.span x) * 128
     ensures result = half<t> x i
   let lemma inside : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> unit
     requires fits<t> x && i < Message.span x
@@ -144,7 +189,7 @@ let k : [u64; 80] = [
   0x4cc5d4becb3e42b6; 0x597f299cfc657e2a; 0x5fcb6fab3ad6faec; 0x6c44198c4a475817]
 
 (* The constants as functions, which an importer's code can call (#1808). *)
-let key (t : int{0..79}) : u64 = k.[t]
+let key (t : usize) : u64 = k.[t]
 
 (* Section 4.1.3. *)
 let ch (x : u64) (y : u64) (z : u64) : u64 = (x & y) ^ (~x & z)
@@ -207,10 +252,58 @@ let mix (w2 : u64) (w7 : u64) (w15 : u64) (w16 : u64) : u64 @overflow(wrap)
   with mixed
 = shifts w2 19 61 6 + w7 + shifts w15 1 8 7 + w16
 
-let round (s : state) (c : u64) (w : u64) : state @overflow(wrap)
-= let t1 : u64 = s.h + turns s.e 14 18 41 + ch s.e s.f s.g + c + w in
-  let t2 : u64 = turns s.a 28 34 39 + maj s.a s.b s.c in
-  { a = t1 + t2; b = s.a; c = s.b; d = s.c; e = s.d + t1; f = s.e; g = s.f; h = s.g }
+(* The two words of a round that are sums, and a sum of two words. *)
+let in_order (h : u64) (a : u64) (b : u64) (c : u64) (w : u64) : u64 @overflow(wrap)
+= h + a + b + c + w
+let first (s : state) (c : u64) (w : u64) : u64 @overflow(wrap)
+= in_order s.h (turns s.e 14 18 41) (ch s.e s.f s.g) c w
+let second (s : state) : u64 @overflow(wrap)
+= turns s.a 28 34 39 + maj s.a s.b s.c
+let both (x : u64) (y : u64) : u64 @overflow(wrap) = x + y
+
+\ It states its sums because a contract reads no computed field (#2276).
+let round (s : state) (c : u64) (w : u64) : state
+  ensures result.a = both (first s c w) (second s) && result.e = both s.d (first s c w)
+  ensures result.b = s.a && result.c = s.b && result.d = s.c && result.f = s.e && result.g = s.f && result.h = s.g
+= let t1 = first s c w in
+  { a = both t1 (second s); b = s.a; c = s.b; d = s.c; e = both s.d t1; f = s.e; g = s.f; h = s.g }
+
+(* The same with one operation less in Maj: x ^ y serves the next round. *)
+let most (x : u64) (y : u64) (z : u64) : u64
+  ensures result = maj x y z
+= ((x ^ y) & (y ^ z)) ^ y
+
+let quick_second (s : state) : u64 @overflow(wrap)
+  ensures result = second s
+= turns s.a 28 34 39 + most s.a s.b s.c
+
+(* The constant and the word are added before the rest, which waits for the
+   round before. *)
+let lemma tail (x : u64) (c : u64) (w : u64) : unit
+  ensures both (both x c) w = both x (both c w)
+= ()
+let lemma swap (x : u64) (y : u64) : unit
+  ensures both x y = both y x
+= ()
+let lemma turned (h : u64) (a : u64) (b : u64) (v : u64) : unit
+  ensures both (both (both h a) b) v = both (both (both v h) b) a
+= tail h a b; swap a b; swap (both h (both a b)) v; tail v h (both a b); tail (both v h) b a
+
+let sooner (h : u64) (a : u64) (b : u64) (spec c : u64) (spec w : u64) (cw : u64) : u64 @overflow(wrap)
+  requires cw = both c w
+  ensures result = in_order h a b c w
+= tail (both (both h a) b) c w;
+  turned h a b cw;
+  cw + h + b + a
+
+let quick_first (s : state) (spec c : u64) (spec w : u64) (cw : u64) : u64
+  requires cw = both c w
+  ensures result = first s c w
+= sooner s.h (turns s.e 14 18 41) (ch s.e s.f s.g) c w cw
+
+let quick (s : state) (spec c : u64) (spec w : u64) (cw : u64) : state
+= let t1 = quick_first s c w cw in
+  { a = both t1 (quick_second s); b = s.a; c = s.b; d = s.c; e = both s.d t1; f = s.e; g = s.f; h = s.g }
 
 let plus (x : state) (y : state) : state @overflow(wrap)
 = { a = x.a + y.a; b = x.b + y.b; c = x.c + y.c; d = x.d + y.d;
@@ -283,44 +376,105 @@ let pad (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (i
 let part (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (i : usize) : u32
   with half
 = Message.split_size<t> x p m;
-  if i >= len p && i + 4 <= len p + len m then (
-    let at : usize = i - len p in
-    inside<t> x i; inside<t> x (i + 1); inside<t> x (i + 2); inside<t> x (i + 3);
-    Message.in_back<t> x p m at; Message.in_back<t> x p m (at + 1);
-    Message.in_back<t> x p m (at + 2); Message.in_back<t> x p m (at + 3);
-    join m.[at] m.[at + 1] m.[at + 2] m.[at + 3])
+  if i >= len p && i + 4 <= len p + len m then within<t> x p m i (i - len p)
   else join (pad<t> x p m i) (pad<t> x p m (i + 1)) (pad<t> x p m (i + 2)) (pad<t> x p m (i + 3))
+
+let within (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (spec i : usize) (at : usize) : u32
+  with half
+= Message.split_size<t> x p m;
+  inside<t> x i; inside<t> x (i + 1); inside<t> x (i + 2); inside<t> x (i + 3);
+  Message.in_back<t> x p m at; Message.in_back<t> x p m (at + 1);
+  Message.in_back<t> x p m (at + 2); Message.in_back<t> x p m (at + 3);
+  join m.[at] m.[at + 1] m.[at + 2] m.[at + 3]
 
 let load (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (t : int{0..15}) : u64
 = sched_first<t> x n t;
   pair (part<t> x p m (n * 128 + t * 8)) (part<t> x p m (n * 128 + t * 8 + 4))
 
+let inner (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (t : int{0..15}) (i : usize) : u64
+= sched_first<t> x n t;
+  Message.split_size<t> x p m;
+  pair (within<t> x p m (n * 128 + t * 8) i) (within<t> x p m (n * 128 + t * 8 + 4) (i + 4))
+
 let next (t : type where Message.Message t) (spec x : t) (n : usize) (w : [u64; 80]) (t : usize) : u64
 = sched_next<t> x n t;
   mix w.[t - 2] w.[t - 7] w.[t - 15] w.[t - 16]
 
-let schedule (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (w : inout mutable [u64; 80]) : unit
-= for t in 0 .. 16
-    invariant forall (j in 0 .. t). w.[j] = sched<t> x n j
-  do w.[t] <- load<t> x p m n t done;
-  for t in 16 .. 80
+let narrow (t : usize) : int{0..15} = t
+let place (i : usize) (t : usize) : usize = i + t * 8
+let lemma placed (p : int) (i : int) (n : int) (t : int) : unit
+= ()
+
+(* The first sixteen words, from i on in m. *)
+let sixteen (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (i : usize) (w : inout mutable [u64; 80]) : unit
+= Message.split_size<t> x p m;
+  for t in 0 .. 16
     invariant forall (j in 0 .. t). w.[j] = sched<t> x n j
   do
-    let v : u64 = next<t> x n w t in
-    w.[t] <- v
+    placed (int (len p)) (int i) (int n) (int t);
+    w.[t] <- inner<t> x p m n (narrow t) (place i t)
   done
 
+let opened (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (w : inout mutable [u64; 80]) : unit
+= Message.split_size<t> x p m;
+  let start = n * 128 in
+  if start >= len p && start + 128 <= len p + len m then sixteen<t> x p m n (start - len p) w
+  else (
+    for t in 0 .. 16
+      invariant forall (j in 0 .. t). w.[j] = sched<t> x n j
+    do w.[t] <- load<t> x p m n t done)
+
+(* The eight words from i + 16 on. *)
+let more (t : type where Message.Message t) (spec x : t) (n : usize) (w : inout mutable [u64; 80]) (i : usize) : unit
+= for q in 0 .. 8
+    invariant forall (j in 0 .. i + 16 + q). w.[j] = sched<t> x n j
+  do
+    let v : u64 = next<t> x n w (i + 16 + q) in
+    w.[i + 16 + q] <- v
+  done
+
+(* Round t. *)
+let turn (t : type where Message.Message t) (spec x : t) (n : usize) (spec s : state) (r : state) (spec t : usize) (cw : u64) : state
+= rounds_next<t> x n s (t + 1);
+  quick r k.[t] (sched<t> x n t) cw
+
+(* Word t with its constant. *)
+let fed (t : type where Message.Message t) (spec x : t) (n : usize) (w : [u64; 80]) (i : usize) : u64
+= both (key i) w.[i]
+
+(* The eight rounds from i on, after which each word is back in its place. *)
+let eight (t : type where Message.Message t) (spec x : t) (n : usize) (spec s : state) (r : state) (w : [u64; 80]) (i : usize) : state
+= let c0 = fed<t> x n w i in
+  let c1 = fed<t> x n w (i + 1) in
+  let c2 = fed<t> x n w (i + 2) in
+  let c3 = fed<t> x n w (i + 3) in
+  let c4 = fed<t> x n w (i + 4) in
+  let c5 = fed<t> x n w (i + 5) in
+  let c6 = fed<t> x n w (i + 6) in
+  let c7 = fed<t> x n w (i + 7) in
+  let r1 = turn<t> x n s r i c0 in
+  let r2 = turn<t> x n s r1 (i + 1) c1 in
+  let r3 = turn<t> x n s r2 (i + 2) c2 in
+  let r4 = turn<t> x n s r3 (i + 3) c3 in
+  let r5 = turn<t> x n s r4 (i + 4) c4 in
+  let r6 = turn<t> x n s r5 (i + 5) c5 in
+  let r7 = turn<t> x n s r6 (i + 6) c6 in
+  turn<t> x n s r7 (i + 7) c7
+
+(* The words are made as the rounds go, so that a processor does both at once. *)
 let compress (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (s : state) (w : inout mutable [u64; 80]) : state
-= schedule<t> x p m n w;
+= opened<t> x p m n w;
   let r : mutable state = s in
   rounds_first<t> x n s;
-  for t in 0 .. 80
-    invariant same r (rounds<t> x n s t)
-    invariant forall (j in 0 .. 80). w.[j] = sched<t> x n j
+  for b in 0 .. 8
+    invariant same r (rounds<t> x n s (b * 8))
+    invariant forall (j in 0 .. b * 8 + 16). w.[j] = sched<t> x n j
   do
-    rounds_next<t> x n s (t + 1);
-    r <- round r (key t) w.[t]
+    more<t> x n w (b * 8);
+    r <- eight<t> x n s r w (b * 8)
   done;
+  r <- eight<t> x n s r w 64;
+  r <- eight<t> x n s r w 72;
   plus r s
 
 let lemma digest_at (t : type where Message.Message t) (x : t) (s : state) (i : usize) : unit

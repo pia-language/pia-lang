@@ -1,0 +1,17 @@
+(* `print` and `print_error`, and a `main` whose `Ok` holds the exit status
+   (#2238). The state is computed before `main` runs, so the launch is around
+   it (ADR 0033). console_run_test.sh runs it. *)
+import Pia.Io.Console.Console { print, print_error }
+import Pia.Sys.Fs.Fs
+
+let seven () : u8 = 7
+let status : mutable u8 = seven ()
+
+let main (args : [[u8]]) : result u8 Pia.Sys.Fs.errno =
+  print "one\n"?;
+  print_error "two\n"?;
+  for i in 1 .. len args do
+    let _ = print args.[i] in ()
+  done;
+  print ""?;
+  Ok status
