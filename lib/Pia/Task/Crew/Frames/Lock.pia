@@ -1,0 +1,28 @@
+(* Pia.Task.Crew.Frames.Lock (#78, ADR 0119): the locks of a crew
+   (Pia.Task.Crew.Lock) for functions that wait. Such tasks and green threads
+   may share a lock, and stand in one line.
+
+   Trusted for this: a lock is at the address that its handle has, and only the
+   task that has the lock takes the data out and puts it back. *)
+module Pia.Task.Crew.Frames.Lock @trusted : Locks
+
+import Pia.Task.Tasks { pause }
+import Pia.Task.Crew.Crews { place_here }
+import Pia.Task.Crew.Lock.Locks { mutex, must_wait, pass_on, enter, leave }
+import Pia.Task.Crew.Frames.Frames { stop_at, go_on }
+
+interface Locks = sig
+  (** Runs `f` on the data, once it is this task's turn. *)
+  let lock : (t : type where Sendable t) -> (r : type) -> (m : borrowed mutex t) -> (f : (it : inout mutable t) -> r) -> r @suspends
+end
+
+let lock (t : type where Sendable t) (r : type) (m : borrowed mutex t) (f : (it : inout mutable t) -> r) : r @suspends
+= let at = m.at in
+  assume Pia.Task.Crew.Lock.held at;
+  let door = place_here in
+  (if must_wait at door then wait (stop_at door));
+  let it : mutable t = enter<t> at in
+  let made = f it in
+  leave<t> at it;
+  (if pass_on at then wait pause else wait go_on);
+  made
