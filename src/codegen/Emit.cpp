@@ -1262,6 +1262,21 @@ static void dropAssumes(llvm::Module &module) {
   }
 }
 
+// Keeps the names of a module's states in a Mach-O object. For arm64, LLVM
+// lays the small globals of a module out as one, and only in ELF does it leave
+// each its name, by which the debuggers' commands find the memory the heaps
+// share (tools/debug/pia_fibres.py). The optimiser is done with them by now.
+static void keepStateNames(llvm::Module &module) {
+  if (!module.getTargetTriple().isOSBinFormatMachO())
+    return;
+  llvm::SmallVector<llvm::GlobalValue *> states;
+  for (llvm::GlobalVariable &g : module.globals())
+    if (!g.isDeclaration() && (g.getName().starts_with("__pia_state_") ||
+                               g.getName().starts_with("__pia_static_")))
+      states.push_back(&g);
+  llvm::appendToCompilerUsed(module, states);
+}
+
 bool emitObject(llvm::Module &module, const Options &options,
                 llvm::raw_pwrite_stream &os, std::string &error,
                 bool assembly) {
@@ -1274,6 +1289,7 @@ bool emitObject(llvm::Module &module, const Options &options,
   // 0119, section 3).
   keepUnwindRules(module);
   defineThreadSlots(module);
+  keepStateNames(module);
   if (hasStackBounds(module)) {
     switchForeignCalls(module);
     bindSupportEagerly(module);
