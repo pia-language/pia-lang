@@ -1,0 +1,94 @@
+(* A quantifier ranges over the values its type has (#2210): a record's
+   `where`, those of its fields, and the ranges of a fixed array's elements
+   are part of the range. So a `forall` may use them, and an `exists`, or a
+   `forall` to the left of `==>`, cannot be met by a value that breaks them.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let span = type { lo : u8; hi : u8 } where lo <= hi
+
+let level = type { at : u8 where at <= 100 }
+
+let pair = type { a : level; b : span }
+
+let maybe = type | None | Some of span
+
+let row = type { cells : [span; 2] }
+
+let below = let (n : usize) => type { v : usize } where v < n
+
+(* What the type says is there to use. *)
+let holds () : unit
+  ensures forall (v : level). v.at <= 100
+  ensures forall (p : pair). p.a.at <= 100 && p.b.lo <= p.b.hi
+  ensures forall (m : maybe).
+            (match m with | None -> true | Some s -> s.lo <= s.hi)
+  ensures forall (g : below 5). g.v < 5
+  ensures forall (a : span) (b : span). a.hi < b.lo ==> a.lo < b.hi
+  ensures forall (r : row). r.cells.[1].lo <= r.cells.[1].hi
+  ensures forall (a : [int{0..9}; 2]). a.[0] <= 9
+  ensures forall (a : [span; 40]). a.[33].lo <= a.[33].hi
+  ensures forall (a : [u8; 40]). a.[33] <= 255
+= ()
+
+(* And some value has it. *)
+let some () : unit
+  ensures exists (v : span). v.lo < v.hi
+  ensures exists (a : [span; 2]). a.[1].lo < a.[1].hi
+= ()
+
+(* CHECK-NOT: failed
+   CHECK: quantified_where.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let no_span () : unit
+  ensures exists (v : span). v.lo > v.hi
+= ()
+
+(* CHECK: quantified_where.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let left () : unit
+  ensures (forall (v : level). v.at <= 100) ==> false
+= ()
+
+(* CHECK: quantified_where.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let no_field () : unit
+  ensures exists (p : pair). p.a.at > 100
+= ()
+
+(* CHECK: quantified_where.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let no_payload () : unit
+  ensures exists (m : maybe).
+            (match m with | None -> false | Some s -> s.lo > s.hi)
+= ()
+
+(* CHECK: quantified_where.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let no_instance () : unit
+  ensures exists (g : below 5). g.v = 7
+= ()
+
+(* CHECK: quantified_where.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let no_element () : unit
+  ensures exists (r : row). r.cells.[1].lo > r.cells.[1].hi
+= ()
+
+(* CHECK: quantified_where.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let left_elements () : unit
+  ensures (forall (a : [u8; 2]). a.[0] <= 255) ==> false
+= ()
+
+(* What the type does not say is still refuted, by a value it has.
+   CHECK: quantified_where.pia:[[@LINE+4]]:3: failed: the postcondition holds
+   CHECK-NEXT: counterexample
+*)
+let not_said () : unit
+  ensures forall (v : span). v.lo < v.hi
+= ()
+
+(* CHECK-NOT: failed:
+   CHECK: 8 failed
+*)

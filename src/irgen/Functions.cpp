@@ -1795,13 +1795,15 @@ std::pair<Value, Type> Gen::shapeConstant(Location l,
 // so what its type says holds unless the value is `absent` (#1737): `Err 1`
 // holds no `t` for the invariant of `result t u8`'s to be about. It is
 // `tag <> k || inv`, which Z3 proves more cheaply than an implication.
-bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop) {
-  if (!refined(t))
+bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop,
+                 llvm::SmallVectorImpl<Value> *facts) {
+  auto says = [&](Type x) { return facts ? holdsRefined(x) : refined(x); };
+  if (!says(t))
     return true;
   auto rec = mlir::cast<RecordType>(t);
   const bool variant = types_.isVariant(rec);
   for (auto [name, ft] : llvm::zip(rec.getFieldNames(), rec.getFieldTypes()))
-    if (mlir::isa<RecordType>(ft) && refined(ft)) {
+    if (says(ft)) {
       Location l = b_.getUnknownLoc();
       Value gone = absent;
       if (variant)
@@ -1817,7 +1819,8 @@ bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop) {
             gone = create<mlir::arith::OrIOp>(l, absent, gone);
         }
       Value f = create<FieldOp>(l, ft, v, name);
-      if (!refine(f, ft, ensures, gone, loop))
+      if (facts ? !typeFacts(f, ft, *facts, gone)
+                : !refine(f, ft, ensures, gone, loop))
         return false;
     }
   const auto *refs = types_.refinements(rec.getName().str());
@@ -1884,7 +1887,9 @@ bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop) {
       markArgCalls(before);
     if (absent)
       p->value = create<mlir::arith::OrIOp>(l, absent, p->value);
-    if (loop) {
+    if (facts) {
+      facts->push_back(p->value);
+    } else if (loop) {
       create<contract::InvariantOp>(l, p->value);
     } else if (ensures) {
       create<contract::EnsuresOp>(l, p->value);
@@ -1896,6 +1901,63 @@ bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop) {
     }
   }
   return true;
+}
+
+bool Gen::holdsRefined(Type t) {
+  if (auto arr = mlir::dyn_cast<ArrayType>(t))
+    return holdsRefined(arr.getElementType());
+  auto rec = mlir::dyn_cast<RecordType>(t);
+  return rec && (refined(t) || llvm::any_of(rec.getFieldTypes(), [&](Type ft) {
+                   return holdsRefined(ft);
+                 }));
+}
+
+// What `t` says of its value `v`, as predicates: a record's refinements and
+// invariant, and those of each element of a fixed array.
+bool Gen::typeFacts(Value v, Type t, llvm::SmallVectorImpl<Value> &facts,
+                    Value absent) {
+  if (!holdsRefined(t))
+    return true;
+  auto arr = mlir::dyn_cast<ArrayType>(t);
+  if (!arr)
+    return refine(v, t, false, absent, false, &facts);
+  Location l = b_.getUnknownLoc();
+  Type elem = arr.getElementType();
+  if (arr.getLength() <= 16) {
+    for (uint64_t i = 0; i < arr.getLength(); ++i) {
+      Value at =
+          create<mlir::arith::ConstantIndexOp>(l, static_cast<int64_t>(i));
+      if (!typeFacts(create<LoadOp>(l, elem, v, at), elem, facts, absent))
+        return false;
+    }
+    return true;
+  }
+  auto q = create<contract::ForallOp>(l, b_.getI1Type());
+  OpBuilder::InsertionGuard guard(b_);
+  Block *block = b_.createBlock(&q->getRegion(0), {}, {types_.usize()}, {l});
+  Value i = block->getArgument(0);
+  Value size = create<ConstantOp>(
+      l, types_.usize(),
+      b_.getIntegerAttr(b_.getIntegerType(kWidth),
+                        llvm::APInt(kWidth, arr.getLength())));
+  Value inBounds = cmp(l, CmpPredicate::lt, i, size);
+  llvm::SmallVector<Value> each;
+  ++quantifierDepth_;
+  bool ok =
+      typeFacts(create<LoadOp>(l, elem, v, toIndex(l, i)), elem, each, absent);
+  --quantifierDepth_;
+  if (!ok)
+    return false;
+  create<contract::YieldOp>(l, implies(l, inBounds, allOf(l, each)));
+  facts.push_back(q->getResult(0));
+  return true;
+}
+
+Value Gen::allOf(Location l, llvm::ArrayRef<Value> facts) {
+  Value all = facts.front();
+  for (Value f : facts.drop_front())
+    all = create<mlir::arith::AndIOp>(l, all, f);
+  return all;
 }
 
 // A loop keeps what the types of the values it carries say of them,
@@ -3197,13 +3259,23 @@ R Gen::genQuantifier(const Node &n, size_t index) {
   // quantifier shows (#1264).
   q->setAttr("pia.binder", b_.getStringAttr(binder.text));
   ++quantifierDepth_;
-  R inner =
-      innermost ? genPredicate(*n.kids.back()) : genQuantifier(n, index + 1);
+  // It ranges over the values the type has, so what a record's `where` and
+  // its fields' say of one is part of the range (#2210).
+  llvm::SmallVector<Value> facts;
+  bool typed = typeFacts(x, t, facts);
+  R inner = !typed      ? R()
+            : innermost ? genPredicate(*n.kids.back())
+                        : genQuantifier(n, index + 1);
   --quantifierDepth_;
   popScope();
   if (!inner)
     return inner;
   Value body = inner->value;
+  if (!facts.empty()) {
+    Value holds = allOf(l, facts);
+    body = isForall ? implies(l, holds, body)
+                    : create<mlir::arith::AndIOp>(l, holds, body).getResult();
+  }
   if (bounds) {
     Value inRange = create<mlir::arith::AndIOp>(
         l, cmp(l, CmpPredicate::le, bounds->first.value, x),
