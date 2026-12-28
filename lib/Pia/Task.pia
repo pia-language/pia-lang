@@ -87,7 +87,7 @@ let meta Task (t : type) (r : type) : concept = sig
     ensures promised a v = promised b v
 end
 
-let pause () : unit @suspends @reenters ensures true = extern "pia_task_pause"
+let pause () : unit @suspends @reenters @threadsafe ensures true = extern "pia_task_pause"
 
 (* A task's memory: its node, and then its frame. `spawn` takes its lease apart
    and `join` makes it again, so a handle is the cell's address and its block's
