@@ -12,7 +12,8 @@ buffer's length is a value here too, which a slice makes by a difference.
 `marked_sound` says that there is a way to read the constants under which every
 marked value's term is right, and `met_sound` that the claim of a goal that is
 met holds when its question has no answer. `image_sound` is the rule of
-`Asked.pia` for what a call asks for, `kept_sound` and `lowered_ends` those for
+`Asked.pia` for what a call asks for, `said_sound` and `old_sound` those for what
+a function's own `ensures` or `assert` does, `kept_sound` and `lowered_ends` those for
 what a loop keeps, and the second for what a recursive call does too.
 `every_right` and `some_right` are that of a quantifier over one variable.
 `room_needed` is #2078, a product that its term has no room for, `left_needed`
@@ -311,6 +312,52 @@ theorem place_needed : ∃ (actual : Nat → Term) (env r : Nat → Val),
     simp only [Term.read]
     congr 1
     omega, by simp [Term.read]⟩
+
+/-- `says` in Asked.pia: in a function's own code each value that is marked
+stands for itself, and the others are read from what gives them. So a goal that
+says it of the operand of an `ensures` or an `assert` asks for its claim. -/
+theorem said_sound {code : Nat → Step} {marked : Nat → Prop} {term : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (right : ∀ v, marked v → (term v).read r = env v) {v : Nat} {w : Term}
+    (h : Says code marked term v w) : w.read r = env v :=
+  image_sound ran right h
+
+/-- `on_entry` in Asked.pia: what `old` is of is read in the state that the
+function was called in, where only a parameter is what it is here. `was` is what
+the same code gives there. -/
+theorem old_sound {code : Nat → Step} {param marked : Nat → Prop} {term : Nat → Term} {env was : Nat → Val} {r : Nat → Val}
+    (ran : Ran code was) (right : ∀ v, marked v → (term v).read r = env v) (same : ∀ p, param p → was p = env p) {v : Nat} {w : Term}
+    (h : Says code (fun p => param p ∧ marked p) term v w) : w.read r = was v :=
+  image_sound ran (fun p hp => (right p hp.2).trans (same p hp.1).symm) h
+
+/-- A value that is marked here may be another there. -/
+theorem entry_needed : ∃ (term : Nat → Term) (env was r : Nat → Val),
+    (∀ v, (term v).read r = env v) ∧ (term 0).read r ≠ was 0 :=
+  ⟨fun v => .const v, fun _ => .num 1, fun _ => .num 0, fun _ => .num 1, fun _ => by simp [Term.read], by simp [Term.read]⟩
+
+/-- `summed` in Asked.pia: a sum that stops at the most, u, its type has. -/
+theorem summed_right {w a b s : Nat} {x y z : BitVec w} {m n u : Int} (hx : Right x m a) (hy : Right y n b) (hz : z.toInt = u)
+    (h0 : 0 ≤ m) (h1 : 0 ≤ n) (hu : 0 ≤ u) (ha : a < s) (hb : b < s) (hs : s < w) :
+    Right (if z.slt (x + y) then z else x + y) (min (m + n) u) s := by
+  have h := sum_right hx hy ha hb hs
+  have hl : z.slt (x + y) = decide (u < m + n) := by
+    rw [BitVec.slt_eq_decide, hz, h.1]
+  have h2 := h.2
+  rw [hl]
+  by_cases hc : u < m + n
+  · simp only [hc, decide_true, ite_true]
+    refine ⟨by rw [hz]; omega, by omega⟩
+  · simp only [hc, decide_false]
+    refine ⟨by simp only [Bool.false_eq_true, ite_false]; rw [h.1]; omega, by omega⟩
+
+/-- `floored` in Asked.pia: piac may write 0 for where a sum is below 0, which one
+of numbers that are not never is. -/
+theorem floored_right {w a b s : Nat} {x y z t : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (h0 : 0 ≤ m) (h1 : 0 ≤ n) (ha : a < s) (hb : b < s) (hs : s < w) (hz : z.toInt = 0) :
+    (if (x + y).slt z then z else t) = t := by
+  have h := sum_right hx hy ha hb hs
+  have hl : (x + y).slt z = false := by
+    rw [BitVec.slt_eq_decide, hz, h.1]; exact decide_eq_false (by omega)
+  simp [hl]
 
 /-! ### What a quantifier says -/
 
