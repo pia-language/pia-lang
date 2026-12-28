@@ -6,6 +6,7 @@
 #include "codegen/Backedges.h"
 #include "codegen/Codegen.h"
 #include "codegen/DebugInfo.h"
+#include "codegen/Erase.h"
 #include "codegen/HighProducts.h"
 #include "codegen/RowReads.h"
 #include "codegen/SecretCheck.h"
@@ -734,6 +735,8 @@ static void inlineCEntries(llvm::Module &m, llvm::ArrayRef<CEntry> entries) {
     for (llvm::CallBase *call : calls) {
       llvm::InlineFunctionInfo info;
       (void)llvm::InlineFunction(*call, info);
+      if (body->hasFnAttribute(kHoldsSecret))
+        entry->addFnAttr(kHoldsSecret);
     }
   }
 }
@@ -949,6 +952,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   markIndirectCalls(*m);
   nameStackDepths(*m);
   declareSecretMarks(*m);
+  keepSecretsApart(*m);
   std::vector<CEntry> cEntries = takeCEntries(*m);
   finishDebugInfo(*m, tm->getTargetTriple(), facts);
   fenceLicensedCalls(*m);
@@ -1019,7 +1023,7 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
             "--link`, which checks them (ADR 0119, section 3)";
     return false;
   }
-  if (hasSecretMarks(module)) {
+  if (handlesSecrets(module)) {
     error = "what is done with a secret is checked in the machine code piac "
             "makes, and a ThinLTO link makes it again; link the module with "
             "`piac --link`, which checks it (ADR 0104, section 3)";
@@ -1244,6 +1248,7 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
   // Each module's TSO accesses are checked again after the unit's
   // optimiser, which inlines them across modules (ADR 0052, section 6).
   std::set<std::string> tagged = tsoTags(*unit);
+  keepSecretsApart(*unit);
   runPipeline(*unit, tm.get(), options.optLevel, kUnitInlineThreshold);
   if (!checkTso(*unit, tagged, error))
     return nullptr;
@@ -1316,7 +1321,7 @@ bool emitObject(llvm::Module &module, const Options &options,
   defineThreadSlots(module);
   keepStateNames(module);
   // Secrets are followed through the machine code (ADR 0104, section 3).
-  const bool secrets = hasSecretMarks(module);
+  const bool secrets = handlesSecrets(module);
   if (secrets)
     settleSecretMarks(module, *tm, options.optLevel > 0);
   if (hasStackBounds(module)) {

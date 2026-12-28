@@ -619,6 +619,11 @@ R Gen::genCast(const Node &n, Type expected) {
     if (!keepsDefault(l, elem, leaves))
       return std::nullopt;
   }
+  // Whoever gets the bytes of a buffer of secrets is an allocator, which
+  // lends them again as anything (ADR 0104, section 3).
+  if (!contract_ && !ghost_ && isOrHoldsSecret(bs.getElementType()) &&
+      !isOrHoldsSecret(sl.getElementType()))
+    op->setAttr("pia.erases", b_.getUnitAttr());
   // Each field of a recursive variant's first element, and the size
   // codegen must find its struct to have.
   if (recLay) {

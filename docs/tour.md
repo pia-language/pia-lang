@@ -941,7 +941,7 @@ let open_key (k : key) : u32
 = k.raw
 ```
 
-An importer writes `a ^ b` for `bxor_key a b`: an operator on a record calls the function of the type's module that is named for the operator and the type. These are rules about the Pia program. The compiled code is checked too, in every object piac makes for x86-64 and arm64: a secret that reaches a branch, an address, a division or an instruction whose time nobody has measured is an error there, whether the module's own code asked for it or the optimiser put it back ([hardware attacks](hardware-attacks.md#secrets-and-constant-time), [tests/codegen/secret_told.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/secret_told.pia)).
+An importer writes `a ^ b` for `bxor_key a b`: an operator on a record calls the function of the type's module that is named for the operator and the type. These are rules about the Pia program. The compiled code is checked too, in every object piac makes for x86-64 and arm64: a secret that reaches a branch, an address, a division or an instruction whose time nobody has measured is an error there, whether the module's own code asked for it or the optimiser put it back ([hardware attacks](hardware-attacks.md#secrets-and-constant-time), [tests/codegen/secret_told.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/secret_told.pia)). A function that holds a secret clears its registers and its stack before it returns, and secrets in the heap are overwritten when their memory is given back ([erasure](hardware-attacks.md#erasure)).
 
 Arrays and slices can hold records. The compiler stores them as one buffer per field, so a loop over one field reads contiguous memory and vectorises:
 

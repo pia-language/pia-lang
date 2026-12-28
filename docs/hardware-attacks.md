@@ -37,7 +37,7 @@ The strongest claim for a secret is noninterference over the observation trace: 
 
 `Pia.Leak` has that type rule today. `secret t` is a record marked `@secret`, whose field only `Pia.Leak`'s own code may read, so an `if` on a secret, an index by one and a division by one are type errors, and a comparison of two secrets gives a `secret bool`. Contracts do read it, so results are proved as usual:
 
-<!-- untested: needs Pia.Leak's interface artifact; tests/std/leak.pia proves these functions -->
+<!-- untested: needs Pia.Leak's interface artifact; tests/std/leak.pia and leak_tag.pia prove these functions -->
 ```ocaml
 import Pia.Leak.Leak { secret, hide_all, reveal, same_bytes, select, less }
 
@@ -96,7 +96,17 @@ tag.pia:10:23: trusted: that no instruction's time shows a secret on the CPU thi
 
 Three limits are worth knowing. Finding no difference says only that one is smaller than the battery would have seen, which is under a tenth of a clock tick for each instruction and which the measurements record. The default arm64 CPU on Linux, `generic`, may not have data-independent timing, so nothing switches it on there, and the trust report says that too. And code for the GPU is not checked, so using a secret there is an error, as is LLVM bitcode for a ThinLTO link of a module that reads secrets, because another tool would make its machine code; `piac --link` checks what it makes.
 
-Erasure is a goal of the same kind, and is not built yet either. A `secret` buffer's drop overwrites it, and the store survives because the post-optimisation check looks for it, which is what `explicit_bzero` and `memset_s` try to guarantee by naming. Functions that hold secrets in registers clear them on return, as `-fzero-call-used-regs` does, and the check covers that too. MDS and its relatives leak what stays in the CPU's buffers, and erasure is the part of their mitigation that belongs to the program.
+### Erasure
+
+A secret should not outlive its use either, since a later bug may read old memory. A function that holds a secret leaves nothing of it, on x86-64 and arm64, with no call to make and none to forget:
+
+- **Registers and the stack.** Before it returns, it clears each register it used and its whole stack frame, spilled values included. The check of the object covers this too: a secret that a register or a stack slot still holds at a return is a compile error. So is one in a register over a call of code that does not clear what it saves, such as a C function.
+- **The heap.** A buffer of secrets that becomes plain bytes, as it does when `Pia.Mem.Heap` takes it back, is overwritten first, in writes that the optimiser may not drop. This is what `explicit_bzero` and `memset_s` are for, and here the type asks for it.
+- **Boxes.** A box over a concept keeps an object with a secret in a block of its own, even when it would fit in the box, and overwrites the block when the box is dropped or the object is taken out.
+
+Code that holds no secret pays nothing. [tests/std/Inputs/leak_erase_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/Inputs/leak_erase_run.pia) works on a key, then searches its own stack and the freed block for it.
+
+Some copies are outside this. A C function clears nothing of its own. Memory that a program holds on to, such as a slot of a `Pool` that was given back while the pool lives, keeps its bytes until the pool's memory goes back. A program that binds C functions on their first call can have registers saved on its stack by the loader, so link it with `-z now`. And MDS and its relatives leak what stays in the CPU's buffers, which erasure narrows and does not close.
 
 ## Speculation
 

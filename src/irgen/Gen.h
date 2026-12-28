@@ -2772,6 +2772,11 @@ private:
   bool isRelease(llvm::StringRef callee);
 
   void checkSecrets(const Node &program);
+  // Whether a value of type `t` is or holds a secret, of any module.
+  bool isOrHoldsSecret(Type t);
+  bool keepsSecret(Type t, unsigned depth = 0);
+  // Marks each function that has a value of a `@secret` type.
+  void markSecretHolders();
 
   R noSecretOp(const Node &n, const std::string &op, Type t);
 

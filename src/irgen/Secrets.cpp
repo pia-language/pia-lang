@@ -188,6 +188,69 @@ bool Gen::markSecretRead(RecordType rt, const Node &at, mlir::Operation *read) {
   return true;
 }
 
+bool Gen::isOrHoldsSecret(Type t) {
+  if (secret_.empty() || !t)
+    return false;
+  return holdsSecret(t) || t.walk([&](RecordType r) {
+                              return isSecret(r) ? mlir::WalkResult::interrupt()
+                                                 : mlir::WalkResult::advance();
+                            }).wasInterrupted();
+}
+
+// Whether a value of type `t` has a secret in its own bytes, not in memory it
+// is a view of. A box keeps such an object in a block of its own, never in the
+// words that other code passes around, so that ending the box erases it.
+bool Gen::keepsSecret(Type t, unsigned depth) {
+  auto buffer = mlir::dyn_cast_or_null<mlir::MemRefType>(t);
+  if (buffer && !buffer.hasStaticShape())
+    return false;
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rt || depth > 8)
+    return holdsSecret(t, depth);
+  if (isSecret(rt) || secretElsewhere(t))
+    return true;
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+    if (!rt.isSpecField(i) && !rt.isLentField(i) && keepsSecret(f, depth + 1))
+      return true;
+  return false;
+}
+
+// Such a function clears its registers and its frame before it returns
+// (src/codegen/Erase.h). One that `@secret(f)` names makes a buffer public by
+// a cast, so its casts keep what is there.
+void Gen::markSecretHolders() {
+  if (secret_.empty())
+    return;
+  llvm::DenseMap<Type, bool> known;
+  auto holds = [&](Type t) {
+    auto it = known.find(t);
+    if (it == known.end())
+      it = known.try_emplace(t, isOrHoldsSecret(t)).first;
+    return it->second;
+  };
+  for (auto f : module_.getOps<mlir::func::FuncOp>()) {
+    if (f->hasAttr("pia.spec") || isErasedCallee(f))
+      continue;
+    const bool release = isRelease(sourceName(f.getSymName().str()));
+    bool any = llvm::any_of(f.getArgumentTypes(), holds) ||
+               llvm::any_of(f.getResultTypes(), holds);
+    f.walk([&](mlir::Operation *op) {
+      // What was read from one is marked (checkSecrets).
+      any = any || mlir::isa<MarkOp>(op) ||
+            llvm::any_of(op->getResultTypes(), holds);
+      auto boxed = [&](Type t) { return keepsSecret(t); };
+      if (mlir::isa<BoxGiveOp, BoxPackOp, BoxUnpackOp>(op) &&
+          (llvm::any_of(op->getOperandTypes(), boxed) ||
+           llvm::any_of(op->getResultTypes(), boxed)))
+        op->setAttr("pia.holds_secret", b_.getUnitAttr());
+      if (release && mlir::isa<ViewOp>(op))
+        op->removeAttr("pia.erases");
+    });
+    if (any)
+      f->setAttr("pia.holds_secret", b_.getUnitAttr());
+  }
+}
+
 namespace {
 
 // Where a value read from a secret may have come from: bit 0 is a read in the

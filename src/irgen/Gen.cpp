@@ -292,6 +292,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
     if (!f->hasAttr("pia.generic_proof"))
       checkMigrates(program, f);
   checkSecrets(program);
+  markSecretHolders();
   checkGenerators(program);
   resolveCosts();
   resolveStacks();
