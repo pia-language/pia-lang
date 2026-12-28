@@ -266,6 +266,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":listed",
         ":reached",
         ":terms",
         ":values",
@@ -973,6 +974,8 @@ sh_test(
         "$(rootpath testdata/passed.pia)",
         "$(rootpath testdata/returned.pia)",
         "$(rootpath testdata/emptied.pia)",
+        "$(rootpath testdata/repeated.pia)",
+        "$(rootpath testdata/arrays.pia)",
     ],
     data = [
         "core_files.sh",
@@ -986,6 +989,8 @@ sh_test(
         "testdata/raised.pia",
         "testdata/ranged.pia",
         "testdata/reached.pia",
+        "testdata/repeated.pia",
+        "testdata/arrays.pia",
         "testdata/shifted.pia",
         "testdata/stopped.pia",
         "testdata/bound.pia",

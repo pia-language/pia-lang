@@ -400,7 +400,7 @@ theorem stopped_right {w a b s e : Nat} {x y z : BitVec w} {m n u : Int} (hx : R
     Right (if z.slt (x + y) then z else x + y) (min (m + n) u) e :=
   ⟨(summed_right hx hy hz h0 h1 hu ha hb hs).1, by omega⟩
 
-/-- `clamps` in Values.pia: a number z that stops at both ends of its type, lo
+/-- `stopped` in Values.pia: a number z that stops at both ends of its type, lo
 and hi, is in the type whatever it is. -/
 theorem clamped_right {w a e : Nat} {x y z : BitVec w} {lo hi n : Int} (hz : Right z n a) (hl : x.toInt = lo) (hh : y.toInt = hi)
     (ho : lo ≤ hi) (h0 : lo.natAbs < 2 ^ e) (h1 : hi.natAbs < 2 ^ e) :
@@ -416,6 +416,30 @@ theorem clamped_right {w a e : Nat} {x y z : BitVec w} {lo hi n : Int} (hz : Rig
       exact ⟨by simp only [Bool.false_eq_true, ite_false]; rw [hh]; omega, by omega⟩
     · simp only [hc, hd, decide_false]
       exact ⟨by simp only [Bool.false_eq_true, ite_false]; rw [hz.1]; omega, by omega⟩
+
+/-- `turned` in Values.pia: what is left of a number z that goes round its type,
+whose least number is 0 and which has 2 ^ e of them. piac takes the least number
+off first and puts it back after. -/
+theorem turned_right {w a e : Nat} {z o m : BitVec w} {n : Int} (hz : Right z n a) (ho : o.toInt = 0)
+    (hm : m.toInt = 2 ^ e) : Right (o + (z + -o).smod m) (n.emod (2 ^ e)) e := by
+  have o0 : o = 0 := BitVec.eq_of_toInt_eq (by simpa using ho)
+  have small : (n.emod (2 ^ e)).natAbs < 2 ^ e := by
+    have pos : (0 : Int) < 2 ^ e := Int.pow_pos (by decide)
+    have h1 := Int.emod_nonneg n (Int.ne_of_gt pos)
+    have h2 := Int.emod_lt_of_pos n pos
+    have h3 : ((2 ^ e : Nat) : Int) = (2 : Int) ^ e := by push_cast; rfl
+    have h4 : n.emod (2 ^ e) = n % 2 ^ e := rfl
+    omega
+  subst o0
+  refine ⟨?_, small⟩
+  have h : (0 : BitVec w) + (z + -0).smod m = z.smod m := by simp
+  have pos : (0 : Int) ≤ 2 ^ e := Int.le_of_lt (Int.pow_pos (by decide))
+  rw [h, BitVec.toInt_smod, hz.1, hm, Int.fmod_eq_emod_of_nonneg _ pos]
+  rfl
+
+/-- The count has to be the type's own: a `u8` that goes round at 128 gives
+another number. -/
+theorem count_needed : (200 : Int).emod (2 ^ 8) ≠ (200 : Int).emod (2 ^ 7) := by decide
 
 /-- `floored` in Asked.pia: piac may write 0 for where a sum is below 0, which one
 of numbers that are not never is. -/
@@ -584,6 +608,17 @@ theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat
     (after : u = if c then s else t) : u v = if c then x else y := by
   cases c <;> simp_all
 
+/-- `born` in Written.pia: a region is new and all zeros, which
+`smt.array.broadcast` gives; and `copied`: a `pia.copy` leaves in one array what
+the other has, and what is written to that one later is not seen here. -/
+theorem copied_right {V : Type} {s t u : Bufs V} {v x : Nat} {a : Nat → V} (had : s x = a) (copy : t v = s x)
+    (later : u v = t v) : u v = a := by
+  rw [later, copy, had]
+
+/-- What the array copied has after the copy may be something else. -/
+theorem copy_before_needed : ∃ (s t u : Bufs Nat), t 0 = s 1 ∧ u 0 = t 0 ∧ u 0 ≠ u 1 :=
+  ⟨fun _ _ => 0, fun _ _ => 0, fun v _ => v, rfl, rfl, fun h => by simpa using congrFun h 0⟩
+
 /-- The array that constant data's term is: the numbers listed, each put at its
 place in turn, over zeros. -/
 def listed (xs : List Int) : Nat → Nat → Int
@@ -638,6 +673,23 @@ theorem element_kept {V : Type} {slots v i : Nat} {s : Bufs V} {x : V} (low : v 
 /-- A store that moves an element out, or fills its slot, does not. -/
 theorem mark_needed : ∃ s : Bufs Nat, storeAt 1 s 0 0 5 (some 0) (1 + 0) ≠ s (1 + 0) :=
   ⟨fun _ _ => 1, fun h => by have := congrFun h 0; simp [storeAt, putAt] at this⟩
+
+/-- `vacant` and `slotted` in Asked.pia: a buffer's elements have `marks` beside
+them, 0 for one that was moved out, and the array has the right term for each. So
+the term that asks whether its element at the place is 0 says whether the slot at
+that index is empty, and its negation that it is full. `lent` there reads the
+length of a slice from such an array, by the same step for the element. -/
+theorem vacant_right {w b e : Nat} {a : BitVec w → BitVec w} {marks : Int → Int} {i z : BitVec w} {n : Int}
+    (ha : ∀ (j : BitVec w) (m : Int) (c : Nat), Right j m c → Right (a j) (marks m) b) (hi : Right i n e)
+    (hz : z.toInt = 0) : (a i = z ↔ marks n = 0) := by
+  have h := ha i n e hi
+  constructor
+  · intro h1; rw [← h.1, h1, hz]
+  · intro h1; exact BitVec.eq_of_toInt_eq (by rw [h.1, h1, hz])
+
+/-- The array of the contents does not say so: an element may be 0. -/
+theorem beside_needed : ∃ (s : Bufs Nat), s 0 0 = 0 ∧ s 1 0 ≠ 0 :=
+  ⟨fun v _ => v, rfl, by decide⟩
 
 /-- An operation that has the buffer may change it. -/
 theorem apart_needed : ∃ (s t : Bufs Nat) (v : Nat), (∀ u, t u ≠ s u → u ∈ [v]) ∧ t v ≠ s v :=
@@ -754,7 +806,9 @@ theorem between_right {w b : Nat} {lo hi n : Int} {x y z : BitVec w} (hx : x.toI
     (hz : Right z n b) : (x.sle z = true ∧ z.sle y = true) ↔ (lo ≤ n ∧ n ≤ hi) := by
   rw [BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le, hx, hy, hz.1]
 
-/-- The same of each element of a buffer, whose array has its term at each place.
+/-- The same of each element of a buffer, whose array has its term at each place,
+and of the length of each slice that a buffer holds (`of_lengths` in Typed.pia),
+whose bounds are those of an index.
 For `held_row` in Contents.pia the array is one that the goals name, read as what
 the buffer has in the state that the name is for. -/
 theorem elements_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
@@ -780,8 +834,9 @@ theorem given_back {code : Nat → Step} {param : Nat → Prop} {actual : Nat �
 /-- `named_back` in Returns.pia: where equal arguments give equal results there is
 one function F that every call's result is of its arguments, and that is what the
 function's name stands for. A row that says so says nothing more. Of a function
-that counts its calls there is no such F, so `repeats` asks for one that
-writes nothing and calls only such functions. -/
+that counts its calls there is no such F, so `repeats` asks for one whose
+operations each do the same every time (`same_run`) and that calls only such
+functions. -/
 theorem named_back {Run : Type} (args : Run → List Val) (gives : Run → Val)
     (pure : ∀ a b, args a = args b → gives a = gives b) : ∃ F : List Val → Val, ∀ a, gives a = F (args a) := by
   classical
@@ -789,6 +844,60 @@ theorem named_back {Run : Type} (args : Run → List Val) (gives : Run → Val)
   have h : ∃ b, args b = args a := ⟨a, rfl⟩
   simp only [h, dite_eq_left]
   exact pure _ _ h.choose_spec.symm
+
+/-- What a function's code is made of: an operation, one part after another, an
+`if` and a loop. An operation has the values and buffers there are, its own arrays
+too, and the rest of the world, which a clock reads. -/
+inductive Code (S W : Type) where
+  | step (f : S → W → S)
+  | seq (a b : Code S W)
+  | cond (c : S → Bool) (a b : Code S W)
+  | loop (c : S → Bool) (a : Code S W)
+
+/-- What it leaves of them, `w` being that world. -/
+inductive Code.Runs {S W : Type} (w : W) : Code S W → S → S → Prop where
+  | step {f s} : Runs w (.step f) s (f s w)
+  | seq {a b s t u} : Runs w a s t → Runs w b t u → Runs w (.seq a b) s u
+  | yes {c a b s t} : c s = true → Runs w a s t → Runs w (.cond c a b) s t
+  | no {c a b s t} : c s = false → Runs w b s t → Runs w (.cond c a b) s t
+  | last {c a s} : c s = false → Runs w (.loop c a) s s
+  | next {c a s t u} : c s = true → Runs w a s t → Runs w (.loop c a) t u → Runs w (.loop c a) s u
+
+/-- `constant_so` in Returns.pia: no operation reads that world. -/
+def Code.Steady {S W : Type} : Code S W → Prop
+  | .step f => ∀ s w w', f s w = f s w'
+  | .seq a b | .cond _ a b => a.Steady ∧ b.Steady
+  | .loop _ a => a.Steady
+
+/-- `repeats` in Returns.pia: such code leaves the same each time, whatever it
+writes, so it gives the same for the same arguments. -/
+theorem same_run {S W : Type} {w w' : W} {p : Code S W} {s t u : S} (steady : p.Steady) (one : p.Runs w s t)
+    (two : p.Runs w' s u) : t = u := by
+  induction one generalizing u with
+  | step => cases two; exact steady _ _ _
+  | seq _ _ ha hb =>
+    cases two with
+    | seq a b => cases ha steady.1 a; exact hb steady.2 b
+  | yes h _ ha =>
+    cases two with
+    | yes _ a => exact ha steady.1 a
+    | no h' _ => simp [h] at h'
+  | no h _ hb =>
+    cases two with
+    | yes h' _ => simp [h] at h'
+    | no _ b => exact hb steady.2 b
+  | last h =>
+    cases two with
+    | last _ => rfl
+    | next h' _ _ => simp [h] at h'
+  | next h _ _ ha hl =>
+    cases two with
+    | last h' => simp [h] at h'
+    | next _ a b => cases ha steady a; exact hl steady b
+
+/-- One that reads a clock does not. -/
+theorem steady_needed : ∃ (p : Code Nat Nat) (t u : Nat), p.Runs 0 0 t ∧ p.Runs 1 0 u ∧ t ≠ u :=
+  ⟨.step fun _ w => w, 0, 1, .step, .step, by decide⟩
 
 /-- Every parameter has to be there: no F gives the second of two numbers from
 the first alone. -/
@@ -878,20 +987,25 @@ theorem passed_needed : ∃ (x : Term) (r s : Nat → Val), x.read r ≠ x.read 
 
 /-! ### The goal -/
 
-/-- What a goal asks for: `leaf` is one of its parts. -/
+/-- What a goal asks for: `leaf` is one of its parts. With `under` it negates an
+`implies` of the first, whose second is what the other negates. -/
 inductive Ask where
   | leaf : Prop → Ask
   | both : Ask → Ask → Ask
+  | under : Ask → Ask → Ask
 
 def Ask.holds : Ask → Prop
   | .leaf p => p
   | .both a b => a.holds ∧ b.holds
+  | .under a b => ¬(a.holds → ¬b.holds)
 
 /-- `only` in Raised.pia: each part is true, a condition of a branch that is
-taken, or the negation of the claim. -/
+taken, or the negation of the claim. That an element of a buffer is in its type's
+range is one that is true (`elements_right`). -/
 def Only (taken : Prop → Prop) (claim : Prop) : Ask → Prop
   | .leaf p => p = True ∨ taken p ∨ p = ¬claim
   | .both a b => Only taken claim a ∧ Only taken claim b
+  | .under a b => Only taken claim a ∧ Only taken claim b
 
 /-- A goal is proved when no reading of the constants has the facts and what it
 asks. Then the claim holds where the code gets to: the facts do, and so does each
@@ -913,10 +1027,16 @@ theorem met_sound {World : Type} {facts : World → Prop} {taken : World → Pro
       · exact ht p h
       · rw [Ask.holds, h]; exact hn
     | both a b iha ihb => intro h; exact ⟨iha h.1, ihb h.2⟩
+    | under a b iha ihb => intro h g; exact g (iha h.1) (ihb h.2)
   exact proved w ⟨hf, all _ (met w)⟩
 
 /-- One more part, and a goal may be proved whose claim is false. -/
 theorem only_needed : ∃ (claim extra : Prop), ¬(Ask.both (.leaf extra) (.leaf ¬claim)).holds ∧ ¬claim :=
   ⟨False, False, fun h => h.1, id⟩
+
+/-- What an `implies` says first has to be true too: where it is not, the goal has
+no answer and says nothing of the claim. -/
+theorem under_needed : ∃ (claim extra : Prop), ¬(Ask.under (.leaf extra) (.leaf ¬claim)).holds ∧ ¬claim :=
+  ⟨False, False, fun h => h fun e => e.elim, id⟩
 
 end Pia.Raised

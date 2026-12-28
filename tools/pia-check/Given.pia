@@ -61,7 +61,7 @@ interface Given = sig
   let spec state_of : (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (w : u32) -> u32
   (** Each operation from lo to hi follows the one before in its region, and
       leaves x as it is. *)
-  let spec runs_on : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (x : u32) -> (lo : usize) -> (hi : usize) -> bool
+  let spec runs_on : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> (lo : usize) -> (hi : usize) -> bool
   (** Term w is what buffer x has in a state after s, which it has kept since. *)
   let spec has_later : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> (s : u32) -> (w : u32) -> bool
   (** Term w is what buffer x has in state s: in the first state, what `old` of a
@@ -241,23 +241,23 @@ with state_of
   let whose : u64 = row n.own (row l.top (tb + w)) in
   if whose < y.dawn then 0 else (let far = (whose - y.dawn) / 2 in if far > 0xffff_ffff then 0 else far)
 
-let spec runs_on (c : core) (k : code) (b : base) (y : days) (x : u32) (lo : usize) (hi : usize) : bool @opaque
-= forall (p in lo .. hi). goes_on c k p && leaves c k b y x p
+let spec runs_on (c : core) (k : code) (n : notes) (b : base) (y : days) (x : u32) (lo : usize) (hi : usize) : bool @opaque
+= forall (p in lo .. hi). goes_on c k p && leaves c k n b y x p
 
-let does_run_on (c : core) (k : code) (b : base) (y : days) (x : u32) (lo : usize) (hi : int{0..0xffff_ffff_ffff}) : bool
-  ensures result = runs_on c k b y x lo hi
+let does_run_on (c : core) (k : code) (n : notes) (b : base) (y : days) (x : u32) (lo : usize) (hi : int{0..0xffff_ffff_ffff}) : bool
+  ensures result = runs_on c k n b y x lo hi
 with runs_on
 = let p : mutable usize = lo in
-  while p < hi && does_go_on c k p && does_leave c k b y x p
+  while p < hi && does_go_on c k p && does_leave c k n b y x p
     invariant lo <= p && (p <= hi || p = lo)
-    invariant forall (q in lo .. p). goes_on c k q && leaves c k b y x q
+    invariant forall (q in lo .. p). goes_on c k q && leaves c k n b y x q
     decreases (if p < hi then hi - p else 0)
   do p <- p + 1 done;
   p >= hi
 
 let spec has_later (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (x : u32) (s : u32) (w : u32) : bool @opaque
 = let z = state_of l n b y w in
-  s < z && told c l n b y x z w && runs_on c k b y x (b.op + s) (b.op + z)
+  s < z && told c l n b y x z w && runs_on c k n b y x (b.op + s) (b.op + z)
 
 let does_have_later (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (x : u32) (s : u32) (w : u32) : bool
   ensures result = has_later c k l n b y x s w
@@ -265,7 +265,7 @@ with has_later
 = let z = the_state_of l n b y w in
   let ob : usize = b.op in
   if s >= z || is_told c l n b y x z w = false then false
-  else does_run_on c k b y x (ob + s) (ob + z)
+  else does_run_on c k n b y x (ob + s) (ob + z)
 
 let rec spec has_what (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (x : u32) (s : u32) (w : u32) (d : u8) : bool @opaque
   decreases d
@@ -378,7 +378,7 @@ let rec give_what (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : 
     let q = the_branch n.by n.one n.two b x true in
     give_what c k l n b y own held (the_yielded k n.by b y.given x p) (row n.since p) (nth_arg l (tb + w) 1) least (d - 1);
     give_what c k l n b y own held (the_yielded k n.by b y.given x q) (row n.since q) (nth_arg l (tb + w) 2) least (d - 1))
-  else give_then c k l b y n.one n.two n.since own held n.still (the_was c k n b y x) (if is_an_old c k n b y x then 0 else s) w least
+  else give_then c k l b y n.by n.one n.two n.since own held n.still (the_was c k n b y x) (if is_an_old c k n b y x then 0 else s) w least
 
 let give_arrays (c : core) (k : code) (l : logic) (w : work) (f : usize) (b : base) (size : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
 = let least = the_value b 0 in

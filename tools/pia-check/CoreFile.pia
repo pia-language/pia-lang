@@ -230,7 +230,7 @@ with starts
    none, and `classify`, which computes it. A constant that piac numbered is
    22, a bound variable 23, a specification function or one with no body 25, a
    constant of one goal's query 26, the numbers that
-   constant data lists 144, one that any index may be put for 31, a
+   constant data lists 144, or a name for them first 153, one that any index may be put for 31, a
    number 29, a whole number of a specification 124 (132 as the code has it), and
    what names an `assume` of the program 53, whatever the number or name. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
@@ -241,7 +241,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
   let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 `( 0 )))))))))))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 `( 0 ))))))))))))))) in
   let chain = let (test) (begins) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -331,9 +331,9 @@ classes [
   [ 104; "pia.load" ]; [ 105; "pia.store" ]; [ 106; "pia.slice" ];
   [ 108; "func.return" ]; [ 115; "pia_contract.old" ];
   [ 108; "pia_contract.reveal" ]; [ 116; "pia_contract.yield" ];
-  [ 117; "overflow=2 : i32" ];
+  [ 117; "overflow=2 : i32" ]; [ 148; "overflow=1 : i32" ];
   [ 108; "pia_contract.reads" ]; [ 108; "pia_contract.trigger" ];
-  [ 108; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 143; "pia.empty" ];
+  [ 150; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 143; "pia.empty" ];
   [ 110; "pia.band" ]; [ 111; "pia.bor" ]; [ 112; "pia.bxor" ];
   [ 113; "pia.shl" ]; [ 114; "pia.shr" ];
   [ 138; "pia.clz" ];
@@ -348,6 +348,10 @@ classes [
   [ 134; "smt.int.constant value=5444517870735015415413993718908291383296 : i135" ];
   [ 135; "const bv2int" ]; [ 136; "smt.int.constant value=0 : i65" ];
   [ 137; "i1" ];
+  [ 151; "pia.region" ]; [ 152; "pia.copy" ]; [ 149; "pia.array_of" ];
+  [ 149; "pia.to_bits" ]; [ 149; "pia.from_bits" ];
+  [ 149; "pia.rec_make" ]; [ 149; "pia.rec_tag" ];
+  [ 149; "pia.rec_payload" ]; [ 149; "pia.rec_measure" ];
   [ 141; "const pia.shl.outside" ]; [ 142; "const pia.shr.outside" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque

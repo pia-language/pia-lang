@@ -28,6 +28,8 @@ given=${22}
 passed=${23}
 returned=${24}
 emptied=${25}
+repeated=${26}
+arrays=${27}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -178,7 +180,7 @@ core=$tmp/quiet.core
 expect 0 "$core" "1 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 25 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 25"
 renamed "pia.store 20" "pia.load 15"
-code 25 38 7 119
+code 25 38 7 118
 
 # The same of a quantifier over one variable, in what a call requires and in what
 # a loop keeps, whose body stands in another's and whose range is its type's. It
@@ -287,7 +289,7 @@ core=$tmp/ended.core
 expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of what stops ask what the code says, not 14"
 renamed "smt.ite 11" "pia_contract.old 11" "overflow=2 12" "smt.bv.mul 13" "smt.array.store 11" "smt.bv.sdiv 13"
-code 14 23 3 100
+code 14 21 3 100
 
 # The same of an obligation, of the bits of a number that a claim makes, of a
 # branch that no run takes, of two buffers of a generic that are both written and
@@ -360,16 +362,25 @@ core=$tmp/emptied.core
 expect 0 "$core" "0 more are not known to"
 [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") calls assume a contract of what slots hold, not 10"
 renamed "pia.fills 9" "pia.moved_out 7" "smt.array.store 6" "smt.ite 9" "!pia.slice 9"
-code 10 20 10 48
+code 10 20 10 56
 wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 4
 
-# Of the file before, the rows of its contracts that say what a type does. Seven
+# And its goals: of a store, that the slot is full or empty, and of what the code
+# says of slots and of the lengths of those slices. The three more read an
+# element of such a slice, whose length no rule marks yet.
+line=" goals ask what the rules here say"
+expect 0 "$core" "3 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 41 ] || fail "$(asks "$core") goals of slots ask what the code says, not 41"
+renamed "pia.moved 18" "pia.fills 37" "pia.moved_out 31" "pia.len 26" "smt.array.select 14" "smt.array.store 33" "smt.eq 16"
+code 41 38 11 188
+
+# Of the file before, the rows of its contracts that say what a type does. Nine
 # more say what a function gives. One counts no more when the type, a bound or
 # the value is another's.
 core=$tmp/passed.core
 line=" more that calls rely on are what the types of a contract say"
-expect 0 "$core" "7 more are what a function gives by its own code"
-expect 0 "$core" "2 more say something else, such as what a result is of what a call is given"
+expect 0 "$core" "9 more are what a function gives by its own code"
+expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
 [ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
 renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
   "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
@@ -393,4 +404,44 @@ renamed "spec.near(u8,.u8) 17" "spec.near(u8,.u8)!1 22" "spec.near(u8,.u8)#2!1 2
   "spec.total 22" "spec.near_u8_u8_ 20" "smt.apply_func 7" "smt.eq 0" "scf.if 16" \
   "arith.constant 21" "func.return 0"
 code 23 40 6 23
+
+# What gives the same each time though it writes, as only its name says: by the
+# operations it is made of, so not when one has another name. Then what the
+# results are of sums that go round their type and differences that stop at its
+# ends, and the lengths of the slices that a buffer holds, by their type.
+core=$tmp/repeated.core
+"$piac" --verify --no-lint --core-file="$core" "$repeated" >/dev/null ||
+  fail "piac, on repeated"
+expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+line=" more are what a function gives by its own code"
+[ "$(asks "$core")" = 6 ] || fail "$(asks "$core") rows are what a function gives, not 6"
+renamed "pia.region 4" "pia.store 4" "pia.len 3" "spec.marks 5" "overflow=1 4" "overflow=2 5" \
+  "smt.bv.smod 4" "smt.bv<256> 5" "smt.bv<18446744073709551616> 5" "smt.bv.neg 3"
+code 6 19 4 15
+line=" more that calls rely on are what the types of a contract say"
+[ "$(asks "$core")" = 31 ] || fail "$(asks "$core") rows are what a type says, not 31"
+renamed "!pia.slice<!pia.slice 27"
+# And what a claim says of such sums and of how long a held slice is.
+line=" goals ask what the rules here say"
+[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of sums that go round ask what the code says, not 12"
+renamed "overflow=1 11" "overflow=2 11" "smt.bv.smod 11" "smt.bv<65536> 11" "pia.len 6"
+code 12 28 4 91
+
+# What a function has in arrays of its own: zeros, a copy, a table with a name and
+# one without, and what a loop leaves alone. And a claim that calls what reads an
+# element, whose goal says first that it is in its type's range. One counts no
+# more when a table lists another number, or the range is another type's.
+core=$tmp/arrays.core
+"$piac" --verify --no-lint --core-file="$core" "$arrays" >/dev/null ||
+  fail "piac, on arrays"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 32 ] || fail "$(asks "$core") goals of a function's own arrays ask what the code says, not 32"
+renamed "pia.region 30" "pia.copy 31" "pia.const_array 30" "scf.for 22" "smt.array.broadcast 28" \
+  "smt.array.store 26" "smt.implies 30" "smt.bv<255> 30" "!pia.int<0,.255> 27"
+for list in "1 : i128, 2 : i128, 4 31" "label=.table 31" "9 : i128, 7 31"; do
+  LC_ALL=C sed "s/${list% *}/$(echo "${list% *}" | sed 's/.$/3/')/" "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = "${list##* }" ] ||
+    fail "$(asks "$tmp/bad.core") goals ask what the code says with another ${list% *}, not ${list##* }"
+done
+code 32 57 10 116
 echo PASS

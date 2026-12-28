@@ -1,0 +1,53 @@
+(* What gives the same each time though it writes, for raised_test.sh: a count
+   kept in an array of the function's own. Then sums that go round their type and
+   differences that stop at its ends, in what a function gives and in what is
+   asked of one, and how long the slices are that a buffer holds. *)
+let marks (xs : [u8]) : u8
+= let seen : mutable [u8; 4] = zeros in
+  for i in 0 .. len xs do seen.[xs.[i] % 4] <- 1 done;
+  seen.[0]
+
+let round (x : u8) (y : u8) : u8 @overflow(wrap)
+= x + y
+
+let round (x : u64) (y : u64) : u64 @overflow(wrap)
+= x - y
+
+let ends (x : i8) (y : i8) : i8 @overflow(saturate)
+= x - y
+
+let small (x : u16) (y : u16) : unit
+  requires @wrap (x * y) < 9 && @wrap (x - y) > 3
+= ()
+
+let smaller (x : u16) (y : u16) : unit
+  requires @wrap (x * y) < 9 && @wrap (x - y) > 3
+= small x y
+
+let away (x : i8) (y : i8) : unit
+  requires (x -| y) < 9
+= ()
+
+let further (x : i8) (y : i8) : unit
+  requires (x -| y) < 9
+= away x y
+
+let longest (xss : [[u8]]) : usize
+  requires len xss > 1
+  ensures result >= len xss.[1]
+= if len xss.[0] < len xss.[1] then len xss.[1] else len xss.[0]
+
+let all (xs : [u8]) (xss : [[u8]]) (x : u8) (y : u64) (z : i8) : bool
+  requires len xss > 1
+= let a = marks xs in
+  let a' = marks xs in
+  let b = round x 3 in
+  let b' = round 3 x in
+  let c = round y 3 in
+  let c' = round 3 y in
+  let d = ends z 3 in
+  let d' = ends 3 z in
+  let e = longest xss in
+  let e' = longest xss in
+  assert a = a' && e = e';
+  b = b' && c = c' && d = d'
