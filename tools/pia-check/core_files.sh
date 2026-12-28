@@ -1,7 +1,7 @@
 # What the tests of pia-check on core files share, read by check_test.sh,
-# solve_test.sh and raised_test.sh once they have set `check`, the checker, and
-# `core`, the file whose words they read. They are three tests as the many small
-# programs that they start are slow to start on macOS (#2157).
+# held_test.sh, solve_test.sh and raised_test.sh once they have set `check`, the
+# checker, and `core`, the file whose words they read. They are four tests as the
+# many small programs that they start are slow to start on macOS (#2157).
 # shellcheck shell=sh
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 

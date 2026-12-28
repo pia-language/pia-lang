@@ -68,7 +68,7 @@ let spec held_range (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b
   let t : usize = get l.top (h.term + j) in
   let v = get n.held t in
   let s : usize = get k.types (b.value + (if v = 0 then 0 else v - 1)) in
-  (flag c.class s = 107 || flag c.class s = 109) && between c l h z x w y && top c l h w = 37 && takes l (h.term + w) 2 && top c l h j = 22 &&
+  (flag c.class s = 107 || flag c.class s = 109 || flag c.class s = 202) && between c l h z x w y && top c l h w = 37 && takes l (h.term + w) 2 && top c l h j = 22 &&
   stands_for k n f b t && of_elements c l h s x w y
 
 let is_held_range (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (h : base) (z : u32) : bool
@@ -83,7 +83,7 @@ with held_range
   let t : usize = row l.top (tb + j) in
   let v = row n.held t in
   let s : usize = row k.types (vb + (if v = 0 then 0 else v - 1)) in
-  if mark c.class s <> 107 && mark c.class s <> 109 then false
+  if mark c.class s <> 107 && mark c.class s <> 109 && mark c.class s <> 202 then false
   else if v = 0 || does_stand k n f b t = false then false
   else is_between c l h z x w y && the_top c l h w = 37 && is_takes l (tb + w) 2 && the_top c l h j = 22 &&
     is_of_elements c l h s x w y

@@ -1,0 +1,69 @@
+(* Memory that a call may keep, for the rules of Pia.Check.Held. The first six
+   functions give up what they were lent, so that nobody else holds it where it
+   matters. In the last two somebody may: the rules see no difference between
+   the buffers that a loop makes, and `unsafe loan` lends what is still in
+   use. *)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let box = let (t : type) => type { v : t }
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let seen = let (r : region) => type { r : borrowed(r) [u8] }
+let box.own (t : type) : mutable view program = { m = [] }
+let box.read (t : type) : mutable seen program = { r = [] }
+
+let keep (x : borrowed(program) mutable [u8]) : unit = (box.own u8).m <- x
+let look (x : borrowed(program) [u8]) : unit = (box.read u8).r <- x
+
+(* Written, then kept. *)
+let filled () : unit =
+  let a : mutable = calloc 4 1 in
+  (if len a > 0 then a.[0] <- 1 else ());
+  keep a
+
+(* Kept in one arm, and written in the other. *)
+let either (c : bool) : unit =
+  let a : mutable = calloc 4 1 in
+  if c then keep a
+  else if len a > 0 then a.[0] <- 1
+  else ()
+
+(* Written before the arms and in each round of a loop, then kept. *)
+let rounds (n : u8) : unit =
+  let a : mutable = calloc 4 1 in
+  (for i in 0 .. n do
+     if len a > 0 then a.[0] <- i else ()
+   done);
+  if n > 1 then keep a else ()
+
+(* Kept to be read, and read after. *)
+let read_on (x : borrowed(program) [u8]) : u8 =
+  look x;
+  if len x > 0 then x.[0] else 0
+
+(* Another buffer is written after. *)
+let other () : unit =
+  let a : mutable = calloc 4 1 in
+  let b : mutable = calloc 4 1 in
+  keep a;
+  if len b > 0 then b.[0] <- 1 else ()
+
+(* A part of one that a record holds. *)
+let part () : unit =
+  let p : mutable view program = { m = calloc 4 1 } in
+  if len p.m > 2 then keep p.m.[0 .. 2] else ()
+
+(* A buffer of its own in each round. *)
+let several () : unit =
+  for i in 0 .. 3 do
+    let a : mutable = calloc 4 1 in
+    keep a
+  done
+
+(* The program answers for this one. *)
+let shared () : unit =
+  let a : mutable = calloc 4 1 in
+  keep (unsafe loan a);
+  if len a > 0 then a.[0] <- 1 else ()

@@ -951,6 +951,26 @@ void Gen::noteAsserted(contract::WritableOp w, std::string name, bool needless,
   a.fresh &= fresh;
 }
 
+// Says on `call` that it may keep the operand `k.to`, for the core file: one
+// bit for each operand from the lowest, and the highest for all from the 32nd
+// on, of those it may keep and of those it may keep to write.
+void Gen::noteMayKeep(mlir::func::CallOp call, const Kept &k) {
+  std::array<int32_t, 2> bits{0, 0};
+  if (auto had = call->getAttrOfType<mlir::DenseI32ArrayAttr>("pia.may_keep"))
+    bits = {had[0], had[1]};
+  for (auto [i, v] : llvm::enumerate(call.getOperands())) {
+    // Where the call is another's than the one meant, whichever has the value.
+    if (call.getCallee() == k.to.first ? i != k.to.second
+                                       : v != k.at->getOperand(0))
+      continue;
+    auto bit = int32_t(uint32_t(1) << std::min<size_t>(i, 31));
+    bits[0] |= bit;
+    if (k.lent)
+      bits[1] |= bit;
+  }
+  call->setAttr("pia.may_keep", b_.getDenseI32ArrayAttr(bits));
+}
+
 // Follows memory through the function just generated: what a call may have kept
 // is not used, or not written, after it, and what outlives the function is
 // lent to be written in one place only. `result` is what it returns, and
@@ -970,6 +990,8 @@ bool Gen::checkMemory(const Node &body, mlir::func::FuncOp fn,
     k.open = !keeps;
     if (keeps)
       k.by = keeps->by;
+    if (call && (!keeps || keeps->kept))
+      noteMayKeep(call, k);
     if (!keeps || keeps->kept || !k.by.empty())
       kept.push_back(std::move(k));
     else
