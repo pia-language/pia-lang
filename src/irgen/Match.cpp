@@ -869,7 +869,8 @@ R Gen::genRecordMatch(const Node &n, const TV &s, RecordType rt,
     for (auto &[field, lit] : shapes[k].tests) {
       syntax::NodePtr eq;
       if (lit->text[0] == '"') {
-        eq = textTest([&] { return fieldPath(field, lit->loc); }, *lit);
+        const auto &read = field;
+        eq = textTest([&] { return fieldPath(read, lit->loc); }, *lit);
       } else {
         eq = syntax::makeNode(NodeKind::Apply, lit->loc);
         auto fn = syntax::makeNode(NodeKind::Name, lit->loc, "eq");
@@ -1009,7 +1010,7 @@ R Gen::genTextMatch(const Node &n, const TV &s, Type expected) {
       return fail(pat, cat("a pattern on ", typeName(s.type),
                            " is a string literal, a name or '_'"));
     std::string bytes = syntax::stringValue(pat.text);
-    if (array && static_cast<uint64_t>(array.getLength()) != bytes.size())
+    if (array && array.getLength() != bytes.size())
       return fail(pat, cat("this arm is never reached: ", pat.text, " is ",
                            bytes.size(), bytes.size() == 1 ? " byte" : " bytes",
                            ", and the value is ", typeName(s.type)));
@@ -1033,7 +1034,7 @@ R Gen::genTextMatch(const Node &n, const TV &s, Type expected) {
     ifNode->add(std::move(chain));
     chain = std::move(ifNode);
   }
-  if (!frames_.empty() && frames_.back().tails.count(&n))
+  if (!frames_.empty() && frames_.back().tails.contains(&n))
     addTails(*chain);
   const Node &whole = *chain;
   matchTrees_.push_back(std::move(chain)); // diagnostics may point into it

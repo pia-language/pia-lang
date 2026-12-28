@@ -24,7 +24,7 @@ let write_to (fd : i32) (text : [u8]) : result unit Pia.Sys.Fs.errno =
   let screen : Pia.Sys.Fs.file = { raw = fd } in
   let written = Pia.Sys.Fs.write_all screen text in
   match screen with
-  | { raw } -> written
+  | { raw; _ } -> written
 
 let print (text : [u8]) : result unit Pia.Sys.Fs.errno = write_to 1 text
 

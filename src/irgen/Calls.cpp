@@ -668,7 +668,7 @@ R Gen::genApply(const Node &n, Type expected) {
   }
   // `greeting ()`, of the constant `let greeting () = "Hello"`.
   if (!local && !targs && argc == 1 && n.kids[1]->kind == NodeKind::Unit &&
-      (texts_.count(fn.text) || consts_.count(fn.text)))
+      (texts_.contains(fn.text) || consts_.contains(fn.text)))
     return genExpr(fn, expected);
   if (!local && !targs && fn.flags.empty())
     if (std::string q = containerCallee(n); !q.empty())

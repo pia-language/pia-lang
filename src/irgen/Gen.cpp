@@ -737,7 +737,7 @@ bool Gen::checkFresh(const std::string &name, syntax::SourceLoc at) {
   else if (!adlModule_.empty() && adlModule_ != moduleName_ &&
            !types_.builtin(name) && !sema::isCoreBuiltin(name))
     return true;
-  else if (consts_.count(name) || texts_.count(name))
+  else if (consts_.contains(name) || texts_.contains(name))
     what = cat("the constant '", name, "'");
   else if (embeds_.count(name))
     what = cat("the embedded blob '", name, "'");
@@ -760,7 +760,7 @@ bool Gen::checkFresh(const std::string &name, syntax::SourceLoc at) {
 std::string Gen::primed(const std::string &name) {
   std::string p = cat(name, "'");
   while (lookup(p) || overloads_.count(p) || consts_.count(p) ||
-         texts_.count(p) || embeds_.count(p) || types_.named(p))
+         texts_.contains(p) || embeds_.contains(p) || types_.named(p))
     p += "'";
   return p;
 }
@@ -1414,7 +1414,7 @@ void Gen::collectConstants(const Node &program) {
     }
     if (text) {
       texts_[sig.name] = {*text, sig.result && !sig.literalResult};
-      if (listed.count(sig.name))
+      if (listed.contains(sig.name))
         ++it;
       else
         it = sigs_.erase(it);
