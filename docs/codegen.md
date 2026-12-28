@@ -161,7 +161,7 @@ void blend(uint8_t pr, uint8_t pg, uint8_t pb, uint8_t pa,
            uint8_t qr, uint8_t qg, uint8_t qb, uint8_t qa, struct pixel *out);
 ```
 
-A buffer of records is passed as one buffer per field, in declaration order. A slice of records has one length, passed after its first field's pointer, which every field buffer shares (`{pia.length_of}` marks the others):
+A buffer of records is passed as one buffer per field, in declaration order, and so is a buffer of arrays of records: `[[pt; 2]; 8]` is 8 rows of two `x`s and 8 rows of two `y`s. A slice of records has one length, passed after its first field's pointer, which every field buffer shares (`{pia.length_of}` marks the others):
 
 ```c
 // opaque_all (xs : out mutable [pixel]) (v : u8) : unit

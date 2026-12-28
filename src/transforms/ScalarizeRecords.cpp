@@ -35,13 +35,26 @@ RecordType asRecord(Type t) {
   return r;
 }
 
+// What a buffer's elements are, or null where `t` is no buffer.
+Type elementIn(Type t) {
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return a.getElementType();
+  if (auto s = mlir::dyn_cast<SliceType>(t))
+    return s.getElementType();
+  return {};
+}
+
 // The record a buffer holds, if it holds records.
 RecordType elementRecord(Type t) {
-  if (auto a = mlir::dyn_cast<ArrayType>(t))
-    return asRecord(a.getElementType());
-  if (auto s = mlir::dyn_cast<SliceType>(t))
-    return asRecord(s.getElementType());
-  return {};
+  Type e = elementIn(t);
+  return e ? asRecord(e) : RecordType();
+}
+
+// The type of a buffer's elements, if they are records or buffers of them, at
+// any depth (#2196): it is a buffer per field of theirs.
+Type elementOfRecords(Type t) {
+  Type e = elementIn(t);
+  return e && (asRecord(e) || elementOfRecords(e)) ? e : Type();
 }
 
 // A box over a concept (ADR 0046, the cache-line amendment) is one cache
@@ -110,11 +123,11 @@ void leaves(Type t, llvm::SmallVectorImpl<Type> &out) {
       out.push_back(SliceType::get(t.getContext(), lineRow(r)));
     return;
   }
-  if (RecordType r = elementRecord(t)) {
+  if (Type e = elementOfRecords(t)) {
     llvm::SmallVector<Type> fields;
     if (lengthOnly(t))
       fields.push_back(byteType(t.getContext()));
-    leaves(r, fields);
+    leaves(e, fields);
     for (Type f : fields) {
       if (auto a = mlir::dyn_cast<ArrayType>(t))
         out.push_back(ArrayType::get(t.getContext(), a.getLength(), f));
@@ -128,7 +141,7 @@ void leaves(Type t, llvm::SmallVectorImpl<Type> &out) {
 
 bool hasRecordLeaves(Type t) {
   return mlir::isa<mlir::NoneType>(t) || static_cast<bool>(asRecord(t)) ||
-         static_cast<bool>(elementRecord(t));
+         static_cast<bool>(elementOfRecords(t));
 }
 
 unsigned leafCount(Type t) {
@@ -147,11 +160,11 @@ void leafLengthOf(Type t, unsigned base, llvm::SmallVectorImpl<int> &out) {
       leafLengthOf(f, base, out);
     return;
   }
-  if (RecordType r = elementRecord(t);
-      r && mlir::isa<SliceType>(t) && !lineWord(r)) {
+  if (Type e = elementOfRecords(t);
+      e && mlir::isa<SliceType>(t) && !lineWord(elementRecord(t))) {
     int first = base + out.size();
     llvm::SmallVector<Type> fields;
-    leaves(r, fields);
+    leaves(e, fields);
     for (size_t i = 0, n = fields.size() + lengthOnly(t); i < n; ++i)
       out.push_back(i == 0 ? -1 : first);
     return;
@@ -192,18 +205,13 @@ void leafSpec(Type t, bool spec, llvm::SmallVectorImpl<bool> &out) {
     return;
   auto r = asRecord(t);
   if (!r) {
-    r = elementRecord(t);
-    if (r && lineWord(r)) {
+    Type e = elementOfRecords(t);
+    if (!e || lineWord(elementRecord(t)) || lengthOnly(t))
       out.push_back(spec);
-      return;
-    }
-  }
-  if (!r) {
-    out.push_back(spec);
+    if (e && !lineWord(elementRecord(t)))
+      leafSpec(e, spec, out);
     return;
   }
-  if (lengthOnly(t))
-    out.push_back(spec);
   for (auto [i, ft] : llvm::enumerate(r.getFieldTypes()))
     leafSpec(ft, spec || r.isSpecField(i), out);
 }
@@ -215,16 +223,13 @@ void leafNames(Type t, const std::string &prefix,
     return;
   auto r = asRecord(t);
   if (!r) {
-    r = elementRecord(t);
-    if (r && lineWord(r))
-      r = {};
-  }
-  if (!r) {
-    out.push_back(prefix);
+    Type e = elementOfRecords(t);
+    if (!e || lineWord(elementRecord(t)) || lengthOnly(t))
+      out.push_back(prefix);
+    if (e && !lineWord(elementRecord(t)))
+      leafNames(e, prefix, out);
     return;
   }
-  if (lengthOnly(t))
-    out.push_back(prefix);
   for (auto [name, ft] : llvm::zip(r.getFieldNames(), r.getFieldTypes()))
     leafNames(ft, (llvm::Twine(prefix) + "." + name.getValue()).str(), out);
 }
@@ -243,7 +248,8 @@ class RecordTypes : public mlir::TypeConverter {
             -> std::optional<mlir::LogicalResult> { return mlir::success(); });
     auto buffer = [](Type t, llvm::SmallVectorImpl<Type> &out)
         -> std::optional<mlir::LogicalResult> {
-      if (!elementRecord(t)) return std::nullopt;
+      if (!elementOfRecords(t))
+        return std::nullopt;
       leaves(t, out);
       return mlir::success();
     };
@@ -472,9 +478,10 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
   mlir::LogicalResult matchAndRewrite(
       LoadOp op, OneToNOpAdaptor adaptor,
       mlir::ConversionPatternRewriter &rw) const override {
-    RecordType r = elementRecord(op.getBuffer().getType());
-    if (!r)
+    Type element = elementOfRecords(op.getBuffer().getType());
+    if (!element)
       return mlir::failure();
+    RecordType r = asRecord(element);
     Value index = adaptor.getIndex().front();
     llvm::SmallVector<Value> fields;
     // A line: its row, then each word of it.
@@ -517,9 +524,10 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
   mlir::LogicalResult matchAndRewrite(
       StoreOp op, OneToNOpAdaptor adaptor,
       mlir::ConversionPatternRewriter &rw) const override {
-    RecordType r = elementRecord(op.getBuffer().getType());
-    if (!r)
+    Type element = elementOfRecords(op.getBuffer().getType());
+    if (!element)
       return mlir::failure();
+    RecordType r = asRecord(element);
     Value index = adaptor.getIndex().front();
     // A line: its words into a row, and the row into the buffer.
     if (lineWord(r)) {
@@ -541,7 +549,7 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
     // A slice of records is several slices that share the first one's
     // length, so only that one is checked to own nothing when filled.
     llvm::SmallVector<int> shares;
-    leafLengthOf(r, 0, shares);
+    leafLengthOf(element, 0, shares);
     unsigned k = 0;
     for (auto [v, b] : llvm::zip_equal(
              adaptor.getValue(),
@@ -578,7 +586,7 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
   mlir::LogicalResult
   matchAndRewrite(RegionOp op, OneToNOpAdaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getType()))
+    if (!elementOfRecords(op.getType()))
       return mlir::failure();
     llvm::SmallVector<Type> types;
     leaves(op.getType(), types);
@@ -620,7 +628,7 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
   mlir::LogicalResult
   matchAndRewrite(StateOp op, OneToNOpAdaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getType()))
+    if (!elementOfRecords(op.getType()))
       return mlir::failure();
     llvm::SmallVector<Type> types;
     leaves(op.getType(), types);
@@ -650,7 +658,7 @@ struct CopyLowering : mlir::OpConversionPattern<CopyOp> {
   mlir::LogicalResult
   matchAndRewrite(CopyOp op, OneToNOpAdaptor adaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getSrc().getType()))
+    if (!elementOfRecords(op.getSrc().getType()))
       return mlir::failure();
     for (auto [src, dst] :
          llvm::zip_equal(fieldBuffers(op.getSrc().getType(), adaptor.getSrc()),
@@ -671,7 +679,7 @@ struct HavocOthersLowering
   mlir::LogicalResult
   matchAndRewrite(contract::HavocOthersOp op, OneToNOpAdaptor adaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getBuffer().getType()))
+    if (!elementOfRecords(op.getBuffer().getType()))
       return mlir::failure();
     Value iv = adaptor.getIv().front();
     Value owner = op.getOwner() ? adaptor.getOwner().front() : Value();
@@ -697,7 +705,8 @@ struct SliceLowering : mlir::OpConversionPattern<SliceOp> {
   mlir::LogicalResult matchAndRewrite(
       SliceOp op, OneToNOpAdaptor adaptor,
       mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getBuffer().getType())) return mlir::failure();
+    if (!elementOfRecords(op.getBuffer().getType()))
+      return mlir::failure();
     Value lo = adaptor.getLo().front(), hi = adaptor.getHi().front();
     llvm::SmallVector<Value> views;
     for (Value b : adaptor.getBuffer()) {
@@ -720,7 +729,7 @@ struct LoanLowering : mlir::OpConversionPattern<LoanOp> {
   mlir::LogicalResult
   matchAndRewrite(LoanOp op, OneToNOpAdaptor adaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getBuffer().getType()))
+    if (!elementOfRecords(op.getBuffer().getType()))
       return mlir::failure();
     llvm::SmallVector<Value> views;
     for (Value b : adaptor.getBuffer())
@@ -739,7 +748,7 @@ struct ShareLowering : mlir::OpConversionPattern<ShareOp> {
   mlir::LogicalResult
   matchAndRewrite(ShareOp op, OneToNOpAdaptor adaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getBuffer().getType()))
+    if (!elementOfRecords(op.getBuffer().getType()))
       return mlir::failure();
     for (Value b : adaptor.getBuffer())
       make<ShareOp>(rw, op.getLoc(), b);
@@ -824,7 +833,7 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
   mlir::LogicalResult
   matchAndRewrite(ViewOp op, OneToNOpAdaptor adaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getType()))
+    if (!elementOfRecords(op.getType()))
       return mlir::failure();
     llvm::SmallVector<Type> leafTypes;
     leaves(op.getType(), leafTypes);
@@ -906,7 +915,7 @@ struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
   mlir::LogicalResult
   matchAndRewrite(AddressOp op, OneToNOpAdaptor adaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getSlice().getType()))
+    if (!elementOfRecords(op.getSlice().getType()))
       return mlir::failure();
     mlir::ValueRange buffers = adaptor.getSlice();
     llvm::SmallVector<bool> spec;
@@ -932,7 +941,8 @@ struct LenLowering : mlir::OpConversionPattern<LenOp> {
   mlir::LogicalResult matchAndRewrite(
       LenOp op, OneToNOpAdaptor adaptor,
       mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getBuffer().getType())) return mlir::failure();
+    if (!elementOfRecords(op.getBuffer().getType()))
+      return mlir::failure();
     mlir::ValueRange buffers = adaptor.getBuffer();
     // Not a spec field's buffer, which codegen erases (ADR 0058).
     llvm::SmallVector<bool> spec;
@@ -960,7 +970,7 @@ struct MovedLowering : mlir::OpConversionPattern<MovedOp> {
                   mlir::ConversionPatternRewriter &rw) const override {
     mlir::ValueRange buffers =
         fieldBuffers(op.getBuffer().getType(), adaptor.getBuffer());
-    if (!elementRecord(op.getBuffer().getType()) || buffers.empty())
+    if (!elementOfRecords(op.getBuffer().getType()) || buffers.empty())
       return mlir::failure();
     Value moved = make<MovedOp>(rw, op.getLoc(), rw.getI1Type(),
                                 buffers.front(), adaptor.getIndex().front());
@@ -1329,12 +1339,12 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
     if (isProof(f) != proofs)
       continue;
-    bool buffers = llvm::any_of(f.getArgumentTypes(), elementRecord) ||
-                   llvm::any_of(f.getResultTypes(), elementRecord);
+    bool buffers = llvm::any_of(f.getArgumentTypes(), elementOfRecords) ||
+                   llvm::any_of(f.getResultTypes(), elementOfRecords);
     if (!buffers && !f.isExternal())
       f.walk([&](mlir::Operation *op) {
-        if (llvm::any_of(op->getResultTypes(), elementRecord) ||
-            llvm::any_of(op->getOperandTypes(), elementRecord)) {
+        if (llvm::any_of(op->getResultTypes(), elementOfRecords) ||
+            llvm::any_of(op->getOperandTypes(), elementOfRecords)) {
           buffers = true;
           return mlir::WalkResult::interrupt();
         }
@@ -1475,7 +1485,7 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
           list.erase("pia.lower_access");
           d = list.getDictionary(ctx);
         }
-        if (elementRecord(ps[i].type))
+        if (elementOfRecords(ps[i].type))
           if (mlir::StringAttr key = threadLeaf(d, next - base)) {
             mlir::NamedAttrList list(d);
             list.set(kPerThread, key);
