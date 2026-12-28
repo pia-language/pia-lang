@@ -60,7 +60,7 @@ interface Segmented = sig
     requires h <= 65536
     ensures forall (j : usize). j < h << b ==> (seg b j < h && off b j < 1 << b)
   (** Element i. *)
-  let spec at : (t : type) -> (r : region) -> (g : segs t r) -> (i : usize) -> t
+  let spec at : (t : type) -> (r : region) -> (g : segs t r) -> (i : usize) -> t @opaque
     requires ok g && i < cap g
   (** Reads element i. *)
   let get : (t : type) -> (r : region) -> (g : borrowed segs t r) -> (i : usize) -> t
@@ -175,17 +175,17 @@ let lemma inside (b : int{0..16}) (h : usize) : unit
   with seg, off
 = ()
 
-let spec at (t : type) (r : region) (g : segs t r) (i : usize) : t
+let spec at (t : type) (r : region) (g : segs t r) (i : usize) : t @opaque
   with seg, off, whole
 = g.dir.slot.[seg g.bits i].slot.[off g.bits i]
 
 let get (t : type) (r : region) (g : borrowed segs t r) (i : usize) : t
-  with whole
+  with whole, at
 = pos g.bits i;
   g.dir.slot.[i >> g.bits].slot.[i & ((1 << g.bits) - 1)]
 
 let put (t : type) (r : region) (g : inout mutable segs t r) (i : usize) (x : t) : unit
-  with whole
+  with whole, at
 = pos g.bits i;
   inside g.bits g.held;
   apart g.bits i;
@@ -200,7 +200,7 @@ let give_seg (t : type) (r : region) (a : borrowed(d) inout mutable Pia.Mem.Heap
 = Pia.Mem.Heap.give a d.slot.[h]
 
 let shrink (t : type) (r : region) (g : inout mutable segs t r) : unit
-  with whole
+  with whole, at
 = inside g.bits (g.held - 1);
   assert (seg_ok g (g.held - 1));
   assert (g.dir.slot.[g.held - 1].i <> g.dir.i);
@@ -225,7 +225,7 @@ let move_all (t : type) (r : region) (dst : inout mutable Pia.Mem.Pool.lease (Pi
 
 (* Moves the segments into a directory twice as long, giving the old one back. *)
 let widen (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia.Mem.Alloc.oom
-  with whole
+  with whole, at
 = let n = len g.dir.slot in
   if n > 32768 then Err Pia.Mem.Alloc.OutOfMemory else (
   inside g.bits g.held;
@@ -257,12 +257,12 @@ let widen (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia
    full. A call of its own, so that grow writes through the directory
    the call returns, not one an `if` chose (#1352). *)
 let room (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia.Mem.Alloc.oom
-  with whole
+  with whole, at
 = if g.held = len g.dir.slot then widen g else Ok ()
 
 (* Adds a segment of size g elements. *)
 let grow (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia.Mem.Alloc.oom
-  with whole
+  with whole, at
 = room g?;
   inside g.bits g.held;
   let z : usize = 1 << g.bits in

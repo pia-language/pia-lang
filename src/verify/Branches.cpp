@@ -666,21 +666,6 @@ bool Encoder::feedsCall(LoadOp ld) {
   });
 }
 
-// Whether a load is an index of another access, as `es.[i]` is in
-// `turn.[es.[i]]`, through arithmetic too.
-bool Encoder::feedsIndex(LoadOp ld) {
-  llvm::SmallVector<Operation *> work{ld};
-  llvm::DenseSet<Operation *> seen;
-  while (!work.empty())
-    for (Operation *u : work.pop_back_val()->getUsers()) {
-      if (mlir::isa<ToIndexOp>(u))
-        return true;
-      if (mlir::isa<AddOp, SubOp, MulOp, ConvertOp>(u) && seen.insert(u).second)
-        work.push_back(u);
-    }
-  return false;
-}
-
 // Erases an op of the query, and forgets the goal versions in it or of
 // it, so that no later op at the same address finds a stale one.
 void Encoder::eraseTerm(Operation *op) {
