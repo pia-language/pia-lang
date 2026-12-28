@@ -153,7 +153,7 @@ The verifier and code generation do not see records. `transforms::scalarizeRecor
 
 ## Functions
 
-Each top-level `let f (x : T) ... : R = body` becomes `func.func @f`. Parameters need annotations. A `let` with no parameters becomes a function with no arguments, and its uses call it; `f ()` calls it too. The return type may be left out, and then it comes from the body. Such a function cannot be called before its definition, or recursively. Calls must pass every argument, since partial application and functions as values come later.
+Each top-level `let f (x : T) ... : R = body` becomes `func.func @f`. Parameters need annotations. A `let` with no parameters becomes a function with no arguments, and its uses call it; `f ()` calls it too. The return type may be left out, and then it comes from the body. Such a function cannot be called before its definition, or recursively. A call that passes fewer arguments makes a function of the rest ([function values](tour.md#function-values)).
 
 A generic function, one with `(t : type)` parameters, is never generated itself. Each call works out the type arguments: first from `f<u8>` or `f<t = u8>`, then by matching the written types of the parameters that mention an unknown type parameter against the types of their arguments, which are generated first for this, then from the type the call is expected to have. The call goes to the instance, a private `func.func @"f<u8>"`, which is made on first use and generated after the function that used it, with each type parameter naming its argument. Generic types work the same way: `option u8` is a record type named `option<u8>`, made the first time it is used, and a generic constructor such as `Some` builds the instance it is expected to build, or else the one its payload's type gives.
 
@@ -199,8 +199,8 @@ An atomic cell, `atomic t`, is a place, not a value ([ADR 0052](adr/0052-atomics
 - **Overflow.** `atomic_add` and `atomic_sub` take only a mode written on the expression itself, `@wrap (atomic_add o c v)`, and are an error without one, even inside an `@overflow(...)` function. A plain cell takes `wrap`, `trap` or `saturate`. A refined cell takes only `proof`, and IRGen adds `pia.add` (or `sub`) of the old value and `v` in proof mode, whose goal is that the result stays in the range. Nothing reads its result, and codegen drops it.
 - **`@ordered (atomic_load relaxed c)`** sets `ordered` on the load: it is ordered before every later access of its thread, which `Pia.Memory`'s no-thin-air rule counts, and codegen lowers it with a dependency on arm64. The parser writes it `#ordered e`. It applies to an atomic load only, and on an acquire or seq_cst load it changes nothing.
 - **Ownership.** A cell is not copyable. Naming it in an op, or passing it to a borrowed parameter, borrows it; any other use as a value moves it, so it cannot be used afterwards. A cell local cannot be `mutable`. The ops are not allowed in contracts or ghost code.
-- **Not yet:** a cell in a record field, a buffer of cells, a function returning a cell, and a lambda capturing one. Each is an error that says so.
+- **Not yet:** a cell in a record field, a function returning a cell, and a lambda capturing one. Each is an error that says so.
 
 ## Not yet
 
-Local functions, captures, untyped lambdas and other function values, recursive types, `dyn`, `spread` and tiles (M8), type-level lengths (`[T; n]`), refinements (`where` on values), modules, `decreases` for metaprograms, generic adapters, entailment proved from laws and contracts, and precondition orders that need a proof rather than included clauses.
+`dyn`, tiled grids with halo rows, refinement types on values, nested modules and channel protocols. [Status](status.md#known-limitations) has the list a user meets.

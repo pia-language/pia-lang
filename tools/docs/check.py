@@ -3,6 +3,7 @@
 up with what is built.
 
 Usage: python3 tools/docs/check.py   (from anywhere in the repository)
+       python3 tools/docs/check.py --write-released <version>
 
 The examples inside the docs are run by //tests/docs:doc_examples_test
 against the real piac. This script checks what that test cannot, without
@@ -36,6 +37,13 @@ records in docs/adr/: an ADR records a design, it does not teach a user.
    runs. A
    language change that breaks a literate page then fails CI, and a new
    literate page cannot be added without a build.
+7. The notes of the next minor release, docs/releases/<version>.md, name
+   every keyword, flag, attribute, lint, library module and migration rule
+   added since the last one. tools/docs/released.txt lists what the last
+   minor release had, so a feature PR that adds a name fails here until the
+   notes say what it is for. `python3 tools/docs/check.py --write-released
+   <version>` writes that list once a minor release is out
+   (docs/releasing.md).
 
 Exit status: 0 when everything holds, 1 otherwise, with one line per
 problem.
@@ -208,9 +216,111 @@ def pia_code(path):
     return re.sub(r"(^|\s)\\ .*", "", code, flags=re.M)
 
 
+# Where piac and pia read their flags.
+FLAG_SOURCES = ("tools/piac/piac.cpp", "tools/piac/TestRun.cpp",
+                "tools/pia/pia.cpp")
+
+# The names the last minor release had, one `<kind> <name>` a line after its
+# version.
+RELEASED = "tools/docs/released.txt"
+
+
+def keyword_names():
+    lexer = read("src/syntax/Lexer.cpp")
+    table = lexer[lexer.find("keywords()"):]
+    table = table[:table.find("};")]
+    return re.findall(r'\{"([a-z]+)"', table) + CONTEXTUAL
+
+
+def flag_names():
+    """Each flag, with the source that reads it."""
+    return [(f, tool) for tool in FLAG_SOURCES
+            for f in sorted(set(re.findall(r'"(--[a-z][a-z-]*)', read(tool))))]
+
+
+def attribute_names():
+    """Each attribute in use, with a file that uses it."""
+    sources = []
+    for top in ("tests/verify", "lib", "examples", "tests/std",
+                "tests/orders", "tests/modules"):
+        sources += files_under(top, (".pia", ".pia.md"))
+    attributes = {}
+    for s in sources:
+        for a in re.findall(r"(?<![\w$])@([a-z_]+)", pia_code(s)):
+            attributes.setdefault(a, s)
+    return attributes
+
+
+def lint_names():
+    lint = read("src/syntax/Lint.cpp")
+    lint = lint[lint.find("lintNames()"):]
+    return re.findall(r'"([a-z_]+)"', lint[:lint.find("};")])
+
+
+def module_names():
+    return [m[len("lib/"):-len(".pia")].replace("/", ".")
+            for m in files_under("lib", (".pia",))]
+
+
+def surface():
+    """The names a user can write or meet, as (kind, name) pairs."""
+    names = {("keyword", k) for k in keyword_names()}
+    names |= {("flag", f) for f, _ in flag_names() if f not in FLAG_EXEMPT}
+    names |= {("attribute", a) for a in attribute_names()}
+    names |= {("lint", n) for n in lint_names()}
+    names |= {("module", m) for m in module_names()}
+    names |= {("migration", r) for r in
+              re.findall(r"^\| `([a-z-]+)` \| `\d", read("docs/migrations.md"),
+                         re.M)}
+    return names
+
+
+def minor(version):
+    return tuple(int(n) for n in version.split(".")[:2])
+
+
+def write_released(version):
+    with open(RELEASED, "w", encoding="utf-8") as f:
+        f.write(f"{version}\n")
+        for kind, name in sorted(surface()):
+            f.write(f"{kind} {name}\n")
+
+
+def check_notes():
+    """What the next minor release's notes leave out."""
+    version, *lines = read(RELEASED).split("\n")
+    released = {tuple(line.split(" ", 1)) for line in lines if line}
+    added = sorted(surface() - released)
+    coming = [v for v in
+              (os.path.basename(p)[:-len(".md")]
+               for p in files_under("docs/releases", (".md",)))
+              if minor(v) > minor(version)]
+    if not coming:
+        if not added:
+            return []
+        return [f"docs/releases: {len(added)} name(s) were added since {version}, such as the {added[0][0]} `{added[0][1]}`, and no page says so; start the next minor release's notes, docs/releases/<version>.md, with a line in mkdocs.yml"]
+    page = f"docs/releases/{min(coming, key=minor)}.md"
+    text = read(page)
+    words = code_words(text)
+    problems = []
+    for kind, name in added:
+        shown = f"@{name}" if kind == "attribute" else name
+        named = (f"`{name}`" in text if kind in ("module", "migration")
+                 else shown in words)
+        if not named:
+            problems.append(f"{page}: the {kind} `{shown}` is new since {version} and the notes do not name it; say what it is for, and list it under \"Every new name\"")
+    return problems
+
+
 def main():
     top = root()
     os.chdir(top)
+    if len(sys.argv) == 3 and sys.argv[1] == "--write-released":
+        write_released(sys.argv[2])
+        return 0
+    if len(sys.argv) > 1:
+        print(__doc__)
+        return 1
     problems = []
 
     pages = [p for p in files_under("docs", (".md",))
@@ -222,32 +332,19 @@ def main():
     everything = "\n".join(texts.values())
 
     # 1. Keywords, flags, attributes and lints.
-    lexer = read("src/syntax/Lexer.cpp")
-    table = lexer[lexer.find("keywords()"):]
-    table = table[:table.find("};")]
-    keywords = re.findall(r'\{"([a-z]+)"', table) + CONTEXTUAL
+    keywords = keyword_names()
     for k in keywords:
         if k not in taught and k not in KEYWORD_EXEMPT:
             problems.append(f"docs: the keyword `{k}` (src/syntax/Lexer.cpp) is in no public page's code; teach it (docs/tour.md, docs/grammar.md), or exempt it in tools/docs/check.py with a reason")
-    flags = []
-    for tool in ("tools/piac/piac.cpp", "tools/pia/pia.cpp"):
-        for f in sorted(set(re.findall(r'"(--[a-z][a-z-]*)', read(tool)))):
-            flags.append(f)
-            if f not in taught and f not in FLAG_EXEMPT:
-                problems.append(f"docs: the flag `{f}` ({tool}) is in no public page's code; document it, or exempt it in tools/docs/check.py with a reason")
-    sources = (files_under("tests/verify", (".pia",)) +
-               files_under("lib", (".pia",)) +
-               files_under("examples", (".pia", ".pia.md")))
-    attributes = {}
-    for s in sources:
-        for a in re.findall(r"(?<![\w$])@([a-z_]+)", pia_code(s)):
-            attributes.setdefault(a, s)
+    flags = flag_names()
+    for f, tool in flags:
+        if f not in taught and f not in FLAG_EXEMPT:
+            problems.append(f"docs: the flag `{f}` ({tool}) is in no public page's code; document it, or exempt it in tools/docs/check.py with a reason")
+    attributes = attribute_names()
     for a, where in sorted(attributes.items()):
         if f"@{a}" not in taught and a not in ATTRIBUTE_EXEMPT:
             problems.append(f"docs: the attribute `@{a}` (used in {where}) is in no public page's code; teach it, or exempt it in tools/docs/check.py with a reason")
-    lint = read("src/syntax/Lint.cpp")
-    lint = lint[lint.find("lintNames()"):]
-    lints = re.findall(r'"([a-z_]+)"', lint[:lint.find("};")])
+    lints = lint_names()
     idioms = read("docs/idioms.md")
     for name in lints:
         if name not in code_words(idioms):
@@ -264,8 +361,7 @@ def main():
 
     # 3. Library modules.
     library = read("docs/library.md")
-    modules = [m[len("lib/"):-len(".pia")].replace("/", ".")
-               for m in files_under("lib", (".pia",))]
+    modules = module_names()
     for m in modules:
         if f"`{m}`" not in library:
             problems.append(f"docs/library.md: the module `{m}` (lib/{m.replace('.', '/')}.pia) is not listed")
@@ -314,6 +410,9 @@ def main():
                        and f'"//docs:{name}"' in build)
         if name not in srcs and not self_proved:
             problems.append(f"{p}: a literate page that nothing builds; make it the src of a pia_object or pia_library (as examples/streams/BUILD.bazel does), or prove it whole with a `$ piac --verify {os.path.basename(p)}` block and add it to tests/docs/BUILD.bazel")
+
+    # 7. The next release's notes.
+    problems += check_notes()
 
     for p in problems:
         print(p)

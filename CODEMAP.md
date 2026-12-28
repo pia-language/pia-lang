@@ -56,7 +56,7 @@ Each area has its own map with its own "to change X" table, so read only the one
 
 | Task | Start in | Then |
 | --- | --- | --- |
-| user docs or an example | `docs/*.md`, listed in `mkdocs.yml` | a page under test is listed in `tests/docs/BUILD.bazel`; a feature gets a line in `docs/features.md`, a module in `docs/library.md`; `python3 tools/docs/check.py` lists what is missing |
+| user docs or an example | `docs/*.md`, listed in `mkdocs.yml` | a page under test is listed in `tests/docs/BUILD.bazel`; a feature gets a line in `docs/features.md`, a module in `docs/library.md`, and what is new a line in the next release's notes, `docs/releases/`; `python3 tools/docs/check.py` lists what is missing |
 | an agent skill | `skills/<name>/SKILL.md`, linked from `.claude/skills` | add it to `SKILLS` in `tests/docs/BUILD.bazel` and the tables in `skills/README.md` and `docs/agents.md`; `python3 tools/skills/check.py` lists what is missing |
 
 **A working example of almost every feature** is in `tests/verify/<feature>.pia`, for example `handlers.pia`, `defer.pia`, `lambda_captures.pia`, `concepts.pia`, `models.pia` and `vec_boxes.pia`. Run `ls tests/verify` and copy from the closest one.
