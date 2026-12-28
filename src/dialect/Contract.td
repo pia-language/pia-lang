@@ -229,6 +229,34 @@ def Contract_YieldOp : Contract_Op<"yield", [Pure, Terminator,
   let assemblyFormat = "$predicate attr-dict";
 }
 
+// Who may hold a piece of memory (ADR 0141, section 2).
+
+def Contract_WritableOp : Contract_Op<"writable"> {
+  let summary = "whether nothing else may hold the memory of a value";
+  let description = [{
+    `writable x`, or `readable x` with `readable`, which allows others to hold
+    it to read. The walk over the function (Kept.cpp) finds what may have
+    given the memory to another holder, and leaves the numbers of these in
+    `pia.held`: calls, by `pia.keeps`, places where a state was given it
+    (`placed`), and the loops whose invariant says who holds it, by
+    `pia.event`. The verifier reads each as a boolean on its path. An op with
+    no `pia.held` is not known: neither true nor false. In a loop's invariant
+    `pia.entry` and `pia.after` say the same of its start and of a round's end.
+
+    `pia.param` names the parameter that it asks about, for a caller. The
+    value is dropped once IRGen is done.
+  }];
+  let arguments = (ins Variadic<AnyType>:$value, UnitAttr:$readable);
+  let results = (outs I1:$result);
+  let assemblyFormat = "(`readable` $readable^)? ($value^ `:` type($value))? attr-dict";
+}
+
+def Contract_PlacedOp : Contract_Op<"placed"> {
+  let summary = "the op before put memory in a module state";
+  let arguments = (ins I64Attr:$event);
+  let assemblyFormat = "$event attr-dict";
+}
+
 // Obligations: one op per proof goal, implicit or explicit, so the verifier
 // has a single kind of goal to discharge (docs/architecture.md, "Verifier").
 

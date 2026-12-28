@@ -32,7 +32,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Memory and containers.** Allocators, `vec`, hash maps and ordered maps. Many tanks, found by name.
 
-**State that lasts.** Module state and its invariant, and what a call may keep of what it was lent (`@stores`).
+**State that lasts.** Module state and its invariant, and what a call may keep of what it was lent (`@stores`). `writable x`, proved when something lent has come back.
 
 **Several things at once.** Tasks, channels and `spread`.
 

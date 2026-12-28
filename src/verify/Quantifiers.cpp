@@ -123,6 +123,8 @@ Value Encoder::demand(Value v, Demand &d) {
       if (Value off = inner.views.lookup(in))
         d.views[v] = off;
     }
+  } else if (auto w = mlir::dyn_cast<contract::WritableOp>(op)) {
+    result = writableTerm(w, /*stepped=*/false, d.oldArrays.has_value());
   } else if (mlir::isa<contract::ForallOp, contract::ExistsOp>(op)) {
     result = quantifier(op, d);
   } else if (auto ifOp = mlir::dyn_cast<mlir::scf::IfOp>(op)) {

@@ -908,6 +908,18 @@ private:
   // The call whose arguments are being made, and whether it is in a
   // contract or calls a spec function.
   Operation *viewCall_ = nullptr;
+
+  // Who may hold memory (ADR 0141, section 2; Holders.cpp).
+  struct Holder {
+    Value any, toWrite; // whether it holds it at all, and to write it
+  };
+  llvm::DenseMap<int64_t, Holder> holders_;
+  Operation *askedOf_ = nullptr; // the call whose contract is being encoded
+  enum class Edge { None, Entry, After, Exit } edge_ = Edge::None;
+
+  Value nobody(mlir::ArrayAttr events, bool toWrite);
+  Value writableTerm(contract::WritableOp w, bool stepped, bool afterCall);
+  void noteHolders(mlir::func::CallOp call);
   bool viewSpec_ = false;
 
   Value viewArray(Value root, Value off, Value len, bool reuse = false,

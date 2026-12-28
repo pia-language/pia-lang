@@ -120,7 +120,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 - `src/verify/Verifier.{h,cpp}` holds `verifyModule`, the obligations, interval discharge, the `Encoder` that builds the smt dialect and `buildQuery`, trust classification (`classifyTrust`) and what an instance takes from its generic's proof.
 - `src/verify/Encoder.h` is `Encoder`, the class that turns a function into one SMT query: its state, and the methods the files below define, one file per concern (#1526).
 - `src/verify/Encoder.cpp`: the query itself, sorts, terms and declarations, and the helpers every file uses; `src/verify/Aliases.cpp`: buffers, their aliases and faces.
-- `src/verify/Steps.cpp`: `step`, one op at a time; `src/verify/Branches.cpp`: `if`, `for`, `while` and spreads; `src/verify/Calls.cpp`: calls and pure functions.
+- `src/verify/Steps.cpp`: `step`, one op at a time; `src/verify/Branches.cpp`: `if`, `for`, `while` and spreads; `src/verify/Calls.cpp`: calls and pure functions; `src/verify/Holders.cpp`: `writable` and `readable`, from the holders that `src/irgen/Kept.cpp` names (ADR 0141).
 - `src/verify/Goals.cpp`: `goal`, assumptions, value ranges and what a goal's text says (`describe`).
 - `src/verify/Arithmetic.cpp`: integer arithmetic and `semantics`; `src/verify/FloatTerms.cpp`: floats as bits and as reals.
 - `src/verify/Specs.cpp`: spec functions, frames and what they demand; `src/verify/Quantifiers.cpp`: quantifiers and axioms.
