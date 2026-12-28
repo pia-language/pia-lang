@@ -1201,6 +1201,7 @@ private:
 
   mlir::DenseI64ArrayAttr oneAddresses(Type t);
 
+  bool elementsLendToWrite(Type t, unsigned depth = 0);
   mlir::DenseI64ArrayAttr mayWriteLeaves(const sema::Param &p);
 
   const Node &asGiven(const Node &clause, const sema::FuncSig &sig);
@@ -1669,7 +1670,12 @@ private:
 
   bool readOnlyRecord(const Binding &b);
 
-  void writesOwnRecords(const Node &at, Value v);
+  bool readOnlyElement(Value v, const std::vector<llvm::StringRef> &path);
+  bool mayWriteAt(Type t, llvm::ArrayRef<llvm::StringRef> path, bool changes);
+  void heldInElements(LoadOp load, std::vector<llvm::StringRef> path,
+                      std::vector<StorageKey> &out);
+  void placesLent(Value v, bool lent, std::vector<StorageKey> &out);
+  void writesOwnRecords(const Node &at, Value v, bool moved = false);
 
   std::optional<bool> mayWriteSource(Value v, std::set<void *> &followed);
 
