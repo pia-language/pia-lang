@@ -491,9 +491,9 @@ class Parser {
                                               .text));
           expect(K::Eq, "'=' and a Lean term, as in 'rsin = \"Real.sin\"'");
           pin->add(makeNode(N::StringLit, loc(),
-                            std::string(expect(K::String, "a Lean term in "
-                                                          "quotes")
-                                            .text)));
+                            escapedSpelling(expect(K::String, "a Lean term in "
+                                                              "quotes")
+                                                .text)));
           n->kids[1]->add(std::move(pin));
         } while (tok().kind == K::Comma);
       }
@@ -2683,7 +2683,11 @@ class Parser {
     }
       case K::Int: { auto n = makeNode(N::IntLit, start, text()); take(); return n; }
       case K::Float: { auto n = makeNode(N::FloatLit, start, text()); take(); return n; }
-      case K::String: { auto n = makeNode(N::StringLit, start, text()); take(); return n; }
+      case K::String: {
+        auto n = makeNode(N::StringLit, start, escapedSpelling(tok().text));
+        take();
+        return n;
+      }
       case K::True:
       case K::False: { auto n = makeNode(N::BoolLit, start, text()); take(); return n; }
       case K::QIdent: {
@@ -2949,7 +2953,9 @@ class Parser {
       case K::Inout:
         return modeBinder();
       case K::Int: case K::String: case K::True: case K::False: {
-        auto n = makeNode(N::PLit, start, text());
+        auto n = makeNode(N::PLit, start,
+                          at(K::String) ? escapedSpelling(tok().text)
+                                        : std::string(text()));
         take();
         return n;
       }

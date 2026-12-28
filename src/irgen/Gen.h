@@ -306,12 +306,29 @@ inline bool isComparison(const std::string &op) {
 // The operator a core builtin stands for (src/syntax/Prelude.cpp), or null.
 inline const char *builtinOperator(const std::string &name) {
   static const std::map<std::string, const char *> ops = {
-      {"add", "+"},    {"sub", "-"},  {"add_sat", "+|"}, {"sub_sat", "-|"},
-      {"mul", "*"},    {"div", "/"},  {"rem", "%"},      {"eq", "="},
-      {"ne", "<>"},    {"lt", "<"},   {"gt", ">"},       {"le", "<="},
-      {"ge", ">="},    {"and", "&&"}, {"or", "||"},      {"implies", "==>"},
-      {"iff", "<==>"}, {"band", "&"}, {"bor", "|"},      {"bxor", "^"},
-      {"shl", "<<"},   {"shr", ">>"},
+      {"add", "+"},
+      {"sub", "-"},
+      {"add_sat", "+|"},
+      {"sub_sat", "-|"},
+      {"mul", "*"},
+      {"div", "/"},
+      {"rem", "%"},
+      {"eq", "="},
+      {"ne", "<>"},
+      {"lt", "<"},
+      {"gt", ">"},
+      {"le", "<="},
+      {"ge", ">="},
+      {"and", "&&"},
+      {"or", "||"},
+      {"implies", "==>"},
+      {"iff", "<==>"},
+      {"band", "&"},
+      {"bor", "|"},
+      {"bxor", "^"},
+      {"shl", "<<"},
+      {"shr", ">>"},
+      {"join_literals", "++"},
   };
   auto it = ops.find(name);
   return it == ops.end() ? nullptr : it->second;
@@ -389,6 +406,23 @@ public:
   // Whether the file is marked `@trusted` (ADR 0023): only then may it use
   // `assume`.
   void setTrusted(bool trusted) { trusted_ = trusted; }
+
+  // A function's symbol, and which of its parameters.
+  using Argument = std::pair<std::string, unsigned>;
+  // Whether `run` met calls that may keep an argument, and that it could not
+  // tell yet, since their functions came later. Then what it made is not to
+  // be used, and a run that is given the answers makes it again.
+  bool leftKeptOpen() const { return !openKept_.empty(); }
+  // Whether a call keeps an argument, and where it does not, the marks of other
+  // modules' functions, worked out by piac, that say so.
+  struct Keeps {
+    bool kept = false;
+    std::set<Argument> by;
+  };
+  std::map<Argument, Keeps> settleKept();
+  void setKnownKept(std::map<Argument, Keeps> known) {
+    knownKept_ = std::move(known);
+  }
 
   mlir::OwningOpRef<mlir::ModuleOp> run(const Node &program);
 
@@ -666,6 +700,30 @@ private:
   bool isZeros(const Node &n);
 
   std::optional<mlir::ArrayAttr> constValues(const Node &lit, ArrayType arr);
+
+  static bool isByte(Type t);
+
+  mlir::ArrayAttr byteValues(llvm::StringRef text);
+
+  R genString(const Node &n, Type expected);
+
+  // Literals.cpp: the type `literal` (ADR 0145, section 3).
+  using Texts = std::map<std::string, std::string>;
+  static std::optional<std::string> literalBytes(Value v);
+  R textValue(const Node &n, llvm::StringRef text, bool plain = false,
+              mlir::StringAttr label = {});
+  const sema::FuncSig *literalFunction(const Node &n);
+  std::optional<uint64_t> literalIndex(const Node &n, const Texts *names,
+                                       unsigned depth);
+  std::optional<std::string>
+  literalText(const Node &n, const Texts *names = nullptr, unsigned depth = 0);
+  const Node &notLiteral(const Node &n);
+  std::optional<std::string> needLiteral(const Node &n,
+                                         const std::string &what);
+  static std::string literalKey(llvm::StringRef text);
+  Type literalType(llvm::StringRef text);
+  static std::string textOf(Type literal);
+  bool bindLiteral(const sema::FuncSig &sig, const sema::Param &p);
 
   struct Constant {
     ArrayType type;
@@ -1251,6 +1309,10 @@ private:
 
   std::string noField(RecordType rt, const std::string &name);
 
+  static bool isText(Type t);
+  static syntax::NodePtr textTest(const std::function<syntax::NodePtr()> &value,
+                                  const Node &lit);
+  R genTextMatch(const Node &n, const TV &s, Type expected);
   static syntax::NodePtr literalOf(const Node &lit);
 
   bool recordPattern(
@@ -1714,9 +1776,29 @@ private:
 
   bool checkLeftRecords(const Node &n, const sema::FuncSig &sig);
 
-  void mayKeep(const Node &a, Value v, const sema::Param &p);
+  void mayKeep(const Node &a, Value v, const sema::FuncSig &sig, unsigned i);
 
   void whenGenerated(const Node &n, Value v, std::function<bool(Value)> check);
+
+  // What a function's body does with an argument: whether it keeps it itself,
+  // and what it gives it to (Stores.cpp).
+  struct Stored {
+    bool kept = false;
+    bool derived = false; // its module's piac says that it does not
+    std::set<Argument> through;
+  };
+  Stored storedBy(mlir::func::FuncOp fn, const sema::FuncSig &sig,
+                  unsigned param);
+  bool isStateParam(const sema::Param &p) const;
+  std::optional<Keeps> keeps(const Argument &at);
+  static Stored saidOf(const sema::FuncSig &sig, const sema::Param &p);
+  void relyOn(const std::set<Argument> &marks, const Node &at);
+  void checkStores(const Node &program);
+  std::map<Argument, Stored> stored_;
+  // What an earlier run of the program found, and what this one leaves to
+  // the next: a call may keep an argument or not, and code hangs on which.
+  std::map<Argument, Keeps> knownKept_;
+  std::set<Argument> openKept_;
 
   // What a call may have kept, marked where its argument was made (#2085).
   struct Kept {
@@ -1725,6 +1807,9 @@ private:
     std::string param;
     bool lent;    // to be written, as the parameter or its type says
     bool toWrite; // as the parameter's modifier does
+    Argument to;
+    bool open = false;     // whether the call keeps it is not known yet
+    std::set<Argument> by; // else it does not, as these marks say
   };
   std::vector<Kept> kept_;
   // Where the body returns a value, and the expression whose value it is.
@@ -1732,7 +1817,7 @@ private:
       returned_;
 
   void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
-                bool toWrite);
+                bool toWrite, Argument to);
 
   void noteReturned(const Node &n, Value v);
 
@@ -1909,7 +1994,7 @@ private:
   // it had no errors; nothing of it stays. `asParams` holds it to what its
   // parameters' modifiers let it do with them.
   std::pair<Type, bool> tryBody(const sema::FuncSig &sig, const Node &at,
-                                bool asParams);
+                                bool asParams, bool report = false);
 
   bool settleViewResult(sema::FuncSig &sig, const Node &at);
 
@@ -2235,6 +2320,7 @@ private:
   static bool isStrings(const sema::Param &p);
 
   bool isExitStatus(Type t);
+  R genMainStatus(const Node &n);
 
   void checkModule(const Node &program);
 
@@ -2252,7 +2338,7 @@ private:
   void checkGenericInterface(const Node &req, const std::string &key,
                              const sema::FuncSig &generic);
 
-  static bool isGenericSig(const Node &type);
+  bool isGenericSig(const Node &type);
 
   static bool sameSignature(const Node &sigVal, const Node &def);
 
@@ -2769,8 +2855,6 @@ private:
   bool markTypeLowering(const sema::Param &p,
                         const sema::TypeResolver::TypeLowering &tl,
                         mlir::func::FuncOp fn, unsigned i);
-
-  static std::string unescapeString(const std::string &spelling);
 
   // --- FFI (#55) -------------------------------------------------------
 
@@ -4040,6 +4124,13 @@ private:
   std::map<std::string, llvm::SmallVector<mlir::Attribute>> debugBoxes_;
   std::map<std::string, sema::FuncSig> sigs_;
   std::map<std::string, Constant> consts_;
+  // `let greeting = "Hello"`: the text of each constant `[u8]`, which is not
+  // a `literal` when its type is written as `[u8]`.
+  struct ConstantText {
+    std::string text;
+    bool plain;
+  };
+  std::map<std::string, ConstantText> texts_;
   std::map<std::string, EmbedEntry> embeds_;
   // Exported function symbols (ADR 0039), each with its module's path, or
   // empty for a plain C name.

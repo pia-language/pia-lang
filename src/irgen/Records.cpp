@@ -771,6 +771,9 @@ R Gen::genIndexWrite(const Node &n) {
 }
 
 R Gen::genIndex(const Node &n) {
+  if (n.kids[1]->kind == NodeKind::Range)
+    if (std::optional<std::string> t = literalText(n))
+      return textValue(n, *t);
   if (std::optional<R> c = genContainerIndex(n, refLet_ == &n))
     return *c;
   // `m.[lo .. hi]` of a walkable container, used as a value, is a
@@ -1812,7 +1815,8 @@ R Gen::genAssign(const Node &n) {
                              "' is made of atomic cells: write one with "
                              "'atomic_store', as in 'atomic_store release ",
                              obj.text, ".[i] v'"));
-      if (consts_.count(obj.text) || embeds_.count(obj.text))
+      if (consts_.contains(obj.text) || texts_.contains(obj.text) ||
+          embeds_.contains(obj.text))
         return fail(obj, cat("cannot write to '", obj.text,
                              "': it is fixed read-only data"));
       return fail(obj, cat("unknown name '", obj.text, "'"));

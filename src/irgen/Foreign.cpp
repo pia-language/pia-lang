@@ -75,7 +75,7 @@ bool Gen::markLowering(const Node &attr, const sema::FuncSig &sig,
     return false;
   }
   bool definesResult = false;
-  std::string text = unescapeString(attr.kids[0]->text);
+  std::string text = syntax::stringValue(attr.kids[0]->text);
   auto isNameChar = [](char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '\'';
   };
@@ -344,21 +344,6 @@ bool Gen::markTypeLowering(const sema::Param &p,
                                   " elements, as the @lower of ",
                                   typeName(p.type), " views it")));
   return true;
-}
-
-// A string literal's text as written, quotes included, to its value.
-std::string Gen::unescapeString(const std::string &spelling) {
-  std::string out;
-  for (size_t i = 1; i + 1 < spelling.size(); ++i) {
-    char c = spelling[i];
-    if (c != '\\' || i + 2 >= spelling.size()) {
-      out += c;
-      continue;
-    }
-    char e = spelling[++i];
-    out += e == 'n' ? '\n' : e == 't' ? '\t' : e;
-  }
-  return out;
 }
 
 // Whether `body` is `extern "symbol"`, and the symbol.

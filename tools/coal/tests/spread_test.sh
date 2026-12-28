@@ -43,6 +43,8 @@ says() { grep -qF -- "$1" "$work/log" || fail "it does not say: $1"; }
 cd "$work"
 "$coal" new wide >"$work/log" 2>&1 || fail "coal new"
 cd wide
+# Without the library, which `print` needs (library_test.sh has it).
+printf 'module Wide.Main\nlet main () : u8 = 0\n' >src/Wide/Main.pia
 run 0 run
 [ "$(grep -c pia_spread "$work/cc")" = 0 ] || fail "it links the runtime into a program with no spread"
 

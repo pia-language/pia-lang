@@ -1,0 +1,41 @@
+(Program
+  (LetItem "number"
+    (Params)
+    (None)
+    (Contracts)
+    (StringLit "\"\\\\d+\\\\.\\\\d+\"")
+  )
+  (LetItem "call"
+    (Params)
+    (None)
+    (Contracts)
+    (StringLit "\"\\\"\\\\((\\\\w+)\\\\)\\\"\"")
+  )
+  (LetItem "page"
+    (Params)
+    (None)
+    (Contracts)
+    (StringLit "\"\\n<p> \\\"x\\\" (* no comment\\nlet x = 1\\n\"")
+  )
+  (LetItem "R"
+    (Params
+      (Param "x"
+        (Annot
+          (Modifiers)
+          (TypeName "u8")
+          (None)
+        )
+      )
+    )
+    (RetAnnot
+      (Annot
+        (Modifiers)
+        (TypeName "u8")
+        (None)
+      )
+      (Attrs)
+    )
+    (Contracts)
+    (Name "x")
+  )
+)

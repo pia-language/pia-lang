@@ -1851,9 +1851,11 @@ sema::FuncSig *Gen::genericInstance(const sema::FuncSig &generic,
     auto single = mlir::dyn_cast_or_null<IntType>(bound[params[i]]);
     bool value = single && single.getLo() == single.getHi() &&
                  llvm::is_contained(generic.valueParams, params[i]);
-    key += (i ? ", " : "") +
-           (value ? llvm::toString(single.getLo().sextOrTrunc(kWidth), 10, true)
-                  : typeName(bound[params[i]]));
+    key +=
+        (i ? ", " : "") +
+        (sema::isLiteralParam(params[i]) ? literalKey(textOf(bound[params[i]]))
+         : value ? llvm::toString(single.getLo().sextOrTrunc(kWidth), 10, true)
+                 : typeName(bound[params[i]]));
   }
   // An instance made through adapters is its own instance.
   for (auto &[concept_key, adapter] : choice.adapterFor)
@@ -1871,6 +1873,15 @@ sema::FuncSig *Gen::genericInstance(const sema::FuncSig &generic,
     if (!sema::resolveSignature(inst, types_, diags_))
       return nullptr;
     // A generic lambda's instance infers what it returns.
+    // So does a function that is generic only over its literals.
+    if (!inst.result && !retAnnotOf(generic) &&
+        llvm::all_of(params, sema::isLiteralParam)) {
+      inst.result = tryBody(inst, *generic.item, /*asParams=*/true,
+                            /*report=*/true)
+                        .first;
+      if (!inst.result)
+        return nullptr;
+    }
     if (!inst.result && !retAnnotOf(generic) &&
         llvm::StringRef(generic.name).starts_with("lambda@") &&
         !inferResult(inst, *generic.item))

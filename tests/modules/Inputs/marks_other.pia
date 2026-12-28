@@ -1,0 +1,11 @@
+(* Uses Shelf, and relies on no mark of it. *)
+import Shelf.shelf
+
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let given () : unit =
+  let a : mutable = calloc 4 1 in
+  Shelf.clear a

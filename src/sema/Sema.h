@@ -525,7 +525,18 @@ struct Param {
   // The buffer of a static's instance (ADR 0120, section 2), which IRGen
   // adds after the written parameters and every call passes by its name.
   bool isStatic = false;
+  // `(what : literal)`: a `[u8]` whose text the compiler knows, which its
+  // function's instance is made for (ADR 0145, section 3).
+  bool literal = false;
 };
+
+// Whether an annotation's type is `literal`, and no type of the program's.
+bool isLiteral(const syntax::Node &annot, const TypeResolver &types);
+
+// The value parameter that stands for the text of the parameter `name`, and
+// whether a value parameter is one of these.
+std::string literalParam(std::string_view name);
+bool isLiteralParam(std::string_view name);
 
 struct FuncSig {
   std::string name;
@@ -554,6 +565,9 @@ struct FuncSig {
   // specialisation, in which those parameters are gone. These are their
   // names, in order.
   std::vector<std::string> fnParams;
+  // Its result is a `literal`: what it makes of its literals is worked out
+  // where it is called, while compiling.
+  bool literalResult = false;
   // Its result is written as a function type, `: u8 -> u8`: an opaque
   // type that meets `Function`, the closure the body makes (ADR 0044).
   bool arrowResult = false;

@@ -544,6 +544,13 @@ mlir::Type TypeResolver::resolve(const Node &type) {
         diags_.error(type.loc, recursiveNotYet(type.text));
         return {};
       }
+      if (type.text == "literal") {
+        diags_.error(type.loc,
+                     "'literal' is the type of a function's parameter or "
+                     "result, or of a 'let', where the compiler can follow "
+                     "its text; hold a '[u8]' here");
+        return {};
+      }
       diags_.error(type.loc, cat("unknown type '", type.text, "'"));
       return {};
     }
@@ -2100,14 +2107,67 @@ static void valueParamsIn(const Node &t, TypeResolver &types,
     valueParamsIn(*k, types, declared, sig);
 }
 
+bool isLiteral(const Node &annot, const TypeResolver &types) {
+  const Node &t = annot.kind == NodeKind::Annot ? *annot.kids[1] : annot;
+  return t.kind == NodeKind::TypeName && t.text == "literal" &&
+         (t.flags == "core" ||
+          (!types.named(t.text) && !types.generic(t.text) &&
+           !types.typeParam(t.text)));
+}
+
+std::string literalParam(std::string_view name) {
+  return cat(name, "'literal");
+}
+
+bool isLiteralParam(std::string_view name) {
+  return name.ends_with("'literal");
+}
+
 static void implicitValueParams(const Node &item, TypeResolver &types,
                                 FuncSig &sig) {
+  for (const syntax::NodePtr &p : item.kids[0]->kids)
+    if (p->kind == NodeKind::Param && !p->kids.empty() &&
+        p->kids[0]->kind == NodeKind::Annot && isLiteral(*p->kids[0], types)) {
+      sig.typeParams.push_back(literalParam(p->text));
+      sig.valueParams.push_back(literalParam(p->text));
+    }
   std::set<std::string> declared;
   for (const syntax::NodePtr &p : item.kids[0]->kids)
     declared.insert(p->text);
   for (const syntax::NodePtr &p : item.kids[0]->kids)
     valueParamsIn(*p, types, declared, sig);
   valueParamsIn(*item.kids[1], types, declared, sig);
+}
+
+// Checks where `item` writes the type `literal`, and says whether its result
+// is one.
+static bool checkLiterals(const Node &item, const TypeResolver &types,
+                          FuncSig &sig, syntax::Diagnostics &diags) {
+  bool ok = true;
+  bool all = true;
+  for (const syntax::NodePtr &p : item.kids[0]->kids) {
+    if (p->kind != NodeKind::Param)
+      continue;
+    bool literal = !p->kids.empty() && isLiteral(*p->kids[0], types);
+    all &= literal;
+    if (literal && (!p->kids[0]->kids[0]->text.empty() || p->flags == "spec")) {
+      diags.error(p->loc,
+                  cat("a literal is never written or moved, so '", p->text,
+                      "' is written '(", p->text, " : literal)'"));
+      ok = false;
+    }
+  }
+  const Node &ret = *item.kids[1];
+  sig.literalResult = ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+                      isLiteral(*ret.kids[0], types);
+  if (sig.literalResult && (!all || !item.kids[2]->kids.empty())) {
+    diags.error(ret.loc, cat("'", item.text,
+                             "' returns a literal, which is made while "
+                             "compiling, so it takes only literals and has no "
+                             "contract"));
+    ok = false;
+  }
+  return ok;
 }
 
 // "regions:r,s" (irgen/Regions.cpp) -> {r, s}.
@@ -2269,7 +2329,10 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     param.name = p->text;
     param.modifiers = annot.kids[0]->text;
     param.loc = p->loc;
-    param.type = types.resolveAnnot(annot);
+    param.literal = isLiteral(annot, types);
+    param.type = param.literal
+                     ? SliceType::get(types.context(), types.builtin("u8"))
+                     : types.resolveAnnot(annot);
     if (!param.type) {
       ok = false;
       continue;
@@ -2349,6 +2412,8 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
         if (!sig.viewEntry)
           ok = false;
       }
+    } else if (isLiteral(*ret.kids[0], types)) {
+      sig.result = SliceType::get(types.context(), types.builtin("u8"));
     } else {
       sig.result = types.resolveAnnot(*ret.kids[0]);
     }
@@ -2590,6 +2655,8 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
     for (const syntax::NodePtr &p : item->kids[0]->kids)
       if (isFunctionParam(*p)) sig.fnParams.push_back(p->text);
     implicitValueParams(*item, types, sig);
+    if (!checkLiterals(*item, types, sig, diags))
+      continue;
     // A generic function's types are resolved for each instance, and a
     // higher-order function's for each specialisation (ADR 0044).
     bool ok = sig.isGeneric() || sig.isHigherOrder() ||
