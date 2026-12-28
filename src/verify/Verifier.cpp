@@ -1408,6 +1408,16 @@ struct GenericFacts {
 };
 } // namespace
 
+// Whether `f` stands in a generic's proof for the function that meets a
+// concept's requirement.
+static bool isRequirement(mlir::func::FuncOp f) {
+  return f->hasAttr("pia.generic_proof") &&
+         (f->hasAttr(PiaDialect::getAbstractAttrName()) ||
+          f->hasAttr("pia.requirement")) &&
+         !f->hasAttr("pia.generic_eq") && !f->hasAttr("pia.generic_size") &&
+         !f->hasAttr("pia.cost_name");
+}
+
 // The function an instance or a copy at stand-ins was made of, by the name
 // of the proof that proves it, or null.
 static mlir::StringAttr madeOf(mlir::func::FuncOp f) {
@@ -1445,9 +1455,13 @@ static std::string atTypesOf(llvm::StringRef key, mlir::ArrayAttr from,
   return out;
 }
 
+// The functions that meet each requirement of a concept, by its name in the
+// proofs, `Ord<t>.less`, at the instances that those proofs discharge.
+using MetBy = std::map<std::string, std::set<std::string>>;
+
 static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
                                 const std::string &generic,
-                                const GenericFacts &facts) {
+                                const GenericFacts &facts, MetBy &metBy) {
   mlir::func::FuncOp proof =
       facts.functions.lookup(cat("definition of ", generic));
   if (!proof)
@@ -1610,6 +1624,7 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   // generic `count` in the proof and of a more specific one at the instance
   // (#1724). A spec function is unfolded, so all its calls count.
   std::set<std::pair<Operation *, Operation *>> seen;
+  MetBy met;
   std::function<bool(mlir::func::FuncOp, mlir::func::FuncOp, bool)> sameCalls;
   auto sameContract = [&](mlir::func::FuncOp a, mlir::func::FuncOp b) {
     if (a.isExternal() || b.isExternal() ||
@@ -1702,6 +1717,8 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
       // atomic counter, say (#2305).
       if (facts.varying.contains(a) && facts.repeats(b))
         return false;
+      if (isRequirement(b))
+        met[b.getSymName().str()].insert(a.getSymName().str());
       if (b->hasAttr("pia.generic_proof") &&
           b->hasAttr(PiaDialect::getAbstractAttrName())) {
         if (!returns(module, a))
@@ -1793,7 +1810,11 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     }
     return true;
   };
-  return sameCalls(inst, proof, /*contract=*/false) && sameAssumptions();
+  if (!sameCalls(inst, proof, /*contract=*/false) || !sameAssumptions())
+    return false;
+  for (auto &[requirement, by] : met)
+    metBy[requirement].insert(by.begin(), by.end());
+  return true;
 }
 
 // Marks each function in a cycle of two or more functions that call each
@@ -2057,7 +2078,10 @@ static std::vector<core::Function>
 coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
        llvm::ArrayRef<Operation *> opOf,
        llvm::function_ref<bool(mlir::func::FuncOp)> dropped, CoreTerms &terms,
-       const ModuleScan &scan) {
+       const ModuleScan &scan, MetBy metBy) {
+  llvm::StringMap<mlir::func::FuncOp> functions;
+  for (auto fn : module.getOps<mlir::func::FuncOp>())
+    functions[fn.getSymName()] = fn;
   llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 2>> outcomesOf;
   for (auto [i, op] : llvm::enumerate(opOf))
     outcomesOf[op].push_back(i);
@@ -2065,6 +2089,25 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     auto a = fn->getAttrOfType<mlir::StringAttr>(name);
     return a ? a.getValue().str() : std::string();
   };
+  // IRGen names the proof of a copy that passes a proof's own stand-ins on,
+  // so their calls are the same but for the requirements.
+  auto callsOf = [](mlir::func::FuncOp fn) {
+    llvm::SmallVector<mlir::func::CallOp> calls;
+    fn.walk([&](mlir::func::CallOp c) { calls.push_back(c); });
+    return calls;
+  };
+  for (auto fn : module.getOps<mlir::func::FuncOp>()) {
+    auto by = fn->getAttrOfType<mlir::StringAttr>("pia.proved_by");
+    auto proof = by ? functions.lookup(cat("definition of ", by.str())) : fn;
+    if (!by || !proof)
+      continue;
+    auto mine = callsOf(fn), theirs = callsOf(proof);
+    if (mine.size() != theirs.size())
+      continue;
+    for (auto [a, b] : llvm::zip(mine, theirs))
+      if (auto of = functions.lookup(b.getCallee()); of && isRequirement(of))
+        metBy[of.getSymName().str()].insert(a.getCallee().str());
+  }
   std::vector<core::Function> out;
   for (auto fn : module.getOps<mlir::func::FuncOp>()) {
     core::Function f;
@@ -2127,6 +2170,10 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
       if (op == fn) {
         number(fn.getArguments());
+        // A declaration has parameters but no code to read them.
+        if (fn.isExternal())
+          for (mlir::Type t : fn.getArgumentTypes())
+            f.values.push_back({textOf(t), 0, 0});
         f.params = f.values.size();
         return;
       }
@@ -2168,6 +2215,17 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     core::arrange(f);
     dropMadeByCalls(f, terms);
     out.push_back(std::move(f));
+    if (!fn.isExternal() || !isRequirement(fn))
+      continue;
+    // What met it at the instances that rest on a proof that calls it.
+    core::Function met;
+    met.name = cat("met ", fn.getSymName().str());
+    met.settled = core::Settled::Met;
+    met.why = fn.getSymName().str();
+    if (auto by = metBy.find(met.why); by != metBy.end())
+      for (const std::string &name : by->second)
+        met.ops.push_back({"pia.meets", 0, name});
+    out.push_back(std::move(met));
   }
   // The contracts the calls read, at each width a caller was encoded at.
   mlir::SymbolTable symbols(module);
@@ -2698,6 +2756,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         .wasInterrupted();
   };
   const GenericFacts facts(module);
+  MetBy metBy;
   for (auto fn : module.getOps<mlir::func::FuncOp>())
     if (auto g = fn->getAttrOfType<mlir::StringAttr>("pia.stand_in_of"))
       if (!fn->hasAttr("pia.recursive_group"))
@@ -2708,7 +2767,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
             !(calls(fn, fn.getSymName()) && calls(d, fn.getSymName())) &&
             // Its calls may find other functions at these stand-ins, as at an
             // instance's types (#1750).
-            dischargedByGeneric(module, fn, g.getValue().str(), facts))
+            dischargedByGeneric(module, fn, g.getValue().str(), facts, metBy))
           fn->setAttr("pia.proved_by", g);
   // ADR 0043: generics' proofs over sorts are solved first, and an instance
   // of a generic whose proof all held is discharged by it (step 2).
@@ -3063,7 +3122,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   auto dischargedInstance = [&](mlir::func::FuncOp fn) {
     auto inst = fn->getAttrOfType<mlir::StringAttr>("pia.instance_of");
     return inst && provedOnce.count(inst.getValue().str()) &&
-           dischargedByGeneric(module, fn, inst.getValue().str(), facts);
+           dischargedByGeneric(module, fn, inst.getValue().str(), facts, metBy);
   };
   auto listFrom = [&](size_t idx) {
     constexpr size_t kListChunk = 64;
@@ -3495,7 +3554,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     };
     if (!writeAtomically(options.coreFile,
                          core::write(coreOf(module, outcomes, opOf, dropped,
-                                            coreTermsOf, scan))))
+                                            coreTermsOf, scan, metBy))))
       st.coreUnwritten = true;
   }
   if (options.checkVacuity) checkVacuity(module, proofs, outcomes, opOf, options, st);

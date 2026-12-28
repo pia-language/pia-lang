@@ -31,6 +31,7 @@ emptied=${25}
 repeated=${26}
 arrays=${27}
 inside=${28}
+met=${29}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -396,18 +397,18 @@ wanted 44 $((terms + $(word 8))) "$(word 8)" 2
 # What a contract says that a function gives: the term its code makes of the
 # parameters, or its own name applied to them, for each thing it returns. One
 # counts no more when the name is another function's or another result's, or when
-# the code gives something else. The one row left is a concept's requirement,
-# which has no code: that it gives the same each time is piac's word.
+# the code gives something else. One is a concept's requirement, which has no code,
+# and gives the same each time as what meets it does.
 core=$tmp/returned.core
 "$piac" --verify --no-lint --core-file="$core" "$returned" >/dev/null ||
   fail "piac, on returned"
 line=" more are what a function gives by its own code"
-expect 0 "$core" "1 more say something else, such as what a result is of what a call is given"
-[ "$(asks "$core")" = 23 ] || fail "$(asks "$core") rows are what a function gives, not 23"
-renamed "spec.near(u8,.u8) 17" "spec.near(u8,.u8)!1 22" "spec.near(u8,.u8)#2!1 22" \
-  "spec.total 22" "spec.near_u8_u8_ 20" "smt.apply_func 7" "smt.eq 0" "scf.if 16" \
-  "arith.constant 21" "func.return 0"
-code 23 40 6 23
+expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+[ "$(asks "$core")" = 24 ] || fail "$(asks "$core") rows are what a function gives, not 24"
+renamed "spec.near(u8,.u8) 18" "spec.near(u8,.u8)!1 23" "spec.near(u8,.u8)#2!1 23" \
+  "spec.total 23" "spec.near_u8_u8_ 21" "smt.apply_func 7" "smt.eq 0" "scf.if 17" \
+  "arith.constant 22" "func.return 0"
+code 24 42 6 23
 
 # What gives the same each time though it writes, as only its name says: by the
 # operations it is made of, so not when one has another name. Then what the
@@ -459,4 +460,52 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 8 ] || fail "$(asks "$core") goals of calls in calls ask what the code says, not 8"
 renamed "func.call 5" "scf.if 5" "pia.cmp 6" "pia.sub 6" "smt.ite 7" "smt.eq 5" "always 5"
 code 8 26 0 46
+
+# What a concept's requirement gives is its name's, as each function that meets it
+# at an instance gives the same again: 9 rows are what a function gives, and two
+# of them no more where the instance of `sum` calls one that counts. A file is
+# refused when it does not say what meets the requirement there.
+core=$tmp/met.core
+"$piac" --verify --no-lint --core-file="$core" "$met" >/dev/null ||
+  fail "piac, on met"
+line=" more are what a function gives by its own code"
+[ "$(asks "$core")" = 9 ] || fail "$(asks "$core") rows are what a function gives, not 9"
+renamed "pia.meets 3"
+fns=$(word 1)
+ops=$(word 2)
+callee=$((9 + 6 * fns + 2 * ops))
+f=0
+rows=0
+unmet=0
+while [ "$f" -lt "$fns" ]; do
+  if [ "$(word $((9 + fns + f)))" = 10 ]; then
+    rows=$((rows + 1))
+    from=$(word $((9 + 3 * fns + f - 1)))
+    to=$(word $((9 + 3 * fns + f)))
+    i=$from
+    while [ "$i" -lt "$to" ]; do
+      cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+      put "$tmp/bad.core" $((callee + i)) 0
+      if ! "$check" "$tmp/bad.core" >"$tmp/said"; then
+        grep -q "does not say which function that it calls meets this requirement" "$tmp/said" ||
+          fail "another reason than what meets a requirement"
+        unmet=$((unmet + 1))
+      fi
+      i=$((i + 1))
+    done
+    # What meets `give` is the only one of its row: the next name is that of
+    # the one that counts.
+    [ $((to - from)) != 1 ] || alone=$(word $((callee + from)))
+  fi
+  f=$((f + 1))
+done
+[ "$rows" = 2 ] || fail "$rows requirements, not 2"
+[ "$unmet" = 4 ] || fail "$unmet functions that meet a requirement are needed, not 4"
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+i=0
+while [ "$i" -lt "$ops" ]; do
+  [ "$(word $((callee + i)))" != "$alone" ] || put "$tmp/bad.core" $((callee + i)) $((alone + 1))
+  i=$((i + 1))
+done
+[ "$(asks "$tmp/bad.core")" = 7 ] || fail "$(asks "$tmp/bad.core") rows are what a function gives where one counts its calls, not 7"
 echo PASS
