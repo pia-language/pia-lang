@@ -1,0 +1,47 @@
+(* Compile-time calls in a module that claims an interface (#2275). What is
+   compiled for a call is a part of the module, without the items the
+   interface lists that the call does not reach: `f`, or `made`, which is
+   not there until the metaprogram has run. A function that takes its
+   contract from the interface (ADR 0077) keeps it, with what it names, and
+   the whole module is still checked against the interface.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: sed 's/half 12/half 300/' %s > %t.pia
+// RUN: not piac --verify --no-lint %t.pia 2>&1 | FileCheck --check-prefix=REQ %s
+// RUN: sed 's/^let f .*//' %s > %t.unmet.pia
+// RUN: not piac --verify --no-lint %t.unmet.pia 2>&1 | FileCheck --check-prefix=UNMET %s
+*)
+module A : E
+
+interface E = sig
+  let f : (x : u32) -> u32
+  let made : u32
+  let half : (n : u32) -> u32
+    requires n < 100
+    ensures small result
+end
+
+let limit : u32 = 100
+
+let spec small (x : u32) : bool = x < limit
+
+let twice (x : u32) : u32
+  requires x < 100
+= 2 * x
+
+let half (x : u32) : u32 = x / 2
+
+let meta constant (name : string) (v : int) : item = `( let $name : u32 = $v )
+
+constant "six" (twice 3)
+constant "made" (half 12)
+
+let f (x : u32) : u32 = six
+
+let check () : unit ensures six = 6 && made = 6 = ()
+
+(* CHECK: proved: the postcondition holds
+   CHECK: 0 failed, 0 skipped
+   REQ: 'half' is called with x = 300, where its precondition at line {{[0-9]+}} does not hold
+   UNMET: the module 'A' does not meet 'E': no function 'f : u32 -> u32'
+   UNMET-NOT: compile time
+*)
