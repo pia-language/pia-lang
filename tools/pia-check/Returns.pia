@@ -13,14 +13,18 @@
    Another row gives the result a name: it is what a function of the parameters
    gives, `spec.f` for the first result of f. The name is f's own, so the row
    says what the name means, for a function that gives the same for the same
-   arguments. One that writes nothing, by Pia.Check.States, does, unless it calls
-   one that may not, such as C code that reads a clock (`repeats`). Its
-   parameters are all there, a buffer as what it holds and its length. For a
-   function with a `requires`, a row says that the result is the term where that
-   holds, and what the name gives elsewhere. Each is the result, so the row is
-   right whatever it asks.
+   arguments. One does when each of its operations does and it calls no other
+   that may not (`repeats`), so none that reads the program's state, or C code
+   that reads a clock. It may write: what it writes is the same each time too, in
+   an array of its own or in one that it is lent. Its parameters are all there, a
+   buffer as what it holds, its length, and which of its slots are full or how
+   long its slices are, where the contract has that. For a function with a
+   `requires`, a row says that the result is the term where that holds, and what
+   the name gives elsewhere. Each is the result, so the row is right whatever it
+   asks.
 
-   tests/lean/Raised.lean proves it (`given_back`, `named_back`). *)
+   tests/lean/Raised.lean proves it (`given_back`, `named_back`,
+   `same_run`). *)
 module Pia.Check.Returns : Returns
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -36,14 +40,17 @@ interface Returns = sig
       that its interface alone declares. That it gives the same for the same
       arguments is piac's word. *)
   let spec declared : (c : core) -> (h : usize) -> bool
+  (** Operation o does and gives the same each time for the same operands and what
+      they hold. *)
+  let spec constant_so : (c : core) -> (o : usize) -> bool
   (** What operation o calls is known to give the same for the same arguments. *)
   let spec constant_there : (c : core) -> (calls : [u32]) -> (same : [u32]) -> (o : usize) -> bool
-  (** The rule for what `same` says of function g: it writes nothing, and calls
-      only such functions. *)
-  let spec repeats : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (same : [u32]) -> (g : usize) -> bool
-  let spec all_repeat : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (same : [u32]) -> bool
-  let check_repeats : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (same : [u32]) -> bool
-    ensures result ==> all_repeat c calls pure same
+  (** The rule for what `same` says of function g: each of its operations does the
+      same each time, and it calls only such functions. *)
+  let spec repeats : (c : core) -> (calls : [u32]) -> (same : [u32]) -> (g : usize) -> bool
+  let spec all_repeat : (c : core) -> (calls : [u32]) -> (same : [u32]) -> bool
+  let check_repeats : (c : core) -> (calls : [u32]) -> (same : [u32]) -> bool
+    ensures result ==> all_repeat c calls same
   (** Contract m has a value for each parameter of g and each thing that o
       returns, and one more for each parameter. *)
   let spec counts : (k : code) -> (g : usize) -> (o : usize) -> (m : usize) -> bool
@@ -83,6 +90,16 @@ let is_declared (c : core) (h : usize) : bool
 with declared
 = from_row c.fend h = row c.fend h && row c.how h = 4 && meaning c.class c.why h = 145
 
+let spec constant_so (c : core) (o : usize) : bool @opaque
+= let q = means c.class c.oname o in
+  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q = 149
+
+let is_constant_so (c : core) (o : usize) : bool
+  ensures result = constant_so c o
+with constant_so
+= let q = meaning c.class c.oname o in
+  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q = 149
+
 let spec constant_there (c : core) (calls : [u32]) (same : [u32]) (o : usize) : bool @opaque
 = let h : usize = if get calls o = 0 then 0 else get calls o - 1 in
   get calls o <> 0 && h < len c.fname && get c.fname h = get c.callee o && (get same h <> 0 || declared c h)
@@ -94,38 +111,38 @@ with constant_there
   let h : usize = if i = 0 then 0 else i - 1 in
   i <> 0 && h < len c.fname && row c.fname h = row c.callee o && (row same h <> 0 || is_declared c h)
 
-let spec repeats (c : core) (calls : [u32]) (pure : [u32]) (same : [u32]) (g : usize) : bool @opaque
-= get same g = 0 || get pure g <> 0 && (forall (o in start c.fend g .. get c.fend g). means c.class c.oname o = 8 ==> constant_there c calls same o)
+let spec repeats (c : core) (calls : [u32]) (same : [u32]) (g : usize) : bool @opaque
+= get same g = 0 || get c.how g < 7 && start c.fend g < get c.fend g && (forall (o in start c.fend g .. get c.fend g). constant_so c o || means c.class c.oname o = 8 && constant_there c calls same o)
 
-let does_repeat (c : core) (calls : [u32]) (pure : [u32]) (same : [u32]) (g : usize) : bool
-  ensures result ==> repeats c calls pure same g
+let does_repeat (c : core) (calls : [u32]) (same : [u32]) (g : usize) : bool
+  ensures result ==> repeats c calls same g
 with repeats
 = if row same g = 0 then true
   else (
     let lo : usize = from_row c.fend g in
     let hi : usize = row c.fend g in
     let o : mutable usize = lo in
-    while o < hi && (meaning c.class c.oname o <> 8 || is_constant_there c calls same o)
+    while o < hi && (is_constant_so c o || meaning c.class c.oname o = 8 && is_constant_there c calls same o)
       invariant lo <= o && (o <= hi || o = lo)
-      invariant forall (p in lo .. o). means c.class c.oname p = 8 ==> constant_there c calls same p
+      invariant forall (p in lo .. o). constant_so c p || means c.class c.oname p = 8 && constant_there c calls same p
       decreases (if o < hi then hi - o else 0)
     do o <- o + 1 done;
-    row pure g <> 0 && o >= hi)
+    row c.how g < 7 && lo < hi && o >= hi)
 
-let spec all_repeat (c : core) (calls : [u32]) (pure : [u32]) (same : [u32]) : bool @opaque
-= forall (g in 0 .. len c.fname). repeats c calls pure same g
+let spec all_repeat (c : core) (calls : [u32]) (same : [u32]) : bool @opaque
+= forall (g in 0 .. len c.fname). repeats c calls same g
 
-let check_repeats (c : core) (calls : [u32]) (pure : [u32]) (same : [u32]) : bool
+let check_repeats (c : core) (calls : [u32]) (same : [u32]) : bool
 with all_repeat
 = let ok : mutable bool = true in
   for g in 0 .. len c.fname
-    invariant ok ==> (forall (i in 0 .. g). repeats c calls pure same i)
-  do ok <- ok && does_repeat c calls pure same g done;
+    invariant ok ==> (forall (i in 0 .. g). repeats c calls same i)
+  do ok <- ok && does_repeat c calls same g done;
   ok
 
 \ Goes round, as note_states does, until no function has to be left out.
-let note_repeats (c : core) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) : unit
-= for g in 0 .. len c.fname do put same g (row pure g) done;
+let note_repeats (c : core) (calls : [u32]) (same : inout mutable [u32]) : unit
+= for g in 0 .. len c.fname do put same g 1 done;
   let left : mutable u32 = 100 in
   let more : mutable bool = true in
   while more && left > 0
@@ -134,7 +151,7 @@ let note_repeats (c : core) (calls : [u32]) (pure : [u32]) (same : inout mutable
     more <- false;
     left <- left - 1;
     for g in 0 .. len c.fname do
-      if does_repeat c calls pure same g then () else (put same g 0; more <- true)
+      if does_repeat c calls same g then () else (put same g 0; more <- true)
     done
   done
 
@@ -175,9 +192,10 @@ let rec spec lists (c : core) (k : code) (l : logic) (b : base) (w : u32) (v : u
   decreases (if v < p then p - v else 0)
 = let x = get k.said (b.value + v) in
   let y = get k.long (b.value + v) in
+  let z = get k.inner (b.value + v) in
   if v >= p then takes l (b.term + w) e
   else if x = 0 || arg_of l (b.term + w) e <> x - 1 then false
-  else if buffer c k (b.value + v) then y <> 0 && arg_of l (b.term + w) (e +| 1) = y - 1 && lists c k l b w (v + 1) p (e +| 2)
+  else if buffer c k (b.value + v) then y <> 0 && arg_of l (b.term + w) (e +| 1) = y - 1 && (z = 0 || arg_of l (b.term + w) (e +| 2) = z - 1) && lists c k l b w (v + 1) p (e +| (if z = 0 then 2 else 3))
   else lists c k l b w (v + 1) p (e +| 1)
 
 let does_list (c : core) (k : code) (l : logic) (b : base) (w : u32) (p : u32) (e : u32) : bool
@@ -200,7 +218,11 @@ with lists
       let y = row k.long (vb + v) in
       if y = 0 then on <- false
       else if nth_arg l (tb + w) (i +| 1) <> y - 1 then on <- false
-      else i <- i +| 2)
+      else (
+        let z = row k.inner (vb + v) in
+        if z = 0 then i <- i +| 2
+        else if nth_arg l (tb + w) (i +| 2) <> z - 1 then on <- false
+        else i <- i +| 3))
     else i <- i +| 1;
     v <- v + 1
   done;
@@ -294,8 +316,8 @@ with named_back
 let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) : usize
 = let some : mutable usize = 0 in
   for s in 0 .. len own do own.[s] <- 0 done;
-  note_repeats c calls pure same;
-  let right = check_calm c k calls pure && check_timed c k calls pure since && check_hushed c k calls pure still && check_repeats c calls pure same in
+  note_repeats c calls same;
+  let right = check_calm c k calls pure && check_timed c k calls pure since && check_hushed c k calls pure still && check_repeats c calls same in
   for g in 0 .. (if right then len c.fname else 0) do
     let first = row at (row c.fname g) in
     if first = 0 || row c.how g = 7 then ()

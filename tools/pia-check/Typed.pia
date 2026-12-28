@@ -11,7 +11,9 @@
    - the one of a number or an index, whose type has those bounds; or
    - that of a slice's length, which is an index; or
    - an element, at any place, of what a buffer has, and the type of its
-     elements has those bounds.
+     elements has those bounds; or
+   - the length of a slice, at any place, that a buffer of slices has, which is an
+     index.
 
    The term has room for each number of the type, or its literals might not be
    the bounds. tests/lean/Raised.lean proves it (`between_right`). *)
@@ -24,6 +26,8 @@ import Pia.Check.Values.Values { near, base, base_of, top, the_top, of_two, is_o
 interface Typed = sig
   (** The text at p starts the name of a type of numbers, `!pia.int<`. *)
   let spec numbers_at : (t : [u8]) -> (p : near) -> bool
+  (** It starts the name of a type of slices, `!pia.slice<`. *)
+  let spec slices_at : (t : [u8]) -> (p : near) -> bool
   (** Term z says that w is at least x and at most y. *)
   let spec between : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   let is_between : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
@@ -39,10 +43,17 @@ interface Typed = sig
   let spec of_elements : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   let is_of_elements : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
     ensures result = of_elements c l b s x w y
+  (** They are those of the length of a slice that a buffer of the type s has. *)
+  let spec of_lengths : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let is_of_lengths : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+    ensures result = of_lengths c l b s x w y
   (** They are those of a number of the type s, an index, or a slice's length. *)
   let spec of_numbers : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  (** They are those of term w, which is an element of what the value of row at
+      has, or the length of one. *)
+  let spec by_place : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (at : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   (** The bounds x and y are those of term w, which is the value of row at, its
-      length, or an element of what it has. *)
+      length, an element of what it has, or the length of one. *)
   let spec by_type : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (at : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   (** The rule for row e of contract m. *)
   let spec typed_row : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (m : usize) -> (e : usize) -> bool
@@ -63,6 +74,17 @@ with numbers_at
 = let i : usize = p in
   mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
   mark t (i + 5) = 105 && mark t (i + 6) = 110 && mark t (i + 7) = 116 && mark t (i + 8) = 60
+
+let spec slices_at (t : [u8]) (p : near) : bool @opaque
+= flag t p = 33 && flag t (p + 1) = 112 && flag t (p + 2) = 105 && flag t (p + 3) = 97 && flag t (p + 4) = 46 &&
+  flag t (p + 5) = 115 && flag t (p + 6) = 108 && flag t (p + 7) = 105 && flag t (p + 8) = 99 && flag t (p + 9) = 101 && flag t (p + 10) = 60
+
+let are_slices_at (t : [u8]) (p : near) : bool
+  ensures result = slices_at t p
+with slices_at
+= let i : usize = p in
+  mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
+  mark t (i + 5) = 115 && mark t (i + 6) = 108 && mark t (i + 7) = 105 && mark t (i + 8) = 99 && mark t (i + 9) = 101 && mark t (i + 10) = 60
 
 let spec between (c : core) (l : logic) (b : base) (z : u32) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let i = arg_of l (b.term + z) 0 in
@@ -126,6 +148,16 @@ with of_elements
 = let p = the_inner c l s in
   p <= 0x1_0000_0ff0 && are_numbers_at l.names p && are_bounds c l b (p + 9) x w y
 
+let spec of_lengths (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
+= let p = inner c l s in
+  p <= 0x1_0000_0ff0 && slices_at l.names p && whole c l b x w y
+
+let is_of_lengths (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool
+  ensures result = of_lengths c l b s x w y
+with of_lengths
+= let p = the_inner c l s in
+  p <= 0x1_0000_0ff0 && are_slices_at l.names p && is_whole c l b x w y
+
 let spec of_numbers (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let q = flag c.class s in
   q >= 96 && q <= 100 && bounds c l b (start l.nend s + 9) x w y || (q = 94 || q = 109) && whole c l b x w y
@@ -137,24 +169,35 @@ with of_numbers
   if q >= 96 && q <= 100 then are_bounds c l b (from_row l.nend s + 9) x w y
   else (q = 94 || q = 109) && is_whole c l b x w y
 
+let spec by_place (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
+= let s : usize = get k.types at in
+  let a = int (arg_of l (b.term + w) 0) + 1 in
+  top c l b w = 37 && takes l (b.term + w) 2 &&
+  (get k.said at = a && of_elements c l b s x w y || get k.inner at = a && of_lengths c l b s x w y)
+
+let is_by_place (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u32) (w : u32) (y : u32) : bool
+  ensures result = by_place c k l b at x w y
+with by_place
+= let tb : usize = b.term in
+  let s : usize = row k.types at in
+  let a : u64 = nth_arg l (tb + w) 0 in
+  if the_top c l b w <> 37 || is_takes l (tb + w) 2 = false then false
+  else row k.said at = a + 1 && is_of_elements c l b s x w y || row k.inner at = a + 1 && is_of_lengths c l b s x w y
+
 let spec by_type (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let s : usize = get k.types at in
   let q = flag c.class s in
   (if q = 109 then get k.long at else get k.said at) = int w + 1 && of_numbers c l b s x w y ||
-  (q = 107 || q = 109) && top c l b w = 37 && takes l (b.term + w) 2 && get k.said at = int (arg_of l (b.term + w) 0) + 1 &&
-  of_elements c l b s x w y
+  (q = 107 || q = 109) && by_place c k l b at x w y
 
 let is_by_type (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u32) (w : u32) (y : u32) : bool
   ensures result = by_type c k l b at x w y
 with by_type
-= let tb : usize = b.term in
-  let s : usize = row k.types at in
+= let s : usize = row k.types at in
   let q = mark c.class s in
   let w' : u64 = w in
-  let a : u64 = nth_arg l (tb + w) 0 in
   let it : u64 = if q = 109 then row k.long at else row k.said at in
-  it = w' + 1 && is_of_numbers c l b s x w y ||
-  (q = 107 || q = 109) && the_top c l b w = 37 && is_takes l (tb + w) 2 && row k.said at = a + 1 && is_of_elements c l b s x w y
+  it = w' + 1 && is_of_numbers c l b s x w y || (q = 107 || q = 109) && is_by_place c k l b at x w y
 
 let spec typed_row (c : core) (k : code) (l : logic) (b : base) (m : usize) (e : usize) : bool @opaque
 = let z = get l.term e in

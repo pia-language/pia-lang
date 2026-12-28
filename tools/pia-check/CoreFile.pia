@@ -331,7 +331,7 @@ classes [
   [ 104; "pia.load" ]; [ 105; "pia.store" ]; [ 106; "pia.slice" ];
   [ 108; "func.return" ]; [ 115; "pia_contract.old" ];
   [ 108; "pia_contract.reveal" ]; [ 116; "pia_contract.yield" ];
-  [ 117; "overflow=2 : i32" ];
+  [ 117; "overflow=2 : i32" ]; [ 148; "overflow=1 : i32" ];
   [ 108; "pia_contract.reads" ]; [ 108; "pia_contract.trigger" ];
   [ 108; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 143; "pia.empty" ];
   [ 110; "pia.band" ]; [ 111; "pia.bor" ]; [ 112; "pia.bxor" ];
@@ -348,6 +348,10 @@ classes [
   [ 134; "smt.int.constant value=5444517870735015415413993718908291383296 : i135" ];
   [ 135; "const bv2int" ]; [ 136; "smt.int.constant value=0 : i65" ];
   [ 137; "i1" ];
+  [ 149; "pia.region" ]; [ 149; "pia.copy" ]; [ 149; "pia.array_of" ];
+  [ 149; "pia.to_bits" ]; [ 149; "pia.from_bits" ];
+  [ 149; "pia.rec_make" ]; [ 149; "pia.rec_tag" ];
+  [ 149; "pia.rec_payload" ]; [ 149; "pia.rec_measure" ];
   [ 141; "const pia.shl.outside" ]; [ 142; "const pia.shr.outside" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque

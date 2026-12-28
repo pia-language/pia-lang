@@ -28,6 +28,7 @@ given=${22}
 passed=${23}
 returned=${24}
 emptied=${25}
+repeated=${26}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -287,7 +288,7 @@ core=$tmp/ended.core
 expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of what stops ask what the code says, not 14"
 renamed "smt.ite 11" "pia_contract.old 11" "overflow=2 12" "smt.bv.mul 13" "smt.array.store 11" "smt.bv.sdiv 13"
-code 14 23 3 100
+code 14 21 3 100
 
 # The same of an obligation, of the bits of a number that a claim makes, of a
 # branch that no run takes, of two buffers of a generic that are both written and
@@ -363,13 +364,13 @@ renamed "pia.fills 9" "pia.moved_out 7" "smt.array.store 6" "smt.ite 9" "!pia.sl
 code 10 20 10 48
 wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 4
 
-# Of the file before, the rows of its contracts that say what a type does. Seven
+# Of the file before, the rows of its contracts that say what a type does. Nine
 # more say what a function gives. One counts no more when the type, a bound or
 # the value is another's.
 core=$tmp/passed.core
 line=" more that calls rely on are what the types of a contract say"
-expect 0 "$core" "7 more are what a function gives by its own code"
-expect 0 "$core" "2 more say something else, such as what a result is of what a call is given"
+expect 0 "$core" "9 more are what a function gives by its own code"
+expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
 [ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
 renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
   "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
@@ -393,4 +394,26 @@ renamed "spec.near(u8,.u8) 17" "spec.near(u8,.u8)!1 22" "spec.near(u8,.u8)#2!1 2
   "spec.total 22" "spec.near_u8_u8_ 20" "smt.apply_func 7" "smt.eq 0" "scf.if 16" \
   "arith.constant 21" "func.return 0"
 code 23 40 6 23
+
+# What gives the same each time though it writes, as only its name says: by the
+# operations it is made of, so not when one has another name. Then what the
+# results are of sums that go round their type and differences that stop at its
+# ends, and the lengths of the slices that a buffer holds, by their type.
+core=$tmp/repeated.core
+"$piac" --verify --no-lint --core-file="$core" "$repeated" >/dev/null ||
+  fail "piac, on repeated"
+expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+line=" more are what a function gives by its own code"
+[ "$(asks "$core")" = 6 ] || fail "$(asks "$core") rows are what a function gives, not 6"
+renamed "pia.region 4" "pia.store 4" "pia.len 3" "spec.marks 5" "overflow=1 4" "overflow=2 5" \
+  "smt.bv.smod 4" "smt.bv<256> 5" "smt.bv<18446744073709551616> 5" "smt.bv.neg 3"
+code 6 19 4 15
+line=" more that calls rely on are what the types of a contract say"
+[ "$(asks "$core")" = 31 ] || fail "$(asks "$core") rows are what a type says, not 31"
+renamed "!pia.slice<!pia.slice 27"
+# And what a claim says of such sums.
+line=" goals ask what the rules here say"
+[ "$(asks "$core")" = 11 ] || fail "$(asks "$core") goals of sums that go round ask what the code says, not 11"
+renamed "overflow=1 10" "overflow=2 10" "smt.bv.smod 10" "smt.bv<65536> 10"
+code 11 28 4 64
 echo PASS
