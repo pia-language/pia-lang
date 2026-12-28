@@ -168,20 +168,20 @@ class Parser {
   // Brackets reset the contract-clause rules: `(a = b = c)` is still an error.
   struct Bracket {
     Parser &p;
-    bool contract, ended, bitOr;
+    bool contract, ended, bitOr, reads;
     explicit Bracket(Parser &p)
-        : p(p),
-          contract(p.contractMode_),
-          ended(p.clauseEnded_),
-          bitOr(p.bitOr_) {
+        : p(p), contract(p.contractMode_), ended(p.clauseEnded_),
+          bitOr(p.bitOr_), reads(p.reads_) {
       p.contractMode_ = false;
       p.clauseEnded_ = false;
       p.bitOr_ = true;
+      p.reads_ = true;
     }
     ~Bracket() {
       p.contractMode_ = contract;
       p.clauseEnded_ = ended;
       p.bitOr_ = bitOr;
+      p.reads_ = reads;
     }
   };
 
@@ -2179,6 +2179,27 @@ class Parser {
     return n;
   }
 
+  // Whether a `do` follows the name, or the field of one, after `read`.
+  bool readsBlock() {
+    unsigned at = 2;
+    while (kind(at) == K::Dot && kind(at + 1) == K::Ident)
+      at += 2;
+    return kind(at) == K::Do;
+  }
+
+  // `x`, or `x.f.g`.
+  NodePtr place() {
+    NodePtr p = makeNode(N::Name, loc(), text());
+    take();
+    while (accept(K::Dot)) {
+      auto field = makeNode(N::Field, p->loc, text());
+      take();
+      field->add(std::move(p));
+      p = std::move(field);
+    }
+    return p;
+  }
+
   NodePtr stmt() {
     SourceLoc start = loc();
     if (at(K::With))
@@ -2187,6 +2208,18 @@ class Parser {
       auto n = makeNode(N::Yield, start);
       take();
       n->add(binary(0));
+      return n;
+    }
+    // `read x do e done` (ADR 0141): `read` is a name everywhere else, also
+    // in `while read x do`, where no statement starts.
+    if (reads_ && at(K::Ident) && text() == "read" && kind(1) == K::Ident &&
+        readsBlock()) {
+      auto n = makeNode(N::Reading, start);
+      take();
+      n->add(place());
+      expect(K::Do, "'do'");
+      n->add(withHandle(seq()));
+      expect(K::Done, "'done'");
       return n;
     }
     switch (kind()) {
@@ -2264,7 +2297,9 @@ class Parser {
       case K::While: {
         take();
         auto n = makeNode(N::While, start);
+        bool reads = std::exchange(reads_, false);
         n->add(seq());
+        reads_ = reads;
         n->add(loopAnnots());
         expect(K::Do, "'do'");
         n->add(withHandle(seq()));
@@ -3057,6 +3092,7 @@ class Parser {
   bool contractMode_ = false;  // parsing a requires/ensures predicate
   bool clauseEnded_ = false;   // the predicate has ended at a body `=`
   bool generator_ = false;     // in the body of a function returning `gen t`
+  bool reads_ = true;          // `read x do` is a block (stmt)
   bool bitOr_ = false;         // `|` is bitwise or here (binaryInfo)
   bool tolerance_ = false;     // `within` ends the real of a `~=`
   // The patterns of the parameters `params()` just read, by the names it

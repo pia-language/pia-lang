@@ -939,6 +939,8 @@ bool Gen::checkMemory(const Node &body, mlir::func::FuncOp fn,
     else
       k.at.erase();
   }
+  if (!checkReadings(body, fn, kept))
+    return false;
   bool asks = apart && asksWho(fn, sig);
   struct Followed {
     MemoryUses uses;
