@@ -760,7 +760,7 @@ private:
       auto reach = [&](const Node &x) {
         if ((x.kind == NodeKind::Name || x.kind == NodeKind::TypeName ||
              x.kind == NodeKind::TypeInst) &&
-            lets.count(x.text) && !keep.count(x.text))
+            lets.contains(x.text) && !keep.contains(x.text))
           work.push_back(x.text);
       };
       auto [from, to] = lets.equal_range(n);
@@ -1120,7 +1120,7 @@ private:
                const std::multimap<std::string, const Node *> &expanded,
                std::multimap<std::string, NodePtr> &specs) {
     visit(from, [&](const Node &x) {
-      if (x.kind != NodeKind::Name || specs.count(x.text))
+      if (x.kind != NodeKind::Name || specs.contains(x.text))
         return;
       std::vector<const Node *> found;
       auto [it, last] = expanded.equal_range(x.text);
