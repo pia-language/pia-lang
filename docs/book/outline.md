@@ -8,8 +8,6 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 2: The language and its promises
 
-**Values, integers and ranges.** `let`, bounded integers, ranges in types, and overflow that you ask for by name. The tank's level becomes a number from 0 to 1000 by its type.
-
 **Contracts between functions.** Calls are proved from contracts and never from bodies, which also tells you whose fault a failure is.
 
 **Loops and invariants.** Arrays and slices, loop invariants, `decreases` and `old`. The tank gets through a day of readings.

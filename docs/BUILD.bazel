@@ -1,4 +1,5 @@
 exports_files([
+    "book/integers.md",
     "book/tank.md",
     "cases/binary-search.pia.md",
     "cases/cloudbleed.pia.md",

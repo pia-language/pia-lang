@@ -14,4 +14,8 @@ The book is being written, and chapters appear here as they are finished. [What 
 
 - [A tank that never overflows](tank.md): your first contract, and how to read a counterexample
 
+**Part 2: The language and its promises**
+
+- [A number with its limits](integers.md): integers, ranges in types, and overflow that you ask for by name
+
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to install the tools.
