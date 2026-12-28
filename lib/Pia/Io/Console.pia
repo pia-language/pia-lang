@@ -1,0 +1,32 @@
+(* Pia.Io.Console (#2238): text to standard output and standard error, over
+   Pia.Sys.Fs.write_all.
+
+   `print` is the one library function a program may use without an import:
+   a file that names it, and defines no `print` of its own, imports this
+   module (src/syntax/Interfaces.h, importPrint).
+
+   Each call writes the bytes it is given at once, all of them or an error,
+   and adds nothing, so a line ends where the text says `\n`. Nothing is
+   buffered: a program that writes much makes its text first. *)
+module Pia.Io.Console : Console
+
+import Pia.Sys.Fs.Fs
+
+interface Console = sig
+  (** Writes `text` to standard output. *)
+  let print : (text : [u8]) -> result unit Pia.Sys.Fs.errno
+  (** Writes `text` to standard error. *)
+  let print_error : (text : [u8]) -> result unit Pia.Sys.Fs.errno
+end
+
+(* Writes `text` to the descriptor `fd`, which the program was given open
+   and does not close. *)
+let write_to (fd : i32) (text : [u8]) : result unit Pia.Sys.Fs.errno =
+  let screen : Pia.Sys.Fs.file = { raw = fd } in
+  let written = Pia.Sys.Fs.write_all screen text in
+  match screen with
+  | { raw } -> written
+
+let print (text : [u8]) : result unit Pia.Sys.Fs.errno = write_to 1 text
+
+let print_error (text : [u8]) : result unit Pia.Sys.Fs.errno = write_to 2 text

@@ -1496,6 +1496,15 @@ void Gen::genFunction(const std::string &name) {
   Type result = sig.result;
   if (!result) {
     result = body->type;
+    // A `?` in `main` settled what the rest of it must return.
+    if (Type raised = frames_.back().result; raised && raised != result) {
+      fail(item,
+           cat("a '?' in 'main' passes its error on as a ", typeName(raised),
+               ", but 'main' ends with a value of type ", typeName(result),
+               "; write its type, 'let main () : ", typeName(raised),
+               "', and end it with 'Ok'"));
+      return;
+    }
     sig.result = result;
     if (sig.name == "main" && abiC_.count(sig.name))
       checkExitStatus(sig);

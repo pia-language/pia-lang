@@ -148,6 +148,12 @@ bool allowsBlocking(const Node &item);
 // program's order. An `import T` of a theory it declares is not listed.
 std::string importList(const Node &program, Diagnostics &diags);
 
+// Imports Pia.Io.Console for a program that names `print` and binds no such
+// name itself: the one library function that needs no import (#2238). Doing
+// it twice changes nothing. resolveImports does it, and so must whatever
+// reads the imports of a program before they are resolved.
+void importPrint(Node &program);
+
 // Replaces each `import M.I` with the items of `M.I.piai`, found in the
 // first directory of `paths` that has it, and rewrites `M.f` in the
 // program to name them. An `import T` of a theory the program declares is

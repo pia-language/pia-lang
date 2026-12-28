@@ -29,6 +29,10 @@ let of_literal () : u8 ensures result = 99 = last "abc"
 let of_name () : u8 ensures result = 99 = last named
 let deduced () : u8 ensures result = 98 = let t = "abc" in t.[1]
 
+(* A function of nothing that is a literal is a constant, and may be called. *)
+let motto () = "xyz"
+let called () : u8 ensures result = 121 = (motto ()).[1]
+
 (* A mutable array starts as a copy, so the literal is never written. *)
 let written () : u8
   ensures result = 97

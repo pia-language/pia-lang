@@ -1,0 +1,35 @@
+(* A `main` that returns a result (#2238): `Ok` is the exit status, 0 when it
+   holds nothing, and an `Err` is named on standard error and gives 1. The
+   names are one constant, so there is one slice to check.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: piac --verify --no-lint --verify-only=main %s | FileCheck %s --check-prefix=ONLY
+// RUN: piac --emit=llvm --no-lint %s | FileCheck %s --check-prefix=LLVM
+// RUN: printf 'let trouble = type | Cold | Hot of u8\nlet f () : result unit trouble = Ok\nlet main () = f ()?; ()\n' > %t/ends.pia
+// RUN: not piac --verify %t/ends.pia 2>&1 | FileCheck %s --check-prefix=ENDS
+// RUN: printf 'let trouble = type | Cold\nlet main () : result u64 trouble = Ok 1\n' > %t/wide.pia
+// RUN: not piac --verify %t/wide.pia 2>&1 | FileCheck %s --check-prefix=WIDE
+// RUN: printf 'let main () = print "a"\n' > %t/none.pia
+// RUN: not piac --verify %t/none.pia 2>&1 | FileCheck %s --check-prefix=NONE
+// RUN: printf 'let print (x : u8) : u8 = x\nlet main () : u8 = print 4\n' > %t/own.pia
+// RUN: piac --verify %t/own.pia
+
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+// ONLY-NOT: postcondition
+// ONLY: 3 proved, 0 failed
+// LLVM-DAG: c"pia: main failed: Cold\0Apia: main failed: Hot\0A"
+// LLVM-DAG: define {{.*}}i32 @main()
+// ENDS: ends.pia:3:19: error: 'main' passes on errors with '?', so it returns result<unit, trouble>, and here it ends with unit; write its type, ': result unit trouble', and end it with 'Ok'
+// WIDE: wide.pia:2:1: error: 'main' gives the program's exit status, so its result is 'unit' or an integer that fits in 'i32', such as 'u8', or a 'result' of one of those
+// NONE: none.pia:1:15: error: no interface artifact 'Pia.Io.Console.Console.piai' on the interface path
+*)
+
+let trouble = type | Cold | Hot of u8
+
+let step (x : u8) : result unit trouble
+  ensures x = 0 ==> result = Ok
+= if x = 0 then Ok else if x < 9 then Err Cold else Err (Hot x)
+
+let main () =
+  step 0?;
+  step 3

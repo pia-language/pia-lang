@@ -718,13 +718,14 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
-# A toolchain's library of two modules and those they import.
+# A toolchain's library of a few modules and those they import.
 pia_library_folder(
     name = "test_library",
     testonly = True,
     target_compatible_with = PIA_TARGETS,
     deps = [
         "//lib/Pia/Core:ascii",
+        "//lib/Pia/Io:console",
         "//lib/Pia/Sys:fs",
     ],
 )

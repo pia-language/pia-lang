@@ -56,7 +56,14 @@ let main (args : [[u8]]) (env : [[u8]]) : u8 = if len env = 0 then 1 else 0
 
 A program sees its environment only this way, so a function that depends on it says so in its parameters. [`Pia.Sys.Process`](library.md) starts another program with the arguments and the environment it is given: `start program args env` hands this one's on ([tests/std/Inputs/process_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/Inputs/process_run.pia)).
 
-The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
+The shortest program prints, with `print`, the one library function that needs no import ([text to the screen](library.md#text-to-the-screen)):
+
+<!-- untested: needs Pia.Io.Console's interface artifact; docs/library.md proves it and tests/std/console_run_test.sh runs it -->
+```ocaml
+let main () = print "Hello, world!\n"
+```
+
+The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. It may also be a `result` of one of these: `Ok` gives the exit status, and an `Err` ends the program with 1 after a line on standard error that names it, `pia: main failed: NoSpace`. So `main` can use `?`, and when its type is not written, the first `?` settles the error it returns ([tests/irgen/main_result.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_result.pia)). `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
 
 ### No shadowing
 
@@ -520,7 +527,19 @@ let is_elf (file : [u8]) : bool
     && file.[2] = magic.[2] && file.[3] = magic.[3]
 ```
 
-The characters are stored as UTF-8, so `len "é"` is 2, and no zero byte is added at the end: write `"name\0"` for a C function that wants one. The escapes are `\n`, `\t`, `\r`, `\0`, `\"`, `\\` and `\x41`, a byte in two hex digits. Any other is an error ([tests/irgen/string_literal_errors.pia](../tests/irgen/string_literal_errors.pia)). A `mutable [u8; n]` that starts as a literal is a copy, so writing it leaves the literal as it was ([tests/verify/string_literals.pia](../tests/verify/string_literals.pia)). Two slices are not compared with `=`: use `equal` from [`Pia.Core.Algo.Search`](../lib/Pia/Core/Algo/Search.pia).
+The characters are stored as UTF-8, so `len "é"` is 2, and no zero byte is added at the end: write `"name\0"` for a C function that wants one. The escapes are `\n`, `\t`, `\r`, `\0`, `\"`, `\\` and `\x41`, a byte in two hex digits. Any other is an error ([tests/irgen/string_literal_errors.pia](../tests/irgen/string_literal_errors.pia)). A `mutable [u8; n]` that starts as a literal is a copy, so writing it leaves the literal as it was ([tests/verify/string_literals.pia](../tests/verify/string_literals.pia)).
+
+A `match` on bytes takes string literals as patterns. It means the comparisons it stands for, the length and then each byte, so an arm knows both of what it matched, and `s.[2]` needs no check there. The last arm takes the rest ([tests/verify/string_patterns.pia](../tests/verify/string_patterns.pia)):
+
+```ocaml
+let command (s : [u8]) : u8 =
+  match s with
+  | "build" -> 1
+  | "run" -> s.[2] - 108
+  | _ -> 64
+```
+
+Two slices are not compared with `=`: use `equal` from [`Pia.Core.Algo.Search`](../lib/Pia/Core/Algo/Search.pia).
 
 In a specification, `[e for i < n]` builds an array from its elements: element `i` is `e`, for each `i` below `n`, which must be the array's length, as its type from the context says ([ADR 0088](adr/0088-theories-cross-module-boundaries.md), section 5). A spec function can return one, and the prover sees each element:
 

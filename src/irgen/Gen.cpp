@@ -1374,6 +1374,11 @@ void Gen::collectConstants(const Node &program) {
     const Node &body = *sig.item->kids[3];
     // `let greeting = "Hello"`: a slice of constant bytes.
     auto slice = mlir::dyn_cast_or_null<SliceType>(sig.result);
+    // A REPL cell's value is asked for by calling it.
+    if (sig.name.starts_with("__pia_eval_")) {
+      ++it;
+      continue;
+    }
     if (sig.params.empty() && body.kind == NodeKind::StringLit &&
         sig.item->kids[2]->kids.empty() &&
         (!sig.result || (slice && isByte(slice.getElementType())))) {

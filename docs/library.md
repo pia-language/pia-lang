@@ -723,6 +723,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Sync.Signal`](../lib/Pia/Sync/Signal.pia) | What else tasks wait for: an `event` that `set` says has happened and `until` waits for, a `semaphore` whose permits `acquire` and `release` hand round, and a `barrier` that `arrive` waits at until all have come. All three are for the tasks of one thread ([Events, permits and barriers](#events-permits-and-barriers)) |
 | [`Pia.Sync.Promise`](../lib/Pia/Sync/Promise.pia) | A value to come: a `promise`, which one task has to `keep`, and its `future`, which others `read` or one may `take`; and `once`, a value that is set at most once ([Promises](#promises)) |
 | [`Pia.Io`](../lib/Pia/Io.pia) | Tasks that wait for the world outside ([#79](https://github.com/pia-language/pia-lang/issues/79)): `open_io` gives a thread its loop, `sleep` stops a task for a while, `listen`, `accept`, `connect`, `read` and `write_all` talk to other programs, `limit_to` and `stop` end a wait, a `group` ends many, and `close_io` ends the loop ([Tasks that sleep](#tasks-that-sleep), [Streams](#streams), [Stopping many waits at once](#stopping-many-waits-at-once)) |
+| [`Pia.Io.Console`](../lib/Pia/Io/Console.pia) | Text to the screen: `print` writes to standard output, which needs no import, and `print_error` to standard error ([Text to the screen](#text-to-the-screen)) |
 | [`Pia.Io.Timers`](../lib/Pia/Io/Timers.pia) | What is due when, the earliest first: a binary heap over a slice, whose order is proved. `Pia.Io` keeps its sleepers in one |
 | [`Pia.Io.Offload`](../lib/Pia/Io/Offload.pia) | Threads for what blocks: `open_pool` makes a pool with a limit, `offload` runs a function on one of its threads while only the task that asked waits, and `close_pool` ends them ([Work that blocks](#work-that-blocks)) |
 | [`Pia.Io.Files`](../lib/Pia/Io/Files.pia) | Files for tasks: `write_part` and `read_part` take a `part` of a file, do the work on a pool's thread while the other tasks go on, and give the part back ([Files in tasks](#files-in-tasks)) |
@@ -1175,6 +1176,34 @@ let flush (fd : i32) : bool
 - **The pool ends last.** It is `@linear` and each job borrows it, so `close_pool` comes after every job, and it ends the threads.
 
 [The test](../tests/std/Inputs/io_offload_run.pia) runs jobs of 50 ms side by side while another task goes on every millisecond.
+
+### Text to the screen
+
+`print` writes bytes to standard output, all of them or an error, and adds nothing, so a line ends where the text says `\n`. It is the one library function a program may name with no import: a file that uses `print`, and defines no name like it, imports `Pia.Io.Console { print }`. This is a whole program:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Io/Console.pia
+```
+
+<!-- example: hello.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+let main () = print "Hello, world!\n"
+```
+
+A write can fail, as on a full disk, so `print` returns a `result`, and `?` after a call passes the error on. `main` may return it ([the program's main](tour.md#the-programs-main)): the program above exits with 1 when it could not say hello, after `pia: main failed: NoSpace` on standard error. `print_error` writes to standard error, and is imported by name:
+
+<!-- example: usage.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Io.Console.Console { print_error }
+
+let main (args : [[u8]]) =
+  if len args = 2 then (print args.[1]?; print "\n")
+  else print_error "usage: say <text>\n"
+```
+
+Nothing is buffered: each call is one write, so a program that writes much makes its text first. With Bazel, a program that prints lists `//lib/Pia/Io:console` in its `deps`; `coal` finds it by itself.
 
 ### Files in tasks
 

@@ -417,6 +417,8 @@ R Gen::genApply(const Node &n, Type expected) {
   }
   if (fn.flags == "prelude" && (fn.text == "#is" || fn.text == "#payload"))
     return genMatchBuiltin(n);
+  if (fn.flags == "prelude" && fn.text == "#status" && argc == 1)
+    return genMainStatus(n);
   if (fn.flags == "prelude" && fn.text == "#overflow" && argc == 2)
     return genModeExpr(n, expected);
   if (fn.flags == "prelude" && fn.text == "#ordered" && argc == 1)
@@ -659,6 +661,10 @@ R Gen::genApply(const Node &n, Type expected) {
                          ", as in 'costs ", c, " <= ...'"));
     }
   }
+  // `greeting ()`, of the constant `let greeting () = "Hello"`.
+  if (!local && !targs && argc == 1 && n.kids[1]->kind == NodeKind::Unit &&
+      (texts_.count(fn.text) || consts_.count(fn.text)))
+    return genExpr(fn, expected);
   if (!local && !targs && fn.flags.empty())
     if (std::string q = containerCallee(n); !q.empty())
       return genQualifiedCall(n, q, expected);

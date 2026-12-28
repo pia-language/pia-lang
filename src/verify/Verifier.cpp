@@ -1225,7 +1225,9 @@ bool selects(const std::string &spec, const std::string &where,
   name.consume_front(sema::kStatefulPrefix);
   // An overload's symbol is its name and parameter types, as `sqrt(f32)`;
   // its plain name selects every overload, and the symbol only that one.
-  return name == s || name.starts_with(cat(spec, "("));
+  // The code of a `main` that returns a result or waits is behind it.
+  return name == s || name.starts_with(cat(spec, "(")) ||
+         (s == "main" && name.starts_with("main'"));
 }
 
 namespace {

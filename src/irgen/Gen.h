@@ -1249,6 +1249,10 @@ private:
 
   std::string noField(RecordType rt, const std::string &name);
 
+  static bool isText(Type t);
+  static syntax::NodePtr textTest(const std::function<syntax::NodePtr()> &value,
+                                  const Node &lit);
+  R genTextMatch(const Node &n, const TV &s, Type expected);
   static syntax::NodePtr literalOf(const Node &lit);
 
   bool recordPattern(
@@ -2232,6 +2236,7 @@ private:
   static bool isStrings(const sema::Param &p);
 
   bool isExitStatus(Type t);
+  R genMainStatus(const Node &n);
 
   void checkModule(const Node &program);
 

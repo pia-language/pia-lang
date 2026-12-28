@@ -3485,6 +3485,8 @@ int main(int argc, char **argv) {
           statics.insert(k->text);
     if (!diags.hasErrors() && mode == "--dump-ast")
       pia::syntax::dump(std::cout, *tree, showComments);
+    if (!diags.hasErrors() && !contracts && mode != "--dump-ast")
+      pia::syntax::importPrint(*tree);
     if (!diags.hasErrors() && emitImports) {
       std::string list = pia::syntax::importList(*tree, diags);
       if (!diags.hasErrors()) {
@@ -3739,8 +3741,10 @@ int main(int argc, char **argv) {
     if (!diags.hasErrors() && mode != "--dump-expanded" && mode != "--dump-ast")
       pia::testmode::dropRunCases(*tree);
     // A `main` that waits is run as a task (#78).
-    if (!diags.hasErrors() && mode != "--dump-ast")
+    if (!diags.hasErrors() && mode != "--dump-ast") {
       pia::irgen::runMain(*tree);
+      pia::irgen::reportMain(*tree);
+    }
     // Module state (ADR 0120): every function that uses a state takes it
     // as a buffer, and the functions entered from outside get wrappers that
     // bind the states' globals.

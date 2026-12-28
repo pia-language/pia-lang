@@ -120,6 +120,32 @@ class ImportTest(unittest.TestCase):
         self.assertEqual([value(r[i]) for i in (1, 2, 3, 4, 7)],
                          ["1", "2", "1", "2", "0"])
 
+    # `print` needs no import (#2238), brings in no names of its own, and a
+    # session that has used it cannot give the name another meaning.
+    def test_print(self):
+        source = os.path.join(self.dir, "console.pia")
+        with open(source, "w") as f:
+            f.write("""module Pia.Io.Console : Console
+
+interface Console = sig
+  let print : (text : [u8]) -> usize ensures result = len text
+end
+
+let print (text : [u8]) : usize = len text
+""")
+        flags = ("--iface-path=" + self.dir,
+                 "--module=" + compile_module(self.dir, source))
+        r, _ = session([
+            'print "Hello"', 'let hail () = print "Hello!"', "hail ()",
+            "let print (x : u8) : u8 = x",
+        ], *flags)
+        self.assertEqual([value(r[0]), value(r[2])], ["5", "6"])
+        self.assertEqual({e["name"] for e in r[1]["events"]}, {"hail"})
+        self.assertIn("'print' is the library's in cell [2]",
+                      str(r[3]["events"]))
+        r, _ = session(["let print (x : u8) : u8 = x", "print 3"], *flags)
+        self.assertEqual(value(r[1]), "3")
+
     # A state that each thread has its own of, `@per_thread`, in an object, in
     # another object that uses the same instance, and in a cell.
     def test_per_thread(self):
