@@ -680,7 +680,7 @@ std::optional<std::string> Gen::generatorOf(const Node &item) {
 std::string Gen::movedTo(const sema::FuncSig &sig) {
   if (sig.item && hasFlag(*sig.item, "task_start"))
     if (std::optional<std::string> f = generatorOf(*sig.item))
-      return *f;
+      return taskName(*f);
   return sig.name;
 }
 
