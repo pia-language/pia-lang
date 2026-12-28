@@ -73,10 +73,10 @@ DEMO_C_OPTS = ["-O2", "-DNDEBUG"]
 IMPORT = re.compile(r"^\s*import\s+([A-Za-z0-9_.]+)", re.M)
 
 
-def timed(cmd, cwd=None):
+def timed(cmd, cwd=None, env=None):
     """Runs cmd and returns its wall time in seconds, or raises on failure."""
     start = time.perf_counter()
-    proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE,
+    proc = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, check=False)
     elapsed = time.perf_counter() - start
     if proc.returncode != 0:
@@ -399,6 +399,31 @@ def build_codegen(args, name, problem, config, work):
     return entry
 
 
+def with_cache(args, cmd, variable, main, work):
+    """Times cmd with an empty cache, which the environment variable names, and
+    again after a change of the file main, of which it builds a copy for Go."""
+    cache = os.path.join(work, "cache")
+    copy = os.path.join(work, "main" + os.path.splitext(main)[1])
+    if main in cmd:
+        shutil.copyfile(main, copy)
+        cmd = [copy if c == main else c for c in cmd]
+    else:
+        copy = main
+
+    def clean():
+        shutil.rmtree(cache, ignore_errors=True)
+        return timed(cmd, env={**os.environ, variable: cache})
+
+    def again():
+        with open(copy, "a", encoding="utf-8") as f:
+            f.write("\n// changed\n")
+        return timed(cmd, env={**os.environ, variable: cache})
+
+    row = {"cold_s": median_of(args.runs, clean), "warm_s": median_of(args.runs, again)}
+    shutil.rmtree(cache, ignore_errors=True)
+    return row
+
+
 def build_micro(args, name, bench, config, work):
     """The build times of one micro benchmark's cases (ADR 0117, section 5)."""
     entry = {"programs": {}}
@@ -449,6 +474,25 @@ def build_micro(args, name, bench, config, work):
             "-o", os.path.join(work, "lib" + name + "_rust.a"), os.path.join(ROOT, bench["rust"])]
         entry["programs"]["rust"] = {"cold_s": median_of(args.runs, lambda: timed(cmd)),
                                      "flags": " ".join(["rustc"] + extra + RUST_OPTS)}
+    # Whole programs built by their language's own tool. A clean build starts
+    # with no cache, so it compiles what the program uses of the standard
+    # library or of its crates too, as the Pia row proves the library's
+    # modules; a rebuild follows a change of the program's own file.
+    for lang, src in bench.get("go", {}).items():
+        if args.go:
+            cmd = [args.go, "build", "-o", os.path.join(work, lang), os.path.join(ROOT, src)]
+            entry["programs"][lang] = with_cache(args, cmd, "GOCACHE", os.path.join(ROOT, src), work)
+            entry["programs"][lang]["flags"] = "go build"
+    for lang, crate in bench.get("cargo", {}).items():
+        if args.cargo:
+            copy = os.path.join(work, lang)
+            shutil.copytree(os.path.join(ROOT, crate), copy, ignore=shutil.ignore_patterns("target"))
+            cmd = [args.cargo, "build", "--release", "--locked", "--manifest-path",
+                   os.path.join(copy, "Cargo.toml")]
+            timed([args.cargo, "fetch", "--locked", "--manifest-path", cmd[-1]])
+            entry["programs"][lang] = with_cache(args, cmd, "CARGO_TARGET_DIR",
+                                                 os.path.join(copy, "src", "main.rs"), work)
+            entry["programs"][lang]["flags"] = "cargo build --release"
     for program, row in entry["programs"].items():
         print("%s %s: %s" % (name, program, row), file=sys.stderr)
     return entry
@@ -562,6 +606,8 @@ def main():
                         help="Bazel's external repositories, for the micro benchmarks' "
                              "C++ libraries (default: under `bazel info output_base`)")
     parser.add_argument("--zig", default=shutil.which("zig"))
+    parser.add_argument("--go", default=shutil.which("go"))
+    parser.add_argument("--cargo", default=shutil.which("cargo"))
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--only", action="append", default=[],
@@ -590,7 +636,9 @@ def main():
                   "cc": version([args.cc, "--version"]),
                   "cxx": version([args.cxx, "--version"]),
                   "rustc": version([args.rustc, "--version"]) if args.rustc else None,
-                  "zig": ("zig " + version([args.zig, "version"])) if args.zig else None},
+                  "zig": ("zig " + version([args.zig, "version"])) if args.zig else None,
+                  "go": version([args.go, "version"]) if args.go else None,
+                  "cargo": version([args.cargo, "--version"]) if args.cargo else None},
         "demos": {}, "codegen": {}, "micro": {},
     }
     failed = False

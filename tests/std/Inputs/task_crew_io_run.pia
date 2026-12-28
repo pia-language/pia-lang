@@ -193,18 +193,46 @@ let naps (k : borrowed inout mutable hand) : u64
      | Err _ -> 0
      | Ok -> if now -| t >= ns then 1 else 0))
 
-(* `what`: 1 to 4, one of the above, and is what it gave. *)
+let quiet : [atomic u32; 1] = zeros
+
+(* Gives way until `served` has ended, and is 1 if that came first. *)
+let restless (k : borrowed inout mutable hand) : u64
+= let left : mutable u32 = 100'000'000 in
+  while left > 0 && atomic_load acquire quiet.[0] = 0
+    decreases left
+  do
+    left <- left - 1;
+    rest k
+  done;
+  if left > 0 then 1 else 0
+
+(* `served` beside 256 tasks that never wait. With one worker they keep its
+   queue more than half full, and the sockets still get their turn. *)
+let crowded (k : borrowed inout mutable hand) : u64
+= atomic_store release quiet.[0] 0;
+  match spawn k (let (k : borrowed inout mutable hand) : u64 =>
+      quartet k (let (k : borrowed inout mutable hand) (_ : u32) : u64 =>
+        everyone k (let (k : borrowed inout mutable hand) (_ : u32) : u64 => restless k)) 0 0) with
+  | Err _ -> 5
+  | Ok h ->
+    let good = served k in
+    atomic_store release quiet.[0] 1;
+    let n = join k h in
+    good +| n
+
+(* `what`: 1 to 5, one of the above, and is what it gave. *)
 let tried (k : borrowed inout mutable hand) (what : u32) : u64
-= if what = 1 then served k else if what = 2 then poured k else if what = 3 then given_up k else naps k
+= if what = 1 then served k else if what = 2 then poured k else if what = 3 then given_up k else if what = 4 then naps k else crowded k
 
 let try (n : int{1..64}) (what : u32) : u64
 = match run n (let [what] (k : borrowed inout mutable hand) : u64 => tried k what) with | Ok x -> x | Err _ -> 77
 
-let runs (n : int{1..64}) : int{0..4}
+let runs (n : int{1..64}) : int{0..5}
 = if try n 1 <> 6400 then 1
   else if try n 2 <> 1'000'000 then 2
   else if try n 3 <> 1182 then 3
   else if try n 4 <> 64 then 4
+  else if try n 5 <> 6656 then 5
   else 0
 
 let main () : i32

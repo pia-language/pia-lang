@@ -1,0 +1,27 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//tools/piac:pia.bzl", "pia_binary")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# A ping-pong server on Pia's workers (#989), against Go and Tokio: README.md.
+# run.py runs them under load.
+pia_binary(
+    name = "pingpong",
+    src = "pingpong.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:io",
+        "//lib/Pia/Task/Crew:scope",
+    ],
+)
+
+cc_binary(
+    name = "load",
+    srcs = ["load.c"],
+    copts = ["-O2"],
+    linkopts = ["-lpthread"],
+    tags = ["manual"],
+    target_compatible_with = PIA_TARGETS,
+)
