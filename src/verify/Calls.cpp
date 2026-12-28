@@ -200,6 +200,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         return true;
       }
   bool hasBody = callee && !callee.isExternal();
+  llvm::SaveAndRestore<Operation *> asked(askedOf_, call.getOperation());
+  noteHolders(call);
   // The views this call's arguments make are shared by its own
   // precondition and postcondition, and with contracts and spec
   // functions over the same slice (viewArray).

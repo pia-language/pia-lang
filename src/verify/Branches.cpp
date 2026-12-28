@@ -984,6 +984,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   for (auto inv : invariants) {
     Demand d = at(lb, inits, forOp.getInitArgs());
     Value plain;
+    llvm::SaveAndRestore<Edge> edge(edge_, Edge::Entry);
     Value t = demandInvariant(inv.getPredicate(), d, plain);
     assumeAs_ = plain;
     goal(ObligationKind::invariant, inv, "the loop invariant holds on entry", t,
@@ -1110,10 +1111,12 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
     for (auto inv : invariants) {
       Demand d = at(next, yields, body.getTerminator()->getOperands());
       afterIteration_ = true;
+      edge_ = Edge::After;
       goal(ObligationKind::invariant, inv,
            "the loop invariant holds after each iteration",
            demandPredicate(inv.getPredicate(), d), false);
       afterIteration_ = false;
+      edge_ = Edge::None;
       if (done_)
         break;
     }
@@ -1187,6 +1190,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
       assume(implies(ran, eq(exit, ub)));
   }
   for (auto inv : invariants) {
+    llvm::SaveAndRestore<Edge> edge(edge_, Edge::Exit);
     Demand d = at(exit, results, forOp.getResults());
     if (Value p = demand(inv.getPredicate(), d))
       assumeInvariant(inv, p);
@@ -1305,6 +1309,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   for (auto inv : invariants) {
     Demand d = at(inits, w.getInits());
     Value plain;
+    llvm::SaveAndRestore<Edge> edge(edge_, Edge::Entry);
     Value t = demandInvariant(inv.getPredicate(), d, plain);
     assumeAs_ = plain;
     goal(ObligationKind::invariant, inv, "the loop invariant holds on entry", t,
@@ -1380,10 +1385,12 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
       for (auto inv : invariants) {
         Demand d = at(yields, yielded);
         afterIteration_ = true;
+        edge_ = Edge::After;
         goal(ObligationKind::invariant, inv,
              "the loop invariant holds after each iteration",
              demandPredicate(inv.getPredicate(), d), false);
         afterIteration_ = false;
+        edge_ = Edge::None;
         if (done_)
           break;
       }
@@ -1456,9 +1463,11 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
     if (!exit.empty() && exit[0])
       assume(notOf(exit[0]));
   } else {
-    for (auto inv : invariants)
+    for (auto inv : invariants) {
+      llvm::SaveAndRestore<Edge> edge(edge_, Edge::Exit);
       if (Value p = demand(inv.getPredicate(), d))
         assumeInvariant(inv, p);
+    }
     if (Value c = demand(cond.getCondition(), d))
       assume(notOf(c));
   }

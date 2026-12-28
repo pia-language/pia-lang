@@ -106,6 +106,15 @@ inline std::vector<Path> buffersIn(mlir::Type t) {
 //                               what a call's result may hold buffers of
 //   bool repeats(Operation *)   whether an operation runs its regions, which
 //                               the walk does not know, more than once
+//   bool followsPlaces()        whether it wants the next one
+//   void placed(Walk &, Operation *, Value slot, const Path &, const Memory &)
+//                               an operation may put memory in a state's slot
+//   void atEdge(Operation *, Walk &, bool after)
+//                               a loop starts, or a round of it is over and
+//                               what it carries has its next values; only
+//                               while it reports
+//   void atExit(Operation *, Walk &)
+//                               a `for` loop is over
 template <typename Analysis> class Walk {
 public:
   using State = typename Analysis::State;
@@ -118,8 +127,22 @@ public:
     walkRegion(body);
   }
 
+  // Walks on from `op` to the end of its block, after `run`.
+  void resume(mlir::Operation *op) {
+    for (; op; op = op->getNextNode())
+      walkOp(op);
+  }
+
   // The memory that the buffer at `path` of `v` may be, here.
   Reaches reach(mlir::Value v, Path path) const {
+    v = rootOf(v, path);
+    if (v.getDefiningOp<EmptyOp>())
+      return {};
+    return held(point_, {v, std::move(path)});
+  }
+
+  // The value that `v` is a part of, at `path`, which leads to the part there.
+  mlir::Value rootOf(mlir::Value v, Path &path) const {
     for (;;) {
       if (auto s = v.getDefiningOp<SliceOp>()) {
         v = s.getBuffer();
@@ -132,16 +155,38 @@ public:
         std::optional<unsigned> i =
             mlir::cast<RecordType>(rec.getType()).fieldIndex(path.front());
         if (!i)
-          break;
+          return v;
         path.erase(path.begin());
         v = rec->getOperand(*i);
       } else {
-        break;
+        return v;
       }
     }
+  }
+
+  // What is known of the memory of `v` at `path` no longer concerns it where
+  // that is what `calls` did.
+  void clear(mlir::Value v, Path path,
+             llvm::ArrayRef<mlir::Operation *> calls) {
+    v = rootOf(v, path);
     if (v.getDefiningOp<EmptyOp>())
-      return {};
-    return held(point_, {v, std::move(path)});
+      return;
+    Cell cell{v, std::move(path)};
+    Reaches out;
+    for (Reach r : held(point_, cell)) {
+      r.through.insert(calls.begin(), calls.end());
+      out.insert(std::move(r));
+    }
+    point_.holds[cell] = std::move(out);
+  }
+
+  // No state holds `m` here.
+  void release(const Memory &m) {
+    for (auto &[cell, reaches] : point_.holds)
+      if (analysis_.isSlot(cell.first))
+        for (auto it = reaches.begin(); it != reaches.end();)
+          it = !(it->memory < m) && !(m < it->memory) ? reaches.erase(it)
+                                                      : std::next(it);
   }
 
   // The memory that the slot of a state may hold at `path`, here.
@@ -305,6 +350,8 @@ private:
   // and gives what it hands to the next. The first round is walked by itself:
   // what it was given may be done with once the second begins.
   void repeat(mlir::Operation *loop, llvm::function_ref<Carried()> body) {
+    if (report_)
+      analysis_.atEdge(loop, *this, /*after=*/false);
     Point first = point_;
     bool report = std::exchange(report_, false);
     nextRound(loop, body());
@@ -317,7 +364,8 @@ private:
     if (report)
       for (const Point *start : {&first, &later}) {
         point_ = *start;
-        body();
+        put(body());
+        analysis_.atEdge(loop, *this, /*after=*/true);
       }
     point_ = std::move(first);
     join(point_, later);
@@ -360,6 +408,7 @@ private:
         carry(to, from, next);
       return next;
     });
+    analysis_.atExit(op, *this);
     for (auto [to, from] : llvm::zip(op.getResults(), op.getRegionIterArgs()))
       carry(to, from, after);
     put(std::move(after));
@@ -467,6 +516,19 @@ private:
       for (mlir::Value slot : slots)
         written(op, slot, slots, was, given);
     }
+    if (analysis_.followsPlaces())
+      for (const auto &[cell, reaches] : given) {
+        if (!analysis_.isSlot(cell.first))
+          continue;
+        // A call puts nothing there that it was not given, and what it was
+        // given to keep the analysis knows.
+        Reaches had = mlir::isa<StoreOp>(op) ? Reaches() : held(point_, cell);
+        for (const Reach &r : reaches)
+          if (llvm::none_of(had, [&](const Reach &h) {
+                return !(h.memory < r.memory) && !(r.memory < h.memory);
+              }))
+            analysis_.placed(*this, op, cell.first, cell.second, r.memory);
+      }
     put(std::move(given));
   }
 

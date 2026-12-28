@@ -1828,7 +1828,16 @@ private:
                      unsigned i);
 
   bool checkMemory(const Node &body, mlir::func::FuncOp fn,
-                   const sema::FuncSig &sig, Value result, bool apart);
+                   const sema::FuncSig &sig, Value result, bool apart,
+                   std::function<void()> &atEnd);
+
+  static bool asksIn(const sema::FuncSig &sig, NodeKind kind);
+
+  static bool asksInRequires(const sema::FuncSig &sig);
+
+  bool asksWho(mlir::func::FuncOp fn, const sema::FuncSig &sig);
+
+  R genWritable(const Node &n, bool readable);
 
   struct Views;
 
@@ -4314,6 +4323,7 @@ private:
   bool usesArenas_ = false; // the program has a `with_arena`
   std::vector<std::map<std::string, BindingPtr>> scopes_;
   bool contract_ = false;
+  bool inOld_ = false; // in the argument of `old`
   OverflowMode overflow_ = OverflowMode::proof;
   // Inside a mode written on an expression, `@overflow(wrap) e`, which a
   // contract keeps (arithMode).

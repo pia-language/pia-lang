@@ -144,6 +144,15 @@ bool Encoder::step(Operation *op) {
     as->setAttr("pia.axiom", b_.getStringAttr(label));
     return true;
   }
+  if (auto w = mlir::dyn_cast<contract::WritableOp>(op)) {
+    env_[w.getResult()] = writableTerm(w, /*stepped=*/true, false);
+    return true;
+  }
+  if (auto p = mlir::dyn_cast<contract::PlacedOp>(op)) {
+    Value here = pathCondition();
+    holders_[p.getEvent()] = {here, here};
+    return true;
+  }
   // Checked by running, never proved or assumed (ADR 0101, section 3).
   if (mlir::isa<contract::CheckOp, contract::ShowOp>(op))
     return true;

@@ -1,0 +1,110 @@
+(* `writable x` says that nothing else may hold the memory of x, and `readable
+   x` that nothing else may write it (ADR 0141, section 2). A function says when
+   its caller has back what it lent, a loop's invariant says what became of it,
+   and an assertion that is proved allows what is refused without one.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: piac --emit=obj --no-lint -o %t.o %s
+*)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let box = let (t : type) => type { v : t }
+let lent = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let seen = let (r : region) => type { s : borrowed(r) [u8] }
+let box.k (t : type) : mutable lent program = { m = [] }
+let box.r (t : type) : mutable seen program = { s = [] }
+
+(* It keeps x where c holds, and says so by its result. *)
+let put (c : bool) (x : borrowed(program) mutable [u8]) : bool
+  (*
+// CHECK: writable.pia:[[@LINE+2]]:3: proved: the postcondition holds
+  *)
+  ensures result = false ==> writable x
+  ensures c = false ==> writable x
+= if c then ((box.k u8).m <- x; true) else false
+
+(* It keeps x, but only to read. *)
+let watch (x : borrowed(program) [u8]) : unit
+  (*
+// CHECK: writable.pia:[[@LINE+2]]:3: proved: the postcondition holds
+  *)
+  ensures readable x
+= (box.r u8).s <- x
+
+(* Only for a caller that has x to itself. *)
+let alone (x : borrowed(program) [u8]) : u8
+  requires writable x
+= if len x > 0 then x.[0] else 0
+
+let once (c : bool) : unit =
+  let a : mutable = calloc 4 1 in
+  let kept = put c a in
+  if kept then () else (
+    (*
+// CHECK: writable.pia:[[@LINE+2]]:5: proved: nothing else may hold 'a'
+    *)
+    assert writable a;
+    a.[0] <- 1
+  )
+
+let reads () : u8 =
+  let a : mutable = calloc 4 1 in
+  (*
+// CHECK: writable.pia:[[@LINE+2]]:11: proved: the precondition of 'alone' holds
+  *)
+  let x = alone a in
+  watch a;
+  (*
+// CHECK: writable.pia:[[@LINE+2]]:3: proved: nothing else may write 'a'
+  *)
+  assert readable a;
+  a.[0]
+
+(* Until one call keeps it, each round has it back. *)
+let rounds (c : bool) (n : usize) : unit =
+  let a : mutable = calloc 4 1 in
+  let mine : mutable = true in
+  for i in 0 .. n
+    (*
+// CHECK: writable.pia:[[@LINE+3]]:5: proved: the loop invariant holds on entry
+// CHECK: writable.pia:[[@LINE+2]]:5: proved: the loop invariant holds after each iteration
+    *)
+    invariant mine ==> writable a
+  do
+    if mine then (
+      assert writable a;
+      a.[1] <- 2;
+      mine <- (if put c a then false else true)
+    ) else ()
+  done;
+  if mine then (
+    (*
+// CHECK: writable.pia:[[@LINE+2]]:5: proved: nothing else may hold 'a'
+    *)
+    assert writable a;
+    a.[0] <- 1
+  ) else ()
+
+(* An invariant that says it outright is as good as an assertion. *)
+let again (n : usize) : unit =
+  let a : mutable = calloc 4 1 in
+  let i : mutable = 0usize in
+  while i < n
+    invariant writable a
+    decreases n - i
+  do
+    a.[1] <- 2;
+    put false a;
+    (*
+// CHECK: writable.pia:[[@LINE+2]]:5: proved: nothing else may hold 'a'
+    *)
+    assert writable a;
+    i <- i + 1
+  done;
+  a.[0] <- 1
+
+(*
+// CHECK: 0 failed
+*)

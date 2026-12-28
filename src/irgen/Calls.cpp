@@ -525,6 +525,9 @@ R Gen::genApply(const Node &n, Type expected) {
                        "w : [u32] = cast b'");
       return genCast(n, expected);
     }
+    if ((fn.text == "writable" || fn.text == "readable") && !lookup(fn.text) &&
+        overloadSet(fn.text).empty())
+      return genWritable(n, fn.text == "readable");
     if (fn.text == "len") {
       if (argc != 1)
         return fail(n, "'len' takes one argument");
@@ -622,7 +625,11 @@ R Gen::genApply(const Node &n, Type expected) {
         first = boundCall_->getPrevNode();
         b_.setInsertionPoint(boundCall_);
       }
-      R v = genExpr(*n.kids[1], Type());
+      R v;
+      {
+        llvm::SaveAndRestore<bool> old(inOld_, true);
+        v = genExpr(*n.kids[1], Type());
+      }
       for (auto &[b, value] : saved)
         b->value = value;
       if (!v)
