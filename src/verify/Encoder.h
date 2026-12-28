@@ -165,6 +165,10 @@ bool closureParam(mlir::func::FuncOp f, Type t);
 
 bool isAtomicOp(Operation *op);
 
+bool mayVary(Operation *op);
+
+bool saidToVary(mlir::func::FuncOp f);
+
 bool contractOnly(mlir::func::FuncOp f);
 
 bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,

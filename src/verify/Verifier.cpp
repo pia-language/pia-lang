@@ -1315,7 +1315,8 @@ static bool returns(mlir::ModuleOp module, mlir::func::FuncOp f, int depth = 4) 
 
 // Whether the instance `inst` of `generic` is what its generic proof
 // proves: its calls are the proof's, one for one, with each call of a
-// concept's function bound to a function that returns, each call of
+// concept's function bound to a function that returns, and that gives the
+// same for the same arguments, each call of
 // another generic at the type parameters made to that generic's instance,
 // and every other call to the same function. A call the instance resolves
 // differently, such as to a more specific overload at its types, makes it
@@ -1342,6 +1343,49 @@ static std::string shownInstance(llvm::StringRef name) {
   return out + name.str();
 }
 
+llvm::DenseSet<Operation *> varyingFunctions(mlir::ModuleOp module) {
+  llvm::DenseSet<Operation *> varying;
+  llvm::StringMap<mlir::func::FuncOp> functions;
+  for (auto f : module.getOps<mlir::func::FuncOp>())
+    functions[f.getSymName()] = f;
+  llvm::DenseMap<Operation *, std::vector<mlir::func::FuncOp>> callers;
+  std::vector<mlir::func::FuncOp> todo;
+  auto mark = [&](mlir::func::FuncOp f) {
+    if (varying.insert(f).second)
+      todo.push_back(f);
+  };
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    // A term, which is its arguments' alone.
+    if (f->hasAttr(PiaDialect::getSpecAttrName()) ||
+        f->hasAttr(PiaDialect::getAbstractAttrName()) ||
+        f->hasAttr(PiaDialect::getLemmaAttrName()) ||
+        f->hasAttr("pia.generic_eq"))
+      continue;
+    const bool foreign = f->hasAttr("pia.extern");
+    if (foreign || f->hasAttr(PiaDialect::getImportAttrName())) {
+      if (foreign || saidToVary(f))
+        mark(f);
+      continue;
+    }
+    f.walk([&](Operation *op) {
+      if (mayVary(op))
+        mark(f);
+      if (auto c = mlir::dyn_cast<mlir::func::CallOp>(op);
+          c && !c->hasAttr("pia.in_contract"))
+        if (auto callee = functions.lookup(c.getCallee()))
+          callers[callee].push_back(f);
+    });
+  }
+  while (!todo.empty()) {
+    mlir::func::FuncOp f = todo.back();
+    todo.pop_back();
+    if (auto of = callers.find(f); of != callers.end())
+      for (mlir::func::FuncOp caller : of->second)
+        mark(caller);
+  }
+  return varying;
+}
+
 namespace {
 // What dischargedByGeneric looks up for each instance, gathered once:
 // lookupSymbol scans the module.
@@ -1353,6 +1397,24 @@ struct GenericFacts {
   llvm::StringMap<std::vector<mlir::func::FuncOp>> assumed;
   // The use checks that prove them, by the concept at its types, `Ord<u8>`.
   llvm::StringMap<std::vector<mlir::func::FuncOp>> checks;
+  // The functions whose calls with the same arguments may differ.
+  llvm::DenseSet<Operation *> varying;
+
+  // Whether a proof may take two calls of `f` to give the same. One that
+  // writes a parameter, or a requirement called on its contract, gives a new
+  // value each time.
+  bool repeats(mlir::func::FuncOp f) const {
+    if (f.getNumResults() == 0 || f->hasAttr("pia.requirement") ||
+        varying.contains(f))
+      return false;
+    for (unsigned i = 0; i < f.getNumArguments(); ++i)
+      if (auto mods = f.getArgAttrOfType<mlir::StringAttr>(
+              i, PiaDialect::getModifiersAttrName()))
+        if (sema::hasModifier(mods.getValue(), "out") ||
+            sema::hasModifier(mods.getValue(), "inout"))
+          return false;
+    return true;
+  }
 
   explicit GenericFacts(mlir::ModuleOp module) {
     for (auto f : module.getOps<mlir::func::FuncOp>()) {
@@ -1360,6 +1422,7 @@ struct GenericFacts {
       if (auto key = f->getAttrOfType<mlir::StringAttr>("pia.use_check"))
         checks[key.getValue()].push_back(f);
     }
+    varying = varyingFunctions(module);
     for (auto f : module.getOps<mlir::func::FuncOp>()) {
       if (!f->hasAttr("pia.generic_proof"))
         continue;
@@ -1672,6 +1735,11 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
       mlir::func::FuncOp a = facts.functions.lookup(mineCall.getCallee());
       mlir::func::FuncOp b = facts.functions.lookup(theirCall.getCallee());
       if (!a || !b || takesHeld(a, b))
+        return false;
+      // The proof took two calls of `b` with the same arguments to give the
+      // same, which two of `a` may not: one that meets a requirement with an
+      // atomic counter, say (#2305).
+      if (facts.varying.contains(a) && facts.repeats(b))
         return false;
       if (b->hasAttr("pia.generic_proof") &&
           b->hasAttr(PiaDialect::getAbstractAttrName())) {

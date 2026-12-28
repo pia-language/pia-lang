@@ -934,16 +934,8 @@ bool waits(const Node &n) {
 }
 
 // Module state (ADR 0120), `let s : mutable t = e`, or a static of a generic
-// type, `let box.cache (t : type) : mutable T = e`: every task shares it.
-bool sharedStateItem(const Node &item) {
-  // A state that each thread has its own of, or that one uses at a time, is no
-  // reason for a function to be one task's (ADR 0132, sections 7 and 9).
-  if (item.kids.size() > 1 && item.kids[1]->kind == N::RetAnnot &&
-      item.kids[1]->kids.size() > 1)
-    for (const NodePtr &a : item.kids[1]->kids[1]->kids)
-      if (a->kind == N::Attribute &&
-          (a->text == "per_thread" || a->text == "locked"))
-        return false;
+// type, `let box.cache (t : type) : mutable T = e`.
+bool stateItem(const Node &item) {
   if (metaprogramItem(item) || item.kids.size() < 4 ||
       item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty() ||
       item.kids[1]->kids[0]->kind != N::Annot ||
@@ -955,6 +947,30 @@ bool sharedStateItem(const Node &item) {
                               p->kids[0]->kids.size() > 1 &&
                               p->kids[0]->kids[1]->kind == N::TypeKind;
                      });
+}
+
+// Whether an item is a state that every task shares.
+bool sharedStateItem(const Node &item) {
+  // A state that each thread has its own of, or that one uses at a time, is no
+  // reason for a function to be one task's (ADR 0132, sections 7 and 9).
+  if (item.kids.size() > 1 && item.kids[1]->kind == N::RetAnnot &&
+      item.kids[1]->kids.size() > 1)
+    for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+      if (a->kind == N::Attribute &&
+          (a->text == "per_thread" || a->text == "locked"))
+        return false;
+  return stateItem(item);
+}
+
+// Whether `n` may give another value each time it runs with the same
+// operands, though it names no foreign function and no state: an atomic
+// operation, which another task may come before, memory at an address, `unsafe
+// view`, and what a GPU answers.
+bool variesHere(const Node &n) {
+  if (n.kind == N::Name)
+    return n.text == "fence" || n.text == "unsafe" ||
+           (n.text.starts_with("atomic_") && isCoreBuiltin(n.text));
+  return n.kind == N::Attribute && n.text == "place";
 }
 
 // The prefix of the function that an operator calls on a type which defines
@@ -1425,6 +1441,14 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     if (oneTask && seek != Seek::Blocking && w.empty() &&
         sharedStateItem(*item))
       w = cat("the module state '", item->text, "'");
+    // Other tasks, or an earlier call, may have changed what these hold
+    // (#2305, #2308).
+    if (seek == Seek::Impure && w.empty()) {
+      if (stateItem(*item) || cellsItem(*item))
+        w = cat("the module state '", item->text, "'");
+      else if (containsNode(*item, variesHere))
+        w = cat("an atomic, 'unsafe' or a GPU in '", item->text, "'");
+    }
     if (!oneTask && w.empty() && hasWord(item->flags, "trusted"))
       w = cat("the contract of '", item->text, "', which its module trusts");
     if (w.empty() && item->kids.size() > 3) {
@@ -1474,6 +1498,13 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
       continue;
     std::set<std::string> &used = uses[keyOf(*item)];
     namesIn(*item, used);
+    // A static, `node.count`, is a field of a name until it is resolved.
+    preorder(*item, [&](const Node &n) {
+      if (n.kind == N::Field)
+        if (auto name = dotted(n))
+          used.insert(std::move(*name));
+      return true;
+    });
     // An imported generic names its own module's items by their last names
     // (#2082).
     if (size_t at = item->flags.find("from:"); at != std::string::npos) {

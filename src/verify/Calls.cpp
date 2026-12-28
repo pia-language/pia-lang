@@ -763,7 +763,8 @@ bool Encoder::canEncodeType(Type t) {
 
 // An ordinary function in this module that takes no mutable, atomic or
 // dynamic parameters, returns no buffers, and transitively performs no
-// atomic, foreign, unsafe, address or imported side-effecting operations is
+// atomic, foreign, unsafe, address or imported side-effecting operations, nor
+// calls code it cannot see through a reference or a box, is
 // deterministic: repeated calls on equal arguments return equal values
 // (#375).
 bool Encoder::isPureFunction(mlir::func::FuncOp f) {
@@ -812,7 +813,7 @@ bool Encoder::isPureFunction(mlir::func::FuncOp f) {
     cur.walk([&](Operation *op) {
       if (!ok)
         return;
-      if (isAtomicOp(op) ||
+      if (mayVary(op) ||
           mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp, ArbitraryOp, AddressOp,
                     AtAddressOp>(op)) {
         ok = false;
@@ -1055,7 +1056,7 @@ bool Encoder::projectsValue(mlir::func::FuncOp f) {
   f.walk([&](Operation *op) {
     if (mlir::isa<mlir::func::CallOp, mlir::scf::ForOp, mlir::scf::WhileOp,
                   AbortOp, LoadOp, StoreOp>(op) ||
-        isAtomicOp(op))
+        mayVary(op))
       ok = false;
     for (Type t : op->getResultTypes())
       if (mlir::isa<ArrayType, SliceType>(t))

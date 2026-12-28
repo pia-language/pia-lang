@@ -16,6 +16,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
 #include "sign/Sign.h"
+#include "llvm/ADT/DenseSet.h"
 #include "verify/Budget.h"
 #include "verify/ProofMemory.h"
 
@@ -471,6 +472,12 @@ std::string formatLoc(mlir::Location loc);
 // The version of Z3 that decides goals, `5.4.1`, as a certificate records
 // it (ADR 0073).
 std::string solverVersion();
+
+// The functions of `module` that may give different results for the same
+// arguments: one that reads an atomic or module state, or calls C or code that
+// is not here to read, itself or through what it calls; and an import whose
+// interface says so (ADR 0069).
+llvm::DenseSet<mlir::Operation *> varyingFunctions(mlir::ModuleOp module);
 
 }  // namespace pia::verify
 

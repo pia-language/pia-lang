@@ -272,11 +272,34 @@ bool isAtomicOp(Operation *op) {
                    AtomicCasOp, FenceOp, StateLockOp>(op);
 }
 
-// An imported function of scalars: to the solver, an uninterpreted
-// function with the interface's contract, wherever it is called.
+// An op whose result its operands do not decide: an atomic one, or a call of
+// code that is not here to read, C's or what a reference or a box holds, or
+// memory at an address. A value that a spread gathers is the other
+// iterations', not C's, and a cast is a view within what it was given.
+bool mayVary(Operation *op) {
+  if (auto f = mlir::dyn_cast<ForeignOp>(op))
+    return !f->hasAttr("pia.gather");
+  if (mlir::isa<ViewOp>(op))
+    return !op->hasAttr("pia.within");
+  return isAtomicOp(op) ||
+         mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, StateOp>(op);
+}
+
+// Whether the interface that `f` was imported from says that two calls with
+// the same arguments may differ (ADR 0069).
+bool saidToVary(mlir::func::FuncOp f) {
+  return f->hasAttr("pia.impure") || f->hasAttr("pia.one_task") ||
+         f->hasAttr("pia.reenters");
+}
+
+// An imported function of scalars whose calls with the same arguments give
+// the same: to the solver, an uninterpreted function with the interface's
+// contract, wherever it is called. A concept's requirement that writes a
+// parameter is imported into a generic's proof, and may be met by a function
+// that varies (#2305).
 bool contractOnly(mlir::func::FuncOp f) {
   if (!f || f.isExternal() || !f->hasAttr(PiaDialect::getImportAttrName()) ||
-      f.getNumResults() != 1)
+      f.getNumResults() != 1 || saidToVary(f) || f->hasAttr("pia.requirement"))
     return false;
   auto scalar = [](Type t) { return mlir::isa<IntType>(t) || t.isInteger(1); };
   if (!scalar(f.getFunctionType().getResult(0)))
@@ -326,7 +349,7 @@ bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,
         ok = false;
     } else if (mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp, AbortOp, LoadOp,
                          StoreOp>(op) ||
-               isAtomicOp(op)) {
+               mayVary(op)) {
       ok = false;
     }
     for (Type t : op->getResultTypes())
@@ -395,7 +418,7 @@ bool pureCallUncached(Operation *op, const FunctionIndex *index) {
   f.walk([&](Operation *inner) {
     if (mlir::isa<mlir::func::CallOp, mlir::scf::ForOp, mlir::scf::WhileOp,
                   AbortOp, LoadOp, StoreOp>(inner) ||
-        isAtomicOp(inner))
+        mayVary(inner))
       ok = false;
   });
   return ok;
