@@ -1,0 +1,30 @@
+(* Functions given a record whose fields depend on each other. *)
+module Where.Spans : Spans
+
+interface Spans = sig
+  let span = type { lo : u8; hi : u8 } where lo <= hi
+  let rec shape = type | Dot | Line of span
+  let width : (s : span) -> u8
+    ensures result = s.hi - s.lo
+  let widen : (s : inout span) -> unit
+    ensures s.lo = 0
+  let lemma ordered : (s : span) -> unit
+    ensures s.lo <= s.hi
+  let lemma ordered_line : (s : shape) -> unit
+    ensures (match s with | Dot -> true | Line l -> l.lo <= l.hi)
+end
+
+let span = type { lo : u8; hi : u8 } where lo <= hi
+let rec shape = type | Dot | Line of span
+let width (s : span) : u8
+  ensures result = s.hi - s.lo
+= s.hi - s.lo
+let widen (s : inout span) : unit
+  ensures s.lo = 0
+= s.lo <- 0
+let lemma ordered (s : span) : unit
+  ensures s.lo <= s.hi
+= ()
+let lemma ordered_line (s : shape) : unit
+  ensures (match s with | Dot -> true | Line l -> l.lo <= l.hi)
+= ()
