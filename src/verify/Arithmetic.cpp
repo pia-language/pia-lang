@@ -1122,23 +1122,37 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
   if (auto ld = mlir::dyn_cast<LoadOp>(op)) {
     // A slice with an array of its own, a callee's `result` (#1287), is
     // indexed from its own start.
-    bool own = ld.getBuffer().getDefiningOp<SliceOp>() &&
-               anchoredBuffer(ld.getBuffer(), arrays) == ld.getBuffer();
-    Value root = own ? ld.getBuffer() : rootOf(ld.getBuffer());
+    auto placeIn = [&](Value buffer) -> std::pair<Value, Value> {
+      if (buffer.getDefiningOp<SliceOp>() &&
+          anchoredBuffer(buffer, arrays) == buffer)
+        return {buffer, in[1]};
+      return {rootOf(buffer), elementIndex(buffer, in[1], views)};
+    };
+    auto heldLengths = [&](Value from) {
+      Value lens = inner ? inner->lookup(from) : Value();
+      return lens ? lens : innerLengths_.lookup(from);
+    };
+    Value root, at;
+    std::tie(root, at) = placeIn(ld.getBuffer());
     Value arr = arrays.lookup(root);
-    Value at = own ? in[1] : elementIndex(ld.getBuffer(), in[1], views);
     Type sort = sortOf(ld.getType());
     if (!arr || !at || !sort)
       return false;
     // An element of a buffer of slices is a slice: its contents and its
     // length come from the buffer's (ADR 0048).
     if (mlir::isa<SliceType>(ld.getType())) {
-      Value lens = inner ? inner->lookup(root) : Value();
-      if (!lens)
-        lens = innerLengths_.lookup(root);
+      Value lens = heldLengths(root);
       if (!lens)
         return false;
+      // Fields of one buffer of records are as long as the first (#2213).
       Value lenAt = at;
+      if (Value like = ld.getAsLongAs()) {
+        auto [first, there] = placeIn(like);
+        if (Value held = heldLengths(first); held && there) {
+          lens = held;
+          lenAt = there;
+        }
+      }
       throughBoundView(arr, at);
       throughBoundView(lens, lenAt);
       arrays[ld.getResult()] = selectElement(sort, arr, at);

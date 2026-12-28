@@ -577,12 +577,24 @@ def Pia_LenOp : Pia_Op<"len", [Pure]> {
 
 def Pia_LoadOp : Pia_Op<"load", [MemoryEffects<[MemRead]>]> {
   let summary = "read an element; the index must be proved in bounds";
-  let arguments = (ins Pia_Buffer:$buffer, Index:$index);
+  let description = [{
+    `as_long_as other` says that the slice read is as long as the one
+    `other` holds at the same index: both are fields of one buffer of
+    records, kept in an element of a buffer. Only the verifier reads it.
+  }];
+  let arguments = (ins Pia_Buffer:$buffer, Index:$index,
+                   Optional<Pia_Buffer>:$as_long_as);
   let results = (outs AnyType:$result);
+  let builders = [
+    OpBuilder<(ins "mlir::Type":$type, "mlir::Value":$buffer,
+                   "mlir::Value":$index),
+              [{ build($_builder, $_state, type, buffer, index, {}); }]>
+  ];
   // The result type is the buffer's element type, so the format leaves it
   // out; custom<ElementType> recovers it when parsing.
   let assemblyFormat = [{
-    $buffer `[` $index `]` attr-dict `:` type($buffer)
+    $buffer `[` $index `]` (`as_long_as` $as_long_as^ `:` type($as_long_as))?
+    attr-dict `:` type($buffer)
     custom<ElementType>(ref(type($buffer)), type($result))
   }];
   let hasVerifier = 1;
