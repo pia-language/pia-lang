@@ -1357,13 +1357,14 @@ struct GenericFacts {
   llvm::StringMap<std::vector<mlir::func::FuncOp>> checks;
   // The functions whose calls with the same arguments may differ.
   llvm::DenseSet<Operation *> varying;
+  // Those whose calls a proof takes to give a new value each time.
+  llvm::DenseSet<Operation *> fresh;
 
   // Whether a proof may take two calls of `f` to give the same. One that
   // writes a parameter, or a requirement called on its contract, gives a new
   // value each time.
   bool repeats(mlir::func::FuncOp f) const {
-    if (f.getNumResults() == 0 || f->hasAttr("pia.requirement") ||
-        varying.contains(f))
+    if (f.getNumResults() == 0 || fresh.contains(f))
       return false;
     for (unsigned i = 0; i < f.getNumArguments(); ++i)
       if (auto mods = f.getArgAttrOfType<mlir::StringAttr>(
@@ -1381,6 +1382,7 @@ struct GenericFacts {
         checks[key.getValue()].push_back(f);
     }
     varying = varyingFunctions(module);
+    fresh = varyingFunctions(module, /*requirements=*/true);
     for (auto f : module.getOps<mlir::func::FuncOp>()) {
       if (!f->hasAttr("pia.generic_proof"))
         continue;

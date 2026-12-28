@@ -42,7 +42,8 @@ bool saidToVary(mlir::func::FuncOp f) {
          f->hasAttr("pia.reenters");
 }
 
-llvm::DenseSet<Operation *> varyingFunctions(mlir::ModuleOp module) {
+llvm::DenseSet<Operation *> varyingFunctions(mlir::ModuleOp module,
+                                             bool requirements) {
   llvm::DenseSet<Operation *> varying;
   llvm::StringMap<mlir::func::FuncOp> functions;
   for (auto f : module.getOps<mlir::func::FuncOp>())
@@ -62,7 +63,8 @@ llvm::DenseSet<Operation *> varyingFunctions(mlir::ModuleOp module) {
       continue;
     const bool foreign = f->hasAttr("pia.extern");
     if (foreign || f->hasAttr(PiaDialect::getImportAttrName())) {
-      if (foreign || saidToVary(f))
+      if (foreign || saidToVary(f) ||
+          (requirements && f->hasAttr("pia.requirement")))
         mark(f);
       continue;
     }

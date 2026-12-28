@@ -1139,7 +1139,7 @@ bool checkImpureMarks(
     if (item->kind == pia::syntax::NodeKind::Interface)
       for (const pia::syntax::NodePtr &k : item->kids) {
         if (k->kind != pia::syntax::NodeKind::SigVal || !k->flags.empty() ||
-            impure.count(k->text) || oneTask.count(k->text))
+            impure.contains(k->text) || oneTask.contains(k->text))
           continue;
         auto e = effects.find(k->text);
         bool reenters = e != effects.end() && e->second.reenters;
