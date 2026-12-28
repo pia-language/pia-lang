@@ -51,7 +51,7 @@ Each row is something a proof rests on without proving it. The ones marked *per 
 
 ## Known holes
 
-A compiler bug is any case where `piac` accepts a program it should refuse or proves a goal that is false. Each one is filed as a GitHub issue labelled `bug` and `P0`, with a minimal reproduction, and the daily triage keeps them owned until they are fixed. The current list is [the open `bug` and `P0` issues](https://github.com/pia-language/pia-lang/issues?q=is%3Aissue+is%3Aopen+label%3Abug+label%3AP0). Read it before relying on a build, the way you would read a release's errata.
+A compiler bug is any case where `piac` accepts a program it should refuse or proves a goal that is false. Each one is filed as a GitHub issue labelled `bug` and `P0`, with a minimal reproduction, and the daily triage keeps them owned until they are fixed. The current list is [the open `bug` and `P0` issues](https://github.com/pia-language/pia-lang/issues?q=is%3Aissue+is%3Aopen+label%3Abug+label%3AP0). Read it before relying on a build, the way you would read a release's errata. [When the prover was wrong](prover-wrong.md) takes three that are fixed and shows how each was found.
 
 ## Seeing a program's own trusted base
 
