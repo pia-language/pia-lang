@@ -314,6 +314,8 @@ interface Asked = sig
       arguments are looked at already, which are its first `e` terms but for its
       name. *)
   let spec image : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> (a : u32) -> (e : u32) -> (d : u32) -> u8
+  let find_image : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> (a : u32) -> (e : u32) -> (d : u32) -> u8
+    ensures result = image c k l n g b s v w a e d
   (** How many operations of class t there are between operations lo and p, in
       no other one. *)
   let spec asked_before : (c : core) -> (t : u8) -> (lo : usize) -> (p : usize) -> usize

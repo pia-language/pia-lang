@@ -33,7 +33,7 @@ import Pia.Check.Values.Values { base, notes, base_of, top, the_top, of_two, is_
 import Pia.Check.States.States { check_calm, check_timed, check_hushed }
 import Pia.Check.Given.Given { wants, the_wants }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
-import Pia.Check.Asked.Asked { made_of, is_made_of, names_it, does_name, buffer, is_buffer }
+import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, names_it, does_name, buffer, is_buffer }
 
 interface Returns = sig
   (** Function h has no code because it is a concept's requirement, or another
@@ -256,7 +256,7 @@ let spec given_back (c : core) (k : code) (l : logic) (n : notes) (same : [u32])
   let i = arg_of l (b.term + z) 0 in
   let j = arg_of l (b.term + z) 1 in
   let o : usize = if get c.fend g = 0 then 0 else get c.fend g - 1 in
-  states c k g o m && steady c k l n m b && all_fitted c k l n g b from whose && means c.class l.axiom x = 24 && of_two c l b z 27 i j &&
+  states c k g o m && steady c k l n m b && all_fitted c k l n g b (at_entry (get k.takes g)) from whose && means c.class l.axiom x = 24 && of_two c l b z 27 i j &&
   (exists (r in 0 .. wants k o). returns c k l n g b o r i j || either c k l n same g b o r i j)
 
 let is_given_back (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool
@@ -268,7 +268,9 @@ with given_back
   if g >= len c.fname || m >= len c.fname || row c.fend g = 0 then false
   else (
     let o : usize = row c.fend g - 1 in
-    if meaning c.class l.axiom x <> 24 || is_of_two c l b z 27 i j = false || does_state c k g o m = false || check c k l n m b = false || is_all_fitted c k l n g b from whose = false then false
+    let q = row k.takes g in
+    let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+    if meaning c.class l.axiom x <> 24 || is_of_two c l b z 27 i j = false || does_state c k g o m = false || check c k l n m b = false || is_all_fitted c k l n g b s from whose = false then false
     else (
       let found : mutable bool = false in
       for r in 0 .. the_wants k o
@@ -331,7 +333,9 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
         let lo : usize = b.term in
         let hi : usize = if row l.tend m <= len inner then row l.tend m else 0 in
         for t in lo .. hi do put inner t 0 done;
-        note c k l at size long by own one two since held still inner from whose g m;
+        let q = row k.takes g in
+        let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+        note c k l at size long by own one two since held still inner from whose g b (row l.tend m) start';
         for x in from_row l.xend m .. row l.xend m do
           if meaning c.class l.axiom x = 24 && (is_named_back c k l same g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m x)
           then some <- some +| 1 else ()

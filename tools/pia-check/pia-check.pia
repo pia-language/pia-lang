@@ -703,15 +703,19 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           U.find c l fine shut last rule clause off subst reach low at new;
           let how : M.table = { rule = rule; clause = clause; off = off; subst = subst } in
           let z : U.terms = { fine = fine; how = how; reach = reach; low = low; held = held'; last = last } in
-          match G.map s (3 * t4 + 4 * names + 1) with
+          match G.map s (6 * t4 + 4 * names + 1) with
           | Err _ -> Err
           | Ok m4 ->
           let pair' : mutable [u32] = cast m4.[0 .. t4] in
           let slot : mutable [u32] = cast m4.[t4 .. 2 * t4] in
           let new' : mutable [u32] = cast m4.[2 * t4 .. 3 * t4] in
           let first : mutable [u32] = cast m4.[3 * t4 .. 3 * t4 + 4 * names] in
+          let rest : mutable [u8] = m4.[3 * t4 + 4 * names .. 6 * t4 + 4 * names] in
+          let inner : mutable [u32] = cast rest.[0 .. t4] in
+          let from : mutable [u32] = cast rest.[t4 .. 2 * t4] in
+          let whose : mutable [u32] = cast rest.[2 * t4 .. 3 * t4] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold, seen = J.count c k l size long by own one two since calls pure held still z first pair' slot new' w in
+          let some, left, borne, bare, other, told, untold, seen = J.count c k l size long by own one two since calls pure held still z first pair' slot new' inner from whose w in
           put_number o some;
           say_met o;
           put_number o left;
