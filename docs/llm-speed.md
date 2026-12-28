@@ -148,7 +148,7 @@ That is how Pia's median is 1.29 of `run.c`'s on stories260K while the products 
 
 None of these touches the per-token rate enough to show at the 3% gate.
 
-**What we did not do.** No change uses fast-math flags beyond the `@fp` licences the kernels already had. `-ffast-math` lets clang assume `run.c` never sees a NaN or an infinity, and reorder any float operation. Pia's kernels only reassociate the sums and fuse the products their licences name, and they prove finiteness instead of assuming it. MLIR vectorisation, a per-target cost model, and the GPU path for a whole token are 0.2.0 work (ADR 0080).
+**What we did not do.** No change uses fast-math flags beyond the `@fp` licences the kernels already had. `-ffast-math` lets clang assume `run.c` never sees a NaN or an infinity, and reorder any float operation. Pia's kernels only reassociate the sums and fuse the products their licences name, and they prove finiteness instead of assuming it. MLIR vectorisation, a per-target cost model, and the GPU path for a whole token are work for a later release (ADR 0080).
 
 ## The forward pass on Pia.Linalg
 

@@ -1,0 +1,129 @@
+(Program
+  (LetItem "quantified"
+    (Params
+      (ParamUnit)
+    )
+    (RetAnnot
+      (Annot
+        (Modifiers)
+        (TypeName "unit")
+        (None)
+      )
+      (Attrs)
+    )
+    (Contracts
+      (Ensures
+        (Quantifier "forall"
+          (Binder "m"
+            (TypeName "u8")
+          )
+          (Binary "<="
+            (Name "m")
+            (IntLit "255")
+          )
+        )
+      )
+    )
+    (Unit)
+  )
+  (LetItem "nested"
+    (Params
+      (ParamUnit)
+    )
+    (RetAnnot
+      (Annot
+        (Modifiers)
+        (TypeName "unit")
+        (None)
+      )
+      (Attrs)
+    )
+    (Contracts
+      (Ensures
+        (Quantifier "forall"
+          (Binder "m"
+            (TypeName "u8")
+          )
+          (Quantifier "exists"
+            (Binder "n"
+              (TypeName "u8")
+            )
+            (Binary "="
+              (Name "m")
+              (Name "n")
+            )
+          )
+        )
+      )
+    )
+    (Unit)
+  )
+  (LetItem "implied"
+    (Params
+      (ParamUnit)
+    )
+    (RetAnnot
+      (Annot
+        (Modifiers)
+        (TypeName "unit")
+        (None)
+      )
+      (Attrs)
+    )
+    (Contracts
+      (Ensures
+        (Binary "&&"
+          (BoolLit "true")
+          (Quantifier "forall"
+            (Binder "m"
+              (TypeName "u8")
+            )
+            (Binary "==>"
+              (Binary "<="
+                (Name "m")
+                (IntLit "5")
+              )
+              (Binary "<="
+                (Name "m")
+                (IntLit "9")
+              )
+            )
+          )
+        )
+      )
+    )
+    (Unit)
+  )
+  (LetItem "chosen"
+    (Params
+      (Param "x"
+        (Annot
+          (Modifiers)
+          (TypeName "bool")
+          (None)
+        )
+      )
+    )
+    (RetAnnot
+      (Annot
+        (Modifiers)
+        (TypeName "unit")
+        (None)
+      )
+      (Attrs)
+    )
+    (Contracts
+      (Requires
+        (Name "x")
+      )
+      (Ensures
+        (If
+          (Name "x")
+          (Name "x")
+          (Name "x")
+        )
+      )
+    )
+    (Unit)
+  )
+)
