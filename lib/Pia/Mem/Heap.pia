@@ -160,6 +160,11 @@ interface Heaps = sig
   let made = type | Unmade of permit | Made of local program @shareable
   (** What a type's static promises of the heap of owner home - c. *)
   let spec fine : (d : made) -> (c : int) -> bool
+  (** What each type's static keeps: `fine` for owner home, under a name importers cannot open. *)
+  let spec homed : (h : local program) -> bool
+  let spec steady : (d : made) -> bool
+  let lemma steady_is : (d : made) -> unit
+    ensures steady d = fine d 0
   (** Makes the calling thread's heap of a type if it is not made, and says whether it is. It takes no memory of its own but a page for its books. *)
   let ready_heap : (d : borrowed(program) inout mutable made) -> (c : int{0..1}) -> bool
     requires fine d c
@@ -1625,8 +1630,19 @@ let made = type | Unmade of permit | Made of local program @shareable
 let spec fine (d : made) (c : int) : bool =
   match d with | Made made_is -> sound made_is && made_is.id = home - c | Unmade _ -> true
 
+(* What a type's static keeps: `fine` for owner home, by a name importers
+   cannot open, so their goals carry one fact about each static and not
+   the fields of its heap (#2323). *)
+let spec homed (h : local program) : bool @opaque = sound h && h.id = home
+
+let spec steady (d : made) : bool = match d with | Made m -> homed m | Unmade _ -> true
+
+let lemma steady_is (d : made) : unit
+  with homed
+= ()
+
 let typed.default (t : type) : mutable made @per_thread
-  invariant (match typed.default t with | Made made_is -> sound made_is && made_is.id = home | Unmade _ -> true)
+  invariant steady (typed.default t)
 = Unmade { k = 0 }
 
 (* The words other threads give a type's blocks back through: word 16 s is
@@ -2400,7 +2416,9 @@ let spec closing (t : type) (g : global t) : usize = 0
 (* A handle on t's default heap, which this makes if no take has. *)
 let share (t : type) : result (global t) Pia.Mem.Alloc.oom
 = let d : mutable made = typed.default t in
+  steady_is d;
   let is = ready_heap d 0 in
+  steady_is d;
   typed.default t <- d;
   if is then Ok { heap = Pia.Mem.Blocks.Blocks.none } else Err Pia.Mem.Alloc.OutOfMemory
 
@@ -2419,7 +2437,9 @@ let take (t : type) (g : inout mutable global t) (n : usize) : result (Pia.Mem.P
     (let k : int{0..1099511627776} = n in
      let z : usize = k * size_of t in
      let d : mutable made = typed.default t in
+     steady_is d;
      let got = lend d (typed.inbox t) 0 z in
+     steady_is d;
      typed.default t <- d;
      match got with
      | Err e -> Err e
@@ -2440,7 +2460,9 @@ let give (t : type) (@keeps g : inout mutable global t) (b : moved Pia.Mem.Pool.
   | { slot; i; _ } ->
     let bytes : [u8] = cast slot in
     let d : mutable made = typed.default t in
+    steady_is d;
     hand_back d (typed.inbox t) 0 { slot = bytes; i = i; owner = home };
+    steady_is d;
     typed.default t <- d
 
 let take_leases (t : type) (g : inout mutable global t) (n : usize) : result (Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t program) program) Pia.Mem.Alloc.oom
@@ -2449,7 +2471,9 @@ let take_leases (t : type) (g : inout mutable global t) (n : usize) : result (Pi
     (let k : int{0..268435456} = n in
      let z : usize = k * size_of (Pia.Mem.Pool.lease t program) in
      let d : mutable made = typed.default t in
+     steady_is d;
      let got = lend d (typed.inbox t) 0 z in
+     steady_is d;
      typed.default t <- d;
      match got with
      | Err e -> Err e
@@ -2470,12 +2494,16 @@ let give_leases (t : type) (g : inout mutable global t) (b : moved Pia.Mem.Pool.
   | { slot; i; _ } ->
     let bytes : [u8] = cast slot in
     let d : mutable made = typed.default t in
+    steady_is d;
     hand_back d (typed.inbox t) 0 { slot = bytes; i = i; owner = home };
+    steady_is d;
     typed.default t <- d
 
 let trim (t : type) (@keeps g : inout mutable global t) : unit
 = let d : mutable made = typed.default t in
+  steady_is d;
   tidy d (typed.inbox t) 0;
+  steady_is d;
   typed.default t <- d
 
 (* The default heap outlives every handle on it: ending one frees nothing. *)
