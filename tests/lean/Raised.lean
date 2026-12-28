@@ -211,6 +211,11 @@ def Term.read (r : Nat → Val) : Term → Val
   | .over f args => f (args.map (Term.read r))
   | .ite c x y => if c.read r = .truth true then x.read r else y.read r
 
+/-- `joint` in Values.pia: where both branches have one term, the choice between
+them is that term. -/
+theorem joint_right (r : Nat → Val) (c x : Term) : (Term.ite c x x).read r = x.read r := by
+  simp [Term.read]
+
 /-- `env` is what the values are when the code has run: a value that a step works
 out is what it gives. Of an `if`, only what the branch it took yields is there. -/
 def Ran (code : Nat → Step) (env : Nat → Val) : Prop :=

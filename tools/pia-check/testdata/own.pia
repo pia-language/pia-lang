@@ -46,6 +46,12 @@ let lemma counts (x : u32) (y : i8) (n : int) : unit
   requires n > x && n <> 3 && n - y >= 5 && n * 2 < 1000 && x + n <= 999 && (n = 7) = (y < 0)
 = counted x y n
 
+(* As long as the buffer of the branch that is taken. *)
+let first_of (xs : [u8]) (ys : [u8]) (c : bool) : u8
+  requires len xs > 0 && len ys > 2
+= let s = if c then xs else ys in
+  s.[0]
+
 (* No rule says yet what an array is after a write, or that what is read of one
    is a number of its type. *)
 let bump (xs : inout mutable [u8]) (i : usize) : unit
