@@ -111,6 +111,14 @@ Node::~Node() {
   }
 }
 
+void numberNodes(const Node &root) {
+  unsigned next = 0;
+  preorder(root, [&](const Node &n) {
+    n.id = ++next;
+    return true;
+  });
+}
+
 NodePtr clone(const Node &node) {
   // Its own stack, like ~Node: each entry is a node to copy and the slot
   // its copy goes in.
@@ -121,6 +129,7 @@ NodePtr clone(const Node &node) {
     todo.pop_back();
     auto n = std::make_unique<Node>();
     n->kind = from->kind;
+    n->id = from->id;
     n->text = from->text;
     n->flags = from->flags;
     n->loc = from->loc;

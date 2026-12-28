@@ -226,8 +226,11 @@ R Gen::genFloatCmp(const Node &n, const std::string &op, TV a, TV c) {
         : op == "<=" ? P::OLE
         : op == ">"  ? P::OGT
                      : P::OGE;
-  return TV{create<mlir::arith::CmpFOp>(loc(n), p, a.value, c.value),
-            boolType()};
+  auto cmp = create<mlir::arith::CmpFOp>(loc(n), p, a.value, c.value);
+  // For the verifier's floatCompares.
+  if (contract_)
+    cmp->setAttr("pia.in_contract", b_.getUnitAttr());
+  return TV{cmp, boolType()};
 }
 
 // What to write when a float meets an integer or a real.

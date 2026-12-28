@@ -627,6 +627,12 @@ R Gen::genBinary(const Node &n, const std::string &op, const Node &lhsNode,
       return std::nullopt;
     auto [a, c] = *ops;
     Location l = loc(n);
+    if (a.type == c.type && (op == "=" || op == "<>") && meansSame(n, a.type))
+      if (Value eq = genSame(n, a, c)) {
+        if (op == "<>")
+          eq = create<mlir::arith::XOrIOp>(l, eq, boolConst(l, true));
+        return TV{eq, boolType()};
+      }
     if (isBool(a.type) && isBool(c.type) && (op == "=" || op == "<>")) {
       Value v = create<mlir::arith::CmpIOp>(
           l,

@@ -2259,6 +2259,11 @@ private:
 
   void checkDefinition(const std::string &symbol);
 
+  void checkCompares(const std::string &key);
+
+  // The facts of theories over types that checkCompares went over.
+  std::set<std::string> comparesChecked_;
+
   // --- generic proofs (ADR 0043, step 1) ------------------------------
 
   Value standInEq(Location l, Value a, Value b, Type t);
@@ -2408,6 +2413,20 @@ private:
   // comparisons it makes in their fields.
   const Node *eqNode_ = nullptr;
   Value sameValue(Location l, Value a, Value b, Type t, bool frame = false);
+
+  bool meansSame(const Node &n, Type t);
+
+  static bool holdsFloat(Type t);
+
+  Value genSame(const Node &n, TV a, TV b);
+
+  // The nodes whose `=` or `<>` compares values of a type parameter's type,
+  // by number, and whether sameValue is comparing floats bit for bit
+  // (meansSame).
+  llvm::DenseSet<unsigned> sameNodes_;
+  bool same_ = false;
+  // The flag of a `=` that irgen makes to say two values are one.
+  static constexpr const char *kSameValue = "same_value";
 
   Type elementType(Type buffer);
 

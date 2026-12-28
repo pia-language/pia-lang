@@ -1518,8 +1518,22 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
       }
     return true;
   };
+  // The comparisons of floats in `f`, or only those in its contract. Where
+  // the proof has equality in a stand-in's sort, an instance at floats
+  // compares their bits (IRGen's meansSame); one that asks IEEE's equality
+  // instead, which a NaN does not have with itself, is not what the proof
+  // proves (#2191).
+  auto floatCompares = [](mlir::func::FuncOp f, bool contract) {
+    unsigned n = 0;
+    f.walk([&](mlir::arith::CmpFOp c) {
+      n += !contract || c->hasAttr("pia.in_contract");
+    });
+    return n;
+  };
   sameCalls = [&](mlir::func::FuncOp inst, mlir::func::FuncOp proof,
                   bool contract) {
+    if (floatCompares(inst, contract) != floatCompares(proof, contract))
+      return false;
     auto mine = callsOf(inst, contract), theirs = callsOf(proof, contract);
     if (mine.size() != theirs.size())
       return false;
