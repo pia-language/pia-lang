@@ -303,8 +303,20 @@ bool Encoder::callWrites(mlir::func::CallOp call, unsigned i) {
     return true;
   auto mods = callee.getArgAttrOfType<mlir::StringAttr>(
       i, PiaDialect::getModifiersAttrName());
-  return mods && (sema::hasModifier(mods.getValue(), "out") ||
-                  sema::hasModifier(mods.getValue(), "inout"));
+  if (mods && (sema::hasModifier(mods.getValue(), "out") ||
+               sema::hasModifier(mods.getValue(), "inout")))
+    return true;
+  // It hands back no new value for any other parameter, so only a store to
+  // what one lends counts (#2180).
+  return onlyLends(call, i) && calleeStores(call, i);
+}
+
+// Whether a call may write its operand `i` though it hands back no new value
+// for it, as through a `mutable` parameter that is not `inout`.
+bool Encoder::onlyLends(mlir::func::CallOp call, unsigned i) {
+  auto callee = calleeOf(call);
+  return callee && !call->hasAttr("pia.unsafe") &&
+         callee.getArgAttr(i, "pia.may_write");
 }
 
 // The tracked buffers that the ops inside `loop` store to or pass to a
@@ -341,7 +353,8 @@ Encoder::writtenBuffers(Operation *loop, llvm::DenseSet<Value> *heldOnly) {
     if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
         h && !h->hasAttr("pia.from_start") && !passedOn(h)) {
       out.insert(rootOf(h.getBuffer()));
-      if (!h->hasAttr("pia.lent") || h->hasAttr("pia.cells"))
+      if (!h->hasAttr("pia.lent") || h->hasAttr("pia.cells") ||
+          h->hasAttr("pia.captured"))
         stored.insert(rootOf(h.getBuffer()));
     }
   });
@@ -372,8 +385,10 @@ Encoder::writtenBuffers(Operation *loop, llvm::DenseSet<Value> *heldOnly) {
 // so another name for that source reads what it did. A callee whose code
 // is not here, or is only a contract, may store to it.
 bool Encoder::callStores(mlir::func::CallOp call, unsigned i) {
-  if (!callWrites(call, i))
-    return false;
+  return callWrites(call, i) && calleeStores(call, i);
+}
+
+bool Encoder::calleeStores(mlir::func::CallOp call, unsigned i) {
   mlir::func::FuncOp f = calleeOf(call);
   // An array in a frame is the frame's own, a value that a step returns
   // anew, so another name for it reads what it did too.
@@ -500,6 +515,64 @@ void Encoder::addSources(Operation *loop, llvm::SetVector<Value> &out,
   }
 }
 
+// Whether the buffer `b`, which `loop` carries or hands on, may be the one it
+// started from at place `j`. Its rounds hand each place on to the
+// next, so a loop that keeps two apart does not mix them; what it cannot
+// follow back to a place may be any (#2180).
+bool Encoder::mayStartAs(Value b, unsigned j, Operation *loop) {
+  llvm::DenseSet<Value> seen;
+  llvm::SmallVector<Value> todo{b};
+  auto add = [&](mlir::ValueRange from) {
+    for (Value v : from)
+      if (mlir::isa<ArrayType, SliceType>(v.getType()))
+        todo.push_back(v);
+  };
+  while (!todo.empty()) {
+    Value v = todo.pop_back_val();
+    if (!seen.insert(v).second)
+      continue;
+    auto arg = mlir::dyn_cast<mlir::BlockArgument>(v);
+    Operation *def = arg ? arg.getOwner()->getParentOp() : v.getDefiningOp();
+    if (!loop->isAncestor(def))
+      return true;
+    unsigned k = arg ? arg.getArgNumber()
+                     : mlir::cast<mlir::OpResult>(v).getResultNumber();
+    if (auto f = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+      if (arg)
+        k -= f.getNumInductionVars();
+      if (def == loop && k == j)
+        return true;
+      if (def != loop)
+        add(f.getInitArgs()[k]);
+      add(f.getYieldedValues()[k]);
+    } else if (auto w = mlir::dyn_cast<mlir::scf::WhileOp>(def)) {
+      if (!arg || arg.getOwner() == w.getAfterBody()) {
+        add(w.getConditionOp().getArgs()[k]);
+        continue;
+      }
+      if (def == loop && k == j)
+        return true;
+      if (def != loop)
+        add(w.getInits()[k]);
+      add(w.getYieldOp()->getOperand(k));
+    } else if (auto i = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+      add(i.thenYield().getOperand(k));
+      add(i.elseYield().getOperand(k));
+    } else if (auto slice = mlir::dyn_cast<SliceOp>(def)) {
+      add(slice.getBuffer());
+    } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(def)) {
+      // It may hand back any buffer it was given, or one an element holds.
+      for (Value from : call.getOperands())
+        if (holdsSlices(from.getType()))
+          return true;
+      add(call.getOperands());
+    } else if (!mlir::isa<EmptyOp>(def)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Records that each buffer in `now`, which `loop` carries or hands on,
 // may be one the loop started from.
 void Encoder::noteCarried(mlir::ValueRange now, mlir::ValueRange inits,
@@ -516,7 +589,7 @@ void Encoder::noteCarried(mlir::ValueRange now, mlir::ValueRange inits,
       twice |= k != j && mlir::isa<ArrayType, SliceType>(other.getType()) &&
                rootOf(other) == root;
     for (Value b : now)
-      if (b.getType() == init.getType())
+      if (b.getType() == init.getType() && mayStartAs(b, j, loop))
         noteAlias(b, Value(), init, mlir::isa<ArrayType>(b.getType()), loop,
                   twice);
   }

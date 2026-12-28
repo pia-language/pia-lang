@@ -232,6 +232,14 @@ LogicalResult PiaDialect::verifyRegionArgAttribute(Operation *op, unsigned,
     return op->emitError() << "'pia.stores_nothing' on argument " << argIndex
                            << " must be a unit";
   }
+  // `{pia.may_write}`: a call may write the buffer though the parameter hands
+  // none back; of a record, the leaves that it may write (#2180).
+  if (attr.getName() == "pia.may_write") {
+    if (isa<UnitAttr, DenseI64ArrayAttr>(attr.getValue()))
+      return success();
+    return op->emitError() << "'pia.may_write' on argument " << argIndex
+                           << " must be a unit or a list of leaves";
+  }
   if (attr.getName() == "pia.lower_threaded") {
     if (isa<UnitAttr>(attr.getValue()))
       return success();

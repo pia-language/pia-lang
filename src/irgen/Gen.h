@@ -1199,6 +1199,10 @@ private:
 
   mlir::DenseI64ArrayAttr oneAddresses(Type t);
 
+  mlir::DenseI64ArrayAttr mayWriteLeaves(const sema::Param &p);
+
+  const Node &asGiven(const Node &clause, const sema::FuncSig &sig);
+
   Value placeholderReference(Location l, mlir::FunctionType ft);
 
   Value defaultValue(Location l, Type t);

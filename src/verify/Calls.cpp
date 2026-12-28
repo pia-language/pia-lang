@@ -502,7 +502,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   }
   for (unsigned i = 0; i < call.getNumOperands(); ++i) {
     Value actual = call.getOperand(i), root = rootOf(actual);
-    if (callWrites(call, i) && chosen_.contains(root))
+    // What a call writes but hands back no value for is forgotten, here and in
+    // each buffer that the one chosen may be (#2180).
+    if (callWrites(call, i) && chosen_.contains(root) && !onlyLends(call, i))
       refuseChosenWrite(call);
     if (!callWrites(call, i) || !arrays_.count(root))
       continue;
@@ -788,6 +790,8 @@ bool Encoder::isPureFunction(mlir::func::FuncOp f) {
     if (mods && (sema::hasModifier(mods.getValue(), "out") ||
                  sema::hasModifier(mods.getValue(), "inout") ||
                  sema::hasModifier(mods.getValue(), "mutable")))
+      return false;
+    if (f.getArgAttr(i, "pia.may_write"))
       return false;
     if (!canEncodeType(f.getFunctionType().getInput(i)))
       return false;

@@ -248,6 +248,8 @@ void Gen::genFunction(const std::string &name) {
     // it (ADR 0058).
     if (sig.params[i].spec)
       fn.setArgAttr(i, PiaDialect::getSpecStateAttrName(), b_.getUnitAttr());
+    if (auto marks = mayWriteLeaves(sig.params[i]))
+      fn.setArgAttr(i, "pia.may_write", marks);
     if (auto marks = oneAddresses(sig.params[i].type))
       fn.setArgAttr(i, PiaDialect::getOneAddressAttrName(), marks);
     if (sig.params[i].isStatic)
@@ -1561,14 +1563,16 @@ void Gen::genFunction(const std::string &name) {
     bool kept = !options_.checked.empty() && clause.kind == NodeKind::Apply &&
                 clause.kids.size() == 2 &&
                 clause.kids[0]->text == "pia_test_kept";
-    R p = genPredicate(kept ? *clause.kids[1] : clause);
+    bool runs = !kept && c->flags != sema::kStateClauseFlag &&
+                (llvm::is_contained(options_.entryPoints, name) ||
+                 llvm::is_contained(options_.checked, name));
+    const Node &said = kept ? *clause.kids[1] : clause;
+    R p = genPredicate(runs ? said : asGiven(said, sig));
     if (!p)
       return;
     // The caller of a run case checks its ensures by running (ADR 0101,
     // section 3).
-    if (!kept && c->flags != sema::kStateClauseFlag &&
-        (llvm::is_contained(options_.entryPoints, name) ||
-         llvm::is_contained(options_.checked, name))) {
+    if (runs) {
       create<contract::CheckOp>(loc(*c), p->value);
       continue;
     }
@@ -1717,7 +1721,7 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
   for (const syntax::NodePtr &c : contracts.kids) {
     if (c->kind != NodeKind::Ensures)
       continue;
-    R p = genPredicate(*c->kids[0]);
+    R p = genPredicate(asGiven(*c->kids[0], sig));
     if (!p)
       return;
     create<contract::EnsuresOp>(loc(*c), p->value);

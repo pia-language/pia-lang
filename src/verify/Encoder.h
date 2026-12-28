@@ -1083,6 +1083,10 @@ private:
   writtenBuffers(Operation *loop, llvm::DenseSet<Value> *heldOnly = nullptr);
 
   bool callStores(mlir::func::CallOp call, unsigned i);
+
+  bool calleeStores(mlir::func::CallOp call, unsigned i);
+
+  bool onlyLends(mlir::func::CallOp call, unsigned i);
   // The answers of the search under way.
   llvm::DenseMap<std::pair<Operation *, unsigned>, bool> stores_;
 
@@ -1098,6 +1102,7 @@ private:
                                llvm::ArrayRef<Value> firsts,
                                llvm::ArrayRef<Value> nexts,
                                llvm::ArrayRef<Value> ends);
+  static bool mayStartAs(Value b, unsigned j, Operation *loop);
   void noteCarried(mlir::ValueRange now, mlir::ValueRange inits,
                    Operation *loop);
 

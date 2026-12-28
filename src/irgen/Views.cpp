@@ -384,7 +384,8 @@ struct Gen::Views {
   }
 
   // Whether a call may write the buffer at `path` of a `t` it is given: each
-  // that is not lent to be read alone where it may change the `t`, and else
+  // that is not lent to be read alone where it may change what the `t` holds,
+  // as an `inout` or a `mutable` parameter's may (#2180), and else
   // only one that is lent to be written.
   bool mayWrite(Type t, const access::Path &path, bool changes) const {
     for (llvm::StringRef name : path) {
@@ -396,7 +397,7 @@ struct Gen::Views {
       changes |= lent;
       t = rt.getFieldTypes()[i];
     }
-    return changes || path.empty();
+    return changes;
   }
 
   // The buffers that `op` may write.
@@ -408,7 +409,7 @@ struct Gen::Views {
     if (auto c = mlir::dyn_cast<CopyOp>(op))
       return {nodeOf(c.getDst(), {})};
     if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
-        h && h->hasAttr("pia.written"))
+        h && (h->hasAttr("pia.written") || h->hasAttr("pia.captured")))
       return {nodeOf(h.getBuffer(), {})};
     const sema::FuncSig *sig = signature(op);
     if (!sig || (sig->item &&
@@ -417,11 +418,12 @@ struct Gen::Views {
     std::vector<Node> out;
     for (auto [p, v] : llvm::zip(sig->params, op->getOperands())) {
       // A step of a generator writes its frame alone, and nothing it views.
+      bool changes = writes(p) || sema::hasModifier(p.modifiers, "mutable");
       if (p.spec || gen.isFrame(p.type) ||
-          !(writes(p) || sema::hasModifier(p.modifiers, "mutable")))
+          !(changes || sema::hasModifier(p.modifiers, "moved")))
         continue;
       for (const access::Path &path : in(v.getType()).all)
-        if (mayWrite(v.getType(), path, writes(p)))
+        if (mayWrite(v.getType(), path, changes))
           out.push_back(nodeOf(v, path));
     }
     return out;

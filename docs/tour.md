@@ -484,6 +484,8 @@ let square (i : int{0..3}) : u16
 
 A local that holds a slice is written, by index or by passing it to an `out` or `inout` parameter, only when it is `mutable` and what it views may be written: a writable parameter, a `mutable` local or record, or a slice of one. A read-only parameter, a local that is not `mutable` and a `cast` view are refused at the call as at `xs.[i] <- v` ([tests/irgen/inout_buffer_errors.pia](../tests/irgen/inout_buffer_errors.pia)): A record is no way round this: one built from a slice of a read-only parameter may not be passed where the callee can write the record's slices (`inout`, or `moved mutable`). Take the parameter `borrowed mutable`, or declare the field `borrowed`, which is never written.
 
+A `borrowed mutable` parameter may be written without being `inout`, by lending it on or through a record that holds it. So after `set xs`, the caller knows of the elements only what `set`'s `ensures` says, unless `set` is in the same module and its code writes nothing. A function that takes `xs : borrowed mutable [t]` and leaves the elements as they were says `ensures xs = old xs`. An `ensures` that names a `moved` parameter reads what it held at the call: in `ensures result = get b`, `b` is the box as it was given, though the function has dropped it ([tests/verify/mutable_writes.pia](../tests/verify/mutable_writes.pia)).
+
 ```ocaml
 let zero (dst : out mutable [u8]) : unit =
   for i in 0..len dst do dst.[i] <- 0 done
