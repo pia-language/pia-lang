@@ -54,6 +54,29 @@ py_test(
     size = "large",
 )
 
+# The Pia book (docs/book): each chapter's programs, those that fail on
+# purpose included, and the reports it shows.
+BOOK = [
+    "//docs:book/integers.md",
+    "//docs:book/tank.md",
+]
+
+py_test(
+    name = "book_test",
+    size = "medium",
+    srcs = ["doc_examples_test.py"],
+    args = [
+        "$(rootpath //tools/piac)",
+        "--pia",
+        "$(rootpath //tools/pia)",
+    ] + ["$(rootpath %s)" % d for d in BOOK],
+    data = BOOK + [
+        "//tools/pia",
+        "//tools/piac",
+    ],
+    main = "doc_examples_test.py",
+)
+
 # The case studies (docs/cases): famous bugs recreated in Pia, each failing
 # with a counterexample, and their fixes proved. A separate target so the
 # pages are checked in parallel with the rest of the docs.
@@ -69,6 +92,7 @@ CASES = [
     "//docs:cases/bun-readfile.pia.md",
     "//docs:cases/zlib-gzip-extra.pia.md",
     "//docs:cases/ariane-5.pia.md",
+    "//docs:cases/coal.md",
     "//docs:cases/giflib-background.pia.md",
     "//docs:cases/therac-25.pia.md",
     "//docs:cases/spectre-rowhammer.pia.md",

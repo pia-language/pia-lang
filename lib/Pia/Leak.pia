@@ -1,0 +1,374 @@
+(* Pia.Leak: values whose use may not show in a program's timing (ADR 0104,
+   docs/hardware-attacks.md).
+
+   `secret t` holds a `t` that code of other modules cannot read, so a
+   branch on it, an index by it and a division by it are type errors.
+   Contracts read it, as `s.raw`, so what a function computes from a
+   secret is proved like anything else. The operations here take secrets
+   and give secrets: the bit operations, sums and products, shifts and
+   rotations by a public amount, comparisons whose answer is a
+   `secret bool`, and `select`, which chooses without a branch.
+
+   `reveal` and `reveal_all` are the only ways out, and the trust report
+   lists every call of one: that a program may tell a value is its
+   author's decision, which no proof makes.
+
+   `barrier` returns its argument through an empty piece of assembly, so
+   the optimiser cannot learn that a mask came from a bool and put the
+   branch back. It and the reveals are trusted `@lower`s.
+
+   The bodies are written once, by the metaprogram `secret_words`, and
+   stamped out for each width. *)
+@trusted
+
+module Pia.Leak : Leak
+
+interface Leak = sig
+  let meta Word : concept
+  let barrier : (x : bool) -> bool
+    ensures result = x
+  let release : (x : bool) -> bool
+    ensures result = x
+  let pick : (c : bool) -> (x : bool) -> (y : bool) -> bool
+    ensures result = (if c then x else y)
+  let barrier : (x : u8) -> u8
+    ensures result = x
+  let release : (x : u8) -> u8
+    ensures result = x
+  let pick : (c : bool) -> (x : u8) -> (y : u8) -> u8
+    ensures result = (if c then x else y)
+  let barrier : (x : u16) -> u16
+    ensures result = x
+  let release : (x : u16) -> u16
+    ensures result = x
+  let pick : (c : bool) -> (x : u16) -> (y : u16) -> u16
+    ensures result = (if c then x else y)
+  let barrier : (x : u32) -> u32
+    ensures result = x
+  let release : (x : u32) -> u32
+    ensures result = x
+  let pick : (c : bool) -> (x : u32) -> (y : u32) -> u32
+    ensures result = (if c then x else y)
+  let barrier : (x : u64) -> u64
+    ensures result = x
+  let release : (x : u64) -> u64
+    ensures result = x
+  let pick : (c : bool) -> (x : u64) -> (y : u64) -> u64
+    ensures result = (if c then x else y)
+  let secret = let (t : type where Word t) => type { raw : t } @secret(reveal, reveal_all) @sendable @shareable
+  let hide : (t : type where Word t) -> (x : t) -> secret t
+    ensures result.raw = x
+  let reveal : (t : type where Word t) -> (s : secret t) -> t
+    ensures result = s.raw
+  let select : (t : type where Word t) -> (c : secret bool) -> (a : secret t) -> (b : secret t) -> secret t
+    ensures result.raw = (if c.raw then a.raw else b.raw)
+  let band_secret : (a : secret bool) -> (b : secret bool) -> secret bool
+    ensures result.raw <==> a.raw && b.raw
+  let bor_secret : (a : secret bool) -> (b : secret bool) -> secret bool
+    ensures result.raw <==> a.raw || b.raw
+  let bxor_secret : (a : secret bool) -> (b : secret bool) -> secret bool
+    ensures result.raw <==> a.raw <> b.raw
+  let flip : (a : secret bool) -> secret bool
+    ensures result.raw = (a.raw = false)
+  let band_secret : (a : secret u8) -> (b : secret u8) -> secret u8
+    ensures result.raw = (a.raw & b.raw)
+  let bor_secret : (a : secret u8) -> (b : secret u8) -> secret u8
+    ensures result.raw = (a.raw | b.raw)
+  let bxor_secret : (a : secret u8) -> (b : secret u8) -> secret u8
+    ensures result.raw = (a.raw ^ b.raw)
+  let flip : (a : secret u8) -> secret u8
+    ensures result.raw = (~a.raw)
+  let shl_secret : (a : secret u8) -> (n : int{0..7}) -> secret u8
+    requires a.raw <= max u8 >> n
+    ensures result.raw = a.raw << n
+  let wrapping_shl : (a : secret u8) -> (n : int{0..7}) -> secret u8
+    ensures result.raw = (@wrap (a.raw << n))
+  let shr_secret : (a : secret u8) -> (n : int{0..7}) -> secret u8
+    ensures result.raw = a.raw >> n
+  let rotate_left : (a : secret u8) -> (n : int{0..7}) -> secret u8
+    ensures result.raw = rotl a.raw n
+  let rotate_right : (a : secret u8) -> (n : int{0..7}) -> secret u8
+    ensures result.raw = rotr a.raw n
+  let add_secret : (a : secret u8) -> (b : secret u8) -> secret u8
+    requires a.raw <= max u8 - b.raw
+    ensures result.raw = a.raw + b.raw
+  let sub_secret : (a : secret u8) -> (b : secret u8) -> secret u8
+    requires b.raw <= a.raw
+    ensures result.raw = a.raw - b.raw
+  let mul_secret : (a : secret u8) -> (b : secret u8) -> secret u8
+    requires a.raw * b.raw <= max u8
+    ensures result.raw = a.raw * b.raw
+  let wrapping_add : (a : secret u8) -> (b : secret u8) -> secret u8
+    ensures result.raw = (@wrap (a.raw + b.raw))
+  let wrapping_sub : (a : secret u8) -> (b : secret u8) -> secret u8
+    ensures result.raw = (@wrap (a.raw - b.raw))
+  let wrapping_mul : (a : secret u8) -> (b : secret u8) -> secret u8
+    ensures result.raw = (@wrap (a.raw * b.raw))
+  let same : (a : secret u8) -> (b : secret u8) -> secret bool
+    ensures result.raw <==> a.raw = b.raw
+  let less : (a : secret u8) -> (b : secret u8) -> secret bool
+    ensures result.raw <==> a.raw < b.raw
+  let to_u16 : (a : secret u8) -> secret u16
+    ensures result.raw = a.raw
+  let to_u32 : (a : secret u8) -> secret u32
+    ensures result.raw = a.raw
+  let to_u64 : (a : secret u8) -> secret u64
+    ensures result.raw = a.raw
+  let band_secret : (a : secret u16) -> (b : secret u16) -> secret u16
+    ensures result.raw = (a.raw & b.raw)
+  let bor_secret : (a : secret u16) -> (b : secret u16) -> secret u16
+    ensures result.raw = (a.raw | b.raw)
+  let bxor_secret : (a : secret u16) -> (b : secret u16) -> secret u16
+    ensures result.raw = (a.raw ^ b.raw)
+  let flip : (a : secret u16) -> secret u16
+    ensures result.raw = (~a.raw)
+  let shl_secret : (a : secret u16) -> (n : int{0..15}) -> secret u16
+    requires a.raw <= max u16 >> n
+    ensures result.raw = a.raw << n
+  let wrapping_shl : (a : secret u16) -> (n : int{0..15}) -> secret u16
+    ensures result.raw = (@wrap (a.raw << n))
+  let shr_secret : (a : secret u16) -> (n : int{0..15}) -> secret u16
+    ensures result.raw = a.raw >> n
+  let rotate_left : (a : secret u16) -> (n : int{0..15}) -> secret u16
+    ensures result.raw = rotl a.raw n
+  let rotate_right : (a : secret u16) -> (n : int{0..15}) -> secret u16
+    ensures result.raw = rotr a.raw n
+  let add_secret : (a : secret u16) -> (b : secret u16) -> secret u16
+    requires a.raw <= max u16 - b.raw
+    ensures result.raw = a.raw + b.raw
+  let sub_secret : (a : secret u16) -> (b : secret u16) -> secret u16
+    requires b.raw <= a.raw
+    ensures result.raw = a.raw - b.raw
+  let mul_secret : (a : secret u16) -> (b : secret u16) -> secret u16
+    requires a.raw * b.raw <= max u16
+    ensures result.raw = a.raw * b.raw
+  let wrapping_add : (a : secret u16) -> (b : secret u16) -> secret u16
+    ensures result.raw = (@wrap (a.raw + b.raw))
+  let wrapping_sub : (a : secret u16) -> (b : secret u16) -> secret u16
+    ensures result.raw = (@wrap (a.raw - b.raw))
+  let wrapping_mul : (a : secret u16) -> (b : secret u16) -> secret u16
+    ensures result.raw = (@wrap (a.raw * b.raw))
+  let same : (a : secret u16) -> (b : secret u16) -> secret bool
+    ensures result.raw <==> a.raw = b.raw
+  let less : (a : secret u16) -> (b : secret u16) -> secret bool
+    ensures result.raw <==> a.raw < b.raw
+  let to_u8 : (a : secret u16) -> secret u8
+    ensures result.raw = a.raw & 0xff
+  let to_u32 : (a : secret u16) -> secret u32
+    ensures result.raw = a.raw
+  let to_u64 : (a : secret u16) -> secret u64
+    ensures result.raw = a.raw
+  let band_secret : (a : secret u32) -> (b : secret u32) -> secret u32
+    ensures result.raw = (a.raw & b.raw)
+  let bor_secret : (a : secret u32) -> (b : secret u32) -> secret u32
+    ensures result.raw = (a.raw | b.raw)
+  let bxor_secret : (a : secret u32) -> (b : secret u32) -> secret u32
+    ensures result.raw = (a.raw ^ b.raw)
+  let flip : (a : secret u32) -> secret u32
+    ensures result.raw = (~a.raw)
+  let shl_secret : (a : secret u32) -> (n : int{0..31}) -> secret u32
+    requires a.raw <= max u32 >> n
+    ensures result.raw = a.raw << n
+  let wrapping_shl : (a : secret u32) -> (n : int{0..31}) -> secret u32
+    ensures result.raw = (@wrap (a.raw << n))
+  let shr_secret : (a : secret u32) -> (n : int{0..31}) -> secret u32
+    ensures result.raw = a.raw >> n
+  let rotate_left : (a : secret u32) -> (n : int{0..31}) -> secret u32
+    ensures result.raw = rotl a.raw n
+  let rotate_right : (a : secret u32) -> (n : int{0..31}) -> secret u32
+    ensures result.raw = rotr a.raw n
+  let add_secret : (a : secret u32) -> (b : secret u32) -> secret u32
+    requires a.raw <= max u32 - b.raw
+    ensures result.raw = a.raw + b.raw
+  let sub_secret : (a : secret u32) -> (b : secret u32) -> secret u32
+    requires b.raw <= a.raw
+    ensures result.raw = a.raw - b.raw
+  let mul_secret : (a : secret u32) -> (b : secret u32) -> secret u32
+    requires a.raw * b.raw <= max u32
+    ensures result.raw = a.raw * b.raw
+  let wrapping_add : (a : secret u32) -> (b : secret u32) -> secret u32
+    ensures result.raw = (@wrap (a.raw + b.raw))
+  let wrapping_sub : (a : secret u32) -> (b : secret u32) -> secret u32
+    ensures result.raw = (@wrap (a.raw - b.raw))
+  let wrapping_mul : (a : secret u32) -> (b : secret u32) -> secret u32
+    ensures result.raw = (@wrap (a.raw * b.raw))
+  let same : (a : secret u32) -> (b : secret u32) -> secret bool
+    ensures result.raw <==> a.raw = b.raw
+  let less : (a : secret u32) -> (b : secret u32) -> secret bool
+    ensures result.raw <==> a.raw < b.raw
+  let to_u8 : (a : secret u32) -> secret u8
+    ensures result.raw = a.raw & 0xff
+  let to_u16 : (a : secret u32) -> secret u16
+    ensures result.raw = a.raw & 0xffff
+  let to_u64 : (a : secret u32) -> secret u64
+    ensures result.raw = a.raw
+  let band_secret : (a : secret u64) -> (b : secret u64) -> secret u64
+    ensures result.raw = (a.raw & b.raw)
+  let bor_secret : (a : secret u64) -> (b : secret u64) -> secret u64
+    ensures result.raw = (a.raw | b.raw)
+  let bxor_secret : (a : secret u64) -> (b : secret u64) -> secret u64
+    ensures result.raw = (a.raw ^ b.raw)
+  let flip : (a : secret u64) -> secret u64
+    ensures result.raw = (~a.raw)
+  let shl_secret : (a : secret u64) -> (n : int{0..63}) -> secret u64
+    requires a.raw <= max u64 >> n
+    ensures result.raw = a.raw << n
+  let wrapping_shl : (a : secret u64) -> (n : int{0..63}) -> secret u64
+    ensures result.raw = (@wrap (a.raw << n))
+  let shr_secret : (a : secret u64) -> (n : int{0..63}) -> secret u64
+    ensures result.raw = a.raw >> n
+  let rotate_left : (a : secret u64) -> (n : int{0..63}) -> secret u64
+    ensures result.raw = rotl a.raw n
+  let rotate_right : (a : secret u64) -> (n : int{0..63}) -> secret u64
+    ensures result.raw = rotr a.raw n
+  let add_secret : (a : secret u64) -> (b : secret u64) -> secret u64
+    requires a.raw <= max u64 - b.raw
+    ensures result.raw = a.raw + b.raw
+  let sub_secret : (a : secret u64) -> (b : secret u64) -> secret u64
+    requires b.raw <= a.raw
+    ensures result.raw = a.raw - b.raw
+  let wrapping_add : (a : secret u64) -> (b : secret u64) -> secret u64
+    ensures result.raw = (@wrap (a.raw + b.raw))
+  let wrapping_sub : (a : secret u64) -> (b : secret u64) -> secret u64
+    ensures result.raw = (@wrap (a.raw - b.raw))
+  let wrapping_mul : (a : secret u64) -> (b : secret u64) -> secret u64
+    ensures result.raw = (@wrap (a.raw * b.raw))
+  let same : (a : secret u64) -> (b : secret u64) -> secret bool
+    ensures result.raw <==> a.raw = b.raw
+  let less : (a : secret u64) -> (b : secret u64) -> secret bool
+    ensures result.raw <==> a.raw < b.raw
+  let to_u8 : (a : secret u64) -> secret u8
+    ensures result.raw = a.raw & 0xff
+  let to_u16 : (a : secret u64) -> secret u16
+    ensures result.raw = a.raw & 0xffff
+  let to_u32 : (a : secret u64) -> secret u32
+    ensures result.raw = a.raw & 0xffffffff
+  let same_bytes : (a : [secret u8]) -> (b : [secret u8]) -> secret bool
+    requires len a = len b
+    ensures result.raw <==> forall (i in 0 .. len a). a.[i].raw = b.[i].raw
+  let hide_all : (b : [u8]) -> borrowed(b) [secret u8]
+    ensures len result = len b
+    ensures forall (i in 0 .. len b). result.[i].raw = b.[i]
+  let reveal_all : (s : [secret u8]) -> borrowed(s) [u8]
+    ensures len result = len s
+    ensures forall (i in 0 .. len s). result.[i] = s.[i].raw
+end
+
+(* A type a secret may hold: one whose value `barrier` can carry. *)
+let meta Word (t : type) : concept = sig
+  let barrier : (x : t) -> t
+    ensures result = x
+  let release : (x : t) -> t
+    ensures result = x
+  let pick : (c : bool) -> (x : t) -> (y : t) -> t
+    ensures result = (if c then x else y)
+end
+
+(* `x` through a piece of assembly with no instructions, which names what
+   it is for so that the check of the object can find it. *)
+let meta through (what : string) (ty : string) : string =
+  concat (concat (concat "$result = llvm.inline_asm \"/* pia." what) " */\", \"=r,0\" $x : (")
+    (concat (concat ty ") -> ") ty)
+
+let barrier (x : bool) : bool @lower(through "barrier" "i1") = x
+let release (x : bool) : bool @lower(through "reveal" "i1") = x
+let barrier (x : u8) : u8 @lower(through "barrier" "i8") @allow(generic_candidate) = x
+let release (x : u8) : u8 @lower(through "reveal" "i8") @allow(generic_candidate) = x
+let barrier (x : u16) : u16 @lower(through "barrier" "i16") @allow(generic_candidate) = x
+let release (x : u16) : u16 @lower(through "reveal" "i16") @allow(generic_candidate) = x
+let barrier (x : u32) : u32 @lower(through "barrier" "i32") @allow(generic_candidate) = x
+let release (x : u32) : u32 @lower(through "reveal" "i32") @allow(generic_candidate) = x
+let barrier (x : u64) : u64 @lower(through "barrier" "i64") @allow(generic_candidate) = x
+let release (x : u64) : u64 @lower(through "reveal" "i64") @allow(generic_candidate) = x
+
+(** A value nobody may learn from how long the program takes. *)
+let secret = let (t : type where Word t) => type { raw : t } @secret(reveal, reveal_all) @sendable @shareable
+
+(** `x` as a secret, which is always allowed. *)
+let hide (t : type where Word t) (x : t) : secret t = { raw = x }
+
+(** Makes a secret public. The trust report lists every call. *)
+let reveal (t : type where Word t) (s : secret t) : t = release s.raw
+
+(** `a` if `c`, else `b`, with no branch on `c`. *)
+let select (t : type where Word t) (c : secret bool) (a : secret t) (b : secret t) : secret t
+= { raw = pick c.raw a.raw b.raw }
+
+let pick (c : bool) (x : bool) (y : bool) : bool
+= let k : bool = barrier c in
+  y <> ((x <> y) = k && k)
+
+let band_secret (a : secret bool) (b : secret bool) : secret bool = { raw = a.raw && b.raw }
+let bor_secret (a : secret bool) (b : secret bool) : secret bool = { raw = a.raw || b.raw }
+let bxor_secret (a : secret bool) (b : secret bool) : secret bool = { raw = a.raw <> b.raw }
+let flip (a : secret bool) : secret bool = { raw = (a.raw = false) }
+
+(* The operations on a secret unsigned integer `t` of `w` bits. *)
+let meta secret_words (t : string) (w : int) : item =
+  `( let pick ($!c : bool) ($!x : $t) ($!y : $t) : $t
+     = let $!whole : $t = if $!c then max $t else 0 in
+       let $!mask : $t = barrier $!whole in
+       $!y ^ ($!mask & ($!x ^ $!y))
+
+     let band_secret ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = $!a.raw & $!b.raw }
+     let bor_secret ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = ($!a.raw | $!b.raw) }
+     let bxor_secret ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = $!a.raw ^ $!b.raw }
+     let flip ($!a : secret $t) : secret $t = { raw = ~$!a.raw }
+     let shl_secret ($!a : secret $t) ($!n : int{0..$(w - 1)}) : secret $t = { raw = $!a.raw << $!n }
+     let wrapping_shl ($!a : secret $t) ($!n : int{0..$(w - 1)}) : secret $t = { raw = @wrap ($!a.raw << $!n) }
+     let shr_secret ($!a : secret $t) ($!n : int{0..$(w - 1)}) : secret $t = { raw = $!a.raw >> $!n }
+     let rotate_left ($!a : secret $t) ($!n : int{0..$(w - 1)}) : secret $t = { raw = rotl $!a.raw $!n }
+     let rotate_right ($!a : secret $t) ($!n : int{0..$(w - 1)}) : secret $t = { raw = rotr $!a.raw $!n }
+     let add_secret ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = $!a.raw + $!b.raw }
+     let sub_secret ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = $!a.raw - $!b.raw }
+     let wrapping_add ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = @wrap ($!a.raw + $!b.raw) }
+     let wrapping_sub ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = @wrap ($!a.raw - $!b.raw) }
+     let wrapping_mul ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = @wrap ($!a.raw * $!b.raw) }
+     let same ($!a : secret $t) ($!b : secret $t) : secret bool = { raw = ($!a.raw = $!b.raw) }
+     let less ($!a : secret $t) ($!b : secret $t) : secret bool = { raw = ($!a.raw < $!b.raw) } )
+
+secret_words "u8" 8
+secret_words "u16" 16
+secret_words "u32" 32
+secret_words "u64" 64
+
+let mul_secret (a : secret u8) (b : secret u8) : secret u8 @allow(generic_candidate) = { raw = a.raw * b.raw }
+let mul_secret (a : secret u16) (b : secret u16) : secret u16 @allow(generic_candidate) = { raw = a.raw * b.raw }
+let mul_secret (a : secret u32) (b : secret u32) : secret u32 @allow(generic_candidate) = { raw = a.raw * b.raw }
+
+(* Between widths: a wider one keeps the value, a narrower one its low bits. *)
+let to_u16 (a : secret u8) : secret u16 @allow(generic_candidate) = { raw = a.raw }
+let to_u32 (a : secret u8) : secret u32 @allow(generic_candidate) = { raw = a.raw }
+let to_u64 (a : secret u8) : secret u64 @allow(generic_candidate) = { raw = a.raw }
+let to_u8 (a : secret u16) : secret u8 @allow(generic_candidate) = { raw = a.raw & 0xff }
+let to_u32 (a : secret u16) : secret u32 @allow(generic_candidate) = { raw = a.raw }
+let to_u64 (a : secret u16) : secret u64 @allow(generic_candidate) = { raw = a.raw }
+let to_u8 (a : secret u32) : secret u8 @allow(generic_candidate) = { raw = a.raw & 0xff }
+let to_u16 (a : secret u32) : secret u16 @allow(generic_candidate) = { raw = a.raw & 0xffff }
+let to_u64 (a : secret u32) : secret u64 @allow(generic_candidate) = { raw = a.raw }
+let to_u8 (a : secret u64) : secret u8 @allow(generic_candidate) = { raw = a.raw & 0xff }
+let to_u16 (a : secret u64) : secret u16 @allow(generic_candidate) = { raw = a.raw & 0xffff }
+let to_u32 (a : secret u64) : secret u32 @allow(generic_candidate) = { raw = a.raw & 0xffffffff }
+
+(** Whether two buffers of one public length hold the same bytes. It reads
+    all of both whatever they hold, so its time says nothing of where they
+    differ. *)
+let same_bytes (a : [secret u8]) (b : [secret u8]) : secret bool
+= let seen : mutable u8 = 0 in
+  for i in 0 .. len a
+    invariant seen = 0 <==> forall (j in 0 .. i). a.[j].raw = b.[j].raw
+  do seen <- (seen | (a.[i].raw ^ b.[i].raw)) done;
+  { raw = (seen = 0) }
+
+(** `b`, read as secrets. *)
+let hide_all (b : [u8]) : borrowed(b) [secret u8]
+= let s : [secret u8] = cast b in
+  assume (forall (i in 0 .. len b). s.[i].raw = b.[i]);
+  s
+
+(** `s`, made public, such as a ciphertext. The trust report lists every
+    call. *)
+let reveal_all (s : [secret u8]) : borrowed(s) [u8]
+= let b : [u8] = cast s in
+  assume (forall (i in 0 .. len s). b.[i] = s.[i].raw);
+  b

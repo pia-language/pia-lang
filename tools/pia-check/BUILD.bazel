@@ -309,6 +309,20 @@ pia_library(
 )
 
 pia_library(
+    name = "promises",
+    src = "Promises.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":core_file",
+        ":named",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
@@ -317,6 +331,7 @@ pia_library(
         ":asked",
         ":core_file",
         ":needed",
+        ":promises",
         ":reached",
         ":states",
         ":terms",
@@ -869,6 +884,7 @@ sh_test(
         "$(rootpath testdata/ended.pia)",
         "$(rootpath testdata/kinds.pia)",
         "$(rootpath testdata/ranged.pia)",
+        "$(rootpath testdata/promised.pia)",
     ],
     data = [
         "core_files.sh",
@@ -886,6 +902,7 @@ sh_test(
         "testdata/stopped.pia",
         "testdata/bound.pia",
         "testdata/own.pia",
+        "testdata/promised.pia",
         "testdata/quiet.pia",
         "testdata/tally.pia",
         "testdata/written.pia",

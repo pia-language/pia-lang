@@ -1,0 +1,39 @@
+(* Pia.Leak's operations as compiled code, whose masks go through its
+   `barrier`: the exit status is the first check that fails, or 0. What
+   they work on comes from the command line's length, so that nothing is
+   computed while compiling. *)
+import Pia.Leak.Leak { secret, hide, hide_all, reveal, reveal_all, same_bytes, select, same, less, wrapping_add, wrapping_mul, rotate_left, to_u8 }
+
+let picks (a : u32) (b : u32) : u32
+= let x = hide a in
+  let y = hide b in
+  reveal (select (less x y) (x ^ y) (wrapping_mul x y))
+
+let encrypt (m : inout mutable [secret u8]) (key : [secret u8]) : borrowed(m) [u8]
+  requires len key = len m
+  ensures len result = len m
+= for i in 0 .. len m invariant len m = old (len m) do
+    m.[i] <- m.[i] ^ key.[i]
+  done;
+  reveal_all m
+
+let main (args : [[u8]]) : u8
+= let one : u32 = if len args = 1 then 1 else 2 in
+  let a : mutable [u8; 16] = zeros in
+  let b : mutable [u8; 16] = zeros in
+  for i in 0 .. 16 do a.[i] <- i; b.[i] <- i done;
+  if reveal (same_bytes (hide_all a) (hide_all b)) = false then 1
+  else (
+    b.[15] <- 99;
+    if reveal (same_bytes (hide_all a) (hide_all b)) then 2
+    else if picks one 6 <> (@wrap (one ^ 6)) then 3
+    else if picks 6 one <> (@wrap (one * 6)) then 4
+    else if reveal (rotate_left (hide one) 31) <> rotl one 31 then 5
+    else if reveal (wrapping_add (hide 0xFFFF'FFFFu32) (hide one)) <> @wrap (one - 1) then 6
+    else if reveal (select (same (hide one) (hide 1u32)) (hide true) (hide false)) <> (one = 1) then 7
+    else if reveal (to_u8 (hide (one + 256))) <> (if one = 1 then 1u8 else 2u8) then 8
+    else (
+      let m : mutable [secret u8; 4] = [hide 1u8; hide 2u8; hide 3u8; hide 4u8] in
+      let k : [secret u8; 4] = [hide 1u8; hide 1u8; hide 1u8; hide 9u8] in
+      let c = encrypt m k in
+      if c.[0] = 0 && c.[1] = 3 && c.[2] = 2 && c.[3] = 13 then 0 else 9))

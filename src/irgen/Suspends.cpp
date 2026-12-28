@@ -183,9 +183,17 @@ public:
       if (waits_.contains(item.get()))
         item->flags += item->flags.empty() ? kSuspends : cat(" ", kSuspends);
     }
-    for (NodePtr &item : program_.kids)
-      if (tasks_.contains(item->text) && waits_.contains(item.get()))
+    std::vector<NodePtr> named;
+    for (NodePtr &item : program_.kids) {
+      if (!tasks_.contains(item->text) || !waits_.contains(item.get()))
+        continue;
+      if (definitions_[item->text] == 1)
         item->flags += " task";
+      else
+        named.push_back(ownTask(*item, named.size()));
+    }
+    for (NodePtr &item : named)
+      program_.kids.push_back(std::move(item));
     for (const auto &[f, at] : at_) {
       std::set<std::string> seen;
       if (reaches(f, f, seen)) {
@@ -201,6 +209,24 @@ private:
   void add(const Node &item) {
     waits_.insert(&item);
     suspending_.insert(item.text);
+  }
+
+  // A function that only waits on `item`, one of several of its name, and has
+  // a name of its own, so that its frame has one too. What makes it a task is
+  // named after `item`, and so is itself one of several, which the types of
+  // its arguments pick from.
+  static NodePtr ownTask(const Node &item, size_t nth) {
+    NodePtr own = syntax::clone(item);
+    own->text = cat(item.text, kOwnTask, nth);
+    own->flags += cat(" task_maker:", taskMaker(item.text), " task");
+    auto call = syntax::makeNode(N::Apply, item.loc);
+    call->flags = kWaitedCall;
+    call->add(syntax::makeNode(N::Name, item.loc, item.text));
+    for (const NodePtr &p : item.kids[0]->kids)
+      call->add(p->kind == N::Param ? syntax::makeNode(N::Name, p->loc, p->text)
+                                    : syntax::makeNode(N::Unit, p->loc));
+    own->kids[3] = std::move(call);
+    return own;
   }
 
   // Whether only some of the functions named `f` may suspend.
@@ -319,10 +345,6 @@ private:
       return false;
     if (n->kind != N::Apply && !takesNothing_.count(f))
       return false;
-    // Every definition of the name would be a task, and they would share one
-    // frame.
-    if (definitions_[f] > 1)
-      return false;
     NodePtr &callee = n->kind == N::Apply ? n->kids[0] : n;
     if (callee->kind == N::Instantiate)
       return false;
@@ -386,11 +408,7 @@ private:
       diags_.error(n->loc, cat("'", f,
                                "' may suspend, so naming it runs nothing; "
                                "write 'wait (",
-                               f, " ...)' to run it and go on once it ends",
-                               definitions_[f] > 1
-                                   ? "; to run it as a task, give it a name "
-                                     "of its own"
-                                   : ""));
+                               f, " ...)' to run it and go on once it ends"));
       return;
     }
     if (n->kind == N::Apply) {

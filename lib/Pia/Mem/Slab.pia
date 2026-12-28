@@ -132,16 +132,6 @@ interface Slabs = sig
     ensures forall (y in 0 .. p.used). p.cls.[y] = old p.cls.[y] && (y = s || p.bits.[y] = old p.bits.[y])
     costs calls <= 0
     costs iterations <= 0
-  let retire : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (s : usize) -> unit
-    requires core p && s < p.used && p.cls.[s] < 7 && p.bits.[s] <> 0 && p.idle < p.n
-    ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used
-    ensures listed p
-    ensures placed_in p
-    ensures masks p
-    ensures p.cls.[s] = 7
-    ensures forall (y in 0 .. p.used). y = s || (p.cls.[y] = old p.cls.[y] && p.bits.[y] = old p.bits.[y])
-    costs calls <= 0
-    costs iterations <= 0
   let vacate : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (s : usize) -> unit
     requires core p && s < p.used && p.cls.[s] < 7 && p.bits.[s] = 0 && p.idle < p.n
     ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used
@@ -429,7 +419,7 @@ let lemma gave (t : type) (r : region) (p : slab t r) (q : slab t r) (b : u64) :
 
 let spec size (i : u64) : int{1..128} = let one : int{1..128} = 1 in one << (i & 7)
 let spec csize (c : u32) : usize = if c < 8 then 1 << c else 0
-let spec base (i : u64) : usize @opaque = (i >> 9) * 64 + ((i >> 3) & 63) * size i
+let spec base (i : u64) : usize @opaque @solver(smt) = (i >> 9) * 64 + ((i >> 3) & 63) * size i
 
 let lemma based (i : u64) : unit
   with base
@@ -539,40 +529,12 @@ let clear (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0
   p.bits.[s] <- nb;
   p.tops.[c] <- (if nb = 0 then tc - 1 else tc)
 
-(* Span s, whose blocks are all free, leaves class c's list for the idle
-   spans, so any class can have it again: without this, a heap whose
-   arrays move up the classes as they double runs out of spans. Two swaps
-   take it out of the list: with the last span with a free block, then
-   with the last span. *)
-let retire (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usize) : unit
-  with listed, placed_in, masks
-= let c = p.cls.[s] in
-  let k = p.pos.[s] in
-  let t0 = p.tops.[c] in
-  let f = (t0 - 1) * 8 + c in
-  let a = p.lst.[f] in
-  p.lst.[k] <- a;
-  p.pos.[a] <- k;
-  p.lst.[f] <- s;
-  p.pos.[s] <- f;
-  p.tops.[c] <- t0 - 1;
-  let n0 = p.cnt.[c] in
-  let l = (n0 - 1) * 8 + c in
-  let b = p.lst.[l] in
-  p.lst.[f] <- b;
-  p.pos.[b] <- f;
-  p.lst.[l] <- s;
-  p.pos.[s] <- l;
-  p.cnt.[c] <- n0 - 1;
-  let d = p.idle in
-  let q = d * 8 + 7 in
-  p.lst.[q] <- s;
-  p.pos.[s] <- q;
-  p.cls.[s] <- 7;
-  p.idle <- d + 1
-
-(* Moves span s, which was all lent and is all free now, to the idle
-   spans: retire for a class whose block is the whole span. *)
+(* Span s, which has no free block in the books, leaves class c's list for
+   the idle spans, so any class can have it again: without this, a heap
+   whose arrays move up the classes as they double runs out of spans. It
+   swaps places with the last span of the list. A span that did have free
+   blocks swaps places with the last such span first, in give_masked:
+   a step of its own, so neither proof sees the other's writes (#2200). *)
 let vacate (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usize) : unit
   with listed, placed_in, masks
 = let c = p.cls.[s] in
@@ -766,8 +728,8 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
     let nb = (p.bits.[s] | (1u64 << j)) in
     set_bit p.cls.[s] p.bits.[s] j;
     (* The heap goes back first, while the arrays are as core p last saw
-       them: re-proving core after refill and retire for a record that
-       differs only in its heap cost 55M (#1077). refill and retire then
+       them: re-proving core after refill and vacate for a record that
+       differs only in its heap cost 55M (#1077). refill and vacate then
        say listed, placed_in and masks of the final p. *)
     p.heap <- Pia.Mem.Blocks.Blocks.give p.heap i;
     (with listed, placed_in, masks in assert (core p));
@@ -777,10 +739,35 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
     let c8 : u8 = c in
     let whole : u64 = 18446744073709551615u64 >> (64u8 - (64u8 >> c8)) in
     (if nb = whole && p.idle < p.n then
-       (if p.bits.[s] = 0 then vacate p s else retire p s)
-     else refill p s nb);
-    assert (forall (x : u64). taken p x = (x <> i && taken (old p) x));
-    gave p (old p) i
+       (if p.bits.[s] = 0 then
+          (vacate p s;
+           assert (forall (x : u64). taken p x = (x <> i && taken (old p) x));
+           gave p (old p) i)
+        else
+          (let k0 = p.pos.[s] in
+           let t0 = p.tops.[c] in
+           let f = (t0 - 1) * 8 + c in
+           let a = p.lst.[f] in
+           p.lst.[k0] <- a;
+           p.pos.[a] <- k0;
+           p.lst.[f] <- s;
+           p.pos.[s] <- f;
+           p.tops.[c] <- t0 - 1;
+           p.bits.[s] <- 0;
+           (* s has swapped places with the last span of its list that has a
+              free block, and its mask says all its blocks are lent: the
+              slab is whole, so vacate never sees these writes, nor this
+              arm the writes of vacate (#2200). *)
+           (with listed in assert (listed p));
+           (with placed_in in assert (placed_in p));
+           (with masks in assert (masks p));
+           vacate p s;
+           assert (forall (x : u64). taken p x = (x <> i && taken (old p) x));
+           gave p (old p) i))
+     else
+       (refill p s nb;
+        assert (forall (x : u64). taken p x = (x <> i && taken (old p) x));
+        gave p (old p) i))
 
 let give (t : type) (r : region) (@keeps p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) : unit
 = let i : u64 = b.i in
@@ -991,9 +978,10 @@ let lemma starts_placed (t : type) (r : region) (p : slab t r) (q : slab t r) : 
 (* What masks says of span s. *)
 let spec mask_at (t : type) (r : region) (p : slab t r) (s : usize) : bool @opaque =
   if shape p && s < p.used then
-    p.cls.[s] < 8
-    && (p.cls.[s] < 7 ==> ((p.bits.[s] & ~(full p.cls.[s])) = 0
-                           && ((p.pos.[s] >> 3) < p.tops.[p.cls.[s]]) = (p.bits.[s] <> 0)))
+    (let c = p.cls.[s] in
+     if c < 7 then
+       (p.bits.[s] & ~(full c)) = 0 && ((p.pos.[s] >> 3) < p.tops.[c]) = (p.bits.[s] <> 0)
+     else c < 8)
   else false
 
 let lemma masked_one (t : type) (r : region) (p : slab t r) (q : slab t r) (s : usize) : unit

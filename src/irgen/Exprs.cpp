@@ -557,9 +557,10 @@ Type Gen::exactBeside(const Node &lit, Type t, bool arith) {
 // (ADR 0064, section 4). Empty for an operator no derive defines.
 std::string Gen::recordOpName(const std::string &op, llvm::StringRef type) {
   static const std::map<std::string, std::string> names = {
-      {"=", "eq"},  {"<>", "eq"}, {"<", "lt"},  {"<=", "le"},
-      {">", "gt"},  {">=", "ge"}, {"+", "add"}, {"-", "sub"},
-      {"*", "mul"}, {"/", "div"}, {"%", "rem"}};
+      {"=", "eq"},  {"<>", "eq"},  {"<", "lt"},   {"<=", "le"},
+      {">", "gt"},  {">=", "ge"},  {"+", "add"},  {"-", "sub"},
+      {"*", "mul"}, {"/", "div"},  {"%", "rem"},  {"&", "band"},
+      {"|", "bor"}, {"^", "bxor"}, {"<<", "shl"}, {">>", "shr"}};
   auto it = names.find(op);
   if (it == names.end())
     return "";
@@ -571,7 +572,18 @@ const sema::FuncSig *Gen::recordOpSig(const std::string &op, RecordType rt) {
   if (name.empty())
     return nullptr;
   auto it = sigs_.find(name);
-  return it == sigs_.end() ? nullptr : &it->second;
+  if (it != sigs_.end())
+    return &it->second;
+  // A function of the type's module, by the type's short name: `^` on
+  // `Pia.Leak.secret<u32>` is the `Pia.Leak.bxor_secret` that takes this
+  // instance.
+  std::string from = moduleOf(rt);
+  name = recordOpName(op, shortName(rt.getName()));
+  for (const sema::FuncSig *f :
+       overloadSet(from.empty() ? name : cat(from, ".", name)))
+    if (!f->isGeneric() && writtenParams(*f) == 2 && f->params[0].type == rt)
+      return f;
+  return nullptr;
 }
 
 // Brings two integers to their joined type.

@@ -19,7 +19,7 @@ A Pia program that `piac` compiles has been proved, but a proof is only as good 
 
 ## What it does not guarantee
 
-- **Timing and side channels.** A proof says what a program computes, not how long it takes or what it leaves in the cache. Constant-time code and Spectre barriers are designed as opt-in theories ([hardware attacks](hardware-attacks.md), [ADR 0104](adr/0104-hardware-attacks-are-theories.md)) and are not built yet.
+- **Timing and side channels.** A proof says what a program computes, not how long it takes or what it leaves in the cache. What is built is a type rule: code cannot branch on a `secret t` of [`Pia.Leak`](library.md), index by it or divide by it. The compiled code is not checked for a branch that the optimiser put back, which instructions take the same time for every operand is not measured, and secrets are not erased. Those and Spectre barriers are designed ([hardware attacks](hardware-attacks.md), [ADR 0104](adr/0104-hardware-attacks-are-theories.md)) and not built yet.
 - **Goals accepted with `--allow-unproved`.** Each one is a hole the build chose to leave. It is a trusted item in the certificate, and `pia-cert check --require-proved` refuses the object.
 - **Code without a contract.** A function with no `ensures` is proved free of overflow and bounds errors, but nothing says it computes the right answer. The guarantee is only as strong as the contracts you write.
 - **Termination without a measure, and liveness.** A `decreases` proves a loop ends; nothing proves a server keeps answering, or that a program finishes in wall-clock time.

@@ -330,6 +330,7 @@ let insert_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k 
      else
        (let q = room_by m w? in
         place_made m w y q?;
+        assert (forall (z : k). stored m.keys.slot m.tags.slot z = (stored (old m.keys.slot) (old m.tags.slot) z || matches z w));
         found_at m.keys.slot m.tags.slot q w;
         Ok ({ at = q; found = true }, true)))
 

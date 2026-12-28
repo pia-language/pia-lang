@@ -110,6 +110,8 @@ R Gen::emitOneCall(const Node &n, const sema::FuncSig &sig,
         call.getResult(results.size() - through.size() + k));
   if (unsafeAt_ == &n)
     call->setAttr("pia.unsafe", b_.getUnitAttr());
+  if (!contract_ && !ghost_ && !secret_.empty() && sig.item)
+    markRelease(n, call, sig.source());
   // A call a contract makes, such as `g a` in `ensures result = g a`,
   // never runs, so a callee's inferred cost leaves it out, as a cost
   // clause on the function itself does (#1202).
@@ -192,6 +194,8 @@ R Gen::genRecordOrder(const Node &n, const std::string &op, TV a,
                        typeName(a.type), " and ", typeName(c.type)));
   std::string name = rt.getName().str();
   const sema::FuncSig *sig = recordOpSig(op, rt);
+  if (!sig && secretElsewhere(rt))
+    return noSecretOp(n, op, rt);
   if (!sig)
     return fail(n, cat("'", op, "' is not defined on ", name,
                        "; add @derive(ord) to '", name, "'"));
@@ -217,6 +221,8 @@ R Gen::genRecordArith(const Node &n, const std::string &op, TV a,
   }
   std::string name = rt.getName().str();
   const sema::FuncSig *sig = recordOpSig(op, rt);
+  if (!sig && secretElsewhere(rt))
+    return noSecretOp(n, op, rt);
   if (!sig) {
     std::string derive = op == "+" || op == "-"                ? "add"
                          : op == "*" || op == "/" || op == "%" ? "scale"
@@ -225,6 +231,15 @@ R Gen::genRecordArith(const Node &n, const std::string &op, TV a,
       return fail(n, cat("'", op, "' is not defined on ", name));
     return fail(n, cat("'", op, "' is not defined on ", name, "; add @derive(",
                        derive, ") to '", name, "'"));
+  }
+  // An integer goes to the function's integer type as an argument does, such
+  // as a shift's amount to `int{0..31}`.
+  if (writtenParams(*sig) == 2 && mlir::isa<IntType>(c.type) &&
+      mlir::isa_and_nonnull<IntType>(sig->params[1].type)) {
+    R fits = coerce(c, sig->params[1].type, rhsNode);
+    if (!fits)
+      return fits;
+    c = *fits;
   }
   if (writtenParams(*sig) != 2 || sig->params[0].type != a.type ||
       sig->params[1].type != c.type)
@@ -271,6 +286,8 @@ R Gen::genRecordEq(const Node &n, const std::string &op, TV a,
       eq = create<mlir::arith::XOrIOp>(l, eq, boolConst(l, true));
     return TV{eq, boolType()};
   }
+  if (it == sigs_.end() && secretElsewhere(rt))
+    return noSecretOp(n, op, rt);
   if (it == sigs_.end())
     return fail(n, cat("comparing records of type ", name, " with '", op,
                        "' needs 'eq_", name, "'; add @derive(eq) to '", name,
@@ -1136,6 +1153,9 @@ R Gen::genRecordLit(const Node &n, Type expected) {
       contract_ = false;
       if (!sv)
         return sv;
+      if (mlir::isa<ArrayType>(ft) &&
+          !keepsType(loc(*init), sv->value, ft, "the spec array", Keep::made))
+        return std::nullopt;
       if (mlir::isa<ArrayType>(ft))
         sv->value.getDefiningOp()->setAttr(PiaDialect::getSpecStateAttrName(),
                                            b_.getUnitAttr());
@@ -1297,6 +1317,8 @@ R Gen::genField(const Node &n, Type expected) {
                        "contracts, loop invariants, asserts, lemma calls "
                        "and spec parameters may read it, so that codegen "
                        "can erase it (ADR 0058)"));
+  if (!rt.isSpecField(*i) && !mayRead(rt, n))
+    return std::nullopt;
   if (rt.isSpecField(*i))
     specFieldSeen_ = true;
   Value v = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
@@ -1388,8 +1410,10 @@ R Gen::genElementFieldAssign(const Node &n) {
         j == *i
             ? c->value
             : create<FieldOp>(l, rt.getFieldTypes()[j], old, name).getResult());
-  create<StoreOp>(l, create<RecordOp>(l, rt, fields).getResult(), b->value,
-                  *idx);
+  Value changed = create<RecordOp>(l, rt, fields);
+  if (!keepsType(l, changed, rt, "the element"))
+    return std::nullopt;
+  create<StoreOp>(l, changed, b->value, *idx);
   // The buffer now holds what the value borrows, as a whole element
   // stored would: a local's storage kept in an inout buffer, or in a
   // module state, would outlive the frame (#1270).
@@ -1750,6 +1774,8 @@ R Gen::genAssign(const Node &n) {
         contract_ = false;
         if (!c)
           return std::nullopt;
+        if (!keepsType(loc(n), c->value, elem, "the element"))
+          return std::nullopt;
         create<StoreOp>(loc(n), c->value, buf->value, *idx);
         return unit();
       }
@@ -1762,6 +1788,8 @@ R Gen::genAssign(const Node &n) {
       R c = coerce(*v, elem, valueNode);
       if (!c)
         return c;
+      if (!keepsType(loc(n), c->value, elem, "the element"))
+        return std::nullopt;
       fillElement(create<StoreOp>(loc(n), c->value, buf->value, *idx), elem);
       if (rb)
         lendInto(rb, elementLenders(valueNode, elem));
@@ -1823,6 +1851,8 @@ R Gen::genAssign(const Node &n) {
       contract_ = false;
       if (!c)
         return std::nullopt;
+      if (!keepsType(loc(n), c->value, elem, "the element"))
+        return std::nullopt;
       create<StoreOp>(loc(n), c->value, b->value, *idx);
       return unit();
     }
@@ -1837,6 +1867,8 @@ R Gen::genAssign(const Node &n) {
     R c = coerce(*v, elem, valueNode);
     if (!c)
       return c;
+    if (!keepsType(loc(n), c->value, elem, "the element"))
+      return std::nullopt;
     fillElement(create<StoreOp>(loc(n), c->value, b->value, *idx), elem);
     lendInto(b, elementLenders(valueNode, elem));
     lentByState(b, loc(n), c->value);

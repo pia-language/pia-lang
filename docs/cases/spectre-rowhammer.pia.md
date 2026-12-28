@@ -162,16 +162,19 @@ let matches (s : secret) (guess : u8) : u32
   1 - ((d + 255) >> 8)
 ```
 
-What is built today is the type and the exact contract. The `u8 s` that
-unwraps the secret is allowed anywhere, so the type alone doesn't stop a
-program from branching on the unwrapped value. In ADR 0104 the unwrap
-becomes `reveal`, listed in the trust report like an `assume`. The
-operations a secret derives are the ones a timing battery measured as
-data-independent on each core, which on the M3 means with Arm's DIT
-flag set. That flag also turns off the data memory-dependent prefetcher
-that the GoFetch attack used. Because LLVM can turn a branchless
-expression back into a branch, piac then checks the final machine code
-and fails the build if a secret reaches a branch or an address.
+The `u8 s` that unwraps this secret is allowed anywhere, so a distinct
+type alone doesn't stop a program from branching on the unwrapped value.
+The library's `secret t`, in [`Pia.Leak`](../library.md), does: only that
+module's code reads one, the way out is `reveal`, and the trust report
+lists each call of it ([the tour](../tour.md#records) has an example).
+
+The rest of ADR 0104 is designed. The operations on a secret will be the
+ones a timing battery measured as data-independent on each core, which on
+the M3 means with Arm's DIT flag set. That flag also turns off the data
+memory-dependent prefetcher that the GoFetch attack used. Because LLVM can
+turn a branchless expression back into a branch, piac will then check the
+final machine code and fail the build if a secret reaches a branch or an
+address.
 
 ## Meltdown: a fact about the operating system
 
@@ -289,7 +292,7 @@ $ piac --verify spectre-rowhammer.pia.md
 | --- | --- | --- |
 | Spectre v1 | A hand-written `Speculation` theory checks a gadget; masked reads prove | The verifier tells stable facts from control-derived ones and masks only loads that need it, where a program asks with `@harden(spectre)` and in code that handles secrets |
 | Spectre v2 and straight-line speculation | Nothing | Indirect calls devirtualised by proof; retpolines, BTI or IBT and barriers by target, checked in the object |
-| Timing leaks | Secrets as a distinct type with no operators, and branchless code with exact contracts | `secret t` with `reveal`, operations measured data-independent per core, DIT on arm64, the object checked after optimisation |
+| Timing leaks | `Pia.Leak`'s `secret t`, which code cannot branch on, with `select` and `reveal`, and branchless code with exact contracts | Operations measured data-independent per core, DIT on arm64, the object checked after optimisation |
 | Meltdown, L1TF, MDS | Nothing | Environment facts listed in the certificate and checked against a host before deployment, an opt-in run-time check, secrets erased on drop and the erasure checked |
 | Rowhammer | A hand-written fault model; duplicated data proved correct under it | `Pia.Fault` in the library, and a guard-row allocator over a measured DRAM map on Linux |
 

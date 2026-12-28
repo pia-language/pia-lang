@@ -510,7 +510,9 @@ let lemma dropped_coupled (t : type) (r : region) (g0 : cells t r) (g : cells t 
 (* g is g0 holding one segment fewer: still owned. *)
 let lemma dropped_owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g0 : cells t r) (g : cells t r) (m : a) : unit
   with owned
-= ()
+= assert (forall (j in 0 .. g.held). forall (k in 0 .. g.held). j = k || len g0.dir.slot.[j].slot = 0 || len g0.dir.slot.[k].slot = 0 || g0.dir.slot.[j].i <> g0.dir.slot.[k].i);
+  assert (forall (j in 0 .. g.held). len g.dir.slot.[j].slot = len g0.dir.slot.[j].slot && g.dir.slot.[j].i = g0.dir.slot.[j].i && g.dir.slot.[j].owner = g0.dir.slot.[j].owner);
+  assert (forall (j in 0 .. g.held). len g.dir.slot.[j].slot = 0 || (g.dir.slot.[j].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.slot.[j].i && g.dir.slot.[j].i <> g.dir.i))
 
 (* Holds one segment fewer when the top one is a hole. *)
 let drop_hole (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable cells t r) (spec m : a) : unit
