@@ -2271,7 +2271,7 @@ std::vector<NodePtr> generatedExports(const Node &program, const Node &iface,
   Suspending suspending;
   suspending.add(iface);
   for (const NodePtr &g : generated)
-    if (missing.count(g->text) && (inlinedItem(*g) || suspending.has(*g)))
+    if (missing.contains(g->text) && (inlinedItem(*g) || suspending.has(*g)))
       whole->add(clone(*g));
   Diagnostics ignored; // resolving the program reports them
   inheritInterfaceContracts(*whole, ignored);
