@@ -717,9 +717,9 @@ void Encoder::runContract(const Buffers &read) {
   }
   auto stands = [&](mlir::BlockArgument a, const Demand &at) {
     const bool buffer = at.arrays.count(a) != 0;
-    stated_.push_back({a.getType(),
-                       buffer ? at.arrays.lookup(a) : at.values.lookup(a),
-                       buffer ? at.lengths.lookup(a) : Value()});
+    stated_.push_back(
+        {a.getType(), buffer ? at.arrays.lookup(a) : at.values.lookup(a),
+         buffer ? at.lengths.lookup(a) : Value(), at.inner.lookup(a)});
   };
   for (mlir::BlockArgument a : entry.getArguments())
     stands(a, pre);
@@ -756,6 +756,7 @@ void Encoder::runContract(const Buffers &read) {
   // slice of records has one for all its fields (#2001).
   auto shares =
       fn_->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.result_lengths");
+  size_t results = 0;
   fn_.walk([&](mlir::func::ReturnOp ret) {
     llvm::SmallVector<Value> given, lengths(ret.getNumOperands());
     auto lengthOf = [&](size_t k) {
@@ -797,10 +798,11 @@ void Encoder::runContract(const Buffers &read) {
           post.values[v] = given.back();
       }
     }
+    results = stated_.size();
     for (auto [i, v] : llvm::enumerate(ret.getOperands()))
       stated_.push_back({v.getType(),
                          given[i] ? given[i] : post.arrays.lookup(v),
-                         lengths[i]});
+                         lengths[i], post.inner.lookup(v)});
     stateValue(given, pre);
   });
   for (mlir::BlockArgument a : entry.getArguments())
@@ -808,6 +810,12 @@ void Encoder::runContract(const Buffers &read) {
   fn_.walk([&](contract::EnsuresOp e) {
     if (Value p = demand(e.getPredicate(), post))
       state(p, "ensures");
+  });
+  // Which slots of a result are full is made when a clause first asks.
+  fn_.walk([&](mlir::func::ReturnOp ret) {
+    for (auto [i, v] : llvm::enumerate(ret.getOperands()))
+      if (Value &inner = stated_[results + i].inner; !inner)
+        inner = innerLengths_.lookup(v);
   });
   // Each element of a buffer it is given is in its type's range, and each of
   // one that a call makes: stated after the constants that the goals of the
@@ -844,10 +852,10 @@ void Encoder::runContract(const Buffers &read) {
         holdsSlices(a.getType()) && after != pre.inner.lookup(a))
       if (Value p = anyLength(after))
         state(p, "always");
-  llvm::SmallDenseSet<Value> results;
+  llvm::SmallDenseSet<Value> seen;
   fn_.walk([&](mlir::func::ReturnOp ret) {
     for (Value v : ret.getOperands())
-      if (!pre.arrays.count(v) && results.insert(v).second)
+      if (!pre.arrays.count(v) && seen.insert(v).second)
         if (Value p = anyElement(v.getType(), post.arrays.lookup(v)))
           state(p, "always");
   });
@@ -975,7 +983,7 @@ void Encoder::runAbstract(bool meaning) {
   for (Type t : fn_.getFunctionType().getInputs()) {
     if (!mlir::isa<ArrayType, SliceType>(t)) {
       args.push_back(havoc(t).value_or(Value()));
-      stated_.push_back({t, args.back(), Value()});
+      stated_.push_back({t, args.back(), Value(), Value()});
       continue;
     }
     Type sort = sortOf(t);
@@ -984,10 +992,12 @@ void Encoder::runAbstract(bool meaning) {
       args.push_back(bv(APInt(64, a.getLength())));
     else
       args.push_back(declare(bvType(), "", false));
-    stated_.push_back({t, args[args.size() - 2], args.back()});
-    if (holdsSlices(t))
+    stated_.push_back({t, args[args.size() - 2], args.back(), Value()});
+    if (holdsSlices(t)) {
       args.push_back(declare(
           mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), "", false));
+      stated_.back().inner = args.back();
+    }
   }
   // A call of an abstract function leaves its arguments as they are.
   llvm::SmallVector<Stated> after(stated_);
@@ -1008,7 +1018,7 @@ void Encoder::runAbstract(bool meaning) {
     };
     Type sort = sortOf(t);
     if (!sort) {
-      stated_.push_back({t, Value(), Value()});
+      stated_.push_back({t, Value(), Value(), Value()});
       continue;
     }
     if (!mlir::isa<ArrayType, SliceType>(t)) {
@@ -1018,7 +1028,8 @@ void Encoder::runAbstract(bool meaning) {
       if (mlir::isa<SliceType>(t))
         ranged(made.length = make(bvType()), t);
     }
-    stated_.push_back({t, made.value ? made.value : made.array, made.length});
+    stated_.push_back(
+        {t, made.value ? made.value : made.array, made.length, Value()});
     abstractResult(fn_, args, k, made, state);
     if (Value p = made.array ? anyElement(t, made.array) : Value())
       state(p);

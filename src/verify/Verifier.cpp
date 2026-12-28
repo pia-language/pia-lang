@@ -814,7 +814,8 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
       return it == made.end() ? 0 : it->second + 1;
     };
     for (const Encoder::Stated &s : enc.stated())
-      stated->push_back({textOf(s.type), said(s.term), said(s.length)});
+      stated->push_back(
+          {textOf(s.type), said(s.term), said(s.length), said(s.inner)});
   }
   if (loops)
     for (const Encoder::LoopTerms &l : enc.loops()) {
@@ -1986,6 +1987,12 @@ static std::string detailOf(Operation *op) {
       continue;
     out += cat(out.empty() ? "" : " ", name.str(), "=", textOf(a.getValue()));
   }
+  // What a store does to its slot: a whole element fills it, or the one it
+  // held was moved out.
+  if (mlir::isa<StoreOp>(op))
+    for (llvm::StringRef mark : {"pia.fills", "pia.moved_out"})
+      if (op->hasAttr(mark))
+        return mark.str();
   return out;
 }
 

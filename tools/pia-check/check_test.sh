@@ -461,7 +461,7 @@ expect 0 "$core" "
 terms=$(word 4)
 column=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
 strings=$((column + 3 * terms + $(word 5) + 4 * $(word 6)))
-strings=$((strings + 3 * $(word 1) + 6 * $(word 2) + $(word 7) + 3 * $(word 8)))
+strings=$((strings + 3 * $(word 1) + 6 * $(word 2) + $(word 7) + 4 * $(word 8)))
 text=$((8 + 4 * (strings + $(word 0))))
 # variable <n>: the first term that is the variable `bound <n>`.
 variable() {

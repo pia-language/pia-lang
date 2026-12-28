@@ -87,7 +87,7 @@ with passes
 = let vb : usize = h.value in
   let y = the_operand k p j in
   let q = row k.takes g in
-  let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+  let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
   let x' : u64 = x in
   if row k.said (vb + j) <> x' + 1 then is_length_there c k l n g b s y w
   else if is_buffer c k (vb + j) then is_held_there c k l n g b s p y w

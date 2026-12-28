@@ -614,6 +614,31 @@ theorem kept_until {V : Type} {step : Nat → (Bufs V → Bufs V → Prop)} {ops
     (leaves : ∀ o ∈ ops, ∀ s t, step o s t → t v = s v) (ran : Does step ops s t) (later : t v = x) : s v = x :=
   (kept_since leaves ran).symm.trans later
 
+/-- What a store of `x` into place `i` of buffer `v` does, where what the elements
+of a buffer have beside their contents is what the buffer `slots` above it has:
+`left` is what the store leaves of its element there, or nothing for a part of one
+that stays in its slot. -/
+def storeAt {V : Type} (slots : Nat) (s : Bufs V) (v i : Nat) (x : V) (left : Option V) : Bufs V := fun u =>
+  if u = v then putAt (s v) i x else if u = slots + v then (match left with | some y => putAt (s u) i y | none => s u) else s u
+
+/-- `fills` in Written.pia: what the elements have beside their contents changes
+at that place alone, to what the store leaves there. `told` keeps the two arrays of
+a buffer apart, as a buffer is below `slots`. -/
+theorem fills_right {V : Type} {slots v i : Nat} {s : Bufs V} {x y : V} {w : Nat → V} (low : v < slots)
+    (had : s (slots + v) = w) : storeAt slots s v i x (some y) (slots + v) = putAt w i y := by
+  have : slots ≠ 0 := by omega
+  simp [storeAt, this, had]
+
+/-- `element_kept`: a store of a part of an element leaves them all. -/
+theorem element_kept {V : Type} {slots v i : Nat} {s : Bufs V} {x : V} (low : v < slots) :
+    storeAt slots s v i x none (slots + v) = s (slots + v) := by
+  have : slots ≠ 0 := by omega
+  simp [storeAt, this]
+
+/-- A store that moves an element out, or fills its slot, does not. -/
+theorem mark_needed : ∃ s : Bufs Nat, storeAt 1 s 0 0 5 (some 0) (1 + 0) ≠ s (1 + 0) :=
+  ⟨fun _ _ => 1, fun h => by have := congrFun h 0; simp [storeAt, putAt] at this⟩
+
 /-- An operation that has the buffer may change it. -/
 theorem apart_needed : ∃ (s t : Bufs Nat) (v : Nat), (∀ u, t u ≠ s u → u ∈ [v]) ∧ t v ≠ s v :=
   ⟨fun _ _ => 0, fun u _ => if u = 0 then 1 else 0, 0,

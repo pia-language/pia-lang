@@ -1,0 +1,74 @@
+(* What the elements of a buffer have beside their contents, as calls are told
+   of it: which of its slots are full, 0 for one that was moved out of, and how
+   long each slice is that it holds. *)
+
+let token = type { id : u32 } @linear
+
+let eat (t : moved token) : unit
+= match t with
+  | { id } -> ()
+
+let take (xs : inout mutable [token]) (i : usize) : token
+  requires i < len xs && moved xs.[i] = false
+  ensures moved xs.[i]
+  ensures forall (j in 0 .. len xs). j = i || moved xs.[j] = old (moved xs.[j])
+= xs.[i]
+
+let give (xs : inout mutable [token]) (i : usize) (t : moved token) : unit
+  requires i < len xs && moved xs.[i]
+  ensures moved xs.[i] = false
+= xs.[i] <- t
+
+(* Told as they are at the start, after one call, and after another. *)
+let turned (xs : inout mutable [token]) : unit
+  requires len xs = 2 && moved xs.[0] = false && moved xs.[1]
+= give xs 1 (take xs 0);
+  eat (take xs 1)
+
+(* After it moved one out itself, and after it filled a slot. *)
+let renewed (xs : inout mutable [token]) : unit
+  requires len xs > 0 && moved xs.[0] = false
+  ensures moved xs.[0]
+= eat xs.[0];
+  give xs 0 { id = 1 };
+  eat xs.[0];
+  xs.[0] <- { id = 2 };
+  eat (take xs 0)
+
+(* An element that is changed stays in its slot. *)
+let marked (xs : inout mutable [token]) : unit
+  requires len xs > 0 && moved xs.[0] = false
+  ensures moved xs.[0]
+= xs.[0].id <- 3;
+  eat (take xs 0)
+
+(* Where a branch moved one out, and where a loop did. *)
+let some (xs : inout mutable [token]) (b : bool) : unit
+  requires len xs > 0 && moved xs.[0] = false
+  ensures moved xs.[0] = false
+= if b then eat xs.[0] else eat (take xs 0);
+  give xs 0 { id = 4 }
+
+let emptied (xs : inout mutable [token]) : unit
+  requires forall (j in 0 .. len xs). moved xs.[j] = false
+  ensures forall (j in 0 .. len xs). moved xs.[j]
+= for i in 0 .. len xs
+    invariant forall (j in 0 .. len xs). moved xs.[j] = (j < i)
+  do eat (take xs i) done
+
+(* How long the slices are that a buffer holds. *)
+let read (names : [[u8]]) (i : usize) : u8
+  requires i < len names && len names.[i] > 0
+  ensures len names.[i] > 0 && result = names.[i].[0]
+= names.[i].[0]
+
+let first (names : [[u8]]) : u8
+  requires len names > 0 && len names.[0] > 0
+  ensures result = names.[0].[0]
+= read names 0
+
+let replaced (names : borrowed(name) inout mutable [[u8]]) (name : [u8]) : u8
+  requires len names > 1 && len name > 0
+  ensures result = name.[0]
+= names.[1] <- name;
+  read names 1
