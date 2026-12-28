@@ -556,7 +556,9 @@ inductive Does {V : Type} : (Nat → (Bufs V → Bufs V → Prop)) → List Nat 
   | more (step ops) {s t u} (o : Nat) : o ∈ ops → step o s t → Does step ops t u → Does step ops s u
 
 /-- `there` in Written.pia: a term may choose the value stored only where the
-store is reached, as that is where the array is read as what it leaves. -/
+store is reached, as that is where the array is read as what it leaves. It is
+`picks` in Values.pia too: a choice may have anything in the place of what an
+`abort` gives, as no run goes that way. -/
 theorem there_right {T : Type} {reached : Prop} [Decidable reached] {x y : T} (h : reached) : (if reached then x else y) = x := by
   simp [h]
 
@@ -569,8 +571,8 @@ theorem kept_since {V : Type} {step : Nat → (Bufs V → Bufs V → Prop)} {ops
   | none => rfl
   | more o mem did _ ih => rw [ih, leaves o mem _ _ did]
 
-/-- An operation that writes only what it works on leaves a parameter `v` that is
-no operand of it, where the other parameters are no part of `v`. -/
+/-- An operation that writes only some of its operands, `operands`, as a store or
+a call does (`unwritten` in Written.pia), leaves a parameter `v` that is none of them, where the other parameters are no part of `v`. -/
 theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (writes : ∀ u, t u ≠ s u → u ∈ operands)
     (apart : ∀ u ∈ operands, u ≠ v) : t v = s v := by
   apply Classical.byContradiction

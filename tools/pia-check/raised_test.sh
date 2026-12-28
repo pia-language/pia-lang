@@ -21,6 +21,7 @@ always=${15}
 distances=${16}
 stopped=${17}
 ended=${18}
+kinds=${19}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -110,7 +111,7 @@ core=$tmp/called.core
   fail "piac, on called"
 expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 33 ] || fail "$(asks "$core") goals of calls ask what the code says, not 33"
-renamed "func.call 14" "pia_contract.requires 14" "pia.len 21" "pia.constant 2" \
+renamed "func.call 14" "pia_contract.requires 14" "pia.len 22" "pia.constant 2" \
   "pia.add 26" "pia.sub 26" "pia.mul 31" "pia.div 29" "pia.rem 32" "pia.cmp 14" \
   "predicate=1 31" "arith.andi 29" "arith.ori 25" "arith.cmpi 32" \
   "arith.constant 31" "pia.slice 26" "smt.apply_func 26" \
@@ -272,4 +273,15 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of what stops ask what the code says, not 14"
 renamed "smt.ite 11" "pia_contract.old 11" "overflow=2 12" "smt.bv.mul 13" "smt.array.store 11" "smt.bv.sdiv 13"
 code 14 23 3 100
+
+# The same of an obligation, of the bits of a number that a claim makes, of a
+# branch that no run takes, of two buffers of a generic that are both written and
+# of an empty slice.
+core=$tmp/kinds.core
+"$piac" --verify --no-lint --core-file="$core" "$kinds" >/dev/null ||
+  fail "piac, on kinds"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of these kinds ask what the code says, not 17"
+renamed "pia.abort 15" "pia.empty 16" "pia.clz 16" "smt.ite 14" "smt.array.store 15" "pia_contract.obligation 16"
+code 17 34 7 171
 echo PASS

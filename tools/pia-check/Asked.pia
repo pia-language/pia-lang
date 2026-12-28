@@ -1843,7 +1843,7 @@ let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32
       let to = row k.takes h in
       let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0 } in
       if p >= len c.oname then () else note_image c k l by one two since own held still h b s (the_operand k p 0) z 0 0 40 least))
-  else if kind = 1 || kind = 4 then (
+  else if kind = 1 || kind = 4 || meaning c.class c.oname o = 6 then (
     let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
     if the_operands k o = 0 then () else note_image c k l by one two since own held still f b s (the_operand k o 0) z 0 0 40 least)
   else if u = 0 || kind <> 2 && kind <> 3 then ()

@@ -43,7 +43,10 @@ interface Written = sig
   (** Value x, counted in its function, is a number or a truth value, or a
       parameter that is not v. *)
   let spec apart : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
-  (** Operation p works on nothing that is a part of v. *)
+  (** Operation p does not write its operand a: it is a store, which writes its
+      operand 1, or a call, of which the core file says which it may. *)
+  let spec unwritten : (c : core) -> (k : code) -> (p : usize) -> (a : usize) -> bool
+  (** Operation p writes nothing that is a part of v. *)
   let spec leaves : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
   (** Operation j does not, or the state after it is the one before. *)
   let spec stays : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (j : usize) -> bool
@@ -96,8 +99,12 @@ let spec apart (c : core) (k : code) (b : base) (y : days) (v : u32) (x : u32) :
 = let q = means c.class k.types (b.value + x) in
   x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137)
 
+let spec unwritten (c : core) (k : code) (p : usize) (a : usize) : bool @opaque
+= let q = means c.class c.oname p in
+  q = 105 && a <> 1 || q = 8 && a < 31 && p < len k.writes && (get k.writes p >> a) & 1 = 0
+
 let spec leaves (c : core) (k : code) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
-= v < y.given && (forall (u in start k.uend p .. get k.uend p). apart c k b y v (get k.uses u))
+= v < y.given && (forall (u in start k.uend p .. get k.uend p). unwritten c k p (u - start k.uend p) || apart c k b y v (get k.uses u))
 
 let spec stays (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (j : usize) : bool @opaque
 = leaves c k b y v j || int (get n.since (j +| 1)) + b.op <> int j + 1
@@ -169,16 +176,25 @@ with apart
   let q = meaning c.class k.types (vb + x) in
   x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137)
 
+let is_unwritten (c : core) (k : code) (p : usize) (a : usize) : bool
+  ensures result = unwritten c k p a
+with unwritten
+= let q = meaning c.class c.oname p in
+  if q = 105 then a <> 1
+  else if q <> 8 || a >= 31 || p >= len k.writes then false
+  else (k.writes.[p] >> a) & 1 = 0
+
 let does_leave (c : core) (k : code) (b : base) (y : days) (v : u32) (p : usize) : bool
   ensures result = leaves c k b y v p
 with leaves
 = if v >= y.given then false
   else (
     let hi : usize = row k.uend p in
-    let u : mutable usize = from_row k.uend p in
-    while u < hi && is_apart c k b y v (row k.uses u)
+    let lo : usize = from_row k.uend p in
+    let u : mutable usize = lo in
+    while u < hi && (is_unwritten c k p (u - lo) || is_apart c k b y v (row k.uses u))
       invariant start k.uend p <= u && (u <= hi || u = start k.uend p)
-      invariant forall (j in start k.uend p .. u). apart c k b y v (get k.uses j)
+      invariant forall (j in start k.uend p .. u). unwritten c k p (j - start k.uend p) || apart c k b y v (get k.uses j)
       decreases (if u < hi then hi - u else 0)
     do u <- u + 1 done;
     u >= hi)
