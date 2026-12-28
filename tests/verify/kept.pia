@@ -146,6 +146,47 @@ let passed_on_some () : unit =
     if i > 0 then left_by q else ()
   done
 
+(* A call keeps nothing where its function's body shows that it does not: the
+   caller goes on with what it lent (ADR 0141). *)
+let peek (x : borrowed(program) mutable [u8]) : usize = len x
+
+let written_on () : unit =
+  let a : mutable = calloc 4 1 in
+  let n = peek a in
+  if len a > 0 && n > 0 then a.[0] <- 1 else ()
+
+(* It writes what it was lent, which the caller then sees. *)
+let poke (r : inout mutable view program) : unit =
+  if len r.m > 0 then r.m.[0] <- 7 else ()
+
+let set (x : borrowed(program) mutable [u8]) : unit =
+  let w : mutable view program = { m = x } in
+  poke w
+
+let seen_after () : u8 =
+  let a : mutable = calloc 4 1 in
+  set a;
+  if len a > 0 then a.[0] else 0
+
+(* Through a call of itself, or of an instance that comes later. *)
+let rec count (x : borrowed(program) [u8]) (i : usize) : usize
+  requires i <= len x
+  decreases len x - i
+= if i < len x then count x (i + 1) else i
+
+let counted () : unit =
+  let a : mutable = calloc 4 1 in
+  let n = count a 0 in
+  if len a > 0 then a.[0] <- 1 else ()
+
+let sized (t : type) (y : t) (x : borrowed(program) mutable [u8]) : usize =
+  peek x
+
+let instance () : unit =
+  let a : mutable = calloc 4 1 in
+  let n = sized 1u8 a in
+  if len a > 0 then a.[0] <- 1 else ()
+
 (* CHECK-NOT: failed:
    CHECK: proved, 0 failed, 0 skipped
 *)

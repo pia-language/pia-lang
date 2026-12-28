@@ -1999,7 +1999,7 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                         sayProgram(x)));
     if (llvm::is_contained(param.regions, "program") && !param.spec &&
         !contract_ && !ghost_)
-      mayKeep(*args[i], c->value, param);
+      mayKeep(*args[i], c->value, sig, i);
     bool isOut = sema::hasModifier(param.modifiers, "out");
     bool isInout = !isOut && sema::hasModifier(param.modifiers, "inout");
     if ((isOut || (isInout && !param.keeps)) && !param.spec &&

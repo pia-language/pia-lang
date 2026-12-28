@@ -1,0 +1,45 @@
+(* An interface says which arguments a call may keep in a module state
+   (ADR 0141): piac works it out from the source and writes
+   `@derived(stores("x"))`, unless the author promised it with `@stores`. A
+   caller goes on using what a call does not keep.
+// RUN: piac --emit=interface -o %t %S/Inputs/stores_keeper.pia
+// RUN: FileCheck --check-prefix=IFACE --input-file=%t/Hoard.keeping.piai %s
+// RUN: piac --verify --no-lint %S/Inputs/stores_keeper.pia | FileCheck --check-prefix=HOARD %s
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// IFACE: let keep : (x : {{.*}}) -> unit {{.*}}@derived(stores("x"))
+// IFACE: let fill : (x : {{.*}}) -> unit @derived(stores())
+// IFACE: let sum : (x : {{.*}}) -> u8 @derived(stores())
+// IFACE: let first : {{.*}} @derived(stores("x"))
+// IFACE: let through : {{.*}} @derived(stores("y"))
+// IFACE: let promised : (x : {{.*}}) -> unit @stores(){{$}}
+// IFACE: let both : {{.*}} @derived(stores("x", "y"))
+// IFACE: let grouped : (v : lent program) -> usize @derived(stores())
+// HOARD: 6 proved, 0 failed
+*)
+import Hoard.keeping
+
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+(* A C function has no body to read, so it states its own. *)
+let puts (x : borrowed(program) mutable [u8]) : unit @stores()
+  requires len x > 0
+= extern "puts"
+
+let safe () : u8 =
+  let a : mutable = calloc 4 1 in
+  let b : mutable = calloc 4 1 in
+  Hoard.fill a;
+  a.[0] <- 2;
+  Hoard.promised a;
+  a.[1] <- 2;
+  puts a;
+  a.[2] <- 2;
+  Hoard.through a b;
+  a.[3] <- 2;
+  Hoard.sum a
+(*
+// CHECK: 0 failed
+*)

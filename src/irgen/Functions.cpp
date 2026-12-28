@@ -2694,6 +2694,16 @@ bool Gen::genAttributes(const Node &attrs) {
           return k->kind == NodeKind::StringLit;
         }))
       continue;
+    // `@stores("x")`: the arguments that a call may keep in a module state,
+    // and none that it leaves out (checkStores); `@derived(...)`, the same as
+    // piac wrote it in an interface (ADR 0141).
+    if (a->text == "stores" &&
+        llvm::all_of(a->kids, [](const syntax::NodePtr &k) {
+          return k->kind == NodeKind::StringLit;
+        }))
+      continue;
+    if (a->text == "derived")
+      continue;
     // `@collective(xs)`: every iteration of a spread calls the function
     // once, together, over the slice of their arguments for `xs` (ADR
     // 0086); checked with the signature.

@@ -339,6 +339,10 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   declareDatatypes();
   if (mlir::failed(mlir::verify(*module)))
     return nullptr;
+  if (!leftKeptOpen())
+    checkStores(program);
+  if (diags_.hasErrors())
+    return nullptr;
   return module;
 }
 

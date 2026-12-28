@@ -10,12 +10,13 @@ namespace pia::irgen {
 // Whether what `v` holds, given to `param`, is kept: checked against the uses
 // after the call once the function is generated (checkMemory).
 void Gen::noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
-                   bool toWrite) {
+                   bool toWrite, Argument to) {
   if (!holdsSlice(v.getType()))
     return;
   auto here =
       create<mlir::UnrealizedConversionCastOp>(loc(a), b_.getIndexType(), v);
-  kept_.push_back({here, &a, param.str(), lent, toWrite});
+  kept_.push_back(
+      {here, &a, param.str(), lent, toWrite, std::move(to), false, {}});
 }
 
 // Notes that the body returns `v` as the value of `n` here.
@@ -64,9 +65,16 @@ void Gen::writablePaths(Type t, bool lent, access::Path &path,
   }
 }
 
-// The call that `here`, made as its argument was, marks.
-static mlir::Operation *callAfter(mlir::UnrealizedConversionCastOp here) {
+// The call that `here`, made as its argument was, marks: of `to`, where one is
+// found, since another argument may make a call with the same value first.
+static mlir::Operation *callAfter(mlir::UnrealizedConversionCastOp here,
+                                  const std::pair<std::string, unsigned> &to) {
   Value v = here.getOperand(0);
+  for (mlir::Operation *op = here->getNextNode(); op; op = op->getNextNode())
+    if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+        call && call.getCallee() == to.first &&
+        to.second < call.getNumOperands() && call.getOperand(to.second) == v)
+      return op;
   for (mlir::Operation *op = here->getNextNode(); op; op = op->getNextNode())
     if (mlir::isa<mlir::func::CallOp>(op) &&
         llvm::is_contained(op->getOperands(), v))
@@ -165,7 +173,7 @@ struct Gen::MemoryUses {
       : gen(gen), body(body), sig(sig), kept(kept) {
     for (Kept &k : kept) {
       keptHere[k.at] = calls.size();
-      calls.push_back(callAfter(k.at));
+      calls.push_back(callAfter(k.at, k.to));
       at[calls.back()].push_back(calls.size() - 1);
     }
     for (const auto &[here, n] : gen.returned_)
@@ -291,6 +299,16 @@ struct Gen::MemoryUses {
       gen.fail(n, why);
   }
 
+  // Whether the call `k` is not known to keep it, so that nothing is refused
+  // for it: not known yet in this run, or known not to by marks of other
+  // modules, which this function then depends on.
+  bool leftOpen(const Kept &k) {
+    if (k.open)
+      gen.openKept_.insert(k.to);
+    gen.relyOn(k.by, *k.node);
+    return k.open || !k.by.empty();
+  }
+
   // The argument of a call that may keep it: no state may still lend it for
   // writing, nor hold it at all where the call may write it.
   void notHeld(const Walk &walk, const Kept &k) {
@@ -302,7 +320,7 @@ struct Gen::MemoryUses {
     if (read)
       s = heldBy(walk, memories(walk, v, writable(t, k.toWrite)), nullptr,
                  /*toRead=*/true);
-    if (s)
+    if (s && !leftOpen(k))
       refuse(*k.node,
              cat("'", k.param,
                  "' borrows from 'program', so the call may keep this, which "
@@ -420,7 +438,7 @@ struct Gen::MemoryUses {
       for (const access::Path &path : shared(v.getType())) {
         Calls by = keptBy(walk, v, path, lent);
         for (auto [k, round] : by) {
-          if (apart.contains(k))
+          if (apart.contains(k) || leftOpen(kept[k]))
             continue;
           bool sameRound = op && !round && !by.contains({k, true});
           if (!sameRound || (!shown.contains({op, i, k}) &&
@@ -439,12 +457,12 @@ struct Gen::MemoryUses {
   void returned(Walk &walk, Value v) {
     for (const access::Path &path :
          writable(v.getType(), mlir::isa<SliceType>(v.getType())))
-      if (Calls by = keptBy(walk, v, path, /*toWrite=*/false); !by.empty())
-        refuse(gen.loc(body), kept[by.begin()->first], false);
+      for (auto [k, round] : keptBy(walk, v, path, /*toWrite=*/false))
+        refuse(gen.loc(body), kept[k], false);
   }
 
   void refuse(Location l, const Kept &k, bool lent) {
-    if (!std::exchange(ok, false))
+    if (leftOpen(k) || !std::exchange(ok, false))
       return;
     gen.failAt(body, l,
                cat("this was lent to '", k.param,
@@ -464,7 +482,21 @@ struct Gen::MemoryUses {
 // `apart` says that what it leaves in states is checked.
 bool Gen::checkMemory(const Node &body, mlir::func::FuncOp fn,
                       const sema::FuncSig &sig, Value result, bool apart) {
-  std::vector<Kept> kept = std::exchange(kept_, {});
+  std::vector<Kept> kept;
+  for (Kept &k : std::exchange(kept_, {})) {
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(callAfter(k.at, k.to));
+    std::optional<Keeps> keeps = Keeps{true, {}};
+    if (call && call.getCallee() == k.to.first &&
+        !call->hasAttr("pia.overload_candidates"))
+      keeps = this->keeps(k.to);
+    k.open = !keeps;
+    if (keeps)
+      k.by = keeps->by;
+    if (!keeps || keeps->kept || !k.by.empty())
+      kept.push_back(std::move(k));
+    else
+      k.at.erase();
+  }
   MemoryUses uses(*this, body, sig, kept);
   apart &= !uses.states.empty();
   MemoryUses::Walk walk(uses);
