@@ -1,0 +1,30 @@
+(* Shifts to the left by a distance that is counted, or that a contract does not
+   keep in range; numbers that a goal of the code says are of their type; and a
+   quantifier in another's body. *)
+let floor (x : u32) : u32
+  ensures x > 0 ==> result <= x && x < 2 * result
+= if x = 0 then 0
+  else (
+    let one : u32 = 1 in
+    one << (31 - clz x))
+
+\ `max u64 - b` is no more than a `usize` holds, so the sum has room for it.
+let add_up (a : usize) (b : usize) : usize
+  ensures result >= a
+= if a <= 18446744073709551615 - b then a + b else 18446744073709551615
+
+\ In a contract, `n` may be anything: past 63 the shift is a number not known.
+let small (n : usize) : usize
+  ensures n < 8 ==> result = 1 << n
+= if n < 8 then (let one : usize = 1 in one << n) else 0
+
+let half (n : usize) (x : usize) : bool
+  requires n >= 1
+  ensures result = (x >> (n - 1) = 0)
+= if n > 64 then true else x >> (n - 1) = 0
+
+let above (xs : [u8]) (ys : [u8]) : bool
+  requires len xs = len ys
+  requires forall (i in 0 .. len xs) (j in 0 .. len ys). xs.[i] <= ys.[j]
+  ensures forall (i in 0 .. len xs) (j in 0 .. len ys). i <= j ==> xs.[i] <= ys.[j]
+= true

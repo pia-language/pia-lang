@@ -87,6 +87,7 @@ interface Values = sig
   (** The n bytes at p are those at q. *)
   let spec same_text : (t : [u8]) -> (p : near) -> (q : near) -> (n : int{0..65}) -> bool
   (** The bits that hold each number of n digits: 10 ^ 3 is less than 2 ^ 10. *)
+  let spec few : (x : u8) -> u8
   let spec room : (n : int{0..65}) -> int{0..217}
   (** 1 more than the bits that hold each number of the type named s. *)
   let spec sized : (c : core) -> (l : logic) -> (s : usize) -> u8
@@ -103,17 +104,45 @@ interface Values = sig
   (** Term w is what an operation named by class q, with the attribute that class
      d names, gives of the terms x and y. *)
   let spec worked : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (d : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+  (** The term that has what a shift of class q gives: that is w itself, or,
+      where a claim may shift by too much or by less than 0, the first branch
+      of w. *)
+  let spec shift_in : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> u32
+  let the_shift_in : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> u32
+    ensures result = shift_in c l b q w
+  (** Term t says that y is not below 0, that it is at most a number up to 64,
+      or both. *)
+  let spec from_zero : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (y : u32) -> bool
+  let spec up_to : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (y : u32) -> bool
+  let spec in_width : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (y : u32) -> bool
+  (** Term e is what a shift of class q gives of x and y that has no meaning. *)
+  let spec beyond : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (e : u32) -> (x : u32) -> (y : u32) -> bool
+  (** Term w is that, and otherwise a number that nothing is known of, just
+      where the distance y is below 0 or above a number up to 64. *)
+  let spec kept_in : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+  (** That number, or 255 for none. *)
+  let spec limit : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> u8
   (** The same of one that has no attributes. *)
   let spec joined : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
   (** s is as great as what an operation named by class q gives of numbers of
      sizes i and j needs, and where that could be more than either, its term, of
      m bits, has room for it. *)
   let spec holds_it : (q : u8) -> (s : u8) -> (i : u8) -> (j : u8) -> (m : u8) -> bool
+  (** The term that an operation named by class q gives of numbers of sizes i
+      and j has room for what it is, m bits. *)
+  let spec has_room : (q : u8) -> (i : u8) -> (j : u8) -> (m : u8) -> bool
+  (** Operation o, of class q, has a goal of its own that says that what it gives
+      is in its type, as code has and a claim has not. *)
+  let spec in_type : (c : core) -> (q : u8) -> (o : usize) -> bool
   (** The number that term t is a literal of, when it is below 100, or 255. *)
   let spec little : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> u8
-  (** What an operation of class q goes by of its second operand, of term y and
-      size j: how far a shift to the left is, and the size for the others. *)
-  let spec reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (y : u32) -> (j : u8) -> u8
+  (** What operation o, of class q and term w, goes by of its second operand, of
+      term y and size j: how far a shift to the left is, at most, and the size for the
+      others. A shift with goals of its own is by less than 64, as one of them
+      says that its distance is below the size of a number, and one by a number
+      of size j is by less than 2 to the power of j - 1. *)
+  let spec furthest : (asks : bool) -> (j : u8) -> u8
+  let spec reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (o : usize) -> (w : u32) -> (y : u32) -> (j : u8) -> u8
   (** The first operand of the first operand of term w, and so on, d times. *)
   let spec down : (l : logic) -> (b : base) -> (w : u32) -> (d : u8) -> u32
   (** The n digits at p spell v. *)
@@ -254,8 +283,8 @@ interface Values = sig
     ensures result = holds_it q s i j m
   let the_little : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> u8
     ensures result = little c l b t
-  let the_reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (y : u32) -> (j : u8) -> u8
-    ensures result = reach c l b q y j
+  let the_reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (o : usize) -> (w : u32) -> (y : u32) -> (j : u8) -> u8
+    ensures result = reach c l b q o w y j
   let is_unsigned : (c : core) -> (l : logic) -> (s : usize) -> u8
     ensures result = unsigned c l s
   let the_tally : (l : logic) -> (b : base) -> (q : u8) -> (n : u8) -> (w : u32) -> u32
@@ -440,6 +469,21 @@ let spec same_number (t : [u8]) (p : near) (e : u8) (q : near) (e' : u8) : bool 
 
 let spec room (n : int{0..65}) : int{0..217} = (let m : int{0..652} = 10 * n + 2 in m / 3)
 
+(* 1 more than the bits that hold x, which is below 100. *)
+let spec few (x : u8) : u8
+= if x < 2 then 2 else if x < 4 then 3 else if x < 8 then 4 else if x < 16 then 5 else if x < 32 then 6 else if x < 64 then 7 else 8
+
+(* 1 more than the bits that hold the number at p: the least there can be for
+   one below 100. *)
+let spec number_size (l : logic) (p : near) : u8 @opaque
+= let n = wide_as l.names p in
+  let x = flag l.names p in
+  let y = flag l.names (p + 1) in
+  if n = 1 && x >= 48 && x <= 57 then few (x - 48)
+  else if n = 2 && x >= 48 && x <= 57 && y >= 48 && y <= 57 then few (10 * (x - 48) + (y - 48))
+  else if n = 20 && spelt l.names p 20 (max u64) then 65
+  else 1 + room n
+
 (* 1 more than the bits that hold each number of the type named s. *)
 let spec sized (c : core) (l : logic) (s : usize) : u8 @opaque
 = if s >= len c.class then 250
@@ -451,9 +495,10 @@ let spec sized (c : core) (l : logic) (s : usize) : u8 @opaque
     let i = wide_as l.names p in
     let j = wide_as l.names (p + i + 2) in
     if i = 0 || j = 0 || flag l.names (p + i) <> 44 || flag l.names (p + i + 1) <> 32 || flag l.names (p + i + 2 + j) <> 62 then 250
-    else 1 + room (if i < j then j else i))
-
-let spec number_size (l : logic) (p : near) : u8 @opaque = 1 + room (wide_as l.names p)
+    else (
+      let a = number_size l p in
+      let e = number_size l (p + i + 2) in
+      if a < e then e else a))
 
 let spec breadth (c : core) (l : logic) (b : base) (w : u32) : u8
 = if means c.class l.sort (b.term + w) = 49 then 68 else if means c.class l.sort (b.term + w) = 66 then 132 else 0
@@ -468,6 +513,32 @@ let spec spells (c : core) (k : code) (l : logic) (b : base) (o : usize) (w : u3
 
 let spec bare (k : code) (l : logic) (o : usize) : bool @opaque
 = get l.nend (get k.detail o) = start l.nend (get k.detail o)
+
+let spec shift_in (c : core) (l : logic) (b : base) (q : u8) (w : u32) : u32
+= if (q = 113 || q = 114) && top c l b w = 36 then arg_of l (b.term + w) 1 else w
+
+let spec from_zero (c : core) (l : logic) (b : base) (t : u32) (y : u32) : bool @opaque
+= of_two c l b t 35 y (arg_of l (b.term + t) 1) && little c l b (arg_of l (b.term + t) 1) = 0
+
+let spec up_to (c : core) (l : logic) (b : base) (t : u32) (y : u32) : bool @opaque
+= of_two c l b t 30 y (arg_of l (b.term + t) 1) && little c l b (arg_of l (b.term + t) 1) <= 64
+
+let spec in_width (c : core) (l : logic) (b : base) (t : u32) (y : u32) : bool @opaque
+= from_zero c l b t y || up_to c l b t y ||
+  top c l b t = 18 && takes l (b.term + t) 2 && from_zero c l b (arg_of l (b.term + t) 0) y && up_to c l b (arg_of l (b.term + t) 1) y
+
+let spec beyond (c : core) (l : logic) (b : base) (q : u8) (e : u32) (x : u32) (y : u32) : bool @opaque
+= top c l b e = 41 && takes l (b.term + e) 3 && top c l b (arg_of l (b.term + e) 0) = (if q = 113 then 141 else 142) &&
+  arg_of l (b.term + e) 1 = x && arg_of l (b.term + e) 2 = y
+
+let spec kept_in (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
+= top c l b w = 36 && takes l (b.term + w) 3 && in_width c l b (arg_of l (b.term + w) 0) y &&
+  of_two c l b (arg_of l (b.term + w) 1) (if q = 113 then 64 else 48) x y && beyond c l b q (arg_of l (b.term + w) 2) x y
+
+let spec limit (c : core) (l : logic) (b : base) (w : u32) : u8 @opaque
+= let t = arg_of l (b.term + w) 0 in
+  let u = if top c l b t = 18 then arg_of l (b.term + t) 1 else t in
+  if top c l b w = 36 && top c l b u = 30 then little c l b (arg_of l (b.term + u) 1) else 255
 
 let spec worked (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
 = if q = 69 && d = 87 then of_two c l b w 27 x y
@@ -486,8 +557,8 @@ let spec worked (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x
   else if q = 110 then of_two c l b w 46 x y
   else if q = 111 then of_two c l b w 47 x y
   else if q = 112 then of_two c l b w 63 x y
-  else if q = 113 then of_two c l b w 64 x y
-  else q = 114 && of_two c l b w 48 x y
+  else if q = 113 then of_two c l b w 64 x y || kept_in c l b q w x y
+  else q = 114 && (of_two c l b w 48 x y || kept_in c l b q w x y)
 
 let spec joined (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
 = if q = 72 then of_two c l b w 18 x y
@@ -501,6 +572,14 @@ let spec holds_it (q : u8) (s : u8) (i : u8) (j : u8) (m : u8) : bool
   else if q = 77 || q = 78 || q = 114 then s >= i
   else s = 250
 
+let spec has_room (q : u8) (i : u8) (j : u8) (m : u8) : bool
+= if q = 74 || q = 75 then i < m && j < m
+  else if q = 76 then i + int j <= m + 1
+  else q = 113 && i + int j <= m
+
+let spec in_type (c : core) (q : u8) (o : usize) : bool @opaque
+= (q >= 74 && q <= 76 && start c.oend o < get c.oend o) || q = 113 && int (start c.oend o) + 1 < get c.oend o
+
 (* The number, below 100, that term t is a literal of, or 255. *)
 let spec little (c : core) (l : logic) (b : base) (t : u32) : u8 @opaque
 = let p : near = start l.nend (get l.top (b.term + t)) in
@@ -511,8 +590,16 @@ let spec little (c : core) (l : logic) (b : base) (t : u32) : u8 @opaque
   else if y < 48 || y > 57 || flag l.names (p + 32) <> 62 then 255
   else 10 * (x - 48) + (y - 48)
 
-let spec reach (c : core) (l : logic) (b : base) (q : u8) (y : u32) (j : u8) : u8
-= if q = 113 then little c l b y else j
+(* How far a shift to the left by a number of size j is at most, one that has
+   goals or not. *)
+let spec furthest (asks : bool) (j : u8) : u8
+= if j < 2 then 0 else if j = 2 then 1 else if j = 3 then 3 else if j = 4 then 7 else if j = 5 then 15
+  else if j = 6 then 31 else if j = 7 || asks then 63 else if j = 8 then 127 else 255
+
+let spec reach (c : core) (l : logic) (b : base) (q : u8) (o : usize) (w : u32) (y : u32) (j : u8) : u8
+= if q <> 113 then j
+  else if little c l b y <> 255 then little c l b y
+  else (let k = furthest (start c.oend o < get c.oend o) j in if k <= limit c l b w then k else limit c l b w)
 
 (* Value v, which operation o gives alone, is marked for what o says of its
    operands. *)
@@ -532,7 +619,11 @@ let spec made_so (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
     has k o 2 && known n b x && known n b y &&
     (worked c l b q (means c.class k.detail o) w (term_at k b x) (term_at k b y) ||
      bare k l o && joined c l b q w (term_at k b x) (term_at k b y)) &&
-    holds_it q s (flag n.size (b.value + x)) (reach c l b q (term_at k b y) (flag n.size (b.value + y))) (breadth c l b w)
+    (let i = flag n.size (b.value + x) in
+     let j = reach c l b q o w (term_at k b y) (flag n.size (b.value + y)) in
+     let m = breadth c l b w in
+     holds_it q s i j m ||
+     means c.class k.detail o = 84 && in_type c q o && has_room q i j m && s = sized c l (get k.types (b.value + v)))
 
 let spec ends_it (c : core) (k : code) (b : base) (i : u32) (y : u32) (r : u32) : bool @opaque
 = means c.class c.oname (b.op + y) = 82 && get c.parent (b.op + y) = int i + 1 && get k.region (b.op + y) = r
@@ -766,6 +857,31 @@ let the_room (n : int{0..65}) : int{0..217}
   ensures result = room n
 = (10 * n + 2) / 3
 
+let rec is_spelt (t : [u8]) (p : near) (n : int{0..65}) (v : u64) : bool
+  ensures result = spelt t p n v
+  decreases n
+with spelt
+= if n = 0 then false
+  else (
+    let at : usize = p + (n - 1) in
+    let d : u64 = mark t at in
+    if d <> 48 + v % 10 then false else if v < 10 then n = 1 else is_spelt t p (n - 1) (v / 10))
+
+let the_few (x : u8) : u8
+  ensures result = few x
+= if x < 2 then 2 else if x < 4 then 3 else if x < 8 then 4 else if x < 16 then 5 else if x < 32 then 6 else if x < 64 then 7 else 8
+
+let the_number_size (l : logic) (p : near) : u8
+  ensures result = number_size l p
+with number_size
+= let n = the_width l.names p in
+  let x = mark l.names p in
+  let y = mark l.names (p + 1) in
+  if n = 1 && x >= 48 && x <= 57 then the_few (x - 48)
+  else if n = 2 && x >= 48 && x <= 57 && y >= 48 && y <= 57 then the_few (10 * (x - 48) + (y - 48))
+  else if n = 20 && is_spelt l.names p 20 (max u64) then 65
+  else 1 + the_room n
+
 let the_size (c : core) (l : logic) (s : usize) : u8
   ensures result = sized c l s
 with sized
@@ -780,12 +896,10 @@ with sized
       let j = the_width l.names (p + i + 2) in
       let at : usize = p + i in
       if i = 0 || j = 0 || mark l.names at <> 44 || mark l.names (at + 1) <> 32 || mark l.names (at + 2 + j) <> 62 then 250
-      else 1 + the_room (if i < j then j else i)))
-
-let the_number_size (l : logic) (p : near) : u8
-  ensures result = number_size l p
-with number_size
-= 1 + the_room (the_width l.names p)
+      else (
+        let a = the_number_size l p in
+        let e = the_number_size l (p + i + 2) in
+        if a < e then e else a)))
 
 let the_breadth (c : core) (l : logic) (b : base) (w : u32) : u8
   ensures result = breadth c l b w
@@ -811,6 +925,59 @@ with bare
 = let s = row k.detail o in
   row l.nend s = from_row l.nend s
 
+let the_little (c : core) (l : logic) (b : base) (t : u32) : u8
+  ensures result = little c l b t
+with little
+= let tb : usize = b.term in
+  let p : int{0..0x1_0000_0008} = from_row l.nend (row l.top (tb + t)) in
+  let x = mark l.names (p + 30) in
+  let y = mark l.names (p + 31) in
+  if the_top c l b t <> 29 || x < 48 || x > 57 then 255
+  else if y = 62 then x - 48
+  else if y < 48 || y > 57 || mark l.names (p + 32) <> 62 then 255
+  else 10 * (x - 48) + (y - 48)
+
+let the_shift_in (c : core) (l : logic) (b : base) (q : u8) (w : u32) : u32
+  ensures result = shift_in c l b q w
+= if (q = 113 || q = 114) && the_top c l b w = 36 then (let tb : usize = b.term in nth_arg l (tb + w) 1) else w
+
+let is_from_zero (c : core) (l : logic) (b : base) (t : u32) (y : u32) : bool
+  ensures result = from_zero c l b t y
+with from_zero
+= let tb : usize = b.term in
+  let z = nth_arg l (tb + t) 1 in
+  is_of_two c l b t 35 y z && the_little c l b z = 0
+
+let is_up_to (c : core) (l : logic) (b : base) (t : u32) (y : u32) : bool
+  ensures result = up_to c l b t y
+with up_to
+= let tb : usize = b.term in
+  let z = nth_arg l (tb + t) 1 in
+  is_of_two c l b t 30 y z && the_little c l b z <= 64
+
+let is_in_width (c : core) (l : logic) (b : base) (t : u32) (y : u32) : bool
+  ensures result = in_width c l b t y
+with in_width
+= let tb : usize = b.term in
+  if is_from_zero c l b t y || is_up_to c l b t y then true
+  else the_top c l b t = 18 && is_takes l (tb + t) 2 && is_from_zero c l b (nth_arg l (tb + t) 0) y && is_up_to c l b (nth_arg l (tb + t) 1) y
+
+let is_beyond (c : core) (l : logic) (b : base) (q : u8) (e : u32) (x : u32) (y : u32) : bool
+  ensures result = beyond c l b q e x y
+with beyond
+= let tb : usize = b.term in
+  let t = tb + e in
+  the_top c l b e = 41 && is_takes l t 3 && the_top c l b (nth_arg l t 0) = (if q = 113 then 141 else 142) &&
+  nth_arg l t 1 = x && nth_arg l t 2 = y
+
+let is_kept_in (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (y : u32) : bool
+  ensures result = kept_in c l b q w x y
+with kept_in
+= let tb : usize = b.term in
+  let t = tb + w in
+  the_top c l b w = 36 && is_takes l t 3 && is_in_width c l b (nth_arg l t 0) y &&
+  is_of_two c l b (nth_arg l t 1) (if q = 113 then 64 else 48) x y && is_beyond c l b q (nth_arg l t 2) x y
+
 let is_worked (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool
   ensures result = worked c l b q d w x y
 with worked
@@ -831,8 +998,8 @@ with worked
   else if q = 110 then is_of_two c l b w 46 x y
   else if q = 111 then is_of_two c l b w 47 x y
   else if q = 112 then is_of_two c l b w 63 x y
-  else if q = 113 then is_of_two c l b w 64 x y
-  else q = 114 && is_of_two c l b w 48 x y
+  else if q = 113 then is_of_two c l b w 64 x y || is_kept_in c l b q w x y
+  else q = 114 && (is_of_two c l b w 48 x y || is_kept_in c l b q w x y)
 
 let is_joined (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (y : u32) : bool
   ensures result = joined c l b q w x y
@@ -850,21 +1017,43 @@ let does_hold_it (q : u8) (s : u8) (i : u8) (j : u8) (m : u8) : bool
   else if q = 77 || q = 78 || q = 114 then s >= i
   else s = 250
 
-let the_little (c : core) (l : logic) (b : base) (t : u32) : u8
-  ensures result = little c l b t
-with little
-= let tb : usize = b.term in
-  let p : int{0..0x1_0000_0008} = from_row l.nend (row l.top (tb + t)) in
-  let x = mark l.names (p + 30) in
-  let y = mark l.names (p + 31) in
-  if the_top c l b t <> 29 || x < 48 || x > 57 then 255
-  else if y = 62 then x - 48
-  else if y < 48 || y > 57 || mark l.names (p + 32) <> 62 then 255
-  else 10 * (x - 48) + (y - 48)
+let the_furthest (asks : bool) (j : u8) : u8
+  ensures result = furthest asks j
+= if j < 2 then 0 else if j = 2 then 1 else if j = 3 then 3 else if j = 4 then 7 else if j = 5 then 15
+  else if j = 6 then 31 else if j = 7 || asks then 63 else if j = 8 then 127 else 255
 
-let the_reach (c : core) (l : logic) (b : base) (q : u8) (y : u32) (j : u8) : u8
-  ensures result = reach c l b q y j
-= if q = 113 then the_little c l b y else j
+let the_limit (c : core) (l : logic) (b : base) (w : u32) : u8
+  ensures result = limit c l b w
+with limit
+= let tb : usize = b.term in
+  let t = nth_arg l (tb + w) 0 in
+  let u = if the_top c l b t = 18 then nth_arg l (tb + t) 1 else t in
+  if the_top c l b w = 36 && the_top c l b u = 30 then the_little c l b (nth_arg l (tb + u) 1) else 255
+
+let the_reach (c : core) (l : logic) (b : base) (q : u8) (o : usize) (w : u32) (y : u32) (j : u8) : u8
+  ensures result = reach c l b q o w y j
+= if q <> 113 then j
+  else (
+    let d = the_little c l b y in
+    if d <> 255 then d
+    else (
+      let k = the_furthest (from_row c.oend o < row c.oend o) j in
+      let m = the_limit c l b w in
+      if k <= m then k else m))
+
+let does_have_room (q : u8) (i : u8) (j : u8) (m : u8) : bool
+  ensures result = has_room q i j m
+= if q = 74 || q = 75 then i < m && j < m
+  else (
+    let need : u16 = i + j in
+    if q = 76 then need <= 1 + m else q = 113 && need <= m)
+
+let is_in_type (c : core) (q : u8) (o : usize) : bool
+  ensures result = in_type c q o
+with in_type
+= let lo : usize = from_row c.oend o in
+  let hi : usize = row c.oend o in
+  (q >= 74 && q <= 76 && lo < hi) || q = 113 && lo + 1 < hi
 
 let is_made_so (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool
   ensures result = made_so c k l n b o v
@@ -888,7 +1077,10 @@ with made_so
       let j = mark n.size (vb + y) in
       let t = the_term k b x in
       let u = the_term k b y in
-      j <> 0 && does_have k o 2 && does_hold_it q s i (the_reach c l b q u j) (the_breadth c l b w) &&
+      let e = the_reach c l b q o w u j in
+      let m = the_breadth c l b w in
+      j <> 0 && does_have k o 2 &&
+      (does_hold_it q s i e m || d = 84 && is_in_type c q o && does_have_room q i e m && s = the_size c l (row k.types (vb + v))) &&
       (is_worked c l b q d w t u || is_bare k l o && is_joined c l b q w t u)))
 
 let does_end_it (c : core) (k : code) (b : base) (i : u32) (y : u32) (r : u32) : bool
@@ -910,16 +1102,6 @@ let rec the_down (l : logic) (b : base) (w : u32) (d : u8) : u32
 with down
 = let tb : usize = b.term in
   if d = 0 then w else the_down l b (nth_arg l (tb + w) 0) (d - 1)
-
-let rec is_spelt (t : [u8]) (p : near) (n : int{0..65}) (v : u64) : bool
-  ensures result = spelt t p n v
-  decreases n
-with spelt
-= if n = 0 then false
-  else (
-    let at : usize = p + (n - 1) in
-    let d : u64 = mark t at in
-    if d <> 48 + v % 10 then false else if v < 10 then n = 1 else is_spelt t p (n - 1) (v / 10))
 
 let is_exactly (c : core) (l : logic) (b : base) (t : u32) (v : u64) : bool
   ensures result = exactly c l b t v
@@ -1334,7 +1516,14 @@ let size_made (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usiz
   else if (q < 69 || q > 78) && (q < 110 || q > 114) then 0
   else (
     let y = the_operand k o 1 in
-    size_for q (mark n.size (vb + x)) (the_reach c l b q (the_term k b y) (mark n.size (vb + y))) (the_breadth c l b (the_term k b v)))
+    let i = mark n.size (vb + x) in
+    let j = the_reach c l b q o (the_term k b v) (the_term k b y) (mark n.size (vb + y)) in
+    let m = the_breadth c l b (the_term k b v) in
+    let s = size_for q i j m in
+    if meaning c.class k.detail o <> 84 || does_have_room q i j m = false || is_in_type c q o = false then s
+    else (
+      let t = the_size c l (row k.types (vb + v)) in
+      if s = 0 || t < s then t else s))
 
 (* Gives the constant that is term t to `whose`, when it is no other's in this
    function, which has no owner from before `least`. *)

@@ -833,7 +833,7 @@ sh_test(
 
 sh_test(
     name = "raised_test",
-    size = "small",
+    size = "medium",
     srcs = ["raised_test.sh"],
     args = [
         "$(rootpath core_files.sh)",
@@ -851,11 +851,13 @@ sh_test(
         "$(rootpath testdata/tally.pia)",
         "$(rootpath testdata/needed.pia)",
         "$(rootpath testdata/always.pia)",
+        "$(rootpath testdata/distances.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/always.pia",
         "testdata/called.pia",
+        "testdata/distances.pia",
         "testdata/kept.pia",
         "testdata/needed.pia",
         "testdata/raised.pia",
