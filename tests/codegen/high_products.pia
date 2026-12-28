@@ -1,0 +1,50 @@
+(* The upper half of a 64-bit product is one instruction, however many a
+   function has (#2266). LLVM knows the sum of four 32-bit products in `high`
+   as `llvm.umulh.i64`; its SLP vectoriser made a vector of a few of them,
+   which x86-64 works out from 32-bit pieces again (src/codegen/HighProducts.cpp).
+// RUN: piac --emit=llvm --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s | FileCheck %s
+// RUN: piac --emit=asm --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s | FileCheck %s --check-prefix=ASM
+// RUN: piac --emit=asm --target=arm64-apple-macosx %s | FileCheck %s --check-prefix=ARM
+*)
+module HighProducts : Products
+
+interface Products @abi(c) = sig
+  let four : (a : u64) -> (b : u64) -> (c : u64) -> (d : u64) -> (e : u64) -> u64
+  let both : (a : u64) -> (b : u64) -> u64
+end
+
+let high (x : u64) (y : u64) : u64
+= let m : u64 = 4294967295 in
+  let a : u64 = (x & m) * (y & m) in
+  let b : u64 = (x >> 32) * (y & m) in
+  let c : u64 = (x & m) * (y >> 32) in
+  let d : u64 = (x >> 32) * (y >> 32) in
+  let t : u64 = b + (a >> 32) in
+  let u : u64 = c + (t & m) in
+  d + (t >> 32) + (u >> 32)
+
+(* CHECK-LABEL: define i64 @four(
+   CHECK-NOT: x i64>
+   CHECK-COUNT-4: call {{.*}}i64 @llvm.umulh.i64(
+   CHECK: ret i64
+
+   ASM-LABEL: four:
+   ASM-NOT: vpmuludq
+   ASM-COUNT-4: mulx
+   ASM: ret
+
+   ARM-LABEL: _four:
+   ARM-COUNT-4: umulh
+   ARM: ret
+*)
+let four (a : u64) (b : u64) (c : u64) (d : u64) (e : u64) : u64 @overflow(wrap)
+= high a b + high b c + high c d + high d e
+
+(* Both halves of one product are one multiplication on x86-64.
+   ASM-LABEL: both:
+   ASM: mulx
+   ASM-NOT: mulq
+   ASM: ret
+*)
+let both (a : u64) (b : u64) : u64 @overflow(wrap)
+= high a b ^ (a * b)
