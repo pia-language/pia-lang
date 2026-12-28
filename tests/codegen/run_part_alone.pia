@@ -1,0 +1,12 @@
+(* `__pia_run_part` is C to the code that calls it, and piac writes it into each
+   object that does (#988). Also into one that has no function with a stack
+   bound, as a program is whose crew runs only functions that wait.
+// RUN: piac --emit=asm --target=x86_64-unknown-linux-gnu %s | FileCheck %s
+*)
+let run_part (code : u64) (env : u64) (lo : u64) (hi : u64) : unit @threadsafe
+  ensures true
+= extern "__pia_run_part"
+
+(* CHECK: .weak __pia_run_part
+*)
+let main () : i32 = run_part 0 0 0 0; 0

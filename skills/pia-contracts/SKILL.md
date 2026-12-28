@@ -31,6 +31,7 @@ Write the body with no contracts, run it (`piac --verify`, or a REPL cell), and 
 | `the index is within bounds` | the length is the caller's business | `requires len xs >= ...` |
 | `the element is in its slot` / `the slot it fills was moved out of` | a linear element's slot is the caller's business | `requires moved s.[i] = false` (before a read) or `requires moved s.[i]` (before a store), and an `ensures` of what the function leaves |
 | | | otherwise guard the access with an `if` |
+| any goal about a buffer after a call of `f` | `f` takes it `mutable` and is in another module, or writes it | say in `f`'s contract what it leaves: `ensures xs = old xs` if it writes nothing |
 | `the precondition of 'f' holds` | | prove it at the call: a guard, a `requires` on this function, or an `ensures` on whatever produced the argument |
 | `the postcondition holds` | the claim is wrong | weaken the `ensures` |
 | | the claim is right but not derivable | the body lost information: add a loop invariant, or an `ensures` on a callee |

@@ -15,7 +15,8 @@ met holds when its question has no answer. `image_sound` is the rule of
 `Asked.pia` for what a call asks for, `said_sound` and `old_sound` those for what
 a function's own `ensures` or `assert` does, `kept_sound` and `lowered_ends` those for
 what a loop keeps, and the second for what a recursive call does too.
-`every_right` and `some_right` are that of a quantifier over one variable, and
+`every_right` and `some_right` are that of a quantifier over one variable,
+`guard_right` that of what one says first (`Always.pia`), and
 `needed_sound` that of `Needed.pia` for the right side of an `&&`, `||` or `==>`.
 `room_needed` is #2078, a product that its term has no room for, `left_needed`
 #2086, a shift past its width, and `own_needed` two values of one name.
@@ -135,8 +136,8 @@ theorem right_right {w a k s : Nat} {x y : BitVec w} {m : Int} (hx : Right x m a
   rw [BitVec.sshiftRight', count_right hy, BitVec.toInt_sshiftRight, hx.1, Int.shiftRight_eq_div_pow]
   simp
 
-/-- A shift to the left has to be by a number that is known, as its term has
-room for so many bits only. -/
+/-- A shift to the left by a number that is known needs a term with room for so
+many bits more. -/
 theorem left_right {w a k s : Nat} {x y : BitVec w} {m : Int} (hx : Right x m a) (hy : y.toInt = k)
     (hs : a + k ≤ s) (hw : s < w) : Right (x <<< y) (m * 2 ^ k) s := by
   have h : (m * 2 ^ k).natAbs < 2 ^ s := by
@@ -153,6 +154,42 @@ theorem left_right {w a k s : Nat} {x y : BitVec w} {m : Int} (hx : Right x m a)
     have h2 : (2 : Int) ^ k % 2 ^ w = ((2 ^ k % 2 ^ w : Nat) : Int) := by simp
     rw [h2, Int.toNat_natCast]
   rw [e, BitVec.toInt_ofInt, kept h hw]
+
+/-- So has one by a number that is not known, but is below 2 to the power of j,
+or below 64 where a goal of its own says so: `furthest` of Values.pia is the
+greatest that such a number is. -/
+theorem left_within {w a k j s : Nat} {x y : BitVec w} {m : Int} (hx : Right x m a) (hy : y.toInt = k)
+    (hk : k ≤ j) (hs : a + j ≤ s) (hw : s < w) : Right (x <<< y) (m * 2 ^ k) s :=
+  left_right hx hy (by omega) hw
+
+theorem furthest_size {w j : Nat} {y : BitVec w} {k : Nat} (hy : Right y k j) : k ≤ 2 ^ j - 1 := by
+  have := hy.2
+  simp at this
+  omega
+
+/-- `kept_in` of Values.pia. A claim may shift by less than 0 or by too much,
+where the code has no number for it. The term is then what a function that
+nothing is known of gives, and as a goal holds whatever that function is, it
+holds for one that gives whatever number `n` the claim has there. -/
+theorem kept_in_right {w s : Nat} {t : BitVec w} {inside : Prop} [Decidable inside] {m n : Int}
+    (hs : s < w) (hn : n.natAbs < 2 ^ s) (ht : inside → Right t m s) :
+    ∃ e : BitVec w, Right (if inside then t else e) (if inside then m else n) s := by
+  refine ⟨BitVec.ofInt w n, ?_⟩
+  by_cases h : inside
+  · simpa [h] using ht h
+  · simp only [h, ite_false]
+    exact ⟨by rw [BitVec.toInt_ofInt, kept hn hs], hn⟩
+
+/-- What an operation gives may be of its type's size, which can be less than
+its operands' sizes say, where a goal of its own says that it is in its type.
+Its term is the same, so it still has to have room for them. -/
+theorem in_type_right {w a b : Nat} {x : BitVec w} {m : Int} (hx : Right x m a)
+    (hl : -2 ^ b < m) (hh : m < 2 ^ b) : Right x m b := by
+  refine ⟨hx.1, ?_⟩
+  have : ((m.natAbs : Nat) : Int) < ((2 ^ b : Nat) : Int) := by
+    push_cast
+    omega
+  exact Int.ofNat_lt.mp this
 
 /-- #2086: past the width a term says 0, and the code's number is not. -/
 theorem left_needed : ∃ x y : BitVec 68, x.toInt = 1 ∧ y.toInt = 68 ∧ (x <<< y).toInt = 0 := ⟨1, 68, by decide, by decide, by decide⟩
@@ -533,6 +570,25 @@ theorem freed_right {D : Type} {ok body : D → Prop} (sure : ∀ d, ok d) : (�
 /-- Another condition may leave out what the code says. -/
 theorem freed_needed : ∃ (ok body : Nat → Prop), (∀ d, ok d → body d) ∧ ¬∀ d, body d :=
   ⟨fun _ => False, fun _ => False, fun _ h => h, fun h => h 0⟩
+
+/-- `guards` in Asked.pia: what a quantifier says first may have more in it than
+that its variable is in its type's range, `inside`. Where the facts `known`, which
+the goal has, make the rest true of every value (`always` in Always.pia, by
+`built_sound` in CallFacts.lean), the quantifier says neither less nor more
+without it, so a goal may have it on either side of an `implies`. Of a
+stand-in, which has all the values of its sort, `inside` is true. -/
+theorem guard_right {D : Type} {known : Prop} {inside always body : D → Prop}
+    (sure : known → ∀ d, always d) (h : known) :
+    ((∀ d, inside d ∧ always d → body d) ↔ ∀ d, inside d → body d) ∧
+    ((∃ d, (inside d ∧ always d) ∧ body d) ↔ ∃ d, inside d ∧ body d) :=
+  ⟨⟨fun k d i => k d ⟨i, sure h d⟩, fun k d i => k d i.1⟩,
+   ⟨fun ⟨d, i, b⟩ => ⟨d, i.1, b⟩, fun ⟨d, i, b⟩ => ⟨d, ⟨i, sure h d⟩, b⟩⟩⟩
+
+/-- A `forall` may not leave out its variable's range, though it then says more:
+what assumes it says less. So only a stand-in's has none (`stand_in`). -/
+theorem stand_needed : ∃ (inside body : Nat → Prop) (claim : Prop),
+    ((∀ d, body d) → claim) ∧ ¬((∀ d, inside d → body d) → claim) :=
+  ⟨fun d => d < 1, fun d => d < 1, False, fun h => absurd (h 1) (by decide), fun h => h fun _ i => i⟩
 
 /-! ### What matters only under a condition -/
 

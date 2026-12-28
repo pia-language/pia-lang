@@ -1,0 +1,35 @@
+(* A parameter of function type that `@lower` splices is a function
+   reference, whose address the lowering reads (#2187): one `run` takes
+   every function, not a copy for each, which would have no `go` to splice.
+// RUN: piac --emit=core %s | FileCheck %s
+// RUN: rm -rf %t && mkdir -p %t && piac --emit=interface -o %t %s
+// RUN: FileCheck %s --check-prefix=IFACE < %t/Spliced.Calls.piai
+*)
+module Spliced @trusted
+interface Calls = sig
+  let run : (go : (u64 -> u64)) -> (x : u64) -> u64
+  let four : () -> u64
+  let nine : () -> u64
+end
+
+let run (go : (u64 -> u64)) (x : u64) : u64
+  @lower("%r = llvm.call $go($x) : !llvm.ptr, (i64) -> i64\nreturn %r : i64\n")
+= 0
+
+let twice (x : u64) : u64 = x +| x
+let plus_one (x : u64) : u64 = x +| 1
+
+let four () : u64 = run twice 2
+let nine () : u64 = run plus_one 8
+
+(*
+// CHECK: func.func @{{.*}}run(%arg0: (i64) -> i64, %arg1: i64) -> i64
+// CHECK: [[CODE:%.*]] = builtin.unrealized_conversion_cast %arg0 : (i64) -> i64 to !llvm.ptr
+// CHECK: llvm.call [[CODE]](%arg1)
+// CHECK-NOT: func.func {{.*}}run[
+// CHECK: [[TWICE:%.*]] = constant @"{{.*}}twice@{{.*}}" : (i64) -> i64
+// CHECK: @{{.*}}run([[TWICE]], %{{.*}})
+// CHECK: [[ONE:%.*]] = constant @"{{.*}}plus_one@{{.*}}" : (i64) -> i64
+// CHECK: @{{.*}}run([[ONE]], %{{.*}})
+// IFACE: let run (go : (u64 -> u64)) (x : u64) : u64 @lower("%r = llvm.call $go($x)
+*)

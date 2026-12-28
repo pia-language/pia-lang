@@ -187,6 +187,10 @@ struct Node {
   }
 };
 
+// The flag of a parameter whose function is taken by reference although its
+// type does not say so: one that the function's `@lower` splices (#2187).
+inline constexpr const char *kByReference = "by_reference";
+
 // Calls `visit` on `root` and on each node under it, a parent before its
 // children and children in order, with an explicit stack rather than a
 // recursion, so a chain of thousands of operators, one node deeper per

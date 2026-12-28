@@ -373,8 +373,33 @@ void Encoder::bindQuantified(Demand &d, mlir::Block &body,
     if (at && mlir::isa<mlir::smt::ArrayType>(var.getType())) {
       d.arrays[arg] = var;
       d.lengths[arg] = bv(static_cast<int64_t>(at.getLength()));
+      // Its elements are in range too, or the quantifier would be over
+      // arrays that the type does not have (#2210).
+      if (auto it = mlir::dyn_cast<IntType>(at.getElementType()))
+        range = andOf(range, elementsInRange(var, at.getLength(), it));
     }
   }
+}
+
+// Each of the first `length` elements of `array` is in `type`'s range.
+Value Encoder::elementsInRange(Value array, uint64_t length, IntType type) {
+  auto holds = [&](Value at) {
+    return inRange(create<mlir::smt::ArraySelectOp>(bvType(), array, at), type);
+  };
+  if (length <= 16) {
+    Value all = boolConst(true);
+    for (uint64_t i = 0; i < length; ++i)
+      all = andOf(all, holds(bv(static_cast<int64_t>(i))));
+    return all;
+  }
+  auto build = [&](OpBuilder &ob, Location, mlir::ValueRange vars) -> Value {
+    OpBuilder::InsertionGuard guard(b_);
+    b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
+    Value inBounds = cmp(mlir::smt::BVCmpPredicate::ult, vars[0],
+                         bv(static_cast<int64_t>(length)));
+    return implies(inBounds, holds(vars[0]));
+  };
+  return create<mlir::smt::ForallOp>(mlir::TypeRange{bvType()}, build);
 }
 
 // `forall (x in lo..hi). p` and `exists`, as SMT quantifiers over the

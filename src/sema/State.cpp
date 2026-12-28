@@ -1391,10 +1391,12 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   // those that IRGen's first run finds no use for. One that suspends needs
   // none: a caller of its own waits on it, and the step of a task binds what
   // the task's code uses (#78).
-  std::set<std::string> suspending;
+  // Overloads of which only some suspend share a name, so all of them move
+  // behind it, and one that does gets a wrapper that waits on it (#2197).
+  syntax::Suspending suspending;
   for (const NodePtr &k : program.kids)
     if (k->kind == NodeKind::Interface)
-      suspending.merge(syntax::suspendingIn(*k));
+      suspending.add(*k);
   std::map<std::string, std::string> renamed;
   // A spec function or lemma is never entered at run time, so it needs none.
   auto entered = [](const Node &item) {
@@ -1402,10 +1404,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
            item.flags.find("lemma") == std::string::npos;
   };
   for (auto &[name, items] : before)
-    if ((out.use.uses.count(name) && !suspending.count(name)) ||
+    if ((out.use.uses.contains(name) && !suspending.all(name)) ||
         (name == "main" && launch)) {
       renamed[name] = kStatefulPrefix + name;
-    } else if (!out.families.empty() && !suspending.count(name) &&
+    } else if (!out.families.empty() && !suspending.all(name) &&
                std::any_of(items.begin(), items.end(),
                            [&](const NodePtr &item) {
                              return !isGenericItem(*item) && entered(*item);
@@ -1637,6 +1639,12 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     // IRGen passes the states the wrapper binds.
     const std::vector<std::string> &states = statesOf(name);
     NodePtr body = callBehind(*w, inner);
+    if (suspending.has(*w)) {
+      auto wait = makeNode(NodeKind::Apply, at);
+      wait->add(makeNode(NodeKind::Name, at, "wait"));
+      wait->add(std::move(body));
+      body = std::move(wait);
+    }
     std::string flag = boundFlag(states);
     flag = flag.substr(0, flag.find(' ')); // only `main` stores
     if (name == "main" && launch) {

@@ -1,8 +1,8 @@
 (* Goals of the operators on bits, whose terms work on the bits of a count that
    has room for the numbers, of how far a shift is, of results that no other
    goal reads, so that no value has their terms, and of the measure of a
-   function that calls itself. How far `up` shifts is not known, so no rule says
-   that its term has room for the result. *)
+   function that calls itself. How far `up` shifts is not known, but no further
+   than the size of a number. *)
 let nibble (x : u32) : u8 = (x >> 4) & 15
 
 let pack (hi : u8) (lo : u8) : u16

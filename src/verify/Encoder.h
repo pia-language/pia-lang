@@ -471,6 +471,7 @@ private:
   Operation *assertTerm(Value t);
 
   Value inRange(Value t, IntType ty);
+  Value elementsInRange(Value array, uint64_t length, IntType type);
 
   std::string specSymbol(mlir::func::FuncOp f, size_t result);
 
@@ -1083,6 +1084,14 @@ private:
   writtenBuffers(Operation *loop, llvm::DenseSet<Value> *heldOnly = nullptr);
 
   bool callStores(mlir::func::CallOp call, unsigned i);
+
+  bool calleeStores(mlir::func::CallOp call, unsigned i);
+
+  bool storesThrough(mlir::func::FuncOp f, unsigned i);
+
+  bool wroteNothing(contract::HavocOthersOp h);
+
+  bool onlyLends(mlir::func::CallOp call, unsigned i);
   // The answers of the search under way.
   llvm::DenseMap<std::pair<Operation *, unsigned>, bool> stores_;
 
@@ -1098,6 +1107,7 @@ private:
                                llvm::ArrayRef<Value> firsts,
                                llvm::ArrayRef<Value> nexts,
                                llvm::ArrayRef<Value> ends);
+  static bool mayStartAs(Value b, unsigned j, Operation *loop);
   void noteCarried(mlir::ValueRange now, mlir::ValueRange inits,
                    Operation *loop);
 

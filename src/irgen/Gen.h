@@ -605,6 +605,8 @@ private:
 
   void debugYield(const Node &n);
 
+  bool checkWait(const Node &n, const sema::FuncSig &sig);
+
   void debugSet(Value v, llvm::StringRef name, mlir::DictionaryAttr meta,
                 Type t, const Node &where, bool kills);
 
@@ -1003,8 +1005,16 @@ private:
   std::pair<Value, Type> shapeConstant(Location l,
                                        llvm::ArrayRef<llvm::APInt> extents);
 
+  // With `facts`, what the type says is added there, for a quantifier's
+  // range, and no contract clause is made.
   bool refine(Value v, Type t, bool ensures, Value absent = {},
-              bool loop = false);
+              bool loop = false, llvm::SmallVectorImpl<Value> *facts = nullptr);
+
+  // `refined`, with the elements of fixed arrays counted too.
+  bool holdsRefined(Type t);
+  Value allOf(Location l, llvm::ArrayRef<Value> facts);
+  bool typeFacts(Value v, Type t, llvm::SmallVectorImpl<Value> &facts,
+                 Value absent = {});
 
   bool keepSealed(llvm::ArrayRef<BindingPtr> vars);
   bool keepSealed(Value v, Type t);
@@ -1198,6 +1208,10 @@ private:
   std::optional<unsigned> oneAddressTag(Type t);
 
   mlir::DenseI64ArrayAttr oneAddresses(Type t);
+
+  mlir::DenseI64ArrayAttr mayWriteLeaves(const sema::Param &p);
+
+  const Node &asGiven(const Node &clause, const sema::FuncSig &sig);
 
   Value placeholderReference(Location l, mlir::FunctionType ft);
 
@@ -2223,6 +2237,10 @@ private:
   static bool isGenericSig(const Node &type);
 
   static bool sameSignature(const Node &sigVal, const Node &def);
+
+  // Whether an interface's entry `r` says `@suspends` as `def`, which meets
+  // it, does.
+  bool listsWait(const Node &r, const Node &def);
 
   static bool hasEnsures(const Node &sigVal);
 
@@ -3975,6 +3993,8 @@ private:
   std::map<std::string, std::string> exports_;
   // The interface entry of each, by symbol.
   std::map<std::string, const Node *> entries_;
+  // The functions that each function waits on, by symbol.
+  std::map<std::string, std::set<std::string>> waitsOn_;
   // The module whose functions the code being generated may call by their
   // own names: the module of an imported generic function or concept.
   std::string adlModule_;

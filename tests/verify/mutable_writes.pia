@@ -1,0 +1,240 @@
+(* A `mutable` parameter that is not `inout` may still be written, through a
+   record that borrows it: a caller's proof takes that from the function's code
+   (#2180). One that is only read keeps what its caller knows.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/mutable_writes_module.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Toy.Mutable.Writes
+
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+
+let poke (g : region) (r : inout mutable view g) : unit
+  ensures len r.m = old (len r.m)
+  ensures len r.m > 0 ==> r.m.[0] = 7
+= if len r.m > 0 then r.m.[0] <- 7 else ()
+
+let set (x : borrowed mutable [u8]) : unit =
+  let w : mutable = { m = x } in
+  poke w
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_set () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  set a;
+  a.[0]
+
+(* So does a record that lends its slice. *)
+let set_in (g : region) (x : borrowed mutable view g) : unit =
+  let w : mutable view g = { m = x.m } in
+  poke w
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_set_in () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let v : mutable = { m = a } in
+  set_in v;
+  a.[0]
+
+(* Or a function that gives it to another. *)
+let pass (x : borrowed mutable [u8]) : unit = set x
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let in_loop () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  for i in 0 .. 2 do pass a done;
+  a.[0]
+
+(* What it says of the elements is of those it leaves. *)
+let set_said (x : borrowed mutable [u8]) : unit
+  requires len x > 0
+  ensures x.[0] = 7
+= let w : mutable = { m = x } in
+  poke w;
+  assert x.[0] = 7
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_said () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  set_said a;
+  a.[0]
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let knows_said () : i32
+  ensures result = 7
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  set_said a;
+  a.[0]
+
+let first (x : borrowed mutable [u8]) : u8 = if len x > 0 then x.[0] else 0
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let after_first () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let n = first a in
+  a.[0]
+
+(* The caller may hold the memory by another name than the one it passed: the
+   record that a call returned views it, and so does a slice in one. *)
+let lend (s : borrowed mutable [u8]) : borrowed(s) mutable view
+  ensures len result.m = len s
+= { m = s }
+
+let set_moved (g : region) (x : moved view g) : unit =
+  let w : mutable view g = { m = x.m } in
+  poke w
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_lent () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  set_in (lend a);
+  a.[0]
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_moved () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let v = lend a in
+  set_moved v;
+  a.[0]
+
+(* A field that names no region is written through a `mutable` record too. *)
+let plain = type { at : [u8] }
+
+let put (x : inout mutable [u8]) : unit =
+  if len x > 0 then x.[0] <- 7 else ()
+
+let put_in (x : borrowed mutable plain) : unit = put x.at
+
+let lend_plain (s : borrowed mutable [u8]) : borrowed(s) mutable plain
+  ensures len result.at = len s
+= { at = s }
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_plain () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  put_in (lend_plain a);
+  a.[0]
+
+(* A lambda that captures the record writes through it when it is called. *)
+let run (f : borrowed (() -> unit)) : unit = f ()
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_lambda () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let v : mutable = { m = a } in
+  run (let [inout v] () => poke v);
+  a.[0]
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_lambda_lent () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let v : mutable = lend a in
+  run (let [inout v] () => set_in v);
+  a.[0]
+
+(* The code of a function in another module is not here, so it may write
+   whatever its parameter lets it. *)
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_imported () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  Toy.Mutable.set a;
+  a.[0]
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let knows_imported () : i32
+  ensures result = 7
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  Toy.Mutable.set_said a;
+  a.[0]
+
+(* A write through a slice that an `if` chose reaches the one it chose. *)
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_either (c : bool) : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let b : mutable [u8; 4] = [1; 1; 1; 1] in
+  let v : mutable = if c then { m = a } else { m = b } in
+  set_in v;
+  a.[0]
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let knows_either (c : bool) : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let b : mutable [u8; 4] = [1; 1; 1; 1] in
+  let v : mutable = if c then { m = a } else { m = b } in
+  set_in v;
+  if c then b.[0] else a.[0]
+
+(* An `ensures` that names what was moved to the function reads what it held at
+   the call, though the function has written it since. *)
+(* CHECK: mutable_writes.pia:[[@LINE+4]]:3: proved: the postcondition holds
+*)
+let took (g : region) (x : moved view g) : u8
+  requires len x.m > 0
+  ensures result = x.m.[0]
+= let n = x.m.[0] in
+  let w : mutable view g = { m = x.m } in
+  poke w;
+  n
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let knows_took () : u8
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  took { m = a }
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let after_took () : i32
+  ensures result = 1
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  let n = took { m = a } in
+  a.[0]
+
+(* A function here whose code writes nothing leaves every name of the memory as
+   it was, as the `drop` of a container's `ref` does. *)
+let let_go (g : region) (x : moved view g) : unit = ()
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let after_let_go () : i32
+  ensures result = 3
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  a.[0] <- 3;
+  let v = lend a in
+  let_go v;
+  a.[0] <- 3;
+  let u = lend a in
+  let_go u;
+  a.[0]
+
+(* CHECK: 12 failed
+*)

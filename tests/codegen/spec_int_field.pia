@@ -1,0 +1,23 @@
+(* A field of type `int` is proof only by its type. A spec function of a record
+   that has a `spec` field too may give it its value (#2206): all of it goes,
+   and the call that takes the field stays.
+// RUN: piac --verify %s | FileCheck %s --check-prefix=PROVED
+// RUN: piac --emit=llvm -O0 --no-lint %s | FileCheck %s
+// PROVED: 0 failed
+// CHECK-LABEL: define{{.*}} @back
+// CHECK: call {{.*}}@give
+// CHECK-NOT: call {{.*}}@owner
+*)
+
+let pool = type { at : u64; id : int; spec peak : usize }
+let block = type { i : u64; owner : int }
+let spec owner (m : pool) : int = m.id
+
+let give (m : inout mutable pool) (b : block) : unit
+  requires b.owner = owner m
+  ensures m.at = b.i
+= m.at <- b.i
+
+let back (m : inout mutable pool) : unit
+  ensures m.at = 1
+= give m { i = 1; owner = owner m }

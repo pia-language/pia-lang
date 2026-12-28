@@ -44,6 +44,7 @@ import Pia.Check.Laying.Laying { laying }
 import Pia.Check.Graph.Graph as Y
 import Pia.Check.Values.Values
 import Pia.Check.Raised.Raised as J
+import Pia.Check.Always.Always as U
 
 (** What is asked of a file besides the check: nothing, that a rule answers
     for each fact, or that the goals are tried with the solver here. *)
@@ -643,12 +644,39 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         let h = j + 4 * names in
         let pure : mutable [u32] = cast m2.[h .. h + 4 * fns] in
         let still : mutable [u32] = cast m2.[h + 4 * fns .. h + 4 * fns + a] in
-        let some, left = J.count c k l size long by own one two since calls pure held still in
-        put_number o some;
-        say_met o;
-        put_number o left;
-        say_unmet o;
-        Ok)
+        let ts = len l.top in
+        let room = 0x400_0000usize in
+        if ts > 0x4000_0000 then Err
+        else (
+        match G.map s (26 * ts + 4 * names + 4 * fns + 4 * room + 1) with
+        | Err _ -> Err
+        | Ok m3 ->
+          let t4 = 4 * ts in
+          let g = 6 * t4 in
+          let i = g + 4 * names in
+          let q = i + 4 * room in
+          let rule : mutable [u32] = cast m3.[0 .. t4] in
+          let clause : mutable [u32] = cast m3.[t4 .. 2 * t4] in
+          let off : mutable [u32] = cast m3.[2 * t4 .. 3 * t4] in
+          let reach : mutable [u32] = cast m3.[3 * t4 .. 4 * t4] in
+          let low : mutable [u32] = cast m3.[4 * t4 .. 5 * t4] in
+          let new : mutable [u32] = cast m3.[5 * t4 .. g] in
+          let at : mutable [u32] = cast m3.[g .. i] in
+          let subst : mutable [u32] = cast m3.[i .. q] in
+          let last : mutable [u32] = cast m3.[q .. q + 4 * fns] in
+          let y = q + 4 * fns in
+          let fine : mutable [u8] = m3.[y .. y + ts] in
+          let shut : mutable [u8] = m3.[y + ts .. y + 2 * ts] in
+          let held' : K.work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = [] } in
+          U.find c l fine shut last rule clause off subst reach low at new;
+          let how : M.table = { rule = rule; clause = clause; off = off; subst = subst } in
+          let z : U.terms = { fine = fine; how = how; reach = reach; low = low; held = held'; last = last } in
+          let some, left = J.count c k l size long by own one two since calls pure held still z in
+          put_number o some;
+          say_met o;
+          put_number o left;
+          say_unmet o;
+          Ok))
 
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
    rule here answers for all of it. When it is Solve, tries the goals too. *)

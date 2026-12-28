@@ -343,7 +343,8 @@ classes [
   [ 133; "smt.int.constant value=295147905179352825856 : i71" ];
   [ 134; "smt.int.constant value=5444517870735015415413993718908291383296 : i135" ];
   [ 135; "const bv2int" ]; [ 136; "smt.int.constant value=0 : i65" ];
-  [ 137; "i1" ] ]
+  [ 137; "i1" ];
+  [ 141; "const pia.shl.outside" ]; [ 142; "const pia.shr.outside" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
