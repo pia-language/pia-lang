@@ -804,6 +804,8 @@ static llvm::BasicBlock *routine(llvm::Function &f) {
   f.setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
   if (m.getTargetTriple().supportsCOMDAT())
     f.setComdat(m.getOrInsertComdat(f.getName()));
+  // What -g said of it is of a declaration.
+  f.setSubprogram(nullptr);
   f.removeFnAttr(kExtern);
   f.addFnAttr(llvm::Attribute::NoInline);
   f.addFnAttr(llvm::Attribute::NoUnwind);
