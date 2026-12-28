@@ -1,0 +1,44 @@
+(* A spec function's result may hold a slice, as a variant with one in a case
+   does. What the function is, as the solver is told it, says nothing of that
+   slice, which is no term: it said that it is the number 0, and the solver
+   refused every query about code that calls the function (#2314).
+// RUN: not piac --verify --no-lint %s | FileCheck %s --implicit-check-not=rejected
+*)
+let small = type { v : u8 } where v < 9
+
+let tree = type | Leaf of small | Node of [u8]
+
+let holder = type { spec m : tree }
+
+let spec leaf () : tree = Leaf { v = 1 }
+
+let spec again () : tree = leaf ()
+
+let spec pick (xs : [u8]) (c : bool) : tree = if c then Node xs else leaf ()
+
+(* A goal that only the solver decides.
+   CHECK: spec_slice_result_queries.pia:[[@LINE+4]]:3: proved: the postcondition holds [smt]
+*)
+let one_write (h : inout mutable holder) (x : u32) (y : u32) : unit
+  requires x < 60000 && y < 60000
+  ensures x * y = y * x
+= h.m <- leaf ()
+
+(* What the loop leaves in the field meets its type's `where`, as the invariant
+   says, and is what `again` gives.
+   CHECK: spec_slice_result_queries.pia:[[@LINE+6]]:19: proved: the loop invariant holds after each iteration
+   CHECK: spec_slice_result_queries.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let in_a_loop (h : inout mutable holder) : unit
+  ensures (match h.m with | Leaf s -> s.v = 1 | Node _ -> false)
+= h.m <- leaf ();
+  for i in 0 .. 3 invariant (match h.m with | Leaf s -> s.v = 1 | Node _ -> false) do h.m <- again () done
+
+(* A false claim fails with a counterexample.
+   CHECK: spec_slice_result_queries.pia:[[@LINE+5]]:3: failed: the postcondition holds
+   CHECK-NEXT: counterexample:
+*)
+let not_always_a_node (h : inout mutable holder) (ys : [u8]) (c : bool) : unit
+  requires len ys = 2
+  ensures (match h.m with | Leaf _ -> false | Node _ -> true)
+= h.m <- pick ys c

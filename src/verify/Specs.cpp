@@ -444,6 +444,8 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
       if (k < ret.getNumOperands())
         def = demand(ret.getOperand(k), body);
     });
+    if (def && def.getType() != app.getType())
+      def = Value(); // a slice's placeholder, as below
     Value pre = boolConst(true);
     bool guarded = false;
     for (auto r : entry.getOps<contract::RequiresOp>()) {
@@ -655,6 +657,10 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
     if (def && mlir::isa<ArrayType>(rt))
       def = body.arrays.lookup(ret.getOperand(k));
   });
+  // Nor is a slice what it stands for among the terms (semantics), and a call
+  // tells nobody what a slice result holds, so it has no definition (#2314).
+  if (def && def.getType() != app.getType())
+    def = Value();
   Value pre = argsInRange(entry, args);
   for (auto r : entry.getOps<contract::RequiresOp>()) {
     // An invariant of an element read from a buffer holds: it does not
