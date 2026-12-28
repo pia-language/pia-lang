@@ -260,7 +260,7 @@ classes [
   [ 10; "pia_contract.exists" ];
   [ 11; "main" ];
   [ 12; "pia.generic_imported" ];
-  [ 13; "declaration" ];
+  [ 145; "declaration" ];
   [ 13; "pia.import" ];
   [ 13; "pia.extern" ];
   [ 13; "pia.proxy" ];

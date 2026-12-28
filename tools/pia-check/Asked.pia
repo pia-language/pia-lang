@@ -14,7 +14,8 @@
      operands, with the room for it that Pia.Check.Values asks for; or
    - a call of a specification function gives v, and w applies the name that
      piac has for that function to terms that say the arguments. A buffer has
-     two, what it holds and its length; or
+     two, what it holds and its length. Or w is noted as what the code of the
+     function called makes of them, by Pia.Check.Returns; or
    - an element of a buffer is v, and w reads the array that the buffer holds
      in the state there, by Pia.Check.States and Pia.Check.Written; or
    - an `if` gives v, and w is the choice between terms that say what its two
@@ -90,7 +91,11 @@ interface Asked = sig
   let spec from_old : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (s : place) -> (v : u32) -> bool
   (** Term w is what buffer v holds where operation p is, and z its length. *)
   let spec held_there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
+  let is_held_there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
+    ensures result = held_there c k l n g b s p v w
   let spec length_there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (v : u32) -> (z : u32) -> bool
+  let is_length_there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (v : u32) -> (z : u32) -> bool
+    ensures result = length_there c k l n g b s v z
   let spec handed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> (z : u32) -> bool
   (** Term w reads what the first operand of operation p holds there. *)
   let spec fetched : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (w : u32) -> bool
@@ -122,8 +127,15 @@ interface Asked = sig
   let spec ended : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (v : u32) -> (w : u32) -> (e : u32) -> u8
   (** The operation of function g that the notes say gives value v, and that it
       does. *)
+  (** `inner` says that term w is what the call that gives value v gives, by the
+      code of the function called. *)
+  let spec within : (n : notes) -> (b : base) -> (v : u32) -> (w : u32) -> bool
   let spec giver : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (v : u32) -> usize
+  let the_giver : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (v : u32) -> usize
+    ensures result = giver c k l n g v
   let spec is_giver : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (v : u32) -> bool
+  let has_giver : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (v : u32) -> bool
+    ensures result = is_giver c k l n g v
   let spec binder : (c : core) -> (p : usize) -> bool
   (** Operation p says what one other value says: a quantifier, the same number
       in another type, or `old`. Which, where, by what term, and what its size
@@ -201,6 +213,8 @@ interface Asked = sig
   let spec same_value : (c : core) -> (k : code) -> (l : logic) -> (p : usize) -> bool
   (** How many operands operation p has. *)
   let spec operands : (k : code) -> (p : usize) -> u32
+  let the_operands : (k : code) -> (p : usize) -> u32
+    ensures result = operands k p
   (** What piac writes for the byte x of a type parameter's name. *)
   let spec written : (x : u8) -> u8
   (** The m bytes at q are what it writes for the n at p, whose spaces it leaves
@@ -781,6 +795,9 @@ let spec is_giver (c : core) (k : code) (l : logic) (n : notes) (g : usize) (v :
 = let i = get n.by ((home c k l g).value + v) in
   i <> 0 && gives_it c k l g (i - 1) v
 
+let spec within (n : notes) (b : base) (v : u32) (w : u32) : bool @opaque
+= get n.inner (b.term + w) = int v + 1
+
 let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8 @opaque
   decreases d
 = let p = giver c k l n g v in
@@ -792,7 +809,7 @@ let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
        (image c k l n g b s (value_one c k l n g p) (one_of c k l b p w) 0 0 (d - 1))
        (image c k l n g b s (value_two c k l n g p) (two_of c k l b p w) 0 0 (d - 1)))
   else if means c.class c.oname p = 8 then
-    (if applies c k l b p w = false then 0
+    (if applies c k l b p w = false then (if within n b v w then typed c k l g v else 0)
      else if a >= operands k p then ended c k l g b v w e
      else if buffer c k ((home c k l g).value + operand k p a) then
        (if handed c k l n g b s p (operand k p a) (arg_of l (b.term + w) (e +| 1)) (arg_of l (b.term + w) (e +| 2))
@@ -1605,6 +1622,13 @@ with is_giver
   let i = row n.by (vb + v) in
   if i = 0 then false else does_give c k l g (i - 1) v
 
+let is_within (n : notes) (b : base) (v : u32) (w : u32) : bool
+  ensures result = within n b v w
+with within
+= let tb : usize = b.term in
+  let v' : u64 = v in
+  row n.inner (tb + w) = v' + 1
+
 let rec find_image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8
   ensures result = image c k l n g b s v w a e d
   decreases d
@@ -1624,7 +1648,7 @@ with image
           let j' = find_image c k l n g b s (the_value_two c k l n g p) (the_two c k l b p w) 0 0 (d - 1) in
           is_of_them c k l b { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } v p w i' j'))
       else if meaning c.class c.oname p = 8 then
-        (if does_apply c k l b p w = false then 0
+        (if does_apply c k l b p w = false then (if is_within n b v w then the_typed c k l g v else 0)
          else (
            let tb : usize = b.term in
            if a >= the_operands k p then is_ended c k l g b v w e
@@ -1923,7 +1947,7 @@ let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32
     if the_operands k o = 0 then () else note_image c k l by one two since own held still f b s (the_operand k o 0) z 0 0 40 least)
   else if u = 0 || kind <> 2 && kind <> 3 then ()
   else (
-    let s = the_place c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } f b (u - 1) (kind = 3 || g > from) in
+    let s = the_place c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (u - 1) (kind = 3 || g > from) in
     let w = if kind = 3 then nth_arg l (tb + nth_arg l (tb + z) 1) 0 else z in
     note_image c k l by one two since own held still f b s (the_operand k o 0) w 0 0 40 least)
 

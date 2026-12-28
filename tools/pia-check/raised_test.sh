@@ -358,15 +358,16 @@ wanted 44 $((terms + $(word 8))) "$(word 8)" 2
 # What a contract says that a function gives: the term its code makes of the
 # parameters, or its own name applied to them, for each thing it returns. One
 # counts no more when the name is another function's or another result's, or when
-# the code gives something else.
+# the code gives something else. The one row left is a concept's requirement,
+# which has no code: that it gives the same each time is piac's word.
 core=$tmp/returned.core
 "$piac" --verify --no-lint --core-file="$core" "$returned" >/dev/null ||
   fail "piac, on returned"
 line=" more are what a function gives by its own code"
-expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
-[ "$(asks "$core")" = 18 ] || fail "$(asks "$core") rows are what a function gives, not 18"
-renamed "spec.near(u8,.u8) 12" "spec.near(u8,.u8)!1 17" "spec.near(u8,.u8)#2!1 17" \
-  "spec.total 17" "spec.near_u8_u8_ 15" "smt.apply_func 5" "smt.eq 0" "scf.if 12" \
-  "arith.constant 16" "func.return 0"
-code 18 28 5 7
+expect 0 "$core" "1 more say something else, such as what a result is of what a call is given"
+[ "$(asks "$core")" = 23 ] || fail "$(asks "$core") rows are what a function gives, not 23"
+renamed "spec.near(u8,.u8) 17" "spec.near(u8,.u8)!1 22" "spec.near(u8,.u8)#2!1 22" \
+  "spec.total 22" "spec.near_u8_u8_ 20" "smt.apply_func 7" "smt.eq 0" "scf.if 16" \
+  "arith.constant 21" "func.return 0"
+code 23 40 6 23
 echo PASS

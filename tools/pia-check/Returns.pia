@@ -5,14 +5,20 @@
    its result is what its code works out of its parameters. The contract says so
    in a row named `always`, an equality of the result's constant and a term. The
    rule reads that term from the function's code, as Pia.Check.Asked reads what a
-   call asks for, with the contract's constants for the parameters. What the
-   function returns is then the term's value for any arguments.
+   call asks for, with the contract's constants for the parameters. A call that
+   the code makes is there by its name or as what its own code gives, by
+   Pia.Check.Inlined. What the function returns is then the term's value for any
+   arguments.
 
    Another row gives the result a name: it is what a function of the parameters
    gives, `spec.f` for the first result of f. The name is f's own, so the row
    says what the name means, for a function that gives the same for the same
-   arguments. One that is known to be pure, by Pia.Check.States, does. Its
-   parameters are all there, a buffer as what it holds and its length.
+   arguments. One that writes nothing, by Pia.Check.States, does, unless it calls
+   one that may not, such as C code that reads a clock (`repeats`). Its
+   parameters are all there, a buffer as what it holds and its length. For a
+   function with a `requires`, a row says that the result is the term where that
+   holds, and what the name gives elsewhere. Each is the result, so the row is
+   right whatever it asks.
 
    tests/lean/Raised.lean proves it (`given_back`, `named_back`). *)
 module Pia.Check.Returns : Returns
@@ -20,10 +26,24 @@ module Pia.Check.Returns : Returns
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes, put }
 import Pia.Check.Values.Values { base, notes, base_of, top, the_top, of_two, is_of_two, operand, the_operand, steady, find, check }
+import Pia.Check.States.States { check_calm, check_timed, check_hushed }
 import Pia.Check.Given.Given { wants, the_wants }
+import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Asked.Asked { made_of, is_made_of, names_it, does_name, buffer, is_buffer }
 
 interface Returns = sig
+  (** Function h has no code because it is a concept's requirement, or another
+      that its interface alone declares. That it gives the same for the same
+      arguments is piac's word. *)
+  let spec declared : (c : core) -> (h : usize) -> bool
+  (** What operation o calls is known to give the same for the same arguments. *)
+  let spec constant_there : (c : core) -> (calls : [u32]) -> (same : [u32]) -> (o : usize) -> bool
+  (** The rule for what `same` says of function g: it writes nothing, and calls
+      only such functions. *)
+  let spec repeats : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (same : [u32]) -> (g : usize) -> bool
+  let spec all_repeat : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (same : [u32]) -> bool
+  let check_repeats : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (same : [u32]) -> bool
+    ensures result ==> all_repeat c calls pure same
   (** Contract m has a value for each parameter of g and each thing that o
       returns, and one more for each parameter. *)
   let spec counts : (k : code) -> (g : usize) -> (o : usize) -> (m : usize) -> bool
@@ -32,10 +52,13 @@ interface Returns = sig
   (** Term i is what the contract has for result r of g, and term j is made of
       its parameters as g's code makes what o returns there. *)
   let spec returns : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (o : usize) -> (r : u32) -> (i : u32) -> (j : u32) -> bool
+  (** Term j is a choice between what the function's code gives and its name,
+      each of which is the result. *)
+  let spec either : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (g : usize) -> (b : base) -> (o : usize) -> (r : u32) -> (i : u32) -> (j : u32) -> bool
   (** The rule for row x of contract m. *)
-  let spec given_back : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
-  let is_given_back : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
-    ensures result ==> given_back c k l n g b m x
+  let spec given_back : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
+  let is_given_back : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
+    ensures result ==> given_back c k l n same from whose g b m x
   (** The terms after the first e that term w takes are what the contract has for
       its values from v to p, in order, and no more. *)
   let spec lists : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (w : u32) -> (v : u32) -> (p : u32) -> (e : u32) -> bool
@@ -44,13 +67,76 @@ interface Returns = sig
   (** Term j is the name of result r of g, applied to its parameters. *)
   let spec named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (r : u32) -> (j : u32) -> bool
   (** The rule for a row x of contract m that names a result. *)
-  let spec named_back : (c : core) -> (k : code) -> (l : logic) -> (pure : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
-  let is_named_back : (c : core) -> (k : code) -> (l : logic) -> (pure : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
-    ensures result ==> named_back c k l pure g b m x
+  let spec named_back : (c : core) -> (k : code) -> (l : logic) -> (same : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
+  let is_named_back : (c : core) -> (k : code) -> (l : logic) -> (same : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
+    ensures result ==> named_back c k l same g b m x
   (** How many rows of the contracts are so, where `at` has the first contract
       of each name and the rest are notes to work in. *)
-  let tally : (c : core) -> (k : code) -> (l : logic) -> (pure : [u32]) -> (at : [u32]) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> usize
+  let tally : (c : core) -> (k : code) -> (l : logic) -> (calls : [u32]) -> (pure : [u32]) -> (same : inout mutable [u32]) -> (at : [u32]) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> usize
 end
+
+let spec declared (c : core) (h : usize) : bool @opaque
+= start c.fend h = get c.fend h && get c.how h = 4 && means c.class c.why h = 145
+
+let is_declared (c : core) (h : usize) : bool
+  ensures result = declared c h
+with declared
+= from_row c.fend h = row c.fend h && row c.how h = 4 && meaning c.class c.why h = 145
+
+let spec constant_there (c : core) (calls : [u32]) (same : [u32]) (o : usize) : bool @opaque
+= let h : usize = if get calls o = 0 then 0 else get calls o - 1 in
+  get calls o <> 0 && h < len c.fname && get c.fname h = get c.callee o && (get same h <> 0 || declared c h)
+
+let is_constant_there (c : core) (calls : [u32]) (same : [u32]) (o : usize) : bool
+  ensures result = constant_there c calls same o
+with constant_there
+= let i = row calls o in
+  let h : usize = if i = 0 then 0 else i - 1 in
+  i <> 0 && h < len c.fname && row c.fname h = row c.callee o && (row same h <> 0 || is_declared c h)
+
+let spec repeats (c : core) (calls : [u32]) (pure : [u32]) (same : [u32]) (g : usize) : bool @opaque
+= get same g = 0 || get pure g <> 0 && (forall (o in start c.fend g .. get c.fend g). means c.class c.oname o = 8 ==> constant_there c calls same o)
+
+let does_repeat (c : core) (calls : [u32]) (pure : [u32]) (same : [u32]) (g : usize) : bool
+  ensures result ==> repeats c calls pure same g
+with repeats
+= if row same g = 0 then true
+  else (
+    let lo : usize = from_row c.fend g in
+    let hi : usize = row c.fend g in
+    let o : mutable usize = lo in
+    while o < hi && (meaning c.class c.oname o <> 8 || is_constant_there c calls same o)
+      invariant lo <= o && (o <= hi || o = lo)
+      invariant forall (p in lo .. o). means c.class c.oname p = 8 ==> constant_there c calls same p
+      decreases (if o < hi then hi - o else 0)
+    do o <- o + 1 done;
+    row pure g <> 0 && o >= hi)
+
+let spec all_repeat (c : core) (calls : [u32]) (pure : [u32]) (same : [u32]) : bool @opaque
+= forall (g in 0 .. len c.fname). repeats c calls pure same g
+
+let check_repeats (c : core) (calls : [u32]) (pure : [u32]) (same : [u32]) : bool
+with all_repeat
+= let ok : mutable bool = true in
+  for g in 0 .. len c.fname
+    invariant ok ==> (forall (i in 0 .. g). repeats c calls pure same i)
+  do ok <- ok && does_repeat c calls pure same g done;
+  ok
+
+\ Goes round, as note_states does, until no function has to be left out.
+let note_repeats (c : core) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) : unit
+= for g in 0 .. len c.fname do put same g (row pure g) done;
+  let left : mutable u32 = 100 in
+  let more : mutable bool = true in
+  while more && left > 0
+    decreases left
+  do
+    more <- false;
+    left <- left - 1;
+    for g in 0 .. len c.fname do
+      if does_repeat c calls pure same g then () else (put same g 0; more <- true)
+    done
+  done
 
 let spec counts (k : code) (g : usize) (o : usize) (m : usize) : bool @opaque
 = int (get k.takes m) = 2 * int (get k.takes g) + wants k o
@@ -84,31 +170,6 @@ with returns
   let p : u64 = row k.takes g in
   let i' : u64 = i in
   row k.said (vb + (p + r)) = i' + 1 && is_made_of c k l n g b (the_operand k o r) j
-
-let spec given_back (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (m : usize) (x : usize) : bool @opaque
-= let z = get l.term x in
-  let i = arg_of l (b.term + z) 0 in
-  let j = arg_of l (b.term + z) 1 in
-  let o : usize = if get c.fend g = 0 then 0 else get c.fend g - 1 in
-  states c k g o m && steady c k l n m b && means c.class l.axiom x = 24 && of_two c l b z 27 i j &&
-  (exists (r in 0 .. wants k o). returns c k l n g b o r i j)
-
-let is_given_back (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (m : usize) (x : usize) : bool
-with given_back
-= let tb : usize = b.term in
-  let z = row l.term x in
-  let i = nth_arg l (tb + z) 0 in
-  let j = nth_arg l (tb + z) 1 in
-  if g >= len c.fname || m >= len c.fname || row c.fend g = 0 then false
-  else (
-    let o : usize = row c.fend g - 1 in
-    if meaning c.class l.axiom x <> 24 || is_of_two c l b z 27 i j = false || does_state c k g o m = false || check c k l n m b = false then false
-    else (
-      let found : mutable bool = false in
-      for r in 0 .. the_wants k o
-        invariant found ==> (exists (u in 0 .. wants k o). returns c k l n g b o u i j)
-      do (if found || does_return c k l n g b o r i j = false then () else found <- true) done;
-      found))
 
 let rec spec lists (c : core) (k : code) (l : logic) (b : base) (w : u32) (v : u32) (p : u32) (e : u32) : bool @opaque
   decreases (if v < p then p - v else 0)
@@ -157,6 +218,42 @@ with named
   if p = 0 then does_name l (row l.top (tb + j)) (row c.fname g) r
   else the_top c l b j = 41 && does_name l (row l.top (tb + nth_arg l (tb + j) 0)) (row c.fname g) r && does_list c k l b j p 1
 
+let spec either (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (g : usize) (b : base) (o : usize) (r : u32) (i : u32) (j : u32) : bool @opaque
+= get same g <> 0 && top c l b j = 36 && takes l (b.term + j) 3 &&
+  returns c k l n g b o r i (arg_of l (b.term + j) 1) && named c k l g b r (arg_of l (b.term + j) 2)
+
+let is_either (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (g : usize) (b : base) (o : usize) (r : u32) (i : u32) (j : u32) : bool
+  ensures result = either c k l n same g b o r i j
+with either
+= let tb : usize = b.term in
+  row same g <> 0 && the_top c l b j = 36 && is_takes l (tb + j) 3 &&
+  does_return c k l n g b o r i (nth_arg l (tb + j) 1) && is_named c k l g b r (nth_arg l (tb + j) 2)
+
+let spec given_back (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool @opaque
+= let z = get l.term x in
+  let i = arg_of l (b.term + z) 0 in
+  let j = arg_of l (b.term + z) 1 in
+  let o : usize = if get c.fend g = 0 then 0 else get c.fend g - 1 in
+  states c k g o m && steady c k l n m b && all_fitted c k l n g b from whose && means c.class l.axiom x = 24 && of_two c l b z 27 i j &&
+  (exists (r in 0 .. wants k o). returns c k l n g b o r i j || either c k l n same g b o r i j)
+
+let is_given_back (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool
+with given_back
+= let tb : usize = b.term in
+  let z = row l.term x in
+  let i = nth_arg l (tb + z) 0 in
+  let j = nth_arg l (tb + z) 1 in
+  if g >= len c.fname || m >= len c.fname || row c.fend g = 0 then false
+  else (
+    let o : usize = row c.fend g - 1 in
+    if meaning c.class l.axiom x <> 24 || is_of_two c l b z 27 i j = false || does_state c k g o m = false || check c k l n m b = false || is_all_fitted c k l n g b from whose = false then false
+    else (
+      let found : mutable bool = false in
+      for r in 0 .. the_wants k o
+        invariant found ==> (exists (u in 0 .. wants k o). returns c k l n g b o u i j || either c k l n same g b o u i j)
+      do (if found || does_return c k l n g b o r i j = false && is_either c k l n same g b o r i j = false then () else found <- true) done;
+      found))
+
 let spec stands_for (k : code) (g : usize) (b : base) (r : u32) (i : u32) : bool @opaque
 = let p : u64 = get k.takes g in
   get k.said (b.value + (p + r)) = int i + 1
@@ -169,21 +266,21 @@ with stands_for
   let i' : u64 = i in
   row k.said (vb + (p + r)) = i' + 1
 
-let spec named_back (c : core) (k : code) (l : logic) (pure : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool @opaque
+let spec named_back (c : core) (k : code) (l : logic) (same : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool @opaque
 = let z = get l.term x in
   let i = arg_of l (b.term + z) 0 in
   let j = arg_of l (b.term + z) 1 in
   let o : usize = if get c.fend g = 0 then 0 else get c.fend g - 1 in
-  states c k g o m && get pure g <> 0 && means c.class l.axiom x = 24 && of_two c l b z 27 i j &&
+  states c k g o m && get same g <> 0 && means c.class l.axiom x = 24 && of_two c l b z 27 i j &&
   (exists (r in 0 .. wants k o). stands_for k g b r i && named c k l g b r j)
 
-let is_named_back (c : core) (k : code) (l : logic) (pure : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool
+let is_named_back (c : core) (k : code) (l : logic) (same : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool
 with named_back
 = let tb : usize = b.term in
   let z = row l.term x in
   let i = nth_arg l (tb + z) 0 in
   let j = nth_arg l (tb + z) 1 in
-  if g >= len c.fname || m >= len c.fname || row c.fend g = 0 || row pure g = 0 then false
+  if g >= len c.fname || m >= len c.fname || row c.fend g = 0 || row same g = 0 then false
   else (
     let o : usize = row c.fend g - 1 in
     if meaning c.class l.axiom x <> 24 || is_of_two c l b z 27 i j = false || does_state c k g o m = false then false
@@ -194,10 +291,12 @@ with named_back
       do (if found || does_stand_for k g b r i = false || is_named c k l g b r j = false then () else found <- true) done;
       found))
 
-let tally (c : core) (k : code) (l : logic) (pure : [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) : usize
+let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) : usize
 = let some : mutable usize = 0 in
   for s in 0 .. len own do own.[s] <- 0 done;
-  for g in 0 .. len c.fname do
+  note_repeats c calls pure same;
+  let right = check_calm c k calls pure && check_timed c k calls pure since && check_hushed c k calls pure still && check_repeats c calls pure same in
+  for g in 0 .. (if right then len c.fname else 0) do
     let first = row at (row c.fname g) in
     if first = 0 || row c.how g = 7 then ()
     else (
@@ -207,8 +306,12 @@ let tally (c : core) (k : code) (l : logic) (pure : [u32]) (at : [u32]) (size : 
       do
         let b = base_of c k l m in
         find c k l m b size long by own one two since still held;
+        let lo : usize = b.term in
+        let hi : usize = if row l.tend m <= len inner then row l.tend m else 0 in
+        for t in lo .. hi do put inner t 0 done;
+        note c k l at size long by own one two since held still inner from whose g m;
         for x in from_row l.xend m .. row l.xend m do
-          if meaning c.class l.axiom x = 24 && (is_named_back c k l pure g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } g b m x)
+          if meaning c.class l.axiom x = 24 && (is_named_back c k l same g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m x)
           then some <- some +| 1 else ()
         done;
         \ The names are for the next contract to give.

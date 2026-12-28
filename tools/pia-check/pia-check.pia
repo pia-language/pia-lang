@@ -624,6 +624,22 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             (if named then say_leftovers o b n words c l said wordless proved rounds follows else ());
             Ok rest))
 
+(* How many rows of the contracts say what a function gives, or 0 where there is
+   no room to count them. *)
+let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (first : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) : usize
+= let terms = len l.top in
+  let fns = len c.fname in
+  if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then 0
+  else (
+    match G.map s (12 * terms + 4 * fns + 1) with
+    | Err _ -> 0
+    | Ok m ->
+      let inner : mutable [u32] = cast m.[0 .. 4 * terms] in
+      let from : mutable [u32] = cast m.[4 * terms .. 8 * terms] in
+      let whose : mutable [u32] = cast m.[8 * terms .. 12 * terms] in
+      let same : mutable [u32] = cast m.[12 * terms .. 12 * terms + 4 * fns] in
+      Back.tally c k l calls pure same first size long by own one two since held still inner from whose)
+
 (* Says how many goals ask what the rules say that the code k has to meet, and
    how many no rule answers for. *)
 let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (w : K.work) : result unit unit
@@ -707,7 +723,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let typed, untyped = Kinds.tally_types c k l in
           put_number o typed;
           say_typed o;
-          let back = Back.tally c k l pure first size long by own one two since held still in
+          let back = tally_back s c k l calls pure first size long by own one two since held still in
           put_number o back;
           say_back o;
           put_number o (untyped -| back);

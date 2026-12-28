@@ -332,6 +332,20 @@ pia_library(
         ":asked",
         ":core_file",
         ":given",
+        ":inlined",
+        ":states",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
+    name = "inlined",
+    src = "Inlined.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
         ":terms",
         ":values",
     ],
@@ -555,6 +569,7 @@ pia_binary(
         ":graph",
         ":grown",
         ":instances",
+        ":inlined",
         ":kernels",
         ":laws",
         ":laying",

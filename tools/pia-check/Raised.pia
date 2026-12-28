@@ -432,7 +432,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       (if first = 0 || row c.how f <> 0 then ()
        else P.find c k l f b (first - 1) size by one two since still own held pair slot new);
       let m : grounds = { calls = calls; pure = pure; said = z } in
-      let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine } in
+      let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = [] } in
       let good = check c k l n f b in
       for i in 0 .. ops do
         for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do
