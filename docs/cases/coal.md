@@ -100,14 +100,16 @@ Link.pia:3:38: error: Gate.passed is sealed: only Gate can make one or replace i
 
 ## coal builds coal
 
-coal is 27 modules and 6,445 lines, contracts and comments included. Measured at commit `f92a210` on a cloud machine with 4 x86_64 cores:
+coal is 27 modules and 6,445 lines, contracts and comments included. This is how long it takes to build itself, before and after signature checks in Pia were [made as fast as the C's](signatures.md):
 
-| Build | Goals solved | Time |
+| Build | Before (`f92a210`) | After (`a8701ef`) |
 | --- | --- | --- |
-| Clean, with the library that came with the toolchain already proved | 4,159 | 56 s |
-| Again, with nothing changed | 0 | 7.8 s |
+| Clean, with the library that came with the toolchain already proved | 78 s | 70 s |
+| Again, with nothing changed | 9.5 s | 6.1 s |
 
-The second build is slower than it should be. coal checks the signature on every stored proof again, and over 95% of the instructions its own code ran were signature checks. At that commit those were several times slower in Pia than in C. They have since been made about as fast ([how](signatures.md)).
+The clean build solves 4,173 goals at `a8701ef`, and the second solves none. Both columns were measured one after the other on a cloud machine with 4 x86_64 cores: the clean builds once each, the others as the middle of three runs.
+
+Six seconds is still long for a build with nothing to do. coal checks the signature on every stored proof again, so that a changed one is caught. But it also has `piac` write every module's interface again, and that is now most of the time ([#2303](https://github.com/pia-language/pia-lang/issues/2303)).
 
 A test in CI has coal build coal, has the result do it again, and compares the two programs byte for byte. It then adds a false function to one module, and both must refuse it.
 
