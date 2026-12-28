@@ -166,6 +166,14 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
                     const std::vector<std::string> &depPaths = {},
                     InterfaceFiles *files = nullptr);
 
+// The bitcode of the modules that `imported` came from and of all that those
+// import: `<Module>.bc` in the first directory of `paths` that has it, beside
+// `<Module>.imports`, as a download's library has them (ADR 0138, decision
+// 7). A module with none there is left out.
+std::vector<std::string>
+importedBitcode(const std::vector<InterfaceArtifact> &imported,
+                const std::vector<std::string> &paths);
+
 // The text of a definition an import brought in with its body, a generic
 // function, spec function or concept, by its qualified name `M.f`, as its
 // interface artifact has it, or empty. Its nodes in the program are placed

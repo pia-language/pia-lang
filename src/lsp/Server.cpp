@@ -1,5 +1,6 @@
 #include "lsp/Server.h"
 
+#include <algorithm>
 #include <cctype>
 #include <condition_variable>
 #include <cstdlib>
@@ -148,6 +149,8 @@ struct Document {
   std::unique_ptr<Analysis> analysis;
   long proofVersion = -1; // the version `proofs` describes, or -1
   ProofReport proofs;
+  long ordersVersion = -1; // the version `orders` describes, or -1
+  std::vector<Order> orders;
 };
 
 struct Job {
@@ -164,6 +167,8 @@ public:
       : in_(in), out_(out), options_(std::move(options)) {
     if (options_.checker)
       worker_ = std::thread([this] { work(); });
+    if (options_.checker && options_.orders)
+      searcher_ = std::thread([this] { search(); });
   }
 
   ~Server() {
@@ -174,6 +179,8 @@ public:
     wake_.notify_all();
     if (worker_.joinable())
       worker_.join();
+    if (searcher_.joinable())
+      searcher_.join();
   }
 
   int run() {
@@ -397,6 +404,10 @@ private:
       add(d);
     for (const Diag &d : proofDiagnostics(doc))
       add(d);
+    if (doc.ordersVersion == doc.version)
+      for (const Order &o : doc.orders)
+        if (o.status != Order::Status::Holds || settings_.showProved)
+          diags.push_back(orderDiagnostic(doc, o));
     Json::Object params{{"uri", doc.uri}, {"diagnostics", std::move(diags)}};
     params["version"] = doc.version;
     notify("textDocument/publishDiagnostics", std::move(params));
@@ -428,6 +439,44 @@ private:
       out.push_back(std::move(d));
     }
     return out;
+  }
+
+  // An order that goes wrong, with each step that a line of the document
+  // takes as a place to go to.
+  static Json orderDiagnostic(const Document &doc, const Order &o) {
+    const Analysis &a = *doc.analysis;
+    auto at = [&](uint32_t line, uint32_t column) {
+      return range(a.index(), tokenFrom(a.text(), a.index().offsetOfLineColumn(
+                                                      line, column)));
+    };
+    Severity severity = o.status == Order::Status::Failed ? Severity::Error
+                        : o.status == Order::Status::Holds
+                            ? Severity::Hint
+                            : Severity::Information;
+    Json::Object j{{"range", at(o.line, o.column)},
+                   {"severity", static_cast<int>(severity)},
+                   {"source", "pia-orders"},
+                   {"code", "anyorder"},
+                   {"message", o.message}};
+    Json::Array places;
+    for (const Order::Step &s : o.steps)
+      places.emplace_back(Json::Object{
+          {"location",
+           Json::Object{{"uri", doc.uri}, {"range", lineRange(a, s.line)}}},
+          {"message", s.what}});
+    if (!places.empty())
+      j["relatedInformation"] = std::move(places);
+    return j;
+  }
+
+  // A line of the document, without the space it begins with.
+  static Json lineRange(const Analysis &a, uint32_t line) {
+    const std::string &text = a.text();
+    size_t begin = a.index().offsetOfLineColumn(line, 1);
+    size_t end = std::min(text.find('\n', begin), text.size());
+    begin = std::min(text.find_first_not_of(" \t", begin), end);
+    return range(a.index(),
+                 {static_cast<uint32_t>(begin), static_cast<uint32_t>(end)});
   }
 
   static Diag goalDiagnostic(const Goal &g) {
@@ -463,10 +512,10 @@ private:
     if (!options_.checker || !doc.analysis->parsed())
       return;
     jobs_[doc.uri] = Job{doc.version, doc.analysis->text(), doc.path};
-    wake_.notify_one();
+    wake_.notify_all();
   }
 
-  // Runs on the worker thread. `mutex_` guards docs_ and jobs_.
+  // Runs on the worker thread. `mutex_` guards docs_, jobs_ and searches_.
   void work() {
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
@@ -486,6 +535,48 @@ private:
       doc->second.proofs = std::move(report);
       doc->second.proofVersion = job.version;
       publish(doc->second);
+      const ProofReport &proofs = doc->second.proofs;
+      if (options_.orders && proofs.errors.empty() &&
+          std::none_of(
+              proofs.goals.begin(), proofs.goals.end(),
+              [](const Goal &g) { return g.status == Goal::Status::Failed; }) &&
+          job.text.find("@anyorder") != std::string::npos) {
+        searches_[uri] = std::move(job);
+        wake_.notify_all();
+      }
+    }
+  }
+
+  // Runs on a thread of its own, since a search can take long, and the
+  // proofs of the next version need not wait for it. A search of a version
+  // that is gone stops.
+  void search() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (;;) {
+      wake_.wait(lock, [this] { return stopping_ || !searches_.empty(); });
+      if (stopping_)
+        return;
+      auto it = searches_.begin();
+      std::string uri = it->first;
+      Job job = std::move(it->second);
+      searches_.erase(it);
+      auto stale = [&] {
+        auto doc = docs_.find(uri);
+        return stopping_ || doc == docs_.end() ||
+               doc->second.version != job.version;
+      };
+      lock.unlock();
+      std::vector<Order> orders = options_.orders(job.text, job.path, [&] {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return stale();
+      });
+      lock.lock();
+      if (stale())
+        continue;
+      Document &doc = docs_.find(uri)->second;
+      doc.orders = std::move(orders);
+      doc.ordersVersion = job.version;
+      publish(doc);
     }
   }
 
@@ -501,7 +592,7 @@ private:
     std::string md;
     if (std::optional<Binding> b = a.resolve(offset))
       md = b->snippet;
-    std::string goals = goalsAt(*doc, tok);
+    std::string goals = cat(goalsAt(*doc, tok), ordersAt(*doc, tok));
     if (!goals.empty()) {
       if (!md.empty())
         md += "\n\n---\n\n";
@@ -540,6 +631,26 @@ private:
       }
     }
     return goals;
+  }
+
+  // What the search said of the `@anyorder` function that starts in `tok`.
+  static std::string ordersAt(const Document &doc, Range tok) {
+    std::string said;
+    if (doc.ordersVersion != doc.version || tok.end == tok.begin)
+      return said;
+    for (const Order &o : doc.orders) {
+      uint32_t at = doc.analysis->index().offsetOfLineColumn(o.line, o.column);
+      if (at < tok.begin || at >= tok.end)
+        continue;
+      if (o.status == Order::Status::Holds)
+        said += cat("- ✓ ", o.message, "\n");
+      else
+        said += cat("- ",
+                    o.status == Order::Status::Failed ? "✗ **failed**"
+                                                      : "○ not known",
+                    "\n\n```\n", o.message, "\n```\n");
+    }
+    return said;
   }
 
   Json definition(const Json &params) {
@@ -814,8 +925,10 @@ private:
   std::condition_variable wake_;
   bool stopping_ = false;
   std::map<std::string, Document> docs_;
-  std::map<std::string, Job> jobs_;
+  std::map<std::string, Job> jobs_;     // to prove
+  std::map<std::string, Job> searches_; // proved, to run in every order
   std::thread worker_;
+  std::thread searcher_;
 };
 
 } // namespace

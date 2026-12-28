@@ -1,6 +1,16 @@
 load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//tools:copts.bzl", "PIA_COPTS")
+load("//tools/piac:pia.bzl", "pia_library_folder")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# A download's library, of the threads that a searched program starts.
+pia_library_folder(
+    name = "library",
+    testonly = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
 
 # pia-lsp end to end over pipes (ADR 0021), with the verifier.
 py_test(
@@ -9,8 +19,10 @@ py_test(
     args = [
         "$(rootpath //tools/pia-lsp)",
         "$(rootpath //tools/piac)",
+        "$(rootpath :library)",
     ],
     data = [
+        ":library",
         "//tools/pia-lsp",
         "//tools/piac",
     ],

@@ -25,10 +25,14 @@ cc_library(
     ],
 )
 
-# The deep check: IRGen's errors and the verifier's goals for a document.
+# The deep check: IRGen's errors and the verifier's goals for a document, and
+# the search of its `@anyorder` functions, which piac runs.
 cc_library(
     name = "proofs",
-    srcs = ["Proofs.cpp"],
+    srcs = [
+        "Orders.cpp",
+        "Proofs.cpp",
+    ],
     copts = PIA_MLIR_COPTS,
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],

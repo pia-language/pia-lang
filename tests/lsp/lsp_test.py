@@ -2,9 +2,10 @@
 
 Starts the server, speaks LSP to it over pipes and checks the replies.
 
-    python3 tests/lsp/lsp_test.py path/to/pia-lsp [path/to/piac]
+    python3 tests/lsp/lsp_test.py path/to/pia-lsp [path/to/piac [path/to/library]]
 
-piac makes the interface that `test_imports` imports.
+piac makes the interface that `test_imports` imports, and searches the
+`@anyorder` functions. The library has the bitcode of `Pia.Sys.Thread`.
 
 The proof tests run only when the server reports the verifier
 (`capabilities.experimental.piaVerifier`), so the same script tests a
@@ -23,6 +24,7 @@ import unittest
 
 SERVER = None
 PIAC = None
+LIBRARY = None
 
 # A module with a state of its own, one for each type, and a function of it.
 SLOTS = """\
@@ -60,6 +62,31 @@ let two () : u32
 = small 1
 
 let wrong (n : u32) : u32 = small n
+"""
+
+# A thread sends a message and raises a flag. A flag that orders nothing can
+# be seen before the message.
+ORDERS = """\
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+
+let exchange (cells : borrowed [atomic u32]) : bool
+  requires len cells = 2
+= match spawn (let [borrowed cells] (n : u32) : unit =>
+      if len cells = 2 then
+      (atomic_store relaxed cells.[0] n; atomic_store relaxed cells.[1] 1)) 7 with
+  | Err _ -> true
+  | Ok writer ->
+    let seen = atomic_load acquire cells.[1] in
+    let got = atomic_load relaxed cells.[0] in
+    join writer;
+    seen = 0 || got = 7
+
+let flag_after_message () : bool @anyorder
+= let words : mutable [u64; 1] = zeros in
+  let cells : [atomic u32] = cast words.[..] in
+  exchange cells
 """
 
 GOOD = """\
@@ -582,6 +609,72 @@ class LspTest(unittest.TestCase):
                       diags[0]["message"])
         self.assertEqual(diags[0]["range"]["start"], pos(IMPORTER, "small n"))
 
+    def orders(self, text, *args):
+        """What the search says of `text`, which is not on the disk."""
+        with tempfile.TemporaryDirectory() as tmp:
+            client = Client(SERVER, *args)
+            client.request("initialize", {
+                "processId": None, "rootUri": None, "capabilities": {},
+                "initializationOptions": {
+                    "verify": {"on": "save", "showProved": True}}})
+            client.notify("initialized")
+            uri = "file://" + tmp + "/orders.pia"
+            client.open(uri, text)
+            diags = client.diagnostics(
+                uri, lambda ds: any(d["source"] == "pia-orders" for d in ds),
+                timeout=120)
+            hover = client.request("textDocument/hover", {
+                "textDocument": {"uri": uri},
+                "position": pos(text, "flag_after_message")})["result"]
+            self.assertEqual(client.close(), 0)
+        found = [d for d in diags if d["source"] == "pia-orders"]
+        self.assertEqual(len(found), 1, found)
+        self.assertEqual(found[0]["range"]["start"],
+                         pos(text, "flag_after_message"))
+        return uri, found[0], hover["contents"]["value"]
+
+    def test_an_order_that_fails(self):
+        if not self.verifier or not LIBRARY:
+            self.skipTest("needs the verifier, piac and a library")
+        flags = "--piac=" + PIAC, "--iface-path=" + LIBRARY
+        uri, diag, hover = self.orders(ORDERS, *flags)
+        self.assertEqual(diag["severity"], 1)
+        self.assertIn("failed: it is false, in this order:", diag["message"])
+        raised = ORDERS[:ORDERS.index("atomic_store relaxed cells.[1]")]
+        line = raised.count("\n")
+        self.assertIn("line %d  writes 1" % (line + 1), diag["message"])
+        steps = [s for s in diag["relatedInformation"]
+                 if s["location"]["range"]["start"]["line"] == line]
+        self.assertIn("writes 1", " ".join(s["message"] for s in steps))
+        self.assertEqual({s["location"]["uri"] for s in steps}, {uri})
+        self.assertIn("**failed**", hover)
+
+    def test_every_order_holds(self):
+        if not self.verifier or not LIBRARY:
+            self.skipTest("needs the verifier, piac and a library")
+        text = ORDERS.replace("atomic_store relaxed cells.[1]",
+                              "atomic_store release cells.[1]")
+        _, diag, hover = self.orders(text, "--piac=" + PIAC,
+                                     "--iface-path=" + LIBRARY)
+        self.assertEqual(diag["severity"], 4)
+        self.assertIn("is true in every order", diag["message"])
+        self.assertIn("is true in every order", hover)
+
+    def test_orders_not_run(self):
+        # With the interfaces alone there is no code to run.
+        if not self.verifier or not LIBRARY:
+            self.skipTest("needs the verifier, piac and a library")
+        with tempfile.TemporaryDirectory() as ifaces:
+            for name in os.listdir(LIBRARY):
+                if name.endswith(".piai"):
+                    os.symlink(os.path.abspath(os.path.join(LIBRARY, name)),
+                               os.path.join(ifaces, name))
+            _, diag, _ = self.orders(ORDERS, "--piac=" + PIAC,
+                                     "--iface-path=" + ifaces)
+        self.assertEqual(diag["severity"], 3)
+        self.assertIn("no bitcode lies beside the interface of "
+                      "Pia.Sys.Thread", diag["message"])
+
     def test_import_not_found(self):
         if not self.verifier:
             self.skipTest("pia-lsp was built without the verifier")
@@ -607,4 +700,6 @@ if __name__ == "__main__":
     SERVER = sys.argv.pop(1)
     if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
         PIAC = sys.argv.pop(1)
+        if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]):
+            LIBRARY = sys.argv.pop(1)
     unittest.main()

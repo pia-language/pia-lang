@@ -4213,7 +4213,14 @@ int main(int argc, char **argv) {
           }
           int orders = 0;
           if (!anyOrder.empty() && test.harnessPath.empty()) {
-            // The search runs a program with a `main`, compiled as written.
+            // The search runs a program with a `main`, compiled as written,
+            // and what it imports from beside the interfaces, unless the
+            // command names bitcode.
+            if (llvm::none_of(test.links, [](llvm::StringRef path) {
+                  return path.ends_with(".bc");
+                }))
+              llvm::append_range(test.links, pia::syntax::importedBitcode(
+                                                 imported, ifacePaths));
             pia::irgen::Options runs = irgenOptions;
             runs.entryPoints.clear();
             runs.exportMain = true;
