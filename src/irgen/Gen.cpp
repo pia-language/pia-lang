@@ -7,6 +7,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   mlir::OwningOpRef<mlir::ModuleOp> module =
       mlir::ModuleOp::create(mlir::FileLineColLoc::get(file_, 1, 1));
   module_ = *module;
+  syntax::numberNodes(program); // for meansSame
   for (const syntax::NodePtr &item : program.kids)
     if (item->kind == NodeKind::ModuleHeader) {
       moduleName_ = item->text;
@@ -226,6 +227,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
         for (const std::string &symbol : symbols)
           checkDefinition(symbol);
       }
+      checkCompares(key);
       genFunction(key);
     }
   }
@@ -255,8 +257,10 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
       pendingInstances_.pop_front();
       if (llvm::StringRef(key).starts_with(kDefinition))
         checkDefinition(key.substr(std::strlen(kDefinition)));
-      else
+      else {
+        checkCompares(key);
         genFunction(key);
+      }
     }
   }
   if (diags_.hasErrors())

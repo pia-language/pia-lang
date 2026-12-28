@@ -271,6 +271,7 @@ R Gen::genBufferEq(const Node &n, const std::string &op, TV a, TV c) {
   auto binder = syntax::makeNode(NodeKind::RangeBinder, at, kn);
   binder->add(std::move(range));
   auto same = syntax::makeNode(NodeKind::Binary, at, "=");
+  same->flags = same_ ? kSameValue : "";
   same->add(index(an));
   same->add(index(cn));
   auto all = syntax::makeNode(NodeKind::Quantifier, at, "forall");
@@ -300,6 +301,65 @@ R Gen::genBufferEq(const Node &n, const std::string &op, TV a, TV c) {
             boolType()};
 }
 
+// Whether `=` or `<>` at `n`, on two values of type `t`, asks if they are
+// one value, bit for bit, whatever equality `t` has. In a contract it does
+// where the generic that holds it compares values of a type parameter, whose
+// proof takes it as equality in the parameter's sort: at f32, IEEE's
+// equality, false on a NaN and true of 0.0 and -0.0, is another relation,
+// and so may be a record's own `eq_` (#2191). The generic's definition
+// check, which comes before its instances, says which nodes these are. So
+// does the frame of a state that is left alone.
+bool Gen::meansSame(const Node &n, Type t) {
+  if (!contract_)
+    return false;
+  auto eqOf = [&](Type of) -> const sema::FuncSig * {
+    auto r = mlir::dyn_cast<RecordType>(of);
+    auto it = r ? sigs_.find(cat("eq_", r.getName().str())) : sigs_.end();
+    return it == sigs_.end() ? nullptr : &it->second;
+  };
+  if (n.flags != kSameValue && n.flags != "state_frame") {
+    if (checking_ && mentionsStandIn(t) && !eqOf(t))
+      sameNodes_.insert(n.id);
+    if (!n.id || !sameNodes_.contains(n.id))
+      return false;
+  }
+  // Everywhere else the type's own equality is this relation. A buffer's
+  // is its elements'.
+  Type of = t;
+  while (mlir::isa<ArrayType, SliceType>(of))
+    of = elementType(of);
+  const sema::FuncSig *eq = eqOf(of);
+  return holdsFloat(t) || (eq && !isStructuralEq(*eq));
+}
+
+// Whether a value of type `t` holds a float.
+bool Gen::holdsFloat(Type t) {
+  if (isFloat(t))
+    return true;
+  if (auto r = mlir::dyn_cast<RecordType>(t))
+    return llvm::any_of(r.getFieldTypes(),
+                        [&](Type f) { return holdsFloat(f); });
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return holdsFloat(a.getElementType());
+  if (auto sl = mlir::dyn_cast<SliceType>(t))
+    return holdsFloat(sl.getElementType());
+  return false;
+}
+
+// Whether `a` and `b` are one value (meansSame), or null for a type some
+// part of which cannot be compared so.
+Value Gen::genSame(const Node &n, TV a, TV b) {
+  llvm::SaveAndRestore<bool> same(same_, true);
+  llvm::SaveAndRestore<const Node *> outer(eqNode_, &n);
+  bool frame = n.flags == "state_frame";
+  if (mlir::isa<ArrayType, SliceType>(a.type)) {
+    R r = genBufferEq(n, "=", a, b);
+    return r ? r->value : Value();
+  }
+  Value eq = sameValue(loc(n), a.value, b.value, a.type, frame);
+  return !eq && frame ? boolConst(loc(n), true) : eq;
+}
+
 Value Gen::sameValue(Location l, Value a, Value b, Type t, bool frame) {
   // A type parameter's stand-in has no fields, so field by field it would
   // always equal itself: in a generic's proof its values are equal only
@@ -308,9 +368,17 @@ Value Gen::sameValue(Location l, Value a, Value b, Type t, bool frame) {
     return standInEq(l, a, b, t);
   if (mlir::isa<IntType>(t))
     return cmp(l, CmpPredicate::eq, a, b);
-  if (isFloat(t))
-    return create<mlir::arith::CmpFOp>(l, mlir::arith::CmpFPredicate::OEQ, a,
-                                       b);
+  if (isFloat(t) && same_) {
+    Type bits = bitsOf(t);
+    return cmp(l, CmpPredicate::eq, create<ToBitsOp>(l, bits, a),
+               create<ToBitsOp>(l, bits, b));
+  }
+  if (isFloat(t)) {
+    auto eq =
+        create<mlir::arith::CmpFOp>(l, mlir::arith::CmpFPredicate::OEQ, a, b);
+    eq->setAttr("pia.in_contract", b_.getUnitAttr());
+    return eq;
+  }
   if (mlir::isa<UnboundedIntType, RealType, SortType>(t))
     return create<ExactCmpOp>(l, b_.getI1Type(),
                               CmpPredicateAttr::get(&ctx_, CmpPredicate::eq), a,

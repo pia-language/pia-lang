@@ -364,7 +364,7 @@ let to_byte (x : f64) : u8
 let abs32 (x : f32) : f32 = from_bits (to_bits x & 2147483647)
 ```
 
-The prover sees a float as its bits. Comparisons are exactly IEEE's, so it knows a NaN is unordered and `-0.0 = 0.0`, which is what proves `u8 x` fits in `to_byte`.
+The prover sees a float as its bits. Comparisons are exactly IEEE's, so it knows a NaN is unordered and `-0.0 = 0.0`, which is what proves `u8 x` fits in `to_byte`. The one exception is in a generic: `ensures result = a` on a `t` says the two are one value, so at `f32` it says they have the same bits, a NaN included.
 
 A contract states what a float computes against real arithmetic ([ADR 0038](adr/0038-float-kernels-against-real-theories.md)). `to_real x` is the exact value of a float as a spec-only `real`, `finite x` says it is neither infinite nor NaN, and `eps f32` is the unit roundoff, 2⁻²⁴ (2⁻⁵³ for `f64`). The prover knows that each operation is rounded once: a finite result lies within `eps` of the exact one, relative to its size, plus `tiny f32` (2⁻¹⁵⁰) for results in the subnormal range, and a result is finite when the exact value is below the largest float. So rounding error and finiteness are proved like any other bound:
 
@@ -1922,7 +1922,7 @@ let repeated (t : type) (x : t) (n : int{0..100}) : gen t
   do yield x done
 
 let filled (w : f64) (b : bool) : unit
-= for x in repeated w 3 do assert x = w done;
+= for x in repeated w 3 do assert to_bits x = to_bits w done;
   for x in repeated b 5 do assert x = b done
 ```
 

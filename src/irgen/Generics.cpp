@@ -332,7 +332,9 @@ void Gen::checkDefinition(const std::string &symbol) {
   // says why.
   std::set<std::string> kept;
   std::vector<std::string> concrete;
-  if (generated && diags_.count() == errors && !perInstance_.empty())
+  if (isTheoryFact(*generic.item))
+    diags_.truncate(errors); // nothing to prove: see checkCompares
+  else if (generated && diags_.count() == errors && !perInstance_.empty())
     notParametric(generic, perInstance_);
   else if (generated && diags_.count() == errors)
     keepGenericProof(generic, key, bound, pending, kept, concrete);
@@ -1803,6 +1805,19 @@ std::string Gen::notPromised(const std::string &name,
 bool Gen::isTheoryFact(const Node &item) {
   return hasFlag(item, "theory") &&
          (hasFlag(item, "abstract") || hasFlag(item, "axiom"));
+}
+
+// Before the instance `key` of a fact of a theory over types is generated:
+// goes over the fact once at stand-ins, as every other generic's definition
+// check does, to find which of its `=` compare values of a type parameter
+// (meansSame). The theory's model met it with those as one value.
+void Gen::checkCompares(const std::string &key) {
+  const sema::FuncSig &inst = sigs_.at(key);
+  if (!inst.item || inst.typeArgs.empty() || !isTheoryFact(*inst.item))
+    return;
+  const std::string generic = genericNameOf(inst);
+  if (sigs_.contains(generic) && comparesChecked_.insert(generic).second)
+    checkDefinition(generic);
 }
 
 // The generic an instance `f<u32>` was made from, `f`; a function that

@@ -159,6 +159,10 @@ using NodePtr = std::unique_ptr<Node>;
 
 struct Node {
   NodeKind kind = NodeKind::None;
+  // Which node of the program this is, or is a copy of: numbered from 1 by
+  // numberNodes, and 0 for a node made since. A mark, not syntax, so it is
+  // set through a const program.
+  mutable unsigned id = 0;
   std::string text;
   // LetItem/LetIn: "rec", "meta" or "rec meta". Name: "prelude" or
   // "toplevel" when a quote made it (docs/meta.md, "Hygiene").
@@ -201,6 +205,9 @@ void preorder(NodeT &root, Visit &&visit) {
         todo.push_back(k->get());
   }
 }
+
+// Numbers `root` and the nodes under it from 1. clone keeps a node's number.
+void numberNodes(const Node &root);
 
 // Whether `pred` holds for `root` or a node under it, found with preorder.
 template <typename Pred> bool containsNode(const Node &root, Pred &&pred) {

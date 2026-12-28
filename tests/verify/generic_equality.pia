@@ -1,0 +1,134 @@
+(* What `=` means in a generic's contract (#2191). On values of a type
+   parameter's type it asks if they are one value, which is what the
+   generic's proof, over a stand-in, takes it to be. An instance keeps that
+   meaning: at `f32` it compares bits, though `=` on two `f32` is IEEE's,
+   false on a NaN and true of 0.0 and -0.0, and at a record it does not ask
+   the record's own `eq_`.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let same (v : type) (a : v) : v
+  ensures result = a
+= a
+
+let keep (v : type) (x : inout mutable [v]) : unit
+  requires len x = 1
+  ensures x = old x
+= ()
+
+let equal (v : type) (a : v) (b : v) : unit
+  requires a = b
+= ()
+
+let half = type { a : f32; b : i32 }
+let odd = type { a : i32 }
+let eq_odd (x : odd) (y : odd) : bool = false
+let with_float = let (t : type) => type { x : t; y : f32 }
+
+let same_with (v : type) (a : with_float v) : with_float v
+  ensures result = a
+= a
+
+(* Each says no more than the values are one. *)
+let bits (z : f32) : f32 ensures to_bits result = to_bits z = same z
+let bits_in (z : half) : half
+  ensures to_bits result.a = to_bits z.a && result.b = z.b
+= same z
+let bits_all (z : with_float f32) : with_float f32
+  ensures to_bits result.x = to_bits z.x && to_bits result.y = to_bits z.y
+= same_with z
+let bits_kept (z : inout mutable [f32]) : unit
+  requires len z = 1
+  ensures to_bits z.[0] = to_bits (old z.[0])
+= keep z
+let own (z : odd) : odd ensures result.a = z.a = same z
+let own_kept (z : inout mutable [odd]) : unit
+  requires len z = 1
+  ensures z.[0].a = (old z.[0]).a
+= keep z
+
+(* A NaN proves nothing. *)
+let nan (z : f32) : i32
+  requires (z = z) = false
+  ensures result = 1
+= let r = same z in
+  0
+let nan_in (z : half) : i32
+  requires (z.a = z.a) = false
+  ensures result = 1
+= let r = same z in
+  0
+let nan_kept (z : inout mutable [f32]) : i32
+  requires len z = 1 && (z.[0] = z.[0]) = false
+  ensures result = 1
+= keep z;
+  0
+let own_eq (z : odd) : i32
+  ensures result = 1
+= let r = same z in
+  0
+
+(* 0.0 = -0.0, and they are two values. *)
+let zeros () : unit = equal 0.0f32 (from_bits 0x8000'0000u32)
+
+(* The state a function leaves alone is the same value too, a NaN or not. *)
+let last : mutable f32 = 0.0f32
+let read () : f32 = last
+let nan_state (z : f32) : i32
+  requires (z = z) = false
+  ensures result = 1
+= last <- z;
+  let r = read () in
+  0
+
+(* So a theory over types says the same of a value at f32 as of a stand-in:
+   its axiom here gives `mem (one z) z`, a NaN or not. *)
+let theory S @allow(trivial_model) = let (t : type) => sig
+  let sort set
+  let spec one : (x : t) -> set
+  let spec mem : (s : set) -> (x : t) -> bool
+  let axiom one_mem (x : t) (y : t) ensures mem (one x) y <==> x = y
+end
+let model m : S = struct
+  let sort set = t
+  let spec one (x : t) : set = x
+  let spec mem (s : set) (x : t) : bool = s = x
+end
+let member (z : f32) : unit ensures S.mem (S.one z) z = ()
+let not_member (z : f32) : unit
+  requires (z = z) = false
+  ensures S.mem (S.one z) z = false
+= ()
+
+(* The rest of the report: what says the values are one holds, and what a
+   NaN, a zero's sign or a false `eq_` would prove fails.
+// CHECK: generic_equality.pia:10:3: proved: the postcondition holds [generic]
+// CHECK: generic_equality.pia:15:3: proved: the postcondition holds [generic]
+// CHECK: generic_equality.pia:28:3: proved: the postcondition holds [generic]
+// CHECK: generic_equality.pia:89:37: proved: the model 'm' meets the axiom 'S.one_mem' [generic]
+// CHECK: generic_equality.pia:32:26: proved: the postcondition holds
+// CHECK: generic_equality.pia:34:3: proved: the postcondition holds
+// CHECK: generic_equality.pia:37:3: proved: the postcondition holds
+// CHECK: generic_equality.pia:42:3: proved: the precondition of 'keep<f32>' holds
+// CHECK: generic_equality.pia:41:3: proved: the postcondition holds
+// CHECK: generic_equality.pia:43:25: proved: the postcondition holds
+// CHECK: generic_equality.pia:47:3: proved: the precondition of 'keep<odd>' holds
+// CHECK: generic_equality.pia:46:3: proved: the postcondition holds
+// CHECK: generic_equality.pia:52:3: failed: the postcondition holds
+// CHECK: generic_equality.pia:57:3: failed: the postcondition holds
+// CHECK: generic_equality.pia:63:3: proved: the precondition of 'keep<f32>' holds
+// CHECK: generic_equality.pia:62:3: failed: the postcondition holds
+// CHECK: generic_equality.pia:66:3: failed: the postcondition holds
+// CHECK: generic_equality.pia:71:23: failed: the precondition of 'equal<f32>' holds
+// CHECK: generic_equality.pia:75:1: proved: the postcondition holds
+// CHECK: generic_equality.pia:78:3: failed: the postcondition holds
+// CHECK: generic_equality.pia:96:29: proved: the postcondition holds
+// CHECK: generic_equality.pia:99:3: failed: the postcondition holds
+// CHECK: generic_equality.pia:9:1: proved: 'same<f32>' is an instance of the generic proof of 'same' [generic]
+// CHECK: generic_equality.pia:9:1: proved: 'same<half>' is an instance of the generic proof of 'same' [generic]
+// CHECK: generic_equality.pia:27:1: proved: 'same_with<f32>' is an instance of the generic proof of 'same_with' [generic]
+// CHECK: generic_equality.pia:13:1: proved: 'keep<f32>' is an instance of the generic proof of 'keep' [generic]
+// CHECK: generic_equality.pia:9:1: proved: 'same<odd>' is an instance of the generic proof of 'same' [generic]
+// CHECK: generic_equality.pia:13:1: proved: 'keep<odd>' is an instance of the generic proof of 'keep' [generic]
+// CHECK: generic_equality.pia:18:1: proved: 'equal<f32>' is an instance of the generic proof of 'equal' [generic]
+// CHECK: 25 proved, 7 failed, 0 skipped
+*)
