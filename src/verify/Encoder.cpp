@@ -1718,8 +1718,7 @@ void Encoder::printOk(llvm::raw_ostream &os,
       // Its own records' `where`, and that its lengths are lengths.
       std::string own = c.own ? cat(" (", c.name, ".own x)") : "";
       std::map<int, std::string> lengths;
-      for (const auto &[at, leaf, group] :
-           llvm::enumerate(c.leaves, c.group)) {
+      for (const auto &[at, leaf, group] : llvm::enumerate(c.leaves, c.group)) {
         std::string field = cat("(", c.name, ".", k, " x)");
         Type element = bufferElement(leaf);
         if (!element) {
