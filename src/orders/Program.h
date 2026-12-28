@@ -35,13 +35,15 @@ struct Verdict {
   std::optional<uint64_t> seed;
 };
 
-// What the calls of some functions do to memory. Such a function is generic,
-// and its first argument is the address of a cell that starts with 32 bytes of
-// words for threads to change, and holds data after those.
+// What the calls of some functions do to memory. Such a function takes buffers
+// of atomic words, whose words are numbered through all of them. Or it is
+// generic, and its first argument is the address of a cell that starts with 32
+// bytes of words for threads to change, and holds data after those.
 struct Calls {
   std::set<std::string> functions; // their full names
   // One for each different call in any order: a tuple in Lean of its name, the
-  // other numbers it is given, those that it returns, and its steps.
+  // other numbers it is given, a buffer being its length, those that it
+  // returns, and its steps.
   std::set<std::string> seen;
 };
 

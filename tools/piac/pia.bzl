@@ -726,9 +726,10 @@ The `@anyorder` functions of `src` are run in every order, as pia_anyorder_test
 runs them, and must be true in each. `<name>.lean` is a Lean list, `calls`, of
 each different call of the functions: its name, the numbers it was given and
 returned, and its reads and writes, for a lean_check_test to compare with the
-steps that a proof is about. Each function is generic, named in full, and its
-first argument holds the address of a cell of 32 bytes of words with data after
-them, as in Pia.Sync.Handover.
+steps that a proof is about. Each function is named in full. It takes buffers of
+atomic words, as in Pia.Task.Deque, and the words of the second are numbered on
+from those of the first. Or it is generic, and its first argument holds the address
+of a cell of 32 bytes of words with data after them, as in Pia.Sync.Handover.
 """,
     attrs = {
         "src": attr.label(allow_single_file = [".pia", ".pia.md"], mandatory = True),

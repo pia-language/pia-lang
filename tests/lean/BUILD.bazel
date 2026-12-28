@@ -240,6 +240,21 @@ lean_check_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# The workers' deque, Pia.Task.Deque: each task that is put in is taken once, by
+# any number of workers.
+lean_check_test(
+    name = "deque_test",
+    src = "Desk.lean",
+    rest = [
+        "Deque.lean",
+        "//tests/orders:deque_calls",
+        "DequeCalls.lean",
+        "//tests/orders:deque_steal_calls",
+        "StealCalls.lean",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Data that the tasks of one thread share (#81): the memory lives until the last
 # hold goes, and one taker at a time has the data, which is what Pia.Task.Nook is
 # trusted for.
