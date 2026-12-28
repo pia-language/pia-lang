@@ -225,6 +225,8 @@ interface Values = sig
       the next function after. *)
   let spec of_value : (b : base) -> (v : u32) -> u64
   let spec of_length : (b : base) -> (v : u32) -> u64
+  let the_length : (b : base) -> (v : u32) -> u64
+    ensures result = of_length b v
   let spec of_loop : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> u64
   (** Value v is one with a name of its own. *)
   let spec named : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> bool

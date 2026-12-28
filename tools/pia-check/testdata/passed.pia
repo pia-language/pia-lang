@@ -52,3 +52,46 @@ let bumped (xs : borrowed inout mutable [u8; 2]) : u8
 = bump xs;
   let ys = pair xs.[1] in
   ys.[1]
+
+(* What a call makes that no goal of the caller reads, or only a later one: the
+   length of a buffer that it hands back, a number, and an array that is read
+   after a call that writes nothing. *)
+let pool = type { cap : u8; mem : [u8] }
+
+let poke (@keeps p : inout mutable pool) : unit
+  requires len p.mem > 0
+  ensures p.mem.[0] = 7
+= p.mem.[0] <- 7
+
+let poked (@keeps p : inout mutable pool) : unit
+  requires len p.mem > 0
+  ensures p.mem.[0] = 7
+= poke p
+
+let token = type { n : u8 } @linear
+
+let next (t : moved token) : token
+  ensures result.n <= 9
+= match t with
+  | { n } -> { n = if n < 9 then n + 1 else 0 }
+
+let unread (k : u8) (b : bool) : u8
+= let t : mutable token = { n = 0 } in
+  for i in 0 .. k do
+    if b then t <- next t else t <- next (next t)
+  done;
+  match t with
+  | { n } -> n
+
+let peep (ys : [u8; 2]) : u8
+  ensures result = ys.[1]
+= let zs : mutable [u8; 2] = ys in
+  zs.[0] <- 0;
+  ys.[1]
+
+let later (x : u8) : u8
+  requires x < 9
+  ensures result = x
+= let ys = pair x in
+  let z = peep ys in
+  if z = 0 then 0 else ys.[1]

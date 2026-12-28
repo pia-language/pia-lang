@@ -608,6 +608,12 @@ theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs x
 theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed xs xs.length j :=
   ⟨[1, 2], 1, 0, by decide, by decide⟩
 
+/-- `has_later` in Given.pia: what a buffer has later is what it had before
+operations that all leave it. -/
+theorem kept_until {V : Type} {step : Nat → (Bufs V → Bufs V → Prop)} {ops : List Nat} {s t : Bufs V} {v : Nat} {x : Nat → V}
+    (leaves : ∀ o ∈ ops, ∀ s t, step o s t → t v = s v) (ran : Does step ops s t) (later : t v = x) : s v = x :=
+  (kept_since leaves ran).symm.trans later
+
 /-- An operation that has the buffer may change it. -/
 theorem apart_needed : ∃ (s t : Bufs Nat) (v : Nat), (∀ u, t u ≠ s u → u ∈ [v]) ∧ t v ≠ s v :=
   ⟨fun _ _ => 0, fun u _ => if u = 0 then 1 else 0, 0,

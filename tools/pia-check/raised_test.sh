@@ -328,16 +328,16 @@ code 3 12 4 11
 
 # The same of what a call passes that is no parameter: constant data, which is
 # read from the attribute that lists it, a buffer that an `if` chose, what a
-# buffer had on entry, numbers that a specification works out, and buffers of a
-# fixed length.
+# buffer had on entry, numbers that a specification works out, buffers of a
+# fixed length, and what a call makes that only its own facts name.
 core=$tmp/passed.core
 "$piac" --verify --no-lint --core-file="$core" "$passed" >/dev/null ||
   fail "piac, on passed"
 line=" calls assume a contract of what they pass and what they get back"
 expect 0 "$core" "0 more are not known to"
-[ "$(asks "$core")" = 6 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 6"
-renamed "values=.109 5" "i128,.97 5" "pia.const_array 5" "pia.slice 5" "scf.if 5" \
-  "pia_contract.old 5" "smt.array.store 5" "smt.ite 5" "pia.exact.sub 5" \
-  "smt.int.sub 5"
-code 6 14 9 28
+[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 12"
+renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.if 9" \
+  "pia_contract.old 11" "smt.array.store 11" "smt.ite 11" "pia.exact.sub 11" \
+  "smt.int.sub 11"
+code 12 26 14 41
 echo PASS
