@@ -90,18 +90,32 @@ renamed "scf.for 9" "scf.while 8" "scf.condition 9" "pia.load 12" \
 code 14 46 9 71
 
 # The same of what a call asks for, which is read from the code of the function
-# called, and applies a specification function's name where that calls one. Which
-# of two `requires` a goal is for is the order of the goals.
+# called, and applies a specification function's name where that calls one. An
+# array it reads is what the buffer has there, before a write or after, as is
+# that of an element that the code loads. Which of two `requires` a goal is for
+# is the order of the goals.
 core=$tmp/called.core
 "$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
   fail "piac, on called"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 15 ] || fail "$(asks "$core") goals of calls ask what the code says, not 15"
-renamed "func.call 7" "pia_contract.requires 7" "pia.len 11" "pia.constant 1" \
-  "pia.add 10" "pia.sub 8" "pia.mul 13" "pia.div 11" "pia.rem 14" "pia.cmp 8" \
-  "predicate=1 13" "arith.andi 13" "arith.ori 12" "arith.cmpi 14" \
-  "arith.constant 14" "pia.slice 13" "smt.apply_func 13"
-code 15 27 3 89
+expect 0 "$core" "3 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 30 ] || fail "$(asks "$core") goals of calls ask what the code says, not 30"
+renamed "func.call 13" "pia_contract.requires 13" "pia.len 21" "pia.constant 2" \
+  "pia.add 23" "pia.sub 23" "pia.mul 28" "pia.div 26" "pia.rem 29" "pia.cmp 14" \
+  "predicate=1 28" "arith.andi 26" "arith.ori 24" "arith.cmpi 29" \
+  "arith.constant 29" "pia.slice 24" "smt.apply_func 24" \
+  "pia.load 22" "pia.store 28" "smt.array.select 25"
+code 30 45 9 147
+# In `again`, two calls ask the same of one buffer, which a call writes in
+# between, so each reads an array of its own: the goal of the second does not
+# count when it passes the first one's array.
+args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+swap=$(words "$args" "$(word 5)" | awk '{ x[NR] = $1 }
+  END { for (q = NR - 2; q > 40; q--) for (p = q - 1; p > q - 40; p--)
+    if (x[p] == x[q] && x[p + 1] < x[p] && x[p] < x[q + 1] && x[p + 2] == 1 && x[q + 2] == 1) { print q, x[p + 1]; exit } }')
+[ -n "$swap" ] || fail "no two arrays for what one buffer has"
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((args + ${swap% *})) "${swap#* }"
+[ "$(asks "$tmp/bad.core")" = 29 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 29"
 
 # The same of what a loop keeps, on entry and after an iteration, and of its
 # measure. A sum that is only returned has no term.
