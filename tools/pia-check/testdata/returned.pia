@@ -1,0 +1,49 @@
+(* What a contract says that a function gives, for raised_test.sh: the first of
+   what it returns or another, for no parameters, numbers, a slice, an array,
+   and one that only its name says, since it has a loop. *)
+let near (x : u8) (y : u8) : (u8, bool, u8)
+= (y, x < y, if x < 9 then x + 1 else 0)
+
+let near (x : u8) (y : u8) : (u8, bool, u8)
+  requires x < 100
+= (x, y < x, y)
+
+let near_u8_u8_ (x : u8) (y : u8) : (u8, bool, u8)
+= (0, x < y, x)
+
+let nine () : u8 = 9
+
+let last (xs : [u8]) (k : u8) : u8
+  requires len xs > 0
+= if xs.[len xs - 1] < k then k else xs.[len xs - 1]
+
+let pick (xs : [u8; 4]) (i : int{0..3}) : u8
+= xs.[i]
+
+let total (xs : [u8]) : u8
+  ensures result <= 100
+= let s : mutable u8 = 0 in
+  for i in 0 .. len xs
+    invariant s <= 100
+  do s <- (if s < 90 then xs.[i] / 32 + s else s) done;
+  s
+
+let both (xs : [u8]) (ys : [u8; 4]) (x : u8) : bool
+  requires len xs > 0
+= let a, b, c = near x 3 in
+  let a', b', c' = near 3 x in
+  let d, e, f = near (x | 128) 3 in
+  let d', e', f' = near (x | 128) x in
+  let g, h, i = near_u8_u8_ x 3 in
+  let g', h', i' = near_u8_u8_ 3 x in
+  let n = nine () in
+  let n' = nine () in
+  let p = last xs 3 in
+  let p' = last xs 4 in
+  let q = pick ys 0 in
+  let q' = pick ys 1 in
+  let t = total xs in
+  let t' = total xs in
+  assert n = n';
+  assert q <= 255 && t = t';
+  a = a' && b = b' && c = c' && d = d' && e = e' && f = f' && g = g' && h = h' && i = i' && p = p' && q = q'

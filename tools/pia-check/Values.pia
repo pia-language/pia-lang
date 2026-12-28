@@ -148,6 +148,8 @@ interface Values = sig
   let spec down : (l : logic) -> (b : base) -> (w : u32) -> (d : u8) -> u32
   (** The n digits at p spell v. *)
   let spec spelt : (t : [u8]) -> (p : near) -> (n : int{0..65}) -> (v : u64) -> bool
+  let is_spelt : (t : [u8]) -> (p : near) -> (n : int{0..65}) -> (v : u64) -> bool
+    ensures result = spelt t p n v
   (** Term t is the literal v. *)
   let spec exactly : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (v : u64) -> bool
   (** Term w is v shifted down by k, and v with only the bits of m kept. *)

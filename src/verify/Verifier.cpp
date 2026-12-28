@@ -733,7 +733,7 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
       t.op = cat(v == enc.anyIndex() ? "any "
                  : enc.ownName(name) ? "own "
                                      : "const ",
-                 name.str());
+                 enc.coreName(v));
       return made[v] = terms.term(std::move(t));
     }
     t.op = op->getName().getStringRef().str();

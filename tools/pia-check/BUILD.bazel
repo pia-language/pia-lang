@@ -325,6 +325,19 @@ pia_library(
 )
 
 pia_library(
+    name = "returns",
+    src = "Returns.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":given",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "listed",
     src = "Listed.pia",
     target_compatible_with = PIA_TARGETS,
@@ -555,6 +568,7 @@ pia_binary(
         ":raised",
         ":ranges",
         ":reasons",
+        ":returns",
         ":rounds",
         ":sayings",
         ":sizes",
@@ -929,6 +943,7 @@ sh_test(
         "$(rootpath testdata/promised.pia)",
         "$(rootpath testdata/given.pia)",
         "$(rootpath testdata/passed.pia)",
+        "$(rootpath testdata/returned.pia)",
     ],
     data = [
         "core_files.sh",
@@ -948,6 +963,7 @@ sh_test(
         "testdata/own.pia",
         "testdata/given.pia",
         "testdata/passed.pia",
+        "testdata/returned.pia",
         "testdata/promised.pia",
         "testdata/quiet.pia",
         "testdata/tally.pia",

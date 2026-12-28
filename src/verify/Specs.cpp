@@ -91,14 +91,7 @@ void Encoder::declareSpecFunction(mlir::func::FuncOp f) {
       break;
     Type ft =
         domain.empty() ? sort : mlir::smt::SMTFuncType::get(ctx_, domain, sort);
-    // A theory's functions keep their names, `Lip.lip`, so queries
-    // that combine theories never confuse them (ADR 0036).
-    if (!theoryOf(f).empty())
-      funs.push_back(create<mlir::smt::DeclareFunOp>(
-          ft, b_.getStringAttr(smtSymbol(f.getSymName()))));
-    else
-      funs.push_back(create<mlir::smt::DeclareFunOp>(
-          ft, b_.getStringAttr(specSymbol(f, funs.size()))));
+    funs.push_back(declareSpec(f, funs.size(), ft));
     funs.back().getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
   }
   if (ok && !funs.empty())
@@ -115,11 +108,8 @@ void Encoder::declareSpecFunction(mlir::func::FuncOp f) {
     Type ft = domain.empty()
                   ? bvType()
                   : mlir::smt::SMTFuncType::get(ctx_, domain, bvType());
-    std::string name =
-        theoryOf(f).empty() ? specSymbol(f, 0) : smtSymbol(f.getSymName());
     std::string suffix = f.getNumResults() == 1 ? "!len" : cat("!len", k);
-    Value lenFun = create<mlir::smt::DeclareFunOp>(
-        ft, b_.getStringAttr(cat(name, suffix)));
+    Value lenFun = declareSpec(f, 0, ft, suffix);
     lenFun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
     abstractLens_[{f.getOperation(), static_cast<unsigned>(k)}] = lenFun;
   }

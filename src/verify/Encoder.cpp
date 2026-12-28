@@ -1708,6 +1708,28 @@ std::string Encoder::specSymbol(mlir::func::FuncOp f, size_t result) {
   return name;
 }
 
+Value Encoder::declareSpec(mlir::func::FuncOp f, size_t result, Type sort,
+                           llvm::StringRef len) {
+  // A theory's functions keep their names, `Lip.lip`, so queries that combine
+  // theories never confuse them (ADR 0036).
+  const bool theory = !theoryOf(f).empty();
+  std::string name = theory ? smtSymbol(f.getSymName()) : specSymbol(f, result);
+  Value fun = create<mlir::smt::DeclareFunOp>(
+      sort, b_.getStringAttr(cat(name, len.str())));
+  std::string own = cat(theory ? "" : "spec.", f.getSymName().str());
+  if (result > 0)
+    own += cat("!", result);
+  coreNames_[fun] = own + len.str();
+  return fun;
+}
+
+std::string Encoder::coreName(Value v) const {
+  if (auto it = coreNames_.find(v); it != coreNames_.end())
+    return it->second;
+  auto d = v.getDefiningOp<mlir::smt::DeclareFunOp>();
+  return d ? d.getNamePrefix().value_or("").str() : "";
+}
+
 Value Encoder::declare(Type sort, const std::string &display, bool record) {
   std::string name = cat(prefix_, nextName_++);
   Value v = create<mlir::smt::DeclareFunOp>(sort, b_.getStringAttr(name));

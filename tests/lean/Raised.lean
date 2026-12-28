@@ -740,6 +740,40 @@ says at most 255 says at most -1, which a `u8` is not. -/
 theorem type_room_needed : ∃ z : BitVec 8, Right z 1 1 ∧ (1 : Int) ≤ 255 ∧ z.sle (BitVec.ofInt 8 255) = false :=
   ⟨1, ⟨by decide, by decide⟩, by decide, by decide⟩
 
+/-! ### What a function gives -/
+
+/-- `given_back` in Returns.pia: the contract has the constant m for what the
+function returns, value v of its code, and says that m is the term w, made of the
+constants it has for the parameters. That holds for any arguments. -/
+theorem given_back {code : Nat → Step} {param : Nat → Prop} {actual : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (args : ∀ p, param p → (actual p).read r = env p) {v m : Nat} {w : Term}
+    (gives : r m = env v) (h : Says code param actual v w) : (Term.const m).read r = w.read r := by
+  rw [Term.read, gives, image_sound ran args h]
+
+/-- `named_back` in Returns.pia: where equal arguments give equal results there is
+one function F that every call's result is of its arguments, and that is what the
+function's name stands for. A row that says so says nothing more. -/
+theorem named_back {Run : Type} (args : Run → List Val) (gives : Run → Val)
+    (pure : ∀ a b, args a = args b → gives a = gives b) : ∃ F : List Val → Val, ∀ a, gives a = F (args a) := by
+  classical
+  refine ⟨fun l => if h : ∃ a, args a = l then gives h.choose else .num 0, fun a => ?_⟩
+  have h : ∃ b, args b = args a := ⟨a, rfl⟩
+  simp only [h, dite_eq_left]
+  exact pure _ _ h.choose_spec.symm
+
+/-- Every parameter has to be there: no F gives the second of two numbers from
+the first alone. -/
+theorem parameters_needed : ¬∃ F : List Val → Val, ∀ a : Int × Int, Val.num a.2 = F [.num a.1] := by
+  rintro ⟨F, h⟩
+  have := (h (0, 0)).trans (h (0, 1)).symm
+  simp at this
+
+/-- So has a name of its own: two functions that share one would give the same. -/
+theorem own_name_needed : ¬∃ F : List Val → Val, (∀ a : Int, Val.num a = F [.num a]) ∧ ∀ a : Int, Val.num (a + 1) = F [.num a] := by
+  rintro ⟨F, h, g⟩
+  have := (h 0).trans (g 0).symm
+  simp at this
+
 /-! ### The goal -/
 
 /-- What a goal asks for: `leaf` is one of its parts. -/

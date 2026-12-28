@@ -943,8 +943,7 @@ bool Encoder::ensurePureSpecFun(mlir::func::FuncOp callee) {
       Type ft = domain.empty()
                     ? sort
                     : mlir::smt::SMTFuncType::get(ctx_, domain, sort);
-      funs.push_back(create<mlir::smt::DeclareFunOp>(
-          ft, b_.getStringAttr(specSymbol(callee, funs.size()))));
+      funs.push_back(declareSpec(callee, funs.size(), ft));
     }
     if (funs.empty())
       return false;

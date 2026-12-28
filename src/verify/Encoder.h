@@ -245,6 +245,11 @@ public:
   void runAbstract(bool meaning);
 
   bool ownName(llvm::StringRef name) const;
+  // The constant or function `v` declares as a core file names it: a program's
+  // function by its own symbol, `spec.pick(u8)#3`, which nothing else has. Its
+  // SMT name is not one function's alone, since signs SMT-LIB has no room for
+  // are replaced (#2300).
+  std::string coreName(Value v) const;
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
   // What runContract has for each parameter, then for each result, then for
@@ -482,6 +487,10 @@ private:
   Value elementsInRange(Value array, uint64_t length, IntType type);
 
   std::string specSymbol(mlir::func::FuncOp f, size_t result);
+  // Declares the function that result `result` of `f` is, or with `len` that
+  // its length is.
+  Value declareSpec(mlir::func::FuncOp f, size_t result, Type sort,
+                    llvm::StringRef len = "");
 
   Value declare(Type sort, const std::string &display, bool record = true);
 
@@ -1637,6 +1646,8 @@ private:
   // quantifier, which it takes as hypotheses.
   // Node-based: specFunsOf returns pointers into it.
   std::unordered_map<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // What coreName gives for the ones above.
+  llvm::DenseMap<Value, std::string> coreNames_;
   // Where specFunsOf declares, the functions it was asked for, and the last
   // declaration of each it declared, by its place in the module.
   Operation *specMark_ = nullptr;
