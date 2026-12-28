@@ -72,6 +72,7 @@ nav:
   - Getting started: getting-started.md
   - The Pia book:
       - About the book: book/index.md
+      - Hello, Pia: book/hello.md
       - A tank that never overflows: book/tank.md
       - A number with its limits: book/integers.md
       - Who broke the promise: book/promises.md

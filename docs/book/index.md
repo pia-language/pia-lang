@@ -12,6 +12,7 @@ The book is being written, and chapters appear here as they are finished. [What 
 
 **Part 1: Getting started**
 
+- [Hello, Pia](hello.md): installing the tools, a first program, and what "proved" means
 - [A tank that never overflows](tank.md): your first contract, and how to read a counterexample
 
 **Part 2: The language and its promises**
@@ -19,4 +20,4 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [A number with its limits](integers.md): integers, ranges in types, and overflow that you ask for by name
 - [Who broke the promise](promises.md): contracts between functions, and which one to fix when a proof fails
 
-If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to install the tools.
+If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

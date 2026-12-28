@@ -1,4 +1,5 @@
 exports_files([
+    "book/hello.md",
     "book/integers.md",
     "book/promises.md",
     "book/tank.md",
