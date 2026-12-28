@@ -1,0 +1,51 @@
+(* What has one owner is apart from all else: callers take it so. A function may
+   not leave one buffer in two owners, or in one and in a parameter whose type
+   says nothing of it (#2291; tests/verify/one_owner.pia has the goals). And a
+   caller that kept an older name of what it gave a call may not pass it on
+   beside what came back (#2287).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let own = type { s : [u8] } @linear
+
+let view = let (r : region) => type { s : borrowed(r) mutable [u8] } @linear
+
+(* CHECK: one_owner_errors.pia:[[@LINE+3]]:3: error: 'share' may leave one buffer in 'm' and 'o', and callers take what has one owner to be apart from all else: give up one of them
+*)
+let share (m : inout mutable own) (o : inout mutable own) : unit
+= let k = m.s in match o with | { s = _ } -> o <- { s = k }
+
+(* CHECK: one_owner_errors.pia:[[@LINE+3]]:3: error: 'copy' may leave one buffer in its result and 'm', and callers
+*)
+let copy (m : inout mutable own) : own
+= let k = m.s in { s = k }
+
+(* The elements of `vs` may borrow from `r`, and `vs` need not.
+   CHECK: one_owner_errors.pia:[[@LINE+7]]:3: error: 'keep' stores in 'o' a value borrowed from 'vs', whose elements may borrow from the region 'r', but not itself; if it does, say so, as in '(vs : borrowed(r) [el{{.*}}])'
+*)
+let el = let (r : region) => type { n : u8; k : borrowed(r) [u8] }
+
+let hold = let (r : region) => type { s : borrowed(r) mutable [el r] } @linear
+
+let keep (r : region) (vs : borrowed inout mutable [el r]) (o : inout mutable hold r) : unit
+= match o with | { s = _ } -> o <- { s = vs }
+
+let same (r : region) (v : moved view r) : view r = v
+
+let beside (a : inout mutable [u8]) (b : [u8]) : unit = ()
+
+(* CHECK: one_owner_errors.pia:[[@LINE+7]]:3: error: the arguments for 'a' and 'b' of 'beside' may share storage, and 'a' may be written
+*)
+let given_twice (r : region) (v : moved view r) : unit
+= match v with | { s } ->
+  let k : mutable = s in
+  match same { s = s } with | { s = t } ->
+  let q : mutable = t in
+  beside q k
+
+(* CHECK-NOT: error:
+*)
+let give_up (m : inout mutable own) (o : inout mutable own) : unit
+= let x = m in m <- o; o <- x
+
+let kept (r : region) (vs : borrowed(r) mutable [el r]) (o : inout mutable hold r) : unit
+= match o with | { s = _ } -> o <- { s = vs }

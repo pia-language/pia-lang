@@ -729,7 +729,7 @@ let land (k : type where Pia.Core.Hash.Hash k) (r : region) (@keeps t : inout mu
   let vs : mutable = t.vl.slot in
   let bs : mutable = t.bl.slot in
   let ids : mutable = t.il.slot in
-  match Pia.Mem.SparseHash.lodge ks vs bs ids b t.sb.sp t.nl.slot p x y with
+  match Pia.Mem.SparseHash.lodge ks vs bs ids b t.sb.sp t.nl.slot.[0 .. 0] p x y with
   | Ok -> (n <- n + 1; Pia.Mem.SparseHash.put_pairs_intro t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) x y; Pia.Mem.SparseHash.put_before t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) ks0 vs0 bs0 ids0 x y; Ok ())
   | Err e -> (Pia.Mem.SparseHash.same_pairs_intro t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot); Pia.Mem.SparseHash.same_after t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) ks0 vs0 bs0 ids0; Err e)
 
@@ -753,7 +753,7 @@ let tcut (k : type where Pia.Core.Hash.Hash k) (r : region) (t : inout mutable P
         (assert ((old t.bl.slot).[g] <> 0);
          assert (Pia.Mem.SparseHash.free_of t.bl.slot t.il.slot t.il.slot.[g]);
          Pia.Mem.SparseHash.gave_owned t.bl.slot t.il.slot t.sb.sp.heap t.il.slot.[g];
-         Pia.Mem.SparseHash.unlend t.sb.sp t.nl.slot t.il.slot.[g])
+         Pia.Mem.SparseHash.unlend t.sb.sp t.nl.slot.[0 .. 0] t.il.slot.[g])
       else ());
      true)
   else

@@ -1655,6 +1655,7 @@ private:
                          std::vector<StorageKey> &out, bool &chosen,
                          std::set<std::pair<void *, size_t>> &seen);
 
+  static bool noElements(Value v);
   bool lendsFresh(const sema::FuncSig &sig);
 
   bool checkFreshResult(const Node &n, const TV &result);
@@ -2709,6 +2710,11 @@ private:
   void checkMigrates(const Node &within, mlir::func::FuncOp f);
 
   const Sealed *sealedElsewhere(RecordType rt);
+  // Whether only some modules may make a `rt`.
+  bool isSealed(RecordType rt) const {
+    return sealed_.contains(
+        llvm::StringRef(rt.getName()).split('<').first.str());
+  }
 
   bool mayBuild(RecordType rt, const Node &at, llvm::StringRef what);
 
