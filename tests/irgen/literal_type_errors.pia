@@ -1,0 +1,54 @@
+(* Where only a string literal will do (ADR 0145, section 3).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// RUN: printf 'let f (x : inout literal) : unit = ()\n' > %t/written.pia
+// RUN: not piac --verify %t/written.pia 2>&1 | FileCheck %s --check-prefix=WRITTEN
+// RUN: printf 'let f (x : u8) : literal = "a"\n' > %t/result.pia
+// RUN: not piac --verify %t/result.pia 2>&1 | FileCheck %s --check-prefix=RESULT
+// RUN: printf 'let f = type { x : literal }\n' > %t/field.pia
+// RUN: not piac --verify %t/field.pia 2>&1 | FileCheck %s --check-prefix=FIELD
+// RUN: printf 'let literal = type { v : u8 }\nlet f (x : literal) : u8 = x.v\n' > %t/own.pia
+// RUN: piac --verify %t/own.pia
+
+// RUN: printf 'let f (x : literal) : literal = f x\nlet g () : [u8] = f "a"\n' > %t/none.pia
+// RUN: not piac --verify %t/none.pia 2>&1 | FileCheck %s --check-prefix=NONE
+// RUN: printf 'let h : literal = "abc".[2 .. 9]\n' > %t/cut.pia
+// RUN: not piac --verify %t/cut.pia 2>&1 | FileCheck %s --check-prefix=CUT
+
+// NONE: none.pia:2:19: error: 'f' makes a string literal from others, but the body of 'f' is not made of literals alone
+// CUT: cut.pia:1:19: error: 'h' is a string literal, but this is a cut of 3 bytes whose bounds are not known here to be within them
+// WRITTEN: written.pia:1:8: error: a literal is never written or moved, so 'x' is written '(x : literal)'
+// RESULT: result.pia:1:16: error: 'f' returns a literal, which is made while compiling, so it takes only literals and has no contract
+// FIELD: field.pia:1:20: error: 'literal' is the type of a function's parameter or result, or of a 'let', where the compiler can follow its text; hold a '[u8]' here
+*)
+
+let write (text : [u8]) : usize = len text
+let complain (what : literal) : usize = write ("error: " ++ what)
+let heading (title : literal) : literal = "# " ++ title
+
+(* CHECK: :[[@LINE+2]]:44: error: 'what' of 'complain' takes a string literal, but this text is known only when the program runs
+*)
+let bytes (text : [u8]) : usize = complain text
+
+(* A `let` that says `[u8]` holds bytes.
+   CHECK: :[[@LINE+3]]:12: error: 'what' of 'complain' takes a string literal, but this text is known only when the program runs
+*)
+let plain () : usize = let text : [u8] = "abc" in
+  complain text
+
+(* CHECK: :[[@LINE+3]]:12: error: 'what' of 'complain' takes a string literal, but this text is known only when the program runs
+*)
+let changing () : usize = let text : mutable = "abc" in
+  complain text
+
+(* CHECK: :[[@LINE+2]]:47: error: '++' joins two string literals, but this text is known only when the program runs
+*)
+let join (text : [u8]) : [u8] = "a" ++ "b" ++ text
+
+(* CHECK: :[[@LINE+2]]:42: error: 'heading' makes a string literal from others, but this text is known only when the program runs
+*)
+let title (text : [u8]) : [u8] = heading text
+
+(* CHECK: :[[@LINE+3]]:25: error: 'color' is a string literal, but this text is known only when the program runs
+*)
+let choose (hot : bool) : usize =
+  let color : literal = if hot then "red" else "blue" in len color

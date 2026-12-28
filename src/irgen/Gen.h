@@ -306,12 +306,29 @@ inline bool isComparison(const std::string &op) {
 // The operator a core builtin stands for (src/syntax/Prelude.cpp), or null.
 inline const char *builtinOperator(const std::string &name) {
   static const std::map<std::string, const char *> ops = {
-      {"add", "+"},    {"sub", "-"},  {"add_sat", "+|"}, {"sub_sat", "-|"},
-      {"mul", "*"},    {"div", "/"},  {"rem", "%"},      {"eq", "="},
-      {"ne", "<>"},    {"lt", "<"},   {"gt", ">"},       {"le", "<="},
-      {"ge", ">="},    {"and", "&&"}, {"or", "||"},      {"implies", "==>"},
-      {"iff", "<==>"}, {"band", "&"}, {"bor", "|"},      {"bxor", "^"},
-      {"shl", "<<"},   {"shr", ">>"},
+      {"add", "+"},
+      {"sub", "-"},
+      {"add_sat", "+|"},
+      {"sub_sat", "-|"},
+      {"mul", "*"},
+      {"div", "/"},
+      {"rem", "%"},
+      {"eq", "="},
+      {"ne", "<>"},
+      {"lt", "<"},
+      {"gt", ">"},
+      {"le", "<="},
+      {"ge", ">="},
+      {"and", "&&"},
+      {"or", "||"},
+      {"implies", "==>"},
+      {"iff", "<==>"},
+      {"band", "&"},
+      {"bor", "|"},
+      {"bxor", "^"},
+      {"shl", "<<"},
+      {"shr", ">>"},
+      {"join_literals", "++"},
   };
   auto it = ops.find(name);
   return it == ops.end() ? nullptr : it->second;
@@ -673,7 +690,23 @@ private:
 
   R genString(const Node &n, Type expected);
 
-  R textValue(const Node &n, mlir::ArrayAttr bytes, mlir::StringAttr label);
+  // Literals.cpp: the type `literal` (ADR 0145, section 3).
+  using Texts = std::map<std::string, std::string>;
+  static std::optional<std::string> literalBytes(Value v);
+  R textValue(const Node &n, llvm::StringRef text, bool plain = false,
+              mlir::StringAttr label = {});
+  const sema::FuncSig *literalFunction(const Node &n);
+  std::optional<uint64_t> literalIndex(const Node &n, const Texts *names,
+                                       unsigned depth);
+  std::optional<std::string>
+  literalText(const Node &n, const Texts *names = nullptr, unsigned depth = 0);
+  const Node &notLiteral(const Node &n);
+  std::optional<std::string> needLiteral(const Node &n,
+                                         const std::string &what);
+  static std::string literalKey(llvm::StringRef text);
+  Type literalType(llvm::StringRef text);
+  static std::string textOf(Type literal);
+  bool bindLiteral(const sema::FuncSig &sig, const sema::Param &p);
 
   struct Constant {
     ArrayType type;
@@ -1910,7 +1943,7 @@ private:
   // it had no errors; nothing of it stays. `asParams` holds it to what its
   // parameters' modifiers let it do with them.
   std::pair<Type, bool> tryBody(const sema::FuncSig &sig, const Node &at,
-                                bool asParams);
+                                bool asParams, bool report = false);
 
   bool settleViewResult(sema::FuncSig &sig, const Node &at);
 
@@ -2254,7 +2287,7 @@ private:
   void checkGenericInterface(const Node &req, const std::string &key,
                              const sema::FuncSig &generic);
 
-  static bool isGenericSig(const Node &type);
+  bool isGenericSig(const Node &type);
 
   static bool sameSignature(const Node &sigVal, const Node &def);
 
@@ -4007,8 +4040,13 @@ private:
   std::map<std::string, llvm::SmallVector<mlir::Attribute>> debugBoxes_;
   std::map<std::string, sema::FuncSig> sigs_;
   std::map<std::string, Constant> consts_;
-  // `let greeting = "Hello"`: the bytes of each constant `[u8]`.
-  std::map<std::string, mlir::ArrayAttr> texts_;
+  // `let greeting = "Hello"`: the text of each constant `[u8]`, which is not
+  // a `literal` when its type is written as `[u8]`.
+  struct ConstantText {
+    std::string text;
+    bool plain;
+  };
+  std::map<std::string, ConstantText> texts_;
   std::map<std::string, EmbedEntry> embeds_;
   // Exported function symbols (ADR 0039), each with its module's path, or
   // empty for a plain C name.

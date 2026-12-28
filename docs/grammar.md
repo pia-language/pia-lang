@@ -107,7 +107,7 @@ Every other operator gets its precedence from the operator table. The table come
 | 4 | `=` `<>` `<` `>` `<=` `>=` `~=` (`≈`) | none |
 | 5 | `..` (range) | none |
 | 5.5 | `<<` `>>` | left |
-| 6 | `+` `-` `+\|` `-\|` | left |
+| 6 | `+` `-` `+\|` `-\|` `++` | left |
 | 6.3 | `\|` (bitwise or, inside brackets or a loop header) | left |
 | 6.4 | `^` | left |
 | 6.5 | `&` | left |

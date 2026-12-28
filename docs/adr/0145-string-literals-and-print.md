@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-Status: Proposed. Dean asked for string literals and `print` in the next minor release ([#2238](https://github.com/pia-language/pia-lang/issues/2238)), and chose on the [design doc](https://claude.ai/artifact/U6P8zd9Q1ztb2YP7A6692H) that a `print` that fails returns the error, that every function is imported, `print` too, and that literals have a type of their own. The rest is for review. All of it is built but that type (section 3). Builds on [ADR 0028](0028-error-propagation-and-cleanup.md) (errors), [ADR 0039](0039-module-and-interface-syntax.md) (imports) and [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (slices of slices).
+Status: Proposed. Dean asked for string literals and `print` in the next minor release ([#2238](https://github.com/pia-language/pia-lang/issues/2238)), and chose on the [design doc](https://claude.ai/artifact/U6P8zd9Q1ztb2YP7A6692H) that a `print` that fails returns the error, that every function is imported, `print` too, and that literals have a type of their own. The rest is for review. All of it is built. Builds on [ADR 0028](0028-error-propagation-and-cleanup.md) (errors), [ADR 0039](0039-module-and-interface-syntax.md) (imports) and [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (slices of slices).
 
 ## Context
 
@@ -48,12 +48,13 @@ Every other failure in Pia is a `result`, so this one is too. The cost is a `?` 
 
 ### 3. A literal has a type of its own
 
-Not built yet. Dean asked for it on the design doc: a function can say that it must have a literal, and operations between literals have a meaning of their own.
+Dean asked for it on the design doc: a function can say that it must have a literal, and operations between literals have a meaning of their own.
 
 `literal` is the type of text the compiler knows in full. It turns into a `[u8]` or a `[u8; n]` where one is expected, which is all that section 1 says. A `[u8]` never turns into a `literal`.
 
-<!-- untested: not built yet -->
 ```ocaml
+import Pia.Io.Console.Console { print_error }
+
 let complain (what : literal) = print_error ("error: " ++ what ++ "\n")
 ```
 
@@ -62,7 +63,9 @@ let complain (what : literal) = print_error ("error: " ++ what ++ "\n")
 - **`len s`, `s.[0]` and `s = t`** are constants. Equality compares the bytes, never where they are stored.
 - **A choice between two literals** made while running is a `[u8]`, and so is the type a generic takes from a literal.
 - **The binary holds a literal's bytes only if the running program reads them.** They have no symbol, and equal literals may share storage. So a program cannot rely on finding one in its binary, nor use one to hide a secret.
-- **A function with a `literal` parameter is made for each literal it is given**, as a generic is for each type.
+- **A function with a `literal` parameter is made for each literal it is given**, as a generic is for each type, and its contract is proved for each. One that nothing calls is not proved, and piac says so. An interface exports it with its definition, as it does a generic, and an importer makes and proves its own.
+- **A function whose result is a `literal`** takes only literals, has no contract, and is worked out where it is called.
+- **A `let` that says `[u8]`, or a `mutable` one, holds bytes**, not a literal.
 
 ### 4. `main` may return a result
 

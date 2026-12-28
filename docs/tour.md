@@ -543,6 +543,32 @@ let command (s : [u8]) : u8 =
 
 Two slices are not compared with `=`: use `equal` from [`Pia.Core.Algo.Search`](../lib/Pia/Core/Algo/Search.pia).
 
+#### Literals as a type
+
+The type of a string literal is `literal`: text that the compiler knows in full. It is a `[u8]` wherever one is expected, but a `[u8]` is never a `literal`. So a function can say that it takes only text written in the program:
+
+<!-- example: complain.pia -->
+```ocaml
+(* A program's own would call `print_error`. *)
+let write (text : [u8]) : usize
+  ensures result = len text
+= len text
+
+let complain (what : literal) = write ("error: " ++ what ++ "\n")
+
+let no_tank () : usize
+  ensures result = 20
+= complain "no such tank"
+
+let title (name : literal) : literal = "# " ++ name
+
+let name_of (title : literal) : [u8] = title.[2 ..]
+```
+
+`++` joins two literals while compiling, so `no_tank` passes one constant, `"error: no such tank\n"`. What is made of literals alone may be returned as a `literal`, as in `title`. Such a function has no contract. A cut `s.[lo .. hi]` whose bounds are known while compiling is a literal too, and `=` compares the bytes of two literals. Anything that depends on the running program is a `[u8]`: a cut at an index known only then, a choice with `if`, or a `let` that says `[u8]`. Passing one where a `literal` belongs is an error ([tests/irgen/literal_type_errors.pia](../tests/irgen/literal_type_errors.pia)).
+
+A function that takes a `literal` is made and proved for each one that it is given, as a generic is for each type ([tests/verify/literal_type.pia](../tests/verify/literal_type.pia)), also when another module exports it ([tests/modules/literals.pia](../tests/modules/literals.pia)). The program holds only the text that it reads when it runs, with no symbol. So do not look for a literal in a binary by name, and do not hide a secret in one.
+
 In a specification, `[e for i < n]` builds an array from its elements: element `i` is `e`, for each `i` below `n`, which must be the array's length, as its type from the context says ([ADR 0088](adr/0088-theories-cross-module-boundaries.md), section 5). A spec function can return one, and the prover sees each element:
 
 ```ocaml

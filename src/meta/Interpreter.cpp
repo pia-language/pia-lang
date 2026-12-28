@@ -143,7 +143,7 @@ const std::map<std::string, size_t> &metaBuiltins() {
   // clang-format off
   static const std::map<std::string, size_t> table = {
       {"map", 2},   {"fold", 3},   {"fields", 1},
-      {"name", 1},  {"concat", 2}, {"length", 1}, {"len", 1},
+      {"name", 1},  {"concat", 2}, {"join_literals", 2}, {"length", 1}, {"len", 1},
       {"symbol", 1},
       // Lists, for generators (ADR 0056).
       {"nth", 2},     {"zip", 2},    {"range", 1},
@@ -1500,7 +1500,7 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
   }
   if (isReflectBuiltin(name))
     return reflect(name, args, listing_, site_);
-  if (name == "concat") {
+  if (name == "concat" || name == "join_literals") {
     const Value &a = *args[0], &b = *args[1];
     if (a.kind == K::List && b.kind == K::List) {
       std::vector<ValuePtr> out = a.list;

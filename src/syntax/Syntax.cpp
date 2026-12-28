@@ -144,6 +144,7 @@ bool isCoreBuiltin(std::string_view name) {
       "eq",  "ne",  "lt",      "gt",      "le",  "ge",
       "and", "or",  "implies", "iff",     "len", "old",
       "band", "bor", "bxor", "bnot", "shl", "shr", "abort",
+      "join_literals",
       "clz", "ctz", "popcount", "bswap", "rotl", "rotr",
       // Atomics (ADR 0052). Their orders are not reserved: an order is
       // read from the order position of these builtins alone, so a

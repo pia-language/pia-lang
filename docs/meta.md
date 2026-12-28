@@ -23,7 +23,7 @@ The standard operators live in the prelude ([`src/syntax/Prelude.cpp`](../src/sy
 | 3 | `&&` | right | `and` |
 | 4 | `=` `<>` `<` `>` `<=` `>=` | none | `eq` `ne` `lt` `gt` `le` `ge` |
 | 5.5 | `<<` `>>` | left | `shl` `shr` |
-| 6 | `+` `-` `+\|` `-\|` | left | `add` `sub` `add_sat` `sub_sat` |
+| 6 | `+` `-` `+\|` `-\|` `++` | left | `add` `sub` `add_sat` `sub_sat` `join_literals` |
 | 6.3 | `\|` | left | `bor` |
 | 6.4 | `^` | left | `bxor` |
 | 6.5 | `&` | left | `band` |

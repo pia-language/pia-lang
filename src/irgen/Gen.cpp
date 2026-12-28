@@ -265,6 +265,16 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   }
   if (diags_.hasErrors())
     return nullptr;
+  // A function is made and proved for each literal it is given, so one that
+  // is given none is not proved, which the report says.
+  for (const sema::FuncSig *g : generics)
+    if (llvm::any_of(g->valueParams, sema::isLiteralParam) &&
+        fromModule(*g->item).empty() && !g->literalResult) {
+      std::string made = cat(g->name, "<");
+      auto it = sigs_.lower_bound(made);
+      if (it == sigs_.end() || !llvm::StringRef(it->first).starts_with(made))
+        notParametric(*g, "it takes a literal, and nothing here gives it one");
+    }
   // A state of cells that nothing uses is checked too.
   if (options_.moduleState)
     for (const auto &[name, c] : options_.moduleState->cells)
@@ -533,6 +543,19 @@ R Gen::coerce(const TV &v, Type target, const Node &at) {
         }
         return TV{create<SliceOp>(l, sl, v.value, lo, hi), target};
       }
+  // A literal of as many bytes is an array of them.
+  if (auto a = mlir::dyn_cast<ArrayType>(target);
+      a && isByte(a.getElementType()))
+    if (std::optional<std::string> t = literalBytes(v.value)) {
+      if (t->size() != a.getLength())
+        return fail(at,
+                    cat("this string literal is ", plural(t->size(), "byte"),
+                        ", and ", typeName(a), " holds ", a.getLength()));
+      return TV{
+          create<ConstArrayOp>(loc(at), a, byteValues(*t), mlir::StringAttr())
+              .getResult(),
+          a};
+    }
   // Every integer is an `int` (ADR 0036): the conversion is exact.
   if (mlir::isa<IntType>(v.type) && mlir::isa<UnboundedIntType>(target))
     return TV{create<ExactConvertOp>(loc(at), target, v.value), target};
@@ -1379,10 +1402,18 @@ void Gen::collectConstants(const Node &program) {
       ++it;
       continue;
     }
-    if (sig.params.empty() && body.kind == NodeKind::StringLit &&
+    std::optional<std::string> text;
+    if (sig.params.empty() && !sig.isGeneric() &&
         sig.item->kids[2]->kids.empty() &&
-        (!sig.result || (slice && isByte(slice.getElementType())))) {
-      texts_[sig.name] = byteValues(syntax::stringValue(body.text));
+        (!sig.result || (slice && isByte(slice.getElementType()))))
+      text = literalText(body);
+    if (sig.literalResult && !sig.isGeneric() && !text) {
+      needLiteral(body, cat("'", sig.name, "' is a string literal"));
+      ++it;
+      continue;
+    }
+    if (text) {
+      texts_[sig.name] = {*text, sig.result && !sig.literalResult};
       if (listed.count(sig.name))
         ++it;
       else
@@ -1644,18 +1675,7 @@ R Gen::genString(const Node &n, Type expected) {
                   .getResult(),
               arr};
   }
-  return textValue(n, byteValues(syntax::stringValue(n.text)),
-                   mlir::StringAttr());
-}
-
-R Gen::textValue(const Node &n, mlir::ArrayAttr bytes, mlir::StringAttr label) {
-  Type u8 = types_.builtin("u8");
-  auto slice = SliceType::get(&ctx_, u8);
-  if (bytes.empty())
-    return TV{create<EmptyOp>(loc(n), slice).getResult(), slice};
-  auto arr = ArrayType::get(&ctx_, bytes.size(), u8);
-  Value data = create<ConstArrayOp>(loc(n), arr, bytes, label);
-  return coerce(TV{data, arr}, slice, n);
+  return textValue(n, syntax::stringValue(n.text));
 }
 
 // The values of an array literal of integer literals, checked against

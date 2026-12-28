@@ -754,6 +754,9 @@ R Gen::genIndexWrite(const Node &n) {
 }
 
 R Gen::genIndex(const Node &n) {
+  if (n.kids[1]->kind == NodeKind::Range)
+    if (std::optional<std::string> t = literalText(n))
+      return textValue(n, *t);
   if (std::optional<R> c = genContainerIndex(n, refLet_ == &n))
     return *c;
   // `m.[lo .. hi]` of a walkable container, used as a value, is a

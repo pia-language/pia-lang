@@ -1,0 +1,74 @@
+(* The type `literal` (ADR 0145, section 3): a function that must have a string
+   literal, and what is made of literals while compiling. `string_literals.pia`
+   has literals as bytes.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: printf 'let size (s : literal) : usize = len s + s.[9]\n' > %t/unused.pia
+// RUN: piac --verify %t/unused.pia | FileCheck %s --check-prefix=UNUSED
+
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+// UNUSED: not proved generically: 'size' is proved at each instance, since it takes a literal, and nothing here gives it one
+*)
+
+(* A literal is a `[u8]` wherever one is expected. *)
+let write (text : [u8]) : usize ensures result = len text = len text
+
+(* Made for each literal it is given, so the joined text is one constant. The
+   result's type may be left out. *)
+let complain (what : literal) ensures result = len what + 8 =
+  write ("error: " ++ what ++ "\n")
+
+let complains () : usize ensures result = 20 = complain "no such tank"
+
+(* The contract is about the literal, and holds of each one. *)
+let code (name : literal) : u8
+  requires len name = 3
+  ensures result = name.[1]
+= name.[1]
+
+let kelvin () : u8 ensures result = 69 = code "KEL"
+
+(* A name for a literal is one too, at the top level and in a function. *)
+let greeting = "Hello" ++ ", " ++ "world"
+let target = greeting.[7 ..]
+
+let first_of_target () : u8 ensures result = 119 = target.[0]
+
+let named () : usize ensures result = 11 =
+  let what : literal = "abc" in
+  complain what
+
+(* What is made of literals alone may be returned as one. *)
+let heading (title : literal) : literal = "# " ++ title ++ "\n"
+let section (title : literal) : literal = "#" ++ heading title
+
+let nested () : usize ensures result = 18 = complain (heading "Tanks!!")
+let sections () : usize ensures result = 7 = write (section "abc")
+
+(* A cut is a literal when its bounds are known, and bytes when they are not. *)
+let cut () : [u8] ensures len result = 2 && result.[0] = 98 = "abcd".[1 .. 3]
+let end_of () : usize ensures result = 9 =
+  let word = "abcd" in complain word.[len word - 1 ..]
+let from (i : int{0..4}) : [u8] ensures len result = 4 - i = "abcd".[i ..]
+
+(* An array of as many bytes. *)
+let third () : u8 ensures result = 99 =
+  let t : literal = "ab" ++ "c" in
+  let a : [u8; 3] = t in
+  a.[2]
+
+(* Equality compares the bytes. A choice made while running gives bytes. *)
+let same () : bool ensures result = true = "ab" = "a" ++ "b"
+let other () : bool ensures result = true = "ab" <> "abc"
+let pick (hot : bool) : [u8] ensures len result >= 3 =
+  if hot then "red" else "blue"
+
+(* Beside a type parameter and a function. *)
+let tagged (t : type) (tag : literal) (x : t) : t = let _ = write tag in x
+let tag_byte () : u8 ensures result = 4 = tagged "byte" 4u8
+let holds (s : literal) (p : u8 -> bool) : bool =
+  if len s > 0 then p s.[0] else false
+let holds_a () : bool = holds "abc" (let (c) => c = 97)
+
+(* Only its length is used, so nothing of it is left. *)
+let length () : usize ensures result = 6 = len "unread"

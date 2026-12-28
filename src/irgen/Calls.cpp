@@ -162,6 +162,11 @@ R Gen::genApply(const Node &n, Type expected) {
     return genDrop(n);
   if (n.flags == "slots")
     return genSlotsEnd(n);
+  if (const sema::FuncSig *f = literalFunction(n)) {
+    std::optional<std::string> t = needLiteral(
+        n, cat("'", f->source(), "' makes a string literal from others"));
+    return t ? textValue(n, *t) : std::nullopt;
+  }
   // `drop x` in an instance at a type with no drop, which its concept's
   // `drop` allows.
   if (const Node &f = *n.kids[0];
@@ -2615,6 +2620,16 @@ R Gen::genGenericCall(const Node &n, const sema::FuncSig &generic,
       return fail(
           p, cat("parameter '", p.text, "' needs a type annotation for now"));
     const Node &annot = *p.kids[0];
+    if (sema::isLiteral(annot, types_)) {
+      std::optional<std::string> t =
+          needLiteral(*args[i], cat("'", p.text, "' of '", generic.source(),
+                                    "' takes a string literal"));
+      if (!t)
+        return std::nullopt;
+      bound.emplace(sema::literalParam(p.text), literalType(*t));
+      early[i] = textValue(*args[i], *t);
+      continue;
+    }
     if (!mentionsUnbound(*annot.kids[1], params, bound))
       continue;
     // A spec parameter's argument is specification (ADR 0058), whether
