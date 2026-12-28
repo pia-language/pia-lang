@@ -61,7 +61,7 @@ FREE, CLASS = 1, 2
 # pool, in units of RUN bytes, plus one: an address and a length. 32 spans of
 # the first tier are a run, and one of the second.
 TIERS, TIER, RUN = ((8, 32), (512, 1)), 25, 16384
-ENTRY, THREADS = 640, 1024
+ENTRY, THREADS = 768, 1024
 TIER_FREE, TIER_CLASS, TIER_USED, TIER_RUNS = 2, 4, 15, 19
 # The object caches of tasks' cells, one for each type of frame.
 CELLS = "__pia_static_Pia$Mem$Cache$objects.cache_Pia.Task."
