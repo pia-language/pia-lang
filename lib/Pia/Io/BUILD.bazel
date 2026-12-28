@@ -4,10 +4,20 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "Console.pia",
     "Files.pia",
     "Offload.pia",
     "Timers.pia",
 ])
+
+# Pia.Io.Console (#2238): `print` and `print_error`.
+# tests/std:console_run_test runs it.
+pia_library(
+    name = "console",
+    src = "Console.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:fs"],
+)
 
 # Pia.Io.Timers (#79): the heap of who sleeps until when, over a slice.
 # tests/std/io.pia checks its goals.

@@ -252,6 +252,9 @@ struct Compiled {
   // The callee's packed entry point, in `code`.
   void (*entry)(void **) = nullptr;
   Callee callee;
+  // The spec functions its contract reaches, expanded, by name. Codegen
+  // erases them, so a clause that calls one evaluates its body.
+  std::multimap<std::string, NodePtr> specs;
 };
 
 class Host {
@@ -456,6 +459,39 @@ private:
     }
   };
 
+  // The value of a spec function at known arguments. Each call takes a step
+  // of the expansion's budget, so recursion ends.
+  static ValuePtr evalSpec(Interpreter &in, const Node &spec,
+                           const std::vector<ValuePtr> &args,
+                           const meta::PureCall &call, unsigned &depth) {
+    constexpr unsigned kMaxDepth = 1000;
+    const Node &params = *spec.kids[0];
+    if (args.size() != params.kids.size())
+      throw meta::PureUnknown{cat("it calls '", spec.text, "' partially")};
+    if (depth >= kMaxDepth)
+      throw meta::PureUnknown{cat("'", spec.text, "' recurses more than ",
+                                  kMaxDepth, " calls deep")};
+    in.charge(1, cat("the call of '", spec.text, "' in a contract"));
+    std::map<std::string, ValuePtr> vars;
+    for (size_t i = 0; i < args.size(); ++i)
+      vars[params.kids[i]->text] = args[i];
+    struct Deeper {
+      unsigned &depth;
+      explicit Deeper(unsigned &d) : depth(d) { ++depth; }
+      ~Deeper() { --depth; }
+    } deeper(depth);
+    // Outside its precondition it promises nothing.
+    for (const NodePtr &k : spec.kids[2]->kids) {
+      if (k->kind != NodeKind::Requires)
+        continue;
+      ValuePtr holds = meta::evalPure(*k->kids[0], vars, call);
+      if (holds->kind != K::Bool || !holds->b)
+        throw meta::PureUnknown{
+            cat("it calls '", spec.text, "' outside its precondition")};
+    }
+    return meta::evalPure(bodyOf(spec), vars, call);
+  }
+
   ValuePtr run(Interpreter &in, Compiled &c, const std::vector<ValuePtr> &args,
                meta::CompileCost &cost) {
     const Callee &f = c.callee;
@@ -484,9 +520,17 @@ private:
           vars[cat(f.params[i], ".", t.names[k])] = a->list[k];
     }
 
-    // A call inside a contract runs compiled too.
+    // A call inside a contract runs compiled too, and a spec function,
+    // which has no code, is evaluated as the contract is (#2282).
+    unsigned depth = 0;
     meta::PureCall nested = [&](const std::string &callee,
                                 const std::vector<ValuePtr> &xs) {
+      if (auto spec = c.specs.find(callee); spec != c.specs.end()) {
+        if (c.specs.count(callee) > 1)
+          throw meta::PureUnknown{
+              cat("it calls '", callee, "', which is overloaded")};
+        return evalSpec(in, *spec->second, xs, nested, depth);
+      }
       const Node *item = itemNamed(in, callee);
       if (!item || !Interpreter::isOrdinaryFunction(*item))
         throw meta::PureUnknown{cat("it calls '", callee,
@@ -702,19 +746,31 @@ private:
               lets.count(x.text))
             work.push_back(x.text);
         });
+    std::multimap<std::string, const Node *> listed;
+    for (const Node *item : in.listing())
+      if (item->kind == NodeKind::Interface)
+        for (const NodePtr &entry : item->kids)
+          if (entry->kind == NodeKind::SigVal)
+            listed.emplace(entry->text, entry.get());
     while (!work.empty()) {
       std::string n = work.back();
       work.pop_back();
       if (!keep.insert(n).second)
         continue;
+      auto reach = [&](const Node &x) {
+        if ((x.kind == NodeKind::Name || x.kind == NodeKind::TypeName ||
+             x.kind == NodeKind::TypeInst) &&
+            lets.contains(x.text) && !keep.contains(x.text))
+          work.push_back(x.text);
+      };
       auto [from, to] = lets.equal_range(n);
       for (auto it = from; it != to; ++it)
-        visit(*it->second, [&](const Node &x) {
-          if ((x.kind == NodeKind::Name || x.kind == NodeKind::TypeName ||
-               x.kind == NodeKind::TypeInst) &&
-              lets.count(x.text) && !keep.count(x.text))
-            work.push_back(x.text);
-        });
+        visit(*it->second, reach);
+      // A definition that states no contract takes its interface's (ADR
+      // 0077), so what the interface's names is needed too.
+      auto [entry, last] = listed.equal_range(n);
+      for (; entry != last; ++entry)
+        visit(*entry->second, reach);
     }
 
     // The program without its expansions, and with only the `let`s the
@@ -749,6 +805,15 @@ private:
       syntax::inheritInterfaceContracts(*program, diags);
     if (diags.hasErrors())
       return fail(firstError(root, diags));
+    // This program is a part of the module, so it claims no interface: what
+    // one lists may not be here, or not be expanded yet (#2275). The whole
+    // module is checked against them when it is generated.
+    std::erase_if(program->kids, [](const NodePtr &item) {
+      return item->kind == NodeKind::Interface;
+    });
+    for (const NodePtr &item : program->kids)
+      if (item->kind == NodeKind::ModuleHeader && item->kids.size() > 1)
+        item->kids[1]->kids.clear();
 
     // The code it runs: its body's calls, transitively, not its contracts'
     // and not a lemma's, which is a fact and compiles to nothing.
@@ -1044,8 +1109,30 @@ private:
         if (k->text == "calls")
           f.calls = k->kids[0].get();
       }
+    collectSpecs(*f.item->kids[2], expanded, c->specs);
     c->callee = std::move(f);
     return c;
+  }
+
+  // Copies the spec functions with a body that `from` names, transitively.
+  static void
+  collectSpecs(const Node &from,
+               const std::multimap<std::string, const Node *> &expanded,
+               std::multimap<std::string, NodePtr> &specs) {
+    visit(from, [&](const Node &x) {
+      if (x.kind != NodeKind::Name || specs.contains(x.text))
+        return;
+      std::vector<const Node *> found;
+      auto [it, last] = expanded.equal_range(x.text);
+      for (; it != last; ++it)
+        if (it->second->flags.find("spec") != std::string::npos &&
+            it->second->kids.size() > 3)
+          found.push_back(it->second);
+      for (const Node *spec : found)
+        specs.emplace(x.text, syntax::clone(*spec));
+      for (const Node *spec : found)
+        collectSpecs(*spec, expanded, specs);
+    });
   }
 
   // Drops every function the code of `root` does not reach. An imported

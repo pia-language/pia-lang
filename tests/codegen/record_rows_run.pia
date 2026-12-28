@@ -1,0 +1,50 @@
+(* Arrays of arrays of records, and slices of them (#2196): rows in one buffer
+   per field, which a compiled program fills, copies and reads.
+   record_rows_test.c runs it. *)
+module Rows : Rowing
+
+interface Rowing @abi(c) = sig
+  let go : (k : u8) -> i32
+end
+
+let pt = type { x : u8; y : u16 }
+let grid = type { rows : [[pt; 2]; 2]; n : usize }
+
+let sum (xs : [[pt; 2]]) : u32
+  requires len xs = 2
+= let a : u32 = xs.[0].[0].x in
+  let b : u32 = xs.[0].[1].y in
+  let c : u32 = xs.[1].[0].x in
+  let d : u32 = xs.[1].[1].y in
+  a + b + c + d
+
+let put (xs : inout mutable [[pt; 2]; 2]) (k : u8) : unit
+= xs.[1] <- [{ x = k; y = 400 }; { x = 3; y = 3 }]
+
+let last (xs : [[pt]]) : u8 =
+  if len xs > 1 && len xs.[1] > 1 then xs.[1].[1].x else 0
+
+(* The second field's buffer is as long as the first's (#2213). *)
+let last_y (xs : [[pt]]) : u16 =
+  if len xs > 1 && len xs.[1] > 1 then xs.[1].[1].y else 0
+
+let deep (b : [grid; 1]) : u16 = b.[0].rows.[1].[0].y
+
+(* 0, or the step that is wrong. *)
+let go (k : u8) : i32 =
+  let vs : mutable [[pt; 2]; 2] =
+    [[{ x = 1; y = 2 }; { x = 3; y = 4 }]; [{ x = 5; y = 6 }; { x = 7; y = 8 }]] in
+  put vs k;
+  let a : [pt; 2] = vs.[0] in
+  let b : [pt; 2] = vs.[1] in
+  let ss : mutable [[pt]; 2] = [a; b] in
+  let bs : [grid; 1] = [{ rows = vs; n = 1 }] in
+  if sum vs = 8 + k then
+    (if a.[1].y = 4 then
+      (if vs.[1].[0].x = k then
+        (if last ss = 3 && last_y ss = 3 then
+          (if deep bs = 400 then 0 else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1

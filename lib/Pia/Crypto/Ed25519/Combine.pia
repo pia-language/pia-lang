@@ -1,0 +1,392 @@
+(* Pia.Crypto.Ed25519.Combine: s times the base point less h times a key's
+   point, in one pass over the bits of both.
+
+   Each number is written in signed digits: a digit is odd and below 16, or
+   it is 0, and after an odd digit come at least four zeros. So 256 bits need
+   about 43 additions, of odd multiples kept in a table, and the doublings
+   serve both numbers. That the answer is the RFC's comes from the group
+   (Sums). *)
+module Pia.Crypto.Ed25519.Combine : Combine
+
+import Pia.Crypto.Ed25519.Field.Field as Field
+import Pia.Crypto.Ed25519.Limbs.Limbs as Limbs
+import Pia.Crypto.Ed25519.Scalar.Scalar as Scalar
+import Pia.Crypto.Ed25519.Law.Law as Law
+import Pia.Crypto.Ed25519.Curve.Curve as Curve
+import Pia.Crypto.Ed25519.Group.Group as Group
+import Pia.Crypto.Ed25519.Sums.Sums as Sums
+
+interface Combine = sig
+  (** s times the base point, less h times the key's. *)
+  let combine : (s : Scalar.words) -> (h : Scalar.words) -> (key : Curve.point) -> Curve.point
+    requires Sums.good (Curve.at key)
+    ensures Sums.good (Curve.at result)
+    ensures (Sums.point (Curve.at result) = Group.Edwards.plus (Group.Edwards.times (0 - Scalar.worth h) (Sums.point (Curve.at key)))
+      (Group.Edwards.times (Scalar.worth s) (Sums.point (Curve.base 0))))
+  (** The RFC's equation, s times the base point is r plus h times the key's,
+      asked as whether this sum is r. *)
+  let lemma equation_is : (s : int) -> (h : int) -> (key : Curve.spot) -> (r : Curve.spot) -> (q : Curve.spot) -> unit
+    requires s >= 0 && h >= 0 && Sums.good key && Sums.good r && Sums.good q
+    requires (Sums.point q = Group.Edwards.plus (Group.Edwards.times (0 - h) (Sums.point key))
+      (Group.Edwards.times s (Sums.point (Curve.base 0))))
+    ensures (Curve.point_equal q r = Curve.point_equal (Curve.point_mul s (Curve.base 0) (Curve.none 0))
+      (Curve.point_add r (Curve.point_mul h key (Curve.none 0))))
+end
+
+(* A digit d is 2 d - 1 when it is above 0, and 2 d + 1 when it is below. *)
+let spec odd_of (d : int{-8..8}) : int
+= if d > 0 then 2 * int d - 1 else if d < 0 then 2 * int d + 1 else 0
+
+(* The number whose lowest i digits are d's, and whose rest is x. *)
+let rec spec over (d : [int{-8..8}; 264]) (i : usize) (x : int) : int @opaque
+  requires i <= 264
+  decreases i
+= if i = 0 then x else over d (i - 1) (odd_of d.[i - 1] + 2 * x)
+
+let lemma over_next (d : [int{-8..8}; 264]) (i : usize) (x : int) : unit
+  requires i < 264
+  ensures over d 0 x = x && over d (i + 1) x = over d i (odd_of d.[i] + 2 * x)
+  with over
+= ()
+
+let lemma over_same (d : [int{-8..8}; 264]) (e : [int{-8..8}; 264]) (i : usize) (x : int) : unit
+  requires i <= 264 && (forall (j in 0 .. i). d.[j] = e.[j])
+  ensures over d i x = over e i x
+  decreases i
+  with over
+= if i = 0 then () else over_same d e (i - 1) (odd_of d.[i - 1] + 2 * x)
+
+let lemma over_five (d : [int{-8..8}; 264]) (i : usize) (x : int) : unit
+  requires i <= 259 && d.[i + 1] = 0 && d.[i + 2] = 0 && d.[i + 3] = 0 && d.[i + 4] = 0
+  ensures over d (i + 5) x = over d i (odd_of d.[i] + 32 * x)
+= over_next d i (16 * x); over_next d (i + 1) (8 * x); over_next d (i + 2) (4 * x);
+  over_next d (i + 3) (2 * x); over_next d (i + 4) x
+
+let lemma over_none (d : [int{-8..8}; 264]) (i : usize) : unit
+  requires i <= 264 && (forall (j in i .. 264). d.[j] = 0)
+  ensures over d 264 0 = over d i 0
+  decreases 264 - i
+= if i = 264 then () else (over_next d i 0; over_none d (i + 1))
+
+(* 2^n. *)
+let rec spec room (n : usize) : int @opaque
+  ensures result >= 1
+  decreases n
+= if n = 0 then 1 else 2 * room (n - 1)
+
+let lemma room_next (n : usize) : unit
+  requires n < 1000
+  ensures room 0 = 1 && room (n + 1) = 2 * room n
+  with room
+= ()
+
+let lemma room_five (n : usize) : unit
+  ensures n >= 5 && n < 900 ==> room n = 32 * room (n - 5)
+  ensures n < 5 ==> room n <= 32
+= if n >= 5 && n < 900 then (
+    room_next (n - 1); room_next (n - 2); room_next (n - 3); room_next (n - 4); room_next (n - 5))
+  else if n < 5 then (room_next 0; room_next 1; room_next 2; room_next 3)
+  else ()
+
+let lemma room_eight (n : usize) : unit
+  requires n < 900
+  ensures room (n + 8) = 256 * room n && room 0 = 1
+= room_next n; room_next (n + 1); room_next (n + 2); room_next (n + 3);
+  room_next (n + 4); room_next (n + 5); room_next (n + 6); room_next (n + 7)
+
+let lemma room_word (n : usize) : unit
+  requires n < 800
+  ensures room (n + 32) = 4294967296 * room n && room 0 = 1
+= room_eight n; room_eight (n + 8); room_eight (n + 16); room_eight (n + 24)
+
+let lemma room_whole (n : usize) : unit
+  ensures room 256 = 115792089237316195423570985008687907853269984665640564039457584007913129639936
+= room_word 0; room_word 32; room_word 64; room_word 96; room_word 128; room_word 160; room_word 192; room_word 224
+
+let lemma below_whole (x : Scalar.words) : unit
+  ensures Scalar.worth x < 115792089237316195423570985008687907853269984665640564039457584007913129639936
+= ()
+
+(* An odd number below 32 as a digit and what it carries. *)
+let sign_digit (w : int{0..32}) (spec j : int) : (d : int{-8..8}, c : int{0..1})
+  requires int w = 2 * j + 1
+  ensures odd_of result.0 + 32 * int result.1 = int w
+= if w < 16 then ((w + 1) / 2, 0)
+  else (let k : int{0..8} = (33 - w) / 2 in (0 - k, 1))
+
+let lemma halved (n : int) (r : int) (b : int) (w : int) (q : int) : unit
+  requires n = 2 * r + b && 0 <= b && b <= 1 && n = 32 * q + w
+  ensures w = 2 * (r - 16 * q) + b
+= ()
+
+let lemma carried (n : int) (q : int) (w : int) (c : int) (o : int) (k : int) : unit
+  requires n = 32 * q + w && o + 32 * k = w + c
+  ensures o + 32 * (q + k) = n + c
+= ()
+
+(* Digit i, where the digits from i up were 0. *)
+let put (d : inout mutable [int{-8..8}; 264]) (i : usize) (e : int{-8..8}) (spec x : int) : unit
+  requires i <= 259 && (forall (j in i .. 264). d.[j] = 0)
+  ensures forall (j in i + 5 .. 264). d.[j] = 0
+  ensures over d (i + 5) x = over (old d) i (odd_of e + 32 * x)
+= let spec was : [int{-8..8}; 264] = d in
+  d.[i] <- e;
+  over_same was d i (odd_of e + 32 * x);
+  over_five d i x
+
+let recode (s : Scalar.words) : [int{-8..8}; 264]
+  ensures over result 264 0 = Scalar.worth s
+= let d : mutable [int{-8..8}; 264] = zeros in
+  let n : mutable Scalar.words = s in
+  let c : mutable int{0..1} = 0 in
+  let i : mutable usize = 0 in
+  room_whole 0; below_whole s;
+  over_next d 0 (Scalar.worth s);
+  while i < 256
+    invariant i <= 260 && over d i (Scalar.worth n + int c) = Scalar.worth s
+    invariant Scalar.worth n >= 0 && Scalar.worth n < room (if i < 256 then 256 - i else 0)
+    invariant forall (j in i .. 264). d.[j] = 0
+    decreases 264 - i
+  do
+    let rest, bit = Scalar.split n in
+    Scalar.whole (Scalar.worth n);
+    if bit = (c = 1) then (
+      over_next d i (Scalar.worth rest + int c);
+      room_next (255 - i); room_next 0;
+      n <- rest;
+      i <- i + 1)
+    else (
+      let q, w = Scalar.five_bits n in
+      halved (Scalar.worth n) (Scalar.worth rest) (if bit then 1 else 0) (int w) (Scalar.worth q);
+      let e, k = sign_digit (w + c) (Scalar.worth rest - 16 * Scalar.worth q) in
+      room_five (256 - i); room_next 0;
+      carried (Scalar.worth n) (Scalar.worth q) (int w) (int c) (odd_of e) (int k);
+      put d i e (Scalar.worth q + int k);
+      n <- q;
+      c <- k;
+      i <- i + 5)
+  done;
+  room_next 0;
+  if c = 1 then (
+    let spec was : [int{-8..8}; 264] = d in
+    d.[i] <- 1;
+    over_same was d i 1;
+    over_next d i 0;
+    over_none d (i + 1))
+  else over_none d i;
+  d
+
+(* What a sum leaves before its last products: x = e f, y = g h, z = f g and
+   t = e h. A doubling after it needs no t. *)
+let half = type { e : Limbs.loose; f : Limbs.loose; g : Limbs.loose; h : Limbs.loose }
+let spec at_half (p : half) : Curve.spot
+= { x = Field.fmul (Limbs.num p.e) (Limbs.num p.f); y = Field.fmul (Limbs.num p.g) (Limbs.num p.h);
+    z = Field.fmul (Limbs.num p.f) (Limbs.num p.g); t = Field.fmul (Limbs.num p.e) (Limbs.num p.h) }
+
+let full (p : half) : Curve.point
+  ensures Curve.at result = at_half p
+= { x = Limbs.times p.e p.f; y = Limbs.times p.g p.h; z = Limbs.times p.f p.g; t = Limbs.times p.e p.h }
+
+(* Twice a point: four squares. *)
+let double (x : Limbs.tight) (y : Limbs.tight) (z : Limbs.tight) (spec p : Curve.spot) : half
+  requires Sums.good p && Limbs.num x = p.x && Limbs.num y = p.y && Limbs.num z = p.z
+  ensures Sums.good (at_half result)
+  ensures Sums.point (at_half result) = Group.Edwards.plus (Sums.point p) (Sums.point p)
+= let a = Limbs.square (Limbs.widen x) in
+  let b = Limbs.square (Limbs.widen y) in
+  let c = Limbs.square (Limbs.widen z) in
+  let s = Limbs.square (Limbs.plus x y) in
+  Sums.double_is p;
+  { e = Limbs.sum_minus a b s; f = Limbs.twice_and c a b; g = Limbs.minus a b; h = Limbs.plus a b }
+
+let twice (p : half) : half
+  requires Sums.good (at_half p)
+  ensures Sums.good (at_half result)
+  ensures Sums.point (at_half result) = Group.Edwards.plus (Sums.point (at_half p)) (Sums.point (at_half p))
+= double (Limbs.times p.e p.f) (Limbs.times p.g p.h) (Limbs.times p.f p.g) (at_half p)
+
+(* A point as a table keeps it: y - x, y + x, 2 d t and 2 z. *)
+let kept = type { less : Limbs.loose; more : Limbs.loose; t2 : Limbs.loose; z2 : Limbs.loose; spec of' : Curve.spot }
+let spec stands (k : kept) (g : Group.Edwards.pt) : bool @opaque
+= Sums.good k.of' && Sums.point k.of' = g
+  && Limbs.num k.less = Field.fsub k.of'.y k.of'.x && Limbs.num k.more = Field.fadd k.of'.y k.of'.x
+  && Limbs.num k.t2 = Field.fmul (Field.fadd k.of'.t k.of'.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555
+  && Limbs.num k.z2 = Field.fadd k.of'.z k.of'.z
+
+let keep (p : Curve.point) : kept
+  requires Sums.good (Curve.at p)
+  ensures stands result (Sums.point (Curve.at p))
+  with stands
+= { less = Limbs.minus p.y p.x; more = Limbs.plus p.y p.x;
+    t2 = Limbs.widen (Limbs.times (Limbs.plus p.t p.t) (Limbs.widen (Curve.d_limbs 0)));
+    z2 = Limbs.plus p.z p.z; of' = Curve.at p }
+
+let add_kept (p : Curve.point) (k : kept) (spec g : Group.Edwards.pt) : half
+  requires Sums.good (Curve.at p) && stands k g
+  ensures Sums.good (at_half result)
+  ensures Sums.point (at_half result) = Group.Edwards.plus (Sums.point (Curve.at p)) g
+  with stands
+= let a = Limbs.times (Limbs.minus p.y p.x) k.less in
+  let b = Limbs.times (Limbs.plus p.y p.x) k.more in
+  let c = Limbs.times (Limbs.widen p.t) k.t2 in
+  let e = Limbs.times (Limbs.widen p.z) k.z2 in
+  Sums.sum_kept_is (Curve.at p) k.of';
+  { e = Limbs.minus b a; f = Limbs.minus e c; g = Limbs.plus e c; h = Limbs.plus b a }
+
+let less_kept (p : Curve.point) (k : kept) (spec g : Group.Edwards.pt) : half
+  requires Sums.good (Curve.at p) && stands k g
+  ensures Sums.good (at_half result)
+  ensures Sums.point (at_half result) = Group.Edwards.plus (Sums.point (Curve.at p)) (Group.Edwards.neg g)
+  with stands
+= let a = Limbs.times (Limbs.minus p.y p.x) k.more in
+  let b = Limbs.times (Limbs.plus p.y p.x) k.less in
+  let c = Limbs.times (Limbs.widen p.t) k.t2 in
+  let e = Limbs.times (Limbs.widen p.z) k.z2 in
+  Sums.less_kept_is (Curve.at p) k.of';
+  { e = Limbs.minus b a; f = Limbs.plus e c; g = Limbs.minus e c; h = Limbs.plus b a }
+
+(* The odd multiples of g, 1 to 15. *)
+let spec odd_times (i : usize) (g : Group.Edwards.pt) : Group.Edwards.pt @opaque
+= Group.Edwards.times (2 * int i + 1) g
+let spec odds (t : [kept; 8]) (g : Group.Edwards.pt) (n : usize) : bool
+= forall (i in 0 .. n). stands t.[i] (odd_times i g)
+
+let lemma odd_next (i : usize) (g : Group.Edwards.pt) : unit
+  requires i < 100
+  ensures odd_times 0 g = g && odd_times (i + 1) g = Group.Edwards.plus (odd_times i g) (Group.Edwards.plus g g)
+  with odd_times
+= assert Group.Edwards.counted 1 1 g;
+  assert Group.Edwards.counted (2 * int i + 1) 2 g
+
+let lemma odd_is (i : usize) (n : int) (g : Group.Edwards.pt) : unit
+  requires n = 2 * int i + 1
+  ensures odd_times i g = Group.Edwards.times n g
+  with odd_times
+= ()
+
+let table (p : Curve.point) : [kept; 8]
+  requires Sums.good (Curve.at p)
+  ensures odds result (Sums.point (Curve.at p)) 8
+= odd_next 0 (Sums.point (Curve.at p));
+  let first = keep p in
+  let t : mutable [kept; 8] = [first; first; first; first; first; first; first; first] in
+  let two = keep (full (double p.x p.y p.z (Curve.at p))) in
+  let q : mutable Curve.point = p in
+  for i in 0 .. 7
+    invariant Sums.good (Curve.at q)
+    invariant Sums.point (Curve.at q) = odd_times i (Sums.point (Curve.at p))
+    invariant odds t (Sums.point (Curve.at p)) (i + 1)
+  do
+    odd_next i (Sums.point (Curve.at p));
+    q <- full (add_kept q two (Group.Edwards.plus (Sums.point (Curve.at p)) (Sums.point (Curve.at p))));
+    t.[i + 1] <- keep q
+  done;
+  t
+
+let lemma no_digit (g : Group.Edwards.pt) (h : Group.Edwards.pt) : unit
+  ensures Group.Edwards.plus h (Group.Edwards.times 0 g) = h
+= ()
+
+let lemma against (n : int) (g : Group.Edwards.pt) : unit
+  ensures Group.Edwards.times (0 - n) g = Group.Edwards.neg (Group.Edwards.times n g)
+= assert Group.Edwards.counted 0 n g
+
+(* p with a digit's multiple of g. *)
+let add_digit (p : half) (t : [kept; 8]) (d : int{-8..8}) (spec g : Group.Edwards.pt) : half
+  requires Sums.good (at_half p) && odds t g 8
+  ensures Sums.good (at_half result)
+  ensures Sums.point (at_half result) = Group.Edwards.plus (Sums.point (at_half p)) (Group.Edwards.times (odd_of d) g)
+= if d = 0 then (no_digit g (Sums.point (at_half p)); p)
+  else if d > 0 then (
+    let i : int{0..7} = d - 1 in
+    odd_is i (odd_of d) g;
+    add_kept (full p) t.[i] (Group.Edwards.times (odd_of d) g))
+  else (
+    let i : int{0..7} = 0 - d - 1 in
+    odd_is i (0 - odd_of d) g;
+    against (0 - odd_of d) g;
+    less_kept (full p) t.[i] (Group.Edwards.times (0 - odd_of d) g))
+
+(* Twice a sum of two multiples, with a digit more of each. *)
+let lemma step (m : int) (n : int) (a : int) (b : int) (g : Group.Edwards.pt) (k : Group.Edwards.pt) : unit
+  ensures (let p = Group.Edwards.plus (Group.Edwards.times m g) (Group.Edwards.times n k) in
+    Group.Edwards.plus (Group.Edwards.plus (Group.Edwards.plus p p) (Group.Edwards.times a g)) (Group.Edwards.times b k)
+      = Group.Edwards.plus (Group.Edwards.times (a + 2 * m) g) (Group.Edwards.times (b + 2 * n) k))
+= Sums.four (Group.Edwards.times m g) (Group.Edwards.times n k) (Group.Edwards.times m g) (Group.Edwards.times n k);
+  assert Group.Edwards.counted m m g;
+  assert Group.Edwards.counted n n k;
+  assert Group.Edwards.counted (2 * m) a g;
+  assert Group.Edwards.counted (2 * n) b k;
+  Sums.four (Group.Edwards.times (2 * m) g) (Group.Edwards.times (2 * n) k) (Group.Edwards.times a g) (Group.Edwards.times b k);
+  assert Group.Edwards.grouped (Group.Edwards.plus (Group.Edwards.times (2 * m) g) (Group.Edwards.times (2 * n) k)) (Group.Edwards.times a g) (Group.Edwards.times b k)
+
+let lemma negated (d : int{-8..8}) : unit
+  ensures odd_of (0 - d) = 0 - odd_of d
+= ()
+
+let nowhere (n : int{0..0}) : half
+  ensures Sums.good (at_half result) && Sums.point (at_half result) = Group.Edwards.zero
+= let z = Limbs.widen (Curve.zero 0) in
+  let o = Limbs.widen (Curve.one 0) in
+  Sums.none_is 0; Curve.unit_mul 0; Curve.unit_mul 1;
+  { e = z; f = o; g = o; h = o }
+
+let combine (s : Scalar.words) (h : Scalar.words) (key : Curve.point) : Curve.point
+= let a = recode h in
+  let b = recode s in
+  let spec k : Group.Edwards.pt = Sums.point (Curve.at key) in
+  let spec g : Group.Edwards.pt = Sums.point (Curve.base 0) in
+  Sums.base_is 0;
+  let keys = table key in
+  let bases = table (Curve.base_point 0) in
+  let i : mutable usize = 264 in
+  while i > 0 && a.[i - 1] = 0 && b.[i - 1] = 0
+    invariant i <= 264 && over a i 0 = Scalar.worth h && over b i 0 = Scalar.worth s
+    decreases i
+  do
+    over_next a (i - 1) 0; over_next b (i - 1) 0;
+    i <- i - 1
+  done;
+  let q : mutable half = nowhere 0 in
+  let spec m : mutable int = 0 in
+  let spec n : mutable int = 0 in
+  no_digit k Group.Edwards.zero; no_digit g Group.Edwards.zero;
+  while i > 0
+    invariant i <= 264 && over a i m = Scalar.worth h && over b i n = Scalar.worth s
+    invariant Sums.good (at_half q)
+    invariant Sums.point (at_half q) = Group.Edwards.plus (Group.Edwards.times (0 - m) k) (Group.Edwards.times n g)
+    decreases i
+  do
+    i <- i - 1;
+    over_next a i m; over_next b i n;
+    negated a.[i];
+    step (0 - m) n (0 - odd_of a.[i]) (odd_of b.[i]) k g;
+    q <- add_digit (add_digit (twice q) keys (0 - a.[i]) k) bases b.[i] g;
+    m <- odd_of a.[i] + 2 * m;
+    n <- odd_of b.[i] + 2 * n
+  done;
+  over_next a 0 m; over_next b 0 n;
+  full q
+
+(* b - a = r when b = r + a. *)
+let lemma across (a : Group.Edwards.pt) (b : Group.Edwards.pt) (r : Group.Edwards.pt) : unit
+  ensures (Group.Edwards.plus (Group.Edwards.neg a) b = r) = (b = Group.Edwards.plus r a)
+= assert Group.Edwards.grouped a (Group.Edwards.neg a) b;
+  assert Group.Edwards.grouped Group.Edwards.zero b Group.Edwards.zero;
+  assert Group.Edwards.grouped a r Group.Edwards.zero;
+  assert Group.Edwards.grouped (Group.Edwards.neg a) (Group.Edwards.plus r a) Group.Edwards.zero;
+  assert Group.Edwards.grouped r a (Group.Edwards.neg a)
+
+let lemma equation_is (s : int) (h : int) (key : Curve.spot) (r : Curve.spot) (q : Curve.spot) : unit
+= let a = Group.Edwards.times h (Sums.point key) in
+  let b = Group.Edwards.times s (Sums.point (Curve.base 0)) in
+  Sums.none_is 0; Sums.base_is 0;
+  Sums.mul_is s (Curve.base 0) (Curve.none 0);
+  Sums.mul_is h key (Curve.none 0);
+  Sums.sum_is r (Curve.point_mul h key (Curve.none 0));
+  Sums.equal_is q r;
+  Sums.equal_is (Curve.point_mul s (Curve.base 0) (Curve.none 0)) (Curve.point_add r (Curve.point_mul h key (Curve.none 0)));
+  assert Group.Edwards.grouped Group.Edwards.zero a Group.Edwards.zero;
+  assert Group.Edwards.grouped Group.Edwards.zero b Group.Edwards.zero;
+  against h (Sums.point key);
+  across a b (Sums.point r)

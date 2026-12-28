@@ -1,0 +1,34 @@
+(* What the facts of a call say is of what the call has: its operands, their
+   lengths, what its buffers hold where it starts and after it, and what it
+   gives. *)
+
+let divided (a : u32) (b : u32) : (q : u32, r : u32)
+  requires b > 0
+  ensures r < b
+  ensures q <= a
+= (a / b, a % b)
+
+let first (xs : [u8]) : u8
+  requires len xs > 0
+  ensures result = xs.[0]
+= xs.[0]
+
+let raise (xs : borrowed inout mutable [u8]) (i : usize) : unit
+  requires i < len xs && xs.[i] < 200
+  ensures xs.[i] = old (xs.[i]) + 1
+  ensures forall (j in 0 .. len xs). j <> i ==> xs.[j] = old (xs.[j])
+= xs.[i] <- xs.[i] + 1
+
+(* The two results, in the order they come in. *)
+let split (n : u32) : u32
+  ensures result < 10
+= let q, r = divided n 10 in
+  if q <= n then r else 0
+
+(* What the buffer holds after a store, and after a call. *)
+let twice (xs : borrowed inout mutable [u8]) (i : usize) : u8
+  requires i < len xs && 0 < i
+  ensures xs.[i] = 6 && result = xs.[0]
+= xs.[i] <- 5;
+  raise xs i;
+  first xs

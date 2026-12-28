@@ -1,0 +1,38 @@
+(* Migration rule string-escapes (#2238): a string literal dropped the
+   backslash of an escape it did not know, and `\0` was the digit 0. Since,
+   an unknown escape is an error, and `\0` and `\x41` are bytes. `piac
+   migrate` drops the backslash of an unknown one, which keeps the value, and
+   only reports a `\0` or `\x` that a metaprogram holds.
+// RUN: cp %s %t/old.pia
+// RUN: not piac migrate --check %t/old.pia | FileCheck %s
+// RUN: not piac --verify --no-lint %t/old.pia 2>&1 | FileCheck %s --check-prefix=REJECTED
+// RUN: piac migrate %t/old.pia
+// RUN: piac migrate --check %t/old.pia | FileCheck %s --check-prefix=LEFT
+// RUN: piac --verify --no-lint %t/old.pia | FileCheck %s --check-prefix=PROVED
+// RUN: piac migrate --from=0.2.0+1623 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+*)
+let meta word (n : string) (s : string) : item =
+  let bs = bytes s in
+  let k = length bs in
+  `( let $n : [u8; $k] = [ $bs ] )
+
+let meta zero (n : string) : item = word n "a\0"
+
+word "odd" "\q\n\\w\xg1"
+
+zero "end"
+
+let size () : usize
+  ensures result = 7
+= len odd
+
+(* CHECK: old.pia:19:46: [string-escapes] '\0' is an escape since #2238; it stood for '0' before, so check which is meant
+   CHECK: old.pia:21:13: [string-escapes] there is no escape '\q' since #2238; it stood for 'q'
+   CHECK: old.pia:21:20: [string-escapes] there is no escape '\x' since #2238; it stood for 'x'
+   CHECK-NOT: [string-escapes]
+   REJECTED: error: there is no escape '\q'
+   LEFT: old.pia:19:46: [string-escapes] '\0' is an escape
+   LEFT-NOT: [string-escapes]
+   PROVED: 0 failed
+   NONE-NOT: string-escapes
+*)

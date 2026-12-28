@@ -5,9 +5,9 @@
 // The expression is expanded syntax (operators are the prelude's builtins:
 // `lt a b`, `add a b`) over integers and booleans. Integers are
 // mathematical, as in a contract, held in 128 bits. A call of an ordinary
-// function goes to `call`, which runs it compiled. Anything with no value
-// here, such as a quantifier, a spec function or an integer past 128 bits,
-// makes evalPure throw PureUnknown with the reason.
+// function goes to `call`, which runs it compiled, or evaluates the body of
+// a spec function. Anything with no value here, such as a quantifier or an
+// integer past 128 bits, makes evalPure throw PureUnknown with the reason.
 
 #ifndef PIA_META_PURE_H
 #define PIA_META_PURE_H

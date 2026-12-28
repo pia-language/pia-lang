@@ -412,7 +412,7 @@ Coal.Text.word "n_main" "/Main.pia"
 Coal.Text.word "n_ignore" "/.gitignore"
 Coal.Text.word "n_build" "build/\n"
 Coal.Text.word "n_pia1" "module "
-Coal.Text.word "n_pia2" ".Main\n\n(** The larger of a and b. *)\nlet larger (a : u32) (b : u32) : u32\n  ensures result >= a && result >= b\n  ensures result = a || result = b\n= if a < b then b else a\n\nlet main () : u8 = if larger 2 3 = 3 then 0 else 1\n"
+Coal.Text.word "n_pia2" ".Main\n\nimport Pia.Io.Console.Console { print }\n\n(** The larger of a and b. *)\nlet larger (a : u32) (b : u32) : u32\n  ensures result >= a && result >= b\n  ensures result = a || result = b\n= if a < b then b else a\n\nlet main () = print \"Hello, world!\\n\"\n"
 
 (* The module for a package's name: `word-count` is `Word_count`. *)
 let module_of (name : [u8]) (to' : out mutable [u8; 256]) : int{0..256}

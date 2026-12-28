@@ -23,7 +23,7 @@
 // S256-NOT: failed
 // S256: 218 proved, 0 failed, 0 skipped
 // S512-NOT: failed
-// S512: 276 proved, 0 failed, 0 skipped
+// S512: 402 proved, 0 failed, 0 skipped
 // KECCAK-NOT: failed
 // KECCAK: 767 proved, 0 failed, 0 skipped
 *)
