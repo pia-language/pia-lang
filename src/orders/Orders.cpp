@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <ranges>
 #include <set>
 #include <utility>
@@ -31,21 +32,140 @@ bool releases(Order o) {
   return o == Order::Release || o == Order::AcqRel || o == Order::SeqCst;
 }
 
+// A list that is cheap to copy: a copy shares its parts, and one that is to
+// change is copied first.
+template <typename T> class Shared {
+public:
+  size_t size() const { return size_; }
+  bool empty() const { return size_ == 0; }
+  const T &operator[](size_t i) const {
+    return (*parts_[i / kPart])[i % kPart];
+  }
+  const T &back() const { return (*this)[size_ - 1]; }
+  T &change(size_t i) { return own(i / kPart)[i % kPart]; }
+  void add(T v) {
+    if (size_ % kPart == 0)
+      parts_.push_back(std::make_shared<std::vector<T>>());
+    own(parts_.size() - 1).push_back(std::move(v));
+    ++size_;
+  }
+  void shorten(size_t size) {
+    parts_.resize((size + kPart - 1) / kPart);
+    if (size % kPart != 0)
+      own(parts_.size() - 1).resize(size % kPart);
+    size_ = size;
+  }
+
+private:
+  static constexpr size_t kPart = 64;
+  std::vector<T> &own(size_t part) {
+    std::shared_ptr<std::vector<T>> &p = parts_[part];
+    if (p.use_count() > 1)
+      p = std::make_shared<std::vector<T>>(*p);
+    return *p;
+  }
+
+  std::vector<std::shared_ptr<std::vector<T>>> parts_;
+  size_t size_ = 0;
+};
+
+// Which events touch each word of memory, as cheap to copy.
+class Touched {
+public:
+  void add(const Event &e, Id id) {
+    words(e, [&](uint64_t word) { own(word).push_back({word, id}); });
+  }
+  void remove(const Event &e, Id id) {
+    words(e, [&](uint64_t word) {
+      std::erase_if(own(word), [&](const Entry &x) { return x.id == id; });
+    });
+  }
+  // Calls `f` with each event that touches a word that `e` does, some twice.
+  template <typename F> void near(const Event &e, F f) const {
+    words(e, [&](uint64_t word) { at(word, f); });
+  }
+  // Calls it with each that touches `word`, once.
+  template <typename F> void at(uint64_t word, F f) const {
+    if (const List &l = lists_[word % kLists])
+      for (const Entry &x : *l)
+        if (x.word == word)
+          f(x.id);
+  }
+  static uint64_t word(uint64_t place) { return place / 8; }
+
+private:
+  struct Entry {
+    uint64_t word;
+    Id id;
+  };
+  using List = std::shared_ptr<std::vector<Entry>>;
+  static constexpr size_t kLists = 512;
+
+  template <typename F> static void words(const Event &e, F f) {
+    if (e.size == 0)
+      return;
+    for (uint64_t w = word(e.place); w <= word(e.place + e.size - 1); ++w)
+      f(w);
+  }
+  std::vector<Entry> &own(uint64_t word) {
+    List &l = lists_[word % kLists];
+    if (!l || l.use_count() > 1)
+      l = l ? std::make_shared<std::vector<Entry>>(*l)
+            : std::make_shared<std::vector<Entry>>();
+    return *l;
+  }
+
+  std::vector<List> lists_{kLists};
+};
+
+bool touches(const Event &e) {
+  return e.kind == Kind::Read || e.kind == Kind::Write;
+}
+
 // A run so far: its events, and for each life of a place its atomic writes
 // in the order they take effect, the value it starts with left out.
 struct Graph {
-  Run threads;
+  std::vector<Shared<Event>> threads;
+  Touched touched;
   std::map<std::pair<uint64_t, int>, std::vector<Id>> writes;
   // What comes before the events: an event names its clocks here. Those that
   // only follow the one before them in their thread share its clocks, so an
   // entry for the event's own thread means nothing.
-  std::vector<Clock> clocks{Clock{}};
+  Shared<Clock> clocks;
   unsigned next = 0; // the stamp of the next event
+
+  Graph() { clocks.add(Clock{}); }
 
   const Event &operator[](Id e) const {
     return threads[size_t(e.thread)][size_t(e.at)];
   }
-  Event &operator[](Id e) { return threads[size_t(e.thread)][size_t(e.at)]; }
+  Event &change(Id e) { return threads[size_t(e.thread)].change(size_t(e.at)); }
+
+  // Puts `e` at the end of the thread `t`.
+  Id append(int t, Event e) {
+    Id me{t, int(threads[size_t(t)].size())};
+    e.stamp = next++;
+    if (touches(e))
+      touched.add(e, me);
+    threads[size_t(t)].add(e);
+    place(me);
+    return me;
+  }
+  void shorten(int t, int size) {
+    Shared<Event> &thread = threads[size_t(t)];
+    for (int i = size; i < int(thread.size()); ++i)
+      if (touches(thread[size_t(i)]))
+        touched.remove(thread[size_t(i)], {t, i});
+    thread.shorten(size_t(size));
+  }
+
+  Run run() const {
+    Run out(threads.size());
+    for (size_t t = 0; t < threads.size(); ++t)
+      for (size_t i = 0; i < threads[t].size(); ++i)
+        out[t].push_back(threads[t][i]);
+    return out;
+  }
 
   // The events that had to happen for `e` to: those before it in its
   // thread, and what they saw. `e` itself counts.
@@ -63,7 +183,7 @@ struct Graph {
   // Works out what comes before `e`, the last of its thread, whose fields
   // are otherwise set.
   void place(Id e) {
-    Event &x = (*this)[e];
+    Event &x = change(e);
     if (e.at > 0) {
       const Event &last = (*this)[{e.thread, e.at - 1}];
       x.needs = last.needs;
@@ -127,7 +247,7 @@ private:
     return c;
   }
   int keep(Clock c) {
-    clocks.push_back(std::move(c));
+    clocks.add(std::move(c));
     return int(clocks.size()) - 1;
   }
   void also(int &clock, const Clock &more) {
@@ -172,10 +292,6 @@ bool seenBefore(const Graph &g, Id a, Id b) {
   return i < j;
 }
 
-bool touches(const Event &e) {
-  return e.kind == Kind::Read || e.kind == Kind::Write;
-}
-
 // The memory model orders atomic events. The others are never at one place
 // at one time, or it is a race.
 bool atomic(const Event &e) { return touches(e) && e.order != Order::Plain; }
@@ -216,7 +332,7 @@ bool oneOrder(const Graph &g) {
   // The nearest event of its thread after `e`, or before it, that is not at
   // its place. What happens before or after any such does so for this one.
   auto other = [&](Id e, int step) -> std::optional<Id> {
-    const std::vector<Event> &thread = g.threads[size_t(e.thread)];
+    const Shared<Event> &thread = g.threads[size_t(e.thread)];
     for (int i = e.at + step; i >= 0 && i < int(thread.size()); i += step)
       if (!samePlace(thread[size_t(i)], g[e]))
         return Id{e.thread, i};
@@ -279,17 +395,34 @@ bool oneOrder(const Graph &g) {
 // come, and which was allowed without it. That no event needs itself holds
 // by how the search adds them.
 bool allowed(const Graph &g, Id added) {
-  std::vector<Id> here;
-  g.each([&](Id e) {
-    if (samePlace(g[e], g[added]))
-      here.push_back(e);
+  struct Here {
+    Id id;
+    int rank;
+    bool writes;
+  };
+  std::vector<Here> here;
+  const Event &last = g[added];
+  std::map<Id, int> ranks; // as Graph::rank has them
+  if (auto it = g.writes.find({last.place, last.life}); it != g.writes.end())
+    for (Id w : it->second)
+      ranks.emplace(w, int(ranks.size()) + 1);
+  g.touched.at(Touched::word(last.place), [&](Id e) {
+    const Event &x = g[e];
+    if (!samePlace(x, last))
+      return;
+    bool writes = x.kind == Kind::Write;
+    Id w = writes ? e : x.from;
+    here.push_back({e, w.isInit() ? 0 : ranks.at(w), writes});
   });
-  for (Id e : here) {
-    if (g[e].kind == Kind::Write && g[e].updates &&
-        g.rank(e) != g.rank(Id{e.thread, e.at - 1}) + 1)
+  for (const Here &e : here) {
+    if (e.writes && g[e.id].updates &&
+        e.rank != g.rank(Id{e.id.thread, e.id.at - 1}) + 1)
       return false;
-    for (Id a : here)
-      if (a != e && g.before(a, e) && seenBefore(g, e, a))
+    // One that happens before `e` has not seen or replaced it, or what is
+    // after it.
+    for (const Here &a : here)
+      if ((e.rank < a.rank || (e.rank == a.rank && e.writes && !a.writes)) &&
+          g.before(a.id, e.id))
         return false;
   }
   return oneOrder(g);
@@ -301,9 +434,9 @@ std::optional<Id> race(const Graph &g, Id e) {
   const Event &x = g[e];
   std::optional<Id> found;
   if (touches(x))
-    g.each([&](Id a) {
+    g.touched.near(x, [&](Id a) {
       const Event &y = g[a];
-      if (found || a.thread == e.thread || !touches(y) || !overlap(x, y) ||
+      if ((found && *found < a) || a.thread == e.thread || !overlap(x, y) ||
           (x.kind == Kind::Read && y.kind == Kind::Read) ||
           (atomic(x) && atomic(y)))
         return;
@@ -318,7 +451,7 @@ std::optional<Id> race(const Graph &g, Id e) {
 std::optional<Id> splits(const Graph &g, const Event &x) {
   std::optional<Id> found;
   if (atomic(x))
-    g.each([&](Id a) {
+    g.touched.near(x, [&](Id a) {
       const Event &y = g[a];
       if (atomic(y) && y.life == x.life && overlap(x, y) &&
           (x.place != y.place || x.size != y.size))
@@ -458,7 +591,7 @@ private:
     }
     void leads(int where) override {
       if (choice_ >= 0)
-        g_[{me_, choice_}].where = where;
+        g_.change({me_, choice_}).where = where;
       choice_ = -1;
     }
     void note(uint64_t what, uint64_t value) override {
@@ -533,7 +666,7 @@ private:
     Failure f;
     f.what = std::move(what);
     f.racing = std::move(racing);
-    f.run = g.threads;
+    f.run = g.run();
     // Oldest first, each after what it needs.
     std::vector<Id> left;
     g.each([&](Id e) { left.push_back(e); });
@@ -559,37 +692,56 @@ private:
   // to be early.
   static std::vector<Id> early(const Graph &g) {
     std::vector<Id> loads, stores;
+    std::set<Id> releasing, acquiring; // fences
     g.each([&](Id e) {
-      if (g[e].kind == Kind::Read && g[e].order == Order::Relaxed)
+      if (g[e].kind == Kind::Fence) {
+        if (releases(g[e].order))
+          releasing.insert(e);
+        if (acquires(g[e].order))
+          acquiring.insert(e);
+      } else if (g[e].kind == Kind::Read && g[e].order == Order::Relaxed) {
         loads.push_back(e);
-      else if (g[e].kind == Kind::Write && atomic(g[e]))
+      } else if (g[e].kind == Kind::Write && atomic(g[e])) {
         stores.push_back(e);
+      }
     });
-    auto fenced = [&](Id from, Id to, auto holds) {
-      for (int i = from.at + 1; i < to.at; ++i)
-        if (const Event &f = g.threads[size_t(from.thread)][size_t(i)];
-            f.kind == Kind::Fence && holds(f.order))
-          return true;
-      return false;
+    // What another thread's load could see of a write, and then only the loads
+    // that such a write follows.
+    std::map<Id, std::vector<Id>> seers;
+    for (Id w : stores)
+      g.touched.at(Touched::word(g[w].place), [&](Id e) {
+        if (e.thread != w.thread && g[e].kind == Kind::Read &&
+            g[e].order == Order::Relaxed && samePlace(g[w], g[e]) &&
+            !g.before(e, w))
+          seers[w].push_back(e);
+      });
+    std::erase_if(loads, [&](Id e) {
+      auto w = seers.lower_bound(e);
+      return w == seers.end() || w->first.thread != e.thread;
+    });
+    // Whether one of the thread's `fences` is between two of its events.
+    auto fenced = [&](Id from, Id to, const std::set<Id> &fences) {
+      auto f = fences.lower_bound(from);
+      return f != fences.end() && *f < to;
     };
+    // The last write of each thread.
+    std::map<int, Id> last;
+    for (Id w : stores)
+      last[w.thread] = w;
     std::vector<Id> path;
     // `free` counts the steps from a write to a load that order nothing.
     std::function<bool(int)> round = [&](int free) {
       Id load = path.back();
-      for (Id w : stores) {
-        if (w.thread != load.thread || w.at < load.at)
-          continue;
-        bool gives = releases(g[w].order) || fenced(load, w, releases);
-        for (Id next : loads) {
-          if (!samePlace(g[w], g[next]) || next.thread == w.thread ||
-              g.before(next, w))
-            continue;
+      for (auto it = seers.lower_bound(load);
+           it != seers.end() && it->first.thread == load.thread; ++it) {
+        Id w = it->first;
+        bool gives = releases(g[w].order) || fenced(load, w, releasing);
+        for (Id next : it->second) {
           // Whether the next thread acquires what this one gives before all
           // that it writes afterwards.
-          bool takes = false;
-          for (Id v : stores)
-            takes |= v.thread == next.thread && v.at > next.at &&
-                     fenced(next, v, acquires);
+          auto v = last.find(next.thread);
+          bool takes = v != last.end() && next < v->second &&
+                       fenced(next, v->second, acquiring);
           int now = free + !(gives && takes);
           if (next == path.front()) {
             bool places = std::any_of(path.begin(), path.end(), [&](Id e) {
@@ -690,7 +842,7 @@ private:
                       "follows it",
                       std::move(loads));
       if (options_.seen)
-        options_.seen(g.threads);
+        options_.seen(g.run());
     } else if (stale) {
       ++result_.blocked;
     } else {
@@ -725,8 +877,6 @@ private:
 
   // Thread `t` does `e`, which is not atomic, next. Gives what it races with.
   std::optional<Id> append(Graph &g, int t, Event e) {
-    Id me{t, int(g.threads[t].size())};
-    e.stamp = g.next++;
     if (e.kind == Kind::Spawn) {
       int child = 1;
       while (child < int(g.threads.size()) && started(g, child))
@@ -737,28 +887,25 @@ private:
       }
       e.place = uint64_t(child);
     }
-    g.threads[t].push_back(e);
-    g.place(me);
+    Id me = g.append(t, e);
     if (e.kind == Kind::Read)
-      g[me].value = holds(g, me).value;
+      g.change(me).value = holds(g, me).value;
     return race(g, me);
   }
 
   // The runs in which thread `t` does `e` next, an atomic event or a choice.
   void add(Graph g, int t, Event e) {
-    Id me{t, int(g.threads[t].size())};
-    e.stamp = g.next++;
-    g.threads[t].push_back(e);
-    g.place(me);
+    Id me = g.append(t, e);
     if (chosen(e)) {
       for (uint64_t v = 0; v < e.place && !over(); ++v) {
-        g[me].value = v;
+        g.change(me).value = v;
         visit(g, me);
       }
       return;
     }
     Held held = holds(g, me);
-    g[me].life = lives_.try_emplace(held.by, int(lives_.size())).first->second;
+    g.change(me).life =
+        lives_.try_emplace(held.by, int(lives_.size())).first->second;
     if (std::optional<Id> other = splits(g, g[me])) {
       result_.split = {g[*other].where, e.where};
       result_.complete = false;
@@ -768,7 +915,7 @@ private:
       addWrite(std::move(g), me);
       return;
     }
-    g[me].first = held.value;
+    g.change(me).first = held.value;
     addRead(std::move(g), me);
   }
 
@@ -781,7 +928,7 @@ private:
   Held holds(const Graph &g, Id me) {
     const Event &x = g[me];
     std::vector<Id> plain, atomics;
-    g.each([&](Id w) {
+    g.touched.near(x, [&](Id w) {
       if (w != me && g[w].kind == Kind::Write && overlap(x, g[w]) &&
           g.before(w, me))
         (atomic(g[w]) ? atomics : plain).push_back(w);
@@ -831,7 +978,7 @@ private:
   }
 
   static void see(Graph &g, Id r, Id w) {
-    Event &e = g[r];
+    Event &e = g.change(r);
     e.from = w;
     e.value = w.isInit() ? e.first : g[w].value;
     if (e.expects) {
@@ -848,10 +995,11 @@ private:
     // was added seeing the newest writes there were.
     const Clock needs = g.needs(w);
     std::vector<Id> reads;
-    g.each([&](Id r) {
+    g.touched.at(Touched::word(g[w].place), [&](Id r) {
       if (g[r].kind == Kind::Read && samePlace(g[r], g[w]) && !has(needs, r))
         reads.push_back(r);
     });
+    std::sort(reads.begin(), reads.end());
     for (Id r : reads) {
       std::vector<Id> gone;
       unsigned from = g[r].stamp;
@@ -863,11 +1011,9 @@ private:
       if (!newest(r) || !std::all_of(gone.begin(), gone.end(), newest))
         continue;
       Graph next = g;
-      for (Id e : gone) {
-        std::vector<Event> &es = next.threads[e.thread];
-        if (int(es.size()) > e.at)
-          es.resize(size_t(e.at));
-      }
+      for (Id e : gone)
+        if (int(next.threads[e.thread].size()) > e.at)
+          next.shorten(e.thread, e.at);
       for (auto &[p, ws] : next.writes)
         std::erase_if(ws, [&](Id x) {
           return x.at >= int(next.threads[x.thread].size());
@@ -894,7 +1040,7 @@ private:
     };
     if (x.kind == Kind::Write) {
       bool seen = false;
-      g.each([&](Id r) {
+      g.touched.at(Touched::word(x.place), [&](Id r) {
         seen |= g[r].kind == Kind::Read && g[r].from == e && was(r);
       });
       if (seen)
