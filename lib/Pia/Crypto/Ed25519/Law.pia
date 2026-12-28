@@ -1,0 +1,129 @@
+(* Pia.Crypto.Ed25519.Law: Field's numbers modulo p are the ones that Group's
+   theory is about, and what the theory says of roots, in Field's words. *)
+module Pia.Crypto.Ed25519.Law : Law
+
+import Pia.Crypto.Ed25519.Field.Field as Field
+import Pia.Crypto.Ed25519.Group.Group as Group
+
+interface Law = sig
+  let lemma add_same : (a : int) -> (b : int) -> unit
+    requires a >= 0 && b >= 0
+    ensures Group.Edwards.fadd a b = Field.fadd a b
+  let lemma sub_same : (a : int) -> (b : int) -> unit
+    requires a >= 0 && b >= 0 && b <= Field.p
+    ensures Group.Edwards.fsub a b = Field.fsub a b
+  let lemma mul_same : (a : int) -> (b : int) -> unit
+    requires a >= 0 && b >= 0
+    ensures Group.Edwards.fmul a b = Field.fmul a b
+  let lemma pow_same : (a : int) -> (n : int) -> unit
+    requires a >= 0 && n >= 0
+    ensures Group.Edwards.power a n = Field.fpow a n
+  (** RFC 8032, section 5.1.3: x squared is `over y` divided by `under y`. *)
+  let spec over : (y : int) -> int
+    requires y >= 0
+    ensures result >= 0 && result < Field.p
+  let spec under : (y : int) -> int
+    requires y >= 0
+    ensures result >= 0 && result < Field.p
+  let spec cube : (v : int) -> int
+    requires v >= 0
+    ensures result >= 0 && result < Field.p
+  let spec seventh : (v : int) -> int
+    requires v >= 0
+    ensures result >= 0 && result < Field.p
+  let spec quotient : (y : int) -> int
+    requires y >= 0
+    ensures result >= 0 && result < Field.p
+  (** The quotient's power that is nearly its root takes no division. *)
+  let lemma one_power : (y : int) -> unit
+    requires y >= 0
+    ensures (Field.fpow (quotient y) 7237005577332262213973186563042994240829374041602535252466099000494570602494
+      = Field.fmul (Field.fmul (over y) (cube (under y))) (Field.fpow (Field.fmul (over y) (seventh (under y))) 7237005577332262213973186563042994240829374041602535252466099000494570602493))
+  (** Nor does asking whether r is a root of it. *)
+  let lemma no_quotient : (y : int) -> (r : int) -> unit
+    requires y >= 0 && r >= 0
+    ensures (Field.fmul r r = quotient y) = (Field.fmul (under y) (Field.fmul r r) = over y)
+    ensures (quotient y = 0) = (over y = 0)
+  (** The same in the theory's words. *)
+  let lemma parts : (y : int) -> unit
+    requires y >= 0
+    ensures Group.Edwards.fsub (Group.Edwards.fmul y y) 1 = over y
+    ensures Group.Edwards.fadd (Group.Edwards.fmul 37095705934669439343138083508754565189542113879843219016388785533085940283555 (Group.Edwards.fmul y y)) 1 = under y
+    ensures Group.Edwards.fmul (over y) (Group.Edwards.power (under y) 57896044618658097711785492504343953926634992332820282019728792003956564819947) = quotient y
+  let lemma root_of_minus_one : (n : int) -> unit
+    ensures Field.fpow 2 14474011154664524427946373126085988481658748083205070504932198000989141204987 = 19681161376707505956807079304988542015446066515923890162744021073123829784752
+end
+
+let lemma add_same (a : int) (b : int) : unit
+= Field.modp_split (a + b);
+  assert Group.Edwards.asked 1 a b (Field.times_p (a + b)) (Field.modp (a + b))
+
+let lemma sub_same (a : int) (b : int) : unit
+= Field.modp_split (a + Field.p - b);
+  assert Group.Edwards.asked 2 a b (Field.times_p (a + Field.p - b) - 1) (Field.modp (a + Field.p - b))
+
+let lemma mul_same (a : int) (b : int) : unit
+  with Field.fmul
+= Field.modp_split (a * b);
+  assert Group.Edwards.asked 3 a b (Field.times_p (a * b)) (Field.modp (a * b))
+
+let lemma pow_same (a : int) (n : int) : unit
+  decreases n
+  with Field.fpow
+= assert Group.Edwards.asked 4 a 0 0 0;
+  if n = 0 then ()
+  else (
+    pow_same a (n - 1);
+    mul_same a (Field.fpow a (n - 1));
+    assert Group.Edwards.asked 4 a (n - 1) 0 0)
+
+let spec over (y : int) : int @opaque
+= Field.fsub (Field.fmul y y) 1
+let spec under (y : int) : int @opaque
+= Field.fadd (Field.fmul 37095705934669439343138083508754565189542113879843219016388785533085940283555 (Field.fmul y y)) 1
+let spec cube (v : int) : int @opaque
+= Field.fmul (Field.fmul v v) v
+let spec seventh (v : int) : int @opaque
+= Field.fmul (Field.fmul (cube v) (cube v)) v
+let spec quotient (y : int) : int @opaque
+= Field.fmul (over y) (Field.fpow (under y) 57896044618658097711785492504343953926634992332820282019728792003956564819947)
+
+(* The same in the theory's words. *)
+let lemma parts (y : int) : unit
+  requires y >= 0
+  ensures Group.Edwards.fsub (Group.Edwards.fmul y y) 1 = over y
+  ensures Group.Edwards.fadd (Group.Edwards.fmul 37095705934669439343138083508754565189542113879843219016388785533085940283555 (Group.Edwards.fmul y y)) 1 = under y
+  ensures Group.Edwards.fmul (over y) (Group.Edwards.power (under y) 57896044618658097711785492504343953926634992332820282019728792003956564819947) = quotient y
+  with over, under, quotient
+= mul_same y y; sub_same (Field.fmul y y) 1;
+  mul_same 37095705934669439343138083508754565189542113879843219016388785533085940283555 (Field.fmul y y);
+  add_same (Field.fmul 37095705934669439343138083508754565189542113879843219016388785533085940283555 (Field.fmul y y)) 1;
+  pow_same (under y) 57896044618658097711785492504343953926634992332820282019728792003956564819947;
+  mul_same (over y) (Field.fpow (under y) 57896044618658097711785492504343953926634992332820282019728792003956564819947)
+
+let lemma powers (v : int) : unit
+  requires v >= 0
+  ensures Group.Edwards.fmul (Group.Edwards.fmul v v) v = cube v
+  ensures Group.Edwards.fmul (Group.Edwards.fmul (cube v) (cube v)) v = seventh v
+  with cube, seventh
+= mul_same v v; mul_same (Field.fmul v v) v;
+  mul_same (cube v) (cube v); mul_same (Field.fmul (cube v) (cube v)) v
+
+let lemma one_power (y : int) : unit
+= parts y; powers (under y);
+  assert Group.Edwards.asked 18 y 0 0 0;
+  pow_same (quotient y) 7237005577332262213973186563042994240829374041602535252466099000494570602494;
+  mul_same (over y) (cube (under y));
+  mul_same (over y) (seventh (under y));
+  pow_same (Field.fmul (over y) (seventh (under y))) 7237005577332262213973186563042994240829374041602535252466099000494570602493;
+  mul_same (Field.fmul (over y) (cube (under y))) (Field.fpow (Field.fmul (over y) (seventh (under y))) 7237005577332262213973186563042994240829374041602535252466099000494570602493)
+
+let lemma no_quotient (y : int) (r : int) : unit
+= parts y;
+  assert Group.Edwards.asked 19 y r 0 0;
+  mul_same r r;
+  mul_same (under y) (Field.fmul r r)
+
+let lemma root_of_minus_one (n : int) : unit
+= assert Group.Edwards.asked 20 n 0 0 0;
+  pow_same 2 14474011154664524427946373126085988481658748083205070504932198000989141204987

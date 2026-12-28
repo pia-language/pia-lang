@@ -1,3 +1,4 @@
+load("//tools/lean:lean.bzl", "pia_lean_proof")
 load("//tools/piac:pia.bzl", "pia_library")
 load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
@@ -10,10 +11,14 @@ package(default_visibility = ["//visibility:public"])
 
 # Its tests read the source, to write its interfaces.
 exports_files([
+    "Combine.pia",
     "Curve.pia",
     "Field.pia",
+    "Group.pia",
+    "Law.pia",
     "Limbs.pia",
     "Scalar.pia",
+    "Sums.pia",
     "Verify.pia",
 ])
 
@@ -24,12 +29,40 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
 )
 
-# The same in ten limbs of 26 bits, which the program computes with.
+# The same in five limbs of 51 bits, which the program computes with.
 pia_library(
     name = "limbs",
     src = "Limbs.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [":field"],
+)
+
+# The points of edwards25519 are a group, as a theory whose model is in
+# Lean: group_proof checks GroupProofs.lean with Mathlib against
+# `piac --emit=lean` of Group.pia.
+pia_lean_proof(
+    name = "group_proof",
+    src = "Group.pia",
+    mathlib = "@mathlib//:oleans",
+    proofs = "GroupProofs.lean",
+)
+
+pia_library(
+    name = "group",
+    src = "Group.pia",
+    lean_receipts = [":group_proof"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Field's numbers are the ones the theory is about.
+pia_library(
+    name = "law",
+    src = "Law.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":field",
+        ":group",
+    ],
 )
 
 # 256-bit numbers, and numbers modulo the order of the base point.
@@ -47,8 +80,43 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":field",
+        ":group",
+        ":law",
         ":limbs",
         ":scalar",
+        "//lib/Pia/Crypto:message",
+    ],
+)
+
+# RFC 8032's sums of points are the group's.
+pia_library(
+    name = "sums",
+    src = "Sums.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":curve",
+        ":field",
+        ":group",
+        ":law",
+        ":limbs",
+        ":scalar",
+        "//lib/Pia/Crypto:message",
+    ],
+)
+
+# Two multiples of points in one pass.
+pia_library(
+    name = "combine",
+    src = "Combine.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":curve",
+        ":field",
+        ":group",
+        ":law",
+        ":limbs",
+        ":scalar",
+        ":sums",
         "//lib/Pia/Crypto:message",
     ],
 )
@@ -59,10 +127,14 @@ pia_library(
     src = "Verify.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":combine",
         ":curve",
         ":field",
+        ":group",
+        ":law",
         ":limbs",
         ":scalar",
+        ":sums",
         "//lib/Pia/Crypto:message",
         "//lib/Pia/Crypto:sha512",
     ],

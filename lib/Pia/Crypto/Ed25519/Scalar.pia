@@ -20,16 +20,21 @@ interface Scalar = sig
     requires q >= 0 && 0 <= b && b <= 1
     ensures half (2 * q + b) = q && odd (2 * q + b) = (b = 1)
 
+  let lemma whole : (x : int) -> unit
+    requires x >= 0
+    ensures x = 2 * half x + (if odd x then 1 else 0)
+
   let words = type { w0 : u32; w1 : u32; w2 : u32; w3 : u32; w4 : u32; w5 : u32; w6 : u32; w7 : u32 }
   let spec worth : (x : words) -> int
   let load : (b : [u8]) -> (o : usize) -> words
     requires o + 32 <= len b && len b <= 1024 && o <= 1024
     ensures worth result = number (Message.whole b) o 32
-  let is_none : (x : words) -> bool
-    ensures result = (worth x = 0)
   (** The lowest bit, and the rest. *)
   let split : (x : words) -> (words, bool)
     ensures worth result.0 = half (worth x) && result.1 = odd (worth x)
+  (** The lowest five bits, and the rest. *)
+  let five_bits : (x : words) -> (words, int{0..31})
+    ensures worth x = 32 * worth result.0 + int result.1
   let below_l : (x : words) -> bool
     ensures result = (worth x < order)
   (** A 64-byte hash modulo L. *)
@@ -108,6 +113,11 @@ let rec spec odd (x : int) : bool @opaque
   decreases x
 = if x < 2 then x = 1 else odd (x - 2)
 
+let lemma whole (x : int) : unit
+  decreases x
+  with half, odd
+= if x < 2 then () else whole (x - 2)
+
 let lemma halves (q : int) (b : int) : unit
   decreases q
   with half, odd
@@ -124,9 +134,6 @@ let spec worth (x : words) : int
   + 1461501637330902918203684832716283019655932542976 * int x.w5
   + 6277101735386680763835789423207666416102355444464034512896 * int x.w6
   + 26959946667150639794667015087019630673637144422540572481103610249216 * int x.w7
-
-let is_none (x : words) : bool
-= x.w0 = 0 && x.w1 = 0 && x.w2 = 0 && x.w3 = 0 && x.w4 = 0 && x.w5 = 0 && x.w6 = 0 && x.w7 = 0
 
 (* Four bytes as a word. *)
 let word (a : u8) (b : u8) (c : u8) (d : u8) : u32
@@ -183,6 +190,19 @@ let split (x : words) : (words, bool)
   let r : words = { w0 = shift x.w0 b1; w1 = shift x.w1 b2; w2 = shift x.w2 b3; w3 = shift x.w3 b4; w4 = shift x.w4 b5; w5 = shift x.w5 b6; w6 = shift x.w6 b7; w7 = shift x.w7 0 } in
   halves (worth r) (int b0);
   (r, b0 = 1)
+
+(* A word shifted right by five, with the bits that come in from above. *)
+let low5 (w : u32) : (lo : int{0..31}, hi : int{0..134217727})
+  ensures int w = 32 * int hi + int lo
+= (w % 32, w / 32)
+
+let join5 (hi : int{0..134217727}) (above : int{0..31}) : u32
+  ensures int result = int hi + 134217728 * int above
+= let h : u32 = hi in let a : u32 = above in h + 134217728 * a
+
+let five_bits (x : words) : (words, int{0..31})
+= let l0, h0 = low5 x.w0 in let l1, h1 = low5 x.w1 in let l2, h2 = low5 x.w2 in let l3, h3 = low5 x.w3 in let l4, h4 = low5 x.w4 in let l5, h5 = low5 x.w5 in let l6, h6 = low5 x.w6 in let l7, h7 = low5 x.w7 in
+  ({ w0 = join5 h0 l1; w1 = join5 h1 l2; w2 = join5 h2 l3; w3 = join5 h3 l4; w4 = join5 h4 l5; w5 = join5 h5 l6; w6 = join5 h6 l7; w7 = join5 h7 0 }, l0)
 
 (* x - l - b, with what it borrows from the word above. *)
 let take (x : u32) (l : u32) (b : int{0..1}) : (lo : u32, out' : int{0..1})
