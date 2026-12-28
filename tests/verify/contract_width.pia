@@ -3,16 +3,21 @@
    one does in code, so a product by it needs the bits of both. At 132 bits
    each of the first six claims was proved, or refused, for a product that
    had wrapped (#2078). A number that needs more than 516 bits is refused.
+   A bound on a parameter that leads the first `requires` holds in every
+   goal, so `bounded` needs only the bits of 16^9; a bound after anything
+   else, as in `late`, is not used (#2202).
 // RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
-// CHECK: contract_width.pia:[[@LINE+13]]:3: failed: the postcondition holds
-// CHECK: contract_width.pia:[[@LINE+17]]:3: proved: the postcondition holds
-// CHECK: contract_width.pia:[[@LINE+21]]:3: failed: the postcondition holds
-// CHECK: contract_width.pia:[[@LINE+25]]:3: failed: the postcondition holds
-// CHECK: contract_width.pia:[[@LINE+29]]:3: failed: the assertion holds
-// CHECK: contract_width.pia:[[@LINE+32]]:3: failed: the postcondition holds
-// CHECK: contract_width.pia:[[@LINE+36]]:3: proved: the postcondition holds
-// CHECK: contract_width.pia:[[@LINE+40]]:3: skipped: the postcondition holds [not verified: a contract here, or of a function it calls, computes a number that may need more than 516 bits]
-// CHECK: 2 proved, 5 failed, 1 skipped
+// CHECK: contract_width.pia:[[@LINE+15]]:3: failed: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+19]]:3: proved: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+23]]:3: failed: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+27]]:3: failed: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+31]]:3: failed: the assertion holds
+// CHECK: contract_width.pia:[[@LINE+34]]:3: failed: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+38]]:3: proved: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+42]]:3: skipped: the postcondition holds [not verified: a contract here, or of a function it calls, computes a number that may need more than 516 bits]
+// CHECK: contract_width.pia:[[@LINE+46]]:3: proved: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+50]]:3: skipped: the postcondition holds [not verified: a contract here, or of a function it calls, computes a number that may need more than 516 bits]
+// CHECK: 3 proved, 5 failed, 2 skipped
 *)
 
 let gone (a : u64) (b : u64) (c : u64) : unit
@@ -50,6 +55,16 @@ let eight (a : u64) : unit
 = ()
 
 let nine (a : u64) : unit
-  requires a = 1
-  ensures a * a * a * a * a * a * a * a * a = 1
+  requires a >= 1
+  ensures a * a * a * a * a * a * a * a * a >= 1
+= ()
+
+let bounded (a : u64) : unit
+  requires a <= 16 && a >= 1
+  ensures a * a * a * a * a * a * a * a * a <= 68719476736
+= ()
+
+let late (b : bool) (a : u64) : unit
+  requires b && a <= 1
+  ensures a * a * a * a * a * a * a * a * a <= 1
 = ()

@@ -1,6 +1,6 @@
 # Migrations
 
-Pia changes before 0.1.0, and sometimes after. Each change after which source that piac accepted is rejected, or means something else, ships a **migration rule** in the same pull request ([ADR 0073](adr/0073-prover-identity-abi-version-and-advisories.md#5-every-breaking-change-ships-a-migration)). A rule finds the old form in your source. If a mechanical rewrite is safe, it rewrites it. If not, it says what to write instead, for you or an agent to decide.
+Pia changes between minor releases until 1.0 ([versioning](roadmap.md#versioning)), and [each release's notes](releases/0.3.0.md#upgrading-from-02) say what to change. Each change after which source that piac accepted is rejected, or means something else, ships a **migration rule** in the same pull request ([ADR 0073](adr/0073-prover-identity-abi-version-and-advisories.md#5-every-breaking-change-ships-a-migration)). A rule finds the old form in your source. If a mechanical rewrite is safe, it rewrites it. If not, it says what to write instead, for you or an agent to decide.
 
 ## Running it
 

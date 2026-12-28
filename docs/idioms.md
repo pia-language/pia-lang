@@ -98,7 +98,7 @@ These have no lint yet, but the same opinion applies:
 - **An integer that stands for a choice is a variant.** `requires mode < 3` on a `u8` is a three-constructor variant, `type | Read | Write | Append`. `match` must cover every constructor, and the verifier knows which one built a value.
 - **A buffer and a separate length is a slice.** `(buf : [u8]) (n : usize) requires n <= len buf` is `buf.[0 .. n]`: a slice carries its length, and its bounds are one goal where it is made.
 - **Parallel arrays of the same length are a buffer of records.** `requires len fill = len dem` on every function that takes both is a slice of `{ fill : u16; dem : u16 }`, stored as one buffer per field anyway, so the layout does not change and the lengths are equal by construction.
-- **Facts about several fields will be record invariants.** `let range = type { lo : i32; hi : i32 } where lo <= hi` states once what every function on ranges would otherwise require. Record `where` invariants and refinement types such as `{ y : i32 | lo <= y }` are designed but not implemented yet ([status](status.md)).
+- **Facts about several fields are a record invariant.** `let range = type { lo : i32; hi : i32 } where lo <= hi` states once what every function on ranges would otherwise require. Refinement types on a value, such as `{ y : i32 | lo <= y }`, are designed but not implemented yet ([status](status.md)).
 
 ## Facts between values: contracts
 
