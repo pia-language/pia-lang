@@ -11,7 +11,7 @@ Every integer overflow, every array index and every contract in a Pia program is
 
 The name is the second half of *Sophia*, and it stands for **Proved In Advance**.
 
-[Documentation](https://pia-lang.dev/) · [Getting started](docs/getting-started.md) · [Demo](docs/demo.md) · [Stream delineation](docs/streams.pia.md) · [Language tour](docs/tour.md) · [How verification works](docs/verification.md) · [The REPL and MCP server](docs/repl.md) · [Compared with other languages](docs/comparison.md) · [Status and roadmap](docs/status.md) · [Contributing](CONTRIBUTORS.md) · [Sponsor](https://github.com/sponsors/deanberris)
+[Documentation](https://pia-lang.dev/) · [Getting started](docs/getting-started.md) · [Demo](docs/demo.md) · [Stream delineation](docs/streams.pia.md) · [Language tour](docs/tour.md) · [How verification works](docs/verification.md) · [The REPL and MCP server](docs/repl.md) · [Compared with other languages](docs/comparison.md) · [Status and roadmap](docs/status.md) · [Release notes](docs/releases/0.3.0.md) · [Contributing](CONTRIBUTORS.md) · [Sponsor](https://github.com/sponsors/deanberris)
 
 **Try it cell by cell.** `pia repl` is a verified REPL: each cell is proved before it runs, and a redefinition that would break the code that uses it is refused. `pia mcp` serves the same session to an agent such as Claude over the Model Context Protocol, with a primer on the language, `:help` topics, a hint on every failed cell and what each proof cost. See [the REPL](docs/repl.md) and [agent skills](docs/agents.md).
 
@@ -101,16 +101,27 @@ The bounds goals inside the loop are proved first: `i < len dst` from the loop's
 
 - **Proved, not checked.** Overflow, bounds, division by zero, preconditions, postconditions, assertions and quantified properties (`forall`, `exists`) are all proved at compile time. The strongest guarantee is the default, and weaker behaviour such as wrapping arithmetic is opt-in and explicit.
 - **An ML-style language.** One `let` for every definition, including types, which are values. Curried functions, records as values, and range types such as `int{0..255}`.
+- **Concurrency that is proved.** Generators, functions that wait, tasks and green threads on stacks proved big enough, and `spread`, a parallel loop whose iterations are proved to own what they write, on the CPU's cores or an Apple GPU ([the tour](docs/tour.md#parallel-loops), [the library](docs/library.md#tasks-beside-each-other)).
+- **A standard library in Pia.** Allocators that free, vectors, maps and sets, text, JSON, linear algebra, sockets and files, each with contracts that callers prove against ([the library](docs/library.md)).
 - **Metaprogramming from day one.** Operators are not built in: `+` is a metaprogram in the prelude that expands to `add`. Derives such as `@derive(eq)` generate code that is then type checked and proved like code you wrote.
 - **Built on MLIR.** `piac` lowers Pia to its own MLIR dialects, proves the goals there, then compiles through LLVM to arm64 for Apple silicon, with NEON vectorisation, or to x86_64 Linux with AVX2.
 - **Editor support.** A language server shows failed proofs and their counterexamples as you type, and a VS Code extension uses it.
-- **A verified REPL.** `pia repl` builds up an environment one definition at a time, like a Lisp REPL, proving each one before it joins and running expressions with a JIT. `pia repl --json` and the MCP server `pia mcp` let scripts and agents use it ([The REPL](docs/repl.md)).
+- **A verified REPL.** `pia repl` builds up an environment one definition at a time, like a Lisp REPL, proving each one before it joins and running expressions with a JIT. `pia repl --json` and the MCP server `pia mcp` let scripts and agents use it ([The REPL](docs/repl.md)). A C or Pia program can [embed the same sessions](docs/embedding.md).
+- **A build tool.** [`coal`](docs/coal.md) builds packages of modules and links a program only when every goal has a signed proof.
 
 ## Status
 
-Pia is early and experimental. The compiler proves and compiles straight-line code, records, contracts and quantifiers today, and loops, cut at their invariants with termination checked by `decreases`, and compiles them (loops vectorised). Modules, generics, floats, variants and the concurrency model are designed but not built. [Status and roadmap](docs/status.md) has the details. The long-term target is a provably correct GIS pipeline, stream delineation and sediment transport over terrain images, running across the CPU and GPU.
+Pia is early and experimental, and syntax, flags and the ABI can all change between releases; each change that breaks source ships a [migration rule](docs/migrations.md). Built today: modules, generics and concepts, variants and recursive types, floats with proved error bounds, allocators and containers, theories, metaprograms, coroutines, tasks and parallel loops. Not built yet: `dyn`, refinement types on values, nested modules and channel protocols. [Status and roadmap](docs/status.md) has the details, and [the release notes](docs/releases/0.3.0.md) say what is new since 0.2. The first long programs are proved and run: [stream delineation](docs/streams.pia.md) and [sediment transport](docs/sediment.pia.md) over terrain, and [a small LLM](docs/llm.md).
 
-## Building
+## Installing
+
+CI publishes the tools, built and proved, for macOS on arm64 and Linux on x86_64. This installs the latest, or updates it ([what it does](docs/agents.md)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pia-language/pia-lang/main/tools/release/pia-update | sh
+```
+
+## Building from source
 
 Pia builds with [Bazel](https://bazel.build) through [Bazelisk](https://github.com/bazelbuild/bazelisk). The first build compiles the parts of LLVM and MLIR that Pia uses, so it takes a while.
 
@@ -128,6 +139,9 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs `bazel build //
 - [Language tour](docs/tour.md): the language as it is implemented today, with every example checked by the test suite
 - [How verification works](docs/verification.md): goals, intervals, Z3 and counterexamples
 - [The REPL](docs/repl.md): `pia repl`, its JSON mode and the MCP server
+- [The standard library](docs/library.md): every module, with what it gives
+- [Building packages with coal](docs/coal.md), [embedding sessions](docs/embedding.md) and [coroutine patterns](docs/coroutine-patterns.md)
+- [The feature index](docs/features.md): every built feature, with the page that explains it and a proved example
 - [Language design](docs/design.md): the whole language as designed, including the parts still to come
 - [Compiler architecture](docs/architecture.md), [grammar](docs/grammar.md), [IRGen](docs/irgen.md), [verifier](docs/verifier.md), [codegen](docs/codegen.md) and [metaprograms](docs/meta.md)
 - [Architecture Decision Records](docs/adr/README.md): why Pia is the way it is
