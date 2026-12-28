@@ -1,8 +1,8 @@
-# 145. A string literal is bytes the verifier knows, `print` needs no import and returns its error, and `main` may return a result
+# 145. A string literal is bytes the verifier knows, `print` returns its error, and `main` may return a result
 
 Date: 2026-12-28
 
-Status: Proposed. Dean asked for string literals and `print` in the next minor release ([#2238](https://github.com/pia-language/pia-lang/issues/2238)), and chose on the [design doc](https://claude.ai/artifact/U6P8zd9Q1ztb2YP7A6692H) that a `print` that fails returns the error. The rest is for review. All of it is built. Builds on [ADR 0028](0028-error-propagation-and-cleanup.md) (errors), [ADR 0039](0039-module-and-interface-syntax.md) (imports) and [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (slices of slices).
+Status: Proposed. Dean asked for string literals and `print` in the next minor release ([#2238](https://github.com/pia-language/pia-lang/issues/2238)), and chose on the [design doc](https://claude.ai/artifact/U6P8zd9Q1ztb2YP7A6692H) that a `print` that fails returns the error, that every function is imported, `print` too, and that literals have a type of their own. The rest is for review. All of it is built but that type (section 3). Builds on [ADR 0028](0028-error-propagation-and-cleanup.md) (errors), [ADR 0039](0039-module-and-interface-syntax.md) (imports) and [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (slices of slices).
 
 ## Context
 
@@ -15,6 +15,8 @@ Three parts of the compiler read a string's escapes and disagreed. In a metaprog
 This is a whole program:
 
 ```ocaml
+import Pia.Io.Console.Console { print }
+
 let main () = print "Hello, world!\n"
 ```
 
@@ -42,11 +44,25 @@ A `print` can fail: the disk is full, or the program was started with standard o
 
 Every other failure in Pia is a `result`, so this one is too. The cost is a `?` after each `print` but the last. Stopping the program from inside `print` was the other choice. It would let any call end a proved program before its cleanup ran.
 
-### 3. `print` needs no import
+`print` is imported like any other function. An earlier draft let a file name it with no import; one name with a rule of its own was not worth the line it saved. A file that calls `print` and has none is told the import to write.
 
-A file that names `print`, and binds no such name anywhere, is read as if it began with `import Pia.Io.Console.Console { print }`. It is the only such name. A program's own `print` always wins, so no program changes its meaning.
+### 3. A literal has a type of its own
 
-It is an import like any other: `piac --emit=imports` lists it, so `coal` builds what it needs, a Bazel target names `//lib/Pia/Io:console` in its `deps`, and the trust report shows the C function behind it.
+Not built yet. Dean asked for it on the design doc: a function can say that it must have a literal, and operations between literals have a meaning of their own.
+
+`literal` is the type of text the compiler knows in full. It turns into a `[u8]` or a `[u8; n]` where one is expected, which is all that section 1 says. A `[u8]` never turns into a `literal`.
+
+<!-- untested: not built yet -->
+```ocaml
+let complain (what : literal) = print_error ("error: " ++ what ++ "\n")
+```
+
+- **`++` joins two literals** into one, while compiling. Neither side may be a `[u8]`.
+- **`s.[lo .. hi]` is a literal** when both bounds are known while compiling, and otherwise a `[u8]`, whose bounds are proved.
+- **`len s`, `s.[0]` and `s = t`** are constants. Equality compares the bytes, never where they are stored.
+- **A choice between two literals** made while running is a `[u8]`, and so is the type a generic takes from a literal.
+- **The binary holds a literal's bytes only if the running program reads them.** They have no symbol, and equal literals may share storage. So a program cannot rely on finding one in its binary, nor use one to hide a secret.
+- **A function with a `literal` parameter is made for each literal it is given**, as a generic is for each type.
 
 ### 4. `main` may return a result
 
@@ -71,14 +87,14 @@ It means the comparisons it stands for: the length, and then each byte. So insid
 ## How it is built
 
 1. String literals, one reader of escapes, and the migration rule `string-escapes`.
-2. `Pia.Io.Console`, `print` with no import, and a `main` that returns a result.
+2. `Pia.Io.Console`, and a `main` that returns a result.
 3. String patterns.
 4. `coal new` makes a package that says hello, and the book's first chapter.
+5. The type `literal` and its operations.
 
 ## Consequences
 
 - **Breaking.** An unknown escape was accepted, and `\0` and `\x` inside a metaprogram change their meaning. `piac migrate` drops a backslash that did nothing, and reports the other two, since only a person knows which was meant ([migrations](../migrations.md)).
-- **`print` is a name with a meaning.** It is not reserved, and a program may define it. A file that forgot to import a `print` of its own gets the library's, and then a type error if it is called another way.
 - **Nothing is buffered.** Each `print` is one write to the system. A program that writes many small pieces should gather them first. A buffered writer belongs with formatting.
 - **A number cannot be printed yet** without turning it into bytes first, with `Pia.Core.Charconv`. Formatting is its own design, `Pia.Text.Format` ([ADR 0040](0040-cpp23-standard-library-in-pia.md), [ADR 0051](0051-variadic-generics-and-foreign-varargs.md)).
 
