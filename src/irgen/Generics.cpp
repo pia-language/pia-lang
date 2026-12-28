@@ -557,7 +557,7 @@ std::string Gen::notAbstract(mlir::func::FuncOp f) {
                   mlir::scf::ConditionOp, mlir::scf::ForOp, LoadOp, StoreOp,
                   SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp,
                   MovedOp, ViewOp, LoanOp, AddressOp, GeneratorOp, ClosureEnvOp,
-                  ClosureUnpackOp, ClosureStoreOp, DebugLocalOp>(op))
+                  ClosureUnpackOp, ClosureStoreOp, DebugLocalOp, MarkOp>(op))
       return;
     if (op->getDialect() && op->getDialect()->getNamespace() == "pia_contract")
       return;

@@ -142,6 +142,16 @@ Build time: clang's code generation took the same time with and without speculat
 - **The type names its ways out**, `@secret(reveal, reveal_all)`, and the trust report lists each call of one with the expression it releases. A module may define a secret type of its own the same way.
 - **Its operators are functions, not derives.** An operator on a record now finds the function of the type's module that is named for the operator and the type, such as `bxor_secret`, among its overloads. This works for every generic type.
 
-`select` masks, and its mask goes through `barrier`, an empty piece of assembly that LLVM cannot see into. That is a trusted `@lower`, as the ones of `reveal` are. A `cast` between public and secret elements needs a `@trusted` module, since one memory would be both. No secret can be passed to a C function.
+`select` masks, and its mask goes through `barrier`, an empty piece of assembly that LLVM cannot see into. That is a trusted `@lower`. A `cast` between public and secret elements needs a `@trusted` module, since one memory would be both. No secret can be passed to a C function.
 
 What compiled code does with a secret is not checked until step 3, so until then these are rules about the Pia program.
+
+## Notes from step 3 (2026-12-28)
+
+The check of the object is built for x86-64 and arm64, before the battery of step 2, because it needs no measurement to refuse a branch, an address or a division (#2242). `src/codegen/SecretCheck.h` says how it works. What differs from section 3:
+
+- **It reads LLVM's machine instructions just before they are printed, not the object through the MC layer.** Nothing changes the code after that, and there registers, stack slots and calls are still known for what they are. It is where stack bounds are checked too (ADR 0119).
+- **A secret is marked where code reads it, not where it enters.** Each read of a `@secret` field becomes a call that the optimiser cannot see into but can still vectorise, and that ends as an empty piece of assembly. So nothing has to be assumed of a parameter or of memory: a value that is only moved needs no mark, and whoever computes with one has read it.
+- **A secret's own module is followed as well.** What it reads has a plain type, so IRGen tracks it between the module's functions and refuses to let it leave as a public value.
+- **The instruction set is a list of what is refused** (divisions, square roots, `pdep` and `pext`) until step 2 measures what may be allowed. The docs say so.
+- **A ThinLTO link is refused** for a module that reads secrets, and so is a secret on the GPU, since piac does not make that machine code itself.

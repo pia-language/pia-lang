@@ -58,6 +58,7 @@ cc_library(
         "References.cpp",
         "Refinements.cpp",
         "Regions.cpp",
+        "Secrets.cpp",
         "Spread.cpp",
         "Suspends.cpp",
         "Target.cpp",

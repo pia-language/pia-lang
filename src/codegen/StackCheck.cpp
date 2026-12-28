@@ -1,4 +1,5 @@
 #include "codegen/StackCheck.h"
+#include "codegen/SecretCheck.h"
 #include "codegen/Stages.h"
 
 #include <algorithm>
@@ -742,6 +743,7 @@ static bool emit(llvm::Module &m, llvm::TargetMachine &tm,
   config->setInitialized();
   if (frames)
     pm.add(new ReadFrames(*frames));
+  pm.add(createSecretCheckPass(error));
   if (tm.addAsmPrinter(pm, os, nullptr,
                        assembly ? llvm::CodeGenFileType::AssemblyFile
                                 : llvm::CodeGenFileType::ObjectFile,
@@ -1053,6 +1055,17 @@ bool emitCheckingStacks(llvm::Module &m, llvm::TargetMachine &tm,
   llvm::raw_svector_ostream laidOut(object);
   if (!emit(m, tm, laidOut, assembly, &frames, error) ||
       !check(m, frames, error) || !error.empty())
+    return false;
+  os.write(object.data(), object.size());
+  return true;
+}
+
+bool emitCheckingSecrets(llvm::Module &m, llvm::TargetMachine &tm,
+                         llvm::raw_pwrite_stream &os, bool assembly,
+                         std::string &error) {
+  llvm::SmallVector<char, 0> object;
+  llvm::raw_svector_ostream made(object);
+  if (!emit(m, tm, made, assembly, nullptr, error) || !error.empty())
     return false;
   os.write(object.data(), object.size());
   return true;

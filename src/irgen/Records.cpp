@@ -1321,7 +1321,10 @@ R Gen::genField(const Node &n, Type expected) {
     return std::nullopt;
   if (rt.isSpecField(*i))
     specFieldSeen_ = true;
-  Value v = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+  auto read = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+  if (!rt.isSpecField(*i) && !markSecretRead(rt, n, read))
+    return std::nullopt;
+  Value v = read;
   // A read through a loan a field holds (ADR 0105) is a borrow of the
   // lender: it may be read and lent again, never moved out.
   bool lent = rt.isLentField(*i) || lentReads_.count(n.kids[0].get());

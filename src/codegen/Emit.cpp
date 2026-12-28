@@ -7,6 +7,7 @@
 #include "codegen/Codegen.h"
 #include "codegen/DebugInfo.h"
 #include "codegen/RowReads.h"
+#include "codegen/SecretCheck.h"
 #include "codegen/Spreads.h"
 #include "codegen/StackCheck.h"
 #include "codegen/Stages.h"
@@ -940,6 +941,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   markEffects(*m);
   markIndirectCalls(*m);
   nameStackDepths(*m);
+  declareSecretMarks(*m);
   std::vector<CEntry> cEntries = takeCEntries(*m);
   finishDebugInfo(*m, tm->getTargetTriple(), facts);
   fenceLicensedCalls(*m);
@@ -1008,6 +1010,12 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
     error = "a stack bound is checked against the frames piac lays out, and "
             "a ThinLTO link lays them out again; link the module with `piac "
             "--link`, which checks them (ADR 0119, section 3)";
+    return false;
+  }
+  if (hasSecretMarks(module)) {
+    error = "what is done with a secret is checked in the machine code piac "
+            "makes, and a ThinLTO link makes it again; link the module with "
+            "`piac --link`, which checks it (ADR 0104, section 3)";
     return false;
   }
   keepUnwindRules(module);
@@ -1283,11 +1291,17 @@ bool emitObject(llvm::Module &module, const Options &options,
   keepUnwindRules(module);
   defineThreadSlots(module);
   keepStateNames(module);
+  // Secrets are followed through the machine code (ADR 0104, section 3).
+  const bool secrets = hasSecretMarks(module);
+  if (secrets)
+    settleSecretMarks(module, *tm, options.optLevel > 0);
   if (hasStackBounds(module)) {
     switchForeignCalls(module);
     bindSupportEagerly(module);
     return emitCheckingStacks(module, *tm, os, assembly, error);
   }
+  if (secrets)
+    return emitCheckingSecrets(module, *tm, os, assembly, error);
   if (hasDebugInfo(module))
     return emitWithDebugInfo(module, *tm, os, assembly, error);
   llvm::legacy::PassManager pm;

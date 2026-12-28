@@ -5,6 +5,7 @@
 #include "codegen/Backedges.h"
 #include "codegen/Phases.h"
 #include "codegen/RowReads.h"
+#include "codegen/SecretCheck.h"
 #include "codegen/SliceBuffers.h"
 #include "codegen/StackCheck.h"
 #include "codegen/Stages.h"
@@ -4236,6 +4237,7 @@ void eraseContracts(mlir::ModuleOp module) {
   (void)transforms::splitGenerators(module);
   transforms::settlePerThread(module);
   markStackSources(module);
+  placeSecretMarks(module);
   fenceEscapingProducts(module);
 }
 
@@ -4916,6 +4918,8 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   patterns.add<IntToFloatLowering, FloatToIntLowering,
                BitcastLowering<ToBitsOp>, BitcastLowering<FromBitsOp>>(types,
                                                                        ctx);
+  // A secret read in code (ADR 0104).
+  addMarkedPatterns(types, patterns);
   // A buffer shared for a call (ADR 0120).
   patterns.add<ShareLowering>(types, ctx);
   // Atomics (ADR 0052).
