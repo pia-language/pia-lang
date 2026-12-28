@@ -1784,8 +1784,9 @@ bool Gen::refined(Type t) {
     return false;
   if (types_.refinements(rec.getName().str()))
     return true;
-  for (auto [i, ft] : llvm::enumerate(rec.getFieldTypes()))
-    if (fieldRefined(rec, i, [&] { return refined(ft); }))
+  auto fields = rec.getFieldTypes();
+  for (unsigned i = 0; i < fields.size(); ++i)
+    if (fieldRefined(rec, i, [&] { return refined(fields[i]); }))
       return true;
   return false;
 }
@@ -1870,7 +1871,7 @@ bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop,
   }
   auto rec = mlir::cast<RecordType>(t);
   const bool variant = types_.isVariant(rec);
-  for (auto [i, name, ft] :
+  for (const auto &[i, name, ft] :
        llvm::enumerate(rec.getFieldNames(), rec.getFieldTypes())) {
     llvm::SaveAndRestore recs(recs_, recsIn(rec, i));
     if (says(ft)) {

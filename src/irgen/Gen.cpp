@@ -386,7 +386,7 @@ void Gen::declareDatatypes() {
     auto d =
         create<DatatypeOp>(module_.getLoc(), b_.getStringAttr(rec.getName()),
                            b_.getArrayAttr(names), b_.getArrayAttr(payloads));
-    if (!quantifiedRecs_.count(rec.getName().str()))
+    if (!quantifiedRecs_.contains(rec.getName().str()))
       continue;
     // Each constructor's `where` functions, or "" for one with none.
     for (bool own : {false, true}) {
