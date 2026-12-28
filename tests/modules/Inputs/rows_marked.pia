@@ -1,0 +1,10 @@
+(* `@generic` is for piac to write, for value_param_exports.pia. *)
+module Demo.Marked : Marked
+interface Marked = sig
+  let block = let (n : usize) => type { cells : [u8; n] }
+  let last : (b : block 4) -> u8
+  let first : (b : block n) -> u8 @generic
+end
+let block = let (n : usize) => type { cells : [u8; n] }
+let last (b : block 4) : u8 = b.cells.[3]
+let first (b : block n) : u8 = 0

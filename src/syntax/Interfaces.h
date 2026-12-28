@@ -135,6 +135,13 @@ bool isOperatorFunction(const Node &item);
 // function trusted that this leaves out, which piac checks when it compiles.
 // interfaceArtifacts marks each exported function listed here `@trusted`,
 // so importers know which callee `ensures` they may optimise from.
+// Marks `@generic` each entry of `program`'s interfaces whose only generic
+// parameters are value parameters, `n` in `(v : row n) -> u8` (#2289). It is
+// exported with its definition, as every generic is, but its own text does
+// not say it is one: that takes the type `row`, which another module may
+// define, so it is read from `resolved`, the program with its imports.
+void markValueGenerics(Node &program, const Node &resolved);
+
 std::map<std::string, std::string> trustedContracts(const Node &resolved);
 
 // The functions of `resolved` that may call a foreign function not declared
@@ -238,6 +245,10 @@ bool isReenters(const Node &n);
 // name are told apart by the types of their parameters (#2197).
 class Suspending {
 public:
+  Suspending() = default;
+  // The same for the entries of another mark, such as `@generic`.
+  explicit Suspending(std::string mark) : mark_(std::move(mark)) {}
+
   void add(const Node &iface);
   // Whether an entry of this name says `@suspends`.
   bool any(const std::string &name) const { return entries_.count(name) != 0; }
@@ -249,6 +260,7 @@ public:
   bool has(const Node &def) const;
 
 private:
+  std::string mark_ = "suspends";
   // The parameters' types of each entry that does, by name.
   std::map<std::string, std::set<std::string>> entries_;
   std::set<std::string> plain_;

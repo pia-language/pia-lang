@@ -1,0 +1,57 @@
+(* An interface lists functions whose only generic parameter is a value
+   parameter, `n` in `block n` (#2289). Each goes to importers with its
+   definition, as every generic does, and the artifact marks its entry
+   `@generic`, since `block` may be another module's type. An importer
+   proves the instances it makes.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --verify --no-lint %S/Inputs/rows_exported.pia | FileCheck --check-prefix=DEF %s
+// RUN: piac --emit=interface -o %t %S/Inputs/rows_exported.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Demo.Rows.Rows.piai
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/rows_second.pia
+// RUN: FileCheck --check-prefix=SECOND %s < %t/Demo.Second.Second.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: not piac --emit=interface -o %t %S/Inputs/rows_marked.pia 2>&1 | FileCheck --check-prefix=MARKED %s
+*)
+import Demo.Rows.Rows
+import Demo.Second.Second
+
+let head (b : Demo.Rows.block 3) : u8
+  ensures result = b.cells.[0]
+= Demo.Rows.first b
+
+let last (r : region) (v : Demo.Rows.row 8 r) : u8
+  ensures result = v.data.[7]
+= Demo.Rows.at v 7
+
+let next (b : Demo.Rows.block 3) : u8 = Demo.Second.second b
+
+let sizes (b : Demo.Rows.block 7) : usize
+  ensures result = 7
+= Demo.Rows.size b
+
+let wiped (b : inout mutable Demo.Rows.block 3) : unit
+  ensures b.cells.[2] = 0
+= Demo.Rows.clear b
+
+(* `past` reads element 3, so it proves at 4 and fails at 3. *)
+let inside (b : Demo.Rows.block 4) : u8 = Demo.Rows.past b
+let outside (b : Demo.Rows.block 3) : u8 = Demo.Rows.past b
+
+(*
+// DEF: not proved generically: 'past' is proved at each instance, since only an instance knows its value parameter 'n', and nothing here calls it [generic]
+// DEF: 0 failed
+// PIAI: let first : (b : block n) -> u8 @generic requires n > 0
+// PIAI: let blank : (x : u8) -> block 4{{$}}
+// PIAI: let size : (b : block 2) -> usize{{$}}
+// PIAI: let size : (b : block n) -> usize @generic ensures result = n
+// PIAI: let first (b : block n) : u8
+// PIAI-NOT: let blank (
+// PIAI: let size (b : block n) : usize
+// SECOND: let second : (b : Demo.Rows.block n) -> u8 @generic requires n > 1
+// SECOND: let second (b : Demo.Rows.block n) : u8
+// CHECK: rows_exported.pia:27:31: proved: the index is within bounds
+// CHECK: rows_exported.pia:27:31: failed: the index is within bounds
+// CHECK-NEXT: counterexample: index = 3, length = 3
+// CHECK: 1 failed, 0 skipped
+// MARKED: rows_marked.pia:6:{{[0-9]+}}: error: in an interface, write 'let first' without @generic; piac --emit=interface records it
+*)

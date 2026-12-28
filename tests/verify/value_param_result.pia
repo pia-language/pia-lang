@@ -1,0 +1,34 @@
+(* A body that returns its value parameter `n` shares no value with the
+   contract that names it, so a caller learns what the contract says
+   (#2295). Before, `result = n` told it that the result is itself.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let block = let (n : usize) => type { cells : [u8; n] }
+let extent = type { size : usize; tag : u8 }
+
+let size (b : block n) : usize
+  ensures result = n
+= n
+
+let extent_of (b : block n) : extent
+  ensures result.size = n && result.tag = 1
+= { size = n; tag = 1 }
+
+let seven (b : block 7) : usize
+  ensures result = 7
+= size b
+
+let seven_of (b : block 7) : usize
+  ensures result = 7
+= (extent_of b).size
+
+(*
+// CHECK: value_param_result.pia:[[#@LINE+3]]:3: failed: the postcondition holds
+*)
+let not_eight (b : block 7) : usize
+  ensures result = 8
+= size b
+
+(*
+// CHECK: 4 proved, 1 failed, 0 skipped
+*)

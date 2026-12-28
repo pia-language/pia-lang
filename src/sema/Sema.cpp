@@ -2170,6 +2170,16 @@ static bool checkLiterals(const Node &item, const TypeResolver &types,
   return ok;
 }
 
+bool takesValueParams(const Node &type, TypeResolver &types) {
+  std::set<std::string> declared;
+  const Node *cur = &type;
+  for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get())
+    declared.insert(cur->kids[0]->text);
+  FuncSig sig;
+  valueParamsIn(type, types, declared, sig);
+  return !sig.valueParams.empty();
+}
+
 // "regions:r,s" (irgen/Regions.cpp) -> {r, s}.
 static std::vector<std::string> regionsOf(llvm::StringRef flags) {
   std::vector<std::string> out;
