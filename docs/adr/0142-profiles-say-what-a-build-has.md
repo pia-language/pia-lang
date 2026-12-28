@@ -53,6 +53,13 @@ Needs are constants once the model is known, so the check is folding and never a
 
 `Pia.Target` has axioms that a GPU or a small core does not meet, such as a page size and 128-bit vectors. They move behind the offer they belong to, and hold only where the model makes that offer.
 
+**The width of `usize` is one of these facts**, with no floor that every program shares (Dean, 2026-12-28; this replaces the 32-bit floor of the `usize` audit, and amends the `ptr_bits >= 32` axiom of [ADR 0049](0049-targets-are-theories.md)).
+
+- A new value, `size_bits`, is 64 on today's targets, 32 on a Cortex-M and 16 on the smallest chips. It is separate from `ptr_bits`, since an address can be wider than a size. The theory says only that it is at least 16.
+- A build for one target uses the exact width, so `max usize` is a constant there.
+- A portable module is proved for every width that it accepts: from 16 bits up if it says nothing, or from what its need says, as in `@needs(target_value "size_bits" >= 32)`. A target with narrower sizes refuses the module by that need.
+- The library's modules start with the 32-bit need, and each drops it once it proves at 16 bits.
+
 What stays in the compiler is how work is launched. The rule that a host loop may not read a buffer that queued GPU work writes comes from ADR 0068's command buffers, not from the device.
 
 ### 3. What a function needs is a derived mark: `@uses`
@@ -137,7 +144,7 @@ Sizes compare the steps with each other; they are not durations. CI boots each s
 
 - **Strongest guarantee by default.** A target with no operating system has nothing until the build lists it. Each relaxation is a line in the profile.
 - **No version numbers.** Every step adds a feature, so each goes to a minor release.
-- **Deferred steps.** Until step 5, `spread` for a bare target is still refused only by the linker. Until step 3, the GPU keeps its own rules, which refuse the same programs. Until step 7, a profile cannot plug `pages`, so a bare target has pools and slabs over its own memory but no default heap. Models of small cores wait for 32-bit `usize` (#792, #793, #794), and those targets are refused until then. None is weaker than its name.
+- **Deferred steps.** Until step 5, `spread` for a bare target is still refused only by the linker. Until step 3, the GPU keeps its own rules, which refuse the same programs. Until step 7, a profile cannot plug `pages`, so a bare target has pools and slabs over its own memory but no default heap. Models of small cores wait for a `usize` that follows the model (#792, #793, #794), and those targets are refused until then. A 16-bit target also needs a code generator, which no step here builds. None is weaker than its name.
 - **No workarounds in public APIs.** No function gains a parameter. Seams are the interfaces that exist, and three modules stop going around them.
 - **Benchmarks.** None promised.
 
