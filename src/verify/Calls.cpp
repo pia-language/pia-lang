@@ -158,12 +158,13 @@ Encoder::readerGuards(Value v, Operation *u, bool build,
           l = x.getLhs();
           negated = true;
         }
-    Value left = env_.lookup(l);
-    if (!left)
-      return {};
-    if (!build)
-      return {left};
-    guards.push_back(isOr != negated ? notOf(left) : left);
+    // A left side with no term yet is left out, and the readers after it still
+    // guard `v`: so it is of the fields that `=` compares in a record (#2207).
+    if (Value left = env_.lookup(l)) {
+      if (!build)
+        return {left};
+      guards.push_back(isOr != negated ? notOf(left) : left);
+    }
   }
   if (!isContractSink(u))
     llvm::append_range(guards, contractGuards(u, build, known));
