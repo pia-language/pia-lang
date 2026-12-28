@@ -443,7 +443,8 @@ R Gen::genCast(const Node &n, Type expected) {
   // block given back to the heap: the view is filled with the type's
   // default when the cast runs, so every element is a value.
   std::optional<int64_t> fill;
-  if (!cell && plainBytes(sl.getElementType()) == 0) {
+  if (!cell && plainBytes(sl.getElementType()) == 0 &&
+      !secretOfPlain(sl.getElementType())) {
     if (auto it = mlir::dyn_cast<IntType>(sl.getElementType()))
       fill = it.contains(llvm::APInt(kWidth, 0))
                  ? 0
@@ -457,6 +458,14 @@ R Gen::genCast(const Node &n, Type expected) {
     return b;
   auto bs = mlir::dyn_cast<SliceType>(b->type);
   uint64_t from = bs ? elementBytes(bs.getElementType()) : 0;
+  // A view at another type would read a secret's bytes as public ones, or
+  // write secrets where public bytes are read. An allocator, whose module is
+  // `@trusted`, makes a buffer of secrets from bytes it owns.
+  if (bs && !trusted_ && adlModule_.empty() && !contract_ && !ghost_ &&
+      (holdsSecret(bs.getElementType()) || holdsSecret(sl.getElementType())))
+    return fail(n, cat("a cast from ", typeName(bs), " to ", typeName(sl),
+                       " would give one memory both public and secret "
+                       "elements, so it is for a @trusted module"));
   // One view would read the memory plainly while another task writes the
   // cells of the other, which is a race that no loan shows.
   if (bs && !trusted_ &&
@@ -485,9 +494,12 @@ R Gen::genCast(const Node &n, Type expected) {
   // power of two either.
   auto toRec = mlir::dyn_cast<RecType>(sl.getElementType());
   std::optional<RecLayout> recLay = toRec ? recLayout(toRec) : std::nullopt;
-  bool toRecord = recordBytes(sl.getElementType()) != 0 || recLay;
-  bool fromRecord = recordBytes(bs.getElementType()) != 0 ||
-                    mlir::isa<RecType>(bs.getElementType());
+  // One of secrets of a plain type is laid out as one of that type.
+  bool toRecord = (recordBytes(sl.getElementType()) != 0 || recLay) &&
+                  !secretOfPlain(sl.getElementType());
+  bool fromRecord = (recordBytes(bs.getElementType()) != 0 ||
+                     mlir::isa<RecType>(bs.getElementType())) &&
+                    !secretOfPlain(bs.getElementType());
   if (!abstractTo && !abstractFrom &&
       ((toRecord && from != 1) || (fromRecord && size != 1)))
     return fail(n, "a buffer of records is cast from bytes and back to "

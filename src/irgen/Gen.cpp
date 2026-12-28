@@ -80,6 +80,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   hiding_ = sema::typesThatHideLoans(sigs_, types_);
   collectLinear(program);
   collectSealed(program);
+  collectSecret(program);
   collectCrossing(program);
   collectConstants(program);
   collectEmbeds(program);
