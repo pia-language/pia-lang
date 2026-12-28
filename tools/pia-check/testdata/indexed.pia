@@ -1,6 +1,7 @@
 (* Goals that the solver of pia-check proves by arithmetic on whole numbers:
    two indexes that are one, a remainder of a number that is less, products
-   turned round, and products that take more than 68 bits. *)
+   turned round, products that take more than 68 bits, a product of two numbers
+   that may be negative, and a shift by a number that is not known. *)
 module Indexed
 
 let read_at (xs : [u8]) (i : usize) (j : usize) : u8
@@ -30,3 +31,17 @@ let cell (n : usize) (rows : usize) (r : usize) (c : int{0..15}) : usize
   requires r < rows && rows * 16 <= n
   ensures result < n
 = r * 16 + c
+
+let signed (a : i32) (b : i32) : i64
+  ensures result = b * a
+= a * b
+
+let bit_of (s : int{0..63}) : u64
+  ensures result >= 1
+= let one : u64 = 1 in one << s
+
+(* The graph solver has no room for this product, and the solver after it
+   proves the goal. *)
+let wide (a : u64) (b : u64) : u64
+  requires a < 4294967296 && b < 4294967296
+= a * b

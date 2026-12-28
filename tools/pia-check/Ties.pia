@@ -17,7 +17,7 @@ import Pia.Check.Sums.Sums { row, part, prod }
 import Pia.Check.Lines.Lines { line, reading, sums_to, numbered }
 import Pia.Check.Operators.Operators { op, node, tells }
 import Pia.Check.Sayings.Sayings { saying, valued, meant, all_meant, value_at }
-import Pia.Check.Defined.Defined { modest, is_modest, few, nothing, need_at, row_of }
+import Pia.Check.Defined.Defined { top_of, modest, is_modest, few, nothing, need_at, row_of }
 import Pia.Check.Worth.Worth { quot_is, quot_only, worth, worth_is }
 
 interface Ties = sig
@@ -48,6 +48,10 @@ interface Ties = sig
   (** a times b, where b is at least 0 and all that comes up is small. *)
   let whole_times : (a : pair) -> (b : pair) -> (bool, pair)
     requires small a
+    ensures result.0 ==> small result.1
+  (** The same where b may be below 0. *)
+  let signed_times : (a : pair) -> (b : pair) -> (bool, pair)
+    requires small a && small b
     ensures result.0 ==> small result.1
   (** a times 2 to the m. *)
   let shifted : (a : pair) -> (m : int{0..100}) -> (bool, pair)
@@ -97,20 +101,20 @@ let alone (k : u32) (c : int{-1..1}) (spec v : [int]) : line
   x
 
 (* What the rule needs says that number k, or 0 less it, is less than 2^67. *)
-let is_under (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (k : u32) (c : int{-1..1}) (spec v : [int]) : bool
+let is_under (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (z : u8) (k : u32) (c : int{-1..1}) (spec v : [int]) : bool
   requires (h ==> numbered known num v && all_meant say claims rows parts needs lo hi v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires lo <= hi && hi <= len needs
   requires k < len v && c <> 0
-  ensures result && h ==> (if c = 1 then v.[k] else 0 - v.[k]) < 0x80 * 0x1000_0000_0000_0000
+  ensures result && h ==> (if c = 1 then v.[k] else 0 - v.[k]) < top_of z
 = let x = alone k c v in
   let found : mutable bool = false in
   for i in lo .. hi
-    invariant found && h ==> (if c = 1 then v.[k] else 0 - v.[k]) < 0x80 * 0x1000_0000_0000_0000
+    invariant found && h ==> (if c = 1 then v.[k] else 0 - v.[k]) < top_of z
   do
     if needs.[i] < len say then (
       need_at h say claims rows parts needs lo hi i v;
       let n = row_of h known num claims rows parts say.[needs.[i]] x v in
-      if n.ok && is_modest n.much then found <- true else ()
+      if n.ok && is_modest z n.much then found <- true else ()
     ) else ()
   done;
   found
@@ -121,22 +125,22 @@ let lemma num_is (h : bool) (known : [bool]) (num : [pair]) (k : u32) (v : [int]
   with numbered
 = ()
 
-let lemma few_near (n : pair) : unit
+let lemma few_near (z : u8) (n : pair) : unit
   requires n.h = 0
-  ensures small n ==> modest (val n)
+  ensures small n ==> modest z (val n)
   with small, val
 = ()
 
-(* Number k is less than 2^67 from 0. *)
-let is_near (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (k : u32) (spec v : [int]) : bool
+(* Number k has room in the sort z. *)
+let is_near (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (z : u8) (k : u32) (spec v : [int]) : bool
   requires (h ==> numbered known num v && all_meant say claims rows parts needs lo hi v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires lo <= hi && hi <= len needs
   requires k < len v
-  ensures result && h ==> modest v.[k]
+  ensures result && h ==> modest z v.[k]
 = let n = num.[k] in
   num_is h known num k v;
-  if known.[k] && is_small n && n.h = 0 then (few_near n; true)
-  else is_under h known num say claims rows parts needs lo hi k 1 v && is_under h known num say claims rows parts needs lo hi k (-1) v
+  if known.[k] && is_small n && n.h = 0 then (few_near z n; true)
+  else is_under h known num say claims rows parts needs lo hi z k 1 v && is_under h known num say claims rows parts needs lo hi z k (-1) v
 
 (* Number k is at least 0. *)
 let is_up (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (k : u32) (spec v : [int]) : bool
@@ -177,20 +181,20 @@ let is_fitted (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize)
     let z = meaning class l.sort (tb + u) in
     value_at h class l tb nt who v k;
     fair_at h class l tb nt u;
-    is_wide z && (z = 49 || is_near h known num say claims rows parts needs lo hi k v)
+    is_wide z && (z = 49 || is_near h known num say claims rows parts needs lo hi 49 k v)
   )
 
 (* What a term of the wide class z is, where what makes it has room. *)
 let lemma has_room (class : [u8]) (l : logic) (tb : u32) (u : u32) (a : int) (b : int) (k : u8) : unit
   requires exact class l tb u && takes l (tb + u) 2 && wide (means class l.sort (tb + u)) && k = means class l.top (tb + u)
   requires a = size (arg_of l (tb + u) 0) && b = size (arg_of l (tb + u) 1)
-  ensures k = 58 && modest (product a b) ==> size u = product a b
+  ensures k = 58 && modest (means class l.sort (tb + u)) (product a b) ==> size u = product a b
   ensures fits a && fits b ==> W.tells k a b (size u)
   with exact
 = ()
 
 let lemma told_shl (a : int) (b : int) (t : int) : unit
-  requires W.tells 64 a b t && b >= 0 && modest (product a (power b))
+  requires W.tells 64 a b t && b >= 0 && modest 49 (product a (power b))
   ensures t = product a (power b)
   with W.tells
 = ()
@@ -349,7 +353,7 @@ let lemma operator_tells (h : bool) (class : [u8]) (l : logic) (tb : u32) (u : u
 = if h then has_room class l tb u a b k else ()
 
 let lemma shl_tells (h : bool) (a : int) (b : int) (t : int) : unit
-  requires h ==> W.tells 64 a b t && b >= 0 && modest (product a (power b))
+  requires h ==> W.tells 64 a b t && b >= 0 && modest 49 (product a (power b))
   ensures h ==> t = product a (power b)
 = if h then told_shl a b t else ()
 
@@ -385,7 +389,7 @@ let is_masked (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize)
   )
 
 let lemma if_room (h : bool) (class : [u8]) (l : logic) (tb : u32) (u : u32) (a : int) (b : int) : unit
-  requires h ==> exact class l tb u && a = size (arg_of l (tb + u) 0) && b = size (arg_of l (tb + u) 1) && modest (product a b)
+  requires h ==> exact class l tb u && a = size (arg_of l (tb + u) 0) && b = size (arg_of l (tb + u) 1) && modest (means class l.sort (tb + u)) (product a b)
   requires takes l (tb + u) 2 && wide (means class l.sort (tb + u)) && means class l.top (tb + u) = 58
   ensures h ==> size u = product a b
 = if h then has_room class l tb u a b 58 else ()
@@ -420,7 +424,7 @@ let is_worth (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) 
 let is_times (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (w : u32) (a : u32) (b : u32) (spec v : [int]) : bool
   requires (h ==> world class l tb nt && valued class l tb nt who v && numbered known num v && all_meant say claims rows parts needs lo hi v) && len who = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires lo <= hi && hi <= len needs && w < nt && a < len v && b < len v
-  requires h ==> modest (product v.[a] v.[b])
+  requires h ==> modest (means class l.sort (tb + w)) (product v.[a] v.[b])
   ensures result && h ==> size w = product v.[a] v.[b]
 = let r : usize = tb + w in
   let x = nth_arg l r 0 in
@@ -441,7 +445,8 @@ let is_product (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize
   requires h ==> v.[u] = worth o v.[a] v.[b] (size w)
   ensures result && h ==> size w = v.[u]
 = worth_is o v.[a] v.[b] (size w);
-  if is_near h known num say claims rows parts needs lo hi u v = false then false else (
+  let z : u8 = match o with | Times -> meaning class l.sort (tb + w) | _ -> 49 in
+  if is_near h known num say claims rows parts needs lo hi z u v = false then false else (
     match o with
     | Times -> is_times h class l tb nt who known num say claims rows parts needs lo hi w a b v
     | Shl ->
@@ -673,6 +678,21 @@ let is_number (spec h : bool) (known : [bool]) (num : [pair]) (claims : [claim])
   let down = minus n in
   p.ok && less p.much n = false || q.ok && is_small down && less q.much down = false
 
+let lemma both_minus (a : int) (b : int) : unit
+  ensures product (0 - b) (0 - a) = product b a
+  with product
+= ()
+
+let signed_times (a : pair) (b : pair) : (ok : bool, m : pair)
+  requires small a && small b
+  ensures ok ==> small m && val m = product (val b) (val a)
+= if b.h > 0 || b.h = 0 && b.l >= 0 then whole_times a b else (
+    let c = minus a in
+    let d = minus b in
+    both_minus (val a) (val b);
+    if is_small c then whole_times c d else (false, a)
+  )
+
 (* Number u is made of two that are known, a and b, and f says what it is. *)
 let folded (spec h : bool) (o : op) (a : u32) (b : u32) (known : [bool]) (num : [pair]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : saying) (u : u32) (spec v : [int]) : bool
   requires (h ==> numbered known num v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
@@ -686,7 +706,7 @@ let folded (spec h : bool) (o : op) (a : u32) (b : u32) (known : [bool]) (num : 
   if known.[a] = false || known.[b] = false || is_small x = false || is_small y = false then false else (
     match o with
     | Times ->
-      let ok, n = whole_times x y in
+      let ok, n = signed_times x y in
       other_way (val x) (val y);
       if ok then is_number h known num claims rows parts f u n v else false
     | Shl ->
