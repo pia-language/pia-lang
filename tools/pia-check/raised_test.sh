@@ -22,6 +22,7 @@ distances=${16}
 stopped=${17}
 ended=${18}
 kinds=${19}
+ranged=${20}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -284,4 +285,14 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of these kinds ask what the code says, not 17"
 renamed "pia.abort 15" "pia.empty 16" "pia.clz 16" "smt.ite 14" "smt.array.store 15" "pia_contract.obligation 16"
 code 17 34 7 171
+
+# The same of what a quantifier says first of a call that asks for its variable
+# to be in range.
+core=$tmp/ranged.core
+"$piac" --verify --no-lint --core-file="$core" "$ranged" >/dev/null ||
+  fail "piac, on ranged"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals over a range ask what the code says, not 14"
+renamed "smt.bv.neg 6" "smt.ite 12" "smt.implies 11" "smt.array.select 12"
+code 14 27 5 102
 echo PASS

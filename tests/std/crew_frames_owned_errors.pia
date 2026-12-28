@@ -1,0 +1,55 @@
+(* A task that a crew runs is joined (#78).
+// RUN: mkdir -p %t
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Finish.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Coro/Memory.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Coro/Switch.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Coro/Step.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Coro.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Deque.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Shared.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Idle.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Inbox.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Board.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Turns.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Bell.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Crew/Line.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Timers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Handover.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Poll.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Crew/Net.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Crew.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Crew/Frames.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Ring.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Nook.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Chan.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { pause }
+import Pia.Task.Crew.Frames.Frames { spawn, in_place }
+
+let stays () : u32 @suspends
+= wait pause;
+  3
+
+let forgets () : u32 @suspends
+= match spawn (stays) with
+  | Err f -> wait (in_place f)
+  (* CHECK: crew_frames_owned_errors.pia:[[@LINE+2]]:{{.*}}: error: 'h' has the @linear type Pia.Task.Crew.Frames.task<stays'frame, u32>, so it must be consumed on every path
+  *)
+  | Ok h -> 0

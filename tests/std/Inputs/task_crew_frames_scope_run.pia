@@ -1,0 +1,92 @@
+(* Pia.Task.Crew.Frames.Scope (#78): thousands of tasks that wait, on four
+   workers, behind one handle that lets at most `most` of them exist at a time.
+   Their memory comes from the default heap, and then from a heap that the scope
+   is given, which has it all again once the scope is closed.
+   tests/std/task_crew_frames_scope_run_test runs it. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Heap.Heaps
+import Pia.Sys.Pages.Pages
+import Pia.Task.Tasks { pause }
+import Pia.Task.Crew.Frames.Frames { run, in_place }
+import Pia.Task.Crew.Frames.Scope.Scopes { scope, scope_in, make, make_bounded, make_in, start, close }
+
+(* What the tasks added up, how many of them run now, and whether more than
+   `most` ever did. *)
+let sums : [atomic u32; 3] = zeros
+
+let bump (n : u32) (most : u32) : unit @suspends
+= let now = @wrap (atomic_add relaxed sums.[1] 1) in
+  (if now >= most then atomic_store relaxed sums.[2] 1);
+  (if n % 3 = 0 then wait pause);
+  let _ = @wrap (atomic_add relaxed sums.[0] n) in
+  (if n % 7 = 0 then wait pause);
+  let _ = @wrap (atomic_sub relaxed sums.[1] 1) in
+  ()
+
+let many (n : u32) (most : u32{1..}) : bool @suspends
+= match (if most = max u32 then make else make_bounded most) with
+  | Err _ -> false
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    let good : mutable bool = true in
+    (for i in 0 .. n do
+      match wait (start s (bump (i % 100) most)) with
+      | Ok -> ()
+      | Err f -> (wait (in_place f); good <- false)
+    done);
+    wait (close s);
+    good
+
+(* One that the small heap has no room for runs here. *)
+let many_in (h : moved Pia.Mem.Heap.typed u64) (n : u32) (most : u32{1..}) : bool @suspends
+  requires ready h
+= match make_in most h with
+  | Err back -> (Pia.Mem.Heap.close back; false)
+  | Ok fresh ->
+    let s : mutable scope_in (Pia.Mem.Heap.typed u64) = fresh in
+    let good : mutable bool = true in
+    (for i in 0 .. n do
+      match wait (start s (bump (i % 100) most)) with
+      | Ok -> ()
+      | Err f -> wait (in_place f)
+    done);
+    let back = wait (close s) in
+    (if Pia.Mem.Heap.vacant back = false then good <- false);
+    Pia.Mem.Heap.close back;
+    good
+
+(* What is wrong with a run of `n` tasks that said `good`, or 0. *)
+let look (good : bool) (n : u32) : i32
+= let sum = atomic_load acquire sums.[0] in
+  let left = atomic_load acquire sums.[1] in
+  let over = atomic_load acquire sums.[2] in
+  atomic_store relaxed sums.[0] 0;
+  if good = false then 1
+  else if sum <> @wrap (n / 100 * 4950) then 2
+  else if left <> 0 then 3
+  else if over <> 0 then 4
+  else 0
+
+let plain (n : u32) (most : u32{1..}) : i32
+= match run 4 (many n most) with
+  | Err f -> (let _ = Pia.Task.run f in 5)
+  | Ok good -> look good n
+
+let given (n : u32) (most : u32{1..}) : i32
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
+  | Err _ -> 6
+  | Ok bytes ->
+    match run 4 (many_in (Pia.Mem.Heap.of_heap<u64> bytes) n most) with
+    | Err f -> (let _ = Pia.Task.run f in 5)
+    | Ok good -> look good n
+
+let main () : i32
+= let bad : mutable i32 = 0 in
+  for i in 0 .. 5 do
+    (let a = plain 20000 4'294'967'295 in if a <> 0 then bad <- a);
+    (let b = plain 20000 1 in if b <> 0 then bad <- 10 +| b);
+    (let c = plain 20000 9 in if c <> 0 then bad <- 20 +| c);
+    (let d = given 20000 9 in if d <> 0 then bad <- 30 +| d)
+  done;
+  bad

@@ -7,12 +7,19 @@
    channel, a promise or a lock. Its memory goes back when it ends, not when
    the scope does.
 
+   `make_in m` makes one whose tasks take their memory from the allocator `m`,
+   which the scope owns until `close` gives it back. So a program can give its
+   tasks a heap with a budget, or one that nothing else uses.
+
    Trusted for this: the scope's memory is its own from `make` until `close`
    has seen every task end, and a task's frame changes only as `turn` runs
-   it. *)
+   it. An allocator in a scope is reached by one function here at a time, each
+   of which leaves it `ready`, and each task gives back the block that was lent
+   for it. *)
 module Pia.Task.Scope @trusted : Scopes
 import Pia.Task.Queue.Queues { node, held, line, no_line, stand, dismiss, no_more, address, get, put, install, vanish }
 import Pia.Task.Tasks { Task, pause }
+import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Mem.Alloc.Allocators
@@ -50,6 +57,38 @@ interface Scopes = sig
   (** Waits until every task in `s` has ended. *)
   let close : (s : moved scope) -> unit @suspends
     ensures true
+  (** A scope whose tasks have their memory from an `a`. Only the count of its tasks is elsewhere: that is one block, and `a` has to sit still. *)
+  let scope_in = let (a : type) => type { at : u64; block : Pia.Mem.Pool.number; spec own : int } @linear @sealed @concurrent @sendable
+  (** Its memory: the count, and the allocator. *)
+  let room_in = let (a : type) => type { count : [u64; 4]; mem : a; apart : [u64; 4] } @linear @sealed
+  (** What a task's block says before its node: where it starts, its length, its number and its scope. *)
+  let place = type { base : u64; long : u64; block : Pia.Mem.Pool.number; home : u64 }
+  let mem_out : (a : type) -> (at : u64) -> a
+    requires held at
+  let mem_in : (a : type) -> (at : u64) -> (m : moved a) -> unit
+    requires held at
+  let settle : (slot : borrowed mutable [u64]) -> (i : Pia.Mem.Pool.number) -> (home : u64) -> u64
+    requires len slot >= 16
+    ensures held result
+  let words : (t : type) -> usize
+    ensures result >= 16
+  let place_of : (at : u64) -> place
+    requires held at
+    ensures held result.home
+  let turn_in : (t : type where Task t unit) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (at : u64) -> bool @reenters
+    requires held at
+  (** A scope with no tasks yet, whose tasks take their memory from `m`, or `m` again when there is no memory for the scope. *)
+  let make_in : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (m : moved a) -> borrowed(r) result (scope_in a) a
+    requires ready m
+    ensures (match result with | Ok s -> s.own = owner m | Err m' -> ready m' && owner m' = owner m)
+  (** Starts `first` as a task in `s`. When its allocator has no room for it, gives it back. *)
+  let start : (t : type where Sendable t && Task t unit) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (s : borrowed(first) inout mutable scope_in a) -> (first : moved t) -> result unit t
+    requires ok first
+    ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+    ensures s.own = old s.own
+  (** Waits until every task in `s` has ended, and gives back its allocator, which has all their memory again. *)
+  let close : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u64 r) -> (s : moved scope_in a) -> borrowed(r) a @suspends
+    ensures ready result && owner result = s.own
 end
 
 let room = type { live : u64; waiters : line } @linear @sealed
@@ -146,3 +185,110 @@ let close (s : moved scope) : unit @suspends
   let { waiters; _ } = slot.[0] in
   no_more waiters;
   Pia.Mem.Cache.give<room> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+
+let scope_in = let (a : type) => type { at : u64; block : Pia.Mem.Pool.number; spec own : int } @linear @sealed @concurrent @sendable
+let room_in = let (a : type) => type { count : [u64; 4]; mem : a; apart : [u64; 4] } @linear @sealed
+let place = type { base : u64; long : u64; block : Pia.Mem.Pool.number; home : u64 }
+
+(* The count is a `room`, so `enter`, `leave` and `must_wait` serve both kinds of
+   scope. The allocator comes after it, wherever a record would have it. *)
+let mem_out (a : type) (at : u64) : a
+= let w : mutable [a] = unsafe view (at +| 32) 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let mem_in (a : type) (at : u64) (m : moved a) : unit
+= let w : mutable [a] = unsafe view (at +| 32) 1 in
+  assume moved w.[0];
+  w.[0] <- m
+
+(* A task's block starts at a multiple of 64 inside what was lent, with its place
+   there, then the node 32 bytes on, and the frame 64 bytes on, where `get` and
+   `put` look for it. So `words` takes 15 words more than the frame. `settle`
+   writes the place and is where the node is. *)
+let settle (slot : borrowed mutable [u64]) (i : Pia.Mem.Pool.number) (home : u64) : u64
+= let base = address (cast slot.[..]) in
+  let from = (base +| 63) / 64 * 64 in
+  let w : mutable [place] = unsafe view from 1 in
+  w.[0] <- { base = base; long = len slot; block = i; home = home };
+  let at = from +| 32 in
+  assume held at;
+  at
+
+let words (t : type) : usize = size_of t / 8 +| 16
+
+let place_of (at : u64) : place
+= let w : [place] = unsafe view (at -| 32) 1 in
+  let p = w.[0] in
+  assume held p.home;
+  p
+
+(* `turn` for a task whose block came from its scope's allocator. The block goes
+   back before the count goes down, since the scope may close from then on. *)
+let turn_in (t : type where Task t unit) (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (at : u64) : bool @reenters
+  requires held at
+= let it : mutable t = get at in
+  assume ok it && ended it = false;
+  resume it;
+  if is_done it = false then (put at it; false)
+  else
+    (let { base; long; block; home } = place_of at in
+     outcome it;
+     vanish;
+     let m : mutable a = mem_out<a> home in
+     let slot : mutable [u64] = unsafe view base long in
+     assume ready m && Pia.Mem.Blocks.Blocks.live (blocks m) block;
+     give m { slot = slot; i = block; owner = owner m };
+     mem_in home m;
+     leave home;
+     true)
+
+let make_in (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (m : moved a) : borrowed(r) result (scope_in a) a
+  requires ready m
+  ensures (match result with | Ok s -> s.own = owner m | Err m' -> ready m' && owner m' = owner m)
+= match Pia.Mem.Cache.take<room_in a> with
+  | Err _ -> Err m
+  | Ok { slot; i; _ } ->
+    let spec own : int = owner m in
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    let w : mutable [room] = unsafe view at 1 in
+    assume moved w.[0];
+    w.[0] <- { live = 0; waiters = no_line };
+    assume held at;
+    mem_in at m;
+    Ok { at = at; block = i; own = own }
+
+let start (t : type where Sendable t && Task t unit) (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : borrowed(first) inout mutable scope_in a) (first : moved t) : result unit t
+  requires ok first
+  ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+  ensures s.own = old s.own
+= assume held s.at;
+  let m : mutable a = mem_out<a> s.at in
+  assume ready m;
+  let got = take m (words<t>) in
+  mem_in s.at m;
+  match got with
+  | Err _ -> Err first
+  | Ok { slot; i; _ } ->
+    let at = settle slot i s.at in
+    put at first;
+    install at { go = turn_in<t, a>; next = 0; waiter = 0; state = 0 };
+    enter s.at;
+    Ok ()
+
+let close (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : moved scope_in a) : borrowed(r) a @suspends
+  ensures ready result && owner result = s.own
+= let spec own : int = s.own in
+  let { at; block; _ } = s in
+  assume held at;
+  (if must_wait at then wait pause);
+  let w : mutable [room] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  let { waiters; _ } = w.[0] in
+  no_more waiters;
+  let m = mem_out<a> at in
+  assume ready m && owner m = own;
+  let slot : mutable [room_in a] = unsafe view at 1 in
+  Pia.Mem.Cache.give<room_in a> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+  m

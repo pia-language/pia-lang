@@ -655,8 +655,8 @@ let rec spec all_sure (c : core) (k : code) (l : logic) (n : notes) (g : usize) 
   decreases d
 = let x = arg_of l (b.term + u) 0 in
   let y = arg_of l (b.term + u) 1 in
-  top c l b u = 21 || flag n.fine (b.term + u) <> 0 || of_two c l b u 27 x x ||
-  (if of_two c l b u 18 x y then d > 0 && all_sure c k l n g b s lo hi x (d - 1) && all_sure c k l n g b s lo hi y (d - 1)
+  top c l b u = 21 || flag n.fine (b.term + u) = 1 || of_two c l b u 27 x x ||
+  (if of_two c l b u 18 x y then d > 0 && all_sure c k l n g b s lo hi x (d - 1) && (flag n.fine (b.term + u) = 2 || all_sure c k l n g b s lo hi y (d - 1))
    else sure c k l n g b s lo hi u)
 
 (* `!pia.record<"t'">` and `!smt.sort<"generic.t_">`. *)
@@ -683,7 +683,7 @@ let rec spec guards (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b
   let z = arg_of l (b.term + u) 1 in
   ranged c l b t x (eased c l b u) ||
   stand_in l t b x && all_sure c k l n g b s p (closes n (home c k l g) p) u 40 ||
-  d > 0 && of_two c l b u 18 y z && all_sure c k l n g b s p (closes n (home c k l g) p) z 40 && guards c k l n g b s p t x y (d - 1)
+  d > 0 && of_two c l b u 18 y z && (flag n.fine (b.term + u) = 2 || all_sure c k l n g b s p (closes n (home c k l g) p) z 40) && guards c k l n g b s p t x y (d - 1)
 
 let rec spec bared (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (t : u32) (d : u32) : u32 @opaque
   decreases d
@@ -1374,9 +1374,9 @@ with all_sure
 = let tb : usize = b.term in
   let x = nth_arg l (tb + u) 0 in
   let y = nth_arg l (tb + u) 1 in
-  if the_top c l b u = 21 || mark n.fine (tb + u) <> 0 || is_of_two c l b u 27 x x then true
+  if the_top c l b u = 21 || mark n.fine (tb + u) = 1 || is_of_two c l b u 27 x x then true
   else if is_of_two c l b u 18 x y then
-    (if d = 0 then false else is_all_sure c k l n g b s lo hi x (d - 1) && is_all_sure c k l n g b s lo hi y (d - 1))
+    (if d = 0 then false else is_all_sure c k l n g b s lo hi x (d - 1) && (mark n.fine (tb + u) = 2 || is_all_sure c k l n g b s lo hi y (d - 1)))
   else is_sure c k l n g b s lo hi u
 
 let does_stand_in (l : logic) (t : usize) (b : base) (x : u32) : bool
@@ -1413,7 +1413,7 @@ with guards
   if is_ranged c l b t x (the_eased c l b u) then true
   else if does_stand_in l t b x && is_all_sure c k l n g b s p hi u 40 then true
   else if d = 0 || is_of_two c l b u 18 y z = false then false
-  else is_all_sure c k l n g b s p hi z 40 && does_guard c k l n g b s p t x y (d - 1)
+  else (mark n.fine (tb + u) = 2 || is_all_sure c k l n g b s p hi z 40) && does_guard c k l n g b s p t x y (d - 1)
 
 let is_within (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (x : u32) (t : usize) (u : u32) : bool
   ensures result = within c k l n g b s p v x t u

@@ -1,0 +1,94 @@
+(* Requirements that write what they are given, or return nothing, called
+   through a box over their concept (ADR 0046, section 4; #2230, #2231). A
+   call gives the caller the requirement's `ensures` and no more: it is no
+   function of the box, so two calls need not agree. `box_effects.pia` in
+   tests/codegen compiles and runs the like.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Stage (q : type) : concept = sig
+  let narrow : (p : q) -> (xs : [u32]) -> (sel : inout mutable [bool]) -> bool
+    requires len xs = len sel
+    ensures len sel = old (len sel)
+    ensures forall (i in 0 .. len sel). sel.[i] ==> old sel.[i]
+  let note : (p : q) -> (n : u32) -> unit
+    requires n > 0
+  let tally : (p : q) -> (n : inout mutable u32) -> unit
+    requires n < 1000
+    ensures n = old n + 1
+end
+
+let keeps = type { k : u32 }
+let narrow (p : keeps) (xs : [u32]) (sel : inout mutable [bool]) : bool
+  requires len xs = len sel
+  ensures len sel = old (len sel)
+  ensures forall (i in 0 .. len sel). sel.[i] ==> old sel.[i]
+= if len sel > 0 then sel.[0] <- false;
+  true
+let note (p : keeps) (n : u32) : unit requires n > 0 = ()
+let tally (p : keeps) (n : inout mutable u32) : unit
+  requires n < 1000
+  ensures n = old n + 1
+= n <- n + 1
+
+(* It sets a row that was clear, so it is no Stage: boxing it fails. *)
+let widens = type { k : u32 }
+let narrow (p : widens) (xs : [u32]) (sel : inout mutable [bool]) : bool
+  requires len xs = len sel
+= if len sel > 0 then sel.[0] <- true;
+  true
+let note (p : widens) (n : u32) : unit requires n > 0 = ()
+let tally (p : widens) (n : inout mutable u32) : unit
+  requires n < 1000
+  ensures n = old n + 1
+= n <- n + 1
+
+let good (b : box keeps) : box Stage
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b
+
+let bad (b : box widens) : box Stage
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b
+
+let twice (s : box Stage) (xs : [u32]) (sel : inout mutable [bool]) : u32
+  requires full s && len xs = len sel
+  ensures result = 2
+  ensures forall (i in 0 .. len sel). sel.[i] ==> old sel.[i]
+= let a = narrow s xs sel in
+  let b = narrow s xs sel in
+  let n : mutable u32 = 0 in
+  tally s n;
+  tally s n;
+  note s n;
+  n
+
+let agree (s : box Stage) (xs : [u32]) (sel : inout mutable [bool]) : unit
+  requires full s && len xs = len sel
+= let a = narrow s xs sel in
+  let b = narrow s xs sel in
+  assert (a = b)
+
+let kept (s : box Stage) (xs : [u32]) (sel : inout mutable [bool]) : unit
+  requires full s && len xs = len sel
+  ensures forall (i in 0 .. len sel). sel.[i] = old sel.[i]
+= let a = narrow s xs sel in
+  ()
+
+let none (s : box Stage) : unit
+  requires full s
+= note s 0
+
+(* `twice` is proved from the contract alone. Two calls need not agree, a
+   call that may clear rows does not keep them, a precondition is a goal
+   as for any call, and `widens` breaks what Stage asks of `narrow`.
+// CHECK: box_effects.pia:74:3: failed: the assertion holds
+// CHECK: box_effects.pia:78:3: failed: the postcondition holds
+// CHECK: box_effects.pia:84:3: failed: the precondition of 'note(box_Stage, u32)' holds
+// CHECK: box_effects.pia:15:5: failed: the postcondition holds
+// CHECK: 90 proved, 4 failed, 0 skipped
+*)
