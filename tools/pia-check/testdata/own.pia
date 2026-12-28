@@ -52,7 +52,7 @@ let first_of (xs : [u8]) (ys : [u8]) (c : bool) : u8
 = let s = if c then xs else ys in
   s.[0]
 
-(* No rule says yet that what a quantifier reads of an array is a number of its
+(* A query says first that what a quantifier reads of an array is a number of its
    type. *)
 let bump (xs : inout mutable [u8]) (i : usize) : unit
   requires i < len xs

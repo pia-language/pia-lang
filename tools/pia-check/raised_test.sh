@@ -102,14 +102,14 @@ code 14 44 9 71
 core=$tmp/called.core
 "$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
   fail "piac, on called"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 32 ] || fail "$(asks "$core") goals of calls ask what the code says, not 32"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 33 ] || fail "$(asks "$core") goals of calls ask what the code says, not 33"
 renamed "func.call 14" "pia_contract.requires 14" "pia.len 21" "pia.constant 2" \
-  "pia.add 25" "pia.sub 25" "pia.mul 30" "pia.div 28" "pia.rem 31" "pia.cmp 14" \
-  "predicate=1 30" "arith.andi 29" "arith.ori 25" "arith.cmpi 31" \
-  "arith.constant 31" "pia.slice 25" "smt.apply_func 25" \
-  "pia.load 22" "pia.store 28" "smt.array.select 25"
-code 32 40 9 159
+  "pia.add 26" "pia.sub 26" "pia.mul 31" "pia.div 29" "pia.rem 32" "pia.cmp 14" \
+  "predicate=1 31" "arith.andi 29" "arith.ori 25" "arith.cmpi 32" \
+  "arith.constant 31" "pia.slice 26" "smt.apply_func 26" \
+  "pia.load 22" "pia.store 29" "smt.array.select 25"
+code 33 40 10 176
 # In `again`, two calls ask the same of one buffer, which a call writes in
 # between, so each reads an array of its own: the goal of the second does not
 # count when it passes the first one's array.
@@ -120,7 +120,7 @@ swap=$(words "$args" "$(word 5)" | awk '{ x[NR] = $1 }
 [ -n "$swap" ] || fail "no two arrays for what one buffer has"
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((args + ${swap% *})) "${swap#* }"
-[ "$(asks "$tmp/bad.core")" = 31 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 31"
+[ "$(asks "$tmp/bad.core")" = 32 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 32"
 
 # The same of what a loop keeps, on entry and after an iteration, and of its
 # measure. A sum that is only returned has no term, so its goal has the only one.
@@ -160,32 +160,32 @@ renamed "pia.store 20" "pia.load 15"
 code 25 38 7 119
 
 # The same of a quantifier over one variable, in what a call requires and in what
-# a loop keeps, whose body stands in another's and whose range is its type's. No
-# rule says what a variable of one around it is.
+# a loop keeps, whose body stands in another's and whose range is its type's. It
+# may say first that what it reads or calls gives numbers of their types. No rule
+# says what a variable of one around it is, or reads a definition stated there.
 core=$tmp/bound.core
 "$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
   fail "piac, on bound"
-expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 9 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 9"
-renamed "pia_contract.forall 4" "pia_contract.exists 8" "pia_contract.yield 3" \
-  "smt.forall 4" "smt.exists 8" "smt.implies 3" "bound 3" "near_u8.u8_ 8"
-code 9 14 4 94
+expect 0 "$core" "3 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 12"
+renamed "pia_contract.forall 6" "pia_contract.exists 11" "pia_contract.yield 5" \
+  "smt.forall 6" "smt.exists 11" "smt.implies 5" "bound 5" "near_u8.u8_ 11"
+code 12 20 5 129
 
 # The same of what a function's own claims say, and a callee's, where no term is
 # written down for the parts: `old`, an `if`, a sum that stops at the most its
 # type has, the equality of a generic's elements, arithmetic on whole numbers and
 # the length of a buffer that an `if` picks.
-# No rule says that what a quantifier reads of an array is a number of its type.
 core=$tmp/own.core
 "$piac" --verify --no-lint --core-file="$core" "$own" >/dev/null ||
   fail "piac, on own"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of claims ask what the code says, not 16"
-renamed "pia_contract.old 13" "scf.if 14" "scf.yield 14" "pia.add 13" \
-  "pia.load 8" "smt.ite 12" "pia_contract.assert 15" "pia.eq<t> 15" \
-  "pia.exact.cmp 15" "pia.exact.convert 15" "pia.exact.add 15" "pia.exact.sub 15" \
-  "pia.exact.mul 15" "pia.exact.constant 15" "smt.int.sub 15" "const.bv2int 15"
-code 16 20 7 156
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of claims ask what the code says, not 17"
+renamed "pia_contract.old 13" "scf.if 15" "scf.yield 15" "pia.add 14" \
+  "pia.load 8" "smt.ite 13" "pia_contract.assert 16" "pia.eq<t> 16" \
+  "pia.exact.cmp 16" "pia.exact.convert 16" "pia.exact.add 16" "pia.exact.sub 16" \
+  "pia.exact.mul 16" "pia.exact.constant 16" "smt.int.sub 16" "const.bv2int 16"
+code 17 20 7 184
 
 # The same of what a buffer has after a write: what was stored, the choice of
 # what two branches left, and what it had where a branch, a loop or a call has

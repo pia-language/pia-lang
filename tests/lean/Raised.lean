@@ -523,6 +523,16 @@ theorem apart_needed : ∃ (s t : Bufs Nat) (v : Nat), (∀ u, t u ≠ s u → u
       · exact absurd (by funext i; simp [hu]) h,
     fun h => by have := congrFun h 0; simp at this⟩
 
+/-- `freed` in Asked.pia: a quantifier may say first that what it reads are
+numbers of their types. That is so of every element where the array has only
+such, so the quantifier says no less without it. -/
+theorem freed_right {D : Type} {ok body : D → Prop} (sure : ∀ d, ok d) : (∀ d, ok d → body d) ↔ ∀ d, body d :=
+  ⟨fun h d => h d (sure d), fun h d _ => h d⟩
+
+/-- Another condition may leave out what the code says. -/
+theorem freed_needed : ∃ (ok body : Nat → Prop), (∀ d, ok d → body d) ∧ ¬∀ d, body d :=
+  ⟨fun _ => False, fun _ => False, fun _ h => h, fun h => h 0⟩
+
 /-! ### The goal -/
 
 /-- What a goal asks for: `leaf` is one of its parts. -/
