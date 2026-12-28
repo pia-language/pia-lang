@@ -2,7 +2,7 @@
 
 Date: 2026-12-27
 
-Status: Proposed. Dean asked for the analysis, the assertions and the ladder (2026-12-27), and decided on the [design doc](https://claude.ai/artifact/XnqcvP3GCp7eeSpyGB7wkd) that the two facts and the block come first, that the implementation leaves room for other analyses, that Pia's own solver checks this one, and that derived marks are a category of their own, checked, audited and linted. Nothing here is built. Builds on [ADR 0005](0005-parameter-modifiers.md) (modifiers), [ADR 0042](0042-lifetimes-liveness-and-escape-analysis.md) (lifetimes) and [ADR 0103](0103-loans-end-at-writes-unless-kept.md) (loans).
+Status: Accepted (Dean, 2026-12-28). Dean asked for the analysis, the assertions and the ladder (2026-12-27), and decided on the [design doc](https://claude.ai/artifact/XnqcvP3GCp7eeSpyGB7wkd) that the two facts and the block come first, that the implementation leaves room for other analyses, that Pia's own solver checks this one, and that derived marks are a category of their own, checked, audited and linted. Step 1 is built for module states, on the walk in `src/irgen/Access.h` (#2111, #2114). For locals, `src/irgen/Views.cpp` follows values instead of paths, since a local has a new value wherever it changes, and tells the verifier what each write may have changed (#2124, #2128); the refusals of `Loans.cpp` stay as they were. The other steps are not built. Builds on [ADR 0005](0005-parameter-modifiers.md) (modifiers), [ADR 0042](0042-lifetimes-liveness-and-escape-analysis.md) (lifetimes) and [ADR 0103](0103-loans-end-at-writes-unless-kept.md) (loans).
 
 ## Context
 
