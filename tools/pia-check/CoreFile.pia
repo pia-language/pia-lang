@@ -324,8 +324,9 @@ classes [
   [ 108; "pia_contract.reveal" ]; [ 108; "pia_contract.yield" ];
   [ 108; "pia_contract.reads" ];
   [ 108; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 108; "pia.empty" ];
-  [ 108; "pia.shr" ]; [ 108; "pia.shl" ]; [ 108; "pia.band" ];
-  [ 108; "pia.bor" ]; [ 108; "pia.bxor" ]; [ 108; "pia.clz" ];
+  [ 110; "pia.band" ]; [ 111; "pia.bor" ]; [ 112; "pia.bxor" ];
+  [ 113; "pia.shl" ]; [ 114; "pia.shr" ];
+  [ 108; "pia.clz" ];
   [ 108; "pia.ctz" ]; [ 108; "pia.popcount" ];
   [ 108; "pia.exact.constant" ]; [ 108; "pia.exact.convert" ];
   [ 108; "pia.exact.cmp" ]; [ 108; "pia.exact.add" ];

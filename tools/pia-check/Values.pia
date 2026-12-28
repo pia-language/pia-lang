@@ -28,8 +28,9 @@
 
    A term counts in 68 or 132 bits, and the code in whole numbers, so a mark
    also has how great the number may be: `size` is 1 more than a count of bits
-   that hold it, and a sum, a difference or a product is marked only when its
-   term has room for it. In a contract nothing else says so, as no goal there
+   that hold it, and a sum, a difference, a product or a shift to the left is
+   marked only when its term has room for it, which for a shift takes a literal
+   that says how far (#2086). In a contract nothing else says so, as no goal there
    keeps a result in its type (#2078).
 
    tests/lean/Raised.lean proves that a marked value's term is its value. *)
@@ -101,6 +102,11 @@ interface Values = sig
      sizes i and j needs, and where that could be more than either, its term, of
      m bits, has room for it. *)
   let spec holds_it : (q : u8) -> (s : u8) -> (i : u8) -> (j : u8) -> (m : u8) -> bool
+  (** The number that term t is a literal of, when it is below 100, or 255. *)
+  let spec little : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> u8
+  (** What an operation of class q goes by of its second operand, of term y and
+      size j: how far a shift to the left is, and the size for the others. *)
+  let spec reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (y : u32) -> (j : u8) -> u8
   (** Value v, which operation o gives alone, is marked for what o says of its
       operands. *)
   let spec made_so : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
@@ -192,6 +198,10 @@ interface Values = sig
     ensures result = ends_it c k b i y r
   let does_hold_it : (q : u8) -> (s : u8) -> (i : u8) -> (j : u8) -> (m : u8) -> bool
     ensures result = holds_it q s i j m
+  let the_little : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> u8
+    ensures result = little c l b t
+  let the_reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (y : u32) -> (j : u8) -> u8
+    ensures result = reach c l b q y j
   let is_zero : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> bool
     ensures result = zero c l b t
   let is_measurable : (n : notes) -> (b : base) -> (v : u32) -> bool
@@ -329,7 +339,12 @@ let spec worked (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x
   else if q = 75 then of_two c l b w 42 x (arg_of l (b.term + w) 1) && of_one c l b (arg_of l (b.term + w) 1) 43 y
   else if q = 76 then of_two c l b w 58 x y
   else if q = 77 then of_two c l b w 40 x y
-  else q = 78 && of_two c l b w 44 x y
+  else if q = 78 then of_two c l b w 44 x y
+  else if q = 110 then of_two c l b w 46 x y
+  else if q = 111 then of_two c l b w 47 x y
+  else if q = 112 then of_two c l b w 63 x y
+  else if q = 113 then of_two c l b w 64 x y
+  else q = 114 && of_two c l b w 48 x y
 
 let spec joined (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
 = if q = 72 then of_two c l b w 18 x y
@@ -337,10 +352,24 @@ let spec joined (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (
   else q = 71 && top c l b y = 21 && of_one c l b w 19 (arg_of l (b.term + w) 0) && of_two c l b (arg_of l (b.term + w) 0) 27 x y
 
 let spec holds_it (q : u8) (s : u8) (i : u8) (j : u8) (m : u8) : bool
-= if q = 74 || q = 75 then s > i && s > j && s <= m
+= if q = 74 || q = 75 || q >= 110 && q <= 112 then s > i && s > j && s <= m
   else if q = 76 then int s + 1 >= int i + j && s <= m
-  else if q = 77 || q = 78 then s >= i
+  else if q = 113 then int s >= int i + j && s <= m
+  else if q = 77 || q = 78 || q = 114 then s >= i
   else s = 250
+
+(* The number, below 100, that term t is a literal of, or 255. *)
+let spec little (c : core) (l : logic) (b : base) (t : u32) : u8 @opaque
+= let p : near = start l.nend (get l.top (b.term + t)) in
+  let x = flag l.names (p + 30) in
+  let y = flag l.names (p + 31) in
+  if top c l b t <> 29 || x < 48 || x > 57 then 255
+  else if y = 62 then x - 48
+  else if y < 48 || y > 57 || flag l.names (p + 32) <> 62 then 255
+  else 10 * (x - 48) + (y - 48)
+
+let spec reach (c : core) (l : logic) (b : base) (q : u8) (y : u32) (j : u8) : u8
+= if q = 113 then little c l b y else j
 
 (* Value v, which operation o gives alone, is marked for what o says of its
    operands. *)
@@ -360,7 +389,7 @@ let spec made_so (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
     has k o 2 && known n b x && known n b y &&
     (worked c l b q (means c.class k.detail o) w (term_at k b x) (term_at k b y) ||
      bare k l o && joined c l b q w (term_at k b x) (term_at k b y)) &&
-    holds_it q s (flag n.size (b.value + x)) (flag n.size (b.value + y)) (breadth c l b w)
+    holds_it q s (flag n.size (b.value + x)) (reach c l b q (term_at k b y) (flag n.size (b.value + y))) (breadth c l b w)
 
 let spec ends_it (c : core) (k : code) (b : base) (i : u32) (y : u32) (r : u32) : bool @opaque
 = means c.class c.oname (b.op + y) = 82 && get c.parent (b.op + y) = int i + 1 && get k.region (b.op + y) = r
@@ -633,7 +662,12 @@ with worked
   else if q = 75 then (let u = nth_arg l t 1 in is_of_two c l b w 42 x u && is_of_one c l b u 43 y)
   else if q = 76 then is_of_two c l b w 58 x y
   else if q = 77 then is_of_two c l b w 40 x y
-  else q = 78 && is_of_two c l b w 44 x y
+  else if q = 78 then is_of_two c l b w 44 x y
+  else if q = 110 then is_of_two c l b w 46 x y
+  else if q = 111 then is_of_two c l b w 47 x y
+  else if q = 112 then is_of_two c l b w 63 x y
+  else if q = 113 then is_of_two c l b w 64 x y
+  else q = 114 && is_of_two c l b w 48 x y
 
 let is_joined (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (y : u32) : bool
   ensures result = joined c l b q w x y
@@ -645,10 +679,27 @@ with joined
 
 let does_hold_it (q : u8) (s : u8) (i : u8) (j : u8) (m : u8) : bool
   ensures result = holds_it q s i j m
-= if q = 74 || q = 75 then s > i && s > j && s <= m
+= if q = 74 || q = 75 || q >= 110 && q <= 112 then s > i && s > j && s <= m
   else if q = 76 then (let need : u16 = i + j in need <= 1 + s && s <= m)
-  else if q = 77 || q = 78 then s >= i
+  else if q = 113 then (let need : u16 = i + j in need <= s && s <= m)
+  else if q = 77 || q = 78 || q = 114 then s >= i
   else s = 250
+
+let the_little (c : core) (l : logic) (b : base) (t : u32) : u8
+  ensures result = little c l b t
+with little
+= let tb : usize = b.term in
+  let p : int{0..0x1_0000_0008} = from_row l.nend (row l.top (tb + t)) in
+  let x = mark l.names (p + 30) in
+  let y = mark l.names (p + 31) in
+  if the_top c l b t <> 29 || x < 48 || x > 57 then 255
+  else if y = 62 then x - 48
+  else if y < 48 || y > 57 || mark l.names (p + 32) <> 62 then 255
+  else 10 * (x - 48) + (y - 48)
+
+let the_reach (c : core) (l : logic) (b : base) (q : u8) (y : u32) (j : u8) : u8
+  ensures result = reach c l b q y j
+= if q = 113 then the_little c l b y else j
 
 let is_made_so (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool
   ensures result = made_so c k l n b o v
@@ -672,7 +723,7 @@ with made_so
       let j = mark n.size (vb + y) in
       let t = the_term k b x in
       let u = the_term k b y in
-      j <> 0 && does_have k o 2 && does_hold_it q s i j (the_breadth c l b w) &&
+      j <> 0 && does_have k o 2 && does_hold_it q s i (the_reach c l b q u j) (the_breadth c l b w) &&
       (is_worked c l b q d w t u || is_bare k l o && is_joined c l b q w t u)))
 
 let does_end_it (c : core) (k : code) (b : base) (i : u32) (y : u32) (r : u32) : bool
@@ -905,8 +956,13 @@ with steady
    as `holds_it` asks, or 0 for more than `m`. *)
 let size_for (q : u8) (i : u8) (j : u8) (m : u8) : u8
 = let most : u16 = if i > j then i else j in
-  let n : u16 = if q = 74 || q = 75 then most + 1 else if q = 76 then (let two : u16 = i + j in if two > 0 then two - 1 else 0) else if q = 77 || q = 78 then i else 250 in
-  if (q = 74 || q = 75 || q = 76) && n > m || n > 250 then 0 else n
+  let n : u16 =
+    if q = 74 || q = 75 || q >= 110 && q <= 112 then most + 1
+    else if q = 76 then (let two : u16 = i + j in if two > 0 then two - 1 else 0)
+    else if q = 113 then i + j
+    else if q = 77 || q = 78 || q = 114 then i
+    else 250 in
+  if (q >= 74 && q <= 76 || q >= 110 && q <= 113) && n > m || n > 250 then 0 else n
 
 (* The size that value v, which is all that operation o gives, would have. *)
 let size_made (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : u8
@@ -916,8 +972,10 @@ let size_made (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usiz
   if q = 67 || q = 68 then
     (if meaning c.class k.detail o = 95 then the_number_size l (from_row l.nend (row k.detail o) + 6) else 250)
   else if q = 79 || q = 80 then mark n.size (vb + x)
-  else if q < 69 || q > 78 then 0
-  else size_for q (mark n.size (vb + x)) (mark n.size (vb + the_operand k o 1)) (the_breadth c l b (the_term k b v))
+  else if (q < 69 || q > 78) && (q < 110 || q > 114) then 0
+  else (
+    let y = the_operand k o 1 in
+    size_for q (mark n.size (vb + x)) (the_reach c l b q (the_term k b y) (mark n.size (vb + y))) (the_breadth c l b (the_term k b v)))
 
 (* Gives the constant that is term t to `whose`, when it is no other's in this
    function, which has no owner from before `least`. *)

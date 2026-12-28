@@ -13,8 +13,9 @@ buffer's length is a value here too, which a slice makes by a difference.
 marked value's term is right, and `met_sound` that the claim of a goal that is
 met holds when its question has no answer. `image_sound` is the rule of
 `Asked.pia` for what a call asks for, `kept_sound` and `lowered_ends` those for
-what a loop keeps. `room_needed` is #2078, a product
-that its term has no room for, and `own_needed` two values of one name.
+what a loop keeps, and the second for what a recursive call does too.
+`room_needed` is #2078, a product that its term has no room for, `left_needed`
+#2086, a shift past its width, and `own_needed` two values of one name.
 -/
 namespace Pia.Raised
 
@@ -71,6 +72,87 @@ theorem remainder_right {w a s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x
   have h : (m.tmod n).natAbs < 2 ^ a := by
     rw [Int.natAbs_tmod]; exact Nat.lt_of_le_of_lt (Nat.mod_le _ _) hx.2
   exact wider ⟨by rw [BitVec.toInt_srem, hx.1, hy], h⟩ hs
+
+/-- A number's bits, sign and all, are those of its term, cut to s. -/
+theorem bits_right {w a s : Nat} {x : BitVec w} {m : Int} (hx : Right x m a) (ha : a < s) (hs : s ≤ w) :
+    x = (BitVec.ofInt s m).signExtend w := by
+  apply BitVec.eq_of_toInt_eq
+  rw [BitVec.toInt_signExtend_of_le hs, BitVec.toInt_ofInt, kept hx.2 ha, hx.1]
+
+theorem cut_right {w s : Nat} (z : BitVec s) (hs : s ≤ w) : Right (z.signExtend w) z.toInt s := by
+  refine ⟨BitVec.toInt_signExtend_of_le hs, ?_⟩
+  have h1 := BitVec.two_mul_toInt_lt (x := z)
+  have h2 := BitVec.le_two_mul_toInt (x := z)
+  have h3 : 0 < 2 ^ s := Nat.two_pow_pos s
+  have h4 : ((2 ^ s : Nat) : Int) = 2 ^ s := Int.natCast_pow 2 s
+  omega
+
+/-- The code takes the bits that both numbers have, and either, and one only, of
+their two's complements, and any count of bits that has room for them says the
+same. -/
+theorem and_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (ha : a < s) (hb : b < s) (hs : s < w) :
+    Right (x &&& y) (BitVec.ofInt s m &&& BitVec.ofInt s n).toInt s := by
+  rw [bits_right hx ha (by omega), bits_right hy hb (by omega), ← BitVec.signExtend_and]
+  exact cut_right _ (by omega)
+
+theorem or_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (ha : a < s) (hb : b < s) (hs : s < w) :
+    Right (x ||| y) (BitVec.ofInt s m ||| BitVec.ofInt s n).toInt s := by
+  rw [bits_right hx ha (by omega), bits_right hy hb (by omega), ← BitVec.signExtend_or]
+  exact cut_right _ (by omega)
+
+theorem xor_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (ha : a < s) (hb : b < s) (hs : s < w) :
+    Right (x ^^^ y) (BitVec.ofInt s m ^^^ BitVec.ofInt s n).toInt s := by
+  rw [bits_right hx ha (by omega), bits_right hy hb (by omega), ← BitVec.signExtend_xor]
+  exact cut_right _ (by omega)
+
+/-- What a term says that stands for a number that is not below 0. -/
+theorem count_right {w k : Nat} {y : BitVec w} (hy : y.toInt = k) : y.toNat = k := by
+  have h := BitVec.toInt_eq_toNat_cond y
+  have := y.isLt
+  split at h <;> omega
+
+/-- A shift by less than 0 has no meaning in the code. -/
+theorem right_right {w a k s : Nat} {x y : BitVec w} {m : Int} (hx : Right x m a) (hy : y.toInt = k)
+    (hs : a ≤ s) : Right (x.sshiftRight' y) (m / 2 ^ k) s := by
+  have h : (m / 2 ^ k).natAbs < 2 ^ a := by
+    have h1 := hx.2
+    have h2 : (0 : Int) < 2 ^ k := Int.pow_pos (by decide)
+    have h3 : m / 2 ^ k * 2 ^ k ≤ m := Int.ediv_mul_le _ (by omega)
+    have h4 : m < (m / 2 ^ k + 1) * 2 ^ k := Int.lt_ediv_add_one_mul_self _ h2
+    generalize m / 2 ^ k = q at *
+    by_cases hq : 0 ≤ q
+    · have : q * 1 ≤ q * 2 ^ k := Int.mul_le_mul_of_nonneg_left (by omega) hq
+      omega
+    · have : (q + 1) * 2 ^ k ≤ (q + 1) * 1 := Int.mul_le_mul_of_nonpos_left (by omega) (by omega)
+      omega
+  refine wider ⟨?_, h⟩ hs
+  rw [BitVec.sshiftRight', count_right hy, BitVec.toInt_sshiftRight, hx.1, Int.shiftRight_eq_div_pow]
+  simp
+
+/-- A shift to the left has to be by a number that is known, as its term has
+room for so many bits only. -/
+theorem left_right {w a k s : Nat} {x y : BitVec w} {m : Int} (hx : Right x m a) (hy : y.toInt = k)
+    (hs : a + k ≤ s) (hw : s < w) : Right (x <<< y) (m * 2 ^ k) s := by
+  have h : (m * 2 ^ k).natAbs < 2 ^ s := by
+    rw [Int.natAbs_mul, Int.natAbs_pow]
+    have h1 : m.natAbs * 2 ^ k < 2 ^ a * 2 ^ k := Nat.mul_lt_mul_of_pos_right hx.2 (Nat.two_pow_pos k)
+    rw [← Nat.pow_add] at h1
+    exact Nat.lt_of_lt_of_le h1 (Nat.pow_le_pow_right (by decide) hs)
+  refine ⟨?_, h⟩
+  have e : x <<< y = BitVec.ofInt w (m * 2 ^ k) := by
+    rw [BitVec.shiftLeft_eq', count_right hy, BitVec.shiftLeft_eq_mul_twoPow, BitVec.ofInt_mul, ← hx.1, BitVec.ofInt_toInt]
+    congr 1
+    apply BitVec.eq_of_toNat_eq
+    simp [BitVec.toNat_twoPow, BitVec.toNat_ofInt]
+    have h2 : (2 : Int) ^ k % 2 ^ w = ((2 ^ k % 2 ^ w : Nat) : Int) := by simp
+    rw [h2, Int.toNat_natCast]
+  rw [e, BitVec.toInt_ofInt, kept h hw]
+
+/-- #2086: past the width a term says 0, and the code's number is not. -/
+theorem left_needed : ∃ x y : BitVec 68, x.toInt = 1 ∧ y.toInt = 68 ∧ (x <<< y).toInt = 0 := ⟨1, 68, by decide, by decide, by decide⟩
 
 theorem same_right {w a b : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b) :
     x = y ↔ m = n := by
