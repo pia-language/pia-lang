@@ -1,5 +1,6 @@
 load("//tests/lit:lit.bzl", "lit_tests")
 load("//tools/lean:lean.bzl", "lean_check_test", "pia_lean_proof")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 # Lemmas proved in Lean (ADR 0061). sums_proof runs Lean on Proofs.lean
 # against the statements of sums.pia and writes the receipts that the lit
@@ -200,6 +201,43 @@ lean_check_test(
 lean_check_test(
     name = "handover_test",
     src = "Handover.lean",
+)
+
+# A desk of Pia.Sync.Handover from the memory model up (#81): no two of any
+# number of threads race for what it holds, given what one call does, which is
+# read from the compiled code.
+lean_check_test(
+    name = "desk_test",
+    src = "Desk.lean",
+    rest = [
+        "//tests/orders:desk_calls",
+        "DeskCalls.lean",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# The same of a slot, which goes to whoever comes first.
+lean_check_test(
+    name = "slot_test",
+    src = "Desk.lean",
+    rest = [
+        "Slot.lean",
+        "//tests/orders:slot_calls",
+        "SlotCalls.lean",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# And of a board, whose readers use the data at once.
+lean_check_test(
+    name = "board_test",
+    src = "Desk.lean",
+    rest = [
+        "Board.lean",
+        "//tests/orders:board_calls",
+        "BoardCalls.lean",
+    ],
+    target_compatible_with = PIA_TARGETS,
 )
 
 # Data that the tasks of one thread share (#81): the memory lives until the last

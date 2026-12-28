@@ -1,4 +1,4 @@
-load("//tools/piac:pia.bzl", "pia_anyorder_test")
+load("//tools/piac:pia.bzl", "pia_anyorder_test", "pia_calls")
 load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 # docs/library.md shows these, and its test compares them.
@@ -77,6 +77,82 @@ pia_anyorder_test(
     deps = [
         "//lib/Pia:task",
         "//lib/Pia/Sync:signal",
+    ],
+)
+
+pia_anyorder_test(
+    name = "desk_test",
+    src = "desk.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+# What tests/lean/DeskCalls.lean reads.
+pia_calls(
+    name = "desk_calls",
+    src = "desk.pia",
+    functions = [
+        "Pia.Sync.Handover.draw",
+        "Pia.Sync.Handover.called",
+        "Pia.Sync.Handover.take_turn",
+        "Pia.Sync.Handover.end_turn",
+    ],
+    target_compatible_with = PIA_TARGETS,
+    visibility = ["//tests/lean:__pkg__"],
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+pia_anyorder_test(
+    name = "slot_test",
+    src = "slot.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+# What tests/lean/SlotCalls.lean reads.
+pia_calls(
+    name = "slot_calls",
+    src = "slot.pia",
+    functions = [
+        "Pia.Sync.Handover.take",
+        "Pia.Sync.Handover.put",
+    ],
+    target_compatible_with = PIA_TARGETS,
+    visibility = ["//tests/lean:__pkg__"],
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+# What tests/lean/BoardCalls.lean reads.
+pia_calls(
+    name = "board_calls",
+    src = "board.pia",
+    functions = [
+        "Pia.Sync.Handover.draw",
+        "Pia.Sync.Handover.may_read",
+        "Pia.Sync.Handover.may_write",
+        "Pia.Sync.Handover.look",
+        "Pia.Sync.Handover.start_read",
+        "Pia.Sync.Handover.end_read",
+        "Pia.Sync.Handover.start_write",
+        "Pia.Sync.Handover.end_write",
+    ],
+    target_compatible_with = PIA_TARGETS,
+    visibility = ["//tests/lean:__pkg__"],
+    deps = [
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Sys:thread",
     ],
 )
 

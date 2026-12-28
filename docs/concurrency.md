@@ -580,7 +580,7 @@ The model checker pass, already planned in [ADR 0014](adr/0014-concurrency-model
 **How it works:**
 
 - **Exhaustive, never bounded.** It explores every interleaving, using dynamic partial-order reduction (DPOR, as in Nidhugg, GenMC and Rust's Loom) and symmetry between identical tasks. A search that hits its state limit is *unproved*, not proved. A bounded check is a test, and Pia does not count tests as proofs.
-- **Small models, parametric results.** Checking a mutex for 2 or 3 tasks proves it for any number of tasks only when a cutoff argument justifies it. For the library primitives that argument is written once as a lemma. For user code, a parametric claim the checker cannot justify is unproved.
+- **Small models, parametric results.** Checking a mutex for 2 or 3 tasks proves it for any number of tasks only when a cutoff argument justifies it. For the library primitives that argument is written once as a lemma. For the slots, desks and boards of `Pia.Sync.Handover`, which the library's locks are made of, it is built: the proof is about the steps of one call, whatever the number of threads, and those steps are read from the compiled code ([library](library.md#writing-a-lock)). For user code, a parametric claim the checker cannot justify is unproved.
 - **Abstraction.** The data inside tasks is abstracted to what the protocol reads, the rest being havoc, with contracts carried over as assumptions. Without that, the state space is the product of every task's variables.
 - **Counterexamples are schedules.** A failure is a sequence of task steps. `piac` prints it with source locations, the language server shows it in the editor, and `Pia.Task.run_deterministic` replays it.
 

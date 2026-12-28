@@ -1485,7 +1485,8 @@ leaves.pia:6:8: error: 'pen' has the @linear type Pia.Sync.Handover.pen, so it m
 - **A `board` is a desk that many may read at once.** `start_read` gives a `glass`, through which `look` lends the data until `end_read` takes the glass back. `start_write` gives the data and a pen, once all earlier numbers are done. `Pia.Sync`'s `rwlock` keeps its data on one.
 - **To wait without holding the thread**, ask `called`, or `may_read` and `may_write`, and `wait pause` between. That is how the locks of `Pia.Sync` wait.
 - **The proof is for any number of threads.** [`Handover.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Handover.lean) proves that one thread at a time has the data, or several that only read it, that each knows of every earlier write to it, and that while a thread waits for its number, another can go on. It counts with loads that see old values, as the memory model allows.
-- **It is trusted** that each function of the module does the one step that the Lean file gives it. `@anyorder` runs them in every order of three threads.
+- **The steps are read from the code.** [`Slot.lean`](../tests/lean/Slot.lean), [`Desk.lean`](../tests/lean/Desk.lean) and [`Board.lean`](../tests/lean/Board.lean) start from what the memory model says of a run. They prove that no two threads race for the data, however many there are, if each call takes the steps that they list for its function. Those are then compared with the steps of the compiled functions, which `piac --every-order --calls` writes down as it runs a small program in every order.
+- **What is still trusted** is that a call does with other numbers what it does with those of the small programs.
 
 ### Events, permits and barriers
 

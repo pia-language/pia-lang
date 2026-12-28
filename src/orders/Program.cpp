@@ -207,6 +207,14 @@ void piaOrdersQueue() { ++running->queues; }
 // A task's code goes on.
 void piaOrdersGoesOn(uint32_t where) { running->thread->leads(int(where)); }
 
+// A call that `Calls` asks for starts, is given a number, returns, or returns
+// a number.
+enum Told : uint64_t { Enters, Given, Returns, Gives };
+void piaOrdersTells(uint64_t what, uint64_t value) {
+  ++running->changes;
+  ask([&](Thread &t) { t.note(what, value); });
+}
+
 uint64_t piaOrdersMemory(uint64_t bytes, uint64_t align) {
   return take(bytes, align);
 }
@@ -379,6 +387,7 @@ const Known kHooks[] = {
     {"pia.orders.spread", reinterpret_cast<void *>(&piaOrdersSpread)},
     {"pia.orders.queue", reinterpret_cast<void *>(&piaOrdersQueue)},
     {"pia.orders.goes_on", reinterpret_cast<void *>(&piaOrdersGoesOn)},
+    {"pia.orders.tells", reinterpret_cast<void *>(&piaOrdersTells)},
     {"pia.orders.memory", reinterpret_cast<void *>(&piaOrdersMemory)},
     {"pia.orders.copy", reinterpret_cast<void *>(&piaOrdersCopy)},
     {"pia.orders.fill", reinterpret_cast<void *>(&piaOrdersFill)},
@@ -914,6 +923,44 @@ void askForSpreads(llvm::Module &m) {
   }
 }
 
+// Has each call of a function of `names` tell what it is given and returns.
+void askForCalls(llvm::Module &m, const std::vector<std::string> &names) {
+  llvm::Type *i64 = llvm::Type::getInt64Ty(m.getContext());
+  llvm::FunctionCallee tells = m.getOrInsertFunction(
+      "pia.orders.tells", llvm::Type::getVoidTy(m.getContext()), i64, i64);
+  for (llvm::Function &f : m) {
+    // `f#2<u32>` is an instance of the second of the functions named `f`.
+    auto is = llvm::find(names, f.getName().take_until([](char c) {
+      return c == '<' || c == '#';
+    }));
+    if (f.isDeclaration() || is == names.end())
+      continue;
+    llvm::IRBuilder<> b(&*f.getEntryBlock().getFirstInsertionPt());
+    auto tell = [&](Told what, llvm::Value *v) {
+      b.CreateCall(tells, {b.getInt64(what), v});
+    };
+    tell(Enters, b.getInt64(uint64_t(is - names.begin())));
+    for (llvm::Argument &a : f.args())
+      if (a.getType() == i64)
+        tell(Given, &a);
+    for (llvm::BasicBlock &block : f) {
+      auto *r = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator());
+      if (!r)
+        continue;
+      b.SetInsertPoint(r);
+      llvm::Value *v = r->getReturnValue();
+      if (v && v->getType() == i64)
+        tell(Gives, v);
+      if (auto *s =
+              v ? llvm::dyn_cast<llvm::StructType>(v->getType()) : nullptr)
+        for (unsigned k = 0; k < s->getNumElements(); ++k)
+          if (s->getElementType(k) == i64)
+            tell(Gives, b.CreateExtractValue(v, k));
+      tell(Returns, b.getInt64(0));
+    }
+  }
+}
+
 // Leaves the code as it is written, but for the locals that never needed
 // memory, and lets nothing after the search reorder what it calls.
 void prepare(llvm::Module &m) {
@@ -987,7 +1034,7 @@ public:
     std::vector<Step> out;
     for (Id id : f_.steps) {
       const Event &e = at(id);
-      if (e.kind == Kind::End)
+      if (e.kind == Kind::End || e.kind == Kind::Note)
         continue;
       std::string late;
       if (e.kind == Kind::Read || e.kind == Kind::Write) {
@@ -1042,6 +1089,8 @@ private:
                  ? cat("goes on before the ", e.place - 1, " in the queue")
                  : cat("lets the queue take ", e.value,
                        e.value == 1 ? " turn" : " turns", " first");
+    case Kind::Note:
+      break;
     case Kind::End:
       return "ends";
     }
@@ -1098,6 +1147,83 @@ std::optional<uint64_t> seedOf(const Failure &f, const Program &p) {
   return std::nullopt;
 }
 
+// Adds the calls that a thread of a run made to `calls`.
+void readCalls(const std::vector<Event> &thread,
+               const std::vector<std::string> &names, Calls &calls) {
+  auto order = [](Order o) {
+    switch (o) {
+    case Order::Plain:
+      return ".plain";
+    case Order::Relaxed:
+    case Order::Ordered:
+      return ".relaxed";
+    case Order::Acquire:
+      return ".acquire";
+    case Order::Release:
+      return ".release";
+    case Order::AcqRel:
+      return ".acq_rel";
+    case Order::SeqCst:
+      break;
+    }
+    return ".seq_cst";
+  };
+  constexpr uint64_t kWords = 32;
+  std::string name;
+  std::vector<std::string> given, gives, steps;
+  std::optional<uint64_t> cell;
+  bool inside = false;
+  for (size_t i = 0; i < thread.size(); ++i) {
+    const Event &e = thread[i];
+    if (e.kind == Kind::Note) {
+      switch (Told(e.place)) {
+      case Enters:
+        name = names[e.value];
+        given.clear(), gives.clear(), steps.clear();
+        cell.reset();
+        inside = true;
+        break;
+      case Given:
+        if (cell)
+          given.push_back(std::to_string(e.value));
+        else
+          cell = e.value;
+        break;
+      case Gives:
+        gives.push_back(std::to_string(e.value));
+        break;
+      case Returns:
+        calls.seen.insert(cat("(\"", name, "\", [", llvm::join(given, ", "),
+                              "], [", llvm::join(gives, ", "), "], [",
+                              llvm::join(steps, ", "), "])"));
+        inside = false;
+      }
+      continue;
+    }
+    if (!inside)
+      continue;
+    if (e.kind != Kind::Read && e.kind != Kind::Write) {
+      steps.emplace_back(".other");
+      continue;
+    }
+    uint64_t at = e.place - cell.value_or(0);
+    bool writes = e.kind == Kind::Write;
+    if (e.place < cell.value_or(0)) {
+      steps.emplace_back(".other");
+    } else if (at >= kWords) {
+      steps.push_back(cat(".use ", writes ? "true" : "false"));
+    } else if (e.updates && !writes) {
+      // Its other half comes next.
+      ++i;
+      steps.push_back(cat(".swap ", order(e.order), " ", at / 8, " ", e.value,
+                          " ", thread[i].value));
+    } else {
+      steps.push_back(cat(writes ? ".store " : ".load ", order(e.order), " ",
+                          at / 8, " ", e.value));
+    }
+  }
+}
+
 using Main = int32_t (*)(uint64_t, uint64_t, uint64_t);
 
 // The program's `@anyorder` functions, in the order of their numbers.
@@ -1118,7 +1244,8 @@ std::vector<std::string> anyOrderNames(const llvm::Module &m) {
 }
 
 // Searches the orders of `run`, for the function `name` or `main` itself.
-Verdict check(Main run, Program &p, const std::string &name, uint64_t maxRuns) {
+Verdict check(Main run, Program &p, const std::string &name, uint64_t maxRuns,
+              Calls *calls) {
   Verdict out;
   out.name = name;
   Options options;
@@ -1129,6 +1256,13 @@ Verdict check(Main run, Program &p, const std::string &name, uint64_t maxRuns) {
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
     return at >= kMemory ? uint8_t(0) : *reinterpret_cast<const uint8_t *>(at);
   };
+  if (calls)
+    options.seen = [&](const Run &run) {
+      std::vector<std::string> names(calls->functions.begin(),
+                                     calls->functions.end());
+      for (const std::vector<Event> &thread : run)
+        readCalls(thread, names, *calls);
+    };
   Program *before = std::exchange(program, &p);
   Result r = everyOrder(
       [&](Thread &t) {
@@ -1176,7 +1310,8 @@ Verdict check(Main run, Program &p, const std::string &name, uint64_t maxRuns) {
 
 std::vector<Verdict> checkProgram(std::unique_ptr<llvm::LLVMContext> context,
                                   std::unique_ptr<llvm::Module> module,
-                                  uint64_t maxRuns, std::string &error) {
+                                  uint64_t maxRuns, std::string &error,
+                                  Calls *calls) {
   Program p;
   llvm::Function *entry = module->getFunction("main");
   if (!entry || entry->isDeclaration()) {
@@ -1187,6 +1322,8 @@ std::vector<Verdict> checkProgram(std::unique_ptr<llvm::LLVMContext> context,
   askForSlots(*module);
   askForTurns(*module);
   askForSpreads(*module);
+  if (calls)
+    askForCalls(*module, {calls->functions.begin(), calls->functions.end()});
   prepare(*module);
   Instrument(*module, p).run();
   std::string text;
@@ -1237,7 +1374,7 @@ std::vector<Verdict> checkProgram(std::unique_ptr<llvm::LLVMContext> context,
     names.emplace_back();
   for (const std::string &name : names) {
     p.unknown.clear();
-    out.push_back(check(run, p, name, maxRuns));
+    out.push_back(check(run, p, name, maxRuns, calls));
     ++p.running;
   }
   return out;

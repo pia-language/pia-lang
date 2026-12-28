@@ -461,6 +461,13 @@ private:
         g_[{me_, choice_}].where = where;
       choice_ = -1;
     }
+    void note(uint64_t what, uint64_t value) override {
+      Event e;
+      e.kind = Kind::Note;
+      e.place = what;
+      e.value = value;
+      step(e);
+    }
     int number() const override { return me_; }
     void await(bool ok, int reads) override {
       if (ok || at_ < int(g_.threads[me_].size()))

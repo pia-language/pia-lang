@@ -12,9 +12,10 @@
    atomic step beside one read or write of the data, and Handover.lean in
    tests/lean proves, for any number of threads, that such steps keep these:
    one thread at a time has the data, it knows of every earlier write to it, and
-   while a thread waits at a desk, the one whose turn it is can go on. What is
-   trusted is that these functions do those steps. tests/orders runs them in
-   every order of three threads. *)
+   while a thread waits at a desk, the one whose turn it is can go on.
+   tests/orders runs the compiled functions in every order of three threads, and
+   Slot.lean, Desk.lean and Board.lean prove from the steps that they took there
+   that no two threads race for the data, however many there are. *)
 module Pia.Sync.Handover @trusted : Handovers
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
