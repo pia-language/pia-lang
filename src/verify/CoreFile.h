@@ -31,6 +31,10 @@ enum class Settled : std::uint32_t {
                  // what a quotient and a remainder are, or, for `recursive`,
                  // what a value of a recursive type is
   Laws = 9,      // it is no function, but the axioms that queries assume
+  Met = 10,      // it is no function, but the functions that meet `why`, a
+                 // requirement of a concept, at the instances of the generics
+                 // whose proofs call it: one operation, `pia.meets`, for each,
+                 // right after `why`
 };
 
 // A term of a query: an operator with its attributes, a declared constant

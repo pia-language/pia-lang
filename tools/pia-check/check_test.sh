@@ -133,7 +133,7 @@ while [ "$f" -lt "$fns" ]; do
     instances=$((instances + 1))
   fi
   cp "$core" "$tmp/bad.core"
-  put "$tmp/bad.core" $((how + f)) 10
+  put "$tmp/bad.core" $((how + f)) 11
   expect 1 "$tmp/bad.core" ": "
   if [ "$f" = 0 ]; then
     expect 1 "$tmp/bad.core" "settled in a way the rules do not know"

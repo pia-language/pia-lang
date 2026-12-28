@@ -71,6 +71,7 @@ says "say_twice" "pia-check: two functions have one name"
 says "say_missed" ": a goal the rules ask for is missing or not proved"
 says "say_rest" ": the proof it rests on is not in the file, or did not hold"
 says "say_callee" ": nothing proves the contract of the function called"
+says "say_unnamed" ": the file does not say which function that it calls meets this requirement"
 says "say_settling" ": settled in a way the rules do not know"
 says "say_checked" "coverage checked: each goal the contract rules ask for was raised and proved"
 says "say_later" ": a goal assumes a fact from a later operation"
@@ -180,11 +181,12 @@ let say_fault (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (v
   requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
 = if v.f >= len c.fname then say_format o
   else (
-    let in_body = (match v.fault with | Goal -> true | Callee -> true | _ -> false) in
+    let in_body = (match v.fault with | Goal -> true | Callee -> true | Unmet -> true | _ -> false) in
     (if in_body then say_place o b n w c v.f v.op else put o (name b n w c.fname.[v.f]));
     match v.fault with
     | Rest -> say_rest o
     | Callee -> say_callee o
+    | Unmet -> say_unnamed o
     | Settling -> say_settling o
     | _ -> say_missed o)
 

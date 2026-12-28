@@ -259,7 +259,7 @@ let note_states (c : core) (k : code) (since : inout mutable [u32]) (calls : ino
     else ()
   done;
   for o in 0 .. len c.oname do
-    if meaning c.class c.oname o = 8 then put calls o (row at (row c.callee o)) else ()
+    if meaning c.class c.oname o = 8 || meaning c.class c.oname o = 154 then put calls o (row at (row c.callee o)) else ()
   done;
   \ A function that calls one that writes may write, so this goes round until no
   \ more are found, or gives up on all.

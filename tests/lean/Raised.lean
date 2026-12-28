@@ -845,6 +845,23 @@ theorem named_back {Run : Type} (args : Run → List Val) (gives : Run → Val)
   simp only [h, dite_eq_left]
   exact pure _ _ h.choose_spec.symm
 
+/-- `met_same` in Returns.pia: what a generic's proof shows with a requirement of a
+concept as any function of its arguments holds where a function that gives the same
+for the same arguments meets it. Of one that does not, such as one that counts its
+calls, it need not hold (`met_needed`), so an instance that calls one is not
+settled by that proof. -/
+theorem met_same {Run : Type} (args : Run → List Val) (P : (Run → Val) → Prop)
+    (proof : ∀ F : List Val → Val, P fun a => F (args a)) (gives : Run → Val)
+    (pure : ∀ a b, args a = args b → gives a = gives b) : P gives := by
+  obtain ⟨F, h⟩ := named_back args gives pure
+  have same : gives = fun a => F (args a) := funext h
+  rw [same]
+  exact proof F
+
+theorem met_needed : ∃ (P : (Bool → Val) → Prop) (gives : Bool → Val),
+    (∀ F : List Val → Val, P fun _ => F []) ∧ ¬ P gives :=
+  ⟨fun g => g true = g false, fun b => .num (if b then 1 else 0), fun _ => rfl, by simp⟩
+
 /-- What a function's code is made of: an operation, one part after another, an
 `if` and a loop. An operation has the values and buffers there are, its own arrays
 too, and the rest of the world, which a clock reads. -/

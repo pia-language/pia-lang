@@ -48,7 +48,7 @@ TEST(CoreFile, Layout) {
   std::string bytes = write({f, g});
 
   frame::Reader r{bytes};
-  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x0f", 8)));
+  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x10", 8)));
   // Strings in order: "", "S", "a", "ax", "d", "f", "func.call", "g", "i1",
   // "less", "no", "pia.import", "pre", "scf.if", "u8". Then how many
   // functions, operations, goals, terms, arguments, facts, operands and
@@ -130,7 +130,7 @@ TEST(CoreFile, Loop) {
 }
 
 TEST(CoreFile, EmptyModule) {
-  EXPECT_EQ(write({}), std::string("PIACOR\0\x0f", 8) + std::string(36, '\0'));
+  EXPECT_EQ(write({}), std::string("PIACOR\0\x10", 8) + std::string(36, '\0'));
 }
 
 } // namespace
