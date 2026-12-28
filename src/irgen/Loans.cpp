@@ -1891,7 +1891,7 @@ mlir::DenseI64ArrayAttr Gen::mayWriteLeaves(const sema::Param &p) {
         walk(rt.getFieldTypes()[i],
              !rt.isSpecField(i) && !rt.isLentField(i) &&
                  (written ||
-                  regionInfo_.lentFields.count(cat(base, ".", name.str()))));
+                  regionInfo_.lentFields.contains(cat(base, ".", name.str()))));
       return;
     }
     llvm::SmallVector<Type> leaves;
@@ -1923,7 +1923,7 @@ const syntax::Node &Gen::asGiven(const Node &clause, const sema::FuncSig &sig) {
   std::function<void(syntax::NodePtr &)> wrap = [&](syntax::NodePtr &n) {
     if (!n)
       return;
-    if (n->kind == NodeKind::Name && given.count(n->text)) {
+    if (n->kind == NodeKind::Name && given.contains(n->text)) {
       syntax::NodePtr old = syntax::makeNode(NodeKind::Apply, n->loc);
       old->add(syntax::makeNode(NodeKind::Name, n->loc, "old"));
       old->add(std::move(n));
