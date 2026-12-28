@@ -340,4 +340,16 @@ renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.
   "pia_contract.old 11" "smt.array.store 11" "smt.ite 11" "pia.exact.sub 11" \
   "smt.int.sub 11"
 code 12 26 14 41
+
+# Of the same file, the rows of its contracts that say what a type does. Nine say
+# what a result is instead. One counts no more when the type, a bound or the
+# value is another's.
+line=" more that calls rely on are what the types of a contract say"
+expect 0 "$core" "9 more say something else, such as what a result is of what a call is given"
+[ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
+renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
+  "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
+wanted 44 $((terms - $(word 8))) "$(word 8)" 12
+wanted 44 "$terms" "$(word 8)" 21
+wanted 44 $((terms + $(word 8))) "$(word 8)" 2
 echo PASS

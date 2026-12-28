@@ -720,6 +720,26 @@ theorem left_side_needed : ∃ (g v : Prop) (j k : Prop → Prop),
     ¬((Part.or (.goal g v) (.leaf False)).says j ↔ (Part.or (.goal g v) (.leaf False)).says k) :=
   ⟨False, True, fun _ => True, fun _ => False, by simp [Part.says]⟩
 
+/-! ### What a contract says of its types -/
+
+/-- `between` in Typed.pia: two literals that are the bounds of a value's type,
+in a sort with room for both, are around its term. The value of a type is one
+that its bounds are around, so the row says nothing that the type does not. -/
+theorem between_right {w b : Nat} {lo hi n : Int} {x y z : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    (hz : Right z n b) : (x.sle z = true ∧ z.sle y = true) ↔ (lo ≤ n ∧ n ≤ hi) := by
+  rw [BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le, hx, hy, hz.1]
+
+/-- The same of each element of a buffer, whose array has its term at each place. -/
+theorem elements_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    {a : Int → BitVec w} {xs : Int → Int} (ha : ∀ j, Right (a j) (xs j) b) (typed : ∀ j, lo ≤ xs j ∧ xs j ≤ hi) :
+    ∀ j, x.sle (a j) = true ∧ (a j).sle y = true :=
+  fun j => (between_right hx hy (ha j)).2 (typed j)
+
+/-- Without room for a bound, its literal is another number: a row of 8 bits that
+says at most 255 says at most -1, which a `u8` is not. -/
+theorem type_room_needed : ∃ z : BitVec 8, Right z 1 1 ∧ (1 : Int) ≤ 255 ∧ z.sle (BitVec.ofInt 8 255) = false :=
+  ⟨1, ⟨by decide, by decide⟩, by decide, by decide⟩
+
 /-! ### The goal -/
 
 /-- What a goal asks for: `leaf` is one of its parts. -/

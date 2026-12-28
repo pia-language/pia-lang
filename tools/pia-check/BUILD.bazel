@@ -336,6 +336,17 @@ pia_library(
 )
 
 pia_library(
+    name = "typed",
+    src = "Typed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "given",
     src = "Given.pia",
     target_compatible_with = PIA_TARGETS,
@@ -552,6 +563,7 @@ pia_binary(
         ":steps",
         ":sums",
         ":terms",
+        ":typed",
         ":values",
         ":views",
         ":written",
