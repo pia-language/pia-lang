@@ -935,11 +935,11 @@ theorem entry_sound (S : Sem U) {asks facts : List Term} {q : Term} {s : Nat →
 
 /-- `renamed`: a term of the contract, and the same but for names: where the
 contract has a term, the function may have what a fact that is known says is
-that term. Nothing under an operator that is not `plain`, such as a
+that term, or one that is it but for names. Nothing under an operator that is not `plain`, such as a
 quantifier, may differ. -/
 inductive Renamed (eq : Op) (plain : Op → Prop) (known : List Term) : Term → Term → Prop where
   | same (t) : Renamed eq plain known t t
-  | name {t q} : .app eq [q, t] ∈ known → Renamed eq plain known t q
+  | name {t z q} : .app eq [q, z] ∈ known → Renamed eq plain known t z → Renamed eq plain known t q
   | one {f t q} : plain f → Renamed eq plain known t q →
       Renamed eq plain known (.app f [t]) (.app f [q])
   | two {f t q t' q'} : plain f → Renamed eq plain known t q → Renamed eq plain known t' q' →
@@ -958,11 +958,11 @@ theorem renamed_eval (S : Sem U) {eq : Op} {plain : Op → Prop}
     eval S a t (fun _ => default) = eval S a q (fun _ => default) := by
   induction h with
   | same => rfl
-  | name hm =>
+  | name hm _ ih =>
     have := hk _ hm
     unfold Holds at this
     simp only [eval, evals] at this
-    exact (same _ _ _ this).symm
+    exact ih.trans (same _ _ _ this).symm
   | one hf _ ih =>
     simp only [eval, evals]
     exact here _ hf _ _ _ (by simp [ih])

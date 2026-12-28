@@ -31,6 +31,18 @@ let halved (n : u32) : u32
   ensures result = half n && result <= half n
 = n / 2
 
+(* A name for a part of what another name is. *)
+let quartered (n : u32) : u32
+  ensures result = half (half n)
+= n / 2 / 2
+
+(* The same in a claim about numbers of any size. *)
+let spec more (n : int) : int = n + 2
+
+let lemma grows (n : int) : unit
+  ensures more n <= more n + 1
+= ()
+
 let use (x : u32) (ys : borrowed inout mutable [u8; 4]) : u32
   ensures result <= 50
 = swap ys 0 3;

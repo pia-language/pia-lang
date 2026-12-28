@@ -299,7 +299,7 @@ renamed "smt.bv.neg 6" "smt.ite 12" "smt.implies 11" "smt.array.select 12"
 code 14 27 5 102
 
 # What calls assume that a function `ensures` is what its goals claim, for each
-# of the seven clauses. One counts no more when what the contract says, what the
+# of the nine clauses. One counts no more when what the contract says, what the
 # function returns or what a goal claims is another's.
 core=$tmp/promised.core
 "$piac" --verify --no-lint --core-file="$core" "$promised" >/dev/null ||
@@ -307,9 +307,9 @@ core=$tmp/promised.core
 line=" promises that calls rely on are what a goal of the function called claims"
 expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
 expect 0 "$core" "0 more are of one that is proved another way"
-[ "$(asks "$core")" = 7 ] || fail "$(asks "$core") promises are what a goal claims, not 7"
-code 7 34 2 48
+[ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
+code 9 39 2 54
 facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
-wanted 7 $((facts + $(word 6))) "$(word 6)" 9
-wanted 7 $((facts + 3 * $(word 6))) "$(word 6)" 7
+wanted 9 $((facts + $(word 6))) "$(word 6)" 15
+wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
 echo PASS
