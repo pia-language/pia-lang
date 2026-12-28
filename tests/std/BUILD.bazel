@@ -608,6 +608,40 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/leak_erase_run.pia: what is left of a secret in memory (ADR 0104).
+cc_library(
+    name = "leak_erase_c",
+    srcs = ["Inputs/leak_erase.c"],
+)
+
+pia_binary(
+    name = "leak_erase_run",
+    src = "Inputs/leak_erase_run.pia",
+    cc_deps = [":leak_erase_c"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:leak",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "leak_erase_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :leak_erase_run)"],
+    data = [":leak_erase_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_chan_run.pia: channels between tasks (#80).
 pia_binary(
     name = "task_chan_run",

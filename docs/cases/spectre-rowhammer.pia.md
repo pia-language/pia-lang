@@ -191,10 +191,12 @@ a host's `/sys/devices/system/cpu/vulnerabilities/` files before deployment.
 The compiler never adds a start-up check that can refuse to run. A program
 that wants one calls `Pia.Hw.require` in its own code. Its cousins,
 L1TF and MDS, leak what is left in the CPU's buffers, and the part of
-their mitigation that belongs to the program is erasing secrets. A
-`secret` buffer is overwritten when it is dropped, and the post-codegen
-check makes sure LLVM did not delete the store as dead. None of this is
-built yet, and no code here claims it is.
+their mitigation that belongs to the program is erasing secrets. That part
+is built: a function that holds a `secret t` clears its registers and its
+stack before it returns, secrets in the heap are overwritten when their
+memory is given back, and piac refuses machine code that leaves one behind
+([erasure](../hardware-attacks.md#erasure)). The rest of this section is
+not built yet, and no code here claims it is.
 
 ## Rowhammer: proved correct on a machine that flips bits
 
@@ -295,8 +297,8 @@ $ piac --verify spectre-rowhammer.pia.md
 | --- | --- | --- |
 | Spectre v1 | A hand-written `Speculation` theory checks a gadget; masked reads prove | The verifier tells stable facts from control-derived ones and masks only loads that need it, where a program asks with `@harden(spectre)` and in code that handles secrets |
 | Spectre v2 and straight-line speculation | Nothing | Indirect calls devirtualised by proof; retpolines, BTI or IBT and barriers by target, checked in the object |
-| Timing leaks | `Pia.Leak`'s `secret t`, which code cannot branch on, with `select` and `reveal`, branchless code with exact contracts, the object checked after optimisation against the instructions measured data-independent, and DIT on arm64 | Erasing secrets, proofs that compare two runs |
-| Meltdown, L1TF, MDS | Nothing | Environment facts listed in the certificate and checked against a host before deployment, an opt-in run-time check, secrets erased on drop and the erasure checked |
+| Timing leaks | `Pia.Leak`'s `secret t`, which code cannot branch on, with `select` and `reveal`, branchless code with exact contracts, the object checked after optimisation against the instructions measured data-independent, DIT on arm64, and registers, stack and freed memory cleared of secrets | Proofs that compare two runs |
+| Meltdown, L1TF, MDS | Secrets erased when a function returns or their memory is freed | Environment facts listed in the certificate and checked against a host before deployment, an opt-in run-time check |
 | Rowhammer | A hand-written fault model; duplicated data proved correct under it | `Pia.Fault` in the library, and a guard-row allocator over a measured DRAM map on Linux |
 
 Every hardware fact in ADR 0104 is measured on the core it describes, by

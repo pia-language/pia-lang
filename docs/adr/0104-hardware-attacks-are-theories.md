@@ -165,3 +165,13 @@ The timing battery is `tools/timing`, and `src/codegen/SecretCheck.cpp` allows a
 - **A division joins no set though a CPU showed no difference.** Neither vendor nominates it, and other CPUs are known to differ.
 - **Data-independent timing goes on around a function's code, not in it.** The function that callers know switches it on and calls the code, since only a call keeps instructions from moving across the switch. The code calls that of others itself, and a caller that has it on already pays for reading the state alone. Stack bounds count both frames. A target whose CPU may lack it, such as `generic`, does not get it, and the trust report says so.
 - **The prefetcher, speculation and predictor batteries are not built.** They come with the theories that use them.
+
+## Notes on erasure (2026-12-28)
+
+The erasure half of section 3 is built for x86-64 and arm64 (#2242). `src/codegen/Erase.h` says how. What differs from the design:
+
+- **A function erases, not a drop.** A secret in a register, a spill or a local array has no drop to hang the store on, so a function whose code holds a secret clears every register it used and its whole frame before each return. IRGen says which functions those are from their types.
+- **The heap erases at the cast.** An allocator takes a buffer of any type back as bytes, so the cast from secrets to bytes overwrites them. No allocator has code for it, and one that a user writes gets it too. The functions that `@secret(...)` names publish a buffer by such a cast, so theirs keeps the bytes.
+- **A box puts a secret object out of line**, whatever its size. In the box's own words it would be copied by functions whose types do not say that they hold a secret.
+- **Clearing the frame runs right after the epilogues are made.** Later passes mix the epilogue with the last loads of the function, and clearing after them wiped a frame that a result was still to be read from.
+- **A secret kept in a register over a call** is refused when the callee does not clear what it saves. The code generator is told that such a callee keeps no registers, so the case does not come up in practice.

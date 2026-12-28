@@ -2086,7 +2086,8 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
     llvm::ArrayRef<int64_t> offsets = layout.offsets;
     int64_t size = layout.size, align = layout.align;
     int64_t room = (words - kBoxObjectWord) * 8;
-    bool outline = size > room;
+    bool secret = op->hasAttr("pia.holds_secret");
+    bool outline = size > room || secret;
     if (outline && !block && !packUsed(op)) {
       make<mlir::LLVM::Trap>(rw, loc);
       Value zero =
@@ -2103,6 +2104,11 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
              << " bytes, more than the " << room
              << " a 'view e' box's line holds inline, and was not given a "
                 "block (ADR 0105, views as boxes)";
+    if (secret && !block)
+      return op.emitError()
+             << "this object holds a secret, which a box keeps in a block of "
+                "its own and overwrites when it ends; make the box through a "
+                "lease, as in 'make heap v' (ADR 0104)";
     if (outline && !block)
       return op.emitError()
              << "this object takes " << size << " bytes, more than the " << room
@@ -2126,6 +2132,8 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
       g->setAttr("pia.box_align", rw.getI64IntegerAttr(align));
       if (outline)
         g->setAttr("pia.box_outline", rw.getUnitAttr());
+      if (secret)
+        g->setAttr("pia.box_secret", rw.getUnitAttr());
     }
     Value slot = boxSlot(rw, loc, words);
     Value zero =
@@ -2207,7 +2215,8 @@ struct BoxGiveLowering : mlir::OpConversionPattern<BoxGiveOp> {
     auto words = op->getAttrOfType<mlir::IntegerAttr>("pia.words");
     if (!words)
       return op.emitError() << "a box's give does not know the box's size";
-    if (layout.size <= (words.getInt() - kBoxObjectWord) * 8) {
+    if (layout.size <= (words.getInt() - kBoxObjectWord) * 8 &&
+        !op->hasAttr("pia.holds_secret")) {
       rw.replaceOpWithNewOp<mlir::LLVM::ConstantOp>(op, i64,
                                                     rw.getI64IntegerAttr(1));
       return mlir::success();
@@ -2227,6 +2236,20 @@ struct BoxGiveLowering : mlir::OpConversionPattern<BoxGiveOp> {
     return mlir::success();
   }
 };
+
+// Writes zeros over `size` bytes at `at`, in stores that the optimiser may
+// not take for dead ones: a secret was there (ADR 0104, step 3).
+void eraseBytes(OpBuilder &b, Location loc, Value at, Value size) {
+  Value zero = make<mlir::LLVM::ConstantOp>(b, loc, b.getI8Type(),
+                                            b.getI8IntegerAttr(0));
+  make<mlir::LLVM::MemsetOp>(b, loc, at, zero, size, /*isVolatile=*/true);
+}
+
+void eraseBytes(OpBuilder &b, Location loc, Value at, int64_t size) {
+  eraseBytes(b, loc, at,
+             make<mlir::LLVM::ConstantOp>(b, loc, b.getI64Type(),
+                                          b.getI64IntegerAttr(size)));
+}
 
 // Gives an out-of-line object's block back through the lease the box's
 // words 1 and 2 hold, at `slot`: `take (allocator, block)` from its table.
@@ -2420,7 +2443,8 @@ struct BoxUnpackLowering : mlir::OpConversionPattern<BoxUnpackOp> {
              << "a box over a concept holds integers, floats, bools and "
                 "records of them for now";
     int64_t words = static_cast<int64_t>(box.size());
-    bool outline = layout.size > (words - kBoxObjectWord) * 8;
+    bool secret = op->hasAttr("pia.holds_secret");
+    bool outline = layout.size > (words - kBoxObjectWord) * 8 || secret;
     auto ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
     Value slot = boxSlot(rw, loc, words);
     for (int64_t w = 0; w < words; ++w)
@@ -2435,6 +2459,8 @@ struct BoxUnpackLowering : mlir::OpConversionPattern<BoxUnpackOp> {
     for (auto [t, off] : llvm::zip_equal(leaves, layout.offsets))
       out.push_back(
           make<mlir::LLVM::LoadOp>(rw, loc, t, bytesAfter(rw, loc, base, off)));
+    if (secret)
+      eraseBytes(rw, loc, base, layout.size);
     if (outline)
       giveBack(rw, loc, slot, base);
     rw.replaceOp(op, out);
@@ -2520,6 +2546,22 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       len = make<mlir::arith::SelectOp>(rw, loc, aligned, len, none);
     }
     Value view = sliceAt(rw, op.getLoc(), type, addr, len);
+    // The bytes of secrets, given back to an allocator: a store that the
+    // optimiser may not take for a dead one.
+    if (op->hasAttr("pia.erases")) {
+      Location loc = op.getLoc();
+      if (!type.getElementType().isIntOrFloat())
+        return op.emitOpError("a cast from secrets to what is not bytes");
+      Value size = make<mlir::LLVM::ConstantOp>(
+          rw, loc, rw.getI64Type(),
+          rw.getI64IntegerAttr((type.getElementTypeBitWidth() + 7) / 8));
+      Value n = make<mlir::LLVM::MulOp>(
+          rw, loc,
+          make<mlir::arith::IndexCastOp>(rw, loc, rw.getI64Type(), len), size);
+      Value at = make<mlir::LLVM::IntToPtrOp>(
+          rw, loc, mlir::LLVM::LLVMPointerType::get(rw.getContext()), addr);
+      eraseBytes(rw, loc, at, n);
+    }
     // `cast b` to bools or ranged integers: the bytes may hold any bit
     // pattern, so each element is set to the type's default first.
     if (auto fill = op->getAttrOfType<mlir::IntegerAttr>("pia.fill")) {
@@ -4414,7 +4456,11 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       entries.emplace_back("drop", drop.getValue());
     // An object out of line is at the address its box's inline storage
     // holds; dropping it also gives its block back through the lease.
+    // One that holds a secret is overwritten first, and its entries clear
+    // what they loaded, as any function that holds one does.
     bool outline = g->hasAttr("pia.box_outline");
+    bool secret = g->hasAttr("pia.box_secret");
+    int64_t size = g->getAttrOfType<mlir::IntegerAttr>("pia.box_size").getInt();
     if (outline && !g->hasAttr("pia.box_drop")) {
       b.setInsertionPointToEnd(module.getBody());
       auto entry =
@@ -4425,6 +4471,8 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       b.setInsertionPointToStart(body);
       Value at = body->getArgument(0);
       Value block = make<mlir::LLVM::LoadOp>(b, loc, ptr, at);
+      if (secret)
+        eraseBytes(b, loc, block, size);
       giveBack(b, loc, bytesAfter(b, loc, at, -kBoxObject), block);
       make<mlir::func::ReturnOp>(b, loc, mlir::ValueRange{});
       // The descriptor's drop entry is now this one (defineBoxDescriptors).
@@ -4492,6 +4540,8 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
           make<mlir::func::FuncOp>(b, loc, (g.getSymName() + "$" + k).str(),
                                    b.getFunctionType(inputs, own));
       entry.setPrivate();
+      if (secret)
+        entry->setAttr("pia.holds_secret", b.getUnitAttr());
       mlir::Block *body = entry.addEntryBlock();
       b.setInsertionPointToStart(body);
       Value at = body->getArgument(0);
@@ -4529,6 +4579,8 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       for (llvm::StringRef a : {"pia.stack_limit", "pia.stack_where"})
         if (mlir::Attribute bound = thunk->getAttr(a))
           entry->setAttr(a, bound);
+      if (outline && secret && k == "drop")
+        eraseBytes(b, loc, base, size);
       if (outline && k == "drop")
         giveBack(b, loc, bytesAfter(b, loc, at, -kBoxObject), base);
       mlir::ValueRange back = call.getResults();
@@ -4589,7 +4641,7 @@ void defineBoxDescriptors(mlir::ModuleOp module) {
     g.setLinkage(mlir::LLVM::Linkage::LinkonceODR);
     for (llvm::StringRef a :
          {"pia.box_thunks", "pia.box_leaves", "pia.box_offsets", "pia.box_size",
-          "pia.box_align", "pia.box_drop", "pia.box_outline"})
+          "pia.box_align", "pia.box_drop", "pia.box_outline", "pia.box_secret"})
       g->removeAttr(a);
   }
 }

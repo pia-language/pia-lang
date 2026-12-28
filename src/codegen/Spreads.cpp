@@ -83,6 +83,8 @@ void outline(mlir::scf::ParallelOp par, mlir::SymbolTable &symbols) {
       top, loc, unique(symbols, cat(in.getSymName().str(), ".spread")),
       top.getFunctionType(types, {}));
   body.setPrivate();
+  if (in->hasAttr("pia.holds_secret"))
+    body->setAttr("pia.holds_secret", top.getUnitAttr());
   symbols.insert(body);
 
   // The debugger shows the captures and the index by the names their

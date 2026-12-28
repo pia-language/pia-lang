@@ -4,6 +4,7 @@
 static constexpr llvm::StringLiteral kX86Cpus[] = {
     "AMD EPYC 7763 64-Core Processor, family 25 model 1",
     "AMD EPYC 9V74 80-Core Processor, family 25 model 17",
+    "Intel(R) Xeon(R) 6975P-C, family 6 model 173",
     "Intel(R) Xeon(R) Processor @ 2.10GHz, family 6 model 207",
 };
 static constexpr llvm::StringLiteral kX86Same[] = {

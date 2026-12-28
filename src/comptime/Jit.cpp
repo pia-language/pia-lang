@@ -95,7 +95,7 @@ hostEngine(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
     }
     if (m)
       codegen::callThreadSlots(*m);
-    if (m && codegen::hasSecretMarks(*m) && !secretsHold(*m, translateError))
+    if (m && codegen::handlesSecrets(*m) && !secretsHold(*m, translateError))
       m.reset();
     return m;
   };
@@ -302,7 +302,7 @@ compileObject(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds) {
   // A stack bound counts what each call goes to, and the JIT's large code
   // model would make every call one through a register.
   bool stacks = codegen::hasStackBounds(*m);
-  bool secrets = codegen::hasSecretMarks(*m);
+  bool secrets = codegen::handlesSecrets(*m);
   if (stacks)
     builder->setCodeModel(llvm::CodeModel::Small)
         .setRelocationModel(llvm::Reloc::PIC_);
