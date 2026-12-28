@@ -31,7 +31,7 @@ let keep (t : type where Sendable t) (p : moved promise t) (x : borrowed(program
   put_away k
 
 let take (t : type where Sendable t) (f : moved future t) : borrowed(program) t @suspends
-= let { at; block } = f in
+= let { at; block; _ } = f in
   assume held at;
   let door = place_here in
   (if waits_for at door then wait (stop_at door) else wait go_on);
