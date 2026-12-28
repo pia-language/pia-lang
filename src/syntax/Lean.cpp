@@ -461,6 +461,12 @@ private:
   // --- items ---------------------------------------------------------
 
   std::string structure(const Node &item) {
+    // Without it `∃ v : span` would range over values that `span` does not
+    // have (#2210).
+    const Node &value = *item.kids[3];
+    if (value.kids.size() > 2 && value.kids[2]->kind != N::None)
+      fail(value.kids[2]->loc, "a record's 'where' has no Lean translation "
+                               "yet (ADR 0061, step 3)");
     std::string out = cat("structure ", ident(item.text), " where\n");
     for (const NodePtr &f : item.kids[3]->kids[0]->kids)
       out += cat("  ", ident(f->text), " : ", type(*f->kids[0], true), "\n");

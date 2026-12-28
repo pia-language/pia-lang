@@ -17,6 +17,8 @@ own=${11}
 written=${12}
 tally=${13}
 under=${14}
+always=${15}
+distances=${16}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -137,17 +139,16 @@ renamed "scf.for 10" "scf.while 10" "scf.condition 12" "scf.yield 14" \
 code 19 40 0 74
 
 # The same of operators on bits, of how far a shift is, of results that no other
-# goal reads and of a recursive call's measure. No rule says that a term has room
-# for a shift to the left by a number that is not known: that is two goals.
+# goal reads and of a recursive call's measure.
 core=$tmp/shifted.core
 "$piac" --verify --no-lint --core-file="$core" "$shifted" >/dev/null ||
   fail "piac, on shifted"
-expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of shifts ask what the code says, not 16"
-renamed "pia.band 13" "pia.bor 14" "pia.bxor 14" "pia.shl 11" "pia.shr 11" \
-  "pia.add 15" "pia_contract.decreases 15" "func.call 15" "smt.bv.and 13" \
-  "smt.bv.or 14" "smt.bv.xor 14" "smt.bv.shl 13" "smt.bv.ashr 12"
-code 16 24 0 51
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of shifts ask what the code says, not 18"
+renamed "pia.band 15" "pia.bor 16" "pia.bxor 16" "pia.shl 11" "pia.shr 13" \
+  "pia.add 17" "pia_contract.decreases 17" "func.call 17" "smt.bv.and 15" \
+  "smt.bv.or 16" "smt.bv.xor 16" "smt.bv.shl 13" "smt.bv.ashr 14"
+code 18 25 0 54
 
 # The same of a buffer that a function never writes, whose array is one before a
 # write to another and after it. It is not when an operand of what writes, or of
@@ -163,16 +164,16 @@ code 25 38 7 119
 
 # The same of a quantifier over one variable, in what a call requires and in what
 # a loop keeps, whose body stands in another's and whose range is its type's. It
-# may say first that what it reads or calls gives numbers of their types. No rule
-# says what a variable of one around it is, or reads a definition stated there.
+# may say first that what it reads or calls gives numbers of their types, and it
+# may read the variable of one around it. No rule reads a definition stated there.
 core=$tmp/bound.core
 "$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
   fail "piac, on bound"
-expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 13 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 13"
-renamed "pia_contract.forall 7" "pia_contract.exists 12" "pia_contract.yield 6" \
-  "smt.forall 7" "smt.exists 12" "smt.implies 6" "bound 6" "near_u8.u8_ 12"
-code 13 25 6 138
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 14"
+renamed "pia_contract.forall 7" "pia_contract.exists 13" "pia_contract.yield 6" \
+  "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "near_u8.u8_ 13"
+code 14 25 7 169
 
 # The same of what a function's own claims say, and a callee's, where no term is
 # written down for the parts: `old`, an `if`, a sum that stops at the most its
@@ -202,16 +203,16 @@ renamed "smt.array.store 13" "pia.store 3" "smt.ite 15" "scf.if 11" "scf.for 14"
 code 16 38 7 87
 
 # The same of how many bits of a number are 1, and how many are 0 before the
-# first 1, which are a ladder of tests and sums of parts in a goal. No rule says
-# how far a shift by such a number goes.
+# first 1, which are a ladder of tests and sums of parts in a goal. No rule
+# reads yet how many bits of what an `&` gives in a contract are 1.
 core=$tmp/tally.core
 "$piac" --verify --no-lint --core-file="$core" "$tally" >/dev/null ||
   fail "piac, on tally"
-expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 9 ] || fail "$(asks "$core") goals of bits ask what the code says, not 9"
-renamed "pia.clz 7" "pia.ctz 7" "pia.popcount 5" "smt.ite 5" "smt.bv.ashr 1" \
-  "value=#smt.bv<6148914691236517205 7" "value=#smt.bv<3855 5" "value=#smt.bv<13 3" "!pia.int<0, 0"
-code 9 22 0 44
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 10 ] || fail "$(asks "$core") goals of bits ask what the code says, not 10"
+renamed "pia.clz 8" "pia.ctz 7" "pia.popcount 6" "smt.ite 5" "smt.bv.ashr 1" \
+  "value=#smt.bv<6148914691236517205 8" "value=#smt.bv<3855 6" "value=#smt.bv<13 4" "!pia.int<0, 0"
+code 10 24 0 46
 
 # The same of what matters only under a condition: the right side of an `&&`, an
 # `||` or a `==>` in a contract or a specification. No rule says when a value
@@ -225,4 +226,26 @@ expect 0 "$core" "1 more ask for something that no rule here says yet"
 renamed "arith.andi 17" "arith.ori 17" "arith.xori 19" "arith.constant 19" \
   "value=true 0" "pia_contract.ensures 19" "pia_contract.yield 22" "func.call 21"
 code 22 52 2 102
+
+# The same of what a quantifier says first: nothing of a variable of a type that
+# a generic takes, and what a function that it calls promises of every call,
+# which has to be what that function's own row says.
+core=$tmp/always.core
+"$piac" --verify --no-lint --core-file="$core" "$always" >/dev/null ||
+  fail "piac, on always"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 20 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 20"
+renamed "smt.forall 18" "generic.t 18" "smt.implies 18" "spec.count 19"
+code 20 30 3 72
+
+# The same of shifts by a distance that is not known, of numbers that a goal
+# says fit their type, and of a quantifier in another.
+core=$tmp/distances.core
+"$piac" --verify --no-lint --core-file="$core" "$distances" >/dev/null ||
+  fail "piac, on distances"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 15 ] || fail "$(asks "$core") goals of distances ask what the code says, not 15"
+renamed "smt.bv.shl 11" "pia.shl.outside 14" "pia.shr.outside 14" "smt.forall 14" "overflow=0 2" "smt.ite 8" \
+  "pia.shl 9" "pia.shr 12"
+code 15 22 2 111
 echo PASS

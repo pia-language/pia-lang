@@ -38,6 +38,16 @@ let spec one_field_unguarded (n : u8) : bool =
   let p = h n in
   (n > 0 && p.x = n) || p.y = 0
 
+(* `=` on records compares field by field, and what each comparison reads is
+   behind the guard on the left of them all (#2207). *)
+let spec whole (p : [pair]) (q : pair) : bool = len p > 0 && p.[0] = q
+
+let spec whole_implied (p : [pair]) (q : pair) : bool = len p > 0 ==> p.[0] = q
+
+let spec whole_call (n : u8) (q : pair) : bool = n > 0 && h n = q
+
+let spec whole_unguarded (p : [pair]) (q : pair) : bool = p.[0] = q && len p > 0
+
 (*
 // CHECK-DAG: record_contract_guards.pia:16:22: proved: the precondition of 'h' holds
 // CHECK-DAG: record_contract_guards.pia:20:22: proved: the precondition of 'h' holds
@@ -50,5 +60,9 @@ let spec one_field_unguarded (n : u8) : bool =
 // CHECK-DAG: record_contract_guards.pia:34:12: failed: the precondition of 'h' holds
 // CHECK-DAG: record_contract_guards.pia:34:3: proved: the postcondition holds
 // CHECK-DAG: record_contract_guards.pia:38:11: failed: the precondition of 'h' holds
-// CHECK: 9 proved, 2 failed, 0 skipped
+// CHECK-DAG: record_contract_guards.pia:43:62: proved: the index is within bounds
+// CHECK-DAG: record_contract_guards.pia:45:71: proved: the index is within bounds
+// CHECK-DAG: record_contract_guards.pia:47:59: proved: the precondition of 'h' holds
+// CHECK-DAG: record_contract_guards.pia:49:59: failed: the index is within bounds
+// CHECK: 12 proved, 3 failed, 0 skipped
 *)

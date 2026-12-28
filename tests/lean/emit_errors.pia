@@ -1,7 +1,8 @@
 (* What the Lean translation does not support yet (ADR 0061, step 3): no
-   slice of slices, no record field of a machine type, no recursive
-   variant, no division, no quantifier in a spec function's body, and a
-   lemma proved in Lean states only `requires` and `ensures`. A function
+   slice of slices, no record field of a machine type, no `where` on a
+   record, no recursive variant, no division, no quantifier in a spec
+   function's body, and a lemma proved in Lean states only `requires` and
+   `ensures`. A function
    under @overflow(wrap) is translated only when its body is + - * alone,
    and one under another mode is not. A definition no `by lean` lemma uses is
    not translated, so `unused` is no error.
@@ -59,6 +60,12 @@ let lemma nonneg (x : i32) : unit
   ensures wrapped_max x 1 >= 0
 = by lean Proofs.nonneg
 
+let span = type { lo : int; hi : int } where lo <= hi
+
+let lemma backwards (n : int) : unit
+  ensures exists (v : span). v.lo > v.hi
+= by lean Proofs.backwards
+
 (* Expected errors.
 // CHECK: error: the operator 'div' has no Lean translation yet (ADR 0061, step 3)
 // CHECK: error: a slice or array of slices or arrays has no Lean translation yet (ADR 0061, step 3)
@@ -68,5 +75,6 @@ let lemma nonneg (x : i32) : unit
 // CHECK: error: a lemma proved in Lean states only 'requires' and 'ensures'
 // CHECK: error: 'clamp' is @overflow(saturate); only a body of + - * on a machine integer under @overflow(wrap) has a Lean translation yet (ADR 0061, step 3)
 // CHECK: error: 'wrapped_max' is @overflow(wrap); only a body of + - * on a machine integer under @overflow(wrap) has a Lean translation yet (ADR 0061, step 3)
+// CHECK: error: a record's 'where' has no Lean translation yet (ADR 0061, step 3)
 // CHECK-NOT: error
 *)

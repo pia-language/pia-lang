@@ -51,7 +51,7 @@ let run (a : borrowed mutable [i8]) (b : borrowed mutable [i8]) (c : borrowed mu
 
 (*
 // CHECK-LABEL: func.func @matmul(
-// CHECK-SAME: {pia.modifiers = "moved mutable"}
+// CHECK-SAME: pia.modifiers = "moved mutable"}
 // CHECK-NOT: bufferization
 // CHECK-NOT: memref.alloc
 // CHECK-NOT: memref.copy

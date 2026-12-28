@@ -846,7 +846,7 @@ let cut_last (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.Strin
   Pia.Text.String.cut x m;
   assert (shaped x m full);
   match Pia.Mem.OwnedVec.push v x with
-  | Ok () -> assert (Pia.Text.String.size v.buf.slot.[v.len - 1] = Pia.Text.String.size x && Pia.Text.String.spare v.buf.slot.[v.len - 1] = Pia.Text.String.spare x)
+  | Ok () -> assert (shaped v.buf.slot.[v.len - 1] m full)
   | Err _ -> abort ()
 
 (* The first c0 of c sized leaves are sized. *)

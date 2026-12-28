@@ -228,6 +228,16 @@ void eraseSpecState(mlir::ModuleOp module) {
                      [&](Value r) { return seen.contains(r); }))
       frames.push_back(op);
   });
+  // A call keeps an argument that is spec state where its callee has no spec
+  // parameter: a field of type `int` is proof only by its type, as in
+  // `give m { i = i; owner = owner m }`, and goes in codegen.
+  for (mlir::Operation *op : doomed)
+    for (mlir::OpOperand &use : llvm::make_early_inc_range(op->getUses()))
+      if (mlir::isa<mlir::func::CallOp>(use.getOwner()) &&
+          !doomed.contains(use.getOwner())) {
+        OpBuilder b(use.getOwner());
+        use.set(ErasedOp::create(b, op->getLoc(), use.get().getType()));
+      }
   for (mlir::Operation *op : doomed)
     op->dropAllUses();
   for (mlir::Operation *op : doomed)

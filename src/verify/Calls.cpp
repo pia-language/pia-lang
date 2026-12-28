@@ -158,12 +158,13 @@ Encoder::readerGuards(Value v, Operation *u, bool build,
           l = x.getLhs();
           negated = true;
         }
-    Value left = env_.lookup(l);
-    if (!left)
-      return {};
-    if (!build)
-      return {left};
-    guards.push_back(isOr != negated ? notOf(left) : left);
+    // A left side with no term yet is left out, and the readers after it still
+    // guard `v`: so it is of the fields that `=` compares in a record (#2207).
+    if (Value left = env_.lookup(l)) {
+      if (!build)
+        return {left};
+      guards.push_back(isOr != negated ? notOf(left) : left);
+    }
   }
   if (!isContractSink(u))
     llvm::append_range(guards, contractGuards(u, build, known));
@@ -502,7 +503,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   }
   for (unsigned i = 0; i < call.getNumOperands(); ++i) {
     Value actual = call.getOperand(i), root = rootOf(actual);
-    if (callWrites(call, i) && chosen_.contains(root))
+    // What a call writes but hands back no value for is forgotten, here and in
+    // each buffer that the one chosen may be (#2180).
+    if (callWrites(call, i) && chosen_.contains(root) && !onlyLends(call, i))
       refuseChosenWrite(call);
     if (!callWrites(call, i) || !arrays_.count(root))
       continue;
@@ -788,6 +791,8 @@ bool Encoder::isPureFunction(mlir::func::FuncOp f) {
     if (mods && (sema::hasModifier(mods.getValue(), "out") ||
                  sema::hasModifier(mods.getValue(), "inout") ||
                  sema::hasModifier(mods.getValue(), "mutable")))
+      return false;
+    if (f.getArgAttr(i, "pia.may_write"))
       return false;
     if (!canEncodeType(f.getFunctionType().getInput(i)))
       return false;

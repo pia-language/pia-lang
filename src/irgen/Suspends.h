@@ -9,6 +9,14 @@ namespace pia::irgen {
 // The flag of a call that `wait` was written on: `g a` of `wait (g a)`.
 inline constexpr const char *kWaitedCall = "waited";
 
+// The flag of a call written without `wait` whose name has overloads, of
+// which only some may suspend: the one that its arguments choose must not.
+inline constexpr const char *kUnwaitedCall = "plain_call";
+
+// The attribute left on an interface's entry that says `@suspends`, when only
+// some overloads of its name do: the definition that meets it must be one.
+inline constexpr const char *kListedSuspends = "suspends'";
+
 // The flag of a function that may suspend.
 inline constexpr const char *kSuspends = "suspends";
 
@@ -25,6 +33,10 @@ inline constexpr const char *kSuspends = "suspends";
 // `g a` given to a function, as in `run (g a)`, is a task: the frame of `g`
 // (Generators.h), for that function to step.
 //
+// Overloads of one name are told apart by their types, which nobody knows
+// here. Where only some of them may suspend, the calls and the interface's
+// entries are marked, and Gen checks them once it has chosen one.
+//
 // Reports a call of such a function that is not waited on, a `wait` where
 // the function cannot stop (a lambda, a `spread`, a contract), a function
 // that waits on itself, whose frame would have no size, and an exported one
@@ -37,6 +49,9 @@ void expandWaits(syntax::Node &program, syntax::Diagnostics &diags);
 // enters. Without `Pia.Task` in the program nothing changes, and expandWaits
 // reports the `main`.
 void runMain(syntax::Node &program);
+
+// Whether an interface's `entry` has the attribute `kListedSuspends`.
+bool listsSuspends(const syntax::Node &entry);
 
 // Whether any function of `program` says `@suspends`. Without one, nothing in
 // it suspends.
