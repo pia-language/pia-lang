@@ -25,6 +25,6 @@ let wild (n : u32) : u32 =
 
 (* CHECK: define internal i64 @find({{.*}}) #[[ENDS:[0-9]+]] {
    CHECK: define internal i32 @wild({{.*}}) #[[OPEN:[0-9]+]] {
-   CHECK-DAG: attributes #[[ENDS]] = { mustprogress nounwind willreturn "pia-ends" }
-   CHECK-DAG: attributes #[[OPEN]] = { nounwind }
+   CHECK-DAG: attributes #[[ENDS]] = { mustprogress nounwind willreturn uwtable "pia-ends" }
+   CHECK-DAG: attributes #[[OPEN]] = { nounwind uwtable }
 *)

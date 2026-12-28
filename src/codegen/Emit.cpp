@@ -886,22 +886,15 @@ static void settleFrames(llvm::Module &m) {
   }
 }
 
-// Unwind rules in an assembly block, as Pia.Coro.Switch writes to end a
-// backtrace where a stack starts (ADR 0119, section 5), are legal only in a
-// function that has an unwind table, so a module with such a block has one
-// for every function: the block may be inlined into any. A module with stack
-// bounds has them too, since its functions run on coroutines' stacks and a
-// debugger walks a suspended one's frames from the memory alone.
+// Gives every function an unwind table, with debug info or without, as a C
+// compiler does on x86-64 Linux. Without one a debugger or a profiler has to
+// guess where the frames of a library's function end, and the program's own
+// below them are lost: a thread that waits for a `spread` sleeps in
+// Pia.Sys.Bell, which is built without -g (#2175). A suspended coroutine's
+// frames are walked from the memory alone, and an assembly block with unwind
+// rules, as Pia.Coro.Switch writes to end a backtrace where a stack starts
+// (ADR 0119, section 5), is legal only in a function that has a table.
 static void keepUnwindRules(llvm::Module &m) {
-  bool any = hasStackBounds(m);
-  for (const llvm::Function &f : m)
-    for (const llvm::Instruction &i : llvm::instructions(f))
-      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&i))
-        if (auto *block =
-                llvm::dyn_cast<llvm::InlineAsm>(call->getCalledOperand()))
-          any |= llvm::StringRef(block->getAsmString()).contains(".cfi_");
-  if (!any)
-    return;
   for (llvm::Function &f : m)
     if (!f.isDeclaration() && !f.hasUWTable())
       f.setUWTableKind(llvm::UWTableKind::Async);
