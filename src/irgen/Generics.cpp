@@ -1602,6 +1602,10 @@ void Gen::checkPreconditionOverloads() {
       ts.reserve(f.params.size());
       for (const sema::Param &p : f.params)
         ts.push_back(p.type);
+      // A type boxed as two concepts has a `widen` for each, told apart by
+      // the box the call's context expects (ADR 0046, #2312).
+      if (f.item && hasFlag(*f.item, "box_widen"))
+        ts.push_back(f.result);
       auto it = std::find_if(byTypes.begin(), byTypes.end(),
                              [&](const auto &e) { return e.first == ts; });
       if (it == byTypes.end()) {

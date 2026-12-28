@@ -1,0 +1,49 @@
+(* A module that boxes views at two entry types, `view usize` and
+   `view u32` (ADR 0105, views as boxes; #2312): each has its own `widen`,
+   and the module's views are found for both.
+// RUN: rm -rf %t && mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// CHECK: 128 proved, 0 failed, 0 skipped
+*)
+import Pia.Range.Laws
+
+let upto = type { at : usize; hi : usize }
+let spec ok (x : upto) : bool = true
+let spec rest_len (x : upto) : usize = if x.at < x.hi then x.hi - x.at else 0
+let spec rest_at (x : upto) (i : usize) : usize = if i < rest_len x then x.at + i else 0
+let spec left (x : upto) : usize = rest_len x
+let more (x : upto) : bool ensures result = (rest_len x > 0) = x.at < x.hi
+let item (x : upto) : usize requires more x ensures result = rest_at x 0 = x.at
+let step (x : inout mutable upto) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= x.at <- x.at + 1
+
+let counted (v : view usize) : usize
+  requires ok v
+  ensures result = rest_len v
+= v |> count
+let upto32 = type { at : usize; hi : usize }
+let spec ok (x : upto32) : bool = true
+let spec rest_len (x : upto32) : usize = if x.at < x.hi then x.hi - x.at else 0
+let spec rest_at (x : upto32) (i : usize) : u32 = if i < rest_len x then 7 else 0
+let spec left (x : upto32) : usize = rest_len x
+let more (x : upto32) : bool ensures result = (rest_len x > 0) = x.at < x.hi
+let item (x : upto32) : u32 requires more x ensures result = rest_at x 0 = 7
+let step (x : inout mutable upto32) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= x.at <- x.at + 1
+
+let two (n : usize) : usize
+  requires n <= 1000
+  ensures result = 2 * n
+= let u : upto = { at = 0; hi = n } in
+  let t : upto32 = { at = 0; hi = n } in
+  let v : view usize = widen u in
+  let w : view u32 = widen t in
+  let a = v |> count in
+  let b = w |> count in
+  a + b
