@@ -411,10 +411,9 @@ bool Encoder::storesThrough(mlir::func::FuncOp f, unsigned i) {
   // anew, so another name for it reads what it did too.
   if (f && f.getArgAttr(i, "pia.stores_nothing"))
     return false;
-  if (!f || f.isExternal() ||
-      f->hasAttr(PiaDialect::getImportAttrName()) || f->hasAttr("pia.extern") ||
-      f->hasAttr("pia.proxy") || f->hasAttr("pia.reference") ||
-      f->hasAttr("pia.requirement"))
+  if (!f || f.isExternal() || f->hasAttr(PiaDialect::getImportAttrName()) ||
+      f->hasAttr("pia.extern") || f->hasAttr("pia.proxy") ||
+      f->hasAttr("pia.reference") || f->hasAttr("pia.requirement"))
     return true;
   // A recursive call, met while its callee is being read, may store. The
   // answers found on the way depend on where the search began, so only
