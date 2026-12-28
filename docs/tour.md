@@ -1350,7 +1350,7 @@ A contract is a claim the compiler must prove. Pia has these today:
 | `old e` | in a postcondition, `e` as it was on entry |
 | `forall (i in lo..hi). p`, `exists (i in lo..hi). p` | quantifiers, in contracts and assertions |
 
-Calls are checked against contracts, not bodies. A caller proves the callee's precondition and then knows its postcondition, so proofs stay local to each function:
+Calls are checked against contracts, not bodies. A caller proves the callee's precondition and then knows its postcondition, so proofs stay local to each function. A caller in the same module also sees the body of a pure function of scalars, one with no loop, buffer or recursion ([the verifier](verifier.md)); an importer sees only its contract, so state in the contract whatever callers need:
 
 ```ocaml
 let plus (a : u8) (b : u8) : u8

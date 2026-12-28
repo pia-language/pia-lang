@@ -8,8 +8,6 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 2: The language and its promises
 
-**Contracts between functions.** What a caller may rely on, whose fault a failure is, and when a caller in the same module can see more than the contract says.
-
 **Loops and invariants.** Arrays and slices, loop invariants, `decreases` and `old`. The tank gets through a day of readings.
 
 **States that cannot exist.** Records, variants, `match` and `where`. A valve that can't be open on a full tank.

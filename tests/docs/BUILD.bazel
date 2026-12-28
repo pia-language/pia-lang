@@ -58,6 +58,7 @@ py_test(
 # purpose included, and the reports it shows.
 BOOK = [
     "//docs:book/integers.md",
+    "//docs:book/promises.md",
     "//docs:book/tank.md",
 ]
 

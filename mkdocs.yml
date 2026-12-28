@@ -74,6 +74,7 @@ nav:
       - About the book: book/index.md
       - A tank that never overflows: book/tank.md
       - A number with its limits: book/integers.md
+      - Who broke the promise: book/promises.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
