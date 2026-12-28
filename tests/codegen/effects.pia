@@ -37,7 +37,7 @@ let apply (op : u8) (y : u8) : u8 =
    CHECK-DAG: define internal i32 @timed({{.*}}) #[[CALLS:[0-9]+]] {
    CHECK-DAG: define internal i8 @apply({{.*}}) #[[CALLS]] {
    CHECK-DAG: declare i32 @ticks(i32) #[[FOREIGN:[0-9]+]]
-   CHECK-DAG: attributes #[[ENDS]] = { mustprogress nounwind willreturn "pia-ends" }
-   CHECK-DAG: attributes #[[CALLS]] = { mustprogress nounwind "pia-ends" }
+   CHECK-DAG: attributes #[[ENDS]] = { mustprogress nounwind willreturn uwtable "pia-ends" }
+   CHECK-DAG: attributes #[[CALLS]] = { mustprogress nounwind uwtable "pia-ends" }
    CHECK-DAG: attributes #[[FOREIGN]] = { nounwind }
 *)

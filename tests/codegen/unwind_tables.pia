@@ -1,0 +1,16 @@
+(* Every function has an unwind table, without -g too, so a debugger or a
+   profiler can walk through a library's functions to the program's (#2175).
+// RUN: piac --emit=asm --target=x86_64-unknown-linux-gnu %s | FileCheck %s
+// RUN: piac --emit=asm --target=arm64-apple-macosx14.0.0 --cpu=apple-m1 %s | FileCheck %s
+// CHECK-NOT: .cfi_sections .debug_frame
+// CHECK: {{main:}}
+// CHECK: .cfi_startproc
+// CHECK: .cfi_def_cfa
+// CHECK: .cfi_endproc
+*)
+let read (fd : i32) (b : out mutable [u8]) (n : usize) : isize
+  requires n <= len b
+  ensures len b = old (len b)
+= extern "read"
+
+let main () : u8 = let b : mutable [u8; 40] = zeros in let n = read 0 b 8 in if n < 0 then 1 else b.[3]
