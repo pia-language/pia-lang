@@ -278,7 +278,8 @@ let extend (r : region) (h : inout mutable held r) (w : [u8]) : unit
   ensures h.bytes.owner = old h.bytes.owner && h.bytes.i = old h.bytes.i
   ensures len h.bytes.slot = old (len h.bytes.slot) && h.n = old h.n + len w
   ensures forall (j in 0 .. old h.n). h.bytes.slot.[j] = old (h.bytes.slot.[j])
-  ensures forall (j in 0 .. len w). old h.n + j < len h.bytes.slot && h.bytes.slot.[old h.n + j] = w.[j]
+  ensures forall (j in 0 .. len w). old h.n + j < len h.bytes.slot
+  ensures forall (j in 0 .. len w). h.bytes.slot.[old h.n + j] = w.[j]
 = place h.bytes.slot h.n w;
   h.n <- h.n + len w
 

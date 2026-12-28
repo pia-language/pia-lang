@@ -7,7 +7,7 @@
 
 (*
 // SPANS-NOT: failed
-// SPANS: 395 proved, 0 failed, 0 skipped
+// SPANS: 394 proved, 0 failed, 0 skipped
 // TIERS-NOT: failed
-// TIERS: 737 proved, 0 failed, 0 skipped
+// TIERS: 736 proved, 0 failed, 0 skipped
 *)
