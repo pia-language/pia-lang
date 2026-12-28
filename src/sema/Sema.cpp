@@ -2780,6 +2780,14 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
             if (c->kind == NodeKind::Requires) return true;
           return false;
         };
+        // A type boxed as two concepts has a `make` for each, told apart by
+        // the box the call's context expects (ADR 0046, #2312).
+        auto boxes = [](const Node &it) {
+          return (" " + it.flags + " ").find(" box_widen ") !=
+                 std::string::npos;
+        };
+        if (boxes(item) && boxes(*other.item) && sig.result != other.result)
+          continue;
         if (same && !hasRequires(item) && !hasRequires(*other.item)) {
           error(item.loc, cat("'", name,
                               "' is already defined with these "
