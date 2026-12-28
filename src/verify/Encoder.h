@@ -1086,6 +1086,10 @@ private:
 
   bool calleeStores(mlir::func::CallOp call, unsigned i);
 
+  bool storesThrough(mlir::func::FuncOp f, unsigned i);
+
+  bool wroteNothing(contract::HavocOthersOp h);
+
   bool onlyLends(mlir::func::CallOp call, unsigned i);
   // The answers of the search under way.
   llvm::DenseMap<std::pair<Operation *, unsigned>, bool> stores_;

@@ -400,6 +400,19 @@ struct Gen::Views {
     return changes;
   }
 
+  // The callee, where `op` is a call that hands no buffer back and so may only
+  // write what it is lent: its code, once it is all here, says whether it does.
+  mlir::FlatSymbolRefAttr lentOnlyTo(mlir::Operation *op) {
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+    const sema::FuncSig *sig = signature(op);
+    if (!call || !sig || op->hasAttr("pia.unsafe") ||
+        llvm::any_of(sig->params, [&](const sema::Param &p) {
+          return !p.spec && writes(p) && !in(p.type).all.empty();
+        }))
+      return {};
+    return call.getCalleeAttr();
+  }
+
   // The buffers that `op` may write.
   std::vector<Node> writtenBy(mlir::Operation *op) {
     if (op->hasAttr("pia.in_contract"))
@@ -560,6 +573,8 @@ struct Gen::Views {
       auto h = gen.create<contract::HavocOthersOp>(
           l, x, unless ? unless : x, Value(), Value(), Value(), Value());
       h->setAttr("pia.lent", gen.b_.getUnitAttr());
+      if (mlir::FlatSymbolRefAttr callee = lentOnlyTo(op))
+        h->setAttr("pia.written_by", callee);
       if (unless)
         h->setAttr("pia.unless_apart", gen.b_.getUnitAttr());
     }

@@ -160,7 +160,9 @@ def Contract_HavocOthersOp
     With `pia.lent`, something wrote memory that `buffer` may view, so its
     elements are unknown. With `pia.unless_apart` too, they are as they were
     where `iv`, a boolean, holds. With `pia.captured` too, a lambda wrote it
-    through a record that it captures.
+    through a record that it captures. With `pia.written_by`, only a call of
+    that function may have, and the elements stand if its code stores to
+    nothing that it is lent.
   }];
   let arguments = (ins AnyType:$buffer, AnyType:$iv, Optional<AnyType>:$owner,
                        Optional<AnyType>:$base, Optional<AnyType>:$size,

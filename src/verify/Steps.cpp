@@ -205,6 +205,8 @@ bool Encoder::step(Operation *op) {
   }
   if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
       h && h->hasAttr("pia.lent")) {
+    if (wroteNothing(h))
+      return true;
     // A loan whose lender a `@keeps` call may have written: its storage
     // is kept, so its length stands, but every element is unknown (ADR
     // 0103, step 2).

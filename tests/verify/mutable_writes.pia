@@ -219,5 +219,22 @@ let after_took () : i32
   let n = took { m = a } in
   a.[0]
 
+(* A function here whose code writes nothing leaves every name of the memory as
+   it was, as the `drop` of a container's `ref` does. *)
+let let_go (g : region) (x : moved view g) : unit = ()
+
+(* CHECK: mutable_writes.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let after_let_go () : i32
+  ensures result = 3
+= let a : mutable [u8; 4] = [1; 1; 1; 1] in
+  a.[0] <- 3;
+  let v = lend a in
+  let_go v;
+  a.[0] <- 3;
+  let u = lend a in
+  let_go u;
+  a.[0]
+
 (* CHECK: 12 failed
 *)

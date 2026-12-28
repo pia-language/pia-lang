@@ -351,7 +351,8 @@ Encoder::writtenBuffers(Operation *loop, llvm::DenseSet<Value> *heldOnly) {
     // A collective in a loop of a spread's body lets the other
     // iterations' writes in (ADR 0086), so the loop changes the buffer.
     if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
-        h && !h->hasAttr("pia.from_start") && !passedOn(h)) {
+        h && !h->hasAttr("pia.from_start") && !wroteNothing(h) &&
+        !passedOn(h)) {
       out.insert(rootOf(h.getBuffer()));
       if (!h->hasAttr("pia.lent") || h->hasAttr("pia.cells") ||
           h->hasAttr("pia.captured"))
@@ -389,12 +390,28 @@ bool Encoder::callStores(mlir::func::CallOp call, unsigned i) {
 }
 
 bool Encoder::calleeStores(mlir::func::CallOp call, unsigned i) {
-  mlir::func::FuncOp f = calleeOf(call);
+  return call->hasAttr("pia.unsafe") || storesThrough(calleeOf(call), i);
+}
+
+// Whether `h` says that a call may have written the buffer, by another name,
+// though the callee's code stores to nothing that it is lent (#2180).
+bool Encoder::wroteNothing(contract::HavocOthersOp h) {
+  auto by = h->getAttrOfType<mlir::FlatSymbolRefAttr>("pia.written_by");
+  mlir::func::FuncOp f = by ? funcNamed(by.getAttr()) : mlir::func::FuncOp();
+  if (!f)
+    return false;
+  for (unsigned i = 0; i < f.getNumArguments(); ++i)
+    if (f.getArgAttr(i, "pia.may_write") && storesThrough(f, i))
+      return false;
+  return true;
+}
+
+bool Encoder::storesThrough(mlir::func::FuncOp f, unsigned i) {
   // An array in a frame is the frame's own, a value that a step returns
   // anew, so another name for it reads what it did too.
   if (f && f.getArgAttr(i, "pia.stores_nothing"))
     return false;
-  if (!f || call->hasAttr("pia.unsafe") || f.isExternal() ||
+  if (!f || f.isExternal() ||
       f->hasAttr(PiaDialect::getImportAttrName()) || f->hasAttr("pia.extern") ||
       f->hasAttr("pia.proxy") || f->hasAttr("pia.reference") ||
       f->hasAttr("pia.requirement"))
@@ -448,12 +465,13 @@ bool Encoder::storesTo(Value b) {
         follow(u->getResults());
         for (mlir::Region &region : u->getRegions())
           follow(region.getArguments());
-      } else if (mlir::isa<SliceOp>(u)) {
+      } else if (mlir::isa<SliceOp, LoadOp>(u)) {
+        // A slice read from an element views memory that was lent with it.
         follow(u->getResults());
       } else if (auto copy = mlir::dyn_cast<CopyOp>(u);
                  copy && copy.getDst() != v) {
         continue; // read
-      } else if (!mlir::isa<LoadOp, LenOp, contract::OldOp>(u)) {
+      } else if (!mlir::isa<LenOp, contract::OldOp>(u)) {
         return true; // a store, an address, or an op not known here
       }
     }
