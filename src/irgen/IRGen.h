@@ -100,6 +100,19 @@ struct Options {
     syntax::SourceLoc at;
   };
   std::map<std::pair<std::string, unsigned>, ReliedMark> *relied = nullptr;
+  // If non-null, filled with the assertions of `writable x` or `readable x`
+  // alone in the program's own functions, by where they stand (ADR 0141,
+  // section 3).
+  struct Asserted {
+    syntax::SourceLoc at;
+    std::string name; // of what it asks about, or empty
+    bool readable = false;
+    // In each function made of the one that it is in: whether nothing gave the
+    // memory to another holder, so that nothing depends on it, and whether that
+    // function itself had the memory made.
+    bool needless = true, fresh = true;
+  };
+  std::map<uint32_t, Asserted> *asserted = nullptr;
   // Statics of generic types (ADR 0120, section 2) are threaded one buffer
   // per instance, and which instances a function reaches depends on the
   // type arguments of its calls, which only IRGen deduces. So piac runs

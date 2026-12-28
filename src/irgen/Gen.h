@@ -1817,6 +1817,9 @@ private:
   std::vector<std::pair<mlir::UnrealizedConversionCastOp, const Node *>>
       returned_;
 
+  // Where each `writable` or `readable` of the program's own functions stands.
+  llvm::DenseMap<mlir::Operation *, syntax::SourceLoc> asserting_;
+
   // A `read` block (ADR 0141): `x`, whose value is that of `begin`, is only
   // read from there to `end`, which is null while the block is generated.
   struct Reading {
@@ -1830,6 +1833,9 @@ private:
                 bool toWrite, Argument to);
 
   void noteReturned(const Node &n, Value v);
+
+  void noteAsserted(contract::WritableOp w, std::string name, bool needless,
+                    bool fresh);
 
   struct MemoryUses;
   struct ReadUses;
