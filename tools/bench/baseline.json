@@ -973,7 +973,7 @@
     "lib/Pia/Mem/BtreeNodeErase.pia": {
       "cached": 56,
       "clauses": 32164859,
-      "cost": 240232803,
+      "cost": 213852439,
       "encode_ms_n": 32529,
       "goals": 946,
       "solve_ms_n": 99332,
@@ -1038,7 +1038,7 @@
     },
     "lib/Pia/Mem/BtreeNodeRebalance.pia": {
       "cached": 9,
-      "clauses": 11275848,
+      "clauses": 9535912,
       "cost": 96401758,
       "encode_ms_n": 15625,
       "goals": 975,
@@ -1148,7 +1148,7 @@
     },
     "lib/Pia/Mem/Cells.pia": {
       "cached": 3,
-      "clauses": 3067465,
+      "clauses": 2524357,
       "cost": 25493123,
       "encode_ms_n": 563,
       "goals": 304,
@@ -1170,7 +1170,7 @@
     },
     "lib/Pia/Mem/HashKeyed.pia": {
       "cached": 0,
-      "clauses": 1115689,
+      "clauses": 1012342,
       "cost": 10402827,
       "encode_ms_n": 1542,
       "goals": 191,
@@ -1357,8 +1357,8 @@
     },
     "lib/Pia/Mem/RbLink.pia": {
       "cached": 264,
-      "clauses": 13103152,
-      "cost": 137428841,
+      "clauses": 11400415,
+      "cost": 122925116,
       "encode_ms_n": 12327,
       "goals": 1788,
       "solve_ms_n": 37312,
@@ -1926,7 +1926,7 @@
     "lib/Pia/Text/String.pia": {
       "cached": 5,
       "clauses": 635608,
-      "cost": 10068260,
+      "cost": 9147049,
       "encode_ms_n": 457,
       "goals": 284,
       "solve_ms_n": 1619,
@@ -4917,7 +4917,7 @@
     },
     "tests/verify/quantified_defs.pia": {
       "cached": 4,
-      "clauses": 1288273,
+      "clauses": 601793,
       "cost": 4625844,
       "encode_ms_n": 7,
       "goals": 16,

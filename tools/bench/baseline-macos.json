@@ -903,7 +903,7 @@
       "wall_ms_n": 15090.8
     },
     "lib/Pia/Mem/BtreeNodeRebalance.pia": {
-      "clauses": 11275848,
+      "clauses": 9535912,
       "cost": 96401758,
       "encode_ms_n": 12630,
       "goals": 1262,
@@ -993,7 +993,7 @@
       "wall_ms_n": 3423.9
     },
     "lib/Pia/Mem/Cells.pia": {
-      "clauses": 3067465,
+      "clauses": 2587129,
       "cost": 24942037,
       "encode_ms_n": 555,
       "goals": 332,
@@ -1011,8 +1011,8 @@
       "wall_ms_n": 2125.0
     },
     "lib/Pia/Mem/HashKeyed.pia": {
-      "clauses": 1115689,
-      "cost": 11215660,
+      "clauses": 1012342,
+      "cost": 9446420,
       "encode_ms_n": 1156,
       "goals": 300,
       "solve_ms_n": 2799,
@@ -1166,7 +1166,7 @@
     },
     "lib/Pia/Mem/RbLink.pia": {
       "clauses": 13103152,
-      "cost": 137428841,
+      "cost": 122925116,
       "encode_ms_n": 20679,
       "goals": 1791,
       "solve_ms_n": 38682,
@@ -4180,7 +4180,7 @@
       "wall_ms_n": 33.5
     },
     "tests/verify/quantified_defs.pia": {
-      "clauses": 1288273,
+      "clauses": 601793,
       "cost": 4625844,
       "encode_ms_n": 6,
       "goals": 16,
@@ -5486,7 +5486,7 @@
       "wall_ms_n": 88.8
     },
     "tests/verify/vec_box_concept.pia": {
-      "clauses": 298068,
+      "clauses": 264480,
       "cost": 5124290,
       "encode_ms_n": 122,
       "goals": 75,
