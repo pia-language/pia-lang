@@ -19,6 +19,7 @@ tally=${13}
 under=${14}
 always=${15}
 distances=${16}
+stopped=${17}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -248,4 +249,15 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 renamed "smt.bv.shl 11" "pia.shl.outside 14" "pia.shr.outside 14" "smt.forall 14" "overflow=0 2" "smt.ite 8" \
   "pia.shl 9" "pia.shr 12"
 code 15 22 2 111
+
+# The same of what a loop's count is, which stops at the most its type has, of
+# `old` of a number, and of what a claim says first. The equality of a type that
+# a generic takes writes to nothing.
+core=$tmp/stopped.core
+"$piac" --verify --no-lint --core-file="$core" "$stopped" >/dev/null ||
+  fail "piac, on stopped"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of sums that stop ask what the code says, not 18"
+renamed "smt.ite 13" "pia_contract.old 13" "smt.implies 16" "overflow=2 17" "smt.eq 11"
+code 18 47 4 122
 echo PASS

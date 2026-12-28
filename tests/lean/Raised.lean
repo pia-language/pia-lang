@@ -16,7 +16,8 @@ met holds when its question has no answer. `image_sound` is the rule of
 a function's own `ensures` or `assert` does, `kept_sound` and `lowered_ends` those for
 what a loop keeps, and the second for what a recursive call does too.
 `every_right` and `some_right` are that of a quantifier over one variable,
-`guard_right` that of what one says first (`Always.pia`), and
+`guard_right` that of what one says first (`Always.pia`), `first_right` that of
+what a claim does, and
 `needed_sound` that of `Needed.pia` for the right side of an `&&`, `||` or `==>`.
 `room_needed` is #2078, a product that its term has no room for, `left_needed`
 #2086, a shift past its width, and `own_needed` two values of one name.
@@ -392,6 +393,13 @@ theorem summed_right {w a b s : Nat} {x y z : BitVec w} {m n u : Int} (hx : Righ
   · simp only [hc, decide_false]
     refine ⟨by simp only [Bool.false_eq_true, ite_false]; rw [h.1]; omega, by omega⟩
 
+/-- `stops` in Values.pia: so such a sum is no greater than its type's most, u, is,
+whatever the two are. -/
+theorem stopped_right {w a b s e : Nat} {x y z : BitVec w} {m n u : Int} (hx : Right x m a) (hy : Right y n b) (hz : z.toInt = u)
+    (h0 : 0 ≤ m) (h1 : 0 ≤ n) (hu : 0 ≤ u) (ha : a < s) (hb : b < s) (hs : s < w) (he : u.natAbs < 2 ^ e) :
+    Right (if z.slt (x + y) then z else x + y) (min (m + n) u) e :=
+  ⟨(summed_right hx hy hz h0 h1 hu ha hb hs).1, by omega⟩
+
 /-- `floored` in Asked.pia: piac may write 0 for where a sum is below 0, which one
 of numbers that are not never is. -/
 theorem floored_right {w a b s : Nat} {x y z t : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
@@ -583,6 +591,10 @@ theorem guard_right {D : Type} {known : Prop} {inside always body : D → Prop}
     ((∃ d, (inside d ∧ always d) ∧ body d) ↔ ∃ d, inside d ∧ body d) :=
   ⟨⟨fun k d i => k d ⟨i, sure h d⟩, fun k d i => k d i.1⟩,
    ⟨fun ⟨d, i, b⟩ => ⟨d, i.1, b⟩, fun ⟨d, i, b⟩ => ⟨d, ⟨i, sure h d⟩, b⟩⟩⟩
+
+/-- The same of a claim with no quantifier (`bared` in Asked.pia). -/
+theorem first_right {known always claim : Prop} (sure : known → always) (h : known) : (always → claim) ↔ claim :=
+  ⟨fun k => k (sure h), fun k _ => k⟩
 
 /-- A `forall` may not leave out its variable's range, though it then says more:
 what assumes it says less. So only a stand-in's has none (`stand_in`). -/

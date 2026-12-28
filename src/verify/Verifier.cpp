@@ -1862,6 +1862,9 @@ static std::string detailOf(Operation *op) {
 // has no body here is known by its modifiers alone if it is abstract, such as a
 // concept's requirement; other code, as C's, may write any buffer it is given.
 static uint32_t writesOf(mlir::func::CallOp call, mlir::func::FuncOp callee) {
+  // `=` of a generic's type, which the verifier gives as equality.
+  if (callee && callee->hasAttr("pia.generic_eq"))
+    return 0;
   const bool any = !callee || call->hasAttr("pia.unsafe") ||
                    (callee.isExternal() &&
                     !callee->hasAttr(PiaDialect::getAbstractAttrName()));
