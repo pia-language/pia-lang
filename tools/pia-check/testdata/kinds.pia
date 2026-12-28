@@ -1,0 +1,41 @@
+(* Goals of other kinds that say what the code does: that a cleanup keeps an
+   error, the bits of a number that a claim makes, a branch that no run takes,
+   two buffers of a generic that are both written, and an empty slice. *)
+let failure = type | Zero
+
+let mark (n : inout mutable [u8; 1]) : unit
+= n.[0] <- 7
+
+let step (x : u8) : result u8 failure
+= if x = 0 then Err Zero else Ok x
+
+let work (n : inout mutable [u8; 1]) (x : u8) : result u8 failure
+= defer mark n;
+  let v = step x? in
+  Ok v
+
+let ones_above (x : u8) : int{0..8}
+  ensures x >> (8 - result) = (1 << result) - 1
+= clz (~x)
+
+let given (there : bool) (x : u8) : u8
+  requires there
+  ensures result = x
+= if there then x else abort ()
+
+let trade (t : type) (xs : inout mutable [t]) (ys : inout mutable [t]) : unit
+  requires len xs = len ys
+  ensures forall (k in 0 .. len xs). xs.[k] = old ys.[k] && ys.[k] = old xs.[k]
+= for i in 0 .. len xs
+    invariant forall (k in 0 .. i). xs.[k] = old ys.[k] && ys.[k] = old xs.[k]
+    invariant forall (k in i .. len xs). xs.[k] = old xs.[k] && ys.[k] = old ys.[k]
+  do
+    let a = xs.[i] in
+    let b = ys.[i] in
+    xs.[i] <- b;
+    ys.[i] <- a
+  done
+
+let front (xs : [u8]) (n : usize) : [u8]
+  ensures len result <= n
+= if n <= len xs then xs.[0 .. n] else []
