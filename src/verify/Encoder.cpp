@@ -288,7 +288,18 @@ bool contractOnly(mlir::func::FuncOp f) {
   return true;
 }
 
-// An ordinary function whose body is a definition: one scalar result,
+// Whether a function returns numbers and booleans that its body may define: one
+// of them, or the fields of a record of them (#2276). A record's float field
+// is known by the function's contract alone, as a float result is.
+bool returnsScalars(mlir::func::FuncOp f) {
+  auto scalar = [](Type t) { return mlir::isa<IntType>(t) || t.isInteger(1); };
+  llvm::ArrayRef<Type> results = f.getFunctionType().getResults();
+  return llvm::any_of(results, scalar) && llvm::all_of(results, [&](Type t) {
+           return scalar(t) || mlir::isa<mlir::FloatType>(t);
+         });
+}
+
+// An ordinary function whose body is a definition: scalar results,
 // scalar parameters, and a body of arithmetic, comparisons, pure `if`s and
 // calls of such functions, with no loop, buffer or abort and no recursion.
 // It always returns, with exactly the value its body computes. A lambda
@@ -304,11 +315,9 @@ bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,
       f->hasAttr(PiaDialect::getAbstractAttrName()) ||
       f->hasAttr("pia.lemma") || f->hasAttr("pia.generic_eq") ||
       f->hasAttr("pia.reference") || f->hasAttr("pia.proxy") ||
-      f.getNumResults() != 1)
+      !returnsScalars(f))
     return false;
   auto scalar = [](Type t) { return mlir::isa<IntType>(t) || t.isInteger(1); };
-  if (!scalar(f.getFunctionType().getResult(0)))
-    return false;
   // A float parameter is its bits, a term like an integer's, so a test of
   // floats such as `to_bits a = to_bits b` is a definition too.
   for (auto [i, t] : llvm::enumerate(f.getFunctionType().getInputs()))

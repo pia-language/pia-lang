@@ -1012,9 +1012,9 @@ void Encoder::bindPureCall(mlir::func::FuncOp callee, const Demand &args,
   emitPureCallEqs(callee, args, results, pc);
 }
 
-// An ordinary function whose body is a definition: one scalar result,
-// scalar parameters, and a body of arithmetic, comparisons and pure
-// `if`s, with no call, loop, buffer or abort. It always returns, with
+// An ordinary function whose body is a definition: a scalar result, or a
+// record of them, scalar parameters, and a body of arithmetic, comparisons and
+// pure `if`s, with no call, loop, buffer or abort. It always returns, with
 // exactly the value its body computes, so a call to it in a contract may
 // be unfolded like a spec function's (guarded, as one is, by its
 // precondition). This is what lets a generic's contract, such as
@@ -1023,11 +1023,16 @@ void Encoder::bindPureCall(mlir::func::FuncOp callee, const Demand &args,
 bool Encoder::definesValue(mlir::func::FuncOp f) {
   // An imported function's body is only its contract (contractOnly).
   if (!f || f.isExternal() || isSpecFunction(f) || isAbstract(f) ||
-      f->hasAttr("pia.lemma") || f.getNumResults() != 1 ||
+      f->hasAttr("pia.lemma") || f.getNumResults() == 0 ||
       f->hasAttr(PiaDialect::getImportAttrName()))
     return false;
   auto scalar = [](Type t) { return mlir::isa<IntType>(t) || t.isInteger(1); };
-  if (!scalar(f.getFunctionType().getResult(0))) {
+  if (f.getNumResults() > 1) {
+    // Fields that were one function each of the arguments stay so: what the
+    // body says is added to that.
+    if (!returnsScalars(f) || !isPureFunction(f))
+      return false;
+  } else if (!scalar(f.getFunctionType().getResult(0))) {
     // A spec-only result, such as an allocator's `held m : Alloc.heap`
     // (ADR 0041), read from a record whose other fields may be buffers.
     if (!mlir::isa<UnboundedIntType, RealType, SortType>(

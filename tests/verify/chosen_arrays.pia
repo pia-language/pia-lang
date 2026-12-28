@@ -1,180 +1,97 @@
-(* A record's fixed array that an `if` left in one of two states may still be
-   written (#1769), and what is written reaches every other name for the
-   same memory: a buffer an `if` chose (#1797), one a loop carried, and one
-   a call handed back. Each `stale_…` function states what was proved
-   before, and is false when it runs.
+(* An array or a slice that an `if` of a contract or a spec function chooses
+   is the taken branch's: its elements and its length are known to a spec
+   function's callers, under a `forall`, and in a callee's contract at its
+   call. It was an unknown buffer there, so true claims failed (#2263).
 // RUN: not piac --verify --no-lint %s | FileCheck %s
 *)
-let site = type { key : [u8; 4]; uses : u8 }
+let spec pick (k : bool) (r : [u8; 2]) (s : [u8; 2]) : [u8; 2] =
+  if k then r else s
 
-let put (s : inout mutable site) : unit
-  ensures s.key.[0] = 1 && s.key.[1] = old s.key.[1]
-= s.key.[0] <- 1
+let lemma whole (r : [u8; 2]) : unit ensures (pick true r r).[0] = r.[0] = ()
 
-let twice (c : bool) (s : inout mutable site) : unit
-  ensures s.key.[0] = 1 && s.key.[1] = old s.key.[1]
-= (if c then put s);
-  put s
+let lemma either (k : bool) (r : [u8; 2]) (s : [u8; 2]) : unit
+  ensures (pick k r s).[1] = (if k then r.[1] else s.[1])
+= ()
 
-let branches (c : bool) (d : bool) (s : inout mutable site) : unit
-  ensures s.key.[0] = 1
-  ensures s.key.[1] = (if c then (if d then 7 else 8) else old s.key.[1])
-= (if c then (
-    put s;
-    if d then s.key.[1] <- 7 else (s.key.[1] <- 8; put s)));
-  put s
+(* A recursive one, at its base case. *)
+let spec turned (n : u8) (r : [u8; 2]) : [u8; 2] @fuel(2)
+  decreases n
+= if n = 0 then r else turned (n - 1) [(if i = 0 then r.[1] else r.[0]) for i < 2]
 
-let replaced (c : bool) (s : inout mutable site) (t : inout mutable site) : u8
-  requires t.key.[0] = 0
-  ensures result = 0
-= (if c then s <- t);
-  put s;
-  t.key.[0]
+let lemma once (r : [u8; 2]) : unit
+  ensures (turned 0 r).[0] = r.[0]
+  ensures (turned 1 r).[0] = r.[1]
+= ()
 
-let in_loop (s : inout mutable site) : unit
-  ensures s.key.[2] = 5
-= for i in 0 .. 3 do
-    (if i = 1 then put s);
-    s.key.[2] <- 5
-  done;
-  s.key.[2] <- 5
+let lemma each (k : bool) (r : [u8; 2]) (s : [u8; 2]) : unit
+  ensures forall (i in 0 .. 2).
+    (if k then r else s).[i] = (if k then r.[i] else s.[i])
+= ()
 
-let stale_if (c : bool) (a : inout mutable [u8]) (b : [u8]) : u8
-  requires len a = 1 && len b = 1 && a.[0] = 0 && b.[0] = 0
-  ensures result = 0
-= let k = if c then a else b in
-  a.[0] <- 1;
-  k.[0]
+(* A slice, whose length is the taken branch's too. *)
+let spec size (xs : [u8]) : usize = len xs
 
-let stale_in_loop (c : bool) (a : inout mutable [u8]) (b : [u8]) : u8
-  requires len a = 1 && len b = 1 && a.[0] = 0 && b.[0] = 0
-  ensures result = 0
-= let k = if c then a else b in
-  for i in 0 .. 3 do a.[0] <- 1 done;
-  k.[0]
+let spec cut (k : bool) (xs : [u8]) (n : usize) : usize
+  requires n <= len xs
+= size (if k then xs.[0 .. n] else xs)
 
-(** `k` is `s` as it was, whose array `s` still has after the `if`. *)
-let stale_name (c : bool) (s : inout mutable site) : u8
-  requires s.key.[0] = 0
-  ensures result = 0
-= let k = s in
-  (if c then s.uses <- 1);
-  s.key.[0] <- 1;
-  k.key.[0]
+let lemma sizes (xs : [u8]) (n : usize) : unit
+  requires n <= len xs
+  ensures cut true xs n = n && cut false xs n = len xs
+= ()
 
-let stale_result (c : bool) (s : inout mutable site) : u8
-  requires s.key.[1] = 0
-  ensures result = 0
-= let k = if c then (put s; s) else s in
-  s.key.[1] <- 1;
-  k.key.[1]
+(* In a callee's contract, before the call and after it: `old r` is what the
+   array held, and `r` what the callee left in it. *)
+let raise (r : inout [u8; 2]) (s : [u8; 2]) (k : bool) : unit
+  requires (if k then r else s).[0] = 3
+  ensures (if k then r else s).[0] = (if k then 4 else 3)
+= r.[0] <- 4
 
-let stale_for (s : inout mutable site) : u8
-  requires s.key.[0] = 0
-  ensures result = 0
-= let k = s in
-  for i in 0 .. 3 do s.uses <- 1; s.key.[0] <- 1 done;
-  k.key.[0]
+let raised (r : inout [u8; 2]) (s : [u8; 2]) : unit
+  requires r.[0] = 3
+  ensures r.[0] = 4
+= raise r s true
 
-let stale_after_for (s : inout mutable site) : u8
-  requires s.key.[0] = 0
-  ensures result = 0
-= let k = s in
-  for i in 0 .. 3 do s.uses <- 1 done;
-  s.key.[0] <- 1;
-  k.key.[0]
+(* False, each of them, and refused.
+// CHECK-NOT: failed
+// CHECK: chosen_arrays.pia:[[#@LINE+4]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let lemma other_branch (k : bool) (r : [u8; 2]) (s : [u8; 2]) : unit
+  ensures (pick k r s).[0] = r.[0]
+= ()
 
-let stale_while (s : inout mutable site) : u8
-  requires s.key.[0] = 0
-  ensures result = 0
-= let k = s in
-  let i : mutable usize = 0 in
-  while i < 3
-    invariant i <= 3
-    decreases 3 - i
-  do
-    s.uses <- 1;
-    s.key.[0] <- 1;
-    i <- i + 1
-  done;
-  k.key.[0]
+(*
+// CHECK: chosen_arrays.pia:[[#@LINE+4]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let lemma each_other (k : bool) (r : [u8; 2]) (s : [u8; 2]) : unit
+  ensures forall (i in 0 .. 2).
+    (if k then r else s).[i] = r.[i]
+= ()
 
-let view = type { data : [u8]; uses : u8 }
+(* A slice cut to a length below zero has none, and says nothing.
+// CHECK: chosen_arrays.pia:[[#@LINE+5]]:{{.*}}: failed: the slice is within bounds
+// CHECK: chosen_arrays.pia:[[#@LINE+8]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let spec below (k : bool) (xs : [u8]) (n : usize) : usize
+= size (if k then xs.[1 .. n] else xs)
 
-let count (v : inout mutable view) : unit
-  ensures len v.data = len (old v.data)
-  ensures forall (i in 0 .. len v.data). v.data.[i] = old v.data.[i]
-= v.uses <- 1
+let lemma nothing (xs : [u8]) : unit
+  requires below true xs 0 >= 0
+  ensures false
+= ()
 
-let stale_call (v : inout mutable view) : u8
-  requires len v.data = 1 && v.data.[0] = 0
-  ensures result = 0
-= let k = v in
-  count v;
-  v.data.[0] <- 1;
-  k.data.[0]
+(* The callee wrote `r`, so it holds what it did no more.
+// CHECK: chosen_arrays.pia:[[#@LINE+5]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let stale (r : inout [u8; 2]) (s : [u8; 2]) : unit
+  requires r.[0] = 3
+  ensures r.[0] = 3
+= raise r s true
 
-(** What is known of `k` stays known where it is not `a`. *)
-let picked (c : bool) (a : inout mutable [u8]) (b : [u8]) : u8
-  requires len a = 1 && len b = 1 && a.[0] = 0 && b.[0] = 0
-  ensures result = (if c then 1 else 0)
-= let k = if c then a else b in
-  a.[0] <- 1;
-  k.[0]
-
-(* Expected report, in order.
-// CHECK: chosen_arrays.pia:12:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:11:3: proved: the postcondition holds [smt]
-// CHECK: chosen_arrays.pia:15:3: proved: the postcondition holds [smt]
-// CHECK: chosen_arrays.pia:24:15: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:24:36: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:20:3: proved: the postcondition holds [presburger]
-// CHECK: chosen_arrays.pia:21:3: proved: the postcondition holds [smt]
-// CHECK: chosen_arrays.pia:32:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:29:3: proved: the postcondition holds [presburger]
-// CHECK: chosen_arrays.pia:38:5: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:40:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:35:3: proved: the postcondition holds [smt]
-// CHECK: chosen_arrays.pia:46:3: proved: the index is within bounds [presburger]
-// CHECK: chosen_arrays.pia:47:3: proved: the index is within bounds [presburger]
-// CHECK: chosen_arrays.pia:44:3: failed: the postcondition holds
-// CHECK-NEXT: counterexample: c = true, len a = {{-?[0-9]+}}, len b = {{-?[0-9]+}}
-// CHECK: chosen_arrays.pia:53:22: proved: the index is within bounds [presburger]
-// CHECK: chosen_arrays.pia:54:3: proved: the index is within bounds [presburger]
-// CHECK: chosen_arrays.pia:51:3: failed: the postcondition holds
-// CHECK-NEXT: counterexample: c = true, len a = {{-?[0-9]+}}, len b = {{-?[0-9]+}}
-// CHECK: chosen_arrays.pia:62:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:63:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:59:3: failed: the postcondition holds
-// CHECK-NEXT: counterexample: c = false, s.uses = {{-?[0-9]+}}
-// CHECK: chosen_arrays.pia:69:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:70:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:67:3: failed: the postcondition holds
-// CHECK-NEXT: counterexample: c = true, s.uses = {{-?[0-9]+}}
-// CHECK: chosen_arrays.pia:76:35: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:77:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:74:3: failed: the postcondition holds
-// CHECK-NEXT: counterexample: s.uses = {{-?[0-9]+}}
-// CHECK: chosen_arrays.pia:84:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:85:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:81:3: failed: the postcondition holds
-// CHECK-NEXT: counterexample: s.uses = {{-?[0-9]+}}
-// CHECK: chosen_arrays.pia:93:5: proved: the loop invariant holds on entry [presburger]
-// CHECK: chosen_arrays.pia:97:5: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:98:12: proved: '+' does not overflow usize [presburger]
-// CHECK: chosen_arrays.pia:93:5: proved: the loop invariant holds after each iteration [presburger]
-// CHECK: chosen_arrays.pia:94:5: proved: the measure decreases [presburger]
-// CHECK: chosen_arrays.pia:100:3: proved: the index is within bounds [intervals]
-// CHECK: chosen_arrays.pia:89:3: failed: the postcondition holds
-// CHECK-NEXT: counterexample: s.uses = {{-?[0-9]+}}
-// CHECK: chosen_arrays.pia:105:3: proved: the postcondition holds [presburger]
-// CHECK: chosen_arrays.pia:106:3: proved: the postcondition holds [smt]
-// CHECK: chosen_arrays.pia:114:3: proved: the index is within bounds [presburger]
-// CHECK: chosen_arrays.pia:115:3: proved: the index is within bounds [presburger]
-// CHECK: chosen_arrays.pia:111:3: failed: the postcondition holds
-// CHECK-NEXT: counterexample: len v.data = {{-?[0-9]+}}, v.uses = {{-?[0-9]+}}
-// CHECK: chosen_arrays.pia:122:3: proved: the index is within bounds [presburger]
-// CHECK: chosen_arrays.pia:123:3: proved: the index is within bounds [presburger]
-// CHECK: chosen_arrays.pia:120:3: proved: the postcondition holds [smt]
-// CHECK: 37 proved, 8 failed, 0 skipped
+(*
+// CHECK: 5 failed, 0 skipped
 *)
