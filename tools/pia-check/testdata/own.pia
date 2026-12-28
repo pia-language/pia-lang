@@ -1,0 +1,38 @@
+(* Goals that ask what a function's own claims say, or a callee's, where no term
+   is written down for the claim's parts: an `ensures`, an `assert`, `old`, an
+   `if` and a sum that stops at the most its type has (ADR 0122, amendment 1). *)
+module Own
+
+let least (x : u8) (y : u8) : unit
+  requires x +| y < 200
+  requires (if x < y then y else x) < 150
+= ()
+
+let less (x : u8) (y : u8) : unit
+  requires x +| y < 200
+  requires (if x < y then y else x) < 150
+= least x y
+
+let kept (xs : [u8]) (i : usize) : u8
+  requires i < len xs
+  requires forall (j in 0 .. len xs). xs.[j] < 9
+  ensures result = xs.[i]
+  ensures forall (j in 0 .. i). j < len xs
+= assert (forall (j in 0 .. len xs). j < 5 ==> j < len xs);
+  xs.[i]
+
+let clear (bs : inout mutable [bool]) (i : usize) : unit
+  requires i < len bs
+  requires bs.[i]
+  ensures old (bs.[i])
+  ensures exists (j in 0 .. len bs). old (bs.[j])
+= bs.[i] <- false
+
+(* No rule says yet what an array is after a write, or that what is read of one
+   is a number of its type. *)
+let bump (xs : inout mutable [u8]) (i : usize) : unit
+  requires i < len xs
+  requires xs.[i] < 200
+  ensures xs.[i] = old (xs.[i]) + 1
+  ensures forall (j in 0 .. len xs). j < len xs ==> old (xs.[j]) <= 255
+= xs.[i] <- xs.[i] + 1

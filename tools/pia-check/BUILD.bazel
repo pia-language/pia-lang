@@ -805,6 +805,7 @@ sh_test(
         "$(rootpath testdata/shifted.pia)",
         "$(rootpath testdata/quiet.pia)",
         "$(rootpath testdata/bound.pia)",
+        "$(rootpath testdata/own.pia)",
     ],
     data = [
         "core_files.sh",
@@ -814,6 +815,7 @@ sh_test(
         "testdata/reached.pia",
         "testdata/shifted.pia",
         "testdata/bound.pia",
+        "testdata/own.pia",
         "testdata/quiet.pia",
         ":pia-check",
         "//tools/piac",
