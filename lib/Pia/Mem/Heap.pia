@@ -148,8 +148,8 @@ interface Heaps = sig
   let spec home : int
   (** The right to make one default heap, which each type's static starts with. *)
   let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache") @shareable
-  (** One type's own heap on one thread (ADR 0132): blocks up to 512 bytes and up to 32 KiB on runs of the pool every type shares, `small` and `large`, with the books for `top0` and `top1` spans they move to when those they started with are full; the blocks of both that are live, by a number whose bit 32 says which of them has it; the thread's slot, `me`; and the first of the blocks that other threads gave back and the heap has not taken yet, plus one (`mail`). *)
-  let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int; me : int{0..1023}; mail : u64 } @linear @sealed @shareable
+  (** One type's own heap on one thread (ADR 0132): blocks up to 512 bytes and up to 32 KiB on runs of the pool every type shares, `small` and `large`, with the books for `top0` and `top1` spans they move to when those they started with are full; the blocks of both that are live, by a number whose bit 32 says which of them has it; the thread's slot, `me`; the first of the blocks that were given back and the heap has not taken yet, plus one (`mail`); and about how many of those its own thread gave back (`held`). *)
+  let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int; me : int{0..1023}; mail : u64; held : u32 } @linear @sealed @shareable
   let spec sorted : (r : region) -> (h : local r) -> bool
   let spec ok : (r : region) -> (h : local r) -> bool
   (** `ok`, which says a great deal of both tiers, under a name that says nothing until `with` opens it: what a type's static promises, so that a program that boxes a value proves its own goals without the insides of the heap. *)
@@ -1536,7 +1536,7 @@ let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache") @s
 (* The books each tier grows into are laid out when the heap is made:
    growing is then five copies and no system call, and cannot fail, inside
    a take. *)
-let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int; me : int{0..1023}; mail : u64 } @linear @sealed @shareable
+let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int; me : int{0..1023}; mail : u64; held : u32 } @linear @sealed @shareable
 
 (* Block x of the heap is block x & (2^32 - 1) of the tier x >> 32 names. *)
 let spec sorted (r : region) (h : local r) : bool @opaque =
@@ -1775,7 +1775,7 @@ let on_books (id : int) (now0 : borrowed(program) mutable [u8]) (later0 : borrow
     | { t = t0; next = e0; _ } ->
     match b with
     | { t = t1; next = e1; _ } ->
-    let h : local program = { small = t0; large = t1; next0 = e0; next1 = e1; top0 = n0; top1 = n1; heap = Pia.Mem.Blocks.Blocks.none; id = id; me = my_slot (); mail = 0 } in
+    let h : local program = { small = t0; large = t1; next0 = e0; next1 = e1; top0 = n0; top1 = n1; heap = Pia.Mem.Blocks.Blocks.none; id = id; me = my_slot (); mail = 0; held = 0 } in
     sorted_none h;
     Ok h
 
@@ -2054,6 +2054,7 @@ let collect (@keeps h : inout mutable local program) : bool
      if before = max u64 then false
      else
        (h.mail <- before;
+        h.held <- (if h.held > 0 then h.held - 1 else 0);
         sorted_kept h (old h);
         sorted_at h x;
         let b : Pia.Mem.Pool.lease u8 program = { slot = []; i = x; owner = h.id } in
@@ -2127,20 +2128,24 @@ let freshen (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64
      | Made h -> d <- Made h
      | Unmade p -> renew d c p)
 
-(* A block that the heap's own thread gives back while the heap has no mail
-   becomes its mail, a chain of one, so the next take of its size lends it
-   again and neither touches the tiers' books: a program that makes and
-   drops one object over and over would else empty and fill a span each
-   time (#1300). One block at most, since a heap that has mail gives the
-   next one back to its tier. *)
+(* A block that the heap's own thread gives back goes first in its mail,
+   in front of what it had, so the next take of its size lends it again
+   and neither touches the tiers' books: a program that makes and drops
+   objects over and over would else empty and fill a span each time, and
+   read a chain of books for each (#1300). Its first word says which
+   block was first before it. Up to 256 of them, after which a
+   block goes back to its tier, so that spans still come back. To the
+   other threads it is as if the block were posted to this heap's inbox
+   and taken from there (tests/lean/Threads.lean, `post` then `fetch`). *)
 let keep_one (@keeps h : inout mutable local program) (b : borrowed [u8]) (x : u64) : unit
-  requires ok h && x < 8589934592
+  requires ok h && x < 8589934592 && h.held < 256
   ensures ok h && h.id = old h.id && h.me = old h.me && h.heap = old h.heap
   costs calls <= 1
   costs iterations <= 0
 = let first : mutable [u64] = unsafe view (address b) 1 in
-  first.[0] <- 0;
+  first.[0] <- h.mail;
   h.mail <- x + 1;
+  h.held <- h.held + 1;
   sorted_kept h (old h)
 
 (* The first block of the heap's mail lent again, when it is of the size
@@ -2171,6 +2176,7 @@ let remail (r : region) (h : inout mutable local r) (z : int{0..32768}) : result
           (sorted_at h x;
            let i : u64 = x & 4294967295 in
            h.mail <- before;
+           h.held <- (if h.held > 0 then h.held - 1 else 0);
            let b : mutable Pia.Mem.Pool.lease u8 = (if k = 0 then Pia.Mem.Tiers.again h.small 0 i h.id else Pia.Mem.Tiers.again h.large 1 i h.id) in
            sorted_kept h (old h);
            match b with
@@ -2223,7 +2229,7 @@ let hand_back (d : borrowed(program) inout mutable made) (q : borrowed [atomic u
      | Unmade (borrowed p) -> (post q b.slot from x; match b with | { slot; _ } -> ())
      | Made (inout h) ->
        if h.me = from then
-         (if h.mail = 0 then (keep_one h b.slot x; match b with | { slot; _ } -> ())
+         (if h.held < 256 then (keep_one h b.slot x; match b with | { slot; _ } -> ())
           else
             (assume Pia.Mem.Blocks.Blocks.live h.heap x;
              match b with | { slot; _ } -> regain h { slot = slot; i = x; owner = h.id }))
