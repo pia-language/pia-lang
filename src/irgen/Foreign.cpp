@@ -680,7 +680,7 @@ std::optional<std::string> Gen::generatorOf(const Node &item) {
 std::string Gen::movedTo(const sema::FuncSig &sig) {
   if (sig.item && hasFlag(*sig.item, "task_start"))
     if (std::optional<std::string> f = generatorOf(*sig.item))
-      return *f;
+      return taskName(*f);
   return sig.name;
 }
 
@@ -822,7 +822,8 @@ R Gen::genBoxOp(const Node &body, const BoxOp &box, const sema::FuncSig &sig,
   if (!isUnit(sig.result))
     results.push_back(sig.result);
   // A call whose receiver is `inout`, a view's `step` (ADR 0105, views
-  // as boxes), also gives the box back, walked in place.
+  // as boxes), also gives the box back, walked in place, and one that
+  // writes an argument gives that back.
   std::vector<size_t> inout;
   if (box.kind == BoxOp::Call)
     for (size_t i : threaded(sig)) {
@@ -898,7 +899,10 @@ R Gen::genBoxOp(const Node &body, const BoxOp &box, const sema::FuncSig &sig,
     if (!box.direct.empty())
       op->setAttr("pia.direct", b_.getStringAttr(box.direct));
     if (!inout.empty()) {
-      op->setAttr("pia.inout", b_.getUnitAttr());
+      // The box is the first parameter. Any other is a scalar or record
+      // the requirement writes, which its entry returns with its results.
+      if (inout.front() == 0)
+        op->setAttr("pia.inout", b_.getUnitAttr());
       unsigned first = isUnit(sig.result) ? 0 : 1;
       for (size_t k = 0; k < inout.size(); ++k)
         if (BindingPtr b = lookup(sig.params[inout[k]].name))

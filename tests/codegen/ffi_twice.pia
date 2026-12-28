@@ -1,0 +1,20 @@
+(* One C symbol declared twice (#2225). Types that C passes alike share one
+   declaration, and each call converts to its own; ffi_run.pia runs them.
+// RUN: piac --emit=core %s 2>&1 | FileCheck %s
+*)
+
+let parent () : u32 ensures true = extern "getppid"
+let ignored () : unit ensures true = extern "getppid"
+
+let widen_u (x : u8) : i32 ensures true = extern "widen"
+let widen_s (x : i8) : i32 ensures true = extern "widen"
+
+let both (x : u8) (y : i8) : bool =
+  ignored ();
+  parent () = 0 && widen_u x = widen_s y
+
+(* CHECK-DAG: func.func private @getppid() -> i32
+// CHECK-DAG: func.func private @widen(i32) -> i32
+// CHECK-DAG: llvm.zext {{.*}} : i8 to i32
+// CHECK-DAG: llvm.sext {{.*}} : i8 to i32
+*)

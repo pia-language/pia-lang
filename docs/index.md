@@ -6,6 +6,8 @@ Every integer overflow, every array index and every contract in a Pia program is
 
 The quickest way to see it is the REPL, where every cell is proved before it runs, and the MCP server, which gives the same session to an agent such as Claude.
 
+New to Pia? [The Pia book](book/index.md) teaches it one step at a time.
+
 ## Prove as you type: the REPL
 
 `pia repl` is a verified REPL. Each definition joins a persistent environment only when everything in the environment still proves, and each expression is proved, then compiled and run. Here is a short session, one cell per line:
@@ -66,11 +68,13 @@ slowest solver goals in this cell:
   202 ms  [1]:1:28 bump: '+' does not overflow u8 (failed, cost 357)
 ```
 
-To use it from Claude Code, after [building Pia](getting-started.md):
+To use it from Claude Code, [install the prebuilt tools](agents.md) and then:
 
 ```sh
-claude mcp add pia -- "$PWD/bazel-bin/tools/pia/pia" mcp
+claude mcp add pia -- pia mcp
 ```
+
+The [plugin](agents.md#claude-code) does this for you, and brings the skills and the language server too.
 
 [Agent skills](agents.md) teach an agent the working loop, and [Debugging C++ with the REPL](repl-debugging.md) follows Claude through a whole session, from a literal port of a C++ parser to a verdict and a fix.
 
@@ -121,7 +125,7 @@ average_fixed.pia:2:3: proved: the postcondition holds [presburger]
 - **Proved, not checked.** Overflow, bounds, division by zero, preconditions, postconditions, assertions and quantified properties are all proved at compile time. The strongest guarantee is the default, and weaker behaviour, such as wrapping arithmetic, is explicit.
 - **An ML-style language.** One `let` for every definition, including types, which are values. Records as values, range types such as `int{0..255}`, and parameters that state their ownership and access.
 - **Metaprogramming from day one.** Operators are metaprograms in the prelude, and derives such as `@derive(eq)` generate code that is then proved like code you wrote.
-- **Built on MLIR.** `piac` proves goals in its own MLIR dialects, then compiles through LLVM to arm64 for Apple Silicon, with NEON vectorisation.
+- **Built on MLIR.** `piac` proves goals in its own MLIR dialects, then compiles through LLVM to arm64 for Apple silicon, with NEON vectorisation, or to x86_64 Linux with AVX2.
 - **Proofs in your editor.** A language server shows failed goals and their counterexamples as you work, in VS Code or any LSP editor.
 
 ## Where to go next
@@ -134,8 +138,13 @@ average_fixed.pia:2:3: proved: the postcondition holds [presburger]
 - [Demo: stream delineation](streams.pia.md): a literate Pia program that finds the streams and watersheds in a terrain, with every step proved
 - [A tour of Pia](tour.md): the language as it is today, every example tested
 - [Ranges: a sensor log, walked and proved](ranges.pia.md): key ranges, pipelines, escaping views, set operators and moves on one B+ tree map, as a literate page whose every goal is proved
+- [The standard library](library.md): every module, and how to write programs with tasks, sockets and locks
+- [Building packages with coal](coal.md): modules, dependencies, C code and tests, linked only when everything is proved
+- [Coroutine patterns](coroutine-patterns.md): generators, parsers that ask for input, pipelines, time limits and more, each with its cost
+- [Embedding sessions in a program](embedding.md): proved definitions that a C or Pia program takes while it runs
 - [How verification works](verification.md): goals, intervals, Z3 and counterexamples
 - [Build times](build-times.md): how long the demos and benchmarks take to prove and compile, beside C, C++, Rust and Zig
+- [What is new in 0.3.0](releases/0.3.0.md), and what to change in code that 0.2 accepted
 - [Status and roadmap](status.md): what works, what does not yet, and what is next
 - [Roadmap](roadmap.md): the milestones ahead and the demo that completes each, how versions are numbered, and the bar for 1.0
 - [Language design](design.md): the whole language as designed

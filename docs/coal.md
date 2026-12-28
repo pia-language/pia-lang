@@ -1,8 +1,8 @@
 # Building packages with coal
 
-**coal** is Pia's build tool: "COAL Orders, Assembles and Links". Give it a folder of Pia modules, and it finds what each one imports, proves them side by side, compiles them and links a program. It links a module only when every goal in it has a signed proof, and that gate is itself proved, because coal is written in Pia ([ADR 0138](adr/0138-coal-builds-proved-packages.md)).
+**coal** is Pia's build tool: "COAL Orders, Assembles and Links". Give it a folder of Pia modules, and it finds what each one imports, proves them side by side, compiles them and links a program. It links a module only when every goal in it has a signed proof, and that gate is itself proved, because coal is written in Pia ([how, and where the proof stops](cases/coal.md); [ADR 0138](adr/0138-coal-builds-proved-packages.md)).
 
-coal is in the toolchain download, beside `piac` and `pia-cert`, in the prebuilt `latest` now and in releases from the next minor one on ([how to install it](agents.md)). Besides those it needs a C compiler, `cc`, on your `PATH`.
+coal is in the toolchain download, beside `piac` and `pia-cert`, in the prebuilt `latest` now and in releases from [0.3.0](releases/0.3.0.md) on ([how to install it](agents.md)). Besides those it needs a C compiler, `cc`, on your `PATH`.
 
 ## A first package
 

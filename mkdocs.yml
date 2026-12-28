@@ -70,6 +70,11 @@ validation:
 nav:
   - Home: index.md
   - Getting started: getting-started.md
+  - The Pia book:
+      - About the book: book/index.md
+      - A tank that never overflows: book/tank.md
+      - A number with its limits: book/integers.md
+      - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
   - Embedding sessions: embedding.md
@@ -103,6 +108,8 @@ nav:
   - Debugging C++ with the REPL: repl-debugging.md
   - Case studies:
       - Famous bugs, proved away: cases/index.md
+      - Therac-25: cases/therac-25.pia.md
+      - Ariane 5 flight 501: cases/ariane-5.pia.md
       - Heartbleed: cases/heartbleed.pia.md
       - Binary search: cases/binary-search.pia.md
       - Cloudbleed: cases/cloudbleed.pia.md
@@ -114,8 +121,11 @@ nav:
       - "zlib gzip extra field": cases/zlib-gzip-extra.pia.md
       - "giflib background colour": cases/giflib-background.pia.md
       - "Spectre, Meltdown and Rowhammer": cases/spectre-rowhammer.pia.md
+      - When the prover was wrong: prover-wrong.md
+      - "coal, a build tool that proves its own gate": cases/coal.md
   - Status and roadmap: status.md
   - Cutting a release: releasing.md
+  - "Release notes: 0.3.0 (in progress)": releases/0.3.0.md
   - "Release notes: 0.2.1": releases/0.2.1.md
   - "Release notes: 0.2.0": releases/0.2.0.md
   - "Release notes: 0.1.0": releases/0.1.0.md

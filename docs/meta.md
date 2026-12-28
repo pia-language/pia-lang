@@ -352,7 +352,7 @@ A fixed-array field is a JSON array of exactly n values: too few or too many is 
 
 On a variant, `derive_json` follows ADR 0045, section 2. Untagged, the default, each constructor must be told apart from every other by its JSON: a record payload is an object, a number or `bool` payload is that, and a constructor with no payload is `null`; two objects are apart when one requires a member the other cannot have, and two numbers when their ranges do not meet. Any other pair is an error that names the two and suggests a tag. The reader scans an object's members into slots for every object constructor's members, by position, in a function of its own, then picks the one constructor they fit and reads each value with that payload's field readers, so a member whose type differs between constructors is read only once the constructor is known. `@json(tag = "kind")` on the type writes `"kind": "<name>"` first and accepts it anywhere among the members; each payload must then be a record, or none. A constructor's name is its own, or `@json(name = "...")` on it. A record payload, in place or named, derives json too, and the variant's codec calls it (`tests/std/json_derive_variant.pia`, `tests/std/Inputs/json_variant_run.pia`).
 
-Other derives (`ord`, `hash`, `serialise`, `deserialise`) come later. A user can write their own `derive_x`.
+`@derive(hash)` and `@derive(arbitrary)` ([random values](#random-values)) come from the library, and `@derive(drop)` writes a type's [drop](tour.md#records). `serialise` and `deserialise` come later, and so does `ord` for records. A user can write their own `derive_x`.
 
 A derive reads the type it is given with these builtins, besides `fields`, `constructors` and `range_of` ([ADR 0045](adr/0045-json-derived-codecs-and-conforming-dom.md), step 3). `t` is a type item, or its name as a string:
 
@@ -902,7 +902,7 @@ A mutable slice is memory the function may write, so a metaprogram passes `arena
 At each call, before anything runs:
 
 1. Each argument must lie in its parameter's type: `square 70000` for a `u16` is an error.
-2. Each `requires` is evaluated at the arguments, over mathematical integers in 128 bits (`src/meta/Pure.cpp`). It may call ordinary functions, which run compiled too; a quantifier, a spec function or anything else with no value is an error that says so.
+2. Each `requires` is evaluated at the arguments, over mathematical integers in 128 bits (`src/meta/Pure.cpp`). It may call ordinary functions, which run compiled too, and spec functions, whose bodies are evaluated the same way at one step a call; a quantifier or anything else with no value is an error that says so.
 3. The call is charged `1 + iterations + calls` steps, its `costs iterations` and `costs calls` bounds at the arguments. A function whose code loops needs `costs iterations`, one that recurses needs `costs calls`, and one that loops and calls needs both; with neither loops nor recursion, the charge is 1 plus the calls its body makes, counted along every path. The bounds are proved, so the charge is an upper bound on the work, and a call that would exceed the budget fails at the call with the bound, before it runs.
 
 `--meta-stats` counts compile-time calls, the time spent running them (`compiled_ms`) and compiling them (`compile_ms`), on the metaprogram that made them, or `(top level)` for an argument of a top-level call.
@@ -944,7 +944,7 @@ The loop stops when a pass changes nothing. A call whose argument is a name that
 | `comptime_models.pia` | a compile-time call in a file whose model uses one of its types |
 | `cycles.pia` | `--meta-cycles` and its default |
 | `meta_stats.pia` | `--meta-stats`: runs, calls and steps per metaprogram, and a run that ran out of steps |
-| `comptime.pia`, `comptime_buffers.pia`, `comptime_cache.pia`, `comptime_errors.pia`, `comptime_modules.pia`, `comptime_stack.pia` | compile-time calls of proved functions: loops and recursion with cost bounds, a `requires` that calls a function, strings, lists, records and `arena`, the compiled-code cache, what is refused, and a module's metaprogram calling the module's functions, with an array result and `test_seed`, and `stack f` in a function called at compile time |
+| `comptime.pia`, `comptime_buffers.pia`, `comptime_cache.pia`, `comptime_errors.pia`, `comptime_interface.pia`, `comptime_modules.pia`, `comptime_specs.pia`, `comptime_stack.pia` | compile-time calls of proved functions: loops and recursion with cost bounds, a `requires` that calls a function or a spec function, a module that claims an interface, strings, lists, records and `arena`, the compiled-code cache, what is refused, and a module's metaprogram calling the module's functions, with an array result and `test_seed`, and `stack f` in a function called at compile time |
 | `shadowing.pia`, `builtin_name.pia` | the no-shadowing rule, and that quote binders never trip it |
 | `comments.pia` | where comments attach, and that quotes, splices, derives and operators keep them |
 | `doc_lint.pia` | a metaprogram that walks `listing ()` and insists on doc comments |
@@ -954,8 +954,7 @@ The loop stops when a pass changes nothing. A call whose argument is a name that
 
 ## Not yet
 
-- operators for a type, and overloading
+- operators for a type
 - nested quotes
 - a metaprogram's errors are reported at the expansion site, not inside the metaprogram
-- concepts (`let meta Numeric (t : type) : concept`) and generic types
 - module-level prelude import control

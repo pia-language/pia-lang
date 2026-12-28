@@ -14,6 +14,15 @@ int64_t va_three(int64_t a, int64_t b, int64_t c);
 uint64_t va_mix(uint32_t a, const uint8_t *xs, uint64_t n);
 int32_t plus_answer(int32_t x);
 int32_t counted(int32_t x);
+int32_t unread(int32_t x);
+int32_t widen_u8(uint8_t x);
+int32_t widen_i8(int8_t x);
+_Bool flip_bool(_Bool x);
+uint8_t flip_byte(uint8_t x);
+_Bool same_word(const uint8_t *xs, uint64_t n);
+int64_t va_unread(int64_t a);
+int32_t low_u8(int32_t x);
+int32_t low_i8(int32_t x);
 
 uint32_t sum_bytes(const uint8_t *xs, uint64_t n) {
   uint32_t s = 0;
@@ -29,6 +38,12 @@ int32_t raw_c(int32_t x) {
 // Like __errno_location: a pointer to a value that calls change.
 int32_t *counter_c(void) { return &count; }
 int32_t answer(void) { return 42; }
+// Each declared in Pia with two types that C passes alike. A caller passes
+// widen_c the whole register, so that the test sees how it was extended.
+int32_t widen_c(int32_t x) { return x; }
+uint8_t low_c(int32_t x) { return (uint8_t)x; }
+uint8_t flip_c(uint8_t x) { return !x; }
+uint64_t word_c(uint64_t x) { return x; }
 
 // Variadic: n int64_t arguments follow.
 int64_t sum_va(int32_t n, ...) {
@@ -75,6 +90,15 @@ int main(void) {
   EXPECT(va_three(1LL << 40, 2, -3), (1LL << 40) - 1);
   EXPECT(va_mix(1000, bytes, 4), 1256);
   EXPECT(plus_answer(-2), 40);
+  EXPECT(unread(4), 8);
+  EXPECT(widen_u8(255), 255);
+  EXPECT(widen_i8(-1), -1);
+  EXPECT(low_u8(255), 255);
+  EXPECT(low_i8(255), -1);
+  EXPECT(flip_bool(0), 1);
+  EXPECT(flip_byte(1), 0);
+  EXPECT(same_word(bytes, 4), 1);
+  EXPECT(va_unread(6), 7);
   if (failures == 0) printf("ffi: all passed\n");
   return failures != 0;
 }

@@ -8,8 +8,9 @@
 #
 # 1. merge conflict markers left in tracked files
 # 2. tools/codemap/check.py, tools/skills/check.py, tools/docs/check.py
-# 3. tools/migrate/check.py against <base> (its PR-description escape,
-#    `no-migration: <why>`, is read from $PR_BODY when set)
+# 3. tools/docs/book.py and tools/migrate/check.py against <base> (their
+#    PR-description escapes, `no-book: <why>` and `no-migration: <why>`,
+#    are read from $PR_BODY when set)
 # 4. git clang-format --diff on the C++ lines changed since <base>
 # 5. every ```ocaml and ```console example in the changed skills and docs
 #    pages that tests/docs/BUILD.bazel tests, with a prebuilt piac
@@ -43,6 +44,7 @@ step "no conflict markers" sh -c '! git grep -n -I -e "^<<<<<<< " -e "^>>>>>>> "
 step "codemap" python3 tools/codemap/check.py
 step "skills" python3 tools/skills/check.py
 step "docs coverage" python3 tools/docs/check.py
+step "book" python3 tools/docs/book.py --base="$base"
 step "migration rule" python3 tools/migrate/check.py --base="$base"
 if echo "$changed" | grep -qE '^(tools|tests)/bench/'; then
   step "bench tools" python3 tests/bench/ratchet_test.py

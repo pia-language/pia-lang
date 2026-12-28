@@ -25,6 +25,7 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Core.Digits`](../lib/Pia/Core/Digits.pia) | The facts about digit strings that formatting and parsing proofs need, as lemmas |
 | [`Pia.Range`](../lib/Pia/Range.pia) | The records a pipeline becomes when it escapes: `range_view c k` (`src`, held by loan, `lo`, `hi`), `filter_view v f` (`inner`, `pred`), `map_view v g` (`inner`, `func`), `take_view v` and `drop_view v` (`inner`, `n`), `take_while_view v f` (`inner`, `pred`) `enumerate_view v` (`inner`, `i`, the next entry's position) and `zip_view v w` (`inner`, `other`); IRGen builds them and expands them back into the walk written in place ([ADR 0105](adr/0105-ranges-walks-and-set-operators.md)). Interface `Laws`: the `View v e` concept, a view that is its own cursor (`more`, `item`, `step`, `left`) with its model `rest` as `rest_len x` and `rest_at x i`; the spec helpers `prefix_len`, `suffix_len`, `suffix_at`, `each`, `kept`, `pick` and `lead` with their lemmas; View instances for `filter_view`, `map_view`, `take_view`, `drop_view` and `take_while_view` over any inner View, and `zip_view` over two (entries `(e, f)`, rest as long as the shorter), each with its law proved once (`rest (filter p v) = keep p (rest v)` and so on); `range_view c k` as a View over any container meeting `Walk c k u e` (the walk protocol over a key range, `span`, `entry` and `after`); and `count_view`, `every_view` and `any_view`, proved once over View (`count_view x = rest_len x`) |
 | [`Pia.Fn`](../lib/Pia/Fn.pia) | Laws of function arguments, such as `strict_weak_order` and `sorted`, that a higher-order function states as preconditions ([ADR 0044](adr/0044-function-values-and-lambdas.md)) |
+| [`Pia.Leak`](../lib/Pia/Leak.pia) | `secret t`, a `bool` or unsigned integer whose value code of other modules cannot read ([ADR 0104](adr/0104-hardware-attacks-are-theories.md)), so none branches on it, indexes by it or divides by it; contracts read it as `s.raw`. `hide x` makes one. `&`, `\|`, `^`, `<<`, `>>`, `+`, `-` and `*` work on two of them, or on one and a public shift amount, with overflow a goal; `wrapping_add`, `wrapping_sub`, `wrapping_mul` and `wrapping_shl` wrap; `rotate_left`, `rotate_right` and `flip`; `to_u8` to `to_u64` change the width; `same` and `less` give a `secret bool`; `select c a b` chooses with a mask and no branch; `same_bytes a b` compares two buffers and reads all of both. `reveal s` and `reveal_all b` make a value or a buffer public, and the trust report lists each call; `hide_all b` reads a public buffer as secrets |
 | [`Pia.Simd`](../lib/Pia/Simd.pia) | `simd t k`, a vector of `k` lanes whose widths depend on the target (`supports t k`, `natural t`), and its ops `splat`, `lane`, `with_lane`, `load`, `store`, `plus`, `minus`, `times`, `over`, `fma`, `min`, `max` and `sum`, and on integer lanes `wrap_plus`, `wrap_minus` and `wrap_times`, each proved on its lanes, with each float lane's rounding error against real arithmetic (`rounded`, `fused`), and lowered to MLIR `vector` by a trusted `@lower` ([ADR 0087](adr/0087-simd-vectors-as-a-library-type.md)) |
 | [`Pia.Math.Cost`](../lib/Pia/Math/Cost.pia) | `sadd`, a sum that saturates at the largest `usize` as cost counters do, and `scan n w`, what n steps of `1 + w` each cost, for bounds that grow with what keys cost to compare; `scan` is opaque, so a goal moves through it by `scan_step` and `scan_mono` ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)); `total n c`, the saturating sum of `c j` for `j` below `n`, for a cost that changes from step to step, with `total_zero`, `total_step`, `total_mono` and `total_scan` ([ADR 0128](adr/0128-dependent-types-checked-by-z3.md)); `top xs n c`, the largest `c` of the first n elements, and `runs xs a m i c` and `steps xs a m i c`, the calls and iterations of the first i steps of a search over the m elements of xs from a, where c is each element's compare cost, with `runs_zero`, `runs_step`, `runs_top`, `steps_top` and `runs_same`, which the B+ tree's row searches are bounded by; `scan_call` and `scan_iter` step a loop whose iterations each cost a `scan`, and `sum_le` adds two bounds |
 | [`Pia.Math.Log`](../lib/Pia/Math/Log.pia) | `bits`, `log2` and `clog2` over `usize`, the binary logarithms cost bounds are written with, and their laws as lemmas: halving takes a digit off, and `bits` is monotone; `bits` is opaque, so a goal uses the lemmas ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) |
@@ -701,10 +702,17 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Task.Crew.Promise`](../lib/Pia/Task/Crew/Promise.pia) | A value that one task of a crew gives and others wait for: `make_promise` gives a promise, which has to be kept with `keep`, and a future, for `take` or `read`. A `once` is set at most once, by `offer` or by the first task that calls `read_or` |
 | [`Pia.Task.Crew.Io`](../lib/Pia/Task/Crew/Io.pia) | Sockets and time for tasks of a crew ([Sockets and time for a crew](#sockets-and-time-for-a-crew)), as `Pia.Io` has them for tasks of one OS thread. `listen`, `accept`, `connect`, `read`, `write_all`, `sleep`, `limit_to`, `stop`, each given the hand |
 | [`Pia.Task.Crew.Offload`](../lib/Pia/Task/Crew/Offload.pia) | Threads for what blocks ([Work that blocks a crew](#work-that-blocks-a-crew)), as `Pia.Io.Offload` has them for tasks of one OS thread: `open_pool`, `offload` and `close_pool` |
+| [`Pia.Task.Crew.Frames`](../lib/Pia/Task/Crew/Frames.pia) | Functions that wait, as tasks of a crew ([Functions that wait, as tasks of a crew](#functions-that-wait-in-a-crew)): `run n (g a)`, `spawn (g a)`, `wait (join h)`, `wait (in_place f)`, and `join_from` and `in_place_from` for a green thread |
+| [`Pia.Task.Crew.Frames.Chan`](../lib/Pia/Task/Crew/Frames/Chan.pia) | The channels of `Pia.Task.Crew.Chan` for such tasks: `wait (send tx x)`, `wait (recv rx)` and `close` |
+| [`Pia.Task.Crew.Frames.Lock`](../lib/Pia/Task/Crew/Frames/Lock.pia) | The locks of `Pia.Task.Crew.Lock` for such tasks: `wait (lock m f)` |
+| [`Pia.Task.Crew.Frames.Io`](../lib/Pia/Task/Crew/Frames/Io.pia) | The sockets and the time of `Pia.Task.Crew.Io` for such tasks: `wait (accept l)`, `wait (connect to' ns)`, `wait (read s buf)`, `wait (write_all s buf)`, `wait (sleep ns)`, `limit_to`, `stop` |
+| [`Pia.Task.Crew.Frames.Signal`](../lib/Pia/Task/Crew/Frames/Signal.pia) | The events, semaphores and barriers of `Pia.Task.Crew.Signal` for such tasks: `set`, `wait (until e)`, `wait (acquire s)`, `wait (release p)`, `wait (arrive b)` |
+| [`Pia.Task.Crew.Frames.Promise`](../lib/Pia/Task/Crew/Frames/Promise.pia) | The promises of `Pia.Task.Crew.Promise` for such tasks: `keep`, `wait (take f)`, `wait (read f g)` and `offer` |
+| [`Pia.Task.Crew.Frames.Scope`](../lib/Pia/Task/Crew/Frames/Scope.pia) | Any number of such tasks behind one handle: `make`, `make_bounded n` for at most `n` at a time, `make_in n m`, whose tasks take their memory from the allocator `m`, `wait (start s (g a))`, which waits for room, and `wait (close s)`, which waits until all have ended and gives `m` back |
 | [`Pia.Task.Crew.Net`](../lib/Pia/Task/Crew/Net.pia) | What the two above ask the system for: each worker's poller and its timers, and the gate at a socket where tasks wait |
 | [`Pia.Task.Crew.Line`](../lib/Pia/Task/Crew/Line.pia) | For writing more of these: tasks that wait for the same thing, first in, first out, each in a place on its own stack |
 | [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. A `line` is what tasks wait in, and a task that would end while one still names it stops the program. Programs use `Pia.Task` |
-| [`Pia.Task.Scope`](../lib/Pia/Task/Scope.pia) | As many tasks as a program starts, behind one handle: `make`, `start`, which starts a task in a scope, and `close`, which waits until all have ended ([Any number of tasks](#any-number-of-tasks)) |
+| [`Pia.Task.Scope`](../lib/Pia/Task/Scope.pia) | As many tasks as a program starts, behind one handle: `make`, or `make_in m` to take their memory from the allocator `m`, `start`, which starts a task in a scope, and `close`, which waits until all have ended and gives `m` back ([Any number of tasks](#any-number-of-tasks)) |
 | [`Pia.Task.Deque`](../lib/Pia/Task/Deque.pia) | A worker's queue of tasks, for schedulers over several threads, on a buffer of 288 atomic words: `push`, which only its owner calls, `take`, which any thread may, and `steal`, which moves the front half to another deque. Every index is proved, and so is that each call ends, whatever other threads do. That each task is taken once, in the order that they were put, is proved for any number of threads in [`Deque.lean`](../tests/lean/Deque.lean), from the [steps of the compiled code](#writing-a-lock). The workers of `Pia.Task.Crew` use it |
 | [`Pia.Task.Board`](../lib/Pia/Task/Board.pia) | Where a `spread` says that it has parts left to run, on a buffer of 128 atomic words: `put_up`, `come_in`, which any worker with nothing else to do may call, `shut` and `leave`, which says who was the last |
 | [`Pia.Task.Spread`](../lib/Pia/Task/Spread.pia) | What a `spread` runs on ([What runs a spread](#pia-task-spread)). Programs do not call it: piac makes the call of each loop |
@@ -888,6 +896,35 @@ let look_at_all (xs : [u32]) (n : u32) : unit @suspends
 - **What the tasks borrow stays lent until then.** `xs` cannot be written between the first `start` and the `close`. As with `spawn`, a task cannot lend an array of its own, which lies in a frame that may move.
 - **A task in a scope returns nothing.** What it has to say goes through a [channel](#channels-between-tasks), a [promise](#promises) or a [lock](#locks-that-own-their-data). Use `spawn` and `join` for a task whose result, and what its contract says of it, you need.
 - **Memory follows the tasks that are alive.** Each gives its memory back when it ends, not when the scope closes, so a server can run one task for each request in a single scope. With no memory for one more, `start` gives it back, and `run` runs it at once.
+
+The tasks' memory comes from the default heap. `make_in m` makes a scope whose tasks take theirs from `m`, any allocator that frees ([`Pia.Mem.Pool.Freeing`](#memory)), and `close` gives `m` back with all of it returned. A small heap then also says how many tasks there can be at a time:
+
+<!-- example: scope_in.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Mem.Heap.Heaps
+import Pia.Task.Tasks { run, pause }
+import Pia.Task.Scope.Scopes { scope_in, make_in, start, close }
+
+let turns (k : u32) : unit @suspends
+= for i in 0 .. k do wait pause done
+
+let run_in (heap : moved Pia.Mem.Heap.typed u64) (n : u32) : unit @suspends
+  requires ready heap
+= match make_in heap with
+  | Err back -> Pia.Mem.Heap.close back
+  | Ok fresh ->
+    let s : mutable scope_in (Pia.Mem.Heap.typed u64) = fresh in
+    for i in 0 .. n do
+      match start s (turns i) with
+      | Ok -> ()
+      | Err f -> run f
+    done;
+    let back = wait (close s) in
+    Pia.Mem.Heap.close back
+```
+
+For now piac takes what `close` gives back to hold what the tasks were lent as well, so a function that closes `m` itself and lends its tasks a slice takes that slice as `borrowed mutable`, also when they only read it ([#2218](https://github.com/pia-language/pia-lang/issues/2218)).
 
 ### Tasks that write one buffer
 
@@ -1792,6 +1829,102 @@ let main () : i32
 - **A channel ends from both sides.** `recv` is `Err Closed` once every sender is closed and all they sent is received. `send` gives its value back once the receiver is closed.
 - **A task need not wait.** `offer` gives the value back if there is no room for it now, and `poll` tells `Not_yet` from `Never`. `close_with k r f` hands `f` each value that was sent and not received, where they cannot just be dropped: a stream, or a promise.
 - **`spawn` gives the body back** when it has no memory for a stack, so what the body owns, such as the sender above, is not lost: call it to run it here.
+
+#### Functions that wait, as tasks of a crew { #functions-that-wait-in-a-crew }
+
+A green thread has a stack. A [function that waits](tour.md#functions-that-wait) needs none: its task is a frame of a size known at compile time. `Pia.Task` runs such tasks on one OS thread, and `Pia.Task.Crew.Frames` has the workers of a crew run them, beside green threads and in the same queues:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Frames.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Frames/Chan.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Frames/Lock.pia
+```
+
+<!-- example: crew_frames.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks
+import Pia.Task.Crew.Chan.Chans { sender, receiver, make }
+import Pia.Task.Crew.Frames.Frames { run, spawn, join, in_place }
+import Pia.Task.Crew.Frames.Chan.Chans { send, recv, close }
+
+let squares (tx : moved sender u64) (n : int{0..1000}) : unit @suspends
+= for i in 0 .. n do
+    let _ = wait (send tx (i * i)) in ()
+  done;
+  close tx
+
+let sum (rx : moved receiver u64) : u64 @suspends
+= let s : mutable u64 = 0 in
+  let more : mutable bool = true in
+  let left : mutable u64 = 1'000'000 in
+  while more && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match wait (recv rx) with
+    | Ok x -> s <- s +| x
+    | Err _ -> more <- false
+  done;
+  close rx;
+  s
+
+let both () : u64 @suspends
+= match make<u64> 4 with
+  | Err _ -> 0
+  | Ok ends ->
+    let { tx; rx } = ends in
+    match spawn (sum rx) with
+    | Err f -> (close tx; wait (in_place f))
+    | Ok adder ->
+      wait (squares tx 5);
+      wait (join adder)
+
+let main () : i32
+= match run 4 (both) with
+  | Err f -> (let _ = Pia.Task.run f in 1)
+  | Ok n -> if n = 30 then 0 else 2
+```
+
+- **`run n (g a)`** runs `g a` and all that it spawns on `n` workers, and `spawn (g a)` starts a task beside the one that calls it. `wait (join h)` is what the task returned, with what its function's `ensures` says of it, and until then what it borrows stays lent.
+- **No task reaches what belongs to one thread.** A task goes on with any worker, so its frame is `Sendable`, and piac looks into its body, and the bodies it waits for, for calls of what only one thread may use. `Pia.Chan`, `Pia.Sync` and `Pia.Io` are for the tasks of one thread, and a body that uses one is refused at that call.
+- **Channels and locks are the crew's.** `Pia.Task.Crew.Frames.Chan` and `Pia.Task.Crew.Frames.Lock` work on the channels and locks above, so a green thread may be at the other end of the channel, or next in the line for the lock.
+- **`spawn` gives a task back** when it has no memory for it. `wait (in_place f)` runs that one as part of the task that has it.
+- **A green thread** joins such a task with `join_from k h`, and runs one itself with `in_place_from k (g a)`, which stops the green thread wherever `g` stops.
+- **So are sockets, timers, events and promises.** `Pia.Task.Crew.Frames.Io` has `wait (read s buf)`, `wait (accept l)` and the others of `Pia.Task.Crew.Io`, `Pia.Task.Crew.Frames.Signal` waits for its events, semaphores and barriers, and `Pia.Task.Crew.Frames.Promise` for its promises. They take no hand. A frame may move while its task is stopped, so `buf` is lent to the task or comes from an allocator: piac refuses a slice of an array that the frame itself holds.
+
+A `Pia.Task.Crew.Frames.Scope` is one handle for as many of them as a program starts, as [`Pia.Task.Scope`](#any-number-of-tasks) is on one thread:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Frames/Scope.pia
+```
+
+<!-- example: crew_frames_scope.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { pause }
+import Pia.Task.Crew.Frames.Frames { run, in_place }
+import Pia.Task.Crew.Frames.Scope.Scopes { scope, make_bounded, start, close }
+
+let look_at (xs : [u32]) (i : u32) : unit @suspends
+= wait pause
+
+let look_at_all (xs : [u32]) (n : u32) : bool @suspends
+= match make_bounded 8 with
+  | Err _ -> false
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    for i in 0 .. n do
+      match wait (start s (look_at xs i)) with
+      | Ok -> ()
+      | Err f -> wait (in_place f)
+    done;
+    wait (close s);
+    true
+```
+
+- **`make_bounded n`** lets at most `n` tasks exist at a time: `start` waits while there are that many, so whoever starts them goes no faster than they end. `make` has no such limit.
+- **`make_in n m`** takes the tasks' memory from the allocator `m`, and `close` gives `m` back. Only the task that holds the scope calls the allocator, so it need not be one for several threads. It has to be `Sendable`, as `Pia.Mem.Heap.typed` is, since the holder goes on with any worker too.
 
 #### Many tasks and what they tell each other { #many-tasks-of-a-crew }
 

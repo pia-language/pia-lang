@@ -552,7 +552,7 @@ let swap (xs : borrowed inout mutable [u8; 2]) : unit
 
 `old e` in a postcondition is the value of `e` when the function was called.
 
-A buffer a function may write shares no storage with any other buffer it is given. The function is proved as if each parameter were its own buffer, so every call proves it: two views of one buffer must overlap in no element, and passing the same buffer twice is a failed goal. Codegen relies on it too, and tells LLVM the buffers do not alias, so a loop over them vectorises with no run-time overlap check:
+A buffer a function may write shares no storage with any other buffer it is given. The function is proved as if each parameter were its own buffer, so every call proves it: two views of one buffer must overlap in no element, and passing the same buffer twice is a failed goal. What a record or an array holds counts too, as in `f v a` where `v` is `{ at = a }`. Codegen relies on it too, and tells LLVM the buffers do not alias, so a loop over them vectorises with no run-time overlap check:
 
 ```ocaml
 let add_into (src : [u8]) (dst : inout mutable [u8]) : unit
@@ -789,7 +789,7 @@ let progress (c : moved copying) : u64 = c.bytes
 
 `progress` owns `c`, so it closes both files after it has read `bytes`.
 
-A record can carry an invariant over its fields, written `where` after its closing brace. Every value of the type keeps it: a function may assume it of each parameter, and must prove it of its result and of each `out` or `inout` parameter it hands back, so no function restates it and none can break it. Here `width` cannot underflow, and `widen` keeps `lo <= hi`:
+A record can carry an invariant over its fields, written `where` after its closing brace. Every value of the type keeps it: a function may assume it of each parameter, and must prove it of its result and of each `out` or `inout` parameter it hands back, so no function restates it and none can break it. A value stored in a buffer or in a recursive value must keep it too, so what is read back from there does. Here `width` cannot underflow, and `widen` keeps `lo <= hi`:
 
 ```ocaml
 let span = type { lo : u32; hi : u32 } where lo <= hi
@@ -814,6 +814,39 @@ let mint (n : u32) : token
 ```
 
 Here only this module and `Friend` can write `{ id = ...; n = ... }` at type `token`; another importer gets one from `mint` ([tests/modules/sealed.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/sealed.pia)).
+
+A record marked `@secret` is read only by the module that defines it. Code anywhere else may make one, copy it and pass it on, but not read its fields, so it cannot branch on what they hold, index by it or divide by it, and so cannot take a time that tells it. Contracts read the fields as they do any other's, so what a function computes from a secret is proved as usual. `Pia.Leak` has the one most programs want, `secret t` over `bool` and the unsigned integers ([ADR 0104](adr/0104-hardware-attacks-are-theories.md), [hardware attacks](hardware-attacks.md#secrets-and-constant-time)). Its operators take secrets and give secrets, a comparison gives a `secret bool`, `select` chooses without a branch, and `reveal` makes a value public:
+
+<!-- untested: needs Pia.Leak's interface artifact; tests/std/leak.pia proves these functions -->
+```ocaml
+import Pia.Leak.Leak { secret, hide_all, reveal, same_bytes, select, less }
+
+\ Reads all of both tags whatever they hold, so its time says nothing of where they differ.
+let tag_ok (tag : [u8]) (want : [secret u8]) : bool
+  requires len tag = 16 && len want = 16
+  ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
+= reveal (same_bytes (hide_all tag) want)
+
+let largest (a : secret u32) (b : secret u32) : secret u32
+  ensures result.raw = (if a.raw < b.raw then b.raw else a.raw)
+= select (less a b) b a
+```
+
+The usual loop that stops at the first byte that differs is an error, since `tag.[i] = want.[i]` has no public answer ([tests/std/leak_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/leak_errors.pia)). A type names the functions that make it public, as `@secret(reveal, reveal_all)`, and `--trust-report` lists every call of one, because no proof can say that a program may tell a value. A module can have a secret type of its own ([tests/modules/secret.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/secret.pia)):
+
+```ocaml
+let key = type { raw : u32 } @secret(open_key)
+
+let bxor_key (a : key) (b : key) : key
+  ensures result.raw = a.raw ^ b.raw
+= { raw = a.raw ^ b.raw }
+
+let open_key (k : key) : u32
+  ensures result = k.raw
+= k.raw
+```
+
+An importer writes `a ^ b` for `bxor_key a b`: an operator on a record calls the function of the type's module that is named for the operator and the type. These are rules about the Pia program. That the compiled code has no branch on a secret either, which an optimiser could put back, is not checked yet.
 
 Arrays and slices can hold records. The compiler stores them as one buffer per field, so a loop over one field reads contiguous memory and vectorises:
 
@@ -1270,7 +1303,7 @@ let side (x : box Shape) : u8
 
 A box's type parameter is `@unsized`, which lets it be a concept as well as a type. `make` fills a `box square` and a `box rect` from two bump allocators, so each allocation is visible and may fail, and `widen` turns each into a `box Shape`. `widen` is where the use check runs: the boxed type must meet `Shape`, contracts and laws included, so whatever a `box Shape` holds, `area`'s `ensures result <= 10000` is true of it, and `total`'s bound is proved through the boxes without knowing which types they hold. (Its `@allow(range_ensures)` keeps the bound in a contract, since a requirement whose result is a range type cannot be called through a box yet.)
 
-Every contract says what state each box is in: `requires full x` for a box that holds a value, `ensures full ...` for one a function fills, and `requires unknown x` when the caller cannot know. Each element of a slice is a box of its own, so a slice's states are stated per element, under `forall`. A call through a box needs it full, so `maybe`, which may be given an empty box, asks first with `is_full x`, a run-time test; called without that test, `area x` is a failed goal with a counterexample. `is<square> x` asks whether it holds a square. To get the value itself back, name its type: `consume<square> b` returns the square and leaves `b` empty, moved from, in the `Ok` arm, and gives `Err Mismatch` for any other type, leaving the box as it was. `take b d` moves the value into an empty `box square` `d` instead. A generic function constrained by a concept takes a box over that concept too, since `box Shape` meets `Shape` by forwarding each requirement.
+Every contract says what state each box is in: `requires full x` for a box that holds a value, `ensures full ...` for one a function fills, and `requires unknown x` when the caller cannot know. Each element of a slice is a box of its own, so a slice's states are stated per element, under `forall`. A call through a box needs it full, so `maybe`, which may be given an empty box, asks first with `is_full x`, a run-time test; called without that test, `area x` is a failed goal with a counterexample. `is<square> x` asks whether it holds a square. To get the value itself back, name its type: `consume<square> b` returns the square and leaves `b` empty, moved from, in the `Ok` arm, and gives `Err Mismatch` for any other type, leaving the box as it was. `take b d` moves the value into an empty `box square` `d` instead. A generic function constrained by a concept takes a box over that concept too, since `box Shape` meets `Shape` by forwarding each requirement. A requirement may also return `unit` or write what it is given, such as a filter's `narrow : (p : q) -> (xs : [u32]) -> (sel : inout mutable [bool]) -> bool`, which clears the rows of `sel` it does not keep; a call through a box then gives its `ensures`, and two calls need not agree (`tests/verify/box_effects.pia`).
 
 There is no vtable and no hidden allocation. In compiled code a `box Shape` is one cache line, 64 bytes on x86-64 and 128 on Apple silicon: the first word is the address of a descriptor for the boxed type, which holds its size, its alignment, its drop and one entry per requirement, and a small object sits inline in the rest of the line, while one too large for it lives in a block leased from an allocator, such as `Pia.Mem.Alloc`'s heap. A call through the box is one load and one indirect call, and where LLVM can see which type a box holds, as right after `widen`, the call is direct ([codegen](codegen.md)). A box over a concept is also how an error set stays closed while one case carries an error of any type, `Cxx of box Exception` ([stdlib](stdlib.md#errors-and-scope-cleanup)). `tests/verify/box_concept.pia` has more examples, among them calls that fail, and `tests/modules/box_across.pia` boxes values across modules.
 

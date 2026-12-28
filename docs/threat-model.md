@@ -13,16 +13,18 @@ A Pia program that `piac` compiles has been proved, but a proof is only as good 
 - **Allocation failure is handled.** Every allocation can fail and its type says so; there is no garbage collector and no hidden `abort` on out-of-memory ([ADR 0026](adr/0026-memory-manager.md)).
 - **Cost bounds hold**, where a contract states `costs c <= e` ([verifier](verifier.md#cost-bounds)).
 - **`spread` iterations own what they write**, so a parallel loop has no data race ([ADR 0060](adr/0060-spread-v0-ownership-and-runtime.md)).
+- **Threads and tasks share only what they may.** A value that moves to another thread is `Sendable`, and one that several use is `Shareable`, which piac works out from its fields. A `@trusted` module states it for its own types, and the library's schedulers and locks are such modules ([concurrency](concurrency.md#types-sendable-and-shareable)).
+- **Stack bounds hold**, where a contract states `costs stack <= e`. The compiler checks a number of bytes against the frames it laid out ([the tour](tour.md#stack-bounds)).
 - **Imported code is used as it was proved.** An object proved against an interface that no linked object provides, or provides differently, fails the certificate check, and its missing witness symbols stop it from loading ([shared libraries and certificates](abi.md)).
 
 ## What it does not guarantee
 
-- **Timing and side channels.** A proof says what a program computes, not how long it takes or what it leaves in the cache. Constant-time code and Spectre barriers are designed as opt-in theories ([hardware attacks](hardware-attacks.md), [ADR 0104](adr/0104-hardware-attacks-are-theories.md)) and are not built yet.
+- **Timing and side channels.** A proof says what a program computes, not how long it takes or what it leaves in the cache. What is built is a type rule: code cannot branch on a `secret t` of [`Pia.Leak`](library.md), index by it or divide by it. The compiled code is not checked for a branch that the optimiser put back, which instructions take the same time for every operand is not measured, and secrets are not erased. Those and Spectre barriers are designed ([hardware attacks](hardware-attacks.md), [ADR 0104](adr/0104-hardware-attacks-are-theories.md)) and not built yet.
 - **Goals accepted with `--allow-unproved`.** Each one is a hole the build chose to leave. It is a trusted item in the certificate, and `pia-cert check --require-proved` refuses the object.
 - **Code without a contract.** A function with no `ensures` is proved free of overflow and bounds errors, but nothing says it computes the right answer. The guarantee is only as strong as the contracts you write.
 - **Termination without a measure, and liveness.** A `decreases` proves a loop ends; nothing proves a server keeps answering, or that a program finishes in wall-clock time.
-- **Stack depth.** Deep recursion can still exhaust the native stack today; stacks proved big enough are designed for coroutines ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)).
-- **What foreign code does.** C called through an `extern` is trusted to meet the contract written for it, and nothing checks it beyond tests.
+- **Stack depth, without a bound.** Deep recursion in a function that states no `costs stack` can exhaust the native stack. Coroutines and green threads run on stacks sized from such a bound ([the library](library.md#pia-coro)).
+- **What foreign code does.** C called through an `extern` is trusted to meet the contract written for it, and to be what its marks say: `@threadsafe`, `@blocking`, and the stack it uses, `@stack(n)`. Nothing checks it beyond tests.
 - **A malicious builder.** Certificates make honest-but-buggy builds safe to combine. They do not stop someone who ships an object whose code does not match its certificate ([trust model](abi.md#trust-model)).
 
 ## What a proved build trusts
@@ -42,14 +44,14 @@ Each row is something a proof rests on without proving it. The ones marked *per 
 | `assume` | Allowed only in a `@trusted` file; `--why` names every goal whose proof used it | Yes |
 | Theories without a model | Axioms imported with `trusting`. A theory with a model is proved and sealed, so it is not trusted ([theories](theories.md)) | Yes |
 | Accepted goals | Each goal accepted with `--allow-unproved` | Yes |
-| Target theories | That the machine behaves as its target's theory says: integer widths, the memory model, the GPU's float model ([ADR 0049](adr/0049-targets-are-theories.md)) | No |
+| Target theories | That the machine behaves as its target's theory says: integer widths, the memory model, the GPU's float model ([ADR 0049](adr/0049-targets-are-theories.md)). On every run CI compares these with what its machines report, and runs the memory model's litmus tests on them ([tests/target](https://github.com/pia-language/pia-lang/tree/main/tests/target), [tests/memory/hardware](https://github.com/pia-language/pia-lang/tree/main/tests/memory/hardware)) | No |
 | The operating system | The POSIX contracts in `Pia.Sys.Posix`, tested against each target's headers and libc ([ADR 0057](adr/0057-posix-module-per-target-behind-one-interface.md)) | Yes |
-| Build and caches | Bazel, the proof cache and remote caches, which return earlier verdicts by hash. Signed verdicts are being built ([provenance](provenance.md)) | No |
+| Build and caches | Bazel, the proof cache and remote caches, which return earlier verdicts by hash. Verdicts can be signed: `coal` accepts only proofs signed by a key you trust, and CI's builders sign theirs ([provenance](provenance.md#composite-signatures-as-built)) | No |
 | Hardware | That the CPU and GPU execute instructions as documented, with no bit flips. Rowhammer and similar faults are designed as theories, not built ([hardware attacks](hardware-attacks.md)) | No |
 
 ## Known holes
 
-A compiler bug is any case where `piac` accepts a program it should refuse or proves a goal that is false. Each one is filed as a GitHub issue labelled `bug` and `P0`, with a minimal reproduction, and the daily triage keeps them owned until they are fixed. The current list is [the open `bug` and `P0` issues](https://github.com/pia-language/pia-lang/issues?q=is%3Aissue+is%3Aopen+label%3Abug+label%3AP0). Read it before relying on a build, the way you would read a release's errata.
+A compiler bug is any case where `piac` accepts a program it should refuse or proves a goal that is false. Each one is filed as a GitHub issue labelled `bug` and `P0`, with a minimal reproduction, and the daily triage keeps them owned until they are fixed. The current list is [the open `bug` and `P0` issues](https://github.com/pia-language/pia-lang/issues?q=is%3Aissue+is%3Aopen+label%3Abug+label%3AP0). Read it before relying on a build, the way you would read a release's errata. [When the prover was wrong](prover-wrong.md) takes three that are fixed and shows how each was found.
 
 ## Seeing a program's own trusted base
 

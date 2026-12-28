@@ -1,6 +1,6 @@
 # Coroutines, tasks and race freedom
 
-Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)); section 1 amended 2026-12-06 ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), Accepted 2026-12-07): stackful coroutines and green threads on stacks proved big enough, beside the stackless ones. Built so far: `spread`, generators, functions that `wait` (the [tour](tour.md#functions-that-wait) shows them), and tasks that `spawn` and `join` others on one thread ([library](library.md#tasks-beside-each-other)). There, `spawn` takes the call to run, `spawn (g a)`, and gives a handle that keeps what the task borrows lent, so it needs no scope and no closure. Code blocks show designed syntax.
+Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)); section 1 amended 2026-12-06 ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), Accepted 2026-12-07): stackful coroutines and green threads on stacks proved big enough, beside the stackless ones. Built so far: `spread`, generators, functions that `wait` (the [tour](tour.md#functions-that-wait) shows them), tasks that `spawn` and `join` others on one thread ([library](library.md#tasks-beside-each-other)), green threads on one or several OS threads, I/O, locks, channels and the search over every order of a function's threads; [the plan](#implementation-plan) has the state of each step. On one thread, `spawn` takes the call to run, `spawn (g a)`, and gives a handle that keeps what the task borrows lent, so it needs no scope and no closure. Code blocks show designed syntax.
 
 [ADR 0014](adr/0014-concurrency-model.md) made Pia concurrent by default, with `spread` loops, collectives, task graphs and futures. It settled one question about safety: tiles are `moved` to workers, so they cannot race. This page designs the rest:
 
@@ -350,7 +350,7 @@ Structure buys two things for proofs:
 - **Tasks may borrow from their parent.** Both tasks above borrow `xs`, because the scope cannot end while they run. Without structure, everything a task touches would have to be `moved` or reference-counted.
 - **Arenas and regions nest.** An arena region ([stdlib.md](stdlib.md#7-linear-resources-and-memory)) that encloses a scope encloses all its tasks, so a coroutine may hold arena borrows across suspension points.
 
-**As built**, there are two ways. `spawn` gives a `@linear` handle for one task, whose `join` gives its result with its contract ([library](library.md#tasks-beside-each-other)), and [`Pia.Task.Scope`](library.md#any-number-of-tasks) is one `@linear` handle for any number of tasks that return nothing: `start s (g a)` and `wait (close s)`. Neither takes a closure as the sketch above does, since the loan of what a task borrows lasts as long as the handle.
+**As built**, there are two ways. `spawn` gives a `@linear` handle for one task, whose `join` gives its result with its contract ([library](library.md#tasks-beside-each-other)), and [`Pia.Task.Scope`](library.md#any-number-of-tasks) is one `@linear` handle for any number of tasks that return nothing: `start s (g a)` and `wait (close s)`. Its tasks' memory comes from the default heap, or from the allocator that `make_in` is given. [`Pia.Task.Crew.Frames.Scope`](library.md#functions-that-wait-in-a-crew) is the same for the workers of a crew. Neither takes a closure as the sketch above does, since the loan of what a task borrows lasts as long as the handle.
 
 Detached ("fire and forget") tasks are not in the first version. A long-lived service is a scope at the top of `main`. If they are added later, a detached task must own everything it touches (`moved`, no borrows) and is a `Sendable` value (section 3).
 
@@ -369,7 +369,7 @@ Error propagation and scope cleanup are designed separately (ADR 0028, in review
 
 `Pia.Task.run (f : () -> T @suspends) : T` starts a scheduler, runs `f` to completion, and returns. `main` may itself be `@suspends`, in which case piac calls `run` for it, where the program imports `Pia.Task`. A non-suspending function cannot `wait`.
 
-Overloads of one name may differ in it: `step (n : u32)` may be an ordinary function and `step (b : bool)` one that waits, and an interface says `@suspends` on the second entry alone. The arguments' types choose one, and piac then holds the call to it: `wait` on one that waits, and none on one that never does. A function to run as a task has no overloads yet ([#2215](https://github.com/pia-language/pia-lang/issues/2215)).
+Overloads of one name may differ in it: `step (n : u32)` may be an ordinary function and `step (b : bool)` one that waits, and an interface says `@suspends` on the second entry alone. The arguments' types choose one, and piac then holds the call to it: `wait` on one that waits, and none on one that never does. `run (step true)` runs the one its arguments choose as a task, if every overload waits. One that has an overload that never waits needs a name of its own to be run as a task.
 
 Generic code that takes a function, such as `map`, should work for both colours. That needs effect polymorphism over `@suspends` in generics ([ADR 0009](adr/0009-generics-concepts-adapters.md)), which is designed with M9. Until then, the library has `map` and `map_wait`.
 
@@ -388,8 +388,9 @@ The scheduler lives in `Pia.Task`, written in Pia over the core ([ADR 0023](adr/
 - **Idle workers** sleep, and a new task wakes one of them, unless a worker hunts for tasks already ([`Pia.Task.Idle`](library.md#the-system-and-the-gpu), built). A worker that finds a task while others sleep wakes the next one if there are more.
 - **I/O**: `Pia.Io` wraps `kqueue`/`kevent` on macOS (epoll or io_uring on a later Linux port). A task that waits on a descriptor parks until `kevent` reports it ready. **As built** so far (#79): the loop over both epoll and kqueue, its timers, [`sleep`](library.md#tasks-that-sleep), [streams](library.md#streams) over TCP, and [groups](library.md#stopping-many-waits-at-once), which one `stop` ends.
 - **Timers**: a heap of what is due when, whose order is proved ([`Pia.Io.Timers`](library.md#the-system-and-the-gpu), built). The same call that waits for descriptors waits no longer than until the first is due.
-- **Stacks**: a task's stack is sized by its proved `stack` bound and lent by the stack allocator, from the default heap unless the scope is given another. Allocators are explicit `@linear` values ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
+- **Stacks**: a task's stack is sized by its proved `stack` bound and lent by the stack allocator, from the default heap. Frames of functions that wait come from the allocator their scope is given ([library](library.md#any-number-of-tasks), built); a scope for stacks from one is [#2217](https://github.com/pia-language/pia-lang/issues/2217). Allocators are explicit `@linear` values ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
 - **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `Sendable` ([`Pia.Task.Crew`](library.md#green-threads-on-several-os-threads), built); [`spawn_local`](library.md#tasks-that-stay) keeps one on its worker (built). The deques' release and acquire order everything on a moved stack.
+- **Both kinds of task**: the workers run green threads and the frames of functions that wait from the same queues ([`Pia.Task.Crew.Frames`](library.md#functions-that-wait-in-a-crew), built). Both wait for the same channels, locks, sockets, timers, events and promises.
 - **Progress**: every segment between suspensions terminates, because every loop and recursion is proved to, and the run queues are first in, first out, so a runnable task is never starved. Bounds on a segment's length are opt-in `costs` clauses.
 - **Deterministic mode**: `Pia.Task.run_deterministic seed f` runs every task on one thread in an order chosen by `seed`. It is for tests, for replaying a counterexample trace from the model checker, and for the doc examples.
 
@@ -720,7 +721,7 @@ Two alternatives were considered and set aside. **Lockset analysis** (RacerD, Er
 
 ## Implementation plan
 
-The order follows what the flagship demo needs, then general programs:
+The order follows what the flagship demo needs, then general programs. Steps 1 to 7 are built, but for the parts their issues still name; steps 8 to 10 are not started:
 
 1. **Race checks in the type checker**: `Sendable` and `Shareable`, task boundaries, module-level state. `spread` over `moved` tiles needs only this.
 2. **Disjointness goals** for concurrent slices and footprints, through FPL then Z3, with counterexamples.

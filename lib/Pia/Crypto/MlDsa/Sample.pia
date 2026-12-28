@@ -5,7 +5,8 @@
    program stop at a limit that is reached with a chance below 2^-256, so
    `uniform` reads 1,008 bytes (336 tries, where the appendix asks for at
    least 298) and `ball` 264 (256 tries, at least 121). A stream that is not
-   enough by then is refused.
+   enough by then is refused. A program may also try fewer: by `enough`, 256
+   kept from the first tries are the ones that all of the tries give.
 
    Each is a recursion over how much of the stream has been read, for any
    message, so the stream can be a hash with no buffer to hold it. *)
@@ -27,13 +28,20 @@ interface Sample = sig
     requires k <= 336
   let spec full : (t : type where Message.Message t) -> (x : t) -> bool
   let spec uniform_at : (t : type where Message.Message t) -> (x : t) -> (j : usize) -> zq
-  let uniform : (s : [u8; 1008]) -> (a : out mutable [zq; 256]) -> bool
-    ensures result = full (Message.whole s)
-    ensures result ==> (forall (e in 0 .. 256). a.[e] = uniform_at (Message.whole s) e)
-  let lemma uniform_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 1008]) -> unit
-    requires forall (e in 0 .. 1008). s.[e] = Message.byte x e
-    ensures full (Message.whole s) = full<t> x
-    ensures forall (e in 0 .. 256). uniform_at (Message.whole s) e = uniform_at<t> x e
+  (** n tries, from 3 n bytes. *)
+  let uniform : (s : [u8]) -> (n : usize) -> (a : out mutable [zq; 256]) -> bool
+    requires n <= 336 && len s = 3 * n
+    ensures result = (count (Message.whole s) n >= 256)
+    ensures result ==> (forall (e in 0 .. 256). a.[e] = pick (Message.whole s) e n)
+  let lemma uniform_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8]) -> (n : usize) -> unit
+    requires n <= 336 && len s = 3 * n
+    requires forall (e in 0 .. len s). s.[e] = Message.byte x e
+    ensures count (Message.whole s) n = count<t> x n
+    ensures forall (e in 0 .. 256). pick (Message.whole s) e n = pick<t> x e n
+  let lemma enough : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> unit
+    requires n <= 336 && count<t> x n >= 256
+    ensures full<t> x
+    ensures forall (e in 0 .. 256). uniform_at<t> x e = pick<t> x e n
 
   (** Algorithm 29 after n bytes of tries: the place it is filling, from 207
       up, and coefficient j. *)
@@ -54,13 +62,13 @@ interface Sample = sig
     ensures forall (e in 0 .. 256). ball_at (Message.whole s) e = ball_at<t> x e
   (** The parts of the functions above, which an importer compiles for its
       own messages. *)
-  let lemma count_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 1008]) -> (k : usize) -> unit
-    requires k <= 336
-    requires forall (e in 0 .. 1008). s.[e] = Message.byte x e
+  let lemma count_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8]) -> (k : usize) -> unit
+    requires k <= 336 && 3 * k <= len s
+    requires forall (e in 0 .. len s). s.[e] = Message.byte x e
     ensures count (Message.whole s) k = count<t> x k
-  let lemma pick_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 1008]) -> (j : usize) -> (k : usize) -> unit
-    requires k <= 336
-    requires forall (e in 0 .. 1008). s.[e] = Message.byte x e
+  let lemma pick_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8]) -> (j : usize) -> (k : usize) -> unit
+    requires k <= 336 && 3 * k <= len s
+    requires forall (e in 0 .. len s). s.[e] = Message.byte x e
     ensures pick (Message.whole s) j k = pick<t> x j k
   let spec sign_at : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> zq
     requires i >= 207 && i < 256
@@ -83,10 +91,13 @@ interface Sample = sig
     requires k < 336
     ensures (pick<t> x j (k + 1)
       = (if triple<t> x k <= 8380416 && count<t> x k = j then triple<t> x k else pick<t> x j k))
-  let lemma triple_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 1008]) -> (k : usize) -> unit
-    requires k < 336
-    requires forall (e in 0 .. 1008). s.[e] = Message.byte x e
+  let lemma triple_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8]) -> (k : usize) -> unit
+    requires k < 336 && 3 * k + 3 <= len s
+    requires forall (e in 0 .. len s). s.[e] = Message.byte x e
     ensures triple (Message.whole s) k = triple<t> x k
+  let lemma kept : (t : type where Message.Message t) -> (x : t) -> (k : usize) -> (n : usize) -> unit
+    requires k < 336 && n <= 256 && n <= count<t> x k
+    ensures forall (e in 0 .. n). pick<t> x e (k + 1) = pick<t> x e k
   let lemma pick_none : (t : type where Message.Message t) -> (x : t) -> (j : usize) -> unit
     ensures pick<t> x j 0 = 0
   let lemma ball_none : (t : type where Message.Message t) -> (x : t) -> (j : usize) -> unit
@@ -157,37 +168,46 @@ let lemma kept (t : type where Message.Message t) (x : t) (k : usize) (n : usize
     invariant forall (d in 0 .. e). pick<t> x d (k + 1) = pick<t> x d k
   do pick_next<t> x e k done
 
-let lemma triple_is (s : [u8; 1008]) (k : usize) : unit
-  requires k < 336
+let lemma triple_is (s : [u8]) (k : usize) : unit
+  requires k < 336 && 3 * k + 3 <= len s
   ensures triple (Message.whole s) k = gather s.[3 * k] s.[3 * k + 1] s.[3 * k + 2]
   with triple
 = Message.seen_bytes s 0
 
-let uniform (s : [u8; 1008]) (a : out mutable [zq; 256]) : bool
-= let n : mutable usize = 0 in
+let lemma enough (t : type where Message.Message t) (x : t) (n : usize) : unit
+= for k in n .. 336
+    invariant count<t> x k >= 256
+    invariant forall (e in 0 .. 256). pick<t> x e k = pick<t> x e n
+  do
+    count_next<t> x k;
+    kept<t> x k 256
+  done
+
+let uniform (s : [u8]) (n : usize) (a : out mutable [zq; 256]) : bool
+= let m : mutable usize = 0 in
   count_none (Message.whole s);
-  for k in 0 .. 336
-    invariant n <= 256 && n <= count (Message.whole s) k
-    invariant n < 256 ==> n = count (Message.whole s) k
-    invariant forall (e in 0 .. n). a.[e] = pick (Message.whole s) e k
+  for k in 0 .. n
+    invariant m <= 256 && m <= count (Message.whole s) k
+    invariant m < 256 ==> m = count (Message.whole s) k
+    invariant forall (e in 0 .. m). a.[e] = pick (Message.whole s) e k
   do
     let v = gather s.[3 * k] s.[3 * k + 1] s.[3 * k + 2] in
     triple_is s k;
     count_next (Message.whole s) k;
-    kept (Message.whole s) k n;
-    if v <= 8380416 && n < 256 then (
-      pick_next (Message.whole s) n k;
-      a.[n] <- v;
-      n <- n + 1)
+    kept (Message.whole s) k m;
+    if v <= 8380416 && m < 256 then (
+      pick_next (Message.whole s) m k;
+      a.[m] <- v;
+      m <- m + 1)
     else ()
   done;
-  n = 256
+  m = 256
 
-let lemma triple_same (t : type where Message.Message t) (x : t) (s : [u8; 1008]) (k : usize) : unit
+let lemma triple_same (t : type where Message.Message t) (x : t) (s : [u8]) (k : usize) : unit
   with triple
 = Message.seen_bytes s 0
 
-let lemma count_same (t : type where Message.Message t) (x : t) (s : [u8; 1008]) (k : usize) : unit
+let lemma count_same (t : type where Message.Message t) (x : t) (s : [u8]) (k : usize) : unit
   decreases k
 = if k = 0 then (count_none (Message.whole s); count_none<t> x)
   else (
@@ -198,18 +218,18 @@ let lemma pick_none (t : type where Message.Message t) (x : t) (j : usize) : uni
   with pick
 = ()
 
-let lemma pick_same (t : type where Message.Message t) (x : t) (s : [u8; 1008]) (j : usize) (k : usize) : unit
+let lemma pick_same (t : type where Message.Message t) (x : t) (s : [u8]) (j : usize) (k : usize) : unit
   decreases k
 = if k = 0 then (pick_none (Message.whole s) j; pick_none<t> x j)
   else (
     pick_same<t> x s j (k - 1); count_same<t> x s (k - 1); triple_same<t> x s (k - 1);
     pick_next (Message.whole s) j (k - 1); pick_next<t> x j (k - 1))
 
-let lemma uniform_same (t : type where Message.Message t) (x : t) (s : [u8; 1008]) : unit
-= count_same<t> x s 336;
+let lemma uniform_same (t : type where Message.Message t) (x : t) (s : [u8]) (n : usize) : unit
+= count_same<t> x s n;
   for j in 0 .. 256
-    invariant forall (e in 0 .. j). uniform_at (Message.whole s) e = uniform_at<t> x e
-  do pick_same<t> x s j 336 done
+    invariant forall (e in 0 .. j). pick (Message.whole s) e n = pick<t> x e n
+  do pick_same<t> x s j n done
 
 (* The challenge: 49 coefficients of 1 or -1, the rest 0. Bit i - 207 of the
    first eight bytes is the sign of the one placed for i. *)

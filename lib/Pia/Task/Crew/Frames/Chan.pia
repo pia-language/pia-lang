@@ -1,0 +1,55 @@
+(* Pia.Task.Crew.Frames.Chan (#78, ADR 0119): the channels of a crew
+   (Pia.Task.Crew.Chan) for functions that wait. A task stands in a channel's
+   line at a place in its own cell, and a channel may have such a task at one end
+   and a green thread at the other.
+
+   Trusted for this: a channel is at the address that its ends have, and the
+   hand is put away before the task stops. *)
+module Pia.Task.Crew.Frames.Chan @trusted : Chans
+
+import Pia.Task.Queue.Queues
+import Pia.Task.Crew.Crews { place_here, hand_here, put_away }
+import Pia.Task.Crew.Chan.Chans { sender, receiver, closed, absent, must_wait, must_wait_for_one, put, get }
+import Pia.Task.Crew.Frames.Frames { stop_at, go_on }
+
+interface Chans = sig
+  (** Sends `x`, once there is room for it. With the receiver closed, gives it back. *)
+  let send : (t : type where Sendable t) -> (s : borrowed sender t) -> (x : borrowed(program) moved t) -> borrowed(program) result unit t @suspends
+    ensures (match result with | Err y -> y = x | _ -> true)
+  (** The next value, once there is one, or `Closed` when every sender is closed and nothing is left. *)
+  let recv : (t : type where Sendable t) -> (r : borrowed receiver t) -> borrowed(program) result t closed @suspends
+  (** Closes a sender. *)
+  let close : (t : type) -> (s : moved sender t) -> unit
+  (** Closes the receiver, and drops what was sent and not received. *)
+  let close : (t : type) -> (r : moved receiver t) -> unit
+end
+
+let send (t : type where Sendable t) (s : borrowed sender t) (x : borrowed(program) moved t) : borrowed(program) result unit t @suspends
+= assume Pia.Task.Crew.Chan.held s.at;
+  let door = place_here in
+  (if must_wait<t> s.at door then wait (stop_at door) else wait go_on);
+  let k = hand_here door in
+  let r = put k s.at x in
+  put_away k;
+  r
+
+let recv (t : type where Sendable t) (r : borrowed receiver t) : borrowed(program) result t closed @suspends
+= assume Pia.Task.Crew.Chan.held r.at;
+  let door = place_here in
+  (if must_wait_for_one<t> r.at door then wait (stop_at door) else wait go_on);
+  let k = hand_here door in
+  let x = get<t> k r.at in
+  put_away k;
+  x
+
+let close (t : type) (s : moved sender t) : unit
+= assume Pia.Task.Queue.held s.at;
+  let k = hand_here s.at in
+  Pia.Task.Crew.Chan.close k s;
+  put_away k
+
+let close (t : type) (r : moved receiver t) : unit
+= assume Pia.Task.Queue.held r.at;
+  let k = hand_here r.at in
+  Pia.Task.Crew.Chan.close k r;
+  put_away k

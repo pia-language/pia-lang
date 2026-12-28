@@ -14,6 +14,7 @@ exports_files([
     "Fn.pia",
     "Gpu.pia",
     "Io.pia",
+    "Leak.pia",
     "Linalg.pia",
     "Math.pia",
     "Par.pia",
@@ -177,6 +178,16 @@ pia_library(
 pia_library(
     name = "par",
     src = "Par.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Leak (ADR 0104, step 1): `secret t`, whose value code of other modules
+# cannot read, and the operations that keep it. tests/std/leak.pia checks
+# its goals and an importer's, leak_errors.pia what it refuses, and
+# tests/std:leak_run_test runs it.
+pia_library(
+    name = "leak",
+    src = "Leak.pia",
     target_compatible_with = PIA_TARGETS,
 )
 

@@ -19,12 +19,18 @@ tally=${13}
 under=${14}
 always=${15}
 distances=${16}
+stopped=${17}
+ended=${18}
+kinds=${19}
+ranged=${20}
+promised=${21}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
 # and some do when an operation or an operator that makes them is renamed.
+line=" goals ask what the rules here say"
 asks() {
-  said "$1" " goals ask what the rules here say"
+  said "$1" "$line"
   echo "$n"
 }
 # renamed <name and goals>...: how many goals count without each name.
@@ -43,7 +49,7 @@ wanted() {
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   for old in $(words "$2" "$3"); do
     put "$tmp/bad.core" $(($2 + i)) $((old == 1 ? 2 : 1))
-    said "$tmp/bad.core" " goals ask what the rules here say"
+    said "$tmp/bad.core" "$line"
     [ "$n" = "$1" ] || lost=$((lost + 1))
     cp "$core" "$tmp/bad.core"
     i=$((i + 1))
@@ -108,7 +114,7 @@ core=$tmp/called.core
   fail "piac, on called"
 expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 33 ] || fail "$(asks "$core") goals of calls ask what the code says, not 33"
-renamed "func.call 14" "pia_contract.requires 14" "pia.len 21" "pia.constant 2" \
+renamed "func.call 14" "pia_contract.requires 14" "pia.len 22" "pia.constant 2" \
   "pia.add 26" "pia.sub 26" "pia.mul 31" "pia.div 29" "pia.rem 32" "pia.cmp 14" \
   "predicate=1 31" "arith.andi 29" "arith.ori 25" "arith.cmpi 32" \
   "arith.constant 31" "pia.slice 26" "smt.apply_func 26" \
@@ -248,4 +254,62 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 renamed "smt.bv.shl 11" "pia.shl.outside 14" "pia.shr.outside 14" "smt.forall 14" "overflow=0 2" "smt.ite 8" \
   "pia.shl 9" "pia.shr 12"
 code 15 22 2 111
+
+# The same of what a loop's count is, which stops at the most its type has, of
+# `old` of a number, and of what a claim says first. The equality of a type that
+# a generic takes writes to nothing.
+core=$tmp/stopped.core
+"$piac" --verify --no-lint --core-file="$core" "$stopped" >/dev/null ||
+  fail "piac, on stopped"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of sums that stop ask what the code says, not 18"
+renamed "smt.ite 13" "pia_contract.old 13" "smt.implies 16" "overflow=2 17" "smt.eq 11"
+code 18 47 4 122
+
+# The same of what stops at both ends of its type, of a shift of a range's type,
+# of a value stored under a condition, which its term need say only there, and of
+# what a buffer was on entry.
+core=$tmp/ended.core
+"$piac" --verify --no-lint --core-file="$core" "$ended" >/dev/null ||
+  fail "piac, on ended"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of what stops ask what the code says, not 14"
+renamed "smt.ite 11" "pia_contract.old 11" "overflow=2 12" "smt.bv.mul 13" "smt.array.store 11" "smt.bv.sdiv 13"
+code 14 23 3 100
+
+# The same of an obligation, of the bits of a number that a claim makes, of a
+# branch that no run takes, of two buffers of a generic that are both written and
+# of an empty slice.
+core=$tmp/kinds.core
+"$piac" --verify --no-lint --core-file="$core" "$kinds" >/dev/null ||
+  fail "piac, on kinds"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of these kinds ask what the code says, not 17"
+renamed "pia.abort 15" "pia.empty 16" "pia.clz 16" "smt.ite 14" "smt.array.store 15" "pia_contract.obligation 16"
+code 17 34 7 171
+
+# The same of what a quantifier says first of a call that asks for its variable
+# to be in range.
+core=$tmp/ranged.core
+"$piac" --verify --no-lint --core-file="$core" "$ranged" >/dev/null ||
+  fail "piac, on ranged"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals over a range ask what the code says, not 14"
+renamed "smt.bv.neg 6" "smt.ite 12" "smt.implies 11" "smt.array.select 12"
+code 14 27 5 102
+
+# What calls assume that a function `ensures` is what its goals claim, for each
+# of the nine clauses. One counts no more when what the contract says, what the
+# function returns or what a goal claims is another's.
+core=$tmp/promised.core
+"$piac" --verify --no-lint --core-file="$core" "$promised" >/dev/null ||
+  fail "piac, on promised"
+line=" promises that calls rely on are what a goal of the function called claims"
+expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+expect 0 "$core" "0 more are of one that is proved another way"
+[ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
+code 9 39 2 54
+facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
+wanted 9 $((facts + $(word 6))) "$(word 6)" 15
+wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
 echo PASS

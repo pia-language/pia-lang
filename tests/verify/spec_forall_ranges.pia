@@ -38,6 +38,31 @@ let wrong (es : [u32]) (turn : [u32]) : unit
   ensures all es turn
 = ()
 
+(* An element need not be an index (#2223): one that a spec function's
+   `forall` only compares is in its type's range too. *)
+let spec all_floor (xs : [u8]) : bool
+= forall (j in 0 .. len xs). 0 <= xs.[j]
+
+let floor (xs : [u8]) : unit
+  ensures all_floor xs
+= ()
+
+let spec under (xs : [u8]) (ys : [u8]) : bool
+= len xs = len ys && (forall (j in 0 .. len xs). ys.[j] <= xs.[j])
+
+let clear (xs : [u8]) (ys : inout [u8]) (p : usize) : unit
+  requires p < len ys && under xs ys
+  ensures under xs ys
+= ys.[p] <- 0
+
+(* Wrong: an element may be 0. *)
+let spec all_some (xs : [u8]) : bool
+= forall (j in 0 .. len xs). 0 < xs.[j]
+
+let some (xs : [u8]) : unit
+  ensures all_some xs
+= ()
+
 (* Expected report, in order.
 // CHECK: spec_forall_ranges.pia:11:3: proved: the postcondition holds [smt]
 // CHECK: spec_forall_ranges.pia:17:3: proved: the index is within bounds [presburger]
@@ -49,5 +74,10 @@ let wrong (es : [u32]) (turn : [u32]) : unit
 // CHECK: spec_forall_ranges.pia:31:3: proved: the postcondition holds [smt]
 // CHECK: spec_forall_ranges.pia:38:3: failed: the postcondition holds
 // CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, len es = {{-?[0-9]+}}, len turn = {{-?[0-9]+}}
-// CHECK: 8 proved, 1 failed, 0 skipped
+// CHECK: spec_forall_ranges.pia:47:3: proved: the postcondition holds [smt]
+// CHECK: spec_forall_ranges.pia:56:3: proved: the index is within bounds [presburger]
+// CHECK: spec_forall_ranges.pia:55:3: proved: the postcondition holds [smt]
+// CHECK: spec_forall_ranges.pia:63:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: j = {{-?[0-9]+}}, len xs = {{-?[0-9]+}}
+// CHECK: 11 proved, 2 failed, 0 skipped
 *)

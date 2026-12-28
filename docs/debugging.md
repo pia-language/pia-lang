@@ -924,7 +924,7 @@ The other states are `running`, for one a thread is on now, whose frames are tha
 
 ### Tasks
 
-A program of [`Pia.Task`](library.md#running-a-task) may have thousands of tasks that wait, none of them on a stack. `pia fibres` finds them too: each task's cell is lent by the heap's cache for its type, and the cache's own books say which cells are. In `tasks.pia`, `doubled` waits for a task that runs `squares`, and `checked`, a task in a [scope](library.md#any-number-of-tasks), waits on `squares` itself:
+A program of [`Pia.Task`](library.md#running-a-task) may have thousands of tasks that wait, none of them on a stack. `pia fibres` finds them too: each task's cell is lent by the heap's cache for its type, and the cache's own books say which cells are. A task whose memory comes from the allocator given to its scope (`make_in`) is in no cache, so it is not listed. In `tasks.pia`, `doubled` waits for a task that runs `squares`, and `checked`, a task in a [scope](library.md#any-number-of-tasks), waits on `squares` itself:
 
 <!-- source: tests/debug/tasks.pia -->
 <!-- untested: it imports Pia.Task, so //tests/debug:tasks proves it -->

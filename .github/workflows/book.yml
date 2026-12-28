@@ -1,0 +1,36 @@
+# Checks that a pull request which adds a feature to the index
+# (docs/features.md) or a module to the library updates the Pia book
+# (docs/book/), or says `no-book: <why>` in its description
+# (tools/docs/book.py). It reruns when the description is edited. Plain
+# Python on a checkout: seconds, no Bazel.
+name: book
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: book-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 tools/docs/book.py --self-test
+      # The description goes through the environment, never into the
+      # script's text, since anyone who opens a pull request writes it.
+      - run: python3 tools/docs/book.py --base="origin/$BASE_REF"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}

@@ -31,14 +31,17 @@ code turns each of these from a production incident into a compile error.
 | [zlib gzip extra field](zlib-gzip-extra.pia.md) (CVE-2022-37434) | 2022 | a copy into the caller's buffer was clamped by `extra_max - len`, which wrapped once the buffer was full | overflow goals and postconditions | done |
 | [giflib background colour](giflib-background.pia.md) (CVE-2016-3977) | 2016 | the background colour's index from the file was looked up in a colour table it did not fit | bounds and preconditions | done |
 | [Spectre, Meltdown and Rowhammer](spectre-rowhammer.pia.md) | 2014 to 2018 | the CPU ran a bounds check's other side speculatively and left the bytes it read in the cache; DRAM flipped bits in rows nobody wrote | theories of the hardware: a branch predictor that may go either way, and a fault model that flips bits | theories by hand today; compiler checks designed ([ADR 0104](../adr/0104-hardware-attacks-are-theories.md)) |
-| Ariane 5 flight 501 | 1996 | a 64-bit float converted to a 16-bit integer overflowed | narrowing goals | needs floats ([M11](https://github.com/pia-language/pia-lang/issues/12)) |
-| Therac-25 | 1985 to 1987 | a race between operator input and the treatment setup | race proofs | needs concurrency ([M12](https://github.com/pia-language/pia-lang/issues/13)) |
+| [Ariane 5 flight 501](ariane-5.pia.md) | 1996 | a 64-bit float too large for a 16-bit integer was converted to one | narrowing goals | done |
+| [Therac-25](therac-25.pia.md) | 1986 to 1987 | an edit during set-up went unnoticed by a concurrent task, and a one-byte flag wrapped to zero, so the beam could fire with the turntable in the wrong place | state invariants across tasks, and postconditions | done |
 
 The Rust and Zig cases matter because those languages are memory-safe by
 default. Their bugs live where the guarantees stop: in `unsafe` blocks, and
 in checks that release builds turn off. Pia has no unchecked mode for
 arithmetic or indexing; every goal is proved or the program does not
 compile ([ADR 0004](../adr/0004-strongest-guarantee-by-default.md)).
+
+Pia's own compiler has had bugs of the worst kind, proofs of false things.
+[When the prover was wrong](../prover-wrong.md) shows three.
 
 Each page cites its primary sources: the advisory, the fix and the code
 before it.

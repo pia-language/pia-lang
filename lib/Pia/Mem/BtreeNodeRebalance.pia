@@ -63,7 +63,8 @@ let lm_vals (v : type) (r : region) (vals : inout mutable Pia.Mem.OptRows.orows 
     invariant forall (h in 0 .. i). vals.v.[l * 8 + cl + h] = old (vals.v.[m * 8 + h])
     invariant spent calls <= i * 4 && spent iterations <= i
   do
-    Pia.Mem.BtreeNodes.cv vals l (cl + i) m i
+    Pia.Mem.BtreeNodes.cv vals l (cl + i) m i;
+    assert (vals.v.[l * 8 + cl + i] = old (vals.v.[m * 8 + i]))
   done
 
 interface BtreeNodeRebalances = sig

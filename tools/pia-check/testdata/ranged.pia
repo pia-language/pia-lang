@@ -1,0 +1,30 @@
+(* What a goal's quantifier says first of a function of a specification may rest
+   on what it says before that: that its variable is a number of its type, which
+   the function's definition asks for. *)
+
+(* Whether no element of xs.[k ..] is x. *)
+let spec none_from (xs : [u8]) (x : u8) (k : usize) : bool
+  requires k <= len xs
+  decreases len xs - k
+= if k = len xs then true else xs.[k] <> x && none_from xs x (k + 1)
+
+(* How many of the first k are x. *)
+let spec times (xs : [u8]) (x : u8) (k : usize) : usize
+  requires k <= len xs
+  ensures result <= k
+  decreases k
+= if k = 0 then 0 else times xs x (k - 1) + (if xs.[k - 1] = x then 1 else 0)
+
+let lemma both_ways (xs : [u8]) (n : usize) : unit
+  requires n <= len xs && (forall (x in 0u8 .. 9u8). none_from xs x n)
+  ensures forall (x in 0u8 .. 9u8). none_from xs x n
+= ()
+
+let lemma counted (xs : [u8]) (n : usize) : unit
+  requires n <= len xs
+  ensures forall (x in 0u8 .. 9u8). times xs x n <= n
+= ()
+
+let lemma until (xs : [u8]) : unit
+  ensures forall (k in 0 .. len xs). times xs 0 k <= k
+= ()

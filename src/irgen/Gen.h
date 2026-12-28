@@ -1015,6 +1015,13 @@ private:
   Value allOf(Location l, llvm::ArrayRef<Value> facts);
   bool typeFacts(Value v, Type t, llvm::SmallVectorImpl<Value> &facts,
                  Value absent = {});
+  // Where a value of a type goes (keepsType): a buffer's slot, a recursive
+  // value's payload, or memory or a payload that starts with a default.
+  enum class Keep { slot, payload, made, madePayload };
+  Value slotHeld(Location l, Value v);
+  bool keepsType(Location l, Value v, Type t, llvm::StringRef where,
+                 Keep how = Keep::slot);
+  bool keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves);
 
   bool keepSealed(llvm::ArrayRef<BindingPtr> vars);
   bool keepSealed(Value v, Type t);
@@ -1209,6 +1216,7 @@ private:
 
   mlir::DenseI64ArrayAttr oneAddresses(Type t);
 
+  bool elementsLendToWrite(Type t, unsigned depth = 0);
   mlir::DenseI64ArrayAttr mayWriteLeaves(const sema::Param &p);
 
   const Node &asGiven(const Node &clause, const sema::FuncSig &sig);
@@ -1216,6 +1224,9 @@ private:
   Value placeholderReference(Location l, mlir::FunctionType ft);
 
   Value defaultValue(Location l, Type t);
+  Value fromLeaves(Location l, Type t, llvm::ArrayRef<int64_t> &leaves,
+                   llvm::SmallVectorImpl<Value> *made = nullptr);
+  llvm::SmallVector<int64_t> startingLeaves(Location l, Type t);
   // The recursive types defaultValue is making a value of.
   llvm::DenseSet<Type> defaulting_;
 
@@ -1677,7 +1688,12 @@ private:
 
   bool readOnlyRecord(const Binding &b);
 
-  void writesOwnRecords(const Node &at, Value v);
+  bool readOnlyElement(Value v, const std::vector<llvm::StringRef> &path);
+  bool mayWriteAt(Type t, llvm::ArrayRef<llvm::StringRef> path, bool changes);
+  void heldInElements(LoadOp load, std::vector<llvm::StringRef> path,
+                      std::vector<StorageKey> &out);
+  void placesLent(Value v, bool lent, std::vector<StorageKey> &out);
+  void writesOwnRecords(const Node &at, Value v, bool moved = false);
 
   std::optional<bool> mayWriteSource(Value v, std::set<void *> &followed);
 
@@ -1731,7 +1747,8 @@ private:
 
   struct Views;
 
-  void forgetOtherNames(mlir::func::FuncOp fn);
+  bool forgetOtherNames(const Node &code, const sema::FuncSig &sig,
+                        mlir::func::FuncOp fn);
 
   bool mayHold(Type to, Type from);
 
@@ -2638,6 +2655,34 @@ private:
 
   void collectSealed(const Node &program);
 
+  // --- `@secret` (ADR 0104) ----------------------------------------------
+
+  // The record types marked `@secret`, by name, with the module that
+  // defines each: code of any other module may not read their fields, so
+  // it can branch on a secret, index by one or divide by one only through
+  // that module's functions. Contracts read them. `releases` are the
+  // module's functions that make a secret public, which the attribute
+  // names; the trust report lists every call of one.
+  struct Secret {
+    std::string module;
+    std::vector<std::string> releases;
+  };
+
+  void collectSecret(const Node &program);
+
+  const Secret *secretElsewhere(Type t);
+
+  bool holdsSecret(Type t, unsigned depth = 0);
+
+  bool secretOfPlain(Type t);
+
+  bool mayRead(RecordType rt, const Node &at);
+
+  R noSecretOp(const Node &n, const std::string &op, Type t);
+
+  void markRelease(const Node &n, mlir::func::CallOp call,
+                   const std::string &callee);
+
   // --- `Sendable` and `Shareable` (#75) ----------------------------------
 
   // What a type says of itself: whether its values may be moved to another
@@ -2648,6 +2693,8 @@ private:
   };
 
   void collectCrossing(const Node &program);
+
+  bool isHandle(Type t) const;
 
   std::optional<std::string> whyStays(Type t, bool Crossing::*may,
                                       std::set<const void *> inside = {});
@@ -4149,6 +4196,7 @@ private:
   std::set<const void *> waits_;    // types marked `@waits` or `@migrates`
   std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
+  std::map<std::string, Secret> secret_; // types marked `@secret`, by name
   // Types that say whether they may cross to another task, by name (#75).
   std::map<std::string, Crossing> crossing_;
   std::set<std::string> readFields_; // "type.field", borrowed to be read

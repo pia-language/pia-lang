@@ -35,32 +35,31 @@ A program is then proved against them, and the claims are the usual ones of the 
 
 The strongest claim for a secret is noninterference over the observation trace: two runs that agree on public inputs make the same observations, whatever the secrets are. Proved per program, that is the property ct-verif and Binsec/Rel check, by running two copies of the program side by side. Jasmin and FaCT get most of it more cheaply from types, by never letting a secret reach a branch, an address or a variable-time instruction, and Pia can do the same with what it already has.
 
-A secret is a distinct type ([ADR 0064](adr/0064-distinct-types.md)). Nothing is inherited by a distinct type, so a library type `secret t` that derives only the constant-time operations is already most of a constant-time type system: an `if` needs a `bool` and a comparison of secrets gives a `secret bool`, an index needs a `usize`, and `/` is not derived, because division takes data-dependent time on both targets.
+`Pia.Leak` has that type rule today. `secret t` is a record marked `@secret`, whose field only `Pia.Leak`'s own code may read, so an `if` on a secret, an index by one and a division by one are type errors, and a comparison of two secrets gives a `secret bool`. Contracts do read it, so results are proved as usual:
 
+<!-- untested: needs Pia.Leak's interface artifact; tests/std/leak.pia proves these functions -->
 ```ocaml
-\ Pia.Leak (sketch). secret t has the ops the target computes in data-independent time.
-let secret (t : type) = type t @derive(ct_eq, ct_ord, ct_bits, ct_add, ct_mul)
+import Pia.Leak.Leak { secret, hide_all, reveal, same_bytes, select, less }
 
-\ A branchless select. The Pia body is the specification; @lower gives the
-\ target's constant-time form, proved to refine it (ADR 0065).
-let select (c : secret bool) (a : secret u32) (b : secret u32) : secret u32
-  @lower(ct_select)
-  ensures u32 result = (if bool c then u32 a else u32 b)
-= let m = 0 - u32 (bool c) in secret ((u32 a & m) | (u32 b & ~m))
+let largest (a : secret u32) (b : secret u32) : secret u32
+  ensures result.raw = (if a.raw < b.raw then b.raw else a.raw)
+= select (less a b) b a                 \ a mask, not a branch
 
-let compare_tags (a : [secret u8; 16]) (b : [secret u8; 16]) : secret bool
-  ensures bool result = (forall i : usize. i < 16 -> u8 a[i] = u8 b[i])
-= ...                             \ an `if a[i] <> b[i] then return false` is a type error
+let tag_ok (tag : [u8]) (want : [secret u8]) : bool
+  requires len tag = 16 && len want = 16
+  ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
+= reveal (same_bytes (hide_all tag) want)
+\ `while i < 16 && tag.[i] = want.[i]` is a type error
 ```
 
-Making a secret public again is the one place where a proof cannot help, because it is a policy: a MAC that verified may say so, a password check may not say where it failed. So `reveal` is a function in `Pia.Leak` that names what it releases, and every call to it is listed in the trust report like an `assume`, which keeps the relaxation explicit.
+Making a secret public again is the one place where a proof cannot help, because it is a policy: a MAC that verified may say so, a password check may not say where it failed. So `reveal` is a function in `Pia.Leak`, and the trust report lists every call of it with what it releases, like an `assume`, which keeps the relaxation explicit.
 
-The type rules hold of the Pia program, and LLVM sees something else. So the theory's observations are checked twice more:
+The type rules hold of the Pia program, and LLVM sees something else. So the theory's observations are to be checked twice more, neither of which is built yet:
 
 1. **Each derived operation's lowering is proved to use only instructions in the target's data-independent set.** That set is part of the target's model in `Pia.Target`, and it is measured, not copied from a datasheet. The Arm DIT and Intel DOIT lists nominate candidates, and a timing battery runs each one on each core, over operand classes chosen to provoke variation, with the dudect method's statistical test. An instruction joins the set only if no class differs, at a confidence the model records. On arm64, `PSTATE.DIT` is set on entry to any function that touches a secret. A GoFetch-style test shows that on the M3, DIT also switches off the data memory-dependent prefetcher, so the model says so for that core and not for M1 and M2.
 2. **The object is checked after optimisation.** piac follows secret values from where they enter (parameters, loads from secret buffers) through the final machine code, and a secret that reaches a branch, an address or an instruction outside the set is a compile error, as a reordered atomic is under [ADR 0049](adr/0049-targets-are-theories.md). This is translation validation of the property, so a select that LLVM turned into a branch fails the build instead of shipping.
 
-Erasure is a goal of the same kind. A `secret` buffer's drop overwrites it, and the store survives because the post-optimisation check looks for it, which is what `explicit_bzero` and `memset_s` try to guarantee by naming. Functions that hold secrets in registers clear them on return, as `-fzero-call-used-regs` does, and the check covers that too. MDS and its relatives leak what stays in the CPU's buffers, and erasure is the part of their mitigation that belongs to the program.
+Erasure is a goal of the same kind, and is not built yet either. A `secret` buffer's drop overwrites it, and the store survives because the post-optimisation check looks for it, which is what `explicit_bzero` and `memset_s` try to guarantee by naming. Functions that hold secrets in registers clear them on return, as `-fzero-call-used-regs` does, and the check covers that too. MDS and its relatives leak what stays in the CPU's buffers, and erasure is the part of their mitigation that belongs to the program.
 
 ## Speculation
 

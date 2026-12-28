@@ -250,11 +250,23 @@ pia_library(
 )
 
 pia_library(
+    name = "reached",
+    src = "Reached.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "written",
     src = "Written.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":reached",
         ":terms",
         ":values",
     ],
@@ -297,6 +309,20 @@ pia_library(
 )
 
 pia_library(
+    name = "promises",
+    src = "Promises.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":core_file",
+        ":named",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
@@ -305,6 +331,8 @@ pia_library(
         ":asked",
         ":core_file",
         ":needed",
+        ":promises",
+        ":reached",
         ":states",
         ":terms",
         ":values",
@@ -852,19 +880,29 @@ sh_test(
         "$(rootpath testdata/needed.pia)",
         "$(rootpath testdata/always.pia)",
         "$(rootpath testdata/distances.pia)",
+        "$(rootpath testdata/stopped.pia)",
+        "$(rootpath testdata/ended.pia)",
+        "$(rootpath testdata/kinds.pia)",
+        "$(rootpath testdata/ranged.pia)",
+        "$(rootpath testdata/promised.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/always.pia",
         "testdata/called.pia",
         "testdata/distances.pia",
+        "testdata/ended.pia",
+        "testdata/kinds.pia",
         "testdata/kept.pia",
         "testdata/needed.pia",
         "testdata/raised.pia",
+        "testdata/ranged.pia",
         "testdata/reached.pia",
         "testdata/shifted.pia",
+        "testdata/stopped.pia",
         "testdata/bound.pia",
         "testdata/own.pia",
+        "testdata/promised.pia",
         "testdata/quiet.pia",
         "testdata/tally.pia",
         "testdata/written.pia",

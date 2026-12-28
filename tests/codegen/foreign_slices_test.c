@@ -11,6 +11,7 @@ uint64_t skewed(uint32_t n);
 uint64_t leases(uint32_t n);
 uint64_t shorts(uint32_t n);
 uint64_t nests(uint32_t n);
+uint64_t picks(uint32_t n);
 
 static void *last;
 
@@ -74,6 +75,12 @@ int main(void) {
     if (got != (uint64_t)n * 1000 + 72) {
       fprintf(stderr, "shorts(%u) = %llu, want %llu\n", n,
               (unsigned long long)got, (unsigned long long)n * 1000 + 72);
+      bad = 1;
+    }
+    got = picks(n);
+    if (got != (uint64_t)n * 1000 + 1) {
+      fprintf(stderr, "picks(%u) = %llu, want %llu\n", n,
+              (unsigned long long)got, (unsigned long long)n * 1000 + 1);
       bad = 1;
     }
     got = nests(n);

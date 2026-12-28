@@ -148,6 +148,8 @@ void Encoder::define(Value fact) {
 Value Encoder::argsInRange(mlir::Block &entry, Demand &args) {
   Value ok = args.onPath.empty() ? boolConst(true) : args.path;
   for (mlir::BlockArgument a : entry.getArguments()) {
+    if (Value in = args.within.lookup(a))
+      ok = andOf(ok, in);
     if (!args.computed.contains(a) || args.loose.contains(a) ||
         args.onPath.contains(a))
       continue;
@@ -473,10 +475,14 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   // The body was proved to return a value of the result type, and to
   // meet the postconditions where the precondition holds.
   if (auto it2 = mlir::dyn_cast<IntType>(rt)) {
+    Value held = inRange(app, it2);
+    for (mlir::BlockArgument a : entry.getArguments())
+      if (Value in = args.within.lookup(a))
+        held = implies(in, held); // as the definition is (sliceWithin)
     if (meaning)
-      stateMeaning(Value(), inRange(app, it2));
+      stateMeaning(Value(), held);
     else
-      define(inRange(app, it2));
+      define(held);
   }
   if (!llvm::is_contained(ensuresStack_, callee.getOperation())) {
     ensuresStack_.push_back(callee.getOperation());
@@ -597,7 +603,6 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   body.lengths = args.lengths;
   body.inner = args.inner;
   Value def;
-  unsigned indexLoads = indexLoads_;
   // A spec that reads `cost of` outside a cost clause means the larger of
   // its costs on the two counters (IRGen genSpecBody), which is known
   // here only as at least each: a bound over it needs no case split, and
@@ -668,22 +673,20 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
     define(implies(pre, atLeast));
   else if (def && unknowns_ == before) {
     define(implies(pre, eq(app, def)));
-    if (indexLoads_ != indexLoads)
-      showByBody(app, pre, def);
+    showByBody(app, pre, def);
   }
   return app;
 }
 
-// A goal that applies a spec function whose body has a `forall` that
-// indexes one buffer by an element of another may show that body instead,
-// with the elements it reads in their types' ranges, as one written out in
-// the goal has them: the application's goal version (goalTerm), so an element
-// of a `[u32]` that is an index is not negative
-// (#1752). Only the goal says so: as part of the definition, every query
-// that applies the function had the body twice, and one took 11 GB. Nor is
-// it for every element read: Pia.Mem.Nodes's proof cost a fifth more. And
-// a goal is asked without it first, and with it only when that fails
-// (encodeJobs): docs/streams.pia.md's proof cost a sixth more.
+// A goal that applies a spec function whose body has a `forall` that reads a
+// buffer may show that body instead, with the elements it reads in their
+// types' ranges, as one written out in the goal has them: the application's
+// goal version (goalTerm), so an element of a `[u32]` is not negative (#1752,
+// #2223). Only the goal says so: as part of the definition, every query that
+// applies the function had the body twice, and one took 11 GB. And a goal is
+// asked without it first, and with it only when that fails (encodeJobs):
+// asked at once, Pia.Mem.Nodes's proof cost a fifth more, and
+// docs/streams.pia.md's a sixth.
 void Encoder::showByBody(Value app, Value pre, Value def) {
   if (def.getType() != boolType())
     return;
@@ -905,14 +908,39 @@ std::pair<Value, Value> Encoder::bufferArg(Value actual, Demand &d) {
     Value off = d.views.lookup(actual);
     if (!off)
       off = views_.lookup(actual);
-    // A view needs a fact about a fresh array, which a quantifier cannot
-    // hold, unless it starts at 0 and is its root.
-    unsigned k = strideOf(actual);
-    if (!off || (quantifierDepth_ > 0 && (!isZeroBV(off) || k != 1)))
+    if (!off)
       return {};
-    arr = viewArray(arr, off, len, /*reuse=*/true, k);
+    arr = viewArray(arr, off, len, /*reuse=*/true, strideOf(actual));
+    if (!arr)
+      return {};
   }
   return {arr, len};
+}
+
+// That the slice `actual` of `len` elements is inside the buffer it is part
+// of, when boundView made it. What a spec function says of a slice is stated
+// there only: said of every offset, a model that refutes a false goal had to
+// meet it far past the buffer's end, which Z3 searched for a minute (#2229).
+Value Encoder::sliceWithin(Value actual, Value len, Demand &d) {
+  using P = mlir::smt::BVCmpPredicate;
+  while (auto o = actual.getDefiningOp<contract::OldOp>())
+    actual = o.getValue();
+  actual = same(actual);
+  Value root = rootOf(actual);
+  auto of = [&](llvm::DenseMap<Value, Value> &mine,
+                llvm::DenseMap<Value, Value> &walk, Value v) {
+    Value t = mine.lookup(v);
+    return t ? t : walk.lookup(v);
+  };
+  Value off = of(d.views, views_, actual),
+        whole = of(d.lengths, lengths_, root);
+  if (actual == root || !off || !whole)
+    return Value();
+  Value size = len;
+  if (unsigned k = strideOf(actual); k != 1)
+    size = bvBin("mul", len, bv(k));
+  return andOf(cmp(P::sge, off, bv(0)),
+               cmp(P::sle, bvBin("add", off, size), whole));
 }
 
 // Whether `v`, as `d` reads it, may be outside its type (maybeOutside).
@@ -1079,6 +1107,8 @@ Value Encoder::effectCall(mlir::func::CallOp call, unsigned k, Demand &d) {
           if (!off)
             off = views_.lookup(actual);
           lens = viewArray(lens, off, len);
+          if (!lens)
+            return Value();
         }
         post.inner[formal] = lens;
       }
@@ -1160,6 +1190,9 @@ Value Encoder::demandSpecCall(mlir::func::CallOp call, unsigned k, Demand &d) {
         return Value();
       args.arrays[formal] = arr;
       args.lengths[formal] = len;
+      if (quantifierDepth_ > 0 && boundViewOf(arr))
+        if (Value in = sliceWithin(actual, len, d))
+          args.within[formal] = in;
       {
         Value a = actual;
         while (auto o = a.getDefiningOp<contract::OldOp>())
@@ -1217,6 +1250,8 @@ Value Encoder::demandSpecCall(mlir::func::CallOp call, unsigned k, Demand &d) {
           if (!off)
             off = views_.lookup(actual);
           lens = viewArray(lens, off, len);
+          if (!lens)
+            return Value();
         }
         args.inner[formal] = lens;
       }

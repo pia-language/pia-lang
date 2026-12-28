@@ -1,0 +1,250 @@
+(* Pia.Task.Crew.Frames.Io, .Signal and .Promise (#78): functions that wait for
+   sockets, times, events, permits and promises, beside green threads, on four
+   workers. tests/std/task_crew_frames_io_run_test runs it. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Sys.Poll.Poll { now }
+import Pia.Sys.Net.Net { address, host }
+import Pia.Task.Crew.Crews { hand }
+import Pia.Task.Crew.Io.Ios { stream, listener, address_of }
+import Pia.Task.Crew.Signal.Signals { event, semaphore, barrier, make_event, make_semaphore, make_barrier }
+import Pia.Task.Crew.Promise.Promises { promise, future, make_promise }
+import Pia.Task.Crew.Lock.Locks { mutex, mutex_of, into_inner }
+import Pia.Task.Crew.Frames.Frames { spawn, join, in_place, join_from, in_place_from }
+import Pia.Task.Crew.Frames.Lock.Locks { lock }
+import Pia.Task.Crew.Frames.Io.Ios { pair, listen, accept, connect, read, write_all, limit_to, close, sleep, stop }
+import Pia.Task.Crew.Frames.Signal.Signals { set, until, acquire, release, arrive }
+import Pia.Task.Crew.Frames.Promise.Promises { keep, take }
+
+(* Gives back what comes until the other side has ended, and is how much. *)
+let echo (s : moved stream) (buf : out mutable [u8]) : u64 @suspends
+  requires len buf = 256
+= let sum : mutable u64 = 0 in
+  let left : mutable u64 = 1'000'000 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match wait (read s buf) with
+    | Err _ -> left <- 0
+    | Ok n ->
+      if n = 0 then left <- 0
+      else
+        (match wait (write_all s buf.[0 .. n]) with
+         | Err _ -> left <- 0
+         | Ok -> sum <- sum +| n)
+  done;
+  close s;
+  sum
+
+(* Sends `n` lots of 64 bytes, each once the last has come back, and is how
+   many bytes came back as they went. The first half of `buf` goes out, and the
+   other is for what comes. *)
+let talk (s : moved stream) (n : u32) (buf : out mutable [u8]) : u64 @suspends
+  requires len buf = 128
+= let good : mutable u64 = 0 in
+  let ok : mutable bool = true in
+  for i in 0 .. n do
+    if ok then
+      ((for j in 0 .. 64 do buf.[j] <- (i +| (let j' : u32 = j in j')) % 251 done);
+       match wait (write_all s buf.[0 .. 64]) with
+       | Err _ -> ok <- false
+       | Ok ->
+         let have : mutable int{0..64} = 0 in
+         let tries : mutable u32 = 64 in
+         while ok && have < 64 && tries > 0
+           decreases tries
+         do
+           tries <- tries - 1;
+           match wait (read s buf.[64 + have .. 128]) with
+           | Err _ -> ok <- false
+           | Ok got ->
+             if got = 0 then ok <- false
+             else
+               ((for j in have .. have + got do if buf.[64 + j] = buf.[j] then good <- good +| 1 done);
+                have <- have + got)
+         done)
+  done;
+  (match Pia.Task.Crew.Io.finish s with | Err _ -> () | Ok -> ());
+  close s;
+  good
+
+let serve_one (l : borrowed listener) (buf : inout mutable [u8]) : u64 @suspends
+  requires len buf = 256
+= match wait (accept l) with
+  | Err _ -> 0
+  | Ok s -> wait (echo s buf)
+
+let ask_one (to' : address) (n : u32) (buf : inout mutable [u8]) : u64 @suspends
+  requires len buf = 128
+= match wait (connect to' 5'000'000'000) with
+  | Err _ -> 0
+  | Ok s -> wait (talk s n buf)
+
+(* Two serve and two ask, over TCP. *)
+let over_tcp (l : borrowed listener) (to' : address) (buf : inout mutable [u8]) : u64 @suspends
+  requires len buf = 768
+= match spawn (serve_one l buf.[0 .. 256]) with
+  | Err f -> (let _ = wait (in_place f) in 0)
+  | Ok a ->
+    match spawn (serve_one l buf.[256 .. 512]) with
+    | Err f -> (let _ = wait (in_place f) in let _ = wait (join a) in 0)
+    | Ok b ->
+      match spawn (ask_one to' 300 buf.[512 .. 640]) with
+      | Err f -> (let _ = wait (in_place f) in let _ = wait (join a) in let _ = wait (join b) in 0)
+      | Ok c ->
+        let d = wait (ask_one to' 300 buf.[640 .. 768]) in
+        let c' = wait (join c) in
+        let a' = wait (join a) in
+        let b' = wait (join b) in
+        a' +| b' +| c' +| d
+
+let sockets (buf : inout mutable [u8]) : int{0..1} @suspends
+  requires len buf = 768
+= match listen { host = V4 0x7F00'0001; port = 0 } 8 with
+  | Err _ -> 0
+  | Ok l ->
+    let there = address_of l in
+    match there with
+    | Err _ -> (close l; 0)
+    | Ok to' ->
+      let n = wait (over_tcp l to' buf) in
+      close l;
+      if n = 76800 then 1 else 0
+
+(* A read that nobody answers ends at its limit, and a sleep takes its time. *)
+let times (buf : inout mutable [u8]) : int{0..1} @suspends
+  requires len buf > 0
+= let t = now in
+  match wait (sleep 20'000'000) with
+  | Err _ -> 0
+  | Ok ->
+    let slept = now -| t in
+    match pair with
+    | Err _ -> 0
+    | Ok two ->
+      let { a; b } = two in
+      let set' = limit_to a 10'000'000 in
+      let late = (match wait (read a buf) with | Err e -> (match e with | Timed_out -> true | _ -> false) | Ok _ -> false) in
+      stop b;
+      let halted = (match wait (read b buf) with | Err e -> (match e with | Stopped -> true | _ -> false) | Ok _ -> false) in
+      close a;
+      close b;
+      match set' with
+      | Err _ -> 0
+      | Ok -> if slept >= 20'000'000 && late && halted then 1 else 0
+
+(* Two at most are inside at a time, and `m` counts who was there. *)
+let visit (s : borrowed semaphore) (m : borrowed mutex u64) (n : u32) : unit @suspends
+= for i in 0 .. n do
+    let p = wait (acquire s) in
+    wait (lock m (let (it : inout mutable u64) : unit => it <- it +| 1));
+    wait (release p)
+  done
+
+(* Rounds that all three must reach before any goes on, and how often this task
+   was the last to come. With no memory for a task the others wait for ever, and
+   the test runs out of time. *)
+let rounds (b : borrowed barrier) (n : u32) : u64 @suspends
+= let last : mutable u64 = 0 in
+  for i in 0 .. n do
+    let mine = wait (arrive b) in
+    (if mine then last <- last +| 1)
+  done;
+  last
+
+let after (e : borrowed event) (p : moved promise u64) (x : u64) : unit @suspends
+= wait (until e);
+  keep p x
+
+let from (f : moved future u64) : u64 @suspends = wait (take f)
+
+let permits (k : borrowed inout mutable hand) : int{0..1}
+= match make_semaphore 2 with
+  | Err _ -> 0
+  | Ok s ->
+    let done' =
+      (match mutex_of<u64> 0 with
+       | Err _ -> 0
+       | Ok m ->
+         (match spawn (visit s m 2000) with
+          | Err f -> in_place_from k f
+          | Ok a ->
+            match spawn (visit s m 2000) with
+            | Err f -> (in_place_from k f; join_from k a)
+            | Ok b ->
+              (for i in 0 .. 2000 do
+                let p = Pia.Task.Crew.Signal.acquire k s in
+                Pia.Task.Crew.Lock.lock k m (let (it : inout mutable u64) : unit => it <- it +| 1);
+                Pia.Task.Crew.Signal.release k p
+              done);
+              join_from k a;
+              join_from k b);
+         into_inner m) in
+    Pia.Task.Crew.Signal.close s;
+    if done' = 6000 then 1 else 0
+
+let meet (k : borrowed inout mutable hand) : int{0..1}
+= match make_barrier 3 with
+  | Err _ -> 0
+  | Ok b ->
+    let n =
+      (match spawn (rounds b 1000) with
+       | Err f -> (let _ = in_place_from k f in 0)
+       | Ok x ->
+         match spawn (rounds b 1000) with
+         | Err f -> (let _ = in_place_from k f in let _ = join_from k x in 0)
+         | Ok y ->
+           let mine : mutable u64 = 0 in
+           (for i in 0 .. 1000 do
+             let last = Pia.Task.Crew.Signal.arrive k b in
+             (if last then mine <- mine +| 1)
+           done);
+           let x' = join_from k x in
+           let y' = join_from k y in
+           mine +| x' +| y') in
+    Pia.Task.Crew.Signal.close b;
+    if n = 1000 then 1 else 0
+
+(* The event lets the keeper go on, whose promise lets the taker go on. *)
+let relay (k : borrowed inout mutable hand) (e : borrowed event) (x : u64) : u64
+= match make_promise<u64> with
+  | Err _ -> 0
+  | Ok both ->
+    let { promise = kept; future = coming } = both in
+    match spawn (after e kept x) with
+    | Err f -> (Pia.Task.Crew.Signal.set k e; in_place_from k f; Pia.Task.Crew.Promise.take k coming)
+    | Ok a ->
+      match spawn (from coming) with
+      | Err f -> (Pia.Task.Crew.Signal.set k e; join_from k a; in_place_from k f)
+      | Ok b ->
+        Pia.Task.Crew.Signal.set k e;
+        let got = join_from k b in
+        join_from k a;
+        Pia.Task.Crew.Signal.clear e;
+        got
+
+let relays (k : borrowed inout mutable hand) : int{0..1}
+= match make_event with
+  | Err _ -> 0
+  | Ok e ->
+    let good : mutable u32 = 0 in
+    (for i in 0 .. 1000 do
+      let got = relay k e (i +| 1) in
+      (if got = i + 1 then good <- good +| 1)
+    done);
+    Pia.Task.Crew.Signal.close e;
+    if good = 1000 then 1 else 0
+
+let all (k : borrowed inout mutable hand) : u32
+= let buf : mutable [u8; 768] = zeros in
+  let a = in_place_from k (sockets buf) in
+  let b = in_place_from k (times buf) in
+  let c = permits k in
+  let d = meet k in
+  let e = relays k in
+  (a * 1 + b * 2 + c * 4 + d * 8 + e * 16)
+
+let main () : i32
+= match Pia.Task.Crew.run 4 (let (k : borrowed inout mutable hand) : u32 => all k) with
+  | Err _ -> 99
+  | Ok n -> if n = 31 then 0 else if n < 31 then 100 + n else 98
