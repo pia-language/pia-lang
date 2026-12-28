@@ -8,6 +8,8 @@ PIAC_SRCS = [
     "CaseFile.h",
     "Evidence.cpp",
     "Evidence.h",
+    "Needless.cpp",
+    "Needless.h",
     "Refine.cpp",
     "Refine.h",
     "Stats.cpp",

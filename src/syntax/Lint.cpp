@@ -1355,7 +1355,9 @@ const std::vector<std::string_view> &lintNames() {
                                                       "repeated_contract",
                                                       "box_dispatch",
                                                       "double_probe",
-                                                      "derived_mark"};
+                                                      "derived_mark",
+                                                      "needless_assert",
+                                                      "needless_loan"};
   return names;
 }
 

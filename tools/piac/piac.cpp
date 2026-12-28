@@ -214,6 +214,7 @@
 #ifndef PIA_NO_MLIR
 #include "CaseFile.h"
 #include "Evidence.h"
+#include "Needless.h"
 #include "Refine.h"
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
@@ -4037,6 +4038,8 @@ int main(int argc, char **argv) {
                                    footprints);
         irgenOptions.footprints = &footprints;
       }
+      pia::piac::Asserted asserted;
+      irgenOptions.asserted = &asserted;
       {
         pia::piac::stats::Phase phase("irgen");
         module = pia::irgen::generate(*tree, file, ctx, diags, irgenOptions);
@@ -4056,6 +4059,8 @@ int main(int argc, char **argv) {
           recordMarks(cg, provided, relied);
         if (lints.on("derived_mark"))
           warnMarks(relied, *tree, file, source);
+        if (lints.on("needless_assert"))
+          pia::piac::warnNeedlessAsserts(asserted, *tree, file, source);
       }
       for (const pia::syntax::Diagnostic &d : explanations)
         std::cerr << file << ":" << d.loc.line << ":" << d.loc.column
@@ -4223,6 +4228,7 @@ int main(int argc, char **argv) {
           o2.source = combined;
           o2.explainLine = 0;
           o2.explanations = nullptr;
+          o2.asserted = nullptr;
           m2 = pia::irgen::generate(*t2, file, ctx, d2, o2);
         }
         if (d2.hasErrors() || !m2) {
@@ -4364,6 +4370,9 @@ int main(int argc, char **argv) {
                      costlyClauses >= 0
                          ? static_cast<unsigned long long>(costlyClauses)
                          : kCostlyClauses);
+        if (lints.on("needless_loan"))
+          pia::piac::warnNeedlessLoans(*tree, file, source, ctx, irgenOptions,
+                                       options);
         if (mode == "--emit=mlir") module->print(llvm::outs());
         // A property the solver gave up on is still run (ADR 0101, section
         // 1). Its runs are evidence beside the goal, which stays unproved.
