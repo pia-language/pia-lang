@@ -25,6 +25,7 @@ kinds=${19}
 ranged=${20}
 promised=${21}
 given=${22}
+passed=${23}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -309,7 +310,7 @@ line=" promises that calls rely on are what a goal of the function called claims
 expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
 expect 0 "$core" "0 more are of one that is proved another way"
 [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
-code 9 50 29 54
+code 9 33 29 54
 facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
 wanted 9 $((facts + $(word 6))) "$(word 6)" 15
 wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
@@ -323,5 +324,32 @@ core=$tmp/given.core
 line=" calls assume a contract of what they pass and what they get back"
 expect 0 "$core" "0 more are not known to"
 [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls assume a contract of what they have, not 3"
-code 3 13 4 11
+code 3 12 4 11
+
+# The same of what a call passes that is no parameter: constant data, which is
+# read from the attribute that lists it, a buffer that an `if` chose, what a
+# buffer had on entry, numbers that a specification works out, buffers of a
+# fixed length, and what a call makes that only its own facts name.
+core=$tmp/passed.core
+"$piac" --verify --no-lint --core-file="$core" "$passed" >/dev/null ||
+  fail "piac, on passed"
+line=" calls assume a contract of what they pass and what they get back"
+expect 0 "$core" "0 more are not known to"
+[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 12"
+renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.if 9" \
+  "pia_contract.old 11" "smt.array.store 11" "smt.ite 11" "pia.exact.sub 11" \
+  "smt.int.sub 11"
+code 12 26 14 41
+
+# Of the same file, the rows of its contracts that say what a type does. Nine say
+# what a result is instead. One counts no more when the type, a bound or the
+# value is another's.
+line=" more that calls rely on are what the types of a contract say"
+expect 0 "$core" "9 more say something else, such as what a result is of what a call is given"
+[ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
+renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
+  "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
+wanted 44 $((terms - $(word 8))) "$(word 8)" 12
+wanted 44 "$terms" "$(word 8)" 21
+wanted 44 $((terms + $(word 8))) "$(word 8)" 2
 echo PASS
