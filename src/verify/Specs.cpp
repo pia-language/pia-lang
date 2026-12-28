@@ -437,7 +437,11 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   // it has no recursion, so the body is a term, and a fact inside a
   // quantifier about it needs no definition, which an assumed `forall`
   // could not use (ADR 0044: a lambda's body at its caller).
-  if (!isSpecFunction(callee) && definesValue(callee)) {
+  bool fields = definesFields(callee);
+  bool unfolds = !isSpecFunction(callee) && (definesValue(callee) || fields) &&
+                 !mlir::isa<mlir::FloatType>(rt);
+  Value byBody;
+  if (unfolds) {
     unsigned before = unknowns_;
     Demand body;
     body.call = true;
@@ -461,7 +465,7 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
       guarded = true;
     }
     if (def && unknowns_ == before) {
-      if (!guarded)
+      if (!guarded && !fields)
         return def;
       if (auto it2 = mlir::dyn_cast<IntType>(rt)) {
         if (meaning)
@@ -469,7 +473,19 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
         else
           define(inRange(app, it2));
       }
-      return ite(pre, def, app);
+      byBody = guarded ? ite(pre, def, app) : def;
+      if (!fields)
+        return byBody;
+      // Code's calls, and what the postconditions say, which may be what no
+      // solver works out from the body, are of the function's applications:
+      // each is its field's value.
+      Value where = andOf(argsInRange(entry, args), pre);
+      if (meaning)
+        stateMeaning(where, eq(app, def));
+      else
+        define(implies(where, eq(app, def)));
+      if (entry.getOps<contract::EnsuresOp>().empty())
+        return byBody;
     }
   }
   // The body was proved to return a value of the result type, and to
@@ -550,7 +566,7 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   // Only spec functions unfold their body past here; an imported or
   // ordinary pure function is known only by its contract (#375).
   if (!isSpecFunction(callee))
-    return app;
+    return byBody ? byBody : app;
   // An @opaque function's definition is a fact only where a `reveal`
   // asks for it (ADR 0063). A call met before the reveal gets it then.
   if (((callee->hasAttr("pia.opaque") && !meaning &&

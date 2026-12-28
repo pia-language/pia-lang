@@ -42,6 +42,12 @@ struct Taint {
                             : llvm::ArrayRef<mlir::Value>(it->second);
   }
   bool repeats(mlir::Operation *) const { return true; }
+  bool followsPlaces() const { return false; }
+  void placed(pia::irgen::access::Walk<Taint> &, mlir::Operation *, mlir::Value,
+              const pia::irgen::access::Path &,
+              const pia::irgen::access::Memory &) {}
+  void atEdge(mlir::Operation *, pia::irgen::access::Walk<Taint> &, bool) {}
+  void atExit(mlir::Operation *, pia::irgen::access::Walk<Taint> &) {}
 
   void step(mlir::Operation *op, pia::irgen::access::Walk<Taint> &walk,
             bool report) {

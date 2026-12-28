@@ -291,6 +291,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   for (auto f : module_.getOps<mlir::func::FuncOp>())
     if (!f->hasAttr("pia.generic_proof"))
       checkMigrates(program, f);
+  checkSecrets(program);
   checkGenerators(program);
   resolveCosts();
   resolveStacks();
@@ -343,6 +344,8 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
     checkStores(program);
   if (diags_.hasErrors())
     return nullptr;
+  // What asks who may hold memory has its answer by now.
+  module->walk([](contract::WritableOp w) { w->setOperands({}); });
   return module;
 }
 

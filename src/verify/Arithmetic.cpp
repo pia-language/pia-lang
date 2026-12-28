@@ -799,8 +799,23 @@ const Encoder::BoundView *Encoder::boundViewOf(Value arr) {
 
 // Element `at` of a slice that boundView made is an element of its buffer.
 // Past the slice's length nothing is read where it matters: that a read is
-// in bounds is a goal of the function that makes it.
+// in bounds is a goal of the function that makes it. One that an `if` chooses
+// is an element of the taken branch's buffer (chosenBuffer).
 void Encoder::throughBoundView(Value &arr, Value &at) {
+  if (boundViews_.empty())
+    return;
+  if (auto either = arr.getDefiningOp<mlir::smt::IteOp>()) {
+    Value c = either.getCond(),
+          arrs[] = {either.getThenValue(), either.getElseValue()},
+          ats[] = {at, at};
+    for (int k : {0, 1})
+      throughBoundView(arrs[k], ats[k]);
+    if (arrs[0] == either.getThenValue() && arrs[1] == either.getElseValue())
+      return;
+    arr = arrs[0] == arrs[1] ? arrs[0] : ite(c, arrs[0], arrs[1]);
+    at = ats[0] == ats[1] ? at : ite(c, ats[0], ats[1]);
+    return;
+  }
   const BoundView *view = boundViewOf(arr);
   if (!view)
     return;

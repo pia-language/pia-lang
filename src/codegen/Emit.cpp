@@ -8,6 +8,7 @@
 #include "codegen/DebugInfo.h"
 #include "codegen/HighProducts.h"
 #include "codegen/RowReads.h"
+#include "codegen/SecretCheck.h"
 #include "codegen/Spreads.h"
 #include "codegen/StackCheck.h"
 #include "codegen/Stages.h"
@@ -947,6 +948,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   markEffects(*m);
   markIndirectCalls(*m);
   nameStackDepths(*m);
+  declareSecretMarks(*m);
   std::vector<CEntry> cEntries = takeCEntries(*m);
   finishDebugInfo(*m, tm->getTargetTriple(), facts);
   fenceLicensedCalls(*m);
@@ -1015,6 +1017,12 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
     error = "a stack bound is checked against the frames piac lays out, and "
             "a ThinLTO link lays them out again; link the module with `piac "
             "--link`, which checks them (ADR 0119, section 3)";
+    return false;
+  }
+  if (hasSecretMarks(module)) {
+    error = "what is done with a secret is checked in the machine code piac "
+            "makes, and a ThinLTO link makes it again; link the module with "
+            "`piac --link`, which checks it (ADR 0104, section 3)";
     return false;
   }
   keepUnwindRules(module);
@@ -1277,6 +1285,23 @@ static void keepStateNames(llvm::Module &module) {
   llvm::appendToCompilerUsed(module, states);
 }
 
+std::vector<std::string> trustedTiming(const Options &options) {
+  llvm::Triple triple(options.triple);
+  std::vector<std::string> out = {
+      cat("that no instruction's time shows a secret on the CPU this runs on, "
+          "as on those measured: ",
+          timedOn(triple))};
+  std::string error;
+  std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
+  if (tm && triple.isAArch64() &&
+      !tm->getMCSubtargetInfo().checkFeatures("+dit"))
+    out.push_back(cat("that this holds with data-independent timing off: a '",
+                      options.cpu,
+                      "' CPU may not have it, so nothing switches it on "
+                      "(--cpu names one that has)"));
+  return out;
+}
+
 bool emitObject(llvm::Module &module, const Options &options,
                 llvm::raw_pwrite_stream &os, std::string &error,
                 bool assembly) {
@@ -1290,11 +1315,17 @@ bool emitObject(llvm::Module &module, const Options &options,
   keepUnwindRules(module);
   defineThreadSlots(module);
   keepStateNames(module);
+  // Secrets are followed through the machine code (ADR 0104, section 3).
+  const bool secrets = hasSecretMarks(module);
+  if (secrets)
+    settleSecretMarks(module, *tm, options.optLevel > 0);
   if (hasStackBounds(module)) {
     switchForeignCalls(module);
     bindSupportEagerly(module);
     return emitCheckingStacks(module, *tm, os, assembly, error);
   }
+  if (secrets)
+    return emitCheckingSecrets(module, *tm, os, assembly, error);
   if (hasDebugInfo(module))
     return emitWithDebugInfo(module, *tm, os, assembly, error);
   llvm::legacy::PassManager pm;

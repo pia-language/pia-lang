@@ -167,6 +167,8 @@ bool isAtomicOp(Operation *op);
 
 bool contractOnly(mlir::func::FuncOp f);
 
+bool returnsScalars(mlir::func::FuncOp f);
+
 bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,
                 const FunctionIndex *index = nullptr);
 
@@ -906,6 +908,18 @@ private:
   // The call whose arguments are being made, and whether it is in a
   // contract or calls a spec function.
   Operation *viewCall_ = nullptr;
+
+  // Who may hold memory (ADR 0141, section 2; Holders.cpp).
+  struct Holder {
+    Value any, toWrite; // whether it holds it at all, and to write it
+  };
+  llvm::DenseMap<int64_t, Holder> holders_;
+  Operation *askedOf_ = nullptr; // the call whose contract is being encoded
+  enum class Edge { None, Entry, After, Exit } edge_ = Edge::None;
+
+  Value nobody(mlir::ArrayAttr events, bool toWrite);
+  Value writableTerm(contract::WritableOp w, bool stepped, bool afterCall);
+  void noteHolders(mlir::func::CallOp call);
   bool viewSpec_ = false;
 
   Value viewArray(Value root, Value off, Value len, bool reuse = false,
@@ -1401,6 +1415,7 @@ private:
                     llvm::ArrayRef<Value> results, Value guard);
 
   bool definesValue(mlir::func::FuncOp f);
+  bool definesFields(mlir::func::FuncOp f);
 
   static bool projectsValue(mlir::func::FuncOp f);
   llvm::DenseMap<Operation *, bool> definesValue_;
@@ -1507,6 +1522,8 @@ private:
   // --- demand encoding ---------------------------------------------------
 
   bool steppedOldCall(mlir::func::CallOp call, Value v, const Demand &d);
+
+  Value chosenBuffer(mlir::scf::IfOp ifOp, unsigned i, Value c, Demand &d);
 
   Value demand(Value v, Demand &d);
 

@@ -2302,6 +2302,7 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     // `(w : borrowed(r) [u8])` says a read-only parameter's slices are in
     // the region `r`, as a field's `borrowed(r)` does (#1469).
     if (const Node *l = findLender(annot); l && l->flags == "region") {
+      param.inRegion = true;
       if (findLentAnnot(annot) != &annot) {
         diags.error(l->loc,
                     cat("'borrowed(", l->text,

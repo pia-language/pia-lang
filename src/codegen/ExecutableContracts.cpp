@@ -1070,6 +1070,9 @@ private:
     l = op->getLoc();
     if (auto o = mlir::dyn_cast<contract::OldOp>(op))
       return eval(o.getValue(), true);
+    // Who holds memory is proved, and a run has no way to ask.
+    if (mlir::isa<contract::WritableOp>(op))
+      return make<mlir::arith::ConstantIntOp>(b_, l, 1, 1);
     if (Value r = evalLogic(op, l, old); r || !why_.empty())
       return r;
     if (Value r = evalInteger(op, l, old); r || !why_.empty())

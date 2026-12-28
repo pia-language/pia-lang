@@ -105,6 +105,11 @@ struct Gen::Views {
       return a.getAsOpaquePointer() < b.getAsOpaquePointer();
     }
   };
+  struct ValueLess {
+    bool operator()(Value a, Value b) const {
+      return a.getAsOpaquePointer() < b.getAsOpaquePointer();
+    }
+  };
   // How the verifier knows a buffer.
   enum class Known {
     Followed, // by itself, through branches too
@@ -150,6 +155,30 @@ struct Gen::Views {
   std::vector<Taken> takers;
   bool changed = false;
   llvm::DenseMap<mlir::Operation *, bool> forOld;
+  // A call that is given memory it may hand out again, in a result with one
+  // owner or as `borrowed(r) out` (#2287): what such a value is, only its
+  // callee and its type say, so no edge has it. By argument, the buffer given
+  // and the results that may be it.
+  struct Give {
+    mlir::Operation *call;
+    Node from;
+    std::vector<Node> to;
+    // Those that the callee proves apart from what it still holds.
+    std::vector<Node> fresh;
+    // Whether the call only borrows `from`, so it holds that still.
+    bool borrowed;
+    // Those of `to` that may hold none of `from` if an owner holds it: their
+    // function was checked where it returns (checkOwners).
+    std::vector<Node> checked;
+  };
+  std::vector<Give> gives;
+  // A `call` that was given memory which an older name still has. What came of
+  // the call, and what came of the older names in another way, may be one.
+  struct Exposed {
+    mlir::Operation *call;
+    std::set<Node> given, kept;
+  };
+  std::vector<Exposed> exposed;
 
   // Where a type holds buffers, and which of them are its own (`shared` has the
   // others): asked of each value, and a map's type holds dozens.
@@ -213,6 +242,7 @@ struct Gen::Views {
     if (added) {
       keys.push_back(it->first);
       edges.emplace_back();
+      origins.emplace_back();
       reaches.emplace_back();
       known.push_back(Known::Followed);
       elements.push_back(
@@ -230,6 +260,7 @@ struct Gen::Views {
       Node n = it->second;
       keys.emplace_back();
       edges.emplace_back();
+      origins.emplace_back();
       reaches.push_back({{n}});
       known.push_back(Known::Lent);
       elements.push_back(element);
@@ -378,7 +409,7 @@ struct Gen::Views {
   // that has one owner. A buffer in a record is lent as what it is, and a plain
   // slice maybe as other numbers, by a `cast`.
   void lends(mlir::func::CallOp call, Value from, Value v, bool named, bool out,
-             bool self) {
+             bool self, bool elementsOnly = false) {
     const Held &to = in(v.getType()), &its = in(from.getType());
     const auto &sources = named ? its.all : its.shared;
     const auto &sourceTypes = named ? its.elements : its.sharedElements;
@@ -389,9 +420,12 @@ struct Gen::Views {
       return !p.spec && writes(p) && !p.regions.empty();
     });
     handsOver(call, from, v, /*result=*/true, answered);
+    if (elementsOnly)
+      return;
     auto shared = [](const Held &h, const access::Path &p) {
       return llvm::is_contained(h.shared, p);
     };
+    const bool none = Gen::noElements(from);
     std::vector<Node> lenders;
     lenders.reserve(sources.size());
     for (const access::Path &p : sources)
@@ -399,7 +433,7 @@ struct Gen::Views {
     for (auto [path, type] : llvm::zip(results, resultTypes)) {
       Node b = nodeOf(v, path);
       for (auto [a, p, sourceType] : llvm::zip(lenders, sources, sourceTypes))
-        if (p.empty() || type == sourceType) {
+        if ((p.empty() && !none) || (!p.empty() && type == sourceType)) {
           edges[a].emplace_back(b, call, out, p.empty() ? from : Value());
           // What a value owns stays apart from the rest of it.
           edges[a].back().answered =
@@ -434,7 +468,8 @@ struct Gen::Views {
         else if (llvm::any_of(p.regions, [&](const auto &r) {
                    return llvm::is_contained(regions, r);
                  }))
-          lends(call, from, v, /*named=*/false, out, /*self=*/false);
+          lends(call, from, v, /*named=*/false, out, /*self=*/false,
+                /*elementsOnly=*/inElements(p));
       }
     };
     unsigned next = 0;
@@ -478,6 +513,326 @@ struct Gen::Views {
         if (alone || known[n] == Known::Followed)
           reaches[n].insert({n, nullptr, alone ? call : nullptr});
       }
+  }
+
+  // Whether `p` is a slice of which only the elements may borrow from a region:
+  // it says no `borrowed(r)`, so nothing in the region keeps it (checkOwners).
+  static bool inElements(const sema::Param &p) {
+    return mlir::isa_and_nonnull<SliceType>(p.type) && !p.inRegion &&
+           !p.regions.empty() && !sema::hasModifier(p.modifiers, "moved");
+  }
+
+  // Whether a parameter may be left with what others hold, as its type says.
+  static bool mayKeepOthers(const sema::Param &p) {
+    return !p.regions.empty() || !p.lender.empty();
+  }
+
+  // Notes what `call` may hand out again of what it is given. What it takes
+  // whole, or gives a new value, may go to any value it makes in the same
+  // region, and what it only borrows there to one with one owner, or that it
+  // lends `out`.
+  void hands(mlir::func::CallOp call) {
+    const sema::FuncSig *sig = signature(call);
+    if (!sig || call->hasAttr("pia.in_contract") ||
+        (sig->item &&
+         (hasFlag(*sig->item, "spec") || hasFlag(*sig->item, "lemma"))))
+      return;
+    std::vector<size_t> through = threaded(*sig);
+    const unsigned first = call.getNumResults() - through.size();
+    auto meets = [](llvm::ArrayRef<std::string> a,
+                    llvm::ArrayRef<std::string> b) {
+      return (a.empty() && b.empty()) || llvm::any_of(a, [&](const auto &r) {
+               return llvm::is_contained(b, r);
+             });
+    };
+    for (auto [i, p] : llvm::enumerate(sig->params)) {
+      if (i >= call.getNumOperands() || p.spec || gen.isFrame(p.type))
+        continue;
+      Value v = call.getOperand(i);
+      const bool gone = sema::hasModifier(p.modifiers, "moved") ||
+                        llvm::is_contained(through, i);
+      for (const access::Path &path : in(v.getType()).all) {
+        if (Value slice = sliceAt(v, path); slice && Gen::noElements(slice))
+          continue;
+        // What it only borrows it takes nothing out of that has one owner.
+        // A slice is in a region if it says `borrowed(r)`, not if its elements
+        // hold what is (checkOwners).
+        if (!gone && (!llvm::is_contained(in(v.getType()).shared, path) ||
+                      inElements(p)))
+          continue;
+        Give give{call, nodeOf(v, path), {}, {}, !gone, {}};
+        auto to = [&](Value x, llvm::ArrayRef<std::string> regions, bool out,
+                      bool lends) {
+          if (!meets(p.regions, regions) || (!gone && regions.empty()))
+            return;
+          for (const access::Path &at : in(x.getType()).all) {
+            Node n = nodeOf(x, at);
+            if (!gone && !out && llvm::is_contained(in(x.getType()).shared, at))
+              continue;
+            if (viewsStorage(elements[n]) ==
+                    viewsStorage(elements[give.from]) &&
+                llvm::none_of(edges[give.from], [&](const Edge &e) {
+                  return e.to == n && e.call == call && !e.answered;
+                })) {
+              (out ? give.fresh : give.to).push_back(n);
+              if (!lends)
+                give.checked.push_back(n);
+            }
+          }
+        };
+        if (first > 0)
+          to(call.getResult(0), sig->resultRegions, gen.lendsFresh(*sig),
+             /*lends=*/true);
+        for (auto [j, x] :
+             llvm::zip(through, call.getResults().drop_front(first)))
+          // No parameter keeps another's slice, unless a region or its lender
+          // says so, but for one that had one owner.
+          if (j != i && (!p.regions.empty() ||
+                         !llvm::is_contained(in(v.getType()).shared, path)))
+            to(x, sig->params[j].regions, /*out=*/false,
+               /*lends=*/mayKeepOthers(sig->params[j]));
+        if (!give.to.empty() || !give.fresh.empty())
+          gives.push_back(std::move(give));
+      }
+    }
+  }
+
+  // Where a buffer comes from by one step.
+  struct Origin {
+    Node node;
+    mlir::Operation *put; // what puts it in an element, if that is the step
+    bool given;           // whether only `gives` has the step
+    // Whether the callee proves the result apart from what it still holds, and
+    // whether that is so of `node`, as the call only borrows it.
+    bool fresh, held;
+    bool checked = false; // Give::checked
+  };
+  std::vector<std::vector<Origin>> origins;
+  // When each value is made: those that one operation makes, together.
+  llvm::DenseMap<Value, unsigned> made;
+
+  void order(mlir::Region &region) {
+    for (mlir::Block &block : region) {
+      const unsigned entry = made.size() + 1;
+      for (Value v : block.getArguments())
+        made[v] = entry;
+      for (mlir::Operation &op : block) {
+        for (mlir::Region &inner : op.getRegions())
+          order(inner);
+        const unsigned now = made.size() + 1;
+        for (Value v : op.getResults())
+          made[v] = now;
+      }
+    }
+  }
+  void trace(mlir::Region &body) {
+    order(body);
+    for (Node from = 0; from < edges.size(); ++from)
+      for (const Edge &e : edges[from])
+        origins[e.to].push_back({from, e.put, false, e.out, false});
+    for (const Give &g : gives) {
+      for (Node to : g.to)
+        origins[to].push_back({g.from, nullptr, true, false, false,
+                               llvm::is_contained(g.checked, to)});
+      for (Node to : g.fresh)
+        origins[to].push_back({g.from, nullptr, true, true, g.borrowed});
+    }
+  }
+
+  // Whether what has one owner holds `n`.
+  bool isOwned(Node n) {
+    const auto &[v, path] = keys[n];
+    return v && !llvm::is_contained(in(v.getType()).shared, path);
+  }
+
+  // Calls `each` with the pairs that the buffers `a` and `b`, which one
+  // operation makes, may be: of a branch, or a round of a loop, both from the
+  // same one. A call leaves apart what each owner holds, the fields of one
+  // record, and what it lends that is new.
+  template <typename F> void together(Node a, Node b, F each) {
+    const StorageKey x = keys[a], y = keys[b];
+    auto both = [&](auto values, unsigned i, unsigned j) {
+      auto s = nodes.find(keyOf(values[i], x.second)),
+           t = nodes.find(keyOf(values[j], y.second));
+      if (s != nodes.end() && t != nodes.end())
+        each(s->second, t->second, false);
+    };
+    if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(x.first)) {
+      mlir::Operation *op = arg.getOwner()->getParentOp();
+      const unsigned i = arg.getArgNumber(),
+                     j = mlir::cast<mlir::BlockArgument>(y.first)
+                             .getArgNumber();
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+        if (i == 0 || j == 0)
+          return;
+        both(loop.getInitArgs(), i - 1, j - 1);
+        both(loop.getYieldedValues(), i - 1, j - 1);
+      } else if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(op)) {
+        if (arg.getOwner()->getParent() == &loop.getBefore()) {
+          both(loop.getInits(), i, j);
+          both(loop.getYieldOp().getOperands(), i, j);
+        } else {
+          both(loop.getConditionOp().getArgs(), i, j);
+        }
+      }
+      return;
+    }
+    mlir::Operation *op = x.first.getDefiningOp();
+    const unsigned i = mlir::cast<mlir::OpResult>(x.first).getResultNumber(),
+                   j = mlir::cast<mlir::OpResult>(y.first).getResultNumber();
+    if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+      both(branch.thenYield().getOperands(), i, j);
+      both(branch.elseYield().getOperands(), i, j);
+    } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+      both(loop.getRegionIterArgs(), i, j);
+    } else if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(op)) {
+      both(loop.getConditionOp().getArgs(), i, j);
+    } else if (mlir::isa<mlir::func::CallOp>(op)) {
+      const access::Path &p = x.second, &q = y.second;
+      auto fresh = [&](Node n) {
+        return llvm::any_of(origins[n],
+                            [](const Origin &o) { return o.fresh; });
+      };
+      if ((isOwned(a) && isOwned(b)) || fresh(a) || fresh(b) ||
+          (i == j && p.size() == q.size() && !p.empty() &&
+           std::equal(p.begin(), p.end() - 1, q.begin())))
+        return;
+      const bool one = isOwned(a) || isOwned(b);
+      for (const Origin &s : origins[a])
+        for (const Origin &t : origins[b])
+          if (!one || !(s.checked || t.checked))
+            each(s.node, t.node, s.given || t.given);
+    }
+  }
+
+  // Whether `a` and `b` may be one buffer, or parts of one, when `at` runs:
+  // with `given`, by a way that has a step of `gives`. The one made last is
+  // followed to what it was made from, so two values are only compared as they
+  // were at one time.
+  bool mayBeOne(Node a, Node b, mlir::Operation *at, bool given) {
+    // Only what is put in elements asks when it is.
+    if (contents.empty())
+      at = nullptr;
+    if (at != apartAt) {
+      apart.clear();
+      apartAt = at;
+    }
+    std::vector<uint64_t> seen;
+    bool found = false;
+    auto add = [&](Node x, Node y, bool g) {
+      g |= !given;
+      if (x == y) {
+        found |= g;
+        return;
+      }
+      const uint64_t pair = uint64_t(std::min(x, y)) << 32 |
+                            uint64_t(std::max(x, y)) << 1 | uint64_t(g);
+      if (apart.insert(pair).second)
+        seen.push_back(pair);
+    };
+    add(a, b, false);
+    for (size_t next = 0; next < seen.size() && !found; ++next) {
+      const Node x = seen[next] >> 32, y = uint32_t(seen[next]) >> 1;
+      const bool g = seen[next] & 1;
+      auto follow = [&](Node n, Node other) {
+        for (const Origin &o : origins[n])
+          if ((!o.put || mayPrecede(o.put, at)) && !(o.held && o.node == other))
+            add(o.node, other, g || o.given);
+      };
+      const bool inX = holder.contains(x), inY = holder.contains(y);
+      const unsigned when = inX ? 0 : made.lookup(keys[x].first),
+                     then = inY ? 0 : made.lookup(keys[y].first);
+      // What elements hold was put there at any time.
+      if (inX || when > then)
+        follow(x, y);
+      if (inY || then > when)
+        follow(y, x);
+      if (!inX && !inY && when == then)
+        together(x, y, [&](Node s, Node t, bool by) { add(s, t, g || by); });
+    }
+    // A pair on the way may be one too.
+    if (found)
+      for (uint64_t pair : seen)
+        apart.erase(pair);
+    return found;
+  }
+  // The pairs that are known to be apart when `apartAt` runs.
+  llvm::DenseSet<uint64_t> apart;
+  mlir::Operation *apartAt = nullptr;
+
+  // Finds the calls that were given memory whose older names are still used.
+  void expose() {
+    if (gives.empty())
+      return;
+    std::vector<std::vector<Node>> back(edges.size()), on = back, all = back;
+    for (Node to = 0; to < edges.size(); ++to)
+      for (const Origin &o : origins[to]) {
+        all[o.node].push_back(to);
+        // What is new is no part of what it was lent from.
+        if (!o.fresh) {
+          back[to].push_back(o.node);
+          on[o.node].push_back(to);
+        }
+      }
+    auto reach = [](std::vector<Node> work,
+                    const std::vector<std::vector<Node>> &next) {
+      std::vector<bool> seen(next.size());
+      std::vector<Node> out;
+      while (!work.empty()) {
+        const Node n = work.back();
+        work.pop_back();
+        if (seen[n])
+          continue;
+        seen[n] = true;
+        out.push_back(n);
+        work.insert(work.end(), next[n].begin(), next[n].end());
+      }
+      return out;
+    };
+    // The gives of one call are next to each other.
+    std::map<Node, bool> after;
+    mlir::Operation *last = nullptr;
+    for (const Give &g : gives) {
+      if (g.call != last)
+        after.clear();
+      last = g.call;
+      auto isKept = [&](Node n) {
+        if (holder.contains(n))
+          return true;
+        auto [it, added] = after.insert({n, false});
+        if (added)
+          it->second = dominance.properlyDominates(keys[n].first, g.call) &&
+                       usedAfter(n, g.call);
+        return it->second;
+      };
+      std::vector<Node> kept;
+      for (Node n : reach(reach({g.from}, back), on))
+        if (isKept(n) && mayBeOne(g.from, n, g.call, /*given=*/false))
+          kept.push_back(n);
+      if (kept.empty())
+        continue;
+      std::vector<Node> given = g.to;
+      given.insert(given.end(), g.fresh.begin(), g.fresh.end());
+      const std::vector<Node> a = reach(given, all), b = reach(kept, all);
+      exposed.push_back({g.call, {a.begin(), a.end()}, {b.begin(), b.end()}});
+    }
+  }
+  // The buffers that may be the memory of `n` when `at` runs, as a call before
+  // it was given what an older name has.
+  std::set<Node> exposedTo(Node n, mlir::Operation *at) {
+    std::set<Node> out;
+    for (const Exposed &e : exposed) {
+      if (e.call == at || !mayPrecede(e.call, at))
+        continue;
+      if (e.given.contains(n))
+        out.insert(e.kept.begin(), e.kept.end());
+      if (e.kept.contains(n))
+        out.insert(e.given.begin(), e.given.end());
+    }
+    std::erase_if(out, [&](Node other) {
+      return other == n || !mayBeOne(n, other, at, /*given=*/true);
+    });
+    return out;
   }
 
   // Whether two parameters may be given views of one memory: values for several
@@ -539,6 +894,24 @@ struct Gen::Views {
     return written && held > 1;
   }
 
+  // Whether checkOwners may have something to ask of `sig`: it leaves two
+  // slices, one of them in an owner, or may keep one that it only borrows.
+  bool asksOwners(const sema::FuncSig &sig) {
+    size_t all = 0, shared = 0;
+    if (llvm::any_of(sig.params, inElements))
+      return true;
+    auto add = [&](Type t) {
+      if (t) {
+        all += in(t).all.size();
+        shared += in(t).shared.size();
+      }
+    };
+    add(sig.result);
+    for (size_t i : threaded(sig))
+      add(sig.params[i].type);
+    return all > 1 && all > shared;
+  }
+
   // Finds the buffers of `body`, where each comes from, and what writes them.
   // Whether there is any that the verifier does not follow.
   bool find(const sema::FuncSig &sig, mlir::Region &body) {
@@ -593,6 +966,7 @@ struct Gen::Views {
           made(region.getArguments());
         if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
           results(call);
+          hands(call);
           if (asksApart(call))
             calls.push_back(call);
           takesOver(call);
@@ -617,8 +991,8 @@ struct Gen::Views {
     const bool plain = passes.empty() && llvm::all_of(known, [](Known k) {
                          return k == Known::Followed;
                        });
-    if (plain && calls.empty() && takers.empty() && overTyped.empty() &&
-        typedViews.empty())
+    if (plain && calls.empty() && gives.empty() && !asksOwners(sig) &&
+        takers.empty() && overTyped.empty() && typedViews.empty())
       return false;
     // Where slices are kept depends on what each buffer may be, and that on
     // what was read from where they are kept.
@@ -819,6 +1193,15 @@ struct Gen::Views {
     if (written.empty())
       return;
     std::set<Node> isWritten(written.begin(), written.end());
+    std::set<Node> others;
+    if (!exposed.empty())
+      for (Node w : isWritten)
+        for (Node n : exposedTo(w, op))
+          if (!isWritten.contains(n) &&
+              (holder.contains(n) ||
+               (dominance.properlyDominates(keys[n].first, op) &&
+                usedAfter(n, op))))
+            others.insert(n);
     auto alone = [&](Node w) {
       return llvm::all_of(reaches[w], [&](const Reach &r) {
         auto it = views.find(r.memory);
@@ -830,7 +1213,7 @@ struct Gen::Views {
                });
       });
     };
-    if (llvm::all_of(isWritten, alone))
+    if (others.empty() && llvm::all_of(isWritten, alone))
       return;
     // The buffers of a record often may be the same memory: each is asked of
     // once. The calls that lent it `out` count where what is written is their
@@ -887,6 +1270,11 @@ struct Gen::Views {
           s.maybe = true;
       }
     }
+    for (Node n : others)
+      if (holder.contains(n))
+        viewed(n, views, isWritten, /*cells=*/false, viewers);
+      else
+        saw[n].unseen = saw[n].maybe = true;
     std::erase_if(saw, [&](const auto &item) {
       const auto &[n, s] = item;
       return !dominance.properlyDominates(keys[n].first, op) ||
@@ -1004,8 +1392,8 @@ struct Gen::Views {
   // kept for a debugger reads nothing, and a caller knows what the contract
   // says of what is handed back.
   enum class Uses {
-    Known,  // what the verifier may know of: also what a branch hands on
-    Read,   // by code here, and by what a branch hands on where that is read
+    Known,  // what the verifier may know of
+    Read,   // by code here
     Handed, // the same, or handed back to the caller
   };
   bool usedAfter(Node n, mlir::Operation *at, Uses uses = Uses::Known) {
@@ -1015,6 +1403,8 @@ struct Gen::Views {
     const Value v = key.first;
     std::vector<StorageKey> work = {key};
     std::set<StorageKey, KeyLess> seen = {key};
+    // What a branch or a loop hands on is made after `at`, so any use counts.
+    std::set<Value, ValueLess> later;
     auto same = [&](Value x, access::Path path) {
       if (seen.insert({x, path}).second)
         work.emplace_back(x, std::move(path));
@@ -1022,29 +1412,38 @@ struct Gen::Views {
     while (!work.empty()) {
       auto [x, path] = work.back();
       work.pop_back();
+      const bool after = later.contains(x);
+      auto on = [&](Value y, bool handed) {
+        if (after || handed)
+          later.insert(y);
+        return y;
+      };
       for (mlir::OpOperand &use : x.getUses()) {
         mlir::Operation *op = use.getOwner();
         if (auto f = mlir::dyn_cast<FieldOp>(op); f && !path.empty()) {
           if (f.getField() == path.front())
-            same(f, {path.begin() + 1, path.end()});
+            same(on(f, false), {path.begin() + 1, path.end()});
         } else if (auto rec = mlir::dyn_cast<RecordOp>(op)) {
           access::Path in = {mlir::cast<RecordType>(rec.getType())
                                  .getFieldNames()[use.getOperandNumber()]};
           in.insert(in.end(), path.begin(), path.end());
-          same(rec, std::move(in));
+          same(on(rec, false), std::move(in));
         } else if (auto s = mlir::dyn_cast<SliceOp>(op)) {
-          same(s, path);
-        } else if (auto branch =
-                       mlir::dyn_cast<mlir::scf::IfOp>(op->getParentOp());
-                   branch && uses != Uses::Known &&
-                   mlir::isa<mlir::scf::YieldOp>(op)) {
-          if (runsAfter(op, at, v))
-            same(branch.getResult(use.getOperandNumber()), path);
+          same(on(s, false), path);
+        } else if (auto y = mlir::dyn_cast<mlir::scf::YieldOp>(op);
+                   y && mlir::isa<mlir::scf::IfOp, mlir::scf::ForOp>(
+                            y->getParentOp())) {
+          if (!after && !runsAfter(op, at, v))
+            continue;
+          const unsigned i = use.getOperandNumber();
+          same(on(y->getParentOp()->getResult(i), true), path);
+          if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(y->getParentOp()))
+            same(on(loop.getRegionIterArg(i), true), path);
         } else if (!mlir::isa<contract::HavocOthersOp, LenOp, DebugLocalOp>(
                        op) &&
                    (uses == Uses::Handed ||
                     !mlir::isa<mlir::func::ReturnOp>(op)) &&
-                   !onlyOld(op) && runsAfter(op, at, v)) {
+                   !onlyOld(op) && (after || runsAfter(op, at, v))) {
           return true;
         }
       }
@@ -1110,6 +1509,8 @@ struct Gen::Views {
       for (const access::Path &path : in(v.getType()).all) {
         Node n = nodeOf(v, path);
         Value slice = path.empty() ? v : sliceAt(v, path);
+        if (slice && Gen::noElements(slice))
+          continue;
         held.push_back({n, i, slice});
         if (may && gen.mayWriteAt(v.getType(), path, changes))
           written.push_back({n, i, slice});
@@ -1420,6 +1821,8 @@ struct Gen::Views {
     const Type x = elements[a], y = elements[b];
     if (x != y && (viewsStorage(x) || viewsStorage(y)))
       return false;
+    if (!exposed.empty() && exposedTo(a, call).contains(b))
+      return true;
     if (llvm::none_of(reaches[a], [&](const Reach &r) {
           return llvm::any_of(reaches[b], [&](const Reach &its) {
             return its.memory == r.memory;
@@ -1473,10 +1876,134 @@ struct Gen::Views {
     return false;
   }
 
+  // Whether an owner that this module may make, though others may not, holds
+  // the slice at `path` of a `t`: its proofs say what it holds.
+  bool sealedHere(Type t, const access::Path &path) {
+    for (size_t i = 0; i <= path.size(); ++i) {
+      auto rt = mlir::dyn_cast_or_null<RecordType>(
+          typeAt(t, {path.begin(), path.begin() + i}));
+      if (rt && gen.hasOneOwner(rt) && gen.isSealed(rt) &&
+          !gen.sealedElsewhere(rt))
+        return true;
+    }
+    return false;
+  }
+
+  // Callers take what one owner holds to be apart from what another does, and
+  // from what a parameter holds that keeps nothing of others' (#2291). So what
+  // a function hands back is asked to be. What it lends that is new was
+  // (checkFreshResult). Whether that is so, or is a goal.
+  bool checkOwners(const syntax::Node &code, const sema::FuncSig &sig,
+                   mlir::Region &body) {
+    auto ret =
+        mlir::dyn_cast<mlir::func::ReturnOp>(body.back().getTerminator());
+    if (!ret || (sig.item &&
+                 (hasFlag(*sig.item, "spec") || hasFlag(*sig.item, "lemma") ||
+                  hasFlag(*sig.item, "extern"))))
+      return true;
+    const std::vector<size_t> through = threaded(sig);
+    if (ret.getNumOperands() < through.size())
+      return true;
+    const size_t first = ret.getNumOperands() - through.size();
+    struct Leaf {
+      Node node;
+      size_t arg;
+      const access::Path *path;
+      bool owned, lent;
+    };
+    std::vector<Leaf> leaves;
+    for (auto [k, v] : llvm::enumerate(ret.getOperands())) {
+      const sema::Param *p =
+          k < first ? nullptr : &sig.params[through[k - first]];
+      if (p && (p->spec || gen.isFrame(p->type)))
+        continue;
+      const Held &its = in(v.getType());
+      for (const access::Path &path : its.all)
+        if (!sealedHere(v.getType(), path))
+          leaves.push_back({nodeOf(v, path), k, &path,
+                            !llvm::is_contained(its.shared, path),
+                            p ? mayKeepOthers(*p) : true});
+    }
+    // Nor does it keep a slice that it only borrows, unless its type says so.
+    for (auto [q, v] : llvm::zip(sig.params, body.getArguments())) {
+      if (q.spec || !inElements(q))
+        continue;
+      const Node given = nodeOf(v, {});
+      for (const Leaf &x : leaves) {
+        const sema::Param *p =
+            x.arg < first ? nullptr : &sig.params[through[x.arg - first]];
+        if (p ? p->regions.empty() || p->lender == q.name
+              : sig.resultRegions.empty() || sig.resultLender == q.name ||
+                    llvm::is_contained(sig.moreLenders, q.name))
+          continue;
+        if (viewsStorage(elements[x.node]) != viewsStorage(elements[given]) ||
+            !mayBeOne(x.node, given, ret, /*given=*/false))
+          continue;
+        const std::string &region = p ? p->regions[0] : sig.resultRegions[0];
+        gen.failAt(code, ret.getLoc(),
+                   cat("'", sig.name, "' ",
+                       p ? cat("stores in '", p->name, "'") : "returns",
+                       " a value borrowed from '", q.name,
+                       "', whose elements may borrow from the region '", region,
+                       "', but not itself; if it does, say so, as in '(",
+                       q.name, " : borrowed(", region, ") ",
+                       gen.typeName(q.type), ")'"));
+        return false;
+      }
+    }
+    const bool fresh = gen.lendsFresh(sig);
+    auto named = [&](size_t k) {
+      return k < first ? std::string("its result")
+                       : cat("'", sig.params[through[k - first]].name, "'");
+    };
+    for (size_t i = 0; i < leaves.size(); ++i)
+      for (size_t j = i + 1; j < leaves.size(); ++j) {
+        const Leaf &x = leaves[i], &y = leaves[j];
+        if (!(x.owned || y.owned) || (!x.owned && x.lent) ||
+            (!y.owned && y.lent) ||
+            (x.arg != y.arg && fresh && (x.arg < first || y.arg < first)) ||
+            viewsStorage(elements[x.node]) != viewsStorage(elements[y.node]))
+          continue;
+        // The fields of one record were asked of where it was made.
+        if (x.arg == y.arg && x.path->size() == y.path->size() &&
+            std::equal(x.path->begin(), x.path->end() - 1, y.path->begin()))
+          continue;
+        if (!mayBeOne(x.node, y.node, ret, /*given=*/false))
+          continue;
+        const std::string what =
+            x.arg == y.arg ? cat("two values with one owner in ", named(x.arg))
+                           : cat(named(x.arg), " and ", named(y.arg));
+        Value s = sliceAt(ret.getOperand(x.arg), *x.path),
+              t = sliceAt(ret.getOperand(y.arg), *y.path);
+        Value a = s ? Gen::storageBuffer(s) : Value(),
+              b = t ? Gen::storageBuffer(t) : Value();
+        if (a && b && Gen::sameStorage(a, b)) {
+          gen.b_.setInsertionPoint(ret);
+          gen.apartGoal(ret.getLoc(), s, t,
+                        cat("what '", sig.name, "' leaves in ", what,
+                            " does not overlap"),
+                        "");
+          continue;
+        }
+        gen.failAt(code, ret.getLoc(),
+                   cat("'", sig.name, "' may leave one buffer in ", what,
+                       ", and callers take what has one owner to be apart from "
+                       "all else: give up one of them"));
+        return false;
+      }
+    return true;
+  }
+
   bool run(const syntax::Node &code, const sema::FuncSig &sig,
            mlir::Region &body) {
     if (!find(sig, body))
       return true;
+    std::map<Node, std::vector<std::pair<Node, Reach>>> views;
+    for (Node n = 0; n < reaches.size(); ++n)
+      for (const Reach &r : reaches[n])
+        views[r.memory].emplace_back(n, r);
+    trace(body);
+    expose();
     mlir::OpBuilder::InsertionGuard asks(gen.b_);
     for (mlir::func::CallOp call : calls)
       if (!checkApart(code, call))
@@ -1487,10 +2014,8 @@ struct Gen::Views {
     for (ViewOp view : overTyped)
       if (!checkGone(code, sig, body, view))
         return false;
-    std::map<Node, std::vector<std::pair<Node, Reach>>> views;
-    for (Node n = 0; n < reaches.size(); ++n)
-      for (const Reach &r : reaches[n])
-        views[r.memory].emplace_back(n, r);
+    if (!checkOwners(code, sig, body))
+      return false;
     std::vector<mlir::Operation *> ops;
     body.walk([&](mlir::Operation *op) { ops.push_back(op); });
     mlir::OpBuilder::InsertionGuard guard(gen.b_);

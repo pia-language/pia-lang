@@ -1155,10 +1155,11 @@ void Gen::genFunction(const std::string &name) {
   if (!body || !checkTaskCells(bodyNode, *entry->getParent()))
     return;
   bool apart = !isSpec && !ghost_ && !launchItem_;
+  std::function<void()> askedAtEnd;
   if (!runWhenGenerated() ||
       !checkMemory(bodyNode,
                    mlir::cast<mlir::func::FuncOp>(entry->getParentOp()), sig,
-                   body->value, apart) ||
+                   body->value, apart, askedAtEnd) ||
       (apart && !checkLeftRecords(bodyNode, sig)))
     return;
   if (!isSpec && !ghost_) {
@@ -1591,6 +1592,8 @@ void Gen::genFunction(const std::string &name) {
     if (!c->text.empty())
       e->setAttr("pia.claim", b_.getStringAttr(c->text));
   }
+  if (askedAtEnd)
+    askedAtEnd();
   // A bound with `old` is read here, where the parameters hold their
   // final values, as an ensures is.
   for (Counter &k : costs_)

@@ -557,7 +557,7 @@ std::string Gen::notAbstract(mlir::func::FuncOp f) {
                   mlir::scf::ConditionOp, mlir::scf::ForOp, LoadOp, StoreOp,
                   SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp,
                   MovedOp, ViewOp, LoanOp, AddressOp, GeneratorOp, ClosureEnvOp,
-                  ClosureUnpackOp, ClosureStoreOp, DebugLocalOp>(op))
+                  ClosureUnpackOp, ClosureStoreOp, DebugLocalOp, MarkOp>(op))
       return;
     if (op->getDialect() && op->getDialect()->getNamespace() == "pia_contract")
       return;
@@ -1722,6 +1722,8 @@ void Gen::promise(const std::string &cname, const std::vector<Type> &args) {
       param.loc = d.loc;
       param.type = types_.resolve(*d.kids[1]);
       param.regions = regionsOfFlags(d.flags);
+      const Node *lender = sema::findLender(d);
+      param.inRegion = lender && lender->flags == "region";
       ok = ok && param.type;
       sig.params.push_back(std::move(param));
     }

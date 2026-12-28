@@ -1,0 +1,31 @@
+(* Where `writable` and `readable` may stand, and what of (ADR 0141, section 2).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+(*
+// CHECK: writable_errors.pia:[[@LINE+2]]:46: error: 'writable' says who may hold memory, which only the proof knows: use it in an 'assert', a contract or a loop's invariant
+*)
+let s1 (x : borrowed(program) [u8]) : bool = writable x
+(*
+// CHECK: writable_errors.pia:[[@LINE+2]]:33: error: 'writable' asks who holds memory where it stands, which a spec function or a lemma does not know
+*)
+let spec s2 (x : [u8]) : bool = writable x
+(*
+// CHECK: writable_errors.pia:[[@LINE+2]]:42: error: 'writable' needs a value that holds memory, such as a slice, found u8
+*)
+let s3 (n : u8) : unit = assert writable n
+(*
+// CHECK: writable_errors.pia:[[@LINE+2]]:70: error: 'writable' cannot stand under a quantifier
+*)
+let s4 (x : [u8]) : unit = assert (forall (i : usize). i < len x ==> writable x.[0 .. i])
+(*
+// CHECK: writable_errors.pia:[[@LINE+2]]:35: error: 'readable' takes one argument
+*)
+let s5 (x : [u8]) : unit = assert readable x x
+(*
+// CHECK: writable_errors.pia:[[@LINE+2]]:40: error: 'writable' asks who holds memory where it stands, which a spec function or a lemma does not know
+*)
+let lemma s6 (x : [u8]) : unit ensures writable x = ()
+(*
+// CHECK: writable_errors.pia:[[@LINE+2]]:39: error: 'writable' asks who holds memory where it stands, so it cannot stand in 'old'
+*)
+let s7 (x : [u8]) : unit ensures old (writable x) = ()

@@ -1717,6 +1717,7 @@ private:
                          std::vector<StorageKey> &out, bool &chosen,
                          std::set<std::pair<void *, size_t>> &seen);
 
+  static bool noElements(Value v);
   bool lendsFresh(const sema::FuncSig &sig);
 
   bool checkFreshResult(const Node &n, const TV &result);
@@ -1828,7 +1829,16 @@ private:
                      unsigned i);
 
   bool checkMemory(const Node &body, mlir::func::FuncOp fn,
-                   const sema::FuncSig &sig, Value result, bool apart);
+                   const sema::FuncSig &sig, Value result, bool apart,
+                   std::function<void()> &atEnd);
+
+  static bool asksIn(const sema::FuncSig &sig, NodeKind kind);
+
+  static bool asksInRequires(const sema::FuncSig &sig);
+
+  bool asksWho(mlir::func::FuncOp fn, const sema::FuncSig &sig);
+
+  R genWritable(const Node &n, bool readable);
 
   struct Views;
 
@@ -2764,6 +2774,14 @@ private:
 
   bool mayRead(RecordType rt, const Node &at);
 
+  bool markSecretRead(RecordType rt, const Node &at, mlir::Operation *read);
+
+  bool isSecret(Type t);
+
+  bool isRelease(llvm::StringRef callee);
+
+  void checkSecrets(const Node &program);
+
   R noSecretOp(const Node &n, const std::string &op, Type t);
 
   void markRelease(const Node &n, mlir::func::CallOp call,
@@ -2795,6 +2813,11 @@ private:
   void checkMigrates(const Node &within, mlir::func::FuncOp f);
 
   const Sealed *sealedElsewhere(RecordType rt);
+  // Whether only some modules may make a `rt`.
+  bool isSealed(RecordType rt) const {
+    return sealed_.contains(
+        llvm::StringRef(rt.getName()).split('<').first.str());
+  }
 
   bool mayBuild(RecordType rt, const Node &at, llvm::StringRef what);
 
@@ -4315,6 +4338,7 @@ private:
   bool usesArenas_ = false; // the program has a `with_arena`
   std::vector<std::map<std::string, BindingPtr>> scopes_;
   bool contract_ = false;
+  bool inOld_ = false; // in the argument of `old`
   OverflowMode overflow_ = OverflowMode::proof;
   // Inside a mode written on an expression, `@overflow(wrap) e`, which a
   // contract keeps (arithMode).
