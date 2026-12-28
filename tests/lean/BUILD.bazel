@@ -148,6 +148,13 @@ lean_check_test(
     src = "Raised.lean",
 )
 
+# The terms that piac writes for how many bits of a number are 0 before the
+# first 1, and how many are 1, which Values.pia looks for, are those counts.
+lean_check_test(
+    name = "counts_test",
+    src = "Counts.lean",
+)
+
 # What a quotient and a remainder are, at any width: what piac tells the goals
 # after a division, and pia-check's Meaning.pia holds them to.
 lean_check_test(

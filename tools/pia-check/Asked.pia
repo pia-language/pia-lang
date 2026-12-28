@@ -48,7 +48,7 @@ module Pia.Check.Asked : Asked
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
-import Pia.Check.Values.Values { of_one, is_of_one, chosen, reach, the_reach, the_value, base, notes, known, term_at, measurable, long_at, operand, has, top, breadth, number_size, spells, bare, worked, joined, holds_it, of_two, zero, ends_it, is_of_two, is_zero, does_end_it, made_by, base_of, is_known, the_term, is_measurable, the_long, the_operand, does_have, the_top, the_breadth, wide_as, the_width, near, same_number, is_same_number, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
+import Pia.Check.Values.Values { of_one, is_of_one, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, chosen, reach, the_reach, the_value, base, notes, known, term_at, measurable, long_at, operand, has, top, breadth, number_size, spells, bare, worked, joined, holds_it, of_two, zero, ends_it, is_of_two, is_zero, does_end_it, made_by, base_of, is_known, the_term, is_measurable, the_long, the_operand, does_have, the_top, the_breadth, wide_as, the_width, near, same_number, is_same_number, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
 import Pia.Check.Written.Written { days, day_of, the_day, has_then, is_has_then, give_then }
 
 interface Asked = sig
@@ -129,6 +129,11 @@ interface Asked = sig
   (** Operation p says what one other value says: a quantifier, the same number
       in another type, or `old`. Which, where, by what term, and what its size
       makes that of p. *)
+  (** Operation p counts the bits of a number of a type with all those of 8, 16,
+      32 or 64 of them, how many, and term w is what it gives. *)
+  let spec counter : (c : core) -> (p : usize) -> bool
+  let spec counted_on : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : usize) -> u8
+  let spec tallies : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (p : usize) -> (w : u32) -> bool
   let spec on_one : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
   let spec next_place : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> place
   let spec next_value : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (p : usize) -> u32
@@ -565,9 +570,19 @@ let spec long_there (k : code) (n : notes) (b : base) (s : place) (x : u32) (w :
 let spec binder (c : core) (p : usize) : bool
 = means c.class c.oname p = 9 || means c.class c.oname p = 10
 
+let spec counter (c : core) (p : usize) : bool
+= means c.class c.oname p >= 138 && means c.class c.oname p <= 140
+
+let spec counted_on (c : core) (k : code) (l : logic) (g : usize) (p : usize) : u8 @opaque
+= unsigned c l (get k.types ((home c k l g).value + operand k p 0))
+
+let spec tallies (c : core) (k : code) (l : logic) (g : usize) (b : base) (p : usize) (w : u32) : bool @opaque
+= tallied c l b (means c.class c.oname p) (counted_on c k l g p) w (tally_of l b (means c.class c.oname p) (counted_on c k l g p) w)
+
 let spec on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool @opaque
 = if binder c p then quantified c k l n (home c k l g) b p v w
   else if means c.class c.oname p = 104 then fetched c k l n g b s p w
+  else if counter c p then has k p 1 && tallies c k l g b p w
   else if means c.class c.oname p = 119 then has k p 1 && opened c l b w (arg_of l (b.term + arg_of l (b.term + w) 0) 1)
   else has k p 1 && (same_value c k l p || before c s p)
 
@@ -617,10 +632,12 @@ let spec freed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : ba
 
 let spec next_term (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : u32 @opaque
 = if binder c p then freed c k l n g b s p (arg_of l (b.term + arg_of l (b.term + w) 1) 1) else if means c.class c.oname p = 104 then arg_of l (b.term + w) 1
+  else if counter c p then tally_of l b (means c.class c.oname p) (counted_on c k l g p) w
   else if means c.class c.oname p = 119 then arg_of l (b.term + arg_of l (b.term + w) 0) 1 else w
 
 let spec of_one_on (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) (i : u8) : u8 @opaque
 = if i = 0 then 0 else if binder c p then 250 else if means c.class c.oname p = 104 then typed c k l g v
+  else if counter c p then (if i <= counted_on c k l g p +| 1 then typed c k l g v else 0)
   else if means c.class c.oname p = 119 then (if i <= 68 then 250 else 0) else i
 
 let spec equates (l : logic) (u : u32) : bool @opaque
@@ -1217,12 +1234,26 @@ let is_long_there (k : code) (n : notes) (b : base) (s : place) (x : u32) (w : u
 with long_there
 = if x < s.past || s.first = 0xffff_ffff then is_given_long k n b s x w else 0
 
+let the_counted (c : core) (k : code) (l : logic) (g : usize) (p : usize) : u8
+  ensures result = counted_on c k l g p
+with counted_on
+= let vb : usize = from_row k.vend g in
+  is_unsigned c l (row k.types (vb + the_operand k p 0))
+
+let does_tally (c : core) (k : code) (l : logic) (g : usize) (b : base) (p : usize) (w : u32) : bool
+  ensures result = tallies c k l g b p w
+with tallies
+= let q = meaning c.class c.oname p in
+  let m = the_counted c k l g p in
+  is_tallied c l b q m w (the_tally l b q m w)
+
 let is_on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool
   ensures result = on_one c k l n g b s p v w
 with on_one
 = let q = meaning c.class c.oname p in
   if q = 9 || q = 10 then is_quantified c k l n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } b p v w
   else if q = 104 then is_fetched c k l n g b s p w
+  else if q >= 138 && q <= 140 then does_have k p 1 && does_tally c k l g b p w
   else if q = 119 then (
     let tb : usize = b.term in
     does_have k p 1 && is_opened c l b w (nth_arg l (tb + nth_arg l (tb + w) 0) 1))
@@ -1319,6 +1350,7 @@ with next_term
 = let q = meaning c.class c.oname p in
   let tb : usize = b.term in
   if q = 9 || q = 10 then the_freed c k l n g b s p (nth_arg l (tb + nth_arg l (tb + w) 1) 1) else if q = 104 then nth_arg l (tb + w) 1
+  else if q >= 138 && q <= 140 then the_tally l b q (the_counted c k l g p) w
   else if q = 119 then nth_arg l (tb + nth_arg l (tb + w) 0) 1 else w
 
 let of_that_one (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) (i : u8) : u8
@@ -1326,6 +1358,7 @@ let of_that_one (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u
 with of_one_on
 = let q = meaning c.class c.oname p in
   if i = 0 then 0 else if q = 9 || q = 10 then 250 else if q = 104 then the_typed c k l g v
+  else if q >= 138 && q <= 140 then (if i <= the_counted c k l g p +| 1 then the_typed c k l g v else 0)
   else if q = 119 then (if i <= 68 then 250 else 0) else i
 
 let is_equating (l : logic) (u : u32) : bool
