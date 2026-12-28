@@ -1,0 +1,16 @@
+(* A module's states keep their names in an object for arm64 macOS, where LLVM
+   would lay them out as one nameless global (#2157): the debuggers' commands
+   find the heaps by them (tools/debug/pia_fibres.py).
+// RUN: piac --emit=asm --target=arm64-apple-macosx14.0.0 --cpu=apple-m1 -o - %s | FileCheck %s
+// CHECK-NOT: MergedGlobals
+// CHECK-DAG: ___pia_state_{{.*}}first
+// CHECK-DAG: ___pia_state_{{.*}}second
+// CHECK-NOT: MergedGlobals
+*)
+let first : mutable u64 = 0
+
+let second : mutable u64 = 0
+
+let bump () : u64 = first <- first +| 1; second <- second +| first; second
+
+let main () : i32 = if bump () = 1 then 0 else 1

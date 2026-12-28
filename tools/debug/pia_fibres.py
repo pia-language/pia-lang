@@ -39,6 +39,7 @@ import re
 import struct
 
 MARK = b"PiaCoro1"
+SWITCH = "__pia$Pia$Coro$Switch$switch"
 # The words of a coroutine, as lib/Pia/Coro.pia lays them out.
 RESUMER, OWN, STATE, SIGN, WORDS = 0, 8, 16, 17, 24
 STATES = {0: "suspended", 1: "ended", 2: "cancelled"}
@@ -136,6 +137,10 @@ def slabs(target):
         try:
             made = target.read(field("0"), 1)
         except PiaError:
+            # A program that switches stacks has both. Without their names
+            # (#2157), coroutines would be missing from the list.
+            if target.symbol(SWITCH) is not None:
+                raise PiaError(UNKNOWN)
             continue
         if made != b"\1":
             continue
