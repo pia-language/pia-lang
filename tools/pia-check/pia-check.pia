@@ -86,6 +86,9 @@ says "say_assumed" " more are what an assume in the program says, which nothing 
 says "say_trusted" " more are taken on the compiler's word"
 says "say_met" " goals ask what the rules here say of the code"
 says "say_unmet" " more ask for something that no rule here says yet"
+says "say_borne" " promises that calls rely on are what a goal of the function called claims"
+says "say_bare" " more are of a function whose goals are not known to claim them"
+says "say_other" " more are of one that is proved another way"
 says "say_solved" " goals proved here again without Z3"
 says "say_open" " goals that this does not reach"
 says "say_graphed" " of those proved by the graph solver, which goes first"
@@ -671,11 +674,25 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           U.find c l fine shut last rule clause off subst reach low at new;
           let how : M.table = { rule = rule; clause = clause; off = off; subst = subst } in
           let z : U.terms = { fine = fine; how = how; reach = reach; low = low; held = held'; last = last } in
-          let some, left = J.count c k l size long by own one two since calls pure held still z in
+          match G.map s (3 * t4 + 4 * names + 1) with
+          | Err _ -> Err
+          | Ok m4 ->
+          let pair' : mutable [u32] = cast m4.[0 .. t4] in
+          let slot : mutable [u32] = cast m4.[t4 .. 2 * t4] in
+          let new' : mutable [u32] = cast m4.[2 * t4 .. 3 * t4] in
+          let first : mutable [u32] = cast m4.[3 * t4 .. 3 * t4 + 4 * names] in
+          E.index c first;
+          let some, left, borne, bare, other = J.count c k l size long by own one two since calls pure held still z first pair' slot new' in
           put_number o some;
           say_met o;
           put_number o left;
           say_unmet o;
+          put_number o borne;
+          say_borne o;
+          put_number o bare;
+          say_bare o;
+          put_number o other;
+          say_other o;
           Ok))
 
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
