@@ -154,9 +154,9 @@ core=$tmp/quiet.core
 "$piac" --verify --no-lint --core-file="$core" "$quiet" >/dev/null ||
   fail "piac, on quiet"
 expect 0 "$core" "2 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 20 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 20"
-renamed "pia.store 17" "pia.load 11"
-code 20 30 5 94
+[ "$(asks "$core")" = 24 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 24"
+renamed "pia.store 20" "pia.load 15"
+code 24 37 7 109
 
 # The same of a quantifier over one variable, in what a call requires and in what
 # a loop keeps, whose body stands in another's and whose range is its type's. No

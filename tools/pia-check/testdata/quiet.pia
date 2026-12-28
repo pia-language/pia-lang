@@ -43,3 +43,10 @@ let count (t : type where Less t) (xs : [t]) (v : t) : usize
     decreases len xs - n
   do n <- n + 1 done;
   n
+
+(* What a buffer was on entry is as long as it is now. *)
+let clear (ys : inout mutable [u8; 4]) (xs : inout mutable [u8]) : unit
+  requires len xs > 0
+  requires sum xs (len xs) > 3
+  ensures sum (old xs) (len xs) > 3
+= xs.[0] <- 0
