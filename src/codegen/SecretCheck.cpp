@@ -27,6 +27,10 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/VFABIDemangler.h"
+#include "llvm/MC/MCAsmInfo.h"
+#include "llvm/MC/MCInst.h"
+#include "llvm/MC/MCInstPrinter.h"
+#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
@@ -41,6 +45,10 @@ static constexpr llvm::StringLiteral kSecret = "pia.secret.";
 static constexpr llvm::StringLiteral kPublic = "pia.public.";
 static constexpr llvm::StringLiteral kSecretAsm = "/* pia.secret */";
 static constexpr llvm::StringLiteral kPublicAsm = "/* pia.public */";
+
+// The instructions that took the same time whatever they worked on, and those
+// that did not, by what `timedAs` calls them.
+#include "codegen/MeasuredInstructions.inc"
 
 // --- in MLIR --------------------------------------------------------------
 
@@ -266,6 +274,123 @@ static llvm::Value *through(llvm::IRBuilder<> &b, llvm::Value *v,
   return out;
 }
 
+namespace {
+
+// Has each of `touched` run with arm64's data-independent timing on, where
+// the target has it: the instructions the timing battery ran with it take the
+// same time only then, and on Apple's cores it stops the prefetcher that reads
+// data as addresses.
+//
+// A function's code moves to one of its own, which it calls with DIT on. A
+// call is what nothing is moved across, so no instruction on a secret runs
+// before the switch or after it is put back.
+void switchTimingOn(llvm::Module &m, llvm::TargetMachine &tm,
+                    llvm::ArrayRef<llvm::Function *> touched) {
+  if (!tm.getTargetTriple().isAArch64())
+    return;
+  llvm::Type *word = llvm::Type::getInt64Ty(m.getContext());
+  auto *reads = llvm::FunctionType::get(word, false);
+  auto *writes =
+      llvm::FunctionType::get(llvm::Type::getVoidTy(m.getContext()), false);
+  auto assembly = [](llvm::FunctionType *t, llvm::StringRef text) {
+    return llvm::InlineAsm::get(
+        t, text, t->getReturnType()->isVoidTy() ? "~{memory}" : "=r,~{memory}",
+        /*hasSideEffects=*/true);
+  };
+  llvm::DenseMap<llvm::Function *, llvm::Function *> bodies;
+  for (llvm::Function *f : touched) {
+    const llvm::TargetSubtargetInfo *target = tm.getSubtargetImpl(*f);
+    if (!target->checkFeatures("+dit"))
+      continue;
+    // Apple asks for a barrier after the switch, and Arm's own cores need
+    // none.
+    const char *on = "msr DIT, #1";
+    if (tm.getTargetTriple().isOSDarwin())
+      on = target->checkFeatures("+sb") ? "msr DIT, #1\nsb"
+                                        : "msr DIT, #1\ndsb nsh\nisb";
+    auto *body = llvm::Function::Create(f->getFunctionType(),
+                                        llvm::GlobalValue::InternalLinkage,
+                                        f->getName() + kDitBody, &m);
+    body->copyAttributesFrom(f);
+    body->setLinkage(llvm::GlobalValue::InternalLinkage);
+    body->setVisibility(llvm::GlobalValue::DefaultVisibility);
+    body->setDLLStorageClass(llvm::GlobalValue::DefaultStorageClass);
+    body->removeFnAttr(llvm::Attribute::AlwaysInline);
+    body->addFnAttr(llvm::Attribute::NoInline);
+    // What it does to memory would let the call go past the switch.
+    body->setMemoryEffects(llvm::MemoryEffects::unknown());
+    body->splice(body->begin(), f);
+    body->setSubprogram(f->getSubprogram());
+    f->setSubprogram(nullptr);
+    f->setMemoryEffects(llvm::MemoryEffects::unknown());
+    llvm::SmallVector<llvm::Value *> args;
+    for (auto [from, to] : llvm::zip_equal(f->args(), body->args())) {
+      from.replaceAllUsesWith(&to);
+      to.takeName(&from);
+      args.push_back(&from);
+    }
+    // A caller that has it on already pays for reading it, and no barrier.
+    auto block = [&](const char *name) {
+      return llvm::BasicBlock::Create(m.getContext(), name, f);
+    };
+    llvm::BasicBlock *entry = block("entry"), *set = block("set"),
+                     *run = block("run"), *clear = block("clear"),
+                     *done = block("done");
+    llvm::IRBuilder<> b(entry);
+    llvm::Value *old = b.CreateCall(assembly(reads, "mrs $0, DIT"),
+                                    llvm::ArrayRef<llvm::Value *>());
+    llvm::Value *off = b.CreateIsNull(b.CreateAnd(old, uint64_t(1) << 24));
+    b.CreateCondBr(off, set, run);
+    b.SetInsertPoint(set);
+    b.CreateCall(assembly(writes, on));
+    b.CreateBr(run);
+    b.SetInsertPoint(run);
+    llvm::CallInst *call = b.CreateCall(body, args);
+    call->setCallingConv(f->getCallingConv());
+    call->setAttributes(body->getAttributes());
+    call->setMemoryEffects(llvm::MemoryEffects::unknown());
+    call->setTailCallKind(llvm::CallInst::TCK_NoTail);
+    b.CreateCondBr(off, clear, done);
+    b.SetInsertPoint(clear);
+    b.CreateCall(assembly(writes, "msr DIT, #0"));
+    b.CreateBr(done);
+    b.SetInsertPoint(done);
+    if (f->getReturnType()->isVoidTy())
+      b.CreateRetVoid();
+    else
+      b.CreateRet(call);
+    bodies[f] = body;
+  }
+  // One that has it on calls the others' code itself.
+  for (auto [f, body] : bodies)
+    for (llvm::Instruction &i : llvm::instructions(*body))
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&i))
+        if (llvm::Function *to = bodies.lookup(call->getCalledFunction()))
+          call->setCalledFunction(to);
+}
+
+// The marks hid each operation from the next.
+void optimiseMarked(llvm::Module &m, llvm::TargetMachine &tm,
+                    llvm::ArrayRef<llvm::Function *> touched) {
+  llvm::LoopAnalysisManager lam;
+  llvm::FunctionAnalysisManager fam;
+  llvm::CGSCCAnalysisManager cgam;
+  llvm::ModuleAnalysisManager mam;
+  llvm::PassBuilder pb(m.getContext(), &tm);
+  pb.registerModuleAnalyses(mam);
+  pb.registerCGSCCAnalyses(cgam);
+  pb.registerFunctionAnalyses(fam);
+  pb.registerLoopAnalyses(lam);
+  pb.crossRegisterProxies(lam, fam, cgam, mam);
+  llvm::FunctionPassManager fpm;
+  fpm.addPass(llvm::EarlyCSEPass(/*UseMemorySSA=*/true));
+  fpm.addPass(llvm::InstCombinePass());
+  for (llvm::Function *f : touched)
+    fpm.run(*f, fam);
+}
+
+} // namespace
+
 void settleSecretMarks(llvm::Module &m, llvm::TargetMachine &tm,
                        bool optimise) {
   llvm::removeFromUsedLists(m, [](llvm::Constant *c) {
@@ -304,24 +429,18 @@ void settleSecretMarks(llvm::Module &m, llvm::TargetMachine &tm,
       gone.push_back(&f);
   for (llvm::Function *f : gone)
     f->eraseFromParent();
-  if (!optimise || touched.empty())
-    return;
-  // The marks hid each operation from the next.
-  llvm::LoopAnalysisManager lam;
-  llvm::FunctionAnalysisManager fam;
-  llvm::CGSCCAnalysisManager cgam;
-  llvm::ModuleAnalysisManager mam;
-  llvm::PassBuilder pb(m.getContext(), &tm);
-  pb.registerModuleAnalyses(mam);
-  pb.registerCGSCCAnalyses(cgam);
-  pb.registerFunctionAnalyses(fam);
-  pb.registerLoopAnalyses(lam);
-  pb.crossRegisterProxies(lam, fam, cgam, mam);
-  llvm::FunctionPassManager fpm;
-  fpm.addPass(llvm::EarlyCSEPass(/*UseMemorySSA=*/true));
-  fpm.addPass(llvm::InstCombinePass());
-  for (llvm::Function *f : touched)
-    fpm.run(*f, fam);
+  if (optimise && !touched.empty())
+    optimiseMarked(m, tm, touched);
+  switchTimingOn(m, tm, touched);
+}
+
+std::string timedOn(const llvm::Triple &triple) {
+  std::string out;
+  llvm::ArrayRef<llvm::StringLiteral> cpus =
+      triple.isAArch64() ? llvm::ArrayRef(kArmCpus) : llvm::ArrayRef(kX86Cpus);
+  for (llvm::StringRef cpu : cpus)
+    out += cat(out.empty() ? "" : "; ", cpu.str());
+  return out;
 }
 
 // --- in machine code ------------------------------------------------------
@@ -331,6 +450,7 @@ namespace {
 // `Bad.find` for `__pia$Bad$find`, a function's own code, and `pia$Bad$find`,
 // what other languages call it by.
 std::string shownName(llvm::StringRef symbol) {
+  symbol.consume_back(kDitBody);
   symbol.consume_front("__");
   if (!symbol.consume_front("pia$"))
     symbol.consume_front("pia_");
@@ -383,6 +503,12 @@ public:
     sp_ = mf.getSubtarget()
               .getTargetLowering()
               ->getStackPointerRegisterToSaveRestore();
+    if (!printer_) {
+      const llvm::TargetMachine &tm = mf.getTarget();
+      // Variant 0 is AT&T's names, or Arm's own on an Apple target too.
+      printer_.reset(tm.getTarget().createMCInstPrinter(
+          tm.getTargetTriple(), 0, tm.getMCAsmInfo(), *tii_, *tri_));
+    }
     Holding none;
     none.units.resize(tri_->getNumRegUnits());
     std::map<const llvm::MachineBasicBlock *, Holding> in;
@@ -501,20 +627,29 @@ private:
   // Whether `r` is one of AVX-512's mask registers, k0 to k7, or SVE's
   // predicates.
   bool isMask(llvm::Register r) const {
-    const llvm::TargetRegisterClass *c = tri_->getMinimalPhysRegClass(r);
-    llvm::StringRef name = tri_->getRegClassName(c);
+    llvm::StringRef name = className(r);
     return x86_ ? name.starts_with("VK")
                 : name.starts_with("PPR") || name.starts_with("PNR");
   }
 
   bool isGeneral(llvm::Register r) const {
-    const llvm::TargetRegisterClass *c = tri_->getMinimalPhysRegClass(r);
-    return !llvm::StringRef(tri_->getRegClassName(c)).starts_with("FPR") &&
-           tri_->getRegSizeInBits(*c) <= 64;
+    return !className(r).starts_with("FPR") && sizeOf(r) <= 64;
+  }
+
+  llvm::StringRef className(llvm::Register r) const {
+    return tri_->getRegClassName(tri_->getMinimalPhysRegClass(r));
+  }
+
+  // In bits, of a vector that SVE scales the least it may be.
+  uint64_t sizeOf(llvm::Register r) const {
+    return tri_->getRegSizeInBits(*tri_->getMinimalPhysRegClass(r))
+        .getKnownMinValue();
   }
 
   void set(Holding &h, llvm::Register r, bool secret) const {
-    if (r == sp_ || tri_->isSubRegister(sp_, r))
+    // arm64's zero register is written by a comparison, and stays zero.
+    if (r == sp_ || tri_->isSubRegister(sp_, r) ||
+        tri_->isConstantPhysReg(r.asMCReg()))
       return;
     for (auto u : tri_->regunits(r.asMCReg())) {
       if (secret)
@@ -631,6 +766,39 @@ private:
     return false;
   }
 
+  // What the timing battery calls `mi` (tools/timing/battery.h): its mnemonic,
+  // AT&T's on x86-64, and the kind of registers that it is on.
+  std::string timedAs(const llvm::MachineInstr &mi) const {
+    llvm::MCInst i;
+    i.setOpcode(mi.getOpcode());
+    const char *text = printer_->getMnemonic(i).first;
+    std::string key = llvm::StringRef(text ? text : "")
+                          .take_until([](char c) { return llvm::isSpace(c); })
+                          .str();
+    // One that keeps the high half alone is printed as MULX with two.
+    const llvm::StringRef name = tii_->getName(mi.getOpcode());
+    if (name.starts_with("MULX32H") || name.starts_with("MULX64H"))
+      return name.starts_with("MULX32H") ? "mulxl" : "mulxq";
+    if (key.empty())
+      return name.lower();
+    bool wide = false, mask = false, vector = false;
+    for (const llvm::MachineOperand &o : mi.explicit_operands()) {
+      if (!o.isReg() || !o.getReg())
+        continue;
+      if (isMask(o.getReg()))
+        mask = true;
+      else if (x86_)
+        wide |= sizeOf(o.getReg()) == 512;
+      else if (!isGeneral(o.getReg()))
+        (className(o.getReg()).starts_with("ZPR") ? wide : vector) = true;
+    }
+    key += wide ? ".z" : x86_ ? "" : vector ? ".v" : ".r";
+    // On arm64 only SVE has masks, whose every form is `.z`.
+    if (mask && x86_)
+      key += ".k";
+    return key;
+  }
+
   // What `mi` would tell of a secret by how long it takes, or empty.
   std::string tells(const Holding &h, const llvm::MachineInstr &mi) const {
     if (mi.isDebugOrPseudoInstr() || mi.isInlineAsm())
@@ -668,7 +836,20 @@ private:
          {"SQRT", "FSQRT", "RSQRT", "PDEP", "PEXT3", "PEXT6"})
       if (name.starts_with(slow) && llvm::any_of(mi.operands(), reads))
         return "gives a secret to an instruction whose time depends on it";
-    return "";
+    // Of the rest, only what was measured (tools/timing).
+    if (mi.isMetaInstruction() || mi.isReturn() ||
+        !llvm::any_of(mi.operands(), reads))
+      return "";
+    const std::string key = timedAs(mi);
+    if (llvm::is_contained(
+            x86_ ? llvm::ArrayRef(kX86Same) : llvm::ArrayRef(kArmSame), key))
+      return "";
+    for (const auto &[slow, cpu] :
+         x86_ ? llvm::ArrayRef(kX86Differs) : llvm::ArrayRef(kArmDiffers))
+      if (slow == key)
+        return cat("gives a secret to '", key, "', whose time depends on it (",
+                   cpu.str(), ")");
+    return cat("gives a secret to '", key, "', whose time nobody has measured");
   }
 
   void report(const llvm::MachineInstr &mi, const std::string &why) {
@@ -680,7 +861,9 @@ private:
     const std::string text =
         cat(at, "the compiled code of '", f, "' ", why, " (",
             llvm::StringRef(tii_->getName(mi.getOpcode())).lower(),
-            "), which its time would tell (ADR 0104)",
+            llvm::StringRef(why).ends_with("measured")
+                ? "; ADR 0104)"
+                : "), which its time would tell (ADR 0104)",
             at.empty() ? "; -g gives the line" : "");
     // One of each kind for each function.
     if (llvm::StringRef(error_).contains(cat("'", f, "' ", why)))
@@ -694,6 +877,7 @@ private:
   const llvm::MachineFunction *mf_ = nullptr;
   const llvm::TargetRegisterInfo *tri_ = nullptr;
   const llvm::TargetInstrInfo *tii_ = nullptr;
+  std::unique_ptr<llvm::MCInstPrinter> printer_;
   bool x86_ = false;
   llvm::Register sp_;
 };

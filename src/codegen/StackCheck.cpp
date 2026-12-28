@@ -76,6 +76,19 @@ struct Frame {
 
 using Frames = std::map<std::string, Frame>;
 
+// A function that switches arm64's data-independent timing on and calls its
+// own code (kDitBody) is one function to the source, so its frame is both.
+void joinSwitched(Frames &frames) {
+  for (auto &[name, f] : frames) {
+    auto body = frames.find(cat(name, kDitBody.str()));
+    if (body == frames.end() || !llvm::is_contained(f.calls, body->first))
+      continue;
+    const uint64_t own = std::max(f.size, kMinFrame);
+    f = body->second;
+    f.size = own + std::max(f.size, kMinFrame);
+  }
+}
+
 // Reads each function's frame once nothing changes it any more.
 class ReadFrames : public llvm::MachineFunctionPass {
 public:
@@ -358,7 +371,7 @@ bool besideArgs(const llvm::GlobalVariable &g) {
 class WriteDepths : public llvm::MachineFunctionPass {
 public:
   static char ID; // NOLINT(readability-identifier-naming)
-  WriteDepths(const Frames &frames, std::string &error)
+  WriteDepths(Frames &frames, std::string &error)
       : llvm::MachineFunctionPass(ID), frames_(frames), error_(error) {}
 
   llvm::StringRef getPassName() const override { return "Pia stack depths"; }
@@ -371,6 +384,7 @@ public:
   bool runOnMachineFunction(llvm::MachineFunction &) override { return false; }
 
   bool doFinalization(llvm::Module &m) override {
+    joinSwitched(frames_);
     Depths all(m, frames_), beside(m, frames_, /*beside=*/true);
     for (llvm::GlobalVariable &g : m.globals()) {
       if (!g.hasMetadata(kStackDepth))
@@ -454,13 +468,14 @@ public:
   }
 
 private:
-  const Frames &frames_;
+  Frames &frames_;
   std::string &error_;
 };
 
 char WriteDepths::ID = 0;
 
-bool check(const llvm::Module &m, const Frames &frames, std::string &error) {
+bool check(const llvm::Module &m, Frames &frames, std::string &error) {
+  joinSwitched(frames);
   Depths depths(m, frames);
   // One error per bound: an exported function and its C entry share one.
   llvm::StringSet<> wrong;

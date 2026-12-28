@@ -40,6 +40,7 @@ cc_library(
         "Codegen.h",
         "DebugInfo.h",
         "Lowerings.h",
+        "MeasuredInstructions.inc",
         "Meanings.h",
         "Phases.h",
         "Affine.h",

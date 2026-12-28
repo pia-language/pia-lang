@@ -24,12 +24,14 @@
 #include <string>
 
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/StringRef.h"
 
 namespace llvm {
 class FunctionPass;
 class Module;
 class raw_pwrite_stream;
 class TargetMachine;
+class Triple;
 } // namespace llvm
 
 namespace mlir {
@@ -53,9 +55,18 @@ void declareSecretMarks(llvm::Module &m);
 // Whether `m` has marks.
 bool hasSecretMarks(const llvm::Module &m);
 
+// The code of a function that runs with arm64's data-independent timing on is
+// in one of its own, under its name and this.
+inline constexpr llvm::StringLiteral kDitBody = ".dit";
+
 // Makes the marks assembly, which the code generator keeps, and tidies the
-// code around those that go, if `optimise`. After every other optimisation.
+// code around those that go, if `optimise`. On an arm64 CPU that has it, the
+// functions with marks then run with data-independent timing on. After every
+// other optimisation.
 void settleSecretMarks(llvm::Module &m, llvm::TargetMachine &tm, bool optimise);
+
+// The CPUs of `triple`'s kind that the timing battery ran on (tools/timing).
+std::string timedOn(const llvm::Triple &triple);
 
 // The check, for just before the printer. Says in `error` what does not hold.
 llvm::FunctionPass *createSecretCheckPass(std::string &error);

@@ -51,6 +51,12 @@ void Gen::collectSecret(const Node &program) {
       secret_[cat(moduleName_, ".", item->text)] = s;
     secret_[item->text] = std::move(s);
   }
+  // The trust report looks for values of them.
+  llvm::SmallVector<mlir::Attribute> names;
+  for (const auto &[name, s] : secret_)
+    names.push_back(mlir::StringAttr::get(&ctx_, name));
+  if (!names.empty())
+    module_->setAttr("pia.secret_types", mlir::ArrayAttr::get(&ctx_, names));
 }
 
 // Whether `t` is a record marked `@secret`, in whichever module.

@@ -1278,6 +1278,23 @@ static void keepStateNames(llvm::Module &module) {
   llvm::appendToCompilerUsed(module, states);
 }
 
+std::vector<std::string> trustedTiming(const Options &options) {
+  llvm::Triple triple(options.triple);
+  std::vector<std::string> out = {
+      cat("that no instruction's time shows a secret on the CPU this runs on, "
+          "as on those measured: ",
+          timedOn(triple))};
+  std::string error;
+  std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
+  if (tm && triple.isAArch64() &&
+      !tm->getMCSubtargetInfo().checkFeatures("+dit"))
+    out.push_back(cat("that this holds with data-independent timing off: a '",
+                      options.cpu,
+                      "' CPU may not have it, so nothing switches it on "
+                      "(--cpu names one that has)"));
+  return out;
+}
+
 bool emitObject(llvm::Module &module, const Options &options,
                 llvm::raw_pwrite_stream &os, std::string &error,
                 bool assembly) {

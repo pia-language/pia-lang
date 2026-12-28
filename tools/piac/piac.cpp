@@ -1431,13 +1431,51 @@ bool writeTested(const std::string &path, const pia::testmode::Evidence &e) {
   return true;
 }
 
+// Where `module`'s own code first has a value that is or holds a secret. Asked
+// before the proof, which takes records apart.
+std::optional<mlir::Location> firstSecret(mlir::ModuleOp module) {
+  auto names = module->getAttrOfType<mlir::ArrayAttr>("pia.secret_types");
+  if (!names)
+    return std::nullopt;
+  std::set<llvm::StringRef> secret;
+  for (auto n : names.getAsRange<mlir::StringAttr>())
+    secret.insert(n.getValue());
+  auto holds = [&](mlir::Type t) {
+    return t
+        .walk([&](pia::RecordType r) {
+          return secret.contains(r.getName().split('<').first)
+                     ? mlir::WalkResult::interrupt()
+                     : mlir::WalkResult::advance();
+        })
+        .wasInterrupted();
+  };
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    if (f.isExternal() || f->hasAttr(pia::PiaDialect::getImportAttrName()) ||
+        f->hasAttr("pia.spec"))
+      continue;
+    if (llvm::any_of(f.getArgumentTypes(), holds))
+      return f.getLoc();
+    std::optional<mlir::Location> at;
+    f.walk([&](mlir::Operation *op) {
+      if (!llvm::any_of(op->getResultTypes(), holds))
+        return mlir::WalkResult::advance();
+      at = op->getLoc();
+      return mlir::WalkResult::interrupt();
+    });
+    if (at)
+      return at;
+  }
+  return std::nullopt;
+}
+
 void printTrustReport(
     mlir::ModuleOp module, const pia::verify::Stats &stats,
     const std::vector<pia::verify::Outcome> &outcomes,
     const std::map<std::string, pia::verify::Options::LeanProof> &leanProofs,
     const std::vector<std::string> &allowUnproved, bool why, bool lower,
     bool trustedFacts, const std::optional<pia::cert::Tested> &tested,
-    std::ostream &os) {
+    const std::optional<mlir::Location> &secret,
+    const pia::codegen::Options &codegen, std::ostream &os) {
   // Each trusted theory's consistency check.
   std::map<std::string, const pia::verify::TheoryCheck *> checks;
   for (const pia::verify::TheoryCheck &c : stats.theories) {
@@ -1604,6 +1642,14 @@ void printTrustReport(
           "returned as zero; ADR 0068, section 7)\n";
     ++n;
   }
+  // What is done with a secret takes the same time on the CPUs that were
+  // measured, and nothing proves it of others (ADR 0104, section 1).
+  if (secret)
+    for (const std::string &what : pia::codegen::trustedTiming(codegen)) {
+      os << pia::verify::formatLoc(*secret) << ": trusted: " << what
+         << " (ADR 0104, section 1)\n";
+      ++n;
+    }
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
     // A function's copy in a theory's model trusts what the function does.
     if (f->hasAttr("pia.witness_of"))
@@ -4102,6 +4148,8 @@ int main(int argc, char **argv) {
         if (mlir::failed(pia::codegen::checkLowerings(*module)))
           return 1;
         std::vector<pia::verify::Outcome> outcomes;
+        const std::optional<mlir::Location> secret =
+            trustReport ? firstSecret(*module) : std::nullopt;
         {
           pia::piac::stats::Phase phase("verify");
           outcomes = pia::verify::verifyModule(*module, options, &stats);
@@ -4123,7 +4171,7 @@ int main(int argc, char **argv) {
         if (trustReport)
           printTrustReport(*module, stats, outcomes, options.leanProofs,
                            allowUnproved, trustWhy, lower, cg.trustedFacts,
-                           tested, std::cout);
+                           tested, secret, cg, std::cout);
         if (checkVacuity && stats.vacuityUnknown)
           std::cerr << "piac: note: --check-vacuity could not decide "
                     << stats.vacuityUnknown << " of " << stats.vacuityChecks

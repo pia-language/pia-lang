@@ -155,3 +155,13 @@ The check of the object is built for x86-64 and arm64, before the battery of ste
 - **A secret's own module is followed as well.** What it reads has a plain type, so IRGen tracks it between the module's functions and refuses to let it leave as a public value.
 - **The instruction set is a list of what is refused** (divisions, square roots, `pdep` and `pext`) until step 2 measures what may be allowed. The docs say so.
 - **A ThinLTO link is refused** for a module that reads secrets, and so is a secret on the GPU, since piac does not make that machine code itself.
+
+## Notes from step 2 (2026-12-28)
+
+The timing battery is `tools/timing`, and `src/codegen/SecretCheck.cpp` allows a secret only what it measured (#2242). What differs from section 1:
+
+- **The set is of instructions, not of lowerings.** A lowering's MLIR says little about what LLVM picks, so the check asks of each machine instruction that reads a secret whether the battery ran it. An instruction is known by its mnemonic and the kind of registers it is on, and counts as the same when each form that was timed is.
+- **One table for each architecture, not one for each core.** `tools/timing/measured.json` has a run of each CPU. An instruction that differed on any of them is refused on all, and one that none ran is too. The trust report names the CPUs, since the one a program runs on may be another.
+- **A division joins no set though a CPU showed no difference.** Neither vendor nominates it, and other CPUs are known to differ.
+- **Data-independent timing goes on around a function's code, not in it.** The function that callers know switches it on and calls the code, since only a call keeps instructions from moving across the switch. The code calls that of others itself, and a caller that has it on already pays for reading the state alone. Stack bounds count both frames. A target whose CPU may lack it, such as `generic`, does not get it, and the trust report says so.
+- **The prefetcher, speculation and predictor batteries are not built.** They come with the theories that use them.

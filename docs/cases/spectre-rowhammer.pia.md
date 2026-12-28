@@ -170,13 +170,14 @@ lists each call of it ([the tour](../tour.md#records) has an example).
 
 LLVM can turn a branchless expression back into a branch, so piac also
 follows each secret through the final machine code, and fails the build if
-one reaches a branch, an address or a division
-([hardware attacks](../hardware-attacks.md#secrets-and-constant-time)).
+one reaches a branch, an address, a division or an instruction that a timing
+battery has not measured to take the same time whatever it works on
+([hardware attacks](../hardware-attacks.md#secrets-and-constant-time)). On
+arm64 such code runs with Arm's DIT flag set, where the CPU has it. On the M3
+that flag also turns off the data memory-dependent prefetcher that the GoFetch
+attack used.
 
-The rest of ADR 0104 is designed. The operations on a secret will be the
-ones a timing battery measured as data-independent on each core, which on
-the M3 means with Arm's DIT flag set. That flag also turns off the data
-memory-dependent prefetcher that the GoFetch attack used.
+The rest of ADR 0104 is designed.
 
 ## Meltdown: a fact about the operating system
 
@@ -294,7 +295,7 @@ $ piac --verify spectre-rowhammer.pia.md
 | --- | --- | --- |
 | Spectre v1 | A hand-written `Speculation` theory checks a gadget; masked reads prove | The verifier tells stable facts from control-derived ones and masks only loads that need it, where a program asks with `@harden(spectre)` and in code that handles secrets |
 | Spectre v2 and straight-line speculation | Nothing | Indirect calls devirtualised by proof; retpolines, BTI or IBT and barriers by target, checked in the object |
-| Timing leaks | `Pia.Leak`'s `secret t`, which code cannot branch on, with `select` and `reveal`, branchless code with exact contracts, and the object checked after optimisation | Operations measured data-independent per core, DIT on arm64 |
+| Timing leaks | `Pia.Leak`'s `secret t`, which code cannot branch on, with `select` and `reveal`, branchless code with exact contracts, the object checked after optimisation against the instructions measured data-independent, and DIT on arm64 | Erasing secrets, proofs that compare two runs |
 | Meltdown, L1TF, MDS | Nothing | Environment facts listed in the certificate and checked against a host before deployment, an opt-in run-time check, secrets erased on drop and the erasure checked |
 | Rowhammer | A hand-written fault model; duplicated data proved correct under it | `Pia.Fault` in the library, and a guard-row allocator over a measured DRAM map on Linux |
 

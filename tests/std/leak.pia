@@ -51,6 +51,6 @@ let encrypt (out_ : inout mutable [secret u8]) (key : [secret u8]) : borrowed(ou
 // MOD: {{[0-9]+}} proved, 0 failed, 0 skipped
 // CHECK: leak.pia:15:3: trusted: 'Pia.Leak.reveal (Pia.Leak.same_bytes (Pia.Leak.hide_all tag) want)' makes a secret public
 // CHECK: trusted: 'Pia.Leak.reveal_all out_' makes a secret public
-// CHECK: 2 trusted items
+// CHECK: 3 trusted items
 // CHECK: 0 failed, 0 skipped
 *)
