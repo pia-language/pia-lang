@@ -107,6 +107,13 @@ public:
   // taken for one.
   explicit ExactRanges(const llvm::DenseSet<Operation *> *spec) : spec_(spec) {}
 
+  // A parameter that every goal of the function knows to lie in `r`.
+  void bound(Value v, const Encoder::Interval &r) {
+    auto type = mlir::dyn_cast<IntType>(v.getType());
+    if (type)
+      seen_.insert({v, Encoder::clip(r, Encoder::rangeOf(type))});
+  }
+
   // The signed bits that the numbers computed so far need, and one more, so
   // that a number nothing is said of (Encoder::shiftedInWidth) may be larger
   // than all of them.
@@ -191,9 +198,111 @@ private:
 };
 
 // The signed bits that a number in `f` needs where no goal bounds it.
-unsigned exactBits(mlir::func::FuncOp f, unsigned enough) {
+// The bounds on parameters that every goal of `f` assumes: the leading
+// conjuncts of its first `requires` that compare a parameter with a
+// constant, as in `requires n <= 16 && len a = n * n * n`. A goal inside that
+// `requires` assumes the conjuncts to its left, and every other goal assumes
+// all of it, so none of them meets a parameter outside its bound. Only for
+// the function whose goals are encoded, and not for a spec function, whose
+// definition a caller may unfold at arguments that break its `requires`
+// (#2202).
+llvm::SmallVector<std::pair<Value, Encoder::Interval>>
+requiredBounds(mlir::func::FuncOp f) {
+  llvm::SmallVector<std::pair<Value, Encoder::Interval>> out;
+  if (f.isExternal() || f->hasAttr("pia.spec"))
+    return out;
+  contract::RequiresOp first;
+  for (Operation &op : f.getBody().front())
+    if (auto r = mlir::dyn_cast<contract::RequiresOp>(op)) {
+      first = r;
+      break;
+    }
+  if (!first)
+    return out;
+  auto constant = [](Value v) -> std::optional<APInt> {
+    if (auto k = v.getDefiningOp<ConstantOp>())
+      return k.getValue().sextOrTrunc(kRangeBits);
+    return std::nullopt;
+  };
+  auto parameter = [&](Value v) {
+    auto a = mlir::dyn_cast<mlir::BlockArgument>(v);
+    return a && a.getOwner() == &f.getBody().front() &&
+           mlir::isa<IntType>(v.getType());
+  };
+  // One conjunct: `x op c` or `c op x` with x a parameter; false when it is
+  // anything else, which ends the leading ones.
+  auto one = [&](Value c) {
+    auto cmp = c.getDefiningOp<CmpOp>();
+    if (!cmp)
+      return false;
+    Value x = cmp.getLhs(), y = cmp.getRhs();
+    CmpPredicate p = cmp.getPredicate();
+    if (!parameter(x)) {
+      std::swap(x, y);
+      switch (p) {
+      case CmpPredicate::lt:
+        p = CmpPredicate::gt;
+        break;
+      case CmpPredicate::le:
+        p = CmpPredicate::ge;
+        break;
+      case CmpPredicate::gt:
+        p = CmpPredicate::lt;
+        break;
+      case CmpPredicate::ge:
+        p = CmpPredicate::le;
+        break;
+      default:
+        break;
+      }
+    }
+    std::optional<APInt> k = constant(y);
+    if (!parameter(x) || !k)
+      return false;
+    Encoder::Interval r = Encoder::rangeOf(mlir::cast<IntType>(x.getType()));
+    APInt one(kRangeBits, 1);
+    switch (p) {
+    case CmpPredicate::lt:
+      r.second = *k - one;
+      break;
+    case CmpPredicate::le:
+      r.second = *k;
+      break;
+    case CmpPredicate::gt:
+      r.first = *k + one;
+      break;
+    case CmpPredicate::ge:
+      r.first = *k;
+      break;
+    case CmpPredicate::eq:
+      r = {*k, *k};
+      break;
+    default:
+      return false;
+    }
+    if (r.first.sgt(r.second))
+      return false;
+    out.push_back({x, r});
+    return true;
+  };
+  // The conjuncts in the order they are assumed, until one is not a bound.
+  std::function<bool(Value)> walk = [&](Value c) {
+    if (auto a = c.getDefiningOp<mlir::arith::AndIOp>())
+      return walk(a.getLhs()) && walk(a.getRhs());
+    return one(c);
+  };
+  walk(first.getPredicate());
+  return out;
+}
+
+unsigned exactBits(mlir::func::FuncOp f, unsigned enough, bool own) {
+  llvm::SmallVector<std::pair<Value, Encoder::Interval>> bounds;
+  if (own)
+    bounds = requiredBounds(f);
   auto measure = [&](const llvm::DenseSet<Operation *> *spec) {
     ExactRanges ranges(spec);
+    for (auto &[v, r] : bounds)
+      ranges.bound(v, r);
     f.walk([&](Operation *op) {
       if (arithMode(op))
         ranges.of(op->getResult(0));
@@ -243,7 +352,7 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
   while (!work.empty()) {
     mlir::func::FuncOp f = work.pop_back_val();
     if (!seen.insert(f.getOperation()).second) continue;
-    exact = std::max(exact, exactBits(f, std::max(exact, kBaseWidth)));
+    exact = std::max(exact, exactBits(f, std::max(exact, kBaseWidth), f == fn));
     f.walk([&](Operation *op) {
       if (auto m = mlir::dyn_cast<MulOp>(op))
         need = std::max(need, productBits(m.getLhs().getType(),
