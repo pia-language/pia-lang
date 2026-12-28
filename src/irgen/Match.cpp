@@ -90,8 +90,12 @@ R Gen::genCtor(const Node &n, const sema::Ctor &c, std::optional<TV> payload) {
   // A recursive variant (ADR 0047) is built by its constructor's name.
   if (auto rec = mlir::dyn_cast<RecType>(c.variant)) {
     llvm::SmallVector<Value> operands;
-    if (payload && c.payload)
+    if (payload && c.payload) {
+      if (!keepsType(l, payload->value, c.payload,
+                     cat("the payload of '", c.name, "'"), Keep::payload))
+        return std::nullopt;
       operands.push_back(payload->value);
+    }
     return TV{create<RecMakeOp>(l, rec, b_.getStringAttr(c.name), operands)
                   .getResult(),
               rec};
@@ -262,12 +266,23 @@ Value Gen::defaultValue(Location l, Type t) {
     if (!defaulting_.insert(t).second)
       return Value();
     Value out;
-    for (const sema::Ctor *c : types_.ctorsOf(rec)) {
+    // One with no `where` to meet, if there is one.
+    std::vector<const sema::Ctor *> ctors = types_.ctorsOf(rec);
+    std::stable_partition(ctors.begin(), ctors.end(), [&](const sema::Ctor *c) {
+      return !c->payload || !holdsRefined(c->payload);
+    });
+    for (const sema::Ctor *c : ctors) {
       llvm::SmallVector<Value> payload;
       if (c->payload) {
-        Value d = defaultValue(l, c->payload);
+        llvm::SmallVector<int64_t> leaves = startingLeaves(l, c->payload);
+        llvm::ArrayRef<int64_t> rest = leaves;
+        Value d = holdsRefined(c->payload) ? fromLeaves(l, c->payload, rest)
+                                           : defaultValue(l, c->payload);
         if (!d)
           continue;
+        if (!keepsType(l, d, c->payload, cat("the payload of '", c->name, "'"),
+                       Keep::madePayload))
+          break;
         payload.push_back(d);
       }
       out = create<RecMakeOp>(l, rec, b_.getStringAttr(c->name), payload)
@@ -1190,6 +1205,14 @@ R Gen::genMatchBuiltin(const Node &n) {
     }
     auto p = create<RecPayloadOp>(l, mlir::TypeRange{c->payload}, b->value,
                                   b_.getStringAttr(c->name));
+    // The payload met its `where` when the value was built (keepsType).
+    if (!contract_ && !ghost_ && holdsRefined(c->payload)) {
+      llvm::SmallVector<Value> facts;
+      if (!typeFacts(p->getResult(0), c->payload, facts))
+        return std::nullopt;
+      if (!facts.empty())
+        derivedAssume(l, allOf(l, facts));
+    }
     passPayloadLenders(n, *b);
     return stored(n, TV{p->getResult(0), c->payload});
   }

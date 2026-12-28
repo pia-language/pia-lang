@@ -1,0 +1,140 @@
+(* Whoever reads a buffer's element, or matches on a recursive value, takes
+   as given what its type's `where` says of it. So each place that keeps a
+   value there proves it: a store, an array literal, `zeros`, a `cast` that
+   fills memory with a type's default, and a constructor (#2262).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let span = type { lo : u8; hi : u8 } where lo <= hi
+let gap = type { lo : u8; hi : u8 } where lo < hi
+let need (s : span) : unit ensures s.lo <= s.hi = ()
+
+(* A buffer. *)
+let store (xs : inout mutable [span]) : unit
+  requires len xs = 1
+(* CHECK: where_kept.pia:[[@LINE+2]]:3: failed: the element meets the 'where' of its type 'span'
+*)
+= xs.[0] <- { lo = 7; hi = 3 }
+
+let swap (xs : inout mutable [span]) : unit
+  requires len xs = 2
+= let a = xs.[0] in
+  xs.[0] <- xs.[1];
+  xs.[1] <- a
+
+let field (xs : inout mutable [span]) : unit
+  requires len xs = 1
+(* CHECK: where_kept.pia:[[@LINE+2]]:3: failed: the element meets the 'where' of its type 'span'
+*)
+= xs.[0].hi <- 0
+
+(* A field's write may count on what the element met before it. *)
+let grow (xs : inout mutable [span]) : unit
+  requires len xs = 1
+(* CHECK: where_kept.pia:[[@LINE+2]]:25: proved: the element meets the 'where' of its type 'span'
+*)
+= if xs.[0].hi < 9 then xs.[0].hi <- xs.[0].hi + 1
+
+(* CHECK: where_kept.pia:[[@LINE+3]]:53: failed: the element meets the 'where' of its type 'span'
+*)
+let literal () : unit
+= let xs : mutable [span; 2] = [{ lo = 1; hi = 2 }; { lo = 7; hi = 3 }] in need xs.[1]
+
+(* Memory that starts with a value nobody wrote. *)
+let zero () : u8
+= let xs : mutable [span; 400] = zeros in xs.[9].hi - xs.[9].lo
+
+let no_zero () : u8
+(* CHECK: where_kept.pia:[[@LINE+2]]:31: failed: zero meets the 'where' of its type 'gap'
+*)
+= let xs : mutable [gap; 4] = zeros in xs.[0].hi - xs.[0].lo - 1
+
+(* A cast starts its elements with zeros where the `where` lets it, and
+   otherwise with small values that piac finds, 0 and 1 for a `gap`. *)
+let filled (b : inout mutable [u8]) : unit
+  requires len b = 2
+(* CHECK: where_kept.pia:[[@LINE+2]]:27: proved: the default a cast fills in meets the 'where' of its type 'gap'
+*)
+= let s : mutable [gap] = cast b in ()
+
+let tight = type { n : i64 where n < 0 - 5; on : bool; v : int{3..90}; gap : gap } where on && v > 50
+
+let searched (b : inout mutable [u8]) : unit
+  requires len b = size_of tight
+(* CHECK: where_kept.pia:[[@LINE+2]]:29: proved: the default a cast fills in meets the 'where' of its type 'tight'
+*)
+= let s : mutable [tight] = cast b in ()
+
+(* It tries a few numbers for each field, those in the `where` among them. *)
+let hidden = type { a : u32; b : u32 } where a * b = 8633 && a > 1 && b > 1
+
+let missed (b : inout mutable [u8]) : unit
+  requires len b = size_of hidden
+(* CHECK: where_kept.pia:[[@LINE+2]]:30: failed: the default a cast fills in meets the 'where' of its type 'hidden'
+*)
+= let s : mutable [hidden] = cast b in ()
+
+(* A generic's proof has no `where` to break, so an instance whose type has
+   one is proved itself. *)
+let view (t : type) (b : inout mutable [u8]) : unit
+  requires len b = 2 * size_of t
+= let s : mutable [t] = cast b in ()
+
+let fine (b : inout mutable [u8]) : unit
+  requires len b = 2 * size_of gap
+= view<gap> b
+
+let broken (b : inout mutable [u8]) : unit
+  requires len b = 2 * size_of hidden
+= view<hidden> b
+
+(* A spec array. *)
+let lemma look (s : span) : unit ensures s.lo <= s.hi = ()
+
+let ghost (spec t : inout mutable [span; 4]) : unit
+(* CHECK: where_kept.pia:[[@LINE+2]]:3: failed: the element meets the 'where' of its type 'span'
+*)
+= t.[0] <- { lo = 7; hi = 3 };
+  look t.[0]
+
+let ghost_zeros () : unit
+(* CHECK: where_kept.pia:[[@LINE+2]]:35: failed: the spec array meets the 'where' of its type '[gap; 4]'
+*)
+= let spec t : mutable [gap; 4] = zeros in ()
+
+(* A constructor's payload. *)
+let box = let (t : type) => type { slot : [t]; owner : int }
+let rec tree = type | Leaf | Range of span | Node of { left : box tree; key : u8 }
+
+(* CHECK: where_kept.pia:[[@LINE+2]]:22: failed: the payload of 'Range' meets the 'where' of its type 'span'
+*)
+let make () : tree = Range { lo = 7; hi = 3 }
+
+let width (t : tree) : u8
+= match t with
+  | Range s -> s.hi - s.lo
+  | _ -> 0
+
+let widen (t : tree) : tree
+= match t with
+  | Range s -> Range { lo = 0; hi = s.hi }
+  | Leaf -> Leaf
+  | Node n -> Node n
+
+(* An element moved out of its slot left empty slices there, so what is read
+   next need not meet the `where`, nor may a write of one field count on it. *)
+let tok = let (r : region) => type { xs : borrowed(r) mutable [u8]; n : usize } where n <= len xs @linear
+
+let eat (r : region) (h : moved tok r) : unit
+= let { xs = _; n = _ } = h in ()
+
+let gone (r : region) (s : borrowed inout mutable [tok r]) : unit
+  requires len s = 1 && len s.[0].xs > 0
+= eat s.[0];
+  (* CHECK: where_kept.pia:[[@LINE+2]]:3: failed: the element meets the 'where' of its type 'tok'
+  *)
+  s.[0].n <- s.[0].n
+
+(* The instance of `view`.
+// CHECK: failed: the default a cast fills in meets the 'where' of its type 'hidden'
+// CHECK: 10 failed
+*)

@@ -1959,6 +1959,125 @@ bool Gen::typeFacts(Value v, Type t, llvm::SmallVectorImpl<Value> &facts,
   return true;
 }
 
+// The elements whose loads make up `v`, whose type says something of them:
+// `{ lo = xs.[0].lo; hi = 3 }` is made from `xs.[0]`.
+static void loadsWithin(Value v, llvm::SetVector<Value> &loads) {
+  llvm::SmallVector<Value> work{v};
+  llvm::DenseSet<Value> seen;
+  while (!work.empty()) {
+    Value x = work.pop_back_val();
+    if (!seen.insert(x).second)
+      continue;
+    mlir::Operation *op = x.getDefiningOp();
+    if (!op || op->getNumRegions() != 0)
+      continue;
+    if (mlir::isa<LoadOp>(op)) {
+      loads.insert(x);
+      continue;
+    }
+    if (mlir::isa<mlir::func::CallOp>(op))
+      continue; // its result's facts are the callee's
+    work.append(op->operand_begin(), op->operand_end());
+  }
+}
+
+// Whether a slot still held `v` when it was loaded: an element moved out left
+// its slices empty (#2060). None where `v` has slices that no field reaches.
+Value Gen::slotHeld(Location l, Value v) {
+  Value some;
+  if (mlir::isa<SliceType>(v.getType()))
+    return cmp(l, CmpPredicate::ne,
+               create<FromIndexOp>(l, types_.usize(),
+                                   create<LenOp>(l, b_.getIndexType(), v)),
+               counterConst(l, 0));
+  if (auto rt = mlir::dyn_cast<RecordType>(v.getType()))
+    for (auto [i, name] : llvm::enumerate(rt.getFieldNames())) {
+      Type ft = rt.getFieldTypes()[i];
+      if (rt.isSpecField(i) || !viewsStorage(ft))
+        continue;
+      Value one = slotHeld(
+          l, create<FieldOp>(l, ft, v, mlir::cast<mlir::StringAttr>(name)));
+      if (one)
+        some =
+            some ? create<mlir::arith::OrIOp>(l, some, one).getResult() : one;
+    }
+  return some;
+}
+
+// A goal that `v`, about to be kept in a buffer or by a constructor, is a
+// value of `t`: what the `where` of its record says holds, and that of each
+// record in it. Whoever reads it back takes that as given (#1504), so nothing
+// may be kept that does not meet it (#2262). The elements it was made from
+// were checked when they were stored, so the goal may use what their types
+// say.
+bool Gen::keepsType(Location l, Value v, Type t, llvm::StringRef where,
+                    Keep how) {
+  if (contract_ || ghost_ || !holdsRefined(t))
+    return true;
+  // An element, or what a call gives back, as it is. A constructor is not a
+  // slot: its payload is taken to meet the `where` even with empty slices,
+  // which an element moved out of its slot left there.
+  if (mlir::Operation *op = v.getDefiningOp();
+      op && how == Keep::slot && mlir::isa<LoadOp, mlir::func::CallOp>(op) &&
+      !mlir::isa<ArrayType>(t))
+    return true;
+  llvm::SmallVector<Value> facts, given;
+  if (!typeFacts(v, t, facts))
+    return false;
+  if (facts.empty())
+    return true;
+  llvm::SetVector<Value> loads;
+  bool made = how == Keep::made || how == Keep::madePayload;
+  if (!made)
+    loadsWithin(v, loads);
+  for (Value x : loads) {
+    llvm::SmallVector<Value> says;
+    if (!typeFacts(x, x.getType(), says))
+      return false;
+    if (says.empty())
+      continue;
+    Value all = allOf(l, says);
+    if (viewsStorage(x.getType())) {
+      Value held = slotHeld(l, x);
+      if (!held)
+        continue;
+      all = implies(l, held, all);
+    }
+    given.push_back(all);
+  }
+  Value holds = allOf(l, facts);
+  // What starts with empty slices is as one moved out: not held yet.
+  if (how == Keep::made && viewsStorage(t) && !mlir::isa<ArrayType>(t))
+    if (Value held = slotHeld(l, v))
+      holds = implies(l, held, holds);
+  if (!given.empty())
+    holds = implies(l, allOf(l, given), holds);
+  auto a = create<contract::AssertOp>(l, holds);
+  // At a type parameter there is no `where` to break, so an instance that
+  // has one is not proved by its generic's proof (dischargedByGeneric).
+  if (made)
+    a->setAttr("pia.type_default", b_.getUnitAttr());
+  a->setAttr("pia.claim",
+             b_.getStringAttr(cat(where, " meets the 'where' of its type '",
+                                  typeName(t), "'")));
+  return true;
+}
+
+// The same for the value that a `cast` fills its view with, `t` made of
+// `leaves`: a record's, or those of a recursive value's first constructor.
+bool Gen::keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves) {
+  Keep how = Keep::made;
+  if (auto rec = mlir::dyn_cast<RecType>(t)) {
+    t = types_.ctorsOf(rec).front()->payload;
+    how = Keep::madePayload;
+  }
+  if (contract_ || ghost_ || !t || !holdsRefined(t))
+    return true;
+  Value v = fromLeaves(l, t, leaves);
+  // What has no default has no layout that a cast can fill (elementBytes).
+  return !v || keepsType(l, v, t, "the default a cast fills in", how);
+}
+
 Value Gen::allOf(Location l, llvm::ArrayRef<Value> facts) {
   Value all = facts.front();
   for (Value f : facts.drop_front())
@@ -2900,6 +3019,10 @@ R Gen::genLetIn(const Node &n, Type expected) {
     contract_ = true;
     v = genLocalArray(valueNode, localArray);
     contract_ = false;
+    // Its elements are values of their type as any others are.
+    if (v && !keepsType(loc(valueNode), v->value, localArray, "the spec array",
+                        Keep::made))
+      return std::nullopt;
     if (v)
       v->value.getDefiningOp()->setAttr(PiaDialect::getSpecStateAttrName(),
                                         b_.getUnitAttr());
