@@ -108,6 +108,8 @@ nav:
   - Debugging C++ with the REPL: repl-debugging.md
   - Case studies:
       - Famous bugs, proved away: cases/index.md
+      - Therac-25: cases/therac-25.pia.md
+      - Ariane 5 flight 501: cases/ariane-5.pia.md
       - Heartbleed: cases/heartbleed.pia.md
       - Binary search: cases/binary-search.pia.md
       - Cloudbleed: cases/cloudbleed.pia.md

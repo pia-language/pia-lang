@@ -1209,6 +1209,7 @@ private:
 
   mlir::DenseI64ArrayAttr oneAddresses(Type t);
 
+  bool elementsLendToWrite(Type t, unsigned depth = 0);
   mlir::DenseI64ArrayAttr mayWriteLeaves(const sema::Param &p);
 
   const Node &asGiven(const Node &clause, const sema::FuncSig &sig);
@@ -1677,7 +1678,12 @@ private:
 
   bool readOnlyRecord(const Binding &b);
 
-  void writesOwnRecords(const Node &at, Value v);
+  bool readOnlyElement(Value v, const std::vector<llvm::StringRef> &path);
+  bool mayWriteAt(Type t, llvm::ArrayRef<llvm::StringRef> path, bool changes);
+  void heldInElements(LoadOp load, std::vector<llvm::StringRef> path,
+                      std::vector<StorageKey> &out);
+  void placesLent(Value v, bool lent, std::vector<StorageKey> &out);
+  void writesOwnRecords(const Node &at, Value v, bool moved = false);
 
   std::optional<bool> mayWriteSource(Value v, std::set<void *> &followed);
 
@@ -1731,7 +1737,8 @@ private:
 
   struct Views;
 
-  void forgetOtherNames(mlir::func::FuncOp fn);
+  bool forgetOtherNames(const Node &code, const sema::FuncSig &sig,
+                        mlir::func::FuncOp fn);
 
   bool mayHold(Type to, Type from);
 
@@ -2648,6 +2655,8 @@ private:
   };
 
   void collectCrossing(const Node &program);
+
+  bool isHandle(Type t) const;
 
   std::optional<std::string> whyStays(Type t, bool Crossing::*may,
                                       std::set<const void *> inside = {});

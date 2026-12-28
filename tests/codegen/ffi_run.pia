@@ -15,6 +15,15 @@ interface Calls @abi(c) = sig
   let plus_answer : (x : i32) -> i32
     requires x <= 1000
   let counted : (x : i32) -> i32
+  let unread : (x : i32) -> i32
+  let widen_u8 : (x : u8) -> i32
+  let widen_i8 : (x : i8) -> i32
+  let flip_bool : (x : bool) -> bool
+  let flip_byte : (x : u8) -> u8
+  let same_word : (xs : [u8]) -> bool
+  let va_unread : (a : i64) -> i64
+  let low_u8 : (x : i32) -> i32
+  let low_i8 : (x : i32) -> i32
 end
 
 let sum_bytes (xs : [u8]) (n : usize) : u32
@@ -79,3 +88,46 @@ let bump (x : i32) : i32 = unsafe raw x
 let counted (x : i32) : i32 =
   let y = bump x in
   counter
+
+(* One symbol declared with several types that C passes alike (#2225). A
+   declaration of result `unit` leaves C's result unread. *)
+let raw_unread (x : i32) : unit = extern "raw_c"
+
+let unread (x : i32) : i32 =
+  unsafe raw_unread x;
+  unsafe raw x
+
+(* C's `int8_t` is extended to an int by its sign and `uint8_t` with zeros,
+   so each call extends its argument as its own declaration says. *)
+let widen_u (x : u8) : i32 ensures true = extern "widen_c"
+let widen_s (x : i8) : i32 ensures true = extern "widen_c"
+let widen_u8 (x : u8) : i32 = widen_u x
+let widen_i8 (x : i8) : i32 = widen_s x
+
+(* A result C declares `uint8_t`, read as each. *)
+let low_u (x : i32) : u8 ensures true = extern "low_c"
+let low_s (x : i32) : i8 ensures true = extern "low_c"
+let low_u8 (x : i32) : i32 = low_u x
+let low_i8 (x : i32) : i32 = low_s x
+
+(* A bool is a byte. *)
+let flip_1 (x : bool) : bool ensures true = extern "flip_c"
+let flip_8 (x : u8) : u8 ensures true = extern "flip_c"
+let flip_bool (x : bool) : bool = flip_1 x
+let flip_byte (x : u8) : u8 = flip_8 x
+
+(* A buffer is an address, a word. *)
+let word_of (xs : [u8]) : u64 ensures true = extern "word_c"
+let word_at (x : u64) : u64 ensures true = extern "word_c"
+let same_word (xs : [u8]) : bool =
+  let w = word_of xs in
+  word_at w = w
+
+let sum_unread (n : i32) (a : i64) : unit @variadic(1)
+  requires n = 1
+  ensures true
+= extern "sum_va"
+
+let va_unread (a : i64) : i64 =
+  sum_unread 1 a;
+  sum2 2 a 1

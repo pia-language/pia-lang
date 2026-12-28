@@ -1,0 +1,30 @@
+(* Products and quotients that stop at both ends of their type, a shift of a
+   range's type, a value that is stored under a condition, and what a buffer
+   was on entry, passed to a function. *)
+let times (a : i8) (b : i8) : i8 @overflow(saturate)
+  ensures int a * int b > 127 ==> result = 127
+= a * b
+
+let over (a : i8) (b : i8) : i8 @overflow(saturate)
+  requires b <> 0
+  ensures b = 1 ==> result = a
+= a / b
+
+let wide = int{-32768..65535}
+let half (a : wide) : wide
+= a >> 1
+
+let raise (xs : inout mutable [u8]) (i : usize) : unit
+  requires i < len xs
+  ensures old xs.[i] < 200 ==> xs.[i] = old xs.[i] + 1
+= if xs.[i] < 200 then xs.[i] <- xs.[i] + 1 else ()
+
+let lemma alike (xs : [u8]) (ys : [u8]) (i : usize) : unit
+  requires i < len xs && i < len ys && xs.[i] = ys.[i]
+  ensures ys.[i] = xs.[i]
+= ()
+
+let first (xs : inout mutable [u8]) (i : usize) (x : u8) : unit
+  requires i < len xs && i > 0
+  ensures xs.[i] = x
+= xs.[i] <- x; alike (old xs) xs 0

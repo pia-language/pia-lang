@@ -90,7 +90,9 @@ CASES = [
     "//docs:cases/libwebp.pia.md",
     "//docs:cases/bun-readfile.pia.md",
     "//docs:cases/zlib-gzip-extra.pia.md",
+    "//docs:cases/ariane-5.pia.md",
     "//docs:cases/giflib-background.pia.md",
+    "//docs:cases/therac-25.pia.md",
     "//docs:cases/spectre-rowhammer.pia.md",
 ]
 

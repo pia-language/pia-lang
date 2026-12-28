@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-Status: Proposed. Dean wants very little unsafe code or undefined behaviour in Pia, with the assumptions moved to targets with theories and models, and chose registers and board maps as the first work after profiles (2026-12-28, on the [design doc](https://claude.ai/artifact/2whyQzKvcaHQcS4huzdLmC)). The rest of this ADR is for review. A prototype of section 1 runs; nothing is in the library. Builds on [ADR 0142](0142-profiles-say-what-a-build-has.md) (profiles), [ADR 0065](0065-lowerings-written-in-pia.md) (`@lower`) and [ADR 0049](0049-targets-are-theories.md) (targets are theories).
+Status: Accepted (Dean, 2026-12-28). Dean wants very little unsafe code or undefined behaviour in Pia, with the assumptions moved to targets with theories and models, and chose registers and board maps as the first work after profiles (2026-12-28, on the [design doc](https://claude.ai/artifact/2whyQzKvcaHQcS4huzdLmC)). A prototype of section 1 runs; nothing is in the library. Builds on [ADR 0142](0142-profiles-say-what-a-build-has.md) (profiles), [ADR 0065](0065-lowerings-written-in-pia.md) (`@lower`) and [ADR 0049](0049-targets-are-theories.md) (targets are theories).
 
 ## Context
 
@@ -92,13 +92,13 @@ The table is a claim about the device, so it is listed as trusted with the addre
 
 ## Steps
 
-| Step | What | Size |
-| --- | --- | --- |
-| 1 | `Pia.Device`: the three types, `read`, `write` and `settle`, with tests that count the accesses in the object | S |
-| 2 | The map of QEMU's arm64 `virt` board and its checks | M |
-| 3 | A serial driver with no unsafe code, booted in CI | S |
-| 4 | Protocols: device state from `machine`, on the serial port | S |
-| 5 | The generator from register descriptions | M |
+| Step | What | Size | Issue |
+| --- | --- | --- | --- |
+| 1 | `Pia.Device`: the three types, `read`, `write` and `settle`, with tests that count the accesses in the object | S | [#2252](https://github.com/pia-language/pia-lang/issues/2252) |
+| 2 | The map of QEMU's arm64 `virt` board and its checks | M | [#2253](https://github.com/pia-language/pia-lang/issues/2253) |
+| 3 | A serial driver with no unsafe code, booted in CI | S | [#2254](https://github.com/pia-language/pia-lang/issues/2254) |
+| 4 | Protocols: device state from `machine`, on the serial port | S | [#2255](https://github.com/pia-language/pia-lang/issues/2255) |
+| 5 | The generator from register descriptions | M | [#2256](https://github.com/pia-language/pia-lang/issues/2256) |
 
 Sizes compare the steps with each other; they are not durations.
 

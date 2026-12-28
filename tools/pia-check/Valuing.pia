@@ -70,9 +70,56 @@ let lemma righted_none (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who :
   with righted
 = ()
 
-let lemma righted_more (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (u : [int]) (k : u32) : unit
-  with righted, ready
+(* One entry more, for the same values. *)
+let lemma righted_step (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (k : usize) : unit
+  requires righted class l tb nt who nodes set v k && k < len who && len nodes = len who && k < len v && k <= 0xFFFF_FFFF
+  requires nodes.[k].a < len v && nodes.[k].b < len v && v.[k] = value class l tb nt who nodes set v k
+  ensures righted class l tb nt who nodes set v (k + 1)
+  with righted
 = ()
+
+(* What entry i is, by what is known of the entries before k. *)
+let lemma righted_at (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (k : usize) (i : usize) : unit
+  requires righted class l tb nt who nodes set v k && i < k
+  ensures len nodes = len who && i < len who && i < len v && i <= 0xFFFF_FFFF && nodes.[i].a < len v && nodes.[i].b < len v && v.[i] = value class l tb nt who nodes set v i
+  with righted
+= ()
+
+(* An entry before k is made of entries before k, so what k is does not matter to it. *)
+let lemma value_kept (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (u : [int]) (k : u32) (i : u32) : unit
+  requires ready nt who nodes && i < k && k < len who && len v >= len who && len u = len v && len nodes = len who
+  requires nodes.[i].a < len v && nodes.[i].b < len v
+  requires forall (j in 0 .. len v). j <> k ==> u.[j] = v.[j]
+  ensures value class l tb nt who nodes set u i = value class l tb nt who nodes set v i
+  with ready
+= ()
+
+(* Nor to k itself. *)
+let lemma value_same (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (u : [int]) (k : u32) : unit
+  requires ready nt who nodes && k < len who && len v >= len who && len u = len v && len nodes = len who
+  requires nodes.[k].a < len v && nodes.[k].b < len v
+  requires forall (j in 0 .. len v). j <> k ==> u.[j] = v.[j]
+  ensures value class l tb nt who nodes set u k = value class l tb nt who nodes set v k
+  with ready
+= ()
+
+let rec lemma righted_kept (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (u : [int]) (k : u32) (n : usize) : unit
+  requires ready nt who nodes && righted class l tb nt who nodes set v k && n <= k && k < len who && len nodes = len who && len v >= len who && len u = len v
+  requires forall (i in 0 .. len v). i <> k ==> u.[i] = v.[i]
+  ensures righted class l tb nt who nodes set u n
+  decreases n
+= if n = 0 then righted_none class l tb nt who nodes set u
+  else (
+    righted_kept class l tb nt who nodes set v u k (n - 1);
+    righted_at class l tb nt who nodes set v k (n - 1);
+    value_kept class l tb nt who nodes set v u k (n - 1);
+    righted_step class l tb nt who nodes set u (n - 1)
+  )
+
+let lemma righted_more (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (u : [int]) (k : u32) : unit
+= righted_kept class l tb nt who nodes set v u k k;
+  value_same class l tb nt who nodes set v u k;
+  righted_step class l tb nt who nodes set u k
 
 let rec lemma first_is (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (t : u32) (n : usize) (j : usize) : unit
   requires n <= len who && j < n

@@ -319,7 +319,30 @@ theorem rung_right {w m k : Nat} {x one far : BitVec w} (hw : 68 ≤ w) (hx : x.
   have h := is_and (is_down hw (is_of hx hm) hf) h1
   rw [Nat.testBit_eq_decide_div_mod_eq, Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← Nat.and_one_is_mod, ← h.1, ← h1.1, ← BitVec.toNat_inj, h1.1]
 
+/-- The same whatever number x has, as the bits that `clz` and `ctz` go by are
+those of the term: a claim may ask them of a number that is in no type. -/
+theorem rung_any {w k : Nat} {x one far : BitVec w} (h1 : one = 1#w) (hf : far.toNat = k) (hk : k < w) :
+    (x.sshiftRight' far &&& one == one) = x.getLsbD k := by
+  subst h1 hf
+  have h0 : 0 < w := by omega
+  have h : (x.sshiftRight' far)[0] = x[far.toNat] := by
+    rw [← BitVec.getLsbD_eq_getElem, BitVec.sshiftRight_eq', BitVec.getLsbD_sshiftRight, ← BitVec.getLsbD_eq_getElem]
+    simp [hk, Nat.pos_iff_ne_zero.mp h0]
+  rw [BitVec.getLsbD_eq_getElem hk, ← h, Bool.eq_iff_iff, beq_iff_eq]
+  constructor
+  · intro e
+    have e' := congrArg (fun v => BitVec.getLsbD v 0) e
+    simpa [BitVec.getLsbD_eq_getElem h0, h0] using e'
+  · intro e
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    by_cases hz : i = 0
+    · subst hz
+      rw [BitVec.getLsbD_and, BitVec.getLsbD_eq_getElem h0, e, Bool.true_and]
+    · simp [BitVec.getLsbD_one, hz]
+
 #print axioms summed_right
 #print axioms ladder_right
 #print axioms rung_right
+#print axioms rung_any
 end Pia.Counts

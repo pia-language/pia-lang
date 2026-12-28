@@ -6,7 +6,8 @@
 //
 // A local has a new value wherever it changes, so what each may be is found by
 // following values back to where they were made, with no regard to where one is
-// used. A state is one slot that changes in place: what it holds is Kept.cpp's.
+// used. What the elements of a buffer view is kept as one, whichever of them it
+// is. A state is one slot that changes in place: what it holds is Kept.cpp's.
 #include "irgen/Gen.h"
 
 #include "irgen/Access.h"
@@ -82,16 +83,26 @@ struct Gen::Views {
     mlir::Operation *call;
     bool out;
     Value within;
+    // What puts it in an element, if that is how it goes.
+    mlir::Operation *put;
+    // Whether only a region that the two have in common says so, of a call
+    // that may write an allocator there: it answers for what it lends.
+    bool answered = false;
 
     explicit Edge(Node to, mlir::Operation *call = nullptr, bool out = false,
-                  Value within = {})
-        : to(to), call(call), out(out), within(within) {}
+                  Value within = {}, mlir::Operation *put = nullptr)
+        : to(to), call(call), out(out), within(within), put(put) {}
   };
   struct KeyLess {
     bool operator()(const StorageKey &a, const StorageKey &b) const {
       const void *x = a.first.getAsOpaquePointer();
       const void *y = b.first.getAsOpaquePointer();
       return std::tie(x, a.second) < std::tie(y, b.second);
+    }
+  };
+  struct TypeLess {
+    bool operator()(Type a, Type b) const {
+      return a.getAsOpaquePointer() < b.getAsOpaquePointer();
     }
   };
   // How the verifier knows a buffer.
@@ -108,6 +119,16 @@ struct Gen::Views {
   std::vector<std::vector<Edge>> edges;
   std::vector<std::set<Reach>> reaches;
   std::vector<Known> known;
+  std::vector<Type> elements; // the type of its elements, for each node
+  // What the elements of a piece of memory hold at a path, as one buffer for
+  // all of them, and the memory for each such buffer (#2192).
+  std::map<std::pair<Node, access::Path>, Node> contents;
+  std::map<Node, Node> holder;
+  // Adds the edges in and out of the contents of what a buffer is known to be
+  // so far, for each operation that puts slices there or reads them.
+  std::vector<std::function<void()>> passes;
+  std::set<std::tuple<Node, Node, mlir::Operation *>> linked;
+  bool changed = false;
   llvm::DenseMap<mlir::Operation *, bool> forOld;
 
   // Where a type holds buffers, and which of them are its own (`shared` has the
@@ -116,6 +137,9 @@ struct Gen::Views {
     std::vector<access::Path> all, shared;
     std::vector<Type> elements; // of `all`
     std::vector<Type> sharedElements;
+    // Those that a copy of it shares, or arrays of such: what it holds of
+    // others' as an element.
+    std::vector<access::Path> kept;
   };
   llvm::DenseMap<Type, std::unique_ptr<Held>> held;
 
@@ -132,6 +156,11 @@ struct Gen::Views {
         h->elements.push_back(gen.elementType(typeAt(t, p)));
       for (const access::Path &p : h->shared)
         h->sharedElements.push_back(gen.elementType(typeAt(t, p)));
+      h->kept = h->shared;
+      for (const access::Path &p : h->all)
+        if (Type at = typeAt(t, p);
+            mlir::isa<ArrayType>(at) && gen.holdsViews(at, /*shared=*/true))
+          h->kept.push_back(p);
     }
     return *h;
   }
@@ -166,8 +195,140 @@ struct Gen::Views {
       edges.emplace_back();
       reaches.emplace_back();
       known.push_back(Known::Followed);
+      elements.push_back(
+          gen.elementType(typeAt(it->first.first.getType(), it->first.second)));
     }
     return it->second;
+  }
+
+  // What the elements of `memory` hold at `path`, where that is a buffer of
+  // `element`s. It may be memory of its own: an argument's elements view what
+  // the caller put there.
+  Node contentOf(Node memory, const access::Path &path, Type element) {
+    auto [it, added] = contents.try_emplace({memory, path}, keys.size());
+    if (added) {
+      Node n = it->second;
+      keys.emplace_back();
+      edges.emplace_back();
+      reaches.push_back({{n}});
+      known.push_back(Known::Lent);
+      elements.push_back(element);
+      holder[n] = memory;
+      changed = true;
+    }
+    return it->second;
+  }
+  // The same, for all the memory that `buffer` may be: each with its path and
+  // the type of its elements.
+  struct Content {
+    Node node;
+    const access::Path &path;
+    Type element;
+  };
+  std::vector<Content> contentsOf(Node buffer) {
+    std::vector<Content> out;
+    Type t = elements[buffer];
+    if (!t)
+      return out;
+    std::set<Node> memories;
+    for (const Reach &r : reaches[buffer])
+      memories.insert(r.memory);
+    for (const access::Path &path : in(t).kept) {
+      Type element = gen.elementType(typeAt(t, path));
+      for (Node m : memories)
+        out.push_back({contentOf(m, path, element), path, element});
+    }
+    return out;
+  }
+  void link(Node from, Node to, mlir::Operation *by, mlir::Operation *put,
+            bool answered = false) {
+    if (from == to || !linked.insert({from, to, put}).second)
+      return;
+    edges[from].emplace_back(to, by, false, Value(), put);
+    edges[from].back().answered = answered;
+    changed = true;
+  }
+
+  // An element of `buffer` is `v`: put there, or taken from there by a load,
+  // `at`.
+  void element(Value buffer, Value v, mlir::Operation *at) {
+    if (in(v.getType()).kept.empty())
+      return;
+    Node b = nodeOf(buffer, {});
+    passes.emplace_back([this, b, v, at] {
+      for (const Content &c : contentsOf(b)) {
+        Node n = nodeOf(v, c.path);
+        if (mlir::isa<LoadOp>(at))
+          link(c.node, n, at, nullptr);
+        else
+          link(n, c.node, nullptr, at);
+      }
+    });
+  }
+  // The elements of `to` may be those of `from`.
+  void copies(Value from, Value to, mlir::Operation *at) {
+    Node a = nodeOf(from, {}), b = nodeOf(to, {});
+    if (!elements[a] || in(elements[a]).kept.empty())
+      return;
+    passes.emplace_back([this, a, b, at] {
+      for (const Content &x : contentsOf(a))
+        for (const Content &y : contentsOf(b))
+          if (x.path == y.path)
+            link(x.node, y.node, nullptr, at);
+    });
+  }
+  // `call` may put the slices that `from` holds, or its elements do, in the
+  // elements of what `to` holds, or what those of `from` hold in `to` itself
+  // where that is a result.
+  void handsOver(mlir::func::CallOp call, Value from, Value to, bool result,
+                 bool answered = false) {
+    std::vector<Node> its, out;
+    bool any = false;
+    auto buffers = [&](Value v, std::vector<Node> &nodes) {
+      for (const access::Path &p : in(v.getType()).all) {
+        nodes.push_back(nodeOf(v, p));
+        Type e = elements[nodes.back()];
+        any |= e && !in(e).kept.empty();
+      }
+    };
+    buffers(from, its);
+    buffers(to, out);
+    if (!any)
+      return;
+    std::vector<Node> views;
+    if (result)
+      for (const access::Path &p : in(to.getType()).shared)
+        views.push_back(nodeOf(to, p));
+    // What a call lends is never known to be only what it was given.
+    for (Node v : views)
+      for (Node b : its)
+        if (Type e = elements[b]; e && holdsKept(e, elements[v]))
+          known[v] = std::max(known[v], Known::Lent);
+    passes.emplace_back([this, call, its, out, views, answered] {
+      std::vector<Content> held;
+      for (Node b : its)
+        for (const Content &c : contentsOf(b))
+          held.push_back(c);
+      for (Node v : views)
+        for (const Content &c : held)
+          if (c.element == elements[v])
+            link(c.node, v, call, nullptr, answered);
+      for (Node b : out)
+        for (const Content &c : contentsOf(b)) {
+          for (Node a : its)
+            if (elements[a] == c.element)
+              link(a, c.node, call, call, answered);
+          for (const Content &x : held)
+            if (x.element == c.element)
+              link(x.node, c.node, call, call, answered);
+        }
+    });
+  }
+  // Whether an element of type `t` holds a buffer of `element`s of others'.
+  bool holdsKept(Type t, Type element) {
+    return llvm::any_of(in(t).kept, [&](const access::Path &p) {
+      return gen.elementType(typeAt(t, p)) == element;
+    });
   }
 
   static Type typeAt(Type t, const access::Path &path) {
@@ -196,13 +357,21 @@ struct Gen::Views {
   // call says so by name. From a region it is none of the buffers of a value
   // that has one owner. A buffer in a record is lent as what it is, and a plain
   // slice maybe as other numbers, by a `cast`.
-  void lends(mlir::func::CallOp call, Value from, Value v, bool named,
-             bool out) {
+  void lends(mlir::func::CallOp call, Value from, Value v, bool named, bool out,
+             bool self) {
     const Held &to = in(v.getType()), &its = in(from.getType());
     const auto &sources = named ? its.all : its.shared;
     const auto &sourceTypes = named ? its.elements : its.sharedElements;
     const auto &results = named ? to.all : to.shared;
     const auto &resultTypes = named ? to.elements : to.sharedElements;
+    const sema::FuncSig &sig = *signature(call);
+    bool answered = !named && llvm::any_of(sig.params, [&](const auto &p) {
+      return !p.spec && writes(p) && !p.regions.empty();
+    });
+    handsOver(call, from, v, /*result=*/true, answered);
+    auto shared = [](const Held &h, const access::Path &p) {
+      return llvm::is_contained(h.shared, p);
+    };
     std::vector<Node> lenders;
     lenders.reserve(sources.size());
     for (const access::Path &p : sources)
@@ -212,6 +381,10 @@ struct Gen::Views {
       for (auto [a, p, sourceType] : llvm::zip(lenders, sources, sourceTypes))
         if (p.empty() || type == sourceType) {
           edges[a].emplace_back(b, call, out, p.empty() ? from : Value());
+          // What a value owns stays apart from the rest of it.
+          edges[a].back().answered =
+              answered || out ||
+              (self && p != path && !(shared(its, p) && shared(to, path)));
           known[b] = Known::Lent;
         }
     }
@@ -221,18 +394,19 @@ struct Gen::Views {
   void results(mlir::func::CallOp call) {
     const sema::FuncSig *sig = signature(call);
     bool out = sig && sema::hasModifier(sig->lentModifiers, "out");
-    auto lent = [&](Value v, llvm::ArrayRef<std::string> regions, auto names) {
+    auto lent = [&](Value v, llvm::ArrayRef<std::string> regions, auto names,
+                    const sema::Param *back) {
       if (!holdsSlice(v.getType()) || !gen.borrowedFrom_.count(v))
         return;
       for (auto [p, from] : llvm::zip(sig->params, call.getOperands())) {
         if (p.spec || !p.type || !holdsSlice(p.type))
           continue;
         if (names(p.name))
-          lends(call, from, v, /*named=*/true, out);
+          lends(call, from, v, /*named=*/true, out, /*self=*/&p == back);
         else if (llvm::any_of(p.regions, [&](const auto &r) {
                    return llvm::is_contained(regions, r);
                  }))
-          lends(call, from, v, /*named=*/false, out);
+          lends(call, from, v, /*named=*/false, out, /*self=*/false);
       }
     };
     unsigned next = 0;
@@ -240,19 +414,33 @@ struct Gen::Views {
       std::vector<size_t> through = threaded(*sig);
       next = call.getNumResults() - through.size();
       if (next > 0)
-        lent(call.getResult(0), sig->resultRegions, [&](const auto &name) {
-          return name == sig->resultLender ||
-                 llvm::is_contained(sig->moreLenders, name);
-        });
+        lent(
+            call.getResult(0), sig->resultRegions,
+            [&](const auto &name) {
+              return name == sig->resultLender ||
+                     llvm::is_contained(sig->moreLenders, name);
+            },
+            nullptr);
       for (auto [i, v] :
            llvm::zip(through, call.getResults().drop_front(next))) {
         const sema::Param &p = sig->params[i];
-        lent(v, p.regions, [&](const auto &name) {
-          return name == p.lender ||
-                 (name == p.name && !sema::hasModifier(p.modifiers, "out"));
-        });
+        lent(
+            v, p.regions,
+            [&](const auto &name) {
+              return name == p.lender ||
+                     (name == p.name && !sema::hasModifier(p.modifiers, "out"));
+            },
+            &p);
       }
     }
+    // What the call may write may keep what it is given from the same region.
+    if (sig)
+      for (auto [p, to] : llvm::zip(sig->params, call.getOperands()))
+        if (!p.spec && (writes(p) || sema::hasModifier(p.modifiers, "mutable")))
+          for (auto [q, from] : llvm::zip(sig->params, call.getOperands()))
+            if (!q.spec && from != to &&
+                (q.name == p.lender || shareRegion(p, q)))
+              handsOver(call, from, to, /*result=*/false);
     // Two names for a view that a call lent share what it is a view of too.
     // What it lent `out` is a part of that, apart from what others lend.
     for (auto [k, v] : llvm::enumerate(call.getResults()))
@@ -264,9 +452,51 @@ struct Gen::Views {
       }
   }
 
+  // Whether two parameters may be given views of one memory: values for several
+  // tasks at once that only their module makes, as the two halves of
+  // Pia.Mem.Shared are. A call may pass them so, and the function is checked as
+  // if every call did (#2195).
+  bool mayShare(const sema::Param &p, const sema::Param &q) const {
+    return gen.isHandle(p.type) && gen.isHandle(q.type) && shareRegion(p, q);
+  }
+  void shares(const sema::FuncSig &sig, mlir::ValueRange args) {
+    for (auto [p, v] : llvm::zip(sig.params, args))
+      for (auto [q, w] : llvm::zip(sig.params, args)) {
+        if (&p == &q || p.spec || q.spec || !mayShare(p, q))
+          continue;
+        for (const access::Path &x : in(v.getType()).all)
+          for (const access::Path &y : in(w.getType()).all) {
+            Node a = nodeOf(v, x), b = nodeOf(w, y);
+            if (elements[a] != elements[b])
+              continue;
+            link(a, b, nullptr, nullptr);
+            known[b] = Known::Lent;
+          }
+      }
+  }
+
+  // The calls that take two arguments that hold buffers, and may write one.
+  std::vector<mlir::func::CallOp> calls;
+  bool asksApart(mlir::func::CallOp call) {
+    const sema::FuncSig *sig = signature(call);
+    if (!sig || call->hasAttr("pia.in_contract") ||
+        (sig->item &&
+         (hasFlag(*sig->item, "spec") || hasFlag(*sig->item, "lemma"))))
+      return false;
+    unsigned held = 0;
+    bool written = false;
+    for (auto [p, v] : llvm::zip(sig->params, call.getOperands()))
+      if (!p.spec && !gen.isFrame(p.type) && !in(v.getType()).all.empty()) {
+        ++held;
+        written |= writes(p) || sema::hasModifier(p.modifiers, "mutable") ||
+                   sema::hasModifier(p.modifiers, "moved");
+      }
+    return written && held > 1;
+  }
+
   // Finds the buffers of `body`, where each comes from, and what writes them.
   // Whether there is any that the verifier does not follow.
-  bool find(mlir::Region &body) {
+  bool find(const sema::FuncSig &sig, mlir::Region &body) {
     auto made = [&](mlir::ValueRange values) {
       for (Value v : values)
         for (const access::Path &path : in(v.getType()).all)
@@ -279,6 +509,7 @@ struct Gen::Views {
           known[nodeOf(v, path)] = Known::Carried;
     };
     made(body.getArguments());
+    shares(sig, body.getArguments());
     body.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
       if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
         if (op->getNumResults() > 0)
@@ -315,16 +546,49 @@ struct Gen::Views {
       } else {
         for (mlir::Region &region : op->getRegions())
           made(region.getArguments());
-        if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+        if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
           results(call);
+          if (asksApart(call))
+            calls.push_back(call);
+        } else if (auto load = mlir::dyn_cast<LoadOp>(op))
+          loaded(load);
         else if (!mlir::isa<SliceOp, FieldOp, RecordOp, EmptyOp>(op))
           made(op->getResults());
+        if (auto store = mlir::dyn_cast<StoreOp>(op))
+          element(store.getBuffer(), store.getValue(), store);
+        if (auto copy = mlir::dyn_cast<CopyOp>(op))
+          copies(copy.getSrc(), copy.getDst(), copy);
       }
     });
-    if (llvm::all_of(known, [](Known k) { return k == Known::Followed; }))
+    const bool plain = passes.empty() && llvm::all_of(known, [](Known k) {
+                         return k == Known::Followed;
+                       });
+    if (plain && calls.empty())
       return false;
-    follow();
+    // Where slices are kept depends on what each buffer may be, and that on
+    // what was read from where they are kept.
+    do {
+      follow();
+      changed = false;
+      for (const auto &pass : passes)
+        pass();
+    } while (changed);
     return true;
+  }
+
+  // An element's own slices are new names; those it shares are what was put
+  // there, which the verifier does not follow.
+  void loaded(LoadOp load) {
+    Value v = load.getResult();
+    const Held &its = in(v.getType());
+    for (const access::Path &path : its.all) {
+      Node n = nodeOf(v, path);
+      if (llvm::is_contained(its.kept, path))
+        known[n] = Known::Lent;
+      else
+        reaches[n].insert({n});
+    }
+    element(load.getBuffer(), v, load);
   }
 
   static Value within(const Reach &r) {
@@ -360,7 +624,8 @@ struct Gen::Views {
             next.within = e.within.getAsOpaquePointer();
         }
         // In the next iteration, what it was given as is another buffer.
-        if (next.within && !lasts(within(next), keys[e.to].first))
+        if (next.within &&
+            (!keys[e.to].first || !lasts(within(next), keys[e.to].first)))
           next.within = nullptr;
         if (reaches[e.to].insert(next).second)
           work.emplace_back(e.to, next);
@@ -375,29 +640,12 @@ struct Gen::Views {
       Node n = chosen.back();
       chosen.pop_back();
       for (const Edge &e : edges[n])
-        if (known[e.to] < known[n] &&
+        if (known[e.to] < known[n] && keys[e.to].first &&
             keys[e.to].first.getDefiningOp<mlir::scf::IfOp>()) {
           known[e.to] = known[n];
           chosen.push_back(e.to);
         }
     }
-  }
-
-  // Whether a call may write the buffer at `path` of a `t` it is given: each
-  // that is not lent to be read alone where it may change what the `t` holds,
-  // as an `inout` or a `mutable` parameter's may (#2180), and else
-  // only one that is lent to be written.
-  bool mayWrite(Type t, const access::Path &path, bool changes) const {
-    for (llvm::StringRef name : path) {
-      auto rt = mlir::cast<RecordType>(t);
-      unsigned i = *rt.fieldIndex(name);
-      bool lent = gen.lendsToWrite(rt, name);
-      if (rt.isLentField(i) && !lent)
-        return false;
-      changes |= lent;
-      t = rt.getFieldTypes()[i];
-    }
-    return changes;
   }
 
   // The callee, where `op` is a call that hands no buffer back and so may only
@@ -429,6 +677,14 @@ struct Gen::Views {
                  (hasFlag(*sig->item, "spec") || hasFlag(*sig->item, "lemma"))))
       return {};
     std::vector<Node> out;
+    // What the call may write in its own right. It may put a slice that an
+    // element shares there first.
+    std::set<Type, TypeLess> direct;
+    for (auto [p, v] : llvm::zip(sig->params, op->getOperands()))
+      if (!p.spec && writes(p) && mlir::isa<RecordType>(v.getType()))
+        for (const access::Path &path : in(v.getType()).shared)
+          if (gen.mayWriteAt(v.getType(), path, /*changes=*/true))
+            direct.insert(gen.elementType(typeAt(v.getType(), path)));
     for (auto [p, v] : llvm::zip(sig->params, op->getOperands())) {
       // A step of a generator writes its frame alone, and nothing it views.
       bool changes = writes(p) || sema::hasModifier(p.modifiers, "mutable");
@@ -436,10 +692,36 @@ struct Gen::Views {
           !(changes || sema::hasModifier(p.modifiers, "moved")))
         continue;
       for (const access::Path &path : in(v.getType()).all)
-        if (mayWrite(v.getType(), path, changes))
+        if (gen.mayWriteAt(v.getType(), path, changes))
           out.push_back(nodeOf(v, path));
+      for (const access::Path &path : in(v.getType()).all)
+        writtenIn(nodeOf(v, path), changes, direct, out);
     }
     return out;
+  }
+
+  // Adds what the elements of `buffer` hold that a call may write.
+  void writtenIn(Node buffer, bool changes,
+                 const std::set<Type, TypeLess> &direct,
+                 std::vector<Node> &out) {
+    Type t = elements[buffer];
+    if (!t || in(t).kept.empty())
+      return;
+    std::set<Node> memories;
+    for (const Reach &r : reaches[buffer])
+      memories.insert(r.memory);
+    for (const access::Path &path : in(t).kept)
+      for (Node m : memories)
+        if (auto it = contents.find({m, path});
+            it != contents.end() && !llvm::is_contained(out, it->second)) {
+          // A slice that an element shares is only read, unless its field
+          // lends it for writing (readOnlyElement).
+          bool within = changes && (mlir::isa<ArrayType>(typeAt(t, path)) ||
+                                    direct.contains(elements[it->second]));
+          if (gen.mayWriteAt(t, path, within))
+            out.push_back(it->second);
+          writtenIn(it->second, within, direct, out);
+        }
   }
 
   // Where `n` is lent `out`: the calls whose results it may be, by the memory
@@ -498,19 +780,23 @@ struct Gen::Views {
     // The buffers of a record often may be the same memory: each is asked of
     // once. The calls that lent it `out` count where what is written is their
     // result.
-    std::set<std::tuple<Reach, Known, const void *>> wrote;
+    std::set<std::tuple<Reach, Known, const void *, bool>> wrote;
     const std::map<Node, Value> parts = partsOf(op);
     for (Node w : isWritten)
       for (Reach r : reaches[w]) {
         if (r.apart && !isLentOut(w, r.apart))
           r.apart = nullptr;
         // The part of it that `op` is given.
-        if (Value part = parts.at(w))
-          r.within = part.getAsOpaquePointer();
-        wrote.insert({r, known[w], keys[w].first.getAsOpaquePointer()});
+        if (auto part = parts.find(w); part != parts.end() && part->second)
+          r.within = part->second.getAsOpaquePointer();
+        wrote.insert({r, known[w], keys[w].first.getAsOpaquePointer(),
+                      viewsStorage(elements[w])});
       }
     std::map<Node, Saw> saw;
-    for (const auto &[r, how, whole] : wrote) {
+    // The buffers whose elements view what was written, and whether only what
+    // the slices in them read has changed, and not the slices.
+    std::map<Node, bool> viewers;
+    for (const auto &[r, how, whole, slices] : wrote) {
       auto it = views.find(r.memory);
       if (it == views.end())
         continue;
@@ -518,9 +804,13 @@ struct Gen::Views {
         if ((known[n] == Known::Followed && how == Known::Followed) ||
             isWritten.contains(n))
           continue;
+        if (holder.contains(n)) {
+          viewed(n, views, isWritten, !slices, viewers);
+          continue;
+        }
         // No other field of a record views what one of its fields owns.
         if (const auto &[v, path] = keys[n];
-            v.getAsOpaquePointer() == whole &&
+            whole && v.getAsOpaquePointer() == whole &&
             !llvm::is_contained(in(v.getType()).shared, path))
           continue;
         // Two parts of one allocator's memory, each lent alone.
@@ -547,15 +837,36 @@ struct Gen::Views {
       return !dominance.properlyDominates(keys[n].first, op) ||
              !usedAfter(n, op) || told(op, n, s.unseen);
     });
+    std::erase_if(viewers, [&](const auto &item) {
+      Node n = item.first;
+      return saw.contains(n) ||
+             !dominance.properlyDominates(keys[n].first, op) ||
+             !usedAfter(n, op) || told(op, n, /*unseen=*/false, item.second);
+    });
     gen.b_.setInsertionPointAfter(op);
     // Whether two parts of one buffer share no element.
     std::map<std::pair<const void *, const void *>, Value> apart;
     mlir::Location l = op->getLoc();
-    for (const auto &[n, s] : saw) {
+    auto bufferAt = [&](Node n) {
       const auto &[v, path] = keys[n];
       Value x = v;
       for (llvm::StringRef name : path)
         x = gen.create<FieldOp>(l, typeAt(x.getType(), {name}), x, name);
+      return x;
+    };
+    mlir::FlatSymbolRefAttr callee = lentOnlyTo(op);
+    for (const auto &[n, cells] : viewers) {
+      Value x = bufferAt(n);
+      auto h = gen.create<contract::HavocOthersOp>(l, x, x, Value(), Value(),
+                                                   Value(), Value());
+      h->setAttr("pia.lent", gen.b_.getUnitAttr());
+      if (cells)
+        h->setAttr("pia.cells", gen.b_.getUnitAttr());
+      if (callee)
+        h->setAttr("pia.written_by", callee);
+    }
+    for (const auto &[n, s] : saw) {
+      Value x = bufferAt(n);
       Value unless;
       if (!s.maybe)
         for (const auto &pair : s.parts) {
@@ -573,10 +884,35 @@ struct Gen::Views {
       auto h = gen.create<contract::HavocOthersOp>(
           l, x, unless ? unless : x, Value(), Value(), Value(), Value());
       h->setAttr("pia.lent", gen.b_.getUnitAttr());
-      if (mlir::FlatSymbolRefAttr callee = lentOnlyTo(op))
+      if (callee)
         h->setAttr("pia.written_by", callee);
       if (unless)
         h->setAttr("pia.unless_apart", gen.b_.getUnitAttr());
+    }
+  }
+
+  // Adds the buffers whose elements hold `content`, or hold slices whose
+  // elements do.
+  void viewed(Node content,
+              const std::map<Node, std::vector<std::pair<Node, Reach>>> &views,
+              const std::set<Node> &isWritten, bool cells,
+              std::map<Node, bool> &out) {
+    std::vector<Node> work = {content};
+    std::set<Node> seen = {content};
+    while (!work.empty()) {
+      auto it = views.find(holder.at(work.back()));
+      work.pop_back();
+      if (it == views.end())
+        continue;
+      for (const auto &[n, its] : it->second) {
+        if (holder.contains(n)) {
+          if (seen.insert(n).second)
+            work.push_back(n);
+        } else if (!isWritten.contains(n)) {
+          auto [at, added] = out.insert({n, cells});
+          at->second &= cells;
+        }
+      }
     }
   }
 
@@ -595,20 +931,22 @@ struct Gen::Views {
 
   // Whether the loans in the source said so already. What they say of the
   // buffer written the verifier may set aside, as it follows that one: with
-  // `unseen`, not here.
-  bool told(mlir::Operation *op, Node n, bool unseen) {
+  // `unseen`, not here. With `cells`, what the slices in it read is enough.
+  bool told(mlir::Operation *op, Node n, bool unseen, bool cells = false) {
     for (op = op->getNextNode();
          op && mlir::isa<FieldOp, contract::HavocOthersOp>(op);
          op = op->getNextNode())
       if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
           h && h->hasAttr("pia.lent") && !(unseen && h.getOwner()) &&
+          (cells || !h->hasAttr("pia.cells")) &&
           keyOf(h.getBuffer(), {}) == keys[n])
         return true;
     return false;
   }
 
   // Whether what comes after `at`, before `n` is made again, may read its
-  // elements. An `old` reads what they were before the function began.
+  // elements. An `old` reads what they were before the function began, and a
+  // caller knows what the contract says of what is handed back.
   bool usedAfter(Node n, mlir::Operation *at) {
     const Value v = keys[n].first;
     std::vector<StorageKey> work = {keys[n]};
@@ -632,7 +970,8 @@ struct Gen::Views {
           same(rec, std::move(in));
         } else if (auto s = mlir::dyn_cast<SliceOp>(op)) {
           same(s, path);
-        } else if (!mlir::isa<contract::HavocOthersOp, LenOp>(op) &&
+        } else if (!mlir::isa<contract::HavocOthersOp, LenOp,
+                              mlir::func::ReturnOp>(op) &&
                    !onlyOld(op) && runsAfter(op, at, v)) {
           return true;
         }
@@ -672,9 +1011,203 @@ struct Gen::Views {
     }
   }
 
-  void run(mlir::Region &body) {
-    if (!find(body))
+  // The callee of `call` is proved as if each buffer that it may write were
+  // apart from what its other arguments hold (#2195). One that an allocator
+  // lent is apart from the allocator, and from what else that lends. Whether
+  // that is so, or is a goal.
+  bool checkApart(const syntax::Node &code, mlir::func::CallOp call) {
+    const sema::FuncSig *sig = signature(call);
+    struct Leaf {
+      Node node;
+      size_t arg;
+      Value slice; // null where it is what elements hold
+    };
+    std::vector<Leaf> written, held;
+    for (const auto &[i, p, v] :
+         llvm::enumerate(sig->params, call.getOperands())) {
+      if (p.spec || gen.isFrame(p.type))
+        continue;
+      bool changes = writes(p) || sema::hasModifier(p.modifiers, "mutable");
+      bool may = changes || sema::hasModifier(p.modifiers, "moved");
+      for (const access::Path &path : in(v.getType()).all) {
+        Node n = nodeOf(v, path);
+        Value slice = path.empty() ? v : sliceAt(v, path);
+        held.push_back({n, i, slice});
+        if (may && gen.mayWriteAt(v.getType(), path, changes))
+          written.push_back({n, i, slice});
+        std::vector<Node> inside;
+        heldIn(n, inside);
+        for (Node c : inside)
+          held.push_back({c, i, Value()});
+        inside.clear();
+        if (may)
+          writtenIn(n, changes, {}, inside);
+        for (Node c : inside)
+          written.push_back({c, i, Value()});
+      }
+    }
+    std::set<std::tuple<size_t, size_t, const void *, const void *>> asked;
+    for (const Leaf &w : written)
+      for (const Leaf &h : held) {
+        const sema::Param &p = sig->params[w.arg], &q = sig->params[h.arg];
+        if (w.arg == h.arg || mayShare(p, q) || !meet(w.node, h.node, call))
+          continue;
+        auto pair = std::minmax(w.arg, h.arg);
+        if (!asked
+                 .insert({pair.first, pair.second,
+                          w.arg < h.arg ? w.slice.getAsOpaquePointer()
+                                        : h.slice.getAsOpaquePointer(),
+                          w.arg < h.arg ? h.slice.getAsOpaquePointer()
+                                        : w.slice.getAsOpaquePointer()})
+                 .second)
+          continue;
+        std::string what = cat("the arguments for '", p.name, "' and '", q.name,
+                               "' of '", sig->name, "'");
+        Value a = w.slice ? Gen::storageBuffer(w.slice) : Value();
+        Value b = h.slice ? Gen::storageBuffer(h.slice) : Value();
+        if (a && b && Gen::sameStorage(a, b)) {
+          // Two views that are arguments themselves were asked of already.
+          if (w.slice == call.getOperand(w.arg) &&
+              h.slice == call.getOperand(h.arg) && askedApart(call, p, q))
+            continue;
+          gen.b_.setInsertionPoint(call);
+          gen.apartGoal(call.getLoc(), w.slice, h.slice,
+                        cat(what, " do not overlap"), sig->name);
+          continue;
+        }
+        gen.failAt(code, call.getLoc(),
+                   cat(what, " may share storage, and '", p.name,
+                       "' may be written: pass views of one buffer that do not "
+                       "overlap, as in 'xs.[0 .. k]' and 'xs.[k .. n]'"));
+        return false;
+      }
+    return true;
+  }
+
+  // Whether the goal that these arguments of `call` do not overlap is before
+  // it.
+  bool askedApart(mlir::func::CallOp call, const sema::Param &p,
+                  const sema::Param &q) const {
+    for (mlir::Operation *op = call->getPrevNode(); op; op = op->getPrevNode())
+      if (auto before = mlir::dyn_cast<mlir::func::CallOp>(op)) {
+        if (before.getCallee() == call.getCallee())
+          return false;
+      } else if (auto goal = mlir::dyn_cast<contract::ObligationOp>(op)) {
+        auto of = goal->getAttrOfType<mlir::StringAttr>("pia.apart_of");
+        auto claim = goal->getAttrOfType<mlir::StringAttr>("pia.claim");
+        if (!of || !claim || of != call.getCallee())
+          continue;
+        for (auto [x, y] : {std::pair(&p, &q), std::pair(&q, &p)})
+          if (claim.getValue().contains(
+                  cat("'", x->name, "' and '", y->name, "' of ")))
+            return true;
+      }
+    return false;
+  }
+
+  // The slice at `path` of `v`, where that is seen, as it was put there.
+  Value sliceAt(Value v, access::Path path) {
+    while (!path.empty()) {
+      if (auto rec = v.getDefiningOp<RecordOp>()) {
+        std::optional<unsigned> i =
+            mlir::cast<RecordType>(rec.getType()).fieldIndex(path.front());
+        path.erase(path.begin());
+        v = rec->getOperand(*i);
+      } else if (auto f = v.getDefiningOp<FieldOp>()) {
+        path.insert(path.begin(), f.getField());
+        v = f->getOperand(0);
+      } else {
+        return {};
+      }
+    }
+    return v;
+  }
+
+  // Adds what the elements of `buffer` hold.
+  void heldIn(Node buffer, std::vector<Node> &out) {
+    Type t = elements[buffer];
+    if (!t || in(t).kept.empty())
       return;
+    std::set<Node> memories;
+    for (const Reach &r : reaches[buffer])
+      memories.insert(r.memory);
+    for (const access::Path &path : in(t).kept)
+      for (Node m : memories)
+        if (auto it = contents.find({m, path});
+            it != contents.end() && !llvm::is_contained(out, it->second)) {
+          out.push_back(it->second);
+          heldIn(it->second, out);
+        }
+  }
+
+  // Whether two buffers may be one piece of memory when `call` runs, but for
+  // what a call lent from memory that it answers for. A buffer of slices is
+  // never one of numbers, or of other slices.
+  bool meet(Node a, Node b, mlir::Operation *call) {
+    const Type x = elements[a], y = elements[b];
+    if (x != y && (viewsStorage(x) || viewsStorage(y)))
+      return false;
+    if (llvm::none_of(reaches[a], [&](const Reach &r) {
+          return llvm::any_of(reaches[b], [&](const Reach &its) {
+            return its.memory == r.memory;
+          });
+        }))
+      return false;
+    const std::set<Node> from = cameFrom(a, call), its = cameFrom(b, call);
+    return llvm::any_of(from, [&](Node m) {
+      return its.contains(m) && llvm::any_of(reaches[m], [&](const Reach &r) {
+               return r.memory == m;
+             });
+    });
+  }
+
+  // The nodes that `n` may have come from by the time `call` runs: what is put
+  // in an element later, or by the call, is not there yet.
+  std::set<Node> cameFrom(Node n, mlir::Operation *call) {
+    if (into.empty()) {
+      into.resize(edges.size());
+      for (Node from = 0; from < edges.size(); ++from)
+        for (const Edge &e : edges[from])
+          if (!e.answered)
+            into[e.to].emplace_back(from, e.put);
+    }
+    std::set<Node> seen = {n};
+    std::vector<Node> work = {n};
+    while (!work.empty()) {
+      const Node to = work.back();
+      work.pop_back();
+      for (const auto &[from, put] : into[to])
+        if ((!put || mayPrecede(put, call)) && seen.insert(from).second)
+          work.push_back(from);
+    }
+    return seen;
+  }
+  std::vector<std::vector<std::pair<Node, mlir::Operation *>>> into;
+
+  // Whether `op` may have run when `at` does.
+  static bool mayPrecede(mlir::Operation *op, mlir::Operation *at) {
+    for (mlir::Block *b = at->getBlock(); b;) {
+      mlir::Operation *here = b->findAncestorOpInBlock(*at);
+      if (mlir::Operation *there = b->findAncestorOpInBlock(*op);
+          there && there->isBeforeInBlock(here))
+        return true;
+      mlir::Operation *parent = b->getParentOp();
+      if (mlir::isa<mlir::LoopLikeOpInterface>(parent) &&
+          parent->isProperAncestor(op))
+        return true;
+      b = parent->getBlock();
+    }
+    return false;
+  }
+
+  bool run(const syntax::Node &code, const sema::FuncSig &sig,
+           mlir::Region &body) {
+    if (!find(sig, body))
+      return true;
+    mlir::OpBuilder::InsertionGuard asks(gen.b_);
+    for (mlir::func::CallOp call : calls)
+      if (!checkApart(code, call))
+        return false;
     std::map<Node, std::vector<std::pair<Node, Reach>>> views;
     for (Node n = 0; n < reaches.size(); ++n)
       for (const Reach &r : reaches[n])
@@ -684,11 +1217,13 @@ struct Gen::Views {
     mlir::OpBuilder::InsertionGuard guard(gen.b_);
     for (mlir::Operation *op : ops)
       forget(op, views);
+    return true;
   }
 };
 
-void Gen::forgetOtherNames(mlir::func::FuncOp fn) {
-  Views(*this).run(fn.getBody());
+bool Gen::forgetOtherNames(const Node &code, const sema::FuncSig &sig,
+                           mlir::func::FuncOp fn) {
+  return Views(*this).run(code, sig, fn.getBody());
 }
 
 } // namespace pia::irgen
