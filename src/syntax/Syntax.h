@@ -111,6 +111,7 @@ namespace pia::syntax {
   X(For)           /* pattern, iterable, step?, LoopAnnots, body */          \
   X(Spread)        /* pattern, iterable, Attrs, LoopAnnots, body */          \
   X(While)         /* cond, LoopAnnots, body */                              \
+  X(Reading)       /* Name, body: `read x do e done` (ADR 0141) */          \
   X(LoopAnnots)    /* Invariant|Decreases* */                                \
   X(Quantifier)    /* text=forall|exists; Binder+, body */                   \
   X(Binder)        /* text=name; type? (typed) */                            \

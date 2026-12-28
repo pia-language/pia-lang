@@ -99,6 +99,7 @@ struct Binding {
   bool isMutable = false;
   std::string modifiers; // a parameter's modifiers, empty for locals
   bool isParam = false;
+  bool isValueParam = false; // `n` in an instance for a `row 8 r`
   // For a read-only parameter that holds slices, which point into what
   // its caller lent: the loan a value read from it holds, so storing one
   // in an `inout` parameter needs `borrowed(w)` there (#1456). It stands
@@ -1816,14 +1817,29 @@ private:
   std::vector<std::pair<mlir::UnrealizedConversionCastOp, const Node *>>
       returned_;
 
+  // A `read` block (ADR 0141): `x`, whose value is that of `begin`, is only
+  // read from there to `end`, which is null while the block is generated.
+  struct Reading {
+    BindingPtr x;
+    const Node *node;
+    mlir::UnrealizedConversionCastOp begin, end;
+  };
+  std::vector<Reading> readings_;
+
   void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
                 bool toWrite, Argument to);
 
   void noteReturned(const Node &n, Value v);
 
   struct MemoryUses;
+  struct ReadUses;
+
+  bool checkReadings(const Node &body, mlir::func::FuncOp fn,
+                     const std::vector<Kept> &kept);
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
+
+  bool readPartApart(const Reading &r, mlir::Operation *op, unsigned i);
 
   bool keptPartApart(const Kept &k, mlir::Operation *call, mlir::Operation *op,
                      unsigned i);
@@ -1839,6 +1855,10 @@ private:
   bool asksWho(mlir::func::FuncOp fn, const sema::FuncSig &sig);
 
   R genWritable(const Node &n, bool readable);
+
+  R genReading(const Node &n, Type expected);
+
+  bool notRead(const BindingPtr &b, const Node &at, const std::string &how);
 
   struct Views;
 
@@ -2074,7 +2094,9 @@ private:
 
   std::vector<sema::FuncSig *> hofsCalleesFirst();
 
-  void proveOnce(const sema::FuncSig &hof);
+  std::string proveOnce(const sema::FuncSig &hof);
+
+  static std::string onlyInstanceKnows(const sema::FuncSig &generic);
 
   bool headClash(const Node &p, Type t, const std::vector<std::string> &tps);
 
@@ -2914,6 +2936,16 @@ private:
       "a 'yield' cannot suspend an iteration of a 'spread', whose iterations "
       "run at once";
   bool keepsAcross(const Node &n);
+
+  // The objects packed into boxes, for checkPacked: where, their type, and
+  // its functions as BoxOp has them.
+  struct Packed {
+    const Node *at;
+    std::string type;
+    std::vector<std::pair<std::string, std::string>> functions;
+  };
+  std::vector<Packed> packed_;
+  void checkPacked();
 
   // The boxed types passesNoState has reported.
   std::set<std::string> stateInBox_;

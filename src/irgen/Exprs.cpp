@@ -179,6 +179,8 @@ R Gen::genExprOf(const Node &n, Type expected) {
     return genCleanup(n, expected);
   case NodeKind::LetIn:
     return genLetIn(n, expected);
+  case NodeKind::Reading:
+    return genReading(n, expected);
   case NodeKind::Reveal:
     return genReveal(n, expected);
   case NodeKind::Assert:
@@ -322,6 +324,11 @@ R Gen::genName(const Node &n, Type expected) {
         }
       consumeValue(b, n);
       TV v{b->value, b->type};
+      // A contract reads a constant of its own. A body that returns `n` would
+      // give `result` the same value, and `ensures result = n` would tell a
+      // caller that the result is itself.
+      if (contract_ && b->isValueParam)
+        v.value = b_.clone(*b->value.getDefiningOp())->getResult(0);
       // A ref, or a spot from `entry m k ?`, where its value is wanted,
       // such as in an `if` branch beside one, reads through (ADR 0103).
       if (expected && expected != b->type &&

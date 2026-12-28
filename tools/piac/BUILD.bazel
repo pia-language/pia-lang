@@ -35,6 +35,7 @@ PIAC_DEPS = [
     "//tools/pia-solve:signature",
     "//src/verify",
     "//src/verify:solve",
+    "//src/verify:varying",
     "//src/version",
     "@llvm-project//llvm:Core",
     "@llvm-project//llvm:Support",

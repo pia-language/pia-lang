@@ -49,6 +49,7 @@ cc_library(
         ":solve",
         ":strategy",
         ":triggers",
+        ":varying",
         "//src/dialect",
         "//src/sema",
         "//src/support:cat",
@@ -117,6 +118,24 @@ cc_library(
         "//src/support:frame",
         "@llvm-project//llvm:Support",
         "@z3//:z3_static",
+    ],
+)
+
+# Which functions may give different results for the same arguments
+# (ADR 0069), shared by IRGen, which keeps them out of boxes, the verifier,
+# and piac, which checks a module's marks.
+cc_library(
+    name = "varying",
+    srcs = ["Varying.cpp"],
+    hdrs = ["Varying.h"],
+    copts = PIA_MLIR_COPTS,
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/dialect",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
     ],
 )
 

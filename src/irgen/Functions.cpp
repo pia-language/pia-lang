@@ -455,7 +455,8 @@ void Gen::genFunction(const std::string &name) {
     bind(name,
          create<ConstantOp>(l, t,
                             b_.getIntegerAttr(b_.getIntegerType(kWidth), v)),
-         t, false);
+         t, false)
+        ->isValueParam = true;
   }
 
   overflow_ = OverflowMode::proof;
@@ -1135,6 +1136,7 @@ void Gen::genFunction(const std::string &name) {
   borrowedFrom_.clear();
   whenGenerated_.clear();
   kept_.clear();
+  readings_.clear();
   returned_.clear();
   R body = closureUnpacks_.count(sig.name)
                ? genClosureUnpack(bodyNode, sig, entry)

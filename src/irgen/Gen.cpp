@@ -201,8 +201,11 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   // specialisation of one another calls, made at the caller's stand-in,
   // is discharged by the callee's proof rather than proved again. Not by
   // position: the functions of an imported module all sit at its import.
+  std::vector<std::pair<const sema::FuncSig *, std::string>> perInstance;
   for (sema::FuncSig *h : hofsCalleesFirst())
-    proveOnce(*h);
+    if (std::string why = proveOnce(*h);
+        !why.empty() && fromModule(*h->item).empty())
+      perInstance.emplace_back(h, std::move(why));
   for (const syntax::NodePtr &item : program.kids) {
     if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
       genFunction(it->second);
@@ -266,16 +269,31 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   }
   if (diags_.hasErrors())
     return nullptr;
-  // A function is made and proved for each literal it is given, so one that
-  // is given none is not proved, which the report says.
-  for (const sema::FuncSig *g : generics)
-    if (llvm::any_of(g->valueParams, sema::isLiteralParam) &&
-        fromModule(*g->item).empty() && !g->literalResult) {
-      std::string made = cat(g->name, "<");
+  // A function with no proof at its definition, only at its instances, is
+  // proved nowhere here when nothing calls it, so the report names it
+  // (#2288). One with a value parameter is named either way (see
+  // checkDefinition).
+  auto called = [&](const sema::FuncSig &g) {
+    // `f<u8>`, or a higher-order function at what it is given, `f[g]`.
+    return llvm::any_of(llvm::StringRef("<["), [&](char open) {
+      std::string made = g.name + open;
       auto it = sigs_.lower_bound(made);
-      if (it == sigs_.end() || !llvm::StringRef(it->first).starts_with(made))
-        notParametric(*g, "it takes a literal, and nothing here gives it one");
-    }
+      return it != sigs_.end() && llvm::StringRef(it->first).starts_with(made);
+    });
+  };
+  for (const sema::FuncSig *g : generics)
+    if (!g->valueParams.empty() && fromModule(*g->item).empty() &&
+        !g->literalResult)
+      perInstance.emplace_back(g, onlyInstanceKnows(*g));
+  for (const auto &[g, why] : perInstance) {
+    // A function is made for each literal it is given, which needs no note.
+    bool values = !llvm::all_of(g->valueParams, sema::isLiteralParam);
+    bool literal = !values && !g->valueParams.empty();
+    if (bool used = called(*g); !used || values)
+      notParametric(*g, cat(why, used      ? ""
+                                 : literal ? ", and nothing here gives it one"
+                                           : ", and nothing here calls it"));
+  }
   // A state of cells that nothing uses is checked too.
   if (options_.moduleState)
     for (const auto &[name, c] : options_.moduleState->cells)
@@ -293,6 +311,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
       checkMigrates(program, f);
   checkSecrets(program);
   checkGenerators(program);
+  checkPacked();
   resolveCosts();
   resolveStacks();
   if (diags_.hasErrors())

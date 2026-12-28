@@ -321,7 +321,7 @@ let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize
       let u = row pair (at + (said - 1)) in
       if u = 0 || long = 0 && is_buffer c k (vb + v) = false then ()
       else (
-        let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = [] } in
+        let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
         give_what c k l n b y own held (the_own_value k f o v) (the_own_state k since f o v) (u - 1) least 8))
   done
 

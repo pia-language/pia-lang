@@ -1,0 +1,12 @@
+(* Module state across modules: a static of a type, `node.count`, is every
+   task's too, so an interface marks a function that uses it `@one_task`, as
+   spread_state_import.pia has it for a state with a plain name.
+// RUN: piac --emit=interface -o %t %S/Inputs/varying.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Varies.Calls
+
+(* CHECK: spread_static_import.pia:[[@LINE+3]]:{{[0-9]+}}: error: a spread cannot call 'Varies.static': iterations run at the same time
+*)
+let go (dst : out mutable [u8]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- Varies.static 1 done

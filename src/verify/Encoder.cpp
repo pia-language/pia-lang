@@ -1,6 +1,8 @@
 // Encoder's methods for the query, sorts, terms and declarations.
 #include "verify/Encoder.h"
 
+#include "verify/Varying.h"
+
 namespace pia::verify {
 
 std::string formatLoc(Location loc) {
@@ -265,18 +267,14 @@ bool closureParam(mlir::func::FuncOp f, Type t) {
          f.getSymName().starts_with("apply[lambda@");
 }
 
-// An atomic op (ADR 0052): another task may write the cell between any two
-// of them, so a function that has one never defines a value.
-bool isAtomicOp(Operation *op) {
-  return mlir::isa<AtomicNewOp, AtomicLoadOp, AtomicStoreOp, AtomicRmwOp,
-                   AtomicCasOp, FenceOp, StateLockOp>(op);
-}
-
-// An imported function of scalars: to the solver, an uninterpreted
-// function with the interface's contract, wherever it is called.
+// An imported function of scalars whose calls with the same arguments give
+// the same: to the solver, an uninterpreted function with the interface's
+// contract, wherever it is called. A concept's requirement that writes a
+// parameter is imported into a generic's proof, and may be met by a function
+// that varies (#2305).
 bool contractOnly(mlir::func::FuncOp f) {
   if (!f || f.isExternal() || !f->hasAttr(PiaDialect::getImportAttrName()) ||
-      f.getNumResults() != 1)
+      f.getNumResults() != 1 || saidToVary(f) || f->hasAttr("pia.requirement"))
     return false;
   auto scalar = [](Type t) { return mlir::isa<IntType>(t) || t.isInteger(1); };
   if (!scalar(f.getFunctionType().getResult(0)))
@@ -335,7 +333,7 @@ bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,
         ok = false;
     } else if (mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp, AbortOp, LoadOp,
                          StoreOp>(op) ||
-               isAtomicOp(op)) {
+               mayVary(op)) {
       ok = false;
     }
     for (Type t : op->getResultTypes())
@@ -404,7 +402,7 @@ bool pureCallUncached(Operation *op, const FunctionIndex *index) {
   f.walk([&](Operation *inner) {
     if (mlir::isa<mlir::func::CallOp, mlir::scf::ForOp, mlir::scf::WhileOp,
                   AbortOp, LoadOp, StoreOp>(inner) ||
-        isAtomicOp(inner))
+        mayVary(inner))
       ok = false;
   });
   return ok;
@@ -1715,6 +1713,28 @@ std::string Encoder::specSymbol(mlir::func::FuncOp f, size_t result) {
   if (result > 0)
     name += cat("!", result);
   return name;
+}
+
+Value Encoder::declareSpec(mlir::func::FuncOp f, size_t result, Type sort,
+                           llvm::StringRef len) {
+  // A theory's functions keep their names, `Lip.lip`, so queries that combine
+  // theories never confuse them (ADR 0036).
+  const bool theory = !theoryOf(f).empty();
+  std::string name = theory ? smtSymbol(f.getSymName()) : specSymbol(f, result);
+  Value fun = create<mlir::smt::DeclareFunOp>(
+      sort, b_.getStringAttr(cat(name, len.str())));
+  std::string own = cat(theory ? "" : "spec.", f.getSymName().str());
+  if (result > 0)
+    own += cat("!", result);
+  coreNames_[fun] = own + len.str();
+  return fun;
+}
+
+std::string Encoder::coreName(Value v) const {
+  if (auto it = coreNames_.find(v); it != coreNames_.end())
+    return it->second;
+  auto d = v.getDefiningOp<mlir::smt::DeclareFunOp>();
+  return d ? d.getNamePrefix().value_or("").str() : "";
 }
 
 Value Encoder::declare(Type sort, const std::string &display, bool record) {

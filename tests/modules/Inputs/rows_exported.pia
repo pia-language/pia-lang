@@ -1,0 +1,34 @@
+(* Functions whose only generic parameter is a value parameter, listed in
+   an interface, for value_param_exports.pia (#2289). *)
+module Demo.Rows : Rows
+interface Rows = sig
+  let block = let (n : usize) => type { cells : [u8; n] }
+  let row = let (n : usize) (r : region) => type { data : borrowed(r) [u8] } where len data = n
+  let first : (b : block n) -> u8
+    requires n > 0
+    ensures result = b.cells.[0]
+  let at : (r : region) -> (v : row n r) -> (i : usize) -> u8
+    requires i < n
+    ensures result = v.data.[i]
+  let past : (b : block n) -> u8
+  let clear : (b : inout mutable block n) -> unit
+    ensures forall (i in 0 .. n). b.cells.[i] = 0
+  let blank : (x : u8) -> block 4
+  let size : (b : block 2) -> usize
+  let size : (b : block n) -> usize
+    ensures result = n
+end
+
+let block = let (n : usize) => type { cells : [u8; n] }
+let row = let (n : usize) (r : region) => type { data : borrowed(r) [u8] } where len data = n
+
+let first (b : block n) : u8 = b.cells.[0]
+let at (r : region) (v : row n r) (i : usize) : u8 = v.data.[i]
+let past (b : block n) : u8 = b.cells.[3]
+let clear (b : inout mutable block n) : unit
+= for i in 0 .. n invariant forall (j in 0 .. i). b.cells.[j] = 0 do
+    b.cells.[i] <- 0
+  done
+let blank (x : u8) : block 4 = { cells = [x; x; x; x] }
+let size (b : block 2) : usize = 2
+let size (b : block n) : usize = n

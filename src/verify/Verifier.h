@@ -18,6 +18,7 @@
 #include "sign/Sign.h"
 #include "verify/Budget.h"
 #include "verify/ProofMemory.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace pia::verify {
 

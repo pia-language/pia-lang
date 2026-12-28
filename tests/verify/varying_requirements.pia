@@ -1,0 +1,79 @@
+(* A generic's proof takes two calls of a concept's requirement, or of a
+   function parameter, with the same arguments to give the same. A function
+   that reads an atomic cell may not, so an instance that calls one is proved
+   on its own (#2305).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let meta Gives (t : type) : concept = sig
+  let give : (x : t) -> u8
+    ensures result <= 100
+end
+
+let ticks : atomic u8 = atomic_new 0
+let tick () : u8 = @wrap (atomic_add relaxed ticks 1)
+
+let give (x : u8) : u8
+  ensures result <= 100
+= let v = tick in if v <= 100 then v else x % 100
+let give (x : u16) : u8
+  ensures result <= 100
+= if x <= 100 then @wrap x else 100
+(* The cell is the argument here. *)
+let give (c : atomic u8) : u8
+  ensures result <= 100
+= let v = atomic_load relaxed c in if v <= 100 then v else 100
+
+(* Proved over sorts, and false at `u8` and at a cell.
+// CHECK-DAG: varying_requirements.pia:[[@LINE+6]]:3: proved: the postcondition holds [generic]
+// CHECK-DAG: varying_requirements.pia:[[@LINE+5]]:3: failed: the postcondition holds
+// CHECK-DAG: varying_requirements.pia:[[@LINE+4]]:3: failed: the postcondition holds
+// CHECK-DAG: 'same<u16>' is an instance of the generic proof of 'same'
+*)
+let same (t : type where Gives t) (x : t) : bool
+  ensures result = true
+= let a = give x in
+  let b = give x in
+  a = b
+
+(* A generic between the two hides nothing.
+// CHECK-DAG: varying_requirements.pia:[[@LINE+5]]:3: failed: the postcondition holds
+// CHECK-DAG: 'through<u16>' is an instance of the generic proof of 'through'
+*)
+let mid (t : type where Gives t) (x : t) : u8 = give x
+let through (t : type where Gives t) (x : t) : bool
+  ensures result = true
+= let a = mid x in
+  let b = mid x in
+  a = b
+
+(* What rests on the requirement's contract alone holds of any instance, and
+   is proved of this one.
+// CHECK-DAG: varying_requirements.pia:[[@LINE+3]]:3: proved: the postcondition holds [presburger]
+*)
+let sum (t : type where Gives t) (x : t) : u8
+  ensures result <= 200
+= give x + give x
+
+(* A function parameter is the same.
+// CHECK-DAG: varying_requirements.pia:[[@LINE+4]]:3: failed: the postcondition holds
+// CHECK-DAG: 'twice[halved]' is an instance of the generic proof of 'twice#proof'
+*)
+let twice (p : u8 -> u8) (x : u8) : bool
+  ensures result = true
+= let a = p x in
+  let b = p x in
+  a = b
+
+let by_u8 () : bool = same 3u8
+let by_u16 () : bool = same 3u16
+let by_cell () : bool = let c = atomic_new 0u8 in same c
+let through_u8 () : bool = through 3u8
+let through_u16 () : bool = through 3u16
+let sum_u8 () : u8 = sum 3u8
+let ticking (x : u8) : u8 = if x = 0 then 0 else tick
+let halved (x : u8) : u8 = x / 2
+let twice_ticking () : bool = twice ticking 3u8
+let twice_halved () : bool = twice halved 3u8
+
+(* CHECK: {{[0-9]+}} proved, 4 failed, 0 skipped
+*)
