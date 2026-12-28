@@ -1,0 +1,37 @@
+(* One C symbol declared twice with types that C passes differently (#2225):
+   one of the two declarations is wrong.
+// RUN: not piac --emit=core %s 2>&1 | FileCheck %s
+*)
+
+let a32 (n : u32) : u32 ensures true = extern "width"
+\ CHECK-DAG: ffi_twice_errors.pia":[[@LINE+1]]:{{.*}} the C symbol 'width' is declared twice, with types that C passes differently: argument 1 is an integer of 32 bits in 'a32' and an integer of 64 bits in 'a64'
+let a64 (n : u64) : u32 ensures true = extern "width"
+
+let count (n : u32) : u32 ensures true = extern "count"
+\ CHECK-DAG: 'count' {{.*}}: the number of arguments is 1 in 'count' and 2 in 'count2'
+let count2 (n : u32) (m : u32) : u32 ensures true = extern "count"
+
+let step = type (x : u8) -> u8
+let real (n : u32) : f64 ensures true = extern "result"
+\ CHECK-DAG: 'result' {{.*}}: the result is an f64 in 'real' and an address in 'given'
+let given (n : u32) : step ensures true = extern "result"
+
+let va32 (n : i32) (x : i64) : i32 @variadic(1) ensures true = extern "named"
+\ CHECK-DAG: 'named' {{.*}}: argument 1 is an integer of 32 bits in 'va32' and an integer of 64 bits in 'va64'
+let va64 (n : i64) (x : i64) : i32 @variadic(1) ensures true = extern "named"
+
+(* The ninth argument is on the stack, where Apple's arm64 gives it only its
+   own byte, so it cannot be passed as an int. *)
+let nine_u (a : u64) (b : u64) (c : u64) (d : u64) (e : u64) (f : u64) (g : u64) (h : u64) (i : u8) : u32
+  ensures true
+= extern "nine"
+\ CHECK-DAG: 'nine' {{.*}}: argument 9 is signed in one of 'nine_u' and 'nine_s' and unsigned in the other
+let nine_s (a : u64) (b : u64) (c : u64) (d : u64) (e : u64) (f : u64) (g : u64) (h : u64) (i : i8) : u32
+  ensures true
+= extern "nine"
+
+let main () : u8 =
+  let f = given 1 in
+  if a32 1 = a64 1 && count 1 = count2 1 2 && real 1 = 0.0 && va32 1 1 = va64 1 1
+    && nine_u 1 1 1 1 1 1 1 1 1 = nine_s 1 1 1 1 1 1 1 1 1
+  then f 1 else 1
