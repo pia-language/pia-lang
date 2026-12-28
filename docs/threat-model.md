@@ -19,7 +19,7 @@ A Pia program that `piac` compiles has been proved, but a proof is only as good 
 
 ## What it does not guarantee
 
-- **Timing and side channels.** A proof says what a program computes, not how long it takes or what it leaves in the cache. Constant-time code and Spectre barriers are designed as opt-in theories ([hardware attacks](hardware-attacks.md), [ADR 0104](adr/0104-hardware-attacks-are-theories.md)) and are not built yet.
+- **Timing and side channels.** A proof says what a program computes, not how long it takes or what it leaves in the cache. What is built is a type rule: code cannot branch on a `secret t` of [`Pia.Leak`](library.md), index by it or divide by it. The compiled code is not checked for a branch that the optimiser put back, which instructions take the same time for every operand is not measured, and secrets are not erased. Those and Spectre barriers are designed ([hardware attacks](hardware-attacks.md), [ADR 0104](adr/0104-hardware-attacks-are-theories.md)) and not built yet.
 - **Goals accepted with `--allow-unproved`.** Each one is a hole the build chose to leave. It is a trusted item in the certificate, and `pia-cert check --require-proved` refuses the object.
 - **Code without a contract.** A function with no `ensures` is proved free of overflow and bounds errors, but nothing says it computes the right answer. The guarantee is only as strong as the contracts you write.
 - **Termination without a measure, and liveness.** A `decreases` proves a loop ends; nothing proves a server keeps answering, or that a program finishes in wall-clock time.
@@ -51,7 +51,7 @@ Each row is something a proof rests on without proving it. The ones marked *per 
 
 ## Known holes
 
-A compiler bug is any case where `piac` accepts a program it should refuse or proves a goal that is false. Each one is filed as a GitHub issue labelled `bug` and `P0`, with a minimal reproduction, and the daily triage keeps them owned until they are fixed. The current list is [the open `bug` and `P0` issues](https://github.com/pia-language/pia-lang/issues?q=is%3Aissue+is%3Aopen+label%3Abug+label%3AP0). Read it before relying on a build, the way you would read a release's errata.
+A compiler bug is any case where `piac` accepts a program it should refuse or proves a goal that is false. Each one is filed as a GitHub issue labelled `bug` and `P0`, with a minimal reproduction, and the daily triage keeps them owned until they are fixed. The current list is [the open `bug` and `P0` issues](https://github.com/pia-language/pia-lang/issues?q=is%3Aissue+is%3Aopen+label%3Abug+label%3AP0). Read it before relying on a build, the way you would read a release's errata. [When the prover was wrong](prover-wrong.md) takes three that are fixed and shows how each was found.
 
 ## Seeing a program's own trusted base
 

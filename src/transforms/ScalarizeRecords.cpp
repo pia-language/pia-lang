@@ -844,6 +844,18 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       return overSorts && r && r.getFieldTypes().empty();
     };
     const bool raw = op->hasAttr("pia.raw");
+    // A cast that fills nothing, to secrets of a plain type (ADR 0104), is
+    // the view of their one field: it keeps the bytes and what is known of
+    // their alignment.
+    if (!raw && !op->hasAttr("pia.fill") && op->hasAttr("pia.within") &&
+        leafTypes.size() == 1) {
+      auto view = make<ViewOp>(rw, op.getLoc(), leafTypes[0],
+                               adaptor.getAddress().front(),
+                               adaptor.getLength().front());
+      view->setAttrs(op->getDiscardableAttrDictionary());
+      rw.replaceOp(op, view.getResult());
+      return mlir::success();
+    }
     llvm::SmallVector<uint64_t> bytes;
     for (auto [i, t] : llvm::enumerate(leafTypes)) {
       uint64_t b = spec[i] ? 0 : castLeafBytes(t);
@@ -881,6 +893,13 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       if (auto it = mlir::dyn_cast<IntType>(elementOf(leafTypes[j])))
         if (!it.contains(llvm::APInt(it.getLo().getBitWidth(), 0)))
           fill = it.getLo().getSExtValue();
+      // A type's `where` may ask for other values than these (IRGen's
+      // startingLeaves).
+      if (auto starts =
+              op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.fill_leaves");
+          starts &&
+          mlir::isa<mlir::IntegerType, IntType>(elementOf(leafTypes[j])))
+        fill = starts[j];
       if (raw) {
         view->setAttr("pia.raw", rw.getUnitAttr());
         view->setAttr("pia.unsafe", rw.getUnitAttr());

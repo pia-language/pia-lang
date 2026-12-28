@@ -40,5 +40,8 @@ in checks that release builds turn off. Pia has no unchecked mode for
 arithmetic or indexing; every goal is proved or the program does not
 compile ([ADR 0004](../adr/0004-strongest-guarantee-by-default.md)).
 
+Pia's own compiler has had bugs of the worst kind, proofs of false things.
+[When the prover was wrong](../prover-wrong.md) shows three.
+
 Each page cites its primary sources: the advisory, the fix and the code
 before it.

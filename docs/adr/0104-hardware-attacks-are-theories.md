@@ -133,3 +133,15 @@ Build time: clang's code generation took the same time with and without speculat
 - Speculation protection costs run time where it is asked for and the cut is not empty. Code that does not ask for it pays nothing. The cost is measured on every pull request (ADR 0099) and appears in the codegen benchmarks beside the build times.
 - Hardware advisories make certificates age with the hardware, which is the honest outcome when a published mitigation is broken.
 - Placement against Rowhammer is Linux-only, and detection (ANVIL) is out of scope.
+
+## Notes from step 1 (2026-12-28)
+
+`Pia.Leak` is built, with `secret t` over `bool`, `u8`, `u16`, `u32` and `u64` (#2242). Three things differ from the design above:
+
+- **A secret is a record marked `@secret`, not a distinct type.** A distinct type unwraps by applying its base type, `u8 s`, and any module may write that, so it would have kept no secret. `@secret` on a record says that only the module that defines it may read its fields in code. Contracts and ghost code read them, `s.raw`, at every `t`. It is an attribute on a type, beside `@sealed`, and no keyword.
+- **The type names its ways out**, `@secret(reveal, reveal_all)`, and the trust report lists each call of one with the expression it releases. A module may define a secret type of its own the same way.
+- **Its operators are functions, not derives.** An operator on a record now finds the function of the type's module that is named for the operator and the type, such as `bxor_secret`, among its overloads. This works for every generic type.
+
+`select` masks, and its mask goes through `barrier`, an empty piece of assembly that LLVM cannot see into. That is a trusted `@lower`, as the ones of `reveal` are. A `cast` between public and secret elements needs a `@trusted` module, since one memory would be both. No secret can be passed to a C function.
+
+What compiled code does with a secret is not checked until step 3, so until then these are rules about the Pia program.

@@ -1,0 +1,12 @@
+(* A task of one of several functions of a name, of which one could not run as
+   a task: the error says so by the name as it is written (#2215).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let tick (n : u32) : u32 @suspends = n
+let go (n : u32) : u32 @suspends = wait (tick n)
+(* CHECK: :[[@LINE+2]]:{{[0-9]+}}: error: 'go' cannot be run as a task: it is generic, and a task's frame has a fixed type for now
+*)
+let go (t : type) (x : t) : u32 @suspends = wait (tick 1)
+
+let keep (t : type) (x : t) : t = x
+let made () : unit = let _ = keep (go 3u32) in ()

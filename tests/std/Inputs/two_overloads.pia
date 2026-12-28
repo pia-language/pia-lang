@@ -1,0 +1,11 @@
+(* Two functions of one name that both wait, for another module (#2215). *)
+module Two_overloads : Both
+import Pia.Task.Tasks { pause }
+
+interface Both = sig
+  let turn : (n : u32) -> unit @suspends
+  let turn : (b : bool) -> unit @suspends
+end
+
+let turn (n : u32) : unit = wait pause
+let turn (b : bool) : unit = if b then wait pause else ()

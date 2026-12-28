@@ -461,7 +461,7 @@ let outcome (task'it : moved $frame) : gen'item_type
   ensures promised task'it result
 = let { $taken; _ } = task'it in $given
 
-let $f'task (gen'n : u8) : $frame
+let $make (gen'n : u8) : $frame
   ensures ok result
 = abort ()
 )";
@@ -650,6 +650,9 @@ void markOwned(Node &type, const Node &params) {
   });
 }
 
+// Before the name of what makes a task of a function, in its flags.
+constexpr std::string_view kMaker = "task_maker:";
+
 // The declarations of the frame of `f`, which may suspend and is run as a
 // task, and the functions over it.
 bool addTask(const Node &f, const std::vector<std::string> &slots,
@@ -657,7 +660,8 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
   const syntax::SourceLoc at = f.loc;
   const Node &params = *f.kids[0];
   auto refuse = [&](syntax::SourceLoc where, const std::string &why) {
-    diags.error(where, cat("'", f.text, "' cannot be run as a task: ", why));
+    diags.error(where,
+                cat("'", taskName(f.text), "' cannot be run as a task: ", why));
     return false;
   };
   if (f.kids[1]->kind != N::RetAnnot || f.kids[1]->kids.empty() ||
@@ -706,6 +710,14 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
   for (size_t i = 0; i < slots.size(); ++i)
     fields += cat("; task'slot", i, " : ", slots[i]);
   const std::string base = frameBase(f.text);
+  // One of several functions of a name has its frame under a name of its own,
+  // and is made a task under the name they share (Suspends.cpp).
+  const size_t shared = f.flags.find(kMaker);
+  const std::string make =
+      shared == std::string::npos
+          ? cat(base, "'task")
+          : f.flags.substr(shared + kMaker.size(),
+                           f.flags.find(' ', shared) - shared - kMaker.size());
   // A task that returns `()` has nothing to keep of it.
   const std::string src = filled(
       kTaskSource, {{"$frame", cat(base, "'frame")},
@@ -715,12 +727,12 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
                     {"$taken", unit ? "task'state" : "task'value"},
                     {"$given", unit ? "()" : "task'value"},
                     {"$fields", fields},
+                    {"$make", make},
                     {"$f", base}});
   syntax::Diagnostics local;
   NodePtr made = syntax::parseProgram(src, local);
   if (local.hasErrors() || !made)
     return refuse(at, cat("its frame could not be made:\n", src));
-  const std::string make = cat(base, "'task");
   for (NodePtr &k : made->kids) {
     if (k->kind == N::FileAttr)
       continue;
@@ -758,6 +770,10 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
 
 std::string taskMaker(const std::string &name) {
   return frameBase(name) + "'task";
+}
+
+std::string taskName(const std::string &name) {
+  return name.substr(0, name.find(kOwnTask));
 }
 
 bool isTask(const Node &item) {

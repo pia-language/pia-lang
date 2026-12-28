@@ -31,6 +31,11 @@ bool isTask(const syntax::Node &item);
 // The function that makes the frame of the task `name`.
 std::string taskMaker(const std::string &name);
 
+// In the name of a function that runs one of several of a name as a task, and
+// the name of that one.
+inline constexpr const char *kOwnTask = "'overload";
+std::string taskName(const std::string &name);
+
 // The function that proves the generator `name`.
 std::string generatorBody(const std::string &name);
 
