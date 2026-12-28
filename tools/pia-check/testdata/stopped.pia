@@ -1,0 +1,26 @@
+(* What counts loops, which stops at the most its type has; `old` of a number;
+   a claim that says first what is so of any number; and the equality
+   of a type that a generic takes, which writes to nothing. *)
+let count (n : usize) : unit
+  costs iterations <= n
+= for k in 0 .. n
+    invariant if k < 1 then spent iterations = 0 else spent iterations <= k
+  do () done
+
+let push (t : type) (xs : inout mutable [t]) (n : inout mutable usize) (x : t) : bool
+  ensures if result then n = old n + 1 && xs.[old n] = x else n = old n
+= if n < len xs then (xs.[n] <- x; n <- n + 1; true) else false
+
+let spec same_but (xs : [u8]) (ys : [u8]) (hole : usize) : bool
+  requires len ys = len xs
+= forall (j in 0 .. len xs). j = hole || ys.[j] = xs.[j]
+
+let settle (xs : [u8]) (ys : inout mutable [u8]) (p : usize) : unit
+  requires len ys = len xs && p < len xs && same_but xs ys p
+  ensures len ys = old (len ys) && same_but xs ys (len xs)
+= ys.[p] <- xs.[p]
+
+let swap (t : type) (xs : inout mutable [t]) (i : usize) (j : usize) : unit
+  requires i < len xs && j < len xs
+  ensures xs.[i] = old (xs.[j]) && xs.[j] = old (xs.[i])
+= let x = xs.[i] in xs.[i] <- xs.[j]; xs.[j] <- x

@@ -329,7 +329,7 @@ classes [
   [ 108; "pia_contract.reveal" ]; [ 116; "pia_contract.yield" ];
   [ 117; "overflow=2 : i32" ];
   [ 108; "pia_contract.reads" ]; [ 108; "pia_contract.trigger" ];
-  [ 108; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 108; "pia.empty" ];
+  [ 108; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 143; "pia.empty" ];
   [ 110; "pia.band" ]; [ 111; "pia.bor" ]; [ 112; "pia.bxor" ];
   [ 113; "pia.shl" ]; [ 114; "pia.shr" ];
   [ 138; "pia.clz" ];

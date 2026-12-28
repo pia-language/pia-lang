@@ -19,6 +19,9 @@ tally=${13}
 under=${14}
 always=${15}
 distances=${16}
+stopped=${17}
+ended=${18}
+kinds=${19}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -108,7 +111,7 @@ core=$tmp/called.core
   fail "piac, on called"
 expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 33 ] || fail "$(asks "$core") goals of calls ask what the code says, not 33"
-renamed "func.call 14" "pia_contract.requires 14" "pia.len 21" "pia.constant 2" \
+renamed "func.call 14" "pia_contract.requires 14" "pia.len 22" "pia.constant 2" \
   "pia.add 26" "pia.sub 26" "pia.mul 31" "pia.div 29" "pia.rem 32" "pia.cmp 14" \
   "predicate=1 31" "arith.andi 29" "arith.ori 25" "arith.cmpi 32" \
   "arith.constant 31" "pia.slice 26" "smt.apply_func 26" \
@@ -248,4 +251,37 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 renamed "smt.bv.shl 11" "pia.shl.outside 14" "pia.shr.outside 14" "smt.forall 14" "overflow=0 2" "smt.ite 8" \
   "pia.shl 9" "pia.shr 12"
 code 15 22 2 111
+
+# The same of what a loop's count is, which stops at the most its type has, of
+# `old` of a number, and of what a claim says first. The equality of a type that
+# a generic takes writes to nothing.
+core=$tmp/stopped.core
+"$piac" --verify --no-lint --core-file="$core" "$stopped" >/dev/null ||
+  fail "piac, on stopped"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of sums that stop ask what the code says, not 18"
+renamed "smt.ite 13" "pia_contract.old 13" "smt.implies 16" "overflow=2 17" "smt.eq 11"
+code 18 47 4 122
+
+# The same of what stops at both ends of its type, of a shift of a range's type,
+# of a value stored under a condition, which its term need say only there, and of
+# what a buffer was on entry.
+core=$tmp/ended.core
+"$piac" --verify --no-lint --core-file="$core" "$ended" >/dev/null ||
+  fail "piac, on ended"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of what stops ask what the code says, not 14"
+renamed "smt.ite 11" "pia_contract.old 11" "overflow=2 12" "smt.bv.mul 13" "smt.array.store 11" "smt.bv.sdiv 13"
+code 14 23 3 100
+
+# The same of an obligation, of the bits of a number that a claim makes, of a
+# branch that no run takes, of two buffers of a generic that are both written and
+# of an empty slice.
+core=$tmp/kinds.core
+"$piac" --verify --no-lint --core-file="$core" "$kinds" >/dev/null ||
+  fail "piac, on kinds"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of these kinds ask what the code says, not 17"
+renamed "pia.abort 15" "pia.empty 16" "pia.clz 16" "smt.ite 14" "smt.array.store 15" "pia_contract.obligation 16"
+code 17 34 7 171
 echo PASS
