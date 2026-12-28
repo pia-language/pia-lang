@@ -460,8 +460,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   // A spec function's result is its definition applied to the arguments,
   // and so is a pure function's, so a call in code and one in a contract
   // agree.
-  if (hasBody && (isSpecFunction(callee) || definesValue(callee) ||
-                  contractOnly(callee))) {
+  if (hasBody &&
+      (isSpecFunction(callee) || definesValue(callee) || contractOnly(callee) ||
+       (inContract && definesFields(callee) && ensurePureSpecFun(callee)))) {
     for (unsigned k = 0; k < call.getNumResults(); ++k) {
       Demand args = pre;
       Value app = specCall(callee, k, args);
@@ -480,7 +481,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       // own (#1843).
       if (app && r && app.getType() == r.getType()) {
         Value same = eq(r, app);
-        bool body = !isSpecFunction(callee) && definesValue(callee);
+        bool body = !isSpecFunction(callee) && !contractOnly(callee);
         if (body && !pre.computed.empty())
           assume(factGuard ? implies(factGuard, same) : same);
         else if (statementGuards_ == 0)
@@ -1023,16 +1024,11 @@ void Encoder::bindPureCall(mlir::func::FuncOp callee, const Demand &args,
 bool Encoder::definesValue(mlir::func::FuncOp f) {
   // An imported function's body is only its contract (contractOnly).
   if (!f || f.isExternal() || isSpecFunction(f) || isAbstract(f) ||
-      f->hasAttr("pia.lemma") || f.getNumResults() == 0 ||
+      f->hasAttr("pia.lemma") || f.getNumResults() != 1 ||
       f->hasAttr(PiaDialect::getImportAttrName()))
     return false;
   auto scalar = [](Type t) { return mlir::isa<IntType>(t) || t.isInteger(1); };
-  if (f.getNumResults() > 1) {
-    // Fields that were one function each of the arguments stay so: what the
-    // body says is added to that.
-    if (!returnsScalars(f) || !isPureFunction(f))
-      return false;
-  } else if (!scalar(f.getFunctionType().getResult(0))) {
+  if (!scalar(f.getFunctionType().getResult(0))) {
     // A spec-only result, such as an allocator's `held m : Alloc.heap`
     // (ADR 0041), read from a record whose other fields may be buffers.
     if (!mlir::isa<UnboundedIntType, RealType, SortType>(
@@ -1045,6 +1041,16 @@ bool Encoder::definesValue(mlir::func::FuncOp f) {
         !(i == 0 && closureParam(f, t)))
       return false;
   return pureScalar(f, definesValue_, &scan_.functions);
+}
+
+// The same for a function that returns a record of scalars, one result per
+// field (#2276). Only a contract's call of one is unfolded: code's is known by
+// the function's contract, and is the same application as the contract's.
+// Unfolded in code too, the default points of a JSON reader's dead branch took
+// its proof from two seconds to all the memory there was.
+bool Encoder::definesFields(mlir::func::FuncOp f) {
+  return f && f.getNumResults() > 1 && returnsScalars(f) && isPureFunction(f) &&
+         pureScalar(f, definesValue_, &scan_.functions);
 }
 
 // A function with a spec-only result whose body only computes on its

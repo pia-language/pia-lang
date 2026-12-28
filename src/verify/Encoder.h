@@ -1394,6 +1394,7 @@ private:
                     llvm::ArrayRef<Value> results, Value guard);
 
   bool definesValue(mlir::func::FuncOp f);
+  bool definesFields(mlir::func::FuncOp f);
 
   static bool projectsValue(mlir::func::FuncOp f);
   llvm::DenseMap<Operation *, bool> definesValue_;
