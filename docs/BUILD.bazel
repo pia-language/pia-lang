@@ -26,6 +26,7 @@ exports_files([
     "library.md",
     "llm.pia.md",
     "index.md",
+    "prover-wrong.md",
     "repl.md",
     "repl-debugging.md",
     "coroutine-patterns.md",

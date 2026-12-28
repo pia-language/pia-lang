@@ -1,0 +1,240 @@
+(* Pia.Task.Crew.Frames.Io (#78, ADR 0119): the sockets and the time of a crew
+   (Pia.Task.Crew.Io) for functions that wait. A stream may have such a task at
+   one side and a green thread at the other.
+
+   Each call first tries to do its work, and waits only if there is nothing to
+   do yet.
+
+   Trusted for this: the gate of a socket is its own from when it is opened
+   until it is closed (Pia.Task.Crew.Net), and the hand is put away before the
+   task stops. *)
+module Pia.Task.Crew.Frames.Io @trusted : Ios
+
+import Pia.Sys.Fs.Fs { errno }
+import Pia.Sys.Net.Net { socket }
+import Pia.Task.Queue.Queues { held }
+import Pia.Task.Crew.Crews { place_here, hand_here, put_away }
+import Pia.Task.Crew.Io.Ios { trouble, stream, listener, ends, asked, ask, ticks, next_try, gated, stands, stands_until, let_next }
+import Pia.Task.Crew.Frames.Frames { stop_at, go_on }
+
+interface Ios = sig
+  (** Two streams connected to each other. *)
+  let pair : () -> result ends trouble
+  (** Lets others connect to `at`, with room for `queued` of them until they are accepted. With port 0 the system picks one, which `Pia.Task.Crew.Io.address_of` tells. *)
+  let listen : (at : Pia.Sys.Net.address) -> (queued : int{1..65535}) -> result listener trouble
+  (** The next connection. Any number of tasks may wait for one, and each connection goes to one of them. *)
+  let accept : (l : borrowed listener) -> result stream trouble @suspends
+  (** Connects to `to'`, in at most `ns` nanoseconds, or, with 0, in as long as the system takes. *)
+  let connect : (to' : Pia.Sys.Net.address) -> (ns : u64) -> result stream trouble @suspends
+  (** Waits until there is something to read, reads what there is, at most len buf bytes, and gives how many. Zero says that the other side has ended its writes. *)
+  let read : (s : borrowed stream) -> (buf : out mutable [u8]) -> result usize trouble @suspends
+    ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+  (** Writes every byte, and waits while there is no room. *)
+  let write_all : (s : borrowed stream) -> (buf : [u8]) -> result unit trouble @suspends
+  (** No call on the stream waits past `ns` nanoseconds from now, until the next limit. *)
+  let limit_to : (s : borrowed stream) -> (ns : u64) -> result unit trouble
+  let limit_to : (l : borrowed listener) -> (ns : u64) -> result unit trouble
+  let no_limit : (s : borrowed stream) -> result unit trouble
+  let no_limit : (l : borrowed listener) -> result unit trouble
+  (** No call on it waits from now on, and those that do now end with `Stopped`. *)
+  let stop : (s : borrowed stream) -> unit
+  let stop : (l : borrowed listener) -> unit
+  let close : (s : moved stream) -> unit
+  let close : (l : moved listener) -> unit
+  (** Waits for `ns` nanoseconds at least. *)
+  let sleep : (ns : u64) -> result unit trouble @suspends
+  (** What the functions above are made of, listed since a function that waits is exported with its definition. `queue` says whether the task stands at the gate now, `opened` is a stream whose connection may not stand yet, and `arrive` waits until it does. *)
+  let queue : (gate : u64) -> (sock : borrowed socket) -> (reads : bool) -> (seen : u64) -> (door : u64) -> result bool trouble
+    requires held gate && held door
+  let next : (gate : u64) -> unit
+    requires held gate
+  let opened : (to' : Pia.Sys.Net.address) -> (ns : u64) -> result stream trouble
+  let arrive : (s : borrowed stream) -> result unit trouble @suspends
+end
+
+let pair () : result ends trouble
+= let k = hand_here place_here in
+  let r = Pia.Task.Crew.Io.pair k in
+  put_away k;
+  r
+
+let listen (at : Pia.Sys.Net.address) (queued : int{1..65535}) : result listener trouble
+= let k = hand_here place_here in
+  let r = Pia.Task.Crew.Io.listen k at queued in
+  put_away k;
+  r
+
+let queue (gate : u64) (sock : borrowed socket) (reads : bool) (seen : u64) (door : u64) : result bool trouble
+= let k = hand_here door in
+  let r = stands k gate sock reads seen door in
+  put_away k;
+  r
+
+let next (gate : u64) : unit
+= let k = hand_here gate in
+  let_next k gate;
+  put_away k
+
+let accept (l : borrowed listener) : result stream trouble @suspends
+= assume held l.gate;
+  let left : mutable u64 = max u64 in
+  let seen : mutable u64 = ticks l.gate true in
+  let got : mutable asked = ask l in
+  let bar : mutable result unit trouble = Ok () in
+  while got.go > 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    (if got.go = 2 then
+      (let door = place_here in
+       match queue l.gate l.sock true seen door with
+       | Err e -> bar <- Err e
+       | Ok yes -> if yes then wait (stop_at door)));
+    match bar with
+    | Err _ -> left <- 0
+    | Ok -> (seen <- ticks l.gate true; got <- ask l)
+  done;
+  match bar with
+  | Err e -> Err e
+  | Ok ->
+    next l.gate;
+    wait go_on;
+    if got.raw >= 0 then
+      (let k = hand_here l.gate in
+       let r = gated k { raw = got.raw } false in
+       put_away k;
+       r)
+    else Err (System got.why)
+
+let opened (to' : Pia.Sys.Net.address) (ns : u64) : result stream trouble
+= match Pia.Sys.Net.start_connect to' with
+  | Err e -> Err (System e)
+  | Ok sock ->
+    let k = hand_here place_here in
+    let r : result stream trouble =
+      (match gated k sock false with
+       | Err e -> Err e
+       | Ok s ->
+         if ns = 0 then Ok s
+         else
+           (match Pia.Task.Crew.Io.limit_to k s ns with
+            | Err e -> (Pia.Task.Crew.Io.close k s; Err e)
+            | Ok -> Ok s)) in
+    put_away k;
+    r
+
+(* Until the connection stands, or something went wrong. *)
+let arrive (s : borrowed stream) : result unit trouble @suspends
+= assume held s.gate;
+  let left : mutable u64 = max u64 in
+  let end' : mutable result unit trouble = Ok () in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let seen = ticks s.gate false in
+    match Pia.Sys.Net.reached s.sock with
+    | Err e -> (end' <- Err (System e); left <- 0)
+    | Ok there ->
+      if there then left <- 0
+      else
+        (let door = place_here in
+         match queue s.gate s.sock false seen door with
+         | Err e -> (end' <- Err e; left <- 0)
+         | Ok yes -> if yes then wait (stop_at door))
+  done;
+  end'
+
+let connect (to' : Pia.Sys.Net.address) (ns : u64) : result stream trouble @suspends
+= match opened to' ns with
+  | Err e -> Err e
+  | Ok s ->
+    let made = wait (arrive s) in
+    match made with
+    | Err e -> (close s; Err e)
+    | Ok ->
+      let free : result unit trouble = if ns = 0 then Ok () else no_limit s in
+      match free with
+      | Err e -> (close s; Err e)
+      | Ok -> Ok s
+
+let read (s : borrowed stream) (buf : out mutable [u8]) : result usize trouble @suspends
+= assume held s.gate;
+  let left : mutable u64 = max u64 in
+  let seen : mutable u64 = ticks s.gate true in
+  let got : mutable result usize errno = Pia.Sys.Net.receive s.sock buf in
+  let go : mutable int{0..2} = (match got with | Ok _ -> 0 | Err e -> next_try e) in
+  let bar : mutable result unit trouble = Ok () in
+  while go > 0 && left > 0
+    invariant (match got with | Ok n -> n <= len buf | Err _ -> true)
+    decreases left
+  do
+    left <- left - 1;
+    (if go = 2 then
+      (let door = place_here in
+       match queue s.gate s.sock true seen door with
+       | Err e -> bar <- Err e
+       | Ok yes -> if yes then wait (stop_at door)));
+    match bar with
+    | Err _ -> left <- 0
+    | Ok ->
+      seen <- ticks s.gate true;
+      got <- Pia.Sys.Net.receive s.sock buf;
+      go <- (match got with | Ok _ -> 0 | Err e -> next_try e)
+  done;
+  match bar with
+  | Err e -> Err e
+  | Ok ->
+    match got with
+    | Ok n -> wait go_on; Ok n
+    | Err e -> Err (System e)
+
+let write_all (s : borrowed stream) (buf : [u8]) : result unit trouble @suspends
+= assume held s.gate;
+  let left : mutable u64 = max u64 in
+  let d : mutable usize = 0 in
+  let went : mutable result unit trouble = Ok () in
+  while d < len buf && left > 0
+    invariant d <= len buf
+    decreases left
+  do
+    left <- left - 1;
+    let seen = ticks s.gate false in
+    match Pia.Sys.Net.send_some s.sock buf.[d .. len buf] with
+    | Ok n -> d <- d + n; wait go_on
+    | Err e ->
+      (let again = next_try e in
+       (if again = 2 then
+         (let door = place_here in
+          match queue s.gate s.sock false seen door with
+          | Err e' -> went <- Err e'
+          | Ok yes -> if yes then wait (stop_at door))
+        else if again = 0 then went <- Err (System e));
+       match went with
+       | Err _ -> left <- 0
+       | Ok -> ())
+  done;
+  went
+
+let limit_to (s : borrowed stream) (ns : u64) : result unit trouble
+= let k = hand_here place_here in let r = Pia.Task.Crew.Io.limit_to k s ns in put_away k; r
+let limit_to (l : borrowed listener) (ns : u64) : result unit trouble
+= let k = hand_here place_here in let r = Pia.Task.Crew.Io.limit_to k l ns in put_away k; r
+let no_limit (s : borrowed stream) : result unit trouble
+= let k = hand_here place_here in let r = Pia.Task.Crew.Io.no_limit k s in put_away k; r
+let no_limit (l : borrowed listener) : result unit trouble
+= let k = hand_here place_here in let r = Pia.Task.Crew.Io.no_limit k l in put_away k; r
+
+let stop (s : borrowed stream) : unit = let k = hand_here place_here in Pia.Task.Crew.Io.stop k s; put_away k
+let stop (l : borrowed listener) : unit = let k = hand_here place_here in Pia.Task.Crew.Io.stop k l; put_away k
+let close (s : moved stream) : unit = let k = hand_here place_here in Pia.Task.Crew.Io.close k s; put_away k
+let close (l : moved listener) : unit = let k = hand_here place_here in Pia.Task.Crew.Io.close k l; put_away k
+
+let sleep (ns : u64) : result unit trouble @suspends
+= let door = place_here in
+  let k = hand_here door in
+  let r = stands_until k ns door in
+  put_away k;
+  match r with
+  | Err e -> Err e
+  | Ok -> wait (stop_at door); Ok ()

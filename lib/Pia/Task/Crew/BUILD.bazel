@@ -5,6 +5,13 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "Chan.pia",
+    "Frames.pia",
+    "Frames/Chan.pia",
+    "Frames/Io.pia",
+    "Frames/Lock.pia",
+    "Frames/Promise.pia",
+    "Frames/Scope.pia",
+    "Frames/Signal.pia",
     "Io.pia",
     "Line.pia",
     "Lock.pia",
@@ -161,6 +168,109 @@ pia_library(
         "//lib/Pia/Core:option",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sync:handover",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Frames (#78, ADR 0119): functions that wait, as tasks of a crew.
+# tests/std:task_crew_frames_run_test runs it.
+pia_library(
+    name = "frames",
+    src = "Frames.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:finish",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Frames.Chan and .Lock (#78): the channels and locks of a crew,
+# for functions that wait. tests/std:task_crew_waits_run_test runs both.
+pia_library(
+    name = "frames_chan",
+    src = "Frames/Chan.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":chan",
+        ":frames",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+pia_library(
+    name = "frames_lock",
+    src = "Frames/Lock.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":frames",
+        ":lock",
+        "//lib/Pia:task",
+        "//lib/Pia/Task:crew",
+    ],
+)
+
+# Pia.Task.Crew.Frames.Io, .Signal and .Promise (#78): a crew's sockets and time,
+# what its tasks tell each other, and its promises, for functions that wait.
+# tests/std:task_crew_frames_io_run_test runs all three.
+pia_library(
+    name = "frames_io",
+    src = "Frames/Io.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":frames",
+        ":io",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+pia_library(
+    name = "frames_promise",
+    src = "Frames/Promise.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":frames",
+        ":promise",
+        "//lib/Pia/Task:crew",
+    ],
+)
+
+pia_library(
+    name = "frames_signal",
+    src = "Frames/Signal.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":frames",
+        ":signal",
+        "//lib/Pia:task",
+        "//lib/Pia/Task:crew",
+    ],
+)
+
+# Pia.Task.Crew.Frames.Scope (#78): any number of functions that wait, behind
+# one handle, with memory from an allocator the scope is given.
+# tests/std:task_crew_frames_scope_run_test runs it.
+pia_library(
+    name = "frames_scope",
+    src = "Frames/Scope.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":frames",
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Sync:handover",
         "//lib/Pia/Task:crew",

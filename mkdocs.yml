@@ -121,6 +121,7 @@ nav:
       - "zlib gzip extra field": cases/zlib-gzip-extra.pia.md
       - "giflib background colour": cases/giflib-background.pia.md
       - "Spectre, Meltdown and Rowhammer": cases/spectre-rowhammer.pia.md
+      - When the prover was wrong: prover-wrong.md
   - Status and roadmap: status.md
   - Cutting a release: releasing.md
   - "Release notes: 0.3.0 (in progress)": releases/0.3.0.md

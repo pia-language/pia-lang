@@ -15,6 +15,18 @@ interface Ring = sig
   let plus : (a : zq) -> (b : zq) -> zq
   let minus : (a : zq) -> (b : zq) -> zq
   let times : (a : zq) -> (b : zq) -> zq
+  (** A sum of products, left whole until the last of them is in: `gain` puts
+      one more in, and `rest` gives the sum modulo q. *)
+  let spec left : (x : u64) -> zq
+  let gain : (x : u64) -> (a : zq) -> (b : zq) -> u64
+    requires x <= 280925489332224
+    ensures result <= x + 70231372333056
+    ensures left result = plus (left x) (times a b)
+  let lemma none_left : (x : u64) -> unit
+    requires x = 0
+    ensures left x = 0
+  let rest : (x : u64) -> zq
+    ensures result = left x
   let meta Poly : concept
   let theory Coefs
   (** A buffer as a polynomial. *)
@@ -87,6 +99,43 @@ let minus (a : zq) (b : zq) : zq
 let times (a : zq) (b : zq) : zq
 = let a' : u64 = a in (a' * b) % 8380417
 
+let spec left (x : u64) : zq @opaque = x % 8380417
+let rest (x : u64) : zq
+  with left
+= x % 8380417
+
+let lemma none_left (x : u64) : unit
+  with left
+= ()
+
+let lemma remainder_is (x : u64) (h : u64) (r : u64) : unit
+  requires int x = int h * 8380417 + int r && r < 8380417
+  ensures x % 8380417 = r
+= ()
+
+let lemma division (x : u64) : unit
+  ensures int x = int (x / 8380417) * 8380417 + int (x % 8380417)
+= ()
+
+let lemma sum_left (x : u64) (y : u64) : unit
+  requires x <= 280925489332224 && y <= 70231372333056
+  ensures (x + y) % 8380417 = plus (x % 8380417) (y % 8380417)
+= division x; division y;
+  let h : u64 = x / 8380417 + y / 8380417 in
+  let r : u64 = x % 8380417 + y % 8380417 in
+  if r >= 8380417 then remainder_is (x + y) (h + 1) (r - 8380417)
+  else remainder_is (x + y) h r
+
+let whole_product (a : zq) (b : zq) : int{0..70231372333056}
+  ensures result = a * b
+= let a' : u64 = a in a' * b
+
+let gain (x : u64) (a : zq) (b : zq) : u64
+  with left
+= let y : u64 = whole_product a b in
+  sum_left x y;
+  x + y
+
 let zetas : [zq; 256] = [
         1; 4808194; 3765607; 3761513; 5178923; 5496691; 5234739; 5178987;
   7778734; 3542485; 2682288; 2129892; 3764867; 7375178;  557458; 7159240;
@@ -157,10 +206,165 @@ let turn (l : int{1..8}) (j : int{0..255}) : int{0..255}
 let spec fold (up : bool) (z : zq) (a : zq) (b : zq) : zq @opaque
 = if up then minus b (times z a) else plus a (times z b)
 
-let butterfly (up : bool) (z : zq) (a : zq) (b : zq) : zq
-  ensures result = fold up z a b
+(* A product by z without a division: w is z 2^32 / q, rounded down, so that
+   a w / 2^32 is at most one short of how often q goes into a z, and what is
+   left is below 2 q. Thirty-two bits hold all of it but the product a w, so
+   a loop over a layer's pairs takes many of them at a time. *)
+let spec ratio (z : zq) (w : u32) : bool
+= int z * 4294967296 >= int w * 8380417 && int z * 4294967296 < int w * 8380417 + 8380417
+
+let ratio_of (z : zq) : u32
+  ensures ratio z result
+= let z' : u64 = z in
+  let x : int{0..35993612646875136} = z' * 4294967296 in
+  x / 8380417
+
+let lemma left_over (z : int) (w : int) (a : int) (h : int) : unit
+  requires 0 <= a && a < 8380417
+  requires z * 4294967296 >= w * 8380417 && z * 4294967296 < w * 8380417 + 8380417
+  requires h * 4294967296 <= a * w && a * w < h * 4294967296 + 4294967296
+  ensures 0 <= a * z - h * 8380417 && a * z - h * 8380417 < 16760834
+= over_low a (z * 4294967296 - w * 8380417);
+  spread_out z w a h
+
+let lemma over_low (a : int) (s : int) : unit
+  requires 0 <= a && a < 8380417 && 0 <= s && s < 8380417
+  ensures 0 <= a * s && a * s <= 8380417 * a
+= ()
+
+let lemma spread_out (z : int) (w : int) (a : int) (h : int) : unit
+  ensures (4294967296 * (a * z - h * 8380417)
+    = a * (z * 4294967296 - w * 8380417) + 8380417 * (a * w - h * 4294967296))
+= ()
+
+let multiply (x : u32) (y : u32) : u64
+  ensures int result = int x * int y
+= let x' : u64 = x in x' * y
+
+(* What is left of x without h times q. *)
+let less_q (x : u64) (h : u32) : int{0..16760833}
+  requires 0 <= int x - int h * 8380417 && int x - int h * 8380417 < 16760834
+  ensures int result = int x - int h * 8380417
+= x - multiply h 8380417
+
+let reduced (spec x : u64) (spec h : u32) (r : int{0..16760833}) : zq
+  requires int x = int h * 8380417 + int r
+  ensures result = x % 8380417
+= if r >= 8380417 then (remainder_is x (h + 1) (r - 8380417); r - 8380417)
+  else (remainder_is x h r; r)
+
+let product (z : zq) (w : u32) (a : zq) : zq
+  requires ratio z w
+  ensures result = times z a
+= let x = multiply a z in
+  let g = multiply a w in
+  let h : u32 = g >> 32 in
+  left_over (int z) (int w) (int a) (int h);
+  reduced x h (less_q x h)
+
+let lower (z : zq) (w : u32) (a : zq) (b : zq) : zq
+  requires ratio z w
+  ensures result = fold false z a b
   with fold
-= if up then minus b (times z a) else plus a (times z b)
+= plus a (product z w b)
+
+let higher (z : zq) (w : u32) (a : zq) (b : zq) : zq
+  requires ratio z w
+  ensures result = fold true z a b
+  with fold
+= minus b (product z w a)
+
+(* The pairs of a layer that share a zeta: the lower ones and their mates. *)
+let butterflies (z : zq) (lo : inout mutable [zq]) (hi : inout mutable [zq]) : unit
+  requires len lo = len hi
+  ensures len lo = old (len lo) && len hi = old (len hi)
+  ensures forall (e in 0 .. len lo). lo.[e] = fold false z (old lo.[e]) (old hi.[e])
+  ensures forall (e in 0 .. len hi). hi.[e] = fold true z (old hi.[e]) (old lo.[e])
+= let w = ratio_of z in
+  for j in 0 .. len lo
+    invariant len lo = old (len lo) && len hi = old (len hi)
+    invariant forall (e in 0 .. j). lo.[e] = fold false z (old lo.[e]) (old hi.[e])
+    invariant forall (e in 0 .. j). hi.[e] = fold true z (old hi.[e]) (old lo.[e])
+    invariant forall (e in j .. len lo). lo.[e] = old lo.[e]
+    invariant forall (e in j .. len hi). hi.[e] = old hi.[e]
+  do
+    let x = lo.[j] in
+    let y = hi.[j] in
+    lo.[j] <- lower z w x y;
+    hi.[j] <- higher z w y x
+  done
+
+(* The same, by places in the whole buffer. *)
+let lemma pair_seen (z : zq) (s : usize) (n : usize) (a : [zq; 256]) (b : [zq; 256]) (j : usize) : unit
+  requires n <= 128 && s + 2 * n <= 256 && j < n
+  requires forall (e in 0 .. n). b.[s + e] = fold false z a.[s + e] a.[s + n + e]
+  requires forall (e in 0 .. n). b.[s + n + e] = fold true z a.[s + n + e] a.[s + e]
+  ensures b.[s + j] = fold false z a.[s + j] a.[s + j + n] && b.[s + n + j] = fold true z a.[s + n + j] a.[s + j]
+= ()
+
+let lemma pairs_seen (z : zq) (s : usize) (n : usize) (a : [zq; 256]) (b : [zq; 256]) : unit
+  requires n <= 128 && s + 2 * n <= 256
+  requires forall (e in 0 .. n). b.[s + e] = fold false z a.[s + e] a.[s + n + e]
+  requires forall (e in 0 .. n). b.[s + n + e] = fold true z a.[s + n + e] a.[s + e]
+  ensures forall (e in s .. s + n). b.[e] = fold false z a.[e] a.[e + n]
+  ensures forall (e in s + n .. s + 2 * n). b.[e] = fold true z a.[e] a.[e - n]
+= for j in s .. s + n
+    invariant forall (e in s .. j). b.[e] = fold false z a.[e] a.[e + n]
+  do pair_seen z s n a b (j - s) done;
+  for j in s + n .. s + 2 * n
+    invariant forall (e in s + n .. j). b.[e] = fold true z a.[e] a.[e - n]
+  do pair_seen z s n a b (j - s - n) done
+
+let pairs (z : zq) (s : usize) (n : usize) (a : inout mutable [zq; 256]) : unit
+  requires n <= 128 && s + 2 * n <= 256
+  ensures forall (e in 0 .. s). a.[e] = old a.[e]
+  ensures forall (e in s .. s + n). a.[e] = fold false z (old a.[e]) (old a.[e + n])
+  ensures forall (e in s + n .. s + 2 * n). a.[e] = fold true z (old a.[e]) (old a.[e - n])
+  ensures forall (e in s + 2 * n .. 256). a.[e] = old a.[e]
+= butterflies z a.[s .. s + n] a.[s + n .. s + 2 * n];
+  pairs_seen z s n (old a) a
+
+(* Layer l has m blocks of 2 n places, and the k-th starts at s. *)
+let spec shape (l : int{1..8}) (n : usize) (m : usize) : bool
+= (l = 1 && n = 128 && m = 1) || (l = 2 && n = 64 && m = 2) || (l = 3 && n = 32 && m = 4)
+  || (l = 4 && n = 16 && m = 8) || (l = 5 && n = 8 && m = 16) || (l = 6 && n = 4 && m = 32)
+  || (l = 7 && n = 2 && m = 64) || (l = 8 && n = 1 && m = 128)
+
+(* Layer l of the inverse has the shape of layer 9 - l. *)
+let spec shape_back (l : int{1..8}) (n : usize) (m : usize) : bool
+= (l = 1 && n = 1 && m = 128) || (l = 2 && n = 2 && m = 64) || (l = 3 && n = 4 && m = 32)
+  || (l = 4 && n = 8 && m = 16) || (l = 5 && n = 16 && m = 8) || (l = 6 && n = 32 && m = 4)
+  || (l = 7 && n = 64 && m = 2) || (l = 8 && n = 128 && m = 1)
+
+(* Where block k of pairs n apart starts, as a name, so that a loop over the
+   blocks has no product in its goals. *)
+let spec begins (n : usize) (k : usize) : usize @opaque
+  requires n <= 256 && k <= 256
+= 2 * n * k
+
+let lemma first_block (n : usize) : unit
+  requires n <= 256
+  ensures begins n 0 = 0
+  with begins
+= ()
+
+let lemma block_at (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) : unit
+  requires (shape l n m || shape_back l n m) && k < m && s = begins n k
+  ensures s = 2 * n * k && s + 2 * n <= 256 && s + 2 * n = begins n (k + 1)
+  with begins
+= ()
+
+let lemma all_blocks (l : int{1..8}) (n : usize) (m : usize) : unit
+  requires shape l n m || shape_back l n m
+  ensures begins n m = 256
+  with begins
+= ()
+
+let lemma pair_at (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) : unit
+  requires shape l n m && k < m && s = 2 * n * k && j < n
+  ensures upper l (s + j) = false && mate l (s + j) = s + n + j && turn l (s + j) = m + k
+  ensures upper l (s + n + j) && mate l (s + n + j) = s + j && turn l (s + n + j) = m + k
+= ()
 
 let spec ahead (t : type where Poly t) (p : t) (l : usize) (j : usize) : zq @opaque
   decreases l
@@ -175,15 +379,60 @@ let lemma ahead_next (t : type where Poly t) (p : t) (l : int{1..8}) (j : int{0.
   with ahead
 = ()
 
-let ahead_layer (spec p : held) (l : int{1..8}) (a : [zq; 256]) (b : out mutable [zq; 256]) : unit
+(* One place of a pair, from what the two places held. *)
+let lemma ahead_low (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (x : zq) (y : zq) : unit
+  requires shape l n m && k < m && s = 2 * n * k && s <= j && j < s + n && s + 2 * n <= 256
+  requires x = ahead p (l - 1) j && y = ahead p (l - 1) (j + n)
+  ensures fold false zetas.[m + k] x y = ahead p l j
+= pair_at l n m k s (j - s);
+  ahead_next p l j
+
+let lemma ahead_high (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (x : zq) (y : zq) : unit
+  requires shape l n m && k < m && s = 2 * n * k && s + n <= j && j < s + 2 * n && s + 2 * n <= 256
+  requires x = ahead p (l - 1) j && y = ahead p (l - 1) (j - n)
+  ensures fold true zetas.[m + k] x y = ahead p l j
+= pair_at l n m k s (j - s - n);
+  ahead_next p l j
+
+(* What the pairs of a block make of its places is their next layer. *)
+let lemma ahead_block (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (a : [zq; 256]) (b : [zq; 256]) : unit
+  requires shape l n m && k < m && s = 2 * n * k && s + 2 * n <= 256
+  requires forall (e in s .. 256). a.[e] = ahead p (l - 1) e
+  requires forall (e in s .. s + n). b.[e] = fold false zetas.[m + k] a.[e] a.[e + n]
+  requires forall (e in s + n .. s + 2 * n). b.[e] = fold true zetas.[m + k] a.[e] a.[e - n]
+  ensures forall (e in s .. s + 2 * n). b.[e] = ahead p l e
+= for j in s .. s + n
+    invariant forall (e in s .. j). b.[e] = ahead p l e
+  do ahead_low p l n m k s j a.[j] a.[j + n] done;
+  for j in s + n .. s + 2 * n
+    invariant forall (e in s .. j). b.[e] = ahead p l e
+  do ahead_high p l n m k s j a.[j] a.[j - n] done
+
+let ahead_blocks (spec p : held) (spec l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (a : inout mutable [zq; 256]) : unit
+  requires shape l n m && k < m && s = 2 * n * k && s + 2 * n <= 256
+  requires forall (e in 0 .. s). a.[e] = ahead p l e
+  requires forall (e in s .. 256). a.[e] = ahead p (l - 1) e
+  ensures forall (e in 0 .. s + 2 * n). a.[e] = ahead p l e
+  ensures forall (e in s + 2 * n .. 256). a.[e] = ahead p (l - 1) e
+= pairs zetas.[m + k] s n a;
+  ahead_block p l n m k s (old a) a
+
+let ahead_layer (spec p : held) (spec l : int{1..8}) (n : usize) (m : usize) (a : inout mutable [zq; 256]) : unit
+  requires shape l n m
   requires forall (e in 0 .. 256). a.[e] = ahead p (l - 1) e
-  ensures forall (e in 0 .. 256). b.[e] = ahead p l e
-= for j in 0 .. 256
-    invariant forall (e in 0 .. j). b.[e] = ahead p l e
+  ensures forall (e in 0 .. 256). a.[e] = ahead p l e
+= let s : mutable usize = 0 in
+  first_block n;
+  for k in 0 .. m
+    invariant s = begins n k && s <= 256
+    invariant forall (e in 0 .. s). a.[e] = ahead p l e
+    invariant forall (e in s .. 256). a.[e] = ahead p (l - 1) e
   do
-    ahead_next p l j;
-    b.[j] <- butterfly (upper l j) zetas.[turn l j] a.[j] a.[mate l j]
-  done
+    block_at l n m k s;
+    ahead_blocks p l n m k s a;
+    s <- s + 2 * n
+  done;
+  all_blocks l n m
 
 let lemma ahead_start_at (a : [zq; 256]) (j : usize) : unit
   requires j < 256
@@ -195,13 +444,6 @@ let lemma ahead_start (a : [zq; 256]) : unit
 = for j in 0 .. 256
     invariant forall (e in 0 .. j). a.[e] = ahead (of_buffer a) 0 e
   do ahead_start_at a j done
-
-let ahead_layers (spec p : held) (l : int{1..7}) (a : inout mutable [zq; 256]) : unit
-  requires forall (e in 0 .. 256). a.[e] = ahead p (l - 1) e
-  ensures forall (e in 0 .. 256). a.[e] = ahead p (l + 1) e
-= let b : mutable [zq; 256] = zeros in
-  ahead_layer p l a b;
-  ahead_layer p (l + 1) b a
 
 let lemma ahead_same_at (t : type where Poly t) (p : t) (a : [zq; 256]) (l : usize) (j : usize) : unit
   decreases l
@@ -217,10 +459,14 @@ let lemma ahead_same (t : type where Poly t) (p : t) (a : [zq; 256]) : unit
 
 let transform (a : inout mutable [zq; 256]) : unit
 = ahead_start a;
-  ahead_layers (of_buffer (old a)) 1 a;
-  ahead_layers (of_buffer (old a)) 3 a;
-  ahead_layers (of_buffer (old a)) 5 a;
-  ahead_layers (of_buffer (old a)) 7 a
+  ahead_layer (of_buffer (old a)) 1 128 1 a;
+  ahead_layer (of_buffer (old a)) 2 64 2 a;
+  ahead_layer (of_buffer (old a)) 3 32 4 a;
+  ahead_layer (of_buffer (old a)) 4 16 8 a;
+  ahead_layer (of_buffer (old a)) 5 8 16 a;
+  ahead_layer (of_buffer (old a)) 6 4 32 a;
+  ahead_layer (of_buffer (old a)) 7 2 64 a;
+  ahead_layer (of_buffer (old a)) 8 1 128 a
 
 let mate_back (l : int{1..8}) (j : int{0..255}) : int{0..255}
 = let one : u16 = 1 in let j' : u16 = j in j' ^ (one << (l - 1))
@@ -230,11 +476,6 @@ let turn_back (l : int{1..8}) (j : int{0..255}) : int{0..255}
 = let one : u16 = 1 in let j' : u16 = j in let l' : u16 = l in (one << (9 - l')) - 1 - (j' >> l')
 
 let spec unfold (up : bool) (z : zq) (a : zq) (b : zq) : zq @opaque
-= if up then times (minus 0 z) (minus b a) else plus a b
-
-let unbutterfly (up : bool) (z : zq) (a : zq) (b : zq) : zq
-  ensures result = unfold up z a b
-  with unfold
 = if up then times (minus 0 z) (minus b a) else plus a b
 
 let spec back (t : type where Poly t) (p : t) (l : usize) (j : usize) : zq @opaque
@@ -250,15 +491,132 @@ let lemma back_next (t : type where Poly t) (p : t) (l : int{1..8}) (j : int{0..
   with back
 = ()
 
-let back_layer (spec p : held) (l : int{1..8}) (a : [zq; 256]) (b : out mutable [zq; 256]) : unit
-  requires forall (e in 0 .. 256). a.[e] = back p (l - 1) e
-  ensures forall (e in 0 .. 256). b.[e] = back p l e
-= for j in 0 .. 256
-    invariant forall (e in 0 .. j). b.[e] = back p l e
+let join_low (a : zq) (b : zq) (spec z : zq) : zq
+  ensures result = unfold false z a b
+  with unfold
+= plus a b
+
+let lemma unfold_high (y : zq) (z : zq) (a : zq) (b : zq) (r : zq) : unit
+  requires z = minus 0 y && r = times z (minus b a)
+  ensures r = unfold true y a b
+  with unfold
+= ()
+
+let join_high (z : zq) (w : u32) (a : zq) (b : zq) (spec y : zq) : zq
+  requires z = minus 0 y && ratio z w
+  ensures result = unfold true y a b
+= let r = product z w (minus b a) in
+  unfold_high y z a b r;
+  r
+
+(* `butterflies` the other way. *)
+let joins (z : zq) (lo : inout mutable [zq]) (hi : inout mutable [zq]) : unit
+  requires len lo = len hi
+  ensures len lo = old (len lo) && len hi = old (len hi)
+  ensures forall (e in 0 .. len lo). lo.[e] = unfold false z (old lo.[e]) (old hi.[e])
+  ensures forall (e in 0 .. len hi). hi.[e] = unfold true z (old hi.[e]) (old lo.[e])
+= let v = minus 0 z in
+  let w = ratio_of v in
+  for j in 0 .. len lo
+    invariant len lo = old (len lo) && len hi = old (len hi)
+    invariant forall (e in 0 .. j). lo.[e] = unfold false z (old lo.[e]) (old hi.[e])
+    invariant forall (e in 0 .. j). hi.[e] = unfold true z (old hi.[e]) (old lo.[e])
+    invariant forall (e in j .. len lo). lo.[e] = old lo.[e]
+    invariant forall (e in j .. len hi). hi.[e] = old hi.[e]
   do
-    back_next p l j;
-    b.[j] <- unbutterfly (upper_back l j) zetas.[turn_back l j] a.[j] a.[mate_back l j]
+    let x = lo.[j] in
+    let y = hi.[j] in
+    lo.[j] <- join_low x y z;
+    hi.[j] <- join_high v w y x z
   done
+
+let lemma join_seen (z : zq) (s : usize) (n : usize) (a : [zq; 256]) (b : [zq; 256]) (j : usize) : unit
+  requires n <= 128 && s + 2 * n <= 256 && j < n
+  requires forall (e in 0 .. n). b.[s + e] = unfold false z a.[s + e] a.[s + n + e]
+  requires forall (e in 0 .. n). b.[s + n + e] = unfold true z a.[s + n + e] a.[s + e]
+  ensures b.[s + j] = unfold false z a.[s + j] a.[s + j + n] && b.[s + n + j] = unfold true z a.[s + n + j] a.[s + j]
+= ()
+
+let lemma joins_seen (z : zq) (s : usize) (n : usize) (a : [zq; 256]) (b : [zq; 256]) : unit
+  requires n <= 128 && s + 2 * n <= 256
+  requires forall (e in 0 .. n). b.[s + e] = unfold false z a.[s + e] a.[s + n + e]
+  requires forall (e in 0 .. n). b.[s + n + e] = unfold true z a.[s + n + e] a.[s + e]
+  ensures forall (e in s .. s + n). b.[e] = unfold false z a.[e] a.[e + n]
+  ensures forall (e in s + n .. s + 2 * n). b.[e] = unfold true z a.[e] a.[e - n]
+= for j in s .. s + n
+    invariant forall (e in s .. j). b.[e] = unfold false z a.[e] a.[e + n]
+  do join_seen z s n a b (j - s) done;
+  for j in s + n .. s + 2 * n
+    invariant forall (e in s + n .. j). b.[e] = unfold true z a.[e] a.[e - n]
+  do join_seen z s n a b (j - s - n) done
+
+let join_pairs (z : zq) (s : usize) (n : usize) (a : inout mutable [zq; 256]) : unit
+  requires n <= 128 && s + 2 * n <= 256
+  ensures forall (e in 0 .. s). a.[e] = old a.[e]
+  ensures forall (e in s .. s + n). a.[e] = unfold false z (old a.[e]) (old a.[e + n])
+  ensures forall (e in s + n .. s + 2 * n). a.[e] = unfold true z (old a.[e]) (old a.[e - n])
+  ensures forall (e in s + 2 * n .. 256). a.[e] = old a.[e]
+= joins z a.[s .. s + n] a.[s + n .. s + 2 * n];
+  joins_seen z s n (old a) a
+
+let lemma pair_back (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) : unit
+  requires shape_back l n m && k < m && s = 2 * n * k && s <= j && j < s + n
+  ensures upper_back l j = false && mate_back l j = j + n && turn_back l j = 2 * m - 1 - k
+  ensures upper_back l (j + n) && mate_back l (j + n) = j && turn_back l (j + n) = 2 * m - 1 - k
+= ()
+
+let lemma back_low (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (x : zq) (y : zq) : unit
+  requires shape_back l n m && k < m && s = 2 * n * k && s <= j && j < s + n && s + 2 * n <= 256
+  requires x = back p (l - 1) j && y = back p (l - 1) (j + n)
+  ensures unfold false zetas.[2 * m - 1 - k] x y = back p l j
+= pair_back l n m k s j;
+  back_next p l j
+
+let lemma back_high (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (x : zq) (y : zq) : unit
+  requires shape_back l n m && k < m && s = 2 * n * k && s + n <= j && j < s + 2 * n && s + 2 * n <= 256
+  requires x = back p (l - 1) j && y = back p (l - 1) (j - n)
+  ensures unfold true zetas.[2 * m - 1 - k] x y = back p l j
+= pair_back l n m k s (j - n);
+  back_next p l j
+
+let lemma back_block (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (a : [zq; 256]) (b : [zq; 256]) : unit
+  requires shape_back l n m && k < m && s = 2 * n * k && s + 2 * n <= 256
+  requires forall (e in s .. 256). a.[e] = back p (l - 1) e
+  requires forall (e in s .. s + n). b.[e] = unfold false zetas.[2 * m - 1 - k] a.[e] a.[e + n]
+  requires forall (e in s + n .. s + 2 * n). b.[e] = unfold true zetas.[2 * m - 1 - k] a.[e] a.[e - n]
+  ensures forall (e in s .. s + 2 * n). b.[e] = back p l e
+= for j in s .. s + n
+    invariant forall (e in s .. j). b.[e] = back p l e
+  do back_low p l n m k s j a.[j] a.[j + n] done;
+  for j in s + n .. s + 2 * n
+    invariant forall (e in s .. j). b.[e] = back p l e
+  do back_high p l n m k s j a.[j] a.[j - n] done
+
+let back_blocks (spec p : held) (spec l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (a : inout mutable [zq; 256]) : unit
+  requires shape_back l n m && k < m && s = 2 * n * k && s + 2 * n <= 256
+  requires forall (e in 0 .. s). a.[e] = back p l e
+  requires forall (e in s .. 256). a.[e] = back p (l - 1) e
+  ensures forall (e in 0 .. s + 2 * n). a.[e] = back p l e
+  ensures forall (e in s + 2 * n .. 256). a.[e] = back p (l - 1) e
+= join_pairs zetas.[2 * m - 1 - k] s n a;
+  back_block p l n m k s (old a) a
+
+let back_layer (spec p : held) (spec l : int{1..8}) (n : usize) (m : usize) (a : inout mutable [zq; 256]) : unit
+  requires shape_back l n m
+  requires forall (e in 0 .. 256). a.[e] = back p (l - 1) e
+  ensures forall (e in 0 .. 256). a.[e] = back p l e
+= let s : mutable usize = 0 in
+  first_block n;
+  for k in 0 .. m
+    invariant s = begins n k && s <= 256
+    invariant forall (e in 0 .. s). a.[e] = back p l e
+    invariant forall (e in s .. 256). a.[e] = back p (l - 1) e
+  do
+    block_at l n m k s;
+    back_blocks p l n m k s a;
+    s <- s + 2 * n
+  done;
+  all_blocks l n m
 
 let lemma back_start_at (a : [zq; 256]) (j : usize) : unit
   requires j < 256
@@ -270,13 +628,6 @@ let lemma back_start (a : [zq; 256]) : unit
 = for j in 0 .. 256
     invariant forall (e in 0 .. j). a.[e] = back (of_buffer a) 0 e
   do back_start_at a j done
-
-let back_layers (spec p : held) (l : int{1..7}) (a : inout mutable [zq; 256]) : unit
-  requires forall (e in 0 .. 256). a.[e] = back p (l - 1) e
-  ensures forall (e in 0 .. 256). a.[e] = back p (l + 1) e
-= let b : mutable [zq; 256] = zeros in
-  back_layer p l a b;
-  back_layer p (l + 1) b a
 
 let lemma back_same_at (t : type where Poly t) (p : t) (a : [zq; 256]) (l : usize) (j : usize) : unit
   decreases l
@@ -291,18 +642,24 @@ let lemma back_same (t : type where Poly t) (p : t) (a : [zq; 256]) : unit
   do back_same_at<t> p a 8 j done
 
 let spec scaled (a : zq) : zq @opaque = times 8347681 a
-let scale (a : zq) : zq
+let scale (w : u32) (a : zq) : zq
+  requires ratio 8347681 w
   ensures result = scaled a
   with scaled
-= times 8347681 a
+= product 8347681 w a
 
 let restore (a : inout mutable [zq; 256]) : unit
 = back_start a;
-  back_layers (of_buffer (old a)) 1 a;
-  back_layers (of_buffer (old a)) 3 a;
-  back_layers (of_buffer (old a)) 5 a;
-  back_layers (of_buffer (old a)) 7 a;
+  back_layer (of_buffer (old a)) 1 1 128 a;
+  back_layer (of_buffer (old a)) 2 2 64 a;
+  back_layer (of_buffer (old a)) 3 4 32 a;
+  back_layer (of_buffer (old a)) 4 8 16 a;
+  back_layer (of_buffer (old a)) 5 16 8 a;
+  back_layer (of_buffer (old a)) 6 32 4 a;
+  back_layer (of_buffer (old a)) 7 64 2 a;
+  back_layer (of_buffer (old a)) 8 128 1 a;
+  let w = ratio_of 8347681 in
   for j in 0 .. 256
     invariant forall (e in 0 .. j). a.[e] = scaled (back (of_buffer (old a)) 8 e)
     invariant forall (e in j .. 256). a.[e] = back (of_buffer (old a)) 8 e
-  do a.[j] <- scale a.[j] done
+  do a.[j] <- scale w a.[j] done

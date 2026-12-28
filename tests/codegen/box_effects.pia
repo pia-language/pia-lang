@@ -1,0 +1,150 @@
+(* A box over a concept whose requirements write what they are given,
+   compiled and run (#2230, #2231, #2235): a pipeline of filters chosen at
+   run time, as a slice of boxes, each of which clears the rows of a block it
+   does not keep. `reset` returns unit, `narrow` writes a buffer beside
+   one it reads, `tally` writes a scalar, and `scale` takes the box last.
+   A buffer goes through the descriptor's entry as its first element's
+   address, and a slice's length after it. box_effects_test.c calls these.
+   Every goal is proved.
+*)
+module BoxEffects : Run
+
+interface Run @abi(c) = sig
+  let below = type { k : u32 }
+  let odd = type { flip : bool }
+  let run : (lo : borrowed mutable [below]) -> (od : borrowed mutable [odd]) -> (xs : [u32]) -> (sel : inout mutable [bool]) -> u32
+    requires len lo = 1 && len od = 1 && len xs = len sel
+    ensures len sel = old (len sel)
+  let known : (lo : borrowed mutable [below]) -> (xs : [u32]) -> (sel : inout mutable [bool]) -> u32
+    requires len lo = 1 && len xs = len sel
+    ensures len sel = old (len sel)
+    ensures result = 1
+  let last : (lo : borrowed mutable [below]) -> (a : u64) -> u64
+    requires len lo = 1 && a < 1000
+    ensures result = 2 * a
+end
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Stage (q : type) : concept = sig
+  let reset : (p : q) -> (sel : inout mutable [bool]) -> unit
+    ensures len sel = old (len sel)
+    ensures forall (i in 0 .. len sel). sel.[i]
+  let narrow : (p : q) -> (xs : [u32]) -> (sel : inout mutable [bool]) -> bool
+    requires len xs = len sel
+    ensures len sel = old (len sel)
+    ensures forall (i in 0 .. len sel). sel.[i] ==> old sel.[i]
+  let tally : (p : q) -> (n : inout mutable u32) -> u32
+    requires n < 1000
+    ensures n = old n + 1
+  let scale : (a : u64) -> (p : q) -> u64
+    ensures result = a
+end
+
+let below = type { k : u32 }
+
+let reset (p : below) (sel : inout mutable [bool]) : unit
+  ensures len sel = old (len sel)
+  ensures forall (i in 0 .. len sel). sel.[i]
+= for i in 0 .. len sel
+    invariant len sel = old (len sel)
+    invariant forall (j in 0 .. i). sel.[j]
+  do sel.[i] <- true done
+
+let narrow (p : below) (xs : [u32]) (sel : inout mutable [bool]) : bool
+  requires len xs = len sel
+  ensures len sel = old (len sel)
+  ensures forall (i in 0 .. len sel). sel.[i] ==> old sel.[i]
+= for i in 0 .. len xs
+    invariant len sel = old (len sel)
+    invariant forall (j in 0 .. len sel). sel.[j] ==> old sel.[j]
+  do sel.[i] <- sel.[i] && xs.[i] < p.k done;
+  true
+
+let tally (p : below) (n : inout mutable u32) : u32
+  requires n < 1000
+  ensures n = old n + 1
+= n <- n + 1;
+  p.k
+
+let scale (a : u64) (p : below) : u64 ensures result = a = a
+
+let odd = type { flip : bool }
+
+let reset (p : odd) (sel : inout mutable [bool]) : unit
+  ensures len sel = old (len sel)
+  ensures forall (i in 0 .. len sel). sel.[i]
+= for i in 0 .. len sel
+    invariant len sel = old (len sel)
+    invariant forall (j in 0 .. i). sel.[j]
+  do sel.[i] <- true done
+
+let narrow (p : odd) (xs : [u32]) (sel : inout mutable [bool]) : bool
+  requires len xs = len sel
+  ensures len sel = old (len sel)
+  ensures forall (i in 0 .. len sel). sel.[i] ==> old sel.[i]
+= for i in 0 .. len xs
+    invariant len sel = old (len sel)
+    invariant forall (j in 0 .. len sel). sel.[j] ==> old sel.[j]
+  do sel.[i] <- sel.[i] && (xs.[i] % 2 = 1) = (p.flip = false) done;
+  p.flip
+
+let tally (p : odd) (n : inout mutable u32) : u32
+  requires n < 1000
+  ensures n = old n + 1
+= n <- n + 1;
+  7
+
+let scale (a : u64) (p : odd) : u64 ensures result = a = a
+
+(* Every stage of a pipeline in turn, through its descriptor. *)
+let chain (ps : [box Stage]) (xs : [u32]) (sel : inout mutable [bool]) : u32 @allow(box_dispatch)
+  requires len ps < 1000 && len xs = len sel
+  requires forall (k in 0 .. len ps). full ps.[k]
+  ensures len sel = old (len sel)
+  ensures result = len ps
+= let n : mutable u32 = 0 in
+  for k in 0 .. len ps
+    invariant len sel = old (len sel) && n = k
+  do
+    let changed = narrow ps.[k] xs sel in
+    let which = tally ps.[k] n in
+    ()
+  done;
+  n
+
+let start (p : box Stage) (sel : inout mutable [bool]) : unit @allow(box_dispatch)
+  requires full p
+  ensures len sel = old (len sel)
+  ensures forall (i in 0 .. len sel). sel.[i]
+= reset p sel
+
+(* The two filters below, one after the other: rows less than lo's bound
+   and odd. *)
+let run (lo : borrowed mutable [below]) (od : borrowed mutable [odd]) (xs : [u32]) (sel : inout mutable [bool]) : u32
+= let a : box below = { slot = lo; state = 1 } in
+  let b : box odd = { slot = od; state = 1 } in
+  let ps : [box Stage; 2] = [widen a; widen b] in
+  start ps.[0] sel;
+  chain ps xs sel
+
+(* The type the box holds is known, so each call is to its entry by name. *)
+let known (lo : borrowed mutable [below]) (xs : [u32]) (sel : inout mutable [bool]) : u32
+= let a : box below = { slot = lo; state = 1 } in
+  let p = widen a in
+  let n : mutable u32 = 0 in
+  reset p sel;
+  let changed = narrow p xs sel in
+  let bound = tally p n in
+  n
+
+(* A box taken last, through its descriptor and by name. *)
+let scaled (p : box Stage) (a : u64) : u64 @allow(box_dispatch)
+  requires full p
+  ensures result = a
+= scale a p
+
+let last (lo : borrowed mutable [below]) (a : u64) : u64
+= let b : box below = { slot = lo; state = 1 } in
+  let p = widen b in
+  scaled p a + scale a p

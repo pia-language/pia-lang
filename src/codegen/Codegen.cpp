@@ -1640,6 +1640,31 @@ Value loadBoxLeaf(OpBuilder &b, Location loc, Type t, Value at) {
   return sliceFromPtr(b, loc, m, p, n);
 }
 
+// A requirement's arguments as a box's entry takes them, one ABI for every
+// module that boxes a type under the concept: a buffer is its first
+// element's address, and a slice its length after it. False when an
+// argument has no place in an entry yet.
+bool boxEntryArgs(OpBuilder &b, Location loc, mlir::ValueRange args,
+                  llvm::SmallVector<Value> &out) {
+  for (Value a : args) {
+    auto m = mlir::dyn_cast<mlir::MemRefType>(a.getType());
+    if (!m) {
+      if (!boxFieldBytes(a.getType()))
+        return false;
+      out.push_back(a);
+      continue;
+    }
+    Value at = make<mlir::arith::IndexCastOp>(b, loc, b.getI64Type(),
+                                              firstAddress(b, loc, a));
+    out.push_back(make<mlir::LLVM::IntToPtrOp>(
+        b, loc, mlir::LLVM::LLVMPointerType::get(b.getContext()), at));
+    if (m.isDynamicDim(0))
+      out.push_back(make<mlir::arith::IndexCastOp>(
+          b, loc, b.getI64Type(), make<mlir::memref::DimOp>(b, loc, a, 0)));
+  }
+  return true;
+}
+
 // The descriptor `sym`, declared if this module has not yet: `holds` may
 // be lowered before the pack that says what the descriptor holds, and
 // fills in its type.
@@ -2267,15 +2292,16 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
       else
         rw.replaceOp(op, out);
     };
+    llvm::SmallVector<Value> passed{bytesAfter(rw, loc, slot, kBoxObject)};
+    if (!boxEntryArgs(rw, loc, args.drop_front(words), passed))
+      return op.emitError() << "a call through a box passes integers, floats, "
+                               "bools and buffers of them for now";
     // A call whose type the verifier proved (`holds_t`, ADR 0046's
     // 2026-11-30 amendment) is to that type's entry by name: the box's
     // descriptor is not read.
     if (auto direct = op->getAttrOfType<mlir::StringAttr>("pia.direct")) {
-      llvm::SmallVector<Value> operands{bytesAfter(rw, loc, slot, kBoxObject)};
-      for (Value a : args.drop_front(words))
-        operands.push_back(a);
-      auto call = make<mlir::func::CallOp>(rw, loc, direct.getValue(), results,
-                                           operands);
+      auto call =
+          make<mlir::func::CallOp>(rw, loc, direct.getValue(), results, passed);
       finish(call.getResults());
       return mlir::success();
     }
@@ -2285,14 +2311,9 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
         rw, loc, ptr,
         bytesAfter(rw, loc, desc,
                    8 * (3 + static_cast<int64_t>(op.getEntry()))));
-    llvm::SmallVector<Type> params{ptr};
-    llvm::SmallVector<Value> operands{fn,
-                                      bytesAfter(rw, loc, slot, kBoxObject)};
-    for (Value a : args.drop_front(words)) {
-      if (!boxFieldBytes(a.getType()))
-        return op.emitError() << "a call through a box passes integers, "
-                                 "floats and bools for now, not "
-                              << a.getType();
+    llvm::SmallVector<Type> params;
+    llvm::SmallVector<Value> operands{fn};
+    for (Value a : passed) {
       params.push_back(a.getType());
       operands.push_back(a);
     }
@@ -4428,8 +4449,16 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
         arrays = a.asArrayRef();
       unsigned results = ft.getNumResults() + arrays.size();
       llvm::SmallVector<Type> inputs{ptr};
-      for (Type a : ft.getInputs().drop_front(n).drop_back(arrays.size()))
-        inputs.push_back(a);
+      // A buffer comes as boxEntryArgs passes it: its address, and a
+      // slice's length after it.
+      llvm::ArrayRef<Type> passed =
+          ft.getInputs().drop_front(n).drop_back(arrays.size());
+      for (Type a : passed) {
+        auto m = mlir::dyn_cast<mlir::MemRefType>(a);
+        inputs.push_back(m ? Type(ptr) : a);
+        if (m && m.isDynamicDim(0))
+          inputs.push_back(b.getI64Type());
+      }
       // A thunk whose receiver is `inout`, a view's `step`, gives the
       // object's fields back after its own results: the entry stores them
       // where it loaded them, in the box's line (ADR 0105, views as
@@ -4470,8 +4499,19 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
         callArgs.push_back(loadBoxLeaf(
             b, loc, mlir::cast<mlir::TypeAttr>(leaves[i]).getValue(),
             bytesAfter(b, loc, base, offsets[i])));
-      for (unsigned i = 1; i < body->getNumArguments(); ++i)
-        callArgs.push_back(body->getArgument(i));
+      unsigned arg = 1;
+      for (Type a : passed) {
+        Value v = body->getArgument(arg++);
+        if (auto m = mlir::dyn_cast<mlir::MemRefType>(a)) {
+          Value len = m.isDynamicDim(0)
+                          ? Value(body->getArgument(arg++))
+                          : Value(make<mlir::LLVM::ConstantOp>(
+                                b, loc, b.getI64Type(),
+                                b.getI64IntegerAttr(m.getDimSize(0))));
+          v = sliceFromPtr(b, loc, m, v, len);
+        }
+        callArgs.push_back(v);
+      }
       // Each array field's buffer is the one it was loaded from; the
       // thunk's copy into it leaves it where the box has it.
       llvm::SmallVector<bool> inPlace(n, false);
