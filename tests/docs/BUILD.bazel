@@ -94,6 +94,7 @@ CASES = [
     "//docs:cases/ariane-5.pia.md",
     "//docs:cases/coal.md",
     "//docs:cases/giflib-background.pia.md",
+    "//docs:cases/signatures.md",
     "//docs:cases/therac-25.pia.md",
     "//docs:cases/spectre-rowhammer.pia.md",
 ]
