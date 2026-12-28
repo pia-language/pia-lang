@@ -893,6 +893,13 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       if (auto it = mlir::dyn_cast<IntType>(elementOf(leafTypes[j])))
         if (!it.contains(llvm::APInt(it.getLo().getBitWidth(), 0)))
           fill = it.getLo().getSExtValue();
+      // A type's `where` may ask for other values than these (IRGen's
+      // startingLeaves).
+      if (auto starts =
+              op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.fill_leaves");
+          starts &&
+          mlir::isa<mlir::IntegerType, IntType>(elementOf(leafTypes[j])))
+        fill = starts[j];
       if (raw) {
         view->setAttr("pia.raw", rw.getUnitAttr());
         view->setAttr("pia.unsafe", rw.getUnitAttr());

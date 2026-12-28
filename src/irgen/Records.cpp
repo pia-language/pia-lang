@@ -1156,6 +1156,9 @@ R Gen::genRecordLit(const Node &n, Type expected) {
       contract_ = false;
       if (!sv)
         return sv;
+      if (mlir::isa<ArrayType>(ft) &&
+          !keepsType(loc(*init), sv->value, ft, "the spec array", Keep::made))
+        return std::nullopt;
       if (mlir::isa<ArrayType>(ft))
         sv->value.getDefiningOp()->setAttr(PiaDialect::getSpecStateAttrName(),
                                            b_.getUnitAttr());
@@ -1410,8 +1413,10 @@ R Gen::genElementFieldAssign(const Node &n) {
         j == *i
             ? c->value
             : create<FieldOp>(l, rt.getFieldTypes()[j], old, name).getResult());
-  create<StoreOp>(l, create<RecordOp>(l, rt, fields).getResult(), b->value,
-                  *idx);
+  Value changed = create<RecordOp>(l, rt, fields);
+  if (!keepsType(l, changed, rt, "the element"))
+    return std::nullopt;
+  create<StoreOp>(l, changed, b->value, *idx);
   // The buffer now holds what the value borrows, as a whole element
   // stored would: a local's storage kept in an inout buffer, or in a
   // module state, would outlive the frame (#1270).
@@ -1772,6 +1777,8 @@ R Gen::genAssign(const Node &n) {
         contract_ = false;
         if (!c)
           return std::nullopt;
+        if (!keepsType(loc(n), c->value, elem, "the element"))
+          return std::nullopt;
         create<StoreOp>(loc(n), c->value, buf->value, *idx);
         return unit();
       }
@@ -1784,6 +1791,8 @@ R Gen::genAssign(const Node &n) {
       R c = coerce(*v, elem, valueNode);
       if (!c)
         return c;
+      if (!keepsType(loc(n), c->value, elem, "the element"))
+        return std::nullopt;
       fillElement(create<StoreOp>(loc(n), c->value, buf->value, *idx), elem);
       if (rb)
         lendInto(rb, elementLenders(valueNode, elem));
@@ -1846,6 +1855,8 @@ R Gen::genAssign(const Node &n) {
       contract_ = false;
       if (!c)
         return std::nullopt;
+      if (!keepsType(loc(n), c->value, elem, "the element"))
+        return std::nullopt;
       create<StoreOp>(loc(n), c->value, b->value, *idx);
       return unit();
     }
@@ -1860,6 +1871,8 @@ R Gen::genAssign(const Node &n) {
     R c = coerce(*v, elem, valueNode);
     if (!c)
       return c;
+    if (!keepsType(loc(n), c->value, elem, "the element"))
+      return std::nullopt;
     fillElement(create<StoreOp>(loc(n), c->value, b->value, *idx), elem);
     lendInto(b, elementLenders(valueNode, elem));
     lentByState(b, loc(n), c->value);

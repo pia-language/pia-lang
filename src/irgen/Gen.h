@@ -1056,6 +1056,13 @@ private:
   Value allOf(Location l, llvm::ArrayRef<Value> facts);
   bool typeFacts(Value v, Type t, llvm::SmallVectorImpl<Value> &facts,
                  Value absent = {});
+  // Where a value of a type goes (keepsType): a buffer's slot, a recursive
+  // value's payload, or memory or a payload that starts with a default.
+  enum class Keep { slot, payload, made, madePayload };
+  Value slotHeld(Location l, Value v);
+  bool keepsType(Location l, Value v, Type t, llvm::StringRef where,
+                 Keep how = Keep::slot);
+  bool keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves);
 
   bool keepSealed(llvm::ArrayRef<BindingPtr> vars);
   bool keepSealed(Value v, Type t);
@@ -1258,6 +1265,9 @@ private:
   Value placeholderReference(Location l, mlir::FunctionType ft);
 
   Value defaultValue(Location l, Type t);
+  Value fromLeaves(Location l, Type t, llvm::ArrayRef<int64_t> &leaves,
+                   llvm::SmallVectorImpl<Value> *made = nullptr);
+  llvm::SmallVector<int64_t> startingLeaves(Location l, Type t);
   // The recursive types defaultValue is making a value of.
   llvm::DenseSet<Type> defaulting_;
 

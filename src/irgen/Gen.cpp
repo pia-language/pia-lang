@@ -1604,9 +1604,16 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
   letStorage_ = false;
   Value storage = create<RegionOp>(l, arr);
   // A region's elements start as zero.
-  if (isZeros(value))
-    return TV{storage, arr};
   Type elem = arr.getElementType();
+  if (isZeros(value)) {
+    if (!contract_ && !ghost_ && arr.getLength() > 0 && holdsRefined(elem)) {
+      Value first = create<LoadOp>(l, elem, storage,
+                                   create<mlir::arith::ConstantIndexOp>(l, 0));
+      if (!keepsType(l, first, elem, "zero", Keep::made))
+        return std::nullopt;
+    }
+    return TV{storage, arr};
+  }
   if (value.kind == NodeKind::ListLit) {
     if (value.kids.size() != arr.getLength())
       return fail(value, cat("an array literal for ", typeName(arr), " needs ",
@@ -1624,6 +1631,8 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
       R c = coerce(*e, elem, k);
       if (!c)
         return c;
+      if (!keepsType(loc(k), c->value, elem, "the element"))
+        return std::nullopt;
       Value at =
           create<mlir::arith::ConstantIndexOp>(loc(k), static_cast<int64_t>(i));
       auto store = create<StoreOp>(loc(k), c->value, storage, at);
