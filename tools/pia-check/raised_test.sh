@@ -361,8 +361,17 @@ core=$tmp/emptied.core
 expect 0 "$core" "0 more are not known to"
 [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") calls assume a contract of what slots hold, not 10"
 renamed "pia.fills 9" "pia.moved_out 7" "smt.array.store 6" "smt.ite 9" "!pia.slice 9"
-code 10 20 10 48
+code 10 20 10 56
 wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 4
+
+# And its goals: of a store, that the slot is full or empty, and of what the code
+# says of slots and of the lengths of those slices. The three more read an
+# element of such a slice, whose length no rule marks yet.
+line=" goals ask what the rules here say"
+expect 0 "$core" "3 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 41 ] || fail "$(asks "$core") goals of slots ask what the code says, not 41"
+renamed "pia.moved 18" "pia.fills 37" "pia.moved_out 31" "pia.len 26" "smt.array.select 14" "smt.array.store 33" "smt.eq 16"
+code 41 38 11 188
 
 # Of the file before, the rows of its contracts that say what a type does. Nine
 # more say what a function gives. One counts no more when the type, a bound or
@@ -411,9 +420,9 @@ code 6 19 4 15
 line=" more that calls rely on are what the types of a contract say"
 [ "$(asks "$core")" = 31 ] || fail "$(asks "$core") rows are what a type says, not 31"
 renamed "!pia.slice<!pia.slice 27"
-# And what a claim says of such sums.
+# And what a claim says of such sums and of how long a held slice is.
 line=" goals ask what the rules here say"
-[ "$(asks "$core")" = 11 ] || fail "$(asks "$core") goals of sums that go round ask what the code says, not 11"
-renamed "overflow=1 10" "overflow=2 10" "smt.bv.smod 10" "smt.bv<65536> 10"
-code 11 28 4 64
+[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of sums that go round ask what the code says, not 12"
+renamed "overflow=1 11" "overflow=2 11" "smt.bv.smod 11" "smt.bv<65536> 11" "pia.len 6"
+code 12 28 4 91
 echo PASS

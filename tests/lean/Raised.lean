@@ -663,6 +663,23 @@ theorem element_kept {V : Type} {slots v i : Nat} {s : Bufs V} {x : V} (low : v 
 theorem mark_needed : ∃ s : Bufs Nat, storeAt 1 s 0 0 5 (some 0) (1 + 0) ≠ s (1 + 0) :=
   ⟨fun _ _ => 1, fun h => by have := congrFun h 0; simp [storeAt, putAt] at this⟩
 
+/-- `vacant` and `slotted` in Asked.pia: a buffer's elements have `marks` beside
+them, 0 for one that was moved out, and the array has the right term for each. So
+the term that asks whether its element at the place is 0 says whether the slot at
+that index is empty, and its negation that it is full. `lent` there reads the
+length of a slice from such an array, by the same step for the element. -/
+theorem vacant_right {w b e : Nat} {a : BitVec w → BitVec w} {marks : Int → Int} {i z : BitVec w} {n : Int}
+    (ha : ∀ (j : BitVec w) (m : Int) (c : Nat), Right j m c → Right (a j) (marks m) b) (hi : Right i n e)
+    (hz : z.toInt = 0) : (a i = z ↔ marks n = 0) := by
+  have h := ha i n e hi
+  constructor
+  · intro h1; rw [← h.1, h1, hz]
+  · intro h1; exact BitVec.eq_of_toInt_eq (by rw [h.1, h1, hz])
+
+/-- The array of the contents does not say so: an element may be 0. -/
+theorem beside_needed : ∃ (s : Bufs Nat), s 0 0 = 0 ∧ s 1 0 ≠ 0 :=
+  ⟨fun v _ => v, rfl, by decide⟩
+
 /-- An operation that has the buffer may change it. -/
 theorem apart_needed : ∃ (s t : Bufs Nat) (v : Nat), (∀ u, t u ≠ s u → u ∈ [v]) ∧ t v ≠ s v :=
   ⟨fun _ _ => 0, fun u _ => if u = 0 then 1 else 0, 0,

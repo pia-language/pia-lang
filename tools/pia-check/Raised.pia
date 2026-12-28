@@ -20,7 +20,9 @@
    - that of a division, that the divisor is not 0, and of a `for` loop with a
      step, that it is not;
    - that of a load or a store, that the index is within the buffer's length,
-     and that of a slice, that its bounds are, in order.
+     and that of a slice, that its bounds are, in order;
+   - that of a store that moves an element out, that its slot is full, and of
+     one that fills a slot, that it is empty.
 
    piac asks for a contradiction from what holds there and the claim's
    negation. A goal is met when each part of what it asks is true, the
@@ -41,7 +43,7 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Values.Values { sized, the_size, little, the_little, base, notes, known, term_at, measurable, long_at, owned, of_loop, tests, operand, has, top, of_two, of_one, near, wide_as, same_number, made_by, stands, steady, base_of, is_known, the_term, is_measurable, the_long, is_owned, the_loop, does_test, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, less_by, roomy, breadth, is_less_by, is_roomy, the_breadth, the_width, is_same_number, find, check }
 import Pia.Check.Reached.Reached { branch, count_of, strides, ranges, goes_on, turn, is_branch, is_turn }
-import Pia.Check.Asked.Asked { shrinks, settled, does_shrink, is_settled, wants, says, does_say, does_want, note_calls, keeps, lowers, does_keep, does_lower, note_held }
+import Pia.Check.Asked.Asked { shrinks, settled, does_shrink, is_settled, wants, says, does_say, does_want, note_calls, keeps, lowers, does_keep, does_lower, slotted, is_slotted, note_held }
 import Pia.Check.Needed.Needed { needed, is_needed }
 import Pia.Check.Always.Always { terms, always, check_always, after, is_after }
 import Pia.Check.Promises.Promises as P
@@ -197,6 +199,7 @@ let spec claims (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
   else if get c.kind g = 5 then
     q = 104 && has k o 2 && inside c k l n b o 0 1 z || q = 105 && has k o 3 && inside c k l n b o 1 2 z ||
     q = 106 && has k o 3 && ordered c k l n b o z
+  else if get c.kind g = 12 then slotted c k l n f b o z
   else if get c.kind g = 11 then (q = 113 || q = 114) && short c k l n b o z
   else get c.kind g = 10 && (if q = 101 then stepped_on c k l n b o z else (q = 77 || q = 78) && has k o 2 && not_none c k l n b o 1 z)
 
@@ -358,6 +361,7 @@ with claims
     if q = 104 then does_have k o 2 && is_inside c k l n b o 0 1 z
     else if q = 105 then does_have k o 3 && is_inside c k l n b o 1 2 z
     else q = 106 && does_have k o 3 && is_ordered c k l n b o z)
+  else if kind = 12 then is_slotted c k l n f b o z
   else if kind = 11 then (q = 113 || q = 114) && is_short c k l n b o z
   else if kind <> 10 then false
   else if q = 101 then does_step_on c k l n b o z
