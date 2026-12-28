@@ -1,0 +1,105 @@
+(* An array or a slice that an `if` of a contract or a spec function chooses
+   is the taken branch's: its elements and its length are known to a spec
+   function's callers, under a `forall`, and in a callee's contract at its
+   call. It was an unknown buffer there, so true claims failed (#2263).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let spec pick (k : bool) (r : [u8; 2]) (s : [u8; 2]) : [u8; 2] =
+  if k then r else s
+
+let lemma whole (r : [u8; 2]) : unit ensures (pick true r r).[0] = r.[0] = ()
+
+let lemma either (k : bool) (r : [u8; 2]) (s : [u8; 2]) : unit
+  ensures (pick k r s).[1] = (if k then r.[1] else s.[1])
+= ()
+
+(* A recursive one, at its base case. *)
+let spec turned (n : u8) (r : [u8; 2]) : [u8; 2] @fuel(2)
+  decreases n
+= if n = 0 then r else turned (n - 1) [(if i = 0 then r.[1] else r.[0]) for i < 2]
+
+let lemma once (r : [u8; 2]) : unit
+  ensures (turned 0 r).[0] = r.[0]
+  ensures (turned 1 r).[0] = r.[1]
+= ()
+
+let lemma each (k : bool) (r : [u8; 2]) (s : [u8; 2]) : unit
+  ensures forall (i in 0 .. 2).
+    (if k then r else s).[i] = (if k then r.[i] else s.[i])
+= ()
+
+(* A slice, whose length is the taken branch's too. *)
+let spec size (xs : [u8]) : usize = len xs
+
+let spec cut (k : bool) (xs : [u8]) (n : usize) : usize
+  requires n <= len xs
+= size (if k then xs.[0 .. n] else xs)
+
+let lemma sizes (xs : [u8]) (n : usize) : unit
+  requires n <= len xs
+  ensures cut true xs n = n && cut false xs n = len xs
+= ()
+
+(* One whose ends name the variable of a `forall`. *)
+let spec first (xs : [u8]) : u8 requires len xs > 0 = xs.[0]
+
+let lemma from_each (xs : [u8]) (k : bool) : unit
+  ensures forall (i in 0 .. len xs).
+    first (if k then xs.[i .. len xs] else xs) = (if k then xs.[i] else xs.[0])
+= ()
+
+(* In a callee's contract, before the call and after it: `old r` is what the
+   array held, and `r` what the callee left in it. *)
+let raise (r : inout [u8; 2]) (s : [u8; 2]) (k : bool) : unit
+  requires (if k then r else s).[0] = 3
+  ensures (if k then r else s).[0] = (if k then 4 else 3)
+= r.[0] <- 4
+
+let raised (r : inout [u8; 2]) (s : [u8; 2]) : unit
+  requires r.[0] = 3
+  ensures r.[0] = 4
+= raise r s true
+
+(* False, each of them, and refused.
+// CHECK-NOT: failed
+// CHECK: chosen_buffers.pia:[[#@LINE+4]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let lemma other_branch (k : bool) (r : [u8; 2]) (s : [u8; 2]) : unit
+  ensures (pick k r s).[0] = r.[0]
+= ()
+
+(*
+// CHECK: chosen_buffers.pia:[[#@LINE+4]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let lemma each_other (k : bool) (r : [u8; 2]) (s : [u8; 2]) : unit
+  ensures forall (i in 0 .. 2).
+    (if k then r else s).[i] = r.[i]
+= ()
+
+(* A slice cut to a length below zero has none, and says nothing.
+// CHECK: chosen_buffers.pia:[[#@LINE+5]]:{{.*}}: failed: the slice is within bounds
+// CHECK: chosen_buffers.pia:[[#@LINE+8]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let spec below (k : bool) (xs : [u8]) (n : usize) : usize
+= size (if k then xs.[1 .. n] else xs)
+
+let lemma nothing (xs : [u8]) : unit
+  requires below true xs 0 >= 0
+  ensures false
+= ()
+
+(* The callee wrote `r`, so it holds what it did no more.
+// CHECK: chosen_buffers.pia:[[#@LINE+5]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let stale (r : inout [u8; 2]) (s : [u8; 2]) : unit
+  requires r.[0] = 3
+  ensures r.[0] = 3
+= raise r s true
+
+(*
+// CHECK: 5 failed, 0 skipped
+*)
