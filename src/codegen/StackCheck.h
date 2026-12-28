@@ -103,6 +103,12 @@ bool emitCheckingStacks(llvm::Module &m, llvm::TargetMachine &tm,
                         llvm::raw_pwrite_stream &os, bool assembly,
                         std::string &error);
 
+// Emits `m` as emitObject does and checks what it does with secrets
+// (SecretCheck.h), as emitCheckingStacks does too.
+bool emitCheckingSecrets(llvm::Module &m, llvm::TargetMachine &tm,
+                         llvm::raw_pwrite_stream &os, bool assembly,
+                         std::string &error);
+
 // Whether `piac -g` gave the module debug info.
 bool hasDebugInfo(const llvm::Module &m);
 

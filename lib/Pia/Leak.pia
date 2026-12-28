@@ -15,7 +15,12 @@
 
    `barrier` returns its argument through an empty piece of assembly, so
    the optimiser cannot learn that a mask came from a bool and put the
-   branch back. It and the reveals are trusted `@lower`s.
+   branch back. It is a trusted `@lower`, and so are the masks and the
+   `both` and `either` of bools, which are branches in Pia.
+
+   None of that is taken on trust for the time: piac follows each secret
+   through the machine code it made, and one that reaches a branch or an
+   address is an error (src/codegen/SecretCheck.h).
 
    The bodies are written once, by the metaprogram `secret_words`, and
    stamped out for each width. *)
@@ -27,40 +32,28 @@ interface Leak = sig
   let meta Word : concept
   let barrier : (x : bool) -> bool
     ensures result = x
-  let release : (x : bool) -> bool
-    ensures result = x
-  let pick : (c : bool) -> (x : bool) -> (y : bool) -> bool
-    ensures result = (if c then x else y)
   let barrier : (x : u8) -> u8
     ensures result = x
-  let release : (x : u8) -> u8
-    ensures result = x
-  let pick : (c : bool) -> (x : u8) -> (y : u8) -> u8
-    ensures result = (if c then x else y)
   let barrier : (x : u16) -> u16
     ensures result = x
-  let release : (x : u16) -> u16
-    ensures result = x
-  let pick : (c : bool) -> (x : u16) -> (y : u16) -> u16
-    ensures result = (if c then x else y)
   let barrier : (x : u32) -> u32
     ensures result = x
-  let release : (x : u32) -> u32
-    ensures result = x
-  let pick : (c : bool) -> (x : u32) -> (y : u32) -> u32
-    ensures result = (if c then x else y)
   let barrier : (x : u64) -> u64
     ensures result = x
-  let release : (x : u64) -> u64
-    ensures result = x
-  let pick : (c : bool) -> (x : u64) -> (y : u64) -> u64
-    ensures result = (if c then x else y)
   let secret = let (t : type where Word t) => type { raw : t } @secret(reveal, reveal_all) @sendable @shareable
   let hide : (t : type where Word t) -> (x : t) -> secret t
     ensures result.raw = x
   let reveal : (t : type where Word t) -> (s : secret t) -> t
     ensures result = s.raw
-  let select : (t : type where Word t) -> (c : secret bool) -> (a : secret t) -> (b : secret t) -> secret t
+  let select : (c : secret bool) -> (a : secret bool) -> (b : secret bool) -> secret bool
+    ensures result.raw = (if c.raw then a.raw else b.raw)
+  let select : (c : secret bool) -> (a : secret u8) -> (b : secret u8) -> secret u8
+    ensures result.raw = (if c.raw then a.raw else b.raw)
+  let select : (c : secret bool) -> (a : secret u16) -> (b : secret u16) -> secret u16
+    ensures result.raw = (if c.raw then a.raw else b.raw)
+  let select : (c : secret bool) -> (a : secret u32) -> (b : secret u32) -> secret u32
+    ensures result.raw = (if c.raw then a.raw else b.raw)
+  let select : (c : secret bool) -> (a : secret u64) -> (b : secret u64) -> secret u64
     ensures result.raw = (if c.raw then a.raw else b.raw)
   let band_secret : (a : secret bool) -> (b : secret bool) -> secret bool
     ensures result.raw <==> a.raw && b.raw
@@ -258,28 +251,27 @@ end
 let meta Word (t : type) : concept = sig
   let barrier : (x : t) -> t
     ensures result = x
-  let release : (x : t) -> t
-    ensures result = x
-  let pick : (c : bool) -> (x : t) -> (y : t) -> t
-    ensures result = (if c then x else y)
 end
 
 (* `x` through a piece of assembly with no instructions, which names what
-   it is for so that the check of the object can find it. *)
-let meta through (what : string) (ty : string) : string =
-  concat (concat (concat "$result = llvm.inline_asm \"/* pia." what) " */\", \"=r,0\" $x : (")
+   it is for in the listing. *)
+let meta through (ty : string) : string =
+  concat "$result = llvm.inline_asm \"/* pia.barrier */\", \"=r,0\" $x : ("
     (concat (concat ty ") -> ") ty)
 
-let barrier (x : bool) : bool @lower(through "barrier" "i1") = x
-let release (x : bool) : bool @lower(through "reveal" "i1") = x
-let barrier (x : u8) : u8 @lower(through "barrier" "i8") @allow(generic_candidate) = x
-let release (x : u8) : u8 @lower(through "reveal" "i8") @allow(generic_candidate) = x
-let barrier (x : u16) : u16 @lower(through "barrier" "i16") @allow(generic_candidate) = x
-let release (x : u16) : u16 @lower(through "reveal" "i16") @allow(generic_candidate) = x
-let barrier (x : u32) : u32 @lower(through "barrier" "i32") @allow(generic_candidate) = x
-let release (x : u32) : u32 @lower(through "reveal" "i32") @allow(generic_candidate) = x
-let barrier (x : u64) : u64 @lower(through "barrier" "i64") @allow(generic_candidate) = x
-let release (x : u64) : u64 @lower(through "reveal" "i64") @allow(generic_candidate) = x
+let barrier (x : bool) : bool @lower(through "i1") = x
+let barrier (x : u8) : u8 @lower(through "i8") @allow(generic_candidate) = x
+let barrier (x : u16) : u16 @lower(through "i16") @allow(generic_candidate) = x
+let barrier (x : u32) : u32 @lower(through "i32") @allow(generic_candidate) = x
+let barrier (x : u64) : u64 @lower(through "i64") @allow(generic_candidate) = x
+
+(* `&&`, `||` and `if` are branches, before the optimiser. These are not. *)
+let both (x : bool) (y : bool) : bool @lower("$result = arith.andi $x, $y : i1") = x && y
+let either (x : bool) (y : bool) : bool @lower("$result = arith.ori $x, $y : i1") = x || y
+let mask_u8 (c : bool) : u8 @lower("$result = arith.extsi $c : i1 to i8") = if c then max u8 else 0
+let mask_u16 (c : bool) : u16 @lower("$result = arith.extsi $c : i1 to i16") = if c then max u16 else 0
+let mask_u32 (c : bool) : u32 @lower("$result = arith.extsi $c : i1 to i32") = if c then max u32 else 0
+let mask_u64 (c : bool) : u64 @lower("$result = arith.extsi $c : i1 to i64") = if c then max u64 else 0
 
 (** A value nobody may learn from how long the program takes. *)
 let secret = let (t : type where Word t) => type { raw : t } @secret(reveal, reveal_all) @sendable @shareable
@@ -288,27 +280,23 @@ let secret = let (t : type where Word t) => type { raw : t } @secret(reveal, rev
 let hide (t : type where Word t) (x : t) : secret t = { raw = x }
 
 (** Makes a secret public. The trust report lists every call. *)
-let reveal (t : type where Word t) (s : secret t) : t = release s.raw
+let reveal (t : type where Word t) (s : secret t) : t = s.raw
 
 (** `a` if `c`, else `b`, with no branch on `c`. *)
-let select (t : type where Word t) (c : secret bool) (a : secret t) (b : secret t) : secret t
-= { raw = pick c.raw a.raw b.raw }
+let select (c : secret bool) (a : secret bool) (b : secret bool) : secret bool
+= { raw = b.raw <> both (barrier c.raw) (a.raw <> b.raw) }
 
-let pick (c : bool) (x : bool) (y : bool) : bool
-= let k : bool = barrier c in
-  y <> ((x <> y) = k && k)
-
-let band_secret (a : secret bool) (b : secret bool) : secret bool = { raw = a.raw && b.raw }
-let bor_secret (a : secret bool) (b : secret bool) : secret bool = { raw = a.raw || b.raw }
+let band_secret (a : secret bool) (b : secret bool) : secret bool = { raw = both a.raw b.raw }
+let bor_secret (a : secret bool) (b : secret bool) : secret bool = { raw = either a.raw b.raw }
 let bxor_secret (a : secret bool) (b : secret bool) : secret bool = { raw = a.raw <> b.raw }
 let flip (a : secret bool) : secret bool = { raw = (a.raw = false) }
 
-(* The operations on a secret unsigned integer `t` of `w` bits. *)
-let meta secret_words (t : string) (w : int) : item =
-  `( let pick ($!c : bool) ($!x : $t) ($!y : $t) : $t
-     = let $!whole : $t = if $!c then max $t else 0 in
-       let $!mask : $t = barrier $!whole in
-       $!y ^ ($!mask & ($!x ^ $!y))
+(* The operations on a secret unsigned integer `t` of `w` bits, whose masks
+   `mask` makes. *)
+let meta secret_words (t : string) (mask : string) (w : int) : item =
+  `( let select ($!c : secret bool) ($!a : secret $t) ($!b : secret $t) : secret $t
+     = let $!m : $t = barrier ($mask $!c.raw) in
+       { raw = $!b.raw ^ ($!m & ($!a.raw ^ $!b.raw)) }
 
      let band_secret ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = $!a.raw & $!b.raw }
      let bor_secret ($!a : secret $t) ($!b : secret $t) : secret $t = { raw = ($!a.raw | $!b.raw) }
@@ -327,10 +315,10 @@ let meta secret_words (t : string) (w : int) : item =
      let same ($!a : secret $t) ($!b : secret $t) : secret bool = { raw = ($!a.raw = $!b.raw) }
      let less ($!a : secret $t) ($!b : secret $t) : secret bool = { raw = ($!a.raw < $!b.raw) } )
 
-secret_words "u8" 8
-secret_words "u16" 16
-secret_words "u32" 32
-secret_words "u64" 64
+secret_words "u8" "mask_u8" 8
+secret_words "u16" "mask_u16" 16
+secret_words "u32" "mask_u32" 32
+secret_words "u64" "mask_u64" 64
 
 let mul_secret (a : secret u8) (b : secret u8) : secret u8 @allow(generic_candidate) = { raw = a.raw * b.raw }
 let mul_secret (a : secret u16) (b : secret u16) : secret u16 @allow(generic_candidate) = { raw = a.raw * b.raw }

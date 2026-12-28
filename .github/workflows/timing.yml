@@ -1,0 +1,61 @@
+# Runs the timing battery (tools/timing, ADR 0104) on each kind of machine CI
+# has and keeps what it measured as an artifact. `table.py --add` puts a run in
+# the repository, which is what lets piac use an instruction on a secret. A
+# run fails when a control does: then it could not have seen a difference.
+#
+# Two machines of x86-64, since GitHub has Intel's and AMD's and picks.
+name: timing
+
+on:
+  pull_request:
+    paths:
+      - "tools/timing/**"
+      - "src/codegen/MeasuredInstructions.inc"
+      - ".github/workflows/timing.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: timing-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  table:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: The table piac has is what was measured
+        run: python3 tools/timing/table.py --check
+  battery:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: x86_64-a }
+          - { os: ubuntu-24.04, name: x86_64-b }
+          - { os: ubuntu-24.04-arm, name: arm64-linux }
+          - { os: macos-15, name: arm64-macos }
+    name: battery (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure
+        run: |
+          mkdir -p out
+          python3 tools/timing/battery.py --run out/plain.json
+          if [ "$(uname -m)" != x86_64 ]; then
+            python3 tools/timing/battery.py --dit --run out/dit.json ||
+              [ $? = 3 ]
+          fi
+      - name: What was found
+        if: always()
+        run: python3 tools/timing/table.py --show out/*.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timing-${{ matrix.name }}
+          path: out

@@ -52,6 +52,8 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Promises about cost.** `costs` and stack bounds, for a control step that ends in time.
 
+**Keeping a secret.** `secret t`, `select` and `reveal`, and the check that the compiled code's time tells nobody the controller's key.
+
 ## Part 5: Making the language yours
 
 **Programs that write programs.** `let meta`, quotes, splices and hygiene.

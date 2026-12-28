@@ -169,7 +169,6 @@ UNTESTED_PAGES = {
     "docs/meta.md": "design",
     "docs/stdlib.md": "design",
     "docs/concurrency.md": "design",
-    "docs/hardware-attacks.md": "design",
     # Compiler internals: fragments that show what a stage does.
     "docs/codegen.md": "internals",
     "docs/verifier.md": "internals",

@@ -7,7 +7,8 @@
 #   tools/precheck.sh [<base>]      # default base: origin/main
 #
 # 1. merge conflict markers left in tracked files
-# 2. tools/codemap/check.py, tools/skills/check.py, tools/docs/check.py
+# 2. tools/codemap/check.py, tools/skills/check.py, tools/docs/check.py,
+#    tools/timing/table.py --check
 # 3. tools/docs/book.py and tools/migrate/check.py against <base> (their
 #    PR-description escapes, `no-book: <why>` and `no-migration: <why>`,
 #    are read from $PR_BODY when set)
@@ -43,6 +44,7 @@ step() {
 step "no conflict markers" sh -c '! git grep -n -I -e "^<<<<<<< " -e "^>>>>>>> " -- . ":!*.patch"'
 step "codemap" python3 tools/codemap/check.py
 step "skills" python3 tools/skills/check.py
+step "timing" python3 tools/timing/table.py --check
 step "docs coverage" python3 tools/docs/check.py
 step "book" python3 tools/docs/book.py --base="$base"
 step "migration rule" python3 tools/migrate/check.py --base="$base"

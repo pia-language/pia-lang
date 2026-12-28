@@ -23,6 +23,7 @@ exports_files([
     "design.md",
     "coal.md",
     "getting-started.md",
+    "hardware-attacks.md",
     "idioms.md",
     "json.md",
     "library.md",

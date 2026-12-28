@@ -1113,6 +1113,12 @@ bool Gen::recordPattern(
   }
   if (!mayRead(rt, *pat))
     return false;
+  if (isSecret(rt) && !contract_ && !ghost_) {
+    fail(*pat, cat("a ", typeName(rt),
+                   " is secret, so a pattern does not take it apart; read its "
+                   "fields by name"));
+    return false;
+  }
   bool tuple = pat->flags == "tuple";
   // How a message names a field: "element 0" of a tuple, "'at'" of a
   // record.

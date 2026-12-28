@@ -2765,6 +2765,14 @@ private:
 
   bool mayRead(RecordType rt, const Node &at);
 
+  bool markSecretRead(RecordType rt, const Node &at, mlir::Operation *read);
+
+  bool isSecret(Type t);
+
+  bool isRelease(llvm::StringRef callee);
+
+  void checkSecrets(const Node &program);
+
   R noSecretOp(const Node &n, const std::string &op, Type t);
 
   void markRelease(const Node &n, mlir::func::CallOp call,

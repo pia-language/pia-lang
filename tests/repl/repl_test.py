@@ -1026,6 +1026,21 @@ class TextTest(unittest.TestCase):
         self.assertIn("- : gen u8 = <generator, at its end>", run.stdout)
         self.assertIn("- : gen bool = <generator, at true>", run.stdout)
 
+    def test_secrets_are_checked_as_compiled(self):
+        run = subprocess.run(
+            [PIA, "repl"], capture_output=True, text=True, timeout=120,
+            input="let key = type { raw : u32 } @secret(open_key)\n"
+                  "let open_key (k : key) : u32 = k.raw\n"
+                  "let hide (x : u32) : key = { raw = x }\n"
+                  "let mix (k : key) : key = { raw = k.raw ^ 3 }\n"
+                  "open_key (mix (hide 5))\n"
+                  "let part (k : key) (n : u32{1..}) : key = { raw = k.raw / n }\n"
+                  "open_key (part (hide 5) 2)\n")
+        self.assertIn("- : u32 = 6", run.stdout)
+        self.assertIn("the compiled code of 'part' divides a secret, or by "
+                      "one", run.stdout)
+        self.assertEqual(run.returncode, 1)
+
     def test_a_task(self):
         with open("tests/debug/waits.pia") as f:
             tasks = f.read().split("let main")[0]
