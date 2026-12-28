@@ -157,7 +157,32 @@ struct Requirement {
   std::string result;
   std::vector<const Node *> contracts;
   std::string why;  // not empty: it cannot be called through a box
+  // It returns unit or writes an argument, so its call is no function of
+  // the box in the theory: a call gives its `ensures`, and no more.
+  bool effect = false;
 };
+
+// Whether `mods`, a parameter's modifiers as written, has `word`.
+bool hasWord(const std::string &mods, const std::string &word) {
+  size_t at = 0;
+  while ((at = mods.find(word, at)) != std::string::npos) {
+    bool start = at == 0 || mods[at - 1] == ' ';
+    bool end = at + word.size() == mods.size() || mods[at + word.size()] == ' ';
+    if (start && end)
+      return true;
+    at += word.size();
+  }
+  return false;
+}
+
+// An argument's modifiers as a call through a box repeats them, with a
+// space after. A loan's region is the requirement's own, so a parameter
+// lent for one is taken plainly.
+std::string argMods(const Param &p) {
+  if (p.mods.empty() || p.mods.find('(') != std::string::npos)
+    return "";
+  return cat(p.mods, " ");
+}
 
 struct Law {
   std::string name, param;
@@ -303,8 +328,8 @@ std::string sharedSource(
     const std::set<std::string> &drops,
     const std::vector<const Requirement *> &callable,
     std::map<std::string, BoxOp> &ops, int words, const SharedNames &sh,
-    const std::function<std::string(const Requirement &, const std::string &)>
-        &requiresClauses) {
+    const std::function<std::string(const Requirement &, const std::string &,
+                                    NodeKind)> &clauses) {
   const std::string held = cat("box_in_", boxType.substr(4));
   std::string lease = conceptRef(cat(sh.pool, ".Lease"));
   lease += " a u64 r";
@@ -375,15 +400,20 @@ std::string sharedSource(
         append(inner, " ", p.name, ".b");
         append(outer, " (", p.name, ".b)");
       } else {
-        append(ps, " (", p.name, " : ", p.type, ")");
+        append(ps, " (", p.name, " : ", argMods(p), p.type, ")");
         append(inner, " ", p.name);
         append(outer, " ", p.name);
       }
     }
     append(src, "let ", q->name, " (la_ : type) (lr_ : region)", ps, " : ",
-           q->result, requiresClauses(*q, recv), "\n  requires ", theory,
-           ".full_box (", recv, ".b)\n  ensures result = ", theory, ".",
-           q->name, "_of", outer, "\n= ", q->name, inner, "\n\n");
+           q->result, clauses(*q, recv, NodeKind::Requires), "\n  requires ",
+           theory, ".full_box (", recv, ".b)");
+    // What the call on the box gives, as its own function says.
+    if (q->effect)
+      src += clauses(*q, recv, NodeKind::Ensures);
+    else
+      append(src, "\n  ensures result = ", theory, ".", q->name, "_of", outer);
+    append(src, "\n= ", q->name, inner, "\n\n");
   }
   return src;
 }
@@ -459,6 +489,16 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
             q.why = cat("its receiver is '", p.mods,
                         "', and a box forwards "
                         "only a receiver it lends for now");
+      q.effect = q.result == "unit";
+      for (const Param &p : q.params) {
+        const bool writes = !p.receiver && (hasWord(p.mods, "inout") ||
+                                            hasWord(p.mods, "out") ||
+                                            hasWord(p.mods, "mutable"));
+        q.effect |= writes;
+        if (writes && q.why.empty() && p.mods.find('(') != std::string::npos)
+          q.why = cat("it writes its parameter '", p.name,
+                      "', which it borrows for a region of its own");
+      }
       for (const NodePtr &c : r->kids[2]->kids) q.contracts.push_back(c.get());
       reqs.push_back(std::move(q));
     } else if (r->kind == NodeKind::SigLemma) {
@@ -499,7 +539,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
   std::map<std::string, std::string> inTheory;   // req -> req_of
   std::map<std::string, std::string> outside;    // req -> theory.req_of
   for (const Requirement &q : reqs)
-    if (q.why.empty()) {
+    if (q.why.empty() && !q.effect) {
       inTheory[q.name] = cat(q.name, "_of");
       outside[q.name] = cat(theory, ".", q.name, "_of");
     }
@@ -522,7 +562,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
     std::string ps;
     for (const Param &p : q.params)
       ps += cat(" (", (p.receiver ? self : p.name), " : ",
-                (p.receiver ? recvType : p.type), ")");
+                (p.receiver ? recvType : argMods(p) + p.type), ")");
     return ps;
   };
   // The theory of the box's erased requirements, over `recvType`: the
@@ -531,7 +571,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
                           const std::string &recvType) {
     std::string out = cat("let theory ", name, " = sig\n");
     for (const Requirement &q : reqs) {
-      if (!q.why.empty())
+      if (!q.why.empty() || q.effect)
         continue;
       std::string sig;
       for (const Param &p : q.params)
@@ -564,7 +604,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
       bool ensures = false;
       for (const Node *c : q.contracts)
         ensures |= c->kind == NodeKind::Ensures;
-      if (!q.why.empty() || !ensures)
+      if (!q.why.empty() || q.effect || !ensures)
         continue;
       std::map<std::string, std::string> rename = inTheory;
       std::string recv;
@@ -638,26 +678,43 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
       continue;
     }
     std::vector<uint32_t> ends = contractEnds(q.contracts, text);
+    auto clauses = [&](NodeKind kind,
+                       const std::map<std::string, std::string> &rename) {
+      std::string out;
+      for (size_t i = 0; i < q.contracts.size(); ++i)
+        if (q.contracts[i]->kind == kind)
+          out += cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
+      return out;
+    };
     auto requiresClauses =
         [&](const std::map<std::string, std::string> &rename) {
-          std::string out;
-          for (size_t i = 0; i < q.contracts.size(); ++i)
-            if (q.contracts[i]->kind == NodeKind::Requires)
-              out +=
-                  cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
-          return out;
+          return clauses(NodeKind::Requires, rename);
         };
+    // What a call through the box gives: its result is the theory's
+    // function of the box `b`, whose axiom is the contract; or, for a
+    // requirement with an effect, the contract itself.
+    auto post = [&](const std::string &b,
+                    const std::map<std::string, std::string> &rename) {
+      if (q.effect)
+        return clauses(NodeKind::Ensures, rename);
+      return cat("\n  ensures result = ", theory, ".", q.name, "_of",
+                 args(q, b));
+    };
     std::map<std::string, std::string> onSelf = outside;
     onSelf[recv] = self;
+    // The descriptor's entry takes the box first, wherever the
+    // requirement takes it (#2235).
+    Requirement entry = q;
+    std::stable_partition(entry.params.begin(), entry.params.end(),
+                          [](const Param &p) { return p.receiver; });
     // The call through the box: through the descriptor in code; to the
     // verifier, a proxy whose result is the erased requirement's, so a
     // caller is told the contract and no more. The use check at widen
     // justifies it. Before the widened types are known, a stand-in.
     const std::string call = cat(theory, "_call_", q.name);
-    src += cat("let ", call, params(q, lent), " : ", q.result,
+    src += cat("let ", call, params(entry, lent), " : ", q.result,
                requiresClauses(onSelf), "\n  requires ", theory, ".full_box ",
-               self, "\n  ensures result = ", theory, ".", q.name, "_of",
-               args(q, self), boxCosts(q.contracts, text, onSelf),
+               self, post(self, onSelf), boxCosts(q.contracts, text, onSelf),
                "\n= abort ()\n\n");
     if (closed) {
       BoxOp op;
@@ -672,9 +729,9 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
         std::map<std::string, std::string> onValue;
         onValue[recv] = self;
         std::string ps;
-        for (const Param &p : q.params)
+        for (const Param &p : entry.params)
           ps += cat(" (", (p.receiver ? self : p.name), " : ",
-                    (p.receiver ? t : p.type), ")");
+                    (p.receiver ? t : argMods(p) + p.type), ")");
         src += cat("let ", theory, "_thunk_", q.name, "_", mangle(t), ps, " : ",
                    q.result, requiresClauses(onValue),
                    boxCosts(q.contracts, text, onValue), "\n= ", q.name,
@@ -684,14 +741,14 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
     std::map<std::string, std::string> onBox = outside;
     std::string ps;
     for (const Param &p : q.params)
-      ps += cat(" (", p.name, " : ", (p.receiver ? lent : p.type), ")");
+      ps += cat(" (", p.name, " : ", (p.receiver ? lent : argMods(p) + p.type),
+                ")");
     // Only a full box has an object to call: a goal at each call, proved
     // from the state the caller's contract or its own code gives the box.
     src += cat("let ", q.name, ps, " : ", q.result, requiresClauses(onBox),
-               "\n  requires ", theory, ".full_box ", recv,
-               "\n  ensures result = ", theory, ".", q.name, "_of",
-               args(q, recv), boxCosts(q.contracts, text, onBox),
-               "\n= ", theory, "_call_", q.name, args(q, recv), "\n\n");
+               "\n  requires ", theory, ".full_box ", recv, post(recv, onBox),
+               boxCosts(q.contracts, text, onBox), "\n= ", theory, "_call_",
+               q.name, args(entry, recv), "\n\n");
     // A call whose box is proved to hold a `t` costs nothing (Dean,
     // 2026-11-30): an overload for each type, told apart by its
     // precondition, `holds_t`, calls that type's entry by name. The
@@ -708,17 +765,15 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
         d.direct = cat("pia$t$", t, "$", m, "$", d.entry);
         ops[direct] = d;
         const std::string holds = cat(theory, ".holds_", id);
-        src += cat("let ", direct, params(q, lent), " : ", q.result,
+        src += cat("let ", direct, params(entry, lent), " : ", q.result,
                    requiresClauses(onSelf), "\n  requires ", holds, " ", self,
-                   "\n  ensures result = ", theory, ".", q.name, "_of",
-                   args(q, self), boxCosts(q.contracts, text, onSelf),
+                   post(self, onSelf), boxCosts(q.contracts, text, onSelf),
                    "\n= abort ()\n\n");
-        src +=
-            cat("let ", q.name, ps, " : ", q.result, requiresClauses(onBox),
-                "\n  requires ", theory, ".full_box ", recv, "\n  requires ",
-                holds, " ", recv, "\n  ensures result = ", theory, ".", q.name,
-                "_of", args(q, recv), boxCosts(q.contracts, text, onBox),
-                "\n= ", direct, args(q, recv), "\n\n");
+        src += cat("let ", q.name, ps, " : ", q.result, requiresClauses(onBox),
+                   "\n  requires ", theory, ".full_box ", recv, "\n  requires ",
+                   holds, " ", recv, post(recv, onBox),
+                   boxCosts(q.contracts, text, onBox), "\n= ", direct,
+                   args(entry, recv), "\n\n");
         directs.insert(q.name);
       }
   }
@@ -940,13 +995,14 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
   if (!shared.shared.empty())
     src += sharedSource(
         boxType, theory, conceptRef(cname), closed, drops, callable, ops, words,
-        shared, [&](const Requirement &q, const std::string &recv) {
+        shared,
+        [&](const Requirement &q, const std::string &recv, NodeKind kind) {
           std::map<std::string, std::string> inner = outside;
           inner[recv] = cat("(", recv, ".b)");
           std::string out;
           std::vector<uint32_t> ends = contractEnds(q.contracts, text);
           for (size_t i = 0; i < q.contracts.size(); ++i)
-            if (q.contracts[i]->kind == NodeKind::Requires)
+            if (q.contracts[i]->kind == kind)
               out +=
                   cat("\n  ", text.contract(*q.contracts[i], ends[i], inner));
           return out;
@@ -1217,19 +1273,6 @@ bool ownView(const Node &program) {
     if (item->kind == NodeKind::LetItem && item->text == "view" &&
         item->flags.find("import from:") == std::string::npos)
       return true;
-  return false;
-}
-
-// Whether `mods`, a parameter's modifiers as written, has `word`.
-bool hasWord(const std::string &mods, const std::string &word) {
-  size_t at = 0;
-  while ((at = mods.find(word, at)) != std::string::npos) {
-    bool start = at == 0 || mods[at - 1] == ' ';
-    bool end = at + word.size() == mods.size() || mods[at + word.size()] == ' ';
-    if (start && end)
-      return true;
-    at += word.size();
-  }
   return false;
 }
 
