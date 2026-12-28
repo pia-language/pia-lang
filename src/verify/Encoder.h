@@ -167,6 +167,8 @@ bool isAtomicOp(Operation *op);
 
 bool contractOnly(mlir::func::FuncOp f);
 
+bool returnsScalars(mlir::func::FuncOp f);
+
 bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,
                 const FunctionIndex *index = nullptr);
 
@@ -1401,6 +1403,7 @@ private:
                     llvm::ArrayRef<Value> results, Value guard);
 
   bool definesValue(mlir::func::FuncOp f);
+  bool definesFields(mlir::func::FuncOp f);
 
   static bool projectsValue(mlir::func::FuncOp f);
   llvm::DenseMap<Operation *, bool> definesValue_;
@@ -1507,6 +1510,8 @@ private:
   // --- demand encoding ---------------------------------------------------
 
   bool steppedOldCall(mlir::func::CallOp call, Value v, const Demand &d);
+
+  Value chosenBuffer(mlir::scf::IfOp ifOp, unsigned i, Value c, Demand &d);
 
   Value demand(Value v, Demand &d);
 

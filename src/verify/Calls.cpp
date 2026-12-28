@@ -460,8 +460,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   // A spec function's result is its definition applied to the arguments,
   // and so is a pure function's, so a call in code and one in a contract
   // agree.
-  if (hasBody && (isSpecFunction(callee) || definesValue(callee) ||
-                  contractOnly(callee))) {
+  if (hasBody &&
+      (isSpecFunction(callee) || definesValue(callee) || contractOnly(callee) ||
+       (inContract && definesFields(callee) && ensurePureSpecFun(callee)))) {
     for (unsigned k = 0; k < call.getNumResults(); ++k) {
       Demand args = pre;
       Value app = specCall(callee, k, args);
@@ -480,7 +481,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       // own (#1843).
       if (app && r && app.getType() == r.getType()) {
         Value same = eq(r, app);
-        bool body = !isSpecFunction(callee) && definesValue(callee);
+        bool body = !isSpecFunction(callee) && !contractOnly(callee);
         if (body && !pre.computed.empty())
           assume(factGuard ? implies(factGuard, same) : same);
         else if (statementGuards_ == 0)
@@ -1012,9 +1013,9 @@ void Encoder::bindPureCall(mlir::func::FuncOp callee, const Demand &args,
   emitPureCallEqs(callee, args, results, pc);
 }
 
-// An ordinary function whose body is a definition: one scalar result,
-// scalar parameters, and a body of arithmetic, comparisons and pure
-// `if`s, with no call, loop, buffer or abort. It always returns, with
+// An ordinary function whose body is a definition: a scalar result, or a
+// record of them, scalar parameters, and a body of arithmetic, comparisons and
+// pure `if`s, with no call, loop, buffer or abort. It always returns, with
 // exactly the value its body computes, so a call to it in a contract may
 // be unfolded like a spec function's (guarded, as one is, by its
 // precondition). This is what lets a generic's contract, such as
@@ -1040,6 +1041,16 @@ bool Encoder::definesValue(mlir::func::FuncOp f) {
         !(i == 0 && closureParam(f, t)))
       return false;
   return pureScalar(f, definesValue_, &scan_.functions);
+}
+
+// The same for a function that returns a record of scalars, one result per
+// field (#2276). Only a contract's call of one is unfolded: code's is known by
+// the function's contract, and is the same application as the contract's.
+// Unfolded in code too, the default points of a JSON reader's dead branch took
+// its proof from two seconds to all the memory there was.
+bool Encoder::definesFields(mlir::func::FuncOp f) {
+  return f && f.getNumResults() > 1 && returnsScalars(f) && isPureFunction(f) &&
+         pureScalar(f, definesValue_, &scan_.functions);
 }
 
 // A function with a spec-only result whose body only computes on its
