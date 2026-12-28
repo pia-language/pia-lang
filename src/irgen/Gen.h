@@ -2827,6 +2827,7 @@ private:
   R genLoan(const Node &n, Type expected);
 
   static uint64_t plainBytes(Type t);
+  bool anyBytes(Type t);
 
   uint64_t elementBytes(Type t);
 
