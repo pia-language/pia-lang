@@ -6,6 +6,7 @@
 #include "codegen/Backedges.h"
 #include "codegen/Codegen.h"
 #include "codegen/DebugInfo.h"
+#include "codegen/HighProducts.h"
 #include "codegen/RowReads.h"
 #include "codegen/Spreads.h"
 #include "codegen/StackCheck.h"
@@ -842,6 +843,11 @@ static void runPipeline(llvm::Module &m, llvm::TargetMachine *tm,
   pb.registerFunctionAnalyses(fam);
   pb.registerLoopAnalyses(lam);
   pb.crossRegisterProxies(lam, fam, cgam, mam);
+  // The upper half of a 64-bit product stays one instruction (#2266).
+  pb.registerVectorizerStartEPCallback(
+      [](llvm::FunctionPassManager &fpm, llvm::OptimizationLevel) {
+        fpm.addPass(HideHighProductsPass());
+      });
   llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(level);
   // A self call whose result's fields meet in a shared return block
   // becomes a loop (#1082).
@@ -855,6 +861,7 @@ static void runPipeline(llvm::Module &m, llvm::TargetMachine *tm,
   if (optLevel > 0)
     mpm.addPass(llvm::createModuleToFunctionPassAdaptor(StepOnBackedgesPass()));
   mpm.run(m, mam);
+  showHighProducts(m);
 }
 
 // The inlining threshold for a program optimised as one unit: four times
