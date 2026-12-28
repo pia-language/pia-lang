@@ -1,0 +1,166 @@
+(* Pia.Crypto.Ed25519.Group: the points of edwards25519 are a group.
+
+   RFC 8032 adds points by formulas on four numbers modulo p = 2^255 - 19,
+   and multiplies by doubling and adding, one bit at a time. To take the
+   additions in another order, and so to need fewer, a program must know
+   that they are a commutative group's. This is that fact, as a theory: `pt`
+   is the group, and `point x y z t` is the point that four numbers stand
+   for when they are `good`: x/z and y/z are on the curve, and t/z is their
+   product.
+
+   The model is in Lean (GroupProofs.lean, ADR 0061): `pt` is the pairs of
+   numbers modulo p on the curve -x^2 + y^2 = 1 + d x^2 y^2. Lean proves
+   that p is prime, that d has no square root, so that no sum divides by
+   zero, and that addition is associative. Nothing is trusted.
+
+   Most laws are facts only where a lemma asks for them, so that no proof is
+   lost among sums taken in every order: their triggers are `asked`,
+   `counted` and `grouped`, functions that are always true. *)
+module Pia.Crypto.Ed25519.Group : Group
+
+interface Group = sig
+  let theory Edwards
+end
+
+let theory Edwards = sig
+  let sort pt
+  let spec zero : pt
+  let spec plus : (g : pt) -> (h : pt) -> pt
+  let spec neg : (g : pt) -> pt
+  let spec times : (n : int) -> (g : pt) -> pt
+  let spec point : (x : int) -> (y : int) -> (z : int) -> (t : int) -> pt
+  let spec good : (x : int) -> (y : int) -> (z : int) -> (t : int) -> bool
+  \ Numbers modulo p.
+  let spec fadd : (a : int) -> (b : int) -> int
+  let spec fsub : (a : int) -> (b : int) -> int
+  let spec fmul : (a : int) -> (b : int) -> int
+  let spec power : (a : int) -> (n : int) -> int
+  let spec asked : (law : int) -> (x : int) -> (y : int) -> (z : int) -> (t : int) -> bool
+  let spec counted : (m : int) -> (n : int) -> (g : pt) -> bool
+  let spec grouped : (g : pt) -> (h : pt) -> (k : pt) -> bool
+
+  let axiom always (law : int) (x : int) (y : int) (z : int) (t : int) ensures asked law x y z t
+  let axiom always_counted (m : int) (n : int) (g : pt) ensures counted m n g
+  let axiom always_grouped (g : pt) (h : pt) (k : pt) ensures grouped g h k
+  let axiom plus_comm (g : pt) (h : pt) @trigger(grouped g h zero) ensures plus g h = plus h g
+  let axiom plus_assoc (g : pt) (h : pt) (k : pt) @trigger(grouped g h k) ensures plus (plus g h) k = plus g (plus h k)
+  let axiom plus_zero (g : pt) ensures plus g zero = g
+  let axiom plus_neg (g : pt) ensures plus g (neg g) = zero
+  let axiom times_zero (g : pt) ensures times 0 g = zero
+  let axiom times_one (g : pt) ensures times 1 g = g
+  let axiom times_add (m : int) (n : int) (g : pt)
+    @trigger(counted m n g)
+    ensures times (m + n) g = plus (times m g) (times n g)
+  let axiom times_neg (n : int) (g : pt)
+    @trigger(counted 0 n g)
+    ensures times (0 - n) g = neg (times n g)
+
+  \ What the operations are: a number, less p some times.
+  let axiom add_is (a : int) (b : int) (k : int) (r : int)
+    @trigger(asked 1 a b k r)
+    requires a + b = 57896044618658097711785492504343953926634992332820282019728792003956564819949 * k + r && 0 <= r && r < 57896044618658097711785492504343953926634992332820282019728792003956564819949
+    ensures fadd a b = r
+  let axiom sub_is (a : int) (b : int) (k : int) (r : int)
+    @trigger(asked 2 a b k r)
+    requires a - b = 57896044618658097711785492504343953926634992332820282019728792003956564819949 * k + r && 0 <= r && r < 57896044618658097711785492504343953926634992332820282019728792003956564819949
+    ensures fsub a b = r
+  let axiom mul_is (a : int) (b : int) (k : int) (r : int)
+    @trigger(asked 3 a b k r)
+    requires a * b = 57896044618658097711785492504343953926634992332820282019728792003956564819949 * k + r && 0 <= r && r < 57896044618658097711785492504343953926634992332820282019728792003956564819949
+    ensures fmul a b = r
+  let axiom power_zero (a : int) @trigger(asked 4 a 0 0 0) ensures power a 0 = 1
+  let axiom power_next (a : int) (n : int)
+    @trigger(asked 4 a n 0 0)
+    requires n >= 0
+    ensures power a (n + 1) = fmul a (power a n)
+
+  \ Two are the same point when they are the same x/z and y/z.
+  let axiom equal (x : int) (y : int) (z : int) (t : int) (x' : int) (y' : int) (z' : int) (t' : int)
+    @trigger(asked 5 x y z t, asked 6 x' y' z' t')
+    requires good x y z t && good x' y' z' t'
+    ensures point x y z t = point x' y' z' t' <==> fmul x z' = fmul x' z && fmul y z' = fmul y' z
+  let axiom none (n : int) @trigger(asked 7 n 0 0 0)
+    ensures good 0 1 1 0 && point 0 1 1 0 = zero
+  \ RFC 8032's sum of two points.
+  let axiom sum (x : int) (y : int) (z : int) (t : int) (x' : int) (y' : int) (z' : int) (t' : int)
+    @trigger(asked 8 x y z t, asked 9 x' y' z' t')
+    requires good x y z t && good x' y' z' t'
+    ensures (let a = fmul (fsub y x) (fsub y' x') in
+      let b = fmul (fadd y x) (fadd y' x') in
+      let c = fmul (fmul (fadd t t) t') 37095705934669439343138083508754565189542113879843219016388785533085940283555 in
+      let e = fmul (fadd z z) z' in
+      good (fmul (fsub b a) (fsub e c)) (fmul (fadd e c) (fadd b a)) (fmul (fsub e c) (fadd e c)) (fmul (fsub b a) (fadd b a))
+      && point (fmul (fsub b a) (fsub e c)) (fmul (fadd e c) (fadd b a)) (fmul (fsub e c) (fadd e c)) (fmul (fsub b a) (fadd b a))
+        = plus (point x y z t) (point x' y' z' t'))
+  \ The same with what a table keeps of the second point, and the sum with
+  \ its negative.
+  let axiom sum_kept (x : int) (y : int) (z : int) (t : int) (x' : int) (y' : int) (z' : int) (t' : int)
+    @trigger(asked 10 x y z t, asked 11 x' y' z' t')
+    requires good x y z t && good x' y' z' t'
+    ensures (let a = fmul (fsub y x) (fsub y' x') in
+      let b = fmul (fadd y x) (fadd y' x') in
+      let c = fmul t (fmul (fadd t' t') 37095705934669439343138083508754565189542113879843219016388785533085940283555) in
+      let e = fmul z (fadd z' z') in
+      good (fmul (fsub b a) (fsub e c)) (fmul (fadd e c) (fadd b a)) (fmul (fsub e c) (fadd e c)) (fmul (fsub b a) (fadd b a))
+      && point (fmul (fsub b a) (fsub e c)) (fmul (fadd e c) (fadd b a)) (fmul (fsub e c) (fadd e c)) (fmul (fsub b a) (fadd b a))
+        = plus (point x y z t) (point x' y' z' t'))
+  let axiom less_kept (x : int) (y : int) (z : int) (t : int) (x' : int) (y' : int) (z' : int) (t' : int)
+    @trigger(asked 12 x y z t, asked 13 x' y' z' t')
+    requires good x y z t && good x' y' z' t'
+    ensures (let a = fmul (fsub y x) (fadd y' x') in
+      let b = fmul (fadd y x) (fsub y' x') in
+      let c = fmul t (fmul (fadd t' t') 37095705934669439343138083508754565189542113879843219016388785533085940283555) in
+      let e = fmul z (fadd z' z') in
+      good (fmul (fsub b a) (fadd e c)) (fmul (fsub e c) (fadd b a)) (fmul (fadd e c) (fsub e c)) (fmul (fsub b a) (fadd b a))
+      && point (fmul (fsub b a) (fadd e c)) (fmul (fsub e c) (fadd b a)) (fmul (fadd e c) (fsub e c)) (fmul (fsub b a) (fadd b a))
+        = plus (point x y z t) (neg (point x' y' z' t')))
+  \ A point and itself, which does not read t.
+  let axiom double (x : int) (y : int) (z : int) (t : int)
+    @trigger(asked 14 x y z t)
+    requires good x y z t
+    ensures (let a = fmul x x in
+      let b = fmul y y in
+      let h = fadd a b in
+      let e = fsub h (fmul (fadd x y) (fadd x y)) in
+      let g = fsub a b in
+      let f = fadd (fadd (fmul z z) (fmul z z)) g in
+      good (fmul e f) (fmul g h) (fmul f g) (fmul e h)
+      && point (fmul e f) (fmul g h) (fmul f g) (fmul e h) = plus (point x y z t) (point x y z t))
+  \ x is a root of (y^2 - 1) / (d y^2 + 1), a quotient taken as a power.
+  let axiom on_curve (x : int) (y : int)
+    @trigger(asked 16 x y 0 0)
+    requires fmul x x = fmul (fsub (fmul y y) 1) (power (fadd (fmul 37095705934669439343138083508754565189542113879843219016388785533085940283555 (fmul y y)) 1) 57896044618658097711785492504343953926634992332820282019728792003956564819947)
+    ensures good x y 1 (fmul x y)
+  \ x^2 and y^2 meet the curve's equation.
+  let axiom from_equation (x : int) (y : int)
+    @trigger(asked 17 x y 0 0)
+    requires fsub (fmul y y) (fmul x x) = fadd 1 (fmul 37095705934669439343138083508754565189542113879843219016388785533085940283555 (fmul (fmul x x) (fmul y y)))
+    ensures good x y 1 (fmul x y)
+  \ RFC 8032, section 5.1.3: the quotient and the power that is nearly its
+  \ root, in one power.
+  let axiom one_power (y : int)
+    @trigger(asked 18 y 0 0 0)
+    ensures (let u = fsub (fmul y y) 1 in
+      let v = fadd (fmul 37095705934669439343138083508754565189542113879843219016388785533085940283555 (fmul y y)) 1 in
+      let v3 = fmul (fmul v v) v in
+      let v7 = fmul (fmul v3 v3) v in
+      power (fmul u (power v 57896044618658097711785492504343953926634992332820282019728792003956564819947)) 7237005577332262213973186563042994240829374041602535252466099000494570602494
+        = fmul (fmul u v3) (power (fmul u v7) 7237005577332262213973186563042994240829374041602535252466099000494570602493))
+  \ r is a root of the quotient, without dividing.
+  let axiom no_quotient (y : int) (r : int)
+    @trigger(asked 19 y r 0 0)
+    ensures (let u = fsub (fmul y y) 1 in
+      let v = fadd (fmul 37095705934669439343138083508754565189542113879843219016388785533085940283555 (fmul y y)) 1 in
+      let s = fmul u (power v 57896044618658097711785492504343953926634992332820282019728792003956564819947) in
+      (fmul r r = s <==> fmul v (fmul r r) = u) && (s = 0 <==> u = 0))
+  \ A root of -1.
+  let axiom root_of_minus_one (n : int)
+    @trigger(asked 20 n 0 0 0)
+    ensures power 2 14474011154664524427946373126085988481658748083205070504932198000989141204987 = 19681161376707505956807079304988542015446066515923890162744021073123829784752
+end
+
+\ Pairs of numbers modulo p on the curve, with Edwards's addition.
+let model curve : Edwards = by lean GroupProofs.curve
+  with fadd = "fun a b => (a + b) % 57896044618658097711785492504343953926634992332820282019728792003956564819949",
+    fsub = "fun a b => (a - b) % 57896044618658097711785492504343953926634992332820282019728792003956564819949",
+    fmul = "fun a b => (a * b) % 57896044618658097711785492504343953926634992332820282019728792003956564819949"

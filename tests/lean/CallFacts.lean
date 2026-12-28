@@ -64,7 +64,9 @@ the call's own terms put for the contract's constants. This file proves:
    buffer, by what was stored there.
 10. `borne_sound` (tools/pia-check/Promises.pia): what the calls of a function
    assume that it `ensures` is what its own goals prove, with what it gives
-   back for the constants that stand for that, so `Meets` holds.
+   back for the constants that stand for that, so `Meets` holds. `given_sound`
+   (tools/pia-check/Given.pia): and it holds of the caller's values, where the
+   two sides have what the core file says that each constant is.
 11. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
@@ -1027,6 +1029,30 @@ theorem borne_sound (S : Sem U) {K : Contract} {eq : Op} {plain : Op → Prop}
     have := h r hr
     unfold Holds at *
     rwa [eval_free S (fun c hc => (hold c hc).symm) r (apart r hr)]
+
+/-- `all_given` (tools/pia-check/Given.pia) and `agrees` (Promises.pia): what a
+run of the function called proves of itself, the clause q with its terms `s` for
+the contract's constants, holds with the caller's terms `u` for them, over the
+caller's own run. A value v of the contract is a parameter, a result or a
+parameter as the call leaves it, and `val v` what it is in the one run that both
+see. `says v c` is that the core file has the constant c for v. The function has
+each value it says of a constant be what its term is, and the caller has some
+such value for each constant that q reads. -/
+theorem given_sound (S : Sem U) {V : Type} {says : V → Nat → Prop} {val : V → U}
+    {reads : Nat → Prop} {s u : Nat → Term} (hs : ∀ c, Closed (s c)) (hu : ∀ c, Closed (u c))
+    (a b : Asg U)
+    (agrees : ∀ v c, reads c → says v c → eval S b (s c) (fun _ => default) = val v)
+    (given : ∀ c, reads c → ∃ v, says v c ∧ eval S a (u c) (fun _ => default) = val v)
+    {q : Term} (free : Free (fun c => ¬ reads c) q) (h : Holds S b (put s q)) :
+    Holds S a (put u q) := by
+  have hc : ∀ c, ¬ ¬ reads c → at_ S b s c = at_ S a u c := by
+    intro c hc
+    have hr := Classical.not_not.1 hc
+    obtain ⟨v, hv, he⟩ := given c hr
+    exact (agrees v c hr hv).trans he.symm
+  unfold Holds at *
+  rw [eval_image S a hu, ← eval_free S hc q free, ← eval_image S b hs]
+  exact h
 
 /-- `cell`: a clause that holds whatever the constant k is, as what a buffer's
 type says of its elements does of any index, holds with a closed term for k,

@@ -7,12 +7,20 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Field.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Limbs.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Scalar.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Group.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Law.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Curve.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Sums.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Combine.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Verify.pia
 // RUN: FileCheck --check-prefix=FIELD %s < %S/../../lib/Pia/Crypto/Ed25519/field.goals
 // RUN: FileCheck --check-prefix=LIMBS %s < %S/../../lib/Pia/Crypto/Ed25519/limbs.goals
 // RUN: FileCheck --check-prefix=SCALAR %s < %S/../../lib/Pia/Crypto/Ed25519/scalar.goals
+// RUN: FileCheck --check-prefix=GROUP %s < %S/../../lib/Pia/Crypto/Ed25519/group.goals
+// RUN: FileCheck --check-prefix=LAW %s < %S/../../lib/Pia/Crypto/Ed25519/law.goals
 // RUN: FileCheck --check-prefix=CURVE %s < %S/../../lib/Pia/Crypto/Ed25519/curve.goals
+// RUN: FileCheck --check-prefix=SUMS %s < %S/../../lib/Pia/Crypto/Ed25519/sums.goals
+// RUN: FileCheck --check-prefix=COMBINE %s < %S/../../lib/Pia/Crypto/Ed25519/combine.goals
 // RUN: FileCheck --check-prefix=VERIFY %s < %S/../../lib/Pia/Crypto/Ed25519/verify.goals
 // RUN: FileCheck --check-prefix=IV %s < %t/Pia.Crypto.Ed25519.Verify.Verify.piai
 *)
@@ -21,13 +29,21 @@
 // FIELD-NOT: failed
 // FIELD: 137 proved, 0 failed, 0 skipped
 // LIMBS-NOT: failed
-// LIMBS: 169 proved, 0 failed, 0 skipped
+// LIMBS: 231 proved, 0 failed, 0 skipped
 // SCALAR-NOT: failed
-// SCALAR: 224 proved, 0 failed, 0 skipped
+// SCALAR: 238 proved, 0 failed, 0 skipped
+// GROUP-NOT: failed
+// GROUP: 1 proved, 0 failed, 0 skipped
+// LAW-NOT: failed
+// LAW: 156 proved, 0 failed, 0 skipped
 // CURVE-NOT: failed
-// CURVE: 527 proved, 0 failed, 0 skipped
+// CURVE: 435 proved, 0 failed, 0 skipped
+// SUMS-NOT: failed
+// SUMS: 591 proved, 0 failed, 0 skipped
+// COMBINE-NOT: failed
+// COMBINE: 626 proved, 0 failed, 0 skipped
 // VERIFY-NOT: failed
-// VERIFY: 147 proved, 0 failed, 0 skipped
+// VERIFY: 161 proved, 0 failed, 0 skipped
 *)
 
 (*

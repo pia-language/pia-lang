@@ -666,9 +666,13 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Crypto.Keccak`](../lib/Pia/Crypto/Keccak.pia) | SHAKE128 and SHAKE256 (FIPS 202), over any `Message` |
 | [`Pia.Crypto.Ed25519.Verify`](../lib/Pia/Crypto/Ed25519/Verify.pia) | `verify`, whether an Ed25519 signature is good, proved to answer as RFC 8032's own program in section 6 does |
 | [`Pia.Crypto.Ed25519.Field`](../lib/Pia/Crypto/Ed25519/Field.pia) | The integers modulo 2^255 - 19, as numbers |
-| [`Pia.Crypto.Ed25519.Limbs`](../lib/Pia/Crypto/Ed25519/Limbs.pia) | The same in ten limbs of 26 bits, which the program computes with |
+| [`Pia.Crypto.Ed25519.Limbs`](../lib/Pia/Crypto/Ed25519/Limbs.pia) | The same in five limbs of 51 bits, which the program computes with |
 | [`Pia.Crypto.Ed25519.Scalar`](../lib/Pia/Crypto/Ed25519/Scalar.pia) | 256-bit numbers, and numbers modulo the order of Ed25519's base point |
-| [`Pia.Crypto.Ed25519.Curve`](../lib/Pia/Crypto/Ed25519/Curve.pia) | The points of edwards25519: decoding, adding and scaling them |
+| [`Pia.Crypto.Ed25519.Curve`](../lib/Pia/Crypto/Ed25519/Curve.pia) | RFC 8032's points of edwards25519, and decoding them |
+| [`Pia.Crypto.Ed25519.Group`](../lib/Pia/Crypto/Ed25519/Group.pia) | The theory `Edwards`: the points of edwards25519 are a commutative group. Its model is in Lean, which proves that 2^255 - 19 is prime and that addition is associative |
+| [`Pia.Crypto.Ed25519.Law`](../lib/Pia/Crypto/Ed25519/Law.pia) | `Field`'s numbers are the ones `Edwards` is about, and a square root of a quotient without dividing |
+| [`Pia.Crypto.Ed25519.Sums`](../lib/Pia/Crypto/Ed25519/Sums.pia) | RFC 8032's sums and multiples of points are the group's |
+| [`Pia.Crypto.Ed25519.Combine`](../lib/Pia/Crypto/Ed25519/Combine.pia) | `combine`, two multiples of points in one pass over the bits of both, in signed digits |
 | [`Pia.Crypto.MlDsa.Verify`](../lib/Pia/Crypto/MlDsa/Verify.pia) | `verify`, whether an ML-DSA-65 signature is good, proved to answer as FIPS 204's algorithms 3 and 8 do |
 | [`Pia.Crypto.MlDsa.Ring`](../lib/Pia/Crypto/MlDsa/Ring.pia) | Polynomials modulo 8380417, and the number-theoretic transform and its inverse |
 | [`Pia.Crypto.MlDsa.Sample`](../lib/Pia/Crypto/MlDsa/Sample.pia) | Polynomials drawn from a stream of hashed bytes |

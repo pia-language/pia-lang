@@ -715,6 +715,14 @@ void Encoder::runContract(const Buffers &read) {
     Value p = demand(r.getPredicate(), pre);
     state(p ? p : boolConst(false), "requires");
   }
+  auto stands = [&](mlir::BlockArgument a, const Demand &at) {
+    const bool buffer = at.arrays.count(a) != 0;
+    stated_.push_back({a.getType(),
+                       buffer ? at.arrays.lookup(a) : at.values.lookup(a),
+                       buffer ? at.lengths.lookup(a) : Value()});
+  };
+  for (mlir::BlockArgument a : entry.getArguments())
+    stands(a, pre);
   // What a call makes has names that nothing in the body's goals has.
   prefix_ = "pia_made_";
   Demand post = pre;
@@ -789,8 +797,14 @@ void Encoder::runContract(const Buffers &read) {
           post.values[v] = given.back();
       }
     }
+    for (auto [i, v] : llvm::enumerate(ret.getOperands()))
+      stated_.push_back({v.getType(),
+                         given[i] ? given[i] : post.arrays.lookup(v),
+                         lengths[i]});
     stateValue(given, pre);
   });
+  for (mlir::BlockArgument a : entry.getArguments())
+    stands(a, post);
   fn_.walk([&](contract::EnsuresOp e) {
     if (Value p = demand(e.getPredicate(), post))
       state(p, "ensures");
@@ -961,6 +975,7 @@ void Encoder::runAbstract(bool meaning) {
   for (Type t : fn_.getFunctionType().getInputs()) {
     if (!mlir::isa<ArrayType, SliceType>(t)) {
       args.push_back(havoc(t).value_or(Value()));
+      stated_.push_back({t, args.back(), Value()});
       continue;
     }
     Type sort = sortOf(t);
@@ -969,10 +984,13 @@ void Encoder::runAbstract(bool meaning) {
       args.push_back(bv(APInt(64, a.getLength())));
     else
       args.push_back(declare(bvType(), "", false));
+    stated_.push_back({t, args[args.size() - 2], args.back()});
     if (holdsSlices(t))
       args.push_back(declare(
           mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), "", false));
   }
+  // A call of an abstract function leaves its arguments as they are.
+  llvm::SmallVector<Stated> after(stated_);
   for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
     Type t = fn_.getFunctionType().getResult(k);
     if (meaning) {
@@ -989,8 +1007,10 @@ void Encoder::runAbstract(bool meaning) {
       return made_.back();
     };
     Type sort = sortOf(t);
-    if (!sort)
+    if (!sort) {
+      stated_.push_back({t, Value(), Value()});
       continue;
+    }
     if (!mlir::isa<ArrayType, SliceType>(t)) {
       ranged(made.value = make(sort), t);
     } else {
@@ -998,10 +1018,12 @@ void Encoder::runAbstract(bool meaning) {
       if (mlir::isa<SliceType>(t))
         ranged(made.length = make(bvType()), t);
     }
+    stated_.push_back({t, made.value ? made.value : made.array, made.length});
     abstractResult(fn_, args, k, made, state);
     if (Value p = made.array ? anyElement(t, made.array) : Value())
       state(p);
   }
+  stated_.append(after);
 }
 
 // Whether only the target goal's query has the constant `name`: a later

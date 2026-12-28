@@ -249,6 +249,14 @@ public:
   bool ownName(llvm::StringRef name) const;
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
+  // What runContract has for each parameter, then for each result, then for
+  // each parameter again as the call leaves it: its type, its term or, for a
+  // buffer, that of its contents, and a buffer's length. Null for none.
+  struct Stated {
+    Type type;
+    Value term, length;
+  };
+  llvm::ArrayRef<Stated> stated() const { return stated_; }
   // The specification functions called, when the steps are kept.
   const std::map<Operation *, CalledAs> &calledAs() const { return calledAs_; }
   // The buffers whose elements the walk read, when the steps are kept: their
@@ -1076,6 +1084,7 @@ private:
     llvm::DenseMap<Value, Value> within;
   };
   llvm::SmallVector<Value> made_;
+  llvm::SmallVector<Stated> stated_;
   Value anyIndex_;        // see runContract
   Demand *cur_ = nullptr; // the demand being encoded, for faceKey and rootOf
 

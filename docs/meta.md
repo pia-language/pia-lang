@@ -902,7 +902,7 @@ A mutable slice is memory the function may write, so a metaprogram passes `arena
 At each call, before anything runs:
 
 1. Each argument must lie in its parameter's type: `square 70000` for a `u16` is an error.
-2. Each `requires` is evaluated at the arguments, over mathematical integers in 128 bits (`src/meta/Pure.cpp`). It may call ordinary functions, which run compiled too; a quantifier, a spec function or anything else with no value is an error that says so.
+2. Each `requires` is evaluated at the arguments, over mathematical integers in 128 bits (`src/meta/Pure.cpp`). It may call ordinary functions, which run compiled too, and spec functions, whose bodies are evaluated the same way at one step a call; a quantifier or anything else with no value is an error that says so.
 3. The call is charged `1 + iterations + calls` steps, its `costs iterations` and `costs calls` bounds at the arguments. A function whose code loops needs `costs iterations`, one that recurses needs `costs calls`, and one that loops and calls needs both; with neither loops nor recursion, the charge is 1 plus the calls its body makes, counted along every path. The bounds are proved, so the charge is an upper bound on the work, and a call that would exceed the budget fails at the call with the bound, before it runs.
 
 `--meta-stats` counts compile-time calls, the time spent running them (`compiled_ms`) and compiling them (`compile_ms`), on the metaprogram that made them, or `(top level)` for an argument of a top-level call.
@@ -944,7 +944,7 @@ The loop stops when a pass changes nothing. A call whose argument is a name that
 | `comptime_models.pia` | a compile-time call in a file whose model uses one of its types |
 | `cycles.pia` | `--meta-cycles` and its default |
 | `meta_stats.pia` | `--meta-stats`: runs, calls and steps per metaprogram, and a run that ran out of steps |
-| `comptime.pia`, `comptime_buffers.pia`, `comptime_cache.pia`, `comptime_errors.pia`, `comptime_modules.pia`, `comptime_stack.pia` | compile-time calls of proved functions: loops and recursion with cost bounds, a `requires` that calls a function, strings, lists, records and `arena`, the compiled-code cache, what is refused, and a module's metaprogram calling the module's functions, with an array result and `test_seed`, and `stack f` in a function called at compile time |
+| `comptime.pia`, `comptime_buffers.pia`, `comptime_cache.pia`, `comptime_errors.pia`, `comptime_interface.pia`, `comptime_modules.pia`, `comptime_specs.pia`, `comptime_stack.pia` | compile-time calls of proved functions: loops and recursion with cost bounds, a `requires` that calls a function or a spec function, a module that claims an interface, strings, lists, records and `arena`, the compiled-code cache, what is refused, and a module's metaprogram calling the module's functions, with an array result and `test_seed`, and `stack f` in a function called at compile time |
 | `shadowing.pia`, `builtin_name.pia` | the no-shadowing rule, and that quote binders never trip it |
 | `comments.pia` | where comments attach, and that quotes, splices, derives and operators keep them |
 | `doc_lint.pia` | a metaprogram that walks `listing ()` and insists on doc comments |
