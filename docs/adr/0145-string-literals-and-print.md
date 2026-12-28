@@ -1,0 +1,90 @@
+# 145. A string literal is bytes the verifier knows, `print` needs no import and returns its error, and `main` may return a result
+
+Date: 2026-12-28
+
+Status: Proposed. Dean asked for string literals and `print` in the next minor release ([#2238](https://github.com/pia-language/pia-lang/issues/2238)), and chose on the [design doc](https://claude.ai/artifact/U6P8zd9Q1ztb2YP7A6692H) that a `print` that fails returns the error. The rest is for review. The literals are built with this ADR; the other steps follow in the order below. Builds on [ADR 0028](0028-error-propagation-and-cleanup.md) (errors), [ADR 0039](0039-module-and-interface-syntax.md) (imports) and [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (slices of slices).
+
+## Context
+
+The first program of the Pia book could not be written. A string literal worked only inside a metaprogram, so a program spelled its text as a list of numbers, and to show it, made a `Pia.Sys.Fs.file` for descriptor 1 and took the result apart. Hello world was eight lines, and none of them was about hello.
+
+Three parts of the compiler read a string's escapes and disagreed. In a metaprogram `"\0"` was the digit 0 and `"\q"` was `q`, without a word.
+
+## Decision
+
+This is a whole program:
+
+```ocaml
+let main () = print "Hello, world!\n"
+```
+
+### 1. A string literal is bytes
+
+`"Hello"` is read-only data that lasts as long as the program. It is a `[u8]`, unless a `[u8; n]` is expected; then it is that array, and a literal that is not `n` bytes long is an error. The verifier knows the length and every byte.
+
+- **The bytes are the UTF-8 of the characters.** No zero byte is added. C needs one, so `"name\0"` says so.
+- **The escapes are `\n`, `\t`, `\r`, `\0`, `\"`, `\\` and `\x41`.** Any other is an error, so a later release can give one a meaning without changing a program. One function reads them for the whole compiler.
+- **A literal is never written.** Passing one as `out` or `inout` is an error. A `mutable [u8; n]` that starts as one is a copy.
+- **The type `str`** in the design's sketches is text known to be UTF-8. It is not built. When it is, a literal can be one where a `str` is expected, as it is an array today where one is expected, and programs that use `[u8]` keep their meaning.
+
+### 2. `print` returns its error
+
+`Pia.Io.Console` exports `print`, to standard output, and `print_error`, to standard error. Each takes a `[u8]`, writes exactly those bytes, and returns `result unit Pia.Sys.Fs.errno`. They are ordinary Pia over `Pia.Sys.Fs.write_all`, and the compiler knows nothing of how they work.
+
+A `print` can fail: the disk is full, or the reader of a pipe has gone. What each language does with a hello world whose output is `/dev/full`:
+
+| Language | What it says | Exit status |
+| --- | --- | --- |
+| C, `printf` | nothing | 0 |
+| Python 3, `print` | a traceback | 1 |
+| Rust, `println!` | a panic | 101 |
+| Pia, `print` | `pia: main failed: NoSpace` | 1 |
+
+Every other failure in Pia is a `result`, so this one is too. The cost is a `?` after each `print` but the last. Stopping the program from inside `print` was the other choice. It would let any call end a proved program before its cleanup ran.
+
+### 3. `print` needs no import
+
+A file that names `print`, and binds no such name anywhere, is read as if it began with `import Pia.Io.Console.Console { print }`. It is the only such name. A program's own `print` always wins, so no program changes its meaning.
+
+It is an import like any other: `piac --emit=imports` lists it, so `coal` builds what it needs, a Bazel target names `//lib/Pia/Io:console` in its `deps`, and the trust report shows the C function behind it.
+
+### 4. `main` may return a result
+
+`main` returned a unit or an integer. It may now return a `result` of one of those. `Ok` gives the exit status, and 0 when it holds nothing. An `Err` writes `pia: main failed: ` and the error's name to standard error, and exits with 1. This is the form in which the launch already reports an `@init` that failed ([ADR 0033](0033-module-initialisation-and-registries.md)), which exits with 70.
+
+In a `main` whose type is not written, the first `?` settles it: the error is the one that `?` passes on. Any other function still writes its type to use `?`, since its callers read it.
+
+### 5. A `match` may compare strings
+
+`match` on a `[u8]` takes string literals as patterns and needs an arm that takes the rest:
+
+<!-- untested: string patterns are not built yet -->
+```ocaml
+let run (command : [u8]) : u8 =
+  match command with
+  | "build" -> 1
+  | "test" -> 2
+  | _ -> 64
+```
+
+It means the comparisons it stands for: the length, and then each byte. So inside an arm the verifier knows the length and every byte of what was matched, and no invariant is written.
+
+## How it is built
+
+1. String literals, one reader of escapes, and the migration rule `string-escapes`.
+2. `Pia.Io.Console`, `print` with no import, and a `main` that returns a result.
+3. String patterns.
+4. `coal new` makes a package that says hello, and the book's first chapter.
+
+## Consequences
+
+- **Breaking.** An unknown escape was accepted, and `\0` and `\x` inside a metaprogram change their meaning. `piac migrate` drops a backslash that did nothing, and reports the other two, since only a person knows which was meant ([migrations](../migrations.md)).
+- **`print` is a name with a meaning.** It is not reserved, and a program may define it. A file that forgot to import a `print` of its own gets the library's, and then a type error if it is called another way.
+- **Nothing is buffered.** Each `print` is one write to the system. A program that writes many small pieces should gather them first. A buffered writer belongs with formatting.
+- **A number cannot be printed yet** without turning it into bytes first, with `Pia.Core.Charconv`. Formatting is its own design, `Pia.Text.Format` ([ADR 0040](0040-cpp23-standard-library-in-pia.md), [ADR 0051](0051-variadic-generics-and-foreign-varargs.md)).
+
+The [checklist](README.md#before-you-propose-an-adr):
+
+- **Strongest guarantee by default.** A failed write is reported by default, and ignoring one is written out: `let _ = print s in`.
+- **Deferred steps.** `str`, formatting and buffering are later designs. Without them `print` still does all that its name says for bytes.
+- **No workarounds.** `print` takes the text and nothing else.
