@@ -409,7 +409,7 @@ let give_arrays (c : core) (k : code) (l : logic) (w : work) (f : usize) (b : ba
           else (let taken = take_name c l own (tb + (u - 1)) (the_value b x) least in ()))
         else (
           let x = the_stand_in k f b o v in
-          let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = [] } in
+          let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
           give_what c k l n b y own held x (the_state_for c k since b o v) (u - 1) least 8)
       done)
   done

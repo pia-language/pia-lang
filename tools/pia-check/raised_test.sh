@@ -26,6 +26,7 @@ ranged=${20}
 promised=${21}
 given=${22}
 passed=${23}
+returned=${24}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -180,7 +181,7 @@ core=$tmp/bound.core
 expect 0 "$core" "1 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 14"
 renamed "pia_contract.forall 7" "pia_contract.exists 13" "pia_contract.yield 6" \
-  "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "near_u8.u8_ 13"
+  "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 13"
 code 14 25 7 169
 
 # The same of what a function's own claims say, and a callee's, where no term is
@@ -341,15 +342,32 @@ renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.
   "smt.int.sub 11"
 code 12 26 14 41
 
-# Of the same file, the rows of its contracts that say what a type does. Nine say
-# what a result is instead. One counts no more when the type, a bound or the
-# value is another's.
+# Of the same file, the rows of its contracts that say what a type does. Seven
+# more say what a function gives. One counts no more when the type, a bound or
+# the value is another's.
 line=" more that calls rely on are what the types of a contract say"
-expect 0 "$core" "9 more say something else, such as what a result is of what a call is given"
+expect 0 "$core" "7 more are what a function gives by its own code"
+expect 0 "$core" "2 more say something else, such as what a result is of what a call is given"
 [ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
 renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
   "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
 wanted 44 $((terms - $(word 8))) "$(word 8)" 12
 wanted 44 "$terms" "$(word 8)" 21
 wanted 44 $((terms + $(word 8))) "$(word 8)" 2
+
+# What a contract says that a function gives: the term its code makes of the
+# parameters, or its own name applied to them, for each thing it returns. One
+# counts no more when the name is another function's or another result's, or when
+# the code gives something else. The one row left is a concept's requirement,
+# which has no code: that it gives the same each time is piac's word.
+core=$tmp/returned.core
+"$piac" --verify --no-lint --core-file="$core" "$returned" >/dev/null ||
+  fail "piac, on returned"
+line=" more are what a function gives by its own code"
+expect 0 "$core" "1 more say something else, such as what a result is of what a call is given"
+[ "$(asks "$core")" = 23 ] || fail "$(asks "$core") rows are what a function gives, not 23"
+renamed "spec.near(u8,.u8) 17" "spec.near(u8,.u8)!1 22" "spec.near(u8,.u8)#2!1 22" \
+  "spec.total 22" "spec.near_u8_u8_ 20" "smt.apply_func 7" "smt.eq 0" "scf.if 16" \
+  "arith.constant 21" "func.return 0"
+code 23 40 6 23
 echo PASS

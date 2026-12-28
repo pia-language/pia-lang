@@ -740,6 +740,115 @@ says at most 255 says at most -1, which a `u8` is not. -/
 theorem type_room_needed : ∃ z : BitVec 8, Right z 1 1 ∧ (1 : Int) ≤ 255 ∧ z.sle (BitVec.ofInt 8 255) = false :=
   ⟨1, ⟨by decide, by decide⟩, by decide, by decide⟩
 
+/-! ### What a function gives -/
+
+/-- `given_back` in Returns.pia: the contract has the constant m for what the
+function returns, value v of its code, and says that m is the term w, made of the
+constants it has for the parameters. That holds for any arguments. -/
+theorem given_back {code : Nat → Step} {param : Nat → Prop} {actual : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (args : ∀ p, param p → (actual p).read r = env p) {v m : Nat} {w : Term}
+    (gives : r m = env v) (h : Says code param actual v w) : (Term.const m).read r = w.read r := by
+  rw [Term.read, gives, image_sound ran args h]
+
+/-- `named_back` in Returns.pia: where equal arguments give equal results there is
+one function F that every call's result is of its arguments, and that is what the
+function's name stands for. A row that says so says nothing more. Of a function
+that counts its calls there is no such F, so `repeats` asks for one that
+writes nothing and calls only such functions. -/
+theorem named_back {Run : Type} (args : Run → List Val) (gives : Run → Val)
+    (pure : ∀ a b, args a = args b → gives a = gives b) : ∃ F : List Val → Val, ∀ a, gives a = F (args a) := by
+  classical
+  refine ⟨fun l => if h : ∃ a, args a = l then gives h.choose else .num 0, fun a => ?_⟩
+  have h : ∃ b, args b = args a := ⟨a, rfl⟩
+  simp only [h, dite_eq_left]
+  exact pure _ _ h.choose_spec.symm
+
+/-- Every parameter has to be there: no F gives the second of two numbers from
+the first alone. -/
+theorem parameters_needed : ¬∃ F : List Val → Val, ∀ a : Int × Int, Val.num a.2 = F [.num a.1] := by
+  rintro ⟨F, h⟩
+  have := (h (0, 0)).trans (h (0, 1)).symm
+  simp at this
+
+/-- So has a name of its own: two functions that share one would give the same. -/
+theorem own_name_needed : ¬∃ F : List Val → Val, (∀ a : Int, Val.num a = F [.num a]) ∧ ∀ a : Int, Val.num (a + 1) = F [.num a] := by
+  rintro ⟨F, h, g⟩
+  have := (h 0).trans (g 0).symm
+  simp at this
+
+/-- `puts` in Inlined.pia: term w is term x with other terms in the place of its
+constants, `passed c t` when t is there for c. A constant with no such term has
+none in w. -/
+inductive Puts (passed : Nat → Term → Prop) : Term → Term → Prop where
+  | arg {c : Nat} {t : Term} : passed c t → Puts passed (.const c) t
+  | over {f : List Val → Val} {xs ws : List Term} : (len : ws.length = xs.length) →
+      (∀ i (h : i < xs.length), Puts passed xs[i] (ws[i]'(len ▸ h))) → Puts passed (.over f xs) (.over f ws)
+  | ite {c x y c' x' y' : Term} : Puts passed c c' → Puts passed x x' → Puts passed y y' →
+      Puts passed (.ite c x y) (.ite c' x' y')
+
+/-- Such a term is what x is when each constant is read as what is there for it. -/
+theorem put_sound {passed : Nat → Term → Prop} {r s : Nat → Val} (same : ∀ c t, passed c t → t.read r = s c)
+    {x w : Term} (h : Puts passed x w) : w.read r = x.read s := by
+  induction h with
+  | arg p => rw [Term.read]; exact same _ _ p
+  | @over f xs ws len _ ih =>
+    rw [Term.read, Term.read]
+    congr 1
+    apply List.ext_getElem
+    · simpa using len
+    · intro i h1 h2
+      simp only [List.getElem_map]
+      exact ih i (by simpa using h2)
+  | ite _ _ _ hc hx hy => rw [Term.read, Term.read, hc, hx, hy]
+
+/-- `image` in Asked.pia with the notes of Inlined.pia: term w says value v of a
+function's code, where what a call gives is said by the term x of a row of the
+function called (`row p x`), with what the call passes, `actuals p c`, in the
+place of the constant c for a parameter. What it passes may be what another call
+gives. -/
+inductive Gives (code : Nat → Step) (param : Nat → Prop) (actual : Nat → Term) (row : Nat → Term → Prop)
+    (actuals : Nat → Nat → Nat) : Nat → Term → Prop where
+  | arg {p : Nat} : param p → Gives code param actual row actuals p (actual p)
+  | made {v : Nat} {f : List Val → Val} {args : List Nat} {ts : List Term} : code v = .made f args →
+      (len : ts.length = args.length) →
+      (∀ i (h : i < args.length), Gives code param actual row actuals args[i] (ts[i]'(len ▸ h))) →
+      Gives code param actual row actuals v (.over f ts)
+  | call {p : Nat} {x w : Term} {passed : Nat → Term → Prop} : row p x → Puts passed x w →
+      (∀ c t, passed c t → Gives code param actual row actuals (actuals p c) t) → Gives code param actual row actuals p w
+
+/-- Such a term is what the value is, where each row is true of the call: it says
+what the call gave, of what it was passed. -/
+theorem inlined_sound {code : Nat → Step} {param : Nat → Prop} {actual : Nat → Term} {row : Nat → Term → Prop}
+    {actuals : Nat → Nat → Nat} {env : Nat → Val} {r : Nat → Val} (ran : Ran code env)
+    (args : ∀ p, param p → (actual p).read r = env p)
+    (rows : ∀ p x, row p x → env p = x.read fun c => env (actuals p c)) {v : Nat} {w : Term}
+    (h : Gives code param actual row actuals v w) : w.read r = env v := by
+  induction h with
+  | arg p => exact args _ p
+  | @made v f as ts hc len _ ih =>
+    have hr := ran v
+    rw [hc] at hr
+    rw [Term.read, hr]
+    congr 1
+    apply List.ext_getElem
+    · simpa using len
+    · intro i h1 h2
+      simp only [List.getElem_map]
+      exact ih i (by simpa using h2)
+  | call hr put _ ih => rw [rows _ _ hr]; exact put_sound ih put
+
+/-- `either` in Returns.pia: a row of a function with a `requires` chooses between
+the term of its code and its name's. Each is what the function gives, so the row
+is right whatever it asks. -/
+theorem either_right {r : Nat → Val} {c x y : Term} {v : Val} (one : x.read r = v) (two : y.read r = v) :
+    (Term.ite c x y).read r = v := by
+  simp [Term.read, one, two]
+
+/-- What the call passes has to be there: the term of the function called is over
+its own constants, which say nothing of the caller's. -/
+theorem passed_needed : ∃ (x : Term) (r s : Nat → Val), x.read r ≠ x.read s :=
+  ⟨.const 0, fun _ => .num 0, fun _ => .num 1, by simp [Term.read]⟩
+
 /-! ### The goal -/
 
 /-- What a goal asks for: `leaf` is one of its parts. -/
