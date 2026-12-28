@@ -1,0 +1,51 @@
+(* A compile-time call of a function whose contract calls spec functions
+   (#2282): codegen erases them, so the check of a `requires` at the
+   arguments, and of a `costs` bound, evaluates their bodies.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: sed 's/half 12/half 300/' %s > %t.pia
+// RUN: not piac --verify --no-lint %t.pia 2>&1 | FileCheck --check-prefix=REQ %s
+// RUN: sed 's/half 12/quarter 12/' %s > %t.all.pia
+// RUN: not piac --verify --no-lint %t.all.pia 2>&1 | FileCheck --check-prefix=ALL %s
+*)
+let spec below (x : u32) (n : u32) : bool = x < n
+
+let spec small (x : u32) : bool = below x 100 && x <> 7
+
+let rec spec depth (n : u32) : u32
+  ensures result = n
+  decreases n
+= if n = 0 then 0 else 1 + depth (n - 1)
+
+let spec none_above (x : u32) : bool = forall i in 0 .. x. i < x
+
+let half (x : u32) : u32
+  requires small x
+  ensures result <= x
+= x / 2
+
+let quarter (x : u32) : u32
+  requires none_above x
+= x / 4
+
+let count (n : u32) : u32
+  requires n < 100
+  ensures result = n
+  costs iterations <= depth n
+= let c : mutable u32 = 0 in
+  for i in 0 .. n
+    invariant c = i && spent iterations <= i
+  do c <- c + 1 done;
+  c
+
+let meta constant (name : string) (v : int) : item = `( let $name : u32 = $v )
+
+constant "six" (half 12)
+constant "five" (count 5)
+
+let check () : unit ensures six = 6 && five = 5 = ()
+
+(* CHECK: proved: the postcondition holds
+   CHECK: 0 failed, 0 skipped
+   REQ: 'half' is called with x = 300, where its precondition at line {{[0-9]+}} does not hold
+   ALL: the precondition of 'quarter' has no value at compile time: it has
+*)

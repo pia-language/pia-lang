@@ -1,0 +1,43 @@
+(* Raw string literals (ADR 0145, section 6): every character between the
+   parentheses is itself, so a pattern keeps its backslashes and a text its
+   lines.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: printf 'let f () : usize\n  ensures result = 3\n= len R"(a\r\nb)"\n' > %t/crlf.pia
+// RUN: piac --verify %t/crlf.pia
+
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)
+
+let number = R"(\d+\.\d+)"
+let digits () : usize ensures result = 8 = len number
+let same () : bool ensures result = true = number = "\\d+\\.\\d+"
+
+(* A word before `(` lets the text hold `)"`. *)
+let call () : bool ensures result = true
+= R"re("\((\w+)\)")re" = "\"\\((\\w+)\\)\""
+let close () : bool ensures result = true = R"--()")--" = ")\""
+let empty () : usize ensures result = 0 = len R"()"
+
+(* Lines, blanks and what looks like a comment stay. *)
+let page = R"html(
+<p>
+  Tank (* 1 *) \ low
+let x = 1
+</p>
+)html"
+
+let first_line () : bool ensures result = true
+= page = "\n<p>\n  Tank (* 1 *) \\ low\nlet x = 1\n</p>\n"
+
+(* It is a `literal`, an array, and a pattern like any other. *)
+let joined () : usize ensures result = 4 = len ("^" ++ R"(\d+)")
+let two () : u8 ensures result = 92 =
+  let a : [u8; 2] = R"(\n)" in a.[0]
+let is_newline (s : [u8]) : bool
+  ensures result ==> len s = 2 && s.[0] = 92
+= match s with | R"(\n)" -> true | _ -> false
+
+(* `R` is still a name. *)
+let R (x : u8) : u8 = x
+let named () : u8 ensures result = 3 = (let R' = 3u8 in R')

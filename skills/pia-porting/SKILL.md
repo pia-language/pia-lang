@@ -32,6 +32,9 @@ Port one function at a time, callee first, and read each failed goal as a questi
 | digit groups | `100'000`, `0xFFFF_FFFF` | `100'000` (C++14) | `100_000` | `100_000` | `100_000` |
 | conversions | widening is implicit; narrowing (`let y : u8 = x`) is a goal | implicit truncation | `as` truncates, `try_into` | `Int32.of_int` | `@intCast` |
 | arrays, slices | `[t; n]`, `[t]`, `xs.[i]` (a goal), `xs.[a .. b]` (a view) | `T a[n]`, `T* p, size_t n`, `std::span` | `[T; N]`, `&[T]` (panics) | `array`, `.(i)` (raises) | `[N]T`, `[]T` |
+| string literals | `"text"`, a `[u8]` of UTF-8 bytes with no NUL; write `"text\0"` for C | `"text"`, NUL added | `b"text"`, `"text"` | `"text"` | `"text"` |
+| raw strings | `R"(\d+)"`, `R"re(...)re"` | the same | `r"\d+"`, `r#"..."#` | `{\|\d+\|}` | lines that start with `\\` |
+| text known while compiling | a parameter `(s : literal)`; `"a" ++ "b"` joins | `consteval`, `"a" "b"` | `&'static str` by habit, `concat!` | none, `^` at run time | `comptime s: []const u8`, `"a" ++ "b"` |
 | records | `type { a : t; b : u }` | `struct` | `struct` | record | `struct` |
 | tuples, multiple returns | `(a, b)` of type `(t, u)`, `t.0`; return several values as a tuple, naming them for contracts with `: (q : u32, r : u32)`; take one apart with `let q, r = f x in` or `match t with \| (0, _) -> ...`; `let e, found = f x ? in` after `?`; `let moved buf, n = p`, `let { borrowed name; inout age; _ } = person` take parts out or refer to them in place; a parameter `((x, y) : (u32, u32))` and `for k, v in m` take apart the same way | `std::pair`, `std::tuple`, structured bindings, out-parameters | tuples, `let (a, b) =` | tuples, `let a, b =` | anonymous structs, multiple returns |
 | variants | `type \| A \| B of t` (one payload; a record for more) | tagged `union`, `std::variant` | `enum` | variant | `union(enum)` |

@@ -5,7 +5,7 @@
    one starts after each operation that may write. A constant that is nobody
    else's may stand for what a buffer has in one of them (`contents` of
    Pia.Check.Values), and piac also builds such an array from the one before
-   it. Term w is what buffer v, a parameter, has in a state when
+   it. Term w is what buffer v has in a state when
 
    - it is such a constant; or
    - the operation that ended the state before is a `pia.store` to v, and w
@@ -14,7 +14,8 @@
    - that operation has nothing to do with v, and w is what v had before it.
      The values that it works on are then numbers, which are no part of a
      buffer, or other parameters, which have no element in common with v where
-     either is written: a call has a goal for that; or
+     either is written: a call has a goal for that. A call that may write none
+     of its operands leaves every buffer, one that is no parameter too; or
    - that operation ends an `if`, a loop or a quantifier in which nothing has
      to do with v, and w is what v had before it; or it ends the first branch of an `if`,
      and w is what v had before the `if`, where the second starts; or
@@ -48,12 +49,16 @@ interface Written = sig
   let spec unwritten : (c : core) -> (k : code) -> (p : usize) -> (a : usize) -> bool
   (** Operation p writes nothing that is a part of v. *)
   let spec leaves : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
+  let does_leave : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
+    ensures result = leaves c k b y v p
   (** Operation j does not, or the state after it is the one before. *)
   let spec stays : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (j : usize) -> bool
   (** None from q to p does, but for those after which the state is the same. *)
   let spec left_be : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (q : usize) -> (p : usize) -> bool
   (** The operation after p is the next one of the same region. *)
   let spec goes_on : (c : core) -> (k : code) -> (p : usize) -> bool
+  let does_go_on : (c : core) -> (k : code) -> (p : int{0..0xffff_ffff_ffff}) -> bool
+    ensures result = goes_on c k p
   (** The operation that p is nested in. *)
   let spec around : (c : core) -> (b : base) -> (p : usize) -> usize
   (** Operation p is the last of a branch or a body. *)
@@ -104,7 +109,7 @@ let spec unwritten (c : core) (k : code) (p : usize) (a : usize) : bool @opaque
   q = 105 && a <> 1 || q = 8 && a < 31 && p < len k.writes && (get k.writes p >> a) & 1 = 0
 
 let spec leaves (c : core) (k : code) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
-= v < y.given && (forall (u in start k.uend p .. get k.uend p). unwritten c k p (u - start k.uend p) || apart c k b y v (get k.uses u))
+= forall (u in start k.uend p .. get k.uend p). unwritten c k p (u - start k.uend p) || v < y.given && apart c k b y v (get k.uses u)
 
 let spec stays (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (j : usize) : bool @opaque
 = leaves c k b y v j || int (get n.since (j +| 1)) + b.op <> int j + 1
@@ -187,17 +192,15 @@ with unwritten
 let does_leave (c : core) (k : code) (b : base) (y : days) (v : u32) (p : usize) : bool
   ensures result = leaves c k b y v p
 with leaves
-= if v >= y.given then false
-  else (
-    let hi : usize = row k.uend p in
-    let lo : usize = from_row k.uend p in
-    let u : mutable usize = lo in
-    while u < hi && (is_unwritten c k p (u - lo) || is_apart c k b y v (row k.uses u))
-      invariant start k.uend p <= u && (u <= hi || u = start k.uend p)
-      invariant forall (j in start k.uend p .. u). unwritten c k p (j - start k.uend p) || apart c k b y v (get k.uses j)
-      decreases (if u < hi then hi - u else 0)
-    do u <- u + 1 done;
-    u >= hi)
+= let hi : usize = row k.uend p in
+  let lo : usize = from_row k.uend p in
+  let u : mutable usize = lo in
+  while u < hi && (is_unwritten c k p (u - lo) || v < y.given && is_apart c k b y v (row k.uses u))
+    invariant start k.uend p <= u && (u <= hi || u = start k.uend p)
+    invariant forall (j in start k.uend p .. u). unwritten c k p (j - start k.uend p) || v < y.given && apart c k b y v (get k.uses j)
+    decreases (if u < hi then hi - u else 0)
+  do u <- u + 1 done;
+  u >= hi
 
 let does_stay (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (j : int{0..0xffff_ffff_ffff}) : bool
   ensures result = stays c k n b y v j

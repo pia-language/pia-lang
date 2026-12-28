@@ -54,5 +54,20 @@ let through () : unit =
   keep a.[0 .. 2];
   b.[0] <- 1
 
-(* CHECK: 4 failed
+(* A call that keeps nothing may still have written it (ADR 0141). *)
+let poke (r : inout mutable view program) : unit =
+  if len r.m > 0 then r.m.[0] <- 7 else ()
+
+let set (x : borrowed(program) mutable [u8]) : unit =
+  let w : mutable view program = { m = x } in
+  poke w
+
+(* CHECK: kept_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let set_first () : u8
+  ensures result <= 1
+= let a : mutable = calloc 4 1 in
+  if len a > 0 then (a.[0] <- 1; set a; a.[0]) else 0
+
+(* CHECK: 5 failed
 *)

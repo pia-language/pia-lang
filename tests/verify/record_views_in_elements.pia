@@ -1,0 +1,45 @@
+(* The field buffers of a buffer of records are one length, also when the buffer
+   is kept in an element of another: in a field of a record, in a slice of
+   slices, and after a write, under a quantifier or in a loop (#2213).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let pt = type { x : u8; y : u16 }
+let line = type { at : [pt]; id : u32 }
+
+let second (xs : [line]) : u16 = if len xs > 1 && len xs.[1].at > 1 then xs.[1].at.[1].y else 0
+
+let nested (xs : [[pt]]) : u16 = if len xs > 1 && len xs.[1] > 1 then xs.[1].[1].y else 0
+
+let through_slice (xs : [line]) : u16
+  requires len xs > 3 && len xs.[3].at > 0
+= let ys = xs.[2 .. 4] in
+  ys.[1].at.[0].y
+
+let all_zero (xs : [line]) : u16
+  requires forall i : usize. i < len xs ==> len xs.[i].at > 2 && xs.[i].at.[2].y = 0
+  requires len xs > 5
+  ensures result = 0
+= xs.[5].at.[2].y
+
+let replaced (xs : borrowed(v) inout mutable [line]) (v : [pt]) : u16
+  requires len xs > 1 && len v = 3
+  ensures len xs = old (len xs)
+= xs.[1] <- { at = v; id = 1 };
+  xs.[1].at.[2].y
+
+let total (xs : [line]) : u32
+= let n : mutable u32 = 0 in
+  for i in 0 .. len xs do
+    if len xs.[i].at > 0 && xs.[i].at.[0].y = 1 then n <- 1
+  done;
+  n
+
+(* The length is still checked.
+   CHECK: record_views_in_elements.pia:[[@LINE+4]]:3: failed: the index is within bounds
+*)
+let too_far (xs : [line]) : u16
+  requires len xs > 1 && len xs.[0].at > 1
+= xs.[1].at.[1].y
+
+(* CHECK: 1 failed, 0 skipped
+*)

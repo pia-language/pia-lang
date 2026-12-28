@@ -5,6 +5,7 @@
   "fileTypes": ["pia"],
   "patterns": [
     { "include": "#comment" },
+    { "include": "#raw-string" },
     { "include": "#string" },
     { "include": "#let" },
     { "include": "#keywords" },
@@ -37,6 +38,11 @@
     "comment-line": {
       "match": "\\\\.*$",
       "name": "comment.line.backslash.pia"
+    },
+    "raw-string": {
+      "begin": "\\bR\"([^\\s()\\\\\"]{0,16})\\(",
+      "end": "\\)\\1\"",
+      "name": "string.quoted.other.raw.pia"
     },
     "string": {
       "begin": "\"",

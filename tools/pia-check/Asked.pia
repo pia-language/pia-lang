@@ -210,10 +210,16 @@ interface Asked = sig
   let spec names_it : (l : logic) -> (h : u32) -> (u : u32) -> bool
   (** The value that is number `at` in the file is a buffer. *)
   let spec buffer : (c : core) -> (k : code) -> (at : usize) -> bool
+  let is_buffer : (c : core) -> (k : code) -> (at : usize) -> bool
+    ensures result = buffer c k at
   (** Value x is what `old` gives of a parameter. *)
   let spec is_old : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> bool
+  let is_an_old : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> bool
+    ensures result = is_old c k n b y x
   (** That parameter, or x if it is not. *)
   let spec was : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> u32
+  let the_was : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> u32
+    ensures result = was c k n b y x
   (** Term w is what v, which has a value there, holds in the state there. *)
   let spec holds : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> bool
   (** The size of any value of the type that value v of function g has. *)
@@ -274,6 +280,11 @@ interface Asked = sig
   let spec says : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (z : u32) -> bool
   let does_say : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (z : u32) -> bool
     ensures result = says c k l n f b o z
+  (** Term w is value x where operation o of function f is: its own, or what the
+      operations that give x make of theirs. *)
+  let spec tells : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (x : u32) -> (w : u32) -> bool
+  let does_tell : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (x : u32) -> (w : u32) -> bool
+    ensures result = tells c k l n f b o x w
   (** Term z says that the invariant at operation i of function f, or, for
       `lower`, that its measure is less than it was but not below 0, on entry to
       the loop or, `later`, after an iteration. *)
@@ -1625,6 +1636,14 @@ with wants
         let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row n.since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0 } in
         does_have k p 1 &&
         find_image c k l n g b s (the_operand k p 0) (the_bared c k l n g b s (from_row c.fend g) p w 40) 0 0 40 = 250)))
+
+let spec tells (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (x : u32) (w : u32) : bool @opaque
+= image c k l n f b (at_home o) x w 0 0 40 <> 0
+
+let does_tell (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (x : u32) (w : u32) : bool
+with tells
+= let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+  find_image c k l n f b s x w 0 0 40 <> 0
 
 let does_say (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool
 with says

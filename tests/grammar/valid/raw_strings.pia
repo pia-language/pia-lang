@@ -1,0 +1,7 @@
+let number = R"(\d+\.\d+)"
+let call = R"re("\((\w+)\)")re"
+let page = R"html(
+<p> "x" (* no comment
+let x = 1
+)html"
+let R (x : u8) : u8 = x

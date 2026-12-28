@@ -1,0 +1,54 @@
+(* The marks that piac works out are in no interface's hash (ADR 0141). An
+   object lists those of its module and those that it was accepted by, and one
+   of these that changed refuses the link. A module that relied on none links.
+// RUN: piac --emit=interface -o %t %S/Inputs/marks_before.pia
+// RUN: piac --emit=obj --no-lint -o %t/before.o %S/Inputs/marks_before.pia
+// RUN: piac --emit=obj --no-lint -o %t/after.o %S/Inputs/marks_after.pia
+// RUN: piac --emit=obj --iface-path=%t -o %t/use.o %s 2>&1 | FileCheck --check-prefix=LINT %s
+// RUN: piac --emit=obj --no-lint --iface-path=%t -o %t/other.o %S/Inputs/marks_other.pia
+// RUN: pia-cert dump %t/before.o | FileCheck --check-prefix=BEFORE %s
+// RUN: pia-cert dump %t/after.o | FileCheck --check-prefix=AFTER %s
+// RUN: pia-cert dump %t/use.o | FileCheck --check-prefix=USE %s
+// RUN: pia-cert check %t/use.o %t/other.o %t/before.o
+// RUN: not pia-cert check %t/use.o %t/after.o 2>&1 | FileCheck --check-prefix=CHANGED %s
+// RUN: pia-cert check %t/other.o %t/after.o
+// RUN: piac --verify --no-lint --trust-report --iface-path=%t %s | FileCheck --check-prefix=REPORT %s
+// RUN: piac --verify --no-lint --trust-report %S/Inputs/marks_before.pia | FileCheck --check-prefix=OWN %s
+// BEFORE: provides Shelf.shelf [[HASH:[0-9a-f]+]]
+// BEFORE: derived Shelf.clear lends x
+// BEFORE: derived Shelf.store may keep x
+// BEFORE: derived Shelf.sum lends x
+// AFTER: derived Shelf.clear may keep x
+// USE: relies on Shelf.clear not keeping x
+// USE: relies on Shelf.sum not keeping x
+// CHANGED: use.o' was accepted because a call of 'Shelf.clear' did not keep 'x', and now it may: prove and compile
+// REPORT: derived marks, worked out by piac and not promised:
+// REPORT-NEXT: marks_link.pia:[[#]]:{{[0-9]+}}: relies on 'Shelf.clear' not keeping 'x'
+// REPORT-NEXT: marks_link.pia:[[#]]:{{[0-9]+}}: relies on 'Shelf.sum' not keeping 'x'
+// OWN: derived marks, worked out by piac and not promised:
+// OWN-NEXT: 'Shelf.clear' does not keep 'x'
+// OWN-NEXT: 'Shelf.store' may keep 'x'
+// OWN-NEXT: 'Shelf.sum' does not keep 'x'
+*)
+import Shelf.shelf
+
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+(*
+// LINT: marks_link.pia:[[@LINE+4]]:{{[0-9]+}}: warning: this is accepted only because a call of 'Shelf.clear' does not keep 'x'
+*)
+let cleared () : u8 =
+  let a : mutable = calloc 4 1 in
+  Shelf.clear a;
+  a.[0]
+
+(* A function may allow it.
+// LINT-NOT: warning
+*)
+let allowed () : u8 @allow(derived_mark) =
+  let a : mutable = calloc 4 1 in
+  let s = Shelf.sum a in
+  a.[0]

@@ -9,6 +9,7 @@
 
 #include "irgen/Generators.h"
 #include "support/Cat.h"
+#include "syntax/Parser.h"
 
 namespace pia::irgen {
 
@@ -508,6 +509,89 @@ void runMain(Node &program) {
   entry->kids[3] = std::move(run);
   main->text = kWaitingMain;
   program.kids.insert(program.kids.begin() + at + 1, std::move(entry));
+}
+
+namespace {
+
+// Whether a `main` of the written type `t`, or null for none, whose code is
+// `body` gives a unit, a `bool` or an integer, as far as syntax shows.
+bool plainStatus(const Node *t, const Node &body) {
+  static const std::set<std::string> plain = {"unit", "bool", "u8",    "u16",
+                                              "u32",  "u64",  "i8",    "i16",
+                                              "i32",  "i64",  "usize", "isize"};
+  if (t)
+    return t->kind == N::UnitType || t->kind == N::RangeType ||
+           (t->kind == N::TypeName && plain.contains(t->text));
+  if (syntax::containsNode(body,
+                           [](const Node &n) { return n.kind == N::Try; }))
+    return false;
+  const Node *end = &body;
+  while (end->kind == N::Sequence || end->kind == N::LetIn)
+    end = end->kids.back().get();
+  return end->kind == N::IntLit || end->kind == N::BoolLit ||
+         end->kind == N::Unit;
+}
+
+} // namespace
+
+void reportMain(Node &program) {
+  Node *main = nullptr;
+  size_t at = 0;
+  for (size_t i = 0; i < program.kids.size(); ++i) {
+    Node &k = *program.kids[i];
+    if (k.kind != N::LetItem || k.text != "main")
+      continue;
+    if (main)
+      return; // overloads, which are reported elsewhere
+    main = &k;
+    at = i;
+  }
+  if (!main || main->kids.size() < 4 || !main->flags.empty())
+    return;
+  const Node &ret = *main->kids[1];
+  const Node *type = ret.kids.empty() || ret.kids[0]->kids.size() < 2
+                         ? nullptr
+                         : ret.kids[0]->kids[1].get();
+  if (type && type->kind == N::None)
+    type = nullptr;
+  if (plainStatus(type, *main->kids[3]))
+    return;
+
+  const syntax::SourceLoc loc = main->loc;
+  syntax::Diagnostics none;
+  NodePtr made = syntax::parseProgram(
+      cat("let ", kMainSay,
+          " (fd : i32) (text : [u8]) (n : usize) : isize\n"
+          "  ensures true\n= extern \"write\"\nlet main () : i32 = 0\n"),
+      none);
+  syntax::preorder(*made, [&](Node &n) {
+    n.loc = loc;
+    return true;
+  });
+  NodePtr entry = std::move(made->kids[1]);
+  entry->kids[0] = syntax::clone(*main->kids[0]);
+  for (const NodePtr &c : main->kids[2]->kids)
+    if (c->kind == N::Requires)
+      entry->kids[2]->add(syntax::clone(*c));
+  NodePtr call = syntax::makeNode(N::Name, loc, kMainResult);
+  const Node &params = *main->kids[0];
+  if (std::any_of(params.kids.begin(), params.kids.end(),
+                  [](const NodePtr &p) { return p->kind == N::Param; })) {
+    NodePtr with = syntax::makeNode(N::Apply, loc);
+    with->add(std::move(call));
+    for (const NodePtr &p : params.kids)
+      if (p->kind == N::Param)
+        with->add(syntax::makeNode(N::Name, p->loc, p->text));
+    call = std::move(with);
+  }
+  NodePtr status = syntax::makeNode(N::Apply, loc);
+  status->add(syntax::makeNode(N::Name, loc, "#status"));
+  status->kids[0]->flags = "prelude";
+  status->add(std::move(call));
+  entry->kids[3] = std::move(status);
+  main->text = kMainResult;
+  program.kids.insert(program.kids.begin() + at + 1, std::move(entry));
+  program.kids.insert(program.kids.begin() + at, std::move(made->kids[0]));
 }
 
 bool mentionsSuspends(const Node &program) {

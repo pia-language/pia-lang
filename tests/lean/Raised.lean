@@ -579,10 +579,40 @@ theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (w
   intro h
   exact apart v (writes v h) rfl
 
-/-- `meets`: after an `if`, a buffer has what the branch taken left there. -/
+/-- `meets`, and `branched` in Given.pia: after an `if`, a buffer has what the branch taken left there. -/
 theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat → V} (one : s v = x) (two : t v = y)
     (after : u = if c then s else t) : u v = if c then x else y := by
   cases c <;> simp_all
+
+/-- The array that constant data's term is: the numbers listed, each put at its
+place in turn, over zeros. -/
+def listed (xs : List Int) : Nat → Nat → Int
+  | 0 => fun _ => 0
+  | k + 1 => fun j => if j = k then xs.getD k 0 else listed xs k j
+
+/-- `lists` and `cleared` in Listed.pia: after as many as there are, each place
+has the number that the list has there. -/
+theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs xs.length j = xs.getD j 0 := by
+  have : ∀ k, j < k → listed xs k j = xs.getD j 0 := by
+    intro k
+    induction k with
+    | zero => intro h; omega
+    | succ k ih =>
+      intro h
+      by_cases e : j = k
+      · simp [listed, e]
+      · simp only [listed, ite_eq_right e]; exact ih (by omega)
+  exact this _ h
+
+/-- A slice that starts further on has other numbers at the same places. -/
+theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed xs xs.length j :=
+  ⟨[1, 2], 1, 0, by decide, by decide⟩
+
+/-- `has_later` in Given.pia: what a buffer has later is what it had before
+operations that all leave it. -/
+theorem kept_until {V : Type} {step : Nat → (Bufs V → Bufs V → Prop)} {ops : List Nat} {s t : Bufs V} {v : Nat} {x : Nat → V}
+    (leaves : ∀ o ∈ ops, ∀ s t, step o s t → t v = s v) (ran : Does step ops s t) (later : t v = x) : s v = x :=
+  (kept_since leaves ran).symm.trans later
 
 /-- An operation that has the buffer may change it. -/
 theorem apart_needed : ∃ (s t : Bufs Nat) (v : Nat), (∀ u, t u ≠ s u → u ∈ [v]) ∧ t v ≠ s v :=
@@ -689,6 +719,26 @@ right one settles nothing, as here, or what it says hangs on `junk`. -/
 theorem left_side_needed : ∃ (g v : Prop) (j k : Prop → Prop),
     ¬((Part.or (.goal g v) (.leaf False)).says j ↔ (Part.or (.goal g v) (.leaf False)).says k) :=
   ⟨False, True, fun _ => True, fun _ => False, by simp [Part.says]⟩
+
+/-! ### What a contract says of its types -/
+
+/-- `between` in Typed.pia: two literals that are the bounds of a value's type,
+in a sort with room for both, are around its term. The value of a type is one
+that its bounds are around, so the row says nothing that the type does not. -/
+theorem between_right {w b : Nat} {lo hi n : Int} {x y z : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    (hz : Right z n b) : (x.sle z = true ∧ z.sle y = true) ↔ (lo ≤ n ∧ n ≤ hi) := by
+  rw [BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le, hx, hy, hz.1]
+
+/-- The same of each element of a buffer, whose array has its term at each place. -/
+theorem elements_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)
+    {a : Int → BitVec w} {xs : Int → Int} (ha : ∀ j, Right (a j) (xs j) b) (typed : ∀ j, lo ≤ xs j ∧ xs j ≤ hi) :
+    ∀ j, x.sle (a j) = true ∧ (a j).sle y = true :=
+  fun j => (between_right hx hy (ha j)).2 (typed j)
+
+/-- Without room for a bound, its literal is another number: a row of 8 bits that
+says at most 255 says at most -1, which a `u8` is not. -/
+theorem type_room_needed : ∃ z : BitVec 8, Right z 1 1 ∧ (1 : Int) ≤ 255 ∧ z.sle (BitVec.ofInt 8 255) = false :=
+  ⟨1, ⟨by decide, by decide⟩, by decide, by decide⟩
 
 /-! ### The goal -/
 

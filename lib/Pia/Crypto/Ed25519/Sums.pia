@@ -1,0 +1,254 @@
+(* Pia.Crypto.Ed25519.Sums: what the RFC's sums of points are, in the group.
+
+   Curve's spec functions are RFC 8032's programs on four numbers, and
+   Group's theory is the group of points. The lemmas here say that a sum the
+   RFC's way is the group's sum, so a program may take the RFC's answer
+   another way. *)
+module Pia.Crypto.Ed25519.Sums : Sums
+
+import Pia.Crypto.Ed25519.Field.Field as Field
+import Pia.Crypto.Ed25519.Scalar.Scalar as Scalar
+import Pia.Crypto.Ed25519.Law.Law as Law
+import Pia.Crypto.Ed25519.Curve.Curve as Curve
+import Pia.Crypto.Ed25519.Group.Group as Group
+
+interface Sums = sig
+  (** Four numbers that stand for a point, and the point. *)
+  let spec good : (p : Curve.spot) -> bool
+  let spec point : (p : Curve.spot) -> Group.Edwards.pt
+  let lemma sum_is : (p : Curve.spot) -> (q : Curve.spot) -> unit
+    requires good p && good q
+    ensures good (Curve.point_add p q)
+    ensures point (Curve.point_add p q) = Group.Edwards.plus (point p) (point q)
+  (** The sums that a faster loop takes: a point twice, and a point more or
+      less one whose y - x, y + x, 2 d t and 2 z are at hand. *)
+  let lemma double_is : (p : Curve.spot) -> unit
+    requires good p
+    ensures (let a = Field.fmul p.x p.x in
+      let b = Field.fmul p.y p.y in
+      let s = Field.fmul (Field.fadd p.x p.y) (Field.fadd p.x p.y) in
+      let e = Field.fsub (Field.fadd a b) s in
+      let f = Field.fadd (Field.fadd (Field.fmul p.z p.z) (Field.fmul p.z p.z)) (Field.fsub a b) in
+      let r : Curve.spot = { x = Field.fmul e f; y = Field.fmul (Field.fsub a b) (Field.fadd a b); z = Field.fmul f (Field.fsub a b); t = Field.fmul e (Field.fadd a b) } in
+      good r && point r = Group.Edwards.plus (point p) (point p))
+  let lemma sum_kept_is : (p : Curve.spot) -> (q : Curve.spot) -> unit
+    requires good p && good q
+    ensures (let a = Field.fmul (Field.fsub p.y p.x) (Field.fsub q.y q.x) in
+      let b = Field.fmul (Field.fadd p.y p.x) (Field.fadd q.y q.x) in
+      let c = Field.fmul p.t (Field.fmul (Field.fadd q.t q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555) in
+      let e = Field.fmul p.z (Field.fadd q.z q.z) in
+      let r : Curve.spot = { x = Field.fmul (Field.fsub b a) (Field.fsub e c); y = Field.fmul (Field.fadd e c) (Field.fadd b a); z = Field.fmul (Field.fsub e c) (Field.fadd e c); t = Field.fmul (Field.fsub b a) (Field.fadd b a) } in
+      good r && point r = Group.Edwards.plus (point p) (point q))
+  let lemma less_kept_is : (p : Curve.spot) -> (q : Curve.spot) -> unit
+    requires good p && good q
+    ensures (let a = Field.fmul (Field.fsub p.y p.x) (Field.fadd q.y q.x) in
+      let b = Field.fmul (Field.fadd p.y p.x) (Field.fsub q.y q.x) in
+      let c = Field.fmul p.t (Field.fmul (Field.fadd q.t q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555) in
+      let e = Field.fmul p.z (Field.fadd q.z q.z) in
+      let r : Curve.spot = { x = Field.fmul (Field.fsub b a) (Field.fadd e c); y = Field.fmul (Field.fsub e c) (Field.fadd b a); z = Field.fmul (Field.fadd e c) (Field.fsub e c); t = Field.fmul (Field.fsub b a) (Field.fadd b a) } in
+      good r && point r = Group.Edwards.plus (point p) (Group.Edwards.neg (point q)))
+  (** (g + h) + (k + l) = (g + k) + (h + l) *)
+  let lemma four : (g : Group.Edwards.pt) -> (h : Group.Edwards.pt) -> (k : Group.Edwards.pt) -> (l : Group.Edwards.pt) -> unit
+    ensures (Group.Edwards.plus (Group.Edwards.plus g h) (Group.Edwards.plus k l)
+      = Group.Edwards.plus (Group.Edwards.plus g k) (Group.Edwards.plus h l))
+  let lemma mul_is : (s : int) -> (p : Curve.spot) -> (q : Curve.spot) -> unit
+    requires s >= 0 && good p && good q
+    ensures good (Curve.point_mul s p q)
+    ensures point (Curve.point_mul s p q) = Group.Edwards.plus (point q) (Group.Edwards.times s (point p))
+  let lemma none_is : (n : int) -> unit
+    ensures good (Curve.none 0) && point (Curve.none 0) = Group.Edwards.zero
+  let lemma base_is : (n : int) -> unit
+    ensures good (Curve.base 0)
+  let lemma equal_is : (p : Curve.spot) -> (q : Curve.spot) -> unit
+    requires good p && good q
+    ensures Curve.point_equal p q = (point p = point q)
+  let lemma decoded_is : (n : int) -> unit
+    requires n >= 0 && Curve.decodes n
+    ensures good (Curve.decoded n)
+end
+
+let spec good (p : Curve.spot) : bool @opaque
+= Group.Edwards.good p.x p.y p.z p.t
+let spec point (p : Curve.spot) : Group.Edwards.pt @opaque
+= Group.Edwards.point p.x p.y p.z p.t
+
+let lemma sum_is (p : Curve.spot) (q : Curve.spot) : unit
+  with good, point, Curve.point_add
+= assert Group.Edwards.asked 8 p.x p.y p.z p.t;
+  assert Group.Edwards.asked 9 q.x q.y q.z q.t;
+  Law.sub_same p.y p.x; Law.sub_same q.y q.x;
+  Law.add_same p.y p.x; Law.add_same q.y q.x;
+  Law.add_same p.t p.t; Law.add_same p.z p.z;
+  let a = Field.fmul (Field.fsub p.y p.x) (Field.fsub q.y q.x) in
+  let b = Field.fmul (Field.fadd p.y p.x) (Field.fadd q.y q.x) in
+  let c = Field.fmul (Field.fmul (Field.fadd p.t p.t) q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555 in
+  let e = Field.fmul (Field.fadd p.z p.z) q.z in
+  Law.mul_same (Field.fsub p.y p.x) (Field.fsub q.y q.x);
+  Law.mul_same (Field.fadd p.y p.x) (Field.fadd q.y q.x);
+  Law.mul_same (Field.fadd p.t p.t) q.t;
+  Law.mul_same (Field.fmul (Field.fadd p.t p.t) q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555;
+  Law.mul_same (Field.fadd p.z p.z) q.z;
+  Law.sub_same b a; Law.sub_same e c; Law.add_same e c; Law.add_same b a;
+  Law.mul_same (Field.fsub b a) (Field.fsub e c);
+  Law.mul_same (Field.fadd e c) (Field.fadd b a);
+  Law.mul_same (Field.fsub e c) (Field.fadd e c);
+  Law.mul_same (Field.fsub b a) (Field.fadd b a)
+
+let lemma double_is (p : Curve.spot) : unit
+  with good, point
+= assert Group.Edwards.asked 14 p.x p.y p.z p.t;
+  let a = Field.fmul p.x p.x in
+  let b = Field.fmul p.y p.y in
+  let c = Field.fmul p.z p.z in
+  let s = Field.fmul (Field.fadd p.x p.y) (Field.fadd p.x p.y) in
+  let e = Field.fsub (Field.fadd a b) s in
+  let f = Field.fadd (Field.fadd c c) (Field.fsub a b) in
+  Law.mul_same p.x p.x; Law.mul_same p.y p.y; Law.mul_same p.z p.z;
+  Law.add_same p.x p.y; Law.mul_same (Field.fadd p.x p.y) (Field.fadd p.x p.y);
+  Law.add_same a b; Law.sub_same (Field.fadd a b) s; Law.sub_same a b;
+  Law.add_same c c; Law.add_same (Field.fadd c c) (Field.fsub a b);
+  Law.mul_same e f; Law.mul_same (Field.fsub a b) (Field.fadd a b);
+  Law.mul_same f (Field.fsub a b); Law.mul_same e (Field.fadd a b)
+
+let lemma sum_kept_is (p : Curve.spot) (q : Curve.spot) : unit
+  with good, point
+= assert Group.Edwards.asked 10 p.x p.y p.z p.t;
+  assert Group.Edwards.asked 11 q.x q.y q.z q.t;
+  Law.sub_same p.y p.x; Law.sub_same q.y q.x; Law.add_same p.y p.x; Law.add_same q.y q.x;
+  Law.add_same q.t q.t; Law.add_same q.z q.z;
+  let a = Field.fmul (Field.fsub p.y p.x) (Field.fsub q.y q.x) in
+  let b = Field.fmul (Field.fadd p.y p.x) (Field.fadd q.y q.x) in
+  let c = Field.fmul p.t (Field.fmul (Field.fadd q.t q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555) in
+  let e = Field.fmul p.z (Field.fadd q.z q.z) in
+  Law.mul_same (Field.fsub p.y p.x) (Field.fsub q.y q.x);
+  Law.mul_same (Field.fadd p.y p.x) (Field.fadd q.y q.x);
+  Law.mul_same (Field.fadd q.t q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555;
+  Law.mul_same p.t (Field.fmul (Field.fadd q.t q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555);
+  Law.mul_same p.z (Field.fadd q.z q.z);
+  Law.sub_same b a; Law.sub_same e c; Law.add_same e c; Law.add_same b a;
+  Law.mul_same (Field.fsub b a) (Field.fsub e c);
+  Law.mul_same (Field.fadd e c) (Field.fadd b a);
+  Law.mul_same (Field.fsub e c) (Field.fadd e c);
+  Law.mul_same (Field.fsub b a) (Field.fadd b a)
+
+let lemma less_kept_is (p : Curve.spot) (q : Curve.spot) : unit
+  with good, point
+= assert Group.Edwards.asked 12 p.x p.y p.z p.t;
+  assert Group.Edwards.asked 13 q.x q.y q.z q.t;
+  Law.sub_same p.y p.x; Law.sub_same q.y q.x; Law.add_same p.y p.x; Law.add_same q.y q.x;
+  Law.add_same q.t q.t; Law.add_same q.z q.z;
+  let a = Field.fmul (Field.fsub p.y p.x) (Field.fadd q.y q.x) in
+  let b = Field.fmul (Field.fadd p.y p.x) (Field.fsub q.y q.x) in
+  let c = Field.fmul p.t (Field.fmul (Field.fadd q.t q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555) in
+  let e = Field.fmul p.z (Field.fadd q.z q.z) in
+  Law.mul_same (Field.fsub p.y p.x) (Field.fadd q.y q.x);
+  Law.mul_same (Field.fadd p.y p.x) (Field.fsub q.y q.x);
+  Law.mul_same (Field.fadd q.t q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555;
+  Law.mul_same p.t (Field.fmul (Field.fadd q.t q.t) 37095705934669439343138083508754565189542113879843219016388785533085940283555);
+  Law.mul_same p.z (Field.fadd q.z q.z);
+  Law.sub_same b a; Law.sub_same e c; Law.add_same e c; Law.add_same b a;
+  Law.mul_same (Field.fsub b a) (Field.fadd e c);
+  Law.mul_same (Field.fsub e c) (Field.fadd b a);
+  Law.mul_same (Field.fadd e c) (Field.fsub e c);
+  Law.mul_same (Field.fsub b a) (Field.fadd b a)
+
+(* (g + h) + (k + l) = (g + k) + (h + l) *)
+let lemma four (g : Group.Edwards.pt) (h : Group.Edwards.pt) (k : Group.Edwards.pt) (l : Group.Edwards.pt) : unit
+= assert Group.Edwards.grouped g h (Group.Edwards.plus k l);
+  assert Group.Edwards.grouped h k l;
+  assert Group.Edwards.grouped h k Group.Edwards.zero;
+  assert Group.Edwards.grouped k h l;
+  assert Group.Edwards.grouped g k (Group.Edwards.plus h l)
+
+let lemma times_sum (n : int) (g : Group.Edwards.pt) (h : Group.Edwards.pt) : unit
+  requires n >= 0
+  ensures (Group.Edwards.times n (Group.Edwards.plus g h)
+    = Group.Edwards.plus (Group.Edwards.times n g) (Group.Edwards.times n h))
+  decreases n
+= if n = 0 then ()
+  else (
+    times_sum (n - 1) g h;
+    assert Group.Edwards.counted (n - 1) 1 g;
+    assert Group.Edwards.counted (n - 1) 1 h;
+    assert Group.Edwards.counted (n - 1) 1 (Group.Edwards.plus g h);
+    four (Group.Edwards.times (n - 1) g) (Group.Edwards.times (n - 1) h) g h)
+
+(* One step of the RFC's loop: half the count, twice the point. *)
+let lemma halve (s : int) (g : Group.Edwards.pt) (h : Group.Edwards.pt) : unit
+  requires s > 0
+  ensures (Group.Edwards.plus (if Scalar.odd s then Group.Edwards.plus h g else h) (Group.Edwards.times (Scalar.half s) (Group.Edwards.plus g g))
+    = Group.Edwards.plus h (Group.Edwards.times s g))
+= Scalar.whole s;
+  times_sum (Scalar.half s) g g;
+  assert Group.Edwards.counted (Scalar.half s) (Scalar.half s) g;
+  assert Group.Edwards.counted 1 (Scalar.half s + Scalar.half s) g;
+  assert Group.Edwards.grouped h g (Group.Edwards.times (Scalar.half s + Scalar.half s) g)
+
+let lemma mul_is (s : int) (p : Curve.spot) (q : Curve.spot) : unit
+  decreases s
+  with Curve.point_mul
+= if s <= 0 then ()
+  else (
+    Scalar.whole s;
+    sum_is p p; sum_is q p;
+    mul_is (Scalar.half s) (Curve.point_add p p) (if Scalar.odd s then Curve.point_add q p else q);
+    halve s (point p) (point q))
+
+let lemma none_is (n : int) : unit
+  with good, point
+= assert Group.Edwards.asked 7 0 0 0 0
+
+let lemma base_is (n : int) : unit
+  with good, Field.fmul
+= Law.mul_same 46316835694926478169428394003475163141307993866256225615783033603165251855960 46316835694926478169428394003475163141307993866256225615783033603165251855960; Field.modp_is 2145249268790815535931843999712935380396698531294782940435769830995482244810433591420286005135425010683105012611368097913252441952176899823658224587521600 37053468555941182535542715202780130513046395093004980492626426882532201484768 37053468555941182535542715202780130513046395093004980492626426882532201484768;
+  Law.mul_same 15112221349535400772501151409588531511454012693041857206046113283949847762202 15112221349535400772501151409588531511454012693041857206046113283949847762202; Field.modp_is 228379234117353569770212638905325328113325465985498458990102474388838448177428247026661247450653065962809698395812084237830895542456885829692147139888804 3944643120641682540557488748386534817562863454810087094083181913524639656337 26187595835145689230469591415084376402084551887632582719101735842039498021991;
+  Law.sub_same 37053468555941182535542715202780130513046395093004980492626426882532201484768 26187595835145689230469591415084376402084551887632582719101735842039498021991; Field.modp_is 68761917339453591016858616292039708037596835538192679793253483044449268282726 1 10865872720795493305073123787695754110961843205372397773524691040492703462777;
+  Law.mul_same 26187595835145689230469591415084376402084551887632582719101735842039498021991 37053468555941182535542715202780130513046395093004980492626426882532201484768; Field.modp_is 970341258833267067592897421650777656979354705213816139821622683092152924562852933156402361162346478905890677813541959317622511756712533122667009315533088 16760061334493241107500538505654000897334113208084852940225110938905278734074 30655112042971184558329056706696549839726511367961720624960021019854854290862;
+  Law.mul_same 37095705934669439343138083508754565189542113879843219016388785533085940283555 30655112042971184558329056706696549839726511367961720624960021019854854290862; Field.modp_is 1137173021740402772081287340990043038662278975207534058203779282635811057584814198907266591178653017647478333910604055860452262556887206162145888725374410 19641635784112395346641967481223427603076292420967697888635760513231183455066 10865872720795493305073123787695754110961843205372397773524691040492703462776;
+  Law.add_same 1 10865872720795493305073123787695754110961843205372397773524691040492703462776; Field.modp_is 10865872720795493305073123787695754110961843205372397773524691040492703462777 0 10865872720795493305073123787695754110961843205372397773524691040492703462777;
+  Law.mul_same 15112221349535400772501151409588531511454012693041857206046113283949847762202 46316835694926478169428394003475163141307993866256225615783033603165251855960; Field.modp_is 699950273231791243988290755377446865566832368636122354220496231537631556272671281472831849106838644811763757926990128175100412922285642096069333236423920 12089777079628320618000921127670825209163210154433485764836890627159878209761 46827403850823179245072216630277197565144205554125654976674165829533817101731;
+  assert Group.Edwards.asked 17 15112221349535400772501151409588531511454012693041857206046113283949847762202 46316835694926478169428394003475163141307993866256225615783033603165251855960 0 0
+
+let lemma equal_is (p : Curve.spot) (q : Curve.spot) : unit
+  with good, point
+= assert Group.Edwards.asked 5 p.x p.y p.z p.t;
+  assert Group.Edwards.asked 6 q.x q.y q.z q.t;
+  Law.mul_same p.x q.z; Law.mul_same q.x p.z; Law.mul_same p.y q.z; Law.mul_same q.y p.z
+
+let lemma on_curve (x : int) (y : int) : unit
+  requires 0 <= x && x < Field.p && 0 <= y && y < Field.p && Field.fmul x x = Law.quotient y
+  ensures Group.Edwards.good x y 1 (Field.fmul x y)
+= Law.parts y; Law.mul_same x x; Law.mul_same x y;
+  assert Group.Edwards.asked 16 x y 0 0
+
+(* The other root. *)
+let lemma negative (r : int) : unit
+  requires 0 <= r && r < Field.p
+  ensures Field.fmul (Field.fsub 0 r) (Field.fsub 0 r) = Field.fmul r r
+  with Field.fmul
+= if r = 0 then Field.modp_is Field.p 1 0
+  else (
+    Field.modp_is (Field.p - r) 0 (Field.p - r);
+    Field.modp_split (r * r);
+    away r (Field.times_p (r * r)) (Field.modp (r * r));
+    Field.modp_is ((Field.p - r) * (Field.p - r)) (Field.p - 2 * r + Field.times_p (r * r)) (Field.modp (r * r)))
+
+let lemma away (r : int) (q : int) (m : int) : unit
+  requires r * r = Field.p * q + m
+  ensures (Field.p - r) * (Field.p - r) = Field.p * (Field.p - 2 * r + q) + m
+= ()
+
+let lemma nothing (n : int) : unit
+  ensures Field.fmul 0 0 = 0
+  with Field.fmul
+= Field.modp_is 0 0 0
+
+let lemma decoded_is (n : int) : unit
+  with good
+= let y = Curve.low255 n in
+  Curve.x_quotient y;
+  Curve.reads n;
+  nothing 0;
+  negative (Curve.root (Curve.x_squared y));
+  Field.modp_is y 0 y;
+  on_curve (Curve.recover_x y (Curve.top_bit n)) y

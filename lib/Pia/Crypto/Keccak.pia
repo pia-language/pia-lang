@@ -378,7 +378,7 @@ let mingle (spec a : [u64; 25]) (spec k : usize) (spec i : int{0..24}) (b : u64)
 let round (spec a : [u64; 25]) (k : int{0..23}) (s : lanes) : lanes
   requires stands a k s
   ensures stands a (k + 1) result
-= 
+=
   let c0 = column a k 0 s.l0 s.l5 s.l10 s.l15 s.l20 in
   let c1 = column a k 1 s.l1 s.l6 s.l11 s.l16 s.l21 in
   let c2 = column a k 2 s.l2 s.l7 s.l12 s.l17 s.l22 in
@@ -394,51 +394,55 @@ let round (spec a : [u64; 25]) (k : int{0..23}) (s : lanes) : lanes
   let b2 = tilt a k 2 s.l12 c1 c3 e2 43 in
   let b3 = tilt a k 3 s.l18 c2 c4 e3 21 in
   let b4 = tilt a k 4 s.l24 c3 c0 e4 14 in
+  let m0 = mingle a k 0 b0 b1 b2 (iota.[k]) in
+  let m1 = mingle a k 1 b1 b2 b3 0 in
+  let m2 = mingle a k 2 b2 b3 b4 0 in
+  let m3 = mingle a k 3 b3 b4 b0 0 in
+  let m4 = mingle a k 4 b4 b0 b1 0 in
   let b5 = tilt a k 5 s.l3 c2 c4 e3 28 in
   let b6 = tilt a k 6 s.l9 c3 c0 e4 20 in
   let b7 = tilt a k 7 s.l10 c4 c1 e0 3 in
   let b8 = tilt a k 8 s.l16 c0 c2 e1 45 in
   let b9 = tilt a k 9 s.l22 c1 c3 e2 61 in
+  let m5 = mingle a k 5 b5 b6 b7 0 in
+  let m6 = mingle a k 6 b6 b7 b8 0 in
+  let m7 = mingle a k 7 b7 b8 b9 0 in
+  let m8 = mingle a k 8 b8 b9 b5 0 in
+  let m9 = mingle a k 9 b9 b5 b6 0 in
   let b10 = tilt a k 10 s.l1 c0 c2 e1 1 in
   let b11 = tilt a k 11 s.l7 c1 c3 e2 6 in
   let b12 = tilt a k 12 s.l13 c2 c4 e3 25 in
   let b13 = tilt a k 13 s.l19 c3 c0 e4 8 in
   let b14 = tilt a k 14 s.l20 c4 c1 e0 18 in
+  let m10 = mingle a k 10 b10 b11 b12 0 in
+  let m11 = mingle a k 11 b11 b12 b13 0 in
+  let m12 = mingle a k 12 b12 b13 b14 0 in
+  let m13 = mingle a k 13 b13 b14 b10 0 in
+  let m14 = mingle a k 14 b14 b10 b11 0 in
   let b15 = tilt a k 15 s.l4 c3 c0 e4 27 in
   let b16 = tilt a k 16 s.l5 c4 c1 e0 36 in
   let b17 = tilt a k 17 s.l11 c0 c2 e1 10 in
   let b18 = tilt a k 18 s.l17 c1 c3 e2 15 in
   let b19 = tilt a k 19 s.l23 c2 c4 e3 56 in
+  let m15 = mingle a k 15 b15 b16 b17 0 in
+  let m16 = mingle a k 16 b16 b17 b18 0 in
+  let m17 = mingle a k 17 b17 b18 b19 0 in
+  let m18 = mingle a k 18 b18 b19 b15 0 in
+  let m19 = mingle a k 19 b19 b15 b16 0 in
   let b20 = tilt a k 20 s.l2 c1 c3 e2 62 in
   let b21 = tilt a k 21 s.l8 c2 c4 e3 55 in
   let b22 = tilt a k 22 s.l14 c3 c0 e4 39 in
   let b23 = tilt a k 23 s.l15 c4 c1 e0 41 in
   let b24 = tilt a k 24 s.l21 c0 c2 e1 2 in
-  { l0 = mingle a k 0 b0 b1 b2 (iota.[k]);
-    l1 = mingle a k 1 b1 b2 b3 0;
-    l2 = mingle a k 2 b2 b3 b4 0;
-    l3 = mingle a k 3 b3 b4 b0 0;
-    l4 = mingle a k 4 b4 b0 b1 0;
-    l5 = mingle a k 5 b5 b6 b7 0;
-    l6 = mingle a k 6 b6 b7 b8 0;
-    l7 = mingle a k 7 b7 b8 b9 0;
-    l8 = mingle a k 8 b8 b9 b5 0;
-    l9 = mingle a k 9 b9 b5 b6 0;
-    l10 = mingle a k 10 b10 b11 b12 0;
-    l11 = mingle a k 11 b11 b12 b13 0;
-    l12 = mingle a k 12 b12 b13 b14 0;
-    l13 = mingle a k 13 b13 b14 b10 0;
-    l14 = mingle a k 14 b14 b10 b11 0;
-    l15 = mingle a k 15 b15 b16 b17 0;
-    l16 = mingle a k 16 b16 b17 b18 0;
-    l17 = mingle a k 17 b17 b18 b19 0;
-    l18 = mingle a k 18 b18 b19 b15 0;
-    l19 = mingle a k 19 b19 b15 b16 0;
-    l20 = mingle a k 20 b20 b21 b22 0;
-    l21 = mingle a k 21 b21 b22 b23 0;
-    l22 = mingle a k 22 b22 b23 b24 0;
-    l23 = mingle a k 23 b23 b24 b20 0;
-    l24 = mingle a k 24 b24 b20 b21 0 }
+  let m20 = mingle a k 20 b20 b21 b22 0 in
+  let m21 = mingle a k 21 b21 b22 b23 0 in
+  let m22 = mingle a k 22 b22 b23 b24 0 in
+  let m23 = mingle a k 23 b23 b24 b20 0 in
+  let m24 = mingle a k 24 b24 b20 b21 0 in
+  { l0 = m0; l1 = m1; l2 = m2; l3 = m3; l4 = m4; l5 = m5; l6 = m6; l7 = m7;
+    l8 = m8; l9 = m9; l10 = m10; l11 = m11; l12 = m12; l13 = m13; l14 = m14; l15 = m15;
+    l16 = m16; l17 = m17; l18 = m18; l19 = m19; l20 = m20; l21 = m21; l22 = m22; l23 = m23;
+    l24 = m24 }
 
 let permute (s : inout mutable [u64; 25]) : unit
 = start_of s;

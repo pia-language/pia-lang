@@ -343,14 +343,13 @@ let add_products (spec k : pair) (r : usize) (s : usize) (a : [zq; 256]) (z : [z
     acc.[j] <- Ring.gain acc.[j] a.[j] z.[256 * s + j]
   done
 
-let add_row (key : [u8; 1952]) (spec k : pair) (r : usize) (z : [zq; 1280]) (acc : out mutable [zq; 256]) : bool
+let add_row (key : [u8; 1952]) (spec k : pair) (r : usize) (z : [zq; 1280]) (sums : out mutable [u64; 256]) : bool
   requires r < 6
   requires k.key = Message.Bytes.seen key
   requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
   ensures result = (forall (n in 5 * r .. 5 * r + 5). Sample.full (entry_of k.key n))
-  ensures result ==> (forall (e in 0 .. 256). acc.[e] = dot k r 5 e)
+  ensures result ==> (forall (e in 0 .. 256). Ring.left sums.[e] = dot k r 5 e && sums.[e] <= 351156861665280)
 = let ok : mutable bool = true in
-  let sums : mutable [u64; 256] = zeros in
   for j in 0 .. 256
     invariant forall (e in 0 .. j). Ring.left sums.[e] = dot k r 0 e && sums.[e] <= 0
   do
@@ -362,9 +361,6 @@ let add_row (key : [u8; 1952]) (spec k : pair) (r : usize) (z : [zq; 1280]) (acc
     invariant ok = (forall (n in 5 * r .. 5 * r + s). Sample.full (entry_of k.key n))
     invariant ok ==> (forall (e in 0 .. 256). Ring.left sums.[e] = dot k r s e && sums.[e] <= s * 70231372333056)
   do if ok then ok <- add_column key k r s z sums else () done;
-  for j in 0 .. 256
-    invariant ok ==> (forall (e in 0 .. j). acc.[e] = dot k r 5 e)
-  do acc.[j] <- Ring.rest sums.[j] done;
   ok
 
 let read_that (key : [u8; 1952]) (r : usize) (a : out mutable [zq; 256]) : unit
@@ -374,19 +370,18 @@ let read_that (key : [u8; 1952]) (r : usize) (a : out mutable [zq; 256]) : unit
   Ring.ahead_same { key = Message.Bytes.seen key; r = r } a;
   Ring.transform a
 
-(* The row less c by t1, transformed back. *)
-let finish_row (key : [u8; 1952]) (spec k : pair) (r : usize) (c : [zq; 256]) (acc : inout mutable [zq; 256]) : unit
+(* The row less c by t1, taken modulo q at last and transformed back. *)
+let finish_row (key : [u8; 1952]) (spec k : pair) (r : usize) (c : [zq; 256]) (sums : [u64; 256]) (acc : out mutable [zq; 256]) : unit
   requires r < 6
   requires k.key = Message.Bytes.seen key
   requires forall (e in 0 .. 256). c.[e] = Ring.ahead { from = toss_of k.sign } 8 e
-  requires forall (e in 0 .. 256). acc.[e] = dot k r 5 e
+  requires forall (e in 0 .. 256). Ring.left sums.[e] = dot k r 5 e && sums.[e] <= 351156861665280
   ensures forall (e in 0 .. 256). acc.[e] = Ring.scaled (Ring.back { k = k; r = r } 8 e)
 = let t' : mutable [zq; 256] = zeros in
   read_that key r t';
   for j in 0 .. 256
     invariant forall (e in 0 .. j). acc.[e] = coef (mix_of k r) e
-    invariant forall (e in j .. 256). acc.[e] = dot k r 5 e
-  do acc.[j] <- Ring.minus acc.[j] (Ring.times c.[j] t'.[j]) done;
+  do acc.[j] <- Ring.rest (Ring.lose sums.[j] c.[j] t'.[j]) done;
   Ring.back_same { k = k; r = r } acc;
   Ring.restore acc
 
@@ -426,10 +421,11 @@ let row (key : [u8; 1952]) (sign : [u8; 3309]) (spec k : pair) (r : usize) (z : 
   requires forall (e in 0 .. 128 * r). w.[e] = high_byte k e
   ensures result = (forall (n in 5 * r .. 5 * r + 5). Sample.full (entry_of k.key n))
   ensures result ==> (forall (e in 0 .. 128 * r + 128). w.[e] = high_byte k e)
-= let acc : mutable [zq; 256] = zeros in
+= let sums : mutable [u64; 256] = zeros in
+  let acc : mutable [zq; 256] = zeros in
   let h : mutable [bool; 256] = zeros in
-  if add_row key k r z acc then (
-    finish_row key k r c acc;
+  if add_row key k r z sums then (
+    finish_row key k r c sums acc;
     Decode.read_hint sign r h;
     pack k r h acc w;
     true)

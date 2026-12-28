@@ -155,7 +155,9 @@ let no_inner_round (n : usize) : unit =
     for j in 0 .. n do p <- { m = [] } done
   done
 
-let changed (r : inout mutable view program) : unit = ()
+let changed (r : inout mutable view program) : unit =
+  keep r.m;
+  r <- { m = [] }
 
 (* What another name still says is the memory that the call was lent, on the
    rounds that made it (#2122). *)
@@ -167,3 +169,30 @@ let on_some_rounds (c : bool) (q : inout mutable view program) : unit =
     (if c then changed q else ());
     if len s > 0 then (let x = s.[0] in ()) else ()
   done
+
+(* A function that keeps nothing itself, but gives it to one that does, or
+   hides it in a record on the way, keeps it too (ADR 0141). *)
+let passes (x : borrowed(program) mutable [u8]) : unit =
+  let w : mutable view program = { m = x } in
+  for i in 0 .. 3 do
+    keep w.m;
+    w <- { m = [] }
+  done
+
+(* CHECK: kept_errors.pia:[[@LINE+5]]:21: error: this was lent to 'x', which borrows from 'program', so that call may have kept it
+*)
+let after_passes () : u8 =
+  let a : mutable = calloc 4 1 in
+  passes a;
+  if len a > 0 then a.[0] else 0
+
+(* What the call returns may be what it was given, which it does not say. *)
+let same (x : borrowed(program) mutable [u8]) : borrowed(program) mutable [u8] =
+  x
+
+(* CHECK: kept_errors.pia:[[@LINE+5]]:21: error: this was lent to 'x', which borrows from 'program', so that call may have kept it
+*)
+let after_same () : u8 =
+  let a : mutable = calloc 4 1 in
+  let b : mutable = same a in
+  if len a > 0 then a.[0] else 0

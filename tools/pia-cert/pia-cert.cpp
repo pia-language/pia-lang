@@ -97,6 +97,7 @@
 #include "security/builders/Builders.h"
 #include "sign/Sign.h"
 #include "support/Cat.h"
+#include "syntax/Interfaces.h"
 
 namespace {
 
@@ -328,8 +329,11 @@ std::string mismatch(const std::string &statement, const Signed &s) {
       pia::cert::decodeStatement(statement, error);
   if (!parsed)
     return error;
-  return s.object ? pia::cert::checkObject(*parsed, s.bytes)
-                  : pia::cert::checkInterface(*parsed, s.bytes);
+  return s.object
+             ? pia::cert::checkObject(*parsed, s.bytes)
+             : pia::cert::checkInterface(
+                   *parsed,
+                   pia::syntax::InterfaceArtifact{"", "", s.bytes}.identity());
 }
 
 int signFile(int argc, char **argv) {
@@ -642,6 +646,12 @@ void dump(const Certificate &c) {
     for (const pia::cert::Interface &f : c.tested->linked)
       std::cout << "tested with " << f.name << " " << f.hash << "\n";
   }
+  for (const pia::cert::Derived &d : c.derived)
+    std::cout << "derived " << d.function << (d.kept ? " may keep " : " lends ")
+              << d.name << "\n";
+  for (const pia::cert::Derived &d : c.relies)
+    std::cout << "relies on " << d.function << " not keeping " << d.name
+              << "\n";
   if (c.init) {
     std::cout << "init after";
     for (size_t i = 0; i < c.init->after.size(); ++i)
