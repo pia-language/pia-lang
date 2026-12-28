@@ -34,6 +34,7 @@ inside=${28}
 met=${29}
 lent=${30}
 borrowing=${31}
+lemmas=${32}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -318,6 +319,14 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals over a range ask what the code says, not 14"
 renamed "smt.bv.neg 6" "smt.ite 12" "smt.implies 11" "smt.array.select 12"
 code 14 27 5 102
+
+# The same of what a lemma promises, which need not name the lemma, and of
+# variables of two types, which the file has from the outermost in.
+core=$tmp/lemmas.core
+"$piac" --verify --no-lint --core-file="$core" "$lemmas" >/dev/null ||
+  fail "piac, on lemmas"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 5 ] || fail "$(asks "$core") goals over what lemmas promise ask what the code says, not 5"
 
 # What calls assume that a function `ensures` is what its goals claim, for each
 # of the nine clauses. One counts no more when what the contract says, what the

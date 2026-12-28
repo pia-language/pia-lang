@@ -74,7 +74,7 @@ interface Nested = sig
     ensures len reach = old (len reach)
   (** Looks for a row for the term t, and where there is none for each of the
       terms that `sure` reads it by. `used` is how much of `subst` is. *)
-  let visit : (c : core) -> (l : logic) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> (tb : u32) -> (xb : u32) -> (u : conditions) -> (last : u32) -> (t : u32) -> (n : u32) -> unit
+  let visit : (c : core) -> (l : logic) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> (tb : u32) -> (xb : u32) -> (u : conditions) -> (last : u32) -> (t : u32) -> (n : u32) -> (wide : bool) -> unit
     requires len subst <= 0xffff_ffff && used <= len subst
     ensures len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
     ensures len new = old (len new) && used <= len subst
@@ -459,8 +459,9 @@ let read_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mu
   got
 
 (* Looks for a row for the term t, and where there is none for each of the
-   terms that `sure` reads it by. *)
-let rec visit (c : core) (l : logic) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) (tb : u32) (xb : u32) (u : conditions) (last : u32) (t : u32) (n : u32) : unit
+   terms that `sure` reads it by. The rows are those of the functions that t
+   calls, or where it is `wide` any: what a lemma promises need not name it. *)
+let rec visit (c : core) (l : logic) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) (tb : u32) (xb : u32) (u : conditions) (last : u32) (t : u32) (n : u32) (wide : bool) : unit
   requires len subst <= 0xffff_ffff && used <= len subst
   ensures len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
   ensures len new = old (len new) && used <= len subst
@@ -498,16 +499,34 @@ let rec visit (c : core) (l : logic) (rule : inout mutable [u32]) (clause : inou
              going <- false))
        done
      done);
+  (if wide = false || row rule a <> 0 || meaning c.class l.top a = 21 then ()
+   else
+     for k in 0 .. (if len c.fname < 0x1000 then len c.fname else 0)
+       invariant len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
+       invariant len new = old (len new) && used <= len subst
+     do
+       let lo : usize = from_row l.tend k in
+       let hi : usize = row l.tend k in
+       if row rule a <> 0 || row c.how k <> 8 || hi < lo || hi - lo > len subst - used then ()
+       else (
+         let e = read_as c l subst new used k tb xb u last t in
+         if e >= 0xffff_ffff then ()
+         else (
+           put rule a (k + 1);
+           put clause a e;
+           put off a used;
+           used <- used + (hi - lo)))
+     done);
   if row rule a <> 0 || n = 0 || is_takes l a 2 = false then ()
   else (
     let k' = meaning c.class l.top a in
     let g = nth_arg l a 0 in
     let h = nth_arg l a 1 in
     if k' = 18 then (
-      visit c l rule clause off subst at new used tb xb u last g (n - 1);
-      visit c l rule clause off subst at new used tb xb u last h (n - 1))
-    else if k' = 20 && g < max u32 then visit c l rule clause off subst at new used tb xb { near = g + 1; next = u.near; far = u.next } last h (n - 1)
-    else if k' = 45 then visit c l rule clause off subst at new used tb xb u last h (n - 1)
+      visit c l rule clause off subst at new used tb xb u last g (n - 1) wide;
+      visit c l rule clause off subst at new used tb xb u last h (n - 1) wide)
+    else if k' = 20 && g < max u32 then visit c l rule clause off subst at new used tb xb { near = g + 1; next = u.near; far = u.next } last h (n - 1) wide
+    else if k' = 45 then visit c l rule clause off subst at new used tb xb u last h (n - 1) wide
     else ())
 
 let find (c : core) (l : logic) (good : [u8]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
@@ -526,6 +545,6 @@ let find (c : core) (l : logic) (good : [u8]) (rule : inout mutable [u32]) (clau
         invariant len new = old (len new) && used <= len subst
       do
         if mark good x <> 0 then ()
-        else visit c l rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64
+        else visit c l rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64 false
       done)
   done
