@@ -789,7 +789,7 @@ let progress (c : moved copying) : u64 = c.bytes
 
 `progress` owns `c`, so it closes both files after it has read `bytes`.
 
-A record can carry an invariant over its fields, written `where` after its closing brace. Every value of the type keeps it: a function may assume it of each parameter, and must prove it of its result and of each `out` or `inout` parameter it hands back, so no function restates it and none can break it. Here `width` cannot underflow, and `widen` keeps `lo <= hi`:
+A record can carry an invariant over its fields, written `where` after its closing brace. Every value of the type keeps it: a function may assume it of each parameter, and must prove it of its result and of each `out` or `inout` parameter it hands back, so no function restates it and none can break it. A value stored in a buffer or in a recursive value must keep it too, so what is read back from there does. Here `width` cannot underflow, and `widen` keeps `lo <= hi`:
 
 ```ocaml
 let span = type { lo : u32; hi : u32 } where lo <= hi

@@ -1473,6 +1473,15 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   };
   if (overwrites(inst) > overwrites(proof))
     return false;
+  // Nor whether the default that a cast or `zeros` fills memory with meets
+  // the `where` of the element type, which a stand-in has none of (#2262).
+  auto defaults = [](mlir::func::FuncOp f) {
+    unsigned n = 0;
+    f.walk([&](contract::AssertOp a) { n += a->hasAttr("pia.type_default"); });
+    return n;
+  };
+  if (defaults(inst) > defaults(proof))
+    return false;
   // The invariants of another module's statics, which IRGen adds to an
   // instance that reaches them, are kept by that module's functions, which
   // alone write them; the generic's proof has none of their calls.

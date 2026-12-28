@@ -19,6 +19,7 @@ interface Runs @abi(c) = sig
   let skewed : (n : int{8..262144}) -> u64
   let leases : (n : int{1..4096}) -> u64
   let shorts : (n : int{1..4096}) -> u64
+  let picks : (n : int{1..4096}) -> u64
   let nests : (n : int{1..4096}) -> u64
 end
 
@@ -104,6 +105,25 @@ let shorts (n : int{1..4096}) : u64
         let a : mutable [u8; 30] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 42] in
         d.[n - 1] <- { bytes = a; len = 30 };
         empty * 1000 + d.[n - 1].bytes.[29] + d.[n - 1].len)
+     else 999999998)
+  else 999999999
+
+let pick = type { lo : u16; hi : u16; on : bool; low : i32 where low < 0 - 5 } where lo < hi && on
+
+(* n records whose zeros break their `where`, over junk: the cast starts each
+   with values that meet it (#2262). The count of those that do, n, times
+   1000, plus the first one's hi, 1. *)
+let picks (n : int{1..4096}) : u64
+= let sp : mutable space = { taken = 0 } in
+  let b : mutable = test_take sp (n * 9) in
+  if len b = n * 9 then
+    (let d : mutable [pick] = cast b in
+     if len d = n then
+       (let good : mutable u64 = 0 in
+        for j in 0 .. n invariant good <= j do
+          if d.[j].lo < d.[j].hi && d.[j].on && d.[j].low = 0 - 6 then good <- good + 1 else ()
+        done;
+        good * 1000 + d.[0].hi)
      else 999999998)
   else 999999999
 

@@ -589,8 +589,24 @@ R Gen::genCast(const Node &n, Type expected) {
   // the view is never the empty one that misaligned bytes give.
   if (!abstractTo && !abstractFrom && !toRecord && !fromRecord && from >= size)
     op->setAttr("pia.aligned", b_.getUnitAttr());
-  if (fill)
+  if (fill) {
     op->setAttr("pia.fill", b_.getI64IntegerAttr(*fill));
+    Type elem = sl.getElementType();
+    llvm::SmallVector<int64_t> leaves;
+    if (mlir::isa<RecordType>(elem) && !abstractTo) {
+      leaves = startingLeaves(l, elem);
+      if (llvm::any_of(leaves, [](int64_t v) { return v != 0; }))
+        op->setAttr("pia.fill_leaves", b_.getDenseI64ArrayAttr(leaves));
+    } else if (recLay) {
+      // The tag, then the first constructor's payload.
+      if (Type payload = types_.ctorsOf(toRec).front()->payload) {
+        leaves = startingLeaves(l, payload);
+        llvm::copy(leaves, recLay->fills.begin() + 1);
+      }
+    }
+    if (!keepsDefault(l, elem, leaves))
+      return std::nullopt;
+  }
   // Each field of a recursive variant's first element, and the size
   // codegen must find its struct to have.
   if (recLay) {
