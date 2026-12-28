@@ -10,8 +10,7 @@ exports_files([
     "Timers.pia",
 ])
 
-# Pia.Io.Console (#2238): `print`, which a program names without an import,
-# but its Bazel target still lists this library in `deps`.
+# Pia.Io.Console (#2238): `print` and `print_error`.
 # tests/std:console_run_test runs it.
 pia_library(
     name = "console",

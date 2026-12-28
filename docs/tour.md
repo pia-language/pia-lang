@@ -56,10 +56,12 @@ let main (args : [[u8]]) (env : [[u8]]) : u8 = if len env = 0 then 1 else 0
 
 A program sees its environment only this way, so a function that depends on it says so in its parameters. [`Pia.Sys.Process`](library.md) starts another program with the arguments and the environment it is given: `start program args env` hands this one's on ([tests/std/Inputs/process_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/Inputs/process_run.pia)).
 
-The shortest program prints, with `print`, the one library function that needs no import ([text to the screen](library.md#text-to-the-screen)):
+A program that says hello imports `print` ([text to the screen](library.md#text-to-the-screen)):
 
 <!-- untested: needs Pia.Io.Console's interface artifact; docs/library.md proves it and tests/std/console_run_test.sh runs it -->
 ```ocaml
+import Pia.Io.Console.Console { print }
+
 let main () = print "Hello, world!\n"
 ```
 

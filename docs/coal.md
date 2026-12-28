@@ -23,6 +23,8 @@ Hello, world!
 ```ocaml
 module Tally.Main
 
+import Pia.Io.Console.Console { print }
+
 (** The larger of a and b. *)
 let larger (a : u32) (b : u32) : u32
   ensures result >= a && result >= b

@@ -1138,20 +1138,6 @@ struct Session::Impl {
     NodePtr tree;
   };
 
-  // The first cell before this one that names `print`, or 0. While the
-  // session defines none, that is Pia.Io.Console's (syntax::importPrint).
-  int usesLibraryPrint(const Attempt &a) const {
-    int cell = 0;
-    syntax::preorder(*a.tree, [&](const Node &n) {
-      if (!cell && n.kind == NodeKind::Name && n.text == "print" &&
-          n.loc.offset < a.cellOffset)
-        if (const Segment *s = segmentAt(a, n.loc.offset))
-          cell = static_cast<int>(s->cell);
-      return true;
-    });
-    return cell;
-  }
-
   Where where(const Attempt &a, unsigned vline, unsigned column) const {
     for (const Segment &s : a.segments)
       if (vline >= s.vline &&
@@ -1363,15 +1349,6 @@ struct Session::Impl {
         continue;
       int owner = ownerOf(base, it.entry.head, doomed);
       if (owner < 0) {
-        if (it.entry.head == "print")
-          if (int used = usesLibraryPrint(a); used > 0) {
-            error(r.events,
-                  cat("'print' is the library's in cell [", used,
-                      "], so it cannot mean something else now; use another "
-                      "name"),
-                  Where{cellNo, it.entry.line, 1});
-            r.ok = false;
-          }
         if (mode == Mode::Redefine) {
           error(r.events, cat("there is no '", it.entry.head, "' to redefine"),
                 Where{cellNo, it.entry.line, 1});
@@ -1414,16 +1391,10 @@ struct Session::Impl {
       if (k->kind == NodeKind::LetItem && k->flags.empty() &&
           k->text.find('.') != std::string::npos)
         ownStatics.insert(k->text);
-    std::set<std::string> written, brought;
-    for (const NodePtr &k : a.tree->kids)
-      written.insert(k->text);
     {
       syntax::Diagnostics id;
       syntax::resolveImports(*a.tree, options.interfacePaths, id, &imported, {},
                              &interfaces);
-      for (const NodePtr &k : a.tree->kids)
-        if (k->kind == NodeKind::LetItem && !written.count(k->text))
-          brought.insert(k->text);
       takeDiagnostics(a, id);
       if (!a.errors.empty())
         return fail(r, std::move(a.errors));
@@ -1551,9 +1522,6 @@ struct Session::Impl {
       return best;
     };
     auto fromImport = [&](const Node &k) {
-      // `print` brings its module in with no import to point at.
-      if (brought.count(k.text))
-        return true;
       const Segment *s = segmentAt(a, k.loc.offset);
       if (s && s->entry >= 0)
         return base[s->entry].kind == "import";

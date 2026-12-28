@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs hello, which is one line, and console_run: what each writes, and what
+# Runs hello and console_run: what each writes, and what
 # each says and exits with when standard output cannot be written (#2238).
 hello=$1
 console=$2

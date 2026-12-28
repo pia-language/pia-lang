@@ -50,7 +50,7 @@ says() { grep -qF -- "$1" "$work/log" || fail "it does not say: $1"; }
 cd "$work"
 run 0 "$coal" new greet
 cd greet
-# What `coal new` makes says hello, with the `print` that no import names.
+# What `coal new` makes says hello, with the library's `print`.
 run 1 "$coal" build
 says "Greet.Main imports Pia.Io.Console, which is in neither"
 stock "$tools/piac"

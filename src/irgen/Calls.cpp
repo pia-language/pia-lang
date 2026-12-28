@@ -674,6 +674,10 @@ R Gen::genApply(const Node &n, Type expected) {
       return fail(fn, cat("'", fn.text, "' is not a function, and ", from,
                           ", which defines the type of its first "
                           "argument, does not export one"));
+  // What a first program meets (#2238).
+  if (fn.text == "print")
+    return fail(fn, "'print' is not a function here; it is in the library: "
+                    "'import Pia.Io.Console.Console { print }'");
   return fail(fn, cat("'", fn.text, "' is not a function"));
 }
 

@@ -997,8 +997,8 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
-# `print` with no import, and a `main` that returns a result (#2238): hello.pia
-# is one line, and console_run.pia has an init to run before `main`.
+# `print`, and a `main` that returns a result (#2238): hello.pia is hello
+# world, and console_run.pia has an init to run before `main`.
 [
     pia_binary(
         name = name,

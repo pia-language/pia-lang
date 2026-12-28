@@ -1,1 +1,3 @@
+import Pia.Io.Console.Console { print }
+
 let main () = print "Hello, world!\n"

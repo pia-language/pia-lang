@@ -3485,8 +3485,6 @@ int main(int argc, char **argv) {
           statics.insert(k->text);
     if (!diags.hasErrors() && mode == "--dump-ast")
       pia::syntax::dump(std::cout, *tree, showComments);
-    if (!diags.hasErrors() && !contracts && mode != "--dump-ast")
-      pia::syntax::importPrint(*tree);
     if (!diags.hasErrors() && emitImports) {
       std::string list = pia::syntax::importList(*tree, diags);
       if (!diags.hasErrors()) {

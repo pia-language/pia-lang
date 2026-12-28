@@ -10,8 +10,6 @@
 // RUN: not piac --verify %t/wide.pia 2>&1 | FileCheck %s --check-prefix=WIDE
 // RUN: printf 'let main () = print "a"\n' > %t/none.pia
 // RUN: not piac --verify %t/none.pia 2>&1 | FileCheck %s --check-prefix=NONE
-// RUN: printf 'let print (x : u8) : u8 = x\nlet main () : u8 = print 4\n' > %t/own.pia
-// RUN: piac --verify %t/own.pia
 
 // CHECK-NOT: failed:
 // CHECK: 0 failed, 0 skipped
@@ -21,7 +19,7 @@
 // LLVM-DAG: define {{.*}}i32 @main()
 // ENDS: ends.pia:3:19: error: 'main' passes on errors with '?', so it returns result<unit, trouble>, and here it ends with unit; write its type, ': result unit trouble', and end it with 'Ok'
 // WIDE: wide.pia:2:1: error: 'main' gives the program's exit status, so its result is 'unit' or an integer that fits in 'i32', such as 'u8', or a 'result' of one of those
-// NONE: none.pia:1:15: error: no interface artifact 'Pia.Io.Console.Console.piai' on the interface path
+// NONE: none.pia:1:15: error: 'print' is not a function here; it is in the library: 'import Pia.Io.Console.Console { print }'
 *)
 
 let trouble = type | Cold | Hot of u8

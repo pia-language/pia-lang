@@ -1,9 +1,8 @@
 (* Pia.Io.Console (#2238): text to standard output and standard error, over
    Pia.Sys.Fs.write_all.
 
-   `print` is the one library function a program may use without an import:
-   a file that names it, and defines no `print` of its own, imports this
-   module (src/syntax/Interfaces.h, importPrint).
+   A program takes the names it uses from it, `import Pia.Io.Console.Console
+   { print }`.
 
    Each call writes the bytes it is given at once, all of them or an error,
    and adds nothing, so a line ends where the text says `\n`. Nothing is

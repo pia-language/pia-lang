@@ -3101,49 +3101,10 @@ std::string importedDefinitionText(const std::string &qualified) {
   return it == definitionTexts().end() ? std::string() : it->second;
 }
 
-void importPrint(Node &program) {
-  const std::string print = "print", console = "Pia.Io.Console.Console";
-  std::optional<SourceLoc> used;
-  bool bound = false;
-  Node *imported = nullptr;
-  for (const NodePtr &item : program.kids) {
-    if (item->kind == N::Import) {
-      if (item->text == console)
-        imported = item.get();
-      for (const NodePtr &k : item->kids)
-        bound |= k->text == print;
-      continue;
-    }
-    preorder(*item, [&](const Node &n) {
-      if (n.text != print || n.kind == N::Field || n.kind == N::Comment)
-        return true;
-      if (n.kind != N::Name)
-        bound = true;
-      else if (!used)
-        used = n.loc;
-      return true;
-    });
-  }
-  if (!used || bound)
-    return;
-  if (imported) {
-    imported->add(makeNode(N::Name, imported->loc, print));
-    return;
-  }
-  NodePtr added = makeNode(N::Import, *used, console);
-  added->add(makeNode(N::Name, *used, print));
-  auto at = program.kids.begin();
-  for (auto i = at; i != program.kids.end(); ++i)
-    if ((*i)->kind == N::ModuleHeader)
-      at = i + 1;
-  program.kids.insert(at, std::move(added));
-}
-
 void resolveImports(Node &program, const std::vector<std::string> &paths,
                     Diagnostics &diags, std::vector<InterfaceArtifact> *loaded,
                     const std::vector<std::string> &depPaths,
                     InterfaceFiles *files) {
-  importPrint(program);
   std::set<std::string> theories;
   for (const NodePtr &item : program.kids)
     if (item->kind == N::Theory)
