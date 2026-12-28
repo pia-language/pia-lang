@@ -189,6 +189,11 @@ interface Values = sig
   (** Value v, which operation o gives alone, is marked for being the sum of two
       others of its type, or the most that has where the sum is more. *)
   let spec stops : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+  (** Terms lo and hi are the least and the greatest number of the type named s. *)
+  let spec ends_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (lo : u32) -> (hi : u32) -> bool
+  (** Value v, which operation o gives alone, is marked for being what o says of
+      two others, or the end of its type that this is past. *)
+  let spec clamps : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
   (** Value v, which operation o gives alone, is marked for what o says of its
       operands. *)
   let spec made_so : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
@@ -196,6 +201,8 @@ interface Values = sig
   let spec ends_it : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> (r : u32) -> bool
   (** Term w is x where t is true and y where it is not. *)
   let spec chosen : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (t : u32) -> (x : u32) -> (y : u32) -> bool
+  let is_chosen : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (t : u32) -> (x : u32) -> (y : u32) -> bool
+    ensures result = chosen c l b w t x y
   (** The marked value v is as great as y. *)
   let spec covers : (n : notes) -> (b : base) -> (v : u32) -> (y : u32) -> bool
   (** Value v is marked for the values x, y and z, the condition of an `if` and
@@ -743,6 +750,30 @@ let spec stops (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usi
   sized c l t <= breadth c l b u && has_room 74 (flag n.size (b.value + x)) (flag n.size (b.value + y)) (breadth c l b u) &&
   flag n.size (b.value + v) = sized c l t
 
+let spec ends_of (c : core) (l : logic) (b : base) (s : usize) (lo : u32) (hi : u32) : bool @opaque
+= let p : near = start l.nend s + 9 in
+  top c l b lo = 29 && top c l b hi = 29 &&
+  same_number l.names p 44 (start l.nend (get l.top (b.term + lo)) + 30) 62 &&
+  same_number l.names (p + wide_as l.names p + 2) 62 (start l.nend (get l.top (b.term + hi)) + 30) 62
+
+let spec clamps (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool @opaque
+= let q = means c.class c.oname o in
+  let w = term_at k b v in
+  let lo = arg_of l (b.term + w) 1 in
+  let u = arg_of l (b.term + w) 2 in
+  let hi = arg_of l (b.term + u) 1 in
+  let z = arg_of l (b.term + u) 2 in
+  let x = operand k o 0 in
+  let y = operand k o 1 in
+  let i = flag n.size (b.value + x) in
+  let j = flag n.size (b.value + y) in
+  let m = breadth c l b z in
+  means c.class k.detail o = 117 && q >= 74 && q <= 77 && has k o 2 && known n b x && known n b y &&
+  chosen c l b w (arg_of l (b.term + w) 0) lo u && of_two c l b (arg_of l (b.term + w) 0) 33 z lo &&
+  chosen c l b u (arg_of l (b.term + u) 0) hi z && of_two c l b (arg_of l (b.term + u) 0) 34 z hi &&
+  worked c l b q 84 z (term_at k b x) (term_at k b y) && (if q = 77 then i < m else has_room q i j m) &&
+  ends_of c l b (get k.types (b.value + v)) lo hi && flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
+
 (* The rule for value v of function f, which its operation i makes. *)
 let spec made (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool @opaque
 = let o : usize = b.op + i in
@@ -754,7 +785,7 @@ let spec made (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : bas
    (if q = 81 then picked c k l n b i v (v - lo)
     else get k.gives o = 1 && (if q = 83 then measured c k l n b o v else if q = 104 then fetched c k l n f b o v
       else if q >= 138 && q <= 140 then tallies c k l n b o v
-      else made_so c k l n b o v || q = 74 && stops c k l n b o v || as_given c k n f b o v)))
+      else made_so c k l n b o v || q = 74 && stops c k l n b o v || clamps c k l n b o v || as_given c k n f b o v)))
 
 let spec counted (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) : bool @opaque
 = let w = long_at k b v in
@@ -1421,6 +1452,42 @@ with stops
     the_top c l b m = 29 && is_most l.names (from_row l.nend t) (from_row l.nend (row l.top (tb + m)) + 30) &&
     s <= e && does_have_room 74 (mark n.size (vb + x)) (mark n.size (vb + y)) e && mark n.size (vb + v) = s)
 
+let is_ends_of (c : core) (l : logic) (b : base) (s : usize) (lo : u32) (hi : u32) : bool
+  ensures result = ends_of c l b s lo hi
+with ends_of
+= let tb : usize = b.term in
+  let p : near = from_row l.nend s + 9 in
+  the_top c l b lo = 29 && the_top c l b hi = 29 &&
+  is_same_number l.names p 44 (from_row l.nend (row l.top (tb + lo)) + 30) 62 &&
+  is_same_number l.names (p + the_width l.names p + 2) 62 (from_row l.nend (row l.top (tb + hi)) + 30) 62
+
+let does_clamp (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool
+  ensures result = clamps c k l n b o v
+with clamps
+= if meaning c.class k.detail o <> 117 then false
+  else (
+    let q = meaning c.class c.oname o in
+    let tb : usize = b.term in
+    let vb : usize = b.value in
+    let w = the_term k b v in
+    let h = nth_arg l (tb + w) 0 in
+    let lo = nth_arg l (tb + w) 1 in
+    let u = nth_arg l (tb + w) 2 in
+    let h' = nth_arg l (tb + u) 0 in
+    let hi = nth_arg l (tb + u) 1 in
+    let z = nth_arg l (tb + u) 2 in
+    let x = the_operand k o 0 in
+    let y = the_operand k o 1 in
+    let i = mark n.size (vb + x) in
+    let j = mark n.size (vb + y) in
+    let m = the_breadth c l b z in
+    let t = row k.types (vb + v) in
+    q >= 74 && q <= 77 && does_have k o 2 && is_known n b x && is_known n b y &&
+    is_chosen c l b w h lo u && is_of_two c l b h 33 z lo &&
+    is_chosen c l b u h' hi z && is_of_two c l b h' 34 z hi &&
+    is_worked c l b q 84 z (the_term k b x) (the_term k b y) && (if q = 77 then i < m else does_have_room q i j m) &&
+    is_ends_of c l b t lo hi && mark n.size (vb + v) = the_size c l t)
+
 let is_made (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool
   requires f < len c.fname
   ensures result ==> made c k l n f b i v
@@ -1438,7 +1505,7 @@ with made
   else if q = 83 then is_measured c k l n b o v
   else if q = 104 then is_fetched c k l n f b o v
   else if q >= 138 && q <= 140 then does_tally c k l n b o v
-  else is_made_so c k l n b o v || q = 74 && does_stop c k l n b o v || is_as_given c k n f b o v
+  else is_made_so c k l n b o v || q = 74 && does_stop c k l n b o v || does_clamp c k l n b o v || is_as_given c k n f b o v
 
 let is_counted (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) : bool
   ensures result = counted c k l n b v
@@ -1580,7 +1647,7 @@ let size_made (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usiz
 = let q = meaning c.class c.oname o in
   let vb : usize = b.value in
   let x = the_operand k o 0 in
-  if q = 74 && meaning c.class k.detail o = 117 then the_size c l (row k.types (vb + v))
+  if q >= 74 && q <= 77 && meaning c.class k.detail o = 117 then the_size c l (row k.types (vb + v))
   else if q = 67 || q = 68 then
     (if meaning c.class k.detail o = 95 then the_number_size l (from_row l.nend (row k.detail o) + 6) else 250)
   else if q = 79 || q = 80 || q = 115 then mark n.size (vb + x)
@@ -1709,7 +1776,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
                   else if q = 104 then is_fetched c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } f b o v
                   else if q >= 138 && q <= 140 then does_tally c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } b o v
                   else is_made_so c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } b o v ||
-                       q = 74 && does_stop c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } b o v || is_as_given c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } f b o v) then ()
+                       q = 74 && does_stop c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } b o v || does_clamp c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } b o v || is_as_given c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = [] } f b o v) then ()
     else if take_name c l own (tb + the_term k b v) (the_value b v) least then put size at (the_size c l (row k.types at))
     else put size at 0)
 

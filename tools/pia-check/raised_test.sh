@@ -20,6 +20,7 @@ under=${14}
 always=${15}
 distances=${16}
 stopped=${17}
+ended=${18}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -260,4 +261,15 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of sums that stop ask what the code says, not 18"
 renamed "smt.ite 13" "pia_contract.old 13" "smt.implies 16" "overflow=2 17" "smt.eq 11"
 code 18 47 4 122
+
+# The same of what stops at both ends of its type, of a shift of a range's type,
+# of a value stored under a condition, which its term need say only there, and of
+# what a buffer was on entry.
+core=$tmp/ended.core
+"$piac" --verify --no-lint --core-file="$core" "$ended" >/dev/null ||
+  fail "piac, on ended"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of what stops ask what the code says, not 14"
+renamed "smt.ite 11" "pia_contract.old 11" "overflow=2 12" "smt.bv.mul 13" "smt.array.store 11" "smt.bv.sdiv 13"
+code 14 23 3 100
 echo PASS

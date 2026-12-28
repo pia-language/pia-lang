@@ -9,7 +9,8 @@
 
    - it is such a constant; or
    - the operation that ended the state before is a `pia.store` to v, and w
-     puts the value stored at the index stored to, in what v had there; or
+     puts the value stored at the index stored to, in what v had there, or
+     what is that value where the store is reached (Pia.Check.Reached); or
    - that operation has nothing to do with v, and w is what v had before it.
      The values that it works on are then numbers, which are no part of a
      buffer, or other parameters, which have no element in common with v where
@@ -26,13 +27,14 @@ module Pia.Check.Written : Written
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg }
-import Pia.Check.Values.Values { base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, ends_it, does_end_it, contents, is_contents, give_held }
+import Pia.Check.Values.Values { base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, ends_it, does_end_it, contents, is_contents, give_held, chosen, is_chosen }
+import Pia.Check.Reached.Reached { open_at, is_open_at }
 
 interface Written = sig
   (** The states of a function's buffers: `dawn` is the first, by `of_state` of
-      Pia.Check.Values, and the function has `given` parameters. The state that
+      Pia.Check.Values, and the function is `who` and has `given` parameters. The state that
       `seen` of Pia.Check.Values numbers `s` is `dawn + 2 * s`. *)
-  let days = type { dawn : u64; given : u32 }
+  let days = type { dawn : u64; given : u32; who : usize }
   (** Those of function f, whose tables start at b. *)
   let spec day_of : (k : code) -> (f : usize) -> (b : base) -> days
   let the_day : (k : code) -> (f : usize) -> (b : base) -> days
@@ -60,8 +62,10 @@ interface Written = sig
   (** What v has after operation p is what it had before operation `back`. *)
   let spec same_since : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
   let spec back : (c : core) -> (k : code) -> (b : base) -> (p : usize) -> usize
+  (** Term w is the term u, or chooses it where operation p is reached. *)
+  let spec there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (p : usize) -> (w : u32) -> (u : u32) -> bool
   (** Operation p stores to v, and term w puts there what it stores. *)
-  let spec puts : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> (p : usize) -> (w : u32) -> bool
+  let spec puts : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> (w : u32) -> bool
   (** Operation p ends an `if`, and term w chooses by the term of its
       condition. *)
   let spec meets : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (p : usize) -> (w : u32) -> bool
@@ -78,13 +82,13 @@ interface Written = sig
 end
 
 let spec day_of (k : code) (f : usize) (b : base) : days @opaque
-= { dawn = 2 * get k.vend f + 2 * b.op + 2; given = get k.takes f }
+= { dawn = 2 * get k.vend f + 2 * b.op + 2; given = get k.takes f; who = f }
 
 let the_day (k : code) (f : usize) (b : base) : days
 with day_of
 = let ob : u64 = b.op in
   let to : u64 = row k.vend f in
-  { dawn = 2 * to + 2 * ob + 2; given = row k.takes f }
+  { dawn = 2 * to + 2 * ob + 2; given = row k.takes f; who = f }
 
 let spec state_at (y : days) (s : u32) : u64 = let on : u64 = s in y.dawn +| 2 * on
 
@@ -126,11 +130,16 @@ let spec same_since (c : core) (k : code) (n : notes) (b : base) (y : days) (v :
     turns_over c k b p || shuts c b p && around c b p < p && left_be c k n b y v (around c b p) (p +| 1)
   else goes_on c k p && leaves c k b y v p
 
-let spec puts (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) (p : usize) (w : u32) : bool @opaque
+let spec there (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (p : usize) (w : u32) (u : u32) : bool @opaque
+= w = u ||
+  p >= b.op && p - b.op < 0xffff_ffff && chosen c l b w (arg_of l (b.term + w) 0) u (arg_of l (b.term + w) 2) &&
+  open_at c k l n y.who b (p - b.op) (arg_of l (b.term + w) 0) 64
+
+let spec puts (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (p : usize) (w : u32) : bool @opaque
 = means c.class c.oname p = 105 && has k p 3 && operand k p 1 = v && goes_on c k p &&
   top c l b w = 38 && takes l (b.term + w) 3 &&
   known n b (operand k p 2) && arg_of l (b.term + w) 1 = term_at k b (operand k p 2) &&
-  known n b (operand k p 0) && arg_of l (b.term + w) 2 = term_at k b (operand k p 0)
+  known n b (operand k p 0) && there c k l n b y p (arg_of l (b.term + w) 2) (term_at k b (operand k p 0))
 
 let spec first_end (c : core) (n : notes) (b : base) (p : usize) : usize
 = b.op + (if get n.one (around c b p) = 0 then 0 else get n.one (around c b p) - 1)
@@ -148,7 +157,7 @@ let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (
   let z = get n.since (back c k b p) in
   let i = get n.since (first_end c n b p) in
   contents c l n b v (state_at y s) w ||
-  s <> 0 && (if puts c k l n b v p w then s' < s && has_then c k l n b y v s' (arg_of l (b.term + w) 0)
+  s <> 0 && (if puts c k l n b y v p w then s' < s && has_then c k l n b y v s' (arg_of l (b.term + w) 0)
              else if same_since c k n b y v p then z < s && has_then c k l n b y v z w
              else meets c k l n b p w && i < s && s' < s &&
                   has_then c k l n b y v i (arg_of l (b.term + w) 1) && has_then c k l n b y v s' (arg_of l (b.term + w) 2))
@@ -236,8 +245,19 @@ with same_since
       does_shut c b p && q < p && is_left_be c k n b y v q (p + 1)))
   else does_go_on c k p && does_leave c k b y v p
 
-let does_put (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) (p : int{0..0xffff_ffff_ffff}) (w : u32) : bool
-  ensures result = puts c k l n b v p w
+let is_there (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (p : usize) (w : u32) (u : u32) : bool
+  ensures result = there c k l n b y p w u
+with there
+= if w = u then true
+  else (
+    let ob : usize = b.op in
+    let tb : usize = b.term in
+    let h = nth_arg l (tb + w) 0 in
+    if p < ob || p - ob >= 0xffff_ffff then false
+    else is_chosen c l b w h u (nth_arg l (tb + w) 2) && is_open_at c k l n y.who b (p - ob) h 64)
+
+let does_put (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (p : int{0..0xffff_ffff_ffff}) (w : u32) : bool
+  ensures result = puts c k l n b y v p w
 with puts
 = let at : usize = b.term + w in
   if meaning c.class c.oname p <> 105 || does_have k p 3 = false then false
@@ -245,7 +265,7 @@ with puts
     let i = the_operand k p 2 in
     let x = the_operand k p 0 in
     the_operand k p 1 = v && does_go_on c k p && the_top c l b w = 38 && is_takes l at 3 &&
-    is_known n b i && nth_arg l at 1 = the_term k b i && is_known n b x && nth_arg l at 2 = the_term k b x)
+    is_known n b i && nth_arg l at 1 = the_term k b i && is_known n b x && is_there c k l n b y p (nth_arg l at 2) (the_term k b x))
 
 let the_first_end (c : core) (n : notes) (b : base) (p : usize) : usize
   ensures result = first_end c n b p
@@ -278,7 +298,7 @@ with has_then
     let at : usize = b.term + w in
     let p : usize = ob + (s - 1) in
     let s' = row n.since p in
-    if does_put c k l n b v p w then s' < s && is_has_then c k l n b y v s' (nth_arg l at 0)
+    if does_put c k l n b y v p w then s' < s && is_has_then c k l n b y v s' (nth_arg l at 0)
     else if is_same_since c k n b y v p then (
       let z = row n.since (the_back c k b p) in
       z < s && is_has_then c k l n b y v z w)
