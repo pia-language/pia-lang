@@ -218,7 +218,7 @@ let note (c : core) (k : code) (l : logic) (at : [u32]) (size : [u8]) (long : [u
     if meaning c.class c.oname p <> 8 || row at (row c.callee p) = 0 then ()
     else (
       let j : mutable usize = row at (row c.callee p) - 1 in
-      while j < len c.fname && row c.how j = 7 && row c.why j = row c.callee p
+      while j < len c.fname && (row c.how j = 7 || row c.how j = 8) && row c.why j = row c.callee p
         invariant len inner = old (len inner)
         decreases len c.fname - j
       do

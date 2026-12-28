@@ -1,0 +1,17 @@
+(* What borrowing.pia imports, for raised_test.sh: a function that always gives
+   the same for the same argument, and one that counts its calls. *)
+module Lent : Lending
+
+interface Lending = sig
+  let level : (x : u16) -> u8
+    ensures result <= 100
+  let next : (x : u16) -> u8
+    ensures result <= 100
+end
+
+let ticks : atomic u8 = atomic_new 0
+
+let level (x : u16) : u8 = if x < 100 then @wrap x else 100
+
+let next (x : u16) : u8
+= let v = @wrap (atomic_add relaxed ticks 1) in if v <= 100 then v else x % 100

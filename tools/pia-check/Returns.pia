@@ -47,6 +47,9 @@ interface Returns = sig
   (** The row after g's says which functions meet it, as Pia.Check.Coverage
       holds each instance to. *)
   let spec required : (c : core) -> (g : usize) -> bool
+  (** Function g is imported, and its interface does not say that two calls
+      with the same arguments may differ. *)
+  let spec said_same : (c : core) -> (g : usize) -> bool
   (** Each function that meets g gives the same for the same arguments. *)
   let spec met_same : (c : core) -> (calls : [u32]) -> (same : [u32]) -> (g : usize) -> bool
   (** Operation o does and gives the same each time for the same operands and what
@@ -104,6 +107,15 @@ let is_declared (c : core) (k : code) (g : usize) : bool
 with declared
 = from_row c.fend g = row c.fend g && row c.how g = 4 && meaning c.class c.why g = 145 && row k.speaks g <> 0
 
+\ Function g is imported, and its interface does not say that it may vary.
+let spec said_same (c : core) (g : usize) : bool @opaque
+= get c.how g = 4 && means c.class c.why g = 155
+
+let is_said_same (c : core) (g : usize) : bool
+  ensures result = said_same c g
+with said_same
+= row c.how g = 4 && meaning c.class c.why g = 155
+
 let spec required (c : core) (g : usize) : bool @opaque
 = get c.how (g +| 1) = 10 && get c.why (g +| 1) = get c.fname g
 
@@ -148,12 +160,12 @@ with met_same
     ok)
 
 let spec repeats (c : core) (k : code) (calls : [u32]) (same : [u32]) (g : usize) : bool @opaque
-= get same g = 0 || declared c k g && met_same c calls same g || get c.how g < 7 && start c.fend g < get c.fend g && (forall (o in start c.fend g .. get c.fend g). constant_so c o || means c.class c.oname o = 8 && constant_there c calls same o)
+= get same g = 0 || said_same c g || declared c k g && met_same c calls same g || get c.how g < 7 && start c.fend g < get c.fend g && (forall (o in start c.fend g .. get c.fend g). constant_so c o || means c.class c.oname o = 8 && constant_there c calls same o)
 
 let does_repeat (c : core) (k : code) (calls : [u32]) (same : [u32]) (g : usize) : bool
   ensures result ==> repeats c k calls same g
 with repeats
-= if row same g = 0 then true
+= if row same g = 0 || is_said_same c g then true
   else if is_declared c k g then are_met_same c calls same g
   else (
     let lo : usize = from_row c.fend g in
@@ -384,7 +396,7 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
     if first = 0 || row c.how g = 7 then ()
     else (
       let m : mutable usize = first - 1 in
-      while m < len c.fname && row c.how m = 7 && row c.why m = row c.fname g
+      while m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname g
         decreases len c.fname - m
       do
         let b = base_of c k l m in
@@ -396,7 +408,7 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
         let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
         note c k l at size long by own one two since held still inner from whose g b (row l.tend m) start';
         for x in from_row l.xend m .. row l.xend m do
-          if meaning c.class l.axiom x = 24 && (is_named_back c k l same g b m x || is_named_only c k l same g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m x)
+          if row c.how m = 7 && meaning c.class l.axiom x = 24 && (is_named_back c k l same g b m x || is_named_only c k l same g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m x)
           then some <- some +| 1 else ()
         done;
         \ The names are for the next contract to give.

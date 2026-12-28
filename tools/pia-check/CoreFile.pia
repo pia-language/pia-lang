@@ -270,6 +270,7 @@ classes [
   [ 12; "pia.generic_imported" ];
   [ 145; "declaration" ]; [ 154; "pia.meets" ]; [ 146; "pia.fills" ]; [ 147; "pia.moved_out" ];
   [ 13; "pia.import" ];
+  [ 155; "pia.repeats" ];
   [ 13; "pia.extern" ];
   [ 13; "pia.proxy" ];
   [ 13; "pia.spec_from" ];

@@ -98,12 +98,12 @@ with held_row
 let tally (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (m : usize) : usize
 = let some : mutable usize = 0 in
   let g : mutable usize = m in
-  while g < len c.fname && row c.how g = 7 && row c.why g = row c.fname f
+  while g < len c.fname && (row c.how g = 7 || row c.how g = 8) && row c.why g = row c.fname f
     decreases len c.fname - g
   do
     let h = base_of c k l g in
     for e in from_row l.xend g .. row l.xend g do
-      if is_held_row c k l n f b h e && is_typed_row c k l h g e = false then some <- some +| 1 else ()
+      if row c.how g = 7 && is_held_row c k l n f b h e && is_typed_row c k l h g e = false then some <- some +| 1 else ()
     done;
     g <- g + 1
   done;

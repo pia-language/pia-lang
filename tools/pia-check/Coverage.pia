@@ -188,12 +188,12 @@ let spec rests (c : core) (f : usize) : bool @opaque =
   exists (d in 0 .. len c.fname).
     c.fname.[d] = c.why.[f] && (c.how.[d] = 0 || c.how.[d] = 4 && c.class.[c.why.[d]] = 12)
 
-let spec known_elsewhere (k : u8) : bool @opaque = k = 12 || k = 13 || k = 145
+let spec known_elsewhere (k : u8) : bool @opaque = k = 12 || k = 13 || k = 145 || k = 155
 
 let is_elsewhere (k : u8) : bool
   ensures result = known_elsewhere k
 with known_elsewhere
-= k = 12 || k = 13 || k = 145
+= k = 12 || k = 13 || k = 145 || k = 155
 
 let spec stands (c : core) (f : usize) : bool =
   c.how.[f] = 0 || c.how.[f] = 2 || c.how.[f] = 3 ||
