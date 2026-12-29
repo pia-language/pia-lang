@@ -129,7 +129,6 @@
    "facts": 1
   },
   "tests/verify/cells_state.pia": {
-   "goals": 5,
    "facts": 1
   },
   "tests/verify/concept_drop.pia": {},
@@ -240,9 +239,7 @@
    "promises": 1,
    "contracts": 1
   },
-  "tests/verify/handouts_unsafe.pia": {
-   "goals": 1
-  },
+  "tests/verify/handouts_unsafe.pia": {},
   "tests/verify/hidden_loans.pia": {
    "contracts": 1
   },
@@ -438,16 +435,16 @@
   "tests/verify/record_literal_overloads.pia": {},
   "tests/verify/record_payloads.pia": {},
   "tests/verify/record_rows.pia": {
-   "goals": 6,
-   "promises": 5,
+   "goals": 2,
+   "promises": 2,
    "facts": 8
   },
   "tests/verify/record_slice_many_fields.pia": {
    "goals": 4
   },
   "tests/verify/record_views_in_elements.pia": {
-   "goals": 10,
-   "promises": 2,
+   "goals": 1,
+   "promises": 1,
    "facts": 6
   },
   "tests/verify/records.pia": {
@@ -455,13 +452,12 @@
   },
   "tests/verify/reference_model.pia": {},
   "tests/verify/refines.pia": {
-   "goals": 3,
+   "goals": 1,
    "promises": 1,
    "facts": 3
   },
   "tests/verify/refines_generic.pia": {},
   "tests/verify/refines_unit.pia": {
-   "goals": 2,
    "promises": 1
   },
   "tests/verify/repeated_call_ranges.pia": {},
@@ -552,9 +548,7 @@
    "facts": 2
   },
   "tests/verify/state_slice_lengths.pia": {
-   "goals": 1,
-   "promises": 4,
-   "calls": 1
+   "promises": 4
   },
   "tests/verify/statics_concepts.pia": {},
   "tests/verify/statics_deduced.pia": {

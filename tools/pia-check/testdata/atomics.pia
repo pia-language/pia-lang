@@ -1,0 +1,41 @@
+(* What pia-check reads of a module's atomic cells, as many as its state's type
+   says, and of what `old` gives of a value of a theory and of a `bool`. *)
+
+let flags : [atomic u32; 64] = zeros
+
+(* Only the cells' number says that the index is within bounds. *)
+let raise (i : usize) : unit @threadsafe
+  requires i < 64
+= atomic_store release flags.[i] 1
+
+let count () : usize @threadsafe
+  ensures result <= 64
+= let n : mutable usize = 0 in
+  for i in 0 .. len flags invariant n <= i do
+    if atomic_load acquire flags.[i] <> 0 then n <- n + 1 else ()
+  done;
+  n
+
+let theory Tally = sig
+  let sort tally
+  let spec size : (c : tally) -> int
+  let spec up : (c : tally) -> tally
+  let axiom up_size (c : tally) ensures size (up c) = size c + 1
+end
+
+let model ints : Tally = struct
+  let sort tally = int
+  let spec size (c : int) : int = c
+  let spec up (c : int) : int = c + 1
+end
+
+(* A call that is given `old c` has to keep what its type says, of old values. *)
+let counter = type { spec of_ : Tally.tally; n : u32; on : bool }
+  where int n = Tally.size of_ && (on || n = 0)
+
+let spec view (c : counter) : Tally.tally = c.of_
+
+let step (c : inout mutable counter) : unit
+  requires c.n < 1000
+  ensures view c = Tally.up (view (old c))
+= c <- { of_ = Tally.up c.of_; n = c.n + 1; on = true }
