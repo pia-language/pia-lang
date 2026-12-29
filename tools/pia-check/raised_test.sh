@@ -43,6 +43,8 @@ around=${37}
 rows=${38}
 atomics=${39}
 trees=${40}
+costs=${41}
+capped=${42}
 
 asks() {
   said "$1" "$line"
@@ -331,7 +333,7 @@ if turn; then
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   [ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of sums that stop ask what the code says, not 18"
   renamed "smt.ite 13" "pia_contract.old 13" "smt.implies 16" "overflow=2 17" "smt.eq 11"
-  code 18 47 4 122
+  code 18 45 4 122
 fi
 
 # The same of what stops at both ends of its type, of a shift of a range's type,
@@ -462,7 +464,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   expect 0 "$core" "0 more are of one that is proved another way"
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
-  code 9 33 29 54
+  code 9 30 29 54
   facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
   wanted 9 $((facts + $(word 6))) "$(word 6)" 15
   wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
@@ -709,6 +711,23 @@ if turn; then
   renamed "rec.tree.tag 0" "rec.tree.Node.0 5" "rec.tree.Node.1 4" "rec.tree.Node.3 6" "rec.tree.Leaf 6"
   renamed "rec.buf0.at 4" "rec.buf0.of 6" "rec.tree.depth 6" "rec.tree.size 6" 'kind="size 6' 'ctor="Leaf 6'
   code 7 35 4 60
+fi
+
+# What a cost adds up to has the name of a function that the file has, and the
+# code of that function is a sum that stops at the most its type has. And an `if`
+# that gives two results gives each from what its branches yield in that place.
+if turn; then
+  "$piac" --no-lint --emit=interface -o "$tmp" "$costs" >/dev/null ||
+    fail "piac, on costs"
+  core=$tmp/capped.core
+  "$piac" --verify --no-lint --iface-path="$tmp" --core-file="$core" "$capped" >/dev/null ||
+    fail "piac, on capped"
+  [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") goals of capped ask what the code says, not 3"
+  renamed "spec.Pia.Math.Cost.sadd 2" "value=18446744073709551615 2" "pia.sub 2" "scf.if 2"
+  code 3 7 0 23
+  line=" more are what a function gives by its own code"
+  [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of capped are what a function gives, not 5"
+  renamed "scf.if 2"
 fi
 
 # What a function of another module gives is its name's where the file says that
