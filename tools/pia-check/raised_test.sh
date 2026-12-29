@@ -45,6 +45,8 @@ atomics=${39}
 trees=${40}
 costs=${41}
 capped=${42}
+leaving=${43}
+back=${44}
 
 asks() {
   said "$1" "$line"
@@ -497,7 +499,7 @@ if turn; then
   renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.if 9" \
     "pia_contract.old 11" "smt.array.store 11" "smt.ite 11" "pia.exact.sub 11" \
     "smt.int.sub 11"
-  code 12 25 14 41
+  code 12 24 14 41
   # And the rows of its contracts that say what a type does. Nine more say what a function gives. One counts no more when the type, a bound or
   # the value is another's.
   line=" more that calls rely on are what the types of a contract say"
@@ -670,7 +672,7 @@ if turn; then
     fail "piac, on around"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   [ "$(asks "$core")" = 29 ] || fail "$(asks "$core") goals of sums and states ask what the code says, not 29"
-  renamed "loop_bound=unit 26" "pia_contract.assume 28" "overflow=1 28"
+  renamed "loop_bound=unit 26" "pia_contract.assume 29" "overflow=1 28"
   LC_ALL=C sed "s/#smt.bv<32>/#smt.bv<64>/g" "$core" >"$tmp/bad.core"
   [ "$(asks "$tmp/bad.core")" = 28 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says where one lets a shift be too far, not 28"
   code 29 70 6 131
@@ -728,6 +730,30 @@ if turn; then
   line=" more are what a function gives by its own code"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of capped are what a function gives, not 5"
   renamed "scf.if 2"
+fi
+
+# What a `while` loop leaves is what its condition passes on the last time, in the
+# names that piac gives to what the loop carries then.
+if turn; then
+  core=$tmp/leaving.core
+  "$piac" --verify --no-lint --core-file="$core" "$leaving" >/dev/null ||
+    fail "piac, on leaving"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") goals of leaving ask what the code says, not 9"
+  renamed "scf.while 0" "scf.condition 4" "scf.if 3" "scf.yield 4"
+  code 9 25 2 49
+fi
+
+# What a call gives back as it is holds what the operand holds, where the function
+# called returns that parameter.
+if turn; then
+  core=$tmp/back.core
+  "$piac" --verify --no-lint --core-file="$core" "$back" >/dev/null ||
+    fail "piac, on back"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 7 ] || fail "$(asks "$core") goals of back ask what the code says, not 7"
+  renamed "func.return 7" "func.call 5" "scf.while 3"
+  code 7 13 1 22
 fi
 
 # What a function of another module gives is its name's where the file says that
