@@ -712,5 +712,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
         borne <- borne +| here' +| again;
         bare <- bare +| (not' -| again))))
   done;
+  \ Whoever looks for clauses next finds it as it was.
+  for i in 0 .. used do put subst i 0 done;
   let alike, unlike = tally_alike c k l size long by own one two since held still sure in
   (some, left, borne, bare, other, told, untold, seen, alike, unlike)

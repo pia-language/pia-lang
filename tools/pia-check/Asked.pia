@@ -305,6 +305,9 @@ interface Asked = sig
   let spec ranged : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (u : u32) -> bool
   (** Term u, or x where it says x and something that implies what is true, as
       piac writes of a specification function in the body. *)
+  (** Term z, or what an `if` in it chooses where `fine` has its condition as one
+      that is always so. *)
+  let spec clear : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (z : u32) -> u32
   let spec eased : (c : core) -> (l : logic) -> (b : base) -> (u : u32) -> u32
   (** The type named at t is a stand-in for one that a generic takes, and the
       term x is of the sort that has its values and no others. *)
@@ -950,6 +953,9 @@ let spec is_giver (c : core) (k : code) (l : logic) (n : notes) (g : usize) (v :
 let spec within (n : notes) (b : base) (v : u32) (w : u32) : bool @opaque
 = get n.inner (b.term + w) = int v + 1
 
+let spec clear (c : core) (l : logic) (n : notes) (b : base) (z : u32) : u32 @opaque
+= if top c l b z = 36 && takes l (b.term + z) 3 && flag n.fine (b.term + arg_of l (b.term + z) 0) = 1 then arg_of l (b.term + z) 1 else z
+
 let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8 @opaque
   decreases d
 = let p = giver c k l n g v in
@@ -966,7 +972,9 @@ let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
      else if buffer c k ((home c k l g).value + operand k p a) then
        (if handed c k l n g b s p (operand k p a) (arg_of l (b.term + w) (e +| 1)) (arg_of l (b.term + w) (e +| 2))
         then image c k l n g b s v w (a + 1) (e +| 2) (d - 1) else 0)
-     else if image c k l n g b s (operand k p a) (arg_of l (b.term + w) (e +| 1)) 0 0 (d - 1) = 0 then 0
+     else if image c k l n g b s (operand k p a) (arg_of l (b.term + w) (e +| 1)) 0 0 (d - 1) = 0 &&
+             (clear c l n b (arg_of l (b.term + w) (e +| 1)) = arg_of l (b.term + w) (e +| 1) ||
+              image c k l n g b s (operand k p a) (clear c l n b (arg_of l (b.term + w) (e +| 1))) 0 0 (d - 1) = 0) then 0
      else image c k l n g b s v w (a + 1) (e +| 1) (d - 1))
   else if on_one c k l n g b s p v w then
     of_one_on c k l g p v (image c k l n g b (next_place c k l n g b s p v w) (next_value c k l n g p v) (next_term c k l n g b (next_place c k l n g b s p v w) p w) 0 0 (d - 1))
@@ -1936,6 +1944,12 @@ with within
   let v' : u64 = v in
   row n.inner (tb + w) = v' + 1
 
+let the_clear (c : core) (l : logic) (n : notes) (b : base) (z : u32) : u32
+  ensures result = clear c l n b z
+with clear
+= let tb : usize = b.term in
+  if the_top c l b z = 36 && is_takes l (tb + z) 3 && mark n.fine (tb + nth_arg l (tb + z) 0) = 1 then nth_arg l (tb + z) 1 else z
+
 let rec find_image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8
   ensures result = image c k l n g b s v w a e d
   decreases d
@@ -1965,7 +1979,8 @@ with image
              if is_buffer c k (vb + y) then
                (if is_handed c k l n g b s p y z (nth_arg l (tb + w) (e +| 2))
                 then find_image c k l n g b s v w (a + 1) (e +| 2) (d - 1) else 0)
-             else if find_image c k l n g b s y z 0 0 (d - 1) = 0 then 0
+             else if find_image c k l n g b s y z 0 0 (d - 1) = 0 &&
+                     (let z' = the_clear c l n b z in z' = z || find_image c k l n g b s y z' 0 0 (d - 1) = 0) then 0
              else find_image c k l n g b s v w (a + 1) (e +| 1) (d - 1))))
       else if is_on_one c k l n g b s p v w then
         of_that_one c k l g p v (find_image c k l n g b (the_next_place c k l n g b s p v w) (the_next_value c k l n g p v) (the_next_term c k l n g b (the_next_place c k l n g b s p v w) p w) 0 0 (d - 1))
