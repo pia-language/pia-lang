@@ -24,7 +24,7 @@ module Pia.Check.Inlined : Inlined
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, means, start, arg_of, takes, row, meaning, from_row, nth_arg, is_takes, put }
-import Pia.Check.Values.Values { base, notes, top, the_top, of_two, is_of_two, operand, the_operand }
+import Pia.Check.Forms.Forms { base, notes, top, the_top, of_two, is_of_two, operand, the_operand }
 import Pia.Check.Asked.Asked { home, place, image, find_image, buffer, is_buffer, operands, the_operands, held_there, is_held_there, length_there, is_length_there, giver, the_giver, is_giver, has_giver }
 
 interface Inlined = sig

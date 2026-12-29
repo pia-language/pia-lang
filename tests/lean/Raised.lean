@@ -451,7 +451,7 @@ theorem floored_right {w a b s : Nat} {x y z t : BitVec w} {m n : Int} (hx : Rig
     rw [BitVec.slt_eq_decide, hz, h.1]; exact decide_eq_false (by omega)
   simp [hl]
 
-/-- `opened` in Asked.pia: what Z3's `bv2int` gives has no sign, so 2 to the number
+/-- `opened` in Forms.pia: what Z3's `bv2int` gives has no sign, so 2 to the number
 of bits is taken off where the sign is set. What is left is the whole number. -/
 theorem opened_right {w a : Nat} {x z : BitVec w} {m : Int} (hx : Right x m a) (hz : z.toInt = 0) :
     (x.toNat : Int) - (if x.slt z then (2 : Int) ^ w else 0) = m := by
@@ -638,6 +638,13 @@ theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs x
       · simp [listed, e]
       · simp only [listed, ite_eq_right e]; exact ih (by omega)
   exact this _ h
+
+/-- `filed` in Values.pia: a load of it, whose term may count the index from a
+start of 0 (`at_place`), gives the number that the list has there. -/
+theorem filed_right (xs : List Int) {i j : Nat} (h : j < xs.length) (at_place : i = j ∨ i = 0 + j) :
+    listed xs xs.length i = xs.getD j 0 := by
+  have e : i = j := by omega
+  rw [e, listed_right xs h]
 
 /-- A slice that starts further on has other numbers at the same places. -/
 theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed xs xs.length j :=

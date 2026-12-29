@@ -7,7 +7,7 @@
   },
   "lib/Pia/Core/Algo/Merge.pia": {
    "goals": 3,
-   "facts": 11
+   "facts": 8
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
   "lib/Pia/Core/Algo/Numeric.pia": {
@@ -16,7 +16,7 @@
   },
   "lib/Pia/Core/Algo/PartialSort.pia": {
    "promises": 1,
-   "facts": 13
+   "facts": 12
   },
   "lib/Pia/Core/Algo/Partition.pia": {},
   "lib/Pia/Core/Algo/Permutation.pia": {},
@@ -41,7 +41,7 @@
   "lib/Pia/Core/Charconv.pia": {
    "goals": 4,
    "promises": 58,
-   "facts": 43
+   "facts": 12
   },
   "lib/Pia/Core/Digits.pia": {
    "promises": 2
@@ -72,7 +72,6 @@
    "facts": 9
   },
   "lib/Pia/Math/Cost.pia": {
-   "goals": 3,
    "promises": 5,
    "facts": 12
   },
@@ -120,8 +119,8 @@
    "calls": 5
   },
   "tests/verify/box_error_payload.pia": {
-   "goals": 4,
-   "promises": 5,
+   "goals": 1,
+   "promises": 2,
    "facts": 2
   },
   "tests/verify/bump.pia": {
@@ -159,9 +158,7 @@
   "tests/verify/concepts.pia": {},
   "tests/verify/const_array_views.pia": {},
   "tests/verify/constraint_deduction.pia": {},
-  "tests/verify/consts.pia": {
-   "goals": 3
-  },
+  "tests/verify/consts.pia": {},
   "tests/verify/container_calls.pia": {},
   "tests/verify/contract_equality.pia": {
    "goals": 1,
@@ -171,7 +168,7 @@
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
    "goals": 2,
-   "facts": 3
+   "facts": 1
   },
   "tests/verify/cost_contract_branches.pia": {},
   "tests/verify/cost_functions.pia": {},
@@ -241,8 +238,7 @@
    "promises": 2
   },
   "tests/verify/goals_deterministic_cost.pia": {
-   "goals": 1,
-   "facts": 2
+   "goals": 1
   },
   "tests/verify/goals_model_copy.pia": {
    "goals": 4,
@@ -285,7 +281,7 @@
    "promises": 2
   },
   "tests/verify/int_measures.pia": {
-   "goals": 4
+   "goals": 2
   },
   "tests/verify/intervals.pia": {},
   "tests/verify/invariant_call_frame.pia": {
@@ -330,8 +326,8 @@
   },
   "tests/verify/linear_slots_errors.pia": {},
   "tests/verify/literal_type.pia": {
-   "goals": 4,
-   "promises": 3
+   "goals": 1,
+   "promises": 1
   },
   "tests/verify/loan_branches.pia": {},
   "tests/verify/loan_fields.pia": {},
@@ -370,7 +366,7 @@
   },
   "tests/verify/opaque_nested.pia": {
    "promises": 1,
-   "facts": 2
+   "facts": 1
   },
   "tests/verify/open_ranges.pia": {},
   "tests/verify/out_owned.pia": {},
@@ -398,8 +394,8 @@
    "calls": 3
   },
   "tests/verify/pool_alloc.pia": {
-   "goals": 3,
-   "promises": 2,
+   "goals": 2,
+   "promises": 1,
    "calls": 2
   },
   "tests/verify/precondition_overloads.pia": {},
@@ -518,9 +514,8 @@
    "contracts": 6
   },
   "tests/verify/size_classes.pia": {
-   "goals": 1,
-   "promises": 13,
-   "calls": 2
+   "promises": 6,
+   "calls": 1
   },
   "tests/verify/slice_aggregates.pia": {
    "goals": 1
@@ -548,9 +543,7 @@
   "tests/verify/spec_param_region.pia": {},
   "tests/verify/spec_short_circuit.pia": {},
   "tests/verify/spec_short_circuit_generic.pia": {},
-  "tests/verify/spec_slice_ranges.pia": {
-   "goals": 1
-  },
+  "tests/verify/spec_slice_ranges.pia": {},
   "tests/verify/spec_slot_states.pia": {
    "promises": 2,
    "calls": 1
@@ -606,10 +599,7 @@
    "calls": 1,
    "facts": 2
   },
-  "tests/verify/string_literals.pia": {
-   "goals": 7,
-   "promises": 6
-  },
+  "tests/verify/string_literals.pia": {},
   "tests/verify/string_patterns.pia": {},
   "tests/verify/target_items.pia": {
    "contracts": 42

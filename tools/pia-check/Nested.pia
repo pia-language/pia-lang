@@ -11,8 +11,8 @@
    conditions it is under, none that reads the variable of a quantifier between
    them, or of a fact before, where that part reads no variable, or right in
    itself, or one side of the range of an array's elements, by the type that
-   `kinds` has for the array. A fact has no `kinds`: only Pia.Check.Always, which
-   reads what the goals say first, does. A quantifier of the clause's own has a variable in the fact that no
+   `kinds` has for the array. Only Pia.Check.Always has `kinds`, for what goals say
+   first and for the facts that this rule leaves. A quantifier of the clause's own has a variable in the fact that no
    term put for a constant reads, or it would catch it, and that no other of
    the clause's has. `reach` says so: it is greater for a term that reads a
    variable than for one that only reads variables that come before it.
@@ -24,7 +24,7 @@ module Pia.Check.Nested : Nested
 import Pia.Check.CoreFile.Reader { core, logic }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, alike_made, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, put, unify }
 import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
-import Pia.Check.Values.Values as V
+import Pia.Check.Forms.Forms as F
 import Pia.Check.Typed.Typed { side_of, is_side_of }
 import Pia.Check.Meaning.Meaning { table, within, known, right, is_within, is_known, is_right, called, rows_of, part_as, part_of_fact }
 
@@ -151,7 +151,7 @@ let rec spec of_kind (c : core) (l : logic) (w : work) (kb : u32) (tb : u32) (r 
   decreases n
 = let base : usize = tb in
   let s = get w.kinds (get l.top (base + t)) in
-  let b : V.base = { op = 0; term = kb; value = 0 } in
+  let b : F.base = { op = 0; term = kb; value = 0 } in
   means c.class l.top (base + t) = 22 && s <> 0 && side_of c l b (s -| 1) r v ||
   n <> 0 && means c.class l.top (base + t) = 36 && takes l (base + t) 3 &&
   of_kind c l w kb tb r v (arg_of l (base + t) 1) (n - 1) && of_kind c l w kb tb r v (arg_of l (base + t) 2) (n - 1)
@@ -246,7 +246,7 @@ with of_kind
   let q = meaning c.class l.top (base + t) in
   if q = 22 then (
     let s = row w.kinds (row l.top (base + t)) in
-    let b : V.base = { op = 0; term = kb; value = 0 } in
+    let b : F.base = { op = 0; term = kb; value = 0 } in
     s <> 0 && is_side_of c l b (s -| 1) r v)
   else if q <> 36 || n = 0 || is_takes l (base + t) 3 = false then false
   else is_of_kind c l w kb tb r v (nth_arg l (base + t) 1) (n - 1) && is_of_kind c l w kb tb r v (nth_arg l (base + t) 2) (n - 1)

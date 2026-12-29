@@ -26,7 +26,8 @@ module Pia.Check.Contents : Contents
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
-import Pia.Check.Values.Values { base, notes, base_of, top, the_top }
+import Pia.Check.Forms.Forms { base, notes, top, the_top }
+import Pia.Check.Values.Values { base_of }
 import Pia.Check.Typed.Typed { between, is_between, of_elements, is_of_elements, is_typed_row }
 
 interface Contents = sig

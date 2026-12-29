@@ -33,7 +33,8 @@ module Pia.Check.Returns : Returns
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes, put }
-import Pia.Check.Values.Values { base, notes, base_of, top, the_top, of_two, is_of_two, operand, the_operand, steady, find, check }
+import Pia.Check.Forms.Forms { base, notes, top, the_top, of_two, is_of_two, operand, the_operand }
+import Pia.Check.Values.Values { base_of, steady, find, check }
 import Pia.Check.States.States { check_calm, check_timed, check_hushed }
 import Pia.Check.Given.Given { wants, the_wants }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }

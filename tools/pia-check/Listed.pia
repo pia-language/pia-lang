@@ -10,7 +10,7 @@ module Pia.Check.Listed : Listed
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
-import Pia.Check.Values.Values { near, base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, zero, is_zero, exactly, is_exactly, down, the_down, wide_as, the_width, same_number, is_same_number }
+import Pia.Check.Forms.Forms { near, base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, zero, is_zero, exactly, is_exactly, down, the_down, wide_as, the_width, same_number, is_same_number }
 
 interface Listed = sig
   (** How many stores term w is, one in the other, counting up to d. *)

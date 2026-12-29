@@ -23,7 +23,8 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, alike_made, is_alike_made, put, unify }
 import Pia.Check.Calls.Calls { refutes, is_refuted }
 import Pia.Check.Named.Named { renamed, is_renamed, name_like, is_binds_none }
-import Pia.Check.Values.Values { base, notes, operand, the_operand, the_value }
+import Pia.Check.Forms.Forms { base, notes, operand, the_operand }
+import Pia.Check.Values.Values { the_value }
 import Pia.Check.Written.Written { the_day }
 import Pia.Check.Asked.Asked { is_buffer }
 import Pia.Check.Given.Given { give_what, wants, the_wants, long_is, is_long, said_is, is_said }
