@@ -1,0 +1,16 @@
+(* Definitions with a quantifier in another in a third. The body of the innermost
+   reads all three variables, each by a term of its own. *)
+let spec near (n : u32) : bool
+  requires n <= 5555
+= forall (a : int{0..11}) (b : int{0..13}) (c : int{0..17}). a + 2 * b + 3 * c <= int n + 88
+
+(* A law of a relation on a type that nothing is known of. *)
+let spec chained (t : type) (less : (a : t) -> (b : t) -> bool) : bool
+= forall (a : t) (b : t) (c : t). less a b && less b c ==> less a c
+
+let least (t : type) (less : (a : t) -> (b : t) -> bool) (x : t) (n : u32) : u32
+  requires chained less && n <= 5555
+  requires near n
+  ensures result <= n
+  ensures near n
+= if less x x then n else 0

@@ -1,42 +1,39 @@
 {
  "files": {
-  "lib/Pia/Core/Algo/BinarySearch.pia": {
-   "meanings": 3
-  },
+  "lib/Pia/Core/Algo/BinarySearch.pia": {},
   "lib/Pia/Core/Algo/Heap.pia": {
-   "meanings": 24,
+   "meanings": 7,
    "facts": 16
   },
   "lib/Pia/Core/Algo/Merge.pia": {
    "goals": 1,
-   "meanings": 2,
    "facts": 5
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
   "lib/Pia/Core/Algo/Numeric.pia": {},
   "lib/Pia/Core/Algo/PartialSort.pia": {
-   "meanings": 6,
+   "meanings": 1,
    "facts": 12
   },
   "lib/Pia/Core/Algo/Partition.pia": {
-   "meanings": 2
+   "meanings": 1
   },
   "lib/Pia/Core/Algo/Permutation.pia": {},
   "lib/Pia/Core/Algo/Remove.pia": {},
   "lib/Pia/Core/Algo/Search.pia": {
-   "meanings": 7
+   "meanings": 1
   },
   "lib/Pia/Core/Algo/Set.pia": {
-   "meanings": 6
+   "meanings": 2
   },
   "lib/Pia/Core/Algo/SetSymmetric.pia": {
-   "meanings": 2
+   "meanings": 1
   },
   "lib/Pia/Core/Algo/SetUnion.pia": {
-   "meanings": 2
+   "meanings": 1
   },
   "lib/Pia/Core/Algo/Sort.pia": {
-   "meanings": 7,
+   "meanings": 5,
    "facts": 9
   },
   "lib/Pia/Core/Ascii.pia": {},
@@ -55,11 +52,11 @@
   },
   "lib/Pia/Core/Hash.pia": {
    "contracts": 1,
-   "meanings": 9
+   "meanings": 1
   },
   "lib/Pia/Core/Int.pia": {},
   "lib/Pia/Core/Option.pia": {
-   "meanings": 8
+   "meanings": 6
   },
   "lib/Pia/Core/Order.pia": {
    "facts": 3
@@ -69,7 +66,7 @@
    "contracts": 1
   },
   "lib/Pia/Core/Result.pia": {
-   "meanings": 10
+   "meanings": 5
   },
   "lib/Pia/Core/Utf8.pia": {
    "meanings": 3,
@@ -175,7 +172,7 @@
    "meanings": 1
   },
   "tests/verify/cost_named.pia": {
-   "meanings": 4
+   "meanings": 3
   },
   "tests/verify/cost_parameters.pia": {},
   "tests/verify/cost_requirements.pia": {

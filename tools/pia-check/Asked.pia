@@ -85,8 +85,9 @@ interface Asked = sig
       `past` have no term, and an operation gives each from there on. `since`
       numbers the state that buffers are in there, one of `day`. In a quantifier's body the value
       before `bound` is what it binds, and stands for the term `var`, and of
-      the quantifier around that one, `outer` and `far` say the same. *)
-  let place = type { op : usize; loop : usize; low : u32; first : u32; count : u32; skip : u32; past : u32; turns : bool; later : bool; since : u32; day : days; bound : u32; var : u32; outer : u32; far : u32 }
+      the quantifier around that one, `outer` and `far` say the same, and of
+      the one around both, `third` and `last`. *)
+  let place = type { op : usize; loop : usize; low : u32; first : u32; count : u32; skip : u32; past : u32; turns : bool; later : bool; since : u32; day : days; bound : u32; var : u32; outer : u32; far : u32; third : u32; last : u32 }
   (** The place of the parameters of function g at the call o. *)
   let spec at_call : (k : code) -> (g : usize) -> (o : usize) -> (since : u32) -> (day : days) -> place
   (** The place of the claim of operation o, in the function's own code: each
@@ -431,10 +432,10 @@ let spec needs (q : u8) (i : u8) (j : u8) : u8
   else 250
 
 let spec at_call (k : code) (g : usize) (o : usize) (since : u32) (day : days) : place
-= { op = o; loop = o; low = 0; first = 0; count = get k.takes g; skip = 0; past = get k.takes g; turns = false; later = false; since = since; day = day; bound = 0; var = 0; outer = 0; far = 0 }
+= { op = o; loop = o; low = 0; first = 0; count = get k.takes g; skip = 0; past = get k.takes g; turns = false; later = false; since = since; day = day; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 }
 
 let spec at_home (o : usize) : place
-= { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 }
+= { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 }
 
 let spec own_place (s : place) : bool = s.first = 0xffff_ffff
 
@@ -446,7 +447,7 @@ let spec first_of (c : core) (k : code) (l : logic) (g : usize) (p : usize) : u3
 
 let spec on_leaving (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) : place @opaque
 = { op = (home c k l g).op + (if get n.one p = 0 then 0 else get n.one p - 1); loop = p; low = first_of c k l g p; first = get k.made p; count = 0; skip = 1;
-    past = get k.made p; turns = false; later = true; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 }
+    past = get k.made p; turns = false; later = true; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 }
 
 let spec leaves (c : core) (k : code) (l : logic) (n : notes) (g : usize) (s : place) (p : usize) : bool @opaque
 = let h = home c k l g in
@@ -466,7 +467,7 @@ let spec parting (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : p
   else 0
 
 let spec here (k : code) (n : notes) (g : usize) (b : base) (s : place) (p : usize) : place @opaque
-= if own_place s then { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = get n.since p; day = day_of k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far } else s
+= if own_place s then { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = get n.since p; day = day_of k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far; third = s.third; last = s.last } else s
 
 let spec comes (s : place) (v : u32) : bool @opaque
 = v < s.low || s.turns && s.later = false && v < s.first && v + 1 = s.first || s.first <= v && v - s.first < s.count
@@ -633,7 +634,7 @@ let spec quantified (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b
   within c k l n g b s p v x (get k.types (h.value + v + 1)) (arg_of l (b.term + t) 0) && closed c k n h p
 
 let spec under (s : place) (v : u32) (x : u32) : place @opaque
-= { op = s.op; loop = s.loop; low = if own_place s && v > 0 && v < s.low then v - 1 else s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = s.since; day = s.day; bound = v; var = x; outer = if s.var = x then 0 else s.bound; far = s.var }
+= { op = s.op; loop = s.loop; low = if own_place s && v > 0 && v < s.low then v - 1 else s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = s.since; day = s.day; bound = v; var = x; outer = if s.var = x then 0 else s.bound; far = s.var; third = if s.far = x then 0 else s.outer; last = s.far }
 
 let spec taken (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : u8 @opaque
 = if own_place s then given c k l n b s v w else 0
@@ -642,7 +643,7 @@ let spec before (c : core) (s : place) (p : usize) : bool @opaque
 = means c.class c.oname p = 115 && s.low <> 0
 
 let spec on_entry (k : code) (g : usize) (b : base) (s : place) : place @opaque
-= { op = s.op; loop = s.loop; low = get k.takes g; first = 0; count = 0; skip = 0; past = get k.takes g; turns = false; later = false; since = 0; day = day_of k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far }
+= { op = s.op; loop = s.loop; low = get k.takes g; first = 0; count = 0; skip = 0; past = get k.takes g; turns = false; later = false; since = 0; day = day_of k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far; third = s.third; last = s.last }
 
 let spec behind (c : core) (k : code) (g : usize) (b : base) (s : place) (p : usize) : place @opaque
 = if before c s p then on_entry k g b s else s
@@ -659,7 +660,7 @@ let spec held_there (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b
   else gone s = false && holds c k l n b (here k n g b s p) v w
 
 let spec beside (k : code) (s : place) : place @opaque
-= { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = s.since; day = slots_of k s.day; bound = s.bound; var = s.var; outer = s.outer; far = s.far }
+= { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = s.since; day = slots_of k s.day; bound = s.bound; var = s.var; outer = s.outer; far = s.far; third = s.third; last = s.last }
 
 let spec beside_there (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool @opaque
 = if from_old c k l n g s v then holds c k l n b (beside k (on_entry k g b s)) (operand k (maker n (home c k l g) v) 0) w
@@ -927,12 +928,13 @@ let spec of_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : p
   else 0
 
 let spec told (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : bool @opaque
-= v < s.past || v +| 1 = s.bound || v +| 1 = s.outer || taken c k l n b s v w <> 0
+= v < s.past || v +| 1 = s.bound || v +| 1 = s.outer || v +| 1 = s.third || taken c k l n b s v w <> 0
 
 let spec told_as (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) : u8 @opaque
 = if v < s.past then given c k l n b s v w
   else if v +| 1 = s.bound then (if w = s.var then typed c k l g v else 0)
   else if v +| 1 = s.outer then (if w = s.far then typed c k l g v else 0)
+  else if v +| 1 = s.third then (if w = s.last then typed c k l g v else 0)
   else taken c k l n b s v w
 
 let spec ended (c : core) (k : code) (l : logic) (g : usize) (b : base) (v : u32) (w : u32) (e : u32) : u8 @opaque
@@ -1010,7 +1012,7 @@ let spec at_loop (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u
   { op = if later then b.op + (if get n.two o = 0 then 0 else get n.two o - 1) else o; loop = o; low = lo;
     first = lo +| r +| (if t then 1 else 0); count = if t then r else to -| lo -| r -| r; skip = if t && later = false then 3 else 0;
     past = to; turns = t; later = later;
-    since = get n.since (if later then b.op + (if get n.two o = 0 then 0 else get n.two o - 1) else o); day = day_of k f b; bound = 0; var = 0; outer = 0; far = 0 }
+    since = get n.since (if later then b.op + (if get n.two o = 0 then 0 else get n.two o - 1) else o); day = day_of k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 }
 
 let spec has_place (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u32) (s : place) : bool @opaque
 = let o : usize = b.op + j in
@@ -1355,7 +1357,7 @@ with binds
 let the_under (s : place) (v : u32) (x : u32) : place
   ensures result = under s v x
 with under
-= { op = s.op; loop = s.loop; low = if s.first = 0xffff_ffff && v > 0 && v < s.low then v - 1 else s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = s.since; day = s.day; bound = v; var = x; outer = if s.var = x then 0 else s.bound; far = s.var }
+= { op = s.op; loop = s.loop; low = if s.first = 0xffff_ffff && v > 0 && v < s.low then v - 1 else s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = s.since; day = s.day; bound = v; var = x; outer = if s.var = x then 0 else s.bound; far = s.var; third = if s.far = x then 0 else s.outer; last = s.far }
 
 let is_taken (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : u8
   ensures result = taken c k l n b s v w
@@ -1366,7 +1368,7 @@ let the_here (k : code) (n : notes) (g : usize) (b : base) (s : place) (p : usiz
   ensures result = here k n g b s p
 with here
 = if s.first <> 0xffff_ffff then s
-  else { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = row n.since p; day = the_day k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far }
+  else { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = row n.since p; day = the_day k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far; third = s.third; last = s.last }
 
 let is_before (c : core) (s : place) (p : usize) : bool
   ensures result = before c s p
@@ -1376,7 +1378,7 @@ with before
 let the_entry (k : code) (g : usize) (b : base) (s : place) : place
   ensures result = on_entry k g b s
 with on_entry
-= { op = s.op; loop = s.loop; low = row k.takes g; first = 0; count = 0; skip = 0; past = row k.takes g; turns = false; later = false; since = 0; day = the_day k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far }
+= { op = s.op; loop = s.loop; low = row k.takes g; first = 0; count = 0; skip = 0; past = row k.takes g; turns = false; later = false; since = 0; day = the_day k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far; third = s.third; last = s.last }
 
 let the_behind (c : core) (k : code) (g : usize) (b : base) (s : place) (p : usize) : place
   ensures result = behind c k g b s p
@@ -1407,7 +1409,7 @@ with held_there
 let the_beside (k : code) (s : place) : place
   ensures result = beside k s
 with beside
-= { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = s.since; day = the_slots k s.day; bound = s.bound; var = s.var; outer = s.outer; far = s.far }
+= { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = s.since; day = the_slots k s.day; bound = s.bound; var = s.var; outer = s.outer; far = s.far; third = s.third; last = s.last }
 
 let is_beside_there (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool
   ensures result = beside_there c k l n g b s p v w
@@ -1459,7 +1461,7 @@ with slotted
   let x = the_operand k o 2 in
   meaning c.class c.oname o = 105 && does_have k o 3 && is_known n b x && (d = 146 || d = 147 && is_of_one c l b z 19 w) &&
   is_of_two c l b w 27 u e && is_zero c l b e && is_of_two c l b u 37 y (the_term k b x) &&
-  is_beside_there c k l n f b { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } o (the_operand k o 1) y
+  is_beside_there c k l n f b { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } o (the_operand k o 1) y
 
 let is_length_there (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (z : u32) : bool
   ensures result = length_there c k l n g b s v z
@@ -1613,7 +1615,7 @@ with on_leaving
   let y = row n.one p in
   let to = row k.made p in
   { op = ob + (if y = 0 then 0 else y - 1); loop = p; low = the_first c k l g p; first = to; count = 0; skip = 1;
-    past = to; turns = false; later = true; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 }
+    past = to; turns = false; later = true; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 }
 
 let does_leave (c : core) (k : code) (l : logic) (n : notes) (g : usize) (s : place) (p : usize) : bool
   ensures result = leaves c k l n g s p
@@ -1895,7 +1897,7 @@ with of_none
 let is_told (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : bool
   ensures result = told c k l n b s v w
 with told
-= v < s.past || v +| 1 = s.bound || v +| 1 = s.outer || is_taken c k l n b s v w <> 0
+= v < s.past || v +| 1 = s.bound || v +| 1 = s.outer || v +| 1 = s.third || is_taken c k l n b s v w <> 0
 
 let is_told_as (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) : u8
   ensures result = told_as c k l n g b s v w
@@ -1903,6 +1905,7 @@ with told_as
 = if v < s.past then is_given c k l n b s v w
   else if v +| 1 = s.bound then (if w = s.var then the_typed c k l g v else 0)
   else if v +| 1 = s.outer then (if w = s.far then the_typed c k l g v else 0)
+  else if v +| 1 = s.third then (if w = s.last then the_typed c k l g v else 0)
   else is_taken c k l n b s v w
 
 let is_ended (c : core) (k : code) (l : logic) (g : usize) (b : base) (v : u32) (w : u32) (e : u32) : u8
@@ -2005,7 +2008,7 @@ with wants
       if p >= len c.oname then false
       else (
         let to = row k.takes g in
-        let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row n.since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0 } in
+        let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row n.since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
         does_have k p 1 &&
         find_image c k l n g b s (the_operand k p 0) (the_bared c k l n g b s (from_row c.fend g) p w 40) 0 0 40 = 250)))
 
@@ -2014,11 +2017,11 @@ let spec tells (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : ba
 
 let does_tell (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (x : u32) (w : u32) : bool
 with tells
-= let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+= let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
   find_image c k l n f b s x w 0 0 40 <> 0
 
 let spec at_entry (p : u32) : place
-= { op = 0; loop = 0; low = p; first = p; count = 0; skip = 0; past = p; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 }
+= { op = 0; loop = 0; low = p; first = p; count = 0; skip = 0; past = p; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 }
 
 let spec made_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (x : u32) (w : u32) : bool @opaque
 = image c k l n g b (at_entry (get k.takes g)) x w 0 0 40 <> 0
@@ -2026,12 +2029,12 @@ let spec made_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : 
 let is_made_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (x : u32) (w : u32) : bool
 with made_of
 = let p = row k.takes g in
-  let s : place = { op = 0; loop = 0; low = p; first = p; count = 0; skip = 0; past = p; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+  let s : place = { op = 0; loop = 0; low = p; first = p; count = 0; skip = 0; past = p; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
   find_image c k l n g b s x w 0 0 40 <> 0
 
 let does_say (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool
 with says
-= let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+= let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
   row k.uend o > from_row k.uend o && find_image c k l n f b s (the_operand k o 0) (the_bared c k l n f b s (from_row c.fend f) o z 40) 0 0 40 = 250
 
 let the_place (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u32) (later : bool) : place
@@ -2047,7 +2050,7 @@ with at_loop
   let at : usize = if later then ob + (if y = 0 then 0 else y - 1) else o in
   { op = at; loop = o; low = lo; first = lo +| r +| (if t then 1 else 0); count = if t then r else to -| lo -| r -| r;
     skip = if t && later = false then 3 else 0; past = to; turns = t; later = later;
-    since = row n.since at; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0 }
+    since = row n.since at; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 }
 
 let does_have_place (c : core) (k : code) (n : notes) (f : usize) (b : base) (j : u32) (s : place) : bool
   ensures result = has_place c k n f b j s
@@ -2104,7 +2107,7 @@ with shrinks
         let tb : usize = b.term in
         let to = row k.takes g in
         let w = nth_arg l (tb + nth_arg l (tb + z) 1) 0 in
-        let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row n.since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0 } in
+        let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row n.since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
         does_have k m 1 && does_have k p 1 && does_fall c k l n b (the_operand k m 0) z && find_image c k l n g b s (the_operand k p 0) w 0 0 40 <> 0)))
 
 let is_weighed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (x : u32) (y : u32) : bool
@@ -2201,7 +2204,7 @@ let give_there (c : core) (k : code) (l : logic) (one : [u32]) (two : [u32]) (si
 (* The place s in the state that operation p is in, as `the_here`. *)
 let its_own (k : code) (since : [u32]) (g : usize) (b : base) (s : place) (p : usize) : place
 = if s.first <> 0xffff_ffff then s
-  else { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = row since p; day = the_day k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far }
+  else { op = s.op; loop = s.loop; low = s.low; first = s.first; count = s.count; skip = s.skip; past = s.past; turns = s.turns; later = s.later; since = row since p; day = the_day k g b; bound = s.bound; var = s.var; outer = s.outer; far = s.far; third = s.third; last = s.last }
 
 (* The same for buffer v at operation p, which may be what one was on entry. *)
 let give_old (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (g : usize) (b : base) (s : place) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (p : usize) (v : u32) (w : u32) (least : u64) : unit
@@ -2297,14 +2300,14 @@ let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32
       let h : usize = g' - 1 in
       let p = find_nth c k l 1 h (g - from) in
       let to = row k.takes h in
-      let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0 } in
+      let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
       if p >= len c.oname then () else note_image c k l by one two since own held still h b s (the_operand k p 0) z 0 0 40 least))
   else if kind = 12 then (
-    let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+    let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
     let w = if meaning c.class k.detail o = 147 then nth_arg l (tb + z) 0 else z in
     give_beside c k l by one two since f b s own held still o (the_operand k o 1) (nth_arg l (tb + nth_arg l (tb + w) 0) 0) least)
   else if kind = 1 || kind = 4 || meaning c.class c.oname o = 6 then (
-    let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+    let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
     if the_operands k o = 0 then () else note_image c k l by one two since own held still f b s (the_operand k o 0) z 0 0 40 least)
   else if u = 0 || kind <> 2 && kind <> 3 then ()
   else (
