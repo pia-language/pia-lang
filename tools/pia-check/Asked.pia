@@ -56,8 +56,8 @@ module Pia.Check.Asked : Asked
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
-import Pia.Check.Forms.Forms { spelt, is_spelt, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number }
-import Pia.Check.Values.Values { inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, most, is_most, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, shift_in, the_shift_in, chosen, is_chosen, reach, the_reach, the_value, measurable, long_at, breadth, number_size, spells, bare, worked, joined, holds_it, ends_it, does_end_it, made_by, base_of, is_measurable, the_long, the_breadth, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
+import Pia.Check.Forms.Forms { spelt, is_spelt, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number, breadth, chosen, is_chosen, the_breadth, reckoned, is_reckoned, is_opened, is_whole, opened, whole }
+import Pia.Check.Values.Values { inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, most, is_most, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, shift_in, the_shift_in, reach, the_reach, the_value, measurable, long_at, number_size, spells, bare, worked, joined, holds_it, ends_it, does_end_it, made_by, base_of, is_measurable, the_long, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
 import Pia.Check.Typed.Typed { side_of, is_side_of }
 import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
 
@@ -212,14 +212,6 @@ interface Asked = sig
   let spec freed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (t : u32) -> u32
   let spec next_term : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (w : u32) -> u32
   let spec of_one_on : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : usize) -> (v : u32) -> (i : u8) -> u8
-  (** Term w is the whole number that term x of the machine stands for, below 0
-      where its sign says so. *)
-  let spec opened : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
-  (** Term w is what an operation on whole numbers, named by class q with the
-      attribute that class d names, gives of the terms x and y. *)
-  let spec counted : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (d : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
-  (** Term w is the whole number that the attribute of operation p spells. *)
-  let spec whole : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> bool
   (** Name u is that of the equality of the elements of a generic function. *)
   let spec equates : (l : logic) -> (u : u32) -> bool
   (** Operation p says what two other values say, and an `if` its condition. *)
@@ -443,10 +435,6 @@ let spec given (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : pla
 
 let spec given_long (k : code) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : u8 @opaque
 = if comes s v && measurable n b (source k s v) && long_at k b (source k s v) = w then 65 else 0
-
-let spec whole (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool @opaque
-= means c.class k.detail p = 132 && (top c l b w = 124 || top c l b w = 136) &&
-  same_number l.names (start l.nend (get k.detail p) + 7) 34 (start l.nend (get l.top (b.term + w)) + 23) 32
 
 let spec plain (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u8 @opaque
 = let q = means c.class c.oname p in
@@ -687,22 +675,6 @@ let spec moded (c : core) (k : code) (l : logic) (b : base) (h : base) (v : u32)
   if capped c k p && summed c k l b h v p w i j <> 0 then summed c k l b h v p w i j
   else if confined c k l b p t w z && exact c l b p z (left l b q 84 (shift_in c l b q z)) (right l b q 84 (shift_in c l b q z)) i j then sized c l t else 0
 
-let spec opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
-= let u = arg_of l (b.term + w) 0 in
-  let t = arg_of l (b.term + w) 1 in
-  let h = arg_of l (b.term + t) 0 in
-  let m = arg_of l (b.term + t) 1 in
-  of_two c l b w 126 u t && of_two c l b u 41 (arg_of l (b.term + u) 0) x && top c l b (arg_of l (b.term + u) 0) = 135 &&
-  chosen c l b t h m (arg_of l (b.term + t) 2) && top c l b (arg_of l (b.term + t) 2) = 136 &&
-  of_two c l b h 33 x (arg_of l (b.term + h) 1) && zero c l b (arg_of l (b.term + h) 1) &&
-  (breadth c l b x = 68 && top c l b m = 133 || breadth c l b x = 132 && top c l b m = 134)
-
-let spec counted (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
-= if q <> 120 then of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y
-  else if d = 87 then of_two c l b w 27 x y
-  else if d = 88 then of_one c l b w 19 (arg_of l (b.term + w) 0) && of_two c l b (arg_of l (b.term + w) 0) 27 x y
-  else d >= 89 && d <= 92 && of_two c l b w (if d = 89 then 128 else if d = 90 then 129 else if d = 91 then 130 else 131) x y
-
 let spec on_whole (c : core) (p : usize) : bool
 = means c.class c.oname p >= 120 && means c.class c.oname p <= 123
 
@@ -719,7 +691,7 @@ let spec of_them (c : core) (k : code) (l : logic) (b : base) (h : base) (v : u3
 = if means c.class c.oname p = 81 then wider i j
   else if means c.class c.oname p = 8 then (if i <> 0 && j <> 0 && of_two c l b w 27 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) then 250 else 0)
   else if on_whole c p then
-    (if i <> 0 && j <> 0 && counted c l b (means c.class c.oname p) (means c.class k.detail p) w (one_of c k l b p w) (two_of c k l b p w) then 250 else 0)
+    (if i <> 0 && j <> 0 && reckoned c l b (means c.class c.oname p) (means c.class k.detail p) w (one_of c k l b p w) (two_of c k l b p w) then 250 else 0)
   else if fenced c k p then moded c k l b h v p w i j else of_both c k l b p w i j
 
 let spec parted (c : core) (k : code) (l : logic) (n : notes) (h : base) (b : base) (p : usize) (w : u32) : bool @opaque
@@ -1064,14 +1036,6 @@ with given_long
   else (
     let x = the_source k s v in
     if is_measurable n b x && the_long k b x = w then 65 else 0)
-
-let is_whole (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool
-  ensures result = whole c k l b p w
-with whole
-= let tb : usize = b.term in
-  let q = the_top c l b w in
-  meaning c.class k.detail p = 132 && (q = 124 || q = 136) &&
-  is_same_number l.names (from_row l.nend (row k.detail p) + 7) 34 (from_row l.nend (row l.top (tb + w)) + 23) 32
 
 let is_plain (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u8
   ensures result = plain c k l b p w
@@ -1459,33 +1423,6 @@ with moded
   if s <> 0 then s
   else if is_confined c k l b p t w z && is_exact c l b p z (the_left l b q 84 u) (the_right l b q 84 u) i j then the_size c l t else 0
 
-let is_opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
-  ensures result = opened c l b w x
-with opened
-= let tb : usize = b.term in
-  let u = nth_arg l (tb + w) 0 in
-  let t = nth_arg l (tb + w) 1 in
-  let h = nth_arg l (tb + t) 0 in
-  let m = nth_arg l (tb + t) 1 in
-  let f = nth_arg l (tb + u) 0 in
-  let y = nth_arg l (tb + t) 2 in
-  let z = nth_arg l (tb + h) 1 in
-  let r = the_breadth c l b x in
-  is_of_two c l b w 126 u t && is_of_two c l b u 41 f x && the_top c l b f = 135 &&
-  is_chosen c l b t h m y && the_top c l b y = 136 && is_of_two c l b h 33 x z && is_zero c l b z &&
-  (r = 68 && the_top c l b m = 133 || r = 132 && the_top c l b m = 134)
-
-let is_counted (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool
-  ensures result = counted c l b q d w x y
-with counted
-= let tb : usize = b.term in
-  if q <> 120 then is_of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y
-  else if d = 87 then is_of_two c l b w 27 x y
-  else if d = 88 then (
-    let z = nth_arg l (tb + w) 0 in
-    is_of_one c l b w 19 z && is_of_two c l b z 27 x y)
-  else d >= 89 && d <= 92 && is_of_two c l b w (if d = 89 then 128 else if d = 90 then 129 else if d = 91 then 130 else 131) x y
-
 let the_one (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u32
   ensures result = one_of c k l b p w
 with one_of
@@ -1514,7 +1451,7 @@ with of_them
   if meaning c.class c.oname p = 81 then the_wider i j
   else if meaning c.class c.oname p = 8 then (if i <> 0 && j <> 0 && is_of_two c l b w 27 (nth_arg l (tb + w) 0) (nth_arg l (tb + w) 1) then 250 else 0)
   else if meaning c.class c.oname p >= 120 && meaning c.class c.oname p <= 123 then
-    (if i <> 0 && j <> 0 && is_counted c l b (meaning c.class c.oname p) (meaning c.class k.detail p) w (the_one c k l b p w) (the_two c k l b p w) then 250 else 0)
+    (if i <> 0 && j <> 0 && is_reckoned c l b (meaning c.class c.oname p) (meaning c.class k.detail p) w (the_one c k l b p w) (the_two c k l b p w) then 250 else 0)
   else if is_fenced c k p then is_moded c k l b h v p w i j else is_of_both c k l b p w i j
 
 let the_arm (k : code) (h : base) (y : u32) : u32

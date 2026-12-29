@@ -27,8 +27,8 @@ import Pia.Check.Terms.Terms { arg_of, nth_arg, get, flag, means, start, row, ma
 import Pia.Check.Calls.Calls { work }
 import Pia.Check.Listed.Listed { constant, is_constant }
 import Pia.Check.Asked.Asked { buffer, is_buffer, is_old, was, is_an_old, the_was, tells, does_tell }
-import Pia.Check.Forms.Forms { base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have }
-import Pia.Check.Values.Values { measurable, is_measurable, long_at, the_long, the_value, ends_it, does_end_it, chosen, is_chosen, owned, is_owned, of_length, the_length, of_value, take_name }
+import Pia.Check.Forms.Forms { base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, chosen, is_chosen }
+import Pia.Check.Values.Values { measurable, is_measurable, long_at, the_long, the_value, ends_it, does_end_it, owned, is_owned, of_length, the_length, of_value, take_name }
 import Pia.Check.Written.Written { days, day_of, the_day, told, is_told, slots_of, the_slots, leaves, does_leave, goes_on, does_go_on, has_then, is_has_then, give_then }
 
 interface Given = sig

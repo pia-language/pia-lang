@@ -38,6 +38,7 @@ lemmas=${32}
 reading=${33}
 bytes=${34}
 tables=${35}
+whole=${36}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -375,6 +376,22 @@ without() {
 without 'values=\[72' 'values=[73' 9
 without 101 100 9
 without 'values=\[-1' 'values=[-2' 8
+
+# Three goals count with whole numbers of any size. Two ask that of a number of
+# the machine too, so what its sign takes off has to be right.
+core=$tmp/whole.core
+"$piac" --verify --no-lint --core-file="$core" "$whole" >/dev/null ||
+  fail "piac, on whole"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 3 ] || fail "$(asks "$core") goals over whole numbers ask what the code says, not 3"
+renamed "bv2int 0" "smt.int.sub 0" "smt.int.add 1" "smt.int.mul 2" \
+  "295147905179352825856 0"
+for op in '1 1' '2 1' '3 2'; do
+  LC_ALL=C sed "s/int.cmp pred=${op% *}/int.cmp pred=0/g" "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = "${op#* }" ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with another comparison than ${op% *}, not ${op#* }"
+done
+LC_ALL=C sed 's/value="3"/value="2"/g' "$core" >"$tmp/bad.core"
+[ "$(asks "$tmp/bad.core")" = 2 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with 2 for 3, not 2"
 
 # What calls assume that a function `ensures` is what its goals claim, for each
 # of the nine clauses. One counts no more when what the contract says, what the

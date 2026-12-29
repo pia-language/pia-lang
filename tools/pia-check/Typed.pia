@@ -21,8 +21,8 @@ module Pia.Check.Typed : Typed
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
-import Pia.Check.Forms.Forms { near, base, top, the_top, of_two, is_of_two, exactly, is_exactly, wide_as, the_width, same_number, is_same_number }
-import Pia.Check.Values.Values { base_of, number_size, the_number_size, breadth, the_breadth }
+import Pia.Check.Forms.Forms { near, base, top, the_top, of_two, is_of_two, exactly, is_exactly, wide_as, the_width, same_number, is_same_number, breadth, the_breadth }
+import Pia.Check.Values.Values { base_of, number_size, the_number_size }
 
 interface Typed = sig
   (** The text at p starts the name of a type of numbers, `!pia.int<`. *)

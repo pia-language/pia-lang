@@ -41,8 +41,8 @@ module Pia.Check.Written : Written
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { put, get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg }
-import Pia.Check.Forms.Forms { base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top }
-import Pia.Check.Values.Values { ends_it, does_end_it, contents, is_contents, give_held, chosen, is_chosen, owned, is_owned, take_name, little, the_little, measurable, is_measurable, long_at, the_long }
+import Pia.Check.Forms.Forms { base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, chosen, is_chosen }
+import Pia.Check.Values.Values { ends_it, does_end_it, contents, is_contents, give_held, owned, is_owned, take_name, little, the_little, measurable, is_measurable, long_at, the_long }
 import Pia.Check.Reached.Reached { open_at, is_open_at }
 import Pia.Check.Listed.Listed { cleared, is_cleared, constant, is_constant }
 

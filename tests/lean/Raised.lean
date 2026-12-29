@@ -451,7 +451,7 @@ theorem floored_right {w a b s : Nat} {x y z t : BitVec w} {m n : Int} (hx : Rig
     rw [BitVec.slt_eq_decide, hz, h.1]; exact decide_eq_false (by omega)
   simp [hl]
 
-/-- `opened` in Asked.pia: what Z3's `bv2int` gives has no sign, so 2 to the number
+/-- `opened` in Forms.pia: what Z3's `bv2int` gives has no sign, so 2 to the number
 of bits is taken off where the sign is set. What is left is the whole number. -/
 theorem opened_right {w a : Nat} {x z : BitVec w} {m : Int} (hx : Right x m a) (hz : z.toInt = 0) :
     (x.toNat : Int) - (if x.slt z then (2 : Int) ^ w else 0) = m := by
