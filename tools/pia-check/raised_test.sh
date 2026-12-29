@@ -59,6 +59,7 @@ defined=${53}
 loose=${54}
 vowed=${55}
 unknown=${56}
+thrice=${57}
 
 asks() {
   said "$1" "$line"
@@ -1010,6 +1011,25 @@ if turn; then
     grep -qx "$4 $other" "$tmp/said" || fail "not $4 of a copy with $2 for $1"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
+  done
+fi
+
+# A definition may have a quantifier in another in a third, and the innermost body
+# reads the variables of all three. Its row stops counting when a range is not that
+# of a variable's type, when the body says something else, and when the relation is
+# on a type that the checker does not know.
+if turn; then
+  core=$tmp/thrice.core
+  "$piac" --verify --no-lint --core-file="$core" "$thrice" >/dev/null ||
+    fail "piac, on thrice"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "0 more are not known to be"
+  [ "$(asks "$core")" = 2 ] || fail "$(asks "$core") facts of thrice are what the code gives, not 2"
+  for change in "bv<11> bv<12>" "bv<13> bv<14>" "bv<17> bv<16>" "bv<3> bv<2>" 'record<"t"> record<"u">'; do
+    set -- $change
+    LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = 1 ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not 1"
   done
 fi
 echo PASS

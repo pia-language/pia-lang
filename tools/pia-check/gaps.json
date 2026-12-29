@@ -1,21 +1,18 @@
 {
  "files": {
-  "lib/Pia/Core/Algo/BinarySearch.pia": {
-   "meanings": 1
-  },
+  "lib/Pia/Core/Algo/BinarySearch.pia": {},
   "lib/Pia/Core/Algo/Heap.pia": {
-   "meanings": 22,
+   "meanings": 7,
    "facts": 16
   },
   "lib/Pia/Core/Algo/Merge.pia": {
    "goals": 1,
-   "meanings": 1,
    "facts": 5
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
   "lib/Pia/Core/Algo/Numeric.pia": {},
   "lib/Pia/Core/Algo/PartialSort.pia": {
-   "meanings": 5,
+   "meanings": 1,
    "facts": 12
   },
   "lib/Pia/Core/Algo/Partition.pia": {
@@ -24,19 +21,19 @@
   "lib/Pia/Core/Algo/Permutation.pia": {},
   "lib/Pia/Core/Algo/Remove.pia": {},
   "lib/Pia/Core/Algo/Search.pia": {
-   "meanings": 7
+   "meanings": 1
   },
   "lib/Pia/Core/Algo/Set.pia": {
-   "meanings": 5
+   "meanings": 2
   },
   "lib/Pia/Core/Algo/SetSymmetric.pia": {
-   "meanings": 2
+   "meanings": 1
   },
   "lib/Pia/Core/Algo/SetUnion.pia": {
-   "meanings": 2
+   "meanings": 1
   },
   "lib/Pia/Core/Algo/Sort.pia": {
-   "meanings": 6,
+   "meanings": 5,
    "facts": 9
   },
   "lib/Pia/Core/Ascii.pia": {},

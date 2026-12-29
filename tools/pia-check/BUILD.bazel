@@ -1179,6 +1179,7 @@ sh_test(
         "$(rootpath testdata/loose.pia)",
         "$(rootpath testdata/vowed.pia)",
         "$(rootpath testdata/unknown.pia)",
+        "$(rootpath testdata/thrice.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1212,6 +1213,7 @@ sh_test(
         "testdata/loose.pia",
         "testdata/vowed.pia",
         "testdata/unknown.pia",
+        "testdata/thrice.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",

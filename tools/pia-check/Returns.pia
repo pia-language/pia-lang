@@ -449,7 +449,7 @@ with given_back
   else (
     let o : usize = row c.fend g - 1 in
     let q = row k.takes g in
-    let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+    let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
     if does_tell c l x = false || is_of_two c l b z 27 i j = false || does_state c k g o m = false || check c k l n m b = false || is_all_tied c k l n g b m = false || is_all_fitted c k l n g b s from whose = false then false
     else (
       let found : mutable bool = false in
@@ -538,7 +538,7 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
         let hi : usize = if row l.tend m <= len inner then row l.tend m else 0 in
         for t in lo .. hi do put inner t 0 done;
         let q = row k.takes g in
-        let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+        let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
         note c k l at size long by own one two since held still inner from whose g b (row l.tend m) start';
         for x in from_row l.xend m .. row l.xend m do
           let due = meaning c.class l.axiom x = 16 in
