@@ -7,7 +7,7 @@
   },
   "lib/Pia/Core/Algo/Merge.pia": {
    "goals": 3,
-   "facts": 11
+   "facts": 8
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
   "lib/Pia/Core/Algo/Numeric.pia": {
@@ -16,7 +16,7 @@
   },
   "lib/Pia/Core/Algo/PartialSort.pia": {
    "promises": 1,
-   "facts": 13
+   "facts": 12
   },
   "lib/Pia/Core/Algo/Partition.pia": {},
   "lib/Pia/Core/Algo/Permutation.pia": {},
@@ -41,7 +41,7 @@
   "lib/Pia/Core/Charconv.pia": {
    "goals": 4,
    "promises": 58,
-   "facts": 43
+   "facts": 12
   },
   "lib/Pia/Core/Digits.pia": {
    "promises": 2
@@ -171,7 +171,7 @@
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
    "goals": 2,
-   "facts": 3
+   "facts": 1
   },
   "tests/verify/cost_contract_branches.pia": {},
   "tests/verify/cost_functions.pia": {},
@@ -241,8 +241,7 @@
    "promises": 2
   },
   "tests/verify/goals_deterministic_cost.pia": {
-   "goals": 1,
-   "facts": 2
+   "goals": 1
   },
   "tests/verify/goals_model_copy.pia": {
    "goals": 4,
@@ -370,7 +369,7 @@
   },
   "tests/verify/opaque_nested.pia": {
    "promises": 1,
-   "facts": 2
+   "facts": 1
   },
   "tests/verify/open_ranges.pia": {},
   "tests/verify/out_owned.pia": {},

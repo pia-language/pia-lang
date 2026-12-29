@@ -50,7 +50,7 @@ import Pia.Check.Asked.Asked { place, at_call, shrinks, settled, does_shrink, is
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Written.Written { day_of, the_day }
 import Pia.Check.Needed.Needed { needed, is_needed }
-import Pia.Check.Always.Always { terms, whole, is_whole, ready, note_fine, after, is_after }
+import Pia.Check.Always.Always { terms, whole, is_whole, ready, note_fine, note_facts, holds, does_hold, after, is_after }
 import Pia.Check.Meaning.Meaning { table }
 import Pia.Check.Promises.Promises as P
 import Pia.Check.Calls.Calls { work }
@@ -117,6 +117,8 @@ interface Raised = sig
       more there are, with a word for each value, name, operation and function
       to work in. `fine` has the terms that are always true, and the ten after
       it, and `kinds`, are for finding them.
+      `ranged` marks each fact that is so because of the range that each element
+      of an array is in.
       Then how many promises that calls rely on are what a goal of the function
       proved (Pia.Check.Promises), how many of a function with goals are not, and
       how many are of one that is proved another way. `at` has 1 more than the
@@ -124,7 +126,7 @@ interface Raised = sig
       for each term to work in. The last two are how many calls assume a
       contract, by `w`, of what they pass and get back (Pia.Check.Given), and
       how many are not known to. *)
-  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize)
     requires len subst <= 0xffff_ffff
 end
 
@@ -469,7 +471,22 @@ let is_fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : 
 with fair
 = is_whole c l z f
 
-let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize)
+(* Fact x of function f is so, where what an array has in it is as the types in
+   `kinds` say, and those are right. *)
+let spec ranged_right (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (f : usize) (b : base) (x : usize) : bool @opaque
+= holds c l z f x && Seen.kinds_right k own held f b z.held.kinds
+
+let mark_facts (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (f : usize) (b : base) (ranged : inout mutable [u8]) : unit
+  requires Seen.kinds_right k own held f b z.held.kinds
+  ensures forall (x in 0 .. len ranged). ranged.[x] <> 0 ==> old ranged.[x] <> 0 || ranged_right c k l own held z f b x
+with ranged_right
+= for x in from_row l.xend f .. row l.xend f
+    invariant forall (y in 0 .. len ranged). ranged.[y] <> 0 ==> old ranged.[y] <> 0 || ranged_right c k l own held z f b y
+  do
+    if x < len ranged && meaning c.class l.top (from_row l.tend f + row l.term x) = 45 && does_hold c l z f x then ranged.[x] <- 1 else ()
+  done
+
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let borne : mutable usize = 0 in
@@ -509,10 +526,12 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
        else P.find c k l f b (first - 1) size by one two since still own held pair slot new);
       Seen.note_kinds k own held f b kinds;
       note_fine c l kinds f fine shut last rule clause off subst reach low first' new' used;
+      note_facts c l kinds f rule clause off subst first' new' used;
       let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
       let w' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
       let z : terms = { fine = fine; how = how; reach = reach; low = low; held = w'; last = last } in
       let sound = is_fair c k l own held z f b in
+      mark_facts c k l own held z f b ranged;
       let m : grounds = { calls = calls; pure = pure; said = z } in
       let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = [] } in
       let good = sound && check c k l n f b in

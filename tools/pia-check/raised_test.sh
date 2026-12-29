@@ -351,8 +351,11 @@ core=$tmp/bytes.core
 expect 0 "$core" "1 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") goals over an array of bytes ask what the code says, not 6"
 renamed "smt.ite 5"
+# So may the facts that goals assume, of the same functions at each element.
+expect 0 "$core" "5 more say what a function in a specification means of elements, by the range of their type"
 for more in 254 256; do
   LC_ALL=C sed "s/slice<!pia.int<0, 255>/slice<!pia.int<0, $more>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "0 more say what a function in a specification means of elements, by the range of their type"
   [ "$(asks "$tmp/bad.core")" = 3 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says of bytes up to $more, not 3"
 done
 

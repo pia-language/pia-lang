@@ -11,6 +11,8 @@
    type's range, which the condition before it says, so the second part of an
    `and` may take the first as given. It may ask that an element of an array is
    in its type's range too, which the type that `kinds` has for the array says.
+   So may a clause of a fact that goals assume (`holds`), which Pia.Check.Nested
+   leaves, as it does not see the types.
 
    The terms that are put for a clause's constants may read any variable, but
    for one of a quantifier of the clause's own, which would catch it: those all
@@ -52,6 +54,15 @@ interface Always = sig
       the others but `subst`, of which `used` is how much is, and marks those that
       are. `kinds` has the types that Pia.Check.Contents notes. *)
   let note_fine : (c : core) -> (l : logic) -> (kinds : [u32]) -> (f : usize) -> (fine : inout mutable [u8]) -> (shut : [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : [u32]) -> (low : [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> unit
+    requires len subst <= 0xffff_ffff && used <= len subst
+    ensures len subst = old (len subst) && used <= len subst
+  (** Fact x of function f is true wherever those before it are. *)
+  let spec holds : (c : core) -> (l : logic) -> (z : terms) -> (f : usize) -> (x : usize) -> bool
+  let does_hold : (c : core) -> (l : logic) -> (z : terms) -> (f : usize) -> (x : usize) -> bool
+    ensures result ==> holds c l z f x
+  (** Looks for what makes a fact of function f so that starts with a quantifier,
+      as `note_fine` does. *)
+  let note_facts : (c : core) -> (l : logic) -> (kinds : [u32]) -> (f : usize) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> unit
     requires len subst <= 0xffff_ffff && used <= len subst
     ensures len subst = old (len subst) && used <= len subst
   let is_whole : (c : core) -> (l : logic) -> (z : terms) -> (f : usize) -> bool
@@ -98,6 +109,10 @@ with after
 
 let spec whole (c : core) (l : logic) (z : terms) (fine : [u8]) (f : usize) : bool @opaque
 = shuts l z f && (forall (t in 0 .. len fine). start l.tend f <= t && t < get l.tend f && fine.[t] <> 0 ==> (if fine.[t] = 2 then beside c l z f t else stands c l z f t))
+
+let spec holds (c : core) (l : logic) (z : terms) (f : usize) (x : usize) : bool @opaque
+= start l.xend f <= x && x < get l.xend f && all_bounded c.class l z.reach f && shuts l z f &&
+  sure c l z.held z.how (start l.tend f) (get l.tend f) (start l.xend f) z.reach 0 { near = 0; next = 0; far = 0 } (get l.before x) (get l.term x) 64
 
 let does_stand (c : core) (l : logic) (z : terms) (f : usize) (t : usize) : bool
   requires all_bounded c.class l z.reach f
@@ -263,3 +278,19 @@ let note_fine (c : core) (l : logic) (kinds : [u32]) (f : usize) (fine : inout m
         done)
       else ()
     done)
+
+let does_hold (c : core) (l : logic) (z : terms) (f : usize) (x : usize) : bool
+with holds
+= if x < from_row l.xend f || x >= row l.xend f then false
+  else if is_sure c l z.held z.how (from_row l.tend f) (row l.tend f) (from_row l.xend f) z.reach 0 { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64 = false then false
+  else are_bounded c.class l z.reach f && is_shut l z f
+
+let note_facts (c : core) (l : logic) (kinds : [u32]) (f : usize) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
+= let tb = from_row l.tend f in
+  let base : usize = tb in
+  for x in from_row l.xend f .. row l.xend f
+    invariant len subst = old (len subst) && used <= len subst
+  do
+    if meaning c.class l.top (base + row l.term x) <> 45 then ()
+    else visit c l kinds rule clause off subst at new used tb (from_row l.xend f) { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64 false
+  done

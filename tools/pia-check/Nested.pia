@@ -11,8 +11,8 @@
    conditions it is under, none that reads the variable of a quantifier between
    them, or of a fact before, where that part reads no variable, or right in
    itself, or one side of the range of an array's elements, by the type that
-   `kinds` has for the array. A fact has no `kinds`: only Pia.Check.Always, which
-   reads what the goals say first, does. A quantifier of the clause's own has a variable in the fact that no
+   `kinds` has for the array. Only Pia.Check.Always has `kinds`, for what goals say
+   first and for the facts that this rule leaves. A quantifier of the clause's own has a variable in the fact that no
    term put for a constant reads, or it would catch it, and that no other of
    the clause's has. `reach` says so: it is greater for a term that reads a
    variable than for one that only reads variables that come before it.
