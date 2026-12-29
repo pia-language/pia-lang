@@ -57,6 +57,7 @@ handed=${51}
 encoded=${52}
 defined=${53}
 loose=${54}
+vowed=${55}
 
 asks() {
   said "$1" "$line"
@@ -965,5 +966,24 @@ if turn; then
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $now for $was, not $3"
   done
+fi
+
+# What each `ensures` of a function in a specification claims is what the row with
+# all of them says. The row stops counting when one of its parts says something
+# else, and when it holds of arguments that the function may not be called with.
+if turn; then
+  core=$tmp/vowed.core
+  "$piac" --verify --no-lint --core-file="$core" "$vowed" >/dev/null ||
+    fail "piac, on vowed"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "0 more are not known to be"
+  [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") facts of vowed are what the code gives, not 9"
+  for change in "bv<3> bv<2> 8" "bv<40> bv<41> 7" "bv<1000> bv<1001> 7" "bv<5555> bv<5556> 7"; do
+    set -- $change
+    LC_ALL=C sed "s/smt\.$1/smt.$2/g;s/#$1/#$2/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
+  done
+  renamed "smt.and 3"
 fi
 echo PASS

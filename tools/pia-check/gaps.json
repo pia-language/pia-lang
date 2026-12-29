@@ -52,7 +52,7 @@
    "contracts": 14
   },
   "lib/Pia/Core/Charconv.pia": {
-   "meanings": 15,
+   "meanings": 8,
    "facts": 12
   },
   "lib/Pia/Core/Digits.pia": {
@@ -87,7 +87,7 @@
    "facts": 9
   },
   "lib/Pia/Math/Log.pia": {
-   "meanings": 2
+   "meanings": 1
   },
   "tests/verify/adapters.pia": {},
   "tests/verify/arena.pia": {
@@ -104,7 +104,7 @@
   "tests/verify/assumes.pia": {},
   "tests/verify/axioms_apply.pia": {
    "goals": 2,
-   "meanings": 2
+   "meanings": 1
   },
   "tests/verify/bits.pia": {
    "goals": 1,
@@ -219,7 +219,6 @@
   "tests/verify/explicit_type_args_inout.pia": {},
   "tests/verify/foreign_slices.pia": {},
   "tests/verify/frames_opaque.pia": {
-   "meanings": 1,
    "facts": 2
   },
   "tests/verify/generic_calls.pia": {},
@@ -404,7 +403,7 @@
   },
   "tests/verify/quantified_defs.pia": {
    "goals": 4,
-   "meanings": 2,
+   "meanings": 1,
    "facts": 1
   },
   "tests/verify/quantified_slots.pia": {},
@@ -469,19 +468,15 @@
    "meanings": 2
   },
   "tests/verify/repeated_call_ranges.pia": {},
-  "tests/verify/sediment.pia": {
-   "meanings": 1
-  },
+  "tests/verify/sediment.pia": {},
   "tests/verify/sediment_order.pia": {
    "goals": 4,
    "promises": 4,
    "calls": 1,
    "contracts": 1,
-   "meanings": 3,
    "facts": 36
   },
   "tests/verify/sediment_transport.pia": {
-   "meanings": 1,
    "facts": 6
   },
   "tests/verify/shapes.pia": {
