@@ -47,7 +47,7 @@ import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, o
 import Pia.Check.Names.Names { at_place, is_at_place, does_end_it, does_test, ends_it, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, owned, roomy, take_name, tests, the_little, the_long, the_loop }
 import Pia.Check.Parts.Parts { columns, the_columns, does_wrap, gauged, head, is_gauged, is_named_so, named_so, the_head, wraps, tagged, is_tagged, part, is_part, part_long, is_part_long }
 import Pia.Check.Capped.Capped { adds_up, does_add_up }
-import Pia.Check.Alike.Alike { beside, is_beside }
+import Pia.Check.Alike.Alike { beside, is_beside, reaches, does_reach }
 import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
 
 interface Values = sig
@@ -184,6 +184,9 @@ interface Values = sig
   (** Operation o adds to a cost, and its term is what a function of the file
       makes of the operands, by code that stops at the most the type has. *)
   let spec heaped : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+  (** Value v is a sum that goes round its type, of where a slice starts and how
+      long it is, so it is where the slice ends. *)
+  let spec ended : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (v : u32) -> bool
   let spec unturned : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
   (** Value v, which operation o gives alone, is marked for what o says of its
       operands. *)
@@ -688,6 +691,15 @@ let spec unturned (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : 
   (zero c l b (term_at k b x) && s = j || zero c l b (term_at k b y) && s = i ||
    s <= sized c l t && holds_it 74 s i j (breadth c l b w))
 
+let spec ended (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
+= let t = get k.types (b.value + v) in
+  let w = term_at k b v in
+  let x = operand k o 0 in
+  let y = operand k o 1 in
+  means c.class k.detail o = 148 && unsigned c l t = 64 && has k o 2 && known n b x && known n b y &&
+  flag n.size (b.value + x) <= 65 && flag n.size (b.value + y) <= 65 && flag n.size (b.value + v) = 65 && breadth c l b w > 66 &&
+  of_two c l b w 42 (term_at k b x) (term_at k b y) && reaches c k n f b x y
+
 let spec unbounded (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool @opaque
 = let q = means c.class c.oname o in
   let w = term_at k b v in
@@ -716,7 +728,7 @@ let spec made (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : bas
     else get k.gives o = 1 && (if q = 83 then measured c k l n b o v else if q = 7 then idle c k l n b v else if q = 104 then fetched c k l n f b o v
       else if q >= 138 && q <= 140 then tallies c k l n b o v
       else if q >= 118 && q <= 123 then unbounded c k l n b o v
-      else made_so c k l n b o v || q = 74 && stops c k l n b o v || clamps c k l n b o v || q = 74 && unturned c k l n b o v || q = 74 && heaped c k l n b o v || as_given c k n f b o v)))
+      else made_so c k l n b o v || q = 74 && stops c k l n b o v || clamps c k l n b o v || q = 74 && unturned c k l n b o v || q = 74 && ended c k l n f b o v || q = 74 && heaped c k l n b o v || as_given c k n f b o v)))
 
 let spec counted (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) : bool @opaque
 = let w = long_at k b v in
@@ -1418,6 +1430,20 @@ with unturned
     (is_zero c l b x' && s = j || is_zero c l b y' && s = i ||
      s <= the_size c l t && does_hold_it 74 s i j (the_breadth c l b w)))
 
+let has_ended (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool
+  ensures result = ended c k l n f b o v
+with ended
+= if meaning c.class k.detail o <> 148 then false
+  else (
+    let vb : usize = b.value in
+    let t = row k.types (vb + v) in
+    let w = the_term k b v in
+    let x = the_operand k o 0 in
+    let y = the_operand k o 1 in
+    is_unsigned c l t = 64 && does_have k o 2 && is_known n b x && is_known n b y &&
+    mark n.size (vb + x) <= 65 && mark n.size (vb + y) <= 65 && mark n.size (vb + v) = 65 && the_breadth c l b w > 66 &&
+    is_of_two c l b w 42 (the_term k b x) (the_term k b y) && does_reach c k n f b x y)
+
 let is_made (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool
   requires f < len c.fname
   ensures result ==> made c k l n f b i v
@@ -1439,7 +1465,7 @@ with made
   else if q = 104 then is_fetched c k l n f b o v
   else if q >= 138 && q <= 140 then does_tally c k l n b o v
   else if q >= 118 && q <= 123 then is_unbounded c k l n b o v
-  else is_made_so c k l n b o v || q = 74 && does_stop c k l n b o v || does_clamp c k l n b o v || q = 74 && is_unturned c k l n b o v || q = 74 && is_heaped c k l n b o v || is_as_given c k n f b o v
+  else is_made_so c k l n b o v || q = 74 && does_stop c k l n b o v || does_clamp c k l n b o v || q = 74 && is_unturned c k l n b o v || q = 74 && has_ended c k l n f b o v || q = 74 && is_heaped c k l n b o v || is_as_given c k n f b o v
 
 let is_counted (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) : bool
   ensures result = counted c k l n b v
@@ -1829,7 +1855,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
     (if some <> 1 || q <> 104 then ()
      else give_then c k l b (the_day k f b) by one two since own held still (the_operand k o 0) (row since o) (nth_arg l (tb + the_term k b v) 0) least);
     (if q <> 213 then () else give_parts c k l b (the_day k f b) by one two since own held still o (the_term k b v) least);
-    let s : u8 = if i <> 0 && q >= 210 && q <= 213 then the_size c l (row k.types at) else if some <> 1 || i = 0 then 0 else if q = 74 && the_top c l b (the_term k b v) = 41 then the_size c l (row k.types at) else if q = 83 then 65 else if q = 7 || q = 104 || q >= 138 && q <= 140 then the_size c l (row k.types at) else if q >= 118 && q <= 123 then 250 else size_made c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v in
+    let s : u8 = if i <> 0 && q >= 210 && q <= 213 then the_size c l (row k.types at) else if some <> 1 || i = 0 then 0 else if q = 74 && the_top c l b (the_term k b v) = 41 then the_size c l (row k.types at) else if q = 74 && meaning c.class k.detail o = 148 && does_reach c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (the_operand k o 0) (the_operand k o 1) then the_size c l (row k.types at) else if q = 83 then 65 else if q = 7 || q = 104 || q >= 138 && q <= 140 then the_size c l (row k.types at) else if q >= 118 && q <= 123 then 250 else size_made c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v in
     put size at s;
     if s <> 0 && (if q >= 210 && q <= 212 then is_drawn c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o (if i <= 1 then row k.takes f else row k.made (o - 1)) v
                   else if q = 213 then is_built c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v
@@ -1839,7 +1865,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
                   else if q >= 138 && q <= 140 then does_tally c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
                   else if q >= 118 && q <= 123 then is_unbounded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
                   else is_made_so c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v ||
-                       q = 74 && does_stop c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || does_clamp c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || q = 74 && is_unturned c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || q = 74 && is_heaped c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || is_as_given c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v) then ()
+                       q = 74 && does_stop c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || does_clamp c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || q = 74 && is_unturned c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || q = 74 && has_ended c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v || q = 74 && is_heaped c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || is_as_given c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v) then ()
     else if take_name c l own (tb + the_term k b v) (the_value b v) least then put size at (the_size c l (row k.types at))
     else put size at 0)
 

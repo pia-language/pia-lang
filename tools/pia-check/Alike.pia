@@ -14,7 +14,10 @@
      (`passes`). Where the caller takes two results of the call for that, the
      function called returns two that are (`returns`).
 
-   The second is counted, and what is not known to be so is one of the gaps. *)
+   The second is counted, and what is not known to be so is one of the gaps.
+
+   And a slice's start and its length add up to where it ends, which is a number
+   of an index's type, so that sum does not go round (`reaches`). *)
 module Pia.Check.Alike : Alike
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -38,6 +41,14 @@ interface Alike = sig
   (** Operation i of function f cuts a slice from another, and x is what it
       gives. *)
   let spec cuts : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (x : u32) -> bool
+  (** Operation i of function f is of class q, reads at least one value, and x is
+      all that it gives. *)
+  let spec gives_one : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (x : u32) -> (q : u8) -> bool
+  (** Value x is the number at which a slice starts, and y how long that slice
+      is, so that their sum is where it ends. *)
+  let spec reaches : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (y : u32) -> bool
+  let does_reach : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (y : u32) -> bool
+    ensures result = reaches c k n f b x y
   (** The operations i and j cut from one number to another, and those are the same
       two values in both. *)
   let spec same_ends : (k : code) -> (b : base) -> (i : u32) -> (j : u32) -> bool
@@ -97,6 +108,21 @@ let spec cut_alike (c : core) (k : code) (n : notes) (f : usize) (b : base) (x :
 = let i = get n.by (b.value + x) in
   let j = get n.by (b.value + y) in
   i <> 0 && j <> 0 && cuts c k f b (i - 1) x && cuts c k f b (j - 1) y && same_ends k b (i - 1) (j - 1)
+
+let spec gives_one (c : core) (k : code) (f : usize) (b : base) (i : u32) (x : u32) (q : u8) : bool @opaque
+= let o : usize = b.op + i in
+  o < get c.fend f && means c.class c.oname o = q && has k o 1 && get k.gives o = 1 && x = made_by k f b i
+
+let spec reaches (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool @opaque
+= let p = get n.by (b.value + x) in
+  let q = get n.by (b.value + y) in
+  p <> 0 && q <> 0 && gives_one c k f b (p - 1) x 80 && gives_one c k f b (q - 1) y 80 &&
+  (let z = operand k (b.op + (q - 1)) 0 in
+   let r = get n.by (b.value + z) in
+   r <> 0 && gives_one c k f b (r - 1) z 83 &&
+   (let s = operand k (b.op + (r - 1)) 0 in
+    let i = get n.by (b.value + s) in
+    i <> 0 && cuts c k f b (i - 1) s && operand k (b.op + (i - 1)) 1 = operand k (b.op + (p - 1)) 0))
 
 let spec as_long (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool @opaque
 = (measurable n b x && measurable n b y && long_at k b x = long_at k b y) || cut_alike c k n f b x y
@@ -162,6 +188,34 @@ with cuts
   let o = ob + i in
   o < row c.fend f && meaning c.class c.oname o = 106 && does_have k o 3 && row k.gives o = 1 &&
   x = (if i = 0 then row k.takes f else row k.made (o - 1))
+
+let does_give_one (c : core) (k : code) (f : usize) (b : base) (i : u32) (x : u32) (q : u8) : bool
+  ensures result = gives_one c k f b i x q
+with gives_one
+= let ob : usize = b.op in
+  let o = ob + i in
+  o < row c.fend f && meaning c.class c.oname o = q && does_have k o 1 && row k.gives o = 1 &&
+  x = (if i = 0 then row k.takes f else row k.made (o - 1))
+
+let does_reach (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool
+  ensures result = reaches c k n f b x y
+with reaches
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let p = row n.by (vb + x) in
+  let q = row n.by (vb + y) in
+  if p = 0 || q = 0 then false
+  else if (does_give_one c k f b (p - 1) x 80 && does_give_one c k f b (q - 1) y 80) = false then false
+  else (
+    let z = the_operand k (ob + (q - 1)) 0 in
+    let r = row n.by (vb + z) in
+    if r = 0 then false
+    else if does_give_one c k f b (r - 1) z 83 = false then false
+    else (
+      let s = the_operand k (ob + (r - 1)) 0 in
+      let i = row n.by (vb + s) in
+      if i = 0 then false
+      else does_cut c k f b (i - 1) s && the_operand k (ob + (i - 1)) 1 = the_operand k (ob + (p - 1)) 0))
 
 let has_same_ends (k : code) (b : base) (i : u32) (j : u32) : bool
   ensures result = same_ends k b i j

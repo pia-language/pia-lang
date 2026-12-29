@@ -49,6 +49,7 @@ leaving=${43}
 back=${44}
 reals=${45}
 alike=${46}
+tiles=${47}
 
 asks() {
   said "$1" "$line"
@@ -238,7 +239,7 @@ if turn; then
   [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 14"
   renamed "pia_contract.forall 7" "pia_contract.exists 13" "pia_contract.yield 6" \
     "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 14"
-  code 14 25 7 169
+  code 14 25 7 167
 fi
 
 # The same of what a function's own claims say, and a callee's, where no term is
@@ -287,18 +288,18 @@ if turn; then
 fi
 
 # The same of what matters only under a condition: the right side of an `&&`, an
-# `||` or a `==>` in a contract or a specification. No rule says when a value
-# that is read twice matters. A call of what a concept asks for leaves a buffer as
-# it was, since it may write none of its operands.
+# `||` or a `==>` in a contract or a specification, for each reader of it. A call
+# of what a concept asks for leaves a buffer as it was, since it may write none of
+# its operands.
 if turn; then
   core=$tmp/under.core
   "$piac" --verify --no-lint --core-file="$core" "$under" >/dev/null ||
     fail "piac, on needed"
-  expect 0 "$core" "1 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 22 ] || fail "$(asks "$core") goals under a condition ask what the code says, not 22"
-  renamed "arith.andi 17" "arith.ori 17" "arith.xori 19" "arith.constant 19" \
-    "value=true 0" "pia_contract.ensures 19" "pia_contract.yield 22" "func.call 21"
-  code 22 52 2 102
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 25 ] || fail "$(asks "$core") goals under a condition ask what the code says, not 25"
+  renamed "arith.andi 19" "arith.ori 19" "arith.xori 22" "arith.constant 22" \
+    "value=true 0" "pia_contract.ensures 22" "pia_contract.yield 25" "func.call 24"
+  code 25 59 2 99
 fi
 
 # The same of what a quantifier says first: nothing of a variable of a type that
@@ -786,6 +787,18 @@ if turn; then
   [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls pass slices of one length, not 3"
   renamed "pia.slice 0" "func.return 1"
   code 3 0 8 12
+fi
+
+# Where a slice ends is its start and its length together, a sum that may go round
+# its type and does not.
+if turn; then
+  core=$tmp/tiles.core
+  "$piac" --verify --no-lint --core-file="$core" "$tiles" >/dev/null ||
+    fail "piac, on tiles"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") goals of tiles ask what the code says, not 6"
+  renamed "pia.slice 4" "pia.len 4" "pia.from_index 0" "overflow=1 5"
+  code 6 25 3 44
 fi
 
 # What a function of another module gives is its name's where the file says that

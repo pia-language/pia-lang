@@ -456,6 +456,19 @@ theorem unturned_none {w a b e : Nat} {x y : BitVec w} {n : Int} (hx : x.toInt =
   have h4 : (0 + n).emod (2 ^ e) = n := by rw [Int.zero_add]; exact Int.emod_eq_of_lt h0 he
   rw [h4, o0]; simpa using hy
 
+/-- `ended` in Values.pia: where a slice starts and how long it is add up to where
+it ends, which an index's type has, so that sum does not go round either. -/
+theorem ended_right {w a b c s e : Nat} {x y : BitVec w} {m n hi : Int} (hx : Right x m a) (hy : Right y n b)
+    (ha : a < s) (hb : b < s) (hs : s < w) (long : n = hi - m) (h0 : 0 ≤ hi) (top : hi.natAbs < 2 ^ c) (he : c ≤ e) :
+    Right (x + y) ((m + n).emod (2 ^ e)) c := by
+  have h := sum_right hx hy ha hb hs
+  have h1 : m + n = hi := by omega
+  have h2 : (2 : Nat) ^ c ≤ 2 ^ e := Nat.pow_le_pow_right (by decide) he
+  have h3 : ((2 ^ e : Nat) : Int) = (2 : Int) ^ e := by push_cast; rfl
+  have h4 : hi.emod (2 ^ e) = hi := Int.emod_eq_of_lt h0 (by omega)
+  rw [h1] at h ⊢
+  rw [h4]; exact ⟨h.1, top⟩
+
 /-- The count has to be the type's own: a `u8` that goes round at 128 gives
 another number. -/
 theorem count_needed : (200 : Int).emod (2 ^ 8) ≠ (200 : Int).emod (2 ^ 7) := by decide
