@@ -19,7 +19,7 @@
      code spells, one that a marked value is, or a sum, a difference, a product or
      a comparison of two, and its term is that over whole numbers; or
    - it is an element that the code loads, and its term reads, at the term of
-     the index, the array that the buffer has there; or
+     the index, the array that the buffer has there (Pia.Check.Written); or
    - it is what an `if` gives, and its term picks between those of what the
      branches yield, or what a `while` loop hands its body, and its term is that
      of what the loop's condition has.
@@ -28,12 +28,6 @@
    in a fixed array's type, a slice's end less its start, 0 for an empty one, what
    a `while` loop hands its body, or what an `if` picks between those its branches
    yield.
-
-   A buffer has no term of its own. The array that a load reads is right when it
-   is a constant that stands for what that one buffer has in the state there
-   (`contents`), and nothing else. Pia.Check.States says where a state ends.
-   That of constant data, or of a slice of it from 0 on, is right when it has the
-   numbers that the data lists (`filed`).
 
    A term counts in 68 or 132 bits, and the code in whole numbers, so a mark
    also has how great the number may be: `size` is 1 more than a count of bits
@@ -48,13 +42,10 @@ module Pia.Check.Values : Values
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, near, wide_as, same_number, down, spelt, is_spelt, exactly, zero, is_known, is_zero, the_term, the_operand, does_have, the_top, is_of_two, is_of_one, the_width, the_down, is_exactly, is_same_number, breadth, chosen, is_chosen, the_breadth, whole, is_whole, opened, is_opened, reckoned, is_reckoned }
-import Pia.Check.Listed.Listed { constant, is_constant }
+import Pia.Check.Names.Names { does_end_it, does_test, ends_it, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, owned, roomy, take_name, tests, the_little, the_long, the_loop }
+import Pia.Check.Written.Written { day_of, the_day, has_then, is_has_then, give_then }
 
 interface Values = sig
-  (** The term of the length of value v is right. *)
-  let spec measurable : (n : notes) -> (b : base) -> (v : u32) -> bool
-  (** The term of the length of value v. *)
-  let spec long_at : (k : code) -> (b : base) -> (v : u32) -> u32
   (** The bits that hold each number of n digits: 10 ^ 3 is less than 2 ^ 10. *)
   let spec few : (x : u8) -> u8
   let spec room : (n : int{0..65}) -> int{0..217}
@@ -62,8 +53,6 @@ interface Values = sig
   let spec sized : (c : core) -> (l : logic) -> (s : usize) -> u8
   (** 1 more than the bits that hold the number at p. *)
   let spec number_size : (l : logic) -> (p : near) -> u8
-  (** Term w is a constant that belongs to `whose`. *)
-  let spec owned : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (w : u32) -> (whose : u64) -> bool
   (** Term w is the literal that the attribute of operation o spells. *)
   let spec spells : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (w : u32) -> bool
   (** Operation o has no attributes. *)
@@ -101,8 +90,6 @@ interface Values = sig
   (** Operation o, of class q, has a goal of its own that says that what it gives
       is in its type, as code has and a claim has not. *)
   let spec in_type : (c : core) -> (q : u8) -> (o : usize) -> bool
-  (** The number that term t is a literal of, when it is below 100, or 255. *)
-  let spec little : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> u8
   (** What operation o, of class q and term w, goes by of its second operand, of
       term y and size j: how far a shift to the left is, at most, and the size for the
       others. A shift with goals of its own is by less than 64, as one of them
@@ -191,8 +178,6 @@ interface Values = sig
   (** Value v, which operation o gives alone, is marked for what o says of its
       operands. *)
   let spec made_so : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
-  (** Operation y, counted in the function, ends region r of operation i. *)
-  let spec ends_it : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> (r : u32) -> bool
   (** The marked value v is as great as y. *)
   let spec covers : (n : notes) -> (b : base) -> (v : u32) -> (y : u32) -> bool
   (** Value v is marked for the values x, y and z, the condition of an `if` and
@@ -201,32 +186,21 @@ interface Values = sig
   (** Value v, the rth that the `if` at operation i gives, is marked for what its
      branches yield. *)
   let spec picked : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (i : u32) -> (v : u32) -> (r : u32) -> bool
-  (** How many values function f has before its operation i. *)
-  let spec made_by : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> u32
-  (** Whose name is that of value v, of its length, and of the condition that an
-      iteration of the loop at operation i is reached. The values of a function
-      come first, then its loops and the states its buffers are in, and those of
-      the next function after. *)
+  (** Whose name is that of value v, and of its length. *)
   let spec of_value : (b : base) -> (v : u32) -> u64
   let spec of_length : (b : base) -> (v : u32) -> u64
   let the_length : (b : base) -> (v : u32) -> u64
     ensures result = of_length b v
-  let spec of_loop : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> u64
   (** Value v is one with a name of its own. *)
   let spec named : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> bool
   (** The term of what the load o gives, v, reads at the index the array that
-      its buffer has there. *)
+      its buffer has there: one with a name, one that the code wrote, or what
+      constant data lists. *)
   let spec fetched : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (v : u32) -> bool
   (** Term w is the index x, or that after a start of 0. *)
   let spec at_place : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
-  (** The same of a load of constant data, whose array its term lists
-      (Pia.Check.Listed). *)
-  let spec filed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (v : u32) -> bool
   (** Value v, which operation o gives, is the length of its operand. *)
   let spec measured : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
-  (** Operation y, counted in the function, ends the condition of the `while`
-      loop at operation i. *)
-  let spec tests : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> bool
   (** Which operand of operation y, the end of the condition of the `while`
       loop at operation i, value v is what the loop's body has for, or 0. *)
   let spec handed : (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> (v : u32) -> u32
@@ -252,11 +226,6 @@ interface Values = sig
   let spec made : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
   (** The length of value v is a name of its own, or the number in its type. *)
   let spec counted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> bool
-  (** Term w is x less y, or x where y is the literal 0. *)
-  let spec less_by : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
-  (** A difference of two numbers of n bits, sign and all, fits in w bits with
-      one to spare. *)
-  let spec roomy : (n : u8) -> (w : u8) -> bool
   (** Value v is what operation i gives, a slice, and as long as its bounds
       are apart. *)
   let spec cut : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
@@ -283,16 +252,8 @@ interface Values = sig
     ensures result = worked c l b q d w x y
   let is_joined : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
     ensures result = joined c l b q w x y
-  let is_less_by : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
-    ensures result = less_by c l b w x y
-  let is_roomy : (n : u8) -> (w : u8) -> bool
-    ensures result = roomy n w
-  let does_end_it : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> (r : u32) -> bool
-    ensures result = ends_it c k b i y r
   let does_hold_it : (q : u8) -> (s : u8) -> (i : u8) -> (j : u8) -> (m : u8) -> bool
     ensures result = holds_it q s i j m
-  let the_little : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> u8
-    ensures result = little c l b t
   let the_reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (o : usize) -> (w : u32) -> (y : u32) -> (j : u8) -> u8
     ensures result = reach c l b q o w y j
   let is_unsigned : (c : core) -> (l : logic) -> (s : usize) -> u8
@@ -301,36 +262,8 @@ interface Values = sig
     ensures result = tally_of l b q n w
   let is_tallied : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (n : u8) -> (w : u32) -> (x : u32) -> bool
     ensures result = tallied c l b q n w x
-  let is_measurable : (n : notes) -> (b : base) -> (v : u32) -> bool
-    ensures result = measurable n b v
-  let the_long : (k : code) -> (b : base) -> (v : u32) -> u32
-    ensures result = long_at k b v
-  let is_owned : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (w : u32) -> (whose : u64) -> bool
-    ensures result = owned c l n b w whose
-  let does_test : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> bool
-    ensures result = tests c k b i y
-  let the_loop : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> u64
-    ensures result = of_loop k f b i
-  (** Works out the notes of function f. What it finds is for `check` to
-      judge. *)
-  (** Whose name is that of what a buffer has in the state that operation o of
-      function f is in. *)
-  let spec of_state : (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> u64
-  (** Term w is what value v has in that state. *)
-  let spec contents : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> (state : u64) -> (w : u32) -> bool
-  let the_state : (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> u64
-    ensures result = of_state k n f b o
-  let is_contents : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> (state : u64) -> (w : u32) -> bool
-    ensures result = contents c l n b v state w
-  (** Has term w be what v has in a state, if its name is nobody's yet. *)
-  let give_held : (c : core) -> (l : logic) -> (b : base) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (v : u32) -> (state : u64) -> (w : u32) -> (least : u64) -> unit
-    ensures len own = old (len own) && len held = old (len held)
   let the_value : (b : base) -> (v : u32) -> u64
     ensures result = of_value b v
-  (** Has name t be `whose`, if it is a constant that has been nobody's in this
-      function, whose names are from `least` on. *)
-  let take_name : (c : core) -> (l : logic) -> (own : inout mutable [u32]) -> (t : usize) -> (whose : u64) -> (least : u64) -> bool
-    ensures len own = old (len own)
   let find : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : [u32]) -> (still : [u32]) -> (held : inout mutable [u32]) -> unit
     ensures len size = old (len size) && len long = old (len long) && len by = old (len by) && len own = old (len own) && len one = old (len one) && len two = old (len two) && len held = old (len held)
   let check : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> bool
@@ -409,14 +342,8 @@ let spec tallies (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
   tallied c l b (means c.class c.oname o) m (term_at k b v) (term_at k b x) &&
   flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
 
-let spec measurable (n : notes) (b : base) (v : u32) : bool = flag n.long (b.value + v) <> 0
-
-let spec long_at (k : code) (b : base) (v : u32) : u32
-= if get k.long (b.value + v) = 0 then 0 else get k.long (b.value + v) - 1
-
 let spec of_value (b : base) (v : u32) : u64 = 2 * (b.value + v) + 2 * b.op + 1
 let spec of_length (b : base) (v : u32) : u64 = 2 * (b.value + v) + 2 * b.op + 2
-let spec of_loop (k : code) (f : usize) (b : base) (i : u32) : u64 = 2 * get k.vend f + 2 * (b.op + i) + 1
 
 let spec room (n : int{0..65}) : int{0..217} = (let m : int{0..652} = 10 * n + 2 in m / 3)
 
@@ -450,10 +377,6 @@ let spec sized (c : core) (l : logic) (s : usize) : u8 @opaque
       let a = number_size l p in
       let e = number_size l (p + i + 2) in
       if a < e then e else a))
-
-(* Term w is a constant that belongs to `whose`. *)
-let spec owned (c : core) (l : logic) (n : notes) (b : base) (w : u32) (whose : u64) : bool @opaque
-= top c l b w = 22 && get n.own (get l.top (b.term + w)) = whose
 
 let spec spells (c : core) (k : code) (l : logic) (b : base) (o : usize) (w : u32) : bool @opaque
 = means c.class k.detail o = 95 && top c l b w = 29 &&
@@ -531,16 +454,6 @@ let spec has_room (q : u8) (i : u8) (j : u8) (m : u8) : bool
 let spec in_type (c : core) (q : u8) (o : usize) : bool @opaque
 = (q >= 74 && q <= 76 && start c.oend o < get c.oend o) || q = 113 && int (start c.oend o) + 1 < get c.oend o
 
-(* The number, below 100, that term t is a literal of, or 255. *)
-let spec little (c : core) (l : logic) (b : base) (t : u32) : u8 @opaque
-= let p : near = start l.nend (get l.top (b.term + t)) in
-  let x = flag l.names (p + 30) in
-  let y = flag l.names (p + 31) in
-  if top c l b t <> 29 || x < 48 || x > 57 then 255
-  else if y = 62 then x - 48
-  else if y < 48 || y > 57 || flag l.names (p + 32) <> 62 then 255
-  else 10 * (x - 48) + (y - 48)
-
 (* How far a shift to the left by a number of size j is at most, one that has
    goals or not. *)
 let spec furthest (asks : bool) (j : u8) : u8
@@ -576,9 +489,6 @@ let spec made_so (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
      holds_it q s i j m ||
      means c.class k.detail o = 84 && in_type c q o && has_room q i j m && s = sized c l (get k.types (b.value + v)))
 
-let spec ends_it (c : core) (k : code) (b : base) (i : u32) (y : u32) (r : u32) : bool @opaque
-= means c.class c.oname (b.op + y) = 82 && get c.parent (b.op + y) = int i + 1 && get k.region (b.op + y) = r
-
 let spec covers (n : notes) (b : base) (v : u32) (y : u32) : bool @opaque
 = flag n.size (b.value + y) <> 0 && flag n.size (b.value + v) >= flag n.size (b.value + y)
 
@@ -602,19 +512,12 @@ let spec picked (c : core) (k : code) (l : logic) (n : notes) (b : base) (i : u3
   y <> 0 && z <> 0 && ends_it c k b i (y - 1) 0 && ends_it c k b i (z - 1) 1 && has k (b.op + i) 1 &&
   merged c k l n b v (operand k (b.op + i) 0) (operand k (b.op + y - 1) r) (operand k (b.op + z - 1) r)
 
-(* How many values function f has before its operation i. *)
-let spec made_by (k : code) (f : usize) (b : base) (i : u32) : u32
-= if i = 0 then get k.takes f else get k.made (b.op + i - 1)
-
 let spec named (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) : bool @opaque
 = owned c l n b (term_at k b v) (of_value b v) &&
   flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
 
 let spec measured (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool @opaque
 = has k o 1 && measurable n b (operand k o 0) && term_at k b v = long_at k b (operand k o 0) && flag n.size (b.value + v) = 65
-
-let spec tests (c : core) (k : code) (b : base) (i : u32) (y : u32) : bool @opaque
-= means c.class c.oname (b.op + y) = 103 && get c.parent (b.op + y) = int i + 1 && get k.region (b.op + y) = 0
 
 let spec handed (k : code) (b : base) (i : u32) (y : u32) (v : u32) : u32 @opaque
 = let lo : u32 = start k.uend (b.op + y) in
@@ -654,26 +557,14 @@ let spec either (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
   let lo = made_by k f b i in
   o < get c.fend f && means c.class c.oname o = 81 && lo <= v && v < int lo + get k.gives o && forked c k l n b i v (v - lo)
 
-let spec of_state (k : code) (n : notes) (f : usize) (b : base) (o : usize) : u64
-= 2 * get k.vend f + 2 * b.op + 2 * get n.since o + 2
-
-let spec contents (c : core) (l : logic) (n : notes) (b : base) (v : u32) (state : u64) (w : u32) : bool @opaque
-= owned c l n b w (if get n.still (b.value + v) = 0 then state else get n.still (b.value + v)) && get n.held (get l.top (b.term + w)) = int v + 1
-
 let spec at_place (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
 = w = x || of_two c l b w 42 (arg_of l (b.term + w) 0) x && zero c l b (arg_of l (b.term + w) 0)
 
-let spec filed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
+let spec fetched (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
 = let w = term_at k b v in
   has k o 2 && known n b (operand k o 1) && of_two c l b w 37 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) &&
   at_place c l b (arg_of l (b.term + w) 1) (term_at k b (operand k o 1)) &&
-  constant c k l n b (get k.takes f) (operand k o 0) (arg_of l (b.term + w) 0) &&
-  flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
-
-let spec fetched (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
-= let w = term_at k b v in
-  has k o 2 && known n b (operand k o 1) && of_two c l b w 37 (arg_of l (b.term + w) 0) (term_at k b (operand k o 1)) &&
-  contents c l n b (operand k o 0) (of_state k n f b o) (arg_of l (b.term + w) 0) &&
+  has_then c k l n b (day_of k f b) (operand k o 0) (get n.since o) (arg_of l (b.term + w) 0) &&
   flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
 
 let spec as_given (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
@@ -775,7 +666,7 @@ let spec made (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : bas
   (named c k l n b v || passed c k n b i v ||
    v < int lo + get k.gives o &&
    (if q = 81 then picked c k l n b i v (v - lo)
-    else get k.gives o = 1 && (if q = 83 then measured c k l n b o v else if q = 7 then idle c k l n b v else if q = 104 then fetched c k l n f b o v || filed c k l n f b o v
+    else get k.gives o = 1 && (if q = 83 then measured c k l n b o v else if q = 7 then idle c k l n b v else if q = 104 then fetched c k l n f b o v
       else if q >= 138 && q <= 140 then tallies c k l n b o v
       else if q >= 118 && q <= 123 then unbounded c k l n b o v
       else made_so c k l n b o v || q = 74 && stops c k l n b o v || clamps c k l n b o v || as_given c k n f b o v)))
@@ -785,11 +676,6 @@ let spec counted (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u
   owned c l n b w (of_length b v) ||
   means c.class k.types (b.value + v) = 107 && top c l b w = 29 &&
   same_number l.names (start l.nend (get k.types (b.value + v)) + 11) 32 (start l.nend (get l.top (b.term + w)) + 30) 62
-
-let spec less_by (c : core) (l : logic) (b : base) (w : u32) (x : u32) (y : u32) : bool @opaque
-= w = x && zero c l b y || of_two c l b w 42 x (arg_of l (b.term + w) 1) && of_one c l b (arg_of l (b.term + w) 1) 43 y
-
-let spec roomy (n : u8) (w : u8) : bool = n < w && w - n >= 2
 
 let spec cut (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool @opaque
 = let o : usize = b.op + i in
@@ -826,15 +712,6 @@ let spec steady (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
 let base_of (c : core) (k : code) (l : logic) (f : usize) : base
 = { op = from_row c.fend f; term = from_row l.tend f; value = from_row k.vend f }
 
-let is_measurable (n : notes) (b : base) (v : u32) : bool
-= let lo : usize = b.value in
-  mark n.long (lo + v) <> 0
-
-let the_long (k : code) (b : base) (v : u32) : u32
-= let lo : usize = b.value in
-  let t = row k.long (lo + v) in
-  if t = 0 then 0 else t - 1
-
 let the_value (b : base) (v : u32) : u64
 = let ob : u64 = b.op in
   let vb : u64 = b.value in
@@ -845,11 +722,6 @@ let the_length (b : base) (v : u32) : u64
 = let ob : u64 = b.op in
   let vb : u64 = b.value in
   2 * (vb + v) + 2 * ob + 2
-
-let the_loop (k : code) (f : usize) (b : base) (i : u32) : u64
-= let ob : u64 = b.op in
-  let to : u64 = row k.vend f in
-  2 * to + 2 * (ob + i) + 1
 
 let the_room (n : int{0..65}) : int{0..217}
   ensures result = room n
@@ -889,11 +761,6 @@ with sized
         let e = the_number_size l (p + i + 2) in
         if a < e then e else a)))
 
-let is_owned (c : core) (l : logic) (n : notes) (b : base) (w : u32) (whose : u64) : bool
-with owned
-= let t : usize = b.term + w in
-  meaning c.class l.top t = 22 && row n.own (row l.top t) = whose
-
 let does_spell (c : core) (k : code) (l : logic) (b : base) (o : usize) (w : u32) : bool
   ensures result = spells c k l b o w
 with spells
@@ -906,18 +773,6 @@ let is_bare (k : code) (l : logic) (o : usize) : bool
 with bare
 = let s = row k.detail o in
   row l.nend s = from_row l.nend s
-
-let the_little (c : core) (l : logic) (b : base) (t : u32) : u8
-  ensures result = little c l b t
-with little
-= let tb : usize = b.term in
-  let p : int{0..0x1_0000_0008} = from_row l.nend (row l.top (tb + t)) in
-  let x = mark l.names (p + 30) in
-  let y = mark l.names (p + 31) in
-  if the_top c l b t <> 29 || x < 48 || x > 57 then 255
-  else if y = 62 then x - 48
-  else if y < 48 || y > 57 || mark l.names (p + 32) <> 62 then 255
-  else 10 * (x - 48) + (y - 48)
 
 let the_shift_in (c : core) (l : logic) (b : base) (q : u8) (w : u32) : u32
   ensures result = shift_in c l b q w
@@ -1064,13 +919,6 @@ with made_so
       j <> 0 && does_have k o 2 &&
       (does_hold_it q s i e m || d = 84 && is_in_type c q o && does_have_room q i e m && s = the_size c l (row k.types (vb + v))) &&
       (is_worked c l b q d w t u || is_bare k l o && is_joined c l b q w t u)))
-
-let does_end_it (c : core) (k : code) (b : base) (i : u32) (y : u32) (r : u32) : bool
-  ensures result = ends_it c k b i y r
-with ends_it
-= let o : usize = b.op + y in
-  let p : u64 = row c.parent o in
-  meaning c.class c.oname o = 82 && p = i + 1 && row k.region o = r
 
 let is_slid (c : core) (l : logic) (b : base) (w : u32) (v : u32) (k : u8) : bool
   ensures result = slid c l b w v k
@@ -1272,12 +1120,6 @@ with measured
   let x = the_operand k o 0 in
   does_have k o 1 && is_measurable n b x && the_term k b v = the_long k b x && mark n.size (vb + v) = 65
 
-let does_test (c : core) (k : code) (b : base) (i : u32) (y : u32) : bool
-with tests
-= let o : usize = b.op + y in
-  let p : u64 = row c.parent o in
-  meaning c.class c.oname o = 103 && p = i + 1 && row k.region o = 0
-
 let the_handed (k : code) (b : base) (i : u32) (y : u32) (v : u32) : u32
   ensures result = handed k b i y v
 with handed
@@ -1323,22 +1165,6 @@ with lengthy
     let a = the_handed k b i (y - 1) v in
     a <> 0 && is_same_long k n b v (the_operand k (ob + (y - 1)) a))
 
-let the_state (k : code) (n : notes) (f : usize) (b : base) (o : usize) : u64
-= let ob : u64 = b.op in
-  let to : u64 = row k.vend f in
-  let on : u64 = row n.since o in
-  2 * to + 2 * ob + 2 * on + 2
-
-let is_contents (c : core) (l : logic) (n : notes) (b : base) (v : u32) (state : u64) (w : u32) : bool
-with contents
-= let tb : usize = b.term in
-  let x : u64 = v in
-  let y : u64 = row n.held (row l.top (tb + w)) in
-  let vb : usize = b.value in
-  let z = row n.still (vb + v) in
-  let whose : u64 = if z = 0 then state else z in
-  is_owned c l n b w whose && y = x + 1
-
 let is_fetched (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool
   ensures result = fetched c k l n f b o v
 with fetched
@@ -1347,8 +1173,9 @@ with fetched
   let x = the_operand k o 1 in
   let tb : usize = b.term in
   let a = nth_arg l (tb + w) 0 in
-  does_have k o 2 && is_known n b x && is_of_two c l b w 37 a (the_term k b x) &&
-  is_contents c l n b (the_operand k o 0) (the_state k n f b o) a && mark n.size (vb + v) = the_size c l (row k.types (vb + v))
+  let i = nth_arg l (tb + w) 1 in
+  does_have k o 2 && is_known n b x && is_of_two c l b w 37 a i && is_at_place c l b i (the_term k b x) &&
+  is_has_then c k l n b (the_day k f b) (the_operand k o 0) (row n.since o) a && mark n.size (vb + v) = the_size c l (row k.types (vb + v))
 
 let is_at_place (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
   ensures result = at_place c l b w x
@@ -1356,18 +1183,6 @@ with at_place
 = let tb : usize = b.term in
   let z = nth_arg l (tb + w) 0 in
   w = x || is_of_two c l b w 42 z x && is_zero c l b z
-
-let is_filed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool
-  ensures result = filed c k l n f b o v
-with filed
-= let vb : usize = b.value in
-  let w = the_term k b v in
-  let x = the_operand k o 1 in
-  let tb : usize = b.term in
-  let a = nth_arg l (tb + w) 0 in
-  let i = nth_arg l (tb + w) 1 in
-  does_have k o 2 && is_known n b x && is_of_two c l b w 37 a i && is_at_place c l b i (the_term k b x) &&
-  is_constant c k l n b (row k.takes f) (the_operand k o 0) a && mark n.size (vb + v) = the_size c l (row k.types (vb + v))
 
 let is_most (t : [u8]) (p : u32) (q : near) : bool
   ensures result = most t p q
@@ -1506,7 +1321,7 @@ with made
   else if some <> 1 then false
   else if q = 83 then is_measured c k l n b o v
   else if q = 7 then is_idle c k l n b v
-  else if q = 104 then is_fetched c k l n f b o v || is_filed c k l n f b o v
+  else if q = 104 then is_fetched c k l n f b o v
   else if q >= 138 && q <= 140 then does_tally c k l n b o v
   else if q >= 118 && q <= 123 then is_unbounded c k l n b o v
   else is_made_so c k l n b o v || q = 74 && does_stop c k l n b o v || does_clamp c k l n b o v || is_as_given c k n f b o v
@@ -1520,17 +1335,6 @@ with counted
   if is_owned c l n b w (the_length b v) then true
   else if meaning c.class k.types at <> 107 || the_top c l b w <> 29 then false
   else is_same_number l.names (from_row l.nend (row k.types at) + 11) 32 (from_row l.nend (row l.top t) + 30) 62
-
-let is_less_by (c : core) (l : logic) (b : base) (w : u32) (x : u32) (y : u32) : bool
-  ensures result = less_by c l b w x y
-with less_by
-= let t : usize = b.term + w in
-  let u = nth_arg l t 1 in
-  w = x && is_zero c l b y || is_of_two c l b w 42 x u && is_of_one c l b u 43 y
-
-let is_roomy (n : u8) (w : u8) : bool
-  ensures result = roomy n w
-= n < w && w - n >= 2
 
 let is_cut (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool
   requires f < len c.fname
@@ -1669,14 +1473,6 @@ let size_made (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usiz
       let t = the_size c l (row k.types (vb + v)) in
       if s = 0 || t < s then t else s))
 
-(* Gives the constant that is term t to `whose`, when it is no other's in this
-   function, which has no owner from before `least`. *)
-let take_name (c : core) (l : logic) (own : inout mutable [u32]) (t : usize) (whose : u64) (least : u64) : bool
-= let s : usize = row l.top t in
-  if meaning c.class l.top t <> 22 || s >= len own || whose > 0xffff_ffff then false
-  else if own.[s] >= least then own.[s] = whose
-  else (own.[s] <- whose; true)
-
 (* How many loops operation i is in. *)
 let loops_around (c : core) (b : base) (i : u32) : u32
 = let ob : usize = b.op in
@@ -1739,16 +1535,6 @@ let rec take_loops (c : core) (k : code) (l : logic) (f : usize) (b : base) (own
     let more = take_loops c k l f b own i deep seen x (d - 1) least in
     take_loops c k l f b own i deep more y (d - 1) least)
 
-let give_held (c : core) (l : logic) (b : base) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (state : u64) (w : u32) (least : u64) : unit
-= let at : usize = b.term + w in
-  let name : usize = row l.top at in
-  let vb : usize = b.value in
-  let z = row still (vb + v) in
-  let whose : u64 = if z = 0 then state else z in
-  if row own name >= least || v = 0xffff_ffff then ()
-  else if take_name c l own at whose least then put held name (v + 1)
-  else ()
-
 (* What `find` works out of value v, which operation i makes, or is a
    parameter when i is 0, being 1 more. *)
 let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (held : inout mutable [u32]) (f : usize) (i : u32) (some : u32) (v : u32) (least : u64) : unit
@@ -1776,13 +1562,12 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
   else (
     let q : u8 = if i = 0 then 0 else meaning c.class c.oname o in
     (if some <> 1 || q <> 104 then ()
-     else give_held c l b own held still (the_operand k o 0) (the_state k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o) (nth_arg l (tb + the_term k b v) 0) least);
+     else give_then c k l b (the_day k f b) by one two since own held still (the_operand k o 0) (row since o) (nth_arg l (tb + the_term k b v) 0) least);
     let s : u8 = if some <> 1 || i = 0 then 0 else if q = 83 then 65 else if q = 7 || q = 104 || q >= 138 && q <= 140 then the_size c l (row k.types at) else if q >= 118 && q <= 123 then 250 else size_made c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v in
     put size at s;
     if s <> 0 && (if q = 83 then is_measured c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
                   else if q = 7 then is_idle c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b v
-                  else if q = 104 then is_fetched c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v ||
-                       is_filed c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v
+                  else if q = 104 then is_fetched c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v
                   else if q >= 138 && q <= 140 then does_tally c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
                   else if q >= 118 && q <= 123 then is_unbounded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
                   else is_made_so c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v ||

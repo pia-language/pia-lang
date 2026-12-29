@@ -16,7 +16,7 @@ let copy (xs : [u8; 4]) (ys : inout mutable [u8; 4]) (i : int{0..3}) : u8
   ys.[0] <- 7;
   xs.[i]
 
-(* `ys` does not, so the last goal is of a state that no other goal reads. *)
+(* `ys` does not, so the last goal is of what the writes leave there. *)
 let twice (ys : inout mutable [u8; 4]) (i : int{0..3}) : u8
   requires ys.[i] > 3
   ensures result > 3

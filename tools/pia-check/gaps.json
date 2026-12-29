@@ -34,7 +34,6 @@
    "contracts": 14
   },
   "lib/Pia/Core/Charconv.pia": {
-   "goals": 4,
    "promises": 58,
    "facts": 12
   },
@@ -77,15 +76,13 @@
   "tests/verify/arena.pia": {
    "goals": 3,
    "promises": 1,
-   "contracts": 5
+   "contracts": 4
   },
   "tests/verify/array_for.pia": {
    "goals": 2,
    "promises": 1
   },
-  "tests/verify/array_results.pia": {
-   "calls": 1
-  },
+  "tests/verify/array_results.pia": {},
   "tests/verify/assumes.pia": {},
   "tests/verify/axioms_apply.pia": {
    "goals": 2
@@ -129,7 +126,6 @@
   },
   "tests/verify/cast_arrays.pia": {
    "goals": 2,
-   "contracts": 1,
    "facts": 3
   },
   "tests/verify/cast_variants.pia": {
@@ -156,8 +152,7 @@
   "tests/verify/container_calls.pia": {},
   "tests/verify/contract_equality.pia": {
    "goals": 1,
-   "promises": 1,
-   "calls": 1
+   "promises": 1
   },
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
@@ -325,9 +320,7 @@
   },
   "tests/verify/loan_branches.pia": {},
   "tests/verify/loan_fields.pia": {},
-  "tests/verify/local_arrays.pia": {
-   "goals": 2
-  },
+  "tests/verify/local_arrays.pia": {},
   "tests/verify/locked_state.pia": {
    "goals": 3,
    "calls": 1,
@@ -376,9 +369,7 @@
   "tests/verify/parallel.pia": {},
   "tests/verify/pattern_params.pia": {},
   "tests/verify/per_thread.pia": {
-   "goals": 4,
-   "promises": 2,
-   "calls": 1,
+   "goals": 1,
    "facts": 1
   },
   "tests/verify/pipelines.pia": {},
@@ -538,8 +529,7 @@
   "tests/verify/spec_short_circuit_generic.pia": {},
   "tests/verify/spec_slice_ranges.pia": {},
   "tests/verify/spec_slot_states.pia": {
-   "promises": 2,
-   "calls": 1
+   "promises": 2
   },
   "tests/verify/spread_fields.pia": {
    "goals": 2,

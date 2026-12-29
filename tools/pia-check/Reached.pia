@@ -14,7 +14,7 @@ module Pia.Check.Reached : Reached
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, is_known, the_term, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, breadth, the_breadth }
-import Pia.Check.Values.Values { owned, of_loop, tests, made_by, is_owned, the_loop, does_test, less_by, roomy, is_less_by, is_roomy }
+import Pia.Check.Names.Names { does_test, is_less_by, is_owned, is_roomy, less_by, made_by, of_loop, owned, roomy, tests, the_loop }
 
 interface Reached = sig
   (** Term t says that the branch of the `if` at operation j that operation i is

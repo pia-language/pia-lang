@@ -17,7 +17,7 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from_row }
 import Pia.Check.Literals.Literals { under_at, is_under_at }
 import Pia.Check.Forms.Forms { near, base, wide_as, the_width }
-import Pia.Check.Values.Values { made_by }
+import Pia.Check.Names.Names { made_by }
 
 interface Flows = sig
   (** The type of the rth operand from `from` on is that of the rth value from

@@ -19,7 +19,7 @@ module Pia.Check.Needed : Needed
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, means, start, arg_of, row, meaning, from_row }
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_one, is_known, the_term, the_operand, does_have, the_top, is_of_one }
-import Pia.Check.Values.Values { made_by }
+import Pia.Check.Names.Names { made_by }
 
 interface Needed = sig
   (** Use u is the only one of the function f that reads value v. *)

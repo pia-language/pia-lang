@@ -242,15 +242,26 @@ pia_library(
 )
 
 pia_library(
+    name = "names",
+    src = "Names.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "values",
     src = "Values.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
         ":forms",
-        ":listed",
-        ":literals",
+        ":names",
         ":terms",
+        ":written",
     ],
 )
 
@@ -271,8 +282,8 @@ pia_library(
     deps = [
         ":core_file",
         ":forms",
+        ":names",
         ":terms",
-        ":values",
     ],
 )
 
@@ -284,9 +295,9 @@ pia_library(
         ":core_file",
         ":forms",
         ":listed",
+        ":names",
         ":reached",
         ":terms",
-        ":values",
     ],
 )
 
@@ -297,8 +308,8 @@ pia_library(
     deps = [
         ":core_file",
         ":forms",
+        ":names",
         ":terms",
-        ":values",
     ],
 )
 
@@ -309,6 +320,7 @@ pia_library(
     deps = [
         ":core_file",
         ":forms",
+        ":names",
         ":terms",
         ":typed",
         ":values",
@@ -354,8 +366,8 @@ pia_library(
         ":core_file",
         ":forms",
         ":literals",
+        ":names",
         ":terms",
-        ":values",
     ],
 )
 
@@ -435,6 +447,7 @@ pia_library(
         ":core_file",
         ":forms",
         ":listed",
+        ":names",
         ":terms",
         ":values",
         ":written",
@@ -472,6 +485,7 @@ pia_library(
         ":given",
         ":inlined",
         ":meaning",
+        ":names",
         ":needed",
         ":promises",
         ":reached",

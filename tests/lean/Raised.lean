@@ -639,7 +639,7 @@ theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs x
       · simp only [listed, ite_eq_right e]; exact ih (by omega)
   exact this _ h
 
-/-- `filed` in Values.pia: a load of it, whose term may count the index from a
+/-- `fetched` in Values.pia, of constant data: a load of it, whose term may count the index from a
 start of 0 (`at_place`), gives the number that the list has there. -/
 theorem filed_right (xs : List Int) {i j : Nat} (h : j < xs.length) (at_place : i = j ∨ i = 0 + j) :
     listed xs xs.length i = xs.getD j 0 := by
