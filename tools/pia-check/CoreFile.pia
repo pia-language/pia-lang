@@ -231,13 +231,25 @@ let does_start (a : [u8]) (b : [u8]) : bool
 with starts
 = len a >= len b && equal a.[0 .. len b] b
 
+(* It does, and ends with a name's last quote and `>`, as the type of a record
+   with no fields does: the text of any other record ends with a field's type. *)
+let spec bare (a : [u8]) (b : [u8]) : bool @opaque =
+  starts a b && len a >= 2 && a.[len a - 2] = 34 && a.[len a - 1] = 62
+
+let is_bare (a : [u8]) (b : [u8]) : bool
+  ensures result = bare a b
+with bare
+= does_start a b && len a >= 2 && a.[len a - 2] = 34 && a.[len a - 1] = 62
+
 (* Writes `class_of`, the number of the row whose text a name is or 0 for
    none, and `classify`, which computes it. A constant that piac numbered is
    22, a bound variable 23, a specification function or one with no body 25, a
    constant of one goal's query 26, the numbers that
    constant data lists 144, or a name for them first 153, one that any index may be put for 31, a
    number 29, a whole number of a specification 124 (132 as the code has it), and
-   what names an `assume` of the program 53, whatever the number or name. The parameter is spliced in, as
+   what names an `assume` of the program 53, whatever the number or name, and the
+   type of a record with no fields 159, as a type that a generic proof knows
+   nothing of is. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
 let meta classes (rows : list) : list =
   let x = "name" in
@@ -245,15 +257,15 @@ let meta classes (rows : list) : list =
     let bs = bytes s in
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
-  let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<!pia.int<" 202 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 (prefixed test "!pia.sort<" 205 (prefixed test "count=" 206 (prefixed test "!pia.rec<" 208 (prefixed test "ctor=" 209 (prefixed test "kind=" 214 `( 0 ))))))))))))))))))))) in
-  let chain = let (test) (begins) => fold (let (rest) (row) =>
+  let numbered = let (test) (ends) =>
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<!pia.int<" 202 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 (prefixed test "!pia.sort<" 205 (prefixed test "count=" 206 (prefixed test "!pia.rec<" 208 (prefixed test "ctor=" 209 (prefixed test "kind=" 214 (prefixed ends "!pia.record<\"" 159 `( 0 )))))))))))))))))))))) in
+  let chain = let (test) (begins) (ends) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
     let k = nth row 0 in
-    `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest )) (numbered begins) (reverse rows) in
-  [ `( let spec class_of ($x : [u8]) : u8 @opaque = $(chain "same" "starts") );
-    `( let classify ($x : [u8]) : u8 ensures $!result = class_of $x with class_of = $(chain "equal" "does_start") ) ]
+    `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest )) (numbered begins ends) (reverse rows) in
+  [ `( let spec class_of ($x : [u8]) : u8 @opaque = $(chain "same" "starts" "bare") );
+    `( let classify ($x : [u8]) : u8 ensures $!result = class_of $x with class_of = $(chain "equal" "does_start" "is_bare") ) ]
 
 classes [
   [ 1; "pia_contract.requires" ];

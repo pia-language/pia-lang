@@ -128,15 +128,16 @@ with bounds_it
   is_of_two c l b z 30 x w && is_of_two c l b z' 30 w y && is_by_type c k l b at x w y
 
 (* An `int`, which has no range, a `bool`, an array, whose length its type gives, a
-   value of a theory's sort and one of a recursive type are what they are. A `usize`
+   value of a theory's sort, one of a recursive type and one of a type with no
+   fields, as a type that a generic proof knows nothing of is, are what they are. A `usize`
    is not: it is an `index`, which has one. *)
 let spec free (c : core) (k : code) (at : usize) : bool @opaque
-= let q = means c.class k.types at in q = 158 || q = 137 || q = 107 || q = 205 || q = 208
+= let q = means c.class k.types at in q = 158 || q = 137 || q = 107 || q = 205 || q = 208 || q = 159
 
 let is_free (c : core) (k : code) (at : usize) : bool
   ensures result = free c k at
 with free
-= let q = meaning c.class k.types at in q = 158 || q = 137 || q = 107 || q = 205 || q = 208
+= let q = meaning c.class k.types at in q = 158 || q = 137 || q = 107 || q = 205 || q = 208 || q = 159
 
 let spec asks_range (c : core) (k : code) (l : logic) (b : base) (m : usize) (at : usize) : bool @opaque
 = free c k at || (exists (e in start l.xend m .. get l.xend m) (e' in start l.xend m .. get l.xend m). bounds_it c k l b at e e')
