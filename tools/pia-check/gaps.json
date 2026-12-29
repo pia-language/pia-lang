@@ -32,31 +32,26 @@
    "contracts": 14
   },
   "lib/Pia/Core/Charconv.pia": {
-   "promises": 12,
+   "promises": 9,
    "facts": 12
   },
   "lib/Pia/Core/Digits.pia": {
    "promises": 1
   },
   "lib/Pia/Core/Hash.pia": {
-   "promises": 6,
+   "promises": 2,
    "contracts": 1
   },
   "lib/Pia/Core/Int.pia": {},
-  "lib/Pia/Core/Option.pia": {
-   "promises": 2
-  },
+  "lib/Pia/Core/Option.pia": {},
   "lib/Pia/Core/Order.pia": {
-   "promises": 9,
    "facts": 3
   },
   "lib/Pia/Core/Ratio.pia": {
    "goals": 1,
    "contracts": 1
   },
-  "lib/Pia/Core/Result.pia": {
-   "promises": 11
-  },
+  "lib/Pia/Core/Result.pia": {},
   "lib/Pia/Core/Utf8.pia": {
    "facts": 9
   },
@@ -172,7 +167,7 @@
   "tests/verify/digit_separators.pia": {},
   "tests/verify/distinct_derives.pia": {},
   "tests/verify/distinct_types.pia": {
-   "promises": 2
+   "promises": 1
   },
   "tests/verify/division_facts.pia": {},
   "tests/verify/emit.pia": {},

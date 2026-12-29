@@ -644,19 +644,19 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
 
 (* How many rows of the contracts say what a function gives, or 0 where there is
    no room to count them. *)
-let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (first : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) : usize
+let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (first : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (owed : [u8]) : (usize, usize)
 = let terms = len l.top in
   let fns = len c.fname in
-  if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then 0
+  if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then (0, 0)
   else (
     match G.map s (12 * terms + 4 * fns + 1) with
-    | Err _ -> 0
+    | Err _ -> (0, 0)
     | Ok m ->
       let inner : mutable [u32] = cast m.[0 .. 4 * terms] in
       let from : mutable [u32] = cast m.[4 * terms .. 8 * terms] in
       let whose : mutable [u32] = cast m.[8 * terms .. 12 * terms] in
       let same : mutable [u32] = cast m.[12 * terms .. 12 * terms + 4 * fns] in
-      Back.tally c k l calls pure same first size long by own one two since held still inner from whose)
+      Back.tally c k l calls pure same first size long by own one two since held still inner from whose owed)
 
 (* Says how many goals ask what the rules say that the code k has to meet, and
    how many no rule answers for. *)
@@ -691,7 +691,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         let still : mutable [u32] = cast m2.[h + 4 * fns .. h + 4 * fns + a] in
         let ts = len l.top in
         let room = 0x400_0000usize in
-        if ts > 0x4000_0000 then Err
+        if ts > 0x4000_0000 || len l.axiom > 0x4000_0000 then Err
         else (
         match G.map s (26 * ts + 8 * names + 4 * fns + 4 * room + 1) with
         | Err _ -> Err
@@ -714,7 +714,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let y = x + 4 * names in
           let fine : mutable [u8] = m3.[y .. y + ts] in
           let shut : mutable [u8] = m3.[y + ts .. y + 2 * ts] in
-          match G.map s (6 * t4 + 4 * names + 1) with
+          match G.map s (6 * t4 + 4 * names + 4 * fns + len l.axiom + 1) with
           | Err _ -> Err
           | Ok m4 ->
           let pair' : mutable [u32] = cast m4.[0 .. t4] in
@@ -725,15 +725,21 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let inner : mutable [u32] = cast rest.[0 .. t4] in
           let from : mutable [u32] = cast rest.[t4 .. 2 * t4] in
           let whose : mutable [u32] = cast rest.[2 * t4 .. 3 * t4] in
+          let v = 6 * t4 + 4 * names in
+          let same : mutable [u32] = cast m4.[v .. v + 4 * fns] in
+          let owed : mutable [u8] = m4.[v + 4 * fns .. v + 4 * fns + len l.axiom] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold, seen, alike, unlike = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure w in
+          let some, left, borne, bare, other, told, untold, seen, alike, unlike = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed w in
+          let typed, untyped = Kinds.tally_types c k l in
+          let back, more = tally_back s c k l calls pure first size long by own one two since held still owed in
           put_number o some;
           say_met o;
           put_number o left;
           say_unmet o;
-          put_number o borne;
+          \ An `ensures` that says no more than what the code gives has no goal.
+          put_number o (borne +| more);
           say_borne o;
-          put_number o bare;
+          put_number o (bare -| more);
           say_bare o;
           put_number o other;
           say_other o;
@@ -745,10 +751,8 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           say_alike o;
           put_number o unlike;
           say_unlike o;
-          let typed, untyped = Kinds.tally_types c k l in
           put_number o (typed +| seen);
           say_typed o;
-          let back = tally_back s c k l calls pure first size long by own one two since held still in
           put_number o back;
           say_back o;
           put_number o (untyped -| back -| seen);

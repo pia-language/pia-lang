@@ -1,0 +1,44 @@
+(* What contracts say that needs no goal of the function's, or that names one it
+   passes its parameters on to, for raised_test.sh. `least` and `sound` state
+   contracts of their own, so that the interface's follow is proved of a call. *)
+module Pia.Check.Testdata.Echoed : Echoed
+
+interface Echoed = sig
+  let least : (a : u32) -> (b : u32) -> u32
+    ensures result <= a && result <= b
+  let part : (r : result u32 u8) -> u32
+    requires (match r with | Ok _ -> true | Err _ -> false)
+    ensures (match r with | Ok v -> result = v | Err _ -> false)
+  let twice : (n : u16) -> u32
+    ensures result = n + n
+  let use : (n : u16) -> u32
+end
+
+let least (a : u32) (b : u32) : u32
+  ensures (result = a || result = b) && result <= a && result <= b
+= if a <= b then a else b
+
+let part (r : result u32 u8) : u32
+  requires (match r with | Ok _ -> true | Err _ -> false)
+  ensures (match r with | Ok v -> result = v | Err _ -> true)
+= match r with | Ok v -> v | Err _ -> abort ()
+
+let twice (n : u16) : u32 = n + n
+
+(* A number with a type of its own, twice over, so that what is claimed is what
+   the code says, and the goal is of nothing. *)
+let length = type u32
+let pixels = type length
+
+let wide (n : u32) : pixels
+  ensures u32 (length result) = n
+= pixels (length n)
+
+let same (a : u8) (b : u8) : bool
+  ensures result <==> a = b
+= a = b
+
+let use (n : u16) : u32
+= let k = least n 7 in
+  let r : result u32 u8 = Ok k in
+  if same 1 2 then part r else if u32 (length (wide k)) = 3 then k else twice n

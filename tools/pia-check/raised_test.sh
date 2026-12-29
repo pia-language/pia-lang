@@ -51,6 +51,7 @@ reals=${45}
 alike=${46}
 tiles=${47}
 every=${48}
+echoed=${49}
 
 asks() {
   said "$1" "$line"
@@ -472,7 +473,8 @@ if turn; then
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
   code 9 30 29 54
   facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
-  wanted 9 $((facts + $(word 6))) "$(word 6)" 15
+  # A clause that the code says too needs none of what its goal does.
+  wanted 9 $((facts + $(word 6))) "$(word 6)" 12
   wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
 fi
 
@@ -488,6 +490,20 @@ if turn; then
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") promises of each element are what a goal claims, not 5"
   renamed "smt.bv.cmp 1" "smt.array.select 1" "smt.ite 3" "smt.implies 1"
   code 5 16 12 13
+fi
+
+# The same where there is no goal to look at, as the claim is what the code says,
+# and where the contract names a function that this one passes its parameters on
+# to and the goal has what that gave.
+if turn; then
+  core=$tmp/echoed.core
+  "$piac" --verify --no-lint --core-file="$core" "$echoed" >/dev/null ||
+    fail "piac, on echoed"
+  line=" promises that calls rely on are what a goal of the function called claims"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") promises are what a goal or the code says, not 10"
+  renamed "func.call 8" "func.return 8" "smt.apply_func 9"
+  code 10 37 29 28
 fi
 
 # The three calls assume a contract of what they pass and what they get back: a
