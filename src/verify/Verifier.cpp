@@ -811,6 +811,10 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
       out.facts = terms.fact({out.facts, term(v), 0, "new"}) + 1;
   if (stated) {
     auto said = [&](Value v) {
+      // What a function's name gives is one term however often it is made, and
+      // `arrange` leaves it out where no fact reads it.
+      if (v && v.getDefiningOp<mlir::smt::ApplyFuncOp>())
+        return term(v) + 1;
       auto it = v ? made.find(v) : made.end();
       return it == made.end() ? 0 : it->second + 1;
     };
@@ -2272,18 +2276,20 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.name = cat(what, name, " ", width);
       f.settled = settled;
       f.why = name;
-      f.contract = statedTerms(
-                       module, scan, fn, width, f.terms,
-                       [&](Encoder &enc) {
-                         if (fn.isExternal())
-                           enc.runAbstract(settled == core::Settled::Meaning);
-                         else if (settled == core::Settled::Meaning)
-                           enc.runMeaning(terms.calledAs[key]);
-                         else
-                           enc.runContract(terms.buffers[key]);
-                       },
-                       settled == core::Settled::Contract ? &f.values : nullptr)
-                       .facts;
+      f.contract =
+          statedTerms(
+              module, scan, fn, width, f.terms,
+              [&](Encoder &enc) {
+                if (fn.isExternal())
+                  enc.runAbstract(settled == core::Settled::Meaning);
+                else if (settled == core::Settled::Meaning)
+                  enc.runMeaning(terms.calledAs[key]);
+                else
+                  enc.runContract(terms.buffers[key]);
+              },
+              settled == core::Settled::Contract || !fn.isExternal() ? &f.values
+                                                                     : nullptr)
+              .facts;
       f.params = f.values.size();
       // Nothing to say of a call.
       if (f.contract == 0)

@@ -55,6 +55,7 @@ echoed=${49}
 restated=${50}
 handed=${51}
 encoded=${52}
+defined=${53}
 
 asks() {
   said "$1" "$line"
@@ -919,5 +920,25 @@ if turn; then
   renamed "pia.to_bits 2" "smt.bv.concat 2" "smt.bv<0> : !smt.bv<36> 4" \
     "smt.bv<0> : !smt.bv<4> 4" "smt.bv<0> : !smt.bv<100> 4"
   code 5 8 1 55
+fi
+
+# What goals take a function of a specification to mean is what its code gives.
+# Each definition stops counting when it has another number, asks for less than
+# the function does, or reads something else than the code, and one is counted
+# whatever its row is called.
+if turn; then
+  core=$tmp/defined.core
+  "$piac" --verify --no-lint --core-file="$core" "$defined" >/dev/null ||
+    fail "piac, on defined"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "0 more are not known to be"
+  [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of defined are what the code gives, not 5"
+  for change in "7777> 7778> 4" "5555> 5554> 4" "201> 202> 4" "90> 91> 4" "180> 181> 3" "3> 2> 4"; do
+    set -- $change
+    LC_ALL=C sed "s/#smt.bv<$1/#smt.bv<$2/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
+  done
+  renamed "pia.load 4" "meaning fall 5"
 fi
 echo PASS

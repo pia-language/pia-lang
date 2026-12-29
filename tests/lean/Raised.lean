@@ -970,6 +970,48 @@ theorem named_back {Run : Type} (args : Run → List Val) (gives : Run → Val)
   simp only [h, dite_eq_left]
   exact pure _ _ h.choose_spec.symm
 
+/-- `defined` in Specified.pia: what goals take a function of a specification to mean.
+Its row says, of arguments that it may be called with, that its name gives what its
+code gives, where the code may call the function again for others that it may be
+called with, and of any arguments that the name gives a value of the result's type.
+There is a function that does both, and it gives what the function gives. -/
+theorem defined_right {Args : Type} {may : Args → Prop} {good : Val → Prop} (some : ∃ v, good v)
+    (gives : Args → Val) (typed : ∀ a, may a → good (gives a)) (body : (Args → Val) → Args → Val)
+    (code : ∀ G : Args → Val, (∀ a, may a → G a = gives a) → ∀ a, may a → body G a = gives a) :
+    ∃ F : Args → Val, (∀ a, may a → F a = body F a) ∧ (∀ a, good (F a)) ∧ ∀ a, may a → F a = gives a := by
+  classical
+  have same : ∀ a, may a → (if may a then gives a else some.choose) = gives a := fun a h => by simp [h]
+  refine ⟨fun a => if may a then gives a else some.choose, fun a h => ?_, fun a => ?_, same⟩
+  · exact (same a h).trans (code _ same a h).symm
+  · by_cases h : may a
+    · simpa [h] using typed a h
+    · simpa [h] using some.choose_spec
+
+/-- `asks_all` in Specified.pia: the row has to ask for arguments that the function
+may be called with. This one counts down to 0, and gives nothing below 0. -/
+theorem asked_needed : ¬∃ F : Int → Int, (∀ n, F n = if n = 0 then 0 else F (n - 1) + 1) ∧ ∀ n, 0 ≤ F n := by
+  rintro ⟨F, step, low⟩
+  have down : ∀ k : Nat, F (-1) = F (-1 - k) + k := by
+    intro k
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      have h := step (-1 - k)
+      rw [ite_eq_right (by omega)] at h
+      have e : (-1 - (k : Int) - 1) = -1 - ((k + 1 : Nat) : Int) := by omega
+      rw [e] at h
+      omega
+  have h := down (F (-1)).toNat.succ
+  have l := low (-1 - ((F (-1)).toNat.succ : Nat))
+  have p := low (-1)
+  omega
+
+/-- `all_tied` in Returns.pia: a row's constant for what a buffer holds has to be the
+one that it has for that parameter. Another is no parameter's, and may be anything. -/
+theorem tied_needed : ∃ (env r : Nat → Val) (actual : Nat → Term),
+    (actual 0).read r = env 0 ∧ (Term.const 1).read r ≠ env 0 :=
+  ⟨fun _ => .num 0, fun v => .num v, fun _ => .const 0, by simp [Term.read], by simp [Term.read]⟩
+
 /-- `met_same` in Returns.pia: what a generic's proof shows with a requirement of a
 concept as any function of its arguments holds where a function that gives the same
 for the same arguments meets it. Of one that does not, such as one that counts its

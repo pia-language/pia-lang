@@ -934,7 +934,18 @@ void Encoder::runMeaning(const CalledAs &calls) {
     } else {
       args.values[a] = term(a);
     }
+    const bool buffer = args.arrays.count(a) != 0;
+    stated_.push_back(
+        {a.getType(), buffer ? args.arrays.lookup(a) : args.values.lookup(a),
+         buffer ? args.lengths.lookup(a) : Value(), args.inner.lookup(a)});
   }
+  // Each result is what the function's own name gives for them.
+  llvm::SmallVector<Value> flat;
+  const bool named = specFunsOf(fn_) && flatSpecArgs(fn_, args, flat);
+  for (unsigned k = 0; k < fn_.getNumResults(); ++k)
+    stated_.push_back({fn_.getFunctionType().getResult(k),
+                       named ? applySpecFun(fn_, k, flat) : Value(), Value(),
+                       Value()});
   auto state = [&](const Demand &with) {
     for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
       Demand call = with;

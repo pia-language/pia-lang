@@ -66,6 +66,8 @@ interface Typed = sig
     ensures result = of_lengths c l b s x w y
   (** The class of a type, with 109 for a slice of any elements. *)
   let spec kind : (q : u8) -> u8
+  let the_kind : (q : u8) -> u8
+    ensures result = kind q
   (** They are those of a number of the type s, an index, or a slice's length. *)
   let spec of_numbers : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   (** They are those of term w, which is an element of what the value of row at
@@ -74,6 +76,8 @@ interface Typed = sig
   (** The bounds x and y are those of term w, which is the value of row at, its
       length, an element of what it has, or the length of one. *)
   let spec by_type : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (at : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let is_by_type : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (at : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+    ensures result = by_type c k l b at x w y
   (** The rule for row e of contract m. *)
   let spec typed_row : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (m : usize) -> (e : usize) -> bool
   let is_typed_row : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (m : usize) -> (e : usize) -> bool

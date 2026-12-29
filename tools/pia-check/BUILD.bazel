@@ -441,6 +441,25 @@ pia_library(
         ":states",
         ":terms",
         ":values",
+        ":written",
+    ],
+)
+
+pia_library(
+    name = "specified",
+    src = "Specified.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":given",
+        ":inlined",
+        ":returns",
+        ":states",
+        ":terms",
+        ":typed",
+        ":values",
     ],
 )
 
@@ -746,6 +765,7 @@ pia_binary(
         ":sayings",
         ":sizes",
         ":solver",
+        ":specified",
         ":states",
         ":steps",
         ":sums",
@@ -1143,6 +1163,7 @@ sh_test(
         "$(rootpath testdata/restated.pia)",
         "$(rootpath testdata/handed.pia)",
         "$(rootpath testdata/encoded.pia)",
+        "$(rootpath testdata/defined.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1172,6 +1193,7 @@ sh_test(
         "testdata/echoed.pia",
         "testdata/restated.pia",
         "testdata/encoded.pia",
+        "testdata/defined.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
