@@ -2276,20 +2276,18 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.name = cat(what, name, " ", width);
       f.settled = settled;
       f.why = name;
-      f.contract =
-          statedTerms(
-              module, scan, fn, width, f.terms,
-              [&](Encoder &enc) {
-                if (fn.isExternal())
-                  enc.runAbstract(settled == core::Settled::Meaning);
-                else if (settled == core::Settled::Meaning)
-                  enc.runMeaning(terms.calledAs[key]);
-                else
-                  enc.runContract(terms.buffers[key]);
-              },
-              settled == core::Settled::Contract || !fn.isExternal() ? &f.values
-                                                                     : nullptr)
-              .facts;
+      f.contract = statedTerms(
+                       module, scan, fn, width, f.terms,
+                       [&](Encoder &enc) {
+                         if (fn.isExternal())
+                           enc.runAbstract(settled == core::Settled::Meaning);
+                         else if (settled == core::Settled::Meaning)
+                           enc.runMeaning(terms.calledAs[key]);
+                         else
+                           enc.runContract(terms.buffers[key]);
+                       },
+                       &f.values)
+                       .facts;
       f.params = f.values.size();
       // Nothing to say of a call.
       if (f.contract == 0)

@@ -1,0 +1,27 @@
+(* Definitions with calls inside a quantifier. What the solver is told of such a
+   call, its range and its definition, comes before the body. *)
+let spec inside (n : usize) (a : usize) (j : usize) : bool = a <= n && j < n - a && j <= 777
+
+let spec capped (xs : [u8]) (a : usize) (m : usize) (w : usize) : bool
+= forall (j in 0 .. m). inside (len xs) a j ==> xs.[a + j] <= w
+
+(* The same of a function that is passed in, whose range is all that is known. *)
+let spec bounded (xs : [u8]) (m : usize) (c : u8 -> usize) (w : usize) : bool
+= forall (j in 0 .. m). j < len xs ==> c xs.[j] <= w
+
+(* A definition may not rest on what it says itself. *)
+let rec spec falling (n : u32) : u32
+  requires n <= 9
+  decreases n
+= if n = 0 then 0 else if (forall (j : int{0..5}). j < n ==> falling j <= 8888) then 1 else 2
+
+let use (xs : [u8]) (a : usize) (m : usize) (c : u8 -> usize) (w : usize) : unit
+  requires capped xs a m w && bounded xs m c w
+  ensures capped xs a m w
+  ensures bounded xs m c w
+= ()
+
+let last (n : int{0..9}) : unit
+  requires falling n <= 3
+  ensures falling n <= 3
+= ()

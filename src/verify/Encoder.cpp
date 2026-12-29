@@ -1013,11 +1013,13 @@ void Encoder::runAbstract(bool meaning) {
   for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
     Type t = fn_.getFunctionType().getResult(k);
     if (meaning) {
-      if (Value app = abstractCall(fn_, args, k);
-          app && !mlir::isa<SliceType>(t))
+      Value app = abstractCall(fn_, args, k);
+      Value len = abstractLen(fn_, args, k);
+      if (app && !mlir::isa<SliceType>(t))
         ranged(app, t);
-      if (Value len = abstractLen(fn_, args, k))
+      if (len)
         ranged(len, t);
+      stated_.push_back({t, app, len, Value()});
       continue;
     }
     Result made;
@@ -1043,7 +1045,9 @@ void Encoder::runAbstract(bool meaning) {
     if (Value p = made.array ? anyElement(t, made.array) : Value())
       state(p);
   }
-  stated_.append(after);
+  // What it means says nothing of a state after a call.
+  if (!meaning)
+    stated_.append(after);
 }
 
 // Whether only the target goal's query has the constant `name`: a later

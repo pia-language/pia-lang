@@ -1095,6 +1095,22 @@ theorem loose_right {Fn Args : Type} (high : Fn → Nat) (loose : Fn → Prop) (
 not and what it is. -/
 theorem down_needed : ¬∃ p q : Bool, p = !q ∧ q = p := by decide
 
+/-- `founded` in Specified.pia: a quantifier in a definition may have, before its
+body, what is so of the functions called in it. The definition of g is what its
+code gives when that is so, and it counts when each such thing is about a function
+lower than g. Then all definitions are what the code gives, as the lowest leans on
+none. -/
+theorem founded_right {Fn : Type} (high : Fn → Nat) (right : Fn → Prop)
+    (row : ∀ g, (∀ f, high f < high g → right f) → right g) : ∀ g, right g := by
+  intro g
+  induction h : high g using Nat.strongRecOn generalizing g with
+  | _ n ih => exact row g fun f lt => ih (high f) (h ▸ lt) f rfl
+
+/-- With a function as high as g, which may be g, nothing need be right. -/
+theorem lower_needed : ∃ (high : Unit → Nat) (right : Unit → Prop),
+    (∀ g, (∀ f, high f ≤ high g → right f) → right g) ∧ ¬ ∀ g, right g :=
+  ⟨fun _ => 0, fun _ => False, fun _ h => h () (Nat.le_refl 0), fun h => h ()⟩
+
 /-- `all_tied` in Returns.pia: a row's constant for what a buffer holds has to be the
 one that it has for that parameter. Another is no parameter's, and may be anything. -/
 theorem tied_needed : ∃ (env r : Nat → Val) (actual : Nat → Term),

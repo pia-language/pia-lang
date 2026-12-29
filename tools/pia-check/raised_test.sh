@@ -60,6 +60,7 @@ loose=${54}
 vowed=${55}
 unknown=${56}
 thrice=${57}
+leaning=${58}
 
 asks() {
   said "$1" "$line"
@@ -1030,6 +1031,27 @@ if turn; then
     LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = 1 ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not 1"
+  done
+fi
+
+# What a definition's quantifier says first of the calls in it, their ranges and what
+# they mean, is so by functions lower than the one defined. `falling`, whose quantifier
+# has a call of itself, is the one left over. A row stops counting when a lower function
+# means something else, by name or by number, and so does the range of what a function
+# passed in gives when it is said of another name.
+if turn; then
+  core=$tmp/leaning.core
+  "$piac" --verify --no-lint --core-file="$core" "$leaning" >/dev/null ||
+    fail "piac, on leaning"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "1 more are not known to be"
+  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") facts of leaning are what the code gives, not 6"
+  for change in "bv<777> bv<776> 5" "spec.inside spec.insidf 3" "spec.capped spec.cappef 4" \
+    "spec.falling spec.fallinh 5"; do
+    set -- $change
+    LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
 fi
 echo PASS
