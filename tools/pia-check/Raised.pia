@@ -48,7 +48,8 @@ import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, o
 import Pia.Check.Values.Values { sized, the_size, stands, steady, base_of, find, check }
 import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
 import Pia.Check.Reached.Reached { branch, count_of, strides, ranges, goes_on, turn, is_branch, is_turn }
-import Pia.Check.Asked.Asked { place, at_call, shrinks, settled, does_shrink, is_settled, wants, says, does_say, does_want, note_calls, keeps, lowers, does_keep, does_lower, slotted, is_slotted, note_held }
+import Pia.Check.Parts.Parts { dwindles, does_dwindle }
+import Pia.Check.Asked.Asked { place, at_call, shrinks, settled, does_shrink, outweighs, does_outweigh, is_settled, wants, says, does_say, does_want, note_calls, keeps, lowers, does_keep, does_lower, slotted, is_slotted, note_held }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Written.Written { day_of, the_day }
 import Pia.Check.Needed.Needed { needed, is_needed }
@@ -223,7 +224,7 @@ let spec claims (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
   let v = made_by k f b i in
   if (q = 5 || q = 6) && get c.kind g <> 2 && get c.kind g <> 3 then get k.uend o > start k.uend o && (the_same k n b o 0 z || says c k l n f b o z)
   else if get c.kind g = 2 then g >= start c.oend o && g - start c.oend o < 2 && keeps c k l n f b i (g > start c.oend o) z
-  else if get c.kind g = 3 then (if q = 8 then shrinks c k l n f b o z else lowers c k l n f b i z)
+  else if get c.kind g = 3 then (if q = 8 then shrinks c k l n f b o z || dwindles c k l n f b o z || outweighs c k l n f b o z else lowers c k l n f b i z)
   else if get c.kind g = 0 then q = 8 && g >= start c.oend o && wants c k l n f b o (g - start c.oend o) z
   else if get c.kind g = 1 then q = 2 && has k o 1 && (the_same k n b o 0 z || says c k l n f b o z)
   else if get c.kind g = 4 then q = 7 && top c l b z = 56
@@ -393,7 +394,7 @@ with claims
   else if kind = 2 then (
     let from : usize = from_row c.oend o in
     g >= from && g - from < 2 && does_keep c k l n f b i (g > from) z)
-  else if kind = 3 then (if q = 8 then does_shrink c k l n f b o z else does_lower c k l n f b i z)
+  else if kind = 3 then (if q = 8 then does_shrink c k l n f b o z || does_dwindle c k l n f b o z || does_outweigh c k l n f b o z else does_lower c k l n f b i z)
   else if kind = 0 then (
     let from : usize = from_row c.oend o in
     q = 8 && g >= from && does_want c k l n f b o (g - from) z)

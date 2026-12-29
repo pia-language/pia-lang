@@ -417,15 +417,10 @@
   "tests/verify/read_name.pia": {},
   "tests/verify/read_only_record.pia": {},
   "tests/verify/rec_fill.pia": {
-   "goals": 1,
-   "promises": 1,
-   "calls": 1
+   "goals": 1
   },
   "tests/verify/rec_size.pia": {},
-  "tests/verify/rec_types.pia": {
-   "goals": 12,
-   "promises": 2
-  },
+  "tests/verify/rec_types.pia": {},
   "tests/verify/record_buffers.pia": {
    "goals": 2,
    "promises": 1,

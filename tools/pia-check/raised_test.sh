@@ -42,6 +42,7 @@ whole=${36}
 around=${37}
 rows=${38}
 atomics=${39}
+trees=${40}
 
 asks() {
   said "$1" "$line"
@@ -694,6 +695,20 @@ if turn; then
   [ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of atomics ask what the code says, not 12"
   renamed "pia.cells 8" "count=64 8" "!pia.sort< 11"
   code 12 29 3 80
+fi
+
+# A value of a recursive type: which constructor it is of, its parts, and what
+# its slices hold and how long they are. A call on such a value has to be on one
+# with less depth, or with less of the measure that the function states. And what
+# the code builds is the constructor of what it is built from.
+if turn; then
+  core=$tmp/trees.core
+  "$piac" --verify --no-lint --core-file="$core" "$trees" >/dev/null ||
+    fail "piac, on trees"
+  [ "$(asks "$core")" = 7 ] || fail "$(asks "$core") goals of trees ask what the code says, not 7"
+  renamed "rec.tree.tag 0" "rec.tree.Node.0 5" "rec.tree.Node.1 4" "rec.tree.Node.3 6" "rec.tree.Leaf 6"
+  renamed "rec.buf0.at 4" "rec.buf0.of 6" "rec.tree.depth 6" "rec.tree.size 6" 'kind="size 6' 'ctor="Leaf 6'
+  code 7 35 4 60
 fi
 
 # What a function of another module gives is its name's where the file says that
