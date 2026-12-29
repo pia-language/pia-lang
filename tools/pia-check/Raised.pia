@@ -608,6 +608,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       (if first = 0 then ()
       else if row c.how f <> 0 then other <- other +| P.promised c l f (first - 1)
       else if good && right then (
+        P.settle c k l n pair slot f b (first - 1);
         let here', not' = P.tally c k l n { pair = pair; slot = slot } f b (first - 1) in
         borne <- borne +| here';
         bare <- bare +| not')

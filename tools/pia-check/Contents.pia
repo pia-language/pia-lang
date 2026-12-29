@@ -18,7 +18,8 @@
    and Pia.Check.Nested reads the range from it.
 
    A goal may say the same first, of an element that the definition of a call in
-   its claim reads: `held_range` is the rule for that term too.
+   its claim reads: `held_range` is the rule for that term too, and `held_side`
+   the one for a term that says one half of it.
 
    tests/lean/Raised.lean proves it (`elements_right`), and
    tests/lean/CallFacts.lean what `kinds` is for (`kind_sound`). *)
@@ -29,7 +30,7 @@ import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark
 import Pia.Check.Forms.Forms { base, notes, top, the_top }
 import Pia.Check.Values.Values { base_of }
 import Pia.Check.Flows.Flows { orderly, is_orderly }
-import Pia.Check.Typed.Typed { between, is_between, of_elements, is_of_elements, is_typed_row }
+import Pia.Check.Typed.Typed { between, is_between, of_elements, is_of_elements, side_of, is_side_of, is_typed_row }
 
 interface Contents = sig
   (** The notes have name t for the contents of a value of function f, whose
@@ -52,6 +53,14 @@ interface Contents = sig
   let spec held_range : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (h : base) -> (z : u32) -> bool
   let is_held_range : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (h : base) -> (z : u32) -> bool
     ensures result ==> held_range c k l n f b h z
+  (** Term j is such a name, or one of two by a condition, up to d deep, and u
+      says that term z is no less, or no greater, than the elements of each such
+      slice or array may be. *)
+  let spec held_kind : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (u : u32) -> (z : u32) -> (d : u32) -> bool
+  (** Term u says so of a number read from one, at any place. *)
+  let spec held_side : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (u : u32) -> bool
+  let is_held_side : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (u : u32) -> bool
+    ensures result ==> held_side c k l n f b u
   (** The rule for row e of the contract at h. *)
   let spec held_row : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (h : base) -> (e : usize) -> bool
   let is_held_row : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (h : base) -> (e : usize) -> bool
@@ -159,6 +168,45 @@ with held_range
   else if v = 0 || does_stand k n.own n.held f b t = false then false
   else is_between c l h z x w y && the_top c l h w = 37 && is_takes l (tb + w) 2 && the_top c l h j = 22 &&
     is_of_elements c l h s x w y
+
+let rec spec held_kind (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (u : u32) (z : u32) (d : u32) : bool @opaque
+  decreases d
+= let tb : usize = b.term in
+  let t : usize = get l.top (tb + j) in
+  let v = get n.held t in
+  let s : usize = get k.types (b.value + (if v = 0 then 0 else v - 1)) in
+  top c l b j = 22 && stands_for k n.own n.held f b t && side_of c l b s u z ||
+  d <> 0 && top c l b j = 36 && takes l (tb + j) 3 &&
+  held_kind c k l n f b (arg_of l (tb + j) 1) u z (d - 1) && held_kind c k l n f b (arg_of l (tb + j) 2) u z (d - 1)
+
+let rec is_held_kind (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (u : u32) (z : u32) (d : u32) : bool
+  ensures result ==> held_kind c k l n f b j u z d
+  decreases d
+with held_kind
+= let tb : usize = b.term in
+  let vb : usize = b.value in
+  let q = the_top c l b j in
+  if q = 36 then (
+    if d = 0 || is_takes l (tb + j) 3 = false then false
+    else is_held_kind c k l n f b (nth_arg l (tb + j) 1) u z (d - 1) && is_held_kind c k l n f b (nth_arg l (tb + j) 2) u z (d - 1))
+  else (
+    let t : usize = row l.top (tb + j) in
+    let v = row n.held t in
+    let s : usize = row k.types (vb + (if v = 0 then 0 else v - 1)) in
+    q = 22 && does_stand k n.own n.held f b t && is_side_of c l b s u z)
+
+let spec held_side (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (u : u32) : bool @opaque
+= let tb : usize = b.term in
+  exists (i in 0 .. 2).
+    top c l b (arg_of l (tb + u) i) = 37 && takes l (tb + arg_of l (tb + u) i) 2 &&
+    held_kind c k l n f b (arg_of l (tb + arg_of l (tb + u) i) 0) u (arg_of l (tb + u) i) 16
+
+let is_held_side (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (u : u32) : bool
+with held_side
+= let tb : usize = b.term in
+  let i : usize = if the_top c l b (nth_arg l (tb + u) 0) = 37 then 0 else 1 in
+  let z = nth_arg l (tb + u) i in
+  the_top c l b z = 37 && is_takes l (tb + z) 2 && is_held_kind c k l n f b (nth_arg l (tb + z) 0) u z 16
 
 let spec held_row (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (h : base) (e : usize) : bool @opaque
 = means c.class l.axiom e = 32 && held_range c k l n f b h (get l.term e)

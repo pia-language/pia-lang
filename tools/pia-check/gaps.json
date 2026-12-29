@@ -10,9 +10,7 @@
    "facts": 5
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
-  "lib/Pia/Core/Algo/Numeric.pia": {
-   "promises": 12
-  },
+  "lib/Pia/Core/Algo/Numeric.pia": {},
   "lib/Pia/Core/Algo/PartialSort.pia": {
    "promises": 1,
    "facts": 12
@@ -34,11 +32,11 @@
    "contracts": 14
   },
   "lib/Pia/Core/Charconv.pia": {
-   "promises": 58,
+   "promises": 12,
    "facts": 12
   },
   "lib/Pia/Core/Digits.pia": {
-   "promises": 2
+   "promises": 1
   },
   "lib/Pia/Core/Hash.pia": {
    "promises": 6,
@@ -60,7 +58,6 @@
    "promises": 11
   },
   "lib/Pia/Core/Utf8.pia": {
-   "promises": 1,
    "facts": 9
   },
   "lib/Pia/Math/Cost.pia": {
@@ -263,9 +260,7 @@
    "facts": 5
   },
   "tests/verify/lambda_captures.pia": {},
-  "tests/verify/lambda_find.pia": {
-   "promises": 2
-  },
+  "tests/verify/lambda_find.pia": {},
   "tests/verify/lambda_generic.pia": {},
   "tests/verify/lambda_generic_forms.pia": {
    "contracts": 2
@@ -353,7 +348,7 @@
   "tests/verify/pipelines.pia": {},
   "tests/verify/pool.pia": {
    "goals": 8,
-   "promises": 9,
+   "promises": 6,
    "calls": 3
   },
   "tests/verify/pool_alloc.pia": {
@@ -376,7 +371,7 @@
   },
   "tests/verify/quantified_defs.pia": {
    "goals": 5,
-   "promises": 3,
+   "promises": 2,
    "contracts": 2,
    "facts": 1
   },
@@ -440,13 +435,13 @@
   },
   "tests/verify/sediment_order.pia": {
    "goals": 4,
-   "promises": 21,
+   "promises": 7,
    "calls": 1,
    "contracts": 1,
    "facts": 36
   },
   "tests/verify/sediment_transport.pia": {
-   "promises": 11,
+   "promises": 5,
    "facts": 6
   },
   "tests/verify/shapes.pia": {
@@ -458,7 +453,7 @@
    "contracts": 5
   },
   "tests/verify/size_classes.pia": {
-   "promises": 6,
+   "promises": 2,
    "calls": 1
   },
   "tests/verify/slice_aggregates.pia": {
@@ -471,7 +466,7 @@
   },
   "tests/verify/slice_slots_generic.pia": {
    "goals": 1,
-   "promises": 3,
+   "promises": 2,
    "calls": 3,
    "facts": 2
   },
@@ -499,7 +494,6 @@
    "facts": 1
   },
   "tests/verify/spread_tiles.pia": {
-   "promises": 1,
    "contracts": 1,
    "facts": 10
   },
@@ -517,7 +511,7 @@
    "facts": 2
   },
   "tests/verify/state_slice_lengths.pia": {
-   "promises": 4
+   "promises": 2
   },
   "tests/verify/statics_concepts.pia": {},
   "tests/verify/statics_deduced.pia": {
@@ -565,13 +559,13 @@
   },
   "tests/verify/vec_bump.pia": {
    "goals": 5,
-   "promises": 10,
+   "promises": 11,
    "calls": 3,
    "contracts": 1
   },
   "tests/verify/vec_generic.pia": {
    "goals": 5,
-   "promises": 12,
+   "promises": 7,
    "calls": 3
   },
   "tests/verify/vec_region.pia": {

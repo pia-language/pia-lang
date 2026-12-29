@@ -50,6 +50,7 @@ back=${44}
 reals=${45}
 alike=${46}
 tiles=${47}
+every=${48}
 
 asks() {
   said "$1" "$line"
@@ -473,6 +474,20 @@ if turn; then
   facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
   wanted 9 $((facts + $(word 6))) "$(word 6)" 15
   wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
+fi
+
+# The same of what contracts say of each element of a buffer, where a goal asks
+# it only of an element in its type's range: of all, of those before a result,
+# behind a condition, and of a buffer that one of two paths writes.
+if turn; then
+  core=$tmp/every.core
+  "$piac" --verify --no-lint --core-file="$core" "$every" >/dev/null ||
+    fail "piac, on every"
+  line=" promises that calls rely on are what a goal of the function called claims"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") promises of each element are what a goal claims, not 5"
+  renamed "smt.bv.cmp 1" "smt.array.select 1" "smt.ite 3" "smt.implies 1"
+  code 5 16 12 13
 fi
 
 # The three calls assume a contract of what they pass and what they get back: a

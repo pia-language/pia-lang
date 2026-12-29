@@ -67,7 +67,9 @@ the call's own terms put for the contract's constants. This file proves:
    buffer, by what was stored there.
 10. `borne_sound` (tools/pia-check/Promises.pia): what the calls of a function
    assume that it `ensures` is what its own goals prove, with what it gives
-   back for the constants that stand for that, so `Meets` holds. `given_sound`
+   back for the constants that stand for that, so `Meets` holds.
+   `follows_sound`: a goal may ask first, under a quantifier too, for what is
+   always so of an element of a buffer. `given_sound`
    (tools/pia-check/Given.pia): and it holds of the caller's values, where the
    two sides have what the core file says that each constant is.
 11. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
@@ -1046,7 +1048,48 @@ of a goal of the function that was proved. -/
 def Borne (S : Sem U) (eq : Op) (plain : Op → Prop) (facts : Asg U → Prop) (s : Nat → Term)
     (q : Term) : Prop :=
   ∃ known z, (∀ a, facts a → ∀ t ∈ known, Holds S a t) ∧ Renamed eq plain known (put s q) z ∧
-    ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z
+    ∀ a, facts a → (∀ t ∈ known, Holds S a t) → Holds S a z
+
+/-- `follows` in Promises.pia: the contract's term, with the function's terms for
+its constants, is the one a goal claims but for conditions that `always` says are
+so whatever the quantifiers' variables are, such as that an element of a buffer
+is in its type's range. `up` has the operators whose second argument may be
+weaker: `implies`, `or` and a quantifier. -/
+inductive Follows (up : Op → Prop) (always : Term → Prop) : Term → Term → Prop
+  | same (t) : Follows up always t t
+  | second {f r p q} : up f → Follows up always p q → Follows up always (.app f [r, p]) (.app f [r, q])
+  | both {p q p' q'} : Follows up always p q → Follows up always p' q' →
+      Follows up always (.app .both [p, p']) (.app .both [q, q'])
+  | typed {c p q} : always c → Follows up always p q → Follows up always p (.app .imp [c, q])
+
+theorem follows_eval (S : Sem U) {up : Op → Prop} {always : Term → Prop}
+    (weaker : ∀ f, up f → ∀ r g h e, (∀ e', S.yes (g e') → S.yes (h e')) → S.yes (S.op f [r, g] e) → S.yes (S.op f [r, h] e))
+    (a : Asg U) (ha : ∀ c, always c → ∀ e, S.yes (eval S a c e)) {p q : Term} (h : Follows up always p q) :
+    ∀ e, S.yes (eval S a q e) → S.yes (eval S a p e) := by
+  induction h with
+  | same => exact fun _ h => h
+  | second hf _ ih =>
+    intro e
+    simp only [eval, evals]
+    exact weaker _ hf _ _ _ e ih
+  | both _ _ ih ih' =>
+    intro e
+    simp only [eval, evals, S.both]
+    exact fun h => ⟨ih e h.1, ih' e h.2⟩
+  | typed hc _ ih =>
+    intro e h
+    simp only [eval, evals, S.imp] at h
+    exact ih e (h (ha _ hc e))
+
+/-- So such a clause is one that the goal bears out. -/
+theorem follows_sound (S : Sem U) {up : Op → Prop} {always : Term → Prop} {eq : Op} {plain : Op → Prop}
+    {facts : Asg U → Prop} {s : Nat → Term} {known : List Term} {q z : Term}
+    (weaker : ∀ f, up f → ∀ r g h e, (∀ e', S.yes (g e') → S.yes (h e')) → S.yes (S.op f [r, g] e) → S.yes (S.op f [r, h] e))
+    (hk : ∀ a, facts a → ∀ t ∈ known, Holds S a t)
+    (ha : ∀ a, facts a → ∀ c, always c → ∀ e, S.yes (eval S a c e))
+    (h : Follows up always (put s q) z) (hz : ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z) :
+    Borne S eq plain facts s q :=
+  ⟨known, put s q, hk, .same _, fun a hf hka => follows_eval S weaker a (ha a hf) h _ (hz a hka)⟩
 
 /-- What the calls of a function assume is what the function proves (`Meets`
 is what `promise_sound` starts from). `runs` says that the function has a run
@@ -1076,7 +1119,7 @@ theorem borne_sound (S : Sem U) {K : Contract} {eq : Op} {plain : Op → Prop}
       exact hold c hc
     · obtain ⟨known, z, hk, hr, hz⟩ := hb q hq
       refine (image q).1 ?_
-      have := hz b (hk b hf)
+      have := hz b hf (hk b hf)
       unfold Holds at *
       rwa [renamed_eval S same here b (hk b hf) hr]
   · obtain ⟨b, hold, ha⟩ := rest a
