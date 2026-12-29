@@ -668,14 +668,17 @@ let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.cor
   let fns = len c.fname in
   if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then (0, 0)
   else (
-    match G.map s (12 * terms + 4 * fns + 1) with
+    match G.map s (12 * terms + 16 * fns + 1) with
     | Err _ -> (0, 0)
     | Ok m ->
       let inner : mutable [u32] = cast m.[0 .. 4 * terms] in
       let from : mutable [u32] = cast m.[4 * terms .. 8 * terms] in
       let whose : mutable [u32] = cast m.[8 * terms .. 12 * terms] in
       let same : mutable [u32] = cast m.[12 * terms .. 12 * terms + 4 * fns] in
-      Spec.tally c k l calls pure same at size long by own one two since held still inner from whose)
+      let high : mutable [u32] = cast m.[12 * terms + 4 * fns .. 12 * terms + 8 * fns] in
+      let seen : mutable [u32] = cast m.[12 * terms + 8 * fns .. 12 * terms + 12 * fns] in
+      let queue : mutable [u32] = cast m.[12 * terms + 12 * fns .. 12 * terms + 16 * fns] in
+      Spec.tally c k l calls pure same at size long by own one two since held still inner from whose high seen queue)
 
 (* Says how many goals ask what the rules say that the code k has to meet, and
    how many no rule answers for. *)

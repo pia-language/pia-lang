@@ -1006,6 +1006,78 @@ theorem asked_needed : ¬∃ F : Int → Int, (∀ n, F n = if n = 0 then 0 else
   have p := low (-1)
   omega
 
+open Classical in
+/-- What each function gives, where the terms of the loose ones are read through n
+calls. -/
+noncomputable def upto {Fn Args : Type} (may : Fn → Args → Prop) (loose : Fn → Prop) (gives other : Fn → Args → Val)
+    (body : Fn → (Fn → Args → Val) → Args → Val) : Nat → Fn → Args → Val
+  | 0 => fun i a => if may i a then gives i a else other i a
+  | n + 1 => fun i a => if may i a then gives i a else if loose i then body i (upto may loose gives other body n) a else other i a
+
+/-- `loose` in Specified.pia: a definition that cannot reach itself through its calls
+holds of any arguments. Function i has the height `high i`, no call goes up from it,
+and of a loose one each goes down. What each gives where it may be called is `gives`,
+and `body` is its term, which reads only what it calls. One family F of functions is
+all of them at once: it gives what they give, meets the term of each where that may
+be called, and of a loose one everywhere. -/
+theorem loose_right {Fn Args : Type} (high : Fn → Nat) (loose : Fn → Prop) (calls : Fn → Fn → Prop)
+    (down : ∀ i, loose i → ∀ j, calls i j → high j < high i)
+    {may : Fn → Args → Prop} {good : Fn → Val → Prop} (some : ∀ i, ∃ v, good i v)
+    (gives : Fn → Args → Val) (typed : ∀ i a, may i a → good i (gives i a))
+    (body : Fn → (Fn → Args → Val) → Args → Val)
+    (reads : ∀ i G H, (∀ j, calls i j → G j = H j) → body i G = body i H)
+    (fits : ∀ i, loose i → ∀ G a, good i (body i G a))
+    (code : ∀ G : Fn → Args → Val, (∀ i a, may i a → G i a = gives i a) → ∀ i a, may i a → body i G a = gives i a) :
+    ∃ F : Fn → Args → Val, (∀ i a, may i a → F i a = gives i a) ∧ (∀ i a, may i a → F i a = body i F a) ∧
+      (∀ i, loose i → ∀ a, F i a = body i F a) ∧ ∀ i a, good i (F i a) := by
+  classical
+  let U := upto may loose gives (fun i _ => (some i).choose) body
+  have same : ∀ n i a, may i a → U n i a = gives i a := by
+    intro n i a h
+    cases n <;> simp [U, upto, h]
+  have still : ∀ n i, high i < n → U (n + 1) i = U n i := by
+    intro n
+    induction n with
+    | zero => intro i h; omega
+    | succ n ih =>
+      intro i h
+      funext a
+      by_cases m : may i a
+      · exact (same _ i a m).trans (same _ i a m).symm
+      by_cases l : loose i
+      · have e : body i (U (n + 1)) = body i (U n) :=
+          reads i _ _ fun j c => ih j (by have := down i l j c; omega)
+        simpa [U, upto, m, l] using congrFun e a
+      · simp [U, upto, m, l]
+  have later : ∀ k n i, high i < n → U (n + k) i = U n i := by
+    intro k
+    induction k with
+    | zero => intro n i _; rfl
+    | succ k ih => intro n i h; exact (still (n + k) i (by omega)).trans (ih n i h)
+  let F : Fn → Args → Val := fun i => U (high i + 1) i
+  have right : ∀ i a, may i a → F i a = gives i a := fun i a h => same _ i a h
+  have wide : ∀ i, loose i → ∀ a, F i a = body i F a := by
+    intro i l a
+    by_cases m : may i a
+    · exact (right i a m).trans (code F right i a m).symm
+    have e : body i (U (high i)) = body i F := reads i _ _ fun j c => by
+      have h := down i l j c
+      have g := later (high i - (high j + 1)) (high j + 1) j (by omega)
+      rw [show high j + 1 + (high i - (high j + 1)) = high i by omega] at g
+      exact g
+    rw [← e]
+    simp [F, U, upto, m, l]
+  refine ⟨F, right, fun i a h => (right i a h).trans (code F right i a h).symm, wide, fun i a => ?_⟩
+  by_cases m : may i a
+  · rw [right i a m]; exact typed i a m
+  by_cases l : loose i
+  · rw [wide i l a]; exact fits i l _ a
+  · simpa [F, U, upto, m, l] using (some i).choose_spec
+
+/-- The calls of a loose function have to go down: no two are each what the other is
+not and what it is. -/
+theorem down_needed : ¬∃ p q : Bool, p = !q ∧ q = p := by decide
+
 /-- `all_tied` in Returns.pia: a row's constant for what a buffer holds has to be the
 one that it has for that parameter. Another is no parameter's, and may be anything. -/
 theorem tied_needed : ∃ (env r : Nat → Val) (actual : Nat → Term),

@@ -446,6 +446,16 @@ pia_library(
 )
 
 pia_library(
+    name = "ladder",
+    src = "Ladder.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "specified",
     src = "Specified.pia",
     target_compatible_with = PIA_TARGETS,
@@ -455,6 +465,7 @@ pia_library(
         ":forms",
         ":given",
         ":inlined",
+        ":ladder",
         ":returns",
         ":states",
         ":terms",
@@ -1164,6 +1175,7 @@ sh_test(
         "$(rootpath testdata/handed.pia)",
         "$(rootpath testdata/encoded.pia)",
         "$(rootpath testdata/defined.pia)",
+        "$(rootpath testdata/loose.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1194,6 +1206,7 @@ sh_test(
         "testdata/restated.pia",
         "testdata/encoded.pia",
         "testdata/defined.pia",
+        "testdata/loose.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",

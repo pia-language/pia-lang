@@ -56,6 +56,7 @@ restated=${50}
 handed=${51}
 encoded=${52}
 defined=${53}
+loose=${54}
 
 asks() {
   said "$1" "$line"
@@ -925,7 +926,8 @@ fi
 # What goals take a function of a specification to mean is what its code gives.
 # Each definition stops counting when it has another number, asks for less than
 # the function does, or reads something else than the code, and one is counted
-# whatever its row is called.
+# whatever its row is called. The `requires` of `head` may go: it gives a `bool`
+# and does not call itself, so its row need not ask for anything.
 if turn; then
   core=$tmp/defined.core
   "$piac" --verify --no-lint --core-file="$core" "$defined" >/dev/null ||
@@ -933,12 +935,35 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of defined are what the code gives, not 5"
-  for change in "7777> 7778> 4" "5555> 5554> 4" "201> 202> 4" "90> 91> 4" "180> 181> 3" "3> 2> 4"; do
+  for change in "7777> 7778> 4" "5555> 5554> 4" "201> 202> 4" "90> 91> 4" "180> 181> 3" "3> 2> 5"; do
     set -- $change
     LC_ALL=C sed "s/#smt.bv<$1/#smt.bv<$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
   renamed "pia.load 4" "meaning fall 5"
+fi
+
+# A definition that cannot reach itself through its calls, of a `bool` or an `int`,
+# holds of any arguments, so its row may ask for nothing. One that calls itself
+# stops counting when it asks for less than its `requires`, and one over a `usize`,
+# which has a range, when it asks for less than that.
+if turn; then
+  core=$tmp/loose.core
+  "$piac" --verify --no-lint --core-file="$core" "$loose" >/dev/null ||
+    fail "piac, on loose"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "0 more are not known to be"
+  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") facts of loose are what the code gives, not 6"
+  for change in "int.constant=7777 int.constant=7778 5" "int.constant=5555 int.constant=5554 5" \
+    "int.cmp=3 int.cmp=2 5" "bv<40> bv<41> 5" "bv<77> bv<78> 5" \
+    "bv<18446744073709551615> bv<18446744073709551614> 4"; do
+    set -- $change
+    was=$(echo "$1" | sed 's/cmp=/cmp pred=/;s/constant=/constant value=/')
+    now=$(echo "$2" | sed 's/cmp=/cmp pred=/;s/constant=/constant value=/')
+    LC_ALL=C sed "s/smt\.$was/smt.$now/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $now for $was, not $3"
+  done
 fi
 echo PASS

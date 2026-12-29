@@ -1,15 +1,15 @@
 {
  "files": {
   "lib/Pia/Core/Algo/BinarySearch.pia": {
-   "meanings": 13
+   "meanings": 3
   },
   "lib/Pia/Core/Algo/Heap.pia": {
-   "meanings": 67,
+   "meanings": 46,
    "facts": 16
   },
   "lib/Pia/Core/Algo/Merge.pia": {
    "goals": 1,
-   "meanings": 9,
+   "meanings": 6,
    "facts": 5
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
@@ -17,11 +17,11 @@
    "meanings": 9
   },
   "lib/Pia/Core/Algo/PartialSort.pia": {
-   "meanings": 29,
+   "meanings": 19,
    "facts": 12
   },
   "lib/Pia/Core/Algo/Partition.pia": {
-   "meanings": 5
+   "meanings": 3
   },
   "lib/Pia/Core/Algo/Permutation.pia": {
    "meanings": 2
@@ -30,19 +30,19 @@
    "meanings": 2
   },
   "lib/Pia/Core/Algo/Search.pia": {
-   "meanings": 15
+   "meanings": 12
   },
   "lib/Pia/Core/Algo/Set.pia": {
-   "meanings": 21
+   "meanings": 10
   },
   "lib/Pia/Core/Algo/SetSymmetric.pia": {
-   "meanings": 6
+   "meanings": 4
   },
   "lib/Pia/Core/Algo/SetUnion.pia": {
-   "meanings": 6
+   "meanings": 4
   },
   "lib/Pia/Core/Algo/Sort.pia": {
-   "meanings": 10,
+   "meanings": 8,
    "facts": 9
   },
   "lib/Pia/Core/Ascii.pia": {},
@@ -57,7 +57,7 @@
   },
   "lib/Pia/Core/Digits.pia": {
    "promises": 1,
-   "meanings": 2
+   "meanings": 1
   },
   "lib/Pia/Core/Hash.pia": {
    "contracts": 1,
@@ -83,7 +83,7 @@
   },
   "lib/Pia/Math/Cost.pia": {
    "promises": 1,
-   "meanings": 30,
+   "meanings": 23,
    "facts": 9
   },
   "lib/Pia/Math/Log.pia": {
@@ -126,8 +126,7 @@
   "tests/verify/box.pia": {
    "goals": 4,
    "promises": 1,
-   "calls": 5,
-   "meanings": 4
+   "calls": 5
   },
   "tests/verify/box_error_payload.pia": {
    "meanings": 2,
@@ -285,9 +284,7 @@
    "goals": 2,
    "promises": 2
   },
-  "tests/verify/int_measures.pia": {
-   "meanings": 2
-  },
+  "tests/verify/int_measures.pia": {},
   "tests/verify/intervals.pia": {},
   "tests/verify/invariant_call_frame.pia": {
    "promises": 1,
@@ -390,8 +387,7 @@
   },
   "tests/verify/pool_alloc.pia": {
    "goals": 2,
-   "calls": 2,
-   "meanings": 1
+   "calls": 2
   },
   "tests/verify/precondition_overloads.pia": {},
   "tests/verify/primes.pia": {},
@@ -408,7 +404,7 @@
   },
   "tests/verify/quantified_defs.pia": {
    "goals": 4,
-   "meanings": 3,
+   "meanings": 2,
    "facts": 1
   },
   "tests/verify/quantified_slots.pia": {},
@@ -459,18 +455,18 @@
    "contracts": 1
   },
   "tests/verify/reference_model.pia": {
-   "meanings": 3
+   "meanings": 1
   },
   "tests/verify/refines.pia": {
    "goals": 1,
-   "meanings": 11,
+   "meanings": 6,
    "facts": 3
   },
   "tests/verify/refines_generic.pia": {
-   "meanings": 6
+   "meanings": 4
   },
   "tests/verify/refines_unit.pia": {
-   "meanings": 4
+   "meanings": 2
   },
   "tests/verify/repeated_call_ranges.pia": {},
   "tests/verify/sediment.pia": {
@@ -500,7 +496,7 @@
   },
   "tests/verify/size_classes.pia": {
    "calls": 1,
-   "meanings": 4
+   "meanings": 1
   },
   "tests/verify/slice_aggregates.pia": {
    "goals": 1
