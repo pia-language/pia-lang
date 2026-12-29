@@ -58,6 +58,7 @@ encoded=${52}
 defined=${53}
 loose=${54}
 vowed=${55}
+unknown=${56}
 
 asks() {
   said "$1" "$line"
@@ -985,5 +986,24 @@ if turn; then
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
   renamed "smt.and 3"
+fi
+
+# A value of a type that a generic proof knows nothing of has no range, so a row
+# need not ask for one. The rows of a function that takes one stop counting when
+# its type is another that the checker does not know, and when they ask for less
+# of the other arguments.
+if turn; then
+  core=$tmp/unknown.core
+  "$piac" --verify --no-lint --core-file="$core" "$unknown" >/dev/null ||
+    fail "piac, on unknown"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "0 more are not known to be"
+  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") facts of unknown are what the code gives, not 6"
+  for change in 'record<"t"> record<"t"] 2' "bv<7> bv<6> 5" "bv<5> bv<4> 4" "bv<333> bv<334> 4" "bv<4444> bv<4445> 4"; do
+    set -- $change
+    LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
+  done
 fi
 echo PASS

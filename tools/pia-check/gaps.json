@@ -4,45 +4,39 @@
    "meanings": 3
   },
   "lib/Pia/Core/Algo/Heap.pia": {
-   "meanings": 46,
+   "meanings": 24,
    "facts": 16
   },
   "lib/Pia/Core/Algo/Merge.pia": {
    "goals": 1,
-   "meanings": 6,
+   "meanings": 2,
    "facts": 5
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
-  "lib/Pia/Core/Algo/Numeric.pia": {
-   "meanings": 9
-  },
+  "lib/Pia/Core/Algo/Numeric.pia": {},
   "lib/Pia/Core/Algo/PartialSort.pia": {
-   "meanings": 19,
+   "meanings": 6,
    "facts": 12
   },
   "lib/Pia/Core/Algo/Partition.pia": {
-   "meanings": 3
-  },
-  "lib/Pia/Core/Algo/Permutation.pia": {
    "meanings": 2
   },
-  "lib/Pia/Core/Algo/Remove.pia": {
-   "meanings": 2
-  },
+  "lib/Pia/Core/Algo/Permutation.pia": {},
+  "lib/Pia/Core/Algo/Remove.pia": {},
   "lib/Pia/Core/Algo/Search.pia": {
-   "meanings": 12
+   "meanings": 7
   },
   "lib/Pia/Core/Algo/Set.pia": {
-   "meanings": 10
+   "meanings": 6
   },
   "lib/Pia/Core/Algo/SetSymmetric.pia": {
-   "meanings": 4
+   "meanings": 2
   },
   "lib/Pia/Core/Algo/SetUnion.pia": {
-   "meanings": 4
+   "meanings": 2
   },
   "lib/Pia/Core/Algo/Sort.pia": {
-   "meanings": 8,
+   "meanings": 7,
    "facts": 9
   },
   "lib/Pia/Core/Ascii.pia": {},
@@ -83,7 +77,7 @@
   },
   "lib/Pia/Math/Cost.pia": {
    "promises": 1,
-   "meanings": 23,
+   "meanings": 15,
    "facts": 9
   },
   "lib/Pia/Math/Log.pia": {
@@ -172,7 +166,7 @@
   "tests/verify/contract_equality.pia": {},
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
-   "meanings": 40,
+   "meanings": 24,
    "facts": 1
   },
   "tests/verify/cost_contract_branches.pia": {},
@@ -188,11 +182,11 @@
    "meanings": 2
   },
   "tests/verify/cost_spec_counters.pia": {
-   "meanings": 7
+   "meanings": 6
   },
   "tests/verify/cost_sums.pia": {},
   "tests/verify/cost_total.pia": {
-   "meanings": 10
+   "meanings": 4
   },
   "tests/verify/cost_weights.pia": {
    "meanings": 2,
@@ -243,7 +237,7 @@
   },
   "tests/verify/goals_deterministic.pia": {},
   "tests/verify/goals_deterministic_cost.pia": {
-   "meanings": 37
+   "meanings": 23
   },
   "tests/verify/goals_model_copy.pia": {
    "goals": 4,
@@ -462,7 +456,7 @@
    "facts": 3
   },
   "tests/verify/refines_generic.pia": {
-   "meanings": 4
+   "meanings": 3
   },
   "tests/verify/refines_unit.pia": {
    "meanings": 2
