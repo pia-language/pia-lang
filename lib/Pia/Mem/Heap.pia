@@ -677,14 +677,16 @@ let relend1 (r : region) (@keeps h : inout mutable heap r) (i : u64) : unit
   costs calls <= 2
   costs iterations <= 0
 = let s : usize = (i & 1073741823) >> 9 in
+  in_mem h.s1 512 (s * 64) (s * 64 + 64);
   let held_units : usize = popcount h.kept.k1.[s] in
   h.cached <- h.cached -| held_units * 512;
   h.kept.k1.[s] <- 0;
   if h.w1.at.[s] = 3 then
     (h.w1.at.[s] <- 0;
      let a = Pia.Sys.Posix.madv_reuse in
-     if a <> 0 then (let _ = advise h.s1.mem.[s * 32768 .. s * 32768 + 32768] 32768 a in ()) else ())
-  else ()
+     if a <> 0 then (let _ = advise h.s1.mem.[s * 64 * 512 .. (s * 64 + 64) * 512] 32768 a in ()) else ())
+  else ();
+  assert shaped h
 
 (* A block of whole pages that tier 1, 2 or 3 lends again, its units u
    bytes each: w is the tier's kept units for the block's span, and the
