@@ -41,6 +41,7 @@ tables=${35}
 whole=${36}
 around=${37}
 rows=${38}
+atomics=${39}
 
 asks() {
   said "$1" "$line"
@@ -682,6 +683,17 @@ if turn; then
   [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of rows ask what the code says, not 17"
   renamed "pia.load 1" "pia.len 10"
   code 17 42 10 80
+fi
+
+# A module's atomic cells are as many as its state's type says, and what `old`
+# gives of a value of a theory, or of a `bool`, is what the parameter was.
+if turn; then
+  core=$tmp/atomics.core
+  "$piac" --verify --no-lint --core-file="$core" "$atomics" >/dev/null ||
+    fail "piac, on atomics"
+  [ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of atomics ask what the code says, not 12"
+  renamed "pia.cells 8" "count=64 8" "!pia.sort< 11"
+  code 12 29 3 80
 fi
 
 # What a function of another module gives is its name's where the file says that

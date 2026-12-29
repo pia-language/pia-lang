@@ -129,7 +129,6 @@
    "facts": 1
   },
   "tests/verify/cells_state.pia": {
-   "goals": 5,
    "facts": 1
   },
   "tests/verify/concept_drop.pia": {},
@@ -453,13 +452,12 @@
   },
   "tests/verify/reference_model.pia": {},
   "tests/verify/refines.pia": {
-   "goals": 3,
+   "goals": 1,
    "promises": 1,
    "facts": 3
   },
   "tests/verify/refines_generic.pia": {},
   "tests/verify/refines_unit.pia": {
-   "goals": 2,
    "promises": 1
   },
   "tests/verify/repeated_call_ranges.pia": {},
