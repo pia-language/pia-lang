@@ -808,7 +808,8 @@ theorem between_right {w b : Nat} {lo hi n : Int} {x y z : BitVec w} (hx : x.toI
 
 /-- The same of each element of a buffer, whose array has its term at each place,
 and of the length of each slice that a buffer holds (`of_lengths` in Typed.pia),
-whose bounds are those of an index.
+whose bounds are those of an index. `bounds_in` in Asked.pia is each half of it,
+for a buffer that an operation in a quantifier is given.
 For `held_row` in Contents.pia the array is one that the goals name, read as what
 the buffer has in the state that the name is for. -/
 theorem elements_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo) (hy : y.toInt = hi)

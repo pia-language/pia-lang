@@ -291,6 +291,7 @@ pia_library(
     deps = [
         ":core_file",
         ":terms",
+        ":typed",
         ":values",
         ":written",
     ],
@@ -1001,6 +1002,7 @@ sh_test(
         "$(rootpath testdata/lent.pia)",
         "$(rootpath testdata/borrowing.pia)",
         "$(rootpath testdata/lemmas.pia)",
+        "$(rootpath testdata/reading.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1018,6 +1020,7 @@ sh_test(
         "testdata/arrays.pia",
         "testdata/inside.pia",
         "testdata/borrowing.pia",
+        "testdata/reading.pia",
         "testdata/lemmas.pia",
         "testdata/lent.pia",
         "testdata/met.pia",

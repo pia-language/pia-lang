@@ -35,6 +35,7 @@ met=${29}
 lent=${30}
 borrowing=${31}
 lemmas=${32}
+reading=${33}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -327,6 +328,18 @@ core=$tmp/lemmas.core
   fail "piac, on lemmas"
 expect 0 "$core" "0 more ask for something that no rule here says yet"
 [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") goals over what lemmas promise ask what the code says, not 5"
+
+# The same of the range of an array's elements, where a function that the array
+# is given to reads them: but not where the type or the goal has another bound.
+core=$tmp/reading.core
+"$piac" --verify --no-lint --core-file="$core" "$reading" >/dev/null ||
+  fail "piac, on reading"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals over an array's elements ask what the code says, not 12"
+for from in 'bv<65535>' 'slice<!pia.int<0, 65535>'; do
+  LC_ALL=C sed "s/$from/$(echo "$from" | sed 's/65535/65534/')/g" "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = 9 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with another bound in $from, not 9"
+done
 
 # What calls assume that a function `ensures` is what its goals claim, for each
 # of the nine clauses. One counts no more when what the contract says, what the
