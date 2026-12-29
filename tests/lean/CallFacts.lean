@@ -74,7 +74,8 @@ the call's own terms put for the contract's constants. This file proves:
    `code_sound` (tools/pia-check/Returns.pia): what the code gives has no goal.
    `given_sound`
    (tools/pia-check/Given.pia): and it holds of the caller's values, where the
-   two sides have what the core file says that each constant is.
+   two sides have what the core file says that each constant is, one side at
+   least all that it says (`given_each`, `each_needed`).
 11. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
@@ -1171,6 +1172,33 @@ theorem given_sound (S : Sem U) {V : Type} {says : V → Nat → Prop} {val : V 
   unfold Holds at *
   rw [eval_image S a hu, ← eval_free S hc q free, ← eval_image S b hs]
   exact h
+
+/-- `given` (tools/pia-check/Given.pia): the same where the function called has
+what its term for a constant is be only one of the values that the core file says
+it is, as the rules of Returns.pia and Restated.pia do, and the caller has it be
+each of them. -/
+theorem given_each (S : Sem U) {V : Type} {says : V → Nat → Prop} {val : V → U}
+    {reads : Nat → Prop} {s u : Nat → Term} (hs : ∀ c, Closed (s c)) (hu : ∀ c, Closed (u c))
+    (a b : Asg U)
+    (one : ∀ c, reads c → ∃ v, says v c ∧ eval S b (s c) (fun _ => default) = val v)
+    (each : ∀ v c, reads c → says v c → eval S a (u c) (fun _ => default) = val v)
+    {q : Term} (free : Free (fun c => ¬ reads c) q) (h : Holds S b (put s q)) :
+    Holds S a (put u q) := by
+  have hc : ∀ c, ¬ ¬ reads c → at_ S b s c = at_ S a u c := by
+    intro c hc
+    have hr := Classical.not_not.1 hc
+    obtain ⟨v, hv, he⟩ := one c hr
+    exact he.trans (each v c hr hv).symm
+  unfold Holds at *
+  rw [eval_image S a hu, ← eval_free S hc q free, ← eval_image S b hs]
+  exact h
+
+/-- One value on each side is not enough: a constant said to be both 0 and 1 is 0
+for the function called and 1 for the caller. -/
+theorem each_needed : ∃ (says : Bool → Nat → Prop) (val : Bool → Nat) (s u : Nat → Nat),
+    (∃ v, says v 0 ∧ s 0 = val v) ∧ (∃ v, says v 0 ∧ u 0 = val v) ∧ s 0 ≠ u 0 :=
+  ⟨fun _ _ => True, fun v => if v then 1 else 0, fun _ => 0, fun _ => 1,
+    ⟨false, trivial, rfl⟩, ⟨true, trivial, rfl⟩, by decide⟩
 
 /-- `cell`: a clause that holds whatever the constant k is, as what a buffer's
 type says of its elements does of any index, holds with a closed term for k,

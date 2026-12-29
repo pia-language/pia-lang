@@ -52,6 +52,7 @@ alike=${46}
 tiles=${47}
 every=${48}
 echoed=${49}
+restated=${50}
 
 asks() {
   said "$1" "$line"
@@ -471,10 +472,10 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   expect 0 "$core" "0 more are of one that is proved another way"
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
-  code 9 30 29 54
+  code 9 28 19 54
   facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
-  # A clause that the code says too needs none of what its goal does.
-  wanted 9 $((facts + $(word 6))) "$(word 6)" 12
+  # A clause that the code of its `ensures` says needs none of the goal's terms.
+  wanted 9 $((facts + $(word 6))) "$(word 6)" 9
   wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
 fi
 
@@ -489,7 +490,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") promises of each element are what a goal claims, not 5"
   renamed "smt.bv.cmp 1" "smt.array.select 1" "smt.ite 3" "smt.implies 1"
-  code 5 16 12 13
+  code 5 13 9 13
 fi
 
 # The same where there is no goal to look at, as the claim is what the code says,
@@ -502,8 +503,28 @@ if turn; then
   line=" promises that calls rely on are what a goal of the function called claims"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") promises are what a goal or the code says, not 10"
-  renamed "func.call 8" "func.return 8" "smt.apply_func 9"
-  code 10 37 29 28
+  renamed "func.call 8" "func.return 9" "smt.apply_func 9"
+  code 10 30 16 28
+fi
+
+# The same of a contract in more bits than its function's goals have, which are
+# read from the code of the `ensures`: of two results, and of a buffer before the
+# call and after it.
+if turn; then
+  core=$tmp/restated.core
+  "$piac" --verify --no-lint --core-file="$core" "$restated" >/dev/null ||
+    fail "piac, on restated"
+  line=" promises that calls rely on are what a goal of the function called claims"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") promises are what a goal claims, not 6"
+  renamed "pia_contract.ensures 0" "smt.array.select 2" "smt.implies 4"
+  code 6 24 15 73
+  # A row may go by one of the things that the contract says a constant is, so a
+  # call has to have it be all of them, as where the contract has the result for
+  # what a parameter is after the call.
+  line=" calls assume a contract of what they pass and what they get back"
+  [ "$(asks "$core")" = 2 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 2"
+  code 2 7 11 8
 fi
 
 # The three calls assume a contract of what they pass and what they get back: a
@@ -516,7 +537,7 @@ if turn; then
   line=" calls assume a contract of what they pass and what they get back"
   expect 0 "$core" "0 more are not known to"
   [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls assume a contract of what they have, not 3"
-  code 3 12 4 11
+  code 3 12 10 11
 fi
 
 # The same of what a call passes that is no parameter: constant data, which is
@@ -533,7 +554,7 @@ if turn; then
   renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.if 9" \
     "pia_contract.old 11" "smt.array.store 11" "smt.ite 11" "pia.exact.sub 11" \
     "smt.int.sub 11"
-  code 12 24 14 41
+  code 12 24 24 42
   # And the rows of its contracts that say what a type does. Nine more say what a function gives. One counts no more when the type, a bound or
   # the value is another's.
   line=" more that calls rely on are what the types of a contract say"
@@ -559,7 +580,7 @@ if turn; then
   expect 0 "$core" "0 more are not known to"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") calls assume a contract of what slots hold, not 10"
   renamed "pia.fills 9" "pia.moved_out 7" "smt.array.store 6" "smt.ite 9" "!pia.slice 9"
-  code 10 20 10 57
+  code 10 20 16 57
   wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 4
 
   # And its goals: of a store, that the slot is full or empty, and of what the code

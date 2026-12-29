@@ -534,8 +534,26 @@ pia_library(
         ":parts",
         ":promises",
         ":reached",
+        ":restated",
         ":states",
         ":returns",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
+    name = "restated",
+    src = "Restated.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":given",
+        ":names",
+        ":promises",
         ":terms",
         ":values",
         ":written",
@@ -1122,6 +1140,7 @@ sh_test(
         "$(rootpath testdata/tiles.pia)",
         "$(rootpath testdata/every.pia)",
         "$(rootpath testdata/echoed.pia)",
+        "$(rootpath testdata/restated.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1149,6 +1168,7 @@ sh_test(
         "testdata/tiles.pia",
         "testdata/every.pia",
         "testdata/echoed.pia",
+        "testdata/restated.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
         "testdata/borrowing.pia",

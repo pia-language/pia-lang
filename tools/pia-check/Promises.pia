@@ -51,6 +51,10 @@ interface Promises = sig
   (** The state that its buffers are in: the first for a parameter, and that of
       o for the rest. *)
   let spec own_state : (k : code) -> (n : notes) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
+  let the_own_state : (k : code) -> (n : notes) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
+    ensures result = own_state k n f o v
+  let the_own_value : (k : code) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
+    ensures result = own_value k f o v
   (** The terms that value v of contract m has, those that `pair` has a term
       of f for, are what f has there. *)
   let spec agrees : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> bool
@@ -64,6 +68,8 @@ interface Promises = sig
   (** Contract m has a value for each parameter of f and each thing that o
       returns, and one more for each parameter. *)
   let spec same_count : (k : code) -> (f : usize) -> (o : usize) -> (m : usize) -> bool
+  let is_same_count : (k : code) -> (f : usize) -> (o : usize) -> (m : usize) -> bool
+    ensures result = same_count k f o m
   (** Operation p has values 0 to n for its operands, in order. *)
   let spec in_order : (k : code) -> (p : usize) -> (n : u32) -> bool
   (** Operation p is a call, in the state that its function starts in, of one that
@@ -259,13 +265,14 @@ with own_value
   let r = the_wants k o in
   if v < p then v else if v - p < r then the_operand k o (v - p) else v - p - r
 
-let the_own_state (k : code) (since : [u32]) (f : usize) (o : usize) (v : u32) : u32
-  ensures result = (if v < get k.takes f then 0 else get since o)
-= if v < row k.takes f then 0 else row since o
+let the_own_state (k : code) (n : notes) (f : usize) (o : usize) (v : u32) : u32
+  ensures result = own_state k n f o v
+with own_state
+= if v < row k.takes f then 0 else row n.since o
 
 let does_agree (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool
   ensures result = agrees c k l n h f b o m v
-with agrees, own_state
+with agrees
 = let lo : usize = from_row k.vend m in
   let kb : usize = from_row l.tend m in
   let y = lo + v in
@@ -274,7 +281,7 @@ with agrees, own_state
   let said = row k.said y in
   let u = if long = 0 then 0 else row h.pair (kb + (long - 1)) in
   let w = if said = 0 then 0 else row h.pair (kb + (said - 1)) in
-  (u = 0 || is_long k n b x (u - 1)) && (w = 0 || is_said c k l n f b o x (the_own_state k n.since f o v) y (w - 1))
+  (u = 0 || is_long k n b x (u - 1)) && (w = 0 || is_said c k l n f b o x (the_own_state k n f o v) y (w - 1))
 
 let does_say_what (k : code) (m : usize) (v' : u32) (t : u32) : bool
   ensures result = says_what k m v' t
@@ -655,7 +662,7 @@ let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize
       if u = 0 || long = 0 && is_buffer c k (vb + v) = false then ()
       else (
         let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
-        give_what c k l n b y own held (the_own_value k f o v) (the_own_state k since f o v) (u - 1) least 8))
+        give_what c k l n b y own held (the_own_value k f o v) (the_own_state k n f o v) (u - 1) least 8))
   done
 
 let find (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : usize) (size : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (same : [u32]) (calls : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
