@@ -253,6 +253,18 @@ pia_library(
 )
 
 pia_library(
+    name = "alike",
+    src = "Alike.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":names",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "capped",
     src = "Capped.pia",
     target_compatible_with = PIA_TARGETS,
@@ -279,6 +291,7 @@ pia_library(
     src = "Values.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":alike",
         ":capped",
         ":core_file",
         ":forms",
@@ -502,6 +515,7 @@ pia_library(
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":alike",
         ":always",
         ":asked",
         ":calls",
@@ -1099,6 +1113,7 @@ sh_test(
         "$(rootpath testdata/leaving.pia)",
         "$(rootpath testdata/back.pia)",
         "$(rootpath testdata/reals.pia)",
+        "$(rootpath testdata/alike.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1122,6 +1137,7 @@ sh_test(
         "testdata/leaving.pia",
         "testdata/back.pia",
         "testdata/reals.pia",
+        "testdata/alike.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
         "testdata/borrowing.pia",

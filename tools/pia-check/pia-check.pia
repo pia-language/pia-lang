@@ -99,6 +99,8 @@ says "say_bare" " more are of a function whose goals are not known to claim them
 says "say_other" " more are of one that is proved another way"
 says "say_told" " calls assume a contract of what they pass and what they get back"
 says "say_untold" " more are not known to"
+says "say_alike" " calls pass, and get back, slices of one length where that is taken for so"
+says "say_unlike" " more may not, for all that the rules here show"
 says "say_typed" " more that calls rely on are what the types of a contract say"
 says "say_back" " more are what a function gives by its own code"
 says "say_untyped" " more say something else, such as what a result is of what a call is given"
@@ -665,7 +667,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
   let fns = len c.fname in
   if values > 0x4000_0000 || names > 0xffff_ffff || ops > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then Err
   else (
-    match G.map s (2 * values + 1) with
+    match G.map s (2 * values + fns + 1) with
     | Err _ -> Err
     | Ok m1 ->
       match G.map s (4 * (2 * values + 2 * names + 4 * ops + fns) + 1) with
@@ -675,6 +677,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         let e = a + 4 * names in
         let size : mutable [u8] = m1.[0 .. values] in
         let long : mutable [u8] = m1.[values .. 2 * values] in
+        let sure : mutable [u8] = m1.[2 * values .. 2 * values + fns] in
         let by : mutable [u32] = cast m2.[0 .. a] in
         let own : mutable [u32] = cast m2.[a .. e] in
         let one : mutable [u32] = cast m2.[e .. e + 4 * ops] in
@@ -723,7 +726,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let from : mutable [u32] = cast rest.[t4 .. 2 * t4] in
           let whose : mutable [u32] = cast rest.[2 * t4 .. 3 * t4] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold, seen = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose w in
+          let some, left, borne, bare, other, told, untold, seen, alike, unlike = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure w in
           put_number o some;
           say_met o;
           put_number o left;
@@ -738,6 +741,10 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           say_told o;
           put_number o untold;
           say_untold o;
+          put_number o alike;
+          say_alike o;
+          put_number o unlike;
+          say_unlike o;
           let typed, untyped = Kinds.tally_types c k l in
           put_number o (typed +| seen);
           say_typed o;
