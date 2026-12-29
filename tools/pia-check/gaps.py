@@ -7,7 +7,7 @@ compares what it leaves open with tools/pia-check/gaps.json:
     python3 tools/pia-check/gaps.py --piac bazel-bin/tools/piac/piac \\
         --check bazel-bin/tools/pia-check/pia-check
 
-Five counts are kept for a file, each the number on a line of pia-check's
+Six counts are kept for a file, each the number on a line of pia-check's
 report (docs/verifier.md, "The contract checker"), and a count of 0 is left
 out:
 
@@ -15,6 +15,8 @@ out:
 * promises: promises that calls rely on, of a function whose goals are not
   known to claim them
 * calls: calls not known to assume a contract of what they pass and get back
+* lengths: calls not known to pass, or to get back, slices of one length where
+  that is taken for so
 * contracts: what calls rely on that the types and the code do not say
 * facts: facts that goals assume on the compiler's word
 
@@ -52,6 +54,7 @@ LINES = {
     "goals": "more ask for something that no rule here says yet",
     "promises": "more are of a function whose goals are not known to claim them",
     "calls": "more are not known to",
+    "lengths": "more may not, for all that the rules here show",
     "contracts": "more say something else, such as what a result is of what a call is given",
     "facts": "more are taken on the compiler's word",
 }

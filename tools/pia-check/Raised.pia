@@ -46,6 +46,7 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, near, wide_as, same_number, is_known, the_term, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, the_width, is_same_number, breadth, the_breadth, spelt, is_spelt }
 import Pia.Check.Values.Values { sized, the_size, stands, steady, base_of, find, check }
+import Pia.Check.Alike.Alike { has_two, does_pass, does_return }
 import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
 import Pia.Check.Reached.Reached { branch, count_of, strides, ranges, goes_on, turn, is_branch, is_turn }
 import Pia.Check.Parts.Parts { dwindles, does_dwindle }
@@ -132,8 +133,11 @@ interface Raised = sig
       row of the first contract of each name, and `pair`, `slot` and `new` a word
       for each term to work in. The last two are how many calls assume a
       contract, by `w`, of what they pass and get back (Pia.Check.Given), and
-      how many are not known to. *)
-  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize)
+      how many are not known to, and then how many rows of a contract say what a
+      type does, how many calls pass and get back slices that are as long as each
+      other where that is taken for so (Pia.Check.Alike), and how many are not known
+      to. `sure` is for a mark on each function whose lengths are right. *)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (sure : inout mutable [u8]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
     requires len subst <= 0xffff_ffff
 end
 
@@ -512,7 +516,35 @@ with ranged_right
     if x < len ranged && ranged.[x] = 0 && does_hold c l z f x then ranged.[x] <- 1 else ()
   done
 
-let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize)
+(* How many calls pass and get back slices that are as long as each other where
+   that is taken for so, and how many are not known to. `sure` marks the functions
+   whose lengths are right. *)
+let tally_alike (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (sure : [u8]) : (usize, usize)
+= let alike : mutable usize = 0 in
+  let unlike : mutable usize = 0 in
+  for f in 0 .. len c.fname do
+    if row c.how f >= 7 then ()
+    else (
+      let b = base_of c k l f in
+      let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
+      for o in from_row c.fend f .. row c.fend f do
+        if meaning c.class c.oname o <> 8 || row one o = 0 then ()
+        else (
+          let g : usize = row one o - 1 in
+          let h = base_of c k l g in
+          let r = if o = from_row c.fend f then row k.takes f else row k.made (o - 1) in
+          let taken = has_two c k l h 0 (row k.takes g) in
+          let given = has_two c k l b r (row k.gives o) in
+          if taken = false && given = false then ()
+          else (
+            let e = row c.fend g in
+            if mark sure f <> 0 && (taken = false || does_pass c k l n f b o g h) && (given = false || e > from_row c.fend g && mark sure g <> 0 && does_return c k l n b o r (e - 1) g h)
+            then alike <- alike +| 1 else unlike <- unlike +| 1))
+      done)
+  done;
+  (alike, unlike)
+
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let borne : mutable usize = 0 in
@@ -561,6 +593,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       let m : grounds = { calls = calls; pure = pure; said = z } in
       let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = [] } in
       let good = sound && check c k l n f b in
+      put sure f (if good && right then 1 else 0);
       for i in 0 .. ops do
         for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do
           if row c.status g <> 0 then ()
@@ -572,12 +605,13 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       let told', untold' = tally_calls c k l n w f b in
       (if good && right then (told <- told +| told'; untold <- untold +| untold') else untold <- untold +| told' +| untold');
       (if first <> 0 && good && right then seen <- seen +| Seen.tally c k l n f b (first - 1) else ());
-      if first = 0 then ()
+      (if first = 0 then ()
       else if row c.how f <> 0 then other <- other +| P.promised c l f (first - 1)
       else if good && right then (
         let here', not' = P.tally c k l n { pair = pair; slot = slot } f b (first - 1) in
         borne <- borne +| here';
         bare <- bare +| not')
-      else bare <- bare +| P.promised c l f (first - 1))
+      else bare <- bare +| P.promised c l f (first - 1)))
   done;
-  (some, left, borne, bare, other, told, untold, seen)
+  let alike, unlike = tally_alike c k l size long by own one two since held still sure in
+  (some, left, borne, bare, other, told, untold, seen, alike, unlike)

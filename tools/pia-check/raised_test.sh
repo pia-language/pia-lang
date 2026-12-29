@@ -48,6 +48,7 @@ capped=${42}
 leaving=${43}
 back=${44}
 reals=${45}
+alike=${46}
 
 asks() {
   said "$1" "$line"
@@ -139,7 +140,7 @@ if turn; then
   renamed "scf.for 9" "scf.while 8" "scf.condition 9" "pia.load 12" \
     "pia.store 12" "pia.slice 9" "pia.len 2" "pia.array 13" "pred=0 5" "pred=3 4" \
     "smt.bv.neg 8" "pia.to_index 4"
-  code 14 44 9 71
+  code 14 44 9 70
 
   # Two rows of its contracts are about a buffer as a loop leaves it, which only
   # the function's own goals read. They count while the bounds are its elements'.
@@ -688,7 +689,7 @@ if turn; then
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of rows ask what the code says, not 17"
   renamed "pia.load 1" "pia.len 10"
-  code 17 42 10 80
+  code 17 42 10 78
 fi
 
 # A module's atomic cells are as many as its state's type says, and what `old`
@@ -767,6 +768,24 @@ if turn; then
   renamed "const \\* 2" "const + 2" "const - 2" "const < 2" "const <= 2" "const > 2" "const to_real 2" \
     "pia.exact.mul 2" "smt.int.cmp.pred=0.:.i64 2" "smt.int.cmp.pred=3.:.i64 1"
   code 3 7 1 36
+fi
+
+# Slices of records, whose fields are slices of one length. That each call bears
+# it out is counted beside: `some` gives one of two slices, for which no rule
+# says it.
+if turn; then
+  core=$tmp/alike.core
+  "$piac" --verify --no-lint --core-file="$core" "$alike" >/dev/null ||
+    fail "piac, on alike"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "1 more may not, for all that the rules here show"
+  [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") goals of slices of records ask what the code says, not 10"
+  renamed "pia.slice 1" "func.call 5" "func.return 10"
+  code 10 29 11 55
+  line=" calls pass, and get back, slices of one length"
+  [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls pass slices of one length, not 3"
+  renamed "pia.slice 0" "func.return 1"
+  code 3 0 8 12
 fi
 
 # What a function of another module gives is its name's where the file says that
