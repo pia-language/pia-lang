@@ -39,7 +39,7 @@
    "contracts": 14
   },
   "lib/Pia/Core/Charconv.pia": {
-   "goals": 33,
+   "goals": 4,
    "promises": 58,
    "facts": 43
   },
@@ -703,6 +703,7 @@
   "tests/verify/cast.pia",
   "tests/verify/cast_calls.pia",
   "tests/verify/cast_faces.pia",
+  "tests/verify/cast_fills.pia",
   "tests/verify/cast_leases.pia",
   "tests/verify/cast_slices.pia",
   "tests/verify/cast_typed.pia",
