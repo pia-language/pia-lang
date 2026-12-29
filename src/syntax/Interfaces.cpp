@@ -1273,7 +1273,8 @@ canonicalItem(const std::vector<Token> &tokens, uint32_t start, uint32_t end,
 // and `import M.I as X` mean nothing, so `f` is written `M.f` and `X.g`
 // is written `M.g`. Keyed by each token's offset, as canonical takes them.
 // No binding shadows an imported name (ADR 0022), so a name is the import
-// unless it is a field, `r.f`, or a label, `{ f : t }`.
+// unless it is a field, `r.f`, or a label: `{ f : t }`, or one of
+// labelOffsets.
 struct ImportNames {
   std::map<std::string, std::string> unqualified; // `f` -> `M.f`
   std::map<std::string, std::string> aliases;     // `X` -> `M`
@@ -1300,12 +1301,29 @@ ImportNames importNames(const Node &program) {
   return names;
 }
 
+// Where `program` writes a label before an `=`, by offset, each with its
+// text: a field of a record, `{ f = e }`, or of a record pattern, and a named
+// argument. Only the tree tells it from the name in `f = e`, which compares
+// (#2362). A tuple's fields have no text of their own, and stand where their
+// values do, so a reader compares the text too.
+std::map<uint32_t, std::string> labelOffsets(const Node &program) {
+  std::map<uint32_t, std::string> out;
+  preorder(program, [&](const Node &n) {
+    if (n.kind == N::FieldInit || n.kind == N::PField || n.kind == N::NamedArg)
+      out.emplace(n.loc.offset, n.text);
+    return true;
+  });
+  return out;
+}
+
 std::map<uint32_t, std::string>
-qualifiedImports(const ImportNames &names, const std::vector<Token> &tokens) {
+qualifiedImports(const Node &program, const ImportNames &names,
+                 const std::vector<Token> &tokens) {
   const auto &[unqualified, aliases] = names;
   std::map<uint32_t, std::string> out;
   if (unqualified.empty() && aliases.empty())
     return out;
+  const std::map<uint32_t, std::string> labels = labelOffsets(program);
   // The nearest token before (step -1) or after (step 1) `tokens[i]`.
   auto neighbour = [&](size_t i, int step) -> const Token * {
     for (size_t j = i + step; j < tokens.size(); j += step) {
@@ -1335,6 +1353,9 @@ qualifiedImports(const ImportNames &names, const std::vector<Token> &tokens) {
       continue;
     }
     if (next && next->kind == K::Colon)
+      continue;
+    if (auto l = labels.find(t.loc.offset);
+        l != labels.end() && l->second == name)
       continue;
     if (auto u = unqualified.find(name); u != unqualified.end())
       out[t.loc.offset] = u->second;
@@ -2543,7 +2564,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
   std::vector<Token> tokens = tokenize(source, diags, lex);
   const ImportNames importedNames = importNames(program);
   const std::map<uint32_t, std::string> qualified =
-      qualifiedImports(importedNames, tokens);
+      qualifiedImports(program, importedNames, tokens);
   // The text a token is written as in the artifact.
   auto written = [&](const Token &t) {
     auto q = qualified.find(t.loc.offset);

@@ -1,0 +1,18 @@
+(* Exports definitions whose record labels are also the names of functions it
+   imports (#2362): each label stays as it is, and each use of the function
+   is written through its module (#977). *)
+module Demo.Labels : Labels
+import Demo.Labels.Base.Base { takes, gives }
+interface Labels = sig
+  let r = type { takes : u32; gives : bool }
+  let spec make : (y : u32) -> r
+  let spec same : (a : r) -> bool
+  let spec first : (a : r) -> u32
+  let read : (a : r) -> u32
+    ensures a = { takes = result; gives = a.gives }
+end
+let r = type { takes : u32; gives : bool }
+let spec make (y : u32) : r = { takes = y; gives = takes y }
+let spec same (a : r) : bool = (gives = a.takes)
+let spec first (a : r) : u32 = match a with | { takes = t; gives = _ } -> t
+let read (a : r) : u32 = a.takes
