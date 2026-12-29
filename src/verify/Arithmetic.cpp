@@ -871,6 +871,10 @@ void Encoder::writtenByLambda(Value buffer, Value now) {
     return;
   }
   Value after = writtenThrough(arrays_[root], off, len);
+  // A cast that fills its view (#2296): only a goal that reads the bytes
+  // after it needs to know which of them stand.
+  if (!now)
+    definitions_.emplace_back(after, lastAssert_);
   if (arr) {
     using P = mlir::smt::BVCmpPredicate;
     Type elem = mlir::cast<mlir::smt::ArrayType>(arr.getType()).getRangeType();

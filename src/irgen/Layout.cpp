@@ -420,17 +420,6 @@ bool Gen::anyBytes(Type t) {
   return plainBytes(t) != 0;
 }
 
-// `cast b`: the elements of `b` seen as elements of another plain type,
-// the slice type the context gives, `let w : [u32] = cast b` (ADR 0100,
-// amendment, section 8). Plain types are whole integer types and
-// floats, of which every bit pattern is a value, so nothing read
-// through the view is outside its type. `b` must hold a whole number of
-// the new elements, a goal. Alignment is checked when the cast runs, a
-// mask and a compare, since the verifier does not follow addresses:
-// memory not aligned for the new elements gives an empty view, so a
-// caller tests the view's length, as for a foreign `@length`. The view
-// is a loan of `b`, so `b` keeps still while it is live, and what is
-// written through it reaches `b`.
 // A cast that fills its view writes over all of `bytes`, the value of `arg`:
 // what they are after it is not known, by any name (#2296). The view is made
 // right after this, and holds what it was filled with.
@@ -458,6 +447,17 @@ bool Gen::fillsOver(const Node &n, const Node &arg, Value bytes) {
   return true;
 }
 
+// `cast b`: the elements of `b` seen as elements of another plain type,
+// the slice type the context gives, `let w : [u32] = cast b` (ADR 0100,
+// amendment, section 8). Plain types are whole integer types and
+// floats, of which every bit pattern is a value, so nothing read
+// through the view is outside its type. `b` must hold a whole number of
+// the new elements, a goal. Alignment is checked when the cast runs, a
+// mask and a compare, since the verifier does not follow addresses:
+// memory not aligned for the new elements gives an empty view, so a
+// caller tests the view's length, as for a foreign `@length`. The view
+// is a loan of `b`, so `b` keeps still while it is live, and what is
+// written through it reaches `b`.
 R Gen::genCast(const Node &n, Type expected) {
   auto sl = mlir::dyn_cast_or_null<SliceType>(expected);
   auto cell =

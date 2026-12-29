@@ -674,6 +674,10 @@ void Encoder::dropUnusedDefinitions() {
             do
               *end = (*end)->getPrevNode();
             while (*end && !mlir::isa<mlir::smt::AssertOp>(*end));
+      // Nor does anything erase it again, or take a later one for it.
+      llvm::erase(unrelated_, made);
+      origins_.erase(made);
+      steps_.erase(made);
       made->erase();
     }
   definitions_.clear();
