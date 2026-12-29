@@ -159,9 +159,7 @@
   "tests/verify/concepts.pia": {},
   "tests/verify/const_array_views.pia": {},
   "tests/verify/constraint_deduction.pia": {},
-  "tests/verify/consts.pia": {
-   "goals": 3
-  },
+  "tests/verify/consts.pia": {},
   "tests/verify/container_calls.pia": {},
   "tests/verify/contract_equality.pia": {
    "goals": 1,
@@ -329,8 +327,8 @@
   },
   "tests/verify/linear_slots_errors.pia": {},
   "tests/verify/literal_type.pia": {
-   "goals": 4,
-   "promises": 3
+   "goals": 1,
+   "promises": 1
   },
   "tests/verify/loan_branches.pia": {},
   "tests/verify/loan_fields.pia": {},
@@ -605,10 +603,7 @@
    "calls": 1,
    "facts": 2
   },
-  "tests/verify/string_literals.pia": {
-   "goals": 7,
-   "promises": 6
-  },
+  "tests/verify/string_literals.pia": {},
   "tests/verify/string_patterns.pia": {},
   "tests/verify/target_items.pia": {
    "contracts": 42

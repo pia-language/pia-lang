@@ -56,7 +56,8 @@ module Pia.Check.Asked : Asked
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
-import Pia.Check.Values.Values { inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, spelt, is_spelt, most, is_most, of_one, is_of_one, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, shift_in, the_shift_in, chosen, is_chosen, reach, the_reach, the_value, base, notes, known, term_at, measurable, long_at, operand, has, top, breadth, number_size, spells, bare, worked, joined, holds_it, of_two, zero, ends_it, is_of_two, is_zero, does_end_it, made_by, base_of, is_known, the_term, is_measurable, the_long, the_operand, does_have, the_top, the_breadth, wide_as, the_width, near, same_number, is_same_number, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
+import Pia.Check.Forms.Forms { spelt, is_spelt, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number }
+import Pia.Check.Values.Values { inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, most, is_most, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, shift_in, the_shift_in, chosen, is_chosen, reach, the_reach, the_value, measurable, long_at, breadth, number_size, spells, bare, worked, joined, holds_it, ends_it, does_end_it, made_by, base_of, is_measurable, the_long, the_breadth, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
 import Pia.Check.Typed.Typed { side_of, is_side_of }
 import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
 

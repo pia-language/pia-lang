@@ -1,0 +1,15 @@
+(* Reads of data that the code spells (#1632): a string, a table with a number
+   below 0, and a value of the string. *)
+let greeting = "Hello\n"
+let weights : [i8; 3] = [-1; 0; 1]
+
+(* A string is a slice of the bytes from 0 on, so its index is after a 0. *)
+let first () : u8 ensures result = 72 = greeting.[0]
+
+let any (i : usize) : u8
+  requires i < 6
+  ensures result >= 10
+= greeting.[i]
+
+(* The table is the array itself. *)
+let weigh (x : i8) (y : i8) : i16 = weights.[0] * x + weights.[2] * y

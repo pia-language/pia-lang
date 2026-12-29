@@ -88,10 +88,10 @@ pia_library(
     deps = [
         ":calls",
         ":core_file",
+        ":forms",
         ":meaning",
         ":terms",
         ":typed",
-        ":values",
     ],
 )
 
@@ -231,11 +231,24 @@ pia_library(
 )
 
 pia_library(
+    name = "forms",
+    src = "Forms.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":literals",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "values",
     src = "Values.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
+        ":listed",
         ":literals",
         ":terms",
     ],
@@ -257,6 +270,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
         ":terms",
         ":values",
     ],
@@ -268,6 +282,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
         ":listed",
         ":reached",
         ":terms",
@@ -281,6 +296,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
         ":terms",
         ":values",
     ],
@@ -292,6 +308,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
         ":terms",
         ":typed",
         ":values",
@@ -320,6 +337,7 @@ pia_library(
         ":asked",
         ":calls",
         ":core_file",
+        ":forms",
         ":given",
         ":named",
         ":terms",
@@ -334,6 +352,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
         ":terms",
         ":typed",
         ":values",
@@ -347,6 +366,7 @@ pia_library(
     deps = [
         ":asked",
         ":core_file",
+        ":forms",
         ":given",
         ":inlined",
         ":states",
@@ -362,8 +382,8 @@ pia_library(
     deps = [
         ":asked",
         ":core_file",
+        ":forms",
         ":terms",
-        ":values",
     ],
 )
 
@@ -373,8 +393,8 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
         ":terms",
-        ":values",
     ],
 )
 
@@ -384,6 +404,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
         ":terms",
         ":values",
     ],
@@ -397,6 +418,7 @@ pia_library(
         ":asked",
         ":calls",
         ":core_file",
+        ":forms",
         ":listed",
         ":terms",
         ":values",
@@ -431,6 +453,7 @@ pia_library(
         ":calls",
         ":contents",
         ":core_file",
+        ":forms",
         ":given",
         ":inlined",
         ":meaning",
@@ -588,6 +611,9 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     visibility = ["//visibility:public"],
     deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:pages",
         ":access",
         ":always",
         ":asked",
@@ -603,11 +629,12 @@ pia_binary(
         ":equality",
         ":exits",
         ":facts",
+        ":forms",
         ":graph",
         ":grown",
         ":held",
-        ":instances",
         ":inlined",
+        ":instances",
         ":kernels",
         ":laws",
         ":laying",
@@ -634,9 +661,6 @@ pia_binary(
         ":values",
         ":views",
         ":written",
-        "//lib/Pia/Mem:alloc",
-        "//lib/Pia/Sys:fs",
-        "//lib/Pia/Sys:pages",
     ],
 )
 
@@ -1007,6 +1031,7 @@ sh_test(
         "$(rootpath testdata/lemmas.pia)",
         "$(rootpath testdata/reading.pia)",
         "$(rootpath testdata/bytes.pia)",
+        "$(rootpath testdata/tables.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1025,6 +1050,7 @@ sh_test(
         "testdata/inside.pia",
         "testdata/borrowing.pia",
         "testdata/bytes.pia",
+        "testdata/tables.pia",
         "testdata/reading.pia",
         "testdata/lemmas.pia",
         "testdata/lent.pia",

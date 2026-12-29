@@ -37,6 +37,7 @@ borrowing=${31}
 lemmas=${32}
 reading=${33}
 bytes=${34}
+tables=${35}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -358,6 +359,22 @@ for more in 254 256; do
   expect 0 "$tmp/bad.core" "0 more say what a function in a specification means of elements, by the range of their type"
   [ "$(asks "$tmp/bad.core")" = 3 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says of bytes up to $more, not 3"
 done
+
+# What is read from a string or a table is one of the numbers that its data
+# lists, wherever it is. Two goals read the string's and three the table's, and
+# each of those needs every number that is listed.
+core=$tmp/tables.core
+"$piac" --verify --no-lint --core-file="$core" "$tables" >/dev/null ||
+  fail "piac, on tables"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 11 ] || fail "$(asks "$core") goals over tables ask what the code says, not 11"
+without() {
+  LC_ALL=C sed "s/$1 : i128/$2 : i128/g" "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = "$3" ] || fail "$(asks "$tmp/bad.core") goals ask what the code says of tables with $2 for $1, not $3"
+}
+without 'values=\[72' 'values=[73' 9
+without 101 100 9
+without 'values=\[-1' 'values=[-2' 8
 
 # What calls assume that a function `ensures` is what its goals claim, for each
 # of the nine clauses. One counts no more when what the contract says, what the

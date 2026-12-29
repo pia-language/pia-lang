@@ -44,6 +44,7 @@ import Pia.Check.Sayings.Sayings
 import Pia.Check.Reasons.Reasons
 import Pia.Check.Laying.Laying { laying }
 import Pia.Check.Graph.Graph as Y
+import Pia.Check.Forms.Forms
 import Pia.Check.Values.Values
 import Pia.Check.Raised.Raised as J
 import Pia.Check.Typed.Typed as Kinds

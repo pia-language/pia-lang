@@ -639,6 +639,13 @@ theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs x
       · simp only [listed, ite_eq_right e]; exact ih (by omega)
   exact this _ h
 
+/-- `filed` in Values.pia: a load of it, whose term may count the index from a
+start of 0 (`at_place`), gives the number that the list has there. -/
+theorem filed_right (xs : List Int) {i j : Nat} (h : j < xs.length) (at_place : i = j ∨ i = 0 + j) :
+    listed xs xs.length i = xs.getD j 0 := by
+  have e : i = j := by omega
+  rw [e, listed_right xs h]
+
 /-- A slice that starts further on has other numbers at the same places. -/
 theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed xs xs.length j :=
   ⟨[1, 2], 1, 0, by decide, by decide⟩
