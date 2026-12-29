@@ -756,7 +756,7 @@ bool Gen::ownFunction(const std::string &name) {
 
 // Whether some concept requires a function named `name`.
 bool Gen::isRequirementName(const std::string &name) {
-  return requirementIndex().names.count(name) != 0;
+  return requirementIndex().names.contains(name);
 }
 
 // A concept's requirements never change once it is in concepts_, and
