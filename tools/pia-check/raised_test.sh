@@ -47,6 +47,7 @@ costs=${41}
 capped=${42}
 leaving=${43}
 back=${44}
+reals=${45}
 
 asks() {
   said "$1" "$line"
@@ -56,8 +57,8 @@ asks() {
 renamed() {
   for op in "$@"; do
     LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
-    [ "$(asks "$tmp/bad.core")" = "${op#* }" ] ||
-      fail "$(asks "$tmp/bad.core") goals ask what the code says without ${op% *}, not ${op#* }"
+    [ "$(asks "$tmp/bad.core")" = "${op##* }" ] ||
+      fail "$(asks "$tmp/bad.core") goals ask what the code says without ${op% *}, not ${op##* }"
   done
 }
 # wanted <goals> <first> <words> <needed>: how many of the words, each a term or
@@ -754,6 +755,18 @@ if turn; then
   [ "$(asks "$core")" = 7 ] || fail "$(asks "$core") goals of back ask what the code says, not 7"
   renamed "func.return 7" "func.call 5" "scf.while 3"
   code 7 13 1 22
+fi
+
+# Real numbers in a specification, and a measure that is a whole number.
+if turn; then
+  core=$tmp/reals.core
+  "$piac" --verify --no-lint --core-file="$core" "$reals" >/dev/null ||
+    fail "piac, on reals"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") goals of reals ask what the code says, not 3"
+  renamed "const \\* 2" "const + 2" "const - 2" "const < 2" "const <= 2" "const > 2" "const to_real 2" \
+    "pia.exact.mul 2" "smt.int.cmp.pred=0.:.i64 2" "smt.int.cmp.pred=3.:.i64 1"
+  code 3 7 1 36
 fi
 
 # What a function of another module gives is its name's where the file says that

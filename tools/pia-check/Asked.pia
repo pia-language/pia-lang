@@ -28,8 +28,8 @@
      their own there, which are no other value's (`parting`); or
    - a sum that stops at the most its type has gives v, and w is that sum, or
      the most where it is more; or
-   - v is a whole number, or whether one is less than another or the same, and w
-     is their sum, difference, product or comparison, or the whole number that a
+   - v is a whole or a real number, or whether one is less than another or the
+     same, and w is their sum, difference, product or comparison, or the whole number that a
      value of the machine stands for; or
    - v is whether two elements of a generic's type are equal, and w is that they
      are, of terms that say them.
@@ -149,6 +149,7 @@ interface Asked = sig
       the sum, or that most where the sum is more. *)
   let spec summed : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (h : base) -> (v : u32) -> (p : usize) -> (w : u32) -> (i : u8) -> (j : u8) -> u8
   let spec on_whole : (c : core) -> (p : usize) -> bool
+  let spec on_reals : (c : core) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> bool
   let spec alike : (q : u8) -> u8
   let spec capped : (c : core) -> (k : code) -> (p : usize) -> bool
   (** The size of what operation p gives where its mode brings that into its type,
@@ -734,14 +735,18 @@ let spec moded (c : core) (k : code) (l : logic) (b : base) (h : base) (v : u32)
 let spec on_whole (c : core) (p : usize) : bool
 = means c.class c.oname p >= 120 && means c.class c.oname p <= 123
 
+(* The same on real numbers, for which w names a function. *)
+let spec on_reals (c : core) (l : logic) (b : base) (p : usize) (w : u32) : bool
+= on_whole c p && top c l b w = 41
+
 (* A comparison of whole numbers has its terms where one of the machine's has. *)
 let spec alike (q : u8) : u8 = if q = 120 then 69 else q
 
 let spec one_of (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u32 @opaque
-= if means c.class c.oname p = 81 then arg_of l (b.term + w) 1 else if fenced c k p then left l b (means c.class c.oname p) 84 (shift_in c l b (means c.class c.oname p) (inside c l b w)) else left l b (alike (means c.class c.oname p)) (means c.class k.detail p) (shift_in c l b (means c.class c.oname p) w)
+= if means c.class c.oname p = 81 || on_reals c l b p w then arg_of l (b.term + w) 1 else if fenced c k p then left l b (means c.class c.oname p) 84 (shift_in c l b (means c.class c.oname p) (inside c l b w)) else left l b (alike (means c.class c.oname p)) (means c.class k.detail p) (shift_in c l b (means c.class c.oname p) w)
 
 let spec two_of (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u32 @opaque
-= if means c.class c.oname p = 81 then arg_of l (b.term + w) 2 else if fenced c k p then right l b (means c.class c.oname p) 84 (shift_in c l b (means c.class c.oname p) (inside c l b w)) else right l b (alike (means c.class c.oname p)) (means c.class k.detail p) (shift_in c l b (means c.class c.oname p) w)
+= if means c.class c.oname p = 81 || on_reals c l b p w then arg_of l (b.term + w) 2 else if fenced c k p then right l b (means c.class c.oname p) 84 (shift_in c l b (means c.class c.oname p) (inside c l b w)) else right l b (alike (means c.class c.oname p)) (means c.class k.detail p) (shift_in c l b (means c.class c.oname p) w)
 
 let spec of_them (c : core) (k : code) (l : logic) (b : base) (h : base) (v : u32) (p : usize) (w : u32) (i : u8) (j : u8) : u8 @opaque
 = if means c.class c.oname p = 81 then wider i j
@@ -1024,8 +1029,9 @@ let spec keeps (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : ba
 let spec falls (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) (z : u32) : bool @opaque
 = let x = arg_of l (b.term + z) 0 in
   let y = arg_of l (b.term + z) 1 in
-  known n b v && of_two c l b z 18 x y && of_two c l b x 35 (term_at k b v) (arg_of l (b.term + x) 1) &&
-  zero c l b (arg_of l (b.term + x) 1) && of_two c l b y 33 (arg_of l (b.term + y) 0) (term_at k b v)
+  known n b v && of_two c l b z 18 x y &&
+  (of_two c l b x 35 (term_at k b v) (arg_of l (b.term + x) 1) && zero c l b (arg_of l (b.term + x) 1) && of_two c l b y 33 (arg_of l (b.term + y) 0) (term_at k b v) ||
+   of_two c l b x 131 (term_at k b v) (arg_of l (b.term + x) 1) && top c l b (arg_of l (b.term + x) 1) = 136 && of_two c l b y 128 (arg_of l (b.term + y) 0) (term_at k b v))
 
 let spec lowers (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (z : u32) : bool @opaque
 = let p = get c.parent (b.op + i) in
@@ -1523,7 +1529,7 @@ with one_of
 = let q = meaning c.class c.oname p in
   let t = meaning c.class k.detail p in
   let tb : usize = b.term in
-  if q = 81 then nth_arg l (tb + w) 1 else if is_fenced c k p then the_left l b q 84 (the_shift_in c l b q (the_inside c l b w)) else the_left l b (if q = 120 then 69 else q) t (the_shift_in c l b q w)
+  if q = 81 || q >= 120 && q <= 123 && the_top c l b w = 41 then nth_arg l (tb + w) 1 else if is_fenced c k p then the_left l b q 84 (the_shift_in c l b q (the_inside c l b w)) else the_left l b (if q = 120 then 69 else q) t (the_shift_in c l b q w)
 
 let the_two (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u32
   ensures result = two_of c k l b p w
@@ -1531,7 +1537,7 @@ with two_of
 = let q = meaning c.class c.oname p in
   let t = meaning c.class k.detail p in
   let tb : usize = b.term in
-  if q = 81 then nth_arg l (tb + w) 2 else if is_fenced c k p then the_right l b q 84 (the_shift_in c l b q (the_inside c l b w)) else the_right l b (if q = 120 then 69 else q) t (the_shift_in c l b q w)
+  if q = 81 || q >= 120 && q <= 123 && the_top c l b w = 41 then nth_arg l (tb + w) 2 else if is_fenced c k p then the_right l b q 84 (the_shift_in c l b q (the_inside c l b w)) else the_right l b (if q = 120 then 69 else q) t (the_shift_in c l b q w)
 
 let the_wider (i : u8) (j : u8) : u8
   ensures result = wider i j
@@ -2070,7 +2076,9 @@ with falls
   let y = nth_arg l (tb + z) 1 in
   let nil = nth_arg l (tb + x) 1 in
   let u = the_term k b v in
-  is_known n b v && is_of_two c l b z 18 x y && is_of_two c l b x 35 u nil && is_zero c l b nil && is_of_two c l b y 33 (nth_arg l (tb + y) 0) u
+  is_known n b v && is_of_two c l b z 18 x y &&
+  (is_of_two c l b x 35 u nil && is_zero c l b nil && is_of_two c l b y 33 (nth_arg l (tb + y) 0) u ||
+   is_of_two c l b x 131 u nil && the_top c l b nil = 136 && is_of_two c l b y 128 (nth_arg l (tb + y) 0) u)
 
 let does_shrink (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool
 with shrinks
