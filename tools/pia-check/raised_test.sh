@@ -54,6 +54,7 @@ every=${48}
 echoed=${49}
 restated=${50}
 handed=${51}
+encoded=${52}
 
 asks() {
   said "$1" "$line"
@@ -903,5 +904,20 @@ if turn; then
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((9 + 2 * fns + first)) "$(word $((9 + 2 * fns + second)))"
   [ "$(asks "$tmp/bad.core")" = 5 ] || fail "$(asks "$tmp/bad.core") rows are what a function gives where an import may vary, not 5"
+fi
+
+# The bits of a float, whose term is that of the float after zeros. Each goal
+# stops counting when the operation is another, when what comes before the float
+# is not zeros, or when the term does not put the two together.
+if turn; then
+  core=$tmp/encoded.core
+  "$piac" --verify --no-lint --core-file="$core" "$encoded" >/dev/null ||
+    fail "piac, on encoded"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") goals of encoded ask what the code says, not 5"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  renamed "pia.to_bits 2" "smt.bv.concat 2" "smt.bv<0> : !smt.bv<36> 4" \
+    "smt.bv<0> : !smt.bv<4> 4" "smt.bv<0> : !smt.bv<100> 4"
+  code 5 8 1 55
 fi
 echo PASS

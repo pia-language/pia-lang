@@ -341,9 +341,7 @@
    "facts": 24
   },
   "tests/verify/quantified_defs.pia": {
-   "goals": 5,
-   "promises": 2,
-   "contracts": 2,
+   "goals": 4,
    "facts": 1
   },
   "tests/verify/quantified_slots.pia": {},

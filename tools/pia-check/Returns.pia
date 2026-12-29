@@ -144,13 +144,13 @@ with required
 
 let spec constant_so (c : core) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
-  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q >= 210 && q <= 213 || q = 203
+  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
 
 let is_constant_so (c : core) (o : usize) : bool
   ensures result = constant_so c o
 with constant_so
 = let q = meaning c.class c.oname o in
-  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q >= 210 && q <= 213 || q = 203
+  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
 
 let spec constant_there (c : core) (calls : [u32]) (same : [u32]) (o : usize) : bool @opaque
 = let h : usize = if get calls o = 0 then 0 else get calls o - 1 in

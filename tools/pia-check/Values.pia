@@ -15,6 +15,8 @@
    - it is how many bits of a marked value of 8, 16, 32 or 64 of them are 1, or
      are 0 before the first 1, and its term is the sum or the ladder of tests
      that piac writes for that (tests/lean/Counts.lean); or
+   - it is the bits of a marked float, and its term is that of the float after a
+     zero that fills it up to 68 or 132 bits; or
    - it is a whole number of a specification, which no type bounds: one that the
      code spells, one that a marked value is, or a sum, a difference, a product or
      a comparison of two, and its term is that over whole numbers; or
@@ -137,6 +139,13 @@ interface Values = sig
   let spec idle : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> bool
   (** Value v, which operation o gives alone, is marked for the bits it counts. *)
   let spec tallies : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+  (** Term w is x after a zero that fills it up to 68 or 132 bits. *)
+  let spec padded : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
+  let is_padded : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
+    ensures result = padded c l b w x
+  (** Value v, which operation o gives alone, is marked for being the bits of a
+      float: its term is that of the float, after zeros. *)
+  let spec encoded : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
   (** Value v, which operation o gives alone, is marked for being a whole number of
       any size: one that o spells, one that a number of the machine is, or the
       sum, difference or product of two, or for saying how two compare. *)
@@ -373,6 +382,16 @@ let spec tallies (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
   let m = unsigned c l (get k.types (b.value + x)) in
   has k o 1 && known n b x && (means c.class c.oname o <> 140 || flag n.size (b.value + x) <= m +| 1) &&
   tallied c l b (means c.class c.oname o) m (term_at k b v) (term_at k b x) &&
+  flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
+
+let spec padded (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
+= let z = arg_of l (b.term + w) 0 in
+  of_two c l b w 157 z x && zero c l b z && breadth c l b w <> 0
+
+let spec encoded (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool @opaque
+= let w = term_at k b v in
+  let x = operand k o 0 in
+  has k o 1 && known n b x && padded c l b w (term_at k b x) &&
   flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
 
 let spec of_value (b : base) (v : u32) : u64 = 2 * (b.value + v) + 2 * b.op + 1
@@ -729,6 +748,7 @@ let spec made (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : bas
     else if q = 213 then built c k l n f b o v
     else get k.gives o = 1 && (if q = 83 then measured c k l n b o v else if q = 7 then idle c k l n b v else if q = 104 then fetched c k l n f b o v
       else if q >= 138 && q <= 140 then tallies c k l n b o v
+      else if q = 156 then encoded c k l n b o v
       else if q >= 118 && q <= 123 then unbounded c k l n b o v
       else made_so c k l n b o v || q = 74 && stops c k l n b o v || clamps c k l n b o v || q = 74 && unturned c k l n b o v || q = 74 && ended c k l n f b o v || q = 74 && heaped c k l n b o v || as_given c k n f b o v)))
 
@@ -1140,6 +1160,21 @@ with tallied
 = n >= 8 && the_breadth c l b w <> 0 &&
   (if q = 140 then is_summed c l b n w x else (q = 138 || q = 139) && is_ladder c l b (q = 138) n w x 0)
 
+let is_padded (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
+  ensures result = padded c l b w x
+with padded
+= let tb : usize = b.term in
+  let z = nth_arg l (tb + w) 0 in
+  is_of_two c l b w 157 z x && is_zero c l b z && the_breadth c l b w <> 0
+
+let is_encoded (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool
+  ensures result = encoded c k l n b o v
+with encoded
+= let x = the_operand k o 0 in
+  let vb : usize = b.value in
+  does_have k o 1 && is_known n b x && is_padded c l b (the_term k b v) (the_term k b x) &&
+  mark n.size (vb + v) = the_size c l (row k.types (vb + v))
+
 let does_tally (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool
   ensures result = tallies c k l n b o v
 with tallies
@@ -1466,6 +1501,7 @@ with made
   else if q = 7 then is_idle c k l n b v
   else if q = 104 then is_fetched c k l n f b o v
   else if q >= 138 && q <= 140 then does_tally c k l n b o v
+  else if q = 156 then is_encoded c k l n b o v
   else if q >= 118 && q <= 123 then is_unbounded c k l n b o v
   else is_made_so c k l n b o v || q = 74 && does_stop c k l n b o v || does_clamp c k l n b o v || q = 74 && is_unturned c k l n b o v || q = 74 && has_ended c k l n f b o v || q = 74 && is_heaped c k l n b o v || is_as_given c k n f b o v
 
@@ -1857,7 +1893,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
     (if some <> 1 || q <> 104 then ()
      else give_then c k l b (the_day k f b) by one two since own held still (the_operand k o 0) (row since o) (nth_arg l (tb + the_term k b v) 0) least);
     (if q <> 213 then () else give_parts c k l b (the_day k f b) by one two since own held still o (the_term k b v) least);
-    let s : u8 = if i <> 0 && q >= 210 && q <= 213 then the_size c l (row k.types at) else if some <> 1 || i = 0 then 0 else if q = 74 && the_top c l b (the_term k b v) = 41 then the_size c l (row k.types at) else if q = 74 && meaning c.class k.detail o = 148 && does_reach c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (the_operand k o 0) (the_operand k o 1) then the_size c l (row k.types at) else if q = 83 then 65 else if q = 7 || q = 104 || q >= 138 && q <= 140 then the_size c l (row k.types at) else if q >= 118 && q <= 123 then 250 else size_made c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v in
+    let s : u8 = if i <> 0 && q >= 210 && q <= 213 then the_size c l (row k.types at) else if some <> 1 || i = 0 then 0 else if q = 74 && the_top c l b (the_term k b v) = 41 then the_size c l (row k.types at) else if q = 74 && meaning c.class k.detail o = 148 && does_reach c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (the_operand k o 0) (the_operand k o 1) then the_size c l (row k.types at) else if q = 83 then 65 else if q = 7 || q = 104 || q = 156 || q >= 138 && q <= 140 then the_size c l (row k.types at) else if q >= 118 && q <= 123 then 250 else size_made c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v in
     put size at s;
     if s <> 0 && (if q >= 210 && q <= 212 then is_drawn c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o (if i <= 1 then row k.takes f else row k.made (o - 1)) v
                   else if q = 213 then is_built c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v
@@ -1865,6 +1901,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
                   else if q = 7 then is_idle c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b v
                   else if q = 104 then is_fetched c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v
                   else if q >= 138 && q <= 140 then does_tally c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
+                  else if q = 156 then is_encoded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
                   else if q >= 118 && q <= 123 then is_unbounded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
                   else is_made_so c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v ||
                        q = 74 && does_stop c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || does_clamp c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || q = 74 && is_unturned c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || q = 74 && has_ended c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v || q = 74 && is_heaped c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v || is_as_given c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v) then ()

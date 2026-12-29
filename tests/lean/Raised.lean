@@ -92,6 +92,17 @@ theorem cut_right {w s : Nat} (z : BitVec s) (hs : s ≤ w) : Right (z.signExten
   have h4 : ((2 ^ s : Nat) : Int) = 2 ^ s := Int.natCast_pow 2 s
   omega
 
+/-- The bits of a float are a number that is not below 0. Its term has zeros
+before them, one at the least, and is that number. -/
+theorem filled_right {k v : Nat} (x : BitVec v) (hk : 0 < k) :
+    Right ((0#k ++ x : BitVec (k + v))) (x.toNat : Int) v := by
+  have h1 := x.isLt
+  have h2 : (0#k ++ x : BitVec (k + v)).toNat = x.toNat := by simp [BitVec.toNat_append]
+  have h3 : 2 ^ (v + 1) ≤ 2 ^ (k + v) := Nat.pow_le_pow_right (by omega) (by omega)
+  have h4 : 2 ^ (v + 1) = 2 * 2 ^ v := by rw [Nat.pow_succ]; omega
+  refine ⟨?_, by simpa using h1⟩
+  rw [BitVec.toInt_eq_toNat_of_lt (by omega), h2]
+
 /-- The code takes the bits that both numbers have, and either, and one only, of
 their two's complements, and any count of bits that has room for them says the
 same. -/
