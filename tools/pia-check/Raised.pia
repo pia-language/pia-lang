@@ -50,7 +50,8 @@ import Pia.Check.Asked.Asked { place, at_call, shrinks, settled, does_shrink, is
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Written.Written { day_of, the_day }
 import Pia.Check.Needed.Needed { needed, is_needed }
-import Pia.Check.Always.Always { terms, always, check_always, after, is_after }
+import Pia.Check.Always.Always { terms, whole, is_whole, ready, note_fine, after, is_after }
+import Pia.Check.Meaning.Meaning { table }
 import Pia.Check.Promises.Promises as P
 import Pia.Check.Calls.Calls { work }
 import Pia.Check.Given.Given { give_arrays, tally_calls }
@@ -62,6 +63,9 @@ interface Raised = sig
       and the terms that are always true, with what Pia.Check.Always says of
       them. *)
   let grounds = type { calls : [u32]; pure : [u32]; said : terms }
+  (** Each term that `fine` marks of function f is always true, where what an
+      array has in it is as the types in `kinds` say, and those are right. *)
+  let spec fair : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (held : [u32]) -> (z : terms) -> (fine : [u8]) -> (f : usize) -> (b : base) -> bool
   (** z is the term of operand a of operation o. *)
   let spec the_same : (k : code) -> (n : notes) -> (b : base) -> (o : usize) -> (a : u32) -> (z : u32) -> bool
   (** Term z says that operand a of operation o is not 0. *)
@@ -103,7 +107,7 @@ interface Raised = sig
   (** The rule. *)
   let spec met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : grounds) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
   let is_met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : grounds) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
-    requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && always c l m.said n.fine
+    requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b
     ensures result ==> met c k l n m f b i g
   (** The same of a goal of a call, where the notes have for a term what a call
       gives that the function called makes: its row in `from`, of the contract in
@@ -111,7 +115,8 @@ interface Raised = sig
   let spec met_inside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : grounds) -> (from : [u32]) -> (whose : [u32]) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
   (** How many proved goals the rules find to ask what they say, and how many
       more there are, with a word for each value, name, operation and function
-      to work in. `z` has the terms that are always true.
+      to work in. `fine` has the terms that are always true, and the ten after
+      it, and `kinds`, are for finding them.
       Then how many promises that calls rely on are what a goal of the function
       proved (Pia.Check.Promises), how many of a function with goals are not, and
       how many are of one that is proved another way. `at` has 1 more than the
@@ -119,7 +124,8 @@ interface Raised = sig
       for each term to work in. The last two are how many calls assume a
       contract, by `w`, of what they pass and get back (Pia.Check.Given), and
       how many are not known to. *)
-  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (z : terms) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize)
+    requires len subst <= 0xffff_ffff
 end
 
 let rec spec around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool @opaque
@@ -235,8 +241,11 @@ let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
     d > 0 && of_one c l b t 19 x && only c k l n f b i h g x true (d - 1) ||
     d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x false (d - 1) && only c k l n f b i h g y false (d - 1)
 
+let spec fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (fine : [u8]) (f : usize) (b : base) : bool @opaque
+= whole c l z fine f && Seen.kinds_right k own held f b z.held.kinds
+
 let spec met (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
-= steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && always c l m.said n.fine && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
+= steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
   get c.status g = 0 && get l.asks g <> 0 && after l (start l.xend f) (get m.said.last f) (get l.facts g) && only c k l n f b i (point c n b i g) g (get l.asks g - 1) false 64
 
 let rec is_around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool
@@ -421,7 +430,7 @@ let spec met_inside (c : core) (k : code) (l : logic) (n : notes) (m : grounds) 
   all_fitted c k l n p b (at_call k p o (get n.since o) (day_of k f b)) from whose && met c k l n m f b i g
 
 let is_met_inside (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (from : [u32]) (whose : [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
-  requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && always c l m.said n.fine
+  requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b
   ensures result ==> met_inside c k l n m from whose f b i g
 with met_inside
 = let ob : usize = b.op in
@@ -438,7 +447,7 @@ with met_inside
    tries goal g with that. *)
 let try_inside (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u8]) (m : grounds) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
   requires f < len c.fname
-  requires calm c k m.calls m.pure && timed c k m.calls m.pure since && hushed c k m.calls m.pure still && always c l m.said fine
+  requires calm c k m.calls m.pure && timed c k m.calls m.pure since && hushed c k m.calls m.pure still && fair c k l own held m.said fine f b
 = let ob : usize = b.op in
   let o = ob + i in
   let y = row one o in
@@ -454,7 +463,13 @@ let try_inside (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by
     let n' : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = fine; inner = inner.[0 .. hi] } in
     check c k l n' f b && is_met_inside c k l n' m from whose f b i g)
 
-let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (z : terms) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize)
+let is_fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (f : usize) (b : base) : bool
+  requires Seen.kinds_right k own held f b z.held.kinds
+  ensures result ==> fair c k l own held z z.fine f b
+with fair
+= is_whole c l z f
+
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let borne : mutable usize = 0 in
@@ -466,8 +481,12 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
   note_states c k since calls pure own;
   note_calls c k l by own one two;
   note_still c k calls pure still;
-  let right = check_calm c k calls pure && check_timed c k calls pure since && check_hushed c k calls pure still && check_always c l z in
-  for f in 0 .. len c.fname do
+  let right = check_calm c k calls pure && check_timed c k calls pure since && check_hushed c k calls pure still in
+  ready c l shut reach low first';
+  let used : mutable usize = 0 in
+  for f in 0 .. len c.fname
+    invariant len subst <= 0xffff_ffff && used <= len subst
+  do
     if row c.how f >= 7 then ()
     else (
       let b = base_of c k l f in
@@ -488,9 +507,15 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       let first = row at (row c.fname f) in
       (if first = 0 || row c.how f <> 0 then ()
        else P.find c k l f b (first - 1) size by one two since still own held pair slot new);
+      Seen.note_kinds k own held f b kinds;
+      note_fine c l kinds f fine shut last rule clause off subst reach low first' new' used;
+      let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
+      let w' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
+      let z : terms = { fine = fine; how = how; reach = reach; low = low; held = w'; last = last } in
+      let sound = is_fair c k l own held z f b in
       let m : grounds = { calls = calls; pure = pure; said = z } in
       let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = [] } in
-      let good = check c k l n f b in
+      let good = sound && check c k l n f b in
       for i in 0 .. ops do
         for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do
           if row c.status g <> 0 then ()

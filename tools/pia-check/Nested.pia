@@ -10,17 +10,22 @@
    read that variable. What it asks for is then a part of one of the last three
    conditions it is under, none that reads the variable of a quantifier between
    them, or of a fact before, where that part reads no variable, or right in
-   itself. A quantifier of the clause's own has a variable in the fact that no
+   itself, or one side of the range of an array's elements, by the type that
+   `kinds` has for the array. A fact has no `kinds`: only Pia.Check.Always, which
+   reads what the goals say first, does. A quantifier of the clause's own has a variable in the fact that no
    term put for a constant reads, or it would catch it, and that no other of
    the clause's has. `reach` says so: it is greater for a term that reads a
    variable than for one that only reads variables that come before it.
 
-   tests/lean/CallFacts.lean proves the rule (`nested_sound`). *)
+   tests/lean/CallFacts.lean proves the rule (`nested_sound` and
+   `kind_sound`). *)
 module Pia.Check.Nested : Nested
 
 import Pia.Check.CoreFile.Reader { core, logic }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, alike_made, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, put, unify }
 import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
+import Pia.Check.Values.Values as V
+import Pia.Check.Typed.Typed { side_of, is_side_of }
 import Pia.Check.Meaning.Meaning { table, within, known, right, is_within, is_known, is_right, called, rows_of, part_as, part_of_fact }
 
 interface Nested = sig
@@ -48,9 +53,17 @@ interface Nested = sig
   let spec all_replaced : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (k : usize) -> (reach : [u32]) -> (top : u32) -> (tb : u32) -> (te : u32) -> bool
   (** z is a part of one of the conditions, or reads no variable and is a part of a fact that ends at y. *)
   let spec here : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (u : conditions) -> (y : u32) -> (z : u32) -> bool
-  (** What stands for term r of a row is, or is right, or joins with `and`, no
-      more than n deep, two that are so. *)
-  let spec owed : (class : [u8]) -> (l : logic) -> (w : work) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (u : conditions) -> (y : u32) -> (r : u32) -> (n : u32) -> bool
+  (** Term r of a row, whose terms start at kb, is one side of the range of the
+      constant v for an element of the array t. That is a name of the goals, for
+      which `kinds` has a type whose elements have that range, or what an `if`
+      chooses, no more than n deep, from two that are so. *)
+  let spec of_kind : (c : core) -> (l : logic) -> (w : work) -> (kb : u32) -> (tb : u32) -> (r : u32) -> (v : u32) -> (t : u32) -> (n : u32) -> bool
+  (** What stands for v is an element of such an array. *)
+  let spec in_kind : (c : core) -> (l : logic) -> (w : work) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (r : u32) -> (v : u32) -> bool
+  (** What stands for term r of a row is, or is right, or in the range of what
+      it is an element of, or joins with `and`, no more than n deep, two that
+      are so. *)
+  let spec owed : (c : core) -> (l : logic) -> (w : work) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (u : conditions) -> (y : u32) -> (r : u32) -> (n : u32) -> bool
   (** Each thing that row k asks for is so. *)
   let spec all_owed : (c : core) -> (l : logic) -> (w : work) -> (subst : [u32]) -> (off : u32) -> (k : usize) -> (tb : u32) -> (xb : u32) -> (u : conditions) -> (y : u32) -> bool
   (** The term t, of the terms from tb to te, is a clause of a row, by the
@@ -74,7 +87,7 @@ interface Nested = sig
     ensures len reach = old (len reach)
   (** Looks for a row for the term t, and where there is none for each of the
       terms that `sure` reads it by. `used` is how much of `subst` is. *)
-  let visit : (c : core) -> (l : logic) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> (tb : u32) -> (xb : u32) -> (u : conditions) -> (last : u32) -> (t : u32) -> (n : u32) -> (wide : bool) -> unit
+  let visit : (c : core) -> (l : logic) -> (kinds : [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> (tb : u32) -> (xb : u32) -> (u : conditions) -> (last : u32) -> (t : u32) -> (n : u32) -> (wide : bool) -> unit
     requires len subst <= 0xffff_ffff && used <= len subst
     ensures len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
     ensures len new = old (len new) && used <= len subst
@@ -134,17 +147,33 @@ let spec here (class : [u8]) (l : logic) (w : work) (tb : u32) (xb : u32) (u : c
   u.far <> 0 && within class l tb (u.far - 1) z 64 ||
   flag w.shut (tb + z) <> 0 && known class l tb xb z y
 
-let rec spec owed (class : [u8]) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (y : u32) (r : u32) (n : u32) : bool @opaque
+let rec spec of_kind (c : core) (l : logic) (w : work) (kb : u32) (tb : u32) (r : u32) (v : u32) (t : u32) (n : u32) : bool @opaque
   decreases n
-= right class l subst off kb tb r ||
-  get subst (off + r) <> 0 && here class l w tb xb u y (get subst (off + r) - 1) ||
-  n <> 0 && means class l.top (kb + r) = 18 && takes l (kb + r) 2 &&
-  owed class l w subst off kb tb xb u y (arg_of l (kb + r) 0) (n - 1) &&
-  owed class l w subst off kb tb xb u y (arg_of l (kb + r) 1) (n - 1)
+= let base : usize = tb in
+  let s = get w.kinds (get l.top (base + t)) in
+  let b : V.base = { op = 0; term = kb; value = 0 } in
+  means c.class l.top (base + t) = 22 && s <> 0 && side_of c l b (s -| 1) r v ||
+  n <> 0 && means c.class l.top (base + t) = 36 && takes l (base + t) 3 &&
+  of_kind c l w kb tb r v (arg_of l (base + t) 1) (n - 1) && of_kind c l w kb tb r v (arg_of l (base + t) 2) (n - 1)
+
+let spec in_kind (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (r : u32) (v : u32) : bool @opaque
+= let z = get subst (off + v) in
+  let base : usize = tb in
+  let a = base + (z -| 1) in
+  z <> 0 && means c.class l.top a = 37 && takes l a 2 && of_kind c l w kb tb r v (arg_of l a 0) 8
+
+let rec spec owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (y : u32) (r : u32) (n : u32) : bool @opaque
+  decreases n
+= right c.class l subst off kb tb r ||
+  get subst (off + r) <> 0 && here c.class l w tb xb u y (get subst (off + r) - 1) ||
+  in_kind c l w subst off kb tb r (arg_of l (kb + r) 0) || in_kind c l w subst off kb tb r (arg_of l (kb + r) 1) ||
+  n <> 0 && means c.class l.top (kb + r) = 18 && takes l (kb + r) 2 &&
+  owed c l w subst off kb tb xb u y (arg_of l (kb + r) 0) (n - 1) &&
+  owed c l w subst off kb tb xb u y (arg_of l (kb + r) 1) (n - 1)
 
 let spec all_owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (k : usize) (tb : u32) (xb : u32) (u : conditions) (y : u32) : bool @opaque
 = forall (r in start l.xend k .. get l.xend k).
-    means c.class l.axiom r <> 15 || owed c.class l w subst off (start l.tend k) tb xb u y (get l.term r) 8
+    means c.class l.axiom r <> 15 || owed c l w subst off (start l.tend k) tb xb u y (get l.term r) 8
 
 let spec told (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (reach : [u32]) (top : u32) (u : conditions) (y : u32) (t : u32) : bool @opaque
 = let k : usize = get m.rule (tb + t) in
@@ -209,19 +238,44 @@ with here
   else if u.far <> 0 && is_within class l tb (u.far - 1) z 64 then true
   else mark w.shut (base + z) <> 0 && is_known class l tb xb z y
 
-let rec is_owed (class : [u8]) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (y : u32) (r : u32) (n : u32) : bool
-  ensures result ==> owed class l w subst off kb tb xb u y r n
+let rec is_of_kind (c : core) (l : logic) (w : work) (kb : u32) (tb : u32) (r : u32) (v : u32) (t : u32) (n : u32) : bool
+  ensures result = of_kind c l w kb tb r v t n
+  decreases n
+with of_kind
+= let base : usize = tb in
+  let q = meaning c.class l.top (base + t) in
+  if q = 22 then (
+    let s = row w.kinds (row l.top (base + t)) in
+    let b : V.base = { op = 0; term = kb; value = 0 } in
+    s <> 0 && is_side_of c l b (s -| 1) r v)
+  else if q <> 36 || n = 0 || is_takes l (base + t) 3 = false then false
+  else is_of_kind c l w kb tb r v (nth_arg l (base + t) 1) (n - 1) && is_of_kind c l w kb tb r v (nth_arg l (base + t) 2) (n - 1)
+
+let is_in_kind (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (r : u32) (v : u32) : bool
+  ensures result = in_kind c l w subst off kb tb r v
+with in_kind
+= let at : usize = off in
+  let base : usize = tb in
+  let z = row subst (at + v) in
+  if z = 0 then false
+  else (
+    let a = base + (z -| 1) in
+    meaning c.class l.top a = 37 && is_takes l a 2 && is_of_kind c l w kb tb r v (nth_arg l a 0) 8)
+
+let rec is_owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (y : u32) (r : u32) (n : u32) : bool
+  ensures result ==> owed c l w subst off kb tb xb u y r n
   decreases n
 with owed
 = let at : usize = off in
   let base : usize = kb in
   let z = row subst (at + r) in
-  if is_right class l subst off kb tb r then true
-  else if z <> 0 && is_here class l w tb xb u y (z - 1) then true
-  else if n = 0 || meaning class l.top (base + r) <> 18 || is_takes l (base + r) 2 = false then false
+  if is_right c.class l subst off kb tb r then true
+  else if z <> 0 && is_here c.class l w tb xb u y (z - 1) then true
+  else if is_in_kind c l w subst off kb tb r (nth_arg l (base + r) 0) || is_in_kind c l w subst off kb tb r (nth_arg l (base + r) 1) then true
+  else if n = 0 || meaning c.class l.top (base + r) <> 18 || is_takes l (base + r) 2 = false then false
   else
-    is_owed class l w subst off kb tb xb u y (nth_arg l (base + r) 0) (n - 1) &&
-    is_owed class l w subst off kb tb xb u y (nth_arg l (base + r) 1) (n - 1)
+    is_owed c l w subst off kb tb xb u y (nth_arg l (base + r) 0) (n - 1) &&
+    is_owed c l w subst off kb tb xb u y (nth_arg l (base + r) 1) (n - 1)
 
 let are_owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (k : usize) (tb : u32) (xb : u32) (u : conditions) (y : u32) : bool
   ensures result ==> all_owed c l w subst off k tb xb u y
@@ -230,8 +284,8 @@ with all_owed
   let ok : mutable bool = true in
   for r in from_row l.xend k .. row l.xend k
     invariant ok ==> (forall (s in start l.xend k .. r).
-      means c.class l.axiom s <> 15 || owed c.class l w subst off kb tb xb u y (get l.term s) 8)
-  do ok <- ok && (meaning c.class l.axiom r <> 15 || is_owed c.class l w subst off kb tb xb u y (row l.term r) 8) done;
+      means c.class l.axiom s <> 15 || owed c l w subst off kb tb xb u y (get l.term s) 8)
+  do ok <- ok && (meaning c.class l.axiom r <> 15 || is_owed c l w subst off kb tb xb u y (row l.term r) 8) done;
   ok
 
 let do_rise (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (n : u32) : bool
@@ -405,9 +459,14 @@ let check (c : core) (l : logic) (w : work) (m : table) (reach : inout mutable [
 = measure c l reach;
   marked c l w m reach good
 
+(* `in_kind`, with nothing but `kinds` to go by. *)
+let may_be_kind (c : core) (l : logic) (kinds : [u32]) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (r : u32) (v : u32) : bool
+= let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
+  is_in_kind c l w subst off kb tb r v
+
 (* Looks for what stands for the `requires` e, or for each that it joins, but
    for one that is right in itself. *)
-let rec find_owed (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (last : u32) (e : u32) (n : u32) : bool
+let rec find_owed (c : core) (l : logic) (kinds : [u32]) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (last : u32) (e : u32) (n : u32) : bool
   ensures len subst = old (len subst) && len new = old (len new)
   decreases n
 = let base : usize = kb in
@@ -418,14 +477,15 @@ let rec find_owed (c : core) (l : logic) (subst : inout mutable [u32]) (new : in
   else if u.next <> 0 && part_as c l subst new off kb tb e (u.next - 1) 64 then true
   else if u.far <> 0 && part_as c l subst new off kb tb e (u.far - 1) 64 then true
   else if part_of_fact c l subst new off kb tb xb e last then true
+  else if may_be_kind c l kinds subst off kb tb e (nth_arg l (base + e) 0) || may_be_kind c l kinds subst off kb tb e (nth_arg l (base + e) 1) then true
   else if n = 0 || meaning c.class l.top (base + e) <> 18 || is_takes l (base + e) 2 = false then false
-  else if find_owed c l subst new off kb tb xb u last (nth_arg l (base + e) 0) (n - 1) then
-    find_owed c l subst new off kb tb xb u last (nth_arg l (base + e) 1) (n - 1)
+  else if find_owed c l kinds subst new off kb tb xb u last (nth_arg l (base + e) 0) (n - 1) then
+    find_owed c l kinds subst new off kb tb xb u last (nth_arg l (base + e) 1) (n - 1)
   else false
 
 (* Reads the term v as a clause of row k: which one, or none with nothing left
    in `subst`. *)
-let read_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (xb : u32) (u : conditions) (last : u32) (v : u32) : usize
+let read_as (c : core) (l : logic) (kinds : [u32]) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (xb : u32) (u : conditions) (last : u32) (v : u32) : usize
   ensures len subst = old (len subst) && len new = old (len new)
 = let kb = from_row l.tend k in
   let lo : usize = from_row l.xend k in
@@ -444,7 +504,7 @@ let read_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mu
            invariant len subst = old (len subst) && len new = old (len new)
          do
            if ok && meaning c.class l.axiom r = 15 then
-             ok <- find_owed c l subst new off kb tb xb u last (row l.term r) 8
+             ok <- find_owed c l kinds subst new off kb tb xb u last (row l.term r) 8
            else ()
          done);
       if ok then got <- e
@@ -461,7 +521,7 @@ let read_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mu
 (* Looks for a row for the term t, and where there is none for each of the
    terms that `sure` reads it by. The rows are those of the functions that t
    calls, or where it is `wide` any: what a lemma promises need not name it. *)
-let rec visit (c : core) (l : logic) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) (tb : u32) (xb : u32) (u : conditions) (last : u32) (t : u32) (n : u32) (wide : bool) : unit
+let rec visit (c : core) (l : logic) (kinds : [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) (tb : u32) (xb : u32) (u : conditions) (last : u32) (t : u32) (n : u32) (wide : bool) : unit
   requires len subst <= 0xffff_ffff && used <= len subst
   ensures len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
   ensures len new = old (len new) && used <= len subst
@@ -489,7 +549,7 @@ let rec visit (c : core) (l : logic) (rule : inout mutable [u32]) (clause : inou
          let hi : usize = row l.tend (k - 1) in
          if row c.why (k - 1) <> why || hi < lo || hi - lo > len subst - used then going <- false
          else (
-           let e = (if row c.how (k - 1) = 8 then read_as c l subst new used (k - 1) tb xb u last t else 0xffff_ffff) in
+           let e = (if row c.how (k - 1) = 8 then read_as c l kinds subst new used (k - 1) tb xb u last t else 0xffff_ffff) in
            if e >= 0xffff_ffff then k <- k + 1
            else (
              put rule a k;
@@ -509,7 +569,7 @@ let rec visit (c : core) (l : logic) (rule : inout mutable [u32]) (clause : inou
        let hi : usize = row l.tend k in
        if row rule a <> 0 || row c.how k <> 8 || hi < lo || hi - lo > len subst - used then ()
        else (
-         let e = read_as c l subst new used k tb xb u last t in
+         let e = read_as c l kinds subst new used k tb xb u last t in
          if e >= 0xffff_ffff then ()
          else (
            put rule a (k + 1);
@@ -523,10 +583,10 @@ let rec visit (c : core) (l : logic) (rule : inout mutable [u32]) (clause : inou
     let g = nth_arg l a 0 in
     let h = nth_arg l a 1 in
     if k' = 18 then (
-      visit c l rule clause off subst at new used tb xb u last g (n - 1) wide;
-      visit c l rule clause off subst at new used tb xb u last h (n - 1) wide)
-    else if k' = 20 && g < max u32 then visit c l rule clause off subst at new used tb xb { near = g + 1; next = u.near; far = u.next } last h (n - 1) wide
-    else if k' = 45 then visit c l rule clause off subst at new used tb xb u last h (n - 1) wide
+      visit c l kinds rule clause off subst at new used tb xb u last g (n - 1) wide;
+      visit c l kinds rule clause off subst at new used tb xb u last h (n - 1) wide)
+    else if k' = 20 && g < max u32 then visit c l kinds rule clause off subst at new used tb xb { near = g + 1; next = u.near; far = u.next } last h (n - 1) wide
+    else if k' = 45 then visit c l kinds rule clause off subst at new used tb xb u last h (n - 1) wide
     else ())
 
 let find (c : core) (l : logic) (good : [u8]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
@@ -545,6 +605,6 @@ let find (c : core) (l : logic) (good : [u8]) (rule : inout mutable [u32]) (clau
         invariant len new = old (len new) && used <= len subst
       do
         if mark good x <> 0 then ()
-        else visit c l rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64 false
+        else visit c l [] rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64 false
       done)
   done

@@ -25,6 +25,8 @@ the call's own terms put for the contract's constants. This file proves:
    of such clauses, one under a quantifier too, where the terms put for a
    clause's constants may read its variable, but none that a quantifier of the
    clause's own has there.
+   `kind_sound` (tools/pia-check/Contents.pia): what such a clause asks of an
+   element of an array may be what the type of its elements says.
 6. `name_sound` and `repeat_sound` (tools/pia-check/Steps.pia): a fact that
    says what a new name is can be met, whatever is true; and what a goal
    proved, from names and from facts that hold, holds though those names are
@@ -766,48 +768,85 @@ theorem within_at (S : Sem U) (a : Asg U) (e : Env U) {t z : Term} (h : Within t
 
 end
 
-/-- `owed`: z is a part of a condition, or of a fact before where it reads no
-variable, or right whatever its constants and variables are, or joins two. -/
-inductive Owed (S : Sem U) (facts ps : List Term) : Term → Prop where
-  | path {p z} : p ∈ ps → Within p z → Owed S facts ps z
-  | fact {t z} : t ∈ facts → Within t z → Closed z → Owed S facts ps z
-  | right {z} : (∀ a e, S.yes (eval S a z e)) → Owed S facts ps z
-  | both {g h} : Owed S facts ps g → Owed S facts ps h → Owed S facts ps (.app .both [g, h])
+/-- `of_kind` in Nested.pia: every element of the array t is as p says, such as
+no more than 255. The array is one that the goals name, and `Kind` says so of
+that name, by the type of what it stands for, or one of two that an `if` has. -/
+inductive OfKind (ite : Op) (Kind : Nat → (U → Prop) → Prop) (p : U → Prop) : Term → Prop where
+  | name {k} : Kind k p → OfKind ite Kind p (.con k)
+  | pick {c x y} : OfKind ite Kind p x → OfKind ite Kind p y → OfKind ite Kind p (.app ite [c, x, y])
 
-theorem owed_sound (S : Sem U) (a : Asg U) (e : Env U) {facts ps : List Term} {z : Term}
-    (h : Owed S facts ps z) (hf : ∀ t ∈ facts, Holds S a t)
+/-- What `kinds_right` in Contents.pia makes so: a name stands for what a buffer
+has in it in some state, and every element is as the buffer's type says. -/
+def Holding (S : Sem U) (sel : Op) (Kind : Nat → (U → Prop) → Prop) (a : Asg U) : Prop :=
+  ∀ k p, Kind k p → ∀ g h e, g e = a k → p (S.op sel [g, h] e)
+
+/-- `in_kind`: what a row asks of an element of such an array is so, at any
+place, whatever variables the place reads. This is the `typed` of `Owed`. -/
+theorem kind_sound (S : Sem U) {sel ite : Op} {Kind : Nat → (U → Prop) → Prop} {p : U → Prop}
+    (choose : ∀ c g h e, S.op ite [c, g, h] e = g e ∨ S.op ite [c, g, h] e = h e)
+    {t i z : Term} (hk : OfKind ite Kind p t)
+    (asks : ∀ a e, p (eval S a (.app sel [t, i]) e) → S.yes (eval S a z e)) :
+    ∀ a e, Holding S sel Kind a → S.yes (eval S a z e) := by
+  intro a e ha
+  have any : ∀ g : Env U → U, g e = eval S a t e → ∀ h, p (S.op sel [g, h] e) := by
+    clear asks
+    induction hk with
+    | name hn => exact fun g hg h => ha _ _ hn g h e hg
+    | @pick c x y _ _ hx hy =>
+        intro g hg h
+        simp only [eval, evals] at hg
+        rcases choose (eval S a c) (eval S a x) (eval S a y) e with he | he
+        · exact hx g (hg.trans he) h
+        · exact hy g (hg.trans he) h
+  refine asks a e ?_
+  simp only [eval, evals]
+  exact any _ rfl _
+
+/-- `owed`: z is a part of a condition, or of a fact before where it reads no
+variable, or right whatever its constants and variables are, or wherever the
+arrays have in them what their types say (`Typed`), or joins two. -/
+inductive Owed (S : Sem U) (Typed : Asg U → Prop) (facts ps : List Term) : Term → Prop where
+  | path {p z} : p ∈ ps → Within p z → Owed S Typed facts ps z
+  | fact {t z} : t ∈ facts → Within t z → Closed z → Owed S Typed facts ps z
+  | right {z} : (∀ a e, S.yes (eval S a z e)) → Owed S Typed facts ps z
+  | typed {z} : (∀ a e, Typed a → S.yes (eval S a z e)) → Owed S Typed facts ps z
+  | both {g h} : Owed S Typed facts ps g → Owed S Typed facts ps h → Owed S Typed facts ps (.app .both [g, h])
+
+theorem owed_sound (S : Sem U) {Typed : Asg U → Prop} (a : Asg U) (ht : Typed a) (e : Env U) {facts ps : List Term} {z : Term}
+    (h : Owed S Typed facts ps z) (hf : ∀ t ∈ facts, Holds S a t)
     (hp : ∀ p ∈ ps, S.yes (eval S a p e)) : S.yes (eval S a z e) := by
   induction h with
   | path hm hw => exact within_at S a e hw (hp _ hm)
   | fact hm hw hc => rw [eval_closed S a _ hc e (fun _ => default)]; exact within_sound S a hw (hf _ hm)
   | right hr => exact hr a e
+  | typed hr => exact hr a e ht
   | both _ _ hg hh => simp only [eval, evals, S.both]; exact ⟨hg, hh⟩
 
 /-- `sure`: what is made of such clauses. `Rows` are the meanings the file
 states, `every` the quantifier and `same` equality. Under a quantifier only
 those conditions outside are kept that do not read its variable: `past_var`. -/
-inductive Built (S : Sem U) (Rows : Meaning → Prop) (every same : Op) (facts : List Term) :
+inductive Built (S : Sem U) (Typed : Asg U → Prop) (Rows : Meaning → Prop) (every same : Op) (facts : List Term) :
     List Term → Term → Prop where
-  | tru {ps} : Built S Rows every same facts ps (.app .tru [])
-  | same {ps g} : Built S Rows every same facts ps (.app same [g, g])
-  | path {ps p z} : p ∈ ps → Within p z → Built S Rows every same facts ps z
+  | tru {ps} : Built S Typed Rows every same facts ps (.app .tru [])
+  | same {ps g} : Built S Typed Rows every same facts ps (.app same [g, g])
+  | path {ps p z} : p ∈ ps → Within p z → Built S Typed Rows every same facts ps z
   | told {ps M s r} : Rows M → Apart s r → Scoped S [] M.says →
-      (∀ q ∈ M.asks, Scoped S [] q ∧ Owed S facts ps (rename s r q)) →
-      Built S Rows every same facts ps (rename s r M.says)
-  | both {ps g h} : Built S Rows every same facts ps g → Built S Rows every same facts ps h →
-      Built S Rows every same facts ps (.app .both [g, h])
-  | under {ps p t} : Built S Rows every same facts (p :: ps) t →
-      Built S Rows every same facts ps (.app .imp [p, t])
-  | all {ps qs v t} : (∀ q ∈ qs, q ∈ ps ∧ Skips v q) → Built S Rows every same facts qs t →
-      Built S Rows every same facts ps (.app every [.var v, t])
+      (∀ q ∈ M.asks, Scoped S [] q ∧ Owed S Typed facts ps (rename s r q)) →
+      Built S Typed Rows every same facts ps (rename s r M.says)
+  | both {ps g h} : Built S Typed Rows every same facts ps g → Built S Typed Rows every same facts ps h →
+      Built S Typed Rows every same facts ps (.app .both [g, h])
+  | under {ps p t} : Built S Typed Rows every same facts (p :: ps) t →
+      Built S Typed Rows every same facts ps (.app .imp [p, t])
+  | all {ps qs v t} : (∀ q ∈ qs, q ∈ ps ∧ Skips v q) → Built S Typed Rows every same facts qs t →
+      Built S Typed Rows every same facts ps (.app every [.var v, t])
 
-theorem built_sound (S : Sem U) {Rows : Meaning → Prop} {every same : Op}
+theorem built_sound (S : Sem U) {Typed : Asg U → Prop} {Rows : Meaning → Prop} {every same : Op}
     (hm : ∀ M, Rows M → Means S M)
     (hl : Local S)
     (hall : ∀ v g e, (∀ x, S.yes (g (e.at v x))) → S.yes (S.op every [fun e => e v, g] e))
     (hsame : ∀ g e, S.yes (S.op same [g, g] e))
-    (a : Asg U) {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {ps : List Term} {t : Term}
-    (h : Built S Rows every same facts ps t) :
+    (a : Asg U) (ht : Typed a) {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {ps : List Term} {t : Term}
+    (h : Built S Typed Rows every same facts ps t) :
     ∀ e, (∀ p ∈ ps, S.yes (eval S a p e)) → S.yes (eval S a t e) := by
   induction h with
   | tru => intro e _; simp only [eval, evals]; exact S.tru e
@@ -817,7 +856,7 @@ theorem built_sound (S : Sem U) {Rows : Meaning → Prop} {every same : Op}
       intro e h
       rw [eval_rename S hl a _ hap hs e (fun _ => default) (fun _ => rfl) (by simp)]
       refine hm _ hM _ fun q hq => ?_
-      have := owed_sound S a e (hr q hq).2 hf h
+      have := owed_sound S a ht e (hr q hq).2 hf h
       rwa [eval_rename S hl a _ hap (hr q hq).1 e (fun _ => default) (fun _ => rfl) (by simp)] at this
   | both _ _ hg hh => intro e h; simp only [eval, evals, S.both]; exact ⟨hg e h, hh e h⟩
   | under _ ih =>
@@ -829,14 +868,14 @@ theorem built_sound (S : Sem U) {Rows : Meaning → Prop} {every same : Op}
       rw [eval_skips S hl a _ q (hq q hm).2]; exact h q (hq q hm).1
 
 /-- `nested`: a fact that is so, under no condition, holds. -/
-theorem nested_sound (S : Sem U) {Rows : Meaning → Prop} {every same : Op}
+theorem nested_sound (S : Sem U) {Typed : Asg U → Prop} {Rows : Meaning → Prop} {every same : Op}
     (hm : ∀ M, Rows M → Means S M)
     (hl : Local S)
     (hall : ∀ v g e, (∀ x, S.yes (g (e.at v x))) → S.yes (S.op every [fun e => e v, g] e))
     (hsame : ∀ g e, S.yes (S.op same [g, g] e))
-    (a : Asg U) {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {t : Term}
-    (h : Built S Rows every same facts [] t) : Holds S a t :=
-  built_sound S hm hl hall hsame a hf h _ (by simp)
+    (a : Asg U) (ht : Typed a) {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {t : Term}
+    (h : Built S Typed Rows every same facts [] t) : Holds S a t :=
+  built_sound S hm hl hall hsame a ht hf h _ (by simp)
 
 /-! ### What a goal proved -/
 
