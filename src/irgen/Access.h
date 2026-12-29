@@ -557,26 +557,53 @@ private:
         if (m.rounds == 0 && !analysis_.isSlot(v))
           point_.holds.try_emplace({v, m.path}, Reaches{Reach{m, {}}});
       }
-    for (Path &path : buffersIn(slotType(slot))) {
-      Memory now{slot.getAsOpaquePointer(), op, path, 0};
-      if (alone) {
+    std::vector<Path> paths = buffersIn(slotType(slot));
+    if (alone) {
+      for (Path &path : paths) {
         Reaches all = held(was, {slot, path});
-        all.insert(Reach{now, {}});
+        all.insert(Reach{Memory{slot.getAsOpaquePointer(), op, path, 0}, {}});
         given.push_back({{slot, path}, std::move(all)});
-        continue;
       }
-      State known;
-      for (const Memory &m : before)
-        if (auto it = was.states.find(m); it != was.states.end())
-          analysis_.join(known, it->second);
-      point_.states[now] = std::move(known);
+      return;
+    }
+    // Each buffer of the slot gets a name of its own, and wherever a cell
+    // held memory of `before` it may now hold that name too. Which cells
+    // those are, and through which calls, is the same for every buffer, so
+    // it is found once rather than once per buffer of a heap that has
+    // dozens, over thousands of cells (#1803). A name that is itself in
+    // `before` would be found by the next buffer's search: then search
+    // again for each, as the walk always did.
+    std::vector<Memory> nows;
+    for (const Path &path : paths)
+      nows.push_back(Memory{slot.getAsOpaquePointer(), op, path, 0});
+    bool once = llvm::none_of(
+        nows, [&](const Memory &now) { return before.contains(now); });
+    State known;
+    for (const Memory &m : before)
+      if (auto it = was.states.find(m); it != was.states.end())
+        analysis_.join(known, it->second);
+    using Throughs = std::set<std::set<mlir::Operation *>>;
+    std::vector<std::pair<Reaches *, Throughs>> found;
+    auto search = [&] {
+      found.clear();
       for (auto &[cell, reaches] : point_.holds) {
-        Reaches moved;
+        Throughs throughs;
         for (const Reach &r : reaches)
           if (before.contains(r.memory))
-            moved.insert(Reach{now, r.through});
-        reaches.merge(moved);
+            throughs.insert(r.through);
+        if (!throughs.empty())
+          found.push_back({&reaches, std::move(throughs)});
       }
+    };
+    if (once)
+      search();
+    for (auto [path, now] : llvm::zip(paths, nows)) {
+      point_.states[now] = known;
+      if (!once)
+        search();
+      for (auto &[reaches, throughs] : found)
+        for (const std::set<mlir::Operation *> &through : throughs)
+          reaches->insert(Reach{now, through});
       given.push_back({{slot, path}, {Reach{std::move(now), {}}}});
     }
   }
