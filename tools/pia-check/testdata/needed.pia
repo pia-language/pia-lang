@@ -26,8 +26,15 @@ let part (a : u8) (b : u8) : u8
   ensures b > 0 && result = a / b || b = 0
 = if b > 0 then a / b else 0
 
-\ No rule says when a value that is read twice matters.
+\ What is read twice matters where each of its readers does.
 let spec twice (a : u8) (b : u8) : bool = b >= 1 && (let r = a % b in r <= r)
+
+let pair = type { p : u8; q : bool }
+let spec of_it (a : u8) : pair @opaque = { p = a; q = true }
+let spec fits (a : u8) (s : pair) : bool @opaque = s.p = a
+
+\ So does what a call gives, each part of which is read.
+let spec both (a : u8) (b : u8) : bool = b = 0 || (let r = a / b in fits r (of_it r))
 
 (* What a buffer has where a call is made of what a concept asks for, which may
    write none of its operands. *)

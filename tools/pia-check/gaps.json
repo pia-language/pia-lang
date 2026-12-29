@@ -452,9 +452,7 @@
   "tests/verify/shapes.pia": {
    "goals": 2
   },
-  "tests/verify/shared_read_guards.pia": {
-   "goals": 3
-  },
+  "tests/verify/shared_read_guards.pia": {},
   "tests/verify/shift_width.pia": {},
   "tests/verify/short_circuit_writes.pia": {
    "contracts": 5
@@ -492,7 +490,6 @@
    "promises": 2
   },
   "tests/verify/spread_fields.pia": {
-   "goals": 2,
    "promises": 1
   },
   "tests/verify/spread_foreign.pia": {
@@ -502,7 +499,6 @@
    "facts": 1
   },
   "tests/verify/spread_tiles.pia": {
-   "goals": 1,
    "promises": 1,
    "contracts": 1,
    "facts": 10
