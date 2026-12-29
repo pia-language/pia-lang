@@ -638,6 +638,29 @@ theorem copied_right {V : Type} {s t u : Bufs V} {v x : Nat} {a : Nat → V} (ha
 theorem copy_before_needed : ∃ (s t u : Bufs Nat), t 0 = s 1 ∧ u 0 = t 0 ∧ u 0 ≠ u 1 :=
   ⟨fun _ _ => 0, fun _ _ => 0, fun v _ => v, rfl, rfl, fun h => by simpa using congrFun h 0⟩
 
+/-- `rowed` in Written.pia: a row that the code loads from buffer `x`, whose
+elements are arrays, has what `x` had at that index when it was loaded, for as
+long as nothing writes the row. The index in the term may have a start of 0
+before it. `held` is what the elements of `x` are and `t` what the buffers of
+the elements have. -/
+theorem row_right {V : Type} {held : Nat → Nat → Nat → V} {t u : Bufs V} {v x i j : Nat} {w : Nat → Nat → V}
+    (had : held x = w) (at_place : j = i ∨ j = 0 + i) (load : t v = held x i) (later : u v = t v) : u v = w j := by
+  have : j = i := by omega
+  rw [later, load, had, this]
+
+/-- What the buffer has at that index later may be another row. -/
+theorem row_before_needed : ∃ (held then_ : Nat → Nat → Nat → Nat) (t : Bufs Nat),
+    t 0 = held 1 0 ∧ t 0 ≠ then_ 1 0 :=
+  ⟨fun _ _ _ => 0, fun _ _ _ => 1, fun _ _ => 0, rfl, fun h => by simpa using congrFun h 0⟩
+
+/-- `lodged` in Values.pia: a slice loaded from buffer `x` is as long as what the
+buffer `slots` above `x`, that of the lengths, has at that index. A field of a
+buffer of records may have that said by another field `y`, as they are as long. -/
+theorem lodged_right {slots x y i j : Nat} {s : Bufs Nat} {len : Nat} {w : Nat → Nat} (had : s (slots + y) = w)
+    (alike : s (slots + x) i = s (slots + y) i) (at_place : j = i ∨ j = 0 + i) (load : len = s (slots + x) i) : len = w j := by
+  have : j = i := by omega
+  rw [load, alike, had, this]
+
 /-- The array that constant data's term is: the numbers listed, each put at its
 place in turn, over zeros. -/
 def listed (xs : List Int) : Nat → Nat → Int

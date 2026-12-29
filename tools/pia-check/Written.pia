@@ -26,6 +26,8 @@
      before it; or it is the `pia.region` that makes v, and w is an array of
      zeros; or
    - v is constant data, and w is what that lists (Pia.Check.Listed); or
+   - v is a row that the code loaded from another buffer, and w reads, at the
+     term of the index, what that buffer had then; or
    - it ends an `if`, and w chooses, by the term of its condition, between what
      v has at the ends of the two branches.
 
@@ -41,8 +43,8 @@ module Pia.Check.Written : Written
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { put, get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg }
-import Pia.Check.Forms.Forms { base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, chosen, is_chosen }
-import Pia.Check.Names.Names { contents, does_end_it, ends_it, give_held, is_contents, is_measurable, is_owned, little, long_at, measurable, owned, take_name, the_little, the_long }
+import Pia.Check.Forms.Forms { of_two, is_of_two, base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, chosen, is_chosen }
+import Pia.Check.Names.Names { at_place, is_at_place, contents, does_end_it, ends_it, give_held, is_contents, is_measurable, is_owned, little, long_at, measurable, owned, take_name, the_little, the_long }
 import Pia.Check.Reached.Reached { open_at, is_open_at }
 import Pia.Check.Listed.Listed { cleared, is_cleared, constant, is_constant }
 
@@ -127,6 +129,14 @@ interface Written = sig
   let spec born : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
   (** Value v is constant data, and w is what that lists. *)
   let spec steadily : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (w : u32) -> bool
+  (** Value v is a row that its maker loads from another buffer in the state
+      numbered s, and term w reads it there, at the term of the index. *)
+  let spec rowed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
+  (** How far there is to go back for value v in the state numbered s, and that
+      it is less far for v' in s', or in the same state. *)
+  let spec rank : (s : u32) -> (v : u32) -> u64
+  let spec sooner : (s' : u32) -> (s : u32) -> (v' : u32) -> (v : u32) -> bool
+  let spec under : (s : u32) -> (v' : u32) -> (v : u32) -> bool
   (** Where the first branch of that `if` ends. *)
   let spec first_end : (c : core) -> (n : notes) -> (b : base) -> (p : usize) -> usize
   (** Term w is what v has in the state numbered s. *)
@@ -278,6 +288,14 @@ let spec born (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) 
 let spec steadily (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (w : u32) : bool @opaque
 = y.slots = 0 && constant c k l n b y.given v w
 
+let spec rowed (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool @opaque
+= let i = get n.by (b.value + v) in
+  let m = maker n b v in
+  let q = means c.class k.types (b.value + v) in
+  y.slots = 0 && i <> 0 && means c.class c.oname m = 104 && get k.gives m = 1 && v = (if i = 1 then y.given else get k.made (if m = 0 then 0 else m - 1)) &&
+  (has k m 2 || has k m 3) && (q = 107 || q = 109 || q = 202) && get n.since m = s && operand k m 0 < v && known n b (operand k m 1) &&
+  of_two c l b w 37 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) && at_place c l b (arg_of l (b.term + w) 1) (term_at k b (operand k m 1))
+
 let spec first_end (c : core) (n : notes) (b : base) (p : usize) : usize
 = b.op + (if get n.one (around c b p) = 0 then 0 else get n.one (around c b p) - 1)
 
@@ -287,18 +305,45 @@ let spec meets (c : core) (k : code) (l : logic) (n : notes) (b : base) (p : usi
   ends_it c k b (q - b.op) (get n.one q - 1) 0 && has k q 1 &&
   top c l b w = 36 && takes l (b.term + w) 3 && known n b (operand k q 0) && arg_of l (b.term + w) 0 = term_at k b (operand k q 0)
 
+(* How far the walk has to go for value v in state s: the states count first. *)
+let spec rank (s : u32) (v : u32) : u64 @opaque
+= let far : u64 = s in
+  let near : u64 = v in
+  4294967296 * far + near
+
+let spec sooner (s' : u32) (s : u32) (v' : u32) (v : u32) : bool @opaque
+  ensures result ==> rank s' v' < rank s v
+with rank
+= s' < s
+
+let spec under (s : u32) (v' : u32) (v : u32) : bool @opaque
+  ensures result ==> rank s v' < rank s v
+with rank
+= v' < v
+
+let is_sooner (s' : u32) (s : u32) (v' : u32) (v : u32) : bool
+  ensures result = sooner s' s v' v
+with sooner
+= s' < s
+
+let is_under (s : u32) (v' : u32) (v : u32) : bool
+  ensures result = under s v' v
+with under
+= v' < v
+
 let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool @opaque
-  decreases s
+  decreases rank s v
 = let p : usize = b.op + (if s = 0 then 0 else s - 1) in
   let s' = get n.since p in
   let z = get n.since (back c k b p) in
   let i = get n.since (first_end c n b p) in
   told c l n b y v s w || steadily c k l n b y v w ||
-  s <> 0 && (if copied c k y v p then s' < s && has_then c k l n b y (operand k p 0) s' w
+  rowed c k l n b y v s w && under s (operand k (maker n b v) 0) v && has_then c k l n b y (operand k (maker n b v) 0) s (arg_of l (b.term + w) 0) ||
+  s <> 0 && (if copied c k y v p then sooner s' s (operand k p 0) v && has_then c k l n b y (operand k p 0) s' w
              else if born c k n b y v p then cleared c l b w
-             else if puts c k l n b y v p w || fills c k l n b y v p w then s' < s && has_then c k l n b y v s' (arg_of l (b.term + w) 0)
-             else if same_since c k n b y v p then z < s && has_then c k l n b y v z w
-             else meets c k l n b p w && i < s && s' < s &&
+             else if puts c k l n b y v p w || fills c k l n b y v p w then sooner s' s v v && has_then c k l n b y v s' (arg_of l (b.term + w) 0)
+             else if same_since c k n b y v p then sooner z s v v && has_then c k l n b y v z w
+             else meets c k l n b p w && sooner i s v v && sooner s' s v v &&
                   has_then c k l n b y v i (arg_of l (b.term + w) 1) && has_then c k l n b y v s' (arg_of l (b.term + w) 2))
 
 let is_fresh (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : bool
@@ -482,6 +527,31 @@ let is_steadily (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : da
 with steadily
 = y.slots = 0 && is_constant c k l n b y.given v w
 
+let the_maker (n : notes) (b : base) (v : u32) : usize
+  ensures result = maker n b v
+with maker
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + v) in
+  ob + (if i = 0 then 0 else i - 1)
+
+let is_rowed (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool
+  ensures result = rowed c k l n b y v s w
+with rowed
+= let vb : usize = b.value in
+  let tb : usize = b.term in
+  let i = row n.by (vb + v) in
+  let m = the_maker n b v in
+  let q = meaning c.class k.types (vb + v) in
+  if y.slots <> 0 || i = 0 || meaning c.class c.oname m <> 104 || row k.gives m <> 1 then false
+  else (
+    let x = the_operand k m 1 in
+    let a = nth_arg l (tb + w) 0 in
+    let z = nth_arg l (tb + w) 1 in
+    v = (if i = 1 then y.given else row k.made (if m = 0 then 0 else m - 1)) &&
+    (does_have k m 2 || does_have k m 3) && (q = 107 || q = 109 || q = 202) && row n.since m = s && the_operand k m 0 < v && is_known n b x &&
+    is_of_two c l b w 37 a z && is_at_place c l b z (the_term k b x))
+
 let the_first_end (c : core) (n : notes) (b : base) (p : usize) : usize
   ensures result = first_end c n b p
 = let y = row n.one (the_around c b p) in
@@ -503,29 +573,32 @@ with meets
     is_known n b x && nth_arg l at 0 = the_term k b x)
 
 let rec is_has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool
-  decreases s
+  decreases rank s v
 with has_then
-= if is_told c l n b y v s w || is_steadily c k l n b y v w then true
+= let tb : usize = b.term in
+  let x = the_operand k (the_maker n b v) 0 in
+  if is_told c l n b y v s w || is_steadily c k l n b y v w then true
+  else if is_rowed c k l n b y v s w && is_under s x v && is_has_then c k l n b y x s (nth_arg l (tb + w) 0) then true
   else if s = 0 then false
   else (
     let ob : usize = b.op in
     let at : usize = b.term + w in
     let p : usize = ob + (s - 1) in
     let s' = row n.since p in
-    if is_copied c k y v p then s' < s && is_has_then c k l n b y (the_operand k p 0) s' w
+    if is_copied c k y v p then is_sooner s' s (the_operand k p 0) v && is_has_then c k l n b y (the_operand k p 0) s' w
     else if is_born c k n b y v p then is_cleared c l b w
-    else if does_put c k l n b y v p w || does_fill c k l n b y v p w then s' < s && is_has_then c k l n b y v s' (nth_arg l at 0)
+    else if does_put c k l n b y v p w || does_fill c k l n b y v p w then is_sooner s' s v v && is_has_then c k l n b y v s' (nth_arg l at 0)
     else if is_same_since c k n b y v p then (
       let z = row n.since (the_back c k b p) in
-      z < s && is_has_then c k l n b y v z w)
+      is_sooner z s v v && is_has_then c k l n b y v z w)
     else if does_meet c k l n b p w = false then false
     else (
       let i = row n.since (the_first_end c n b p) in
-      i < s && s' < s && is_has_then c k l n b y v i (nth_arg l at 1) && is_has_then c k l n b y v s' (nth_arg l at 2)))
+      is_sooner i s v v && is_sooner s' s v v && is_has_then c k l n b y v i (nth_arg l at 1) && is_has_then c k l n b y v s' (nth_arg l at 2)))
 
 (* The same walk. *)
 let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (s : u32) (w : u32) (least : u64) : unit
-  decreases s
+  decreases 4294967296 * s + v
 = let ob : usize = b.op in
   let at : usize = b.term + w in
   let p : usize = ob + (if s = 0 then 0 else s - 1) in
@@ -533,6 +606,9 @@ let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : 
   let q = meaning c.class l.top at in
   let n : notes = { size = []; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
   if q = 22 && row own (row l.top at) >= least then ()
+  else if q = 37 && y.slots = 0 && row since (the_maker n b v) = s && meaning c.class c.oname (the_maker n b v) = 104 then (
+    let x = the_operand k (the_maker n b v) 0 in
+    if x < v then give_then c k l b y by one two since own held still x s (nth_arg l at 0) least else ())
   else if s <> 0 && is_copied c k y v p then (
     if s' < s then give_then c k l b y by one two since own held still (the_operand k p 0) s' w least else ())
   else if s <> 0 && is_born c k n b y v p then ()

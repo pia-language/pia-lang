@@ -40,6 +40,7 @@ bytes=${34}
 tables=${35}
 whole=${36}
 around=${37}
+rows=${38}
 
 asks() {
   said "$1" "$line"
@@ -518,17 +519,16 @@ if turn; then
   expect 0 "$core" "0 more are not known to"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") calls assume a contract of what slots hold, not 10"
   renamed "pia.fills 9" "pia.moved_out 7" "smt.array.store 6" "smt.ite 9" "!pia.slice 9"
-  code 10 20 10 56
+  code 10 20 10 57
   wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 4
 
   # And its goals: of a store, that the slot is full or empty, and of what the code
-  # says of slots and of the lengths of those slices. The three more read an
-  # element of such a slice, whose length no rule marks yet.
+  # says of slots, of the lengths of those slices and of their elements.
   line=" goals ask what the rules here say"
-  expect 0 "$core" "3 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 41 ] || fail "$(asks "$core") goals of slots ask what the code says, not 41"
-  renamed "pia.moved 18" "pia.fills 37" "pia.moved_out 31" "pia.len 26" "smt.array.select 14" "smt.array.store 33" "smt.eq 16"
-  code 41 38 11 188
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 44 ] || fail "$(asks "$core") goals of slots ask what the code says, not 44"
+  renamed "pia.moved 21" "pia.fills 40" "pia.moved_out 34" "pia.len 27" "smt.array.select 14" "smt.array.store 36" "smt.eq 17"
+  code 44 44 12 216
 fi
 
 # What a contract says that a function gives: the term its code makes of the
@@ -568,9 +568,9 @@ if turn; then
   renamed "!pia.slice<!pia.slice 27"
   # And what a claim says of such sums and of how long a held slice is.
   line=" goals ask what the rules here say"
-  [ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of sums that go round ask what the code says, not 12"
-  renamed "overflow=1 11" "overflow=2 11" "smt.bv.smod 11" "smt.bv<65536> 11" "pia.len 6"
-  code 12 28 4 91
+  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of sums that go round ask what the code says, not 14"
+  renamed "overflow=1 13" "overflow=2 13" "smt.bv.smod 13" "smt.bv<65536> 13" "pia.len 6"
+  code 14 37 6 91
 fi
 
 # What a function has in arrays of its own: zeros, a copy, a table with a name and
@@ -670,6 +670,18 @@ if turn; then
   LC_ALL=C sed "s/#smt.bv<32>/#smt.bv<64>/g" "$core" >"$tmp/bad.core"
   [ "$(asks "$tmp/bad.core")" = 28 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says where one lets a shift be too far, not 28"
   code 29 70 6 131
+fi
+
+# The same of a slice or an array that the code loads from a buffer of them: how
+# long it is, and what it holds.
+if turn; then
+  core=$tmp/rows.core
+  "$piac" --verify --no-lint --core-file="$core" "$rows" >/dev/null ||
+    fail "piac, on rows"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of rows ask what the code says, not 17"
+  renamed "pia.load 1" "pia.len 10"
+  code 17 42 10 80
 fi
 
 # What a function of another module gives is its name's where the file says that

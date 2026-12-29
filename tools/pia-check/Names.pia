@@ -76,6 +76,10 @@ interface Names = sig
       function, whose names are from `least` on. *)
   let take_name : (c : core) -> (l : logic) -> (own : inout mutable [u32]) -> (t : usize) -> (whose : u64) -> (least : u64) -> bool
     ensures len own = old (len own)
+  (** Term w is the index x, or that after a start of 0. *)
+  let spec at_place : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
+  let is_at_place : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
+    ensures result = at_place c l b w x
 end
 
 let spec of_loop (k : code) (f : usize) (b : base) (i : u32) : u64 = 2 * get k.vend f + 2 * (b.op + i) + 1
@@ -119,6 +123,9 @@ let spec less_by (c : core) (l : logic) (b : base) (w : u32) (x : u32) (y : u32)
 = w = x && zero c l b y || of_two c l b w 42 x (arg_of l (b.term + w) 1) && of_one c l b (arg_of l (b.term + w) 1) 43 y
 
 let spec roomy (n : u8) (w : u8) : bool = n < w && w - n >= 2
+
+let spec at_place (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
+= w = x || of_two c l b w 42 (arg_of l (b.term + w) 0) x && zero c l b (arg_of l (b.term + w) 0)
 
 let is_measurable (n : notes) (b : base) (v : u32) : bool
 = let lo : usize = b.value in
@@ -208,3 +215,9 @@ let give_held (c : core) (l : logic) (b : base) (own : inout mutable [u32]) (hel
   if row own name >= least || v = 0xffff_ffff then ()
   else if take_name c l own at whose least then put held name (v + 1)
   else ()
+
+let is_at_place (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
+with at_place
+= let tb : usize = b.term in
+  let z = nth_arg l (tb + w) 0 in
+  w = x || is_of_two c l b w 42 z x && is_zero c l b z
