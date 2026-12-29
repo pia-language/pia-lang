@@ -237,6 +237,8 @@ interface Values = sig
   let spec made : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
   (** The length of value v is a name of its own, or the number in its type. *)
   let spec counted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> bool
+  let is_counted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> bool
+    ensures result = counted c k l n b v
   (** Value v is what operation i gives, a slice, and as long as its bounds
       are apart. *)
   let spec cut : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool

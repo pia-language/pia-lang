@@ -728,8 +728,19 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let v = 6 * t4 + 4 * names in
           let same : mutable [u32] = cast m4.[v .. v + 4 * fns] in
           let owed : mutable [u8] = m4.[v + 4 * fns .. v + 4 * fns + len l.axiom] in
+          match G.map s (10 * values + 8 * names + ops + 1) with
+          | Err _ -> Err
+          | Ok m5 ->
+          let said' : mutable [u32] = cast m5.[0 .. a] in
+          let far : mutable [u32] = cast m5.[a .. 2 * a] in
+          let u = 2 * a + 8 * names in
+          let own' : mutable [u32] = cast m5.[2 * a .. 2 * a + 4 * names] in
+          let held' : mutable [u32] = cast m5.[2 * a + 4 * names .. u] in
+          let size' : mutable [u8] = m5.[u .. u + values] in
+          let long' : mutable [u8] = m5.[u + values .. u + 2 * values] in
+          let proved : mutable [u8] = m5.[u + 2 * values .. u + 2 * values + ops] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold, seen, alike, unlike = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed w in
+          let some, left, borne, bare, other, told, untold, seen, alike, unlike = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved w in
           let typed, untyped = Kinds.tally_types c k l in
           let back, more = tally_back s c k l calls pure first size long by own one two since held still owed in
           put_number o some;

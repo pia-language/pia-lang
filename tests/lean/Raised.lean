@@ -929,6 +929,22 @@ theorem given_back {code : Nat → Step} {param : Nat → Prop} {actual : Nat �
     (gives : r m = env v) (h : Says code param actual v w) : (Term.const m).read r = w.read r := by
   rw [Term.read, gives, image_sound ran args h]
 
+/-- `restated` in Restated.pia: a row w of a contract says value v of the function's
+code, the operand of an `ensures`, with what the contract has for the parameters
+and for what the function returns. A goal of that `ensures` shows that v is true
+each time, so the row is. Nothing here is of how many bits a term has: `Right` asks
+only that there is room for the number. -/
+theorem restated_sound {code : Nat → Step} {there : Nat → Prop} {actual : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (args : ∀ p, there p → (actual p).read r = env p) {v : Nat} {w : Term}
+    (claimed : env v = .truth true) (h : Says code there actual v w) : w.read r = .truth true :=
+  (image_sound ran args h).trans claimed
+
+/-- `only` in Restated.pia: the contract has one constant for two values, which `args`
+rules out where the values differ. -/
+theorem only_one_needed : ∃ (env r : Nat → Val) (actual : Nat → Term),
+    actual 0 = .const 0 ∧ actual 1 = .const 0 ∧ (actual 0).read r = env 0 ∧ (actual 1).read r ≠ env 1 :=
+  ⟨fun v => .num v, fun _ => .num 0, fun _ => .const 0, rfl, rfl, by simp [Term.read], by simp [Term.read]⟩
+
 /-- `named_back` in Returns.pia: where equal arguments give equal results there is
 one function F that every call's result is of its arguments, and that is what the
 function's name stands for. A row that says so says nothing more. Of a function
