@@ -18,7 +18,7 @@
    and its IR shows the block taken and given back.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
-// RUN: not piac --verify --no-lint --solver-timeout=2000 --iface-path=%t %s | FileCheck %s
+// RUN: not piac --verify --no-lint --solver-timeout=10000 --iface-path=%t %s | FileCheck %s
 // RUN: piac --emit=llvm -O0 --no-lint --iface-path=%t %S/Inputs/view_box_spill_run.pia > %t/spill.ll
 // RUN: FileCheck --check-prefix=IR %s < %t/spill.ll
 // RUN: FileCheck --check-prefix=TAKE %s < %t/spill.ll

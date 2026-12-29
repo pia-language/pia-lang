@@ -32,6 +32,9 @@ repeated=${26}
 arrays=${27}
 inside=${28}
 met=${29}
+lent=${30}
+borrowing=${31}
+lemmas=${32}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -317,6 +320,14 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 renamed "smt.bv.neg 6" "smt.ite 12" "smt.implies 11" "smt.array.select 12"
 code 14 27 5 102
 
+# The same of what a lemma promises, which need not name the lemma, and of
+# variables of two types, which the file has from the outermost in.
+core=$tmp/lemmas.core
+"$piac" --verify --no-lint --core-file="$core" "$lemmas" >/dev/null ||
+  fail "piac, on lemmas"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 5 ] || fail "$(asks "$core") goals over what lemmas promise ask what the code says, not 5"
+
 # What calls assume that a function `ensures` is what its goals claim, for each
 # of the nine clauses. One counts no more when what the contract says, what the
 # function returns or what a goal claims is another's.
@@ -508,4 +519,30 @@ while [ "$i" -lt "$ops" ]; do
   i=$((i + 1))
 done
 [ "$(asks "$tmp/bad.core")" = 7 ] || fail "$(asks "$tmp/bad.core") rows are what a function gives where one counts its calls, not 7"
+
+# What a function of another module gives is its name's where the file says that
+# it always gives the same, which it does not of one that counts its calls. And
+# each contract of a function is read, not the first alone: `half` has one for
+# goals about small numbers and one for goals about large ones.
+"$piac" --no-lint --emit=interface -o "$tmp" "$lent" >/dev/null ||
+  fail "piac, on lent"
+core=$tmp/borrowing.core
+"$piac" --verify --no-lint --iface-path="$tmp" --core-file="$core" "$borrowing" >/dev/null ||
+  fail "piac, on borrowing"
+expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+[ "$(asks "$core")" = 6 ] || fail "$(asks "$core") rows are what a function gives, not 6"
+renamed "pia.div 3"
+# The first of the two imports, with what the file says of the second.
+fns=$(word 1)
+f=0
+first=
+while [ "$f" -lt "$fns" ]; do
+  if [ "$(word $((9 + fns + f)))" = 4 ]; then
+    if [ -z "$first" ]; then first=$f; else second=$f; fi
+  fi
+  f=$((f + 1))
+done
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((9 + 2 * fns + first)) "$(word $((9 + 2 * fns + second)))"
+[ "$(asks "$tmp/bad.core")" = 5 ] || fail "$(asks "$tmp/bad.core") rows are what a function gives where an import may vary, not 5"
 echo PASS

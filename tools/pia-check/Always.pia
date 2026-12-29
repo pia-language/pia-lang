@@ -161,9 +161,14 @@ let rec mark_parts (c : core) (l : logic) (held : work) (fine : inout mutable [u
     let known : mutable bool = fine.[a] <> 0 in
     (if known then ()
      else (
-       visit c l rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } last u 64;
+       visit c l rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } last u 64 false;
        let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
        known <- is_sure c l held how tb te xb reach (row low a) { near = 0; next = 0; far = 0 } last u 64;
+       (if known || q = 18 then ()
+        else (
+          visit c l rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } last u 64 true;
+          let more : table = { rule = rule; clause = clause; off = off; subst = subst } in
+          known <- is_sure c l held more tb te xb reach (row low a) { near = 0; next = 0; far = 0 } last u 64));
        if known then fine.[a] <- 1 else ()));
     if known || q <> 18 then ()
     else (
@@ -174,7 +179,7 @@ let rec mark_parts (c : core) (l : logic) (held : work) (fine : inout mutable [u
       let y' = base + y in
       if x = max u32 || mark fine y' <> 0 then ()
       else (
-        visit c l rule clause off subst at new used tb xb { near = x + 1; next = 0; far = 0 } last y 64;
+        visit c l rule clause off subst at new used tb xb { near = x + 1; next = 0; far = 0 } last y 64 true;
         let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
         if is_sure c l held how tb te xb reach (row low y') { near = x + 1; next = 0; far = 0 } last y 64 then fine.[a] <- 2 else ())))
 

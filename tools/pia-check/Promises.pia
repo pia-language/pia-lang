@@ -327,7 +327,7 @@ let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize
 
 let find (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : usize) (size : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
 = let m : mutable usize = first in
-  while m < len c.fname && row c.how m = 7 && row c.why m = row c.fname f
+  while m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname f
     invariant len own = old (len own) && len held = old (len held)
     invariant len pair = old (len pair) && len slot = old (len slot) && len new = old (len new)
     decreases len c.fname - m
@@ -340,12 +340,12 @@ let tally (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) 
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let m : mutable usize = first in
-  while m < len c.fname && row c.how m = 7 && row c.why m = row c.fname f
+  while m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname f
     decreases len c.fname - m
   do
     let good = is_bridged c k l n h f b m in
     for x in from_row l.xend m .. row l.xend m do
-      if meaning c.class l.axiom x <> 16 then ()
+      if row c.how m <> 7 || meaning c.class l.axiom x <> 16 then ()
       else if good && does_stand c k l n h f b m x then some <- some +| 1
       else left <- left +| 1
     done;
@@ -356,11 +356,11 @@ let tally (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) 
 let promised (c : core) (l : logic) (f : usize) (first : usize) : usize
 = let some : mutable usize = 0 in
   let m : mutable usize = first in
-  while m < len c.fname && row c.how m = 7 && row c.why m = row c.fname f
+  while m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname f
     decreases len c.fname - m
   do
     for x in from_row l.xend m .. row l.xend m do
-      if meaning c.class l.axiom x = 16 then some <- some +| 1 else ()
+      if row c.how m = 7 && meaning c.class l.axiom x = 16 then some <- some +| 1 else ()
     done;
     m <- m + 1
   done;

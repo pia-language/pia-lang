@@ -2118,8 +2118,12 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.settled = core::Settled::Copy;
       f.why = cat("definition of ", text(fn, "pia.proved_by"));
     } else if (!mark.empty()) {
+      // Whether two calls of an import with the same arguments give the same
+      // result, which its body, not here, would say.
+      const bool repeats = mark == PiaDialect::getImportAttrName() &&
+                           !saidToVary(fn) && !fn->hasAttr("pia.requirement");
       f.settled = core::Settled::Elsewhere;
-      f.why = mark.str();
+      f.why = repeats ? "pia.repeats" : mark.str();
     } else if (fn->hasAttr("pia.lean")) {
       f.settled = core::Settled::Lean;
       f.why = text(fn, "pia.lean");

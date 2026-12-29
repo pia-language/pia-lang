@@ -133,6 +133,24 @@ TEST(CoreFile, Loop) {
   EXPECT_EQ(f.ops[0].loop.again, 2u);
 }
 
+TEST(CoreFile, VariablesByDepth) {
+  Function f;
+  f.name = "f";
+  // The inner variable is read before a second outer one, of another sort.
+  std::uint32_t x = f.terms.term({"bound 0", "S", {}});
+  std::uint32_t y = f.terms.term({"bound 1", "S", {}});
+  std::uint32_t z = f.terms.term({"bound 0", "T", {}});
+  std::uint32_t all = f.terms.term({"all", "S", {x, y, z}});
+  f.ops.push_back({"func.call", 0, "g", {}, {{0, 0, "pre", {0, all + 1}}}});
+  arrange(f);
+  ASSERT_EQ(f.terms.terms().size(), 4u);
+  EXPECT_EQ(f.terms.terms()[0].op, "bound 0");
+  EXPECT_EQ(f.terms.terms()[1].sort, "T");
+  EXPECT_EQ(f.terms.terms()[2].op, "bound 1");
+  EXPECT_EQ(f.terms.terms()[3].args, (std::vector<std::uint32_t>{0, 2, 1}));
+  EXPECT_EQ(f.ops[0].goals[0].asked.asks, 4u);
+}
+
 TEST(CoreFile, EmptyModule) {
   EXPECT_EQ(write({}), std::string("PIACOR\0\x11", 8) + std::string(36, '\0'));
 }
