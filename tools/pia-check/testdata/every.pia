@@ -1,0 +1,32 @@
+(* What contracts say of each element of a buffer, for raised_test.sh. The goals
+   ask it only of an element in the range of its type, which each is, so a call
+   may rely on it without that. *)
+let store (xs : out mutable [u32]) : unit
+  ensures forall (i in 0 .. len xs). xs.[i] <= 9
+= for i in 0 .. len xs
+    invariant forall (j in 0 .. i). xs.[j] <= 9
+  do xs.[i] <- 9 done
+
+(* Of an element that is no less than 0 alone. *)
+let low (xs : [u8]) : usize
+  ensures result <= len xs
+  ensures forall (k in 0 .. result). xs.[k] <= 3
+= let i : mutable usize = 0 in
+  while i < len xs && xs.[i] <= 3
+    invariant i <= len xs && (forall (k in 0 .. i). xs.[k] <= 3)
+    decreases len xs - i
+  do i <- i + 1 done;
+  i
+
+(* Behind a condition, and of a buffer that one of two paths writes. *)
+let set (xs : inout mutable [u32]) (n : i32) : unit
+  requires len xs >= 1
+  ensures n < 0 ==> (forall (i in 0 .. len xs). xs.[i] <= 9)
+  ensures n >= 0 ==> (forall (i in 1 .. len xs). xs.[i] = old xs.[i])
+= if n < 0 then store xs else xs.[0] <- 1
+
+let use (xs : inout mutable [u32]) (ys : [u8]) (n : i32) : usize
+  requires len xs >= 1
+= set xs n;
+  store xs;
+  low ys
