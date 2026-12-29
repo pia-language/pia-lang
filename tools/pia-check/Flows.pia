@@ -39,7 +39,8 @@ interface Flows = sig
       it is a loop, or it ends a region of the operation j. *)
   let spec loops : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> bool
   let spec yields : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (j : u32) -> bool
-  (** The number of a constant is one of its type. *)
+  (** The number of a constant is one of its type, and no value of type `index`
+      is a bound of a loop that may be negative. *)
   let spec fits : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (i : u32) -> bool
   (** Operation i does as it should of those. *)
   let spec keeps : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (i : u32) -> bool
@@ -101,7 +102,7 @@ let spec fits (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32)
   if means c.class c.oname o = 67 then
     flag c.class s >= 96 && flag c.class s <= 100 && means c.class k.detail o = 95 &&
     under_at l.names t p && under_at l.names p (t + n + 2)
-  else means c.class c.oname o <> 68 || flag c.class s <> 94 || means c.class k.detail o = 95 && flag l.names p <> 45
+  else means c.class k.detail o <> 204 && (means c.class c.oname o <> 68 || flag c.class s <> 94 || means c.class k.detail o = 95 && flag l.names p <> 45)
 
 let spec keeps (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) : bool @opaque
 = loops c k f b i && fits c k l f b i &&
@@ -204,7 +205,7 @@ with fits
 = let o : usize = b.op + i in
   let vb : usize = b.value in
   let q = meaning c.class c.oname o in
-  if q <> 67 && q <> 68 then true
+  if q <> 67 && q <> 68 then meaning c.class k.detail o <> 204
   else (
     let s : usize = row k.types (vb + the_start k f b i) in
     let p : near = from_row l.nend (row k.detail o) + 6 in
@@ -213,7 +214,7 @@ with fits
     if q = 67 then
       u >= 96 && u <= 100 && meaning c.class k.detail o = 95 && is_under_at l.names t p &&
       is_under_at l.names p (t + the_width l.names t + 2)
-    else u <> 94 || meaning c.class k.detail o = 95 && mark l.names p <> 45)
+    else meaning c.class k.detail o <> 204 && (u <> 94 || meaning c.class k.detail o = 95 && mark l.names p <> 45))
 
 let does_keep (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) : bool
   ensures result ==> keeps c k l f b i

@@ -44,9 +44,7 @@
    "promises": 6,
    "contracts": 1
   },
-  "lib/Pia/Core/Int.pia": {
-   "goals": 2
-  },
+  "lib/Pia/Core/Int.pia": {},
   "lib/Pia/Core/Option.pia": {
    "promises": 2
   },
@@ -106,12 +104,11 @@
   "tests/verify/borrow_payload.pia": {},
   "tests/verify/borrowed_moved.pia": {},
   "tests/verify/box.pia": {
-   "goals": 5,
+   "goals": 4,
    "promises": 1,
    "calls": 5
   },
   "tests/verify/box_error_payload.pia": {
-   "goals": 1,
    "promises": 2,
    "facts": 2
   },
@@ -212,7 +209,7 @@
    "promises": 2
   },
   "tests/verify/generic_meets_concept.pia": {
-   "goals": 2,
+   "goals": 1,
    "promises": 2
   },
   "tests/verify/generic_partial_instance.pia": {},
@@ -278,7 +275,6 @@
    "facts": 1
   },
   "tests/verify/kept.pia": {
-   "goals": 4,
    "facts": 5
   },
   "tests/verify/lambda_captures.pia": {},
@@ -322,8 +318,6 @@
   "tests/verify/loan_fields.pia": {},
   "tests/verify/local_arrays.pia": {},
   "tests/verify/locked_state.pia": {
-   "goals": 3,
-   "calls": 1,
    "facts": 3
   },
   "tests/verify/loop_array_lengths.pia": {},
@@ -345,7 +339,7 @@
   },
   "tests/verify/mutual_recursion.pia": {},
   "tests/verify/negative_bounds.pia": {
-   "goals": 8,
+   "goals": 1,
    "facts": 2
   },
   "tests/verify/nullary_requirement.pia": {
@@ -369,7 +363,6 @@
   "tests/verify/parallel.pia": {},
   "tests/verify/pattern_params.pia": {},
   "tests/verify/per_thread.pia": {
-   "goals": 1,
    "facts": 1
   },
   "tests/verify/pipelines.pia": {},
@@ -408,9 +401,7 @@
    "calls": 1,
    "facts": 6
   },
-  "tests/verify/range_arith.pia": {
-   "goals": 1
-  },
+  "tests/verify/range_arith.pia": {},
   "tests/verify/range_bounds.pia": {
    "facts": 1
   },
@@ -424,12 +415,12 @@
   },
   "tests/verify/raw_strings.pia": {},
   "tests/verify/read_block.pia": {
-   "goals": 2
+   "goals": 1
   },
   "tests/verify/read_name.pia": {},
   "tests/verify/read_only_record.pia": {},
   "tests/verify/rec_fill.pia": {
-   "goals": 2,
+   "goals": 1,
    "promises": 1,
    "calls": 1
   },
@@ -550,16 +541,14 @@
   "tests/verify/stack_frame.pia": {},
   "tests/verify/stack_generics.pia": {},
   "tests/verify/state_constant.pia": {
-   "goals": 1,
    "facts": 1
   },
   "tests/verify/state_overloads.pia": {
-   "goals": 2,
+   "goals": 1,
    "promises": 1,
    "facts": 1
   },
   "tests/verify/state_region.pia": {
-   "goals": 2,
    "facts": 2
   },
   "tests/verify/state_slice_lengths.pia": {
@@ -569,17 +558,12 @@
   },
   "tests/verify/statics_concepts.pia": {},
   "tests/verify/statics_deduced.pia": {
-   "goals": 2,
-   "calls": 1,
    "facts": 2
   },
   "tests/verify/statics_lambda.pia": {
-   "goals": 1,
    "facts": 1
   },
   "tests/verify/statics_overloads.pia": {
-   "goals": 2,
-   "calls": 1,
    "facts": 2
   },
   "tests/verify/string_literals.pia": {},
@@ -613,7 +597,7 @@
   "tests/verify/vacuity.pia": {},
   "tests/verify/value_params.pia": {},
   "tests/verify/vec_allocator.pia": {
-   "goals": 7,
+   "goals": 6,
    "promises": 5
   },
   "tests/verify/vec_bump.pia": {
@@ -628,7 +612,7 @@
    "calls": 3
   },
   "tests/verify/vec_region.pia": {
-   "goals": 5,
+   "goals": 4,
    "promises": 3
   },
   "tests/verify/verify_only_generic.pia": {},
