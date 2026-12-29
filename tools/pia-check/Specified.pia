@@ -32,7 +32,7 @@
 module Pia.Check.Specified : Specified
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
-import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, row, mark, meaning, from_row, nth_arg, put }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Forms.Forms { base, notes, top, the_top, of_two, is_of_two, operand, the_operand, has, does_have }
 import Pia.Check.Values.Values { base_of, steady, find, check }
 import Pia.Check.Given.Given { wants, the_wants }
@@ -91,6 +91,12 @@ interface Specified = sig
   (** What `fine` marks of row m, of what function g means, is always so, by what
       functions lower than g mean. *)
   let spec founded : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (z : terms) -> (high : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> bool
+  (** Term z of a row is `true`, or that a term is itself. *)
+  let spec empty_words : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> bool
+  (** What term z of a row says: of one that joins such a term with another by
+      `and`, as piac writes the only `ensures` of a function, what the other
+      says, no more than n deep. *)
+  let spec said_by : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (n : u32) -> u32
   (** The rule: row x of m is that the name of a result of g is what its code
       gives. *)
   let spec defined : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (ts : terms) -> (calls : [u32]) -> (high : [u32]) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
@@ -308,8 +314,37 @@ with all_ranged
 let spec founded (c : core) (k : code) (l : logic) (n : notes) (z : terms) (high : [u32]) (g : usize) (b : base) (m : usize) : bool @opaque
 = len n.fine = 0 || whole c l z n.fine m && grounded c l high z g m && all_ranged c k l z g b m
 
+let spec empty_words (c : core) (l : logic) (b : base) (z : u32) : bool @opaque
+= top c l b z = 21 || top c l b z = 27 && takes l (b.term + z) 2 && arg_of l (b.term + z) 0 = arg_of l (b.term + z) 1
+
+let is_empty_words (c : core) (l : logic) (b : base) (z : u32) : bool
+  ensures result = empty_words c l b z
+with empty_words
+= let a : usize = b.term + z in
+  the_top c l b z = 21 || the_top c l b z = 27 && is_takes l a 2 && nth_arg l a 0 = nth_arg l a 1
+
+let rec spec said_by (c : core) (l : logic) (b : base) (z : u32) (n : u32) : u32 @opaque
+  decreases n
+= if n = 0 || top c l b z <> 18 || takes l (b.term + z) 2 = false then z
+  else if empty_words c l b (arg_of l (b.term + z) 0) then said_by c l b (arg_of l (b.term + z) 1) (n - 1)
+  else if empty_words c l b (arg_of l (b.term + z) 1) then said_by c l b (arg_of l (b.term + z) 0) (n - 1)
+  else z
+
+let rec what_says (c : core) (l : logic) (b : base) (z : u32) (n : u32) : u32
+  ensures result = said_by c l b z n
+  decreases n
+with said_by
+= let a : usize = b.term + z in
+  if n = 0 || the_top c l b z <> 18 || is_takes l a 2 = false then z
+  else (
+    let x = nth_arg l a 0 in
+    let y = nth_arg l a 1 in
+    if is_empty_words c l b x then what_says c l b y (n - 1)
+    else if is_empty_words c l b y then what_says c l b x (n - 1)
+    else z)
+
 let spec defined (c : core) (k : code) (l : logic) (n : notes) (ts : terms) (calls : [u32]) (high : [u32]) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool @opaque
-= let z = get l.term x in
+= let z = said_by c l b (get l.term x) 8 in
   let i = arg_of l (b.term + z) 0 in
   let j = arg_of l (b.term + z) 1 in
   let o : usize = if get c.fend g = 0 then 0 else get c.fend g - 1 in
@@ -321,7 +356,7 @@ let is_defined (c : core) (k : code) (l : logic) (n : notes) (ts : terms) (calls
   ensures result ==> defined c k l n ts calls high same from whose g b m x
 with defined
 = let tb : usize = b.term in
-  let z = row l.term x in
+  let z = what_says c l b (row l.term x) 8 in
   let i = nth_arg l (tb + z) 0 in
   let j = nth_arg l (tb + z) 1 in
   if g >= len c.fname || m >= len c.fname || row c.fend g = 0 then false

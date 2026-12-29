@@ -39,3 +39,15 @@ let lemma step (n : usize) (w : usize) : unit
   ensures spent (n + 1) w = most (spent n w) (most 1 w)
   with spent
 = ()
+
+(* An `ensures` that says what the code gives makes no goal of its own. It is told as
+   `true`, and that. *)
+let spec level (a : u8) : u8
+  requires a <= 199
+  ensures result = a
+= a
+
+let hold (a : u8) (k : u8) : unit
+  requires a <= 199 && level a <= k
+  ensures a <= k
+= ()
