@@ -157,7 +157,7 @@ These replace phase 2's row in section 3:
 
 ### How this holds against the ADR checklist
 
-- **Strongest guarantee by default.** Nothing is relaxed: every goal is still proved as it is today, and a check is added. A goal without one is never called checked. Whether an unchecked goal is a line in the report or an error is still open.
+- **Strongest guarantee by default.** Nothing is relaxed: every goal is still proved as it is today, and a check is added. A goal without one is never called checked. An unchecked goal is a line in the report, and a nightly run fails when a file has more of them than `tools/pia-check/gaps.json` lists; when the list is short enough to make any of them an error is still open.
 - **Deferred steps.** After 2a alone, a program is checked for missing goals, not for facts its goals should not have assumed, so the report must say *coverage checked* and never *checked*. After 2d, law use still rests on Z3 until 2e, and the report says so.
 - **No version numbers, no workarounds in public APIs, like-for-like benchmarks.** No version is named, no public API changes, and no comparison is made.
 

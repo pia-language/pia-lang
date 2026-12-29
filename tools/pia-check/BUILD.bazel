@@ -1334,3 +1334,15 @@ pia_library(
         ":world",
     ],
 )
+
+# What the nightly checker gaps job runs, for tests/ci, which holds its words
+# to those that pia-check writes.
+filegroup(
+    name = "gaps",
+    srcs = [
+        "gaps.json",
+        "gaps.py",
+        "pia-check.pia",
+    ],
+    visibility = ["//tests/ci:__pkg__"],
+)
