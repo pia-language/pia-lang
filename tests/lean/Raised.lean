@@ -663,6 +663,12 @@ theorem copied_right {V : Type} {s t u : Bufs V} {v x : Nat} {a : Nat → V} (ha
     (later : u v = t v) : u v = a := by
   rw [later, copy, had]
 
+/-- `given_back` in Written.pia: a call whose code returns its parameter gives the
+buffer that the operand x is, so its result v holds what x holds after the call,
+which is w. -/
+theorem back_right {V : Type} {t : Bufs V} {param : Nat → V} {v x : Nat} {w : Nat → V} (operand : param = t x) (gives : t v = param)
+    (has : t x = w) : t v = w := by rw [gives, operand, has]
+
 /-- What the array copied has after the copy may be something else. -/
 theorem copy_before_needed : ∃ (s t u : Bufs Nat), t 0 = s 1 ∧ u 0 = t 0 ∧ u 0 ≠ u 1 :=
   ⟨fun _ _ => 0, fun _ _ => 0, fun v _ => v, rfl, rfl, fun h => by simpa using congrFun h 0⟩

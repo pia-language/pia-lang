@@ -1097,6 +1097,7 @@ sh_test(
         "$(rootpath testdata/costs.pia)",
         "$(rootpath testdata/capped.pia)",
         "$(rootpath testdata/leaving.pia)",
+        "$(rootpath testdata/back.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1118,6 +1119,7 @@ sh_test(
         "testdata/costs.pia",
         "testdata/capped.pia",
         "testdata/leaving.pia",
+        "testdata/back.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
         "testdata/borrowing.pia",

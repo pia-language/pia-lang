@@ -301,6 +301,8 @@ The goals of a loop's `invariant` are read in the same way, from the code of the
 
 What a `while` loop gives is what its condition passes on the last time that it is worked out, and a goal after the loop reads it from the condition's code. piac has other names there for the values that the loop carries. Each of those names has to be nothing else's in the function.
 
+A call can hand a buffer back. Where the function called ends with the return of a parameter, what the call gives is the buffer that was passed for it, so a goal after the call has what that buffer holds after the call.
+
 `pia-check` prints how many goals do, and how many ask for something that no rule here says yet. Those are not errors: a length that two buffers share, a claim about real numbers, a quantifier three deep that reads the variable of the outermost, what an array is after the function wrote to it, and a quantifier whose body reads elements of a number type, for which the goal has their range too, are among them. Nor does it notice yet that an operation which might overflow has no goal, as when piac decides that by the ranges of the operands.
 
 What is left open is held to a list. `tools/pia-check/gaps.json` has, for each file of `tests/verify`, `Pia.Core` and `Pia.Math` whose core file `pia-check` accepts, how many goals, promises, calls, contract facts and assumed facts no rule settles, and `tools/pia-check/gaps.py` compares a run with it. Each night CI does so on main, and a file that leaves more open than its line fails the run and is filed as an issue. A smaller count is reported, and `gaps.py --write` keeps it.

@@ -146,10 +146,7 @@
   "tests/verify/constraint_deduction.pia": {},
   "tests/verify/consts.pia": {},
   "tests/verify/container_calls.pia": {},
-  "tests/verify/contract_equality.pia": {
-   "goals": 1,
-   "promises": 1
-  },
+  "tests/verify/contract_equality.pia": {},
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
    "facts": 1
@@ -387,8 +384,6 @@
   },
   "tests/verify/quantified_slots.pia": {},
   "tests/verify/range_adaptors.pia": {
-   "goals": 2,
-   "calls": 1,
    "facts": 6
   },
   "tests/verify/range_arith.pia": {},
@@ -399,8 +394,6 @@
    "contracts": 1
   },
   "tests/verify/range_views.pia": {
-   "goals": 1,
-   "calls": 1,
    "facts": 1
   },
   "tests/verify/raw_strings.pia": {},
@@ -599,8 +592,6 @@
   },
   "tests/verify/verify_only_generic.pia": {},
   "tests/verify/view_results.pia": {
-   "goals": 3,
-   "calls": 3,
    "facts": 1
   },
   "tests/verify/wait_overloads.pia": {},
