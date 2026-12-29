@@ -92,6 +92,17 @@ theorem cut_right {w s : Nat} (z : BitVec s) (hs : s ≤ w) : Right (z.signExten
   have h4 : ((2 ^ s : Nat) : Int) = 2 ^ s := Int.natCast_pow 2 s
   omega
 
+/-- The bits of a float are a number that is not below 0. Its term has zeros
+before them, one at the least, and is that number. -/
+theorem filled_right {k v : Nat} (x : BitVec v) (hk : 0 < k) :
+    Right ((0#k ++ x : BitVec (k + v))) (x.toNat : Int) v := by
+  have h1 := x.isLt
+  have h2 : (0#k ++ x : BitVec (k + v)).toNat = x.toNat := by simp [BitVec.toNat_append]
+  have h3 : 2 ^ (v + 1) ≤ 2 ^ (k + v) := Nat.pow_le_pow_right (by omega) (by omega)
+  have h4 : 2 ^ (v + 1) = 2 * 2 ^ v := by rw [Nat.pow_succ]; omega
+  refine ⟨?_, by simpa using h1⟩
+  rw [BitVec.toInt_eq_toNat_of_lt (by omega), h2]
+
 /-- The code takes the bits that both numbers have, and either, and one only, of
 their two's complements, and any count of bits that has room for them says the
 same. -/
@@ -958,6 +969,48 @@ theorem named_back {Run : Type} (args : Run → List Val) (gives : Run → Val)
   have h : ∃ b, args b = args a := ⟨a, rfl⟩
   simp only [h, dite_eq_left]
   exact pure _ _ h.choose_spec.symm
+
+/-- `defined` in Specified.pia: what goals take a function of a specification to mean.
+Its row says, of arguments that it may be called with, that its name gives what its
+code gives, where the code may call the function again for others that it may be
+called with, and of any arguments that the name gives a value of the result's type.
+There is a function that does both, and it gives what the function gives. -/
+theorem defined_right {Args : Type} {may : Args → Prop} {good : Val → Prop} (some : ∃ v, good v)
+    (gives : Args → Val) (typed : ∀ a, may a → good (gives a)) (body : (Args → Val) → Args → Val)
+    (code : ∀ G : Args → Val, (∀ a, may a → G a = gives a) → ∀ a, may a → body G a = gives a) :
+    ∃ F : Args → Val, (∀ a, may a → F a = body F a) ∧ (∀ a, good (F a)) ∧ ∀ a, may a → F a = gives a := by
+  classical
+  have same : ∀ a, may a → (if may a then gives a else some.choose) = gives a := fun a h => by simp [h]
+  refine ⟨fun a => if may a then gives a else some.choose, fun a h => ?_, fun a => ?_, same⟩
+  · exact (same a h).trans (code _ same a h).symm
+  · by_cases h : may a
+    · simpa [h] using typed a h
+    · simpa [h] using some.choose_spec
+
+/-- `asks_all` in Specified.pia: the row has to ask for arguments that the function
+may be called with. This one counts down to 0, and gives nothing below 0. -/
+theorem asked_needed : ¬∃ F : Int → Int, (∀ n, F n = if n = 0 then 0 else F (n - 1) + 1) ∧ ∀ n, 0 ≤ F n := by
+  rintro ⟨F, step, low⟩
+  have down : ∀ k : Nat, F (-1) = F (-1 - k) + k := by
+    intro k
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      have h := step (-1 - k)
+      rw [ite_eq_right (by omega)] at h
+      have e : (-1 - (k : Int) - 1) = -1 - ((k + 1 : Nat) : Int) := by omega
+      rw [e] at h
+      omega
+  have h := down (F (-1)).toNat.succ
+  have l := low (-1 - ((F (-1)).toNat.succ : Nat))
+  have p := low (-1)
+  omega
+
+/-- `all_tied` in Returns.pia: a row's constant for what a buffer holds has to be the
+one that it has for that parameter. Another is no parameter's, and may be anything. -/
+theorem tied_needed : ∃ (env r : Nat → Val) (actual : Nat → Term),
+    (actual 0).read r = env 0 ∧ (Term.const 1).read r ≠ env 0 :=
+  ⟨fun _ => .num 0, fun v => .num v, fun _ => .const 0, by simp [Term.read], by simp [Term.read]⟩
 
 /-- `met_same` in Returns.pia: what a generic's proof shows with a requirement of a
 concept as any function of its arguments holds where a function that gives the same
