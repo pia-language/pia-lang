@@ -44,7 +44,8 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, near, wide_as, same_number, down, spelt, is_spelt, exactly, zero, is_known, is_zero, the_term, the_operand, does_have, the_top, is_of_two, is_of_one, the_width, the_down, is_exactly, is_same_number, breadth, chosen, is_chosen, the_breadth, whole, is_whole, opened, is_opened, reckoned, is_reckoned }
 import Pia.Check.Names.Names { at_place, is_at_place, does_end_it, does_test, ends_it, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, owned, roomy, take_name, tests, the_little, the_long, the_loop }
-import Pia.Check.Written.Written { day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
+import Pia.Check.Parts.Parts { columns, the_columns, does_wrap, gauged, head, is_gauged, is_named_so, named_so, the_head, wraps, tagged, is_tagged, part, is_part, part_long, is_part_long }
+import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
 
 interface Values = sig
   (** The bits that hold each number of n digits: 10 ^ 3 is less than 2 ^ 10. *)
@@ -238,6 +239,20 @@ interface Values = sig
   (** Operation i of function f gives v, a slice whose length it says itself: an
       empty one, or a module's atomic cells, as many as its `count` says. *)
   let spec outright : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
+  (** Value v is a slice that operation i takes out of a value of a recursive
+      type, and is as long as that has it. *)
+  let spec dealt : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
+  (** Term w is the handle of what slice x has where operation o is. *)
+  let spec kept_as : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (x : u32) -> (w : u32) -> bool
+  (** How many columns of a new value the first a operands of operation o are, when
+      the operands of term w are those, or far too many. *)
+  let spec fitted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (w : u32) -> (a : u32) -> u32
+  (** Operation o builds v, a value of a recursive type, and its term is the
+      constructor of the terms of the operands. *)
+  let spec built : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+  (** The term of v, what operation o gives, is the tag of such a value, or a part
+      of one or its measure, the first of which is value lo. *)
+  let spec drawn : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (lo : u32) -> (v : u32) -> bool
   (** Value v is what a parameter was on entry, by operation i, and as long. *)
   let spec former : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
   (** The rule for the length of value v. *)
@@ -685,6 +700,8 @@ let spec made (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : bas
   (named c k l n b v || passed c k n b i v ||
    v < int lo + get k.gives o &&
    (if q = 81 then picked c k l n b i v (v - lo)
+    else if q >= 210 && q <= 212 then drawn c k l n b o lo v
+    else if q = 213 then built c k l n f b o v
     else get k.gives o = 1 && (if q = 83 then measured c k l n b o v else if q = 7 then idle c k l n b v else if q = 104 then fetched c k l n f b o v
       else if q >= 138 && q <= 140 then tallies c k l n b o v
       else if q >= 118 && q <= 123 then unbounded c k l n b o v
@@ -726,10 +743,42 @@ let spec outright (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : 
    means c.class c.oname o = 207 && means c.class k.detail o = 206 && top c l b (long_at k b v) = 29 &&
    same_number l.names (start l.nend (get k.detail o) + 6) 32 (start l.nend (get l.top (b.term + long_at k b v)) + 30) 62)
 
+let spec dealt (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool @opaque
+= let o : usize = b.op + i in
+  o < get c.fend f && part_long c k l n b o (made_by k f b i) v (long_at k b v)
+
+let spec kept_as (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (x : u32) (w : u32) : bool @opaque
+= wraps c l b w (arg_of l (b.term + w) 1) && has_then c k l n b (day_of k f b) x (get n.since o) (arg_of l (b.term + w) 1)
+
+let rec spec fitted (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (w : u32) (a : u32) : u32 @opaque
+  decreases a
+= if a = 0 then 0
+  else (
+    let j = fitted c k l n f b o w (a - 1) in
+    let x = operand k o (a - 1) in
+    let m = columns c l (get k.types (b.value + x)) in
+    if j >= 1000 then 1000
+    else if m = 1 && known n b x && arg_of l (b.term + w) (j + 1) = term_at k b x then j + 1
+    else if m = 2 && measurable n b x && arg_of l (b.term + w) (j + 2) = long_at k b x && kept_as c k l n f b o x (arg_of l (b.term + w) (j + 1)) then j + 2
+    else 1000)
+
+let spec built (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
+= let w = term_at k b v in
+  let s = get k.types (b.value + v) in
+  let a = fitted c k l n f b o w (get k.uend o -| start k.uend o) in
+  get k.gives o = 1 && flag n.size (b.value + v) = sized c l s &&
+  (if get k.uend o <= start k.uend o then top c l b w = 25 && named_so c k l o (get l.top (b.term + w)) s
+   else top c l b w = 41 && a < 1000 && takes l (b.term + w) (a +| 1) && top c l b (arg_of l (b.term + w) 0) = 25 && named_so c k l o (head l b w) s)
+
+let spec drawn (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) : bool @opaque
+= (if means c.class c.oname o = 210 then v = lo && get k.gives o = 1 && tagged c k l n b o (term_at k b v)
+   else if means c.class c.oname o = 212 then v = lo && get k.gives o = 1 && gauged c k l n b o (term_at k b v) else part c k l n b o lo v (term_at k b v)) &&
+  flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
+
 let spec spans (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = measurable n b v = false ||
   (get k.long (b.value + v) <> 0 && int b.term + long_at k b v < get l.tend f &&
-   (counted c k l n b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v || either c k l n f b (get n.by (b.value + v) - 1) v || former c k n f b (get n.by (b.value + v) - 1) v || outright c k l f b (get n.by (b.value + v) - 1) v || lodged c k l n f b (get n.by (b.value + v) - 1) v)))
+   (counted c k l n b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v || either c k l n f b (get n.by (b.value + v) - 1) v || former c k n f b (get n.by (b.value + v) - 1) v || outright c k l f b (get n.by (b.value + v) - 1) v || lodged c k l n f b (get n.by (b.value + v) - 1) v || dealt c k l n f b (get n.by (b.value + v) - 1) v)))
 
 let spec stands (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = known n b v = false ||
@@ -1363,6 +1412,8 @@ with made
   else if is_named c k l n b v || is_passed c k n b i v then true
   else if v - lo >= some then false
   else if q = 81 then is_picked c k l n b i v (v - lo)
+  else if q >= 210 && q <= 212 then is_drawn c k l n b o lo v
+  else if q = 213 then is_built c k l n f b o v
   else if some <> 1 then false
   else if q = 83 then is_measured c k l n b o v
   else if q = 7 then is_idle c k l n b v
@@ -1466,6 +1517,78 @@ with outright
     else if meaning c.class c.oname o <> 207 || meaning c.class k.detail o <> 206 || the_top c l b w <> 29 then false
     else is_same_number l.names (from_row l.nend (row k.detail o) + 6) 32 (from_row l.nend (row l.top at) + 30) 62)
 
+let is_dealt (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool
+  ensures result = dealt c k l n f b i v
+with dealt
+= let o : usize = b.op + i in
+  if o >= row c.fend f then false
+  else is_part_long c k l n b o (if i = 0 then row k.takes f else row k.made (o - 1)) v (the_long k b v)
+
+let is_kept_as (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (x : u32) (w : u32) : bool
+  ensures result = kept_as c k l n f b o x w
+with kept_as
+= let tb : usize = b.term in
+  let u = nth_arg l (tb + w) 1 in
+  does_wrap c l b w u && is_has_then c k l n b (the_day k f b) x (row n.since o) u
+
+let rec the_fitted (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (w : u32) (a : u32) : u32
+  ensures result = fitted c k l n f b o w a
+  decreases a
+with fitted
+= if a = 0 then 0
+  else (
+    let j = the_fitted c k l n f b o w (a - 1) in
+    let x = the_operand k o (a - 1) in
+    let vb : usize = b.value in
+    let tb : usize = b.term in
+    let m = the_columns c l (row k.types (vb + x)) in
+    if j >= 1000 then 1000
+    else if m = 1 && is_known n b x && nth_arg l (tb + w) (j + 1) = the_term k b x then j + 1
+    else if m = 2 && is_measurable n b x && nth_arg l (tb + w) (j + 2) = the_long k b x && is_kept_as c k l n f b o x (nth_arg l (tb + w) (j + 1)) then j + 2
+    else 1000)
+
+let is_built (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool
+  ensures result = built c k l n f b o v
+with built
+= let vb : usize = b.value in
+  let tb : usize = b.term in
+  let w = the_term k b v in
+  let s = row k.types (vb + v) in
+  let lo = from_row k.uend o in
+  let hi = row k.uend o in
+  if row k.gives o <> 1 || mark n.size (vb + v) <> the_size c l s then false
+  else if hi <= lo then the_top c l b w = 25 && is_named_so c k l o (row l.top (tb + w)) s
+  else (
+    let a = the_fitted c k l n f b o w (hi - lo) in
+    a < 1000 && the_top c l b w = 41 && is_takes l (tb + w) (a +| 1) && the_top c l b (nth_arg l (tb + w) 0) = 25 && is_named_so c k l o (the_head l b w) s)
+
+(* Gives the names in the handles that term w has to the slices that operation o
+   builds a value of: column j is that of operand a. *)
+let give_parts (c : core) (k : code) (l : logic) (b : base) (y : days) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (o : usize) (w : u32) (least : u64) : unit
+  ensures len own = old (len own) && len held = old (len held)
+= let lo = from_row k.uend o in
+  let hi = row k.uend o in
+  let vb : usize = b.value in
+  let tb : usize = b.term in
+  let j : mutable u32 = 1 in
+  for a in 0 .. (if hi <= lo then 0 else hi - lo)
+    invariant len own = old (len own) && len held = old (len held)
+  do
+    let x = the_operand k o a in
+    let m = the_columns c l (row k.types (vb + x)) in
+    (if m <> 2 then () else give_then c k l b y by one two since own held still x (row since o) (nth_arg l (tb + nth_arg l (tb + w) j) 1) least);
+    j <- j +| m
+  done
+
+let is_drawn (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) : bool
+  ensures result = drawn c k l n b o lo v
+with drawn
+= let vb : usize = b.value in
+  let w = the_term k b v in
+  mark n.size (vb + v) = the_size c l (row k.types (vb + v)) &&
+  (if meaning c.class c.oname o = 210 then v = lo && row k.gives o = 1 && is_tagged c k l n b o w
+   else if meaning c.class c.oname o = 212 then v = lo && row k.gives o = 1 && is_gauged c k l n b o w else is_part c k l n b o lo v w)
+
 let does_span (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool
   requires f < len c.fname
   ensures result ==> spans c k l n f b v
@@ -1479,7 +1602,7 @@ with spans
     let i = row n.by at in
     if row k.long at = 0 || tb + w >= row l.tend f then false
     else if is_counted c k l n b v then true
-    else i <> 0 && (is_cut c k l n f b (i - 1) v || is_lengthy c k n b (i - 1) v || is_either c k l n f b (i - 1) v || is_former c k n f b (i - 1) v || is_outright c k l f b (i - 1) v || is_lodged c k l n f b (i - 1) v))
+    else i <> 0 && (is_cut c k l n f b (i - 1) v || is_lengthy c k n b (i - 1) v || is_either c k l n f b (i - 1) v || is_former c k n f b (i - 1) v || is_outright c k l f b (i - 1) v || is_lodged c k l n f b (i - 1) v || is_dealt c k l n f b (i - 1) v))
 
 let does_stand (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool
   requires f < len c.fname
@@ -1630,6 +1753,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
     else if meaning c.class c.oname o = 143 || meaning c.class c.oname o = 207 then (if is_outright c k l f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o = 115 then (
       if is_former c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
+    else if meaning c.class c.oname o = 211 then (if is_dealt c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o <> 106 then ()
     else if is_known { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b (the_operand k o 1) &&
             is_known { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b (the_operand k o 2) &&
@@ -1640,9 +1764,12 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
     let q : u8 = if i = 0 then 0 else meaning c.class c.oname o in
     (if some <> 1 || q <> 104 then ()
      else give_then c k l b (the_day k f b) by one two since own held still (the_operand k o 0) (row since o) (nth_arg l (tb + the_term k b v) 0) least);
-    let s : u8 = if some <> 1 || i = 0 then 0 else if q = 83 then 65 else if q = 7 || q = 104 || q >= 138 && q <= 140 then the_size c l (row k.types at) else if q >= 118 && q <= 123 then 250 else size_made c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v in
+    (if q <> 213 then () else give_parts c k l b (the_day k f b) by one two since own held still o (the_term k b v) least);
+    let s : u8 = if i <> 0 && q >= 210 && q <= 213 then the_size c l (row k.types at) else if some <> 1 || i = 0 then 0 else if q = 83 then 65 else if q = 7 || q = 104 || q >= 138 && q <= 140 then the_size c l (row k.types at) else if q >= 118 && q <= 123 then 250 else size_made c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v in
     put size at s;
-    if s <> 0 && (if q = 83 then is_measured c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
+    if s <> 0 && (if q >= 210 && q <= 212 then is_drawn c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o (if i <= 1 then row k.takes f else row k.made (o - 1)) v
+                  else if q = 213 then is_built c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v
+                  else if q = 83 then is_measured c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v
                   else if q = 7 then is_idle c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b v
                   else if q = 104 then is_fetched c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b o v
                   else if q >= 138 && q <= 140 then does_tally c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b o v

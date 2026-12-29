@@ -59,6 +59,7 @@ import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes,
 import Pia.Check.Forms.Forms { spelt, is_spelt, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number, breadth, chosen, is_chosen, the_breadth, reckoned, is_reckoned, is_opened, is_whole, opened, whole }
 import Pia.Check.Values.Values { inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, most, is_most, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, shift_in, the_shift_in, reach, the_reach, the_value, number_size, spells, bare, worked, joined, holds_it, base_of, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
 import Pia.Check.Names.Names { does_end_it, ends_it, is_measurable, long_at, made_by, measurable, the_long }
+import Pia.Check.Parts.Parts { applied, drops, does_drop, gauged, head, is_applied, is_gauged, the_head }
 import Pia.Check.Typed.Typed { side_of, is_side_of }
 import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
 
@@ -364,6 +365,17 @@ interface Asked = sig
       of the function that operation o calls, of the arguments, is less. Each is
       what the first `decreases` that the function states is of. *)
   let spec shrinks : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (z : u32) -> bool
+  (** Operation p measures parameter v of f as x, and what operation o passes for
+      it as y. *)
+  let spec weighed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (p : usize) -> (v : u32) -> (x : u32) -> (y : u32) -> bool
+  (** Operation m, a `decreases`, is of what operation p gives. *)
+  let spec measured : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (p : usize) -> (x : u32) -> (y : u32) -> bool
+  (** Function f calls itself at operation o, and the measure that it states is
+      one of a parameter of a recursive type, such as `size t`: term z says that it
+      is not below 0 and that the argument has less of it. *)
+  let spec outweighs : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (z : u32) -> bool
+  let does_outweigh : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (z : u32) -> bool
+    ensures result ==> outweighs c k l n f b o z
   (** Term w is what operation o makes of the terms of its operands, which are
       marked: for a result that has no term, as nothing else asks of it. *)
   let spec settled : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> bool
@@ -982,6 +994,20 @@ let spec shrinks (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : 
   exists (m in 0 .. len c.oname) (p in 0 .. len c.oname).
     asks_nth c k l 4 f m 0 && has k m 1 && asks_nth c k l 4 g p 0 && has k p 1 &&
     falls c k l n b (operand k m 0) z && image c k l n g b (at_call k g o (get n.since o) (day_of k f b)) (operand k p 0) (arg_of l (b.term + y) 0) 0 0 40 <> 0
+
+let spec weighed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (x : u32) (y : u32) : bool @opaque
+= means c.class c.oname p = 212 && start c.fend f <= p && p < get c.fend f && get k.gives p = 1 && operand k p 0 = v && v < get k.takes f && gauged c k l n b p x &&
+  known n b (operand k o v) && head l b y = head l b x && applied c l b y (term_at k b (operand k o v))
+
+let spec measured (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (p : usize) (x : u32) (y : u32) : bool @opaque
+= has k m 1 && get k.made p = int (operand k m 0) + 1 && weighed c k l n f b o p (operand k p 0) x y
+
+let spec outweighs (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool @opaque
+= let x = arg_of l (b.term + arg_of l (b.term + z) 0) 0 in
+  let y = arg_of l (b.term + arg_of l (b.term + z) 1) 0 in
+  means c.class c.oname o = 8 && f < len c.fname && get c.callee o = get c.fname f && has k o (get k.takes f) && drops c l b z x y &&
+  exists (m in 0 .. len c.oname) (p in 0 .. len c.oname).
+    asks_nth c k l 4 f m 0 && measured c k l n f b o m p x y
 
 let the_left (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
   ensures result = left l b q d w
@@ -1965,6 +1991,34 @@ with shrinks
         let w = nth_arg l (tb + nth_arg l (tb + z) 1) 0 in
         let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row n.since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0 } in
         does_have k m 1 && does_have k p 1 && does_fall c k l n b (the_operand k m 0) z && find_image c k l n g b s (the_operand k p 0) w 0 0 40 <> 0)))
+
+let is_weighed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (x : u32) (y : u32) : bool
+  ensures result = weighed c k l n f b o p v x y
+with weighed
+= let u = the_operand k o v in
+  meaning c.class c.oname p = 212 && from_row c.fend f <= p && p < row c.fend f && row k.gives p = 1 && the_operand k p 0 = v && v < row k.takes f && is_gauged c k l n b p x &&
+  is_known n b u && the_head l b y = the_head l b x && is_applied c l b y (the_term k b u)
+
+let is_measured (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (p : usize) (x : u32) (y : u32) : bool
+  ensures result = measured c k l n f b o m p x y
+with measured
+= let on : u64 = the_operand k m 0 in
+  let to : u64 = row k.made p in
+  does_have k m 1 && to = on + 1 && is_weighed c k l n f b o p (the_operand k p 0) x y
+
+let does_outweigh (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool
+with outweighs
+= let tb : usize = b.term in
+  let x = nth_arg l (tb + nth_arg l (tb + z) 0) 0 in
+  let y = nth_arg l (tb + nth_arg l (tb + z) 1) 0 in
+  if meaning c.class c.oname o <> 8 || f >= len c.fname then false
+  else if row c.callee o <> row c.fname f || does_have k o (row k.takes f) = false || does_drop c l b z x y = false then false
+  else (
+    let m = find_nth c k l 4 f 0 in
+    if m >= len c.oname then false
+    else (
+      let p = the_giver c k l n f (the_operand k m 0) in
+      p < len c.oname && is_measured c k l n f b o m p x y))
 
 let is_settled (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool
 with settled

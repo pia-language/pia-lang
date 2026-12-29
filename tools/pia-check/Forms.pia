@@ -51,6 +51,8 @@ interface Forms = sig
   let spec same_number : (t : [u8]) -> (p : near) -> (e : u8) -> (q : near) -> (e' : u8) -> bool
   (** The n bytes at p are those at q. *)
   let spec same_text : (t : [u8]) -> (p : near) -> (q : near) -> (n : int{0..65}) -> bool
+  let is_same_text : (t : [u8]) -> (p : near) -> (q : near) -> (n : int{0..65}) -> bool
+    ensures result = same_text t p q n
   (** The first operand of the first operand of term w, and so on, d times. *)
   let spec down : (l : logic) -> (b : base) -> (w : u32) -> (d : u8) -> u32
   (** The n digits at p spell v. *)

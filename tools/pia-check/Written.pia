@@ -26,6 +26,9 @@
      before it; or it is the `pia.region` that makes v, and w is an array of
      zeros; or
    - v is constant data, and w is what that lists (Pia.Check.Listed); or
+   - v is a slice that the code took out of a value of a recursive type, and w is
+     what that value has for it (Pia.Check.Parts): piac lets no function write
+     to one; or
    - v is a row that the code loaded from another buffer, and w reads, at the
      term of the index, what that buffer had then; or
    - it ends an `if`, and w chooses, by the term of its condition, between what
@@ -45,6 +48,7 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { put, get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg }
 import Pia.Check.Forms.Forms { of_two, is_of_two, base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, chosen, is_chosen }
 import Pia.Check.Names.Names { at_place, is_at_place, contents, does_end_it, ends_it, give_held, is_contents, is_measurable, is_owned, little, long_at, measurable, owned, take_name, the_little, the_long }
+import Pia.Check.Parts.Parts { part_held, is_part_held }
 import Pia.Check.Reached.Reached { open_at, is_open_at }
 import Pia.Check.Listed.Listed { cleared, is_cleared, constant, is_constant }
 
@@ -140,6 +144,9 @@ interface Written = sig
   (** Where the first branch of that `if` ends. *)
   let spec first_end : (c : core) -> (n : notes) -> (b : base) -> (p : usize) -> usize
   (** Term w is what v has in the state numbered s. *)
+  (** Value v is a slice that an operation takes out of a value of a recursive type,
+      where state s is, and w is what it has. *)
+  let spec cased : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
   let spec has_then : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
   let is_has_then : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
     ensures result = has_then c k l n b y v s w
@@ -296,6 +303,11 @@ let spec rowed (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : day
   (has k m 2 || has k m 3) && (q = 107 || q = 109 || q = 202) && get n.since m = s && operand k m 0 < v && known n b (operand k m 1) &&
   of_two c l b w 37 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) && at_place c l b (arg_of l (b.term + w) 1) (term_at k b (operand k m 1))
 
+let spec cased (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool @opaque
+= let i = get n.by (b.value + v) in
+  let m = maker n b v in
+  y.slots = 0 && i <> 0 && get n.since m = s && part_held c k l n b m (if i = 1 then y.given else get k.made (if m = 0 then 0 else m - 1)) v w
+
 let spec first_end (c : core) (n : notes) (b : base) (p : usize) : usize
 = b.op + (if get n.one (around c b p) = 0 then 0 else get n.one (around c b p) - 1)
 
@@ -337,7 +349,7 @@ let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (
   let s' = get n.since p in
   let z = get n.since (back c k b p) in
   let i = get n.since (first_end c n b p) in
-  told c l n b y v s w || steadily c k l n b y v w ||
+  told c l n b y v s w || steadily c k l n b y v w || cased c k l n b y v s w ||
   rowed c k l n b y v s w && under s (operand k (maker n b v) 0) v && has_then c k l n b y (operand k (maker n b v) 0) s (arg_of l (b.term + w) 0) ||
   s <> 0 && (if copied c k y v p then sooner s' s (operand k p 0) v && has_then c k l n b y (operand k p 0) s' w
              else if born c k n b y v p then cleared c l b w
@@ -552,6 +564,15 @@ with rowed
     (does_have k m 2 || does_have k m 3) && (q = 107 || q = 109 || q = 202) && row n.since m = s && the_operand k m 0 < v && is_known n b x &&
     is_of_two c l b w 37 a z && is_at_place c l b z (the_term k b x))
 
+let is_cased (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool
+  ensures result = cased c k l n b y v s w
+with cased
+= let vb : usize = b.value in
+  let i = row n.by (vb + v) in
+  let m = the_maker n b v in
+  if y.slots <> 0 || i = 0 || row n.since m <> s then false
+  else is_part_held c k l n b m (if i = 1 then y.given else row k.made (if m = 0 then 0 else m - 1)) v w
+
 let the_first_end (c : core) (n : notes) (b : base) (p : usize) : usize
   ensures result = first_end c n b p
 = let y = row n.one (the_around c b p) in
@@ -577,7 +598,7 @@ let rec is_has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (y 
 with has_then
 = let tb : usize = b.term in
   let x = the_operand k (the_maker n b v) 0 in
-  if is_told c l n b y v s w || is_steadily c k l n b y v w then true
+  if is_told c l n b y v s w || is_steadily c k l n b y v w || is_cased c k l n b y v s w then true
   else if is_rowed c k l n b y v s w && is_under s x v && is_has_then c k l n b y x s (nth_arg l (tb + w) 0) then true
   else if s = 0 then false
   else (

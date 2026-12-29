@@ -253,6 +253,17 @@ pia_library(
 )
 
 pia_library(
+    name = "parts",
+    src = "Parts.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "values",
     src = "Values.pia",
     target_compatible_with = PIA_TARGETS,
@@ -260,6 +271,7 @@ pia_library(
         ":core_file",
         ":forms",
         ":names",
+        ":parts",
         ":terms",
         ":written",
     ],
@@ -296,6 +308,7 @@ pia_library(
         ":forms",
         ":listed",
         ":names",
+        ":parts",
         ":reached",
         ":terms",
     ],
@@ -321,6 +334,7 @@ pia_library(
         ":core_file",
         ":forms",
         ":names",
+        ":parts",
         ":terms",
         ":typed",
         ":values",
@@ -487,6 +501,7 @@ pia_library(
         ":meaning",
         ":names",
         ":needed",
+        ":parts",
         ":promises",
         ":reached",
         ":states",
@@ -1066,6 +1081,7 @@ sh_test(
         "$(rootpath testdata/around.pia)",
         "$(rootpath testdata/rows.pia)",
         "$(rootpath testdata/atomics.pia)",
+        "$(rootpath testdata/trees.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1083,6 +1099,7 @@ sh_test(
         "testdata/around.pia",
         "testdata/rows.pia",
         "testdata/atomics.pia",
+        "testdata/trees.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
         "testdata/borrowing.pia",
