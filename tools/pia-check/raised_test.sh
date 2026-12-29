@@ -1040,29 +1040,33 @@ fi
 # means something else, by name or by number, and so does the range of what a function
 # passed in gives when it is said of another name. An argument of `spent` is a choice
 # whose condition the row itself asks for. `level` promises just what its code gives,
-# which is told with `true` before it.
+# which is told with `true` before it. `both` reads an element of a `[u8]` and one of a
+# `[u16]`, each told as 0 where it is out of its type's range.
 if turn; then
   core=$tmp/leaning.core
   "$piac" --verify --no-lint --core-file="$core" "$leaning" >/dev/null ||
     fail "piac, on leaning"
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "1 more are not known to be"
-  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") facts of leaning are what the code gives, not 14"
-  for change in "bv<777> bv<776> 13" "spec.inside spec.insidf 11" "spec.capped spec.cappef 12" \
-    "spec.falling spec.fallinh 13" "spec.most spec.mosu 11" "spec.level spec.levem 11" "bv<199> bv<198> 12"; do
+  [ "$(asks "$core")" = 15 ] || fail "$(asks "$core") facts of leaning are what the code gives, not 15"
+  for change in "bv<777> bv<776> 14" "spec.inside spec.insidf 12" "spec.capped spec.cappef 13" \
+    "spec.falling spec.fallinh 14" "spec.most spec.mosu 12" "spec.level spec.levem 12" "bv<199> bv<198> 13" \
+    "bv<65535> bv<65534> 14" "bv<255> bv<254> 11" "spec.both spec.boti 14"; do
     set -- $change
     LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
-  # `0 <= w` becomes `n = 0`, and the whole condition does.
+  # `0 <= w` becomes `n = 0`, and the whole condition does. The element of the `[u16]`
+  # is asked to be at most 255.
   args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
-  for at in "1246 10" "1248 19"; do
-    [ "$(word $((args + ${at% *})))" = "${at#* }" ] || fail "leaning's condition is somewhere else now"
+  for at in "1632 10 13" "1634 19 13" "924 32 20"; do
+    set -- $at
+    [ "$(word $((args + $1)))" = "$2" ] || fail "leaning's condition is somewhere else now"
     cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-    put "$tmp/bad.core" $((args + ${at% *})) 13
-    [ "$(asks "$tmp/bad.core")" = 13 ] ||
-      fail "$(asks "$tmp/bad.core") facts are what the code gives with another condition, not 13"
+    put "$tmp/bad.core" $((args + $1)) "$3"
+    [ "$(asks "$tmp/bad.core")" = 14 ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with another condition, not 14"
   done
 fi
 echo PASS

@@ -23,7 +23,10 @@
    does, since f promises nothing of other arguments (`minded`).
 
    What a buffer holds is a number of its type in each run, so the row need not ask
-   for that.
+   for that. The term may say it, as a choice of an element that is in the range of
+   its type and 0: that is the element, where the constant that is read is the one
+   that the row has for a buffer of that type (`names_right`). A parameter that is a
+   number may be out of its type's range, in a branch that is not taken.
 
    The row says too that the result is in the range of its type, of any arguments,
    which a name may be taken to be where f is not called.
@@ -37,7 +40,7 @@ import Pia.Check.Forms.Forms { base, notes, top, the_top, of_two, is_of_two, ope
 import Pia.Check.Values.Values { base_of, steady, find, check }
 import Pia.Check.Given.Given { wants, the_wants }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
-import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, giver, the_giver, is_giver, has_giver }
+import Pia.Check.Asked.Asked { buffer, is_buffer, place, at_entry, made_of, is_made_of, giver, the_giver, is_giver, has_giver }
 import Pia.Check.Typed.Typed { kind, the_kind, by_type, is_by_type, typed_row, is_typed_row }
 import Pia.Check.States.States { check_calm, check_timed, check_hushed }
 import Pia.Check.Calls.Calls { work }
@@ -88,6 +91,15 @@ interface Specified = sig
   (** What row m says before its marked terms is what it asks for, or a range of
       what g gives, which is so by its type. *)
   let spec all_ranged : (c : core) -> (k : code) -> (l : logic) -> (z : terms) -> (g : usize) -> (b : base) -> (m : usize) -> bool
+  (** Name t, of the type s - 1, is what the row at b has for parameter v of g, a
+      buffer of that type. *)
+  let spec typed_by : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (t : usize) -> (s : u32) -> (v : usize) -> bool
+    requires v <= 0xffff_ffff
+  (** So it is for one of them. *)
+  let spec typed_name : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (t : usize) -> (s : u32) -> bool
+  (** So is each that `kinds` has a type for. Pia.Check.Nested asks it only for
+      those that elements of a buffer are read from. *)
+  let spec names_right : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (kinds : [u32]) -> bool
   (** What `fine` marks of row m, of what function g means, is always so, by what
       functions lower than g mean. *)
   let spec founded : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (z : terms) -> (high : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> bool
@@ -104,7 +116,7 @@ interface Specified = sig
       how many are what a function promises whose goals are not its own, and how
       many are not known to be. `owed` marks those that say what an `ensures`
       does, with 2 where the goals are not its own. *)
-  let tally : (c : core) -> (k : code) -> (l : logic) -> (calls : [u32]) -> (pure : [u32]) -> (same : inout mutable [u32]) -> (at : [u32]) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (high : inout mutable [u32]) -> (seen : inout mutable [u32]) -> (queue : inout mutable [u32]) -> (owed : [u8]) -> (fine : inout mutable [u8]) -> (shut : [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : [u32]) -> (low : [u32]) -> (first : [u32]) -> (new : inout mutable [u32]) -> (usize, usize, usize)
+  let tally : (c : core) -> (k : code) -> (l : logic) -> (calls : [u32]) -> (pure : [u32]) -> (same : inout mutable [u32]) -> (at : [u32]) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (high : inout mutable [u32]) -> (seen : inout mutable [u32]) -> (queue : inout mutable [u32]) -> (owed : [u8]) -> (fine : inout mutable [u8]) -> (shut : [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : [u32]) -> (low : [u32]) -> (first : [u32]) -> (new : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (usize, usize, usize)
 end
 
 let spec defines (c : core) (k : code) (g : usize) (o : usize) (m : usize) : bool @opaque
@@ -311,8 +323,54 @@ with all_ranged
   do (if on && (meaning c.class l.axiom x = 15 || does_range c k l g b m x) then () else on <- false) done;
   on
 
+let spec typed_by (c : core) (k : code) (l : logic) (g : usize) (b : base) (t : usize) (s : u32) (v : usize) : bool @opaque
+  requires v <= 0xffff_ffff
+= let w = get k.said (b.value + v) in
+  let p = start k.vend g + v in
+  w <> 0 && buffer c k p && int s = int (get k.types p) + 1 && means c.class l.top (b.term + (w -| 1)) = 22 && get l.top (b.term + (w -| 1)) = t
+
+let is_typed_by (c : core) (k : code) (l : logic) (g : usize) (b : base) (t : usize) (s : u32) (v : usize) : bool
+  requires v <= 0xffff_ffff
+  ensures result = typed_by c k l g b t s v
+with typed_by
+= let w = row k.said (b.value + v) in
+  let at : usize = b.term + (w -| 1) in
+  let p : usize = from_row k.vend g + v in
+  let s' : u64 = row k.types p in
+  w <> 0 && is_buffer c k p && s = s' + 1 && meaning c.class l.top at = 22 && row l.top at = t
+
+let spec typed_name (c : core) (k : code) (l : logic) (g : usize) (b : base) (t : usize) (s : u32) : bool @opaque
+= exists (v in 0 .. get k.takes g). typed_by c k l g b t s v
+
+let is_typed_name (c : core) (k : code) (l : logic) (g : usize) (b : base) (t : usize) (s : u32) (v : usize) : bool
+  requires v < get k.takes g
+  ensures result ==> typed_name c k l g b t s
+with typed_name
+= is_typed_by c k l g b t s v
+
+let spec names_right (c : core) (k : code) (l : logic) (g : usize) (b : base) (kinds : [u32]) : bool @opaque
+= forall (t in 0 .. len kinds). kinds.[t] = 0 || typed_name c k l g b t kinds.[t]
+
+(* Works out `kinds` for a row of function g at b. *)
+let note_names (c : core) (k : code) (l : logic) (g : usize) (b : base) (kinds : inout mutable [u32]) : unit
+  ensures names_right c k l g b kinds
+with names_right
+= for t in 0 .. len kinds
+    invariant forall (i in 0 .. t). kinds.[i] = 0
+  do kinds.[t] <- 0 done;
+  let vb : usize = b.value in
+  let gb : usize = from_row k.vend g in
+  let tb : usize = b.term in
+  for v in 0 .. row k.takes g
+    invariant forall (i in 0 .. len kinds). kinds.[i] = 0 || typed_name c k l g b i kinds.[i]
+  do
+    let t : usize = row l.top (tb + (row k.said (vb + v) -| 1)) in
+    let s = row k.types (gb + v) +| 1 in
+    if t < len kinds && is_typed_name c k l g b t s v then kinds.[t] <- s else ()
+  done
+
 let spec founded (c : core) (k : code) (l : logic) (n : notes) (z : terms) (high : [u32]) (g : usize) (b : base) (m : usize) : bool @opaque
-= len n.fine = 0 || whole c l z n.fine m && grounded c l high z g m && all_ranged c k l z g b m
+= len n.fine = 0 || whole c l z n.fine m && grounded c l high z g m && all_ranged c k l z g b m && names_right c k l g b z.held.kinds
 
 let spec empty_words (c : core) (l : logic) (b : base) (z : u32) : bool @opaque
 = top c l b z = 21 || top c l b z = 27 && takes l (b.term + z) 2 && arg_of l (b.term + z) 0 = arg_of l (b.term + z) 1
@@ -413,7 +471,7 @@ let the_first (c : core) (name : u32) : usize
   done;
   g
 
-let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) (owed : [u8]) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (first : [u32]) (new : inout mutable [u32]) : (usize, usize, usize)
+let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) (owed : [u8]) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (first : [u32]) (new : inout mutable [u32]) (kinds : inout mutable [u32]) : (usize, usize, usize)
 with founded
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
@@ -438,9 +496,10 @@ with founded
       let q = row k.takes g in
       let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
       note c k l at size long by own one two since held still inner from whose g b (row l.tend m) start';
-      (if len subst <= 0xffff_ffff then note_row c l m fine shut last rule clause off subst reach low first new used else ());
+      note_names c k l g b kinds;
+      (if len subst <= 0xffff_ffff then note_row c l kinds m fine shut last rule clause off subst reach low first new used else ());
       let how' : table = { rule = rule; clause = clause; off = off; subst = subst } in
-      let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = [] } in
+      let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
       let z : terms = { fine = fine; how = how'; reach = reach; low = low; held = w; last = last } in
       let firm = right && is_whole c l z m && is_grounded c l high z g m && are_ranged c k l z g b m in
       for x in from_row l.xend m .. row l.xend m do

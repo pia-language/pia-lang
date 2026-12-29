@@ -72,13 +72,13 @@ interface Always = sig
   let spec beneath : (c : core) -> (high : [u32]) -> (rule : [u32]) -> (g : usize) -> (t : usize) -> bool
   (** So it is of each term of row m, which says what function g means, and the
       facts up to the last are what the row asks for, or say `always`, which
-      whoever asks has to know of some other way. No type is known there. *)
+      whoever asks has to know of some other way, as the types in `kinds`. *)
   let spec grounded : (c : core) -> (l : logic) -> (high : [u32]) -> (z : terms) -> (g : usize) -> (m : usize) -> bool
   let is_grounded : (c : core) -> (l : logic) -> (high : [u32]) -> (z : terms) -> (g : usize) -> (m : usize) -> bool
     ensures result ==> grounded c l high z g m
   (** Looks for them in row m of what a function means, as `note_fine` does.
       `subst` is 0 from `used` on. *)
-  let note_row : (c : core) -> (l : logic) -> (m : usize) -> (fine : inout mutable [u8]) -> (shut : [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : [u32]) -> (low : [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> unit
+  let note_row : (c : core) -> (l : logic) -> (kinds : [u32]) -> (m : usize) -> (fine : inout mutable [u8]) -> (shut : [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : [u32]) -> (low : [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> unit
     requires len subst <= 0xffff_ffff && used <= len subst
     ensures len subst = old (len subst) && used <= len subst
   (** Fact x of function f is true wherever those before it are. *)
@@ -184,19 +184,19 @@ with beneath
     some && on)
 
 let spec grounded (c : core) (l : logic) (high : [u32]) (z : terms) (g : usize) (m : usize) : bool @opaque
-= len z.held.kinds = 0 && (forall (t in start l.tend m .. get l.tend m). beneath c high z.how.rule g t) &&
+= (forall (t in start l.tend m .. get l.tend m). beneath c high z.how.rule g t) &&
   (forall (x in start l.xend m .. start l.xend m + get z.last m). x < get l.xend m && (means c.class l.axiom x = 15 || means c.class l.axiom x = 24))
 
 let is_grounded (c : core) (l : logic) (high : [u32]) (z : terms) (g : usize) (m : usize) : bool
 with grounded
-= let on : mutable bool = len z.held.kinds = 0 in
+= let on : mutable bool = true in
   let tb : usize = from_row l.tend m in
   for t in tb .. row l.tend m
-    invariant on ==> len z.held.kinds = 0 && (forall (i in start l.tend m .. t). beneath c high z.how.rule g i)
+    invariant on ==> (forall (i in start l.tend m .. t). beneath c high z.how.rule g i)
   do (if on && is_beneath c high z.how.rule g t then () else on <- false) done;
   let xb : usize = from_row l.xend m in
   for x in xb .. xb + row z.last m
-    invariant on ==> len z.held.kinds = 0 && (forall (i in start l.tend m .. get l.tend m). beneath c high z.how.rule g i)
+    invariant on ==> (forall (i in start l.tend m .. get l.tend m). beneath c high z.how.rule g i)
     invariant on ==> (forall (i in start l.xend m .. x). i < get l.xend m && (means c.class l.axiom i = 15 || means c.class l.axiom i = 24))
   do (if on && x < row l.xend m && (meaning c.class l.axiom x = 15 || meaning c.class l.axiom x = 24) then () else on <- false) done;
   on
@@ -374,7 +374,7 @@ let note_under (c : core) (l : logic) (kinds : [u32]) (f : usize) (y' : u32) (fi
 let note_fine (c : core) (l : logic) (kinds : [u32]) (f : usize) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
 = if row c.how f >= 7 then () else note_under c l kinds f (shared c l f) fine shut last rule clause off subst reach low at new used
 
-let note_row (c : core) (l : logic) (m : usize) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
+let note_row (c : core) (l : logic) (kinds : [u32]) (m : usize) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
 = let hi : usize = if row l.tend m <= len fine then row l.tend m else 0 in
   for t in from_row l.tend m .. hi do
     fine.[t] <- 0;
@@ -386,7 +386,7 @@ let note_row (c : core) (l : logic) (m : usize) (fine : inout mutable [u8]) (shu
     let i : usize = x - xb in
     if i = y && y < 0xffff_ffff && (meaning c.class l.axiom x = 15 || i = 0 && meaning c.class l.axiom x = 24) then y <- y + 1 else ()
   done;
-  note_under c l [] m y fine shut last rule clause off subst reach low at new used
+  note_under c l kinds m y fine shut last rule clause off subst reach low at new used
 
 let does_hold (c : core) (l : logic) (z : terms) (f : usize) (x : usize) : bool
 with holds

@@ -895,12 +895,15 @@ let rec spec bared (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
 let spec freed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (t : u32) : u32 @opaque
 = bared c k l n g b s p (closes n (home c k l g) p) t 40
 
+let spec clear (c : core) (l : logic) (n : notes) (b : base) (z : u32) : u32 @opaque
+= if top c l b z = 36 && takes l (b.term + z) 3 && flag n.fine (b.term + arg_of l (b.term + z) 0) = 1 then arg_of l (b.term + z) 1 else z
+
 let spec next_term (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : u32 @opaque
 = if binder c p then freed c k l n g b s p (arg_of l (b.term + arg_of l (b.term + w) 1) 1) else if means c.class c.oname p = 104 || means c.class c.oname p = 83 then arg_of l (b.term + w) 1
   else if means c.class c.oname p = 150 then arg_of l (b.term + arg_of l (b.term + w) 0) 1
   else if counter c p then tally_of l b (means c.class c.oname p) (counted_on c k l g p) w
   else if means c.class c.oname p = 156 then arg_of l (b.term + w) 1
-  else if means c.class c.oname p = 119 then arg_of l (b.term + arg_of l (b.term + w) 0) 1 else w
+  else if means c.class c.oname p = 119 then clear c l n b (arg_of l (b.term + arg_of l (b.term + w) 0) 1) else w
 
 let spec of_one_on (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) (i : u8) : u8 @opaque
 = if i = 0 then 0 else if binder c p then 250 else if means c.class c.oname p = 104 then typed c k l g v
@@ -952,9 +955,6 @@ let spec is_giver (c : core) (k : code) (l : logic) (n : notes) (g : usize) (v :
 
 let spec within (n : notes) (b : base) (v : u32) (w : u32) : bool @opaque
 = get n.inner (b.term + w) = int v + 1
-
-let spec clear (c : core) (l : logic) (n : notes) (b : base) (z : u32) : u32 @opaque
-= if top c l b z = 36 && takes l (b.term + z) 3 && flag n.fine (b.term + arg_of l (b.term + z) 0) = 1 then arg_of l (b.term + z) 1 else z
 
 let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8 @opaque
   decreases d
@@ -1850,6 +1850,12 @@ let the_freed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : bas
 with freed
 = the_bared c k l n g b s p (the_close n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } p) t 40
 
+let the_clear (c : core) (l : logic) (n : notes) (b : base) (z : u32) : u32
+  ensures result = clear c l n b z
+with clear
+= let tb : usize = b.term in
+  if the_top c l b z = 36 && is_takes l (tb + z) 3 && mark n.fine (tb + nth_arg l (tb + z) 0) = 1 then nth_arg l (tb + z) 1 else z
+
 let the_next_term (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : u32
   ensures result = next_term c k l n g b s p w
 with next_term
@@ -1859,7 +1865,7 @@ with next_term
   else if q = 150 then nth_arg l (tb + nth_arg l (tb + w) 0) 1
   else if q >= 138 && q <= 140 then the_tally l b q (the_counted c k l g p) w
   else if q = 156 then nth_arg l (tb + w) 1
-  else if q = 119 then nth_arg l (tb + nth_arg l (tb + w) 0) 1 else w
+  else if q = 119 then the_clear c l n b (nth_arg l (tb + nth_arg l (tb + w) 0) 1) else w
 
 let of_that_one (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) (i : u8) : u8
   ensures result = of_one_on c k l g p v i
@@ -1943,12 +1949,6 @@ with within
 = let tb : usize = b.term in
   let v' : u64 = v in
   row n.inner (tb + w) = v' + 1
-
-let the_clear (c : core) (l : logic) (n : notes) (b : base) (z : u32) : u32
-  ensures result = clear c l n b z
-with clear
-= let tb : usize = b.term in
-  if the_top c l b z = 36 && is_takes l (tb + z) 3 && mark n.fine (tb + nth_arg l (tb + z) 0) = 1 then nth_arg l (tb + z) 1 else z
 
 let rec find_image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8
   ensures result = image c k l n g b s v w a e d

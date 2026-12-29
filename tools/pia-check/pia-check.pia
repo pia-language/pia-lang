@@ -668,9 +668,10 @@ let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) 
 let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (at : [u32]) (owed : [u8]) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (rows : [u32]) (new : inout mutable [u32]) : (usize, usize, usize)
 = let terms = len l.top in
   let fns = len c.fname in
-  if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then (0, 0, 0)
+  let names = len c.class in
+  if terms > 0xffff_ffff || fns > 0xffff_ffff || names > 0xffff_ffff || size_of u32 <> 4 then (0, 0, 0)
   else (
-    match G.map s (12 * terms + 16 * fns + 1) with
+    match G.map s (12 * terms + 16 * fns + 4 * names + 1) with
     | Err _ -> (0, 0, 0)
     | Ok m ->
       let inner : mutable [u32] = cast m.[0 .. 4 * terms] in
@@ -680,7 +681,8 @@ let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.cor
       let high : mutable [u32] = cast m.[12 * terms + 4 * fns .. 12 * terms + 8 * fns] in
       let seen : mutable [u32] = cast m.[12 * terms + 8 * fns .. 12 * terms + 12 * fns] in
       let queue : mutable [u32] = cast m.[12 * terms + 12 * fns .. 12 * terms + 16 * fns] in
-      Spec.tally c k l calls pure same at size long by own one two since held still inner from whose high seen queue owed fine shut last rule clause off subst reach low rows new)
+      let kinds : mutable [u32] = cast m.[12 * terms + 16 * fns .. 12 * terms + 16 * fns + 4 * names] in
+      Spec.tally c k l calls pure same at size long by own one two since held still inner from whose high seen queue owed fine shut last rule clause off subst reach low rows new kinds)
 
 (* Says how many goals ask what the rules say that the code k has to meet, and
    how many no rule answers for. *)

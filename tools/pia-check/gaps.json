@@ -47,8 +47,7 @@
    "facts": 12
   },
   "lib/Pia/Core/Digits.pia": {
-   "promises": 1,
-   "meanings": 1
+   "promises": 1
   },
   "lib/Pia/Core/Hash.pia": {
    "contracts": 1
@@ -158,7 +157,7 @@
   "tests/verify/contract_equality.pia": {},
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
-   "meanings": 7,
+   "meanings": 5,
    "facts": 1
   },
   "tests/verify/cost_contract_branches.pia": {},
@@ -217,7 +216,7 @@
   "tests/verify/goal_stats.pia": {},
   "tests/verify/goals_deterministic.pia": {},
   "tests/verify/goals_deterministic_cost.pia": {
-   "meanings": 6
+   "meanings": 4
   },
   "tests/verify/goals_model_copy.pia": {
    "goals": 4,
@@ -477,9 +476,7 @@
   "tests/verify/spec_param_region.pia": {},
   "tests/verify/spec_short_circuit.pia": {},
   "tests/verify/spec_short_circuit_generic.pia": {},
-  "tests/verify/spec_slice_ranges.pia": {
-   "meanings": 3
-  },
+  "tests/verify/spec_slice_ranges.pia": {},
   "tests/verify/spec_slot_states.pia": {
    "meanings": 2
   },

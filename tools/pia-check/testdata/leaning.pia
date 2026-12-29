@@ -51,3 +51,15 @@ let hold (a : u8) (k : u8) : unit
   requires a <= 199 && level a <= k
   ensures a <= k
 = ()
+
+(* An element of a buffer is told under the range of its type, which is what the
+   buffer has, and which the solver is told of an element that no requirement
+   speaks of. *)
+let spec both (xs : [u8]) (ys : [u16]) (i : usize) : int
+  requires i < len xs && i < len ys
+= int xs.[i] + int ys.[i]
+
+let read (xs : [u8]) (ys : [u16]) (i : usize) : unit
+  requires i < len xs && i < len ys && both xs ys i <= 70
+  ensures int xs.[i] + int ys.[i] <= 70
+= ()
