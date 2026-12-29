@@ -1748,6 +1748,49 @@ let rec take_loops (c : core) (k : code) (l : logic) (f : usize) (b : base) (own
     let more = take_loops c k l f b own i deep seen x (d - 1) least in
     take_loops c k l f b own i deep more y (d - 1) least)
 
+(* Gives the name that term w has for value v, which a `while` loop carries, to
+   what v is where the loop ends. An `if` has one for each of its branches. Of
+   the values, those from lo to hi are what the loop carries. *)
+let rec take_ends (c : core) (k : code) (l : logic) (b : base) (by : [u32]) (own : inout mutable [u32]) (one : [u32]) (two : [u32]) (lo : u32) (hi : u32) (v : u32) (w : u32) (d : u32) (least : u64) : unit
+  ensures len own = old (len own)
+  decreases d
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let tb : usize = b.term in
+  if v >= lo && v < hi then (if row k.long (vb + v) = 0 && take_name c l own (tb + w) (the_length b v) least then () else ())
+  else (
+    let i = row by (vb + v) in
+    if d = 0 || i = 0 || v < lo then ()
+    else (
+      let o = ob + (i - 1) in
+      let x = row one o in
+      let y = row two o in
+      if meaning c.class c.oname o <> 81 || x = 0 || y = 0 || i = 1 then ()
+      else (
+        let r = v -| row k.made (o - 1) in
+        take_ends c k l b by own one two lo hi (the_operand k (ob + (x - 1)) r) (nth_arg l (tb + w) 1) (d - 1) least;
+        take_ends c k l b by own one two lo hi (the_operand k (ob + (y - 1)) r) (nth_arg l (tb + w) 2) (d - 1) least)))
+
+(* The same for each of the results of the loop that operation i, which is no
+   first one, says whether to go on with. *)
+let give_ends (c : core) (k : code) (l : logic) (f : usize) (b : base) (by : [u32]) (own : inout mutable [u32]) (one : [u32]) (two : [u32]) (i : u32) (least : u64) : unit
+  ensures len own = old (len own)
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let p = row c.parent (ob + i) in
+  if p = 0 || row k.region (ob + i) <> 0 then ()
+  else (
+    let on = ob + (p - 1) in
+    let from : u32 = if p = 1 then row k.takes f else row k.made (on - 1) in
+    let many = row k.gives on in
+    for r in 0 .. many
+      invariant len own = old (len own)
+    do
+      let w = the_term k b (from +| r) in
+      if row k.said (vb + (from +| r)) = 0 then ()
+      else take_ends c k l b by own one two (from +| many) (row k.made on) (the_operand k (ob + i) (r +| 1)) w 16 least
+    done)
+
 (* What `find` works out of value v, which operation i makes, or is a
    parameter when i is 0, being 1 more. *)
 let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (held : inout mutable [u32]) (f : usize) (i : u32) (some : u32) (v : u32) (least : u64) : unit
@@ -1871,6 +1914,7 @@ let find (c : core) (k : code) (l : logic) (f : usize) (b : base) (size : inout 
     invariant len size = old (len size) && len long = old (len long) && len by = old (len by) && len own = old (len own) && len one = old (len one) && len two = old (len two) && len held = old (len held)
   do
     let o = ob + i in
+    (if meaning c.class c.oname o = 103 && i < 0xffff_ffff then give_ends c k l f b by own one two i least else ());
     let deep = loops_around c b i in
     (for g in from_row c.oend o .. (if row c.oend o < from_row c.oend o then from_row c.oend o else row c.oend o)
        invariant len size = old (len size) && len long = old (len long) && len by = old (len by) && len own = old (len own) && len one = old (len one) && len two = old (len two) && len held = old (len held)

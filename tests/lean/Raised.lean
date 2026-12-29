@@ -576,6 +576,35 @@ theorem lowered_ends {m : Nat → Int} (low : ∀ k, 0 ≤ m k) (less : ∀ k, m
   have := low 0
   omega
 
+/-- `on_leaving` in Asked.pia: `last` is what the values of a `while` loop's
+condition are the last time it is worked out. A term that says what the condition
+passes on, of terms for what the loop carries then, is what the loop gives. -/
+theorem left_sound {code : Nat → Step} {carried : Nat → Prop} {term : Nat → Term} {last : Nat → Val} {r : Nat → Val}
+    (ran : Ran code last) (ends : ∀ p, carried p → (term p).read r = last p) {v : Nat} {w : Term}
+    (h : Says code carried term v w) : w.read r = last v :=
+  image_sound ran ends h
+
+/-- `parting` in Asked.pia: names that are no other value's, each of one value,
+can be what the loop carries at its end, and all other names stay what they are. -/
+theorem left_names {name : Nat → Nat} (one : ∀ p q, name p = name q → p = q) (last r : Nat → Val) :
+    ∃ s : Nat → Val, (∀ p, (Term.const (name p)).read s = last p) ∧ ∀ n, (∀ p, name p ≠ n) → s n = r n := by
+  classical
+  refine ⟨fun n => if h : ∃ p, name p = n then last h.choose else r n, fun p => ?_, fun n none => ?_⟩
+  · have h : ∃ q, name q = name p := ⟨p, rfl⟩
+    simp only [Term.read, dif_pos h]
+    rw [one _ _ h.choose_spec]
+  · have h : ¬∃ p, name p = n := fun ⟨p, hp⟩ => none p hp
+    simp only [dif_neg h]
+
+/-- One name for two values would have to be both. -/
+theorem left_one_needed : ∃ (name : Nat → Nat) (last : Nat → Val),
+    ¬∃ s : Nat → Val, ∀ p, (Term.const (name p)).read s = last p :=
+  ⟨fun _ => 0, fun p => .num p, fun ⟨_, h⟩ => by
+    have a := h 0
+    have b := h 1
+    rw [a] at b
+    simp at b⟩
+
 /-! ### What a buffer has after a write -/
 
 /-- What the buffers have: `s v i` is element `i` of buffer `v`. -/

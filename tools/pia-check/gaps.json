@@ -159,7 +159,6 @@
   "tests/verify/cost_instances.pia": {},
   "tests/verify/cost_named.pia": {},
   "tests/verify/cost_parameters.pia": {
-   "goals": 3,
    "promises": 1
   },
   "tests/verify/cost_requirements.pia": {},
@@ -169,7 +168,6 @@
   },
   "tests/verify/cost_total.pia": {},
   "tests/verify/cost_weights.pia": {
-   "goals": 2,
    "facts": 3
   },
   "tests/verify/defer.pia": {},

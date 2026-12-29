@@ -45,6 +45,7 @@ atomics=${39}
 trees=${40}
 costs=${41}
 capped=${42}
+leaving=${43}
 
 asks() {
   said "$1" "$line"
@@ -728,6 +729,18 @@ if turn; then
   line=" more are what a function gives by its own code"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of capped are what a function gives, not 5"
   renamed "scf.if 2"
+fi
+
+# What a `while` loop leaves is what its condition passes on the last time, in the
+# names that piac gives to what the loop carries then.
+if turn; then
+  core=$tmp/leaving.core
+  "$piac" --verify --no-lint --core-file="$core" "$leaving" >/dev/null ||
+    fail "piac, on leaving"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") goals of leaving ask what the code says, not 9"
+  renamed "scf.while 0" "scf.condition 4" "scf.if 3" "scf.yield 4"
+  code 9 25 2 49
 fi
 
 # What a function of another module gives is its name's where the file says that
