@@ -69,7 +69,10 @@ the call's own terms put for the contract's constants. This file proves:
    assume that it `ensures` is what its own goals prove, with what it gives
    back for the constants that stand for that, so `Meets` holds.
    `follows_sound`: a goal may ask first, under a quantifier too, for what is
-   always so of an element of a buffer. `given_sound`
+   always so of an element of a buffer. `echoed_sound`: the contract may name
+   what a function gives that this one passes its parameters on to, and
+   `code_sound` (tools/pia-check/Returns.pia): what the code gives has no goal.
+   `given_sound`
    (tools/pia-check/Given.pia): and it holds of the caller's values, where the
    two sides have what the core file says that each constant is.
 11. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
@@ -1090,6 +1093,23 @@ theorem follows_sound (S : Sem U) {up : Op → Prop} {always : Term → Prop} {e
     (h : Follows up always (put s q) z) (hz : ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z) :
     Borne S eq plain facts s q :=
   ⟨known, put s q, hk, .same _, fun a hf hka => follows_eval S weaker a (ha a hf) h _ (hz a hka)⟩
+
+/-- `echoed` in Promises.pia: `names` says of terms of the function that each is what
+a function that it passes its parameters on to gives for them. Where equal arguments give equal results that is what
+the name means (`named_back` in Raised.lean), so it holds of each run, and the
+contract may have the name where the goal has the term. -/
+theorem echoed_sound (S : Sem U) {eq : Op} {plain : Op → Prop} {facts : Asg U → Prop} {s : Nat → Term}
+    {known names : List Term} {q z : Term} (hk : ∀ a, facts a → ∀ t ∈ known, Holds S a t)
+    (hn : ∀ a, facts a → ∀ t ∈ names, Holds S a t) (h : Renamed eq plain (known ++ names) (put s q) z)
+    (hz : ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z) : Borne S eq plain facts s q :=
+  ⟨known ++ names, z, fun a hf t ht => (List.mem_append.1 ht).elim (hk a hf t) (hn a hf t), h,
+    fun a _ hka => hz a fun t ht => hka t (List.mem_append.2 (.inl ht))⟩
+
+/-- `given_back` in Returns.pia, of an `ensures`: a clause that says no more than
+what the function's code gives (`given_back` in Raised.lean) needs no goal. -/
+theorem code_sound (S : Sem U) {eq : Op} {plain : Op → Prop} {facts : Asg U → Prop} {s : Nat → Term}
+    {q : Term} (h : ∀ a, facts a → Holds S a (put s q)) : Borne S eq plain facts s q :=
+  ⟨[], put s q, fun _ _ t ht => (by simp at ht), .same _, fun a hf _ => h a hf⟩
 
 /-- What the calls of a function assume is what the function proves (`Meets`
 is what `promise_sound` starts from). `runs` says that the function has a run
