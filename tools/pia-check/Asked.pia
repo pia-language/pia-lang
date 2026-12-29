@@ -151,7 +151,9 @@ interface Asked = sig
       notes say, and w one of terms. *)
   let spec parted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : base) -> (b : base) -> (p : usize) -> (w : u32) -> bool
   (** What the branch of an `if` yields that operation y - 1 ends. *)
-  let spec arm : (k : code) -> (h : base) -> (y : u32) -> u32
+  let spec arm : (k : code) -> (h : base) -> (y : u32) -> (r : u32) -> u32
+  (** Which result of operation p the value v is, from 0. *)
+  let spec nth_result : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : usize) -> (v : u32) -> u32
   (** Value v is known at the place itself, or bound, and what its size is where
       w is its term, else 0. *)
   let spec told : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> bool
@@ -218,8 +220,8 @@ interface Asked = sig
   let spec equates : (l : logic) -> (u : u32) -> bool
   (** Operation p says what two other values say, and an `if` its condition. *)
   let spec on_two : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (p : usize) -> (w : u32) -> bool
-  let spec value_one : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (p : usize) -> u32
-  let spec value_two : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (p : usize) -> u32
+  let spec value_one : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (p : usize) -> (v : u32) -> u32
+  let spec value_two : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (p : usize) -> (v : u32) -> u32
   (** The size of what operation p gives of no number, where w is its term. *)
   let spec of_none : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (s : place) -> (p : usize) -> (w : u32) -> u8
   let spec wider : (i : u8) -> (j : u8) -> u8
@@ -476,7 +478,8 @@ let spec settled (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
 
 let spec gives_it (c : core) (k : code) (l : logic) (g : usize) (p : u32) (v : u32) : bool @opaque
 = let o : usize = (home c k l g).op + p in
-  o < get c.fend g && get k.gives o = 1 && v = made_by k g (home c k l g) p
+  let lo = made_by k g (home c k l g) p in
+  o < get c.fend g && (get k.gives o = 1 && v = lo || means c.class c.oname o = 81 && lo <= v && v < int lo + get k.gives o)
 
 let spec same_value (c : core) (k : code) (l : logic) (p : usize) : bool @opaque
 = means c.class c.oname p = 79 && means c.class k.detail p = 84 || means c.class c.oname p = 80 && bare k l p
@@ -710,11 +713,16 @@ let spec of_them (c : core) (k : code) (l : logic) (b : base) (h : base) (v : u3
 let spec parted (c : core) (k : code) (l : logic) (n : notes) (h : base) (b : base) (p : usize) (w : u32) : bool @opaque
 = means c.class c.oname p = 81 && h.op <= p && p - h.op < 0xffff_ffff && get n.one p <> 0 && get n.two p <> 0 &&
   ends_it c k h (p - h.op) (get n.one p - 1) 0 && ends_it c k h (p - h.op) (get n.two p - 1) 1 &&
-  has k (h.op + (get n.one p - 1)) 1 && has k (h.op + (get n.two p - 1)) 1 &&
+  has k (h.op + (get n.one p - 1)) (get k.gives p) && has k (h.op + (get n.two p - 1)) (get k.gives p) &&
   chosen c l b w (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) (arg_of l (b.term + w) 2)
 
-let spec arm (k : code) (h : base) (y : u32) : u32 @opaque
-= operand k (h.op + (if y = 0 then 0 else y - 1)) 0
+let spec arm (k : code) (h : base) (y : u32) (r : u32) : u32 @opaque
+= operand k (h.op + (if y = 0 then 0 else y - 1)) r
+
+let spec nth_result (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) : u32 @opaque
+= let h = home c k l g in
+  let i : u32 = if p < h.op then 0 else if p - h.op > 0xffff_ffff then 0 else p - h.op in
+  v -| made_by k g h i
 
 let spec wider (i : u8) (j : u8) : u8 @opaque = if i = 0 || j = 0 then 0 else if i < j then j else i
 
@@ -857,11 +865,11 @@ let spec on_two (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
   else if means c.class c.oname p = 8 then equates l (get c.callee p) && has k p 2
   else means c.class c.oname p <> 104 && means c.class c.oname p <> 150 && has k p 2
 
-let spec value_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) : u32 @opaque
-= if means c.class c.oname p = 81 then arm k (home c k l g) (get n.one p) else operand k p 0
+let spec value_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) (v : u32) : u32 @opaque
+= if means c.class c.oname p = 81 then arm k (home c k l g) (get n.one p) (nth_result c k l g p v) else operand k p 0
 
-let spec value_two (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) : u32 @opaque
-= if means c.class c.oname p = 81 then arm k (home c k l g) (get n.two p) else operand k p 1
+let spec value_two (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) (v : u32) : u32 @opaque
+= if means c.class c.oname p = 81 then arm k (home c k l g) (get n.two p) (nth_result c k l g p v) else operand k p 1
 
 let spec of_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (p : usize) (w : u32) : u8 @opaque
 = if has k p 0 then plain c k l b p w
@@ -898,8 +906,8 @@ let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
   else if on_two c k l n g b p w then
     (if means c.class c.oname p = 81 && image c k l n g b s (operand k p 0) (arg_of l (b.term + w) 0) 0 0 (d - 1) = 0 then 0
      else of_them c k l b (home c k l g) v p w
-       (image c k l n g b s (value_one c k l n g p) (one_of c k l b p w) 0 0 (d - 1))
-       (image c k l n g b s (value_two c k l n g p) (two_of c k l b p w) 0 0 (d - 1)))
+       (image c k l n g b s (value_one c k l n g p v) (one_of c k l b p w) 0 0 (d - 1))
+       (image c k l n g b s (value_two c k l n g p v) (two_of c k l b p w) 0 0 (d - 1)))
   else if means c.class c.oname p = 8 then
     (if applies c k l b p w = false then (if within n b v w then typed c k l g v else 0)
      else if a >= operands k p then ended c k l g b v w e
@@ -1098,7 +1106,10 @@ with gives_it
 = let o : usize = from_row c.fend g in
   let at = o + p in
   let lo = if p = 0 then row k.takes g else row k.made (at - 1) in
-  at < row c.fend g && row k.gives at = 1 && v = lo
+  let on : u64 = v in
+  let from : u64 = lo in
+  let many : u64 = row k.gives at in
+  at < row c.fend g && (many = 1 && v = lo || meaning c.class c.oname at = 81 && lo <= v && on < from + many)
 
 let is_same_value (c : core) (k : code) (l : logic) (p : usize) : bool
   ensures result = same_value c k l p
@@ -1481,11 +1492,18 @@ with of_them
     (if i <> 0 && j <> 0 && is_reckoned c l b (meaning c.class c.oname p) (meaning c.class k.detail p) w (the_one c k l b p w) (the_two c k l b p w) then 250 else 0)
   else if is_fenced c k p then is_moded c k l b h v p w i j else is_of_both c k l b p w i j
 
-let the_arm (k : code) (h : base) (y : u32) : u32
-  ensures result = arm k h y
+let the_arm (k : code) (h : base) (y : u32) (r : u32) : u32
+  ensures result = arm k h y r
 with arm
 = let ob : usize = h.op in
-  the_operand k (ob + (if y = 0 then 0 else y - 1)) 0
+  the_operand k (ob + (if y = 0 then 0 else y - 1)) r
+
+let the_nth_result (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) : u32
+  ensures result = nth_result c k l g p v
+with nth_result
+= let ob : usize = from_row c.fend g in
+  let i : u32 = if p < ob then 0 else if p - ob > 0xffff_ffff then 0 else p - ob in
+  v -| (if i = 0 then row k.takes g else row k.made (ob + i - 1))
 
 let is_parted (c : core) (k : code) (l : logic) (n : notes) (h : base) (b : base) (p : usize) (w : u32) : bool
   ensures result = parted c k l n h b p w
@@ -1496,7 +1514,7 @@ with parted
   if meaning c.class c.oname p <> 81 || p < h.op || p - h.op >= 0xffff_ffff || y = 0 || z = 0 then false
   else (
     let i : u32 = p - h.op in
-    does_end_it c k h i (y - 1) 0 && does_end_it c k h i (z - 1) 1 && does_have k (h.op + (y - 1)) 1 && does_have k (h.op + (z - 1)) 1 &&
+    does_end_it c k h i (y - 1) 0 && does_end_it c k h i (z - 1) 1 && does_have k (h.op + (y - 1)) (row k.gives p) && does_have k (h.op + (z - 1)) (row k.gives p) &&
     is_chosen c l b w (nth_arg l (tb + w) 0) (nth_arg l (tb + w) 1) (nth_arg l (tb + w) 2))
 
 let is_long_there (k : code) (n : notes) (b : base) (s : place) (x : u32) (w : u32) : u8
@@ -1528,8 +1546,7 @@ let the_next_value (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p 
   ensures result = next_value c k l n g p
 with next_value
 = let q = meaning c.class c.oname p in
-  let o = if q = 9 || q = 10 then the_close n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } p else if q = 83 then the_lender c k l n g p else p in
-  the_operand k o (if q = 83 || q = 104 || q = 150 then 1 else 0)
+  the_operand k (if q = 9 || q = 10 then the_close n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } p else if q = 83 then the_lender c k l n g p else p) (if q = 83 || q = 104 || q = 150 then 1 else 0)
 
 let is_element (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (z : u32) : bool
   ensures result = element c k l n g b s p z
@@ -1762,15 +1779,15 @@ with on_two
   else if meaning c.class c.oname p = 8 then is_equating l (row c.callee p) && does_have k p 2
   else meaning c.class c.oname p <> 104 && meaning c.class c.oname p <> 150 && does_have k p 2
 
-let the_value_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) : u32
-  ensures result = value_one c k l n g p
+let the_value_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) (v : u32) : u32
+  ensures result = value_one c k l n g p v
 with value_one
-= if meaning c.class c.oname p = 81 then the_arm k { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } (row n.one p) else the_operand k p 0
+= if meaning c.class c.oname p = 81 then the_arm k { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } (row n.one p) (the_nth_result c k l g p v) else the_operand k p 0
 
-let the_value_two (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) : u32
-  ensures result = value_two c k l n g p
+let the_value_two (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) (v : u32) : u32
+  ensures result = value_two c k l n g p v
 with value_two
-= if meaning c.class c.oname p = 81 then the_arm k { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } (row n.two p) else the_operand k p 1
+= if meaning c.class c.oname p = 81 then the_arm k { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } (row n.two p) (the_nth_result c k l g p v) else the_operand k p 1
 
 let is_of_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (p : usize) (w : u32) : u8
   ensures result = of_none c k l n b s p w
@@ -1835,8 +1852,8 @@ with image
         let tb : usize = b.term in
         if meaning c.class c.oname p = 81 && find_image c k l n g b s x (nth_arg l (tb + w) 0) 0 0 (d - 1) = 0 then 0
         else (
-          let i' = find_image c k l n g b s (the_value_one c k l n g p) (the_one c k l b p w) 0 0 (d - 1) in
-          let j' = find_image c k l n g b s (the_value_two c k l n g p) (the_two c k l b p w) 0 0 (d - 1) in
+          let i' = find_image c k l n g b s (the_value_one c k l n g p v) (the_one c k l b p w) 0 0 (d - 1) in
+          let j' = find_image c k l n g b s (the_value_two c k l n g p v) (the_two c k l b p w) 0 0 (d - 1) in
           is_of_them c k l b { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } v p w i' j'))
       else if meaning c.class c.oname p = 8 then
         (if does_apply c k l b p w = false then (if is_within n b v w then the_typed c k l g v else 0)
@@ -2063,7 +2080,9 @@ let note_calls (c : core) (k : code) (l : logic) (by : inout mutable [u32]) (at 
          else if (if q' = 82 then q = 81 || q = 101 || q = 102 else q = 9 || q = 10) then put two on (o - lo + 1) else ())
        else ());
       let from : usize = if o = lo then row k.takes f else row k.made (o - 1) in
-      if row k.gives o = 1 && o - lo < 0xffff_ffff then put by (vb + from) (o - lo + 1) else ()
+      let many = row k.gives o in
+      if o - lo >= 0xffff_ffff || many <> 1 && q' <> 81 then ()
+      else (for r in 0 .. many do put by (vb + from + r) (o - lo + 1) done)
     done
   done
 

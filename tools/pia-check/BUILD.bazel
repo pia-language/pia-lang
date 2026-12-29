@@ -253,6 +253,17 @@ pia_library(
 )
 
 pia_library(
+    name = "capped",
+    src = "Capped.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "parts",
     src = "Parts.pia",
     target_compatible_with = PIA_TARGETS,
@@ -268,6 +279,7 @@ pia_library(
     src = "Values.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":capped",
         ":core_file",
         ":forms",
         ":names",
@@ -1082,6 +1094,8 @@ sh_test(
         "$(rootpath testdata/rows.pia)",
         "$(rootpath testdata/atomics.pia)",
         "$(rootpath testdata/trees.pia)",
+        "$(rootpath testdata/costs.pia)",
+        "$(rootpath testdata/capped.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1100,6 +1114,8 @@ sh_test(
         "testdata/rows.pia",
         "testdata/atomics.pia",
         "testdata/trees.pia",
+        "testdata/costs.pia",
+        "testdata/capped.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
         "testdata/borrowing.pia",

@@ -1,0 +1,9 @@
+(* The sum that capped.pia's costs are added with, for raised_test.sh. *)
+module Pia.Math.Cost : Costs
+
+interface Costs = sig
+  let spec sadd : (a : usize) -> (b : usize) -> usize
+end
+
+let spec sadd (a : usize) (b : usize) : usize
+= if a <= 18446744073709551615 - b then a + b else 18446744073709551615

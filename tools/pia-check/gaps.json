@@ -152,7 +152,6 @@
   },
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
-   "goals": 2,
    "facts": 1
   },
   "tests/verify/cost_contract_branches.pia": {},
@@ -168,9 +167,7 @@
   "tests/verify/cost_sums.pia": {
    "promises": 1
   },
-  "tests/verify/cost_total.pia": {
-   "goals": 2
-  },
+  "tests/verify/cost_total.pia": {},
   "tests/verify/cost_weights.pia": {
    "goals": 2,
    "facts": 3
@@ -222,9 +219,7 @@
   "tests/verify/goals_deterministic.pia": {
    "promises": 2
   },
-  "tests/verify/goals_deterministic_cost.pia": {
-   "goals": 1
-  },
+  "tests/verify/goals_deterministic_cost.pia": {},
   "tests/verify/goals_model_copy.pia": {
    "goals": 4,
    "promises": 1,
@@ -478,7 +473,7 @@
   },
   "tests/verify/shift_width.pia": {},
   "tests/verify/short_circuit_writes.pia": {
-   "contracts": 6
+   "contracts": 5
   },
   "tests/verify/size_classes.pia": {
    "promises": 6,
