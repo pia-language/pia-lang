@@ -547,7 +547,10 @@ let refill (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usiz
      p.lst.[k] <- u;
      p.pos.[u] <- k;
      p.pos.[s] <- q0;
-     p.tops.[c] <- t0 + 1)
+     p.tops.[c] <- t0 + 1;
+     assert p.lst.[q0] = s && p.pos.[s] = q0;
+     assert k = q0 || (p.lst.[k] = u && p.pos.[u] = k);
+     assert (q0 & 7) = c && (q0 >> 3) = t0)
   else ()
 
 (* A fresh span for class c, with no free block yet. *)
@@ -867,6 +870,9 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
               free block, and its mask says all its blocks are lent: the
               slab is whole, so vacate never sees these writes, nor this
               arm the writes of vacate (#2200). *)
+           assert p.lst.[f] = s && p.pos.[s] = f;
+           assert k0 = f || (p.lst.[k0] = a && p.pos.[a] = k0);
+           assert (f & 7) = c && (f >> 3) = t0 - 1;
            (with listed in assert (listed p));
            (with placed_in in assert (placed_in p));
            (with masks in assert (masks p));
