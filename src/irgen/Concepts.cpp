@@ -198,8 +198,10 @@ void Gen::collectConcepts(const Node &program) {
         ok = false;
       }
     }
-    if (ok)
+    if (ok) {
       concepts_[name] = item.get();
+      requirementIndex_.any = false;
+    }
   }
   for (auto &[name, item] : concepts_)
     for (const syntax::NodePtr &r : item->kids[3]->kids)

@@ -1550,10 +1550,17 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
   // `x = y` on a type of the program calls its `eq_<type>` (#1791). The
   // operands' types are not known here, so an operator uses the function
   // of every type that defines it.
+  // Which definitions define each operator is worked out once per
+  // operator, not once per function that uses it (#1803).
+  std::map<std::string, std::vector<const Node *>> definers;
   auto operatorUses = [&](const std::string &key, const std::string &op) {
-    for (const Node *item : defs)
-      if (definesOperator(*item, op))
-        uses[key].insert(item->text);
+    auto [d, fresh] = definers.try_emplace(op);
+    if (fresh)
+      for (const Node *item : defs)
+        if (definesOperator(*item, op))
+          d->second.push_back(item);
+    for (const Node *item : d->second)
+      uses[key].insert(item->text);
   };
   for (const auto &[key, ops] : operators)
     for (const std::string &op : ops)
@@ -1989,13 +1996,20 @@ EffectGraph effectGraph(const Node &resolved) {
   };
   // The operator functions a type may define, by operator: what `x = y`
   // calls, whose operands' types are not known here (#1791).
+  std::map<std::string, std::vector<const Node *>> definers;
   auto operatorUses = [&](const Node &n, std::set<std::string> &names) {
     if (n.kind != N::Binary)
       return;
-    if (const char *op = typeOperator(n.text))
+    const char *op = typeOperator(n.text);
+    if (!op)
+      return;
+    auto [d, fresh] = definers.try_emplace(op);
+    if (fresh)
       for (const NodePtr &item : resolved.kids)
         if (item->kind == N::LetItem && definesOperator(*item, op))
-          names.insert(item->text);
+          d->second.push_back(item.get());
+    for (const Node *item : d->second)
+      names.insert(item->text);
   };
   for (const NodePtr &item : resolved.kids) {
     if (item->kind != N::LetItem || statics.count(item->text))

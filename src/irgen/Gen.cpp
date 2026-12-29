@@ -756,12 +756,31 @@ bool Gen::ownFunction(const std::string &name) {
 
 // Whether some concept requires a function named `name`.
 bool Gen::isRequirementName(const std::string &name) {
-  for (const auto &[cname, c] : concepts_)
-    if (c && c->kids.size() > 3)
-      for (const syntax::NodePtr &r : c->kids[3]->kids)
-        if (r->kind != NodeKind::SigInclude && r->text == name)
-          return true;
-  return false;
+  return requirementIndex().names.contains(name);
+}
+
+// A concept's requirements never change once it is in concepts_, and
+// each write to concepts_ marks the index stale; its size is checked too.
+const Gen::RequirementIndex &Gen::requirementIndex() {
+  RequirementIndex &x = requirementIndex_;
+  if (x.any && x.built == concepts_.size())
+    return x;
+  x = RequirementIndex{concepts_.size(), true, {}, {}};
+  for (const auto &[cname, c] : concepts_) {
+    if (!c || c->kids.size() <= 3)
+      continue;
+    llvm::StringRef module = llvm::StringRef(cname).rsplit('.').first;
+    for (const syntax::NodePtr &r : c->kids[3]->kids) {
+      if (r->kind != NodeKind::SigInclude)
+        x.names.insert(r->text);
+      if (r->kind == NodeKind::SigVal && module != cname) {
+        std::vector<std::string> &ms = x.modules[r->text];
+        if (ms.empty() || ms.back() != module)
+          ms.push_back(module.str());
+      }
+    }
+  }
+  return x;
 }
 
 // Pia has no shadowing (ADR 0022): a binding written in the source may not

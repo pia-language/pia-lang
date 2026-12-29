@@ -2522,6 +2522,8 @@ void Gen::checkGhosts() {
     return f && f->hasAttr(PiaDialect::getSpecAttrName());
   };
   std::map<std::string, std::vector<std::string>> calls;
+  // Nothing here changes the module's functions (#1803).
+  mlir::SymbolTable symbols(module_);
   for (auto f : module_.getOps<mlir::func::FuncOp>()) {
     if (!isSpec(f) || f.isExternal())
       continue; // abstract: no body
@@ -2539,8 +2541,7 @@ void Gen::checkGhosts() {
                      "a spec function cannot 'abort'; give it a "
                      "precondition instead");
       else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
-        auto callee =
-            module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+        auto callee = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
         if (isSpec(callee))
           calls[name].push_back(call.getCallee().str());
         else if (!definesValue(callee))

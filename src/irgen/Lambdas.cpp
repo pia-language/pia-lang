@@ -1414,6 +1414,7 @@ std::string Gen::proveOnce(const sema::FuncSig &hof) {
     if (concepts_.count(c->text))
       return "";
     concepts_[c->text] = c.get();
+    requirementIndex_.any = false;
     synthesized_.push_back(std::move(c));
   }
   sema::FuncSig sig;
