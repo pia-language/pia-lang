@@ -53,6 +53,7 @@ tiles=${47}
 every=${48}
 echoed=${49}
 restated=${50}
+handed=${51}
 
 asks() {
   said "$1" "$line"
@@ -525,6 +526,20 @@ if turn; then
   line=" calls assume a contract of what they pass and what they get back"
   [ "$(asks "$core")" = 2 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 2"
   code 2 7 11 8
+fi
+
+# A buffer that a call gives back where it was passed: the contract may have one
+# number for the result and for what the parameter is after the call, which the
+# code called has as one value, so it is enough that a call has it be one of them.
+# The second call has it so of how long the slices are that a buffer holds.
+if turn; then
+  core=$tmp/handed.core
+  "$piac" --verify --no-lint --core-file="$core" "$handed" >/dev/null ||
+    fail "piac, on handed"
+  line=" calls assume a contract of what they pass and what they get back"
+  expect 0 "$core" "0 more are not known to"
+  [ "$(asks "$core")" = 2 ] || fail "$(asks "$core") calls assume a contract of what they are given back, not 2"
+  code 2 7 12 10
 fi
 
 # The three calls assume a contract of what they pass and what they get back: a

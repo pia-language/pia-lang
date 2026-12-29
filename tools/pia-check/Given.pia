@@ -19,10 +19,12 @@
    only the call's facts name may be what the call gives, as it stands for
    nothing else. Where the contract says that a constant is more than one of its
    values, the caller's term has to be each of them, since the rule by which the
-   function meets a promise may have gone by any.
+   function meets a promise may have gone by any. Or it is one of them, where
+   the function's code returns one value for both, as one that hands back a
+   buffer it was passed.
 
    tests/lean/CallFacts.lean proves the rule (`given_sound`,
-   `given_each`). *)
+   `given_each`, `given_same`). *)
 module Pia.Check.Given : Given
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -90,6 +92,33 @@ interface Given = sig
   (** Where contract m says that its constant t is value v, or its length, or what
       it or its elements have, w is that at the call. *)
   let spec held_to : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> (w : u32) -> (v : u32) -> bool
+  (** Value v of a contract of function f, whose last operation is o, is this
+      value of f: a parameter, what o returns, or a parameter again. *)
+  let spec own_value : (k : code) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
+  (** The state that its buffers are in: the first for a parameter, and that of
+      o for the rest. *)
+  let spec own_state : (k : code) -> (n : notes) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
+  let the_own_state : (k : code) -> (n : notes) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
+    ensures result = own_state k n f o v
+  let the_own_value : (k : code) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
+    ensures result = own_value k f o v
+  (** Row m is a contract of function g, whose last operation returns. *)
+  let spec returns_for : (c : core) -> (g : usize) -> (m : usize) -> bool
+  (** Value v of contract m is not what g had for a parameter: o, its last
+      operation, returns it, or it is a parameter then. *)
+  let spec left_by : (k : code) -> (g : usize) -> (o : usize) -> (m : usize) -> (v : u32) -> bool
+  (** Function g, which contract m is of, returns one value for values v and u of
+      the contract, neither of which is what it had for a parameter. *)
+  let spec gives_one : (c : core) -> (k : code) -> (g : usize) -> (m : usize) -> (v : u32) -> (u : u32) -> bool
+  let spec said_both : (k : code) -> (m : usize) -> (t : u32) -> (v : u32) -> (u : u32) -> bool
+  let spec given_one : (c : core) -> (k : code) -> (m : usize) -> (v : u32) -> (u : u32) -> bool
+  (** Contract m says that t is what value v is, and value u too, which w is, and
+      the function called gives one value for both. *)
+  let spec one_with : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> (w : u32) -> (v : u32) -> (u : u32) -> bool
+  (** The same of what the elements of the buffer have, such as their lengths. *)
+  let spec inner_both : (k : code) -> (m : usize) -> (t : u32) -> (v : u32) -> (u : u32) -> bool
+  let spec inner_with : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> (w : u32) -> (v : u32) -> (u : u32) -> bool
+  let spec given_back : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> (w : u32) -> (v : u32) -> bool
   (** Term w is each thing that contract m says its constant t is, and it says one.
       A rule for the function called may have gone by any of them. *)
   let spec given : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> (w : u32) -> bool
@@ -352,9 +381,124 @@ with held_to
     (long = false || is_long k n b x w || is_owned c l n b w (the_length b x)) && (said = false || is_said c k l n f b o x (the_state_for c k n.since b o v) y w) &&
     (inner = false || does_have_what c k l n b (the_slots k (the_day k f b)) x (the_state_for c k n.since b o v) w 8))
 
+let spec own_value (k : code) (f : usize) (o : usize) (v : u32) : u32 @opaque
+= let p = get k.takes f in
+  let r = wants k o in
+  if v < p then v else if v - p < r then operand k o (v - p) else v - p - r
+
+let spec own_state (k : code) (n : notes) (f : usize) (o : usize) (v : u32) : u32 @opaque
+= if v < get k.takes f then 0 else get n.since o
+
+let the_own_value (k : code) (f : usize) (o : usize) (v : u32) : u32
+  ensures result = own_value k f o v
+with own_value
+= let p = row k.takes f in
+  let r = the_wants k o in
+  if v < p then v else if v - p < r then the_operand k o (v - p) else v - p - r
+
+let the_own_state (k : code) (n : notes) (f : usize) (o : usize) (v : u32) : u32
+  ensures result = own_state k n f o v
+with own_state
+= if v < row k.takes f then 0 else row n.since o
+
+let spec returns_for (c : core) (g : usize) (m : usize) : bool @opaque
+= get c.how m = 7 && get c.how g <> 7 && get c.why m = get c.fname g && start c.fend g < get c.fend g && means c.class c.oname (if get c.fend g = 0 then 0 else get c.fend g - 1) = 203
+
+let does_return_for (c : core) (g : usize) (m : usize) : bool
+  ensures result = returns_for c g m
+with returns_for
+= let e = row c.fend g in
+  row c.how m = 7 && row c.how g <> 7 && row c.why m = row c.fname g && from_row c.fend g < e && meaning c.class c.oname (if e = 0 then 0 else e - 1) = 203
+
+let spec left_by (k : code) (g : usize) (o : usize) (m : usize) (v : u32) : bool @opaque
+= int (get k.takes m) = 2 * int (get k.takes g) + wants k o && get k.takes g <= v && v < get k.takes m
+
+let is_left_by (k : code) (g : usize) (o : usize) (m : usize) (v : u32) : bool
+  ensures result = left_by k g o m v
+with left_by
+= let q : u64 = row k.takes g in
+  let r : u64 = the_wants k o in
+  let hi : u64 = row k.takes m in
+  hi = 2 * q + r && q <= v && v < hi
+
+let spec gives_one (c : core) (k : code) (g : usize) (m : usize) (v : u32) (u : u32) : bool @opaque
+= let o : usize = if get c.fend g = 0 then 0 else get c.fend g - 1 in
+  returns_for c g m && left_by k g o m v && left_by k g o m u && own_value k g o v = own_value k g o u
+
+let is_gives_one (c : core) (k : code) (g : usize) (m : usize) (v : u32) (u : u32) : bool
+  ensures result = gives_one c k g m v u
+with gives_one
+= let e = row c.fend g in
+  let o : usize = if e = 0 then 0 else e - 1 in
+  does_return_for c g m && is_left_by k g o m v && is_left_by k g o m u && the_own_value k g o v = the_own_value k g o u
+
+let spec given_one (c : core) (k : code) (m : usize) (v : u32) (u : u32) : bool @opaque
+= exists (g in 0 .. 0xffff_ffff). gives_one c k g m v u
+
+let is_given_one (c : core) (k : code) (m : usize) (v : u32) (u : u32) : bool
+  ensures result ==> given_one c k m v u
+with given_one
+= let hi : usize = if len c.fname < 0xffff_ffff then len c.fname else 0xffff_ffff in
+  let found : mutable bool = false in
+  for g in 0 .. hi
+    invariant found ==> given_one c k m v u
+  do (if found || is_gives_one c k g m v u = false then () else found <- true) done;
+  found
+
+let spec said_both (k : code) (m : usize) (t : u32) (v : u32) (u : u32) : bool @opaque
+= let y : usize = start k.vend m in
+  get k.said (y + v) = int t + 1 && get k.long (y + v) <> int t + 1 && get k.inner (y + v) <> int t + 1 && get k.said (y + u) = int t + 1
+
+let is_said_both (k : code) (m : usize) (t : u32) (v : u32) (u : u32) : bool
+  ensures result = said_both k m t v u
+with said_both
+= let y : usize = from_row k.vend m in
+  let t' : u64 = t in
+  row k.said (y + v) = t' + 1 && row k.long (y + v) <> t' + 1 && row k.inner (y + v) <> t' + 1 && row k.said (y + u) = t' + 1
+
+let spec one_with (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) (v : u32) (u : u32) : bool @opaque
+= said_both k m t v u && said_is c k l n f b o (stand_in k f b o u) (state_for c k n.since b o u) (start k.vend m + u) w && given_one c k m v u
+
+let is_one_with (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) (v : u32) (u : u32) : bool
+  ensures result ==> one_with c k l n f b o m t w v u
+with one_with
+= let lo : usize = from_row k.vend m in
+  is_said_both k m t v u && is_said c k l n f b o (the_stand_in k f b o u) (the_state_for c k n.since b o u) (lo + u) w && is_given_one c k m v u
+
+let spec inner_both (k : code) (m : usize) (t : u32) (v : u32) (u : u32) : bool @opaque
+= let y : usize = start k.vend m in
+  get k.inner (y + v) = int t + 1 && get k.long (y + v) <> int t + 1 && get k.said (y + v) <> int t + 1 && get k.inner (y + u) = int t + 1
+
+let is_inner_both (k : code) (m : usize) (t : u32) (v : u32) (u : u32) : bool
+  ensures result = inner_both k m t v u
+with inner_both
+= let y : usize = from_row k.vend m in
+  let t' : u64 = t in
+  row k.inner (y + v) = t' + 1 && row k.long (y + v) <> t' + 1 && row k.said (y + v) <> t' + 1 && row k.inner (y + u) = t' + 1
+
+let spec inner_with (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) (v : u32) (u : u32) : bool @opaque
+= inner_both k m t v u && has_what c k l n b (slots_of k (day_of k f b)) (stand_in k f b o u) (state_for c k n.since b o u) w 8 && given_one c k m v u
+
+let is_inner_with (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) (v : u32) (u : u32) : bool
+  ensures result ==> inner_with c k l n f b o m t w v u
+with inner_with
+= is_inner_both k m t v u && does_have_what c k l n b (the_slots k (the_day k f b)) (the_stand_in k f b o u) (the_state_for c k n.since b o u) w 8 && is_given_one c k m v u
+
+let spec given_back (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) (v : u32) : bool @opaque
+= exists (u in 0 .. get k.takes m). one_with c k l n f b o m t w v u || inner_with c k l n f b o m t w v u
+
+let is_given_back (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) (v : u32) : bool
+  ensures result ==> given_back c k l n f b o m t w v
+with given_back
+= let found : mutable bool = false in
+  for u in 0 .. row k.takes m
+    invariant found ==> given_back c k l n f b o m t w v
+  do (if found || is_one_with c k l n f b o m t w v u = false && is_inner_with c k l n f b o m t w v u = false then () else found <- true) done;
+  found
+
 let spec given (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) : bool @opaque
 = (exists (v in 0 .. get k.takes m). given_as c k l n f b o m t w v) &&
-  (forall (v in 0 .. get k.takes m). held_to c k l n f b o m t w v)
+  (forall (v in 0 .. get k.takes m). held_to c k l n f b o m t w v || given_back c k l n f b o m t w v)
 
 let is_given (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (w : u32) : bool
   ensures result ==> given c k l n f b o m t w
@@ -363,9 +507,9 @@ with given
   let all : mutable bool = true in
   for v in 0 .. row k.takes m
     invariant found ==> (exists (u in 0 .. get k.takes m). given_as c k l n f b o m t w u)
-    invariant all ==> (forall (u in 0 .. v). held_to c k l n f b o m t w u)
+    invariant all ==> (forall (u in 0 .. v). held_to c k l n f b o m t w u || given_back c k l n f b o m t w u)
   do
-    all <- all && is_held_to c k l n f b o m t w v;
+    all <- all && (is_held_to c k l n f b o m t w v || is_given_back c k l n f b o m t w v);
     if found || is_given_as c k l n f b o m t w v = false then () else found <- true
   done;
   found && all

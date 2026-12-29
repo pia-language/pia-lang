@@ -284,7 +284,6 @@
   "tests/verify/loop_slots_carried.pia": {
    "goals": 4,
    "promises": 1,
-   "calls": 1,
    "contracts": 1
   },
   "tests/verify/main_unit_init.pia": {},
@@ -330,11 +329,11 @@
   "tests/verify/pool.pia": {
    "goals": 8,
    "promises": 6,
-   "calls": 5
+   "calls": 3
   },
   "tests/verify/pool_alloc.pia": {
    "goals": 2,
-   "calls": 5
+   "calls": 2
   },
   "tests/verify/precondition_overloads.pia": {},
   "tests/verify/primes.pia": {},
@@ -427,7 +426,7 @@
    "contracts": 5
   },
   "tests/verify/size_classes.pia": {
-   "calls": 3
+   "calls": 1
   },
   "tests/verify/slice_aggregates.pia": {
    "goals": 1

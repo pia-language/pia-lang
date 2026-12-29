@@ -36,7 +36,7 @@ import Pia.Check.Contents.Contents { held_side, is_held_side }
 import Pia.Check.Typed.Typed { side_of, is_side_of }
 import Pia.Check.Asked.Asked { is_buffer, buffer, names_it, does_name }
 import Pia.Check.Returns.Returns { lists, does_list, constant_there, is_constant_there }
-import Pia.Check.Given.Given { give_what, wants, the_wants, long_is, is_long, said_is, is_said }
+import Pia.Check.Given.Given { own_value, own_state, the_own_value, the_own_state, give_what, wants, the_wants, long_is, is_long, said_is, is_said }
 
 interface Promises = sig
   (** For each term of a contract, 1 more than the function's term that it is
@@ -45,16 +45,6 @@ interface Promises = sig
       same arguments, and `calls` has 1 more than the function that each
       operation calls. *)
   let table = type { pair : [u32]; slot : [u32]; same : [u32]; calls : [u32] }
-  (** Value v of a contract of function f, whose last operation is o, is this
-      value of f: a parameter, what o returns, or a parameter again. *)
-  let spec own_value : (k : code) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
-  (** The state that its buffers are in: the first for a parameter, and that of
-      o for the rest. *)
-  let spec own_state : (k : code) -> (n : notes) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
-  let the_own_state : (k : code) -> (n : notes) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
-    ensures result = own_state k n f o v
-  let the_own_value : (k : code) -> (f : usize) -> (o : usize) -> (v : u32) -> u32
-    ensures result = own_value k f o v
   (** The terms that value v of contract m has, those that `pair` has a term
       of f for, are what f has there. *)
   let spec agrees : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> bool
@@ -136,14 +126,6 @@ interface Promises = sig
       assume of it, where the first is m. *)
   let promised : (c : core) -> (l : logic) -> (f : usize) -> (m : usize) -> usize
 end
-
-let spec own_value (k : code) (f : usize) (o : usize) (v : u32) : u32 @opaque
-= let p = get k.takes f in
-  let r = wants k o in
-  if v < p then v else if v - p < r then operand k o (v - p) else v - p - r
-
-let spec own_state (k : code) (n : notes) (f : usize) (o : usize) (v : u32) : u32 @opaque
-= if v < get k.takes f then 0 else get n.since o
 
 let spec agrees (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool @opaque
 = let y : usize = start k.vend m + v in
@@ -257,18 +239,6 @@ let spec borne (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : us
 
 let spec stands (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (m : usize) (x : usize) : bool @opaque
 = bridged c k l n h f b m && (exists (p in 0 .. len c.oname) (g in 0 .. len c.kind). borne c k l n h f b m x p g)
-
-let the_own_value (k : code) (f : usize) (o : usize) (v : u32) : u32
-  ensures result = own_value k f o v
-with own_value
-= let p = row k.takes f in
-  let r = the_wants k o in
-  if v < p then v else if v - p < r then the_operand k o (v - p) else v - p - r
-
-let the_own_state (k : code) (n : notes) (f : usize) (o : usize) (v : u32) : u32
-  ensures result = own_state k n f o v
-with own_state
-= if v < row k.takes f then 0 else row n.since o
 
 let does_agree (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool
   ensures result = agrees c k l n h f b o m v

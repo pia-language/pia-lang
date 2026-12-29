@@ -26,8 +26,8 @@ import Pia.Check.Values.Values { sized, the_size, of_value, the_value, of_length
 import Pia.Check.Names.Names { take_name }
 import Pia.Check.Written.Written { day_of, the_day }
 import Pia.Check.Asked.Asked { buffer, is_buffer, says, does_say }
-import Pia.Check.Given.Given { has_what, does_have_what, give_what }
-import Pia.Check.Promises.Promises { own_value, own_state, same_count, the_own_value, the_own_state, is_same_count }
+import Pia.Check.Given.Given { own_value, own_state, the_own_value, the_own_state, has_what, does_have_what, give_what }
+import Pia.Check.Promises.Promises { same_count, is_same_count }
 
 interface Restated = sig
   (** What the contract has for each value of the function, and for each of its

@@ -75,7 +75,7 @@ the call's own terms put for the contract's constants. This file proves:
    `given_sound`
    (tools/pia-check/Given.pia): and it holds of the caller's values, where the
    two sides have what the core file says that each constant is, one side at
-   least all that it says (`given_each`, `each_needed`).
+   least all that it says (`given_each`, `given_same`, `each_needed`).
 11. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
@@ -1192,6 +1192,19 @@ theorem given_each (S : Sem U) {V : Type} {says : V → Nat → Prop} {val : V �
   unfold Holds at *
   rw [eval_image S a hu, ← eval_free S hc q free, ← eval_image S b hs]
   exact h
+
+/-- `given_back` (tools/pia-check/Given.pia): the caller may leave out a value v
+that the constant is said to be, where the function called has one value for v and
+for another, u, that the caller has it be. -/
+theorem given_same (S : Sem U) {V : Type} {says : V → Nat → Prop} {val : V → U}
+    {u : Nat → Term} (a : Asg U) {reads : Nat → Prop}
+    (each : ∀ v c, reads c → says v c → eval S a (u c) (fun _ => default) = val v ∨
+      ∃ w, says w c ∧ eval S a (u c) (fun _ => default) = val w ∧ val v = val w) :
+    ∀ v c, reads c → says v c → eval S a (u c) (fun _ => default) = val v := by
+  intro v c hr hv
+  rcases each v c hr hv with h | ⟨w, _, h, same⟩
+  · exact h
+  · exact h.trans same.symm
 
 /-- One value on each side is not enough: a constant said to be both 0 and 1 is 0
 for the function called and 1 for the caller. -/
