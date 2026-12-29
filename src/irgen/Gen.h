@@ -44,6 +44,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Verifier.h"
 #include "sema/Sema.h"
 #include "support/Cat.h"
@@ -2452,11 +2453,13 @@ private:
 
   bool mentionsStandIn(Type t);
 
-  std::string unboundedCost(mlir::func::FuncOp f);
+  std::string unboundedCost(mlir::func::FuncOp f,
+                            const mlir::SymbolTable &symbols);
 
   std::string unboundedRequirement(const std::string &symbol,
                                    const std::string &counter,
-                                   std::set<std::string> &seen);
+                                   std::set<std::string> &seen,
+                                   const mlir::SymbolTable &symbols);
 
   void keepGenericProof(const sema::FuncSig &generic, const std::string &key,
                         const std::map<std::string, Type> &bound,
@@ -4501,6 +4504,20 @@ private:
   // Concepts by name, and whether each (concept, arguments) is met: the
   // reason when it is not (ADR 0034).
   std::map<std::string, const Node *> concepts_;
+  // concepts_'s requirement names, worked out again when concepts_ grows
+  // (requirementIndex): overloadSet asks for every name it is given, and
+  // scanning every concept each time was a fifth of an importer's irgen
+  // (#1803). Every requirement but an include, and for each function
+  // requirement the modules of the concepts that require it, in
+  // concepts_'s order.
+  struct RequirementIndex {
+    size_t built = 0;
+    bool any = false;
+    std::set<std::string> names;
+    std::map<std::string, std::vector<std::string>> modules;
+  };
+  RequirementIndex requirementIndex_;
+  const RequirementIndex &requirementIndex();
   std::map<std::string, std::optional<std::string>> met_;
   // What each generic promises of its type parameters, by its module and
   // constraints (promisesOf); the stand-in for each type parameter and the

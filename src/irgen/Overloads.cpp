@@ -131,22 +131,16 @@ std::vector<sema::FuncSig *> Gen::overloadSet(const std::string &name) {
     return false;
   };
   if (name.find('.') == std::string::npos)
-    for (auto &[cname, item] : concepts_) {
-      llvm::StringRef module = llvm::StringRef(cname).rsplit('.').first;
-      if (module == cname)
-        continue;
-      bool needed = false;
-      for (const syntax::NodePtr &r : item->kids[3]->kids)
-        needed |= r->kind == NodeKind::SigVal && r->text == name;
-      if (!needed)
-        continue;
-      if (auto m = overloads_.find(cat(module.str(), ".", name));
-          m != overloads_.end())
-        for (const std::string &symbol : m->second)
-          if (auto s = sigs_.find(symbol); s != sigs_.end())
-            if (!llvm::is_contained(out, &s->second) && !shadowed(s->second))
-              out.push_back(&s->second);
-    }
+    if (auto req = requirementIndex().modules.find(name);
+        req != requirementIndex().modules.end())
+      for (const std::string &module : req->second) {
+        if (auto m = overloads_.find(cat(module, ".", name));
+            m != overloads_.end())
+          for (const std::string &symbol : m->second)
+            if (auto s = sigs_.find(symbol); s != sigs_.end())
+              if (!llvm::is_contained(out, &s->second) && !shadowed(s->second))
+                out.push_back(&s->second);
+      }
   return out;
 }
 
