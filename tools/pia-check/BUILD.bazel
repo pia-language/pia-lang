@@ -584,6 +584,7 @@ pia_library(
         ":given",
         ":names",
         ":promises",
+        ":returns",
         ":terms",
         ":values",
         ":written",
@@ -1176,6 +1177,7 @@ sh_test(
         "$(rootpath testdata/encoded.pia)",
         "$(rootpath testdata/defined.pia)",
         "$(rootpath testdata/loose.pia)",
+        "$(rootpath testdata/vowed.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1207,6 +1209,7 @@ sh_test(
         "testdata/encoded.pia",
         "testdata/defined.pia",
         "testdata/loose.pia",
+        "testdata/vowed.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",

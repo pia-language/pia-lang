@@ -1014,6 +1014,23 @@ noncomputable def upto {Fn Args : Type} (may : Fn → Args → Prop) (loose : Fn
   | 0 => fun i a => if may i a then gives i a else other i a
   | n + 1 => fun i a => if may i a then gives i a else if loose i then body i (upto may loose gives other body n) a else other i a
 
+/-- `upheld` in Restated.pia: what a function in a specification promises. Each call
+keeps P of its arguments and its result, which its goals say, and F is what its name
+stands for (`named_back`), so P holds of F's value for the arguments of any call. A
+row asks for all that a call needs, so its arguments are those of one. -/
+theorem vowed_right {Run : Type} (args : Run → List Val) (gives : Run → Val) (F : List Val → Val)
+    (named : ∀ a, gives a = F (args a)) (P : List Val → Val → Prop) (kept : ∀ a, P (args a) (gives a))
+    (asked : List Val → Prop) (may : ∀ l, asked l → ∃ a, args a = l) : ∀ l, asked l → P l (F l) := by
+  intro l h
+  obtain ⟨a, rfl⟩ := may l h
+  exact named a ▸ kept a
+
+/-- Of arguments that no call has, the promise may be false. -/
+theorem vowed_needed : ∃ (args : Unit → List Val) (gives : Unit → Val) (F : List Val → Val) (P : List Val → Val → Prop),
+    (∀ a, gives a = F (args a)) ∧ (∀ a, P (args a) (gives a)) ∧ ¬ ∀ l, P l (F l) :=
+  ⟨fun _ => [], fun _ => .num 0, fun _ => .num 0, fun l _ => l = [], fun _ => rfl, fun _ => rfl,
+    fun h => by simpa using h [.num 0]⟩
+
 /-- `loose` in Specified.pia: a definition that cannot reach itself through its calls
 holds of any arguments. Function i has the height `high i`, no call goes up from it,
 and of a loose one each goes down. What each gives where it may be called is `gives`,

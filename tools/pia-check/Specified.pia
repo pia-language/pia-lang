@@ -18,6 +18,10 @@
    calls is defined by its term, for any arguments. No such value is out of its
    type's range, so its row need not ask for anything (`loose`).
 
+   A row may also say what an `ensures` of f does, with `spec.f` for its result.
+   Pia.Check.Restated holds it to the code, and it has to ask for all that a call
+   does, since f promises nothing of other arguments (`minded`).
+
    What a buffer holds is a number of its type in each run, so the row need not ask
    for that.
 
@@ -69,12 +73,16 @@ interface Specified = sig
   let spec boundless : (c : core) -> (k : code) -> (at : usize) -> bool
   (** Function g gives such values, and each function that it calls is lower. *)
   let spec loose : (c : core) -> (k : code) -> (calls : [u32]) -> (high : [u32]) -> (g : usize) -> (b : base) -> (o : usize) -> bool
+  (** Row m is what function g means, and asks for all that a call of g does, and g
+      gives the same each time. *)
+  let spec minded : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> bool
   (** The rule: row x of m is that the name of a result of g is what its code
       gives. *)
   let spec defined : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (calls : [u32]) -> (high : [u32]) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
   (** How many rows of what functions mean are so, or are the range of a result,
-      and how many are not known to be. *)
-  let tally : (c : core) -> (k : code) -> (l : logic) -> (calls : [u32]) -> (pure : [u32]) -> (same : inout mutable [u32]) -> (at : [u32]) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (high : inout mutable [u32]) -> (seen : inout mutable [u32]) -> (queue : inout mutable [u32]) -> (usize, usize)
+      and how many are not known to be. `owed` marks those that say what an
+      `ensures` does. *)
+  let tally : (c : core) -> (k : code) -> (l : logic) -> (calls : [u32]) -> (pure : [u32]) -> (same : inout mutable [u32]) -> (at : [u32]) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (high : inout mutable [u32]) -> (seen : inout mutable [u32]) -> (queue : inout mutable [u32]) -> (owed : [u8]) -> (usize, usize)
 end
 
 let spec defines (c : core) (k : code) (g : usize) (o : usize) (m : usize) : bool @opaque
@@ -273,6 +281,20 @@ with defined
       do (if found || is_called c k l n same g b o r i j = false then () else found <- true) done;
       found))
 
+let spec minded (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) : bool @opaque
+= get same g <> 0 && defines c k g (if get c.fend g = 0 then 0 else get c.fend g - 1) m && steady c k l n m b && all_tied c k l n g b m &&
+  all_fitted c k l n g b (at_entry (get k.takes g)) from whose && asks_all c k l n g b m
+
+let is_minded (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) : bool
+  ensures result ==> minded c k l n same from whose g b m
+with minded
+= if g >= len c.fname || m >= len c.fname || row c.fend g = 0 then false
+  else (
+    let q = row k.takes g in
+    let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0 } in
+    row same g <> 0 && does_define c k g (row c.fend g - 1) m && check c k l n m b && is_all_tied c k l n g b m &&
+    is_all_fitted c k l n g b s from whose && does_ask_all c k l n g b m)
+
 (* Row m is of what a function means, not of what a division or a value of a
    recursive type gives, which no function of the file has the name of. *)
 let is_meant (c : core) (m : usize) : bool
@@ -291,7 +313,7 @@ let the_one (c : core) (k : code) (name : u32) : usize
   done;
   g
 
-let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) : (usize, usize)
+let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) (owed : [u8]) : (usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   for s in 0 .. len own do own.[s] <- 0 done;
@@ -315,7 +337,8 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
         let how = meaning c.class l.axiom x in
         if how <> 16 && how <> 24 then ()
         else if how = 24 && is_typed_row c k l b m x ||
-                right && how = 16 && is_defined c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } calls high same from whose g b m x
+                right && how = 16 && is_defined c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } calls high same from whose g b m x ||
+                right && how = 16 && mark owed x <> 0 && is_minded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } same from whose g b m
         then some <- some +| 1 else left <- left +| 1
       done;
       \ The names are for the next row to give.

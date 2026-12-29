@@ -114,6 +114,8 @@ interface Returns = sig
   let spec stands_for : (k : code) -> (g : usize) -> (b : base) -> (r : u32) -> (i : u32) -> bool
   (** Term j is the name of result r of g, applied to its parameters. *)
   let spec named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (r : u32) -> (j : u32) -> bool
+  let is_named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (r : u32) -> (j : u32) -> bool
+    ensures result = named c k l g b r j
   (** The rule for a row x of contract m that names a result. *)
   let spec named_back : (c : core) -> (k : code) -> (l : logic) -> (same : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
   (** The same for a function with no code, which a theory, the target or a
