@@ -1,0 +1,210 @@
+(* Pia.Check.Names: what the constants of a function's goals stand for
+   (ADR 0122, amendment 1).
+
+   A goal names what the code has and it knows nothing more of: a value, its
+   length, that an iteration of a loop is reached, or what a buffer has in one of
+   the states that Pia.Check.States numbers. Each such constant is one of these
+   and nobody else's (`owned`). Pia.Check.Values says what the rest of the values
+   are, Pia.Check.Reached what is so where an operation is reached, and
+   Pia.Check.Written what a buffer has after the code wrote to it, each by the
+   names here. *)
+module Pia.Check.Names : Names
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, row, mark, meaning, from_row, nth_arg, put }
+import Pia.Check.Forms.Forms { base, notes, has, top, of_two, of_one, near, zero, is_zero, the_top, is_of_two, is_of_one }
+
+interface Names = sig
+  (** The term of the length of value v is right. *)
+  let spec measurable : (n : notes) -> (b : base) -> (v : u32) -> bool
+  (** The term of the length of value v. *)
+  let spec long_at : (k : code) -> (b : base) -> (v : u32) -> u32
+  (** Term w is a constant that belongs to `whose`. *)
+  let spec owned : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (w : u32) -> (whose : u64) -> bool
+  (** The number that term t is a literal of, when it is below 100, or 255. *)
+  let spec little : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> u8
+  (** Operation y, counted in the function, ends region r of operation i. *)
+  let spec ends_it : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> (r : u32) -> bool
+  (** How many values function f has before its operation i. *)
+  let spec made_by : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> u32
+  (** Whose name is that of the condition that an iteration of the loop at
+      operation i is reached. The values of a function come first
+      (Pia.Check.Values), then its loops and the states its buffers are in, and
+      those of the next function after. *)
+  let spec of_loop : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> u64
+  (** Operation y, counted in the function, ends the condition of the `while`
+      loop at operation i. *)
+  let spec tests : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> bool
+  (** Term w is x less y, or x where y is the literal 0. *)
+  let spec less_by : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+  (** A difference of two numbers of n bits, sign and all, fits in w bits with
+      one to spare. *)
+  let spec roomy : (n : u8) -> (w : u8) -> bool
+  let is_less_by : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+    ensures result = less_by c l b w x y
+  let is_roomy : (n : u8) -> (w : u8) -> bool
+    ensures result = roomy n w
+  let does_end_it : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> (r : u32) -> bool
+    ensures result = ends_it c k b i y r
+  let the_little : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> u8
+    ensures result = little c l b t
+  let is_measurable : (n : notes) -> (b : base) -> (v : u32) -> bool
+    ensures result = measurable n b v
+  let the_long : (k : code) -> (b : base) -> (v : u32) -> u32
+    ensures result = long_at k b v
+  let is_owned : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (w : u32) -> (whose : u64) -> bool
+    ensures result = owned c l n b w whose
+  let does_test : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> bool
+    ensures result = tests c k b i y
+  let the_loop : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> u64
+    ensures result = of_loop k f b i
+  (** Works out the notes of function f. What it finds is for `check` to
+      judge. *)
+  (** Whose name is that of what a buffer has in the state that operation o of
+      function f is in. *)
+  let spec of_state : (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> u64
+  (** Term w is what value v has in that state. *)
+  let spec contents : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> (state : u64) -> (w : u32) -> bool
+  let the_state : (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> u64
+    ensures result = of_state k n f b o
+  let is_contents : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (v : u32) -> (state : u64) -> (w : u32) -> bool
+    ensures result = contents c l n b v state w
+  (** Has term w be what v has in a state, if its name is nobody's yet. *)
+  let give_held : (c : core) -> (l : logic) -> (b : base) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (v : u32) -> (state : u64) -> (w : u32) -> (least : u64) -> unit
+    ensures len own = old (len own) && len held = old (len held)
+  (** Has name t be `whose`, if it is a constant that has been nobody's in this
+      function, whose names are from `least` on. *)
+  let take_name : (c : core) -> (l : logic) -> (own : inout mutable [u32]) -> (t : usize) -> (whose : u64) -> (least : u64) -> bool
+    ensures len own = old (len own)
+end
+
+let spec of_loop (k : code) (f : usize) (b : base) (i : u32) : u64 = 2 * get k.vend f + 2 * (b.op + i) + 1
+
+let spec measurable (n : notes) (b : base) (v : u32) : bool = flag n.long (b.value + v) <> 0
+
+let spec long_at (k : code) (b : base) (v : u32) : u32
+= if get k.long (b.value + v) = 0 then 0 else get k.long (b.value + v) - 1
+
+(* Term w is a constant that belongs to `whose`. *)
+let spec owned (c : core) (l : logic) (n : notes) (b : base) (w : u32) (whose : u64) : bool @opaque
+= top c l b w = 22 && get n.own (get l.top (b.term + w)) = whose
+
+(* The number, below 100, that term t is a literal of, or 255. *)
+let spec little (c : core) (l : logic) (b : base) (t : u32) : u8 @opaque
+= let p : near = start l.nend (get l.top (b.term + t)) in
+  let x = flag l.names (p + 30) in
+  let y = flag l.names (p + 31) in
+  if top c l b t <> 29 || x < 48 || x > 57 then 255
+  else if y = 62 then x - 48
+  else if y < 48 || y > 57 || flag l.names (p + 32) <> 62 then 255
+  else 10 * (x - 48) + (y - 48)
+
+let spec ends_it (c : core) (k : code) (b : base) (i : u32) (y : u32) (r : u32) : bool @opaque
+= means c.class c.oname (b.op + y) = 82 && get c.parent (b.op + y) = int i + 1 && get k.region (b.op + y) = r
+
+(* How many values function f has before its operation i. *)
+let spec made_by (k : code) (f : usize) (b : base) (i : u32) : u32
+= if i = 0 then get k.takes f else get k.made (b.op + i - 1)
+
+let spec tests (c : core) (k : code) (b : base) (i : u32) (y : u32) : bool @opaque
+= means c.class c.oname (b.op + y) = 103 && get c.parent (b.op + y) = int i + 1 && get k.region (b.op + y) = 0
+
+let spec of_state (k : code) (n : notes) (f : usize) (b : base) (o : usize) : u64
+= 2 * get k.vend f + 2 * b.op + 2 * get n.since o + 2
+
+let spec contents (c : core) (l : logic) (n : notes) (b : base) (v : u32) (state : u64) (w : u32) : bool @opaque
+= owned c l n b w (if get n.still (b.value + v) = 0 then state else get n.still (b.value + v)) && get n.held (get l.top (b.term + w)) = int v + 1
+
+let spec less_by (c : core) (l : logic) (b : base) (w : u32) (x : u32) (y : u32) : bool @opaque
+= w = x && zero c l b y || of_two c l b w 42 x (arg_of l (b.term + w) 1) && of_one c l b (arg_of l (b.term + w) 1) 43 y
+
+let spec roomy (n : u8) (w : u8) : bool = n < w && w - n >= 2
+
+let is_measurable (n : notes) (b : base) (v : u32) : bool
+= let lo : usize = b.value in
+  mark n.long (lo + v) <> 0
+
+let the_long (k : code) (b : base) (v : u32) : u32
+= let lo : usize = b.value in
+  let t = row k.long (lo + v) in
+  if t = 0 then 0 else t - 1
+
+let the_loop (k : code) (f : usize) (b : base) (i : u32) : u64
+= let ob : u64 = b.op in
+  let to : u64 = row k.vend f in
+  2 * to + 2 * (ob + i) + 1
+
+let is_owned (c : core) (l : logic) (n : notes) (b : base) (w : u32) (whose : u64) : bool
+with owned
+= let t : usize = b.term + w in
+  meaning c.class l.top t = 22 && row n.own (row l.top t) = whose
+
+let the_little (c : core) (l : logic) (b : base) (t : u32) : u8
+  ensures result = little c l b t
+with little
+= let tb : usize = b.term in
+  let p : int{0..0x1_0000_0008} = from_row l.nend (row l.top (tb + t)) in
+  let x = mark l.names (p + 30) in
+  let y = mark l.names (p + 31) in
+  if the_top c l b t <> 29 || x < 48 || x > 57 then 255
+  else if y = 62 then x - 48
+  else if y < 48 || y > 57 || mark l.names (p + 32) <> 62 then 255
+  else 10 * (x - 48) + (y - 48)
+
+let does_end_it (c : core) (k : code) (b : base) (i : u32) (y : u32) (r : u32) : bool
+  ensures result = ends_it c k b i y r
+with ends_it
+= let o : usize = b.op + y in
+  let p : u64 = row c.parent o in
+  meaning c.class c.oname o = 82 && p = i + 1 && row k.region o = r
+
+let does_test (c : core) (k : code) (b : base) (i : u32) (y : u32) : bool
+with tests
+= let o : usize = b.op + y in
+  let p : u64 = row c.parent o in
+  meaning c.class c.oname o = 103 && p = i + 1 && row k.region o = 0
+
+let the_state (k : code) (n : notes) (f : usize) (b : base) (o : usize) : u64
+= let ob : u64 = b.op in
+  let to : u64 = row k.vend f in
+  let on : u64 = row n.since o in
+  2 * to + 2 * ob + 2 * on + 2
+
+let is_contents (c : core) (l : logic) (n : notes) (b : base) (v : u32) (state : u64) (w : u32) : bool
+with contents
+= let tb : usize = b.term in
+  let x : u64 = v in
+  let y : u64 = row n.held (row l.top (tb + w)) in
+  let vb : usize = b.value in
+  let z = row n.still (vb + v) in
+  let whose : u64 = if z = 0 then state else z in
+  is_owned c l n b w whose && y = x + 1
+
+let is_less_by (c : core) (l : logic) (b : base) (w : u32) (x : u32) (y : u32) : bool
+  ensures result = less_by c l b w x y
+with less_by
+= let t : usize = b.term + w in
+  let u = nth_arg l t 1 in
+  w = x && is_zero c l b y || is_of_two c l b w 42 x u && is_of_one c l b u 43 y
+
+let is_roomy (n : u8) (w : u8) : bool
+  ensures result = roomy n w
+= n < w && w - n >= 2
+
+(* Gives the constant that is term t to `whose`, when it is no other's in this
+   function, which has no owner from before `least`. *)
+let take_name (c : core) (l : logic) (own : inout mutable [u32]) (t : usize) (whose : u64) (least : u64) : bool
+= let s : usize = row l.top t in
+  if meaning c.class l.top t <> 22 || s >= len own || whose > 0xffff_ffff then false
+  else if own.[s] >= least then own.[s] = whose
+  else (own.[s] <- whose; true)
+
+let give_held (c : core) (l : logic) (b : base) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (state : u64) (w : u32) (least : u64) : unit
+= let at : usize = b.term + w in
+  let name : usize = row l.top at in
+  let vb : usize = b.value in
+  let z = row still (vb + v) in
+  let whose : u64 = if z = 0 then state else z in
+  if row own name >= least || v = 0xffff_ffff then ()
+  else if take_name c l own at whose least then put held name (v + 1)
+  else ()

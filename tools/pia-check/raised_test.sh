@@ -39,6 +39,7 @@ reading=${33}
 bytes=${34}
 tables=${35}
 whole=${36}
+around=${37}
 
 asks() {
   said "$1" "$line"
@@ -210,10 +211,10 @@ if turn; then
   core=$tmp/quiet.core
   "$piac" --verify --no-lint --core-file="$core" "$quiet" >/dev/null ||
     fail "piac, on quiet"
-  expect 0 "$core" "1 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 25 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 25"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 26 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 26"
   renamed "pia.store 20" "pia.load 15"
-  code 25 38 7 118
+  code 26 42 7 118
 fi
 
 # The same of a quantifier over one variable, in what a call requires and in what
@@ -491,7 +492,7 @@ if turn; then
   renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.if 9" \
     "pia_contract.old 11" "smt.array.store 11" "smt.ite 11" "pia.exact.sub 11" \
     "smt.int.sub 11"
-  code 12 26 14 41
+  code 12 25 14 41
   # And the rows of its contracts that say what a type does. Nine more say what a function gives. One counts no more when the type, a bound or
   # the value is another's.
   line=" more that calls rely on are what the types of a contract say"
@@ -653,6 +654,22 @@ if turn; then
     i=$((i + 1))
   done
   [ "$(asks "$tmp/bad.core")" = 7 ] || fail "$(asks "$tmp/bad.core") rows are what a function gives where one counts its calls, not 7"
+fi
+
+# The same of a loop whose bounds may be negative, of calls that are given
+# module state, of a shift of a number that a range holds, which is by less than
+# the bits of the least type that holds the range, and of a sum that may go round
+# its type and does not.
+if turn; then
+  core=$tmp/around.core
+  "$piac" --verify --no-lint --core-file="$core" "$around" >/dev/null ||
+    fail "piac, on around"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 29 ] || fail "$(asks "$core") goals of sums and states ask what the code says, not 29"
+  renamed "loop_bound=unit 26" "pia_contract.assume 28" "overflow=1 28"
+  LC_ALL=C sed "s/#smt.bv<32>/#smt.bv<64>/g" "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = 28 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says where one lets a shift be too far, not 28"
+  code 29 70 6 131
 fi
 
 # What a function of another module gives is its name's where the file says that

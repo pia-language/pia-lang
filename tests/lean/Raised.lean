@@ -437,6 +437,25 @@ theorem turned_right {w a e : Nat} {z o m : BitVec w} {n : Int} (hz : Right z n 
   rw [h, BitVec.toInt_smod, hz.1, hm, Int.fmod_eq_emod_of_nonneg _ pos]
   rfl
 
+/-- `unturned` in Values.pia: a sum of two numbers of a type whose least is 0,
+which has 2 ^ e of them, is what it is without going round where it is less than
+that. -/
+theorem unturned_right {w a b s e : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (h0 : 0 ≤ m) (h1 : 0 ≤ n) (ha : a < s) (hb : b < s) (hs : s < w) (he : s ≤ e) :
+    Right (x + y) ((m + n).emod (2 ^ e)) s := by
+  have h := sum_right hx hy ha hb hs
+  have h2 : (2 : Nat) ^ s ≤ 2 ^ e := Nat.pow_le_pow_right (by decide) he
+  have h3 : ((2 ^ e : Nat) : Int) = (2 : Int) ^ e := by push_cast; rfl
+  have h4 : (m + n).emod (2 ^ e) = m + n := Int.emod_eq_of_lt (by omega) (by have := h.2; omega)
+  rw [h4]; exact h
+
+/-- Where one of the two is 0 the sum is the other, however great that is. -/
+theorem unturned_none {w a b e : Nat} {x y : BitVec w} {n : Int} (hx : x.toInt = 0) (hy : Right y n b)
+    (h0 : 0 ≤ n) (he : n < 2 ^ e) : Right (x + y) ((0 + n).emod (2 ^ e)) b := by
+  have o0 : x = 0 := BitVec.eq_of_toInt_eq (by simpa using hx)
+  have h4 : (0 + n).emod (2 ^ e) = n := by rw [Int.zero_add]; exact Int.emod_eq_of_lt h0 he
+  rw [h4, o0]; simpa using hy
+
 /-- The count has to be the type's own: a `u8` that goes round at 128 gives
 another number. -/
 theorem count_needed : (200 : Int).emod (2 ^ 8) ≠ (200 : Int).emod (2 ^ 7) := by decide
@@ -639,7 +658,7 @@ theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs x
       · simp only [listed, ite_eq_right e]; exact ih (by omega)
   exact this _ h
 
-/-- `filed` in Values.pia: a load of it, whose term may count the index from a
+/-- `fetched` in Values.pia, of constant data: a load of it, whose term may count the index from a
 start of 0 (`at_place`), gives the number that the list has there. -/
 theorem filed_right (xs : List Int) {i j : Nat} (h : j < xs.length) (at_place : i = j ∨ i = 0 + j) :
     listed xs xs.length i = xs.getD j 0 := by

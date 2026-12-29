@@ -44,8 +44,9 @@ module Pia.Check.Raised : Raised
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
-import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, near, wide_as, same_number, is_known, the_term, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, the_width, is_same_number, breadth, the_breadth }
-import Pia.Check.Values.Values { sized, the_size, little, the_little, measurable, long_at, owned, of_loop, tests, made_by, stands, steady, base_of, is_measurable, the_long, is_owned, the_loop, does_test, less_by, roomy, is_less_by, is_roomy, find, check }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, near, wide_as, same_number, is_known, the_term, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, the_width, is_same_number, breadth, the_breadth, spelt, is_spelt }
+import Pia.Check.Values.Values { sized, the_size, stands, steady, base_of, find, check }
+import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
 import Pia.Check.Reached.Reached { branch, count_of, strides, ranges, goes_on, turn, is_branch, is_turn }
 import Pia.Check.Asked.Asked { place, at_call, shrinks, settled, does_shrink, is_settled, wants, says, does_say, does_want, note_calls, keeps, lowers, does_keep, does_lower, slotted, is_slotted, note_held }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
@@ -88,11 +89,15 @@ interface Raised = sig
   let spec between : (l : logic) -> (b : base) -> (z : u32) -> u32
   (** The bits of a machine type of class q. *)
   let spec bits_of : (q : u8) -> u8
-  (** The bits that a machine has for the type named s: those of the least of its
-      own types that holds a range. *)
+  (** The least bits of a machine type that holds some number of d digits. *)
+  let spec bits_for : (d : int{0..65}) -> u8
+  let spec bits_past : (t : [u8]) -> (p : near) -> (n : int{0..65}) -> u8
+  (** The bits that a machine has for the type named s, or for a range no more
+      than those: what its ends need by how many digits they have. *)
   let spec bits_in : (c : core) -> (l : logic) -> (s : usize) -> u8
   (** Term z says that operand 1 of operation o, how far it shifts, is at least 0
-      and less than the bits of operand 0's type. *)
+      and less than a number that is no more than the bits of operand 0's
+      type. *)
   let spec short : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (z : u32) -> bool
   (** Term z is what the rules have goal g, of operation i of function f,
       claim. *)
@@ -181,16 +186,27 @@ let spec ordered (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
 (* The term that z, a claim that a number is in a type, has between the bounds. *)
 let spec between (l : logic) (b : base) (z : u32) : u32 = arg_of l (b.term + arg_of l (b.term + z) 0) 1
 
-(* The bits of the machine type whose class is q, or 254. *)
+(* The bits of the machine type whose class is q, or 0. *)
 let spec bits_of (q : u8) : u8
-= if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else if q = 99 || q = 94 then 64 else 254
+= if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else if q = 99 || q = 94 then 64 else 0
+
+let spec bits_for (d : int{0..65}) : u8
+= if d <= 3 then 8 else if d <= 5 then 16 else if d <= 10 then 32 else 64
+
+(* A range that starts below 0 needs a bit more than its end at p, of n digits,
+   where that is the most that 8, 16 or 32 bits hold. *)
+let spec bits_past (t : [u8]) (p : near) (n : int{0..65}) : u8
+= if n = 3 && spelt t p 3 255 then 16 else if n = 5 && spelt t p 5 65535 then 32 else if n = 10 && spelt t p 10 4294967295 then 64 else 0
 
 let spec bits_in (c : core) (l : logic) (s : usize) : u8 @opaque
 = if (if s < len c.class then c.class.[s] else 0) <> 100 then bits_of ((if s < len c.class then c.class.[s] else 0))
   else (
-    let i = sized c l s in
-    let j : u8 = if flag l.names (start l.nend s + 9) = 45 then i else if i = 0 then 0 else i - 1 in
-    if j <= 8 then 8 else if j <= 16 then 16 else if j <= 32 then 32 else if j <= 64 then 64 else 254)
+    let p : near = start l.nend s + 9 in
+    let i = wide_as l.names p in
+    let j = wide_as l.names (p + i + 2) in
+    let d = if flag l.names p = 45 && i > 0 then i - 1 else i in
+    let e = if flag l.names p = 45 then bits_past l.names (p + i + 2) j else 0 in
+    if i = 0 || j = 0 then 0 else if e <> 0 then e else bits_for (if d < j then j else d))
 
 let spec short (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool @opaque
 = let lo = arg_of l (b.term + z) 0 in
@@ -199,7 +215,7 @@ let spec short (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usi
   has k o 2 && known n b (operand k o 1) && of_two c l b z 18 lo hi &&
   of_two c l b lo 35 u (arg_of l (b.term + lo) 1) && zero c l b (arg_of l (b.term + lo) 1) &&
   of_two c l b hi 33 u (arg_of l (b.term + hi) 1) &&
-  little c l b (arg_of l (b.term + hi) 1) = bits_in c l (get k.types (b.value + operand k o 0))
+  little c l b (arg_of l (b.term + hi) 1) <= bits_in c l (get k.types (b.value + operand k o 0))
 
 let spec claims (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) : bool @opaque
 = let o : usize = b.op + i in
@@ -335,11 +351,19 @@ let the_bits (c : core) (l : logic) (s : usize) : u8
   ensures result = bits_in c l s
 with bits_in
 = let q : u8 = if s < len c.class then c.class.[s] else 0 in
-  if q <> 100 then (if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else if q = 99 || q = 94 then 64 else 254)
+  if q <> 100 then (if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else if q = 99 || q = 94 then 64 else 0)
   else (
-    let i = the_size c l s in
-    let j : u8 = if mark l.names (from_row l.nend s + 9) = 45 then i else if i = 0 then 0 else i - 1 in
-    if j <= 8 then 8 else if j <= 16 then 16 else if j <= 32 then 32 else if j <= 64 then 64 else 254)
+    let p : near = from_row l.nend s + 9 in
+    let i = the_width l.names p in
+    let j = the_width l.names (p + i + 2) in
+    let d : int{0..65} = if mark l.names p = 45 && i > 0 then i - 1 else i in
+    let e = if d < j then j else d in
+    let to : near = p + i + 2 in
+    if i = 0 || j = 0 then 0
+    else if mark l.names p = 45 && j = 3 && is_spelt l.names to 3 255 then 16
+    else if mark l.names p = 45 && j = 5 && is_spelt l.names to 5 65535 then 32
+    else if mark l.names p = 45 && j = 10 && is_spelt l.names to 10 4294967295 then 64
+    else if e <= 3 then 8 else if e <= 5 then 16 else if e <= 10 then 32 else 64)
 
 let is_short (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool
   ensures result = short c k l n b o z
@@ -354,7 +378,7 @@ with short
   let u = the_term k b v in
   let bits = the_bits c l (row k.types (vb + the_operand k o 0)) in
   does_have k o 2 && is_known n b v && is_of_two c l b z 18 lo hi && is_of_two c l b lo 35 u none && is_zero c l b none &&
-  is_of_two c l b hi 33 u most && the_little c l b most = bits
+  is_of_two c l b hi 33 u most && the_little c l b most <= bits
 
 let does_claim (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) : bool
   ensures result ==> claims c k l n f b i g z
