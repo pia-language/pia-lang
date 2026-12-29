@@ -1038,20 +1038,30 @@ fi
 # they mean, is so by functions lower than the one defined. `falling`, whose quantifier
 # has a call of itself, is the one left over. A row stops counting when a lower function
 # means something else, by name or by number, and so does the range of what a function
-# passed in gives when it is said of another name.
+# passed in gives when it is said of another name. An argument of `spent` is a choice
+# whose condition the row itself asks for.
 if turn; then
   core=$tmp/leaning.core
   "$piac" --verify --no-lint --core-file="$core" "$leaning" >/dev/null ||
     fail "piac, on leaning"
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "1 more are not known to be"
-  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") facts of leaning are what the code gives, not 6"
-  for change in "bv<777> bv<776> 5" "spec.inside spec.insidf 3" "spec.capped spec.cappef 4" \
-    "spec.falling spec.fallinh 5"; do
+  [ "$(asks "$core")" = 11 ] || fail "$(asks "$core") facts of leaning are what the code gives, not 11"
+  for change in "bv<777> bv<776> 10" "spec.inside spec.insidf 8" "spec.capped spec.cappef 9" \
+    "spec.falling spec.fallinh 10" "spec.most spec.mosu 8"; do
     set -- $change
     LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
+  done
+  # `0 <= w` becomes `n = 0`, and the whole condition does.
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for at in "1103 10" "1105 19"; do
+    [ "$(word $((args + ${at% *})))" = "${at#* }" ] || fail "leaning's condition is somewhere else now"
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + ${at% *})) 13
+    [ "$(asks "$tmp/bad.core")" = 10 ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with another condition, not 10"
   done
 fi
 echo PASS

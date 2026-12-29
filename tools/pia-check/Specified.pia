@@ -79,18 +79,21 @@ interface Specified = sig
   (** Row m is what function g means, and asks for all that a call of g does, and g
       gives the same each time. *)
   let spec minded : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> bool
-  (** What `fine` marks of row m, of what function g means, is always so, by what
-      functions lower than g mean. *)
-  let spec founded : (c : core) -> (l : logic) -> (n : notes) -> (z : terms) -> (high : [u32]) -> (g : usize) -> (m : usize) -> bool
-  (** The rule: row x of m is that the name of a result of g is what its code
-      gives. *)
-  let spec defined : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (ts : terms) -> (calls : [u32]) -> (high : [u32]) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
   (** Term x is a parameter's, or the name of a result of g for the parameters
       of the row. A row of g that says a range of any other term says nothing of
       g. *)
   let spec speaks_of : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (m : usize) -> (x : u32) -> bool
   (** Row e of m says that such a term is in the range of its type. *)
   let spec ranges : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (m : usize) -> (e : usize) -> bool
+  (** What row m says before its marked terms is what it asks for, or a range of
+      what g gives, which is so by its type. *)
+  let spec all_ranged : (c : core) -> (k : code) -> (l : logic) -> (z : terms) -> (g : usize) -> (b : base) -> (m : usize) -> bool
+  (** What `fine` marks of row m, of what function g means, is always so, by what
+      functions lower than g mean. *)
+  let spec founded : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (z : terms) -> (high : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> bool
+  (** The rule: row x of m is that the name of a result of g is what its code
+      gives. *)
+  let spec defined : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (ts : terms) -> (calls : [u32]) -> (high : [u32]) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
   (** How many rows of what functions mean are so, or are the range of a result,
       how many are what a function promises whose goals are not its own, and how
       many are not known to be. `owed` marks those that say what an `ensures`
@@ -266,19 +269,55 @@ with loose
   do (if on && is_boundless c k (vb + (q + r)) then () else on <- false) done;
   on
 
-let spec founded (c : core) (l : logic) (n : notes) (z : terms) (high : [u32]) (g : usize) (m : usize) : bool @opaque
-= len n.fine = 0 || whole c l z n.fine m && grounded c l high z g m
+let spec speaks_of (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (x : u32) : bool @opaque
+= top c l b x = 22 || (exists (r in 0 .. get k.takes m). named c k l g b r x)
+
+let does_speak_of (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (x : u32) : bool
+  ensures result ==> speaks_of c k l g b m x
+with speaks_of
+= if the_top c l b x = 22 then true
+  else (
+    let found : mutable bool = false in
+    for r in 0 .. row k.takes m
+      invariant found ==> (exists (i in 0 .. get k.takes m). named c k l g b i x)
+    do (if found || is_named c k l g b r x = false then () else found <- true) done;
+    found)
+
+let spec ranges (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (e : usize) : bool @opaque
+= get c.fname g = get c.why m && typed_row c k l b m e && speaks_of c k l g b m (arg_of l (b.term + arg_of l (b.term + get l.term e) 1) 0)
+
+let does_range (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (e : usize) : bool
+  ensures result ==> ranges c k l g b m e
+with ranges
+= let tb : usize = b.term in
+  row c.fname g = row c.why m && is_typed_row c k l b m e && does_speak_of c k l g b m (nth_arg l (tb + nth_arg l (tb + row l.term e) 1) 0)
+
+let spec all_ranged (c : core) (k : code) (l : logic) (z : terms) (g : usize) (b : base) (m : usize) : bool @opaque
+= forall (x in start l.xend m .. start l.xend m + get z.last m). means c.class l.axiom x = 15 || ranges c k l g b m x
+
+let are_ranged (c : core) (k : code) (l : logic) (z : terms) (g : usize) (b : base) (m : usize) : bool
+  ensures result ==> all_ranged c k l z g b m
+with all_ranged
+= let on : mutable bool = true in
+  let xb : usize = from_row l.xend m in
+  for x in xb .. xb + row z.last m
+    invariant on ==> (forall (i in start l.xend m .. x). means c.class l.axiom i = 15 || ranges c k l g b m i)
+  do (if on && (meaning c.class l.axiom x = 15 || does_range c k l g b m x) then () else on <- false) done;
+  on
+
+let spec founded (c : core) (k : code) (l : logic) (n : notes) (z : terms) (high : [u32]) (g : usize) (b : base) (m : usize) : bool @opaque
+= len n.fine = 0 || whole c l z n.fine m && grounded c l high z g m && all_ranged c k l z g b m
 
 let spec defined (c : core) (k : code) (l : logic) (n : notes) (ts : terms) (calls : [u32]) (high : [u32]) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool @opaque
 = let z = get l.term x in
   let i = arg_of l (b.term + z) 0 in
   let j = arg_of l (b.term + z) 1 in
   let o : usize = if get c.fend g = 0 then 0 else get c.fend g - 1 in
-  founded c l n ts high g m && defines c k g o m && steady c k l n m b && all_tied c k l n g b m && all_fitted c k l n g b (at_entry (get k.takes g)) from whose && (asks_all c k l n g b m || loose c k calls high g b o) &&
+  founded c k l n ts high g b m && defines c k g o m && steady c k l n m b && all_tied c k l n g b m && all_fitted c k l n g b (at_entry (get k.takes g)) from whose && (asks_all c k l n g b m || loose c k calls high g b o) &&
   means c.class l.axiom x = 16 && of_two c l b z 27 i j && (exists (r in 0 .. wants k o). called c k l n same g b o r i j)
 
 let is_defined (c : core) (k : code) (l : logic) (n : notes) (ts : terms) (calls : [u32]) (high : [u32]) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool
-  requires founded c l n ts high g m
+  requires founded c k l n ts high g b m
   ensures result ==> defined c k l n ts calls high same from whose g b m x
 with defined
 = let tb : usize = b.term in
@@ -339,29 +378,6 @@ let the_first (c : core) (name : u32) : usize
   done;
   g
 
-let spec speaks_of (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (x : u32) : bool @opaque
-= top c l b x = 22 || (exists (r in 0 .. get k.takes m). named c k l g b r x)
-
-let does_speak_of (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (x : u32) : bool
-  ensures result ==> speaks_of c k l g b m x
-with speaks_of
-= if the_top c l b x = 22 then true
-  else (
-    let found : mutable bool = false in
-    for r in 0 .. row k.takes m
-      invariant found ==> (exists (i in 0 .. get k.takes m). named c k l g b i x)
-    do (if found || is_named c k l g b r x = false then () else found <- true) done;
-    found)
-
-let spec ranges (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (e : usize) : bool @opaque
-= get c.fname g = get c.why m && typed_row c k l b m e && speaks_of c k l g b m (arg_of l (b.term + arg_of l (b.term + get l.term e) 1) 0)
-
-let does_range (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (e : usize) : bool
-  ensures result ==> ranges c k l g b m e
-with ranges
-= let tb : usize = b.term in
-  row c.fname g = row c.why m && is_typed_row c k l b m e && does_speak_of c k l g b m (nth_arg l (tb + nth_arg l (tb + row l.term e) 1) 0)
-
 let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) (owed : [u8]) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (first : [u32]) (new : inout mutable [u32]) : (usize, usize, usize)
 with founded
 = let some : mutable usize = 0 in
@@ -391,7 +407,7 @@ with founded
       let how' : table = { rule = rule; clause = clause; off = off; subst = subst } in
       let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = [] } in
       let z : terms = { fine = fine; how = how'; reach = reach; low = low; held = w; last = last } in
-      let firm = right && is_whole c l z m && is_grounded c l high z g m in
+      let firm = right && is_whole c l z m && is_grounded c l high z g m && are_ranged c k l z g b m in
       for x in from_row l.xend m .. row l.xend m do
         let how = meaning c.class l.axiom x in
         if how <> 16 && how <> 24 then ()

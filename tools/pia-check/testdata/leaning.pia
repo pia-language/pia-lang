@@ -25,3 +25,17 @@ let last (n : int{0..9}) : unit
   requires falling n <= 3
   ensures falling n <= 3
 = ()
+
+(* The solver is told of a call as an argument under the range of what it is given,
+   which is what the definition itself asks for. *)
+let spec most (a : usize) (b : usize) : usize = if a <= b then b else a
+
+let spec spent (n : usize) (w : usize) : usize @opaque
+  decreases n
+= if n = 0 then 0 else most (spent (n - 1) w) (most 1 w)
+
+let lemma step (n : usize) (w : usize) : unit
+  requires n < 18446744073709551615
+  ensures spent (n + 1) w = most (spent n w) (most 1 w)
+  with spent
+= ()
