@@ -598,6 +598,14 @@ if turn; then
   code 10 20 16 57
   wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 4
 
+  # What its functions promise of slots and of those lengths, their goals claim.
+  line=" promises that calls rely on are what a goal of the function called claims"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") promises are of what slots hold, not 10"
+  renamed "pia.fills 9" "pia.moved_out 8" "smt.array.store 7"
+  wanted 10 "$terms" "$(word 8)" 42
+  wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 34
+
   # And its goals: of a store, that the slot is full or empty, and of what the code
   # says of slots, of the lengths of those slices and of their elements.
   line=" goals ask what the rules here say"

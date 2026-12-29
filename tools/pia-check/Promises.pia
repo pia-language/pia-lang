@@ -12,7 +12,9 @@
    a parameter as the call leaves it, or the length of one or what it has. The
    function's term has to be the same of what the function has there: of its
    parameter where it starts, of what it returns, or of its parameter where it
-   returns, by Pia.Check.Values and Pia.Check.Written. Pia.Check.Given holds
+   returns, by Pia.Check.Values and Pia.Check.Written. It is the same of what the
+   elements of a buffer have beside their contents: which of its slots are full,
+   or how long the slices are that it holds. Pia.Check.Given holds
    each call to the same. A goal may have a name for what the row says in full,
    where a fact of the goal says that the name is that (Pia.Check.Named). What a
    goal claims of each element of a buffer it may claim only of one in the range
@@ -31,12 +33,12 @@ import Pia.Check.Named.Named { renamed, is_renamed, name_like, is_binds_none }
 import Pia.Check.Forms.Forms { base, notes, top, the_top, operand, the_operand, has, does_have, known, is_known, term_at, the_term }
 import Pia.Check.Values.Values { the_value, of_value }
 import Pia.Check.Names.Names { owned, is_owned }
-import Pia.Check.Written.Written { the_day }
+import Pia.Check.Written.Written { day_of, the_day, slots_of, the_slots }
 import Pia.Check.Contents.Contents { held_side, is_held_side }
 import Pia.Check.Typed.Typed { side_of, is_side_of }
 import Pia.Check.Asked.Asked { is_buffer, buffer, names_it, does_name }
 import Pia.Check.Returns.Returns { lists, does_list, constant_there, is_constant_there }
-import Pia.Check.Given.Given { own_value, own_state, the_own_value, the_own_state, give_what, wants, the_wants, long_is, is_long, said_is, is_said }
+import Pia.Check.Given.Given { own_value, own_state, the_own_value, the_own_state, has_what, does_have_what, give_what, wants, the_wants, long_is, is_long, said_is, is_said }
 
 interface Promises = sig
   (** For each term of a contract, 1 more than the function's term that it is
@@ -48,8 +50,11 @@ interface Promises = sig
   (** The terms that value v of contract m has, those that `pair` has a term
       of f for, are what f has there. *)
   let spec agrees : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> bool
-  (** Value v of contract m, 1 less than v', has t for its term or its
-      length's. *)
+  (** What the elements of value v of contract m have beside their contents, such
+      as which of its slots are full, is that of what f has there. *)
+  let spec agrees_inside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> bool
+  (** Value v of contract m, 1 less than v', has t for its term, its length's or
+      that of what its elements have. *)
   let spec says_what : (k : code) -> (m : usize) -> (v' : u32) -> (t : u32) -> bool
   (** Term t of the contract whose terms start at kb is that of f that `pair`
       has for it, up to te: the same operator or name applied to the same
@@ -133,11 +138,17 @@ let spec agrees (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : u
   let u = if get k.long y = 0 then 0 else get h.pair (start l.tend m + (get k.long y - 1)) in
   let w = if get k.said y = 0 then 0 else get h.pair (start l.tend m + (get k.said y - 1)) in
   (u = 0 || long_is k n b x (u - 1)) &&
-  (w = 0 || said_is c k l n f b o x (own_state k n f o v) y (w - 1))
+  (w = 0 || said_is c k l n f b o x (own_state k n f o v) y (w - 1)) && agrees_inside c k l n h f b o m v
+
+let spec agrees_inside (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool @opaque
+= let y : usize = start k.vend m + v in
+  let z = if get k.inner y = 0 then 0 else get h.pair (start l.tend m + (get k.inner y - 1)) in
+  z = 0 || has_what c k l n b (slots_of k (day_of k f b)) (own_value k f o v) (own_state k n f o v) (z - 1) 8
 
 let spec says_what (k : code) (m : usize) (v' : u32) (t : u32) : bool @opaque
 = v' <> 0 && v' - 1 < get k.takes m &&
-  (get k.said (start k.vend m + (v' - 1)) = int t + 1 || get k.long (start k.vend m + (v' - 1)) = int t + 1)
+  (get k.said (start k.vend m + (v' - 1)) = int t + 1 || get k.long (start k.vend m + (v' - 1)) = int t + 1 ||
+   get k.inner (start k.vend m + (v' - 1)) = int t + 1)
 
 let spec carried (c : core) (k : code) (l : logic) (h : table) (b : base) (m : usize) (kb : u32) (te : u32) (t : u32) : bool @opaque
 = let u : usize = get h.pair (kb + t) in
@@ -240,6 +251,15 @@ let spec borne (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : us
 let spec stands (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (m : usize) (x : usize) : bool @opaque
 = bridged c k l n h f b m && (exists (p in 0 .. len c.oname) (g in 0 .. len c.kind). borne c k l n h f b m x p g)
 
+let does_agree_inside (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool
+  ensures result = agrees_inside c k l n h f b o m v
+with agrees_inside
+= let lo : usize = from_row k.vend m in
+  let kb : usize = from_row l.tend m in
+  let inner = row k.inner (lo + v) in
+  let z = if inner = 0 then 0 else row h.pair (kb + (inner - 1)) in
+  z = 0 || does_have_what c k l n b (the_slots k (the_day k f b)) (the_own_value k f o v) (the_own_state k n f o v) (z - 1) 8
+
 let does_agree (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool
   ensures result = agrees c k l n h f b o m v
 with agrees
@@ -251,7 +271,8 @@ with agrees
   let said = row k.said y in
   let u = if long = 0 then 0 else row h.pair (kb + (long - 1)) in
   let w = if said = 0 then 0 else row h.pair (kb + (said - 1)) in
-  (u = 0 || is_long k n b x (u - 1)) && (w = 0 || is_said c k l n f b o x (the_own_state k n f o v) y (w - 1))
+  (u = 0 || is_long k n b x (u - 1)) && (w = 0 || is_said c k l n f b o x (the_own_state k n f o v) y (w - 1)) &&
+  does_agree_inside c k l n h f b o m v
 
 let does_say_what (k : code) (m : usize) (v' : u32) (t : u32) : bool
   ensures result = says_what k m v' t
@@ -259,7 +280,7 @@ with says_what
 = let lo : usize = from_row k.vend m in
   let t' : u64 = t in
   if v' = 0 then false
-  else v' - 1 < row k.takes m && (row k.said (lo + (v' - 1)) = t' + 1 || row k.long (lo + (v' - 1)) = t' + 1)
+  else v' - 1 < row k.takes m && (row k.said (lo + (v' - 1)) = t' + 1 || row k.long (lo + (v' - 1)) = t' + 1 || row k.inner (lo + (v' - 1)) = t' + 1)
 
 let is_carried (c : core) (k : code) (l : logic) (h : table) (b : base) (m : usize) (kb : u32) (te : u32) (t : u32) : bool
   ensures result ==> carried c k l h b m kb te t
@@ -624,7 +645,16 @@ let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize
   do
     let said = row k.said (vb + v) in
     let long = row k.long (vb + v) in
+    let inner = row k.inner (vb + v) in
     (if long = 0 || v = 0xffff_ffff then () else put slot (at + (long - 1)) (v + 1));
+    (if inner = 0 || v = 0xffff_ffff then ()
+     else (
+       put slot (at + (inner - 1)) (v + 1);
+       let z = row pair (at + (inner - 1)) in
+       if z = 0 then ()
+       else (
+         let n : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
+         give_what c k l n b (the_slots k y) own held (the_own_value k f o v) (the_own_state k n f o v) (z - 1) least 8)));
     if said = 0 || v = 0xffff_ffff then ()
     else (
       put slot (at + (said - 1)) (v + 1);
@@ -669,7 +699,9 @@ let settle (c : core) (k : code) (l : logic) (n : notes) (pair : inout mutable [
       else (
         let said = row k.said (vb + v) in
         let long = row k.long (vb + v) in
+        let inner = row k.inner (vb + v) in
         (if said = 0 then () else put pair (at + (said - 1)) 0);
+        (if inner = 0 then () else put pair (at + (inner - 1)) 0);
         if long = 0 then () else put pair (at + (long - 1)) 0)
     done;
     for t in 0 .. row l.tend m -| kb
