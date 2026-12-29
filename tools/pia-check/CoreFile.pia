@@ -353,6 +353,9 @@ classes [
   [ 133; "smt.int.constant value=295147905179352825856 : i71" ];
   [ 134; "smt.int.constant value=5444517870735015415413993718908291383296 : i135" ];
   [ 135; "const bv2int" ]; [ 136; "smt.int.constant value=0 : i65" ];
+  [ 215; "const *" ]; [ 216; "const +" ]; [ 217; "const -" ];
+  [ 218; "const <" ]; [ 219; "const <=" ]; [ 220; "const >" ]; [ 221; "const >=" ];
+  [ 222; "const to_real" ];
   [ 137; "i1" ];
   [ 151; "pia.region" ]; [ 152; "pia.copy" ]; [ 149; "pia.array_of" ];
   [ 149; "pia.to_bits" ]; [ 149; "pia.from_bits" ];

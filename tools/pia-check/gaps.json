@@ -253,9 +253,7 @@
    "goals": 2,
    "promises": 2
   },
-  "tests/verify/int_measures.pia": {
-   "goals": 2
-  },
+  "tests/verify/int_measures.pia": {},
   "tests/verify/intervals.pia": {},
   "tests/verify/invariant_call_frame.pia": {
    "promises": 1,
@@ -487,9 +485,7 @@
    "promises": 1
   },
   "tests/verify/soft_failure.pia": {},
-  "tests/verify/solver.pia": {
-   "goals": 4
-  },
+  "tests/verify/solver.pia": {},
   "tests/verify/spec_arg_overloaded.pia": {},
   "tests/verify/spec_field_patterns.pia": {},
   "tests/verify/spec_param_region.pia": {},
