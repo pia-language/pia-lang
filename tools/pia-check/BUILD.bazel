@@ -90,6 +90,8 @@ pia_library(
         ":core_file",
         ":meaning",
         ":terms",
+        ":typed",
+        ":values",
     ],
 )
 
@@ -431,6 +433,7 @@ pia_library(
         ":core_file",
         ":given",
         ":inlined",
+        ":meaning",
         ":needed",
         ":promises",
         ":reached",
@@ -1003,6 +1006,7 @@ sh_test(
         "$(rootpath testdata/borrowing.pia)",
         "$(rootpath testdata/lemmas.pia)",
         "$(rootpath testdata/reading.pia)",
+        "$(rootpath testdata/bytes.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1020,6 +1024,7 @@ sh_test(
         "testdata/arrays.pia",
         "testdata/inside.pia",
         "testdata/borrowing.pia",
+        "testdata/bytes.pia",
         "testdata/reading.pia",
         "testdata/lemmas.pia",
         "testdata/lent.pia",

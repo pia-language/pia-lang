@@ -13,10 +13,15 @@
    buffer's elements are in the range of their type in every state, so the row is
    true when it has the bounds of that type.
 
+   Where a goal calls a function of a specification in a quantifier, what the
+   function asks for may be such a range too. `kinds` has the type for each name,
+   and Pia.Check.Nested reads the range from it.
+
    A goal may say the same first, of an element that the definition of a call in
    its claim reads: `held_range` is the rule for that term too.
 
-   tests/lean/Raised.lean proves it (`elements_right`). *)
+   tests/lean/Raised.lean proves it (`elements_right`), and
+   tests/lean/CallFacts.lean what `kinds` is for (`kind_sound`). *)
 module Pia.Check.Contents : Contents
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -27,7 +32,11 @@ import Pia.Check.Typed.Typed { between, is_between, of_elements, is_of_elements,
 interface Contents = sig
   (** The notes have name t for the contents of a value of function f, whose
       values are at b, in some state. *)
-  let spec stands_for : (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (t : usize) -> bool
+  let spec stands_for : (k : code) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (t : usize) -> bool
+  (** `kinds` has for a name 0, or 1 more than the type of such a value. *)
+  let spec kinds_right : (k : code) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (kinds : [u32]) -> bool
+  let note_kinds : (k : code) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (kinds : inout mutable [u32]) -> unit
+    ensures kinds_right k own held f b kinds
   (** Term z, of those at h, says that a number read from such a name, at any
       place, is within the bounds of the elements of that slice or array. *)
   let spec held_range : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (h : base) -> (z : u32) -> bool
@@ -42,22 +51,37 @@ interface Contents = sig
   let tally : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (m : usize) -> usize
 end
 
-let spec stands_for (k : code) (n : notes) (f : usize) (b : base) (t : usize) : bool @opaque
-= let s = get n.own t in
-  let v : u64 = get n.held t in
+let spec stands_for (k : code) (own : [u32]) (held : [u32]) (f : usize) (b : base) (t : usize) : bool @opaque
+= let s = get own t in
+  let v : u64 = get held t in
   let hi : u64 = get k.vend f in
   let ob : u64 = b.op in
   s >= 2 * hi + 2 * ob + 2 && s % 2 = 0 && v <> 0 && b.value + v <= hi
 
-let does_stand (k : code) (n : notes) (f : usize) (b : base) (t : usize) : bool
-  ensures result = stands_for k n f b t
+let does_stand (k : code) (own : [u32]) (held : [u32]) (f : usize) (b : base) (t : usize) : bool
+  ensures result = stands_for k own held f b t
 with stands_for
-= let s : u64 = row n.own t in
-  let v : u64 = row n.held t in
+= let s : u64 = row own t in
+  let v : u64 = row held t in
   let vb : u64 = b.value in
   let ob : u64 = b.op in
   let hi : u64 = row k.vend f in
   s >= 2 * hi + 2 * ob + 2 && s % 2 = 0 && v <> 0 && vb + v <= hi
+
+let spec kinds_right (k : code) (own : [u32]) (held : [u32]) (f : usize) (b : base) (kinds : [u32]) : bool @opaque
+= forall (t in 0 .. len kinds). kinds.[t] <> 0 ==>
+    stands_for k own held f b t && kinds.[t] - 1 = get k.types (b.value + (get held t -| 1))
+
+let note_kinds (k : code) (own : [u32]) (held : [u32]) (f : usize) (b : base) (kinds : inout mutable [u32]) : unit
+with kinds_right
+= let vb : usize = b.value in
+  for t in 0 .. len kinds
+    invariant forall (i in 0 .. t). kinds.[i] <> 0 ==>
+      stands_for k own held f b i && kinds.[i] - 1 = get k.types (b.value + (get held i -| 1))
+  do
+    let s = row k.types (vb + (row held t -| 1)) in
+    kinds.[t] <- (if s < max u32 && does_stand k own held f b t then s + 1 else 0)
+  done
 
 let spec held_range (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (h : base) (z : u32) : bool @opaque
 = let i = arg_of l (h.term + z) 0 in
@@ -69,7 +93,7 @@ let spec held_range (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b
   let v = get n.held t in
   let s : usize = get k.types (b.value + (if v = 0 then 0 else v - 1)) in
   (flag c.class s = 107 || flag c.class s = 109 || flag c.class s = 202) && between c l h z x w y && top c l h w = 37 && takes l (h.term + w) 2 && top c l h j = 22 &&
-  stands_for k n f b t && of_elements c l h s x w y
+  stands_for k n.own n.held f b t && of_elements c l h s x w y
 
 let is_held_range (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (h : base) (z : u32) : bool
 with held_range
@@ -84,7 +108,7 @@ with held_range
   let v = row n.held t in
   let s : usize = row k.types (vb + (if v = 0 then 0 else v - 1)) in
   if mark c.class s <> 107 && mark c.class s <> 109 && mark c.class s <> 202 then false
-  else if v = 0 || does_stand k n f b t = false then false
+  else if v = 0 || does_stand k n.own n.held f b t = false then false
   else is_between c l h z x w y && the_top c l h w = 37 && is_takes l (tb + w) 2 && the_top c l h j = 22 &&
     is_of_elements c l h s x w y
 

@@ -36,6 +36,7 @@ lent=${30}
 borrowing=${31}
 lemmas=${32}
 reading=${33}
+bytes=${34}
 
 # Fourteen goals ask what the code says, and one of a product that its term may
 # have no room for does not. Each stops counting when it asks for something else,
@@ -339,6 +340,20 @@ expect 0 "$core" "0 more ask for something that no rule here says yet"
 for from in 'bv<65535>' 'slice<!pia.int<0, 65535>'; do
   LC_ALL=C sed "s/$from/$(echo "$from" | sed 's/65535/65534/')/g" "$core" >"$tmp/bad.core"
   [ "$(asks "$tmp/bad.core")" = 9 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with another bound in $from, not 9"
+done
+
+# The same where what a function means asks for that range, of an array that a
+# goal has a name for or that an `if` chose. The one more is of what a store puts
+# in one. The type has to be that of the array, with the bounds that are asked for.
+core=$tmp/bytes.core
+"$piac" --verify --no-lint --core-file="$core" "$bytes" >/dev/null ||
+  fail "piac, on bytes"
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 6 ] || fail "$(asks "$core") goals over an array of bytes ask what the code says, not 6"
+renamed "smt.ite 5"
+for more in 254 256; do
+  LC_ALL=C sed "s/slice<!pia.int<0, 255>/slice<!pia.int<0, $more>/g" "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = 3 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says of bytes up to $more, not 3"
 done
 
 # What calls assume that a function `ensures` is what its goals claim, for each

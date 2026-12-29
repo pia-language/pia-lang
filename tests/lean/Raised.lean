@@ -713,7 +713,7 @@ theorem freed_needed : ∃ (ok body : Nat → Prop), (∀ d, ok d → body d) �
 /-- `guards` in Asked.pia: what a quantifier says first may have more in it than
 that its variable is in its type's range, `inside`. Where the facts `known`, which
 the goal has, make the rest true of every value that is inside, as the second
-part of an `and` may take the first as given (`always` in Always.pia, by
+part of an `and` may take the first as given (`whole` in Always.pia, by
 `built_sound` in CallFacts.lean), the quantifier says neither less nor more
 without it, so a goal may have it on either side of an `implies`. Of a
 stand-in, which has all the values of its sort, `inside` is true. -/
