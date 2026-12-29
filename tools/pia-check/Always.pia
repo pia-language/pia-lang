@@ -291,6 +291,5 @@ let note_facts (c : core) (l : logic) (kinds : [u32]) (f : usize) (rule : inout 
   for x in from_row l.xend f .. row l.xend f
     invariant len subst = old (len subst) && used <= len subst
   do
-    if meaning c.class l.top (base + row l.term x) <> 45 then ()
-    else visit c l kinds rule clause off subst at new used tb (from_row l.xend f) { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64 false
+    visit c l kinds rule clause off subst at new used tb (from_row l.xend f) { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64 false
   done

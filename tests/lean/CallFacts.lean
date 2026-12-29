@@ -26,7 +26,8 @@ the call's own terms put for the contract's constants. This file proves:
    clause's constants may read its variable, but none that a quantifier of the
    clause's own has there.
    `kind_sound` (tools/pia-check/Contents.pia): what such a clause asks of an
-   element of an array may be what the type of its elements says.
+   element of an array may be what the type of its elements says, and
+   `number_sound`: what it asks of a name for a number what that one's says.
 6. `name_sound` and `repeat_sound` (tools/pia-check/Steps.pia): a fact that
    says what a new name is can be met, whatever is true; and what a goal
    proved, from names and from facts that hold, holds though those names are
@@ -802,6 +803,18 @@ theorem kind_sound (S : Sem U) {sel ite : Op} {Kind : Nat → (U → Prop) → P
   simp only [eval, evals]
   exact any _ rfl _
 
+/-- What `kinds_right` makes so of the other names: each stands for a number, or
+the length of a buffer, that is as its type says. -/
+def Naming (Kind : Nat → (U → Prop) → Prop) (a : Asg U) : Prop :=
+  ∀ k p, Kind k p → p (a k)
+
+/-- `of_number` in Nested.pia: what a row asks of such a name is so. This too is
+a `typed` of `Owed`, whose `Typed` is both this and `Holding`. -/
+theorem number_sound (S : Sem U) {Kind : Nat → (U → Prop) → Prop} {p : U → Prop} {k : Nat} {z : Term}
+    (hk : Kind k p) (asks : ∀ a e, p (eval S a (.con k) e) → S.yes (eval S a z e)) :
+    ∀ a e, Naming Kind a → S.yes (eval S a z e) :=
+  fun a e ha => asks a e (by simpa only [eval] using ha _ _ hk)
+
 /-- `owed`: z is a part of a condition, or of a fact before where it reads no
 variable, or right whatever its constants and variables are, or wherever the
 arrays have in them what their types say (`Typed`), or joins two. -/
@@ -823,13 +836,15 @@ theorem owed_sound (S : Sem U) {Typed : Asg U → Prop} (a : Asg U) (ht : Typed 
   | both _ _ hg hh => simp only [eval, evals, S.both]; exact ⟨hg, hh⟩
 
 /-- `sure`: what is made of such clauses. `Rows` are the meanings the file
-states, `every` the quantifier and `same` equality. Under a quantifier only
+states, `every` the quantifier and `same` equality. What the types say
+(`in_types`) needs no row. Under a quantifier only
 those conditions outside are kept that do not read its variable: `past_var`. -/
 inductive Built (S : Sem U) (Typed : Asg U → Prop) (Rows : Meaning → Prop) (every same : Op) (facts : List Term) :
     List Term → Term → Prop where
   | tru {ps} : Built S Typed Rows every same facts ps (.app .tru [])
   | same {ps g} : Built S Typed Rows every same facts ps (.app same [g, g])
   | path {ps p z} : p ∈ ps → Within p z → Built S Typed Rows every same facts ps z
+  | typed {ps z} : (∀ a e, Typed a → S.yes (eval S a z e)) → Built S Typed Rows every same facts ps z
   | told {ps M s r} : Rows M → Apart s r → Scoped S [] M.says →
       (∀ q ∈ M.asks, Scoped S [] q ∧ Owed S Typed facts ps (rename s r q)) →
       Built S Typed Rows every same facts ps (rename s r M.says)
@@ -852,6 +867,7 @@ theorem built_sound (S : Sem U) {Typed : Asg U → Prop} {Rows : Meaning → Pro
   | tru => intro e _; simp only [eval, evals]; exact S.tru e
   | same => intro e _; simp only [eval, evals]; exact hsame _ e
   | path hp hw => intro e h; exact within_at S a e hw (h _ hp)
+  | typed hr => intro e _; exact hr a e ht
   | told hM hap hs hr =>
       intro e h
       rw [eval_rename S hl a _ hap hs e (fun _ => default) (fun _ => rfl) (by simp)]

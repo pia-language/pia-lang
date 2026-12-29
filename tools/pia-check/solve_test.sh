@@ -146,5 +146,5 @@ for old in $(words "$term" "$(word 6)"); do
   cp "$core" "$tmp/bad.core"
   x=$((x + 1))
 done
-[ "$needed" = 6 ] || fail "$needed facts are needed for what follows, not 6"
+[ "$needed" = 4 ] || fail "$needed facts are needed for what follows, not 4"
 echo PASS

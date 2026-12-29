@@ -25,7 +25,7 @@ import Pia.Check.CoreFile.Reader { core, logic }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, alike_made, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, put, unify }
 import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
 import Pia.Check.Forms.Forms as F
-import Pia.Check.Typed.Typed { side_of, is_side_of }
+import Pia.Check.Typed.Typed { side_of, is_side_of, side_as, is_side_as, side_long, is_side_long }
 import Pia.Check.Meaning.Meaning { table, within, known, right, is_within, is_known, is_right, called, rows_of, part_as, part_of_fact }
 
 interface Nested = sig
@@ -58,8 +58,16 @@ interface Nested = sig
       which `kinds` has a type whose elements have that range, or what an `if`
       chooses, no more than n deep, from two that are so. *)
   let spec of_kind : (c : core) -> (l : logic) -> (w : work) -> (kb : u32) -> (tb : u32) -> (r : u32) -> (v : u32) -> (t : u32) -> (n : u32) -> bool
-  (** What stands for v is an element of such an array. *)
+  (** The term r of a row says that its term v is no less, or no greater, than
+      a literal, and that is so of any number of the type s - 1, or, where s is
+      0xffff_ffff, of any length. *)
+  let spec of_number : (c : core) -> (l : logic) -> (kb : u32) -> (r : u32) -> (v : u32) -> (s : u32) -> bool
+  (** What stands for v is an element of such an array, or a name for such a
+      number. *)
   let spec in_kind : (c : core) -> (l : logic) -> (w : work) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (r : u32) -> (v : u32) -> bool
+  (** The term t says that its term v, which is an element of such an array or a
+      name for such a number, is no less, or no greater, than a literal. *)
+  let spec in_types : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (t : u32) -> (v : u32) -> bool
   (** What stands for term r of a row is, or is right, or in the range of what
       it is an element of, or joins with `and`, no more than n deep, two that
       are so. *)
@@ -74,7 +82,8 @@ interface Nested = sig
   let spec given : (class : [u8]) -> (l : logic) -> (tb : u32) -> (u : conditions) -> (t : u32) -> bool
   (** The conditions but for those that read the variable v, or a later one. *)
   let spec past_var : (reach : [u32]) -> (tb : u32) -> (v : u32) -> (u : conditions) -> conditions
-  (** The term t is given, or told, or made of what is, no more than n deep.
+  (** The term t is given, or told, or what the types say, or made of what is, no
+      more than n deep.
       `top` is what `reach` says of the last quantifier's variable. *)
   let spec sure : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (tb : u32) -> (te : u32) -> (xb : u32) -> (reach : [u32]) -> (top : u32) -> (u : conditions) -> (y : u32) -> (t : u32) -> (n : u32) -> bool
   let is_sure : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (tb : u32) -> (te : u32) -> (xb : u32) -> (reach : [u32]) -> (top : u32) -> (u : conditions) -> (y : u32) -> (t : u32) -> (n : u32) -> bool
@@ -156,11 +165,28 @@ let rec spec of_kind (c : core) (l : logic) (w : work) (kb : u32) (tb : u32) (r 
   n <> 0 && means c.class l.top (base + t) = 36 && takes l (base + t) 3 &&
   of_kind c l w kb tb r v (arg_of l (base + t) 1) (n - 1) && of_kind c l w kb tb r v (arg_of l (base + t) 2) (n - 1)
 
+let spec of_number (c : core) (l : logic) (kb : u32) (r : u32) (v : u32) (s : u32) : bool @opaque
+= let b : F.base = { op = 0; term = kb; value = 0 } in
+  if s = max u32 then side_long c l b r v else s <> 0 && side_as c l b (s -| 1) r v
+
+let is_of_number (c : core) (l : logic) (kb : u32) (r : u32) (v : u32) (s : u32) : bool
+  ensures result = of_number c l kb r v s
+with of_number
+= let b : F.base = { op = 0; term = kb; value = 0 } in
+  if s = max u32 then is_side_long c l b r v else s <> 0 && is_side_as c l b (s -| 1) r v
+
 let spec in_kind (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (r : u32) (v : u32) : bool @opaque
 = let z = get subst (off + v) in
   let base : usize = tb in
   let a = base + (z -| 1) in
-  z <> 0 && means c.class l.top a = 37 && takes l a 2 && of_kind c l w kb tb r v (arg_of l a 0) 8
+  z <> 0 && (means c.class l.top a = 37 && takes l a 2 && of_kind c l w kb tb r v (arg_of l a 0) 8 ||
+             means c.class l.top a = 22 && of_number c l kb r v (get w.kinds (get l.top a)))
+
+let spec in_types (c : core) (l : logic) (w : work) (tb : u32) (t : u32) (v : u32) : bool @opaque
+= let base : usize = tb in
+  let a = base + v in
+  means c.class l.top a = 37 && takes l a 2 && of_kind c l w tb tb t v (arg_of l a 0) 8 ||
+  means c.class l.top a = 22 && of_number c l tb t v (get w.kinds (get l.top a))
 
 let rec spec owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (y : u32) (r : u32) (n : u32) : bool @opaque
   decreases n
@@ -199,7 +225,7 @@ let spec past_var (reach : [u32]) (tb : u32) (v : u32) (u : conditions) : condit
 
 let rec spec sure (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (reach : [u32]) (top : u32) (u : conditions) (y : u32) (t : u32) (n : u32) : bool @opaque
   decreases n
-= given c.class l tb u t || told c l w m tb te xb reach top u y t ||
+= given c.class l tb u t || told c l w m tb te xb reach top u y t || in_types c l w tb t (arg_of l (tb + t) 0) || in_types c l w tb t (arg_of l (tb + t) 1) ||
   n <> 0 && takes l (tb + t) 2 &&
   (means c.class l.top (tb + t) = 18 &&
    sure c l w m tb te xb reach top u y (arg_of l (tb + t) 0) (n - 1) && sure c l w m tb te xb reach top u y (arg_of l (tb + t) 1) (n - 1) ||
@@ -260,7 +286,18 @@ with in_kind
   if z = 0 then false
   else (
     let a = base + (z -| 1) in
-    meaning c.class l.top a = 37 && is_takes l a 2 && is_of_kind c l w kb tb r v (nth_arg l a 0) 8)
+    let q = meaning c.class l.top a in
+    if q = 22 then is_of_number c l kb r v (row w.kinds (row l.top a))
+    else q = 37 && is_takes l a 2 && is_of_kind c l w kb tb r v (nth_arg l a 0) 8)
+
+let is_in_types (c : core) (l : logic) (w : work) (tb : u32) (t : u32) (v : u32) : bool
+  ensures result = in_types c l w tb t v
+with in_types
+= let base : usize = tb in
+  let a = base + v in
+  let q = meaning c.class l.top a in
+  if q = 22 then is_of_number c l tb t v (row w.kinds (row l.top a))
+  else q = 37 && is_takes l a 2 && is_of_kind c l w tb tb t v (nth_arg l a 0) 8
 
 let rec is_owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (y : u32) (r : u32) (n : u32) : bool
   ensures result ==> owed c l w subst off kb tb xb u y r n
@@ -365,6 +402,7 @@ with sure
   let k = meaning c.class l.top a in
   if is_given c.class l tb u t then true
   else if is_told c l w m tb te xb reach top u y t then true
+  else if k = 30 && (is_in_types c l w tb t (nth_arg l a 0) || is_in_types c l w tb t (nth_arg l a 1)) then true
   else if n = 0 || is_takes l a 2 = false then false
   else (
     let g = nth_arg l a 0 in

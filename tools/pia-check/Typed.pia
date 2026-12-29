@@ -21,6 +21,7 @@ module Pia.Check.Typed : Typed
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
+import Pia.Check.Literals.Literals { under_at, is_under_at }
 import Pia.Check.Forms.Forms { near, base, top, the_top, of_two, is_of_two, exactly, is_exactly, wide_as, the_width, same_number, is_same_number, breadth, the_breadth }
 import Pia.Check.Values.Values { base_of, number_size, the_number_size }
 
@@ -41,12 +42,20 @@ interface Typed = sig
   (** Where the type of the elements starts in the name of a buffer's type s. *)
   let spec inner : (c : core) -> (l : logic) -> (s : usize) -> near
   (** Term u says that term z is no less than the least number of the type that
-      is spelt at p, or no more than its most, and has room for it. *)
+      is spelt at p, or than 0 where that is no less, or no more than its most,
+      or than a greater number, and has room for it. *)
   let spec one_side : (c : core) -> (l : logic) -> (b : base) -> (p : near) -> (u : u32) -> (z : u32) -> bool
   (** It says that of the elements of a buffer of the type s. *)
   let spec side_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
   let is_side_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
     ensures result = side_of c l b s u z
+  (** It says that of numbers of the type s, or of lengths. *)
+  let spec side_as : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
+  let is_side_as : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
+    ensures result = side_as c l b s u z
+  let spec side_long : (c : core) -> (l : logic) -> (b : base) -> (u : u32) -> (z : u32) -> bool
+  let is_side_long : (c : core) -> (l : logic) -> (b : base) -> (u : u32) -> (z : u32) -> bool
+    ensures result = side_long c l b u z
   (** The bounds are those of the elements of a buffer of the type s. *)
   let spec of_elements : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   let is_of_elements : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
@@ -173,9 +182,9 @@ let spec one_side (c : core) (l : logic) (b : base) (p : near) (u : u32) (z : u3
   let n = wide_as l.names p in
   p <= 0x1_0000_1000 && of_two c l b u 30 x y &&
   (y = z && top c l b x = 29 && number_size l p <= breadth c l b z &&
-   same_number l.names p 44 (start l.nend (get l.top (b.term + x)) + 30) 62 ||
+   (same_number l.names p 44 (start l.nend (get l.top (b.term + x)) + 30) 62 || exactly c l b x 0 && flag l.names p <> 45) ||
    x = z && top c l b y = 29 && flag l.names (p + n + 1) = 32 && number_size l (p + n + 2) <= breadth c l b z &&
-   same_number l.names (p + n + 2) 62 (start l.nend (get l.top (b.term + y)) + 30) 62)
+   under_at l.names (p + n + 2) (start l.nend (get l.top (b.term + y)) + 30))
 
 let is_one_side (c : core) (l : logic) (b : base) (p : near) (u : u32) (z : u32) : bool
   ensures result = one_side c l b p u z
@@ -188,9 +197,9 @@ with one_side
     let n = the_width l.names p in
     if is_of_two c l b u 30 x y = false then false
     else if y = z && the_top c l b x = 29 && the_number_size l p <= the_breadth c l b z &&
-            is_same_number l.names p 44 (from_row l.nend (row l.top (tb + x)) + 30) 62 then true
+            (is_same_number l.names p 44 (from_row l.nend (row l.top (tb + x)) + 30) 62 || is_exactly c l b x 0 && mark l.names p <> 45) then true
     else x = z && the_top c l b y = 29 && mark l.names (p + n + 1) = 32 && the_number_size l (p + n + 2) <= the_breadth c l b z &&
-         is_same_number l.names (p + n + 2) 62 (from_row l.nend (row l.top (tb + y)) + 30) 62)
+         is_under_at l.names (p + n + 2) (from_row l.nend (row l.top (tb + y)) + 30))
 
 let spec side_of (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) : bool @opaque
 = let p = inner c l s in
@@ -203,6 +212,31 @@ with side_of
 = let p = the_inner c l s in
   let q = the_kind (mark c.class s) in
   (q = 107 || q = 109) && p <= 0x1_0000_0ff0 && are_numbers_at l.names p && is_one_side c l b (p + 9) u z
+
+let spec side_long (c : core) (l : logic) (b : base) (u : u32) (z : u32) : bool @opaque
+= let x = arg_of l (b.term + u) 0 in
+  let y = arg_of l (b.term + u) 1 in
+  of_two c l b u 30 x y && breadth c l b z >= 65 &&
+  (y = z && exactly c l b x 0 || x = z && exactly c l b y (max u64))
+
+let is_side_long (c : core) (l : logic) (b : base) (u : u32) (z : u32) : bool
+  ensures result = side_long c l b u z
+with side_long
+= let tb : usize = b.term in
+  let x = nth_arg l (tb + u) 0 in
+  let y = nth_arg l (tb + u) 1 in
+  is_of_two c l b u 30 x y && the_breadth c l b z >= 65 &&
+  (y = z && is_exactly c l b x 0 || x = z && is_exactly c l b y (max u64))
+
+let spec side_as (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) : bool @opaque
+= let q = flag c.class s in
+  if q >= 96 && q <= 100 then one_side c l b (start l.nend s + 9) u z else q = 94 && side_long c l b u z
+
+let is_side_as (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) : bool
+  ensures result = side_as c l b s u z
+with side_as
+= let q = mark c.class s in
+  if q >= 96 && q <= 100 then is_one_side c l b (from_row l.nend s + 9) u z else q = 94 && is_side_long c l b u z
 
 let spec of_lengths (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let p = inner c l s in
