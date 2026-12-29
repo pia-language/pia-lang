@@ -1614,6 +1614,9 @@ struct Gen::Views {
                       const std::vector<Write> &writes, const TypedView &cast) {
     if (op == cast.at || !mayPrecede(cast.at, op))
       return true;
+    // Its own fill, in the round of a loop before.
+    if (op->hasAttr("pia.filled") && op->getNextNode() == cast.at)
+      return true;
     const Type type = cast.type;
     const Value from =
         cast.path.empty() ? cast.from : sliceAt(cast.from, cast.path);

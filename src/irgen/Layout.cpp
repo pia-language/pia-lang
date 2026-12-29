@@ -420,6 +420,33 @@ bool Gen::anyBytes(Type t) {
   return plainBytes(t) != 0;
 }
 
+// A cast that fills its view writes over all of `bytes`, the value of `arg`:
+// what they are after it is not known, by any name (#2296). The view is made
+// right after this, and holds what it was filled with.
+bool Gen::fillsOver(const Node &n, const Node &arg, Value bytes) {
+  if (contract_ || ghost_)
+    return true;
+  Type elem = elementType(bytes.getType());
+  const Node *root = &arg;
+  while (!root->kids.empty() &&
+         (root->kind == NodeKind::Field || root->kind == NodeKind::Index))
+    root = root->kids[0].get();
+  BindingPtr b = root->kind == NodeKind::Name && root->flags.empty()
+                     ? lookup(root->text)
+                     : nullptr;
+  if (b) {
+    if (!notKept(b, arg) || !wroteThrough(arg, b, bytes, elem))
+      return false;
+    forgetBorrowers(loc(n), b, elem, {}, nullptr, false, bytes);
+    forgetViews(loc(n), {b}, elem, bytes);
+  }
+  auto h = create<contract::HavocOthersOp>(loc(n), bytes, bytes, Value(),
+                                           Value(), Value(), Value());
+  h->setAttr("pia.written", b_.getUnitAttr());
+  h->setAttr("pia.filled", b_.getUnitAttr());
+  return true;
+}
+
 // `cast b`: the elements of `b` seen as elements of another plain type,
 // the slice type the context gives, `let w : [u32] = cast b` (ADR 0100,
 // amendment, section 8). Plain types are whole integer types and
@@ -603,7 +630,10 @@ R Gen::genCast(const Node &n, Type expected) {
   }
   Value at = create<FromIndexOp>(
       l, usize, create<AddressOp>(l, b_.getIndexType(), b->value));
-  auto op = create<ViewOp>(l, sl, at, toIndex(l, count));
+  Value cells = toIndex(l, count);
+  if (fill && !fillsOver(n, arg, b->value))
+    return std::nullopt;
+  auto op = create<ViewOp>(l, sl, at, cells);
   // The view covers its source's bytes and no others, so the overlap
   // checks may count it as a span of the source (castSource).
   op->setAttr("pia.within", b_.getUnitAttr());

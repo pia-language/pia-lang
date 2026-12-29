@@ -779,7 +779,8 @@ private:
 
   // Assertions that only say what a fresh constant is, each with that
   // constant, in the order they are made: the cells a spread's iteration
-  // owns, when that is a tile, and the tile's ends (#76). Some value of the
+  // owns, when that is a tile, and the tile's ends (#76), and the bytes after
+  // a cast that fills its view (#2296). Some value of the
   // constant always meets its definition, so where nothing else in a query
   // reads it, the query holds just as well without it. The queries of a
   // spread with no tiles stay as they are: dropping it there made them slower.

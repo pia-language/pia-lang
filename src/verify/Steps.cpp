@@ -211,7 +211,8 @@ bool Encoder::step(Operation *op) {
       h && h->hasAttr("pia.written")) {
     if (chosen_.contains(rootOf(h.getBuffer())))
       refuseChosenWrite(op);
-    writtenByLambda(h.getBuffer(), h.getIv());
+    writtenByLambda(h.getBuffer(),
+                    h->hasAttr("pia.filled") ? Value() : h.getIv());
     return true;
   }
   if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
