@@ -245,7 +245,7 @@ let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
     d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x false (d - 1) && only c k l n f b i h g y false (d - 1)
 
 let spec fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (fine : [u8]) (f : usize) (b : base) : bool @opaque
-= whole c l z fine f && Seen.kinds_right k own held f b z.held.kinds
+= whole c l z fine f && Seen.kinds_right c k l own held f b z.held.kinds
 
 let spec met (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
 = steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
@@ -467,7 +467,7 @@ let try_inside (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by
     check c k l n' f b && is_met_inside c k l n' m from whose f b i g)
 
 let is_fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (f : usize) (b : base) : bool
-  requires Seen.kinds_right k own held f b z.held.kinds
+  requires Seen.kinds_right c k l own held f b z.held.kinds
   ensures result ==> fair c k l own held z z.fine f b
 with fair
 = is_whole c l z f
@@ -475,16 +475,16 @@ with fair
 (* Fact x of function f is so, where what an array has in it is as the types in
    `kinds` say, and those are right. *)
 let spec ranged_right (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (f : usize) (b : base) (x : usize) : bool @opaque
-= holds c l z f x && Seen.kinds_right k own held f b z.held.kinds
+= holds c l z f x && Seen.kinds_right c k l own held f b z.held.kinds
 
 let mark_facts (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (f : usize) (b : base) (ranged : inout mutable [u8]) : unit
-  requires Seen.kinds_right k own held f b z.held.kinds
+  requires Seen.kinds_right c k l own held f b z.held.kinds
   ensures forall (x in 0 .. len ranged). ranged.[x] <> 0 ==> old ranged.[x] <> 0 || ranged_right c k l own held z f b x
 with ranged_right
 = for x in from_row l.xend f .. row l.xend f
     invariant forall (y in 0 .. len ranged). ranged.[y] <> 0 ==> old ranged.[y] <> 0 || ranged_right c k l own held z f b y
   do
-    if x < len ranged && meaning c.class l.top (from_row l.tend f + row l.term x) = 45 && does_hold c l z f x then ranged.[x] <- 1 else ()
+    if x < len ranged && ranged.[x] = 0 && does_hold c l z f x then ranged.[x] <- 1 else ()
   done
 
 let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize)
@@ -525,7 +525,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       let first = row at (row c.fname f) in
       (if first = 0 || row c.how f <> 0 then ()
        else P.find c k l f b (first - 1) size by one two since still own held pair slot new);
-      Seen.note_kinds k own held f b kinds;
+      Seen.note_kinds c k l own held f b kinds;
       note_fine c l kinds f fine shut last rule clause off subst reach low first' new' used;
       note_facts c l kinds f rule clause off subst first' new' used;
       let how : table = { rule = rule; clause = clause; off = off; subst = subst } in

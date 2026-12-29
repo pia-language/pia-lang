@@ -6,13 +6,12 @@
    "facts": 16
   },
   "lib/Pia/Core/Algo/Merge.pia": {
-   "goals": 3,
-   "facts": 8
+   "goals": 1,
+   "facts": 5
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
   "lib/Pia/Core/Algo/Numeric.pia": {
-   "promises": 12,
-   "facts": 5
+   "promises": 12
   },
   "lib/Pia/Core/Algo/PartialSort.pia": {
    "promises": 1,
@@ -20,17 +19,13 @@
   },
   "lib/Pia/Core/Algo/Partition.pia": {},
   "lib/Pia/Core/Algo/Permutation.pia": {},
-  "lib/Pia/Core/Algo/Remove.pia": {
-   "facts": 1
-  },
+  "lib/Pia/Core/Algo/Remove.pia": {},
   "lib/Pia/Core/Algo/Search.pia": {},
-  "lib/Pia/Core/Algo/Set.pia": {
-   "facts": 4
-  },
+  "lib/Pia/Core/Algo/Set.pia": {},
   "lib/Pia/Core/Algo/SetSymmetric.pia": {},
   "lib/Pia/Core/Algo/SetUnion.pia": {},
   "lib/Pia/Core/Algo/Sort.pia": {
-   "facts": 12
+   "facts": 9
   },
   "lib/Pia/Core/Ascii.pia": {},
   "lib/Pia/Core/Bit.pia": {
@@ -73,7 +68,7 @@
   },
   "lib/Pia/Math/Cost.pia": {
    "promises": 5,
-   "facts": 12
+   "facts": 9
   },
   "lib/Pia/Math/Log.pia": {
    "promises": 4
@@ -130,20 +125,19 @@
   "tests/verify/by_lean.pia": {},
   "tests/verify/callee_exact.pia": {},
   "tests/verify/cast_aligned.pia": {
-   "goals": 2,
-   "facts": 3
+   "goals": 2
   },
   "tests/verify/cast_arrays.pia": {
    "goals": 2,
    "contracts": 1,
-   "facts": 4
+   "facts": 3
   },
   "tests/verify/cast_variants.pia": {
-   "facts": 2
+   "facts": 1
   },
   "tests/verify/cells_state.pia": {
    "goals": 5,
-   "facts": 3
+   "facts": 1
   },
   "tests/verify/concept_drop.pia": {},
   "tests/verify/concept_includes.pia": {},
@@ -229,7 +223,7 @@
   "tests/verify/generic_partial_instance.pia": {},
   "tests/verify/generic_requirement_costs.pia": {},
   "tests/verify/generic_size_of.pia": {
-   "facts": 9
+   "facts": 6
   },
   "tests/verify/generic_spec_arg.pia": {},
   "tests/verify/goal_keys.pia": {},
@@ -307,7 +301,7 @@
   "tests/verify/lambda_once.pia": {},
   "tests/verify/lambda_overloads.pia": {
    "calls": 1,
-   "facts": 3
+   "facts": 2
   },
   "tests/verify/lambda_results.pia": {
    "contracts": 2
@@ -456,7 +450,7 @@
   "tests/verify/record_buffers.pia": {
    "goals": 2,
    "promises": 1,
-   "facts": 5
+   "facts": 3
   },
   "tests/verify/record_eq_buffers.pia": {},
   "tests/verify/record_literal_overloads.pia": {},
@@ -497,7 +491,7 @@
    "promises": 21,
    "calls": 1,
    "contracts": 1,
-   "facts": 44
+   "facts": 36
   },
   "tests/verify/sediment_transport.pia": {
    "promises": 11,
@@ -522,8 +516,7 @@
   },
   "tests/verify/slice_lengths.pia": {
    "goals": 4,
-   "promises": 2,
-   "facts": 6
+   "promises": 2
   },
   "tests/verify/slice_slots_generic.pia": {
    "goals": 1,

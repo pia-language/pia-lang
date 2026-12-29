@@ -40,10 +40,6 @@ bytes=${34}
 tables=${35}
 whole=${36}
 
-# Fourteen goals ask what the code says, and one of a product that its term may
-# have no room for does not. Each stops counting when it asks for something else,
-# and some do when an operation or an operator that makes them is renamed.
-line=" goals ask what the rules here say"
 asks() {
   said "$1" "$line"
   echo "$n"
@@ -72,32 +68,7 @@ wanted() {
   [ "$i" = "$3" ] || fail "$i words read, not $3"
   [ "$lost" = "$4" ] || fail "$lost of $3 words of the code are needed, not $4"
 }
-core=$tmp/raised.core
-"$piac" --verify --no-lint --core-file="$core" "$raised" >/dev/null ||
-  fail "piac, on raised"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals ask what the code says, not 14"
-renamed "pia.constant 2" "arith.constant 13" "pia.cmp 6" "arith.xori 13" \
-  "arith.andi 11" "arith.ori 10" "pia.add 12" "pia.sub 10" "pia.mul 10" \
-  "pia.div 8" "pia.rem 10" "pia.convert 6" "pia.from_index 12" "scf.if 5" \
-  "scf.yield 10" "pia.len 12" "overflow=0 2" \
-  "predicate=1 13" "pia_contract.ensures 10" "pia_contract.assert 13" \
-  "smt.eq 6" "smt.ite 10" "smt.bv.neg 10"
-asked=$((9 + 6 * $(word 1) + 7 * $(word 2) + 4 * $(word 3)))
-lost=0
-g=0
-cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-for old in $(words "$asked" "$(word 3)"); do
-  put "$tmp/bad.core" $((asked + g)) 1
-  said "$tmp/bad.core" " goals ask what the rules here say"
-  [ "$n" = 14 ] || lost=$((lost + 1))
-  cp "$core" "$tmp/bad.core"
-  g=$((g + 1))
-done
-[ "$lost" = 14 ] || fail "$lost goals have to ask what they do, not 14"
-# So do some when the term of a value, the length of one or an operand is
-# another, but for those that only the product, a `requires` or a `return`
-# reads.
+# code <goals> <terms> <lengths> <operands>: how many of each are needed.
 code() {
   uses=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * $(word 1) + 8 * $(word 2)))
   terms=$((uses + $(word 7) + $(word 8)))
@@ -105,509 +76,611 @@ code() {
   wanted "$1" $((terms + $(word 8))) "$(word 8)" "$3"
   wanted "$1" "$uses" "$(word 7)" "$4"
 }
-code 14 27 1 91
+# turn: whether the next part of this test is one for this shard to run (macOS
+# has time for a few of them only). Each reads a core file of its own.
+[ -z "${TEST_SHARD_STATUS_FILE-}" ] || touch "$TEST_SHARD_STATUS_FILE"
+part=0
+turn() {
+  part=$((part + 1))
+  line=" goals ask what the rules here say"
+  [ $((part % ${TEST_TOTAL_SHARDS:-1})) = "${TEST_SHARD_INDEX:-0}" ]
+}
+
+# Fourteen goals ask what the code says, and one of a product that its term may
+# have no room for does not. Each stops counting when it asks for something else,
+# and some do when an operation or an operator that makes them is renamed.
+if turn; then
+  core=$tmp/raised.core
+  "$piac" --verify --no-lint --core-file="$core" "$raised" >/dev/null ||
+    fail "piac, on raised"
+  expect 0 "$core" "1 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals ask what the code says, not 14"
+  renamed "pia.constant 2" "arith.constant 13" "pia.cmp 6" "arith.xori 13" \
+    "arith.andi 11" "arith.ori 10" "pia.add 12" "pia.sub 10" "pia.mul 10" \
+    "pia.div 8" "pia.rem 10" "pia.convert 6" "pia.from_index 12" "scf.if 5" \
+    "scf.yield 10" "pia.len 12" "overflow=0 2" \
+    "predicate=1 13" "pia_contract.ensures 10" "pia_contract.assert 13" \
+    "smt.eq 6" "smt.ite 10" "smt.bv.neg 10"
+  asked=$((9 + 6 * $(word 1) + 7 * $(word 2) + 4 * $(word 3)))
+  lost=0
+  g=0
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  for old in $(words "$asked" "$(word 3)"); do
+    put "$tmp/bad.core" $((asked + g)) 1
+    said "$tmp/bad.core" " goals ask what the rules here say"
+    [ "$n" = 14 ] || lost=$((lost + 1))
+    cp "$core" "$tmp/bad.core"
+    g=$((g + 1))
+  done
+  [ "$lost" = 14 ] || fail "$lost goals have to ask what they do, not 14"
+  # So do some when the term of a value, the length of one or an operand is
+  # another, but for those that only the product, a `requires` or a `return`
+  # reads.
+  code 14 27 1 91
+fi
 
 # The same of bounds, lengths and what is so in an iteration of a loop. The
 # length of a buffer that has it from another, no rule says yet.
-core=$tmp/reached.core
-"$piac" --verify --no-lint --core-file="$core" "$reached" >/dev/null ||
-  fail "piac, on reached"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals in loops ask what the code says, not 14"
-renamed "scf.for 9" "scf.while 8" "scf.condition 9" "pia.load 12" \
-  "pia.store 12" "pia.slice 9" "pia.len 2" "pia.array 13" "pred=0 5" "pred=3 4" \
-  "smt.bv.neg 8" "pia.to_index 4"
-code 14 44 9 71
+if turn; then
+  core=$tmp/reached.core
+  "$piac" --verify --no-lint --core-file="$core" "$reached" >/dev/null ||
+    fail "piac, on reached"
+  expect 0 "$core" "1 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals in loops ask what the code says, not 14"
+  renamed "scf.for 9" "scf.while 8" "scf.condition 9" "pia.load 12" \
+    "pia.store 12" "pia.slice 9" "pia.len 2" "pia.array 13" "pred=0 5" "pred=3 4" \
+    "smt.bv.neg 8" "pia.to_index 4"
+  code 14 44 9 71
 
-# Two rows of its contracts are about a buffer as a loop leaves it, which only
-# the function's own goals read. They count while the bounds are its elements'.
-line=" more that calls rely on are what the types of a contract say"
-expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
-[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") rows are what a type says, not 16"
-renamed "smt.array.select 7" "smt.and 0" "!pia.slice 5"
-line=" goals ask what the rules here say"
+  # Two rows of its contracts are about a buffer as a loop leaves it, which only
+  # the function's own goals read. They count while the bounds are its elements'.
+  line=" more that calls rely on are what the types of a contract say"
+  expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+  [ "$(asks "$core")" = 16 ] || fail "$(asks "$core") rows are what a type says, not 16"
+  renamed "smt.array.select 7" "smt.and 0" "!pia.slice 5"
+  line=" goals ask what the rules here say"
+fi
 
 # The same of what a call asks for, which is read from the code of the function
 # called, and applies a specification function's name where that calls one. An
 # array it reads is what the buffer has there, before a write or after, as is
 # that of an element that the code loads. Which of two `requires` a goal is for
 # is the order of the goals.
-core=$tmp/called.core
-"$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
-  fail "piac, on called"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-# Four goals still count when `smt.apply_func` has another name everywhere: the
-# row of the called function's contract then says the same of it, and that row is
-# what no longer counts.
-[ "$(asks "$core")" = 33 ] || fail "$(asks "$core") goals of calls ask what the code says, not 33"
-renamed "func.call 14" "pia_contract.requires 14" "pia.len 22" "pia.constant 2" \
-  "pia.add 26" "pia.sub 26" "pia.mul 31" "pia.div 29" "pia.rem 32" "pia.cmp 14" \
-  "predicate=1 31" "arith.andi 29" "arith.ori 25" "arith.cmpi 32" \
-  "arith.constant 31" "pia.slice 26" "smt.apply_func 30" \
-  "pia.load 22" "pia.store 29" "smt.array.select 25"
-code 33 40 10 176
-# In `again`, two calls ask the same of one buffer, which a call writes in
-# between, so each reads an array of its own: the goal of the second does not
-# count when it passes the first one's array.
-args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
-swap=$(words "$args" "$(word 5)" | awk '{ x[NR] = $1 }
-  END { for (q = NR - 2; q > 40; q--) for (p = q - 1; p > q - 40; p--)
-    if (x[p] == x[q] && x[p + 1] < x[p] && x[p] < x[q + 1] && x[p + 2] == 1 && x[q + 2] == 1) { print q, x[p + 1]; exit } }')
-[ -n "$swap" ] || fail "no two arrays for what one buffer has"
-cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-put "$tmp/bad.core" $((args + ${swap% *})) "${swap#* }"
-[ "$(asks "$tmp/bad.core")" = 32 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 32"
+if turn; then
+  core=$tmp/called.core
+  "$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
+    fail "piac, on called"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  # Four goals still count when `smt.apply_func` has another name everywhere: the
+  # row of the called function's contract then says the same of it, and that row is
+  # what no longer counts.
+  [ "$(asks "$core")" = 33 ] || fail "$(asks "$core") goals of calls ask what the code says, not 33"
+  renamed "func.call 14" "pia_contract.requires 14" "pia.len 22" "pia.constant 2" \
+    "pia.add 26" "pia.sub 26" "pia.mul 31" "pia.div 29" "pia.rem 32" "pia.cmp 14" \
+    "predicate=1 31" "arith.andi 29" "arith.ori 25" "arith.cmpi 32" \
+    "arith.constant 31" "pia.slice 26" "smt.apply_func 30" \
+    "pia.load 22" "pia.store 29" "smt.array.select 25"
+  code 33 40 10 176
+  # In `again`, two calls ask the same of one buffer, which a call writes in
+  # between, so each reads an array of its own: the goal of the second does not
+  # count when it passes the first one's array.
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  swap=$(words "$args" "$(word 5)" | awk '{ x[NR] = $1 }
+    END { for (q = NR - 2; q > 40; q--) for (p = q - 1; p > q - 40; p--)
+      if (x[p] == x[q] && x[p + 1] < x[p] && x[p] < x[q + 1] && x[p + 2] == 1 && x[q + 2] == 1) { print q, x[p + 1]; exit } }')
+  [ -n "$swap" ] || fail "no two arrays for what one buffer has"
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + ${swap% *})) "${swap#* }"
+  [ "$(asks "$tmp/bad.core")" = 32 ] || fail "$(asks "$tmp/bad.core") goals count with an array from before a write, not 32"
+fi
 
 # The same of what a loop keeps, on entry and after an iteration, and of its
 # measure. A sum that is only returned has no term, so its goal has the only one.
-core=$tmp/kept.core
-"$piac" --verify --no-lint --core-file="$core" "$kept" >/dev/null ||
-  fail "piac, on kept"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 19 ] || fail "$(asks "$core") goals of what loops keep ask what the code says, not 19"
-renamed "scf.for 10" "scf.while 10" "scf.condition 12" "scf.yield 14" \
-  "pia.sub 11" "pia.add 13" "pia.cmp 7" "pia.mul 17" "arith.andi 17" \
-  "scf.if 17" "pia.to_index 12" "pia.from_index 16" "pia.convert 17"
-code 19 40 0 74
+if turn; then
+  core=$tmp/kept.core
+  "$piac" --verify --no-lint --core-file="$core" "$kept" >/dev/null ||
+    fail "piac, on kept"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 19 ] || fail "$(asks "$core") goals of what loops keep ask what the code says, not 19"
+  renamed "scf.for 10" "scf.while 10" "scf.condition 12" "scf.yield 14" \
+    "pia.sub 11" "pia.add 13" "pia.cmp 7" "pia.mul 17" "arith.andi 17" \
+    "scf.if 17" "pia.to_index 12" "pia.from_index 16" "pia.convert 17"
+  code 19 40 0 74
+fi
 
 # The same of operators on bits, of how far a shift is, of results that no other
 # goal reads and of a recursive call's measure.
-core=$tmp/shifted.core
-"$piac" --verify --no-lint --core-file="$core" "$shifted" >/dev/null ||
-  fail "piac, on shifted"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of shifts ask what the code says, not 18"
-renamed "pia.band 15" "pia.bor 16" "pia.bxor 16" "pia.shl 11" "pia.shr 13" \
-  "pia.add 17" "pia_contract.decreases 17" "func.call 17" "smt.bv.and 15" \
-  "smt.bv.or 16" "smt.bv.xor 16" "smt.bv.shl 13" "smt.bv.ashr 14"
-code 18 25 0 54
+if turn; then
+  core=$tmp/shifted.core
+  "$piac" --verify --no-lint --core-file="$core" "$shifted" >/dev/null ||
+    fail "piac, on shifted"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of shifts ask what the code says, not 18"
+  renamed "pia.band 15" "pia.bor 16" "pia.bxor 16" "pia.shl 11" "pia.shr 13" \
+    "pia.add 17" "pia_contract.decreases 17" "func.call 17" "smt.bv.and 15" \
+    "smt.bv.or 16" "smt.bv.xor 16" "smt.bv.shl 13" "smt.bv.ashr 14"
+  code 18 25 0 54
+fi
 
 # The same of a buffer that a function never writes, whose array is one before a
 # write to another and after it. It is not when an operand of what writes, or of
 # what gives a buffer, is that one. A call has it for an operand where the
 # function called does not write it.
-core=$tmp/quiet.core
-"$piac" --verify --no-lint --core-file="$core" "$quiet" >/dev/null ||
-  fail "piac, on quiet"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 25 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 25"
-renamed "pia.store 20" "pia.load 15"
-code 25 38 7 118
+if turn; then
+  core=$tmp/quiet.core
+  "$piac" --verify --no-lint --core-file="$core" "$quiet" >/dev/null ||
+    fail "piac, on quiet"
+  expect 0 "$core" "1 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 25 ] || fail "$(asks "$core") goals of buffers ask what the code says, not 25"
+  renamed "pia.store 20" "pia.load 15"
+  code 25 38 7 118
+fi
 
 # The same of a quantifier over one variable, in what a call requires and in what
 # a loop keeps, whose body stands in another's and whose range is its type's. It
 # may say first that what it reads or calls gives numbers of their types, and it
 # may read the variable of one around it. No rule reads a definition stated there.
-core=$tmp/bound.core
-"$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
-  fail "piac, on bound"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 14"
-renamed "pia_contract.forall 7" "pia_contract.exists 13" "pia_contract.yield 6" \
-  "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 14"
-code 14 25 7 169
+if turn; then
+  core=$tmp/bound.core
+  "$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
+    fail "piac, on bound"
+  expect 0 "$core" "1 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 14"
+  renamed "pia_contract.forall 7" "pia_contract.exists 13" "pia_contract.yield 6" \
+    "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 14"
+  code 14 25 7 169
+fi
 
 # The same of what a function's own claims say, and a callee's, where no term is
 # written down for the parts: `old`, an `if`, a sum that stops at the most its
 # type has, the equality of a generic's elements, arithmetic on whole numbers and
 # the length of a buffer that an `if` picks.
-core=$tmp/own.core
-"$piac" --verify --no-lint --core-file="$core" "$own" >/dev/null ||
-  fail "piac, on own"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of claims ask what the code says, not 17"
-renamed "pia_contract.old 13" "scf.if 15" "scf.yield 15" "pia.add 14" \
-  "pia.load 8" "smt.ite 13" "pia_contract.assert 16" "pia.eq<t> 16" \
-  "pia.exact.cmp 16" "pia.exact.convert 16" "pia.exact.add 16" "pia.exact.sub 16" \
-  "pia.exact.mul 16" "pia.exact.constant 16" "smt.int.sub 16" "const.bv2int 16"
-code 17 20 7 184
+if turn; then
+  core=$tmp/own.core
+  "$piac" --verify --no-lint --core-file="$core" "$own" >/dev/null ||
+    fail "piac, on own"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of claims ask what the code says, not 17"
+  renamed "pia_contract.old 13" "scf.if 15" "scf.yield 15" "pia.add 14" \
+    "pia.load 8" "smt.ite 13" "pia_contract.assert 16" "pia.eq<t> 16" \
+    "pia.exact.cmp 16" "pia.exact.convert 16" "pia.exact.add 16" "pia.exact.sub 16" \
+    "pia.exact.mul 16" "pia.exact.constant 16" "smt.int.sub 16" "const.bv2int 16"
+  code 17 20 7 184
+fi
 
 # The same of what a buffer has after a write: what was stored, the choice of
 # what two branches left, and what it had where a branch, a loop or a call has
 # only to do with another. No rule says what a view of it leaves there.
-core=$tmp/written.core
-"$piac" --verify --no-lint --core-file="$core" "$written" >/dev/null ||
-  fail "piac, on written"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of writes ask what the code says, not 16"
-renamed "smt.array.store 13" "pia.store 3" "smt.ite 15" "scf.if 11" "scf.for 14" \
-  "scf.yield 14" "func.call 15"
-code 16 38 7 87
+if turn; then
+  core=$tmp/written.core
+  "$piac" --verify --no-lint --core-file="$core" "$written" >/dev/null ||
+    fail "piac, on written"
+  expect 0 "$core" "1 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of writes ask what the code says, not 16"
+  renamed "smt.array.store 13" "pia.store 3" "smt.ite 15" "scf.if 11" "scf.for 14" \
+    "scf.yield 14" "func.call 15"
+  code 16 38 7 87
+fi
 
 # The same of how many bits of a number are 1, and how many are 0 before the
 # first 1, which are a ladder of tests and sums of parts in a goal. No rule
 # reads yet how many bits of what an `&` gives in a contract are 1.
-core=$tmp/tally.core
-"$piac" --verify --no-lint --core-file="$core" "$tally" >/dev/null ||
-  fail "piac, on tally"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 10 ] || fail "$(asks "$core") goals of bits ask what the code says, not 10"
-renamed "pia.clz 8" "pia.ctz 7" "pia.popcount 6" "smt.ite 5" "smt.bv.ashr 1" \
-  "value=#smt.bv<6148914691236517205 8" "value=#smt.bv<3855 6" "value=#smt.bv<13 4" "!pia.int<0, 0"
-code 10 24 0 46
+if turn; then
+  core=$tmp/tally.core
+  "$piac" --verify --no-lint --core-file="$core" "$tally" >/dev/null ||
+    fail "piac, on tally"
+  expect 0 "$core" "1 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") goals of bits ask what the code says, not 10"
+  renamed "pia.clz 8" "pia.ctz 7" "pia.popcount 6" "smt.ite 5" "smt.bv.ashr 1" \
+    "value=#smt.bv<6148914691236517205 8" "value=#smt.bv<3855 6" "value=#smt.bv<13 4" "!pia.int<0, 0"
+  code 10 24 0 46
+fi
 
 # The same of what matters only under a condition: the right side of an `&&`, an
 # `||` or a `==>` in a contract or a specification. No rule says when a value
 # that is read twice matters. A call of what a concept asks for leaves a buffer as
 # it was, since it may write none of its operands.
-core=$tmp/under.core
-"$piac" --verify --no-lint --core-file="$core" "$under" >/dev/null ||
-  fail "piac, on needed"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 22 ] || fail "$(asks "$core") goals under a condition ask what the code says, not 22"
-renamed "arith.andi 17" "arith.ori 17" "arith.xori 19" "arith.constant 19" \
-  "value=true 0" "pia_contract.ensures 19" "pia_contract.yield 22" "func.call 21"
-code 22 52 2 102
+if turn; then
+  core=$tmp/under.core
+  "$piac" --verify --no-lint --core-file="$core" "$under" >/dev/null ||
+    fail "piac, on needed"
+  expect 0 "$core" "1 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 22 ] || fail "$(asks "$core") goals under a condition ask what the code says, not 22"
+  renamed "arith.andi 17" "arith.ori 17" "arith.xori 19" "arith.constant 19" \
+    "value=true 0" "pia_contract.ensures 19" "pia_contract.yield 22" "func.call 21"
+  code 22 52 2 102
+fi
 
 # The same of what a quantifier says first: nothing of a variable of a type that
 # a generic takes, and what a function that it calls promises of every call,
 # which has to be what that function's own row says.
-core=$tmp/always.core
-"$piac" --verify --no-lint --core-file="$core" "$always" >/dev/null ||
-  fail "piac, on always"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 20 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 20"
-renamed "smt.forall 18" "generic.t 18" "smt.implies 18" "spec.count 19"
-code 20 30 3 72
+if turn; then
+  core=$tmp/always.core
+  "$piac" --verify --no-lint --core-file="$core" "$always" >/dev/null ||
+    fail "piac, on always"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 20 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 20"
+  renamed "smt.forall 18" "generic.t 18" "smt.implies 18" "spec.count 19"
+  code 20 30 3 72
+fi
 
 # The same of shifts by a distance that is not known, of numbers that a goal
 # says fit their type, and of a quantifier in another.
-core=$tmp/distances.core
-"$piac" --verify --no-lint --core-file="$core" "$distances" >/dev/null ||
-  fail "piac, on distances"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 15 ] || fail "$(asks "$core") goals of distances ask what the code says, not 15"
-renamed "smt.bv.shl 11" "pia.shl.outside 14" "pia.shr.outside 14" "smt.forall 14" "overflow=0 2" "smt.ite 8" \
-  "pia.shl 9" "pia.shr 12"
-code 15 22 2 111
+if turn; then
+  core=$tmp/distances.core
+  "$piac" --verify --no-lint --core-file="$core" "$distances" >/dev/null ||
+    fail "piac, on distances"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 15 ] || fail "$(asks "$core") goals of distances ask what the code says, not 15"
+  renamed "smt.bv.shl 11" "pia.shl.outside 14" "pia.shr.outside 14" "smt.forall 14" "overflow=0 2" "smt.ite 8" \
+    "pia.shl 9" "pia.shr 12"
+  code 15 22 2 111
+fi
 
 # The same of what a loop's count is, which stops at the most its type has, of
 # `old` of a number, and of what a claim says first. The equality of a type that
 # a generic takes writes to nothing.
-core=$tmp/stopped.core
-"$piac" --verify --no-lint --core-file="$core" "$stopped" >/dev/null ||
-  fail "piac, on stopped"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of sums that stop ask what the code says, not 18"
-renamed "smt.ite 13" "pia_contract.old 13" "smt.implies 16" "overflow=2 17" "smt.eq 11"
-code 18 47 4 122
+if turn; then
+  core=$tmp/stopped.core
+  "$piac" --verify --no-lint --core-file="$core" "$stopped" >/dev/null ||
+    fail "piac, on stopped"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 18 ] || fail "$(asks "$core") goals of sums that stop ask what the code says, not 18"
+  renamed "smt.ite 13" "pia_contract.old 13" "smt.implies 16" "overflow=2 17" "smt.eq 11"
+  code 18 47 4 122
+fi
 
 # The same of what stops at both ends of its type, of a shift of a range's type,
 # of a value stored under a condition, which its term need say only there, and of
 # what a buffer was on entry.
-core=$tmp/ended.core
-"$piac" --verify --no-lint --core-file="$core" "$ended" >/dev/null ||
-  fail "piac, on ended"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of what stops ask what the code says, not 14"
-renamed "smt.ite 11" "pia_contract.old 11" "overflow=2 12" "smt.bv.mul 13" "smt.array.store 11" "smt.bv.sdiv 13"
-code 14 21 3 100
+if turn; then
+  core=$tmp/ended.core
+  "$piac" --verify --no-lint --core-file="$core" "$ended" >/dev/null ||
+    fail "piac, on ended"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of what stops ask what the code says, not 14"
+  renamed "smt.ite 11" "pia_contract.old 11" "overflow=2 12" "smt.bv.mul 13" "smt.array.store 11" "smt.bv.sdiv 13"
+  code 14 21 3 100
+fi
 
 # The same of an obligation, of the bits of a number that a claim makes, of a
 # branch that no run takes, of two buffers of a generic that are both written and
 # of an empty slice.
-core=$tmp/kinds.core
-"$piac" --verify --no-lint --core-file="$core" "$kinds" >/dev/null ||
-  fail "piac, on kinds"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of these kinds ask what the code says, not 17"
-renamed "pia.abort 15" "pia.empty 16" "pia.clz 16" "smt.ite 14" "smt.array.store 15" "pia_contract.obligation 16"
-code 17 34 7 171
+if turn; then
+  core=$tmp/kinds.core
+  "$piac" --verify --no-lint --core-file="$core" "$kinds" >/dev/null ||
+    fail "piac, on kinds"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of these kinds ask what the code says, not 17"
+  renamed "pia.abort 15" "pia.empty 16" "pia.clz 16" "smt.ite 14" "smt.array.store 15" "pia_contract.obligation 16"
+  code 17 34 7 171
+fi
 
 # The same of what a quantifier says first of a call that asks for its variable
 # to be in range.
-core=$tmp/ranged.core
-"$piac" --verify --no-lint --core-file="$core" "$ranged" >/dev/null ||
-  fail "piac, on ranged"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals over a range ask what the code says, not 14"
-renamed "smt.bv.neg 6" "smt.ite 12" "smt.implies 11" "smt.array.select 12"
-code 14 27 5 102
+if turn; then
+  core=$tmp/ranged.core
+  "$piac" --verify --no-lint --core-file="$core" "$ranged" >/dev/null ||
+    fail "piac, on ranged"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals over a range ask what the code says, not 14"
+  renamed "smt.bv.neg 6" "smt.ite 12" "smt.implies 11" "smt.array.select 12"
+  code 14 27 5 102
+fi
 
 # The same of what a lemma promises, which need not name the lemma, and of
 # variables of two types, which the file has from the outermost in.
-core=$tmp/lemmas.core
-"$piac" --verify --no-lint --core-file="$core" "$lemmas" >/dev/null ||
-  fail "piac, on lemmas"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 5 ] || fail "$(asks "$core") goals over what lemmas promise ask what the code says, not 5"
+if turn; then
+  core=$tmp/lemmas.core
+  "$piac" --verify --no-lint --core-file="$core" "$lemmas" >/dev/null ||
+    fail "piac, on lemmas"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") goals over what lemmas promise ask what the code says, not 5"
+fi
 
 # The same of the range of an array's elements, where a function that the array
 # is given to reads them: but not where the type or the goal has another bound.
-core=$tmp/reading.core
-"$piac" --verify --no-lint --core-file="$core" "$reading" >/dev/null ||
-  fail "piac, on reading"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals over an array's elements ask what the code says, not 12"
-for from in 'bv<65535>' 'slice<!pia.int<0, 65535>'; do
-  LC_ALL=C sed "s/$from/$(echo "$from" | sed 's/65535/65534/')/g" "$core" >"$tmp/bad.core"
-  [ "$(asks "$tmp/bad.core")" = 9 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with another bound in $from, not 9"
-done
+if turn; then
+  core=$tmp/reading.core
+  "$piac" --verify --no-lint --core-file="$core" "$reading" >/dev/null ||
+    fail "piac, on reading"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals over an array's elements ask what the code says, not 12"
+  for to in "bv<65535>/bv<65534>" "slice<!pia.int<0, 65535>/slice<!pia.int<0, 65536>"; do
+    LC_ALL=C sed "s/$to/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = 9 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with $to, not 9"
+  done
+fi
 
 # The same where what a function means asks for that range, of an array that a
 # goal has a name for or that an `if` chose. The one more is of what a store puts
 # in one. The type has to be that of the array, with the bounds that are asked for.
-core=$tmp/bytes.core
-"$piac" --verify --no-lint --core-file="$core" "$bytes" >/dev/null ||
-  fail "piac, on bytes"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 6 ] || fail "$(asks "$core") goals over an array of bytes ask what the code says, not 6"
-renamed "smt.ite 5"
-# So may the facts that goals assume, of the same functions at each element.
-expect 0 "$core" "5 more say what a function in a specification means of elements, by the range of their type"
-for more in 254 256; do
-  LC_ALL=C sed "s/slice<!pia.int<0, 255>/slice<!pia.int<0, $more>/g" "$core" >"$tmp/bad.core"
-  expect 0 "$tmp/bad.core" "0 more say what a function in a specification means of elements, by the range of their type"
-  [ "$(asks "$tmp/bad.core")" = 3 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says of bytes up to $more, not 3"
-done
+if turn; then
+  core=$tmp/bytes.core
+  "$piac" --verify --no-lint --core-file="$core" "$bytes" >/dev/null ||
+    fail "piac, on bytes"
+  expect 0 "$core" "1 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") goals over an array of bytes ask what the code says, not 6"
+  renamed "smt.ite 5"
+  # So may the facts that goals assume, of the same functions at each element.
+  expect 0 "$core" "5 more follow from the range that the type of a number, a length or an element has"
+  for to in "slice<!pia.int<0, 255>/slice<!pia.int<0, 256> 3" "bv<255>/bv<254> 1"; do
+    LC_ALL=C sed "s/${to% *}/g" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "0 more follow from the range that the type of a number, a length or an element has"
+    [ "$(asks "$tmp/bad.core")" = "${to##* }" ] || fail "$(asks "$tmp/bad.core") goals ask what the code says of bytes with ${to% *}, not ${to##* }"
+  done
+fi
 
 # What is read from a string or a table is one of the numbers that its data
 # lists, wherever it is. Two goals read the string's and three the table's, and
 # each of those needs every number that is listed.
-core=$tmp/tables.core
-"$piac" --verify --no-lint --core-file="$core" "$tables" >/dev/null ||
-  fail "piac, on tables"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 11 ] || fail "$(asks "$core") goals over tables ask what the code says, not 11"
-without() {
-  LC_ALL=C sed "s/$1 : i128/$2 : i128/g" "$core" >"$tmp/bad.core"
-  [ "$(asks "$tmp/bad.core")" = "$3" ] || fail "$(asks "$tmp/bad.core") goals ask what the code says of tables with $2 for $1, not $3"
-}
-without 'values=\[72' 'values=[73' 9
-without 101 100 9
-without 'values=\[-1' 'values=[-2' 8
+if turn; then
+  core=$tmp/tables.core
+  "$piac" --verify --no-lint --core-file="$core" "$tables" >/dev/null ||
+    fail "piac, on tables"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 11 ] || fail "$(asks "$core") goals over tables ask what the code says, not 11"
+  without() {
+    LC_ALL=C sed "s/$1 : i128/$2 : i128/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] || fail "$(asks "$tmp/bad.core") goals ask what the code says of tables with $2 for $1, not $3"
+  }
+  without 'values=\[72' 'values=[73' 9
+  without 101 100 9
+  without 'values=\[-1' 'values=[-2' 8
+fi
 
 # Three goals count with whole numbers of any size. Two ask that of a number of
 # the machine too, so what its sign takes off has to be right.
-core=$tmp/whole.core
-"$piac" --verify --no-lint --core-file="$core" "$whole" >/dev/null ||
-  fail "piac, on whole"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 3 ] || fail "$(asks "$core") goals over whole numbers ask what the code says, not 3"
-renamed "bv2int 0" "smt.int.sub 0" "smt.int.add 1" "smt.int.mul 2" \
-  "295147905179352825856 0"
-for op in '1 1' '2 1' '3 2'; do
-  LC_ALL=C sed "s/int.cmp pred=${op% *}/int.cmp pred=0/g" "$core" >"$tmp/bad.core"
-  [ "$(asks "$tmp/bad.core")" = "${op#* }" ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with another comparison than ${op% *}, not ${op#* }"
-done
-LC_ALL=C sed 's/value="3"/value="2"/g' "$core" >"$tmp/bad.core"
-[ "$(asks "$tmp/bad.core")" = 2 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with 2 for 3, not 2"
+if turn; then
+  core=$tmp/whole.core
+  "$piac" --verify --no-lint --core-file="$core" "$whole" >/dev/null ||
+    fail "piac, on whole"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") goals over whole numbers ask what the code says, not 3"
+  renamed "bv2int 0" "smt.int.sub 0" "smt.int.add 1" "smt.int.mul 2" \
+    "295147905179352825856 0"
+  for op in '1 1' '2 1' '3 2'; do
+    LC_ALL=C sed "s/int.cmp pred=${op% *}/int.cmp pred=0/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "${op#* }" ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with another comparison than ${op% *}, not ${op#* }"
+  done
+  LC_ALL=C sed 's/value="3"/value="2"/g' "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = 2 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with 2 for 3, not 2"
+fi
 
 # What calls assume that a function `ensures` is what its goals claim, for each
 # of the nine clauses. One counts no more when what the contract says, what the
 # function returns or what a goal claims is another's.
-core=$tmp/promised.core
-"$piac" --verify --no-lint --core-file="$core" "$promised" >/dev/null ||
-  fail "piac, on promised"
-line=" promises that calls rely on are what a goal of the function called claims"
-expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
-expect 0 "$core" "0 more are of one that is proved another way"
-[ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
-code 9 33 29 54
-facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
-wanted 9 $((facts + $(word 6))) "$(word 6)" 15
-wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
+if turn; then
+  core=$tmp/promised.core
+  "$piac" --verify --no-lint --core-file="$core" "$promised" >/dev/null ||
+    fail "piac, on promised"
+  line=" promises that calls rely on are what a goal of the function called claims"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "0 more are of one that is proved another way"
+  [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
+  code 9 33 29 54
+  facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
+  wanted 9 $((facts + $(word 6))) "$(word 6)" 15
+  wanted 9 $((facts + 3 * $(word 6))) "$(word 6)" 9
+fi
 
 # The three calls assume a contract of what they pass and what they get back: a
 # number, a buffer before the call and after it, and which result is which. One
 # counts no more when what the contract or the caller has for one is another's.
-core=$tmp/given.core
-"$piac" --verify --no-lint --core-file="$core" "$given" >/dev/null ||
-  fail "piac, on given"
-line=" calls assume a contract of what they pass and what they get back"
-expect 0 "$core" "0 more are not known to"
-[ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls assume a contract of what they have, not 3"
-code 3 12 4 11
+if turn; then
+  core=$tmp/given.core
+  "$piac" --verify --no-lint --core-file="$core" "$given" >/dev/null ||
+    fail "piac, on given"
+  line=" calls assume a contract of what they pass and what they get back"
+  expect 0 "$core" "0 more are not known to"
+  [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls assume a contract of what they have, not 3"
+  code 3 12 4 11
+fi
 
 # The same of what a call passes that is no parameter: constant data, which is
 # read from the attribute that lists it, a buffer that an `if` chose, what a
 # buffer had on entry, numbers that a specification works out, buffers of a
 # fixed length, and what a call makes that only its own facts name.
-core=$tmp/passed.core
-"$piac" --verify --no-lint --core-file="$core" "$passed" >/dev/null ||
-  fail "piac, on passed"
-line=" calls assume a contract of what they pass and what they get back"
-expect 0 "$core" "0 more are not known to"
-[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 12"
-renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.if 9" \
-  "pia_contract.old 11" "smt.array.store 11" "smt.ite 11" "pia.exact.sub 11" \
-  "smt.int.sub 11"
-code 12 26 14 41
+if turn; then
+  core=$tmp/passed.core
+  "$piac" --verify --no-lint --core-file="$core" "$passed" >/dev/null ||
+    fail "piac, on passed"
+  line=" calls assume a contract of what they pass and what they get back"
+  expect 0 "$core" "0 more are not known to"
+  [ "$(asks "$core")" = 12 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 12"
+  renamed "values=.109 11" "i128,.97 11" "pia.const_array 11" "pia.slice 11" "scf.if 9" \
+    "pia_contract.old 11" "smt.array.store 11" "smt.ite 11" "pia.exact.sub 11" \
+    "smt.int.sub 11"
+  code 12 26 14 41
+  # And the rows of its contracts that say what a type does. Nine more say what a function gives. One counts no more when the type, a bound or
+  # the value is another's.
+  line=" more that calls rely on are what the types of a contract say"
+  expect 0 "$core" "9 more are what a function gives by its own code"
+  expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+  [ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
+  renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
+    "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
+  terms=$((9 + 9 * $(word 1) + 15 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + $(word 7) + $(word 8)))
+  wanted 44 $((terms - $(word 8))) "$(word 8)" 12
+  wanted 44 "$terms" "$(word 8)" 17
+  wanted 44 $((terms + $(word 8))) "$(word 8)" 2
+fi
 
 # The same of what the elements of a buffer have beside their contents: which of
 # its slots are full, before and after a store that fills one or moves one out,
 # in a branch and in a loop, and how long the slices are that it holds.
-core=$tmp/emptied.core
-"$piac" --verify --no-lint --core-file="$core" "$emptied" >/dev/null ||
-  fail "piac, on emptied"
-expect 0 "$core" "0 more are not known to"
-[ "$(asks "$core")" = 10 ] || fail "$(asks "$core") calls assume a contract of what slots hold, not 10"
-renamed "pia.fills 9" "pia.moved_out 7" "smt.array.store 6" "smt.ite 9" "!pia.slice 9"
-code 10 20 10 56
-wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 4
+if turn; then
+  core=$tmp/emptied.core
+  "$piac" --verify --no-lint --core-file="$core" "$emptied" >/dev/null ||
+    fail "piac, on emptied"
+  line=" calls assume a contract of what they pass and what they get back"
+  expect 0 "$core" "0 more are not known to"
+  [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") calls assume a contract of what slots hold, not 10"
+  renamed "pia.fills 9" "pia.moved_out 7" "smt.array.store 6" "smt.ite 9" "!pia.slice 9"
+  code 10 20 10 56
+  wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 4
 
-# And its goals: of a store, that the slot is full or empty, and of what the code
-# says of slots and of the lengths of those slices. The three more read an
-# element of such a slice, whose length no rule marks yet.
-line=" goals ask what the rules here say"
-expect 0 "$core" "3 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 41 ] || fail "$(asks "$core") goals of slots ask what the code says, not 41"
-renamed "pia.moved 18" "pia.fills 37" "pia.moved_out 31" "pia.len 26" "smt.array.select 14" "smt.array.store 33" "smt.eq 16"
-code 41 38 11 188
-
-# Of the file before, the rows of its contracts that say what a type does. Nine
-# more say what a function gives. One counts no more when the type, a bound or
-# the value is another's.
-core=$tmp/passed.core
-line=" more that calls rely on are what the types of a contract say"
-expect 0 "$core" "9 more are what a function gives by its own code"
-expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
-[ "$(asks "$core")" = 44 ] || fail "$(asks "$core") rows are what a type says, not 44"
-renamed "pia.int<0,.255> 10" "smt.and 0" "smt.bv.cmp 0" "value=#smt.bv<255> 10" \
-  "value=#smt.bv<18446744073709551615> 34" "!pia.slice 22" "!pia.array 38"
-terms=$((9 + 9 * $(word 1) + 15 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + $(word 7) + $(word 8)))
-wanted 44 $((terms - $(word 8))) "$(word 8)" 12
-wanted 44 "$terms" "$(word 8)" 17
-wanted 44 $((terms + $(word 8))) "$(word 8)" 2
+  # And its goals: of a store, that the slot is full or empty, and of what the code
+  # says of slots and of the lengths of those slices. The three more read an
+  # element of such a slice, whose length no rule marks yet.
+  line=" goals ask what the rules here say"
+  expect 0 "$core" "3 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 41 ] || fail "$(asks "$core") goals of slots ask what the code says, not 41"
+  renamed "pia.moved 18" "pia.fills 37" "pia.moved_out 31" "pia.len 26" "smt.array.select 14" "smt.array.store 33" "smt.eq 16"
+  code 41 38 11 188
+fi
 
 # What a contract says that a function gives: the term its code makes of the
 # parameters, or its own name applied to them, for each thing it returns. One
 # counts no more when the name is another function's or another result's, or when
 # the code gives something else. One is a concept's requirement, which has no code,
 # and gives the same each time as what meets it does.
-core=$tmp/returned.core
-"$piac" --verify --no-lint --core-file="$core" "$returned" >/dev/null ||
-  fail "piac, on returned"
-line=" more are what a function gives by its own code"
-expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
-[ "$(asks "$core")" = 24 ] || fail "$(asks "$core") rows are what a function gives, not 24"
-renamed "spec.near(u8,.u8) 18" "spec.near(u8,.u8)!1 23" "spec.near(u8,.u8)#2!1 23" \
-  "spec.total 23" "spec.near_u8_u8_ 21" "smt.apply_func 7" "smt.eq 0" "scf.if 17" \
-  "arith.constant 22" "func.return 0"
-code 24 42 6 23
+if turn; then
+  core=$tmp/returned.core
+  "$piac" --verify --no-lint --core-file="$core" "$returned" >/dev/null ||
+    fail "piac, on returned"
+  line=" more are what a function gives by its own code"
+  expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+  [ "$(asks "$core")" = 24 ] || fail "$(asks "$core") rows are what a function gives, not 24"
+  renamed "spec.near(u8,.u8) 18" "spec.near(u8,.u8)!1 23" "spec.near(u8,.u8)#2!1 23" \
+    "spec.total 23" "spec.near_u8_u8_ 21" "smt.apply_func 7" "smt.eq 0" "scf.if 17" \
+    "arith.constant 22" "func.return 0"
+  code 24 42 6 23
+fi
 
 # What gives the same each time though it writes, as only its name says: by the
 # operations it is made of, so not when one has another name. Then what the
 # results are of sums that go round their type and differences that stop at its
 # ends, and the lengths of the slices that a buffer holds, by their type.
-core=$tmp/repeated.core
-"$piac" --verify --no-lint --core-file="$core" "$repeated" >/dev/null ||
-  fail "piac, on repeated"
-expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
-line=" more are what a function gives by its own code"
-[ "$(asks "$core")" = 6 ] || fail "$(asks "$core") rows are what a function gives, not 6"
-renamed "pia.region 4" "pia.store 4" "pia.len 3" "spec.marks 5" "overflow=1 4" "overflow=2 5" \
-  "smt.bv.smod 4" "smt.bv<256> 5" "smt.bv<18446744073709551616> 5" "smt.bv.neg 3"
-code 6 19 4 15
-line=" more that calls rely on are what the types of a contract say"
-[ "$(asks "$core")" = 31 ] || fail "$(asks "$core") rows are what a type says, not 31"
-renamed "!pia.slice<!pia.slice 27"
-# And what a claim says of such sums and of how long a held slice is.
-line=" goals ask what the rules here say"
-[ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of sums that go round ask what the code says, not 12"
-renamed "overflow=1 11" "overflow=2 11" "smt.bv.smod 11" "smt.bv<65536> 11" "pia.len 6"
-code 12 28 4 91
+if turn; then
+  core=$tmp/repeated.core
+  "$piac" --verify --no-lint --core-file="$core" "$repeated" >/dev/null ||
+    fail "piac, on repeated"
+  expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+  line=" more are what a function gives by its own code"
+  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") rows are what a function gives, not 6"
+  renamed "pia.region 4" "pia.store 4" "pia.len 3" "spec.marks 5" "overflow=1 4" "overflow=2 5" \
+    "smt.bv.smod 4" "smt.bv<256> 5" "smt.bv<18446744073709551616> 5" "smt.bv.neg 3"
+  code 6 19 4 15
+  line=" more that calls rely on are what the types of a contract say"
+  [ "$(asks "$core")" = 31 ] || fail "$(asks "$core") rows are what a type says, not 31"
+  renamed "!pia.slice<!pia.slice 27"
+  # And what a claim says of such sums and of how long a held slice is.
+  line=" goals ask what the rules here say"
+  [ "$(asks "$core")" = 12 ] || fail "$(asks "$core") goals of sums that go round ask what the code says, not 12"
+  renamed "overflow=1 11" "overflow=2 11" "smt.bv.smod 11" "smt.bv<65536> 11" "pia.len 6"
+  code 12 28 4 91
+fi
 
 # What a function has in arrays of its own: zeros, a copy, a table with a name and
 # one without, and what a loop leaves alone. And a claim that calls what reads an
 # element, whose goal says first that it is in its type's range. One counts no
 # more when a table lists another number, or the range is another type's.
-core=$tmp/arrays.core
-"$piac" --verify --no-lint --core-file="$core" "$arrays" >/dev/null ||
-  fail "piac, on arrays"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 32 ] || fail "$(asks "$core") goals of a function's own arrays ask what the code says, not 32"
-renamed "pia.region 30" "pia.copy 31" "pia.const_array 30" "scf.for 22" "smt.array.broadcast 28" \
-  "smt.array.store 26" "smt.implies 30" "smt.bv<255> 30" "!pia.int<0,.255> 27"
-for list in "1 : i128, 2 : i128, 4 31" "label=.table 31" "9 : i128, 7 31"; do
-  LC_ALL=C sed "s/${list% *}/$(echo "${list% *}" | sed 's/.$/3/')/" "$core" >"$tmp/bad.core"
-  [ "$(asks "$tmp/bad.core")" = "${list##* }" ] ||
-    fail "$(asks "$tmp/bad.core") goals ask what the code says with another ${list% *}, not ${list##* }"
-done
-code 32 57 10 116
+if turn; then
+  core=$tmp/arrays.core
+  "$piac" --verify --no-lint --core-file="$core" "$arrays" >/dev/null ||
+    fail "piac, on arrays"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 32 ] || fail "$(asks "$core") goals of a function's own arrays ask what the code says, not 32"
+  renamed "pia.region 30" "pia.copy 31" "pia.const_array 30" "scf.for 22" "smt.array.broadcast 28" \
+    "smt.array.store 26" "smt.implies 30" "smt.bv<255> 30" "!pia.int<0,.255> 27"
+  for list in "1 : i128, 2 : i128, 4 31" "label=.table 31" "9 : i128, 7 31"; do
+    LC_ALL=C sed "s/${list% *}/$(echo "${list% *}" | sed 's/.$/3/')/" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "${list##* }" ] ||
+      fail "$(asks "$tmp/bad.core") goals ask what the code says with another ${list% *}, not ${list##* }"
+  done
+  code 32 57 10 116
+fi
 
 # What a call asks for of what another function gives, where the goal has that
 # function's code and not its name. One counts no more when the code of either
 # says something else, or the call passes another number.
-core=$tmp/inside.core
-"$piac" --verify --no-lint --core-file="$core" "$inside" >/dev/null ||
-  fail "piac, on inside"
-expect 0 "$core" "0 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 8 ] || fail "$(asks "$core") goals of calls in calls ask what the code says, not 8"
-renamed "func.call 5" "scf.if 5" "pia.cmp 6" "pia.sub 6" "smt.ite 7" "smt.eq 5" "always 5"
-code 8 26 0 46
+if turn; then
+  core=$tmp/inside.core
+  "$piac" --verify --no-lint --core-file="$core" "$inside" >/dev/null ||
+    fail "piac, on inside"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 8 ] || fail "$(asks "$core") goals of calls in calls ask what the code says, not 8"
+  renamed "func.call 5" "scf.if 5" "pia.cmp 6" "pia.sub 6" "smt.ite 7" "smt.eq 5" "always 5"
+  code 8 26 0 46
+fi
 
 # What a concept's requirement gives is its name's, as each function that meets it
 # at an instance gives the same again: 9 rows are what a function gives, and two
 # of them no more where the instance of `sum` calls one that counts. A file is
 # refused when it does not say what meets the requirement there.
-core=$tmp/met.core
-"$piac" --verify --no-lint --core-file="$core" "$met" >/dev/null ||
-  fail "piac, on met"
-line=" more are what a function gives by its own code"
-[ "$(asks "$core")" = 9 ] || fail "$(asks "$core") rows are what a function gives, not 9"
-renamed "pia.meets 3"
-fns=$(word 1)
-ops=$(word 2)
-callee=$((9 + 6 * fns + 2 * ops))
-f=0
-rows=0
-unmet=0
-while [ "$f" -lt "$fns" ]; do
-  if [ "$(word $((9 + fns + f)))" = 10 ]; then
-    rows=$((rows + 1))
-    from=$(word $((9 + 3 * fns + f - 1)))
-    to=$(word $((9 + 3 * fns + f)))
-    i=$from
-    while [ "$i" -lt "$to" ]; do
-      cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-      put "$tmp/bad.core" $((callee + i)) 0
-      if ! "$check" "$tmp/bad.core" >"$tmp/said"; then
-        grep -q "does not say which function that it calls meets this requirement" "$tmp/said" ||
-          fail "another reason than what meets a requirement"
-        unmet=$((unmet + 1))
-      fi
-      i=$((i + 1))
-    done
-    # What meets `give` is the only one of its row: the next name is that of
-    # the one that counts.
-    [ $((to - from)) != 1 ] || alone=$(word $((callee + from)))
-  fi
-  f=$((f + 1))
-done
-[ "$rows" = 2 ] || fail "$rows requirements, not 2"
-[ "$unmet" = 4 ] || fail "$unmet functions that meet a requirement are needed, not 4"
-cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-i=0
-while [ "$i" -lt "$ops" ]; do
-  [ "$(word $((callee + i)))" != "$alone" ] || put "$tmp/bad.core" $((callee + i)) $((alone + 1))
-  i=$((i + 1))
-done
-[ "$(asks "$tmp/bad.core")" = 7 ] || fail "$(asks "$tmp/bad.core") rows are what a function gives where one counts its calls, not 7"
+if turn; then
+  core=$tmp/met.core
+  "$piac" --verify --no-lint --core-file="$core" "$met" >/dev/null ||
+    fail "piac, on met"
+  line=" more are what a function gives by its own code"
+  [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") rows are what a function gives, not 9"
+  renamed "pia.meets 3"
+  fns=$(word 1)
+  ops=$(word 2)
+  callee=$((9 + 6 * fns + 2 * ops))
+  f=0
+  rows=0
+  unmet=0
+  while [ "$f" -lt "$fns" ]; do
+    if [ "$(word $((9 + fns + f)))" = 10 ]; then
+      rows=$((rows + 1))
+      from=$(word $((9 + 3 * fns + f - 1)))
+      to=$(word $((9 + 3 * fns + f)))
+      i=$from
+      while [ "$i" -lt "$to" ]; do
+        cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+        put "$tmp/bad.core" $((callee + i)) 0
+        if ! "$check" "$tmp/bad.core" >"$tmp/said"; then
+          grep -q "does not say which function that it calls meets this requirement" "$tmp/said" ||
+            fail "another reason than what meets a requirement"
+          unmet=$((unmet + 1))
+        fi
+        i=$((i + 1))
+      done
+      # What meets `give` is the only one of its row: the next name is that of
+      # the one that counts.
+      [ $((to - from)) != 1 ] || alone=$(word $((callee + from)))
+    fi
+    f=$((f + 1))
+  done
+  [ "$rows" = 2 ] || fail "$rows requirements, not 2"
+  [ "$unmet" = 4 ] || fail "$unmet functions that meet a requirement are needed, not 4"
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  i=0
+  while [ "$i" -lt "$ops" ]; do
+    [ "$(word $((callee + i)))" != "$alone" ] || put "$tmp/bad.core" $((callee + i)) $((alone + 1))
+    i=$((i + 1))
+  done
+  [ "$(asks "$tmp/bad.core")" = 7 ] || fail "$(asks "$tmp/bad.core") rows are what a function gives where one counts its calls, not 7"
+fi
 
 # What a function of another module gives is its name's where the file says that
 # it always gives the same, which it does not of one that counts its calls. And
 # each contract of a function is read, not the first alone: `half` has one for
 # goals about small numbers and one for goals about large ones.
-"$piac" --no-lint --emit=interface -o "$tmp" "$lent" >/dev/null ||
-  fail "piac, on lent"
-core=$tmp/borrowing.core
-"$piac" --verify --no-lint --iface-path="$tmp" --core-file="$core" "$borrowing" >/dev/null ||
-  fail "piac, on borrowing"
-expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
-[ "$(asks "$core")" = 6 ] || fail "$(asks "$core") rows are what a function gives, not 6"
-renamed "pia.div 3"
-# The first of the two imports, with what the file says of the second.
-fns=$(word 1)
-f=0
-first=
-while [ "$f" -lt "$fns" ]; do
-  if [ "$(word $((9 + fns + f)))" = 4 ]; then
-    if [ -z "$first" ]; then first=$f; else second=$f; fi
-  fi
-  f=$((f + 1))
-done
-cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-put "$tmp/bad.core" $((9 + 2 * fns + first)) "$(word $((9 + 2 * fns + second)))"
-[ "$(asks "$tmp/bad.core")" = 5 ] || fail "$(asks "$tmp/bad.core") rows are what a function gives where an import may vary, not 5"
+if turn; then
+  "$piac" --no-lint --emit=interface -o "$tmp" "$lent" >/dev/null ||
+    fail "piac, on lent"
+  core=$tmp/borrowing.core
+  "$piac" --verify --no-lint --iface-path="$tmp" --core-file="$core" "$borrowing" >/dev/null ||
+    fail "piac, on borrowing"
+  line=" more are what a function gives by its own code"
+  expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
+  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") rows are what a function gives, not 6"
+  renamed "pia.div 3"
+  # The first of the two imports, with what the file says of the second.
+  fns=$(word 1)
+  f=0
+  first=
+  while [ "$f" -lt "$fns" ]; do
+    if [ "$(word $((9 + fns + f)))" = 4 ]; then
+      if [ -z "$first" ]; then first=$f; else second=$f; fi
+    fi
+    f=$((f + 1))
+  done
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((9 + 2 * fns + first)) "$(word $((9 + 2 * fns + second)))"
+  [ "$(asks "$tmp/bad.core")" = 5 ] || fail "$(asks "$tmp/bad.core") rows are what a function gives where an import may vary, not 5"
+fi
 echo PASS
