@@ -106,6 +106,7 @@ says "say_typed" " more that calls rely on are what the types of a contract say"
 says "say_back" " more are what a function gives by its own code"
 says "say_untyped" " more say something else, such as what a result is of what a call is given"
 says "say_defined" " facts of what a function in a specification means are what its code gives"
+says "say_vowed" " more are what one that is proved another way promises"
 says "say_undefined" " more are not known to be"
 says "say_kept" " operands that a call may keep are used by nobody else where that matters"
 says "say_who" ": a call may keep memory that somebody else may hold where that matters"
@@ -662,14 +663,15 @@ let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) 
       Back.tally c k l calls pure same first size long by own one two since held still inner from whose owed)
 
 (* How many facts of what functions in a specification mean are what their code
-   gives, and how many are not known to be, where there is room. *)
-let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (at : [u32]) (owed : [u8]) : (usize, usize)
+   gives, how many are what a function proved another way promises, and how many are
+   not known to be, where there is room. *)
+let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (at : [u32]) (owed : [u8]) : (usize, usize, usize)
 = let terms = len l.top in
   let fns = len c.fname in
-  if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then (0, 0)
+  if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then (0, 0, 0)
   else (
     match G.map s (12 * terms + 16 * fns + 1) with
-    | Err _ -> (0, 0)
+    | Err _ -> (0, 0, 0)
     | Ok m ->
       let inner : mutable [u32] = cast m.[0 .. 4 * terms] in
       let from : mutable [u32] = cast m.[4 * terms .. 8 * terms] in
@@ -790,9 +792,11 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           say_back o;
           put_number o (untyped -| back -| seen);
           say_untyped o;
-          let meant, unmeant = tally_defined s c k l calls pure size long by own one two since held still first owed in
+          let meant, elsewhere, unmeant = tally_defined s c k l calls pure size long by own one two since held still first owed in
           put_number o meant;
           say_defined o;
+          put_number o elsewhere;
+          say_vowed o;
           put_number o unmeant;
           say_undefined o;
           Ok))

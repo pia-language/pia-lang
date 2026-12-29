@@ -991,17 +991,23 @@ fi
 # A value of a type that a generic proof knows nothing of has no range, so a row
 # need not ask for one. The rows of a function that takes one stop counting when
 # its type is another that the checker does not know, and when they ask for less
-# of the other arguments.
+# of the other arguments. What a copy of a function promises, which was proved of
+# the function it copies, is counted apart, and only as its own `ensures` has it.
 if turn; then
   core=$tmp/unknown.core
   "$piac" --verify --no-lint --core-file="$core" "$unknown" >/dev/null ||
     fail "piac, on unknown"
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
-  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") facts of unknown are what the code gives, not 6"
-  for change in 'record<"t"> record<"t"] 2' "bv<7> bv<6> 5" "bv<5> bv<4> 4" "bv<333> bv<334> 4" "bv<4444> bv<4445> 4"; do
+  other="more are what one that is proved another way promises"
+  expect 0 "$core" "1 $other"
+  [ "$(asks "$core")" = 8 ] || fail "$(asks "$core") facts of unknown are what the code gives, not 8"
+  for change in 'record<"t"> record<"t"] 3 0' "bv<7> bv<6> 7 1" "bv<5> bv<4> 6 1" "bv<333> bv<334> 6 1" \
+    "bv<4444> bv<4445> 6 1" "bv<7777> bv<7776> 8 0" "bv<5555> bv<5556> 7 0"; do
     set -- $change
     LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
+    "$check" "$tmp/bad.core" >"$tmp/said" 2>&1 || true
+    grep -qx "$4 $other" "$tmp/said" || fail "not $4 of a copy with $2 for $1"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done

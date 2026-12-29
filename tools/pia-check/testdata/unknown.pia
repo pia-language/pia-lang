@@ -1,6 +1,12 @@
 (* Functions of a specification over a type that their proof knows nothing of. A
    value of it has no range that a row could ask for, so what they mean, and what
-   they promise, holds where the row asks for the rest. *)
+   they promise, holds where the row asks for the rest. `weight` is proved once for
+   every such type, so what its copy for `measure` promises is not by its own goals. *)
+let spec weight (t : type) (x : t) (n : u32) : u32
+  requires n <= 5555
+  ensures result <= 7777
+= n + 2222
+
 let rec spec depth (t : type) (x : t) (n : u32) : u32
   requires n <= 333
   ensures result <= 7 * n
@@ -16,5 +22,6 @@ let rec spec height (t : type) (xs : [t]) (x : t) (n : usize) : usize
 let measure (t : type) (xs : [t]) (x : t) : u32
   requires len xs <= 333
   ensures result >= depth x 9
+  ensures result < weight x 11
   ensures height xs x (len xs) = len xs
 = 63

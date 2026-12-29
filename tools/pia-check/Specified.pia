@@ -80,9 +80,10 @@ interface Specified = sig
       gives. *)
   let spec defined : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (calls : [u32]) -> (high : [u32]) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
   (** How many rows of what functions mean are so, or are the range of a result,
-      and how many are not known to be. `owed` marks those that say what an
-      `ensures` does. *)
-  let tally : (c : core) -> (k : code) -> (l : logic) -> (calls : [u32]) -> (pure : [u32]) -> (same : inout mutable [u32]) -> (at : [u32]) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (high : inout mutable [u32]) -> (seen : inout mutable [u32]) -> (queue : inout mutable [u32]) -> (owed : [u8]) -> (usize, usize)
+      how many are what a function promises whose goals are not its own, and how
+      many are not known to be. `owed` marks those that say what an `ensures`
+      does, with 2 where the goals are not its own. *)
+  let tally : (c : core) -> (k : code) -> (l : logic) -> (calls : [u32]) -> (pure : [u32]) -> (same : inout mutable [u32]) -> (at : [u32]) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (high : inout mutable [u32]) -> (seen : inout mutable [u32]) -> (queue : inout mutable [u32]) -> (owed : [u8]) -> (usize, usize, usize)
 end
 
 let spec defines (c : core) (k : code) (g : usize) (o : usize) (m : usize) : bool @opaque
@@ -314,9 +315,10 @@ let the_one (c : core) (k : code) (name : u32) : usize
   done;
   g
 
-let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) (owed : [u8]) : (usize, usize)
+let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same : inout mutable [u32]) (at : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) (owed : [u8]) : (usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
+  let other : mutable usize = 0 in
   for s in 0 .. len own do own.[s] <- 0 done;
   note_repeats c k calls same;
   note_heights c calls high seen queue;
@@ -339,10 +341,12 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
         if how <> 16 && how <> 24 then ()
         else if how = 24 && is_typed_row c k l b m x ||
                 right && how = 16 && is_defined c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } calls high same from whose g b m x ||
-                right && how = 16 && mark owed x <> 0 && is_minded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } same from whose g b m
-        then some <- some +| 1 else left <- left +| 1
+                right && how = 16 && mark owed x = 1 && is_minded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } same from whose g b m
+        then some <- some +| 1
+        else if right && how = 16 && mark owed x = 2 && is_minded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } same from whose g b m then other <- other +| 1
+        else left <- left +| 1
       done;
       \ The names are for the next row to give.
       for t in from_row l.tend m .. row l.tend m do put own (row l.top t) 0 done)
   done;
-  (some, left)
+  (some, other, left)
