@@ -356,7 +356,7 @@ classes [
   [ 215; "const *" ]; [ 216; "const +" ]; [ 217; "const -" ];
   [ 218; "const <" ]; [ 219; "const <=" ]; [ 220; "const >" ]; [ 221; "const >=" ];
   [ 222; "const to_real" ];
-  [ 137; "i1" ];
+  [ 137; "i1" ]; [ 158; "!pia.integer" ];
   [ 151; "pia.region" ]; [ 152; "pia.copy" ]; [ 149; "pia.array_of" ];
   [ 156; "pia.to_bits" ]; [ 157; "smt.bv.concat" ]; [ 149; "pia.from_bits" ];
   [ 210; "pia.rec_tag" ]; [ 211; "pia.rec_payload" ];
