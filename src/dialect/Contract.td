@@ -155,7 +155,9 @@ def Contract_HavocOthersOp
     `size` is 1.
 
     With `pia.written`, a lambda wrote the slice `buffer` in place, and
-    `iv` is a slice that holds its elements after the call.
+    `iv` is a slice that holds its elements after the call. With `pia.filled`
+    too, the `cast` after it filled the memory of `buffer`, whose elements are
+    unknown, and `iv` is `buffer`.
 
     With `pia.lent`, something wrote memory that `buffer` may view, so its
     elements are unknown. With `pia.unless_apart` too, they are as they were

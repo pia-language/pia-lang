@@ -3035,6 +3035,7 @@ private:
 
   std::pair<Value, Value> countedBytes(Value have, Value size);
 
+  bool fillsOver(const Node &n, const Node &arg, Value bytes);
   R genCast(const Node &n, Type expected);
 
   // --- `drop` (#85) -----------------------------------------------------

@@ -847,14 +847,14 @@ Value Encoder::writtenThrough(Value root, Value off, Value len) {
 // elements and the length of `now`, with the rest of the storage
 // `buffer` views as it was.
 void Encoder::writtenByLambda(Value buffer, Value now) {
-  Value root = rootOf(buffer), from = rootOf(now);
+  Value root = rootOf(buffer), from = now ? rootOf(now) : Value();
   if (!arrays_.count(root))
     return;
   Value off = views_.lookup(buffer), len = lengths_.lookup(buffer);
-  Value arr = from == now ? arrays_.lookup(from) : Value();
+  Value arr = now && from == now ? arrays_.lookup(from) : Value();
   if (arr && arr.getType() != arrays_[root].getType())
     arr = Value();
-  if (Value held = lengths_.lookup(now); held && len)
+  if (Value held = now ? lengths_.lookup(now) : Value(); held && len)
     assume(eq(held, len));
   bool faced = faces_.count(root) || facesOfBytes_.count(root);
   if (faced || (buffer != root && !(off && len))) {
