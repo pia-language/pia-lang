@@ -1,0 +1,39 @@
+(* A write through a `cast` says nothing of what it does not reach, and a
+   plain slice of an array still says which element it wrote (#2393).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+CHECK-NOT: failed
+CHECK: 0 failed
+*)
+let zero (w : inout mutable [u32]) : unit
+  requires len w = 1
+= w.[0] <- 0
+
+(* Another array. *)
+let other () : u32
+  ensures result = 5
+= let b : mutable [u32; 2] = zeros in
+  let a : mutable [u32; 2] = zeros in
+  a.[0] <- 5;
+  let w : mutable [u32] = cast b.[0 .. 1] in
+  w.[0] <- 0;
+  zero (cast b.[0 .. 1]);
+  a.[0]
+
+(* Another element, by a slice. *)
+let beside () : u32
+  ensures result = 5
+= let a : mutable [u32; 2] = zeros in
+  a.[1] <- 5;
+  let v : mutable [u32] = a.[0 .. 1] in
+  v.[0] <- 3;
+  zero a.[0 .. 1];
+  a.[1]
+
+(* Other bytes of an array of bytes, whose views the verifier follows. *)
+let bytes () : u8
+  ensures result = 5
+= let a : mutable [u8; 8] = zeros in
+  a.[7] <- 5;
+  let v : mutable [u32] = cast a.[0 .. 4] in
+  (if len v > 0 then v.[0] <- 3 else ());
+  a.[7]

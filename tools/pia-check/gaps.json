@@ -125,6 +125,11 @@
   "tests/verify/cast_variants.pia": {
    "facts": 1
   },
+  "tests/verify/cast_writes.pia": {
+   "goals": 5,
+   "promises": 2,
+   "calls": 1
+  },
   "tests/verify/cells_state.pia": {
    "facts": 1
   },
@@ -556,6 +561,7 @@
   "tests/verify/array_assigned_lent.pia",
   "tests/verify/array_buffers.pia",
   "tests/verify/atomic_buffers.pia",
+  "tests/verify/atomic_cast_writes_unproved.pia",
   "tests/verify/atomics.pia",
   "tests/verify/bit_counts.pia",
   "tests/verify/borrow_call_write_through.pia",
@@ -574,6 +580,7 @@
   "tests/verify/cast_leases.pia",
   "tests/verify/cast_slices.pia",
   "tests/verify/cast_typed.pia",
+  "tests/verify/cast_writes_unproved.pia",
   "tests/verify/chosen_arrays.pia",
   "tests/verify/chosen_buffers.pia",
   "tests/verify/chosen_write_goals.pia",
