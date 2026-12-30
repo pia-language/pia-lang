@@ -58,6 +58,9 @@ interface Elements = sig
   let spec element : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (x : usize) -> bool
   (** The rule, in the function that x is a fact of. *)
   let spec element_ok : (c : core) -> (l : logic) -> (p : work) -> (x : usize) -> bool
+  (** The term t says of such an element that it is at least a literal, or,
+      where low is false, at most one. *)
+  let spec half : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (tb : u32) -> (xb : u32) -> (deep : bool) -> (low : bool) -> (t : u32) -> (y : u32) -> bool
   (** The term t says so, or is two such terms or more, up to n deep; with
       `deep`, of buffers that read nothing a quantifier binds. *)
   let spec all_loaded : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (tb : u32) -> (xb : u32) -> (deep : bool) -> (t : u32) -> (y : u32) -> (n : u32) -> bool
@@ -163,9 +166,16 @@ let spec element_ok (c : core) (l : logic) (p : work) (x : usize) : bool @opaque
     kept c l p f && start l.xend f <= x && x < get l.xend f && get l.before x <= x - start l.xend f &&
     get c.how k = 7 && get c.why k = get c.fname f && element c l p f k x
 
+let spec half (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (low : bool) (t : u32) (y : u32) : bool @opaque
+= let s = arg_of l (tb + t) (if low then 1 else 0) in
+  let z = arg_of l (tb + t) (if low then 0 else 1) in
+  means c.class l.top (tb + t) = 30 && takes l (tb + t) 2 && means c.class l.top (tb + s) = 37 && takes l (tb + s) 2 &&
+  means c.class l.top (tb + z) = 29 && (deep ==> flag p.shut (tb + arg_of l (tb + s) 0) <> 0) &&
+  filled c l p f k tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } (arg_of l (tb + s) 0) (get l.top (tb + z)) low y 10
+
 let rec spec all_loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (t : u32) (y : u32) (n : u32) : bool @opaque
   decreases n
-= means c.class l.top (tb + t) = 21 ||
+= means c.class l.top (tb + t) = 21 || half c l p f k tb xb deep true t y || half c l p f k tb xb deep false t y ||
   loaded c l p f k tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } t y &&
   (deep ==> flag p.shut (tb + arg_of l (tb + arg_of l (tb + arg_of l (tb + t) 0) 1) 0) <> 0) ||
   n <> 0 && means c.class l.top (tb + t) = 18 && takes l (tb + t) 2 &&
@@ -334,12 +344,24 @@ let lemma marks (c : core) (l : logic) (p : work) (f : usize) (k : usize) (x : u
 with element_ok
 = ()
 
+let is_half (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (low : bool) (t : u32) (y : u32) : bool
+  ensures result ==> half c l p f k tb xb deep low t y
+with half
+= let base : usize = tb in
+  let s = the_arg l tb t (if low then 1 else 0) in
+  let z = base + the_arg l tb t (if low then 0 else 1) in
+  is_of c l tb t 30 2 && is_of c l tb s 37 2 && meaning c.class l.top z = 29 &&
+  (deep = false || mark p.shut (base + the_arg l tb s 0) <> 0) &&
+  is_filled c l p f k tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } (the_arg l tb s 0) (row l.top z) low y 10
+
 let rec are_loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (t : u32) (y : u32) (n : u32) : bool
   ensures result ==> all_loaded c l p f k tb xb deep t y n
   decreases n
 with all_loaded
 = let base : usize = tb in
-  if meaning c.class l.top (base + t) = 21 then true
+  let what = meaning c.class l.top (base + t) in
+  if what = 21 then true
+  else if what = 30 then is_half c l p f k tb xb deep true t y || is_half c l p f k tb xb deep false t y
   else if is_loaded c l p f k tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } t y then
     deep = false || mark p.shut (base + the_arg l tb (the_arg l tb (the_arg l tb t 0) 1) 0) <> 0
   else if n = 0 || is_of c l tb t 18 2 = false then false
