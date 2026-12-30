@@ -1041,32 +1041,35 @@ fi
 # passed in gives when it is said of another name. An argument of `spent` is a choice
 # whose condition the row itself asks for. `level` promises just what its code gives,
 # which is told with `true` before it. `both` reads an element of a `[u8]` and one of a
-# `[u16]`, each told as 0 where it is out of its type's range.
+# `[u16]`, each told as 0 where it is out of its type's range. `under` promises a
+# quantifier with a call in it, whose conditions are held to be so in the same way.
 if turn; then
   core=$tmp/leaning.core
   "$piac" --verify --no-lint --core-file="$core" "$leaning" >/dev/null ||
     fail "piac, on leaning"
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "1 more are not known to be"
-  [ "$(asks "$core")" = 15 ] || fail "$(asks "$core") facts of leaning are what the code gives, not 15"
-  for change in "bv<777> bv<776> 14" "spec.inside spec.insidf 12" "spec.capped spec.cappef 13" \
-    "spec.falling spec.fallinh 14" "spec.most spec.mosu 12" "spec.level spec.levem 12" "bv<199> bv<198> 13" \
-    "bv<65535> bv<65534> 14" "bv<255> bv<254> 11" "spec.both spec.boti 14"; do
+  [ "$(asks "$core")" = 19 ] || fail "$(asks "$core") facts of leaning are what the code gives, not 19"
+  for change in "bv<777> bv<776> 18" "spec.inside spec.insidf 16" "spec.capped spec.cappef 17" \
+    "spec.falling spec.fallinh 18" "spec.most spec.mosu 16" "spec.level spec.levem 16" "bv<199> bv<198> 17" \
+    "bv<65535> bv<65534> 18" "bv<255> bv<254> 15" "spec.both spec.boti 18" "spec.lesser spec.lessen 16" \
+    "spec.under spec.undef 17"; do
     set -- $change
     LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
   # `0 <= w` becomes `n = 0`, and the whole condition does. The element of the `[u16]`
-  # is asked to be at most 255.
+  # is asked to be at most 255. `under` is said to promise `a <= len xs`, and its own
+  # promise only where that is so.
   args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
-  for at in "1632 10 13" "1634 19 13" "924 32 20"; do
+  for at in "1878 10 13" "1880 19 13" "1095 32 20" "2041 26 8" "2037 24 21"; do
     set -- $at
     [ "$(word $((args + $1)))" = "$2" ] || fail "leaning's condition is somewhere else now"
     cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
     put "$tmp/bad.core" $((args + $1)) "$3"
-    [ "$(asks "$tmp/bad.core")" = 14 ] ||
-      fail "$(asks "$tmp/bad.core") facts are what the code gives with another condition, not 14"
+    [ "$(asks "$tmp/bad.core")" = 18 ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with another condition, not 18"
   done
 fi
 echo PASS

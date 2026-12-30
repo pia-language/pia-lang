@@ -54,7 +54,8 @@ import Pia.Check.Asked.Asked { place, at_call, shrinks, settled, does_shrink, ou
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Written.Written { day_of, the_day }
 import Pia.Check.Needed.Needed { needed, is_needed }
-import Pia.Check.Always.Always { terms, whole, is_whole, ready, note_fine, note_facts, holds, does_hold, after, is_after }
+import Pia.Check.Always.Always { terms, whole, is_whole, ready, note_fine, note_row, note_facts, holds, does_hold, after, is_after }
+import Pia.Check.Ladder.Ladder { check_ordered, note_heights }
 import Pia.Check.Meaning.Meaning { table }
 import Pia.Check.Returns.Returns { note_repeats, check_repeats }
 import Pia.Check.Promises.Promises as P
@@ -139,7 +140,7 @@ interface Raised = sig
       type does, how many calls pass and get back slices that are as long as each
       other where that is taken for so (Pia.Check.Alike), and how many are not known
       to. `sure` is for a mark on each function whose lengths are right. *)
-  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (sure : inout mutable [u8]) -> (same : inout mutable [u32]) -> (owed : inout mutable [u8]) -> (own' : inout mutable [u32]) -> (held' : inout mutable [u32]) -> (size' : inout mutable [u8]) -> (long' : inout mutable [u8]) -> (said' : inout mutable [u32]) -> (far' : inout mutable [u32]) -> (proved : inout mutable [u8]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (sure : inout mutable [u8]) -> (same : inout mutable [u32]) -> (owed : inout mutable [u8]) -> (own' : inout mutable [u32]) -> (held' : inout mutable [u32]) -> (size' : inout mutable [u8]) -> (long' : inout mutable [u8]) -> (said' : inout mutable [u32]) -> (far' : inout mutable [u32]) -> (proved : inout mutable [u8]) -> (high : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
     requires len subst <= 0xffff_ffff
 end
 
@@ -591,16 +592,29 @@ let is_owed (c : core) (f : usize) (first : usize) : bool
   done;
   found
 
+(* Takes out of `owed` what row m of function f says that an `ensures` does. *)
+let find_said (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (proved : [u8]) (owed : inout mutable [u8]) (mark' : u8) (some : inout mutable usize) : unit
+  requires W.ready c k l n w f b m
+= for x in from_row l.xend m .. row l.xend m do
+    if row c.how m = 8 then (
+      if mark owed x = 0 && meaning c.class l.axiom x = 16 && W.is_upheld c k l n w f b m proved (row l.term x) 40 then put owed x mark' else ())
+    else
+    for p in from_row c.fend f .. row c.fend f do
+      if mark owed x = 0 || mark proved p = 0 || meaning c.class c.oname p <> 2 || W.is_restated c k l n w f b m x p = false then ()
+      else (put owed x 0; some <- some +| 1)
+    done
+  done
+
 (* How many rows of the contracts of function f, the first of which is m, are
    what an `ensures` says whose goal `proved` marks, of those in `owed`, which it
    takes out of there. A row of what f means goes the other way: it is marked `mark'`
-   once it is so. *)
-let restate (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : usize) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own' : [u32]) (held' : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (slot : inout mutable [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (proved : [u8]) (owed : inout mutable [u8]) (mark' : u8) : usize
+   once it is so. z has what makes the marks of those rows so. Where `mark'` is 0 there is nothing to look for. *)
+let restate (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : usize) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own' : [u32]) (held' : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (slot : inout mutable [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (proved : [u8]) (z : terms) (high : [u32]) (owed : inout mutable [u8]) (mark' : u8) : usize
 = let some : mutable usize = 0 in
   for s in 0 .. len own' do put own s (row own' s) done;
   for s in 0 .. len held' do put held s (row held' s) done;
   let m : mutable usize = first in
-  while m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname f
+  while mark' <> 0 && m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname f
     decreases len c.fname - m
   do
     let left : mutable bool = false in
@@ -609,24 +623,38 @@ let restate (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : us
     (if left = false then ()
      else (
        W.note c k l f b m by one two since still own held size long said far slot;
-       let w : W.words = { size = size; long = long; said = said; far = far; slot = slot; none = []; no = [] } in
+       let w : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = z; high = high; no = [] } in
        let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
-       if W.is_ready c k l n w f b m then (
-         for x in from_row l.xend m .. row l.xend m do
-           if row c.how m = 8 then (
-             if mark owed x = 0 && meaning c.class l.axiom x = 16 && W.is_upheld c k l n w f b m proved (row l.term x) 40 then put owed x mark' else ())
-           else
-           for p in from_row c.fend f .. row c.fend f do
-             if mark owed x = 0 || mark proved p = 0 || meaning c.class c.oname p <> 2 || W.is_restated c k l n w f b m x p = false then ()
-             else (put owed x 0; some <- some +| 1)
-           done
-         done)
-       else ()));
+       if W.is_ready c k l n w f b m then find_said c k l n w f b m proved owed mark' some
+       else (
+         \ Its words may be so with nothing said of its terms.
+         let none : table = { rule = []; clause = []; off = []; subst = [] } in
+         let w' : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = { fine = []; how = none; reach = []; low = []; held = z.held; last = [] }; high = []; no = [] } in
+         if W.is_ready c k l n w' f b m then find_said c k l n w' f b m proved owed mark' some else ())));
     m <- m + 1
   done;
   some
 
-let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
+(* Looks for what makes the marks of each row of function f so, the first of which
+   is at - 1. *)
+let note_rows (c : core) (l : logic) (f : usize) (at : u32) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (first : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
+  requires len subst <= 0xffff_ffff && used <= len subst
+  ensures len subst = old (len subst) && used <= len subst
+= let m : mutable usize = if at = 0 then len c.fname else at - 1 in
+  while m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname f
+    invariant len subst = old (len subst) && used <= len subst
+    decreases len c.fname - m
+  do
+    note_row c l [] m fine shut last rule clause off subst reach low first new used;
+    m <- m + 1
+  done
+
+(* The heights of the functions, or none where a call goes up. *)
+let order (c : core) (calls : [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) : unit
+= note_heights c calls high seen queue;
+  if check_ordered c calls high then () else for g in 0 .. len high do put high g 0 done
+
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (high : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let borne : mutable usize = 0 in
@@ -642,6 +670,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
   note_repeats c k calls same;
   (if check_repeats c k calls same then () else for g in 0 .. len same do put same g 0 done);
   for x in 0 .. len owed do put owed x 0 done;
+  order c calls high inner from;
   ready c l shut reach low first';
   let used : mutable usize = 0 in
   for f in 0 .. len c.fname
@@ -670,7 +699,9 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       Seen.note_kinds c k l own held f b kinds;
       note_fine c l kinds f fine shut last rule clause off subst reach low first' new' used;
       note_facts c l kinds f rule clause off subst first' new' used;
+      note_rows c l f (if first = 0 then first_meant c f else first) fine shut last rule clause off subst reach low first' new' used;
       let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
+      let bare' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = [] } in
       let w' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
       let z : terms = { fine = fine; how = how; reach = reach; low = low; held = w'; last = last } in
       let sound = is_fair c k l own held z f b in
@@ -691,26 +722,34 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       (if good && right then (told <- told +| told'; untold <- untold +| untold') else untold <- untold +| told' +| untold');
       (if first <> 0 && good && right then seen <- seen +| Seen.tally c k l n f b (first - 1) else ());
       let home : u32 = if first <> 0 then first else first_meant c f in
+      \ How `restate` marks what it finds, or 0 for nothing to look for.
+      let due : mutable u8 = 0 in
+      let mine : mutable bool = false in
+      let lack : mutable usize = 0 in
       (if home = 0 then ()
       else if row c.how f <> 0 then (
         (if first <> 0 then other <- other +| P.promised c l f (first - 1) else ());
         if (row c.how f = 1 || row c.how f = 4 || row c.how f = 6) && good && right && is_owed c f (home - 1) then (
           note_elsewhere c f proved;
-          let _ = restate c k l f b (home - 1) by one two since still own held own' held' slot size' long' said' far' proved owed 2 in ())
+          due <- 2)
         else ())
       else if first = 0 then (
         if good && right && is_owed c f (home - 1) then (
           note_proved c k l n m f b proved;
-          let _ = restate c k l f b (home - 1) by one two since still own held own' held' slot size' long' said' far' proved owed 1 in ())
+          due <- 1)
         else ())
       else (
         P.settle c k l n pair slot same calls f b (first - 1);
         let here', not' = P.tally c k l n { pair = pair; slot = slot; same = same; calls = calls } f b (first - 1) (good && right) owed in
-        let again : usize = if not' = 0 && is_owed c f (first - 1) = false || good = false || right = false then 0 else (
+        borne <- borne +| here';
+        lack <- not';
+        mine <- true;
+        if not' = 0 && is_owed c f (first - 1) = false || good = false || right = false then ()
+        else (
           note_proved c k l n m f b proved;
-          restate c k l f b (first - 1) by one two since still own held own' held' slot size' long' said' far' proved owed 1) in
-        borne <- borne +| here' +| again;
-        bare <- bare +| (not' -| again))))
+          due <- 1)));
+      let again = restate c k l f b (if home = 0 then 0 else home - 1) by one two since still own held own' held' slot size' long' said' far' proved { fine = fine; how = how; reach = reach; low = low; held = bare'; last = last } high owed due in
+      (if mine then (borne <- borne +| again; bare <- bare +| (lack -| again)) else ()))
   done;
   \ Whoever looks for clauses next finds it as it was.
   for i in 0 .. used do put subst i 0 done;

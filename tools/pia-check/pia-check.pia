@@ -765,8 +765,12 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let size' : mutable [u8] = m5.[u .. u + values] in
           let long' : mutable [u8] = m5.[u + values .. u + 2 * values] in
           let proved : mutable [u8] = m5.[u + 2 * values .. u + 2 * values + ops] in
+          match G.map s (4 * fns + 1) with
+          | Err _ -> Err
+          | Ok m6 ->
+          let high : mutable [u32] = cast m6.[0 .. 4 * fns] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold, seen, alike, unlike = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved w in
+          let some, left, borne, bare, other, told, untold, seen, alike, unlike = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high w in
           let typed, untyped = Kinds.tally_types c k l in
           let back, more = tally_back s c k l calls pure first size long by own one two since held still owed in
           put_number o some;
