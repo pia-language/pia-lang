@@ -489,8 +489,6 @@ private:
   Value argument(const TV &v, const Node &n);
 
   std::string typeName(Type t) { return sema::typeName(t); }
-  // The functions whose instance buffers are added (ensureStaticParams).
-  std::set<std::string> staticParamsAdded_;
   // Where each function's added static invariants are written, as
   // "file:first:last" lines, for an instance of a generic from a module
   // other than the static's, or its copy in another proof: the verifier
@@ -2251,6 +2249,7 @@ private:
   std::vector<sema::FuncSig *> valuesOf(const Node &a);
 
   std::vector<sema::FuncSig *> overloadSet(const std::string &name);
+  std::vector<sema::FuncSig *> meetingSet(const std::string &name);
 
   static std::string fromModule(const Node &item);
 
@@ -2443,6 +2442,7 @@ private:
                                 const std::vector<std::string> &mods,
                                 Type result);
 
+  std::string changesBeyond(const sema::FuncSig &fn, const Node &req);
   void queueContractLemma(const Node &req, const std::string &key,
                           const std::vector<std::string> &names,
                           const sema::FuncSig &found,

@@ -746,6 +746,11 @@ void Gen::genFunction(const std::string &name) {
                       !contracts.kids.empty();
   if (enters && !bindStates(item))
     return;
+  // So is what a contract says in the first run, where no function takes
+  // the statics it names: a generic whose contract alone names one would
+  // fail there, and hide what its callers reach (#2424).
+  if ((enters || options_.collect) && !bindInstances(item, entryInstances))
+    return;
   // A state's slot is full when the function is called (#1254).
   for (size_t i : heldStates(sig))
     create<contract::RequiresOp>(loc(item),
@@ -1623,9 +1628,20 @@ void Gen::genFunction(const std::string &name) {
                 (llvm::is_contained(options_.entryPoints, name) ||
                  llvm::is_contained(options_.checked, name));
     const Node &said = kept ? *clause.kids[1] : clause;
+    size_t errors = diags_.count();
     R p = genPredicate(runs ? said : asGiven(said, sig));
-    if (!p)
+    if (!p) {
+      // A field that `@changes` leaves out (ADR 0144, section 2), whose
+      // claim begins with its name.
+      if (clause.flags == kSameValue && !c->text.empty()) {
+        diags_.truncate(errors);
+        fail(*c, cat("'@changes' leaves out ",
+                     llvm::StringRef(c->text).split(" is as").first,
+                     ", whose type has no equality, so nothing can show that "
+                     "it is as it was; name it too"));
+      }
       return;
+    }
     // The caller of a run case checks its ensures by running (ADR 0101,
     // section 3).
     if (runs) {
@@ -3230,6 +3246,19 @@ R Gen::genLetIn(const Node &n, Type expected) {
     NodePtr named = syntax::clone(n);
     named->text = primed("_");
     return genLetIn(*keep(std::move(named)), expected);
+  }
+  if (n.flags == sema::kStateBefore) {
+    R was = genContractExpr(*n.kids[3], Type());
+    if (!was)
+      return was;
+    // The call would write through what these hold.
+    if (holdsBuffer(was->type) || holdsArray(was->type))
+      return fail(n, cat("'", typeName(was->type), "' holds memory"));
+    pushScope();
+    bind(n.text, was->value, was->type, false)->spec = true;
+    R r = genExpr(*n.kids[4], expected);
+    popScope();
+    return r;
   }
   const Node &params = *n.kids[0];
   const Node &ret = *n.kids[1];

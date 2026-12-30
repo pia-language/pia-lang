@@ -686,8 +686,8 @@ bool Gen::checkChanges(const Node &mark, bool entry) {
                          "' is a state that no interface lists, so importers "
                          "do not know it: add 'let ",
                          name, " : fixed ...', or leave it out of '@changes'")
-                   : cat("'@changes' names the states that a function may "
-                         "change, and ",
+                   : cat("'@changes' names states, and parts of 'inout' "
+                         "parameters as 'd.depth', and ",
                          (name == "this" ? name : cat("'", name, "'")),
                          " is not one"));
     return false;

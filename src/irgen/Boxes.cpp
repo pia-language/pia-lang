@@ -484,6 +484,10 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
                 "size known through a box";
       else
         q.result = typeText(*cur, &q.why);
+      if (std::vector<std::string> states = sema::statesTaken(*r);
+          q.why.empty() && !states.empty())
+        q.why = cat("it may use the state '", states.front(),
+                    "', and a call through a box's descriptor passes no state");
       if (q.why.empty() && receivers != 1)
         q.why = receivers == 0
                     ? "it takes no value of the concept's type to call it on"

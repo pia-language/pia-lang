@@ -1,0 +1,41 @@
+(* What an importer knows of the parts of a parameter that '@changes' does
+   not name: they are as they were (ADR 0144, section 2).
+// RUN: piac --verify %S/Inputs/changes_part.pia | FileCheck --check-prefix=MOD %s
+// RUN: piac --emit=interface -o %t %S/Inputs/changes_part.pia
+// RUN: not piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Tanks.T as T
+
+let use (d : inout mutable T.tank) : unit
+  requires d.at.y = 4 && d.name.[1] = 7
+= T.fill d; T.move d; assert d.at.y = 4 && d.name.[1] = 7
+
+(* 'put' is generic, and comes with its definition. *)
+let use2 (b : inout mutable T.bag u8) : unit
+  requires b.n = 4 && b.k = 2
+= T.put b 7; assert b.n = 4 && b.m = 7 && b.k = 2
+
+let mine (d : inout mutable T.tank) : unit @changes(d.level)
+= d.level <- 1.0f32
+
+(* Its call changes a part that the mark leaves out. *)
+let wrong (d : inout mutable T.tank) : unit @changes(d.level)
+= T.fill d
+
+(* 'move' says that it may change 'at.x', and no more of it. *)
+let unknown (d : inout mutable T.tank) : unit
+  requires d.at.x = 4
+= T.move d; assert d.at.x = 4
+
+let main () : i32 = 0
+
+(*
+// MOD-DAG: 'd.level' is as it was, as '@changes' does not name it
+// MOD-DAG: 'e.at.y' is as it was, as '@changes' does not name it
+// MOD-DAG: 'b.k' is as it was, as '@changes' does not name it
+// MOD: {{[1-9][0-9]*}} proved, 0 failed, 0 skipped
+// CHECK-NOT: failed:
+// CHECK: :22:54: failed: 'd.depth' is as it was, as '@changes' does not name it
+// CHECK: :28:13: failed: the assertion holds
+// CHECK: 2 failed, 0 skipped
+*)

@@ -36,6 +36,22 @@ std::vector<sema::FuncSig *> Gen::valuesOf(const Node &a) {
 
 std::vector<sema::FuncSig *> Gen::overloadSet(const std::string &name) {
   std::vector<sema::FuncSig *> out;
+  // A function entered from outside is renamed behind its wrapper, with
+  // the calls of its name. A call of the name may still mean another
+  // function: a requirement that a generic's constraints promise, or
+  // another module's. The wrapper is for callers with no state (#2423).
+  if (llvm::StringRef written = name;
+      written.consume_front(sema::kStatefulPrefix)) {
+    if (auto it = overloads_.find(name); it != overloads_.end())
+      for (const std::string &symbol : it->second)
+        if (auto s = sigs_.find(symbol); s != sigs_.end())
+          out.push_back(&s->second);
+    for (sema::FuncSig *sig : overloadSet(written.str()))
+      if (!(sig->item && isStateEntry(*sig->item)) &&
+          !llvm::is_contained(out, sig))
+        out.push_back(sig);
+    return out;
+  }
   // An instance made through an adapter calls the adapter's functions,
   // in place of any with the same parameter types.
   if (auto a = adapted_.find(name); a != adapted_.end())
@@ -142,6 +158,13 @@ std::vector<sema::FuncSig *> Gen::overloadSet(const std::string &name) {
                 out.push_back(&s->second);
       }
   return out;
+}
+
+// The functions that may meet a requirement `name`: those behind their
+// wrappers, which say what states they take, in place of the wrappers.
+std::vector<sema::FuncSig *> Gen::meetingSet(const std::string &name) {
+  std::string behind = sema::kStatefulPrefix + name;
+  return overloadSet(overloads_.contains(behind) ? behind : name);
 }
 
 // The module an imported item came from: its `from:M` flag.

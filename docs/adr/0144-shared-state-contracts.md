@@ -242,7 +242,29 @@ Sizes compare the steps with each other; they are not durations. Each step bring
 - An importer's `main` knows the published invariant and not the first value. It learns the value from a function's `ensures`, or resets it.
 - `Contract.lean` has the version of `state_sound` for listed states, `listed_sound`, and a program that goes wrong when an unmarked function changes the state (`mark_needed`).
 - `pia-check` accepts these proofs with no new rule: the promises that a module makes of its states are goals. That a call with no mark leaves a state alone it takes on piac's word, until the core file has the marks.
-- Left of step 2: `@changes` on part of a parameter and in a concept, the marks in the core file, and `redundant_call`.
+- Left of step 2: the marks in the core file.
+
+### As built: step 2, part of a parameter
+
+- `@changes(d.depth)` becomes one `ensures` for each field that it does not name, before the contract is used (`takeFieldFrames` in `src/syntax/Interfaces.cpp`). So `pia-check` and the Lean proofs need nothing new.
+- Each says that the field holds the same value, bit for bit, so a float that is not a number counts as unchanged. A field whose type cannot be compared in a contract is an error unless the mark names it.
+- A mark on an interface's entry also holds a definition with a contract of its own.
+
+### As built: step 2, in a concept
+
+- A requirement with `@changes`, or whose contract names a state, takes the states it speaks of as a function does (`rewriteState` in `src/sema/State.cpp`). Generic code calls it on its contract, as it calls an imported function.
+- The function that meets it is held to the contract, with a frame for each state that the contract names and the mark does not. One that may change another listed state does not meet it (`changesBeyond` in `src/irgen/Concepts.cpp`).
+- A state that no interface lists may change with no mark, since the concept's module may not know it. An instance whose function takes such a state from its caller is not covered by the generic's proof, and is proved on its own, as for statics (#1894).
+- Without a mark or a state in its contract, a requirement is met by a function that uses no module state, or by the entry of an exported one, as before. An instance that calls that entry takes the state from its caller and is proved on its own.
+- A call through a box passes no state (#1226), so a requirement that speaks of one cannot be called through a box.
+- These are goals and calls that `pia-check` and the Lean proofs already cover, so neither needs a new rule.
+
+### As built: step 2, `redundant_call`
+
+- The lint asks about a call that returns nothing, whose postcondition says without `old` what a state it may change is, and which does nothing else that anyone could see: it calls no C and no code that piac does not have, and changes no atomic cell. The states must have an equality and hold no memory. A `@locked` state and a static are not asked about.
+- Once every goal of the file is proved, piac makes the program again with a question after each such call, whether the states are as they were (`warnRedundantCalls` in `tools/piac/Needless.cpp`). What follows does not assume the answer. A question that the solver does not settle within a small budget gives no warning.
+- For a theory's state the answer needs an axiom that says when two values are the same, such as that a queue with a count of 0 is `none`.
+- It is a warning only. piac does not leave the call out by itself.
 
 ## Alternatives
 

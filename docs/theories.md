@@ -1087,6 +1087,8 @@ let twice () : u32
 - **The `invariant` in the interface** is what importers know when they know nothing else, such as when `main` starts or after a call that may change the state and does not say how. It must follow from the module's own invariants, which stay private.
 - **The interface's contracts name listed states only**, since an importer could not read the others. The definition's own contract may name any.
 - **A module in between** says nothing by hand. If its function calls `put`, piac records in its interface that it may change `Undo.steps`, and its contracts may name that state, as `marked` does in [listed_between.pia](../tests/modules/Inputs/listed_between.pia).
+- **A call that changes nothing is a warning.** Where a postcondition says what a state is, as `ensures Stack.count steps = 0` of a `clear`, and piac proves that the state is that already, the lint `redundant_call` says to leave the call out ([idioms](idioms.md#the-lints)).
+- **A concept's requirement** can carry `@changes(steps)` too, and its contract can name the state, so generic code knows what each call does to it ([concepts](tour.md#concepts)).
 - **Not yet:** a state cannot be tied to one of several queues or files by a name of its own, and a listed state is one that a single task uses.
 
 The examples are [state_listed.pia](../tests/modules/state_listed.pia), [state_listed_through.pia](../tests/modules/state_listed_through.pia), with a module in between and code that comes back, and the mistakes in [state_changes_errors.pia](../tests/irgen/state_changes_errors.pia) and [state_listed_unproved.pia](../tests/modules/state_listed_unproved.pia).

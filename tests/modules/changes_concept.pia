@@ -1,0 +1,44 @@
+(* A concept whose requirement speaks of its module's state, met in another
+   module (ADR 0144, section 2). Generic code of either module knows what a
+   call does to the listed states.
+// RUN: piac --emit=interface -o %t %S/Inputs/logs.pia
+// RUN: not piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Logs.Book.Log as L
+
+let mine : mutable u64 = 0
+let note = type { n : u32 }
+
+(* It has a state of its own, of which the concept knows nothing. *)
+let write (x : note) : unit
+  requires L.lines < 1000
+  ensures L.lines = old L.lines + 1
+= mine <- 4; L.line x.n
+
+let thrice (t : type where L.Writes t) (x : t) : unit
+  requires L.lines < 100
+  ensures L.lines = old L.lines + 3 && L.errors = old L.errors
+= write x; write x; write x
+
+(* True of no function that a note's `write` meets the concept with. *)
+let keeps (t : type where L.Writes t) (x : t) : unit
+  requires L.lines < 100
+  ensures mine = old mine
+= write x
+
+let main () : i32
+= if L.lines_now () < 50 then
+    (thrice { n = 1u32 };
+     mine <- 1;
+     L.both { n = 1u32 } { n = 2u32 };
+     assert L.lines < 55;
+     assert mine = 1;
+     keeps { n = 1u32 });
+  0
+
+(*
+// CHECK: changes_concept.pia:35:6: failed: the assertion holds
+// CHECK: proved: 'Logs.Book.both<note>' is an instance of the generic proof of 'Logs.Book.both'
+// CHECK: changes_concept.pia:26:3: failed: the postcondition holds
+// CHECK: 49 proved, 2 failed, 0 skipped
+*)

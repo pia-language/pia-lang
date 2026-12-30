@@ -1,0 +1,9 @@
+(* A requirement's `@changes` names states (ADR 0144, section 2).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+let lines : mutable u64 = 0
+let meta Log (t : type) : concept = sig let write : (x : t) -> unit @changes(pages) end
+let main () : i32 = lines <- 1; 0
+(*
+// CHECK: :5:78: error: '@changes' names states, and parts of 'inout' parameters as 'd.depth', and 'pages' is not one
+*)

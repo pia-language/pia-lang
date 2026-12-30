@@ -1,0 +1,14 @@
+(* '@changes' names a state or a part of a parameter, and nothing else. A
+   field that nothing can compare has to be named.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+let tank = type { depth : u32 }
+let whole (d : inout mutable tank) : unit @changes(d) = ()
+let watch = type { depth : u32; told : (u32 -> u32) }
+let alarm (w : inout mutable watch) : unit @changes(w.depth) = w.depth <- 3
+let main () : i32 = 0
+
+(*
+// CHECK: :6:52: error: '@changes' names states, and parts of 'inout' parameters as 'd.depth', and 'd' is not one
+// CHECK: :8:53: error: '@changes' leaves out 'w.told', whose type has no equality, so nothing can show that it is as it was; name it too
+*)

@@ -1,0 +1,23 @@
+(* Generic code of two modules writes to a log through a concept that says so,
+   and the log has each line (ADR 0144, section 2). *)
+import Logs.Book.Log as L
+
+let mine : mutable u64 = 0
+let note = type { n : u32 }
+let write (x : note) : unit
+  requires L.lines < 1000
+  ensures L.lines = old L.lines + 1
+= (if mine < 100 then mine <- mine + 1); L.line x.n
+
+let thrice (t : type where L.Writes t) (x : t) : unit
+  requires L.lines < 100
+  ensures L.lines = old L.lines + 3
+= write x; write x; write x
+
+let main () : i32
+= if L.lines_now () < 50 then
+    (let before = L.lines_now () in
+     thrice { n = 1u32 };
+     L.both { n = 1u32 } { n = 2u32 };
+     if L.lines_now () = 5 && before = 0 && mine = 5 then 0 else 1)
+  else 2

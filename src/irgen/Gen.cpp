@@ -2405,7 +2405,10 @@ Type Gen::stateType(const sema::StateDecl &d) {
 // globals instead.
 void Gen::ensureStaticParams(const sema::FuncSig &csig) {
   if (!options_.moduleState || csig.isGeneric() || !csig.item ||
-      !staticParamsAdded_.insert(csig.name).second || isStateEntry(*csig.item))
+      isStateEntry(*csig.item) ||
+      // It has them already.
+      llvm::any_of(csig.params,
+                   [](const sema::Param &p) { return p.isStatic; }))
     return;
   auto &sig = const_cast<sema::FuncSig &>(csig);
   auto add = [&](const std::string &name, Type t, syntax::SourceLoc at) {
@@ -2612,6 +2615,13 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
 const Node *Gen::resultAttr(const Node *item, llvm::StringRef name) {
   if (!item || item->kids.size() < 2)
     return nullptr;
+  // An interface's entry, or a concept's requirement, has them by themselves.
+  if (item->kids[1]->kind == NodeKind::Attrs) {
+    for (const syntax::NodePtr &a : item->kids[1]->kids)
+      if (a->kind == NodeKind::Attribute && a->text == name)
+        return a.get();
+    return nullptr;
+  }
   for (const syntax::NodePtr &attrs : item->kids[1]->kids)
     if (attrs && attrs->kind == NodeKind::Attrs)
       for (const syntax::NodePtr &a : attrs->kids)
