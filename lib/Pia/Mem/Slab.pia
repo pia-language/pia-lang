@@ -893,6 +893,7 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
            assert p.lst.[f] = s && p.pos.[s] = f;
            assert k0 = f || (p.lst.[k0] = a && p.pos.[a] = k0);
            assert (f & 7) = c && (f >> 3) = t0 - 1;
+           assert (forall (y in 0 .. p.used). p.lst.[p.pos.[y]] = y);
            (with listed in assert (listed p));
            (with placed_in in assert (placed_in p));
            (with masks in assert (masks p));
