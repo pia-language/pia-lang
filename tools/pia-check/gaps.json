@@ -271,8 +271,8 @@
    "facts": 1
   },
   "tests/verify/lent_sizes.pia": {
-   "goals": 3,
-   "facts": 13
+   "goals": 4,
+   "facts": 24
   },
   "tests/verify/linear_loop_reassign.pia": {},
   "tests/verify/linear_overwrite.pia": {},
