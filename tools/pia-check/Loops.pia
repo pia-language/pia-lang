@@ -30,8 +30,11 @@
    constant is that a loop does change (`unsaid`), as the goals prove nothing
    of a value that a call gives.
 
+   One with a quantifier says first what the calls in it mean, and its goals
+   ask for less there where that is so only on the iteration's path (`weaker`).
+
    tests/lean/CallFacts.lean proves the rule (`loop_sound`, `leave_sound`,
-   `told_sound`), and that it needs `unsaid` (`unsaid_needed`).
+   `told_sound`, `opened_sound`), and that it needs `unsaid` (`unsaid_needed`).
    Two things about the goals are piac's word: that the one on entry reads
    nothing that the loop makes, and that the values in the other are the ones
    the iteration leaves, on each path that goes round. *)
@@ -85,8 +88,18 @@ interface Loops = sig
   let spec told : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (t : u32) -> (u : u32) -> (y : u32) -> (n : u32) -> bool
   (** What goal g asks for, but for the conditions that `free` says hold. *)
   let spec wanted : (class : [u8]) -> (l : logic) -> (free : [u8]) -> (tb : u32) -> (g : usize) -> u32
-  (** The term t says something of each value of a variable, and z says of each
-      what that becomes so, under n conditions. *)
+  (** What t becomes so is one of what u joins with `and`, no more than n
+      deep. *)
+  let spec among : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (t : u32) -> (u : u32) -> (y : u32) -> (n : u32) -> bool
+  (** So is each of what t joins, or it is always true: where u holds, so does
+      what t becomes. *)
+  let spec gives : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (t : u32) -> (u : u32) -> (y : u32) -> (n : u32) -> bool
+  (** Where what t becomes so holds, so does u: each of what u joins is what one
+      of t's becomes, or says the same under a condition that asks for more. *)
+  let spec weaker : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (t : u32) -> (u : u32) -> (y : u32) -> (n : u32) -> bool
+  (** The term t says something of each value of a variable, on a condition, and
+      z says of each what that becomes so, on one that is no stronger and under n
+      more. *)
   let spec opened : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (t : u32) -> (z : u32) -> (y : u32) -> (n : u32) -> bool
   (** Goal g was proved, and asks for what t becomes so, but for
       conditions that hold, there or for each value of a variable. *)
@@ -231,13 +244,35 @@ let spec wanted (class : [u8]) (l : logic) (free : [u8]) (tb : u32) (g : usize) 
 = let z = arg_of l (tb + arg_of l (tb + (get l.asks g -| 1)) 1) 0 in
   under class l tb z (flag free g)
 
+let rec spec among (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : bool @opaque
+  decreases n
+= told class l phase to tb xb p h v t u y 4 ||
+  n <> 0 && means class l.top (tb + u) = 18 && takes l (tb + u) 2 &&
+  (among class l phase to tb xb p h v t (arg_of l (tb + u) 0) y (n - 1) || among class l phase to tb xb p h v t (arg_of l (tb + u) 1) y (n - 1))
+
+let rec spec gives (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : bool @opaque
+  decreases n
+= means class l.top (tb + t) = 21 || among class l phase to tb xb p h v t u y 4 ||
+  n <> 0 && means class l.top (tb + t) = 18 && takes l (tb + t) 2 &&
+  gives class l phase to tb xb p h v (arg_of l (tb + t) 0) u y (n - 1) && gives class l phase to tb xb p h v (arg_of l (tb + t) 1) u y (n - 1)
+
+let rec spec weaker (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : bool @opaque
+  decreases n
+= told class l phase to tb xb p h v t u y 7 ||
+  means class l.top (tb + t) = 20 && takes l (tb + t) 2 && means class l.top (tb + u) = 20 && takes l (tb + u) 2 &&
+  gives class l phase to tb xb p h v (arg_of l (tb + t) 0) (arg_of l (tb + u) 0) y 4 &&
+  told class l phase to tb xb p h v (arg_of l (tb + t) 1) (arg_of l (tb + u) 1) y 7 ||
+  n <> 0 && means class l.top (tb + t) = 18 && takes l (tb + t) 2 && means class l.top (tb + u) = 18 && takes l (tb + u) 2 &&
+  weaker class l phase to tb xb p h v (arg_of l (tb + t) 0) (arg_of l (tb + u) 0) y (n - 1) &&
+  weaker class l phase to tb xb p h v (arg_of l (tb + t) 1) (arg_of l (tb + u) 1) y (n - 1)
+
 let spec opened (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (z : u32) (y : u32) (n : u32) : bool @opaque
 = let b = arg_of l (tb + t) 1 in
   let b' = arg_of l (tb + z) 1 in
   means class l.top (tb + z) = 45 && get l.top (tb + t) = get l.top (tb + z) && get l.sort (tb + t) = get l.sort (tb + z) && takes l (tb + t) 2 && takes l (tb + z) 2 &&
   means class l.top (tb + b) = 20 && takes l (tb + b) 2 && means class l.top (tb + b') = 20 && takes l (tb + b') 2 &&
   arg_of l (tb + t) 0 = arg_of l (tb + z) 0 &&
-  told class l phase to tb xb p h v (arg_of l (tb + b) 0) (arg_of l (tb + b') 0) y 7 &&
+  weaker class l phase to tb xb p h v (arg_of l (tb + b) 0) (arg_of l (tb + b') 0) y 64 &&
   told class l phase to tb xb p h v (arg_of l (tb + b) 1) (under class l tb (arg_of l (tb + b') 1) n) y 7
 
 let spec shown (c : core) (l : logic) (free : [u8]) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (y : u32) (g : usize) : bool @opaque
@@ -246,7 +281,7 @@ let spec shown (c : core) (l : logic) (free : [u8]) (phase : [u32]) (to : [u32])
   means c.class l.top (tb + a - 1) = 18 && takes l (tb + a - 1) 2 &&
   means c.class l.top (tb + arg_of l (tb + a - 1) 1) = 19 && takes l (tb + arg_of l (tb + a - 1) 1) 1 &&
   (told c.class l phase to tb xb p h v t (wanted c.class l free tb g) y 8 ||
-   flag free g <> 0 && opened c.class l phase to tb xb p h v t (wanted c.class l free tb g) y (flag free g))
+   opened c.class l phase to tb xb p h v t (wanted c.class l free tb g) y (flag free g))
 
 let spec claim (l : logic) (h : bool) (tb : u32) (v : u32) : u32 @opaque
 = if h then arg_of l (tb + v) 1 else v
@@ -494,6 +529,44 @@ with told
     is_told class l phase to tb xb p h v (nth_arg l a 2) (nth_arg l b 2) y (n - 1)
   else false
 
+let rec is_among (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : bool
+  ensures result ==> among class l phase to tb xb p h v t u y n
+  decreases n
+with among
+= let base : usize = tb in
+  let b = base + u in
+  if is_told class l phase to tb xb p h v t u y 4 then true
+  else if n = 0 || meaning class l.top b <> 18 || is_takes l b 2 = false then false
+  else if is_among class l phase to tb xb p h v t (nth_arg l b 1) y (n - 1) then true
+  else is_among class l phase to tb xb p h v t (nth_arg l b 0) y (n - 1)
+
+let rec does_give (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : bool
+  ensures result ==> gives class l phase to tb xb p h v t u y n
+  decreases n
+with gives
+= let base : usize = tb in
+  let a = base + t in
+  if meaning class l.top a = 21 || is_among class l phase to tb xb p h v t u y 4 then true
+  else if n = 0 || meaning class l.top a <> 18 || is_takes l a 2 = false then false
+  else (
+    if does_give class l phase to tb xb p h v (nth_arg l a 1) u y (n - 1) then does_give class l phase to tb xb p h v (nth_arg l a 0) u y (n - 1) else false)
+
+let rec is_weaker (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : bool
+  ensures result ==> weaker class l phase to tb xb p h v t u y n
+  decreases n
+with weaker
+= let base : usize = tb in
+  let a = base + t in
+  let b = base + u in
+  if n <> 0 && meaning class l.top a = 18 && meaning class l.top b = 18 && is_takes l a 2 && is_takes l b 2 then
+    (if is_weaker class l phase to tb xb p h v (nth_arg l a 0) (nth_arg l b 0) y (n - 1) then
+       is_weaker class l phase to tb xb p h v (nth_arg l a 1) (nth_arg l b 1) y (n - 1)
+     else false)
+  else if is_told class l phase to tb xb p h v t u y 7 then true
+  else if meaning class l.top a <> 20 || meaning class l.top b <> 20 || is_takes l a 2 = false || is_takes l b 2 = false then false
+  else (
+    if is_told class l phase to tb xb p h v (nth_arg l a 1) (nth_arg l b 1) y 7 then does_give class l phase to tb xb p h v (nth_arg l a 0) (nth_arg l b 0) y 4 else false)
+
 let is_quiet (class : [u8]) (l : logic) (phase : [u32]) (tb : u32) (v : u32) : bool
   ensures result = quiet class l phase tb v
 with quiet
@@ -559,7 +632,7 @@ with opened
     if meaning class l.top b <> 20 || is_takes l b 2 = false || meaning class l.top b' <> 20 || is_takes l b' 2 = false then false
     else (
       nth_arg l a 0 = nth_arg l a' 0 &&
-      is_told class l phase to tb xb p h v (nth_arg l b 0) (nth_arg l b' 0) y 7 &&
+      is_weaker class l phase to tb xb p h v (nth_arg l b 0) (nth_arg l b' 0) y 64 &&
       is_told class l phase to tb xb p h v (nth_arg l b 1) (past_all class l tb (nth_arg l b' 1) n) y 7))
 
 let is_shown (c : core) (l : logic) (free : [u8]) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (y : u32) (g : usize) : bool
@@ -574,7 +647,7 @@ with shown
     meaning c.class l.top e = 18 && is_takes l e 2 && meaning c.class l.top n = 19 && is_takes l n 1 &&
     (let z = is_wanted c.class l free tb g in
      is_told c.class l phase to tb xb p h v t z y 8 ||
-     (mark free g <> 0 && is_opened c.class l phase to tb xb p h v t z y (mark free g))))
+     is_opened c.class l phase to tb xb p h v t z y (mark free g)))
 
 let the_claim (l : logic) (h : bool) (tb : u32) (v : u32) : u32
   ensures result = claim l h tb v
@@ -795,11 +868,45 @@ let meaning_of (class : [u8]) (l : logic) (tb : u32) (xb : u32) (t : u32) (last 
   done;
   got
 
+(* Takes what t joins with `and` for what u joins, one by one, and not the
+   whole. Where u has one more condition than t, it takes what they say and
+   the last condition of each. *)
+let pair_parts (class : [u8]) (l : logic) (new : inout mutable [u32]) (tb : u32) (t : u32) (u : u32) : unit
+  ensures len new = old (len new)
+= let base : usize = tb in
+  let a : mutable u32 = t in
+  let b : mutable u32 = u in
+  let left : mutable u32 = 64 in
+  while left > 0
+    invariant len new = old (len new)
+    decreases left
+  do
+    let at = base + a in
+    let at' = base + b in
+    let both = left > 1 && meaning class l.top at = 18 && meaning class l.top at' = 18 && is_takes l at 2 && is_takes l at' 2 in
+    let e = (if both then nth_arg l at 1 else a) in
+    let e' = (if both then nth_arg l at' 1 else b) in
+    let q = base + e in
+    let q' = base + e' in
+    (if meaning class l.top q = 20 && meaning class l.top q' = 20 then (
+       let i = base + nth_arg l q 0 in
+       let i' = base + nth_arg l q' 0 in
+       if meaning class l.top i = 18 && meaning class l.top i' = 18 &&
+          meaning class l.top (base + nth_arg l i 0) = 21 && meaning class l.top (base + nth_arg l i' 0) <> 21
+       then (
+         put new (nth_arg l i 1) (nth_arg l i' 1 +| 1);
+         put new (nth_arg l q 1) (nth_arg l q' 1 +| 1))
+       else put new e (e' +| 1))
+     else put new e (e' +| 1));
+    if both then (a <- nth_arg l at 0; b <- nth_arg l at' 0; left <- left - 1) else left <- 0
+  done
+
 (* What the term u is taken for: t, but for the constants of phase p, whose
    words in `to` say what each is, and for those that the facts that end at y
-   say the value of. When `write`, it notes what it finds. When `ease`, both
-   are quantifiers, and what u says has one condition more. *)
-let take (c : core) (l : logic) (phase : [u32]) (to : inout mutable [u32]) (new : inout mutable [u32]) (write : bool) (ease : u8) (tb : u32) (xb : u32) (p : u32) (t : u32) (u : u32) (y : u32) : bool
+   say the value of. When `write`, it notes what it finds. When `ease` is not
+   0, both are quantifiers, and what u says has that many conditions more; when
+   `loose`, both are too, and what they ask for first is taken part by part. *)
+let take (c : core) (l : logic) (phase : [u32]) (to : inout mutable [u32]) (new : inout mutable [u32]) (write : bool) (ease : u8) (loose : bool) (tb : u32) (xb : u32) (p : u32) (t : u32) (u : u32) (y : u32) : bool
   ensures len to = old (len to) && len new = old (len new)
 = let base : usize = tb in
   if u = 0xffff_ffff || t = 0xffff_ffff then false
@@ -807,12 +914,13 @@ let take (c : core) (l : logic) (phase : [u32]) (to : inout mutable [u32]) (new 
     for k in 0 .. t
       invariant len new = old (len new)
     do put new k 0 done;
-    (if ease <> 0 then (
+    (if ease <> 0 || loose then (
        let b = nth_arg l (base + t) 1 in
        let b' = nth_arg l (base + u) 1 in
        put new t 0;
        put new (nth_arg l (base + t) 0) (nth_arg l (base + u) 0 +| 1);
-       put new (nth_arg l (base + b) 0) (nth_arg l (base + b') 0 +| 1);
+       (if loose then pair_parts c.class l new tb (nth_arg l (base + b) 0) (nth_arg l (base + b') 0)
+        else put new (nth_arg l (base + b) 0) (nth_arg l (base + b') 0 +| 1));
        put new (nth_arg l (base + b) 1) (past_all c.class l tb (nth_arg l (base + b') 1) ease +| 1))
      else put new t (u + 1));
     let ok : mutable bool = true in
@@ -1000,6 +1108,21 @@ let does_ease (class : [u8]) (l : logic) (free : [u8]) (tb : u32) (g : usize) (u
 = let base : usize = tb in
   if meaning class l.top (base + (u -| 1)) = 45 then mark free g else 0
 
+(* Whether t and u each say something of each value of a variable, on a
+   condition. *)
+let are_asked (class : [u8]) (l : logic) (tb : u32) (t : u32) (u : u32) : bool
+= let base : usize = tb in
+  meaning class l.top (base + t) = 45 && meaning class l.top (base + u) = 45 &&
+  meaning class l.top (base + nth_arg l (base + t) 1) = 20 && meaning class l.top (base + nth_arg l (base + u) 1) = 20
+
+(* How `take` can take u for t: 1 as they are, 2 if `loose`, or 0. *)
+let ways (c : core) (l : logic) (phase : [u32]) (to : inout mutable [u32]) (new : inout mutable [u32]) (ease : u8) (tb : u32) (xb : u32) (p : u32) (t : u32) (u : u32) (y : u32) : u8
+  ensures len to = old (len to) && len new = old (len new)
+= if take c l phase to new false ease false tb xb p t u y then 1
+  else if are_asked c.class l tb t u = false then 0
+  else if take c l phase to new false ease true tb xb p t u y then 2
+  else 0
+
 (* Reads the fact x, as an implication if h, as the invariant o. *)
 let pair_up (c : core) (l : logic) (free : [u8]) (phase : [u32]) (one : inout mutable [u32]) (next : inout mutable [u32]) (new : inout mutable [u32]) (f : usize) (x : usize) (o : usize) (h : bool) : bool
   ensures len one = old (len one) && len next = old (len next) && len new = old (len new)
@@ -1013,17 +1136,20 @@ let pair_up (c : core) (l : logic) (free : [u8]) (phase : [u32]) (one : inout mu
   let u = asked c.class l free tb g in
   let ease = does_ease c.class l free tb g u in
   if p = 0 || u = 0 || g >= row c.oend o || (h && meaning c.class l.top (base + row l.term x) <> 20) then false
-  else if take c l phase one new false ease tb xb p t (u - 1) y = false then false
   else (
+    let how = ways c l phase one new ease tb xb p t (u - 1) y in
     let ok : mutable bool = false in
-    for g' in g + 1 .. row c.oend o
+    if how = 0 then ()
+    else for g' in g + 1 .. row c.oend o
       invariant len one = old (len one) && len next = old (len next) && len new = old (len new)
     do
       let u' = asked c.class l free tb g' in
       if ok || u' = 0 then ()
-      else if take c l phase next new false (does_ease c.class l free tb g' u') tb xb p t (u' - 1) y then (
-        ok <- take c l phase one new true ease tb xb p t (u - 1) y && take c l phase next new true (does_ease c.class l free tb g' u') tb xb p t (u' - 1) y)
-      else ()
+      else (
+        let ease' = does_ease c.class l free tb g' u' in
+        let how' = ways c l phase next new ease' tb xb p t (u' - 1) y in
+        if how' = 0 then ()
+        else ok <- take c l phase one new true ease (how = 2) tb xb p t (u - 1) y && take c l phase next new true ease' (how' = 2) tb xb p t (u' - 1) y)
     done;
     ok)
 

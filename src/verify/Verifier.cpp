@@ -2572,6 +2572,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     bool guarded;
   };
   std::vector<SpecGoal> specGoals;
+  // Its goals that intervals proved, for the core file: one after a goal
+  // that is asked again with its guards assumes that goal as it was proved.
+  std::vector<SpecGoal> intervalGoals;
   // A goal asked without the assertions it does not reach (#2112), asked
   // again with them when that fails.
   struct WholeGoal {
@@ -2955,6 +2958,18 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         if (!fresh)
           it->second = std::min(it->second, sg.goal);
       }
+    for (const SpecGoal &ig : intervalGoals)
+      if (auto first = firstFailed.find(ig.fn);
+          first != firstFailed.end() && ig.goal > first->second) {
+        std::vector<Goal> unused;
+        buildQuery(module, scan, ig.fn, ig.width, static_cast<int>(ig.goal),
+                   unused, /*allAxioms=*/false, /*vacuity=*/false,
+                   /*presburgerStage=*/false, nullptr,
+                   /*trackPremises=*/false, /*guards=*/true,
+                   /*paramDefs=*/false, /*showBodies=*/false, coreTerms,
+                   ig.outcome);
+      }
+    intervalGoals.clear();
     std::vector<Job> again;
     // What each goal's unguarded attempt took, added to the guarded one's
     // so that --goal-times and --solver-cost show the whole goal (#1198).
@@ -3456,6 +3471,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                      /*trackPremises=*/false, /*guards=*/false,
                      /*paramDefs=*/false, /*showBodies=*/false, coreTerms,
                      outcomes.size());
+          if (fn->hasAttr(PiaDialect::getSpecAttrName()))
+            intervalGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
         }
       } else if (std::optional<solve::Verdict> v =
                      signedProof(fn, i, width, out)) {
