@@ -1,0 +1,26 @@
+(* The word after `unsafe` is the form's, also where a module has a type of
+   that name: in its interface's contracts, in a definition that the importer
+   expands, and in a file that imports the type by its bare name.
+// RUN: piac --emit=interface --no-lint -o %t %S/Inputs/unsafe_words.pia
+// RUN: piac --emit=interface --no-lint --iface-path=%t -o %t %S/Inputs/unsafe_words_again.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+module UnsafeWords @trusted
+import Words.Named { lent, view, loan, pointer }
+import Again.Twice
+
+let both (at : u64) (l : lent) (v : view) : u64
+  requires unsafe lent at 16 && at % 8 = 0
+= let w : [u64] = unsafe view at 2 in
+  let a = Words.first l at in
+  let b = Again.second v at in
+  if a = b then w.[0] else w.[1]
+
+let sizes (b : borrowed [u8]) (o : loan) (p : pointer) : usize
+  ensures result = len b
+= let at = unsafe pointer b in
+  let c = unsafe loan b in
+  if at = 0 then Words.start o b else Words.start p b
+
+(* CHECK: {{ }}0 failed
+*)

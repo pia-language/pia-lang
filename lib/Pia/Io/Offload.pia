@@ -63,7 +63,8 @@ let idle = type { first : u64 }
 
 (* Takes a member apart. It says who was next. *)
 let fire (at : u64) : u64
-= let m : mutable [member] = unsafe view at 1 in
+= assume unsafe lent at (size_of member) && at % 8 = 0;
+  let m : mutable [member] = unsafe view at 1 in
   assume moved m.[0] = false;
   let { next; block; ours; it; _ } = m.[0] in
   (* The thread learns that its other end has ended, and then it ends. *)
@@ -105,25 +106,34 @@ let one_more (p : borrowed pool) : result u64 trouble
 (* An idle helper, or a new one. A permit of the pool's says that there may be
    one. *)
 let enlist (p : borrowed pool) : result u64 trouble
-= let i : mutable [idle] = unsafe view p.at 1 in
+= let home = p.at in
+  assume unsafe lent home 8 && home % 8 = 0;
+  let i : mutable [idle] = unsafe view home 1 in
   let at = i.[0].first in
   if at = 0 then one_more p
   else
-    (let h : [member] = unsafe view at 1 in
+    (assume unsafe lent at (size_of member) && at % 8 = 0;
+     let h : [member] = unsafe view at 1 in
      i.[0].first <- h.[0].next;
      Ok at)
 
 let rest (p : borrowed pool) (at : u64) : unit
-= let i : mutable [idle] = unsafe view p.at 1 in
+= let home = p.at in
+  assume unsafe lent home 8 && home % 8 = 0;
+  assume unsafe lent at (size_of member) && at % 8 = 0;
+  let i : mutable [idle] = unsafe view home 1 in
   let h : mutable [member] = unsafe view at 1 in
   h.[0].next <- i.[0].first;
   i.[0].first <- at
 
 (* Has the helper do the job, and waits until it has. *)
 let work (h : u64) (j : borrowed Pia.Sys.Helper.job) : unit @suspends
-= let m : mutable [member] = unsafe view h 1 in
+= assume unsafe lent h (size_of member) && h % 8 = 0;
+  let m : mutable [member] = unsafe view h 1 in
   hand_over m.[0].it j;
-  let byte : mutable [u8] = unsafe view (spare m.[0].it) 1 in
+  let beside = spare m.[0].it in
+  assume unsafe lent beside 1;
+  let byte : mutable [u8] = unsafe view beside 1 in
   let _ = wait (Pia.Io.write_all m.[0].ours byte) in
   let left : mutable u64 = max u64 in
   while left > 0
@@ -165,6 +175,7 @@ let open_pool (l : borrowed io) (most : int{1..512}) : result (borrowed(l) pool)
 let close_pool (p : moved pool) : unit
 = let { turns; at; block; _ } = p in
   Pia.Sync.Signal.close turns;
+  assume unsafe lent at 8 && at % 8 = 0;
   let slot : mutable [idle] = unsafe view at 1 in
   let h : mutable u64 = slot.[0].first in
   let left : mutable u32 = 512 in

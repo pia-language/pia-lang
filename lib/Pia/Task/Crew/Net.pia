@@ -87,13 +87,13 @@ let room = type { sys : poller; crew : u64; spare : u64; used : bool; due : Pia.
 
 (* What a cell at `at` keeps, taken out of it and put back. *)
 let out_of (t : type) (at : u64) : t
-  requires held at
+  requires unsafe lent at (size_of t) && at % 8 = 0
 = let w : mutable [t] = unsafe view at 1 in
   assume moved w.[0] = false;
   w.[0]
 
 let into (t : type) (at : u64) (x : moved t) : unit
-  requires held at
+  requires unsafe lent at (size_of t) && at % 8 = 0
 = let w : mutable [t] = unsafe view at 1 in
   assume moved w.[0];
   w.[0] <- x
@@ -102,13 +102,15 @@ let into (t : type) (at : u64) (x : moved t) : unit
 let fetch (at : u64) : room
   requires held at
   ensures result.count <= len result.due.slot && heaped result.due.slot result.count && 0 < len result.due.slot
-= let r : room = out_of at in
+= assume unsafe lent at (size_of room) && at % 8 = 0;
+  let r : room = out_of at in
   assume r.count <= len r.due.slot && heaped r.due.slot r.count && 0 < len r.due.slot;
   r
 
 let store (at : u64) (r : moved room) : unit
   requires held at && r.count <= len r.due.slot && heaped r.due.slot r.count && 0 < len r.due.slot
-= into at r
+= assume unsafe lent at (size_of room) && at % 8 = 0;
+  into at r
 
 (* Room for `n` timers. *)
 let timers (n : usize) : result (Pia.Mem.Pool.lease timer program) Pia.Mem.Alloc.oom
@@ -179,20 +181,27 @@ let ring_at (port : u64) (door : u64) (ns : u64) : bool = note port (now +| ns +
    another worker than that one's. *)
 let cell = type { words : [u64; 16] }
 
-let word (at : u64) (i : int{0..15}) : u64 = let w : [u64] = unsafe view at 16 in w.[i]
-let set (at : u64) (i : int{0..15}) (x : u64) : unit = let w : mutable [u64] = unsafe view at 16 in w.[i] <- x
+let word (at : u64) (i : int{0..15}) : u64
+= assume unsafe lent at 128 && at % 8 = 0;
+  let w : [u64] = unsafe view at 16 in w.[i]
+let set (at : u64) (i : int{0..15}) (x : u64) : unit
+= assume unsafe lent at 128 && at % 8 = 0;
+  let w : mutable [u64] = unsafe view at 16 in w.[i] <- x
 
 let ticks (gate : u64) (reads : bool) : u64
-= let w : [atomic u64] = unsafe view (gate +| (if reads then 8 else 16)) 1 in atomic_load acquire w.[0]
+= assume unsafe lent gate 128 && gate % 8 = 0;
+  let w : [atomic u64] = unsafe view (gate + (if reads then 8 else 16)) 1 in atomic_load acquire w.[0]
 
 let tick (gate : u64) (reads : bool) : unit
-= let w : [atomic u64] = unsafe view (gate +| (if reads then 8 else 16)) 1 in
+= assume unsafe lent gate 128 && gate % 8 = 0;
+  let w : [atomic u64] = unsafe view (gate + (if reads then 8 else 16)) 1 in
   let n = atomic_load relaxed w.[0] in
   atomic_store release w.[0] (if n = max u64 then 0 else n + 1)
 
 (* The first `most` tasks of one line go on another, in their order. *)
 let pass_on (from : u64) (most : u64) (ready : inout mutable line) : unit
-= let w : mutable [line] = unsafe view from 1 in
+= assume unsafe lent from 16 && from % 8 = 0;
+  let w : mutable [line] = unsafe view from 1 in
   let l : mutable line = w.[0] in
   let left : mutable u64 = most in
   while left > 0
@@ -327,6 +336,7 @@ let drop_gate (at : u64) : unit
 = let n = word at 11 in
   assume n <= 4'611'686'018'427'387'903;
   let block : Pia.Mem.Pool.number = n in
+  assume unsafe lent at 128 && at % 8 = 0;
   let slot : mutable [cell] = unsafe view at 1 in
   Pia.Mem.Cache.give<cell> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
 
@@ -344,6 +354,7 @@ let close_port (port : u64) : unit
     drop_gate at;
     at <- next
   done;
+  assume unsafe lent port (size_of room) && port % 8 = 0;
   let slot : mutable [room] = unsafe view port 1 in
   Pia.Mem.Cache.give<room> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
 
@@ -449,7 +460,8 @@ let stand_at (port : u64) (gate : u64) (fd : i32) (reads : bool) (seen : u64) (d
        else if lost || ticks gate reads <> seen then Try_again
        else if until > 0 && now >= until then Too_late
        else
-         (let w : mutable [line] = unsafe view (gate +| (if reads then 24 else 40)) 1 in
+         (assume unsafe lent gate 128 && gate % 8 = 0;
+          let w : mutable [line] = unsafe view (gate + (if reads then 24 else 40)) 1 in
           let l : mutable line = w.[0] in
           stand l door;
           w.[0] <- l;

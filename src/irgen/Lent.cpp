@@ -232,7 +232,7 @@ bool Gen::takeLent(const Node &clause, Value at,
   // contract says so.
   lender->mayGive = mayGive;
   lender->loopDepth = loopDepth_;
-  addresses_[at] = {
+  addresses_[sameNumber(at)] = {
       view, {lender}, over ? std::make_shared<Place>(*over) : nullptr};
   return true;
 }

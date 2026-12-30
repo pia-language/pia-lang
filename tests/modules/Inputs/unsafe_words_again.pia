@@ -1,0 +1,15 @@
+(** Exports a definition that uses the words where it imports the types. *)
+module Again @trusted : Twice
+
+import Words.Named { lent, view }
+
+(** One generic. *)
+interface Twice = sig
+  let second : (t : type) -> (x : t) -> (at : u64) -> u64
+    requires unsafe lent at 16 && at % 8 = 0
+end
+
+let second (t : type) (x : t) (at : u64) : u64
+  requires unsafe lent at 16 && at % 8 = 0
+= let w : [u64] = unsafe view at 2 in
+  w.[1]

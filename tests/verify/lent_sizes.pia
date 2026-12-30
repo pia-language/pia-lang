@@ -57,6 +57,15 @@ let part_out (at : u64) : part
   requires unsafe lent at 56 && at % 16 = 0
 = get<part> at
 
+(* An address that an `if` chose is lent as any other. *)
+let clear (at : u64) : unit
+  requires unsafe lent at 32 && at % 8 = 0
+= let there = if at = 0 then 0 else word at 2 in
+  if there <> 0 then
+    (assume unsafe lent there 16 && there % 8 = 0;
+     let w : mutable [u64] = unsafe view there 2 in
+     w.[1] <- 0)
+
 (* A cell of a record that holds a type parameter's values: the record's bytes
    are counted whole, whatever they are. *)
 let several = let (t : type) => type { all : [t]; one : t } @linear

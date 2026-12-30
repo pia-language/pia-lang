@@ -47,9 +47,9 @@ interface Helpers = sig
   let kept = let (t : type) => type | Kept of t
   let launch = type { first : (at : u64) -> unit } @sealed
   let out_of : (t : type) -> (at : u64) -> t
-    requires held at
+    requires unsafe lent at (size_of t) && at % 8 = 0
   let into : (t : type) -> (at : u64) -> (x : moved t) -> unit
-    requires held at
+    requires unsafe lent at (size_of t) && at % 8 = 0
   let words : (t : type) -> usize
     ensures result <= 8192
   let run_job : (r : type) -> (f : type where Body f r) -> (at : u64) -> unit
@@ -72,21 +72,23 @@ let helper = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sen
    own number, and a byte. *)
 let desk = type { words : [u64; 4] } @linear @sealed
 
-let word (at : u64) (i : int{0..3}) : u64 = let w : [u64] = unsafe view (at +| i * 8) 1 in w.[0]
-let put (at : u64) (i : int{0..3}) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| i * 8) 1 in w.[0] <- x
+let word (at : u64) (i : int{0..3}) : u64
+  requires unsafe lent at (i * 8 + 8) && at % 8 = 0
+= let w : [u64] = unsafe view (at + i * 8) 1 in w.[0]
+let put (at : u64) (i : int{0..3}) (x : u64) : unit
+  requires unsafe lent at (i * 8 + 8) && at % 8 = 0
+= let w : mutable [u64] = unsafe view (at + i * 8) 1 in w.[0] <- x
 
 (* What runs a job, in the job's first word. *)
 let launch = type { first : (at : u64) -> unit } @sealed
 
 (* What is at `at`, taken out of there and put back. *)
 let out_of (t : type) (at : u64) : t
-  requires held at
 = let w : mutable [t] = unsafe view at 1 in
   assume moved w.[0] = false;
   w.[0]
 
 let into (t : type) (at : u64) (x : moved t) : unit
-  requires held at
 = let w : mutable [t] = unsafe view at 1 in
   assume moved w.[0];
   w.[0] <- x
@@ -99,7 +101,8 @@ let words (t : type) : usize
 let run_job (r : type) (f : type where Body f r) (at : u64) : unit @threadsafe
 = let back = at +| 8 in
   let code = back +| 8 * words<kept r> in
-  assume held back && held code;
+  assume unsafe lent back (size_of (kept r)) && back % 8 = 0;
+  assume unsafe lent code (size_of (kept f)) && code % 8 = 0;
   match out_of<kept f> code with
   | Kept g -> into back (Kept (apply g 0))
 
@@ -119,16 +122,18 @@ let pack (r : type) (f : type where Body f r) (g : moved f) : result job Pia.Mem
        | Ok l ->
          let at = unsafe pointer l.slot in
          let code = at +| 8 +| 8 * a in
-         assume held at && held code;
          let runs : launch = { first = let (a : u64) : unit => run_job<r, f> a } in
          into at runs;
+         \ There are `b` words for it.
+         assume unsafe lent code (size_of (kept f)) && code % 8 = 0;
          into code (Kept g);
          Ok { at = at; block = l })
 
 let unpack (r : type) (j : moved job) : r
 = let { at; block } = j in
-  assume held (at +| 8);
-  let x = out_of<kept r> (at +| 8) in
+  let back = at +| 8 in
+  assume unsafe lent back (size_of (kept r)) && back % 8 = 0;
+  let x = out_of<kept r> back in
   (match Pia.Mem.Heap.share<u64> with
    | Ok h ->
      let m : mutable = h in
@@ -142,7 +147,8 @@ let unpack (r : type) (j : moved job) : r
    means that there is a job, and one goes back once it is done. It cannot see
    that a job's function may run here, but `run_job` asks that of each. *)
 let serve (at : usize) : usize
-= let end' : [i32] = unsafe view (at +| 8) 1 in
+= assume unsafe lent at 32 && at % 8 = 0;
+  let end' : [i32] = unsafe view (at + 8) 1 in
   let s : socket = { raw = end'.[0] } in
   let byte : mutable [u8; 1] = [0] in
   let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
@@ -157,6 +163,7 @@ let serve (at : usize) : usize
       if n = 0 then left <- 0
       else
         (let now = word at 0 in
+         assume unsafe lent now 8 && now % 8 = 0;
          let l : [launch] = unsafe view now 1 in
          l.[0].first now;
          let _ = Pia.Sys.Net.send_some s byte in
@@ -189,7 +196,8 @@ let hire (theirs : i32) : result helper Pia.Mem.Alloc.oom @allow(blocking)
     end'.[0] <- theirs;
     let id : mutable [usize; 1] = [0] in
     if pthread_create id 0 (routine serve) at = 0 then
-      (put at 2 id.[0];
+      (assume unsafe lent at 32 && at % 8 = 0;
+       put at 2 id.[0];
        Ok { at = at; block = i })
     else
       (let gone : mutable [desk] = unsafe view at 1 in
@@ -197,12 +205,15 @@ let hire (theirs : i32) : result helper Pia.Mem.Alloc.oom @allow(blocking)
        Err Pia.Mem.Alloc.OutOfMemory)
 
 let hand_over (h : borrowed helper) (j : borrowed job) : unit
-= put h.at 0 j.at
+= let at = h.at in
+  assume unsafe lent at 32 && at % 8 = 0;
+  put at 0 j.at
 
 let spare (h : borrowed helper) : u64 = h.at +| 24
 
 let dismiss (h : moved helper) : unit
 = let { at; block } = h in
+  assume unsafe lent at 32 && at % 8 = 0;
   let d : mutable [desk] = unsafe view at 1 in
   let _ = pthread_join (word at 2) 0 in
   Pia.Mem.Cache.give<desk> { slot = d; i = block; owner = Pia.Mem.Cache.home }
