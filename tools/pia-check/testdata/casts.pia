@@ -1,0 +1,38 @@
+(* What within_test.sh asks pia-check about: views of a buffer as another type,
+   and one of memory that nothing vouches for (ADR 0148). *)
+module Casts @trusted
+
+let pair = type { a : u32; b : u16; c : u16 }
+
+(* n elements of eight bytes, from the start of b and from further on. *)
+let first (b : inout mutable [u8]) (n : int{1..4}) : unit
+  requires len b >= 32 && unsafe pointer b % 8 = 0
+= let w : mutable [u64] = unsafe view (unsafe pointer b) n in w.[0] <- 1
+
+let further (b : inout mutable [u8]) (i : int{0..2}) (n : int{1..2}) : unit
+  requires len b >= 32 && unsafe pointer b % 8 = 0
+= let w : mutable [u64] = unsafe view (unsafe pointer b + i * 8) n in w.[0] <- 1
+
+(* As many as there is room for. *)
+let words (b : [u8]) : usize
+  requires len b % 4 = 0
+= let w : [u32] = cast b in len w
+
+(* The bytes of some elements. *)
+let octets (b : [u32]) : usize
+  requires len b <= 100
+= let w : [u8] = cast b in len w
+
+(* A record, one view for each field. *)
+let pairs (b : inout mutable [u8]) : usize
+  requires len b % 8 = 0
+= let w : mutable [pair] = cast b in len w
+
+(* A type whose size is not known here. *)
+let some (t : type) (b : inout mutable [u8]) : usize
+  requires len b % size_of t = 0
+= let w : mutable [t] = cast b in len w
+
+let free (at : u64) : u8 @allow(unsafe_hazard)
+  requires at <> 0
+= let w : [u8] = unsafe view at 1 in w.[0]
