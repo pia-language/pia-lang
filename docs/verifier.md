@@ -928,10 +928,19 @@ let lemma block_bound (a : Lip.layer) (b : Lip.layer) : unit
 **What a theory holds.**
 
 - `let sort s` declares a new uninterpreted sort, and `let sort s = t` is another name for the type `t`.
-- `let spec f : (a : t) -> r` is an abstract function, with no body. Its parameters are named. It takes no `requires` or `ensures`, since nothing would check one: an axiom states the fact, and the model proves it ([theory_clauses](../tests/irgen/theory_clauses.pia)).
+- `let spec f : (a : t) -> r` is an abstract function, with no body. Its parameters are named. A `requires` on it is the guard of the step it takes, below. It takes no `ensures`, since nothing would check one: an axiom states the fact, and the model proves it ([theory_clauses](../tests/irgen/theory_clauses.pia)).
 - A `let spec` with a body defines a spec function as usual.
 - `let axiom name params requires ... ensures ...` states a fact for all values of its parameters. It has no body.
 - A `let lemma` is proved from the axioms, as any lemma is.
+
+**Guards.** `requires count s > 0` on the abstract function `pop` is a goal, "the precondition of 'Stack.pop' holds", at each call of it ([ADR 0144](adr/0144-shared-state-contracts.md), section 1; [step_guards.pia](../tests/verify/step_guards.pia)):
+
+- In code, an `assert`, a loop's invariant or the body of a spec function, the goal is proved from what holds there. Under a quantifier it is proved for every value of the variable, given what stands to the left of the call.
+- In an `ensures`, the goal is asked of the contract alone: piac forgets the body, gives the results and `inout` parameters any value, and assumes the `requires` and the clauses before. So the contract can be read without the code.
+- In an axiom, the goal is proved from the axiom's own `requires` and the axioms before it. An axiom may not use itself, or a later one, to show that it may be stated.
+- `pia-check` finds a call of a guarded step in code with no proved goal, as for any call with a `requires`. It does not yet look at a call inside a quantifier, and takes piac's word that an axiom shows its guard and that a contract shows one without its body.
+
+That leaving the guard out of a proof's reach is sound, and that an axiom may use a guarded step only under its guard, is proved in Lean ([tests/lean/Guards.lean](../tests/lean/Guards.lean)).
 
 `theory`, `sort` and `axiom` are keywords only between `let` and a name, like `spec` and `lemma`.
 

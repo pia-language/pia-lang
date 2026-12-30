@@ -1,0 +1,48 @@
+(* A step's guard in a theory over types (ADR 0144, section 1; #1404): a
+   generic client proves it once, and a client at a type proves it there.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let theory Bag = let (k : type) => sig
+  let sort bag
+  let spec size : (b : bag) -> int
+  let spec has : (b : bag) -> (x : k) -> bool
+  let spec put : (b : bag) -> (x : k) -> bag
+  let spec take : (b : bag) -> (x : k) -> bag
+    requires has b x
+  let axiom size_low (b : bag) ensures size b >= 0
+  let axiom put_size (b : bag) (x : k) ensures size (put b x) = size b + 1
+  let axiom has_size (b : bag) (x : k) requires has b x ensures size b > 0
+  \ CHECK-DAG: step_guards_types.pia:[[@LINE+2]]:19: proved: the precondition of 'Bag.take
+  let axiom take_size (b : bag) (x : k) requires has b x
+    ensures size (take b x) = size b - 1
+end
+
+\ A bag that holds each value as often as the others.
+let tally = type { n : int where n >= 0 }
+let model tallies : Bag = struct
+  let sort bag = tally
+  let spec size (b : tally) : int = b.n
+  let spec has (b : tally) (x : k) : bool = b.n > 0
+  let spec put (b : tally) (x : k) : tally = { n = b.n + 1 }
+  let spec take (b : tally) (x : k) : tally = if b.n > 0 then { n = b.n - 1 } else b
+end
+
+let shown (b : Bag.bag u32) (x : u32) : unit
+  requires Bag.has b x
+  \ CHECK-DAG: step_guards_types.pia:[[@LINE+1]]:21: proved: the precondition of 'Bag.take
+= assert (Bag.size (Bag.take b x) = Bag.size b - 1)
+
+let forgets (b : Bag.bag u32) (x : u32) : unit
+  \ CHECK-DAG: step_guards_types.pia:[[@LINE+1]]:21: failed: the precondition of 'Bag.take
+= assert (Bag.size (Bag.take b x) >= 0)
+
+let generic (k : type) (spec b : inout mutable Bag.bag k) (x : k) : unit
+  requires Bag.has b x
+  \ CHECK-DAG: step_guards_types.pia:[[@LINE+1]]:15: proved: the precondition of 'Bag.take
+  ensures b = Bag.take (old b) x
+= b <- Bag.take b x
+
+let generic_forgets (k : type) (b : Bag.bag k) (x : k) : unit
+  \ CHECK-DAG: step_guards_types.pia:[[@LINE+1]]:21: failed: the precondition of 'Bag.take
+  ensures Bag.size (Bag.take b x) >= 0
+= ()

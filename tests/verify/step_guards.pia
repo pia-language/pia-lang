@@ -1,0 +1,142 @@
+(* A step's guard (ADR 0144, section 1): a `requires` on a theory's abstract
+   spec function is a goal wherever the step is taken: in code, in an assert,
+   in a contract, where only the contract may show it, inside a quantifier or
+   `old`, and in the theory's own axioms.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  \ CHECK-DAG: step_guards.pia:[[@LINE+2]]:20: proved: the precondition of 'Stack.pop' holds
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+
+(* The model says what a step does in every state. What it says where the
+   guard fails is never used. *)
+let many = type { n : int where n >= 0 }
+let model counts : Stack = struct
+  let sort items = many
+  let spec none : many = { n = 0 }
+  let spec count (s : many) : int = s.n
+  let spec push (s : many) : many = { n = s.n + 1 }
+  let spec pop (s : many) : many = if s.n > 0 then { n = s.n - 1 } else s
+end
+
+let stack = type { data : [u32; 64]; n : usize; items : Stack.items }
+let spec ok (s : stack) : bool = s.n <= 64 && Stack.count s.items = s.n
+
+let put (s : inout mutable stack) (x : u32) : unit
+  requires ok s && s.n < 64
+  ensures ok s && s.items = Stack.push (old s.items)
+= s.data.[s.n] <- x;
+  s.n <- s.n + 1;
+  s.items <- Stack.push s.items
+
+(* The contract shows the guard, and so does the code. *)
+let get (s : inout mutable stack) : u32
+  requires ok s && Stack.count s.items > 0
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:29: proved: the precondition of 'Stack.pop' holds
+  ensures ok s && s.items = Stack.pop (old s.items)
+= let i = s.n - 1 in
+  s.n <- i;
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:14: proved: the precondition of 'Stack.pop' holds
+  s.items <- Stack.pop s.items;
+  s.data.[i]
+
+let pair (s : inout mutable stack) : u32
+  requires ok s && s.n < 64
+= put s 7;
+  get s
+
+(* Code that takes the step where nothing says that there is a value. *)
+let forgets (s : inout mutable stack) : unit
+  requires ok s
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:14: failed: the precondition of 'Stack.pop' holds
+= s.items <- Stack.pop s.items
+
+(* The body takes the step under its guard, and the contract does not say so:
+   a caller would read a step that it cannot tell was allowed. *)
+let hides (s : inout mutable stack) : bool
+  requires ok s
+  \ CHECK-DAG: step_guards.pia:[[@LINE+2]]:32: failed: the precondition of 'Stack.pop' holds
+  \ CHECK-DAG: hint: a contract takes a step only where the contract itself shows its guard
+  ensures result ==> s.items = Stack.pop (old s.items)
+= if s.n = 0 then false
+  else (
+    s.n <- s.n - 1;
+    \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:16: proved: the precondition of 'Stack.pop' holds
+    s.items <- Stack.pop s.items;
+    true)
+
+(* A clause to the left may say it. *)
+let says (s : inout mutable stack) : bool
+  requires ok s
+  ensures result ==> Stack.count (old s.items) > 0
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:32: proved: the precondition of 'Stack.pop' holds
+  ensures result ==> s.items = Stack.pop (old s.items)
+= if s.n = 0 then false
+  else (
+    s.n <- s.n - 1;
+    s.items <- Stack.pop s.items;
+    true)
+
+(* In an assert, and one step after another. *)
+let twice (s : Stack.items) : unit
+  requires Stack.count s > 1
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:24: proved: the precondition of 'Stack.pop' holds
+= assert (Stack.count (Stack.pop (Stack.pop s)) = Stack.count s - 2)
+
+let once (s : Stack.items) : unit
+  requires Stack.count s > 0
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:24: failed: the precondition of 'Stack.pop' holds
+= assert (Stack.count (Stack.pop (Stack.pop s)) >= 0)
+
+(* Under a quantifier, for every value of its variable: what stands to the
+   left of the step counts. *)
+let every (n : usize) : unit
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:72: proved: the precondition of 'Stack.pop' holds
+  ensures forall (t : Stack.items). Stack.count t > 0 ==> Stack.count (Stack.pop t) >= 0
+= ()
+
+let every_forgets (n : usize) : unit
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:50: failed: the precondition of 'Stack.pop' holds
+  ensures forall (t : Stack.items). Stack.count (Stack.pop t) >= 0 || true
+= ()
+
+(* The arms of an `if` too, and a spec function's body. *)
+let spec less (s : Stack.items) : bool
+  \ CHECK-DAG: step_guards.pia:[[@LINE+2]]:44: proved: the precondition of 'Stack.pop' holds
+= forall (t : Stack.items).
+    if Stack.count t > 0 then Stack.count (Stack.pop t) < Stack.count t else true
+
+(* A loop's invariant. *)
+let waits (n : usize) (spec s : Stack.items) : unit
+= for i in 0 .. n
+    \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:28: failed: the precondition of 'Stack.pop' holds
+    invariant Stack.count (Stack.pop s) >= 0
+  do () done
+
+
+\ A type that implements the theory takes the step where its contract shows the
+\ guard: `try_get` says when it gives a tally.
+let tally = type { spec abs : Stack.items; n : u32 }
+  where int n = Stack.count abs
+  @refines(Stack.items, view)
+let spec view (t : tally) : Stack.items = t.abs
+let nothing () : tally @implements(Stack.none) = { abs = Stack.none; n = 0 }
+let depth (t : tally) : u32 @implements(Stack.count) = t.n
+let grow (t : inout mutable tally) : unit @implements(Stack.push)
+  requires t.n < 1000
+= t <- { abs = Stack.push t.abs; n = t.n + 1 }
+\ CHECK-DAG: step_guards.pia:[[@LINE+1]]:43: proved: the precondition of 'Stack.pop' holds
+let try_get (s : tally) : result tally u8 @implements(Stack.pop)
+  ensures (match result with | Ok _ -> s.n > 0 | Err _ -> true)
+= if s.n = 0 then Err 1 else Ok { abs = Stack.pop s.abs; n = s.n - 1 }

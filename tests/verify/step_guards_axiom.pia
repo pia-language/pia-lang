@@ -1,0 +1,20 @@
+(* An axiom takes a guarded step only under its guard (ADR 0144, section 1),
+   shown from the axioms before it: what it says itself would show it from a
+   step that was never allowed. Without a model as with one.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+@trusted
+let theory Stack = sig
+  let sort items
+  let spec count : (s : items) -> int
+  let spec pop : (s : items) -> items
+    requires count s > 0
+  let axiom count_low (s : items) ensures count s >= 0
+  \ CHECK-DAG: step_guards_axiom.pia:[[@LINE+1]]:50: failed: the precondition of 'Stack.pop' holds
+  let axiom pop_count (s : items) ensures count (pop s) = count s - 1
+  \ CHECK-DAG: hint: an axiom takes a step only under its guard, shown from the axioms before it
+
+  (* The clause before it is enough. *)
+  \ CHECK-DAG: step_guards_axiom.pia:[[@LINE+1]]:80: proved: the precondition of 'Stack.pop' holds
+  let axiom pop_less (s : items) ensures count s = 0 || (count s > 0 && count (pop s) < count s)
+end
