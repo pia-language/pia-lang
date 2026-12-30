@@ -45,6 +45,7 @@ module Pia.Check.Raised : Raised
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, near, wide_as, same_number, is_known, the_term, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, the_width, is_same_number, breadth, the_breadth, spelt, is_spelt }
+import Pia.Check.Starts.Starts { mark_laid }
 import Pia.Check.Values.Values { sized, the_size, stands, steady, base_of, find, check }
 import Pia.Check.Alike.Alike { has_two, does_pass, does_return }
 import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
@@ -709,6 +710,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       let m : grounds = { calls = calls; pure = pure; said = z } in
       let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = [] } in
       let good = sound && check c k l n f b in
+      (if good then mark_laid c k l n f b ranged else ());
       put sure f (if good && right then 1 else 0);
       for i in 0 .. ops do
         for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do

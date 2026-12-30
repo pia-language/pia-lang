@@ -256,6 +256,18 @@ pia_library(
 )
 
 pia_library(
+    name = "starts",
+    src = "Starts.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":names",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "alike",
     src = "Alike.pia",
     target_compatible_with = PIA_TARGETS,
@@ -300,6 +312,7 @@ pia_library(
         ":forms",
         ":names",
         ":parts",
+        ":starts",
         ":terms",
         ":written",
     ],
@@ -602,8 +615,9 @@ pia_library(
         ":promises",
         ":reached",
         ":restated",
-        ":states",
         ":returns",
+        ":starts",
+        ":states",
         ":terms",
         ":values",
         ":written",

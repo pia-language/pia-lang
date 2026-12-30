@@ -297,7 +297,7 @@ let spec none_at (c : core) (k : code) (p : part) (may : [u8]) (o : usize) : boo
 
 (* What only passes it on, or speaks of it in a contract. *)
 let spec passes (q : u8) : bool @opaque
-= q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q >= 101 && q <= 103 || q = 106 || q = 108 || q = 150 || q = 143 || q = 115 || q = 116 || q = 200 || q = 201
+= q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q >= 101 && q <= 103 || q = 106 || q = 108 || q = 150 || q = 143 || q = 115 || q = 116 || q = 200 || q = 201 || q = 224
 
 let spec deed_of (c : core) (k : code) (p : part) (may : [u8]) (o : usize) : A.deed @opaque
 = let q = means c.class c.oname o in
@@ -364,7 +364,7 @@ with none_at
 let does_pass (q : u8) : bool
   ensures result = passes q
 with passes
-= q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q >= 101 && q <= 103 || q = 106 || q = 108 || q = 150 || q = 143 || q = 115 || q = 116 || q = 200 || q = 201
+= q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q >= 101 && q <= 103 || q = 106 || q = 108 || q = 150 || q = 143 || q = 115 || q = 116 || q = 200 || q = 201 || q = 224
 
 let which (c : core) (k : code) (p : part) (may : [u8]) (o : usize) : A.deed
   ensures result = deed_of c k p may o

@@ -374,7 +374,8 @@ classes [
   [ 210; "pia.rec_tag" ]; [ 211; "pia.rec_payload" ];
   [ 212; "pia.rec_measure" ]; [ 213; "pia.rec_make" ];
   [ 141; "const pia.shl.outside" ]; [ 142; "const pia.shr.outside" ];
-  [ 200; "pia.field" ]; [ 200; "pia.record" ]; [ 200; "pia.view" ];
+  [ 200; "pia.field" ]; [ 200; "pia.record" ]; [ 224; "pia.view" ];
+  [ 223; "pia.address" ];
   [ 200; "pia.loan" ]; [ 200; "pia.share" ]; [ 200; "pia.debug_local" ];
   [ 200; "pia_contract.havoc_others" ]; [ 200; "pia_contract.placed" ];
   [ 200; "pia_contract.writable" ]; [ 201; "pia.state" ]; [ 204; "loop_bound=unit" ];
