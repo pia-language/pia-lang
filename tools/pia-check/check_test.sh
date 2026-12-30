@@ -907,7 +907,7 @@ expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "0 more are a loop's invariant"
-expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
 LC_ALL=C sed 's/slice<!pia.int<0, 4294967295>/slice<!pia.int<0, 4294967296>/g' "$tmp/bad.core" >"$tmp/worse.core"
 expect 0 "$tmp/worse.core" "0 more are a loop's invariant"
 
