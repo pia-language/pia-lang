@@ -29,8 +29,8 @@ interface Calls = sig
       more than the contract's constant that it stands for, and for that one
       1 more than the clause that says so. For a fact: `plain`, not 0 when it
       needs no word of a call, as Pia.Check.Meaning and Pia.Check.Steps
-      find. For a goal: `free`, not 0 when it holds without the condition it
-      has, as Pia.Check.Elements finds. For a name: `kinds`, 1 more than the
+      find. For a goal: `free`, how many of the conditions it has it holds
+      without, as Pia.Check.Elements finds. For a name: `kinds`, 1 more than the
       type of the buffer whose contents it stands for, or 0, as
       Pia.Check.Contents finds. *)
   let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; clear : [u8]; whose : [u32]; plain : [u8]; free : [u8]; kinds : [u32] }
@@ -59,6 +59,11 @@ interface Calls = sig
   let spec refutes : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
   let is_refuted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
     ensures result = refutes class l tb a t
+  (** What the term t says holds under n conditions, or under the ones it
+      has. *)
+  let spec under : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (n : u32) -> u32
+  let past_all : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (n : u32) -> u32
+    ensures result = under class l tb t n
   (** The term z says q, or that something implies it: z itself, or in a
       quantifier's body, past the range of what it binds. *)
   let spec eased : (class : [u8]) -> (l : logic) -> (tb : u32) -> (z : u32) -> (q : u32) -> bool
@@ -158,6 +163,17 @@ let spec refutes (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : boo
    means class l.top (tb + t) = 20 && takes l (tb + t) 2 &&
    arg_of l (tb + t) 0 = arg_of l (tb + a) 0 &&
    arg_of l (tb + t) 1 = arg_of l (tb + arg_of l (tb + a) 1) 0)
+
+let rec spec under (class : [u8]) (l : logic) (tb : u32) (t : u32) (n : u32) : u32 @opaque
+  decreases n
+= if n = 0 || means class l.top (tb + t) <> 20 || takes l (tb + t) 2 = false then t else under class l tb (arg_of l (tb + t) 1) (n - 1)
+
+let rec past_all (class : [u8]) (l : logic) (tb : u32) (t : u32) (n : u32) : u32
+  ensures result = under class l tb t n
+  decreases n
+with under
+= let base : usize = tb in
+  if n = 0 || meaning class l.top (base + t) <> 20 || is_takes l (base + t) 2 = false then t else past_all class l tb (nth_arg l (base + t) 1) (n - 1)
 
 let spec eased (class : [u8]) (l : logic) (tb : u32) (z : u32) (q : u32) : bool @opaque
 = means class l.top (tb + z) = 20 && takes l (tb + z) 2 && arg_of l (tb + z) 1 = q ||

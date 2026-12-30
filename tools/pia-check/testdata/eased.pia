@@ -1,0 +1,22 @@
+(* Loops whose invariants piac asks for on entry under several ranges, each of
+   which every element of a buffer is in, for check_test.sh. *)
+
+(* It reads an element of each of two buffers, so there are two ranges. *)
+let calm (xs : inout mutable [u32]) (ys : inout mutable [u32]) (n : usize) : unit
+  requires len xs > 0 && len ys > 0
+  requires xs.[0] + ys.[0] <= 100
+= for i in 0 .. n
+    invariant xs.[0] + ys.[0] <= 100
+  do xs.[0] <- 0; ys.[0] <- 100 done
+
+(* Two in a quantifier, and half of one where only a lower bound is asked for. *)
+let paired (xs : inout mutable [u32]) (ys : inout mutable [u32]) (n : usize) : unit
+  requires len xs = len ys
+= for i in 0 .. len xs
+    invariant forall (j in 0 .. i). xs.[j] + ys.[j] = 7
+  do xs.[i] <- 3; ys.[i] <- 4 done
+
+let rising (xs : inout mutable [u64]) (n : usize) : unit
+= for i in 0 .. len xs
+    invariant forall (j in 0 .. i). n <= xs.[j]
+  do xs.[i] <- n done

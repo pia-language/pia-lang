@@ -37,8 +37,7 @@
    "contracts": 14
   },
   "lib/Pia/Core/Charconv.pia": {
-   "meanings": 2,
-   "facts": 2
+   "meanings": 2
   },
   "lib/Pia/Core/Digits.pia": {
    "promises": 1
@@ -64,7 +63,7 @@
   },
   "lib/Pia/Math/Cost.pia": {
    "meanings": 3,
-   "facts": 9
+   "facts": 5
   },
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
@@ -244,9 +243,7 @@
   },
   "tests/verify/int_measures.pia": {},
   "tests/verify/intervals.pia": {},
-  "tests/verify/invariant_call_frame.pia": {
-   "facts": 1
-  },
+  "tests/verify/invariant_call_frame.pia": {},
   "tests/verify/kept.pia": {
    "facts": 4
   },
@@ -421,11 +418,9 @@
    "promises": 4,
    "calls": 1,
    "contracts": 1,
-   "facts": 36
+   "facts": 14
   },
-  "tests/verify/sediment_transport.pia": {
-   "facts": 6
-  },
+  "tests/verify/sediment_transport.pia": {},
   "tests/verify/shapes.pia": {
    "goals": 2
   },

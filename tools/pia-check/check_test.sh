@@ -41,6 +41,7 @@ asked=${24}
 views=${25}
 counted=${26}
 assumed=${27}
+eased=${28}
 core=$tmp/good.core
 
 "$piac" --verify --core-file="$core" "$src" >"$tmp/report" || fail "piac"
@@ -895,6 +896,20 @@ expect 0 "$tmp/bad.core" "4 more say what a goal of the same operation"
 expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
 LC_ALL=C sed 's/slice<!pia.int<0, 255>/slice<!pia.int<0, 256>/g' "$tmp/bad.core" >"$tmp/worse.core"
 expect 0 "$tmp/worse.core" "3 more say what a goal of the same operation"
+
+# A goal on entry may ask for an invariant under several such ranges, one within
+# the other or one for each element that a quantifier reads, or under the lower
+# half of one: not where the type says another range, or nothing does.
+core=$tmp/eased.core
+"$piac" --verify --no-lint --core-file="$core" "$eased" >/dev/null ||
+  fail "piac, on eased"
+expect 0 "$core" "3 more are a loop's invariant"
+expect 0 "$core" "0 more are taken on the compiler's word"
+LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "0 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
+LC_ALL=C sed 's/slice<!pia.int<0, 4294967295>/slice<!pia.int<0, 4294967296>/g' "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "0 more are a loop's invariant"
 
 # A value that an `abort` stands for, and the name a goal has for it, are each
 # new, so their range can be met, and what the goal before proved counts: not
