@@ -1009,6 +1009,9 @@ Location withScopes(mlir::Operation *op, Location at) {
       mlir::DictionaryAttr::get(op->getContext(), carried));
 }
 
+Value sliceFromPtr(OpBuilder &rw, Location loc, mlir::MemRefType type, Value p,
+                   Value n);
+
 struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(
@@ -1021,6 +1024,9 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
     if (auto range = op->getAttrOfType<mlir::LLVM::ConstantRangeAttr>(kRange))
       at = mlir::FusedLoc::get(rw.getContext(), {at}, range);
     at = withScopes(op, at);
+    if (op->hasAttr(PiaDialect::getInPlaceAttrName()) &&
+        mlir::isa<ArrayType>(op.getType()))
+      return readInPlace(op, adaptor, rw);
     Value load = make<mlir::memref::LoadOp>(
         rw, at, adaptor.getBuffer(), mlir::ValueRange{adaptor.getIndex()});
     Type want = getTypeConverter()->convertType(op.getType());
@@ -1062,6 +1068,31 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
                  .getResult(0);
     }
     rw.replaceOp(op, load);
+    return mlir::success();
+  }
+
+  // The row where it lies in the buffer, which its part is written through
+  // (#2410): a view of its elements, with no copy.
+  LogicalResult readInPlace(LoadOp op, OpAdaptor adaptor,
+                            mlir::ConversionPatternRewriter &rw) const {
+    Location loc = op.getLoc();
+    auto want = mlir::dyn_cast_or_null<mlir::MemRefType>(
+        getTypeConverter()->convertType(op.getType()));
+    auto buffer = mlir::cast<mlir::MemRefType>(adaptor.getBuffer().getType());
+    if (!want ||
+        !mlir::isa<mlir::LLVM::LLVMStructType>(buffer.getElementType()))
+      return mlir::failure();
+    auto i64 = rw.getI64Type();
+    Value index =
+        make<mlir::arith::IndexCastOp>(rw, loc, i64, adaptor.getIndex());
+    Value row = make<mlir::LLVM::GEPOp>(
+        rw, loc, mlir::LLVM::LLVMPointerType::get(rw.getContext()),
+        buffer.getElementType(), arrayPointer(rw, loc, adaptor.getBuffer()),
+        mlir::ValueRange{index});
+    auto array = mlir::cast<ArrayType>(op.getType());
+    Value n = make<mlir::LLVM::ConstantOp>(
+        rw, loc, i64, rw.getI64IntegerAttr(array.getLength()));
+    rw.replaceOp(op, sliceFromPtr(rw, loc, want, row, n));
     return mlir::success();
   }
 };
@@ -1126,8 +1157,14 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
         getTypeConverter()->convertType(op.getType()));
     if (!type)
       return mlir::failure();
-    // An integer, or an index: half of a slice (splitSliceBuffers).
     Type elem = type.getElementType();
+    // A static has no arrays: its initial value is constants (constantLeaves).
+    if (mlir::isa<mlir::LLVM::LLVMStructType>(elem) && isZero(op.getInit()) &&
+        !op.getSymbol().starts_with(kStaticPrefix)) {
+      rw.replaceOp(op, arrayState(op, type, rw));
+      return mlir::success();
+    }
+    // An integer, or an index: half of a slice (splitSliceBuffers).
     unsigned width = 0;
     if (auto it = mlir::dyn_cast<mlir::IntegerType>(elem))
       width = it.getWidth();
@@ -1159,6 +1196,38 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
     }
     rw.replaceOpWithNewOp<mlir::memref::GetGlobalOp>(op, type, name);
     return mlir::success();
+  }
+
+  static bool isZero(mlir::ArrayAttr init) {
+    return llvm::all_of(
+        init.getAsRange<mlir::IntegerAttr>(),
+        [](mlir::IntegerAttr a) { return a.getValue().isZero(); });
+  }
+
+  // A state that holds an array, or the array field of one that holds a
+  // record (#2410): a global of zeros, which the launch gives its initial
+  // value.
+  static Value arrayState(StateOp op, mlir::MemRefType type,
+                          mlir::ConversionPatternRewriter &rw) {
+    Location loc = op.getLoc();
+    auto module = op->getParentOfType<mlir::ModuleOp>();
+    llvm::StringRef name = op.getSymbol();
+    if (!module.lookupSymbol<mlir::LLVM::GlobalOp>(name)) {
+      mlir::OpBuilder::InsertionGuard guard(rw);
+      rw.setInsertionPointToStart(module.getBody());
+      Type room = type.getElementType();
+      auto global = make<mlir::LLVM::GlobalOp>(
+          rw, loc, room, /*isConstant=*/false, mlir::LLVM::Linkage::Internal,
+          name, mlir::Attribute());
+      rw.createBlock(&global.getInitializerRegion());
+      Value zero = make<mlir::LLVM::ZeroOp>(rw, loc, room);
+      make<mlir::LLVM::ReturnOp>(rw, loc, zero);
+    }
+    Value at = make<mlir::LLVM::AddressOfOp>(
+        rw, loc, mlir::LLVM::LLVMPointerType::get(rw.getContext()), name);
+    Value one = make<mlir::LLVM::ConstantOp>(rw, loc, rw.getI64Type(),
+                                             rw.getI64IntegerAttr(1));
+    return sliceFromPtr(rw, loc, type, at, one);
   }
 };
 
@@ -3371,11 +3440,68 @@ struct RecPayloadLowering : mlir::OpConversionPattern<RecPayloadOp> {
   }
 };
 
+// The last op, in the block of `row`, that reads the array `row` loads, or
+// null when something but a load or a `len` uses it: a row of a row is read
+// for as long as its own elements are.
+mlir::Operation *lastRead(LoadOp row) {
+  mlir::Operation *last = row;
+  llvm::SmallVector<mlir::Operation *> work(row->getUsers());
+  while (!work.empty()) {
+    mlir::Operation *use = work.pop_back_val();
+    if (!mlir::isa<LoadOp, LenOp>(use))
+      return nullptr;
+    if (mlir::isa<ArrayType>(use->getResult(0).getType()))
+      work.append(use->user_begin(), use->user_end());
+    mlir::Operation *at = row->getBlock()->findAncestorOpInBlock(*use);
+    if (!at)
+      return nullptr;
+    if (last->isBeforeInBlock(at))
+      last = at;
+  }
+  return last;
+}
+
+// Whether `op`, or an op in it, may write or free memory.
+bool mayChangeMemory(mlir::Operation *op) {
+  auto effects = mlir::getEffectsRecursively(op);
+  return !effects ||
+         llvm::any_of(
+             *effects, [](const mlir::MemoryEffects::EffectInstance &e) {
+               return mlir::isa<mlir::MemoryEffects::Write,
+                                mlir::MemoryEffects::Free>(e.getEffect());
+             });
+}
+
+// Marks each load of an array from a buffer of arrays whose elements are all
+// read before any memory changes: they are read where they lie, so that
+// `xs.[k].[i]` does not copy the row to read one of them (#2411).
+void readRowsInPlace(mlir::ModuleOp module) {
+  module.walk([](LoadOp row) {
+    if (!mlir::isa<ArrayType>(row.getType()))
+      return;
+    mlir::Operation *last = lastRead(row);
+    if (!last)
+      return;
+    for (mlir::Operation *op = row; op != last;) {
+      op = op->getNextNode();
+      if (mayChangeMemory(op))
+        return;
+    }
+    row->setAttr(PiaDialect::getInPlaceAttrName(),
+                 mlir::UnitAttr::get(row.getContext()));
+  });
+}
+
 struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(
       StoreOp op, OpAdaptor adaptor,
       mlir::ConversionPatternRewriter &rw) const override {
+    // Its part was written where it lies (readInPlace).
+    if (op->hasAttr(PiaDialect::getInPlaceAttrName())) {
+      rw.eraseOp(op);
+      return mlir::success();
+    }
     Value v = adaptor.getValue();
     // An array into a buffer of arrays: its row, read whole.
     auto buffer = mlir::cast<mlir::MemRefType>(adaptor.getBuffer().getType());
@@ -5019,6 +5145,7 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   mlir::populateReturnOpTypeConversionPattern(patterns, types);
   mlir::scf::populateSCFStructuralTypeConversionsAndLegality(types, patterns,
                                                              target);
+  readRowsInPlace(module);
   addHeapLease(module);
   if (mlir::failed(
           mlir::applyPartialConversion(module, target, std::move(patterns))))

@@ -223,6 +223,15 @@ Sizes compare the steps with each other; they are not durations. Each step bring
 - `pia-check` refuses a call in code with no proved goal for the guard. It does not look at calls under a quantifier, and takes piac's word for the guards in axioms and for those a contract shows without its body.
 - The rule is proved in `tests/lean/Guards.lean`.
 
+### As built: step 2, first part
+
+- A state of a sort or of `int` is a hidden parameter that is spec state, and codegen erases its ops. `zeros`, which the example uses for `data`, does not exist for arrays: the array is written out.
+- `src/sema/State.cpp` gives a function that uses a state, or writes one that an invariant over several names, every state of that invariant. The launch proves that the initial values meet it together.
+- A `@locked` or `@per_thread` state, and one that an earlier REPL cell made, cannot stand in an invariant over several states yet: no point in the program is known where all of them are at rest.
+- Each state has a frame of its own: a function ensures that each state it does not write is unchanged, and its loops keep that ([#2412](https://github.com/pia-language/pia-lang/issues/2412)).
+- A write to part of an array state is made where the part lies ([#2410](https://github.com/pia-language/pia-lang/issues/2410)).
+- `pia-check` needs no new rule: the invariant is an ordinary contract clause, and a write to a part is a load, a store and a store back.
+
 ## Alternatives
 
 - **A `writes steps` clause** instead of the mark. It reads like `requires`, but piac already writes `@changes` in interfaces, and ADR 0141 already makes a mark written by hand a promise (Dean, 2026-12-28).

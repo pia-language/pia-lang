@@ -1,0 +1,51 @@
+(* A loop that calls a function which only reads a module state leaves the
+   state as it was (#2412), and one whose call may write it says nothing.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let s : mutable u32 = 0
+let row : mutable [u32; 4] = [0; 0; 0; 0]
+let low : mutable u32 invariant low <= 9 = 0
+
+let get () : u32 = s
+let at (i : usize) : u32 requires i < 4 = row.[i]
+let twice (n : u32) : unit = for i in 0 .. n do let _ = get () in () done
+let known (n : usize) : u32
+  requires n <= 4
+  ensures s = old s && row.[1] = old row.[1]
+= let t : mutable u32 = 0 in
+  for i in 0 .. n do t <- t ^ at i ^ get () done;
+  t
+let through (n : u32) : unit ensures s = old s = twice n
+let nested (n : u32) : unit =
+  let i : mutable u32 = 0 in
+  while i < n decreases n - i do
+    for j in 0 .. 3 do let _ = get () in () done;
+    i <- i + 1
+  done
+
+\ The loop writes one state and reads another.
+let both (n : u32) : unit ensures s = old s
+= for i in 0 .. n do
+    let v = get () in
+    if low < 9 then low <- low + 1 else ()
+  done
+
+let set (v : u32) : unit = s <- v
+let wrong (n : u32) : unit ensures s = old s
+= for i in 0 .. n do set (get ()) done
+
+\ A drop writes it, though no name here does.
+let token = type { id : u32 }
+let drop (t : moved token) : unit = match t with | { id } -> s <- id
+let ends (n : u32) : unit =
+  for i in 0 .. n do
+    let v = get () in
+    let t : token = { id = v } in ()
+  done
+let falsely (n : u32) : unit ensures s = old s = ends n
+
+(*
+// CHECK: state_loop_reader.pia:34:28: failed: the postcondition holds
+// CHECK: state_loop_reader.pia:45:30: failed: the postcondition holds
+// CHECK: 2 failed, 0 skipped
+*)

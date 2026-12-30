@@ -1345,6 +1345,153 @@ R Gen::genField(const Node &n, Type expected) {
   return stored(n, TV{v, ft});
 }
 
+// A write to part of an element of the buffer `xs`, as `xs.[k].[i] <- v`,
+// `xs.[k].f.[i] <- v` and `xs.[k].f.g <- v` are, and so a write to part of
+// what a module state holds (#2410). Each array or record on the way is read,
+// changed and stored back, and the marks have codegen write the one part where
+// it lies. Nothing for a place of another shape.
+std::optional<R> Gen::genPartAssign(const Node &n) {
+  // The way from the buffer to the part, each step a field or an index.
+  llvm::SmallVector<const Node *> steps;
+  const Node *at = n.kids[0].get();
+  for (; (at->kind == NodeKind::Field && !at->kids.empty()) ||
+         (at->kind == NodeKind::Index && at->kids[1]->kind != NodeKind::Range);
+       at = at->kids[0].get())
+    steps.push_back(at);
+  if (at->kind != NodeKind::Name || !at->flags.empty())
+    return std::nullopt;
+  std::reverse(steps.begin(), steps.end());
+  // One field of an element is genElementFieldAssign's.
+  if (steps.size() < 2 || steps[0]->kind != NodeKind::Index ||
+      (steps.size() == 2 && steps[1]->kind == NodeKind::Field))
+    return std::nullopt;
+  const Node &obj = *at;
+  const Node &valueNode = *n.kids[1];
+  BindingPtr b = lookup(obj.text);
+  Type whole = b ? elementType(b->type) : Type();
+  if (!whole)
+    return std::nullopt;
+  bool specWrite = b->spec;
+  Type part = whole;
+  for (const Node *step : llvm::ArrayRef(steps).drop_front()) {
+    if (step->kind == NodeKind::Index) {
+      auto array = mlir::dyn_cast<ArrayType>(part);
+      if (!array)
+        return std::nullopt;
+      part = array.getElementType();
+      continue;
+    }
+    auto rt = mlir::dyn_cast<RecordType>(part);
+    if (!rt || types_.isVariant(rt) || isLinear(rt) || hasDrop(rt))
+      return std::nullopt;
+    std::optional<unsigned> i = rt.fieldIndex(step->text);
+    if (!i)
+      return fail(*step, cat(typeName(rt), " has no field '", step->text, "'"));
+    if (!mayBuild(rt, *step, "changed") ||
+        !keepsProgram(valueNode, rt, step->text, lendersOf(valueNode)))
+      return R();
+    specWrite |= rt.isSpecField(*i);
+    part = rt.getFieldTypes()[*i];
+  }
+  if (isUnit(part) || droppable(part) || isLinear(part) || viewsStorage(part) ||
+      mlir::isa<mlir::FunctionType>(part))
+    return std::nullopt;
+  if (!writableBuffer(*b))
+    return fail(obj, cat("cannot write to '", obj.text,
+                         "': declare the parameter 'out' or 'inout'"));
+  if (spread_ && !contract_ && !ghost_)
+    return fail(obj, "writing part of a buffer's element is not supported in "
+                     "a spread yet; name the part (ADR 0060)");
+  // A write to spec state is specification (ADR 0058).
+  specWrite &= !contract_ && !ghost_;
+  llvm::SmallVector<Value> indices;
+  Value v;
+  {
+    llvm::SaveAndRestore spec(contract_, contract_ || specWrite);
+    for (const Node *step : steps)
+      if (step->kind == NodeKind::Index) {
+        auto i = genIndexValue(*step->kids[1]);
+        if (!i)
+          return R();
+        indices.push_back(*i);
+      }
+    R given = genExpr(valueNode, part);
+    R c = given ? coerce(*given, part, valueNode) : std::nullopt;
+    if (!c)
+      return R();
+    v = c->value;
+  }
+  Location l = loc(n);
+  if (!keepsType(l, v, part, "the element", Keep::slot, specWrite))
+    return R();
+  if (!storePart(l, b->value, steps, indices, v, specWrite))
+    return R();
+  if (!specWrite) {
+    if (!notKept(b, obj) || !wroteThrough(obj, b, b->value, whole))
+      return R();
+    forgetBorrowers(l, b, whole, {}, nullptr, false, b->value);
+  }
+  return unit();
+}
+
+// Stores `v` in the part of `buffer` that `steps` lead to, the first of them
+// an index. The element that holds the part is read, marked so that codegen
+// writes through it, and stored back once its part was changed.
+bool Gen::storePart(Location l, Value buffer,
+                    llvm::ArrayRef<const Node *> steps,
+                    llvm::ArrayRef<Value> indices, Value v, bool spec) {
+  Value index = indices.front();
+  steps = steps.drop_front();
+  if (steps.empty()) {
+    create<StoreOp>(l, v, buffer, index);
+    return true;
+  }
+  auto fields = steps.take_while(
+      [](const Node *s) { return s->kind == NodeKind::Field; });
+  Type whole = elementType(buffer.getType());
+  mlir::UnitAttr mark = b_.getUnitAttr();
+  if (fields.size() < steps.size()) {
+    auto held = create<LoadOp>(l, whole, buffer, index);
+    held->setAttr(PiaDialect::getInPlaceAttrName(), mark);
+    Value array = held;
+    for (const Node *f : fields)
+      array = fieldOf(l, array, f->text);
+    if (!storePart(l, array, steps.drop_front(fields.size()),
+                   indices.drop_front(), v, spec))
+      return false;
+    v = array;
+  }
+  // The records around the part are made again, so that what their `where`
+  // says is asked of the part as it is now. The rest of them is read apart:
+  // the element marked above is no longer the one that met its `where`.
+  if (!fields.empty()) {
+    auto rest = create<LoadOp>(l, whole, buffer, index);
+    llvm::SmallVector<Value> around{rest};
+    for (const Node *f : fields.drop_back())
+      around.push_back(fieldOf(l, around.back(), f->text));
+    for (auto [record, f] :
+         llvm::zip_equal(llvm::reverse(around), llvm::reverse(fields))) {
+      auto rt = mlir::cast<RecordType>(record.getType());
+      llvm::SmallVector<Value> values;
+      for (llvm::StringRef name : rt.getFieldNames())
+        values.push_back(name == f->text ? v : fieldOf(l, record, name));
+      v = create<RecordOp>(l, rt, values);
+    }
+    if (!keepsType(l, v, whole, "the element", Keep::slot, spec))
+      return false;
+  }
+  auto back = create<StoreOp>(l, v, buffer, index);
+  if (fields.size() < steps.size())
+    back->setAttr(PiaDialect::getInPlaceAttrName(), mark);
+  return true;
+}
+
+// The field `name` of the record `r`.
+Value Gen::fieldOf(Location l, Value r, llvm::StringRef name) {
+  auto rt = mlir::cast<RecordType>(r.getType());
+  return create<FieldOp>(l, rt.getFieldTypes()[*rt.fieldIndex(name)], r, name);
+}
+
 // `xs.[i].r <- v` reads element i, replaces its field and writes it back.
 // Once records are scalarized, only the field's own buffer is written.
 R Gen::genElementFieldAssign(const Node &n) {
@@ -1536,6 +1683,9 @@ R Gen::genAssign(const Node &n) {
     if (BindingPtr m = lookup(place.kids[0]->text);
         m && mlir::isa<RecordType>(m->type) && !isRefType(m->type))
       return genIndexWrite(n);
+  if (place.kind == NodeKind::Field || place.kind == NodeKind::Index)
+    if (std::optional<R> part = genPartAssign(n))
+      return *part;
   if (place.kind == NodeKind::Field) {
     // `p.r <- v` rebuilds the record `p` with one field replaced.
     const Node &obj = *place.kids[0];

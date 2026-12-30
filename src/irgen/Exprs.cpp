@@ -190,6 +190,15 @@ R Gen::genExprOf(const Node &n, Type expected) {
     // An imported generic's body was checked when its own module,
     // marked @trusted, was compiled (Pia.Mem.Heap's `hold`).
     bool imported = !adlModule_.empty() && adlModule_ != moduleName_;
+    // One that piac made of what it proved elsewhere, such as an invariant
+    // that the initial values of several states meet together (ADR 0144).
+    if (n.kind == NodeKind::Assume && n.flags == sema::kDerivedFlag) {
+      R p = genPredicate(*n.kids[0]);
+      if (!p)
+        return p;
+      derivedAssume(loc(n), p->value);
+      return unit();
+    }
     if (n.kind == NodeKind::Assume && !trusted_ && !imported)
       return fail(n, "'assume' is only allowed in a file marked "
                      "'@trusted' (ADR 0023), since nothing checks it: "
