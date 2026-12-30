@@ -1049,10 +1049,10 @@ R Gen::genPointer(const Node &n) {
           l, create<mlir::arith::OrIOp>(
                  l, none, cmp(l, CmpPredicate::eq, low, counterConst(l, 0))));
     }
-  addresses_[at] = {whole,
-                    contract_ || ghost_ ? std::vector<BindingPtr>()
-                                        : lentBy(*n.kids[2]),
-                    nullptr};
+  addresses_[sameNumber(at)] = {whole,
+                                contract_ || ghost_ ? std::vector<BindingPtr>()
+                                                    : lentBy(*n.kids[2]),
+                                nullptr};
   return TV{at, at.getType()};
 }
 
@@ -1083,12 +1083,24 @@ Value Gen::startOf(Location l, Value buffer) {
   return start;
 }
 
+// What `v` was before it was converted to types that hold it: an `if` that
+// chooses an address may have a wider type than one.
+Value Gen::sameNumber(Value v) {
+  while (auto to = v.getDefiningOp<ConvertOp>()) {
+    if (to.getOverflow() != OverflowMode::proof)
+      break;
+    v = to.getInput();
+  }
+  return v;
+}
+
 // Where in a buffer an address is, when it was made by `unsafe pointer` in
 // this function (ADR 0147), or its bytes are said to be lent (ADR 0148). Null
 // for any other number. What was said of it last counts, where it was said on
 // every way here.
 std::optional<Gen::Place> Gen::placeOf(Value v) {
-  if (auto it = addresses_.find(v); it != addresses_.end()) {
+  const Value same = sameNumber(v);
+  if (auto it = addresses_.find(same); it != addresses_.end()) {
     const Known &k = it->second;
     return Place{v, k.buffer, {}, k.lenders, k.over};
   }
@@ -1098,12 +1110,12 @@ std::optional<Gen::Place> Gen::placeOf(Value v) {
       at->steps.emplace_back(less, by);
     return at;
   };
-  if (auto add = v.getDefiningOp<AddOp>()) {
+  if (auto add = same.getDefiningOp<AddOp>()) {
     if (placeOf(add.getRhs()))
       return step(add.getRhs(), false, add.getLhs());
     return step(add.getLhs(), false, add.getRhs());
   }
-  if (auto sub = v.getDefiningOp<SubOp>())
+  if (auto sub = same.getDefiningOp<SubOp>())
     return step(sub.getLhs(), true, sub.getRhs());
   return std::nullopt;
 }

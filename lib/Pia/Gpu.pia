@@ -228,68 +228,69 @@ let buffer_new_i64 (d : device) (n : usize) : result (buffer i64) error
 let buffer_free_i64 (b : moved buffer i64) : unit =
   match b with | { raw; addr; n } -> shim_buffer_free raw
 
+\ Metal keeps `n` elements at `addr` until the buffer is freed.
 let write_u8 (b : buffer u8) (src : [u8]) : unit
-= let mem : mutable [u8] = unsafe view b.addr b.n in
+= let mem : mutable [u8] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do mem.[i] <- src.[i] done
 
 let read_u8 (b : buffer u8) (dst : out mutable [u8]) : unit
-= let mem : [u8] = unsafe view b.addr b.n in
+= let mem : [u8] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do dst.[i] <- mem.[i] done
 
 let write_i8 (b : buffer i8) (src : [i8]) : unit
-= let mem : mutable [i8] = unsafe view b.addr b.n in
+= let mem : mutable [i8] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do mem.[i] <- src.[i] done
 
 let read_i8 (b : buffer i8) (dst : out mutable [i8]) : unit
-= let mem : [i8] = unsafe view b.addr b.n in
+= let mem : [i8] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do dst.[i] <- mem.[i] done
 
 let write_u16 (b : buffer u16) (src : [u16]) : unit
-= let mem : mutable [u16] = unsafe view b.addr b.n in
+= let mem : mutable [u16] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do mem.[i] <- src.[i] done
 
 let read_u16 (b : buffer u16) (dst : out mutable [u16]) : unit
-= let mem : [u16] = unsafe view b.addr b.n in
+= let mem : [u16] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do dst.[i] <- mem.[i] done
 
 let write_i16 (b : buffer i16) (src : [i16]) : unit
-= let mem : mutable [i16] = unsafe view b.addr b.n in
+= let mem : mutable [i16] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do mem.[i] <- src.[i] done
 
 let read_i16 (b : buffer i16) (dst : out mutable [i16]) : unit
-= let mem : [i16] = unsafe view b.addr b.n in
+= let mem : [i16] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do dst.[i] <- mem.[i] done
 
 let write_u32 (b : buffer u32) (src : [u32]) : unit
-= let mem : mutable [u32] = unsafe view b.addr b.n in
+= let mem : mutable [u32] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do mem.[i] <- src.[i] done
 
 let read_u32 (b : buffer u32) (dst : out mutable [u32]) : unit
-= let mem : [u32] = unsafe view b.addr b.n in
+= let mem : [u32] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do dst.[i] <- mem.[i] done
 
 let write_i32 (b : buffer i32) (src : [i32]) : unit
-= let mem : mutable [i32] = unsafe view b.addr b.n in
+= let mem : mutable [i32] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do mem.[i] <- src.[i] done
 
 let read_i32 (b : buffer i32) (dst : out mutable [i32]) : unit
-= let mem : [i32] = unsafe view b.addr b.n in
+= let mem : [i32] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do dst.[i] <- mem.[i] done
 
 let write_u64 (b : buffer u64) (src : [u64]) : unit
-= let mem : mutable [u64] = unsafe view b.addr b.n in
+= let mem : mutable [u64] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do mem.[i] <- src.[i] done
 
 let read_u64 (b : buffer u64) (dst : out mutable [u64]) : unit
-= let mem : [u64] = unsafe view b.addr b.n in
+= let mem : [u64] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do dst.[i] <- mem.[i] done
 
 let write_i64 (b : buffer i64) (src : [i64]) : unit
-= let mem : mutable [i64] = unsafe view b.addr b.n in
+= let mem : mutable [i64] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do mem.[i] <- src.[i] done
 
 let read_i64 (b : buffer i64) (dst : out mutable [i64]) : unit
-= let mem : [i64] = unsafe view b.addr b.n in
+= let mem : [i64] = @allow(unsafe_hazard) unsafe view b.addr b.n in
   for i in 0 .. b.n do dst.[i] <- mem.[i] done
 
 let address (t : type) (b : buffer t) : usize = b.addr

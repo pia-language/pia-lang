@@ -1689,6 +1689,7 @@ private:
 
   Value startOf(Location l, Value buffer);
 
+  static Value sameNumber(Value v);
   std::optional<Place> placeOf(Value address);
 
   bool elementsAreFields(Type t);

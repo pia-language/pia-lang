@@ -195,8 +195,12 @@ let key = type { k : u8 } @sealed
    is its second word. The last is the worker that runs it, and one more than
    that if no other may. Two more say that it is a frame (Pia.Task.Crew.Frames),
    whose code comes after its words, and no coroutine. *)
-let word (at : u64) (i : int{0..3}) : u64 = let w : [u64] = unsafe view at 4 in w.[i]
-let set (at : u64) (i : int{0..3}) (x : u64) : unit = let w : mutable [u64] = unsafe view at 4 in w.[i] <- x
+let word (at : u64) (i : int{0..3}) : u64
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : [u64] = unsafe view at 4 in w.[i]
+let set (at : u64) (i : int{0..3}) (x : u64) : unit
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : mutable [u64] = unsafe view at 4 in w.[i] <- x
 
 let worker_of (x : u64) : u64 = let w = word x 3 in w -| w % 8
 let stays (x : u64) : bool = word x 3 % 2 = 1
@@ -218,22 +222,27 @@ let turn_frame (x : u64) : bool @reenters
   call_code (word (x +| 32) 0) x = 1
 
 let over (q : key) (at : u64) : bool
-= let w : [atomic u64] = unsafe view (at +| 8) 1 in Finish.over w
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : [atomic u64] = unsafe view (at + 8) 1 in Finish.over w
 
 let ask (q : key) (at : u64) (on : u64) : unit = set at 2 on
 
 (* Has the task at `x` wait at a door, unless that is open. *)
 let await (x : u64) (door : u64) : bool
-= let w : [atomic u64] = unsafe view door 1 in x > 1 && Finish.await w x
+= x > 1 &&
+    (assume unsafe lent door 8 && door % 8 = 0;
+     let w : [atomic u64] = unsafe view door 1 in Finish.await w x)
 
 (* Opens a door, and gives the task that waits there, or zero. *)
 let opened (door : u64) : u64
-= let w : [atomic u64] = unsafe view door 1 in Finish.finish w
+= assume unsafe lent door 8 && door % 8 = 0;
+  let w : [atomic u64] = unsafe view door 1 in Finish.finish w
 
 (* Says that the task at `x` has ended, and is the one that waits for it. That
    one may give the words back from here on. *)
 let end_of (x : u64) : u64
-= let w : [atomic u64] = unsafe view (x +| 8) 1 in Finish.finish w
+= assume unsafe lent x 32 && x % 8 = 0;
+  let w : [atomic u64] = unsafe view (x + 8) 1 in Finish.finish w
 
 (* The crew's words, at a multiple of 128: how many workers there are, the task
    that `run` was given and the crew's number, then on lines of their own whether that has
@@ -243,6 +252,7 @@ let team = int{1..1024}
 let sleepers : usize = 80
 let first_worker : usize = 1136
 let stride : usize = 320
+(* So the crew's own words are 9088 bytes, and each worker's 2560. *)
 let words (n : team) : usize = first_worker + n * stride
 
 (* A worker's words: the crew's address, its number, its bell, the task that a
@@ -255,23 +265,29 @@ let words (n : team) : usize = first_worker + n * stride
 let post (ship : u64) (i : int{0..1023}) : u64 = ship +| (first_worker + i * stride) * 8
 
 let ringing (ship : u64) (i : int{0..1023}) : unit
-= let b : [bell] = unsafe view (post ship i +| 16) 1 in ring b.[0]
+= let w = post ship i in
+  assume unsafe lent w 2560 && w % 8 = 0;
+  let b : [bell] = unsafe view (w + 16) 1 in ring b.[0]
 
 let hearing (ship : u64) (i : int{0..1023}) : unit
-= let b : [bell] = unsafe view (post ship i +| 16) 1 in hear b.[0]
+= let w = post ship i in
+  assume unsafe lent w 2560 && w % 8 = 0;
+  let b : [bell] = unsafe view (w + 16) 1 in hear b.[0]
 
 (* Wakes a worker, if one sleeps and none hunts. *)
 let look (ship : u64) (n : team) : unit
-= let idle : [atomic u64] = unsafe view (ship +| sleepers * 8) (16 + n) in
+= assume unsafe lent ship 9088 && ship % 8 = 0;
+  let idle : [atomic u64] = unsafe view (ship + sleepers * 8) (16 + n) in
   let w = Idle.rouse idle in
   if w > 0 then ringing ship (w - 1)
 
 let mate (ship : u64) (n : team) (me : int{0..1023}) (i : int{0..1023}) : int{0..1023}
 = (me + i) % n
 
+\ It is lent for as long as the crew runs.
 let inbox (w : u64) : borrowed(program) [atomic u64]
   ensures len result = 16
-= unsafe view (w +| 2432) 16
+= @allow(unsafe_hazard) unsafe view (w +| 2432) 16
 
 (* The tasks that stay with a worker, linked through their first words from the
    front to the back. Only the worker touches them. *)
@@ -312,27 +328,34 @@ let send_home (x : u64) : unit
 = let home = worker_of x in
   assume held x;
   if x > 1 && Inbox.post (inbox home) x then
-    (let b : [bell] = unsafe view (home +| 16) 1 in ring b.[0])
+    (assume unsafe lent home 2560 && home % 8 = 0;
+     let b : [bell] = unsafe view (home + 16) 1 in ring b.[0])
 
 (* The spreads of the process that have parts left. *)
 let spreads : [atomic u64; 128] = zeros
 
 (* Whether any queue has a task, or a spread parts to run. *)
 let any (ship : u64) (n : team) : bool
-= let all : [atomic u64] = unsafe view (ship +| 256) 48 in
+= assume unsafe lent ship 9088 && ship % 8 = 0;
+  let all : [atomic u64] = unsafe view (ship + 256) 48 in
   let yes : mutable bool = Common.some all || Board.some spreads in
   for i in 0 .. n do
     if yes = false then
-      (let q : [atomic u64] = unsafe view (post ship i +| 128) 288 in yes <- some q)
+      (let w = post ship i in
+       assume unsafe lent w 2560 && w % 8 = 0;
+       let q : [atomic u64] = unsafe view (w + 128) 288 in yes <- some q)
   done;
   yes
 
 (* Puts the task at `x` behind those of the worker at `w`. *)
 let queue (w : u64) (x : u64) : unit
-= let q : [atomic u64] = unsafe view (w +| 128) 288 in
+= assume unsafe lent w 2560 && w % 8 = 0;
+  let q : [atomic u64] = unsafe view (w + 128) 288 in
   if x > 0 && stays x then (if worker_of x = w then keep w x else send_home x)
   else if x > 0 && push q x = false then
-    (let all : [atomic u64] = unsafe view (word w 0 +| 256) 48 in
+    (let ship = word w 0 in
+     assume unsafe lent ship 9088 && ship % 8 = 0;
+     let all : [atomic u64] = unsafe view (ship + 256) 48 in
      assume held x;
      Common.put all x)
 
@@ -408,7 +431,8 @@ let port_of (k : borrowed hand) : result u64 Net.refusal
   let at = port w in
   if at <> 0 then (assume held at; Ok at)
   else
-    (let b : [bell] = unsafe view (w +| 16) 1 in
+    (assume unsafe lent w 2560 && w % 8 = 0;
+     let b : [bell] = unsafe view (w + 16) 1 in
      match Net.open_port (ear b.[0]) (word (word w 0) 2) with
      | Err e -> Err e
      | Ok new -> (set (w +| 32) 0 new; assume held new; Ok new))
@@ -418,7 +442,8 @@ let open_from_outside (door : u64) : unit
   if x > 1 && stays x then send_home x
   else if x > 1 then
     (let ship = word (worker_of x) 0 in
-     let all : [atomic u64] = unsafe view (ship +| 256) 48 in
+     assume unsafe lent ship 9088 && ship % 8 = 0;
+     let all : [atomic u64] = unsafe view (ship + 256) 48 in
      assume held x;
      Common.put all x;
      look ship (size_of_crew ship))
@@ -427,9 +452,11 @@ let open_from_outside (door : u64) : unit
    (Pia.Task.Turns) or else from the others. One that hunts takes half of what
    another worker has. *)
 let next (ship : u64) (n : team) (me : int{0..1023}) (picks : u64) (hunting : bool) : u64
-= let all : [atomic u64] = unsafe view (ship +| 256) 48 in
-  let q : [atomic u64] = unsafe view (post ship me +| 128) 288 in
+= assume unsafe lent ship 9088 && ship % 8 = 0;
+  let all : [atomic u64] = unsafe view (ship + 256) 48 in
   let w = post ship me in
+  assume unsafe lent w 2560 && w % 8 = 0;
+  let q : [atomic u64] = unsafe view (w + 128) 288 in
   take_in w;
   let x : mutable u64 = (match first picks with | All -> Common.take all | Staying -> take_home w | Own -> 0) in
   (if x = 0 then x <- take q);
@@ -438,17 +465,21 @@ let next (ship : u64) (n : team) (me : int{0..1023}) (picks : u64) (hunting : bo
   (if x = 0 && hunting then
     for i in 1 .. n do
       if x = 0 then
-        (let its : [atomic u64] = unsafe view (post ship (mate ship n me i) +| 128) 288 in
+        (let other = post ship (mate ship n me i) in
+         assume unsafe lent other 2560 && other % 8 = 0;
+         let its : [atomic u64] = unsafe view (other + 128) 288 in
          let _ = steal its q in
          x <- take q)
     done);
   x
 
 let stopped (ship : u64) : bool
-= let w : [atomic u64] = unsafe view (ship +| 128) 1 in atomic_load acquire w.[0] <> 0
+= assume unsafe lent ship 9088 && ship % 8 = 0;
+  let w : [atomic u64] = unsafe view (ship + 128) 1 in atomic_load acquire w.[0] <> 0
 
 let stop (ship : u64) (n : team) : unit
-= let w : [atomic u64] = unsafe view (ship +| 128) 1 in
+= assume unsafe lent ship 9088 && ship % 8 = 0;
+  let w : [atomic u64] = unsafe view (ship + 128) 1 in
   atomic_store release w.[0] 1;
   for i in 0 .. n do ringing ship i done
 
@@ -460,7 +491,9 @@ let gather (ship : u64) (n : team) (w : u64) : bool
   else
     (assume held at;
      let l : mutable line = no_line in
-     (if Net.news at false l then (let b : [bell] = unsafe view (w +| 16) 1 in heard b.[0]));
+     (if Net.news at false l then
+       (assume unsafe lent w 2560 && w % 8 = 0;
+        let b : [bell] = unsafe view (w + 16) 1 in heard b.[0]));
      let more = open_all w l in
      (if more > 1 then look ship n);
      more > 0)
@@ -473,8 +506,10 @@ let gather (ship : u64) (n : team) (w : u64) : bool
    looks for news on every eighth time all the same, so that tasks that never
    wait cannot keep the others from it. *)
 let restock (ship : u64) (n : team) (w : u64) : bool
-= let q : [atomic u64] = unsafe view (w +| 128) 288 in
-  let all : [atomic u64] = unsafe view (ship +| 256) 48 in
+= assume unsafe lent w 2560 && w % 8 = 0;
+  assume unsafe lent ship 9088 && ship % 8 = 0;
+  let q : [atomic u64] = unsafe view (w + 128) 288 in
+  let all : [atomic u64] = unsafe view (ship + 256) 48 in
   if half_empty q = false then false
   else
     (let some' : mutable u64 = 0 in
@@ -495,13 +530,16 @@ let restock (ship : u64) (n : team) (w : u64) : bool
    tells it nothing then. *)
 let sleep (ship : u64) (n : team) (me : int{0..1023}) (w : u64) : bool
 = let at = port w in
-  let idle : [atomic u64] = unsafe view (ship +| sleepers * 8) (16 + 1024) in
+  assume unsafe lent ship 9088 && ship % 8 = 0;
+  let idle : [atomic u64] = unsafe view (ship + sleepers * 8) (16 + 1024) in
   if Inbox.doze (inbox w) = false then Idle.leave idle (me + 1) = false
   else if at = 0 then (hearing ship me; Idle.leave idle (me + 1) = false)
   else
     (assume held at;
      let l : mutable line = no_line in
-     (if Net.news at true l then (let b : [bell] = unsafe view (w +| 16) 1 in heard b.[0]));
+     (if Net.news at true l then
+       (assume unsafe lent w 2560 && w % 8 = 0;
+        let b : [bell] = unsafe view (w + 16) 1 in heard b.[0]));
      let roused = Idle.leave idle (me + 1) = false in
      (if open_all w l > 1 && roused = false then look ship n);
      roused)
@@ -525,7 +563,8 @@ let step (ship : u64) (n : team) (w : u64) (x : u64) : u64 @reenters
   else
     (let on = word x 2 in
      if on = 0 then
-       (let q : [atomic u64] = unsafe view (w +| 128) 288 in
+       (assume unsafe lent w 2560 && w % 8 = 0;
+        let q : [atomic u64] = unsafe view (w + 128) 288 in
         (* It is this worker's own next task when it has no other, so no
            sleeper is woken for it. *)
         let more = some q && stays x = false in
@@ -551,8 +590,9 @@ let bound_of (k : u64) (size : u64) (n : u64) : u64 @overflow(saturate)
 
 (* Runs one more part, or is false if all were taken. *)
 let part (at : u64) : bool
-= let r : [u64] = unsafe view at 5 in
-  let taken : [atomic u64] = unsafe view (at +| 40) 1 in
+= assume unsafe lent at 48 && at % 8 = 0;
+  let r : [u64] = unsafe view at 5 in
+  let taken : [atomic u64] = unsafe view (at + 40) 1 in
   let k = @wrap (atomic_add relaxed taken.[0] 1) in
   if k >= r.[4] then false
   else
@@ -562,7 +602,8 @@ let part (at : u64) : bool
 (* Has the one that waits at a spread's door go on: a task, or a thread at its
    bell. *)
 let let_go (door : u64) : unit
-= let w : [atomic u64] = unsafe view door 1 in
+= assume unsafe lent door 8 && door % 8 = 0;
+  let w : [atomic u64] = unsafe view door 1 in
   let x = Finish.finish w in
   if x % 8 = 4 then ring_stowed x
   else if x > 1 then send_home x
@@ -570,8 +611,11 @@ let let_go (door : u64) : unit
 (* Runs parts of the spreads on the board. A worker leaves one early if there
    is a task for it. *)
 let help (w : u64) : unit
-= let mine : [atomic u64] = unsafe view (w +| 128) 288 in
-  let all : [atomic u64] = unsafe view (word w 0 +| 256) 48 in
+= assume unsafe lent w 2560 && w % 8 = 0;
+  let mine : [atomic u64] = unsafe view (w + 128) 288 in
+  let ship = word w 0 in
+  assume unsafe lent ship 9088 && ship % 8 = 0;
+  let all : [atomic u64] = unsafe view (ship + 256) 48 in
   for i in 0 .. 8 do
     let at = Board.come_in spreads i in
     if at > 0 then
@@ -650,7 +694,8 @@ let give_way_to_others () : i32 @threadsafe
 (* Waits for the last part. A thread that runs no task looks for some 20
    microseconds before it sleeps. *)
 let see_out (w : u64) (door : u64) : unit
-= let d : [atomic u64] = unsafe view door 1 in
+= assume unsafe lent door 8 && door % 8 = 0;
+  let d : [atomic u64] = unsafe view door 1 in
   let x = task_here w in
   if x <> 0 then stand_by w x door
   else
@@ -700,8 +745,10 @@ let share_out (code : u64) (env : u64) (n : u64) (most : int{1..1024}) : unit
    look in the same queue first. *)
 let work (ship : u64) (n : team) (me : int{0..1023}) : unit @reenters
 = let w = post ship me in
-  let idle : [atomic u64] = unsafe view (ship +| sleepers * 8) (16 + 1024) in
-  let mine : [atomic u64] = unsafe view (w +| 128) 288 in
+  assume unsafe lent ship 9088 && ship % 8 = 0;
+  let idle : [atomic u64] = unsafe view (ship + sleepers * 8) (16 + 1024) in
+  assume unsafe lent w 2560 && w % 8 = 0;
+  let mine : [atomic u64] = unsafe view (w + 128) 288 in
   let hunting : mutable bool = false in
   let soon : mutable u64 = 0 in
   let row : mutable int{0..3} = 0 in
@@ -794,11 +841,12 @@ let rec equip (ship : u64) (n : team) (i : int{0..1024}) : result unit Pia.Sys.T
          set w 0 ship;
          set w 1 i;
          set (w +| 64) 0 own;
-         let at : mutable [bell] = unsafe view (w +| 16) 1 in
+         assume unsafe lent w 2560 && w % 8 = 0;
+         let at : mutable [bell] = unsafe view (w + 16) 1 in
          assume moved at.[0];
          at.[0] <- b;
          let r = equip ship n (i + 1) in
-         let back : mutable [bell] = unsafe view (w +| 16) 1 in
+         let back : mutable [bell] = unsafe view (w + 16) 1 in
          assume moved back.[0] = false;
          close_bell back.[0];
          (let p = port w in if p <> 0 then (assume held p; Net.close_port p));
@@ -957,6 +1005,7 @@ let place_here () : u64
   let at = if w = 0 then 0 else word (w +| 64) 2 in
   (if at = 0 then unlowered);
   let door = at +| 8 in
+  assume unsafe lent at 16 && at % 8 = 0;
   let p : mutable [u64] = unsafe view at 2 in
   p.[0] <- 0;
   p.[1] <- 0;

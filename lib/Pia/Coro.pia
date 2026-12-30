@@ -318,7 +318,8 @@ let run (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key)
 (* What a new stack runs: the coroutine whose words are at the address `at`.
    Its slots are there: `make` found them before it started the stack. *)
 let entry (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (at : u64) : unit
-= let ws : mutable [u64] = unsafe view at 24 in
+= assume unsafe lent at 192 && at % 8 = 0;
+  let ws : mutable [u64] = unsafe view at 24 in
   match place<y> q (sent_at q at) with
   | Err _ -> assume false
   | Ok a ->
@@ -390,7 +391,8 @@ let wide (t : type) (q : key) : usize
 let place (t : type) (q : key) (a : u64) : result (slot t program) Pia.Mem.Alloc.oom
 = if size_of t > 65536 then Err Pia.Mem.Alloc.OutOfMemory
   else
-    (let b : mutable [u8] = unsafe view a (size_of t) in
+    \ The slot outlives this call, as long as the coroutine's block.
+    (let b : mutable [u8] = @allow(unsafe_hazard) unsafe view a (size_of t) in
      let w : mutable [t] = cast b in
      if len w = 1 then (let s : mutable [t] = unsafe loan w in Ok { at = s })
      else Err Pia.Mem.Alloc.OutOfMemory)
@@ -423,12 +425,16 @@ let body_at (y : type) (v : type) (f : type) (q : key) (at : u64) : u64
 let kept = let (f : type) => type { g : f; there : bool }
 
 let hand_over (y : type) (v : type) (f : type) (q : key) (at : u64) (g : moved f) : unit
-= let w : mutable [kept f] = unsafe view (body_at<y, v, f> q at) 1 in
+= let there = body_at<y, v, f> q at in
+  assume unsafe lent there (size_of (kept f)) && there % 8 = 0;
+  let w : mutable [kept f] = unsafe view there 1 in
   assume moved w.[0];
   w.[0] <- { g = g; there = true }
 
 let take_over (y : type) (v : type) (f : type) (q : key) (at : u64) : f
-= let w : mutable [kept f] = unsafe view (body_at<y, v, f> q at) 1 in
+= let there = body_at<y, v, f> q at in
+  assume unsafe lent there (size_of (kept f)) && there % 8 = 0;
+  let w : mutable [kept f] = unsafe view there 1 in
   assume moved w.[0] = false;
   let { g; _ } = w.[0] in g
 
@@ -555,7 +561,8 @@ let seat (t : type) (r : region) (q : key) (@keeps l : borrowed inout mutable Pi
    the slot only once this has switched back, so writing it here, though a
    closure only reads what it captured, is what this module vouches for. *)
 let called (a : type) (b : type) (f : type where Call f a b) (r : region) (q : key) (back : slot b r) (g : moved f) (x : moved a) (at : u64) : unit
-= let ws : mutable [u64] = unsafe view at 16 in
+= assume unsafe lent at 128 && at % 8 = 0;
+  let ws : mutable [u64] = unsafe view at 16 in
   put q (unsafe loan back.at) (apply g x);
   Pia.Coro.Switch.switch ws.[8 .. 16] ws.[0 .. 8]
 
@@ -573,6 +580,7 @@ let on_big_stack (a : type) (b : type) (f : type where Call f a b) (n : int{1638
        let back = seat q c in
        let w : mutable [u64; 16] = zeros in
        let code = let [q, moved back, moved g, moved x] (at : u64) : unit => called q back g x at in
+       assume unsafe lent at n && at % 8 = 0;
        let deep : mutable [u64] = unsafe view at (n / 8) in
        Pia.Coro.Switch.start w.[0 .. 8] w.[8 .. 16] deep code (unsafe pointer w);
        let r = get q c.slot in
@@ -596,12 +604,16 @@ let own_seat (y : type) (v : type) (k : borrowed yielder y v) : u64
   at
 
 let turn (at : u64) : bool
-= let w : mutable [u64] = unsafe view (at -| 160) 24 in
+= let block = at -| 160 in
+  assume unsafe lent block 192 && block % 8 = 0;
+  let w : mutable [u64] = unsafe view block 24 in
   let q : key = { k = 0 } in
   cross q w 0
 
 let give_way (at : u64) : unit
-= let w : mutable [u64] = unsafe view (at -| 160) 24 in
+= let block = at -| 160 in
+  assume unsafe lent block 192 && block % 8 = 0;
+  let w : mutable [u64] = unsafe view block 24 in
   Pia.Coro.Switch.switch w.[8 .. 16] w.[0 .. 8]
 
 let spec unread (f : type) (y : type) (v : type) (d : type) (c : borrowed coro y v d) : bool @opaque = true
@@ -615,7 +627,7 @@ let unmake (f : type) (y : type) (v : type) (d : type) (c : moved coro y v d) : 
   back
 
 let bury (f : type) (g : moved f) : unit
-= let w : mutable [kept f] = unsafe view 64 1 in
+= let w : mutable [kept f] = @allow(unsafe_hazard) unsafe view 64 1 in
   assume moved w.[0];
   w.[0] <- { g = g; there = true }
 
@@ -641,9 +653,15 @@ let stow (y : type) (v : type) (d : type) (c : moved coro y v d) : berth
 
 let ended_at (y : type) (v : type) (d : type) (b : berth) : d
 = let q : key = { k = 0 } in
-  let f : mutable [outcome d] = unsafe view (fin_at<y, v> q b.at) 1 in
+  let at = b.at in
+  let long = b.size in
+  let fin = fin_at<y, v> q at in
+  assume unsafe lent fin (size_of (outcome d)) && fin % 8 = 0;
+  let f : mutable [outcome d] = unsafe view fin 1 in
   let r = get q f in
-  let w : mutable [u64] = unsafe view b.at b.size in
+  assume long <= 0x1FFF'FFFF'FFFF'FFFF;
+  assume unsafe lent at (long * 8) && at % 8 = 0;
+  let w : mutable [u64] = unsafe view at long in
   w.[17] <- 0;
   (match Pia.Mem.Heap.share<u64> with
    | Err _ -> assume false
