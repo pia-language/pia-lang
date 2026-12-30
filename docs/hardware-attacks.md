@@ -110,6 +110,8 @@ Some copies are outside this. A C function clears nothing of its own. Memory tha
 
 ## Speculation
 
+Nothing in this section is built yet, and that matters most to code that handles secrets. A function on `secret t` is checked for the time that its instructions take, not for what the CPU runs after a mispredicted branch, so where an attacker shares the machine or the process, Spectre v1 can still leak a secret from it. The protection for such code is planned for a later release ([#2378](https://github.com/pia-language/pia-lang/issues/2378)). What follows is the design.
+
 Spectre v1 is a proof problem that Pia is unusually placed to solve, because Pia knows why every index is in bounds. In C, `if (i < n) y = b[a[i] * 64]` is safe architecturally and leaks under speculation, because the branch may be mispredicted, `a[i]` read out of bounds, and the value transmitted through the address of `b`. Pia proves `i < n` before it emits the load, and the proof says where the fact came from.
 
 A fact is **stable** when it holds on every path the CPU may speculate down. Facts from types are stable: a `u8` indexing a 256-element array is in bounds whatever the predictor does. So are facts computed from data: `i & (n - 1)` with `n` a power of two, or `min i (n - 1)`, or a select on `i < n`, because a select is not predicted. A fact that holds only because a branch went one way is **control-derived**, and a misprediction can falsify it. Loop exits are branches, so a loop index is control-derived past the end of the loop.

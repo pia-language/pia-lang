@@ -35,7 +35,7 @@ The batteries are these:
 - **Prefetchers.** A GoFetch-style test shows whether DIT or DOIT stops the data memory-dependent prefetcher on each core.
 - **Predictors.** Branch-target and return-injection tests across contexts show whether the indirect and return predictors are isolated.
 
-A fact no battery has measured on a core is absent from that core's model, so code that needs it does not prove there.
+A fact no battery has measured on any core is in no model, so code that needs it does not compile. One that was measured on other cores of the architecture holds of the core a program runs on only as an assumption: piac builds the code, and the trust report lists the assumption and names the cores that were measured (Dean, 2026-12-30; before that, this section refused the code). Refusing would keep code that handles secrets from building for a Mac until one had been measured.
 
 ### 2. A secret is a distinct type, and constant time follows from what it derives
 
@@ -101,7 +101,9 @@ Each step is its own pull request and updates the public docs and the skill pack
 1. **Spectre v1 protection:** opt-in for sensitive workloads, through `@harden(spectre)` or `--harden=spectre`, and always on for code that touches a secret (2026-12-02). Dean first chose all code by default, and revised it after the cost measurements below, which showed up to 22% on the benchmarks when every load is hardened.
 2. **Sources of hardware facts:** measured facts only (2026-12-02). Vendor lists nominate candidates; batteries decide (section 1).
 3. **Rowhammer:** the fault model and integrity proofs first; the guard-row allocator later, on Linux only, after the freeing allocators land (2026-12-02).
-4. **Run-time refusals** (2026-12-02, on review): any check that can stop a program from running is explicit and opt-in, and what the program relies on is inspectable at compile time. No static initializer is injected, since that would be a bottleneck and a way to deny service (section 6).
+4. **CPUs nobody has measured** (2026-12-30): code that handles secrets builds for them, and what was measured elsewhere is listed as trusted (section 1).
+5. **Order of the steps** (2026-12-30): 0.3.0 ships steps 1 to 3 without Spectre protection for code that touches a secret. That comes in the next minor release after it ([#2378](https://github.com/pia-language/pia-lang/issues/2378)), and until then the docs say it is missing. Proofs that compare two runs (step 4) are being built ([#2379](https://github.com/pia-language/pia-lang/issues/2379)).
+6. **Run-time refusals** (2026-12-02, on review): any check that can stop a program from running is explicit and opt-in, and what the program relies on is inspectable at compile time. No static initializer is injected, since that would be a bottleneck and a way to deny service (section 6).
 
 ## Questions for Dean
 
