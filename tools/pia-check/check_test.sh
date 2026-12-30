@@ -133,7 +133,7 @@ while [ "$f" -lt "$fns" ]; do
     instances=$((instances + 1))
   fi
   cp "$core" "$tmp/bad.core"
-  put "$tmp/bad.core" $((how + f)) 10
+  put "$tmp/bad.core" $((how + f)) 12
   expect 1 "$tmp/bad.core" ": "
   if [ "$f" = 0 ]; then
     expect 1 "$tmp/bad.core" "settled in a way the rules do not know"
@@ -349,7 +349,7 @@ expect 2 "$tmp/bad.core" "not a core file"
 # operations of a function make are its values.
 code=$((before + 4 * facts))
 row=$((code + 3 * fns))
-operands=$((row + 6 * ops))
+operands=$((row + 8 * ops))
 o=0
 while [ "$(word $((row + 4 * ops + o)))" = 0 ]; do o=$((o + 1)); done
 there=$(word "$code")
@@ -461,7 +461,7 @@ expect 0 "$core" "
 terms=$(word 4)
 column=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
 strings=$((column + 3 * terms + $(word 5) + 4 * $(word 6)))
-strings=$((strings + 3 * $(word 1) + 6 * $(word 2) + $(word 7) + 3 * $(word 8)))
+strings=$((strings + 3 * $(word 1) + 8 * $(word 2) + $(word 7) + 4 * $(word 8)))
 text=$((8 + 4 * (strings + $(word 0))))
 # variable <n>: the first term that is the variable `bound <n>`.
 variable() {
@@ -588,7 +588,8 @@ least 1475739525896764129270 1
 
 # No goal asks that a loop keeps a number in its type's range. The facts of its
 # goals say it of what the loop starts with and of what an iteration leaves:
-# not when the first's range is the wider, or the literal is not in it.
+# not when the first's range is the wider, or the literal is not in it. Then the
+# number's type still says it, since all that the loop hands on has that type.
 core=$tmp/ranges.core
 "$piac" --verify --core-file="$core" "$ranges" >"$tmp/report" ||
   fail "piac, on ranges"
@@ -596,11 +597,32 @@ expect 0 "$core" "7 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 kept() {
   LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
-  expect 0 "$tmp/bad.core" "$3 more are taken on the compiler's word"
+  expect 0 "$tmp/bad.core" "$3 more follow from the range that the type"
+  expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 }
 kept 17 18 0
 kept 4294967290 4294967299 2
 kept 17 -7 2
+
+# It does not when the code has a constant that its type has no room for, or
+# when one of the 14 values that the loop and the `if` in it hand on has another
+# type than the rest: the other 15 values can have any.
+LC_ALL=C sed "s/value=17/value=-7/" "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "2 more are taken on the compiler's word"
+core=$tmp/bad.core
+types=$((9 + 9 * $(word 1) + 15 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + $(word 7)))
+bit=$(word $((types + 2)))
+wide=$(word $((types + 3)))
+i=0
+lost=0
+for old in $(words "$types" "$(word 8)"); do
+  cp "$core" "$tmp/worse.core"
+  put "$tmp/worse.core" $((types + i)) "$([ "$old" = "$wide" ] && echo "$bit" || echo "$wide")"
+  expect 0 "$tmp/worse.core" "more are taken on the compiler's word"
+  ! echo "$out" | grep -q "^2 more are taken" || lost=$((lost + 1))
+  i=$((i + 1))
+done
+[ "$lost of $i" = "14 of 29" ] || fail "$lost of $i values have to keep their type, not 14 of 29"
 
 # What a function reads of a buffer that it wrote is in the type's range, by
 # each value stored: not when one is not, on whichever path it was stored.
@@ -639,19 +661,26 @@ done
 # How great a number may be that a mask, a shift, a quotient, a remainder, a
 # sum or a condition makes, by what it is made of: not where one of those is
 # below 0, or gives a number that is too great, nor of a quotient by 0. So is
-# a count that a loop keeps at a greatest one: not when it starts below 0, or
-# what is added is.
+# a count that a loop keeps at a greatest one: when it starts below 0, or what
+# is added is, only by its type, and not at all when the code has that number.
 core=$tmp/sizes.core
 "$piac" --verify --no-lint --core-file="$core" "$sizes" >"$tmp/report" ||
   fail "piac, on sizes"
 expect 0 "$core" "23 more say nothing, name a value"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "33 -1 1" "44 -1 1"; do
+for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2"; do
   left=${change##* } change=${change% *}
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
 $left more are taken on the compiler's word"
+done
+for change in "33 -1" "44 -1"; do
+  LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "1 more follow from the range that the type"
+  LC_ALL=C sed "s/value=${change% *} /value=${change#* } /g" "$tmp/bad.core" >"$tmp/worse.core"
+  expect 0 "$tmp/worse.core" "
+1 more are taken on the compiler's word"
 done
 # One that is no better known still fits, where the other of the two does.
 LC_ALL=C sed "s/<15>/<-1>/g" "$core" >"$tmp/bad.core"
@@ -846,7 +875,7 @@ expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
 # A precondition that is a `forall` asks for it of elements in their type's
 # range, which holds of any, so what the call promises after it counts, and
 # so does an invariant that the goal on entry asks for in that way; not when
-# nothing says what that range is. The lengths of the slices that a call hands
+# nothing says what that range is, neither the file nor the type. The lengths of the slices that a call hands
 # back and gives a new value are each matched to their own clause.
 core=$tmp/slices.core
 "$piac" --verify --no-lint --core-file="$core" "$slices" >/dev/null ||
@@ -857,8 +886,10 @@ expect 0 "$core" "4 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "4 facts that goals assume are what the contract of a function called promises"
-expect 0 "$tmp/bad.core" "3 more say what a goal of the same operation"
+expect 0 "$tmp/bad.core" "4 more say what a goal of the same operation"
 expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
+LC_ALL=C sed 's/slice<!pia.int<0, 255>/slice<!pia.int<0, 256>/g' "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "3 more say what a goal of the same operation"
 
 # A value that an `abort` stands for, and the name a goal has for it, are each
 # new, so their range can be met, and what the goal before proved counts: not
@@ -892,7 +923,8 @@ for clause in always ensures typed; do
     fail "nothing on made rests on its '$clause' clauses"
 done
 
-# The elements of a buffer that a call gave are in their type's range too, and
+# The elements of a buffer that a call gave are in their type's range too, which
+# the file says and the type does, so it takes both to be another's, and
 # piac says twice that an index is within bounds, which the second time is
 # borne out by the first: not when the first says something else.
 core=$tmp/again.core
@@ -900,6 +932,9 @@ core=$tmp/again.core
   fail "piac, on again"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/xells/' "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "5 more follow from the range that the type"
+expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
+LC_ALL=C sed 's/cells/xells/;s/slice<!pia.int<0, 255>/slice<!pia.int<0, 256>/g' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "7 more are taken on the compiler's word"
 fns=$(word 1)
 first=$(word $((9 + 5 * fns + 1)))

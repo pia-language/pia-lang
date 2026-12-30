@@ -31,6 +31,8 @@ Lints are opinions, never errors. They print to stderr as `file:line:col: warnin
 | `repeated_contract` | a definition repeats its interface's contract exactly (parameter names aside) | delete the definition's `requires`/`ensures`/`costs`/`reads`; it takes the interface's (ADR 0077) | never; a stronger contract is not flagged |
 | `double_probe` | `if contains m k then m.[k] <- v else insert m k v ?`: the map is searched twice for one key | `let e = entry m k ? in (if e.found then e <- e + 1 else e <- 1)` to write or insert; `consume m k` to remove; `find m k` to read (ADR 0103) | the container's own implementation, such as `consume` built from `contains` and `take` |
 | `derived_mark` | going on with what was lent to `M.f`, whose parameter borrows from `program`, where only piac's `@derived(stores())` says that `f` does not keep it | `@stores()` after `f`'s type in `M`'s interface, if you own `M` and mean it to stay so | the other module is not yours, and a refused build after an upgrade is acceptable: `@allow(derived_mark)` |
+| `needless_assert` | `assert writable a` before anything was given `a` | delete it; keep one after a call that may have kept `a` | it states what the reader should know: `@allow(needless_assert)` |
+| `needless_loan` | `unsafe loan a` where nothing else may hold `a`, as the function proves with `a` itself | `a`, after `assert writable a` if the lint says so | someone whom piac does not see writes it, such as a C function or a device: `@allow(needless_loan)` |
 
 To keep a form deliberately, put `@allow(name)` on the function's return annotation, with a comment saying why:
 

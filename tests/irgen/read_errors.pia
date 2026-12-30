@@ -1,0 +1,167 @@
+(* What a `read` block refuses inside it (ADR 0141, section 2): each way to
+   write what it reads, under any name, and each way to give it away.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let box = let (t : type) => type { v : t }
+let box.k (t : type) : mutable view program = { m = [] }
+let st : mutable u8 = 0
+let see () : u8 = st
+let fill (x : inout mutable [u8]) : unit = if len x > 0 then x.[0] <- 1 else ()
+let part (x : inout mutable [u8]) : borrowed(x) mutable [u8] = x.[0 .. len x]
+let give () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.k u8).m in
+  (box.k u8).m <- [];
+  p
+let poke (r : inout mutable view program) : unit = fill r.m
+let keep (x : borrowed(program) mutable [u8]) : unit = (box.k u8).m <- x
+let token = type { b : [u8] } @linear
+let finish (v : moved token) : unit = let { b } = v in ()
+let problem = type
+  | Bad
+let try_it (x : [u8]) : result u8 problem = if len x > 0 then Ok 1 else Err Bad
+
+(* An element, and the same through another name. *)
+(*
+// CHECK: read_errors.pia:[[@LINE+4]]:23: error: 'x' is only read in the 'read' block at {{[0-9:]+}}, and this may write its memory
+*)
+let e1 (x : inout mutable [u8]) : unit =
+  read x do
+    if len x > 0 then x.[0] <- 1 else ()
+  done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+4]]:13: error: 'x' is only read in the 'read' block at {{[0-9:]+}}, and this may write its memory
+*)
+let e2 (x : inout mutable [u8]) : unit =
+  let y : mutable = x.[0 .. len x] in
+  read x do fill y done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+4]]:13: error: 'x' is only read in the 'read' block at {{[0-9:]+}}, and this may write its memory
+*)
+let e3 (x : inout mutable [u8]) : unit =
+  let y : mutable = part x in
+  read x do fill y done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+4]]:13: error: 'x' is only read in the 'read' block at {{[0-9:]+}}, and this may write its memory
+*)
+let e4 (c : bool) (x : inout mutable [u8]) (y : inout mutable [u8]) : unit =
+  let z : mutable = (if c then x.[0 .. len x] else y.[0 .. len y]) in
+  read x do fill z done
+
+(* A call that may write it. *)
+(*
+// CHECK: read_errors.pia:[[@LINE+3]]:18: error: 'x' is only read in the 'read' block at {{[0-9:]+}}, so it cannot be passed to 'fill', which may write it
+*)
+let e5 (x : inout mutable [u8]) : unit =
+  read x do fill x done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+3]]:14: error: 'st' is only read in the 'read' block at {{[0-9:]+}}, so it cannot be passed to 'see', which may write it
+*)
+let e6 () : u8 =
+  read st do see () done
+
+(* A new value. *)
+(*
+// CHECK: read_errors.pia:[[@LINE+5]]:24: error: 'n' is only read in the 'read' block at {{[0-9:]+}}, so it cannot be assigned
+*)
+let e7 () : unit =
+  let n : mutable = 0u8 in
+  read n do
+    for i in 0 .. 3 do n <- 1 done
+  done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+3]]:14: error: 'st' is only read in the 'read' block at {{[0-9:]+}}, and this may write its memory
+*)
+let e8 () : unit =
+  read st do st <- 1 done
+
+(* What a state or a buffer holds too. *)
+(*
+// CHECK: read_errors.pia:[[@LINE+5]]:32: error: 'a' is only read in the 'read' block at {{[0-9:]+}}, and this may write its memory
+*)
+let e9 () : unit =
+  let a = calloc 4 1 in
+  (box.k u8).m <- a;
+  read a do (let c : mutable = give () in fill c) done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+7]]:42: error: 'a' is only read in the 'read' block at {{[0-9:]+}}, and this may write its memory
+*)
+let e10 (bs : inout mutable [view program]) : unit
+  requires len bs > 1
+=
+  let a = calloc 4 1 in
+  bs.[0] <- { m = a };
+  read a do (let c : mutable = bs.[1] in poke c) done
+
+(* Given away. *)
+(*
+// CHECK: read_errors.pia:[[@LINE+4]]:14: error: 'a' is only read in the 'read' block at {{[0-9:]+}}, and this gives its memory to a state, which keeps it
+*)
+let e11 () : unit =
+  let a = calloc 4 1 in
+  read a do (box.k u8).m <- a done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+4]]:18: error: 'a' is only read in the 'read' block at {{[0-9:]+}}, and this gives its memory to 'x', which may keep it
+*)
+let e12 () : unit =
+  let a = calloc 4 1 in
+  read a do keep a done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+6]]:13: error: 'a' is only read in the 'read' block at {{[0-9:]+}}, and this stores its memory in a buffer, another way to it
+*)
+let e13 (bs : inout mutable [view program]) : unit
+  requires len bs > 1
+=
+  let a = calloc 4 1 in
+  read a do bs.[0] <- { m = a } done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+3]]:20: error: 'v' is only read in the 'read' block at {{[0-9:]+}}, so it cannot be moved there
+*)
+let e14 (v : moved token) : unit =
+  read v do finish v done
+
+(* Where it may stand, and what of. *)
+(*
+// CHECK: read_errors.pia:[[@LINE+3]]:8: error: 'read' takes a name, not a field: bind it first, as in 'let part = v.b in read part do ... done'
+*)
+let e15 (v : token) : unit =
+  read v.b do () done
+
+(*
+// CHECK: read_errors.pia:[[@LINE+3]]:11: error: a 'read' block is code, not part of a contract, a spec function or a lemma
+*)
+let e16 (n : u8) : unit =
+  assert (read n do true done)
+
+(*
+// CHECK: read_errors.pia:[[@LINE+4]]:27: error: this '?' cannot end its scope from here: the scope still needs a value from the branch, arm or expression it is in; bind it with 'let' first, or give that part its own 'handle'
+*)
+let e17 (x : [u8]) : result u8 problem =
+  let t : mutable = 0u8 in
+  read x do t <- try_it x ? done;
+  Ok t
+
+(* A record given away may write what it lends. *)
+let take (r : moved view program) : unit =
+  let w : mutable view program = r in
+  poke w
+
+(*
+// CHECK: read_errors.pia:[[@LINE+4]]:13: error: 'a' is only read in the 'read' block at {{[0-9:]+}}, and this may write its memory
+*)
+let e18 () : unit =
+  let a : mutable = calloc 4 1 in
+  read a do take { m = a } done

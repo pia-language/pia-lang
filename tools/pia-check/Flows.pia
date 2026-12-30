@@ -1,0 +1,238 @@
+(* Pia.Check.Flows: a function whose loops, `if`s and constants keep to their
+   types (ADR 0122, amendment 1).
+
+   What a value's type says of its number is so of all values if it is so of
+   those that an operation makes of others that keep to theirs. Most operations
+   have a goal for that, or take their result round the type. Those that only
+   hand a value on have none: a loop gives its body, and what follows it, what
+   it starts with and what an iteration leaves, and an `if` what its branches
+   yield. So the types of all of those have to be the same. And a constant has to
+   be a number of its own type.
+
+   tests/lean/CallFacts.lean says what for (`number_sound`): Pia.Check.Contents
+   takes the range of a name from the type of the value that it stands for. *)
+module Pia.Check.Flows : Flows
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from_row }
+import Pia.Check.Literals.Literals { under_at, is_under_at }
+import Pia.Check.Forms.Forms { near, base, wide_as, the_width }
+import Pia.Check.Names.Names { made_by }
+
+interface Flows = sig
+  (** The type of the rth operand from `from` on is that of the rth value from
+      `to` on. *)
+  let spec alike_at : (k : code) -> (b : base) -> (from : int{0..0x1_ffff_ffff}) -> (to : u32) -> (r : u32) -> bool
+  (** How many operands operation o has. *)
+  let spec width : (k : code) -> (o : usize) -> u32
+  (** The types of the n values from the first operand but `past` of operation o
+      are those of the n values from `to` on. *)
+  let spec alike : (k : code) -> (b : base) -> (o : usize) -> (past : u32) -> (to : u32) -> (n : u32) -> bool
+  (** The loop at o, the first of whose g results is value `at`, does. *)
+  let spec for_loop : (c : core) -> (k : code) -> (b : base) -> (o : usize) -> (at : u32) -> (g : u32) -> bool
+  let spec while_loop : (k : code) -> (b : base) -> (o : usize) -> (at : u32) -> (g : u32) -> bool
+  (** The rth value from `at` on has the type of the rth from `to` on. *)
+  let spec same_at : (k : code) -> (b : base) -> (at : u32) -> (to : u32) -> (r : u32) -> bool
+  (** So have all g of them. *)
+  let spec same : (k : code) -> (b : base) -> (at : u32) -> (to : u32) -> (g : u32) -> bool
+  (** Operation i of function f hands on values of the types that it is given:
+      it is a loop, or it ends a region of the operation j. *)
+  let spec loops : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> bool
+  let spec yields : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (j : u32) -> bool
+  (** The number of a constant is one of its type, and no value of type `index`
+      is a bound of a loop that may be negative. *)
+  let spec fits : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (i : u32) -> bool
+  (** Operation i does as it should of those. *)
+  let spec keeps : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (i : u32) -> bool
+  (** Every operation of function f does as it should of those. *)
+  let spec orderly : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> bool
+  let is_orderly : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> bool
+    ensures result ==> orderly c k l f b
+end
+
+let spec alike_at (k : code) (b : base) (from : int{0..0x1_ffff_ffff}) (to : u32) (r : u32) : bool @opaque
+= get k.types (b.value + get k.uses (from + r)) = get k.types (b.value + to + r)
+
+let spec alike (k : code) (b : base) (o : usize) (past : u32) (to : u32) (n : u32) : bool @opaque
+= forall (r in 0 .. n). alike_at k b (start k.uend o + past) to r
+
+let spec width (k : code) (o : usize) : u32 @opaque = get k.uend o -| start k.uend o
+
+let spec for_loop (c : core) (k : code) (b : base) (o : usize) (at : u32) (g : u32) : bool @opaque
+= let n = width k o in
+  n >= 3 && n - 3 = g && get k.made o = int at + 2 * g + 1 && alike k b o 3 at g && alike k b o 3 (at +| g +| 1) g &&
+  means c.class k.types (b.value + (at +| g)) = 94
+
+let spec same_at (k : code) (b : base) (at : u32) (to : u32) (r : u32) : bool @opaque
+= get k.types (b.value + at + r) = get k.types (b.value + to + r)
+
+let spec same (k : code) (b : base) (at : u32) (to : u32) (g : u32) : bool @opaque
+= forall (r in 0 .. g). same_at k b at to r
+
+let spec while_loop (k : code) (b : base) (o : usize) (at : u32) (g : u32) : bool @opaque
+= let n = width k o in
+  get k.made o = int at + 2 * g + n && alike k b o 0 (at +| g) n &&
+  same k b at (at +| g +| n) g
+
+let spec loops (c : core) (k : code) (f : usize) (b : base) (i : u32) : bool @opaque
+= let o : usize = b.op + i in
+  let q = means c.class c.oname o in
+  if q = 101 then for_loop c k b o (made_by k f b i) (get k.gives o)
+  else if q = 102 then while_loop k b o (made_by k f b i) (get k.gives o)
+  else get k.made o <= int (made_by k f b i) + get k.gives o || q = 9 || q = 10
+
+let spec yields (c : core) (k : code) (f : usize) (b : base) (i : u32) (j : u32) : bool @opaque
+= let o : usize = b.op + i in
+  let p : usize = b.op + j in
+  let at = made_by k f b j in
+  let g = get k.gives p in
+  let n = width k o in
+  let q = means c.class c.oname p in
+  if means c.class c.oname o = 82 then
+    (q = 81 || q = 101) && n = g && alike k b o 0 at n ||
+    q = 102 && n = width k p && at + int g <= 0xffff_ffff && alike k b o 0 (at +| g) n
+  else means c.class c.oname o <> 103 || q = 102 && n >= 1 && n - 1 = g && alike k b o 1 at g
+
+let spec fits (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) : bool @opaque
+= let o : usize = b.op + i in
+  let s : usize = get k.types (b.value + made_by k f b i) in
+  let p : near = start l.nend (get k.detail o) + 6 in
+  let t : near = start l.nend s + 9 in
+  let n = wide_as l.names t in
+  if means c.class c.oname o = 67 then
+    flag c.class s >= 96 && flag c.class s <= 100 && means c.class k.detail o = 95 &&
+    under_at l.names t p && under_at l.names p (t + n + 2)
+  else means c.class k.detail o <> 204 && (means c.class c.oname o <> 68 || flag c.class s <> 94 || means c.class k.detail o = 95 && flag l.names p <> 45)
+
+let spec keeps (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) : bool @opaque
+= loops c k f b i && fits c k l f b i &&
+  (let j = get c.parent (b.op + i) in
+   if j = 0 then means c.class c.oname (b.op + i) <> 82 && means c.class c.oname (b.op + i) <> 103
+   else yields c k f b i (j - 1))
+
+let spec orderly (c : core) (k : code) (l : logic) (f : usize) (b : base) : bool @opaque
+= b.op = start c.fend f && (forall (i in 0 .. get c.fend f -| start c.fend f). keeps c k l f b i)
+
+let the_start (k : code) (f : usize) (b : base) (i : u32) : u32
+  ensures result = made_by k f b i
+= let lo : usize = b.op in
+  if i = 0 then row k.takes f else row k.made (lo + i - 1)
+
+let many (k : code) (o : usize) : u32
+  ensures result = width k o
+with width
+= row k.uend o -| from_row k.uend o
+
+let is_alike (k : code) (b : base) (o : usize) (past : u32) (to : u32) (n : u32) : bool
+  ensures result ==> alike k b o past to n
+with alike, alike_at
+= let from : usize = from_row k.uend o in
+  let vb : usize = b.value in
+  let ok : mutable bool = true in
+  for r in 0 .. n
+    invariant ok ==> (forall (s in 0 .. r). alike_at k b (start k.uend o + past) to s)
+  do ok <- ok && row k.types (vb + row k.uses (from + past + r)) = row k.types (vb + to + r) done;
+  ok
+
+let is_for (c : core) (k : code) (b : base) (o : usize) (at : u32) (g : u32) : bool
+  ensures result ==> for_loop c k b o at g
+with for_loop
+= let vb : usize = b.value in
+  let n = many k o in
+  let made : u64 = row k.made o in
+  let first : u64 = at in
+  let some : u64 = g in
+  if n < 3 || n -| 3 <> g || made <> first + 2 * some + 1 then false
+  else is_alike k b o 3 at g && is_alike k b o 3 (at +| g +| 1) g && meaning c.class k.types (vb + (at +| g)) = 94
+
+let are_same (k : code) (b : base) (at : u32) (to : u32) (g : u32) : bool
+  ensures result ==> same k b at to g
+with same, same_at
+= let vb : usize = b.value in
+  let ok : mutable bool = true in
+  for r in 0 .. g
+    invariant ok ==> (forall (s in 0 .. r). same_at k b at to s)
+  do ok <- ok && row k.types (vb + at + r) = row k.types (vb + to + r) done;
+  ok
+
+let is_while (k : code) (b : base) (o : usize) (at : u32) (g : u32) : bool
+  ensures result ==> while_loop k b o at g
+with while_loop
+= let n = many k o in
+  let made : u64 = row k.made o in
+  let first : u64 = at in
+  let some : u64 = g in
+  if made <> first + 2 * some + n then false
+  else is_alike k b o 0 (at +| g) n && are_same k b at (at +| g +| n) g
+
+let do_loop (c : core) (k : code) (f : usize) (b : base) (i : u32) : bool
+  ensures result ==> loops c k f b i
+with loops
+= let lo : usize = b.op in
+  let o = lo + i in
+  let q = meaning c.class c.oname o in
+  let at = the_start k f b i in
+  let g = row k.gives o in
+  if q = 101 then is_for c k b o at g
+  else if q = 102 then is_while k b o at g
+  else (
+    let most : u64 = at in
+    let past = most + g in
+    let made : u64 = row k.made o in
+    made <= past || q = 9 || q = 10)
+
+let do_yield (c : core) (k : code) (f : usize) (b : base) (i : u32) (j : u32) : bool
+  ensures result ==> yields c k f b i j
+with yields
+= let o : usize = b.op + i in
+  let p : usize = b.op + j in
+  let at = the_start k f b j in
+  let g = row k.gives p in
+  let n = many k o in
+  let q = meaning c.class c.oname p in
+  let y = meaning c.class c.oname o in
+  if y = 82 then (
+    if q = 81 || q = 101 then n = g && is_alike k b o 0 at n
+    else (
+      let past : u64 = at + g in
+      q = 102 && n = many k p && past <= 0xffff_ffff && is_alike k b o 0 (at +| g) n))
+  else if y <> 103 then true
+  else q = 102 && n >= 1 && n - 1 = g && is_alike k b o 1 at g
+
+let does_fit (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) : bool
+  ensures result = fits c k l f b i
+with fits
+= let o : usize = b.op + i in
+  let vb : usize = b.value in
+  let q = meaning c.class c.oname o in
+  if q <> 67 && q <> 68 then meaning c.class k.detail o <> 204
+  else (
+    let s : usize = row k.types (vb + the_start k f b i) in
+    let p : near = from_row l.nend (row k.detail o) + 6 in
+    let t : near = from_row l.nend s + 9 in
+    let u = mark c.class s in
+    if q = 67 then
+      u >= 96 && u <= 100 && meaning c.class k.detail o = 95 && is_under_at l.names t p &&
+      is_under_at l.names p (t + the_width l.names t + 2)
+    else meaning c.class k.detail o <> 204 && (u <> 94 || meaning c.class k.detail o = 95 && mark l.names p <> 45))
+
+let does_keep (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) : bool
+  ensures result ==> keeps c k l f b i
+with keeps
+= let o : usize = b.op + i in
+  let j = row c.parent o in
+  let y = meaning c.class c.oname o in
+  if do_loop c k f b i = false || does_fit c k l f b i = false then false
+  else if j = 0 then y <> 82 && y <> 103
+  else do_yield c k f b i (j - 1)
+
+let is_orderly (c : core) (k : code) (l : logic) (f : usize) (b : base) : bool
+with orderly
+= let lo = from_row c.fend f in
+  if b.op <> lo then false
+  else (
+    let ok : mutable bool = true in
+    for i in 0 .. row c.fend f -| lo
+      invariant ok ==> (forall (r in 0 .. i). keeps c k l f b r)
+    do ok <- ok && does_keep c k l f b i done;
+    ok)

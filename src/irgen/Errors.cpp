@@ -324,6 +324,7 @@ const Node *Gen::hoistable(const Node &root) {
       }
       break;
     case NodeKind::While:
+    case NodeKind::Reading: // its exits stay inside
     case NodeKind::Handle:
     case NodeKind::Defer: // cleanup runs later, and cannot fail
     case NodeKind::Lambda:

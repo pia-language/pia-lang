@@ -31,7 +31,7 @@ bool Encoder::stepIf(mlir::scf::IfOp ifOp) {
   Value c = term(ifOp.getCondition());
   if (!c) {
     for (Value r : ifOp.getResults())
-      if (auto v = havoc(r.getType()))
+      if (auto v = havocFor(r))
         env_[r] = *v;
     return true;
   }
@@ -243,7 +243,7 @@ bool Encoder::stepIf(mlir::scf::IfOp ifOp) {
     Value e = i < elseYields.size() ? elseYields[i] : Value();
     if (t && e)
       env_[ifOp.getResult(i)] = ite(c, t, e);
-    else if (auto v = havoc(ifOp.getResult(i).getType()))
+    else if (auto v = havocFor(ifOp.getResult(i)))
       env_[ifOp.getResult(i)] = *v;
   }
   return true;
@@ -1023,7 +1023,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   ++statementGuards_;
   env_[forOp.getInductionVar()] = i;
   for (Value arg : forOp.getRegionIterArgs())
-    if (auto v = havoc(arg.getType()))
+    if (auto v = havocFor(arg))
       env_[arg] = *v;
   mlir::Attribute carried = forOp->getAttr("pia.carried_lengths");
   for (Value arg : forOp.getRegionIterArgs())
@@ -1144,7 +1144,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   for (Value r : forOp.getResults()) {
     if (isBuffer(r))
       freshBuffer(r, forOp.getResults(), carried);
-    auto v = havoc(r.getType());
+    auto v = havocFor(r);
     if (v)
       env_[r] = *v;
     results.push_back(v ? *v : Value());
@@ -1336,7 +1336,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   pc_.push_back(iteration);
   ++statementGuards_;
   for (Value arg : before.getArguments())
-    if (auto v = havoc(arg.getType()))
+    if (auto v = havocFor(arg))
       env_[arg] = *v;
   mlir::Attribute carried = w->getAttr("pia.carried_lengths");
   for (Value arg : before.getArguments())
@@ -1371,7 +1371,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
       Value v = k + 1 < passed.size() ? passed[k + 1] : Value();
       if (v)
         env_[arg] = v;
-      else if (auto h = havoc(arg.getType()))
+      else if (auto h = havocFor(arg))
         env_[arg] = *h;
     }
     llvm::SmallVector<Value> yields;
@@ -1422,7 +1422,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   for (Value arg : before.getArguments()) {
     if (isBuffer(arg))
       freshBuffer(arg, before.getArguments(), carried);
-    auto v = havoc(arg.getType());
+    auto v = havocFor(arg);
     finals.push_back(v ? *v : Value());
   }
   if (trackSteps_) {
@@ -1487,7 +1487,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
     Value t = k + 1 < exit.size() ? exit[k + 1] : demand(v, d);
     if (t)
       env_[r] = t;
-    else if (auto h = havoc(r.getType()))
+    else if (auto h = havocFor(r))
       env_[r] = *h;
   }
   noteCarried(w.getResults(), w.getInits(), w);

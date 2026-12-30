@@ -1,0 +1,188 @@
+(* Pia.Check.Larger: a function of a specification that means the larger of two
+   numbers, by what bounds it (ADR 0128, rung A; ADR 0122, amendment 1).
+
+   What such a function reads of `cost of` is about two counters, calls and
+   iterations, and it gives the larger of the two: its code ends with an `if` on
+   whether one is at most the other. piac does not say so to the solver. It says
+   that the result is at least each of the two, and at most their sum where that
+   does not wrap. A maximum is all of that, for numbers with no sign (`sums_up`).
+   So the row of f may say it of the two terms that the branches give, where the
+   `if` is one that picks the larger (`picks`). One that picks the smaller gives a
+   number that may be less than the other.
+
+   Of numbers with a sign the sum may be less than both, so there, and for an `int`,
+   the row says that the result is at most one of the two (`is_either`). An order of
+   two terms is that of their numbers only where the terms have room for them
+   (`roomy`).
+
+   tests/lean/Raised.lean proves it (`larger_right`, `one_of_right`, and `larger_needed`
+   for why a sum will not do for numbers with a sign). *)
+module Pia.Check.Larger : Larger
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, means, start, arg_of, row, meaning, from_row, nth_arg }
+import Pia.Check.Forms.Forms { base, notes, top, the_top, of_two, is_of_two, breadth, the_breadth, operand, the_operand, has, does_have }
+import Pia.Check.Names.Names { ends_it, does_end_it }
+import Pia.Check.Values.Values { sized, the_size, unsigned, is_unsigned }
+import Pia.Check.Asked.Asked { giver, the_giver, is_giver, has_giver, made_of, is_made_of }
+import Pia.Check.Returns.Returns { named, is_named }
+
+interface Larger = sig
+  (** Operation p of g is an `if` with one result that gives v where u is at most v,
+      and u where not. An operator of class m compares the terms of such numbers:
+      206 of numbers with no sign, 30 of any with a type, and 129 of an `int`. *)
+  let spec picks : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : u8) -> (g : usize) -> (p : usize) -> (v : u32) -> (u : u32) -> bool
+  (** Term z says that x is at most s implies that i is, and s is the sum of x and y. *)
+  let spec sums_up : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (i : u32) -> (x : u32) -> (y : u32) -> bool
+  (** Term z says that i is at most x or at most y. *)
+  let spec is_either : (c : core) -> (l : logic) -> (b : base) -> (m : u8) -> (z : u32) -> (i : u32) -> (x : u32) -> (y : u32) -> bool
+  (** Term z says that i is at least x and y, and one of the two. *)
+  let spec bounded : (c : core) -> (l : logic) -> (b : base) -> (m : u8) -> (z : u32) -> (i : u32) -> (x : u32) -> (y : u32) -> bool
+  (** The class of the first comparison in it. *)
+  let spec compares : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> u8
+  (** What the branch of an `if` yields whose last operation `at` has. *)
+  let spec ends_with : (k : code) -> (at : [u32]) -> (h : base) -> (p : usize) -> u32
+  (** The name in such a term, and the two terms. *)
+  let spec name_in : (l : logic) -> (b : base) -> (z : u32) -> u32
+  let spec term_in : (l : logic) -> (b : base) -> (z : u32) -> (a : u32) -> u32
+  (** Term w has room for each number of the type of value v of g. *)
+  let spec roomy : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (v : u32) -> (w : u32) -> bool
+  (** Term z says so of the name of result r of g, whose code gives the larger of
+      what the two terms are. *)
+  let spec larger : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (g : usize) -> (b : base) -> (o : usize) -> (r : u32) -> (z : u32) -> bool
+  let is_larger : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (g : usize) -> (b : base) -> (o : usize) -> (r : u32) -> (z : u32) -> bool
+    ensures result = larger c k l n same g b o r z
+end
+
+let spec picks (c : core) (k : code) (l : logic) (n : notes) (m : u8) (g : usize) (p : usize) (v : u32) (u : u32) : bool @opaque
+= let h : base = { op = start c.fend g; term = start l.tend g; value = start k.vend g } in
+  let q = giver c k l n g (operand k p 0) in
+  means c.class c.oname p = 81 && h.op <= p && p - h.op < 0xffff_ffff && get k.gives p = 1 && get n.one p <> 0 && get n.two p <> 0 &&
+  ends_it c k h (p - h.op) (get n.one p - 1) 0 && ends_it c k h (p - h.op) (get n.two p - 1) 1 &&
+  has k (h.op + (get n.one p - 1)) 1 && has k (h.op + (get n.two p - 1)) 1 &&
+  v = operand k (h.op + (get n.one p - 1)) 0 && u = operand k (h.op + (get n.two p - 1)) 0 &&
+  is_giver c k l n g (operand k p 0) && means c.class c.oname q = (if m = 129 then 120 else 69) && means c.class k.detail q = 90 && has k q 2 &&
+  operand k q 0 = u && operand k q 1 = v &&
+  (m = 30 || m = 129 || m = 206 && unsigned c l (get k.types (h.value + u)) <> 0 && unsigned c l (get k.types (h.value + v)) <> 0)
+
+let does_pick (c : core) (k : code) (l : logic) (n : notes) (m : u8) (g : usize) (p : usize) (v : u32) (u : u32) : bool
+  ensures result = picks c k l n m g p v u
+with picks
+= let ob : usize = from_row c.fend g in
+  let vb : usize = from_row k.vend g in
+  let h : base = { op = ob; term = from_row l.tend g; value = vb } in
+  let y = row n.one p in
+  let y' = row n.two p in
+  if meaning c.class c.oname p <> 81 || p < ob || p - ob >= 0xffff_ffff || row k.gives p <> 1 || y = 0 || y' = 0 then false
+  else (
+    let i : u32 = p - ob in
+    let t = the_operand k p 0 in
+    let q = the_giver c k l n g t in
+    does_end_it c k h i (y - 1) 0 && does_end_it c k h i (y' - 1) 1 && does_have k (ob + (y - 1)) 1 && does_have k (ob + (y' - 1)) 1 &&
+    v = the_operand k (ob + (y - 1)) 0 && u = the_operand k (ob + (y' - 1)) 0 &&
+    has_giver c k l n g t && meaning c.class c.oname q = (if m = 129 then 120 else 69) && meaning c.class k.detail q = 90 && does_have k q 2 &&
+    the_operand k q 0 = u && the_operand k q 1 = v &&
+    (m = 30 || m = 129 || m = 206 && is_unsigned c l (row k.types (vb + u)) <> 0 && is_unsigned c l (row k.types (vb + v)) <> 0))
+
+let spec sums_up (c : core) (l : logic) (b : base) (z : u32) (i : u32) (x : u32) (y : u32) : bool @opaque
+= let s = arg_of l (b.term + arg_of l (b.term + z) 0) 1 in
+  of_two c l b z 20 (arg_of l (b.term + z) 0) (arg_of l (b.term + z) 1) &&
+  of_two c l b (arg_of l (b.term + z) 0) 206 x s && of_two c l b (arg_of l (b.term + z) 1) 206 i s && of_two c l b s 42 x y
+
+let does_sum_up (c : core) (l : logic) (b : base) (z : u32) (i : u32) (x : u32) (y : u32) : bool
+  ensures result = sums_up c l b z i x y
+with sums_up
+= let tb : usize = b.term in
+  let fits = nth_arg l (tb + z) 0 in
+  let most = nth_arg l (tb + z) 1 in
+  let s = nth_arg l (tb + fits) 1 in
+  is_of_two c l b z 20 fits most && is_of_two c l b fits 206 x s && is_of_two c l b most 206 i s && is_of_two c l b s 42 x y
+
+let spec is_either (c : core) (l : logic) (b : base) (m : u8) (z : u32) (i : u32) (x : u32) (y : u32) : bool @opaque
+= of_two c l b z 55 (arg_of l (b.term + z) 0) (arg_of l (b.term + z) 1) &&
+  of_two c l b (arg_of l (b.term + z) 0) m i x && of_two c l b (arg_of l (b.term + z) 1) m i y
+
+let does_say_either (c : core) (l : logic) (b : base) (m : u8) (z : u32) (i : u32) (x : u32) (y : u32) : bool
+  ensures result = is_either c l b m z i x y
+with is_either
+= let tb : usize = b.term in
+  let j = nth_arg l (tb + z) 0 in
+  let j' = nth_arg l (tb + z) 1 in
+  is_of_two c l b z 55 j j' && is_of_two c l b j m i x && is_of_two c l b j' m i y
+
+let spec bounded (c : core) (l : logic) (b : base) (m : u8) (z : u32) (i : u32) (x : u32) (y : u32) : bool @opaque
+= let both = arg_of l (b.term + z) 0 in
+  let cap = arg_of l (b.term + z) 1 in
+  of_two c l b z 18 both cap && of_two c l b both 18 (arg_of l (b.term + both) 0) (arg_of l (b.term + both) 1) &&
+  of_two c l b (arg_of l (b.term + both) 0) m x i && of_two c l b (arg_of l (b.term + both) 1) m y i &&
+  (is_either c l b m cap i x y || m = 206 && sums_up c l b cap i x y)
+
+let is_bounded (c : core) (l : logic) (b : base) (m : u8) (z : u32) (i : u32) (x : u32) (y : u32) : bool
+  ensures result = bounded c l b m z i x y
+with bounded
+= let tb : usize = b.term in
+  let both = nth_arg l (tb + z) 0 in
+  let cap = nth_arg l (tb + z) 1 in
+  let least = nth_arg l (tb + both) 0 in
+  let least' = nth_arg l (tb + both) 1 in
+  is_of_two c l b z 18 both cap && is_of_two c l b both 18 least least' && is_of_two c l b least m x i && is_of_two c l b least' m y i &&
+  (does_say_either c l b m cap i x y || m = 206 && does_sum_up c l b cap i x y)
+
+let spec compares (c : core) (l : logic) (b : base) (z : u32) : u8 @opaque
+= top c l b (arg_of l (b.term + arg_of l (b.term + z) 0) 0)
+
+let spec ends_with (k : code) (at : [u32]) (h : base) (p : usize) : u32 @opaque
+= operand k (h.op + (if get at p = 0 then 0 else get at p - 1)) 0
+
+let the_end (k : code) (at : [u32]) (h : base) (p : usize) : u32
+  ensures result = ends_with k at h p
+with ends_with
+= let ob : usize = h.op in
+  let y = row at p in
+  the_operand k (ob + (if y = 0 then 0 else y - 1)) 0
+
+let spec name_in (l : logic) (b : base) (z : u32) : u32 @opaque
+= arg_of l (b.term + arg_of l (b.term + arg_of l (b.term + z) 0) 0) 1
+
+let spec term_in (l : logic) (b : base) (z : u32) (a : u32) : u32 @opaque
+= arg_of l (b.term + arg_of l (b.term + arg_of l (b.term + z) 0) a) 0
+
+let spec roomy (c : core) (k : code) (l : logic) (g : usize) (b : base) (v : u32) (w : u32) : bool @opaque
+= sized c l (get k.types (start k.vend g + v)) <= breadth c l b w
+
+let is_roomy (c : core) (k : code) (l : logic) (g : usize) (b : base) (v : u32) (w : u32) : bool
+  ensures result = roomy c k l g b v w
+with roomy
+= let vb : usize = from_row k.vend g in
+  the_size c l (row k.types (vb + v)) <= the_breadth c l b w
+
+let spec larger (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (g : usize) (b : base) (o : usize) (r : u32) (z : u32) : bool @opaque
+= let h : base = { op = start c.fend g; term = start l.tend g; value = start k.vend g } in
+  let p = giver c k l n g (operand k o r) in
+  let v = ends_with k n.one h p in
+  let u = ends_with k n.two h p in
+  let m = compares c l b z in
+  get same g <> 0 && named c k l g b r (name_in l b z) && is_giver c k l n g (operand k o r) && picks c k l n m g p v u &&
+  (m = 129 || roomy c k l g b v (name_in l b z) && roomy c k l g b u (name_in l b z)) &&
+  bounded c l b m z (name_in l b z) (term_in l b z 0) (term_in l b z 1) &&
+  (made_of c k l n g b v (term_in l b z 0) && made_of c k l n g b u (term_in l b z 1) ||
+   made_of c k l n g b u (term_in l b z 0) && made_of c k l n g b v (term_in l b z 1))
+
+let is_larger (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (g : usize) (b : base) (o : usize) (r : u32) (z : u32) : bool
+with larger, name_in, term_in, compares
+= let tb : usize = b.term in
+  let both = nth_arg l (tb + z) 0 in
+  let least = nth_arg l (tb + both) 0 in
+  let i = nth_arg l (tb + least) 1 in
+  let x = nth_arg l (tb + least) 0 in
+  let y = nth_arg l (tb + nth_arg l (tb + both) 1) 0 in
+  let m = the_top c l b least in
+  let t = the_operand k o r in
+  if row same g = 0 || is_bounded c l b m z i x y = false || is_named c k l g b r i = false || has_giver c k l n g t = false then false
+  else (
+    let h : base = { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } in
+    let p = the_giver c k l n g t in
+    let v = the_end k n.one h p in
+    let u = the_end k n.two h p in
+    does_pick c k l n m g p v u && (m = 129 || is_roomy c k l g b v i && is_roomy c k l g b u i) &&
+    (is_made_of c k l n g b v x && is_made_of c k l n g b u y || is_made_of c k l n g b u x && is_made_of c k l n g b v y))

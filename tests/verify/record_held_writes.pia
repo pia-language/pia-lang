@@ -1,0 +1,79 @@
+(* A record of several buffers borrows from whatever lent any of them, and a
+   write to one says nothing of the others (#2370). What is known of a buffer
+   that has a name of its own stands, also when it is read through the record.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+CHECK-NOT: failed
+CHECK: 0 failed
+*)
+let pair = type { a : [u32]; b : [u32] }
+let nest = type { p : pair; c : [u32] }
+
+let store (a : [u32]) (b : inout mutable [u32]) : unit
+  requires len a > 0 && len b > 0 && a.[0] = 7
+  ensures a.[0] = 7 && b.[0] = 1
+= let m : pair = { a = a; b = b } in
+  b.[0] <- 1
+
+let read_back (a : [u32]) (b : inout mutable [u32]) : u32
+  requires len a > 0 && len b > 0 && a.[0] = 7
+  ensures result = 8
+= let m : pair = { a = a; b = b } in
+  b.[0] <- 1;
+  m.a.[0] + m.b.[0]
+
+let put (b : inout mutable [u32]) (x : u32) : unit
+  requires len b > 0
+  ensures b.[0] = x
+= b.[0] <- x
+
+let call (a : [u32]) (b : inout mutable [u32]) : u32
+  requires len a > 0 && len b > 0 && a.[0] = 7
+  ensures result = 7 && a.[0] = 7 && b.[0] = 1
+= let m : pair = { a = a; b = b } in
+  put b 1;
+  m.a.[0]
+
+let first (m : pair) : u32
+  requires len m.a > 0
+  ensures result = m.a.[0]
+= m.a.[0]
+
+(* The record is made again in each iteration. *)
+let loop (a : [u32]) (b : inout mutable [u32]) : unit
+  requires len a > 0 && len b > 0 && a.[0] = 7
+  ensures a.[0] = 7 && b.[0] = 7
+= b.[0] <- 7;
+  for i in 0 .. 4 invariant b.[0] = 7 do
+    let m : pair = { a = a; b = b } in
+    let x = first m in
+    put b x
+  done
+
+let nested (a : [u32]) (b : inout mutable [u32]) (c : [u32]) : unit
+  requires len a > 0 && len b > 0 && len c > 0 && a.[0] = 7 && c.[0] = 8
+  ensures a.[0] = 7 && c.[0] = 8
+= let m : nest = { p = { a = a; b = b }; c = c } in
+  b.[0] <- 1
+
+(* A buffer that is a field of a parameter, and one in this frame. *)
+let of_field (r : inout mutable pair) (c : [u32]) : u32
+  requires len r.a > 0 && len r.b > 0 && len c > 0 && r.a.[0] = 7 && c.[0] = 3
+  ensures result = 10
+= let m : pair = { a = r.a; b = c } in
+  r.b.[0] <- 1;
+  m.a.[0] + m.b.[0]
+
+let of_array (b : inout mutable [u32]) : u32
+  requires len b > 0
+  ensures result = 7
+= let xs : [u32; 2] = [7; 7] in
+  let m : pair = { a = xs.[..]; b = b } in
+  b.[0] <- 1;
+  m.a.[0]
+
+let two_parts (b : inout mutable [u32]) : u32
+  requires len b > 3 && b.[0] = 7
+  ensures result = 7
+= let m : pair = { a = b.[0 .. 2]; b = b.[2 .. 4] } in
+  b.[2] <- 1;
+  m.a.[0]

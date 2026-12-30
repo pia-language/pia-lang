@@ -3,6 +3,7 @@
 #include <map>
 #include <set>
 
+#include "codegen/Erase.h"
 #include "codegen/Stages.h"
 #include "dialect/PiaDialect.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -134,10 +135,10 @@ static llvm::CallInst *markCall(llvm::Value *v, bool secret) {
   return f && (secret ? isSecretMark(*f) : isPublicMark(*f)) ? call : nullptr;
 }
 
-bool hasSecretMarks(const llvm::Module &m) {
-  return llvm::any_of(m, [](const llvm::Function &f) {
-    return (isSecretMark(f) || isPublicMark(f)) && !f.use_empty();
-  });
+bool handlesSecrets(const llvm::Module &m) {
+  return holdsSecrets(m) || llvm::any_of(m, [](const llvm::Function &f) {
+           return (isSecretMark(f) || isPublicMark(f)) && !f.use_empty();
+         });
 }
 
 void declareSecretMarks(llvm::Module &m) {
@@ -432,6 +433,7 @@ void settleSecretMarks(llvm::Module &m, llvm::TargetMachine &tm,
   if (optimise && !touched.empty())
     optimiseMarked(m, tm, touched);
   switchTimingOn(m, tm, touched);
+  clearRegisters(m, tm);
 }
 
 std::string timedOn(const llvm::Triple &triple) {
@@ -682,6 +684,14 @@ private:
       return;
     }
     if (mi.isInlineAsm() &&
+        llvm::StringRef(asmText(mi)).starts_with(kEraseAsm)) {
+      h.slots.clear();
+      clearFlags(h);
+      for (const llvm::MachineOperand &o : mi.all_defs())
+        set(h, o.getReg(), false);
+      return;
+    }
+    if (mi.isInlineAsm() &&
         (asmText(mi) == kSecretAsm || asmText(mi) == kPublicAsm)) {
       for (const llvm::MachineOperand &o : mi.all_defs())
         set(h, o.getReg(), asmText(mi) == kSecretAsm);
@@ -757,6 +767,36 @@ private:
     return true;
   }
 
+  // Every erasure ends with a comparison or a sum of addresses.
+  void clearFlags(Holding &h) const {
+    for (unsigned r = 1; r < tri_->getNumRegs(); ++r)
+      if (llvm::StringRef name = tri_->getName(r);
+          name == "EFLAGS" || name == "NZCV")
+        set(h, llvm::Register(r), false);
+  }
+
+  // What still holds a secret at the return `mi` and is not its result.
+  std::string leaves(const Holding &h, const llvm::MachineInstr &mi) const {
+    return h.slots.empty() ? inRegisters(h, mi) : "its stack frame";
+  }
+
+  // A register that holds a secret and is no operand of `mi`, or empty.
+  std::string inRegisters(const Holding &h,
+                          const llvm::MachineInstr &mi) const {
+    llvm::BitVector left = h.units;
+    for (const llvm::MachineOperand &o : mi.operands())
+      if (o.isReg() && o.getReg())
+        for (llvm::MCPhysReg r :
+             tri_->superregs_inclusive(o.getReg().asMCReg()))
+          for (auto u : tri_->regunits(llvm::MCRegister(r)))
+            left.reset(static_cast<unsigned>(u));
+    int u = left.find_first();
+    return u < 0 ? ""
+                 : llvm::StringRef(tri_->getName(*llvm::MCRegUnitRootIterator(
+                                       static_cast<llvm::MCRegUnit>(u), tri_)))
+                       .lower();
+  }
+
   bool clobbers(const uint32_t *mask, unsigned unit) const {
     for (llvm::MCRegUnitRootIterator r(static_cast<llvm::MCRegUnit>(unit),
                                        tri_);
@@ -818,7 +858,26 @@ private:
             if (reads(a))
               return cat("passes a secret to '", o.getSymbolName(),
                          "', whose time is not known");
+      // A register that it is to keep, it may keep in its own frame.
+      const llvm::Function *to = nullptr;
+      for (const llvm::MachineOperand &o : mi.operands())
+        if (o.isGlobal())
+          to = llvm::dyn_cast<llvm::Function>(
+              o.getGlobal()->stripPointerCastsAndAliases());
+      if (to && to->hasFnAttribute(kHoldsSecret))
+        return "";
+      Holding over = h;
+      step(over, mi);
+      for (const llvm::MachineOperand &o : mi.all_defs())
+        set(over, o.getReg(), false);
+      if (std::string left = inRegisters(over, mi); !left.empty())
+        return cat("keeps a secret in ", left,
+                   " over a call of code that does not erase it");
       return "";
+    }
+    if (mi.isReturn()) {
+      std::string left = leaves(h, mi);
+      return left.empty() ? left : cat("leaves a secret in ", left);
     }
     if (mi.isBranch() && llvm::any_of(mi.operands(), reads))
       return "branches on a secret";
@@ -861,7 +920,8 @@ private:
     const std::string text =
         cat(at, "the compiled code of '", f, "' ", why, " (",
             llvm::StringRef(tii_->getName(mi.getOpcode())).lower(),
-            llvm::StringRef(why).ends_with("measured")
+            why.starts_with("leaves") || why.starts_with("keeps") ||
+                    why.ends_with("measured")
                 ? "; ADR 0104)"
                 : "), which its time would tell (ADR 0104)",
             at.empty() ? "; -g gives the line" : "");

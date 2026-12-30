@@ -1,4 +1,4 @@
-(* pia-check [--require-facts | --solve] <file>: checks the core file that
+(* pia-check [--require-facts | --require-kept | --solve] <file>: checks the core file that
    `piac --core-file=<file>` wrote, as Pia.Check.Coverage and Pia.Check.Facts
    do. Its status is 0 when the coverage of the functions' contracts is checked
    and no goal assumes what comes later, 1 when a goal is missing, not proved
@@ -6,7 +6,9 @@
    fact that no rule answers for is tried with Pia.Check.Solver, from the facts
    before it. It says too how many goals ask what Pia.Check.Raised has the code
    meet. With --require-facts the status is 1 too when a goal assumes a
-   fact that is still left, and each function with one is named. With --solve it
+   fact that is still left, and each function with one is named. With
+   --require-kept it is 1 when a call may keep memory that Pia.Check.Held does
+   not show to be nobody else's where that matters. With --solve it
    says how many goals Pia.Check.Solver proves again, and how many the graph
    solver does, Pia.Check.Graph. *)
 import Pia.Mem.Alloc.Allocators
@@ -42,15 +44,19 @@ import Pia.Check.Sayings.Sayings
 import Pia.Check.Reasons.Reasons
 import Pia.Check.Laying.Laying { laying }
 import Pia.Check.Graph.Graph as Y
+import Pia.Check.Forms.Forms
 import Pia.Check.Values.Values
 import Pia.Check.Raised.Raised as J
 import Pia.Check.Typed.Typed as Kinds
+import Pia.Check.Targets.Targets as Aims
 import Pia.Check.Returns.Returns as Back
-import Pia.Check.Always.Always as U
+import Pia.Check.Specified.Specified as Spec
+import Pia.Check.Always.Always
+import Pia.Check.Held.Held as HD
 
 (** What is asked of a file besides the check: nothing, that a rule answers
     for each fact, or that the goals are tried with the solver here. *)
-let asked = type | Count | Strict | Solve
+let asked = type | Count | Strict | Kept | Solve
 
 let put (o : F.file) (b : [u8]) : unit =
   match F.write_all o b with | Ok -> () | Err _ -> ()
@@ -63,7 +69,7 @@ let meta says (f : string) (s : string) : item =
        let $!t : [u8; $n] = [ $bs ] in
        put o $!t )
 
-says "say_usage" "usage: pia-check [--require-facts | --solve] <core file>"
+says "say_usage" "usage: pia-check [--require-facts | --require-kept | --solve] <core file>"
 says "say_unread" "pia-check: the file cannot be read"
 says "say_memory" "pia-check: out of memory"
 says "say_format" "pia-check: not a core file this pia-check reads"
@@ -71,6 +77,7 @@ says "say_twice" "pia-check: two functions have one name"
 says "say_missed" ": a goal the rules ask for is missing or not proved"
 says "say_rest" ": the proof it rests on is not in the file, or did not hold"
 says "say_callee" ": nothing proves the contract of the function called"
+says "say_unnamed" ": the file does not say which function that it calls meets this requirement"
 says "say_settling" ": settled in a way the rules do not know"
 says "say_checked" "coverage checked: each goal the contract rules ask for was raised and proved"
 says "say_later" ": a goal assumes a fact from a later operation"
@@ -85,6 +92,7 @@ says "say_laws" " more are axioms, stated once"
 says "say_rounds" " more are a loop's invariant, what its variable is after it, or what an abort gives"
 says "say_after" " more follow from the facts before them, as the solver here proves"
 says "say_assumed" " more are what an assume in the program says, which nothing proves"
+says "say_ranged" " more follow from the range that the type of a number, a length or an element has"
 says "say_trusted" " more are taken on the compiler's word"
 says "say_met" " goals ask what the rules here say of the code"
 says "say_unmet" " more ask for something that no rule here says yet"
@@ -93,9 +101,18 @@ says "say_bare" " more are of a function whose goals are not known to claim them
 says "say_other" " more are of one that is proved another way"
 says "say_told" " calls assume a contract of what they pass and what they get back"
 says "say_untold" " more are not known to"
+says "say_alike" " calls pass, and get back, slices of one length where that is taken for so"
+says "say_unlike" " more may not, for all that the rules here show"
 says "say_typed" " more that calls rely on are what the types of a contract say"
 says "say_back" " more are what a function gives by its own code"
+says "say_aimed" " more are what gives a value of the target that the function is for"
 says "say_untyped" " more say something else, such as what a result is of what a call is given"
+says "say_defined" " facts of what a function in a specification means are what its code gives"
+says "say_vowed" " more are what one that is proved another way promises"
+says "say_undefined" " more are not known to be"
+says "say_kept" " operands that a call may keep are used by nobody else where that matters"
+says "say_who" ": a call may keep memory that somebody else may hold where that matters"
+says "say_shared" " more may be, for all that the rules here show"
 says "say_solved" " goals proved here again without Z3"
 says "say_open" " goals that this does not reach"
 says "say_graphed" " of those proved by the graph solver, which goes first"
@@ -180,11 +197,12 @@ let say_fault (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (v
   requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
 = if v.f >= len c.fname then say_format o
   else (
-    let in_body = (match v.fault with | Goal -> true | Callee -> true | _ -> false) in
+    let in_body = (match v.fault with | Goal -> true | Callee -> true | Unmet -> true | _ -> false) in
     (if in_body then say_place o b n w c v.f v.op else put o (name b n w c.fname.[v.f]));
     match v.fault with
     | Rest -> say_rest o
     | Callee -> say_callee o
+    | Unmet -> say_unnamed o
     | Settling -> say_settling o
     | _ -> say_missed o)
 
@@ -207,7 +225,7 @@ let is_assumed (c : R.core) (l : R.logic) (f : usize) (x : usize) : bool
    and not in `good`, only in `again`, only in `entry`, only in
    `parts`, only in `laws`, only in `loops`, only in
    `follows`, in none but what the program says with `assume`, and the rest. *)
-let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8]) (entry : [u8]) (parts : [u8]) (laws : [u8]) (loops : [u8]) (follows : [u8]) : (n : usize, m : usize, p : usize, q : usize, e : usize, r : usize, i : usize, d : usize, a : usize, rest : usize)
+let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8]) (entry : [u8]) (parts : [u8]) (laws : [u8]) (loops : [u8]) (ranged : [u8]) (follows : [u8]) : (n : usize, m : usize, p : usize, q : usize, e : usize, r : usize, i : usize, g : usize, d : usize, a : usize, rest : usize)
 = let n : mutable usize = 0 in
   let m : mutable usize = 0 in
   let p : mutable usize = 0 in
@@ -215,6 +233,7 @@ let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8])
   let e : mutable usize = 0 in
   let r : mutable usize = 0 in
   let i : mutable usize = 0 in
+  let g : mutable usize = 0 in
   let d : mutable usize = 0 in
   let a : mutable usize = 0 in
   let rest : mutable usize = 0 in
@@ -229,20 +248,22 @@ let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8])
         else if x < len entry && entry.[x] <> 0 then q <- q +| 1
         else if x < len parts && parts.[x] <> 0 then e <- e +| 1
         else if x < len loops && loops.[x] <> 0 then i <- i +| 1
+        else if x < len ranged && ranged.[x] <> 0 then g <- g +| 1
         else if x < len follows && follows.[x] <> 0 then d <- d +| 1
         else if is_assumed c l f x then a <- a +| 1
         else rest <- rest +| 1
       done
   done;
-  (n, m, p, q, e, r, i, d, a, rest)
+  (n, m, p, q, e, r, i, g, d, a, rest)
 
 (* Marks in `to` each fact that is marked in one of the others. *)
-let gather (a : [u8]) (b : [u8]) (c : [u8]) (d : [u8]) (to : inout mutable [u8]) : unit
+let gather (a : [u8]) (b : [u8]) (c : [u8]) (d : [u8]) (e : [u8]) (to : inout mutable [u8]) : unit
   ensures len to = old (len to)
 = for x in 0 .. len to
     invariant len to = old (len to)
   do
-    to.[x] <- (if x < len a && a.[x] <> 0 || x < len b && b.[x] <> 0 || x < len c && c.[x] <> 0 || x < len d && d.[x] <> 0
+    to.[x] <- (if x < len a && a.[x] <> 0 || x < len b && b.[x] <> 0 || x < len c && c.[x] <> 0 || x < len d && d.[x] <> 0 ||
+                  x < len e && e.[x] <> 0
                then 1 else 0)
   done
 
@@ -457,7 +478,7 @@ let use_solver (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
    buffer give, how many are axioms, how many are a loop's invariant, how
    many the program says with `assume`, and how many no rule here answers for, which it gives back. With `named`, it names
    the functions that have those. *)
-let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (named : bool) : result usize unit
+let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (ranged : [u8]) (named : bool) : result usize unit
   requires 44 + 4 * R.size n <= len b && len words = R.size n && R.shaped c
   ensures len at = old (len at)
 = let ops = len c.oname in
@@ -559,10 +580,11 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let follows : mutable [u8] = m11.[facts + ops .. 2 * facts + ops] in
           let wordless : mutable [u8] = m9.[2 * facts .. 3 * facts] in
           let none = m6.[0 .. 0] in
+          let kinds' : [u32] = [] in
           if len u <> room || len u' <> room || len v <> room then Err
           else (
             K.find c l by off u born high shut clear whose at new;
-            let w : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
+            let w : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = none; free = none; kinds = kinds' } in
             M.find c l w rule clause off' u' at new;
             let m : M.table = { rule = rule; clause = clause; off = off'; subst = u' } in
             M.check c l w m plain';
@@ -577,8 +599,8 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             N.check c l w at parts';
             N.frees c l w at free;
             \ None of these needs the word of a call either.
-            gather plain' own laws' parts' wordless;
-            let k : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = wordless; free = free } in
+            gather plain' own laws' parts' ranged wordless;
+            let k : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = wordless; free = free; kinds = kinds' } in
             let _ = K.check c l k said in
             S.repeats c l k proved;
             L.find c l k.free phase one next new turned turn;
@@ -586,21 +608,21 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             L.check c l k phases rounds;
             X.find c l born' high';
             W.find c l rule' clause' born' high';
-            let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
+            let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = shut; clear = clear; whose = whose; plain = none; free = none; kinds = kinds' } in
             X.exits c l w' rounds;
             W.check c l w' phases { at = rule'; says = clause' } rounds;
             \ Only now: what a view is needs its constant, so no goal may drop it.
             B.find c l born'' high'';
-            let v' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
+            let v' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; kinds = kinds' } in
             B.views c l w v' parts';
             V.find c l placed born'' high'';
-            let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
+            let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; kinds = kinds' } in
             V.check c l w'' phases { place = placed } rounds;
-            gather plain' own laws' parts' wordless;
+            gather plain' own laws' parts' ranged wordless;
             match use_solver s o c l false said wordless proved rounds follows with
             | Err -> Err
             | Ok ->
-            let calls, plain, again, entry, parts, laws, loops, after, assumed, rest = tally c l said plain' proved own parts' laws' rounds follows in
+            let calls, plain, again, entry, parts, laws, loops, kinds, after, assumed, rest = tally c l said plain' proved own parts' laws' rounds ranged follows in
             put_number o calls;
             say_calls o;
             put_number o plain;
@@ -615,6 +637,8 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             say_laws o;
             put_number o loops;
             say_rounds o;
+            put_number o kinds;
+            say_ranged o;
             put_number o after;
             say_after o;
             put_number o assumed;
@@ -626,30 +650,52 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
 
 (* How many rows of the contracts say what a function gives, or 0 where there is
    no room to count them. *)
-let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (first : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) : usize
+let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (first : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (owed : [u8]) : (usize, usize)
 = let terms = len l.top in
   let fns = len c.fname in
-  if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then 0
+  if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then (0, 0)
   else (
     match G.map s (12 * terms + 4 * fns + 1) with
-    | Err _ -> 0
+    | Err _ -> (0, 0)
     | Ok m ->
       let inner : mutable [u32] = cast m.[0 .. 4 * terms] in
       let from : mutable [u32] = cast m.[4 * terms .. 8 * terms] in
       let whose : mutable [u32] = cast m.[8 * terms .. 12 * terms] in
       let same : mutable [u32] = cast m.[12 * terms .. 12 * terms + 4 * fns] in
-      Back.tally c k l calls pure same first size long by own one two since held still inner from whose)
+      Back.tally c k l calls pure same first size long by own one two since held still inner from whose owed)
+
+(* How many facts of what functions in a specification mean are what their code
+   gives, how many are what a function proved another way promises, and how many are
+   not known to be, where there is room. *)
+let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (at : [u32]) (owed : [u8]) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (rows : [u32]) (new : inout mutable [u32]) : (usize, usize, usize)
+= let terms = len l.top in
+  let fns = len c.fname in
+  let names = len c.class in
+  if terms > 0xffff_ffff || fns > 0xffff_ffff || names > 0xffff_ffff || size_of u32 <> 4 then (0, 0, 0)
+  else (
+    match G.map s (12 * terms + 16 * fns + 4 * names + 1) with
+    | Err _ -> (0, 0, 0)
+    | Ok m ->
+      let inner : mutable [u32] = cast m.[0 .. 4 * terms] in
+      let from : mutable [u32] = cast m.[4 * terms .. 8 * terms] in
+      let whose : mutable [u32] = cast m.[8 * terms .. 12 * terms] in
+      let same : mutable [u32] = cast m.[12 * terms .. 12 * terms + 4 * fns] in
+      let high : mutable [u32] = cast m.[12 * terms + 4 * fns .. 12 * terms + 8 * fns] in
+      let seen : mutable [u32] = cast m.[12 * terms + 8 * fns .. 12 * terms + 12 * fns] in
+      let queue : mutable [u32] = cast m.[12 * terms + 12 * fns .. 12 * terms + 16 * fns] in
+      let kinds : mutable [u32] = cast m.[12 * terms + 16 * fns .. 12 * terms + 16 * fns + 4 * names] in
+      Spec.tally c k l calls pure same at size long by own one two since held still inner from whose high seen queue owed fine shut last rule clause off subst reach low rows new kinds)
 
 (* Says how many goals ask what the rules say that the code k has to meet, and
    how many no rule answers for. *)
-let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (w : K.work) : result unit unit
+let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) (w : K.work) : result unit unit
 = let values = len k.said in
   let names = len c.class in
   let ops = len c.oname in
   let fns = len c.fname in
   if values > 0x4000_0000 || names > 0xffff_ffff || ops > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then Err
   else (
-    match G.map s (2 * values + 1) with
+    match G.map s (2 * values + fns + 1) with
     | Err _ -> Err
     | Ok m1 ->
       match G.map s (4 * (2 * values + 2 * names + 4 * ops + fns) + 1) with
@@ -659,6 +705,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         let e = a + 4 * names in
         let size : mutable [u8] = m1.[0 .. values] in
         let long : mutable [u8] = m1.[values .. 2 * values] in
+        let sure : mutable [u8] = m1.[2 * values .. 2 * values + fns] in
         let by : mutable [u32] = cast m2.[0 .. a] in
         let own : mutable [u32] = cast m2.[a .. e] in
         let one : mutable [u32] = cast m2.[e .. e + 4 * ops] in
@@ -672,9 +719,9 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         let still : mutable [u32] = cast m2.[h + 4 * fns .. h + 4 * fns + a] in
         let ts = len l.top in
         let room = 0x400_0000usize in
-        if ts > 0x4000_0000 then Err
+        if ts > 0x4000_0000 || len l.axiom > 0x4000_0000 then Err
         else (
-        match G.map s (26 * ts + 4 * names + 4 * fns + 4 * room + 1) with
+        match G.map s (26 * ts + 8 * names + 4 * fns + 4 * room + 1) with
         | Err _ -> Err
         | Ok m3 ->
           let t4 = 4 * ts in
@@ -690,29 +737,54 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let at : mutable [u32] = cast m3.[g .. i] in
           let subst : mutable [u32] = cast m3.[i .. q] in
           let last : mutable [u32] = cast m3.[q .. q + 4 * fns] in
-          let y = q + 4 * fns in
+          let x = q + 4 * fns in
+          let kinds : mutable [u32] = cast m3.[x .. x + 4 * names] in
+          let y = x + 4 * names in
           let fine : mutable [u8] = m3.[y .. y + ts] in
           let shut : mutable [u8] = m3.[y + ts .. y + 2 * ts] in
-          let held' : K.work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = [] } in
-          U.find c l fine shut last rule clause off subst reach low at new;
-          let how : M.table = { rule = rule; clause = clause; off = off; subst = subst } in
-          let z : U.terms = { fine = fine; how = how; reach = reach; low = low; held = held'; last = last } in
-          match G.map s (3 * t4 + 4 * names + 1) with
+          match G.map s (6 * t4 + 4 * names + 4 * fns + len l.axiom + 1) with
           | Err _ -> Err
           | Ok m4 ->
           let pair' : mutable [u32] = cast m4.[0 .. t4] in
           let slot : mutable [u32] = cast m4.[t4 .. 2 * t4] in
           let new' : mutable [u32] = cast m4.[2 * t4 .. 3 * t4] in
           let first : mutable [u32] = cast m4.[3 * t4 .. 3 * t4 + 4 * names] in
+          let rest : mutable [u8] = m4.[3 * t4 + 4 * names .. 6 * t4 + 4 * names] in
+          let inner : mutable [u32] = cast rest.[0 .. t4] in
+          let from : mutable [u32] = cast rest.[t4 .. 2 * t4] in
+          let whose : mutable [u32] = cast rest.[2 * t4 .. 3 * t4] in
+          let v = 6 * t4 + 4 * names in
+          let same : mutable [u32] = cast m4.[v .. v + 4 * fns] in
+          let owed : mutable [u8] = m4.[v + 4 * fns .. v + 4 * fns + len l.axiom] in
+          match G.map s (8 * values + 8 * names + 1) with
+          | Err _ -> Err
+          | Ok m5 ->
+          let said' : mutable [u32] = cast m5.[0 .. a] in
+          let far : mutable [u32] = cast m5.[a .. 2 * a] in
+          let own' : mutable [u32] = cast m5.[2 * a .. 2 * a + 4 * names] in
+          let held' : mutable [u32] = cast m5.[2 * a + 4 * names .. 2 * a + 8 * names] in
+          match G.map s (2 * values + ops + 1) with
+          | Err _ -> Err
+          | Ok m7 ->
+          let size' : mutable [u8] = m7.[0 .. values] in
+          let long' : mutable [u8] = m7.[values .. 2 * values] in
+          let proved : mutable [u8] = m7.[2 * values .. 2 * values + ops] in
+          match G.map s (4 * fns + 1) with
+          | Err _ -> Err
+          | Ok m6 ->
+          let high : mutable [u32] = cast m6.[0 .. 4 * fns] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold = J.count c k l size long by own one two since calls pure held still z first pair' slot new' w in
+          let some, left, borne, bare, other, told, untold, seen, alike, unlike = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high w in
+          let typed, untyped = Kinds.tally_types c k l in
+          let back, more = tally_back s c k l calls pure first size long by own one two since held still owed in
           put_number o some;
           say_met o;
           put_number o left;
           say_unmet o;
-          put_number o borne;
+          \ An `ensures` that says no more than what the code gives has no goal.
+          put_number o (borne +| more);
           say_borne o;
-          put_number o bare;
+          put_number o (bare -| more);
           say_bare o;
           put_number o other;
           say_other o;
@@ -720,18 +792,30 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           say_told o;
           put_number o untold;
           say_untold o;
-          let typed, untyped = Kinds.tally_types c k l in
-          put_number o typed;
+          put_number o alike;
+          say_alike o;
+          put_number o unlike;
+          say_unlike o;
+          put_number o (typed +| seen);
           say_typed o;
-          let back = tally_back s c k l calls pure first size long by own one two since held still in
           put_number o back;
           say_back o;
-          put_number o (untyped -| back);
+          let aimed = Aims.tally_targets c k l in
+          put_number o aimed;
+          say_aimed o;
+          put_number o (untyped -| back -| seen -| aimed);
           say_untyped o;
+          let meant, elsewhere, unmeant = tally_defined s c k l calls pure size long by own one two since held still first owed fine shut last rule clause off subst reach low at new in
+          put_number o meant;
+          say_defined o;
+          put_number o elsewhere;
+          say_vowed o;
+          put_number o unmeant;
+          say_undefined o;
           Ok))
 
 (* The same, with what Pia.Check.Calls has the calls hold their facts to. *)
-let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) : result unit unit
+let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) : result unit unit
 = let ops = len c.oname in
   let terms = len l.top in
   let names = len c.class in
@@ -767,10 +851,42 @@ let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (
         if len u <> room then Err
         else (
           K.find c l by off u born high shut clear whose at new;
-          tell_goals s o c k l { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = [] }))
+          tell_goals s o c k l ranged { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = []; kinds = [] }))
+
+(* Says of how many operands that a call may keep the rules show that nobody
+   else holds them where that matters, and gives of how many they do not. With
+   `names` it names the functions of those. *)
+let tell_kept (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (names : bool) : result usize unit
+  requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+= let k = R.code_of n w in
+  let values = len k.said in
+  let ops = len c.oname in
+  if values > 0x4000_0000 || ops > 0x4000_0000 || size_of u32 <> 4 then Err
+  else (
+    match G.map s (2 * values + 6 * ops + 1) with
+    | Err _ -> Err
+    | Ok m1 ->
+      match G.map s (4 * ops + 4) with
+      | Err _ -> Err
+      | Ok m2 ->
+        let a = 2 * values in
+        let seen : mutable [u32] = cast m2.[0 .. 4 * ops + 4] in
+        let some : mutable usize = 0 in
+        let left : mutable usize = 0 in
+        for f in 0 .. len c.fname do
+          let more, rest = HD.count c k f m1.[0 .. values] m1.[values .. a] m1.[a .. a + ops] m1.[a + ops .. a + 2 * ops]
+            m1.[a + 2 * ops .. a + 3 * ops] m1.[a + 3 * ops .. a + 4 * ops] m1.[a + 4 * ops .. a + 5 * ops] seen m1.[a + 5 * ops .. a + 6 * ops] in
+          some <- some +| more;
+          left <- left +| rest;
+          if names && rest > 0 then (put o (name b n w c.fname.[f]); say_who o) else ()
+        done;
+        (if some > 0 then (put_number o some; say_kept o) else ());
+        (if left > 0 then (put_number o left; say_shared o) else ());
+        Ok left)
 
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
-   rule here answers for all of it. When it is Solve, tries the goals too. *)
+   rule here answers for all of it, or when it is Kept, for all that calls may
+   keep. When it is Solve, tries the goals too. *)
 let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) (mode : asked) : u8
   requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
   requires len c.fname = n.fns && len c.oname = n.ops && len c.kind = n.goals && len c.class = n.names
@@ -781,14 +897,22 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
     if v.ok then (
       say_placed o;
       let strict = (match mode with | Strict -> true | _ -> false) in
-      match tell_code s o c (R.code_of n w) l with
+      match G.map s (len l.term + 1) with
+      | Err _ -> (say_memory o; 2)
+      | Ok m ->
+      let ranged : mutable [u8] = m.[0 .. len l.term] in
+      match tell_code s o c (R.code_of n w) l ranged with
       | Err -> (say_memory o; 2)
       | Ok ->
-      match tell_facts s o b n w c l at strict with
+      match tell_kept s o b n w c (match mode with | Kept -> true | _ -> false) with
+      | Err -> (say_memory o; 2)
+      | Ok shared ->
+      match tell_facts s o b n w c l at ranged strict with
       | Err -> (say_memory o; 2)
       | Ok rest ->
         match mode with
         | Strict -> if rest > 0 then 1 else 0
+        | Kept -> if shared > 0 then 1 else 0
         | Solve -> (
           match G.map s 1 with
           | Err _ -> (say_memory o; 2)
@@ -867,16 +991,18 @@ let check_file (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         | Ok n -> run s o b.[0 .. n] mode) in
     (match F.close f with | Ok -> got | Err _ -> got)
 
-(* What the option a asks for: `--require-facts`, `--solve` or, when it is
-   neither, nothing. *)
+let is_text (a : [u8]) (b : [u8]) : bool
+= let same : mutable bool = len a = len b in
+  for i in 0 .. len b do if i < len a && a.[i] = b.[i] then () else same <- false done;
+  same
+
+(* What the option a asks for: `--require-facts`, `--require-kept`, `--solve`
+   or, when it is none of these, nothing. *)
 let mode_of (a : [u8]) : asked
-= let flag : [u8; 15] = [45; 45; 114; 101; 113; 117; 105; 114; 101; 45; 102; 97; 99; 116; 115] in
-  let other : [u8; 7] = [45; 45; 115; 111; 108; 118; 101] in
-  let strict : mutable bool = len a = 15 in
-  let solves : mutable bool = len a = 7 in
-  for i in 0 .. 15 do if i < len a && a.[i] = flag.[i] then () else strict <- false done;
-  for i in 0 .. 7 do if i < len a && a.[i] = other.[i] then () else solves <- false done;
-  if strict then Strict else if solves then Solve else Count
+= let facts : [u8; 15] = [45; 45; 114; 101; 113; 117; 105; 114; 101; 45; 102; 97; 99; 116; 115] in
+  let kept : [u8; 14] = [45; 45; 114; 101; 113; 117; 105; 114; 101; 45; 107; 101; 112; 116] in
+  let proves : [u8; 7] = [45; 45; 115; 111; 108; 118; 101] in
+  if is_text a facts then Strict else if is_text a kept then Kept else if is_text a proves then Solve else Count
 
 let main (args : [[u8]]) : u8 =
   let o : F.file = { raw = 1 } in

@@ -52,8 +52,8 @@ void addMarkedPatterns(mlir::TypeConverter &types,
 // Says of the marks what the optimiser may know. Before any optimisation.
 void declareSecretMarks(llvm::Module &m);
 
-// Whether `m` has marks.
-bool hasSecretMarks(const llvm::Module &m);
+// Whether `m` has marks, or a function with values of `@secret` types.
+bool handlesSecrets(const llvm::Module &m);
 
 // The code of a function that runs with arm64's data-independent timing on is
 // in one of its own, under its name and this.
@@ -62,7 +62,8 @@ inline constexpr llvm::StringLiteral kDitBody = ".dit";
 // Makes the marks assembly, which the code generator keeps, and tidies the
 // code around those that go, if `optimise`. On an arm64 CPU that has it, the
 // functions with marks then run with data-independent timing on. After every
-// other optimisation.
+// other optimisation. Those that hold secrets are set to clear them
+// (Erase.h).
 void settleSecretMarks(llvm::Module &m, llvm::TargetMachine &tm, bool optimise);
 
 // The CPUs of `triple`'s kind that the timing battery ran on (tools/timing).

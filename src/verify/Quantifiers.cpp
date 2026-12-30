@@ -416,22 +416,31 @@ void Encoder::bindQuantified(Demand &d, mlir::Block &body,
     d.values[arg] = var;
     if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
       range = andOf(range, inRange(var, it));
+    if (auto rt = mlir::dyn_cast<RecType>(arg.getType());
+        rt && recQuantified(rt))
+      range = andOf(range, recOk(var, rt));
     auto at = mlir::dyn_cast<ArrayType>(arg.getType());
     if (at && mlir::isa<mlir::smt::ArrayType>(var.getType())) {
       d.arrays[arg] = var;
       d.lengths[arg] = bv(static_cast<int64_t>(at.getLength()));
       // Its elements are in range too, or the quantifier would be over
       // arrays that the type does not have (#2210).
-      if (auto it = mlir::dyn_cast<IntType>(at.getElementType()))
-        range = andOf(range, elementsInRange(var, at.getLength(), it));
+      if (mlir::isa<IntType, RecType>(at.getElementType()))
+        range = andOf(
+            range, elementsInRange(var, at.getLength(), at.getElementType()));
     }
   }
 }
 
-// Each of the first `length` elements of `array` is in `type`'s range.
-Value Encoder::elementsInRange(Value array, uint64_t length, IntType type) {
+// Each of the first `length` elements of `array` is a value of `type`, an
+// integer type or a recursive one.
+Value Encoder::elementsInRange(Value array, uint64_t length, Type type) {
+  auto rt = mlir::dyn_cast<RecType>(type);
+  if (rt && !recQuantified(rt))
+    return boolConst(true);
   auto holds = [&](Value at) {
-    return inRange(create<mlir::smt::ArraySelectOp>(bvType(), array, at), type);
+    Value x = create<mlir::smt::ArraySelectOp>(sortOf(type), array, at);
+    return rt ? recOk(x, rt) : inRange(x, mlir::cast<IntType>(type));
   };
   if (length <= 16) {
     Value all = boolConst(true);
@@ -700,6 +709,9 @@ void Encoder::assertAxiom(mlir::func::FuncOp axiom,
       for (mlir::BlockArgument arg : entry.getArguments()) {
         if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
           range = andOf(range, inRange(d.values.lookup(arg), it));
+        if (auto rt = mlir::dyn_cast<RecType>(arg.getType());
+            rt && recQuantified(rt))
+          range = andOf(range, recOk(d.values.lookup(arg), rt));
         if (mlir::isa<ArrayType, SliceType>(arg.getType()))
           range = andOf(range, inRange(d.lengths.lookup(arg), indexRange()));
       }

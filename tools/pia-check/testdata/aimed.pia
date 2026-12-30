@@ -1,0 +1,14 @@
+(* What a function for one target takes the values of that target to be, for
+   raised_test.sh. Only the one for the target being compiled is in the file. *)
+let lemma line_x86 : unit @target(x86_64_linux)
+  ensures Target.cache_line = 64
+= ()
+
+let lemma line_arm : unit @target(arm64_macos)
+  ensures Target.cache_line = 128
+= ()
+
+let short (n : usize) : usize
+  requires n <= Target.page_size
+  ensures result = n
+= n

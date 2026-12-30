@@ -1,6 +1,12 @@
 #include "verify/CoreFile.h"
 
 #include <map>
+#include <optional>
+
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 
 #include "support/Frame.h"
 
@@ -8,7 +14,7 @@ namespace pia::verify::core {
 
 namespace {
 // What starts a core file: a name, a zero and the format.
-constexpr std::string_view kMagic{"PIACOR\0\x0e", 8};
+constexpr std::string_view kMagic{"PIACOR\0\x12", 8};
 } // namespace
 
 std::uint32_t Terms::term(Term t) {
@@ -25,7 +31,10 @@ std::uint32_t Terms::fact(Fact f) {
   return at->second;
 }
 
-void arrange(Function &function) {
+namespace {
+// Numbers the terms by the order the goals read them, but `first` before the
+// others.
+void renumber(Function &function, llvm::ArrayRef<std::uint32_t> first) {
   const Terms &from = function.terms;
   Terms to;
   constexpr std::uint32_t kNone = UINT32_MAX;
@@ -57,6 +66,8 @@ void arrange(Function &function) {
     }
     return termTo[root];
   };
+  for (std::uint32_t t : first)
+    term(t);
   auto facts = [&](std::uint32_t last) {
     std::vector<std::uint32_t> left;
     for (std::uint32_t at = last; at && factTo[at - 1] == kNone;
@@ -85,10 +96,35 @@ void arrange(Function &function) {
   }
   // A value's term is said only where a goal reads it.
   for (Code &v : function.values)
-    for (std::uint32_t *t : {&v.term, &v.length})
+    for (std::uint32_t *t : {&v.term, &v.length, &v.inner})
       if (*t)
         *t = termTo[*t - 1] == kNone ? 0 : termTo[*t - 1] + 1;
   function.terms = std::move(to);
+}
+
+// How many quantifiers are around the one that binds the variable, or none
+// where the term is no variable.
+std::optional<unsigned> depthOf(const Term &t) {
+  llvm::StringRef op = t.op;
+  unsigned depth;
+  if (!op.consume_front("bound ") || op.getAsInteger(10, depth))
+    return std::nullopt;
+  return depth;
+}
+} // namespace
+
+void arrange(Function &function) {
+  renumber(function, {});
+  // A variable comes after those of the quantifiers around its own, which is
+  // how the checker knows which of two is the inner one.
+  std::vector<std::pair<unsigned, std::uint32_t>> variables;
+  for (auto [at, t] : llvm::enumerate(function.terms.terms()))
+    if (std::optional<unsigned> depth = depthOf(t))
+      variables.emplace_back(*depth, at);
+  if (llvm::is_sorted(variables))
+    return;
+  llvm::sort(variables);
+  renumber(function, llvm::to_vector(llvm::make_second_range(variables)));
 }
 
 std::string write(const std::vector<Function> &functions) {
@@ -202,6 +238,8 @@ std::string write(const std::vector<Function> &functions) {
   column(os, [](const Op &op) { return op.values; });
   column(os, [&](const Op &op) { return operandEnd += op.operands.size(); });
   column(os, [](const Op &op) { return op.writes; });
+  column(os, [](const Op &op) { return op.keeps; });
+  column(os, [](const Op &op) { return op.keepsToWrite; });
   for (const Op *op : os)
     for (std::uint32_t v : op->operands)
       frame::putU32(out, v);
@@ -214,6 +252,9 @@ std::string write(const std::vector<Function> &functions) {
   for (const Function *f : fs)
     for (const Code &v : f->values)
       frame::putU32(out, v.length);
+  for (const Function *f : fs)
+    for (const Code &v : f->values)
+      frame::putU32(out, v.inner);
   std::size_t textEnd = 0;
   for (const auto &entry : strings)
     frame::putU32(out, textEnd += entry.first.size());

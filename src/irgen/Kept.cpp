@@ -189,6 +189,7 @@ struct Gen::MemoryUses {
     bool open = false;
     std::string why;    // what others there may be
     bool found = false; // the walk came by
+    bool fresh = true;  // it is memory that the function had made
   };
   bool asks; // whether anything is
   // The holders that are not calls, from the number `kept.size()` on.
@@ -482,6 +483,14 @@ struct Gen::MemoryUses {
     return isSlot(Value::getFromOpaquePointer(m.made));
   }
 
+  // Whether the function had `m` made: a call returned it, or it is an array of
+  // its own. What it was given or read, another may hold.
+  bool madeHere(const access::Memory &m) {
+    Value v = Value::getFromOpaquePointer(m.made);
+    return !mlir::isa<mlir::BlockArgument>(v) && !isSlot(v) &&
+           !mlir::isa_and_nonnull<LoadOp>(v.getDefiningOp());
+  }
+
   // Whether what the holder `n` did is known at `at` by the path to it alone:
   // each loop round it is one that `at` is in too.
   bool known(unsigned n, mlir::Operation *at) const {
@@ -570,6 +579,8 @@ struct Gen::MemoryUses {
           reaches = walk.reach(v, path);
         }
         holders(walk, reaches, w.getReadable(), at, out);
+        for (const access::Reach &r : reaches)
+          out.fresh &= madeHere(r.memory);
       }
   }
 
@@ -697,6 +708,12 @@ struct Gen::MemoryUses {
       // the way where that is known here.
       auto w = mlir::cast<contract::WritableOp>(at.first);
       auto name = w->getAttrOfType<mlir::StringAttr>("pia.name");
+      if (at.second == "pia.held" && who.found &&
+          llvm::any_of(w->getUsers(), [](mlir::Operation *user) {
+            return mlir::isa<contract::AssertOp>(user);
+          }))
+        gen.noteAsserted(w, name ? name.getValue().str() : "",
+                         !who.open && who.events.empty(), who.fresh);
       if (at.second == "pia.held" && name)
         for (mlir::Operation *user : w->getUsers())
           if (mlir::isa<contract::AssertOp>(user))
@@ -905,6 +922,11 @@ R Gen::genWritable(const Node &n, bool readable) {
                                 typeName(v->type)));
   auto w = create<contract::WritableOp>(loc(n), b_.getI1Type(),
                                         mlir::ValueRange{v->value}, readable);
+  // An imported generic's assertions are its own module's.
+  if (adlModule_.empty() || adlModule_ == moduleName_)
+    asserting_[w] = n.loc;
+  else
+    asserting_.erase(w);
   // A caller knows it of the argument for a parameter it lent as a whole.
   if (n.kids[1]->kind == NodeKind::Name) {
     w->setAttr("pia.name", b_.getStringAttr(n.kids[1]->text));
@@ -913,6 +935,40 @@ R Gen::genWritable(const Node &n, bool readable) {
       w->setAttr("pia.param", b_.getStringAttr(b->name));
   }
   return TV{w.getResult(), boolType()};
+}
+
+// The assertion of `w` alone, about `name`, was reached.
+void Gen::noteAsserted(contract::WritableOp w, std::string name, bool needless,
+                       bool fresh) {
+  auto at = asserting_.find(w);
+  if (!options_.asserted || at == asserting_.end())
+    return;
+  Options::Asserted &a = (*options_.asserted)[at->second.offset];
+  a.at = at->second;
+  a.name = std::move(name);
+  a.readable = w.getReadable();
+  a.needless &= needless;
+  a.fresh &= fresh;
+}
+
+// Says on `call` that it may keep the operand `k.to`, for the core file: one
+// bit for each operand from the lowest, and the highest for all from the 32nd
+// on, of those it may keep and of those it may keep to write.
+void Gen::noteMayKeep(mlir::func::CallOp call, const Kept &k) {
+  std::array<int32_t, 2> bits{0, 0};
+  if (auto had = call->getAttrOfType<mlir::DenseI32ArrayAttr>("pia.may_keep"))
+    bits = {had[0], had[1]};
+  for (auto [i, v] : llvm::enumerate(call.getOperands())) {
+    // Where the call is another's than the one meant, whichever has the value.
+    if (call.getCallee() == k.to.first ? i != k.to.second
+                                       : v != k.at->getOperand(0))
+      continue;
+    auto bit = int32_t(uint32_t(1) << std::min<size_t>(i, 31));
+    bits[0] |= bit;
+    if (k.lent)
+      bits[1] |= bit;
+  }
+  call->setAttr("pia.may_keep", b_.getDenseI32ArrayAttr(bits));
 }
 
 // Follows memory through the function just generated: what a call may have kept
@@ -934,11 +990,15 @@ bool Gen::checkMemory(const Node &body, mlir::func::FuncOp fn,
     k.open = !keeps;
     if (keeps)
       k.by = keeps->by;
+    if (call && (!keeps || keeps->kept))
+      noteMayKeep(call, k);
     if (!keeps || keeps->kept || !k.by.empty())
       kept.push_back(std::move(k));
     else
       k.at.erase();
   }
+  if (!checkReadings(body, fn, kept))
+    return false;
   bool asks = apart && asksWho(fn, sig);
   struct Followed {
     MemoryUses uses;

@@ -1,0 +1,26 @@
+(* Slices of records, whose fields are slices of one length: a function takes
+   that of its parameters and of what a call gives, and each call has to bear it
+   out, for raised_test.sh. *)
+let item = type { a : u32; b : u8 }
+
+let all (xs : [item]) : borrowed(xs) [item]
+  ensures len result = len xs
+= xs.[0 .. len xs]
+
+let second (xs : [item]) (i : usize) : u8
+  requires i < len xs
+= xs.[i].b
+
+let two (xs : [item]) : u8
+  requires len xs >= 8
+= let ys : [item] = all xs in
+  let zs : [item] = all ys in
+  if zs.[5].b > ys.[6].b then second ys 7 else zs.[1].b
+
+\ The rules do not say that both fields of what this gives are of one length.
+let some (xs : [item]) : borrowed(xs) [item]
+  ensures len result <= len xs
+= if len xs > 3 then xs.[1 ..] else xs
+
+let first (xs : [item]) : u8
+= let ys : [item] = some xs in if len ys > 0 then ys.[0].b else 0

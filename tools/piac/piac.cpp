@@ -214,6 +214,7 @@
 #ifndef PIA_NO_MLIR
 #include "CaseFile.h"
 #include "Evidence.h"
+#include "Needless.h"
 #include "Refine.h"
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
@@ -245,6 +246,7 @@
 #include "transforms/ScalarizeRecords.h"
 #include "verify/GoalFile.h"
 #include "verify/RowSeeds.h"
+#include "verify/Varying.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/LLVMContext.h"
@@ -1117,6 +1119,50 @@ bool checkStaticMarks(
                          (onlyReads ? "keep their new values from it"
                                     : "prove from their old values"),
                          "; write ", missing, " after its type"));
+    ok = false;
+  }
+  return ok;
+}
+
+// Refuses a module that exports a function which may give different results
+// for the same arguments where its interface does not say so: importers'
+// proofs take two calls to give the same (#2308), and syntax::impureFunctions
+// reads the source. It is written to say more than a function does, never
+// less, so this is a check of piac itself.
+bool checkImpureMarks(
+    const pia::syntax::Node &tree, mlir::ModuleOp module,
+    const std::map<std::string, std::string> &impure,
+    const std::map<std::string, std::string> &oneTask,
+    const std::map<std::string, pia::syntax::StaticEffects> &effects,
+    pia::syntax::Diagnostics &diags) {
+  std::map<std::string, const pia::syntax::Node *> entries;
+  for (const pia::syntax::NodePtr &item : tree.kids)
+    if (item->kind == pia::syntax::NodeKind::Interface)
+      for (const pia::syntax::NodePtr &k : item->kids) {
+        if (k->kind != pia::syntax::NodeKind::SigVal || !k->flags.empty() ||
+            impure.contains(k->text) || oneTask.contains(k->text))
+          continue;
+        auto e = effects.find(k->text);
+        bool reenters = e != effects.end() && e->second.reenters;
+        if (k->kids.size() > 1)
+          for (const pia::syntax::NodePtr &a : k->kids[1]->kids)
+            reenters |= pia::syntax::isReenters(*a);
+        if (!reenters)
+          entries[k->text] = k.get();
+      }
+  if (entries.empty())
+    return true;
+  bool ok = true;
+  for (mlir::Operation *op : pia::verify::varyingFunctions(module)) {
+    auto f = mlir::cast<mlir::func::FuncOp>(op);
+    auto entry = entries.find(f.getSymName().split('(').first.str());
+    if (entry == entries.end() || f.getNumResults() == 0)
+      continue;
+    diags.error(entry->second->loc,
+                pia::cat("'", entry->first,
+                         "' may give different results for the same arguments, "
+                         "and its interface does not say so (a piac bug: its "
+                         "interface should mark it @impure)"));
     ok = false;
   }
   return ok;
@@ -3669,13 +3715,17 @@ int main(int argc, char **argv) {
       std::vector<pia::syntax::InterfaceArtifact> copyImports;
       pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports,
                                   ifaceDepPaths);
+      // What checkImpureMarks holds the module to.
+      const bool compiles = mode == "--verify" || mode == "--emit=mlir";
+      if (emitInterface || codegen)
+        pia::syntax::markValueGenerics(*tree, *copy);
       if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
       if (emitInterface || codegen || mode == "--verify")
         staticEffects = pia::syntax::staticEffects(*copy);
-      if (emitInterface || codegen)
+      if (emitInterface || codegen || compiles)
         oneTaskExports = pia::syntax::oneTaskFunctions(*copy);
-      if (emitInterface || codegen)
+      if (emitInterface || codegen || compiles)
         impureExports = pia::syntax::impureFunctions(*copy);
       if (emitInterface || codegen)
         blockingExports = pia::syntax::blockingFunctions(*copy);
@@ -3988,6 +4038,8 @@ int main(int argc, char **argv) {
                                    footprints);
         irgenOptions.footprints = &footprints;
       }
+      pia::piac::Asserted asserted;
+      irgenOptions.asserted = &asserted;
       {
         pia::piac::stats::Phase phase("irgen");
         module = pia::irgen::generate(*tree, file, ctx, diags, irgenOptions);
@@ -3998,11 +4050,17 @@ int main(int argc, char **argv) {
           !checkStaticMarks(*tree, *module, footprints, moduleState,
                             staticEffects, diags))
         module = nullptr;
+      if (module && !diags.hasErrors() &&
+          !checkImpureMarks(*tree, *module, impureExports, oneTaskExports,
+                            staticEffects, diags))
+        module = nullptr;
       if (module && !diags.hasErrors()) {
         if (codegen)
           recordMarks(cg, provided, relied);
         if (lints.on("derived_mark"))
           warnMarks(relied, *tree, file, source);
+        if (lints.on("needless_assert"))
+          pia::piac::warnNeedlessAsserts(asserted, *tree, file, source);
       }
       for (const pia::syntax::Diagnostic &d : explanations)
         std::cerr << file << ":" << d.loc.line << ":" << d.loc.column
@@ -4170,6 +4228,7 @@ int main(int argc, char **argv) {
           o2.source = combined;
           o2.explainLine = 0;
           o2.explanations = nullptr;
+          o2.asserted = nullptr;
           m2 = pia::irgen::generate(*t2, file, ctx, d2, o2);
         }
         if (d2.hasErrors() || !m2) {
@@ -4311,6 +4370,9 @@ int main(int argc, char **argv) {
                      costlyClauses >= 0
                          ? static_cast<unsigned long long>(costlyClauses)
                          : kCostlyClauses);
+        if (lints.on("needless_loan"))
+          pia::piac::warnNeedlessLoans(*tree, file, source, ctx, irgenOptions,
+                                       options);
         if (mode == "--emit=mlir") module->print(llvm::outs());
         // A property the solver gave up on is still run (ADR 0101, section
         // 1). Its runs are evidence beside the goal, which stays unproved.

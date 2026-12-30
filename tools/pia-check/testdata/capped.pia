@@ -1,0 +1,22 @@
+(* What a function costs, for raised_test.sh: the cost of each call is added with
+   `Pia.Math.Cost.sadd` where a module knows it, a sum that stops at the most a
+   `usize` has. And a result that an `if` gives beside another one. *)
+import Pia.Math.Cost.Costs
+
+let walk (x : u8) (n : usize) : u8
+  costs calls <= n
+= x
+
+let once (x : u8) (n : usize) : u8
+  costs calls <= Pia.Math.Cost.sadd 1 n
+= walk x n
+
+let second (x : u8) (y : u8) : u8
+= let a : mutable u8 = x in
+  let b : mutable u8 = y in
+  (if x < y then (a <- y; b <- x) else ());
+  if a < 9 then b else a
+
+let turned (x : u8) (y : u8) : u8
+  ensures result = second x y
+= second x y

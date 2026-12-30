@@ -1,0 +1,31 @@
+(* What pia-check reads of a loop whose bounds may be negative, of a call that is
+   given module state, of a shift of a number that a range holds, and of a sum
+   that may go round its type and does not. *)
+
+let seen : mutable u32 invariant seen <= 100 = 0
+
+let tick () : unit = if seen < 100 then seen <- seen + 1 else ()
+
+let main () : unit = tick (); tick ()
+
+(* The bounds and what counts from them are below 0. *)
+let below (n : i8) : i32
+  requires n > -100
+= let c : mutable i32 = 0 in
+  for i in -100 .. n invariant c = i + 100 do c <- c + 1 done;
+  c
+
+let top (x : int{16..255}) : u8 = x >> 4
+
+let wide (x : int{-1..65535}) : i32 = x >> 20
+
+let put (a : inout mutable [u8]) (b : [u8]) : unit
+  requires len a = len b
+= for i in 0 .. len b do a.[i] <- b.[i] done
+
+(* That the two parts share nothing is a goal about where each starts, which is a
+   sum of the start of the whole, 0, and its own. *)
+let halves (at : int{0..2}) : u8
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  put xs.[0 .. at] xs.[4 - at .. 4];
+  xs.[0]

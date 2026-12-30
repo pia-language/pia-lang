@@ -300,3 +300,4 @@ nav:
       - adr/0143-device-registers-and-board-maps.md
       - adr/0144-shared-state-contracts.md
       - adr/0145-string-literals-and-print.md
+      - adr/0146-a-storage-engine-that-runs-pushed-code.md

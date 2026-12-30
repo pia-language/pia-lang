@@ -1,0 +1,99 @@
+(* A cast to a type that has not every bit pattern fills the memory with the
+   type's default when it runs, so it writes the bytes that it is made of, by
+   any name (#2296).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let digit = int{1..9}
+
+let all_of_it (s : inout mutable [u8]) : unit
+  requires len s = 4
+  ensures s.[0] = 0
+= s.[0] <- 0;
+  let v : [digit] = cast s in
+  ()
+
+(* The rest of the bytes stay. *)
+let beside_it (s : inout mutable [u8]) : unit
+  requires len s = 8
+  ensures s.[0] = 0
+= s.[0] <- 0;
+  let v : [digit] = cast s.[4 .. 8] in
+  ()
+
+let in_a_loop (s : inout mutable [u8]) (n : usize) : unit
+  requires len s = 8 && n < 3
+  ensures s.[5] = 0
+= s.[5] <- 0;
+  for i in 0 .. n do let v : [digit] = cast s.[4 .. 8] in () done
+
+(* What other names of the bytes read: another cast, and a slice. *)
+let other_cast (s : inout mutable [u8]) : unit
+  requires len s = 8
+= let w : [u32] = cast s in
+  if len w = 2 then
+   (let x = w.[0] in
+    let v : [digit] = cast s.[0 .. 4] in
+    assert (w.[0] = x))
+
+let slice_of_it (s : inout mutable [u8]) : unit
+  requires len s = 8
+= let lo : mutable = s.[0 .. 4] in
+  lo.[1] <- 7;
+  let v : mutable [digit] = cast s in
+  assert (lo.[1] = 7)
+
+(* The fill is not a digit either, where a first cast is still used. *)
+let other_type (s : inout mutable [u8]) : unit
+  requires len s = 8
+= let v : [digit] = cast s in
+  let b : [bool] = cast s in
+  if len v = 8 then assert (v.[0] > 0)
+
+let two_types (s : inout mutable [u8]) : u8
+  requires len s = 8
+= let v : [digit] = cast s.[0 .. 4] in
+  let b : [bool] = cast s.[4 .. 8] in
+  if len v = 4 then 10 / v.[0] else 0
+
+let lease = let (t : type) (r : region) =>
+  type { slot : borrowed(r) mutable [t]; i : usize } @linear
+
+let second_name (r : region) (l : moved lease u8 r) : unit
+  requires len l.slot = 4
+= match l with | { slot; i = _ } ->
+  let keep : mutable = slot in
+  keep.[0] <- 0;
+  let v : mutable [digit] = cast slot in
+  assert (keep.[0] = 0)
+
+let buffer = let (r : region) =>
+  type { slot : borrowed(r) mutable [u8]; k : usize }
+
+let through_field (r : region) (m : inout mutable buffer r) : unit
+  requires len m.slot = 4
+  ensures m.slot.[0] = 0
+= m.slot.[0] <- 0;
+  let v : [digit] = cast m.slot in
+  ()
+
+let of_field (r : region) (m : inout mutable buffer r) : unit
+  requires len m.slot = 4
+= let t : mutable = m.slot in
+  t.[0] <- 0;
+  let v : [digit] = cast t.[0 .. 2] in
+  assert (m.slot.[0] = 0)
+
+(*
+// CHECK: cast_fills.pia:11:3: failed: the postcondition holds
+// CHECK: cast_fills.pia:19:3: proved: the postcondition holds
+// CHECK: cast_fills.pia:26:3: failed: the postcondition holds
+// CHECK: cast_fills.pia:37:5: failed: the assertion holds
+// CHECK: cast_fills.pia:44:3: failed: the assertion holds
+// CHECK: cast_fills.pia:50:20: failed: what is written is apart from the memory of a 'cast' that is still used
+// CHECK: cast_fills.pia:51:21: proved: the assertion holds
+// CHECK: cast_fills.pia:68:3: failed: the assertion holds
+// CHECK: cast_fills.pia:75:3: failed: the postcondition holds
+// CHECK: cast_fills.pia:85:3: failed: the assertion holds
+// CHECK: 58 proved, 8 failed, 0 skipped
+*)

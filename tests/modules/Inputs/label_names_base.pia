@@ -1,0 +1,8 @@
+(* The names that label_names.pia imports and also has as record labels. *)
+module Demo.Labels.Base : Base
+interface Base = sig
+  let spec takes : (x : u32) -> bool
+  let gives : u32
+end
+let spec takes (x : u32) : bool = x > 3
+let gives : u32 = 7

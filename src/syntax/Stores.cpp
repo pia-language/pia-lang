@@ -218,6 +218,7 @@ private:
           visit(k, plainOps.contains(n->text) ? dropped : kept);
         break;
       }
+      case N::Reading:
       case N::Sequence:
         visit(n->kids[0], dropped);
         visit(n->kids[1], sink);

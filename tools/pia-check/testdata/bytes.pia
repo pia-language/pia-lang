@@ -1,0 +1,17 @@
+(* Quantifiers that call a function of a specification at each element of an
+   array, where what the call means asks for the range of the array's type. *)
+let spec digit (c : u8) (base : int{2..36}) : u8
+= if c < 48 then base else if c - 48 < base then c - 48 else base
+
+\ The array has other contents after the loop, which a goal has a name for. No
+\ rule says yet that what a store puts there is in the range too.
+let clear (xs : inout mutable [u8]) (base : int{2..36}) : unit
+  ensures forall (i in 0 .. len xs). digit xs.[i] base < base
+= for i in 0 .. len xs
+    invariant forall (j in 0 .. i). digit xs.[j] base < base
+  do xs.[i] <- 48 done
+
+\ Here an `if` chooses between what they were and what they are after a call.
+let ready (xs : inout mutable [u8]) (base : int{2..36}) (some : bool) : bool
+  ensures result ==> (forall (i in 0 .. len xs). digit xs.[i] base < base)
+= if some then (clear xs base; true) else false

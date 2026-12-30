@@ -1,4 +1,5 @@
 #include "codegen/StackCheck.h"
+#include "codegen/Erase.h"
 #include "codegen/SecretCheck.h"
 #include "codegen/Stages.h"
 
@@ -597,6 +598,8 @@ std::vector<StackMark> takeStackMarks(mlir::ModuleOp module) {
     m.function = f.getName().str();
     if (auto s = f->getAttrOfType<mlir::StringAttr>("pia.stack_source"))
       m.attrs.emplace_back(kSource.str(), s.getValue().str());
+    if (f->hasAttr("pia.holds_secret"))
+      m.attrs.emplace_back(kHoldsSecret.str(), "");
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_limit"))
       m.attrs.emplace_back(kLimit.str(), std::to_string(n.getInt()));
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_proved"))
@@ -616,10 +619,10 @@ std::vector<StackMark> takeStackMarks(mlir::ModuleOp module) {
     if (auto w = f->getAttrOfType<mlir::LocationAttr>("pia.stack_where"))
       m.attrs.emplace_back(kWhere.str(), place(w));
     for (llvm::StringRef a :
-         {"pia.stack_source", "pia.stack_limit", "pia.stack_extern",
-          "pia.stack_through", "pia.stack_bound", "pia.stack_where",
-          "pia.stack_proved", "pia.stack_frame", "pia.stack_frame_where",
-          "pia.stack_apart"})
+         {"pia.holds_secret", "pia.stack_source", "pia.stack_limit",
+          "pia.stack_extern", "pia.stack_through", "pia.stack_bound",
+          "pia.stack_where", "pia.stack_proved", "pia.stack_frame",
+          "pia.stack_frame_where", "pia.stack_apart"})
       f->removeAttr(a);
     if (!m.attrs.empty())
       marks.push_back(std::move(m));
@@ -754,6 +757,9 @@ static bool emit(llvm::Module &m, llvm::TargetMachine &tm,
     error = "the target cannot emit an object file";
     return false;
   }
+  // While the epilogue still follows all that the function does: the passes
+  // after this one mix the two.
+  config->insertPass(&llvm::PrologEpilogCodeInserterID, createErasePass(error));
   config->addMachinePasses();
   config->setInitialized();
   if (frames)

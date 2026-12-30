@@ -722,6 +722,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
       op.entry = static_cast<int>(
           std::find(callable.begin(), callable.end(), &q) - callable.begin());
       op.words = words;
+      op.function = !q.effect;
       ops[call] = op;
       // Each type's thunk: the requirement called on a value of it, which
       // the descriptor's entry calls with the object it loads.
@@ -762,6 +763,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
         d.kind = BoxOp::Call;
         d.entry = ops[call].entry;
         d.words = words;
+        d.function = !q.effect;
         d.direct = cat("pia$t$", t, "$", m, "$", d.entry);
         ops[direct] = d;
         const std::string holds = cat(theory, ".holds_", id);
@@ -850,8 +852,11 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
       BoxOp op;
       op.kind = BoxOp::Pack;
       op.descriptor = cat("pia$t$", t, "$", m);
-      for (const Requirement *q : callable)
+      for (const Requirement *q : callable) {
         op.thunks.push_back(cat(theory, "_thunk_", q->name, "_", id));
+        if (!q->effect)
+          op.functions.emplace_back(op.thunks.back(), q->name);
+      }
       const bool dropped = drops.count(t) != 0;
       if (dropped) {
         // The descriptor's drop entry: it owns the object the box holds,
@@ -1562,6 +1567,7 @@ viewSource(const std::string &entry, const Node &conceptItem, Text &text,
       op.kind = BoxOp::Call;
       op.entry = entryNo;
       op.words = words;
+      op.function = !q.inout;
       ops[call] = op;
       for (const auto &[t, id] : *closed) {
         std::map<std::string, std::string> onValue;
@@ -1590,6 +1596,7 @@ viewSource(const std::string &entry, const Node &conceptItem, Text &text,
         d.kind = BoxOp::Call;
         d.entry = entryNo;
         d.words = words;
+        d.function = !q.inout;
         append(d.direct, "pia$t$", id, "$", m, "$", std::to_string(entryNo));
         ops[direct] = d;
         std::string holds;
@@ -1671,6 +1678,8 @@ viewSource(const std::string &entry, const Node &conceptItem, Text &text,
     for (const ViewReq *q : callable) {
       op.thunks.emplace_back();
       append(op.thunks.back(), theory, "_thunk_", q->name, "_", id);
+      if (!q->inout)
+        op.functions.emplace_back(op.thunks.back(), q->name);
     }
     // The box's model is the value's: each model function of the box is
     // the value's, and so is each one with code, in contracts.

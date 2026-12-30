@@ -674,6 +674,10 @@ void Encoder::dropUnusedDefinitions() {
             do
               *end = (*end)->getPrevNode();
             while (*end && !mlir::isa<mlir::smt::AssertOp>(*end));
+      // Nor does anything erase it again, or take a later one for it.
+      llvm::erase(unrelated_, made);
+      origins_.erase(made);
+      steps_.erase(made);
       made->erase();
     }
   definitions_.clear();
@@ -785,7 +789,7 @@ bool Encoder::skipLoop(Operation *loop) {
       skipped(kind, op, claim, "the loop could not be encoded");
   });
   for (Value r : loop->getResults())
-    if (auto v = havoc(r.getType()))
+    if (auto v = havocFor(r))
       env_[r] = *v;
   for (Value buffer : writtenBuffers(loop))
     havocArray(buffer);

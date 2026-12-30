@@ -35,7 +35,7 @@ The batteries are these:
 - **Prefetchers.** A GoFetch-style test shows whether DIT or DOIT stops the data memory-dependent prefetcher on each core.
 - **Predictors.** Branch-target and return-injection tests across contexts show whether the indirect and return predictors are isolated.
 
-A fact no battery has measured on a core is absent from that core's model, so code that needs it does not prove there.
+A fact no battery has measured on any core is in no model, so code that needs it does not compile. One that was measured on other cores of the architecture holds of the core a program runs on only as an assumption: piac builds the code, and the trust report lists the assumption and names the cores that were measured (Dean, 2026-12-30; before that, this section refused the code). Refusing would keep code that handles secrets from building for a Mac until one had been measured.
 
 ### 2. A secret is a distinct type, and constant time follows from what it derives
 
@@ -101,7 +101,9 @@ Each step is its own pull request and updates the public docs and the skill pack
 1. **Spectre v1 protection:** opt-in for sensitive workloads, through `@harden(spectre)` or `--harden=spectre`, and always on for code that touches a secret (2026-12-02). Dean first chose all code by default, and revised it after the cost measurements below, which showed up to 22% on the benchmarks when every load is hardened.
 2. **Sources of hardware facts:** measured facts only (2026-12-02). Vendor lists nominate candidates; batteries decide (section 1).
 3. **Rowhammer:** the fault model and integrity proofs first; the guard-row allocator later, on Linux only, after the freeing allocators land (2026-12-02).
-4. **Run-time refusals** (2026-12-02, on review): any check that can stop a program from running is explicit and opt-in, and what the program relies on is inspectable at compile time. No static initializer is injected, since that would be a bottleneck and a way to deny service (section 6).
+4. **CPUs nobody has measured** (2026-12-30): code that handles secrets builds for them, and what was measured elsewhere is listed as trusted (section 1).
+5. **Order of the steps** (2026-12-30): 0.3.0 ships steps 1 to 3 without Spectre protection for code that touches a secret. That comes in the next minor release after it ([#2378](https://github.com/pia-language/pia-lang/issues/2378)), and until then the docs say it is missing. Proofs that compare two runs (step 4) are being built ([#2379](https://github.com/pia-language/pia-lang/issues/2379)).
+6. **Run-time refusals** (2026-12-02, on review): any check that can stop a program from running is explicit and opt-in, and what the program relies on is inspectable at compile time. No static initializer is injected, since that would be a bottleneck and a way to deny service (section 6).
 
 ## Questions for Dean
 
@@ -165,3 +167,13 @@ The timing battery is `tools/timing`, and `src/codegen/SecretCheck.cpp` allows a
 - **A division joins no set though a CPU showed no difference.** Neither vendor nominates it, and other CPUs are known to differ.
 - **Data-independent timing goes on around a function's code, not in it.** The function that callers know switches it on and calls the code, since only a call keeps instructions from moving across the switch. The code calls that of others itself, and a caller that has it on already pays for reading the state alone. Stack bounds count both frames. A target whose CPU may lack it, such as `generic`, does not get it, and the trust report says so.
 - **The prefetcher, speculation and predictor batteries are not built.** They come with the theories that use them.
+
+## Notes on erasure (2026-12-28)
+
+The erasure half of section 3 is built for x86-64 and arm64 (#2242). `src/codegen/Erase.h` says how. What differs from the design:
+
+- **A function erases, not a drop.** A secret in a register, a spill or a local array has no drop to hang the store on, so a function whose code holds a secret clears every register it used and its whole frame before each return. IRGen says which functions those are from their types.
+- **The heap erases at the cast.** An allocator takes a buffer of any type back as bytes, so the cast from secrets to bytes overwrites them. No allocator has code for it, and one that a user writes gets it too. The functions that `@secret(...)` names publish a buffer by such a cast, so theirs keeps the bytes.
+- **A box puts a secret object out of line**, whatever its size. In the box's own words it would be copied by functions whose types do not say that they hold a secret.
+- **Clearing the frame runs right after the epilogues are made.** Later passes mix the epilogue with the last loads of the function, and clearing after them wiped a frame that a result was still to be read from.
+- **A secret kept in a register over a call** is refused when the callee does not clear what it saves. The code generator is told that such a callee keeps no registers, so the case does not come up in practice.

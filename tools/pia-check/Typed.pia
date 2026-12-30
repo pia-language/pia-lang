@@ -11,7 +11,9 @@
    - the one of a number or an index, whose type has those bounds; or
    - that of a slice's length, which is an index; or
    - an element, at any place, of what a buffer has, and the type of its
-     elements has those bounds.
+     elements has those bounds; or
+   - the length of a slice, at any place, that a buffer of slices has, which is an
+     index.
 
    The term has room for each number of the type, or its literals might not be
    the bounds. tests/lean/Raised.lean proves it (`between_right`). *)
@@ -19,13 +21,19 @@ module Pia.Check.Typed : Typed
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
-import Pia.Check.Values.Values { near, base, base_of, top, the_top, of_two, is_of_two, exactly, is_exactly, wide_as, the_width, same_number, is_same_number, number_size, the_number_size, breadth, the_breadth }
+import Pia.Check.Literals.Literals { under_at, is_under_at }
+import Pia.Check.Forms.Forms { near, base, top, the_top, of_two, is_of_two, exactly, is_exactly, wide_as, the_width, same_number, is_same_number, breadth, the_breadth }
+import Pia.Check.Values.Values { base_of, number_size, the_number_size }
 
 interface Typed = sig
   (** The text at p starts the name of a type of numbers, `!pia.int<`. *)
   let spec numbers_at : (t : [u8]) -> (p : near) -> bool
+  (** It starts the name of a type of slices, `!pia.slice<`. *)
+  let spec slices_at : (t : [u8]) -> (p : near) -> bool
   (** Term z says that w is at least x and at most y. *)
   let spec between : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let is_between : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+    ensures result = between c l b z x w y
   (** The literals x and y are the bounds of the type whose first is spelt at p,
       and the term w has room for both. *)
   let spec bounds : (c : core) -> (l : logic) -> (b : base) -> (p : near) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
@@ -33,13 +41,43 @@ interface Typed = sig
   let spec whole : (c : core) -> (l : logic) -> (b : base) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   (** Where the type of the elements starts in the name of a buffer's type s. *)
   let spec inner : (c : core) -> (l : logic) -> (s : usize) -> near
+  (** Term u says that term z is no less than the least number of the type that
+      is spelt at p, or than 0 where that is no less, or no more than its most,
+      or than a greater number, and has room for it. *)
+  let spec one_side : (c : core) -> (l : logic) -> (b : base) -> (p : near) -> (u : u32) -> (z : u32) -> bool
+  (** It says that of the elements of a buffer of the type s. *)
+  let spec side_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
+  let is_side_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
+    ensures result = side_of c l b s u z
+  (** It says that of numbers of the type s, or of lengths. *)
+  let spec side_as : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
+  let is_side_as : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
+    ensures result = side_as c l b s u z
+  let spec side_long : (c : core) -> (l : logic) -> (b : base) -> (u : u32) -> (z : u32) -> bool
+  let is_side_long : (c : core) -> (l : logic) -> (b : base) -> (u : u32) -> (z : u32) -> bool
+    ensures result = side_long c l b u z
   (** The bounds are those of the elements of a buffer of the type s. *)
   let spec of_elements : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let is_of_elements : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+    ensures result = of_elements c l b s x w y
+  (** They are those of the length of a slice that a buffer of the type s has. *)
+  let spec of_lengths : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let is_of_lengths : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+    ensures result = of_lengths c l b s x w y
+  (** The class of a type, with 109 for a slice of any elements. *)
+  let spec kind : (q : u8) -> u8
+  let the_kind : (q : u8) -> u8
+    ensures result = kind q
   (** They are those of a number of the type s, an index, or a slice's length. *)
   let spec of_numbers : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  (** They are those of term w, which is an element of what the value of row at
+      has, or the length of one. *)
+  let spec by_place : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (at : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   (** The bounds x and y are those of term w, which is the value of row at, its
-      length, or an element of what it has. *)
+      length, an element of what it has, or the length of one. *)
   let spec by_type : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (at : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let is_by_type : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (at : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+    ensures result = by_type c k l b at x w y
   (** The rule for row e of contract m. *)
   let spec typed_row : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (m : usize) -> (e : usize) -> bool
   let is_typed_row : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (m : usize) -> (e : usize) -> bool
@@ -59,6 +97,17 @@ with numbers_at
 = let i : usize = p in
   mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
   mark t (i + 5) = 105 && mark t (i + 6) = 110 && mark t (i + 7) = 116 && mark t (i + 8) = 60
+
+let spec slices_at (t : [u8]) (p : near) : bool @opaque
+= flag t p = 33 && flag t (p + 1) = 112 && flag t (p + 2) = 105 && flag t (p + 3) = 97 && flag t (p + 4) = 46 &&
+  flag t (p + 5) = 115 && flag t (p + 6) = 108 && flag t (p + 7) = 105 && flag t (p + 8) = 99 && flag t (p + 9) = 101 && flag t (p + 10) = 60
+
+let are_slices_at (t : [u8]) (p : near) : bool
+  ensures result = slices_at t p
+with slices_at
+= let i : usize = p in
+  mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
+  mark t (i + 5) = 115 && mark t (i + 6) = 108 && mark t (i + 7) = 105 && mark t (i + 8) = 99 && mark t (i + 9) = 101 && mark t (i + 10) = 60
 
 let spec between (c : core) (l : logic) (b : base) (z : u32) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let i = arg_of l (b.term + z) 0 in
@@ -122,35 +171,127 @@ with of_elements
 = let p = the_inner c l s in
   p <= 0x1_0000_0ff0 && are_numbers_at l.names p && are_bounds c l b (p + 9) x w y
 
-let spec of_numbers (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
+(* The class of a type, with 109 for a slice of any elements. *)
+let spec kind (q : u8) : u8 @opaque
+= if q = 202 then 109 else q
+
+let the_kind (q : u8) : u8
+  ensures result = kind q
+with kind
+= if q = 202 then 109 else q
+
+let spec one_side (c : core) (l : logic) (b : base) (p : near) (u : u32) (z : u32) : bool @opaque
+= let x = arg_of l (b.term + u) 0 in
+  let y = arg_of l (b.term + u) 1 in
+  let n = wide_as l.names p in
+  p <= 0x1_0000_1000 && of_two c l b u 30 x y &&
+  (y = z && top c l b x = 29 && number_size l p <= breadth c l b z &&
+   (same_number l.names p 44 (start l.nend (get l.top (b.term + x)) + 30) 62 || exactly c l b x 0 && flag l.names p <> 45) ||
+   x = z && top c l b y = 29 && flag l.names (p + n + 1) = 32 && number_size l (p + n + 2) <= breadth c l b z &&
+   under_at l.names (p + n + 2) (start l.nend (get l.top (b.term + y)) + 30))
+
+let is_one_side (c : core) (l : logic) (b : base) (p : near) (u : u32) (z : u32) : bool
+  ensures result = one_side c l b p u z
+with one_side
+= if p > 0x1_0000_1000 then false
+  else (
+    let tb : usize = b.term in
+    let x = nth_arg l (tb + u) 0 in
+    let y = nth_arg l (tb + u) 1 in
+    let n = the_width l.names p in
+    if is_of_two c l b u 30 x y = false then false
+    else if y = z && the_top c l b x = 29 && the_number_size l p <= the_breadth c l b z &&
+            (is_same_number l.names p 44 (from_row l.nend (row l.top (tb + x)) + 30) 62 || is_exactly c l b x 0 && mark l.names p <> 45) then true
+    else x = z && the_top c l b y = 29 && mark l.names (p + n + 1) = 32 && the_number_size l (p + n + 2) <= the_breadth c l b z &&
+         is_under_at l.names (p + n + 2) (from_row l.nend (row l.top (tb + y)) + 30))
+
+let spec side_of (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) : bool @opaque
+= let p = inner c l s in
+  let q = kind (flag c.class s) in
+  (q = 107 || q = 109) && p <= 0x1_0000_0ff0 && numbers_at l.names p && one_side c l b (p + 9) u z
+
+let is_side_of (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) : bool
+  ensures result = side_of c l b s u z
+with side_of
+= let p = the_inner c l s in
+  let q = the_kind (mark c.class s) in
+  (q = 107 || q = 109) && p <= 0x1_0000_0ff0 && are_numbers_at l.names p && is_one_side c l b (p + 9) u z
+
+let spec side_long (c : core) (l : logic) (b : base) (u : u32) (z : u32) : bool @opaque
+= let x = arg_of l (b.term + u) 0 in
+  let y = arg_of l (b.term + u) 1 in
+  of_two c l b u 30 x y && breadth c l b z >= 65 &&
+  (y = z && exactly c l b x 0 || x = z && exactly c l b y (max u64))
+
+let is_side_long (c : core) (l : logic) (b : base) (u : u32) (z : u32) : bool
+  ensures result = side_long c l b u z
+with side_long
+= let tb : usize = b.term in
+  let x = nth_arg l (tb + u) 0 in
+  let y = nth_arg l (tb + u) 1 in
+  is_of_two c l b u 30 x y && the_breadth c l b z >= 65 &&
+  (y = z && is_exactly c l b x 0 || x = z && is_exactly c l b y (max u64))
+
+let spec side_as (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) : bool @opaque
 = let q = flag c.class s in
+  if q >= 96 && q <= 100 then one_side c l b (start l.nend s + 9) u z else q = 94 && side_long c l b u z
+
+let is_side_as (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) : bool
+  ensures result = side_as c l b s u z
+with side_as
+= let q = mark c.class s in
+  if q >= 96 && q <= 100 then is_one_side c l b (from_row l.nend s + 9) u z else q = 94 && is_side_long c l b u z
+
+let spec of_lengths (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
+= let p = inner c l s in
+  p <= 0x1_0000_0ff0 && slices_at l.names p && whole c l b x w y
+
+let is_of_lengths (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool
+  ensures result = of_lengths c l b s x w y
+with of_lengths
+= let p = the_inner c l s in
+  p <= 0x1_0000_0ff0 && are_slices_at l.names p && is_whole c l b x w y
+
+let spec of_numbers (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
+= let q = kind (flag c.class s) in
   q >= 96 && q <= 100 && bounds c l b (start l.nend s + 9) x w y || (q = 94 || q = 109) && whole c l b x w y
 
 let is_of_numbers (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool
   ensures result = of_numbers c l b s x w y
 with of_numbers
-= let q = mark c.class s in
+= let q = the_kind (mark c.class s) in
   if q >= 96 && q <= 100 then are_bounds c l b (from_row l.nend s + 9) x w y
   else (q = 94 || q = 109) && is_whole c l b x w y
 
+let spec by_place (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
+= let s : usize = get k.types at in
+  let a = int (arg_of l (b.term + w) 0) + 1 in
+  top c l b w = 37 && takes l (b.term + w) 2 &&
+  (get k.said at = a && of_elements c l b s x w y || get k.inner at = a && of_lengths c l b s x w y)
+
+let is_by_place (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u32) (w : u32) (y : u32) : bool
+  ensures result = by_place c k l b at x w y
+with by_place
+= let tb : usize = b.term in
+  let s : usize = row k.types at in
+  let a : u64 = nth_arg l (tb + w) 0 in
+  if the_top c l b w <> 37 || is_takes l (tb + w) 2 = false then false
+  else row k.said at = a + 1 && is_of_elements c l b s x w y || row k.inner at = a + 1 && is_of_lengths c l b s x w y
+
 let spec by_type (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let s : usize = get k.types at in
-  let q = flag c.class s in
+  let q = kind (flag c.class s) in
   (if q = 109 then get k.long at else get k.said at) = int w + 1 && of_numbers c l b s x w y ||
-  (q = 107 || q = 109) && top c l b w = 37 && takes l (b.term + w) 2 && get k.said at = int (arg_of l (b.term + w) 0) + 1 &&
-  of_elements c l b s x w y
+  (q = 107 || q = 109) && by_place c k l b at x w y
 
 let is_by_type (c : core) (k : code) (l : logic) (b : base) (at : usize) (x : u32) (w : u32) (y : u32) : bool
   ensures result = by_type c k l b at x w y
 with by_type
-= let tb : usize = b.term in
-  let s : usize = row k.types at in
-  let q = mark c.class s in
+= let s : usize = row k.types at in
+  let q = the_kind (mark c.class s) in
   let w' : u64 = w in
-  let a : u64 = nth_arg l (tb + w) 0 in
   let it : u64 = if q = 109 then row k.long at else row k.said at in
-  it = w' + 1 && is_of_numbers c l b s x w y ||
-  (q = 107 || q = 109) && the_top c l b w = 37 && is_takes l (tb + w) 2 && row k.said at = a + 1 && is_of_elements c l b s x w y
+  it = w' + 1 && is_of_numbers c l b s x w y || (q = 107 || q = 109) && is_by_place c k l b at x w y
 
 let spec typed_row (c : core) (k : code) (l : logic) (b : base) (m : usize) (e : usize) : bool @opaque
 = let z = get l.term e in

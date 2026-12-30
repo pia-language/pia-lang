@@ -716,18 +716,21 @@ bool generatorSig(const Node &val) {
   return genType(*last);
 }
 
-// Whether a sig entry is a function that may suspend, marked `@suspends`
-// (#77). A caller that waits on it keeps its locals in the caller's own
-// frame, so importers need its body, as they do a generator's.
-bool suspendsSig(const Node &val) {
+// Whether a sig entry has the attribute `@mark`.
+bool sigSays(const Node &val, std::string_view mark) {
   if (val.kind != N::SigVal || val.kids.size() < 2 ||
       val.kids[1]->kind != N::Attrs)
     return false;
   for (const NodePtr &a : val.kids[1]->kids)
-    if (a->kind == N::Attribute && a->text == "suspends")
+    if (a->kind == N::Attribute && a->text == mark)
       return true;
   return false;
 }
+
+// Whether a sig entry is a function that may suspend, marked `@suspends`
+// (#77). A caller that waits on it keeps its locals in the caller's own
+// frame, so importers need its body, as they do a generator's.
+bool suspendsSig(const Node &val) { return sigSays(val, "suspends"); }
 
 // A `spread` that this machine's threads run.
 bool spreadsHere(const Node &n) {
@@ -747,7 +750,7 @@ void Suspending::add(const Node &iface) {
   for (const NodePtr &k : iface.kids) {
     if (k->kind != N::SigVal)
       continue;
-    if (!suspendsSig(*k)) {
+    if (!sigSays(*k, mark_)) {
       plain_.insert(k->text);
       continue;
     }
@@ -781,8 +784,8 @@ namespace {
 bool inlinedSig(const Node &k, const Node &iface) {
   return k.kind == N::SigVal &&
          (k.flags == "meta" || k.flags == "spec" || genericSig(k) ||
-          hofSig(k) || generatorSig(k) || suspendsSig(k) || sigInline(k) ||
-          literalSig(k, iface));
+          hofSig(k) || generatorSig(k) || suspendsSig(k) ||
+          sigSays(k, "generic") || sigInline(k) || literalSig(k, iface));
 }
 
 // A metaprogram, concepts included, is exported with its definition,
@@ -934,16 +937,8 @@ bool waits(const Node &n) {
 }
 
 // Module state (ADR 0120), `let s : mutable t = e`, or a static of a generic
-// type, `let box.cache (t : type) : mutable T = e`: every task shares it.
-bool sharedStateItem(const Node &item) {
-  // A state that each thread has its own of, or that one uses at a time, is no
-  // reason for a function to be one task's (ADR 0132, sections 7 and 9).
-  if (item.kids.size() > 1 && item.kids[1]->kind == N::RetAnnot &&
-      item.kids[1]->kids.size() > 1)
-    for (const NodePtr &a : item.kids[1]->kids[1]->kids)
-      if (a->kind == N::Attribute &&
-          (a->text == "per_thread" || a->text == "locked"))
-        return false;
+// type, `let box.cache (t : type) : mutable T = e`.
+bool stateItem(const Node &item) {
   if (metaprogramItem(item) || item.kids.size() < 4 ||
       item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty() ||
       item.kids[1]->kids[0]->kind != N::Annot ||
@@ -955,6 +950,40 @@ bool sharedStateItem(const Node &item) {
                               p->kids[0]->kids.size() > 1 &&
                               p->kids[0]->kids[1]->kind == N::TypeKind;
                      });
+}
+
+// The type that an alias's value applies, `cell` in `let ids = cell u64`.
+std::optional<std::string> appliedType(const Node &value) {
+  const Node *n = &value;
+  while ((n->kind == N::Apply || n->kind == N::TypeApp) && !n->kids.empty())
+    n = n->kids[0].get();
+  if (n->kind == N::TypeName)
+    return n->text;
+  return dotted(*n);
+}
+
+// Whether an item is a state that every task shares.
+bool sharedStateItem(const Node &item) {
+  // A state that each thread has its own of, or that one uses at a time, is no
+  // reason for a function to be one task's (ADR 0132, sections 7 and 9).
+  if (item.kids.size() > 1 && item.kids[1]->kind == N::RetAnnot &&
+      item.kids[1]->kids.size() > 1)
+    for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+      if (a->kind == N::Attribute &&
+          (a->text == "per_thread" || a->text == "locked"))
+        return false;
+  return stateItem(item);
+}
+
+// Whether `n` may give another value each time it runs with the same
+// operands, though it names no foreign function and no state: an atomic
+// operation, which another task may come before, memory at an address, `unsafe
+// view`, and what a GPU answers.
+bool variesHere(const Node &n) {
+  if (n.kind == N::Name)
+    return n.text == "fence" || n.text == "unsafe" ||
+           (n.text.starts_with("atomic_") && isCoreBuiltin(n.text));
+  return n.kind == N::Attribute && n.text == "place";
 }
 
 // The prefix of the function that an operator calls on a type which defines
@@ -1244,7 +1273,8 @@ canonicalItem(const std::vector<Token> &tokens, uint32_t start, uint32_t end,
 // and `import M.I as X` mean nothing, so `f` is written `M.f` and `X.g`
 // is written `M.g`. Keyed by each token's offset, as canonical takes them.
 // No binding shadows an imported name (ADR 0022), so a name is the import
-// unless it is a field, `r.f`, or a label, `{ f : t }`.
+// unless it is a field, `r.f`, or a label: `{ f : t }`, or one of
+// labelOffsets.
 struct ImportNames {
   std::map<std::string, std::string> unqualified; // `f` -> `M.f`
   std::map<std::string, std::string> aliases;     // `X` -> `M`
@@ -1271,12 +1301,29 @@ ImportNames importNames(const Node &program) {
   return names;
 }
 
+// Where `program` writes a label before an `=`, by offset, each with its
+// text: a field of a record, `{ f = e }`, or of a record pattern, and a named
+// argument. Only the tree tells it from the name in `f = e`, which compares
+// (#2362). A tuple's fields have no text of their own, and stand where their
+// values do, so a reader compares the text too.
+std::map<uint32_t, std::string> labelOffsets(const Node &program) {
+  std::map<uint32_t, std::string> out;
+  preorder(program, [&](const Node &n) {
+    if (n.kind == N::FieldInit || n.kind == N::PField || n.kind == N::NamedArg)
+      out.emplace(n.loc.offset, n.text);
+    return true;
+  });
+  return out;
+}
+
 std::map<uint32_t, std::string>
-qualifiedImports(const ImportNames &names, const std::vector<Token> &tokens) {
+qualifiedImports(const Node &program, const ImportNames &names,
+                 const std::vector<Token> &tokens) {
   const auto &[unqualified, aliases] = names;
   std::map<uint32_t, std::string> out;
   if (unqualified.empty() && aliases.empty())
     return out;
+  const std::map<uint32_t, std::string> labels = labelOffsets(program);
   // The nearest token before (step -1) or after (step 1) `tokens[i]`.
   auto neighbour = [&](size_t i, int step) -> const Token * {
     for (size_t j = i + step; j < tokens.size(); j += step) {
@@ -1306,6 +1353,9 @@ qualifiedImports(const ImportNames &names, const std::vector<Token> &tokens) {
       continue;
     }
     if (next && next->kind == K::Colon)
+      continue;
+    if (auto l = labels.find(t.loc.offset);
+        l != labels.end() && l->second == name)
       continue;
     if (auto u = unqualified.find(name); u != unqualified.end())
       out[t.loc.offset] = u->second;
@@ -1425,6 +1475,14 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     if (oneTask && seek != Seek::Blocking && w.empty() &&
         sharedStateItem(*item))
       w = cat("the module state '", item->text, "'");
+    // Other tasks, or an earlier call, may have changed what these hold
+    // (#2305, #2308).
+    if (seek == Seek::Impure && w.empty()) {
+      if (stateItem(*item) || cellsItem(*item))
+        w = cat("the module state '", item->text, "'");
+      else if (containsNode(*item, variesHere))
+        w = cat("an atomic, 'unsafe' or a GPU in '", item->text, "'");
+    }
     if (!oneTask && w.empty() && hasWord(item->flags, "trusted"))
       w = cat("the contract of '", item->text, "', which its module trusts");
     if (w.empty() && item->kids.size() > 3) {
@@ -1474,6 +1532,13 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
       continue;
     std::set<std::string> &used = uses[keyOf(*item)];
     namesIn(*item, used);
+    // A static, `node.count`, is a field of a name until it is resolved.
+    preorder(*item, [&](const Node &n) {
+      if (n.kind == N::Field)
+        if (auto name = dotted(n))
+          used.insert(std::move(*name));
+      return true;
+    });
     // An imported generic names its own module's items by their last names
     // (#2082).
     if (size_t at = item->flags.find("from:"); at != std::string::npos) {
@@ -1506,10 +1571,17 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
   // `x = y` on a type of the program calls its `eq_<type>` (#1791). The
   // operands' types are not known here, so an operator uses the function
   // of every type that defines it.
+  // Which definitions define each operator is worked out once per
+  // operator, not once per function that uses it (#1803).
+  std::map<std::string, std::vector<const Node *>> definers;
   auto operatorUses = [&](const std::string &key, const std::string &op) {
-    for (const Node *item : defs)
-      if (definesOperator(*item, op))
-        uses[key].insert(item->text);
+    auto [d, fresh] = definers.try_emplace(op);
+    if (fresh)
+      for (const Node *item : defs)
+        if (definesOperator(*item, op))
+          d->second.push_back(item);
+    for (const Node *item : d->second)
+      uses[key].insert(item->text);
   };
   for (const auto &[key, ops] : operators)
     for (const std::string &op : ops)
@@ -1560,7 +1632,17 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
   // type or constructor that holds it, or a function that takes or gives
   // it, so it uses the drop of every type it reaches that way.
   std::map<std::string, std::set<std::string>> holds, dropsOf, signature;
+  // What `let ids = cell u64` names, so that its drop is `cell`'s too.
+  std::map<std::string, std::string> aliasOf;
   for (const Node *item : defs) {
+    if (item->kids.size() > 3 && item->kids[0]->kids.empty()) {
+      const Node *value = item->kids[3].get();
+      if (value->kind == N::TypeValue && value->flags == "alias")
+        value = value->kids[0].get();
+      if (value->kind != N::TypeValue)
+        if (auto name = appliedType(*value))
+          aliasOf[baseOf(item->text)] = baseOf(*name);
+    }
     if (item->kids.size() > 3) {
       const Node *value = item->kids[3].get();
       if (value->kind == N::Lambda && !value->kids.empty())
@@ -1588,6 +1670,13 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     if (!type)
       continue;
     dropsOf[baseOf(type->text)].insert(item->text);
+  }
+  for (const auto &[name, drops] : std::map(dropsOf)) {
+    std::set<std::string> seen{name};
+    for (auto a = aliasOf.find(name);
+         a != aliasOf.end() && seen.insert(a->second).second;
+         a = aliasOf.find(a->second))
+      dropsOf[a->second].insert(drops.begin(), drops.end());
   }
   if (!dropsOf.empty())
     for (auto &[key, used] : uses) {
@@ -1912,12 +2001,7 @@ EffectGraph effectGraph(const Node &resolved) {
         if (k->kind == N::Variants)
           for (const NodePtr &c : k->kids)
             constructors[item->text].push_back(c->text);
-    while ((value->kind == N::Apply || value->kind == N::TypeApp) &&
-           !value->kids.empty())
-      value = value->kids[0].get();
-    if (value->kind == N::TypeName)
-      aliasOf[item->text] = value->text;
-    else if (auto name = dotted(*value))
+    if (auto name = appliedType(*value))
       aliasOf[item->text] = *name;
   }
   bool derives = false;
@@ -1933,13 +2017,20 @@ EffectGraph effectGraph(const Node &resolved) {
   };
   // The operator functions a type may define, by operator: what `x = y`
   // calls, whose operands' types are not known here (#1791).
+  std::map<std::string, std::vector<const Node *>> definers;
   auto operatorUses = [&](const Node &n, std::set<std::string> &names) {
     if (n.kind != N::Binary)
       return;
-    if (const char *op = typeOperator(n.text))
+    const char *op = typeOperator(n.text);
+    if (!op)
+      return;
+    auto [d, fresh] = definers.try_emplace(op);
+    if (fresh)
       for (const NodePtr &item : resolved.kids)
         if (item->kind == N::LetItem && definesOperator(*item, op))
-          names.insert(item->text);
+          d->second.push_back(item.get());
+    for (const Node *item : d->second)
+      names.insert(item->text);
   };
   for (const NodePtr &item : resolved.kids) {
     if (item->kind != N::LetItem || statics.count(item->text))
@@ -2249,6 +2340,20 @@ std::string inheritedClauses(const std::vector<Token> &tokens,
   return out;
 }
 
+// The definitions that interfaces' entries say importers need, which the
+// definitions' own text does not (see inlinedItem).
+struct NeededByEntry {
+  Suspending suspending, generic{"generic"};
+
+  void add(const Node &iface) {
+    suspending.add(iface);
+    generic.add(iface);
+  }
+  bool has(const Node &def) const {
+    return suspending.has(def) || generic.has(def);
+  }
+};
+
 // `@imports "M.I" "N.J trusting"`: the interfaces `program` imports, which
 // its exported definitions name things through. An importer loads them
 // for those definitions alone (#1383). Empty when it imports none.
@@ -2276,11 +2381,11 @@ std::map<std::string, int> undefinedExports(const Node &program,
   for (const NodePtr &k : iface.kids)
     if (inlinedSig(*k, iface))
       ++out[k->text];
-  Suspending suspending;
-  suspending.add(iface);
+  NeededByEntry byEntry;
+  byEntry.add(iface);
   for (const NodePtr &def : program.kids)
     if (auto at = out.find(def->text);
-        at != out.end() && (inlinedItem(*def) || suspending.has(*def)))
+        at != out.end() && (inlinedItem(*def) || byEntry.has(*def)))
       --at->second;
   for (auto at = out.begin(); at != out.end();)
     at = at->second > 0 ? std::next(at) : out.erase(at);
@@ -2314,10 +2419,10 @@ std::vector<NodePtr> generatedExports(const Node &program, const Node &iface,
     if (item->kind == N::ModuleHeader || item.get() == &iface)
       whole->add(clone(*item));
   size_t first = whole->kids.size();
-  Suspending suspending;
-  suspending.add(iface);
+  NeededByEntry byEntry;
+  byEntry.add(iface);
   for (const NodePtr &g : generated)
-    if (missing.contains(g->text) && (inlinedItem(*g) || suspending.has(*g)))
+    if (missing.contains(g->text) && (inlinedItem(*g) || byEntry.has(*g)))
       whole->add(clone(*g));
   Diagnostics ignored; // resolving the program reports them
   inheritInterfaceContracts(*whole, ignored);
@@ -2340,6 +2445,71 @@ std::vector<NodePtr> generatedExports(const Node &program, const Node &iface,
 }
 
 } // namespace
+
+void markValueGenerics(Node &program, const Node &resolved) {
+  // Which parameters of each generic type are values: neither `type` nor
+  // `region`.
+  std::map<std::string, std::vector<bool>> types;
+  auto note = [&](const std::string &name, const Node &value) {
+    if (value.kind != N::Lambda || value.kids.empty() ||
+        value.kids.back()->kind != N::TypeValue)
+      return;
+    std::vector<bool> values;
+    for (size_t i = 0; i + 1 < value.kids.size(); ++i) {
+      const Node &p = *value.kids[i];
+      if (p.kids.size() < 2 || p.kids[1]->kids.size() < 2)
+        return;
+      const Node &t = *p.kids[1]->kids[1];
+      values.push_back(t.kind != N::TypeKind && t.text != "region");
+    }
+    types.emplace(name, std::move(values));
+  };
+  for (const NodePtr &item : resolved.kids) {
+    if (item->kind == N::LetItem && item->kids.size() > 3)
+      note(item->text, *item->kids[3]);
+    if (item->kind == N::Interface)
+      for (const NodePtr &k : item->kids)
+        if (k->kind == N::SigType && !k->kids.empty())
+          note(k->text, *k->kids[0]);
+  }
+  // A name in a value's place is a value parameter, since a value argument
+  // is a literal otherwise (sema's valueParamsIn). A shape is a list of
+  // them, `[m; k]`.
+  auto names = [](const Node &arg) {
+    auto isName = [](const Node &n) {
+      return n.kind == N::Name || n.kind == N::TypeName;
+    };
+    return isName(arg) ||
+           ((arg.kind == N::ListLit || arg.kind == N::ArrayType ||
+             arg.kind == N::SliceType) &&
+            std::any_of(arg.kids.begin(), arg.kids.end(),
+                        [&](const NodePtr &k) { return isName(*k); }));
+  };
+  std::set<uint32_t> found;
+  for (const NodePtr &item : resolved.kids)
+    if (item->kind == N::Interface)
+      for (const NodePtr &k : item->kids) {
+        if (k->kind != N::SigVal || k->flags == "meta" || k->flags == "spec" ||
+            genericSig(*k))
+          continue;
+        preorder(*k->kids[0], [&](const Node &n) {
+          if (n.kind != N::TypeApp || n.kids.empty())
+            return true;
+          auto t = types.find(n.kids[0]->text);
+          if (t != types.end())
+            for (size_t i = 1; i < n.kids.size() && i <= t->second.size(); ++i)
+              if (t->second[i - 1] && names(*n.kids[i]))
+                found.insert(k->loc.offset);
+          return true;
+        });
+      }
+  for (NodePtr &item : program.kids)
+    if (item->kind == N::Interface)
+      for (NodePtr &k : item->kids)
+        if (k->kind == N::SigVal && k->kids.size() > 1 &&
+            k->kids[1]->kind == N::Attrs && found.contains(k->loc.offset))
+          k->kids[1]->add(makeNode(N::Attribute, k->loc, "generic"));
+}
 
 bool needsGenerated(const Node &program) {
   for (const NodePtr &item : program.kids)
@@ -2394,7 +2564,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
   std::vector<Token> tokens = tokenize(source, diags, lex);
   const ImportNames importedNames = importNames(program);
   const std::map<uint32_t, std::string> qualified =
-      qualifiedImports(importedNames, tokens);
+      qualifiedImports(program, importedNames, tokens);
   // The text a token is written as in the artifact.
   auto written = [&](const Token &t) {
     auto q = qualified.find(t.loc.offset);
@@ -2407,13 +2577,13 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
   std::map<size_t, InheritedContract> inherits;
   {
     Diagnostics ignored;
-    Suspending suspending;
+    NeededByEntry byEntry;
     for (const NodePtr &item : program.kids)
       if (item->kind == N::Interface)
-        suspending.add(*item);
+        byEntry.add(*item);
     for (InheritedContract &h : inheritedContracts(program, ignored))
       if (inlinedItem(*program.kids[h.item]) ||
-          suspending.has(*program.kids[h.item]))
+          byEntry.has(*program.kids[h.item]))
         inherits.emplace(h.item, std::move(h));
   }
   NodePtr withInherited;
@@ -2604,6 +2774,16 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     // of the artifact, so the certificates' interface hashes tie what an
     // importer saw to the object that provides it.
     for (const NodePtr &k : item->kids) {
+      if (sigSays(*k, "generic")) {
+        // One in the source is not where markValueGenerics puts its own.
+        for (const NodePtr &a : k->kids[1]->kids)
+          if (a->text == "generic" && a->loc.offset != k->loc.offset)
+            diags.error(a->loc, cat("in an interface, write 'let ", k->text,
+                                    "' without @generic; piac "
+                                    "--emit=interface records it"));
+        markEntry(*k, " @generic");
+        continue;
+      }
       if (k->kind != N::SigVal || k->flags == "meta" || k->flags == "spec" ||
           findSigEmbedAttr(*k) || inlinedSig(*k, *item))
         continue;
@@ -2876,8 +3056,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       a.text += canonical(tokens, start, qualified);
     }
     std::vector<const Node *> exported;
-    Suspending suspending;
-    suspending.add(*item);
+    NeededByEntry byEntry;
+    byEntry.add(*item);
     auto checkUses = [&](const Node &def) {
       std::set<std::string> uses;
       namesIn(def, uses);
@@ -2893,8 +3073,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     };
     for (size_t i = 0; i < program.kids.size(); ++i) {
       const Node &def = *program.kids[i];
-      if (!inlined.count(def.text) ||
-          (!inlinedItem(def) && !suspending.has(def)))
+      if (!inlined.contains(def.text) ||
+          (!inlinedItem(def) && !byEntry.has(def)))
         continue;
       checkUses(def);
       uint32_t end = i + 1 < program.kids.size()
@@ -3322,8 +3502,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       if (inlinedSig(*k, *iface))
         inlined.insert(k->text);
     }
-    Suspending suspending;
-    suspending.add(*iface);
+    NeededByEntry byEntry;
+    byEntry.add(*iface);
     std::set<std::string> exportedTheories;
     for (const NodePtr &k : iface->kids)
       if (k->kind == N::SigTheory)
@@ -3544,8 +3724,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       bool isStatic =
           def.kind == N::LetItem && staticItem(def) &&
           typesAndConcepts.count(def.text.substr(0, def.text.find('.')));
-      if (!isStatic && (def.kind != N::LetItem || !inlined.count(def.text) ||
-                        (!inlinedItem(def) && !suspending.has(def)))) {
+      if (!isStatic && (def.kind != N::LetItem || !inlined.contains(def.text) ||
+                        (!inlinedItem(def) && !byEntry.has(def)))) {
         diags.error(at, cat("'", found,
                             "' is not an interface artifact: it "
                             "defines '",
@@ -3566,7 +3746,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       copy->flags +=
           copy->flags.empty() ? cat("from:", module) : cat(" from:", module);
       // A definition may leave `@suspends` to its interface (#77).
-      if (suspending.has(def) && copy->kids[1]->kids.size() > 1) {
+      if (byEntry.suspending.has(def) && copy->kids[1]->kids.size() > 1) {
         Node &attrs = *copy->kids[1]->kids[1];
         if (std::none_of(attrs.kids.begin(), attrs.kids.end(),
                          [](const NodePtr &a) { return isReenters(*a); }))

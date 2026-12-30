@@ -272,7 +272,8 @@ const std::string &Gen::standInName(const std::string &t,
 void Gen::checkDefinition(const std::string &symbol) {
   const sema::FuncSig &generic = sigs_.at(symbol);
   // A value parameter has no stand-in: `vec u8 n` is a type only for a
-  // known n, so each instance is checked and proved on its own.
+  // known n, so each instance is checked and proved on its own. `run`
+  // notes it for the report once it knows which instances were made.
   if (!generic.valueParams.empty())
     return;
   AdlScope adl(adlModule_, scopeModule(*generic.item));
@@ -431,6 +432,14 @@ Value Gen::standInSize(Location l, Type t) {
   return s;
 }
 
+// Why a generic with a value parameter is proved only at its instances.
+std::string Gen::onlyInstanceKnows(const sema::FuncSig &generic) {
+  for (const std::string &name : generic.valueParams)
+    if (!sema::isLiteralParam(name))
+      return cat("only an instance knows its value parameter '", name, "'");
+  return "it takes a literal";
+}
+
 // Records why `generic` is proved only at its instances, for the report.
 void Gen::notParametric(const sema::FuncSig &generic, const std::string &why) {
   for (const NotParametric &n : notParametric_)
@@ -503,30 +512,40 @@ void Gen::unmarkStandInSlots(mlir::func::FuncOp f) {
 // has no leaves, cannot stand beside the stand-ins, which are records
 // with no fields too.
 std::string Gen::notAbstract(mlir::func::FuncOp f) {
+  // Each type's answer is kept: a body asks of the same few types at
+  // every operation, and a large record is many fields deep (#1803).
+  llvm::DenseMap<Type, bool> plainOf, touchesOf;
   std::function<bool(Type)> plain = [&](Type t) -> bool {
     if (!t)
       return true;
+    if (auto k = plainOf.find(t); k != plainOf.end())
+      return k->second;
+    bool is = true;
     if (standIns_.contains(t))
-      return true;
-    if (auto r = mlir::dyn_cast<RecordType>(t))
-      return !r.getFieldTypes().empty() &&
-             llvm::all_of(r.getFieldTypes(), plain);
-    if (auto a = mlir::dyn_cast<ArrayType>(t))
-      return plain(a.getElementType());
-    if (auto sl = mlir::dyn_cast<SliceType>(t))
-      return plain(sl.getElementType());
-    return true;
+      is = true;
+    else if (auto r = mlir::dyn_cast<RecordType>(t))
+      is = !r.getFieldTypes().empty() && llvm::all_of(r.getFieldTypes(), plain);
+    else if (auto a = mlir::dyn_cast<ArrayType>(t))
+      is = plain(a.getElementType());
+    else if (auto sl = mlir::dyn_cast<SliceType>(t))
+      is = plain(sl.getElementType());
+    plainOf[t] = is;
+    return is;
   };
   std::function<bool(Type)> touches = [&](Type t) -> bool {
+    if (auto k = touchesOf.find(t); k != touchesOf.end())
+      return k->second;
+    bool does = false;
     if (standIns_.contains(t))
-      return true;
-    if (auto r = mlir::dyn_cast<RecordType>(t))
-      return llvm::any_of(r.getFieldTypes(), touches);
-    if (auto a = mlir::dyn_cast<ArrayType>(t))
-      return touches(a.getElementType());
-    if (auto sl = mlir::dyn_cast<SliceType>(t))
-      return touches(sl.getElementType());
-    return false;
+      does = true;
+    else if (auto r = mlir::dyn_cast<RecordType>(t))
+      does = llvm::any_of(r.getFieldTypes(), touches);
+    else if (auto a = mlir::dyn_cast<ArrayType>(t))
+      does = touches(a.getElementType());
+    else if (auto sl = mlir::dyn_cast<SliceType>(t))
+      does = touches(sl.getElementType());
+    touchesOf[t] = does;
+    return does;
   };
   std::string why;
   for (Type t : f.getArgumentTypes())
@@ -587,15 +606,21 @@ bool Gen::mentionsStandIn(Type t) {
 // empty: a call, perhaps through others, of a requirement that writes or
 // returns a record (#770), whose cost the concept does not bound, is
 // known only at each instance's own function (ADR 0062).
-std::string Gen::unboundedCost(mlir::func::FuncOp f) {
+// `symbols` is the module's table, which nothing here changes.
+std::string Gen::unboundedCost(mlir::func::FuncOp f,
+                               const mlir::SymbolTable &symbols) {
   std::string why;
+  // A callee is asked of once per counter, however many costs name it.
+  std::set<std::pair<std::string, std::string>> asked;
   f.walk([&](ConstantOp c) {
     auto callee = c->getAttrOfType<mlir::StringAttr>("pia.cost_of");
     auto counter = c->getAttrOfType<mlir::StringAttr>("pia.cost_counter");
-    if (!why.empty() || !callee || !counter)
+    if (!why.empty() || !callee || !counter ||
+        !asked.emplace(callee.str(), counter.str()).second)
       return;
     std::set<std::string> seen;
-    if (std::string r = unboundedRequirement(callee.str(), counter.str(), seen);
+    if (std::string r =
+            unboundedRequirement(callee.str(), counter.str(), seen, symbols);
         !r.empty())
       why = cat("the requirement '", r, "' has no bound on ", counter.str());
   });
@@ -606,8 +631,9 @@ std::string Gen::unboundedCost(mlir::func::FuncOp f) {
 // functions, with no bound on `counter`, or empty.
 std::string Gen::unboundedRequirement(const std::string &symbol,
                                       const std::string &counter,
-                                      std::set<std::string> &seen) {
-  auto f = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
+                                      std::set<std::string> &seen,
+                                      const mlir::SymbolTable &symbols) {
+  auto f = symbols.lookup<mlir::func::FuncOp>(symbol);
   if (!f || !seen.insert(symbol).second)
     return "";
   if (f->hasAttr("pia.requirement")) {
@@ -618,7 +644,7 @@ std::string Gen::unboundedRequirement(const std::string &symbol,
   std::string found;
   f.walk([&](mlir::func::CallOp c) {
     if (found.empty())
-      found = unboundedRequirement(c.getCallee().str(), counter, seen);
+      found = unboundedRequirement(c.getCallee().str(), counter, seen, symbols);
   });
   return found;
 }
@@ -893,8 +919,12 @@ void Gen::keepGenericProof(const sema::FuncSig &generic, const std::string &key,
   // requirement ensures, is part of the proof too.
   if (!makePending())
     return;
+  // Nothing below adds a function or takes one away until the proof is
+  // dropped, so one table answers every lookup: each lookupSymbol on the
+  // module walks all of its functions (#1803).
+  std::optional<mlir::SymbolTable> symbols(std::in_place, module_);
   for (const std::string &m : made) {
-    auto f = module_.lookupSymbol<mlir::func::FuncOp>(m);
+    auto f = symbols->lookup<mlir::func::FuncOp>(m);
     if (!f)
       return;
     if (f.isExternal())
@@ -902,8 +932,9 @@ void Gen::keepGenericProof(const sema::FuncSig &generic, const std::string &key,
     unmarkStandInSlots(f);
     std::string why = notAbstract(f);
     if (why.empty())
-      why = unboundedCost(f);
+      why = unboundedCost(f, *symbols);
     if (!why.empty()) {
+      symbols.reset();
       for (const std::string &k : made)
         if (k != key)
           if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(k))
@@ -922,7 +953,7 @@ void Gen::keepGenericProof(const sema::FuncSig &generic, const std::string &key,
   for (auto &[key, ca] : promisedArgs_)
     concepts.push_back(b_.getStringAttr(key));
   for (const std::string &m : made) {
-    auto f = module_.lookupSymbol<mlir::func::FuncOp>(m);
+    auto f = symbols->lookup<mlir::func::FuncOp>(m);
     if (!f->hasAttr("pia.generic_proof"))
       f->setAttr("pia.generic_proof", b_.getStringAttr(generic.name));
     // A proof over an unknown size may fail where every instance holds,
@@ -1593,6 +1624,10 @@ void Gen::checkPreconditionOverloads() {
       ts.reserve(f.params.size());
       for (const sema::Param &p : f.params)
         ts.push_back(p.type);
+      // A type boxed as two concepts has a `widen` for each, told apart by
+      // the box the call's context expects (ADR 0046, #2312).
+      if (f.item && hasFlag(*f.item, "box_widen"))
+        ts.push_back(f.result);
       auto it = std::find_if(byTypes.begin(), byTypes.end(),
                              [&](const auto &e) { return e.first == ts; });
       if (it == byTypes.end()) {

@@ -116,10 +116,10 @@ interface Crews = sig
   (** The door of the place where the frame that runs here stands in a line. It has one, as it waits for one thing at a time. Outside a crew this stops the program. *)
   let place_here : () -> u64
     ensures held result
-    costs stack <= 256
+    costs stack <= 768
   (** `spend` for a frame: whether it has to let the others run now. *)
   let spent_here : () -> bool
-    costs stack <= 256
+    costs stack <= 768
   (** Has the frames that a green thread runs to their next stop stand at its own place. It says so again after each of its stops, since another worker may run it then. *)
   let lend_place : (k : borrowed hand) -> (place : borrowed mutable [u64]) -> unit
     requires len place = 2
@@ -127,7 +127,7 @@ interface Crews = sig
   (** A hand for the task that runs here, for what a module does without a stop: it is put away before the task stops, or it would name a worker that the task has left. `at` says that trusted code asks. *)
   let hand_here : (at : u64) -> hand
     requires held at
-    costs stack <= 256
+    costs stack <= 768
   let put_away : (k : moved hand) -> unit
     costs stack <= 256
   (** Stops the task until the door is open that `ask_here` named, or for a turn if it named none. *)
@@ -136,7 +136,7 @@ interface Crews = sig
   (** Says at which door the task that runs here waits once it stops, or with zero that it waits at none. *)
   let ask_here : (door : u64) -> unit
     requires door = 0 || held door
-    costs stack <= 256
+    costs stack <= 768
   (** What only this module can make: the functions below are its own, listed because a generic function is exported with its definition. *)
   let key = type { k : u8 } @sealed
   let enlist : (q : key) -> (at : u64) -> (near : u64) -> unit

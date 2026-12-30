@@ -26,7 +26,7 @@ diff "$rows" "$made/walk.cases.pia"
 grep -q "note: the planned rows of the walk over 'Conn' make 5 of the machine's 6 transitions, and 7 of the 7 pairs of those$" \
   "$TEST_TMPDIR/notes"
 diff - <(sed -n '/ proved, /,$p' <<<"$report" | sed "s|^$src:[0-9:]* ||; /^wrote /d") <<'EXPECTED'
-208 proved, 0 failed, 0 skipped
+211 proved, 0 failed, 0 skipped
 failed: the walk 'Stack_walk' does not hold at steps = [Stack_push 0; Stack_push 0; Stack_push 0; Stack_push 1; Stack_top], result = Stack_walk_broke_at 5 [run 17; 0 rows discarded, seed 120098574296745962, 8 rows made from the solver's; made smaller in 278 replays]
   call: Stack_walk [Stack_push 0; Stack_push 0; Stack_push 0; Stack_push 1; Stack_top]
 passed: the walk 'Bank_walk' held in 100 runs [22 rows discarded, seed 2345096550885426964, 4 rows made from the solver's]

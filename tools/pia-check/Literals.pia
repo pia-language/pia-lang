@@ -13,16 +13,24 @@ import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark
 interface Literals = sig
   (** A byte of the names' text, or just after. *)
   let place = int{0..0x1_ffff_ffff}
+  (** One with a byte after it. *)
+  let spot = int{0..0x1_ffff_fffe}
   (** How many digits there are at p, from the ith and no more than 64. *)
   let spec run : (b : [u8]) -> (p : place) -> (i : u32) -> u32
   (** The digits at p, to the end of the number. *)
   let spec whole : (b : [u8]) -> (p : place) -> bool
+  (** The digits at p, all that the number has, whatever comes after them. *)
+  let spec ended : (b : [u8]) -> (p : place) -> bool
   (** From the ith on, the n digits at p come to no more than those at q. *)
   let spec no_more : (b : [u8]) -> (p : place) -> (q : place) -> (n : u32) -> (i : u32) -> bool
   (** The number at p is no greater than the one at q, neither with a sign. *)
   let spec no_greater : (b : [u8]) -> (p : place) -> (q : place) -> bool
   (** Where the number of the literal named s starts. *)
-  let spec number : (l : logic) -> (s : usize) -> place
+  let spec number : (l : logic) -> (s : usize) -> spot
+  (** The number at p, with its sign, is no greater than the one at q. *)
+  let spec under_at : (b : [u8]) -> (p : spot) -> (q : spot) -> bool
+  let is_under_at : (b : [u8]) -> (p : spot) -> (q : spot) -> bool
+    ensures result = under_at b p q
   (** s and t name literals, and that of s is no greater than that of t. *)
   let spec under : (l : logic) -> (s : usize) -> (t : usize) -> bool
   (** And that of s is the less: that of t is not also no greater, which
@@ -50,26 +58,30 @@ let rec spec run (b : [u8]) (p : place) (i : u32) : u32 @opaque
 let spec whole (b : [u8]) (p : place) : bool @opaque
 = run b p 0 <> 0 && flag b (p + run b p 0) = 62
 
+let spec ended (b : [u8]) (p : place) : bool @opaque
+= run b p 0 <> 0 && run b p 0 < 64
+
 let rec spec no_more (b : [u8]) (p : place) (q : place) (n : u32) (i : u32) : bool @opaque
   decreases n - i
 = i >= n || flag b (p + i) < flag b (q + i) ||
   (flag b (p + i) = flag b (q + i) && no_more b p q n (i + 1))
 
 let spec no_greater (b : [u8]) (p : place) (q : place) : bool @opaque
-= whole b p && whole b q &&
+= ended b p && ended b q &&
   (run b p 0 < run b q 0 && flag b q <> 48 ||
    run b p 0 = run b q 0 && no_more b p q (run b p 0) 0)
 
 \ The text before the number is 30 bytes.
-let spec number (l : logic) (s : usize) : place = start l.nend s + 30
+let spec number (l : logic) (s : usize) : spot = start l.nend s + 30
+
+let spec under_at (b : [u8]) (p : spot) (q : spot) : bool @opaque
+= if flag b p = 45 then
+    (if flag b q = 45 then no_greater b (q + 1) (p + 1)
+     else ended b (p + 1) && ended b q)
+  else flag b q <> 45 && no_greater b p q
 
 let spec under (l : logic) (s : usize) (t : usize) : bool @opaque
-= let p = number l s in
-  let q = number l t in
-  if flag l.names p = 45 then
-    (if flag l.names q = 45 then no_greater l.names (q + 1) (p + 1)
-     else whole l.names (p + 1) && whole l.names q)
-  else flag l.names q <> 45 && no_greater l.names p q
+= under_at l.names (number l s) (number l t)
 
 let spec less (l : logic) (s : usize) (t : usize) : bool @opaque
 = under l s t && under l t s = false &&
@@ -101,6 +113,12 @@ with whole
 = let n = run_of b p 0 in
   n <> 0 && mark b (p + n) = 62
 
+let is_ended (b : [u8]) (p : place) : bool
+  ensures result = ended b p
+with ended
+= let n = run_of b p 0 in
+  n <> 0 && n < 64
+
 let rec is_no_more (b : [u8]) (p : place) (q : place) (n : u32) (i : u32) : bool
   ensures result = no_more b p q n i
   decreases n - i
@@ -114,23 +132,25 @@ with no_more
 let is_no_greater (b : [u8]) (p : place) (q : place) : bool
   ensures result = no_greater b p q
 with no_greater
-= if is_whole b p = false || is_whole b q = false then false
+= if is_ended b p = false || is_ended b q = false then false
   else (
     let n = run_of b p 0 in
     let m = run_of b q 0 in
     if n < m then mark b q <> 48 else n = m && is_no_more b p q n 0)
 
+let is_under_at (b : [u8]) (p : spot) (q : spot) : bool
+with under_at
+= let signed = mark b p = 45 in
+  let signed' = mark b q = 45 in
+  if signed then
+    (if signed' then is_no_greater b (q + 1) (p + 1)
+     else is_ended b (p + 1) && is_ended b q)
+  else if signed' then false
+  else is_no_greater b p q
+
 let is_under (l : logic) (s : usize) (t : usize) : bool
 with under
-= let p : place = from_row l.nend s + 30 in
-  let q : place = from_row l.nend t + 30 in
-  let signed = mark l.names p = 45 in
-  let signed' = mark l.names q = 45 in
-  if signed then
-    (if signed' then is_no_greater l.names (q + 1) (p + 1)
-     else is_whole l.names (p + 1) && is_whole l.names q)
-  else if signed' then false
-  else is_no_greater l.names p q
+= is_under_at l.names (from_row l.nend s + 30) (from_row l.nend t + 30)
 
 let is_less (l : logic) (s : usize) (t : usize) : bool
 with less

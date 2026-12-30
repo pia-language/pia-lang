@@ -1,0 +1,28 @@
+(* What is known of functions of another module, for raised_test.sh. The file has
+   what Lent's interface says of them, and no code: `level` always gives the same
+   for the same argument, which `next` does not. And functions with more than one
+   contract, as goals about small numbers and about large ones call them. *)
+import Lent.Lending
+
+let eased (x : u16) : u8
+  ensures result <= 101
+= let a = Lent.level x in a + 1
+
+let paced (x : u16) : u16
+  ensures result <= 200
+= let a = Lent.next x in
+  let b = Lent.next x in
+  a + b
+
+let half (n : u64) : u64
+  ensures result <= n
+= n / 2
+
+let small (n : u64) : bool
+  ensures result = true
+= half n <= n
+
+let large (n : u64) (m : u32) : u64
+  requires n <= 1000
+  ensures result <= n * m
+= let a = half n in a * m

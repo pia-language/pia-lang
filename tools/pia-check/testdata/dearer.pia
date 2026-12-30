@@ -1,0 +1,31 @@
+(* What `cost of` means in a specification: the larger of the costs by calls and by
+   iterations, for raised_test.sh. *)
+let meta Marks (t : type) : concept = sig
+  let mark : (a : t) -> u8
+end
+
+\ A cost that is only a name, and one of a function with no parameters' costs.
+let spec dear (t : type where Marks t) (x : t) : usize = cost of mark x
+
+let mark (a : u8) : u8
+  costs calls <= 5
+  costs iterations <= 0
+= a
+
+\ What it makes of the cost may be a negative number.
+let spec signed (n : u8) : i8 = if cost of mark n = 0 then -1 else 5
+
+let spec whole (n : u8) : int = if cost of mark n = 0 then -1 else 5
+
+let lemma larger (n : u8) : unit
+  ensures signed n = 5
+  ensures whole n = 5
+= ()
+
+let lemma named (t : type where Marks t) (x : t) : unit
+  ensures dear x <= max usize
+= ()
+
+let lemma known (n : u8) : unit
+  ensures dear n <= 5
+= ()

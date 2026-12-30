@@ -1,0 +1,31 @@
+(* Quantifiers that say first what a lemma promises, which need not name the
+   lemma, and one inside another over variables of two types. *)
+let meta Like (t : type) : concept = sig
+  let like : (x : borrowed t) -> (y : borrowed t) -> bool
+end
+
+let spec alike (t : type where Like t) (x : t) (y : t) : bool @opaque = like x y && like y x
+
+\ What it promises names `alike`, and not `swapped`.
+let spec swapped (t : type where Like t) (x : t) (y : t) : bool
+  requires alike x y
+  ensures alike y x
+  with alike
+= true
+
+let turn (t : type where Like t) (x : t) : unit
+  requires forall (y : t). alike x y
+  ensures forall (y : t). alike y x
+= assert (forall (y : t). swapped x y || true)
+
+let spec member (t : type where Like t) (xs : [t]) (x : t) : bool
+= exists (i in 0 .. len xs). like xs.[i] x
+
+(* The first `ensures` has an index inside an element's variable, before the
+   second has one inside another index. *)
+let whole (t : type where Like t) (xs : [t]) (ys : [t]) (n : usize) : usize
+  requires n <= len ys
+  requires forall (x : t). member xs x
+  ensures forall (x : t). member xs x
+  ensures forall (i in 0 .. result). member xs ys.[i]
+= n

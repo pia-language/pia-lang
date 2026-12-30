@@ -120,6 +120,54 @@ let widen (t : tree) : tree
   | Leaf -> Leaf
   | Node n -> Node n
 
+(* A zero element is the first constructor with a zero payload, wherever the
+   element holds it (#2315). *)
+let rec far = type | Near of gap | Far of box far
+let pair = type { n : u8; f : far }
+
+let far_zeros () : u8
+(* CHECK: where_kept.pia:[[@LINE+2]]:31: failed: the zero payload of 'Near' meets the 'where' of its type 'gap'
+*)
+= let xs : mutable [far; 2] = zeros in
+  match xs.[0] with
+  | Near g -> g.hi - g.lo - 1
+  | Far b -> 0
+
+let pair_zeros () : unit
+(* CHECK: where_kept.pia:[[@LINE+2]]:32: failed: the zero payload of 'Near' meets the 'where' of its type 'gap'
+*)
+= let xs : mutable [pair; 2] = zeros in ()
+
+let far_ghost_zeros () : unit
+(* CHECK: where_kept.pia:[[@LINE+2]]:35: failed: the zero payload of 'Near' meets the 'where' of its type 'gap'
+*)
+= let spec t : mutable [far; 4] = zeros in ()
+
+let tree_zeros () : u8
+= let xs : mutable [tree; 2] = zeros in width xs.[0]
+
+(* Nor is zero in every range (#2316). *)
+let digit = type { d : int{3..9}; n : u8 }
+
+let range_zeros (i : usize) : i64
+  requires i < 2
+(* CHECK: where_kept.pia:[[@LINE+2]]:37: failed: zero is in the range of 'int{3..9}'
+*)
+= let xs : mutable [int{3..9}; 2] = zeros in xs.[i]
+
+let digit_zeros () : unit
+(* CHECK: where_kept.pia:[[@LINE+2]]:38: failed: zero is in the range of 'int{3..9}'
+*)
+= let spec xs : mutable [digit; 2] = zeros in ()
+
+(* A generic asks at each instance. *)
+let made (t : type) (n : usize) : usize
+= let xs : mutable [t; 2] = zeros in n
+
+let made_digits () : usize = made<int{3..9}> 0
+let made_fars () : usize = made<far> 0
+let made_bytes () : usize = made<u8> 0
+
 (* An element moved out of its slot left empty slices there, so what is read
    next need not meet the `where`, nor may a write of one field count on it. *)
 let tok = let (r : region) => type { xs : borrowed(r) mutable [u8]; n : usize } where n <= len xs @linear
@@ -134,7 +182,9 @@ let gone (r : region) (s : borrowed inout mutable [tok r]) : unit
   *)
   s.[0].n <- s.[0].n
 
-(* The instance of `view`.
+(* The instances of `view` and `made`.
 // CHECK: failed: the default a cast fills in meets the 'where' of its type 'hidden'
-// CHECK: 10 failed
+// CHECK: 165:29: failed: zero is in the range of 'int{3..9}'
+// CHECK: 165:29: failed: the zero payload of 'Near' meets the 'where' of its type 'gap'
+// CHECK: 17 failed
 *)

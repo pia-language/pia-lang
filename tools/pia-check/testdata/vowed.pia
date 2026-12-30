@@ -1,0 +1,35 @@
+(* What a function of a specification promises, which piac tells its callers as one
+   fact, however many `ensures` it has: one that calls itself with two of them, one
+   over a slice, and one of two parameters that the other way round do not meet it. *)
+let rec spec grow (n : usize) : usize
+  requires n <= 40
+  ensures result <= 3 * n
+  ensures result >= n
+  decreases n
+= if n = 0 then 0 else grow (n - 1) + 2
+
+let rec spec tally (xs : [u8]) (n : usize) : usize
+  requires n <= len xs && n <= 1000
+  ensures result <= n
+  decreases n
+= if n = 0 then 0 else (if xs.[n - 1] = 77 then tally xs (n - 1) + 1 else tally xs (n - 1))
+
+let spec gap (x : u32) (y : u32) : u32
+  requires x <= y && y <= 5555
+  ensures result <= y
+= y - x
+
+let lemma grows (n : usize) : unit
+  requires n <= 40
+  ensures grow n <= 200
+= ()
+
+let lemma tallies (xs : [u8]) : unit
+  requires len xs = 9
+  ensures tally xs 9 < 10
+= ()
+
+let lemma gaps (x : u32) : unit
+  requires x <= 60
+  ensures gap x 60 < 61
+= ()

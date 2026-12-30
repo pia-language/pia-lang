@@ -1,0 +1,94 @@
+(* Pia.Check.Ladder: which functions cannot reach themselves through their calls
+   (ADR 0122, amendment 1).
+
+   A row that says what a function in a specification gives, of any arguments, is a
+   definition only where it does not go round: `p` is not `q` and `q` is `p` is so
+   of no two functions. So each function gets a height, which no call goes up from.
+   One whose calls all go down cannot come back to itself.
+
+   The search for the heights is not trusted: how many functions one reaches, itself
+   too, is a height. `ordered` is checked once for the file.
+
+   tests/lean/Raised.lean proves what it is for (`loose_right`). *)
+module Pia.Check.Ladder : Ladder
+
+import Pia.Check.CoreFile.Reader { core }
+import Pia.Check.Terms.Terms { get, start, means, row, from_row, meaning, put }
+
+interface Ladder = sig
+  (** Operation o calls a function that the file has, no higher than `top`, or, where
+      `strict`, lower. *)
+  let spec lower : (c : core) -> (calls : [u32]) -> (high : [u32]) -> (o : usize) -> (top : u32) -> (strict : bool) -> bool
+  (** Each call in function g does. *)
+  let spec falls : (c : core) -> (calls : [u32]) -> (high : [u32]) -> (g : usize) -> (strict : bool) -> bool
+  (** No call goes up, from any function but one at the top, of which nothing is
+      known. *)
+  let spec ordered : (c : core) -> (calls : [u32]) -> (high : [u32]) -> bool
+  let does_fall : (c : core) -> (calls : [u32]) -> (high : [u32]) -> (g : usize) -> (strict : bool) -> bool
+    ensures result ==> falls c calls high g strict
+  let check_ordered : (c : core) -> (calls : [u32]) -> (high : [u32]) -> bool
+    ensures result ==> ordered c calls high
+  (** Finds the heights. `seen` and `queue` are room to work in. *)
+  let note_heights : (c : core) -> (calls : [u32]) -> (high : inout mutable [u32]) -> (seen : inout mutable [u32]) -> (queue : inout mutable [u32]) -> unit
+end
+
+let spec lower (c : core) (calls : [u32]) (high : [u32]) (o : usize) (top : u32) (strict : bool) : bool @opaque
+= let h : usize = if get calls o = 0 then 0 else get calls o - 1 in
+  get calls o <> 0 && h < len c.fname && get c.fname h = get c.callee o && (get high h < top || strict = false && get high h = top)
+
+let is_lower (c : core) (calls : [u32]) (high : [u32]) (o : usize) (top : u32) (strict : bool) : bool
+  ensures result = lower c calls high o top strict
+with lower
+= let i = row calls o in
+  let h : usize = if i = 0 then 0 else i - 1 in
+  i <> 0 && h < len c.fname && row c.fname h = row c.callee o && (row high h < top || strict = false && row high h = top)
+
+let spec falls (c : core) (calls : [u32]) (high : [u32]) (g : usize) (strict : bool) : bool @opaque
+= forall (o in start c.fend g .. get c.fend g). means c.class c.oname o <> 8 || lower c calls high o (get high g) strict
+
+let does_fall (c : core) (calls : [u32]) (high : [u32]) (g : usize) (strict : bool) : bool
+with falls
+= let on : mutable bool = true in
+  let top = row high g in
+  for o in from_row c.fend g .. row c.fend g
+    invariant on ==> (forall (p in start c.fend g .. o). means c.class c.oname p <> 8 || lower c calls high p (get high g) strict)
+  do (if on && (meaning c.class c.oname o <> 8 || is_lower c calls high o top strict) then () else on <- false) done;
+  on
+
+let spec ordered (c : core) (calls : [u32]) (high : [u32]) : bool @opaque
+= forall (g in 0 .. len c.fname). get high g = 0xffff_ffff || falls c calls high g false
+
+let check_ordered (c : core) (calls : [u32]) (high : [u32]) : bool
+with ordered
+= let on : mutable bool = true in
+  for g in 0 .. len c.fname
+    invariant on ==> (forall (f in 0 .. g). get high f = 0xffff_ffff || falls c calls high f false)
+  do (if on && (row high g = 0xffff_ffff || does_fall c calls high g false) then () else on <- false) done;
+  on
+
+let note_heights (c : core) (calls : [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) : unit
+= for g in 0 .. len seen do seen.[g] <- 0 done;
+  for g in 0 .. (if len c.fname < 0xffff_fffe then len c.fname else 0) do
+    let mine : u32 = g + 1 in
+    let last : mutable usize = 1 in
+    let lost : mutable bool = false in
+    put queue 0 g;
+    put seen g mine;
+    let next : mutable usize = 0 in
+    while next < last && next < len c.fname
+      decreases len c.fname - next
+    do
+      let f : usize = row queue next in
+      for o in from_row c.fend f .. row c.fend f do
+        if meaning c.class c.oname o <> 8 then ()
+        else (
+          let i = row calls o in
+          if i = 0 then lost <- true
+          else if row seen (i - 1) = mine then ()
+          else (put seen (i - 1) mine; put queue last (i - 1); last <- last +| 1))
+      done;
+      next <- next + 1
+    done;
+    let much : u32 = if lost || last >= 0xffff_ffff then 0xffff_ffff else last in
+    put high g much
+  done

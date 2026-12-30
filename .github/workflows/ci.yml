@@ -631,7 +631,9 @@ jobs:
           # Bazel's outputs are read-only, and strip rewrites the file.
           chmod 755 "${{ runner.temp }}/bench-piac/piac"
           strip "${{ runner.temp }}/bench-piac/piac"
-          tar -czf "${{ runner.temp }}/bench-piac.tar.gz" -C "${{ runner.temp }}/bench-piac" piac
+          # The nightly checker gaps job reads core files with this one.
+          cp -L bazel-bin/tools/pia-check/pia-check "${{ runner.temp }}/bench-piac/pia-check"
+          tar -czf "${{ runner.temp }}/bench-piac.tar.gz" -C "${{ runner.temp }}/bench-piac" piac pia-check
 
       - name: Upload piac for the benchmark
         if: steps.test.outcome == 'success' && needs.changes.outputs.bench == 'true'
@@ -1261,6 +1263,55 @@ jobs:
           name: quality-gate
           path: gate.json
           if-no-files-found: ignore
+
+  # What the contract checker cannot settle yet (ADR 0122), file by file,
+  # held to tools/pia-check/gaps.json: a file with more open than it lists
+  # fails, so what the rules settle stays settled. It proves about 250 files
+  # with core files, which no other job writes, so it runs at night and by
+  # hand, never on a pull request or in the queue. On main a new gap is filed
+  # as an issue, for the daily triage.
+  checker-gaps:
+    name: checker gaps (Linux)
+    if: >-
+      needs.changes.outputs.bench == 'true' && needs.linux.result == 'success' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [changes, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download piac and pia-check
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-piac-linux
+          path: ${{ runner.temp }}
+
+      - name: Unpack them
+        run: tar -xzf "${{ runner.temp }}/bench-piac.tar.gz" -C "${{ runner.temp }}"
+
+      - name: Compare the gaps with the list
+        id: gaps
+        run: >-
+          python3 tools/pia-check/gaps.py
+          --piac "${{ runner.temp }}/piac"
+          --check "${{ runner.temp }}/pia-check"
+          --summary "${{ runner.temp }}/gaps.md"
+
+      - name: Show them
+        if: always()
+        run: cat "${{ runner.temp }}/gaps.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: File the new gaps
+        if: failure() && steps.gaps.outcome == 'failure' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: test ! -s "${{ runner.temp }}/gaps.md" || sh tools/ci/file_checker_gaps.sh "$GITHUB_SHA" "$RUN_URL" "${{ runner.temp }}/gaps.md"
 
   # The ratchet (ADR 0099, section 4; Dean, 2026-12-02): each night, main's
   # numbers move the checked-in baselines, so a gain is locked in and a later

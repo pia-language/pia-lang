@@ -62,8 +62,23 @@ interface Coverage = sig
   (** The function that operation i calls stands. *)
   let spec call_stands : (c : core) -> (i : usize) -> bool
     requires shaped c && i < len c.oname
+  (** The row after function r says which functions meet it: r is a
+      requirement of a concept, which only a generic's proof calls. *)
+  let spec required : (c : core) -> (r : usize) -> bool
+    requires shaped c && r < len c.fname
+  (** Row m names a function that function f calls. *)
+  let spec named_by : (c : core) -> (m : usize) -> (f : usize) -> bool
+    requires shaped c && m < len c.fname && f < len c.fname
+  (** Where operation i, of the proof that f rests on, calls a requirement, the
+      row of what meets it names one that f calls. *)
+  let spec met_at : (c : core) -> (f : usize) -> (i : usize) -> bool
+    requires shaped c && f < len c.fname && i < len c.oname
+  (** It is so of each operation of the proof that f rests on. *)
+  let spec met_by : (c : core) -> (f : usize) -> bool
+    requires shaped c && f < len c.fname
   (** Function f is settled in a way the rules know. An instance of a
-      generic rests on its proof, and code settled by its own goals or as an
+      generic, or a copy in another's proof, rests on its proof and says what
+      it calls for each requirement there, and code settled by its own goals or as an
       instance calls only what stands. *)
   let spec settled : (c : core) -> (f : usize) -> bool
     requires shaped c && f < len c.fname
@@ -73,7 +88,7 @@ interface Coverage = sig
   let spec covered : (c : core) -> bool
     requires shaped c
   (** What is wrong. *)
-  let fault = type | None | Names | Goal | Settling | Rest | Callee
+  let fault = type | None | Names | Goal | Settling | Rest | Callee | Unmet
   (** What a check found: when it is not ok, the first function f with a
       fault and its operation op, for a missing goal or a call. *)
   let verdict = type { ok : bool; f : usize; op : usize; fault : fault }
@@ -173,12 +188,12 @@ let spec rests (c : core) (f : usize) : bool @opaque =
   exists (d in 0 .. len c.fname).
     c.fname.[d] = c.why.[f] && (c.how.[d] = 0 || c.how.[d] = 4 && c.class.[c.why.[d]] = 12)
 
-let spec known_elsewhere (k : u8) : bool @opaque = k = 12 || k = 13 || k = 145
+let spec known_elsewhere (k : u8) : bool @opaque = k = 12 || k = 13 || k = 145 || k = 155
 
 let is_elsewhere (k : u8) : bool
   ensures result = known_elsewhere k
 with known_elsewhere
-= k = 12 || k = 13 || k = 145
+= k = 12 || k = 13 || k = 145 || k = 155
 
 let spec stands (c : core) (f : usize) : bool =
   c.how.[f] = 0 || c.how.[f] = 2 || c.how.[f] = 3 ||
@@ -188,8 +203,22 @@ let spec stands (c : core) (f : usize) : bool =
 let spec call_stands (c : core) (i : usize) : bool @opaque =
   exists (g in 0 .. len c.fname). c.fname.[g] = c.callee.[i] && stands c g
 
+let spec required (c : core) (r : usize) : bool @opaque =
+  c.how.[r] = 4 && c.class.[c.why.[r]] = 145 && r + 1 < len c.fname && c.how.[r + 1] = 10 && c.why.[r + 1] = c.fname.[r]
+
+let spec named_by (c : core) (m : usize) (f : usize) : bool @opaque =
+  exists (x in first c.fend m .. c.fend.[m]) (y in first c.fend f .. c.fend.[f]). c.class.[c.oname.[y]] = 8 && c.callee.[x] = c.callee.[y]
+
+let spec met_at (c : core) (f : usize) (i : usize) : bool @opaque =
+  c.class.[c.oname.[i]] = 8 ==>
+    (exists (r in 0 .. len c.fname). c.fname.[r] = c.callee.[i] && (required c r ==> named_by c (r + 1) f))
+
+let spec met_by (c : core) (f : usize) : bool @opaque =
+  exists (d in 0 .. len c.fname). c.fname.[d] = c.why.[f] && (forall (i in first c.fend d .. c.fend.[d]). met_at c f i)
+
 let spec settled (c : core) (f : usize) : bool @opaque =
-  c.how.[f] <= 9 &&
+  c.how.[f] <= 11 &&
+  (c.how.[f] = 1 || c.how.[f] = 6 ==> met_by c f) &&
   (c.how.[f] = 1 ==> rests c f) &&
   (c.how.[f] = 4 ==> known_elsewhere c.class.[c.why.[f]] || c.class.[c.why.[f]] = 14) &&
   (c.how.[f] <= 1 ==>
@@ -348,6 +377,67 @@ with call_stands
 = let a = at.[c.callee.[i]] in
   if a = 0 then false else (let g : usize = a - 1 in stand_ok c at g)
 
+let is_required (c : core) (r : usize) : bool
+  requires shaped c && r < len c.fname
+  ensures result = required c r
+with required
+= c.how.[r] = 4 && c.class.[c.why.[r]] = 145 && r + 1 < len c.fname && c.how.[r + 1] = 10 && c.why.[r + 1] = c.fname.[r]
+
+(* Whether function f calls what operation x names. *)
+let is_called (c : core) (x : usize) (f : usize) : bool
+  requires shaped c && x < len c.oname && f < len c.fname
+  ensures result ==> (exists (y in first c.fend f .. c.fend.[f]). c.class.[c.oname.[y]] = 8 && c.callee.[x] = c.callee.[y])
+= let hi : usize = c.fend.[f] in
+  let y : mutable usize = (if f = 0 then 0 else c.fend.[f - 1]) in
+  while y < hi && (c.class.[c.oname.[y]] <> 8 || c.callee.[x] <> c.callee.[y])
+    invariant first c.fend f <= y && y <= hi
+    decreases hi - y
+  do y <- y + 1 done;
+  y < hi
+
+let is_named_by (c : core) (m : usize) (f : usize) : bool
+  requires shaped c && m < len c.fname && f < len c.fname
+  ensures result ==> named_by c m f
+with named_by
+= let ok : mutable bool = false in
+  for x in (if m = 0 then 0 else c.fend.[m - 1]) .. c.fend.[m]
+    invariant ok ==> (exists (z in first c.fend m .. c.fend.[m]) (y in first c.fend f .. c.fend.[f]). c.class.[c.oname.[y]] = 8 && c.callee.[z] = c.callee.[y])
+  do if ok || is_called c x f = false then () else ok <- true done;
+  ok
+
+let is_met_at (c : core) (at : [u32]) (f : usize) (i : usize) : bool
+  requires shaped c && index c at && f < len c.fname && i < len c.oname
+  ensures result ==> met_at c f i
+with met_at
+= if c.class.[c.oname.[i]] <> 8 then true
+  else (
+    let a = at.[c.callee.[i]] in
+    if a = 0 then false
+    else (
+      let r : usize = a - 1 in
+      if is_required c r then r + 1 < len c.fname && is_named_by c (r + 1) f else true))
+
+(* Whether that is so of each operation of the proof that f rests on, and the
+   first of which it is not. *)
+let is_met_by (c : core) (at : [u32]) (f : usize) : (ok : bool, op : usize)
+  requires shaped c && index c at && f < len c.fname
+  ensures op <= len c.oname
+  ensures ok ==> met_by c f
+with met_by
+= let a = at.[c.why.[f]] in
+  if a = 0 then (false, 0)
+  else (
+    let d : usize = a - 1 in
+    let ok : mutable bool = true in
+    let bad : mutable usize = 0 in
+    for i in (if d = 0 then 0 else c.fend.[d - 1]) .. c.fend.[d]
+      invariant bad <= len c.oname
+      invariant ok ==> (forall (j in first c.fend d .. i). met_at c f j)
+    do
+      if ok = false || is_met_at c at f i then () else (ok <- false; bad <- i)
+    done;
+    (ok, bad))
+
 (* Whether function f is settled in a way the rules allow. *)
 let settled_ok (c : core) (at : [u32]) (f : usize) : verdict
   requires shaped c && index c at && f < len c.fname
@@ -357,8 +447,10 @@ with settled
 = let base : usize = if f = 0 then 0 else c.fend.[f - 1] in
   let h = c.how.[f] in
   let k = c.class.[c.why.[f]] in
-  if h > 9 || (h = 4 && k <> 14 && is_elsewhere k = false) then { ok = false; f = f; op = base; fault = Settling }
+  let met, lost = (if h = 1 || h = 6 then is_met_by c at f else (true, base)) in
+  if h > 11 || (h = 4 && k <> 14 && is_elsewhere k = false) then { ok = false; f = f; op = base; fault = Settling }
   else if h = 1 && rest_ok c at f = false then { ok = false; f = f; op = base; fault = Rest }
+  else if met = false then { ok = false; f = f; op = lost; fault = Unmet }
   else if h > 1 then { ok = true; f = f; op = base; fault = None }
   else (
     let ok : mutable bool = true in

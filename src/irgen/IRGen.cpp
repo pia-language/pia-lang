@@ -460,6 +460,19 @@ generateGenerators(const syntax::Node &programIn, std::string_view filename,
   }
 }
 
+// Where the type arguments start in `name`, an instance of the generic `fn`,
+// or 0 where it is not one. A module that boxes types as several concepts has
+// a generic of each name for each, and all but the first are numbered:
+// `widen<t>`, `widen#2<t>` (#2312).
+size_t instanceArgs(llvm::StringRef name, llvm::StringRef fn) {
+  llvm::StringRef rest = name;
+  if (!rest.consume_front(fn))
+    return 0;
+  if (rest.consume_front("#"))
+    rest = rest.drop_while(llvm::isDigit);
+  return rest.consume_front("<") ? name.size() - rest.size() : 0;
+}
+
 mlir::OwningOpRef<mlir::ModuleOp>
 generateInherited(const syntax::Node &programIn, std::string_view filename,
                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
@@ -516,16 +529,16 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
       llvm::StringRef name = f.getSymName();
       // `make_in` also returns its `inout` maker.
       if (!name.ends_with(">") || f.getNumResults() == 0 ||
-          (f.getNumResults() != 1 && !name.starts_with("make_in<")))
+          (f.getNumResults() != 1 && !instanceArgs(name, "make_in")))
         continue;
       // `widen` returns the box; `make`, through the lease, a result whose
       // value is the box (the 2026-11-30 amendment).
       RecordType rt;
       size_t open = 0;
-      if (name.starts_with("widen<")) {
+      if (size_t at = instanceArgs(name, "widen")) {
         rt = mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0));
-        open = 6;
-      } else if (name.starts_with("make_in<")) {
+        open = at;
+      } else if (size_t at = instanceArgs(name, "make_in")) {
         // In a shared allocator (ADR 0120, step 9): a `box_in_C`, whose
         // box is its field `b`; the boxed type is the first argument.
         if (auto r =
@@ -538,7 +551,7 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
                     ir && ir.getName().starts_with("box_") &&
                     !ir.getName().starts_with("box_in_"))
                   rt = ir;
-        open = 8;
+        open = at;
         if (rt) {
           std::string args = name.drop_front(open).drop_back(1).str();
           int depth = 0;
@@ -553,14 +566,14 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
             }
           }
         }
-      } else if (name.starts_with("make<")) {
+      } else if (size_t at = instanceArgs(name, "make")) {
         if (auto r =
                 mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0)))
           for (Type field : r.getFieldTypes())
             if (auto fr = mlir::dyn_cast<RecordType>(field);
                 fr && fr.getName().starts_with("box_"))
               rt = fr;
-        open = 5;
+        open = at;
       }
       if (!rt || !rt.getName().starts_with("box_")) continue;
       std::string t = name.drop_front(open).drop_back(1).str();

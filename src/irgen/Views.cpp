@@ -133,6 +133,26 @@ struct Gen::Views {
   // so far, for each operation that puts slices there or reads them.
   std::vector<std::function<void()>> passes;
   std::set<std::tuple<Node, Node, mlir::Operation *>> linked;
+  // Casts from elements of a type that has not every bit pattern.
+  std::vector<ViewOp> overTyped;
+  // Views of elements of such a type, `type`, that a cast of `from` made here,
+  // or in a call that lent what `from` holds at `path`.
+  struct TypedView {
+    mlir::Operation *at;
+    StorageKey view;
+    Value from;
+    access::Path path;
+    Type type;
+  };
+  std::vector<TypedView> typedViews;
+  // What a call takes over and may write, of elements of such a type.
+  struct Taken {
+    mlir::func::CallOp call;
+    Value from;
+    access::Path path;
+    Type type;
+  };
+  std::vector<Taken> takers;
   bool changed = false;
   llvm::DenseMap<mlir::Operation *, bool> forOld;
   // A call that is given memory it may hand out again, in a result with one
@@ -421,6 +441,14 @@ struct Gen::Views {
               (self && p != path && !(shared(its, p) && shared(to, path)));
           known[b] = Known::Lent;
         }
+      // One that a call cast, of a slice that it says it lent. What only shares
+      // a region with a record is that record's to keep whole, as what an
+      // allocator lends is.
+      if (out || self || !type || gen.anyBytes(type))
+        continue;
+      for (auto [p, sourceType] : llvm::zip(sources, sourceTypes))
+        if ((named || p.empty()) && sourceType && type != sourceType)
+          typedViews.push_back({call, {v, path}, from, p, type});
     }
   }
 
@@ -830,6 +858,23 @@ struct Gen::Views {
       }
   }
 
+  void takesOver(mlir::func::CallOp call) {
+    const sema::FuncSig *sig = signature(call);
+    if (!sig || call->hasAttr("pia.in_contract"))
+      return;
+    for (auto [p, v] : llvm::zip(sig->params, call.getOperands())) {
+      // Only its module makes a handle, and says who else has the memory.
+      if (p.spec || !sema::hasModifier(p.modifiers, "moved") ||
+          gen.isHandle(p.type))
+        continue;
+      const Held &its = in(v.getType());
+      for (auto [path, type] : llvm::zip(its.all, its.elements))
+        if (type && !gen.anyBytes(type) &&
+            gen.mayWriteAt(v.getType(), path, /*changes=*/false))
+          takers.push_back({call, v, path, type});
+    }
+  }
+
   // The calls that take two arguments that hold buffers, and may write one.
   std::vector<mlir::func::CallOp> calls;
   bool asksApart(mlir::func::CallOp call) {
@@ -924,10 +969,19 @@ struct Gen::Views {
           hands(call);
           if (asksApart(call))
             calls.push_back(call);
+          takesOver(call);
         } else if (auto load = mlir::dyn_cast<LoadOp>(op))
           loaded(load);
         else if (!mlir::isa<SliceOp, FieldOp, RecordOp, EmptyOp>(op))
           made(op->getResults());
+        if (auto view = mlir::dyn_cast<ViewOp>(op)) {
+          const Value v = view.getResult();
+          if (op->hasAttr("pia.over_typed"))
+            overTyped.push_back(view);
+          if (Value from = castSource(v); from && op->hasAttr("pia.typed"))
+            typedViews.push_back(
+                {op, {v, {}}, from, {}, gen.elementType(v.getType())});
+        }
         if (auto store = mlir::dyn_cast<StoreOp>(op))
           element(store.getBuffer(), store.getValue(), store);
         if (auto copy = mlir::dyn_cast<CopyOp>(op))
@@ -937,7 +991,8 @@ struct Gen::Views {
     const bool plain = passes.empty() && llvm::all_of(known, [](Known k) {
                          return k == Known::Followed;
                        });
-    if (plain && calls.empty() && gives.empty() && !asksOwners(sig))
+    if (plain && calls.empty() && gives.empty() && !asksOwners(sig) &&
+        takers.empty() && overTyped.empty() && typedViews.empty())
       return false;
     // Where slices are kept depends on what each buffer may be, and that on
     // what was read from where they are kept.
@@ -1333,12 +1388,21 @@ struct Gen::Views {
   }
 
   // Whether what comes after `at`, before `n` is made again, may read its
-  // elements. An `old` reads what they were before the function began, and a
-  // caller knows what the contract says of what is handed back.
-  bool usedAfter(Node n, mlir::Operation *at) {
-    const Value v = keys[n].first;
-    std::vector<StorageKey> work = {keys[n]};
-    std::set<StorageKey, KeyLess> seen = {keys[n]};
+  // elements. An `old` reads what they were before the function began, a name
+  // kept for a debugger reads nothing, and a caller knows what the contract
+  // says of what is handed back.
+  enum class Uses {
+    Known,  // what the verifier may know of
+    Read,   // by code here
+    Handed, // the same, or handed back to the caller
+  };
+  bool usedAfter(Node n, mlir::Operation *at, Uses uses = Uses::Known) {
+    return usedAfter(keys[n], at, uses);
+  }
+  bool usedAfter(const StorageKey &key, mlir::Operation *at, Uses uses) {
+    const Value v = key.first;
+    std::vector<StorageKey> work = {key};
+    std::set<StorageKey, KeyLess> seen = {key};
     // What a branch or a loop hands on is made after `at`, so any use counts.
     std::set<Value, ValueLess> later;
     auto same = [&](Value x, access::Path path) {
@@ -1375,8 +1439,10 @@ struct Gen::Views {
           same(on(y->getParentOp()->getResult(i), true), path);
           if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(y->getParentOp()))
             same(on(loop.getRegionIterArg(i), true), path);
-        } else if (!mlir::isa<contract::HavocOthersOp, LenOp,
-                              mlir::func::ReturnOp>(op) &&
+        } else if (!mlir::isa<contract::HavocOthersOp, LenOp, DebugLocalOp>(
+                       op) &&
+                   (uses == Uses::Handed ||
+                    !mlir::isa<mlir::func::ReturnOp>(op)) &&
                    !onlyOld(op) && (after || runsAfter(op, at, v))) {
           return true;
         }
@@ -1407,6 +1473,12 @@ struct Gen::Views {
         return true;
       if (b == v.getParentBlock())
         return false;
+      // `v` is made within another op than `at`, and again when a loop comes
+      // round.
+      if (mlir::Operation *made =
+              b->findAncestorOpInBlock(*v.getParentBlock()->getParentOp()))
+        return made != here ? here->isBeforeInBlock(made)
+                            : mlir::isa<mlir::LoopLikeOpInterface>(made);
       // A loop that `v` is made outside of comes round to what is before.
       mlir::Operation *parent = b->getParentOp();
       if (mlir::isa<mlir::LoopLikeOpInterface>(parent) &&
@@ -1489,6 +1561,204 @@ struct Gen::Views {
         return false;
       }
     return true;
+  }
+
+  // Whether `v` is `of`, or a part or a cast of it.
+  static bool isWithin(Value v, Value of) {
+    while (v && v != of) {
+      if (auto s = v.getDefiningOp<SliceOp>())
+        v = s.getBuffer();
+      else
+        v = castSource(v);
+    }
+    return static_cast<bool>(v);
+  }
+
+  // A buffer that an operation may write: as what elements, and which slice,
+  // or null where that is not seen.
+  struct Write {
+    Node node;
+    Type element;
+    Value slice;
+  };
+  std::vector<Write> writesOf(mlir::Operation *op) {
+    std::vector<Write> out;
+    std::vector<Node> written = writtenBy(op);
+    auto add = [&](Value v, const access::Path &path) {
+      Node n = nodeOf(v, path);
+      if (llvm::is_contained(written, n))
+        out.push_back({n, gen.elementType(typeAt(v.getType(), path)),
+                       path.empty() ? v : sliceAt(v, path)});
+    };
+    if (auto store = mlir::dyn_cast<StoreOp>(op))
+      add(store.getBuffer(), {});
+    else if (auto copy = mlir::dyn_cast<CopyOp>(op))
+      add(copy.getDst(), {});
+    else if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op))
+      add(h.getBuffer(), {});
+    else if (!written.empty())
+      for (Value v : op->getOperands())
+        for (const access::Path &path : in(v.getType()).all)
+          add(v, path);
+    // What the elements of those hold.
+    for (Node n : written)
+      if (llvm::none_of(out, [&](const Write &w) { return w.node == n; }))
+        out.push_back({n, elements[n], Value()});
+    return out;
+  }
+
+  // The elements of `cast` are values of their type while nothing writes others
+  // over them, so `op` may not, by another name of the memory, if they are used
+  // after it (#2277). Another part of the memory it may.
+  bool checkUntouched(const syntax::Node &code, mlir::Operation *op,
+                      const std::vector<Write> &writes, const TypedView &cast) {
+    if (op == cast.at || !mayPrecede(cast.at, op))
+      return true;
+    // Its own fill, in the round of a loop before.
+    if (op->hasAttr("pia.filled") && op->getNextNode() == cast.at)
+      return true;
+    const Type type = cast.type;
+    const Value from =
+        cast.path.empty() ? cast.from : sliceAt(cast.from, cast.path);
+    const Node root = nodeOf(cast.from, cast.path);
+    const Node view = nodeOf(cast.view.first, cast.view.second);
+    auto shares = [&](Node n) {
+      return llvm::any_of(reaches[root], [&](const Reach &a) {
+        return llvm::any_of(reaches[n], [&](const Reach &b) {
+          return a.memory == b.memory && (!a.apart || a.apart == b.apart);
+        });
+      });
+    };
+    for (const Write &w : writes) {
+      // What it writes is a value of the type, or goes through the cast, whose
+      // own casts are asked of on their own (checkGone).
+      if (w.element == type || !shares(w.node) ||
+          (cast.view.second.empty() && w.slice &&
+           isWithin(w.slice, cast.view.first)))
+        continue;
+      // The part of the memory under the last cast of it.
+      Value part = w.slice;
+      bool direct = true;
+      for (Value v = part; v;) {
+        if (auto s = v.getDefiningOp<SliceOp>()) {
+          v = s.getBuffer();
+        } else {
+          v = castSource(v);
+          if (v) {
+            part = v;
+            direct = false;
+          }
+        }
+      }
+      if (from && part && (follows(from, part) || follows(part, from)))
+        continue;
+      bool used = usedAfter(cast.view, op, Uses::Handed);
+      // Another name that has the view by then. One that a branch or a loop
+      // around `op` makes gets it at the end of a block, which is a use.
+      auto isMade = [&](Node n) {
+        mlir::Operation *def =
+            keys[n].first ? keys[n].first.getDefiningOp() : nullptr;
+        return !def || (!def->isAncestor(op) && mayPrecede(def, op));
+      };
+      for (Node n = 0; n < reaches.size() && !used; ++n)
+        used = isMade(n) && n != root && n != view && elements[n] == type &&
+               shares(n) &&
+               (!keys[n].first || usedAfter(keys[n], op, Uses::Handed));
+      if (!used)
+        continue;
+      if (from && part &&
+          Gen::sameStorage(Gen::storageBuffer(from),
+                           Gen::storageBuffer(part))) {
+        mlir::OpBuilder::InsertionGuard guard(gen.b_);
+        gen.b_.setInsertionPoint(op);
+        auto store = mlir::dyn_cast<StoreOp>(op);
+        gen.apartGoal(op->getLoc(), from, part,
+                      "what is written is apart from the memory of a 'cast' "
+                      "that is still used",
+                      "", store && direct ? store.getIndex() : Value());
+        continue;
+      }
+      gen.failAt(code, op->getLoc(),
+                 cat("this may write what is not a value of ",
+                     gen.typeName(type),
+                     " over the elements that a 'cast' made, which are used "
+                     "after it; write them through the cast's own view, or be "
+                     "done with that first"));
+      return false;
+    }
+    return true;
+  }
+
+  // Whether what `gone` may be can still be read once `at` has it: by another
+  // name made before, here, or by a caller that did not move it here. What a
+  // call lent `out` is apart from what its caller holds. With `here`, only what
+  // this function reads itself.
+  bool isReadAfter(const sema::FuncSig &sig, mlir::Region &body, Node gone,
+                   mlir::Operation *at, bool here = false) {
+    // What is made later comes from one of those, or from `at`.
+    auto isBefore = [&](Node n) {
+      mlir::Operation *def = keys[n].first.getDefiningOp();
+      return !def || def == at || mayPrecede(def, at);
+    };
+    for (const Reach &r : reaches[gone]) {
+      auto arg =
+          mlir::dyn_cast_or_null<mlir::BlockArgument>(keys[r.memory].first);
+      if (!here && arg && arg.getOwner() == &body.front() && !r.apart &&
+          (arg.getArgNumber() >= sig.params.size() ||
+           !sema::hasModifier(sig.params[arg.getArgNumber()].modifiers,
+                              "moved")))
+        return true;
+      for (Node n = 0; n < reaches.size(); ++n)
+        for (const Reach &its : reaches[n]) {
+          if (its.memory != r.memory || (r.apart && its.apart != r.apart))
+            continue;
+          // Held by the elements of a buffer, which any may read. A loan that a
+          // call made of what is taken over is refused where it is moved.
+          if (here && (!keys[n].first || its.lent))
+            continue;
+          if (!keys[n].first)
+            return true;
+          if (isBefore(n) && !isResultOf(n, at) &&
+              usedAfter(n, at, here ? Uses::Read : Uses::Handed))
+            return true;
+        }
+    }
+    return false;
+  }
+  bool isResultOf(Node n, mlir::Operation *at) const {
+    return mlir::isa<mlir::func::CallOp>(at) &&
+           keys[n].first.getDefiningOp() == at;
+  }
+
+  // `view` may write anything over elements of a type that has not every bit
+  // pattern, so nothing may read them as that type once it is made (#2277).
+  bool checkGone(const syntax::Node &code, const sema::FuncSig &sig,
+                 mlir::Region &body, ViewOp view) {
+    Value from = castSource(view.getResult());
+    if (from && !isReadAfter(sig, body, nodeOf(from, {}), view))
+      return true;
+    gen.failAt(code, view.getLoc(),
+               cat("this 'cast' lets code write what is not a value of ",
+                   gen.typeName(gen.elementType(from.getType())),
+                   " over elements of that type, which can be read again "
+                   "after it; cast memory that nothing else reads, as an "
+                   "allocator does"));
+    return false;
+  }
+
+  // A call may do so with what it takes over. What is moved out of a caller's
+  // is the caller's to replace.
+  bool checkTakenOver(const syntax::Node &code, const sema::FuncSig &sig,
+                      mlir::Region &body, const Taken &taken) {
+    if (!isReadAfter(sig, body, nodeOf(taken.from, taken.path), taken.call,
+                     /*here=*/true))
+      return true;
+    gen.failAt(code, taken.call->getLoc(),
+               cat("this call takes over elements of ",
+                   gen.typeName(taken.type),
+                   " and may write what is not a value of that type over them, "
+                   "but another name reads them after it"));
+    return false;
   }
 
   // Whether the goal that these arguments of `call` do not overlap is before
@@ -1741,11 +2011,24 @@ struct Gen::Views {
     for (mlir::func::CallOp call : calls)
       if (!checkApart(code, call))
         return false;
+    for (const Taken &taken : takers)
+      if (!checkTakenOver(code, sig, body, taken))
+        return false;
+    for (ViewOp view : overTyped)
+      if (!checkGone(code, sig, body, view))
+        return false;
     if (!checkOwners(code, sig, body))
       return false;
     std::vector<mlir::Operation *> ops;
     body.walk([&](mlir::Operation *op) { ops.push_back(op); });
     mlir::OpBuilder::InsertionGuard guard(gen.b_);
+    if (!typedViews.empty())
+      for (mlir::Operation *op : ops) {
+        const std::vector<Write> writes = writesOf(op);
+        for (const TypedView &cast : typedViews)
+          if (!checkUntouched(code, op, writes, cast))
+            return false;
+      }
     for (mlir::Operation *op : ops)
       forget(op, views);
     return true;

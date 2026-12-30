@@ -1,6 +1,8 @@
 // Encoder's methods for calls and pure functions.
 #include "verify/Encoder.h"
 
+#include "verify/Varying.h"
+
 namespace pia::verify {
 
 // Whether a while loop's condition calls a function `demand` cannot
@@ -273,6 +275,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       }
     }
     for (auto r : entry.getOps<contract::RequiresOp>()) {
+      if (r->hasAttr("pia.of_rec") && recsKept(r.getPredicate(), call))
+        continue;
       // A precondition the verifier cannot encode is an unknown bool:
       // the goal fails, and assuming it later assumes nothing.
       Value p = demand(r.getPredicate(), pre);
@@ -434,7 +438,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       walkFacedView(call, r);
       continue;
     }
-    if (auto v = havoc(r.getType()))
+    if (auto v = havocFor(r))
       env_[r] = *v;
   }
   // A theory's abstract function is uninterpreted; a record result is
@@ -766,7 +770,8 @@ bool Encoder::canEncodeType(Type t) {
 
 // An ordinary function in this module that takes no mutable, atomic or
 // dynamic parameters, returns no buffers, and transitively performs no
-// atomic, foreign, unsafe, address or imported side-effecting operations is
+// atomic, foreign, unsafe, address or imported side-effecting operations, nor
+// calls code it cannot see through a reference or a box, is
 // deterministic: repeated calls on equal arguments return equal values
 // (#375).
 bool Encoder::isPureFunction(mlir::func::FuncOp f) {
@@ -815,9 +820,8 @@ bool Encoder::isPureFunction(mlir::func::FuncOp f) {
     cur.walk([&](Operation *op) {
       if (!ok)
         return;
-      if (isAtomicOp(op) ||
-          mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp, ArbitraryOp, AddressOp,
-                    AtAddressOp>(op)) {
+      if (mayVary(op) || mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp,
+                                   ArbitraryOp, AddressOp, AtAddressOp>(op)) {
         ok = false;
         return;
       }
@@ -1067,7 +1071,7 @@ bool Encoder::projectsValue(mlir::func::FuncOp f) {
   f.walk([&](Operation *op) {
     if (mlir::isa<mlir::func::CallOp, mlir::scf::ForOp, mlir::scf::WhileOp,
                   AbortOp, LoadOp, StoreOp>(op) ||
-        isAtomicOp(op))
+        mayVary(op))
       ok = false;
     for (Type t : op->getResultTypes())
       if (mlir::isa<ArrayType, SliceType>(t))

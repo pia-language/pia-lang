@@ -1265,6 +1265,12 @@ def Pia_DatatypeOp : Pia_Op<"datatype"> {
     one's payload type (`none` for a constructor without one). Payloads
     keep their record types after ScalarizeRecords, which flattens only
     the values: the verifier and codegen read the datatype from here.
+
+    A `pia.wheres` attribute marks one that a quantifier or an axiom ranges
+    over. For each constructor whose payload has slices of records with a
+    `where`, it names the spec function that says what the payload's records
+    say of it, those elements included, or is empty. `pia.owns` names one that
+    says it without those elements, for each payload with a `where`.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, StrArrayAttr:$ctors,
                        TypeArrayAttr:$payloads);
@@ -1286,6 +1292,8 @@ def Pia_RecMakeOp : Pia_Op<"rec_make", [Pure]> {
     `%t = pia.rec_make "Node"(%p : !pia.record<"tree_Node", ...>) : !pia.rec<"tree">`.
     A constructor without a payload takes no operands. After
     ScalarizeRecords a record payload is passed as its fields, in order.
+    `pia.kept` marks one that code makes, whose payload a goal shows to be of
+    its type; a contract may make any.
   }];
   let arguments = (ins StrAttr:$ctor, Variadic<AnyType>:$payload);
   let results = (outs Pia_Rec:$result);
