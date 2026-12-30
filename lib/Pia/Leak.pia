@@ -20,7 +20,9 @@
 
    None of that is taken on trust for the time: piac follows each secret
    through the machine code it made, and one that reaches a branch or an
-   address is an error (src/codegen/SecretCheck.h).
+   address is an error (src/codegen/SecretCheck.h). What the CPU runs after
+   a mispredicted branch is not checked: there is no protection against
+   Spectre yet (#2378).
 
    The bodies are written once, by the metaprogram `secret_words`, and
    stamped out for each width. *)
