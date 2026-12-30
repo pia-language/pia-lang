@@ -1,0 +1,30 @@
+(** Types that have the words of `unsafe` as their names. *)
+module Words @trusted : Named
+
+(** The types, and generics whose definitions importers expand. *)
+interface Named = sig
+  let lent = type { a : u8 }
+  let view = type { b : u8 }
+  let loan = type { c : u8 }
+  let pointer = type { d : u8 }
+  let first : (t : type) -> (x : t) -> (at : u64) -> u64
+    requires unsafe lent at 8 && at % 8 = 0
+  let start : (t : type) -> (x : t) -> (b : borrowed [u8]) -> usize
+    ensures result = len b
+end
+
+let lent = type { a : u8 }
+let view = type { b : u8 }
+let loan = type { c : u8 }
+let pointer = type { d : u8 }
+
+let first (t : type) (x : t) (at : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : [u64] = unsafe view at 1 in
+  w.[0]
+
+let start (t : type) (x : t) (b : borrowed [u8]) : usize
+  ensures result = len b
+= let at = unsafe pointer b in
+  let c = unsafe loan b in
+  if at = 0 then len b else len c

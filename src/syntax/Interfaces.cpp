@@ -123,6 +123,20 @@ void collectCtors(const Node &root, const std::string &module,
   });
 }
 
+// Whether the child `i` of `n` is the word of a form that `unsafe` marks,
+// `unsafe view x n`, and not a name in scope. A type may have the word as
+// its name, as Pia.Coro's `lent` does.
+bool unsafeWord(const Node &n, size_t i) {
+  static const std::set<std::string_view> words = {"lent", "loan", "pointer",
+                                                   "view"};
+  if (i != 1 || n.kind != N::Apply || n.kids[0]->kind != N::Name ||
+      n.kids[0]->text != "unsafe")
+    return false;
+  const Node &word = *n.kids[1];
+  return (word.kind == N::Name || word.kind == N::Field) &&
+         words.count(word.text);
+}
+
 // `M.f` in the program becomes the Name `M.f` of the imported item.
 // In an imported definition, such as a generic function's body or a
 // concept's signature, `M.f` naming an item of another imported module,
@@ -132,6 +146,13 @@ void collectCtors(const Node &root, const std::string &module,
 // importer's own unqualified names must not capture the definition's.
 void resolveDotted(Node &root, const Imported &imp) {
   preorder(root, [&](Node &n) {
+    // The interface qualifies the word where the file imports a type of
+    // that name.
+    if (n.kids.size() > 1 && n.kids[1]->kind == N::Field && unsafeWord(n, 1))
+      if (auto d = dotted(*n.kids[1]); d && imp.types.count(unalias(*d, imp))) {
+        n.kids[1]->kind = N::Name;
+        n.kids[1]->kids.clear();
+      }
     if (n.kind == N::Field)
       if (auto d = dotted(n)) {
         std::string name = unalias(*d, imp);
@@ -156,7 +177,14 @@ void resolveDotted(Node &root, const Imported &imp) {
 }
 
 void rewrite(Node &root, const Imported &imp, Diagnostics &diags) {
+  std::set<const Node *> words;
   preorder(root, [&](Node &n) {
+    if (words.count(&n))
+      return false;
+    if (n.kids.size() > 1 && n.kids[1]->kind == N::Name && unsafeWord(n, 1))
+      if (auto u = imp.unqualified.find(n.kids[1]->text);
+          u != imp.unqualified.end() && imp.types.count(u->second))
+        words.insert(n.kids[1].get());
     if (n.kind == N::TypeName || n.kind == N::TypeInst ||
         n.kind == N::SigInclude) {
       n.text = unalias(n.text, imp);
@@ -392,7 +420,7 @@ void qualify(Node &root, const std::string &module,
         n.text = cat(module, ".", n.text);
     }
     for (size_t i = n.kids.size(); i-- > 0;) {
-      if (attributeWord(n, i))
+      if (attributeWord(n, i) || unsafeWord(n, i))
         continue;
       // Only a name that would be qualified needs a scope of its own.
       const std::set<std::string> *inner = params, *innerTypes = typeParams;
