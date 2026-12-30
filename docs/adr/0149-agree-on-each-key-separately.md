@@ -65,6 +65,8 @@ A wrong guess that a voter is dead costs a change of voters, and never an answer
 
 A key with no time limit is kept, and is copied to each new voter before an old list is done. A key with a time limit is a cache entry, and is forgotten when its time is up. The limit is in the key's type, so code that needs a value to last cannot be given one that may go.
 
+Dean's cache (2026-12-28) has immutable keys that go only by their time limit, and that is the second kind. The first kind is new here. The entries of a log need it, and so do the versions of deployed code.
+
 Nothing is deleted by message, since a late message could bring the key back. A voter forgets a key, and its votes, only when no message about it can still count. This rests on clocks that agree within a stated bound. The bound is an axiom of the theory's clock, and the trust report lists it. The prototypes argue that forgetting is safe; the library has to prove it from that axiom.
 
 ### 5. Where an order is needed, it is a log of keys
