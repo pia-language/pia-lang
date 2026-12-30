@@ -483,6 +483,9 @@
   "tests/verify/statics_overloads.pia": {
    "facts": 2
   },
+  "tests/verify/step_guards_axiom.pia": {
+   "contracts": 1
+  },
   "tests/verify/string_literals.pia": {},
   "tests/verify/string_patterns.pia": {},
   "tests/verify/target_items.pia": {},
@@ -755,6 +758,8 @@
   "tests/verify/statics_records.pia",
   "tests/verify/statics_reentered.pia",
   "tests/verify/statics_views.pia",
+  "tests/verify/step_guards.pia",
+  "tests/verify/step_guards_types.pia",
   "tests/verify/stored_slices.pia",
   "tests/verify/tactics.pia",
   "tests/verify/target.pia",
