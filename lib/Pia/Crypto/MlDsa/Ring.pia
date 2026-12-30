@@ -314,11 +314,11 @@ let negative_ratio (k : usize) : u32
   ensures ratio (minus 0 zetas.[k]) result
 = zetas_close (); negate zetas.[k] ratios.[k]
 
-let lemma left_over (z : int) (w : int) (a : int) (h : int) : unit
+let lemma left_over (z : int) (w : int) (a : int) (h : int) (x : int) (g : int) : unit
   requires 0 <= a && a < 4294967296
   requires z * 4294967296 >= w * 8380417 && z * 4294967296 < w * 8380417 + 8380417
-  requires h * 4294967296 <= a * w && a * w < h * 4294967296 + 4294967296
-  ensures 0 <= a * z - h * 8380417 && a * z - h * 8380417 < 16760834
+  requires x = a * z && g = a * w && h * 4294967296 <= g && g < h * 4294967296 + 4294967296
+  ensures 0 <= x - h * 8380417 && x - h * 8380417 < 16760834
 = over_low a (z * 4294967296 - w * 8380417);
   spread_out z w a h
 
@@ -335,6 +335,10 @@ let lemma spread_out (z : int) (w : int) (a : int) (h : int) : unit
 let multiply (x : u32) (y : u32) : u64
   ensures int result = int x * int y
 = let x' : u64 = x in x' * y
+
+let top (x : u64) : u32
+  ensures int result * 4294967296 <= int x && int x < int result * 4294967296 + 4294967296
+= x >> 32
 
 (* What is left of x without h times q. *)
 let less_q (x : u64) (h : u32) : int{0..16760833}
@@ -375,37 +379,53 @@ let lemma gather (z : int) (a : int) (n : int) (m : int) (u : int) (v : int) (h 
   ensures r = v + (n * z + u - h) * 8380417
 = product_parts z n m
 
-let lemma product_left (z : zq) (a : u32) (h : u32) (r : int{0..16760833}) : unit
+let lemma product_left (z : zq) (a : u32) (v : zq) (h : u32) (r : int{0..16760833}) : unit
+  requires v = leaves a
   requires int r = int a * int z - int h * 8380417
-  ensures leaves r = times z (leaves a)
+  ensures leaves r = times z v
 = let n = a / 8380417 in
-  let y = multiply (leaves a) z in
+  let y = multiply v z in
   let u = y / 8380417 in
   parts_of a n;
-  times_parts z (leaves a) y u;
-  gather (int z) (int a) (int n) (int (leaves a)) (int u) (int (times z (leaves a))) (int h) (int r);
-  once_at_most (int r) (int (times z (leaves a))) (int n * int z + int u - int h);
-  whole_same r (times z (leaves a))
+  times_parts z v y u;
+  gather (int z) (int a) (int n) (int v) (int u) (int (times z v)) (int h) (int r);
+  once_at_most (int r) (int (times z v)) (int n * int z + int u - int h);
+  whole_same r (times z v)
 
 let product (z : zq) (w : u32) (a : u32) : int{0..16760833}
   requires ratio z w
   ensures leaves result = times z (leaves a)
 = let x = multiply a z in
   let g = multiply a w in
-  let h : u32 = g >> 32 in
-  left_over (int z) (int w) (int a) (int h);
+  let h = top g in
+  left_over (int z) (int w) (int a) (int h) (int x) (int g);
   let r = less_q x h in
-  product_left z a h r;
+  product_left z a (leaves a) h r;
   r
 
 let lemma sum_leaves (x : u32) (y : u32) (r : u32) : unit
   requires int r = int x + int y
   ensures leaves r = plus (leaves x) (leaves y)
-  with leaves
+= let n = x / 8380417 in
+  let u = y / 8380417 in
+  let h = r / 8380417 in
+  parts_of x n; parts_of y u; parts_of r h;
+  sum_parts (int n) (int u) (int h) (int (leaves x)) (int (leaves y)) (int (leaves r));
+  plus_whole (leaves x) (leaves y) (leaves r)
+
+let lemma sum_parts (n : int) (u : int) (h : int) (a : int) (b : int) (c : int) : unit
+  requires h * 8380417 + c = n * 8380417 + a + u * 8380417 + b
+  requires 0 <= a && a < 8380417 && 0 <= b && b < 8380417 && 0 <= c && c < 8380417
+  ensures c = (if a + b >= 8380417 then a + b - 8380417 else a + b)
 = ()
 
-let lemma less_leaves (k : u32) (x : u32) (y : u32) (r : u32) : unit
-  requires k <= 256 && int r = int x + int k * 8380417 - int y
+let lemma plus_whole (a : zq) (b : zq) (c : zq) : unit
+  requires int c = (if int a + int b >= 8380417 then int a + int b - 8380417 else int a + int b)
+  ensures c = plus a b
+= ()
+
+let lemma less_leaves (k : u32) (c : u32) (x : u32) (y : u32) (r : u32) : unit
+  requires k <= 256 && int c = int k * 8380417 && int r = int x + int c - int y
   ensures leaves r = minus (leaves x) (leaves y)
 = let n = x / 8380417 in
   let u = y / 8380417 in
@@ -436,66 +456,8 @@ let higher (spec z : zq) (b : u32) (p : int{0..16760833}) (spec a : zq) : u32
   requires b <= 4000000000 && leaves p = times z a
   ensures leaves result = fold true z a (leaves b) && result <= b + 16760834
   with fold
-= less_leaves 2 b p (b + 16760834 - p);
+= less_leaves 2 16760834 b p (b + 16760834 - p);
   b + 16760834 - p
-
-(* The pairs of a layer that share a zeta: the lower ones and their mates.
-   Words below c are below c + 2 q after it. *)
-let butterflies (z : zq) (w : u32) (spec c : u32) (lo : inout mutable [u32]) (hi : inout mutable [u32]) : unit
-  requires len lo = len hi && ratio z w && c <= 4000000000
-  requires forall (e in 0 .. len lo). lo.[e] < c
-  ensures len lo = old (len lo) && len hi = old (len hi)
-  ensures forall (e in 0 .. len lo). leaves lo.[e] = fold false z (leaves (old lo.[e])) (leaves (old hi.[e])) && lo.[e] < c + 16760834
-  ensures forall (e in 0 .. len hi). leaves hi.[e] = fold true z (leaves (old hi.[e])) (leaves (old lo.[e])) && hi.[e] < c + 16760834
-= for j in 0 .. len lo
-    invariant len lo = old (len lo) && len hi = old (len hi)
-    invariant forall (e in 0 .. j). leaves lo.[e] = fold false z (leaves (old lo.[e])) (leaves (old hi.[e])) && lo.[e] < c + 16760834
-    invariant forall (e in 0 .. j). leaves hi.[e] = fold true z (leaves (old hi.[e])) (leaves (old lo.[e])) && hi.[e] < c + 16760834
-    invariant forall (e in j .. len lo). lo.[e] = old lo.[e]
-    invariant forall (e in j .. len hi). hi.[e] = old hi.[e]
-  do
-    let x = lo.[j] in
-    let y = hi.[j] in
-    let p = product z w y in
-    lo.[j] <- lower z x p (leaves y);
-    hi.[j] <- higher z x p (leaves y)
-  done
-
-(* The same, by places in the whole buffer. *)
-let lemma pair_seen (z : zq) (d : u32) (s : usize) (n : usize) (a : [u32; 256]) (b : [u32; 256]) (j : usize) : unit
-  requires n <= 128 && s + 2 * n <= 256 && j < n
-  requires forall (e in 0 .. n). leaves b.[s + e] = fold false z (leaves a.[s + e]) (leaves a.[s + n + e]) && b.[s + e] < d
-  requires forall (e in 0 .. n). leaves b.[s + n + e] = fold true z (leaves a.[s + n + e]) (leaves a.[s + e]) && b.[s + n + e] < d
-  ensures b.[s + j] < d && b.[s + n + j] < d
-  ensures leaves b.[s + j] = fold false z (leaves a.[s + j]) (leaves a.[s + j + n]) && leaves b.[s + n + j] = fold true z (leaves a.[s + n + j]) (leaves a.[s + j])
-= ()
-
-let lemma pairs_seen (z : zq) (d : u32) (s : usize) (n : usize) (a : [u32; 256]) (b : [u32; 256]) : unit
-  requires n <= 128 && s + 2 * n <= 256
-  requires forall (e in 0 .. n). leaves b.[s + e] = fold false z (leaves a.[s + e]) (leaves a.[s + n + e]) && b.[s + e] < d
-  requires forall (e in 0 .. n). leaves b.[s + n + e] = fold true z (leaves a.[s + n + e]) (leaves a.[s + e]) && b.[s + n + e] < d
-  ensures forall (e in s .. s + n). leaves b.[e] = fold false z (leaves a.[e]) (leaves a.[e + n])
-  ensures forall (e in s + n .. s + 2 * n). leaves b.[e] = fold true z (leaves a.[e]) (leaves a.[e - n])
-  ensures forall (e in s .. s + 2 * n). b.[e] < d
-= for j in s .. s + n
-    invariant forall (e in s .. j). b.[e] < d
-    invariant forall (e in s .. j). leaves b.[e] = fold false z (leaves a.[e]) (leaves a.[e + n])
-  do pair_seen z d s n a b (j - s) done;
-  for j in s + n .. s + 2 * n
-    invariant forall (e in s .. j). b.[e] < d
-    invariant forall (e in s + n .. j). leaves b.[e] = fold true z (leaves a.[e]) (leaves a.[e - n])
-  do pair_seen z d s n a b (j - s - n) done
-
-let pairs (z : zq) (w : u32) (spec c : u32) (s : usize) (n : usize) (a : inout mutable [u32; 256]) : unit
-  requires ratio z w && n <= 128 && s + 2 * n <= 256 && c <= 4000000000
-  requires forall (e in s .. s + 2 * n). a.[e] < c
-  ensures forall (e in 0 .. s). a.[e] = old a.[e]
-  ensures forall (e in s .. s + n). leaves a.[e] = fold false z (leaves (old a.[e])) (leaves (old a.[e + n]))
-  ensures forall (e in s + n .. s + 2 * n). leaves a.[e] = fold true z (leaves (old a.[e])) (leaves (old a.[e - n]))
-  ensures forall (e in s + 2 * n .. 256). a.[e] = old a.[e]
-  ensures forall (e in s .. s + 2 * n). a.[e] < c + 16760834
-= butterflies z w c a.[s .. s + n] a.[s + n .. s + 2 * n];
-  pairs_seen z (c + 16760834) s n (old a) a
 
 (* Layer l has m blocks of 2 n places, and the k-th starts at s. *)
 let spec shape (l : int{1..8}) (n : usize) (m : usize) : bool
@@ -509,34 +471,53 @@ let spec shape_back (l : int{1..8}) (n : usize) (m : usize) : bool
   || (l = 4 && n = 8 && m = 16) || (l = 5 && n = 16 && m = 8) || (l = 6 && n = 32 && m = 4)
   || (l = 7 && n = 64 && m = 2) || (l = 8 && n = 128 && m = 1)
 
-(* Where block k of pairs n apart starts, as a name, so that a loop over the
-   blocks has no product in its goals. *)
-let spec begins (n : usize) (k : usize) : usize @opaque
-  requires n <= 256 && k <= 256
-= 2 * n * k
+(* Where block k of a layer starts whose blocks have 2^w places, as a name, so
+   that a loop over the blocks has no shift in its goals. *)
+let spec begins (w : usize) (k : usize) : usize @opaque
+  requires 1 <= w && w <= 8 && k <= 256
+= k << w
 
-let lemma first_block (n : usize) : unit
-  requires n <= 256
-  ensures begins n 0 = 0
+(* Blocks shrink as l grows here, and grow with it in the inverse. *)
+let spec width (l : usize) : usize
+  requires 1 <= l && l <= 8
+= 9 - l
+
+let lemma first_block (w : usize) : unit
+  requires 1 <= w && w <= 8
+  ensures begins w 0 = 0
   with begins
 = ()
 
-let lemma block_at (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) : unit
-  requires (shape l n m || shape_back l n m) && k < m && s = begins n k
-  ensures s = 2 * n * k && s + 2 * n <= 256 && s + 2 * n = begins n (k + 1)
-  with begins
+(* Block k of layer l, which starts at s: the only facts about it that its
+   loop needs are what `block_starts` says, and the rest is for `pair_at`. *)
+let spec block (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) : bool @opaque
+= shape l n m && k < m && s = begins (width l) k
+
+let lemma room (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) : unit
+  requires block l n m k s
+  ensures s + 2 * n <= 256
+  with block, begins
 = ()
 
-let lemma all_blocks (l : int{1..8}) (n : usize) (m : usize) : unit
-  requires shape l n m || shape_back l n m
-  ensures begins n m = 256
+let lemma block_starts (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) : unit
+  requires shape l n m && k < m && s = begins (width l) k
+  ensures block l n m k s
+  ensures n <= 128 && s <= 256 && s + 2 * n <= 256 && m <= 128 && k < 128
+  ensures s + 2 * n = begins (width l) (k + 1)
+  with block, begins
+= ()
+
+let lemma ahead_ends (l : int{1..8}) (n : usize) (m : usize) : unit
+  requires shape l n m
+  ensures begins (width l) m = 256
   with begins
 = ()
 
 let lemma pair_at (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) : unit
-  requires shape l n m && k < m && s = 2 * n * k && j < n
+  requires block l n m k s && j < n
   ensures upper l (s + j) = false && mate l (s + j) = s + n + j && turn l (s + j) = m + k
   ensures upper l (s + n + j) && mate l (s + n + j) = s + j && turn l (s + n + j) = m + k
+  with block, begins
 = ()
 
 let spec ahead (t : type where Poly t) (p : t) (l : usize) (j : usize) : zq @opaque
@@ -552,68 +533,156 @@ let lemma ahead_next (t : type where Poly t) (p : t) (l : int{1..8}) (j : int{0.
   with ahead
 = ()
 
+(* The zeta of block k, as a name, so that a loop over its pairs does not have
+   the table in its goals. *)
+let spec turned (m : usize) (k : usize) (z : zq) : bool @opaque
+= if k < m && m <= 128 then z = zetas.[m + k] else false
+
+let lemma turned_is (m : usize) (k : usize) : unit
+  requires k < m && m <= 128
+  ensures turned m k zetas.[m + k]
+  with turned
+= ()
+
 (* One place of a pair, from what the two places held. *)
-let lemma ahead_low (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (x : zq) (y : zq) : unit
-  requires shape l n m && k < m && s = 2 * n * k && s <= j && j < s + n && s + 2 * n <= 256
-  requires x = ahead p (l - 1) j && y = ahead p (l - 1) (j + n)
-  ensures fold false zetas.[m + k] x y = ahead p l j
-= pair_at l n m k s (j - s);
-  ahead_next p l j
+let lemma ahead_low (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (z : zq) (x : zq) (y : zq) : unit
+  requires block l n m k s && j < n && n <= 128 && s <= 256 && s + 2 * n <= 256 && m <= 128 && k < 128 && turned m k z
+  requires x = ahead p (l - 1) (s + j) && y = ahead p (l - 1) (s + n + j)
+  ensures fold false z x y = ahead p l (s + j)
+  with turned
+= pair_at l n m k s j;
+  ahead_next p l (s + j)
 
-let lemma ahead_high (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (x : zq) (y : zq) : unit
-  requires shape l n m && k < m && s = 2 * n * k && s + n <= j && j < s + 2 * n && s + 2 * n <= 256
-  requires x = ahead p (l - 1) j && y = ahead p (l - 1) (j - n)
-  ensures fold true zetas.[m + k] x y = ahead p l j
-= pair_at l n m k s (j - s - n);
-  ahead_next p l j
+let lemma ahead_high (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (z : zq) (x : zq) (y : zq) : unit
+  requires block l n m k s && j < n && n <= 128 && s <= 256 && s + 2 * n <= 256 && m <= 128 && k < 128 && turned m k z
+  requires x = ahead p (l - 1) (s + n + j) && y = ahead p (l - 1) (s + j)
+  ensures fold true z x y = ahead p l (s + n + j)
+  with turned
+= pair_at l n m k s j;
+  ahead_next p l (s + n + j)
 
-(* What the pairs of a block make of its places is their next layer. *)
-let lemma ahead_block (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (a : [u32; 256]) (b : [u32; 256]) : unit
-  requires shape l n m && k < m && s = 2 * n * k && s + 2 * n <= 256
-  requires forall (e in s .. 256). leaves a.[e] = ahead p (l - 1) e
-  requires forall (e in s .. s + n). leaves b.[e] = fold false zetas.[m + k] (leaves a.[e]) (leaves a.[e + n])
-  requires forall (e in s + n .. s + 2 * n). leaves b.[e] = fold true zetas.[m + k] (leaves a.[e]) (leaves a.[e - n])
-  ensures forall (e in s .. s + 2 * n). leaves b.[e] = ahead p l e
-= for j in s .. s + n
-    invariant forall (e in s .. j). leaves b.[e] = ahead p l e
-  do ahead_low p l n m k s j (leaves a.[j]) (leaves a.[j + n]) done;
-  for j in s + n .. s + 2 * n
-    invariant forall (e in s .. j). leaves b.[e] = ahead p l e
-  do ahead_high p l n m k s j (leaves a.[j]) (leaves a.[j - n]) done
+(* A word that holds coefficient j after l layers, below c. The loops over
+   the words know nothing else of what they hold. *)
+let spec stands (p : held) (l : usize) (c : u32) (j : usize) (x : u32) : bool @opaque
+= l <= 8 && j < 256 && x < c && leaves x = ahead p l j
+
+(* The same of place e after s, so that a loop over a slice has no sum in
+   what it says. *)
+let spec placed (p : held) (l : usize) (c : u32) (s : usize) (e : usize) (x : u32) : bool @opaque
+= s <= 256 && e <= 256 && stands p l c (s + e) x
+
+let low_word (spec p : held) (spec l : int{1..8}) (spec c : u32) (spec d : u32) (spec n : usize) (spec m : usize) (spec k : usize) (spec s : usize) (spec j : usize) (spec z : zq) (x : u32) (h : int{0..16760833}) (spec y : u32) : u32
+  requires block l n m k s && j < n && n <= 128 && s <= 256 && m <= 128 && k < 128 && c <= 4000000000 && d = c + 16760834 && turned m k z
+  requires stands p (l - 1) c (s + j) x && stands p (l - 1) c (s + n + j) y
+  requires leaves h = times z (leaves y)
+  ensures placed p l d s j result
+  with placed, stands
+= room l n m k s;
+  ahead_low p l n m k s j z (leaves x) (leaves y);
+  lower z x h (leaves y)
+
+let high_word (spec p : held) (spec l : int{1..8}) (spec c : u32) (spec d : u32) (spec n : usize) (spec m : usize) (spec k : usize) (spec s : usize) (spec j : usize) (spec z : zq) (x : u32) (h : int{0..16760833}) (spec y : u32) : u32
+  requires block l n m k s && j < n && n <= 128 && s <= 256 && m <= 128 && k < 128 && c <= 4000000000 && d = c + 16760834 && turned m k z
+  requires stands p (l - 1) c (s + j) x && stands p (l - 1) c (s + n + j) y
+  requires leaves h = times z (leaves y)
+  ensures placed p l d (s + n) j result
+  with placed, stands
+= room l n m k s;
+  ahead_high p l n m k s j z (leaves y) (leaves x);
+  higher z x h (leaves y)
+
+(* The pairs of a block: the lower ones and their mates. Words below c are
+   below c + 2 q after it. *)
+let butterflies (spec p : held) (spec l : int{1..8}) (spec c : u32) (spec d : u32) (spec n : usize) (spec m : usize) (spec k : usize) (spec s : usize) (z : zq) (w : u32) (lo : inout mutable [u32]) (hi : inout mutable [u32]) : unit
+  requires block l n m k s && n <= 128 && s <= 256 && m <= 128 && k < 128 && c <= 4000000000 && d = c + 16760834
+  requires len lo = n && len hi = n && turned m k z && ratio z w
+  requires forall (e in 0 .. n). stands p (l - 1) c (s + e) lo.[e]
+  requires forall (e in 0 .. n). stands p (l - 1) c (s + n + e) hi.[e]
+  ensures len lo = n && len hi = n
+  ensures forall (e in 0 .. n). placed p l d s e lo.[e]
+  ensures forall (e in 0 .. n). placed p l d (s + n) e hi.[e]
+= for j in 0 .. len lo
+    invariant len lo = n
+    invariant len hi = n
+    invariant forall (e in 0 .. j). placed p l d s e lo.[e]
+    invariant forall (e in 0 .. j). placed p l d (s + n) e hi.[e]
+    invariant forall (e in j .. n). stands p (l - 1) c (s + e) lo.[e]
+    invariant forall (e in j .. n). stands p (l - 1) c (s + n + e) hi.[e]
+  do
+    let x = lo.[j] in
+    let y = hi.[j] in
+    let h = product z w y in
+    lo.[j] <- low_word p l c d n m k s j z x h y;
+    hi.[j] <- high_word p l c d n m k s j z x h y
+  done
+
+(* What holds of the places of a slice's two halves holds of the slice's, and
+   what holds of a slice's holds of the buffer's. *)
+let lemma stands_half (p : held) (l : usize) (d : u32) (s : usize) (n : usize) (j : usize) (x : u32) : unit
+  requires n <= 128 && s <= 256 && n <= j && j < 2 * n && s + 2 * n <= 256 && placed p l d (s + n) (j - n) x
+  ensures placed p l d s j x
+  with placed
+= ()
+
+let lemma stands_halves (p : held) (l : usize) (d : u32) (s : usize) (n : usize) (b : [u32]) : unit
+  requires n <= 128 && s <= 256 && s + 2 * n <= 256 && len b = 2 * n
+  requires forall (e in 0 .. n). placed p l d s e b.[e]
+  requires forall (e in 0 .. n). placed p l d (s + n) e b.[n + e]
+  ensures forall (e in 0 .. 2 * n). placed p l d s e b.[e]
+= for j in n .. 2 * n
+    invariant forall (e in 0 .. j). placed p l d s e b.[e]
+  do stands_half p l d s n j b.[j] done
+
+let lemma stands_at (p : held) (l : usize) (d : u32) (s : usize) (j : usize) (x : u32) : unit
+  requires s <= j && j <= 256 && placed p l d s (j - s) x
+  ensures stands p l d j x
+  with placed
+= ()
+
+let lemma stands_there (p : held) (l : usize) (d : u32) (s : usize) (t : usize) (b : [u32; 256]) : unit
+  requires s <= t && t <= 256
+  requires forall (e in 0 .. t - s). placed p l d s e b.[s + e]
+  ensures forall (e in s .. t). stands p l d e b.[e]
+= for j in s .. t
+    invariant forall (e in s .. j). stands p l d e b.[e]
+  do stands_at p l d s j b.[j] done
+
+let ahead_pairs (spec p : held) (spec l : int{1..8}) (spec c : u32) (n : usize) (m : usize) (k : usize) (s : usize) (b : inout mutable [u32]) : unit
+  requires block l n m k s && c <= 4000000000 && m <= 128 && k < 128 && k < m
+  requires n <= 128 && s <= 256 && s + 2 * n <= 256 && len b = 2 * n
+  requires forall (e in 0 .. 2 * n). stands p (l - 1) c (s + e) b.[e]
+  ensures len b = 2 * n
+  ensures forall (e in 0 .. 2 * n). placed p l (c + 16760834) s e b.[e]
+= turned_is m k;
+  butterflies p l c (c + 16760834) n m k s zetas.[m + k] (zeta_ratio (m + k)) b.[0 .. n] b.[n .. 2 * n];
+  stands_halves p l (c + 16760834) s n b
 
 let ahead_blocks (spec p : held) (spec l : int{1..8}) (spec c : u32) (n : usize) (m : usize) (k : usize) (s : usize) (a : inout mutable [u32; 256]) : unit
-  requires shape l n m && k < m && s = 2 * n * k && s + 2 * n <= 256 && c <= 4000000000
-  requires forall (e in 0 .. s). a.[e] < c + 16760834
-  requires forall (e in s .. 256). a.[e] < c
-  ensures forall (e in 0 .. s + 2 * n). a.[e] < c + 16760834
-  ensures forall (e in s + 2 * n .. 256). a.[e] < c
-  requires forall (e in 0 .. s). leaves a.[e] = ahead p l e
-  requires forall (e in s .. 256). leaves a.[e] = ahead p (l - 1) e
-  ensures forall (e in 0 .. s + 2 * n). leaves a.[e] = ahead p l e
-  ensures forall (e in s + 2 * n .. 256). leaves a.[e] = ahead p (l - 1) e
-= pairs zetas.[m + k] (zeta_ratio (m + k)) c s n a;
-  ahead_block p l n m k s (old a) a
+  requires block l n m k s && c <= 4000000000
+  requires n <= 128 && s <= 256 && s + 2 * n <= 256 && m <= 128 && k < 128 && k < m
+  requires forall (e in 0 .. s). stands p l (c + 16760834) e a.[e]
+  requires forall (e in s .. 256). stands p (l - 1) c e a.[e]
+  ensures forall (e in 0 .. s + 2 * n). stands p l (c + 16760834) e a.[e]
+  ensures forall (e in s + 2 * n .. 256). stands p (l - 1) c e a.[e]
+= ahead_pairs p l c n m k s a.[s .. s + 2 * n];
+  stands_there p l (c + 16760834) s (s + 2 * n) a
 
 let ahead_layer (spec p : held) (spec l : int{1..8}) (spec c : u32) (n : usize) (m : usize) (a : inout mutable [u32; 256]) : unit
   requires shape l n m && c <= 4000000000
-  requires forall (e in 0 .. 256). a.[e] < c
-  ensures forall (e in 0 .. 256). a.[e] < c + 16760834
-  requires forall (e in 0 .. 256). leaves a.[e] = ahead p (l - 1) e
-  ensures forall (e in 0 .. 256). leaves a.[e] = ahead p l e
+  requires forall (e in 0 .. 256). stands p (l - 1) c e a.[e]
+  ensures forall (e in 0 .. 256). stands p l (c + 16760834) e a.[e]
 = let s : mutable usize = 0 in
-  first_block n;
+  first_block (width l);
   for k in 0 .. m
-    invariant s = begins n k && s <= 256
-    invariant forall (e in 0 .. s). a.[e] < c + 16760834
-    invariant forall (e in s .. 256). a.[e] < c
-    invariant forall (e in 0 .. s). leaves a.[e] = ahead p l e
-    invariant forall (e in s .. 256). leaves a.[e] = ahead p (l - 1) e
+    invariant s = begins (width l) k && s <= 256
+    invariant forall (e in 0 .. s). stands p l (c + 16760834) e a.[e]
+    invariant forall (e in s .. 256). stands p (l - 1) c e a.[e]
   do
-    block_at l n m k s;
+    block_starts l n m k s;
     ahead_blocks p l c n m k s a;
     s <- s + 2 * n
   done;
-  all_blocks l n m
+  ahead_ends l n m
 
 let lemma ahead_start_at (a : [zq; 256]) (j : usize) : unit
   requires j < 256
@@ -638,35 +707,34 @@ let lemma ahead_same (t : type where Poly t) (p : t) (a : [zq; 256]) : unit
     invariant forall (e in 0 .. j). ahead (of_buffer a) 8 e = ahead<t> p 8 e
   do ahead_same_at<t> p a 8 j done
 
-(* A buffer's words, and what is left of them at the end. *)
 let lemma small_leaves (x : zq) : unit
   ensures leaves x = x
   with leaves
 = ()
 
-let widened (a : [zq; 256]) (b : out mutable [u32; 256]) : unit
-  ensures forall (e in 0 .. 256). leaves b.[e] = a.[e]
-  ensures forall (e in 0 .. 256). b.[e] < 8380417
-= for j in 0 .. 256
-    invariant forall (e in 0 .. j). leaves b.[e] = a.[e]
-    invariant forall (e in 0 .. j). b.[e] < 8380417
-  do small_leaves a.[j]; b.[j] <- a.[j] done
+let first_word (spec p : held) (spec j : usize) (x : zq) : u32
+  requires j < 256 && x = ahead p 0 j
+  ensures stands p 0 8380417 j result
+  with stands
+= small_leaves x; x
 
 let last_one (x : u32) : zq
   ensures result = leaves x
   with leaves
 = x % 8380417
 
-let narrowed (b : [u32; 256]) (a : out mutable [zq; 256]) : unit
-  ensures forall (e in 0 .. 256). a.[e] = leaves b.[e]
-= for j in 0 .. 256
-    invariant forall (e in 0 .. j). a.[e] = leaves b.[e]
-  do a.[j] <- last_one b.[j] done
+let last_word (spec p : held) (spec c : u32) (spec j : usize) (x : u32) : zq
+  requires j < 256 && stands p 8 c j x
+  ensures result = ahead p 8 j
+  with stands
+= last_one x
 
 let transform (a : inout mutable [zq; 256]) : unit
 = let b : mutable [u32; 256] = zeros in
   ahead_start a;
-  widened a b;
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). stands (of_buffer (old a)) 0 8380417 e b.[e]
+  do b.[j] <- first_word (of_buffer (old a)) j a.[j] done;
   ahead_layer (of_buffer (old a)) 1 8380417 128 1 b;
   ahead_layer (of_buffer (old a)) 2 25141251 64 2 b;
   ahead_layer (of_buffer (old a)) 3 41902085 32 4 b;
@@ -675,7 +743,9 @@ let transform (a : inout mutable [zq; 256]) : unit
   ahead_layer (of_buffer (old a)) 6 92184587 4 32 b;
   ahead_layer (of_buffer (old a)) 7 108945421 2 64 b;
   ahead_layer (of_buffer (old a)) 8 125706255 1 128 b;
-  narrowed b a
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). a.[e] = ahead (of_buffer (old a)) 8 e
+  do a.[j] <- last_word (of_buffer (old a)) 142467089 j b.[j] done
 
 let mate_back (l : int{1..8}) (j : int{0..255}) : int{0..255}
 = let one : u16 = 1 in let j' : u16 = j in j' ^ (one << (l - 1))
@@ -713,142 +783,210 @@ let lemma unfold_high (y : zq) (z : zq) (a : zq) (b : zq) (r : zq) : unit
   with unfold
 = ()
 
-(* c is k q and above a, so that nothing goes below zero. *)
+(* c is k q, for a k that keeps twice c in a word. *)
+let spec many_q (c : u32) (q : u32) : bool @opaque
+= 1 <= q && q <= 128 && int c = int q * 8380417
+
+(* b - a with c added, which is k q and above a, so that nothing goes below
+   zero. *)
+let less (c : u32) (spec k : u32) (a : u32) (b : u32) : u32
+  requires many_q c k && a < c && b < c && c <= 1072693376
+  ensures leaves result = minus (leaves b) (leaves a)
+  with many_q
+= less_leaves k c b a (b + c - a);
+  b + c - a
+
 let join_high (z : zq) (w : u32) (c : u32) (spec k : u32) (a : u32) (b : u32) (spec y : zq) : int{0..16760833}
   requires z = minus 0 y && ratio z w
-  requires k <= 128 && int c = int k * 8380417 && a < c && b < c
+  requires many_q c k && a < c && b < c && c <= 1072693376
   ensures leaves result = unfold true y (leaves a) (leaves b)
-= less_leaves k b a (b + c - a);
-  let r = product z w (b + c - a) in
+= let r = product z w (less c k a b) in
   unfold_high y z (leaves a) (leaves b) (leaves r);
   r
 
+(* `block`, `stands` and the rest, the other way. *)
+let spec block_back (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) : bool @opaque
+= shape_back l n m && k < m && s = begins l k
+
+let lemma room_back (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) : unit
+  requires block_back l n m k s
+  ensures s + 2 * n <= 256
+  with block_back, begins
+= ()
+
+let lemma block_back_starts (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) : unit
+  requires shape_back l n m && k < m && s = begins l k
+  ensures block_back l n m k s
+  ensures n <= 128 && s <= 256 && s + 2 * n <= 256 && k < m && m <= 128
+  ensures s + 2 * n = begins l (k + 1)
+  with block_back, begins
+= ()
+
+let lemma back_ends (l : int{1..8}) (n : usize) (m : usize) : unit
+  requires shape_back l n m
+  ensures begins l m = 256
+  with begins
+= ()
+
+let lemma pair_back (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) : unit
+  requires block_back l n m k s && j < n
+  ensures upper_back l (s + j) = false && mate_back l (s + j) = s + n + j && turn_back l (s + j) = 2 * m - 1 - k
+  ensures upper_back l (s + n + j) && mate_back l (s + n + j) = s + j && turn_back l (s + n + j) = 2 * m - 1 - k
+  with block_back, begins
+= ()
+
+(* The zeta of block k, as a name, so that a loop over its pairs does not have
+   the table in its goals. *)
+let spec turned_back (m : usize) (k : usize) (z : zq) : bool @opaque
+= if k < m && m <= 128 then z = zetas.[2 * m - 1 - k] else false
+
+let lemma turned_back_is (m : usize) (k : usize) : unit
+  requires k < m && m <= 128
+  ensures turned_back m k zetas.[2 * m - 1 - k]
+  with turned_back
+= ()
+
+let lemma back_low (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (z : zq) (x : zq) (y : zq) : unit
+  requires block_back l n m k s && j < n && n <= 128 && s <= 256 && s + 2 * n <= 256 && k < m && m <= 128 && turned_back m k z
+  requires x = back p (l - 1) (s + j) && y = back p (l - 1) (s + n + j)
+  ensures unfold false z x y = back p l (s + j)
+  with turned_back
+= pair_back l n m k s j;
+  back_next p l (s + j)
+
+let lemma back_high (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (z : zq) (x : zq) (y : zq) : unit
+  requires block_back l n m k s && j < n && n <= 128 && s <= 256 && s + 2 * n <= 256 && k < m && m <= 128 && turned_back m k z
+  requires x = back p (l - 1) (s + n + j) && y = back p (l - 1) (s + j)
+  ensures unfold true z x y = back p l (s + n + j)
+  with turned_back
+= pair_back l n m k s j;
+  back_next p l (s + n + j)
+
+let spec stood (p : held) (l : usize) (c : u32) (j : usize) (x : u32) : bool @opaque
+= l <= 8 && j < 256 && x < c && leaves x = back p l j
+
+(* The same of place e after s, so that a loop over a slice has no sum in
+   what it says. *)
+let spec laid (p : held) (l : usize) (c : u32) (s : usize) (e : usize) (x : u32) : bool @opaque
+= s <= 256 && e <= 256 && stood p l c (s + e) x
+
+let low_joined (spec p : held) (spec l : int{1..8}) (spec c : u32) (spec n : usize) (spec m : usize) (spec k : usize) (spec s : usize) (spec j : usize) (spec z : zq) (x : u32) (y : u32) : u32
+  requires block_back l n m k s && j < n && n <= 128 && s <= 256 && k < m && m <= 128 && c <= 1072693376 && turned_back m k z
+  requires stood p (l - 1) c (s + j) x && stood p (l - 1) c (s + n + j) y
+  ensures laid p l (2 * c) s j result
+  with laid, stood
+= room_back l n m k s;
+  back_low p l n m k s j z (leaves x) (leaves y);
+  join_low x y z
+
+let lemma at_least (c : u32) (q : u32) : unit
+  requires many_q c q
+  ensures c >= 8380417
+  with many_q
+= ()
+
+let high_joined (spec p : held) (spec l : int{1..8}) (c : u32) (spec q : u32) (spec n : usize) (spec m : usize) (spec k : usize) (spec s : usize) (spec j : usize) (spec z : zq) (v : zq) (w : u32) (x : u32) (y : u32) : u32
+  requires block_back l n m k s && j < n && n <= 128 && s <= 256 && k < m && m <= 128 && c <= 1072693376 && many_q c q && turned_back m k z
+  requires stood p (l - 1) c (s + j) x && stood p (l - 1) c (s + n + j) y
+  requires v = minus 0 z && ratio v w
+  ensures laid p l (2 * c) (s + n) j result
+  with laid, stood
+= at_least c q;
+  room_back l n m k s;
+  back_high p l n m k s j z (leaves y) (leaves x);
+  join_high v w c q y x z
+
 (* `butterflies` the other way. Words below c are below 2 c after it. *)
-let joins (z : zq) (w : u32) (c : u32) (spec k : u32) (lo : inout mutable [u32]) (hi : inout mutable [u32]) : unit
-  requires len lo = len hi && ratio (minus 0 z) w
-  requires 1 <= k && k <= 128 && int c = int k * 8380417
-  requires forall (e in 0 .. len lo). lo.[e] < c
-  requires forall (e in 0 .. len hi). hi.[e] < c
-  ensures len lo = old (len lo) && len hi = old (len hi)
-  ensures forall (e in 0 .. len lo). leaves lo.[e] = unfold false z (leaves (old lo.[e])) (leaves (old hi.[e])) && lo.[e] < 2 * c
-  ensures forall (e in 0 .. len hi). leaves hi.[e] = unfold true z (leaves (old hi.[e])) (leaves (old lo.[e])) && hi.[e] < 2 * c
-= let v = minus 0 z in
-  for j in 0 .. len lo
-    invariant len lo = old (len lo) && len hi = old (len hi)
-    invariant forall (e in 0 .. j). leaves lo.[e] = unfold false z (leaves (old lo.[e])) (leaves (old hi.[e])) && lo.[e] < 2 * c
-    invariant forall (e in 0 .. j). leaves hi.[e] = unfold true z (leaves (old hi.[e])) (leaves (old lo.[e])) && hi.[e] < 2 * c
-    invariant forall (e in j .. len lo). lo.[e] = old lo.[e]
-    invariant forall (e in j .. len hi). hi.[e] = old hi.[e]
+let joins (spec p : held) (spec l : int{1..8}) (c : u32) (spec q : u32) (spec n : usize) (spec m : usize) (spec k : usize) (spec s : usize) (spec z : zq) (v : zq) (w : u32) (lo : inout mutable [u32]) (hi : inout mutable [u32]) : unit
+  requires block_back l n m k s && n <= 128 && s <= 256 && k < m && m <= 128 && c <= 1072693376 && many_q c q
+  requires len lo = n && len hi = n && v = minus 0 z && turned_back m k z && ratio v w
+  requires forall (e in 0 .. n). stood p (l - 1) c (s + e) lo.[e]
+  requires forall (e in 0 .. n). stood p (l - 1) c (s + n + e) hi.[e]
+  ensures len lo = n && len hi = n
+  ensures forall (e in 0 .. n). laid p l (2 * c) s e lo.[e]
+  ensures forall (e in 0 .. n). laid p l (2 * c) (s + n) e hi.[e]
+= for j in 0 .. len lo
+    invariant len lo = n
+    invariant len hi = n
+    invariant forall (e in 0 .. j). laid p l (2 * c) s e lo.[e]
+    invariant forall (e in 0 .. j). laid p l (2 * c) (s + n) e hi.[e]
+    invariant forall (e in j .. n). stood p (l - 1) c (s + e) lo.[e]
+    invariant forall (e in j .. n). stood p (l - 1) c (s + n + e) hi.[e]
   do
     let x = lo.[j] in
     let y = hi.[j] in
-    lo.[j] <- join_low x y z;
-    hi.[j] <- join_high v w c k y x z
+    lo.[j] <- low_joined p l c n m k s j z x y;
+    hi.[j] <- high_joined p l c q n m k s j z v w x y
   done
 
-let lemma join_seen (z : zq) (d : u32) (s : usize) (n : usize) (a : [u32; 256]) (b : [u32; 256]) (j : usize) : unit
-  requires n <= 128 && s + 2 * n <= 256 && j < n
-  requires forall (e in 0 .. n). leaves b.[s + e] = unfold false z (leaves a.[s + e]) (leaves a.[s + n + e]) && b.[s + e] < d
-  requires forall (e in 0 .. n). leaves b.[s + n + e] = unfold true z (leaves a.[s + n + e]) (leaves a.[s + e]) && b.[s + n + e] < d
-  ensures b.[s + j] < d && b.[s + n + j] < d
-  ensures leaves b.[s + j] = unfold false z (leaves a.[s + j]) (leaves a.[s + j + n]) && leaves b.[s + n + j] = unfold true z (leaves a.[s + n + j]) (leaves a.[s + j])
+(* What holds of the places of a slice's two halves holds of the slice's, and
+   what holds of a slice's holds of the buffer's. *)
+let lemma stood_half (p : held) (l : usize) (d : u32) (s : usize) (n : usize) (j : usize) (x : u32) : unit
+  requires n <= 128 && s <= 256 && n <= j && j < 2 * n && s + 2 * n <= 256 && laid p l d (s + n) (j - n) x
+  ensures laid p l d s j x
+  with laid
 = ()
 
-let lemma joins_seen (z : zq) (d : u32) (s : usize) (n : usize) (a : [u32; 256]) (b : [u32; 256]) : unit
-  requires n <= 128 && s + 2 * n <= 256
-  requires forall (e in 0 .. n). leaves b.[s + e] = unfold false z (leaves a.[s + e]) (leaves a.[s + n + e]) && b.[s + e] < d
-  requires forall (e in 0 .. n). leaves b.[s + n + e] = unfold true z (leaves a.[s + n + e]) (leaves a.[s + e]) && b.[s + n + e] < d
-  ensures forall (e in s .. s + n). leaves b.[e] = unfold false z (leaves a.[e]) (leaves a.[e + n])
-  ensures forall (e in s + n .. s + 2 * n). leaves b.[e] = unfold true z (leaves a.[e]) (leaves a.[e - n])
-  ensures forall (e in s .. s + 2 * n). b.[e] < d
-= for j in s .. s + n
-    invariant forall (e in s .. j). b.[e] < d
-    invariant forall (e in s .. j). leaves b.[e] = unfold false z (leaves a.[e]) (leaves a.[e + n])
-  do join_seen z d s n a b (j - s) done;
-  for j in s + n .. s + 2 * n
-    invariant forall (e in s .. j). b.[e] < d
-    invariant forall (e in s + n .. j). leaves b.[e] = unfold true z (leaves a.[e]) (leaves a.[e - n])
-  do join_seen z d s n a b (j - s - n) done
+let lemma stood_halves (p : held) (l : usize) (d : u32) (s : usize) (n : usize) (b : [u32]) : unit
+  requires n <= 128 && s <= 256 && s + 2 * n <= 256 && len b = 2 * n
+  requires forall (e in 0 .. n). laid p l d s e b.[e]
+  requires forall (e in 0 .. n). laid p l d (s + n) e b.[n + e]
+  ensures forall (e in 0 .. 2 * n). laid p l d s e b.[e]
+= for j in n .. 2 * n
+    invariant forall (e in 0 .. j). laid p l d s e b.[e]
+  do stood_half p l d s n j b.[j] done
 
-let join_pairs (z : zq) (w : u32) (c : u32) (spec q : u32) (s : usize) (n : usize) (a : inout mutable [u32; 256]) : unit
-  requires ratio (minus 0 z) w && n <= 128 && s + 2 * n <= 256
-  requires 1 <= q && q <= 128 && int c = int q * 8380417
-  requires forall (e in s .. s + 2 * n). a.[e] < c
-  ensures forall (e in 0 .. s). a.[e] = old a.[e]
-  ensures forall (e in s .. s + n). leaves a.[e] = unfold false z (leaves (old a.[e])) (leaves (old a.[e + n]))
-  ensures forall (e in s + n .. s + 2 * n). leaves a.[e] = unfold true z (leaves (old a.[e])) (leaves (old a.[e - n]))
-  ensures forall (e in s + 2 * n .. 256). a.[e] = old a.[e]
-  ensures forall (e in s .. s + 2 * n). a.[e] < 2 * c
-= joins z w c q a.[s .. s + n] a.[s + n .. s + 2 * n];
-  joins_seen z (2 * c) s n (old a) a
-
-let lemma pair_back (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) : unit
-  requires shape_back l n m && k < m && s = 2 * n * k && s <= j && j < s + n
-  ensures upper_back l j = false && mate_back l j = j + n && turn_back l j = 2 * m - 1 - k
-  ensures upper_back l (j + n) && mate_back l (j + n) = j && turn_back l (j + n) = 2 * m - 1 - k
+let lemma stood_at (p : held) (l : usize) (d : u32) (s : usize) (j : usize) (x : u32) : unit
+  requires s <= j && j <= 256 && laid p l d s (j - s) x
+  ensures stood p l d j x
+  with laid
 = ()
 
-let lemma back_low (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (x : zq) (y : zq) : unit
-  requires shape_back l n m && k < m && s = 2 * n * k && s <= j && j < s + n && s + 2 * n <= 256
-  requires x = back p (l - 1) j && y = back p (l - 1) (j + n)
-  ensures unfold false zetas.[2 * m - 1 - k] x y = back p l j
-= pair_back l n m k s j;
-  back_next p l j
+let lemma stood_there (p : held) (l : usize) (d : u32) (s : usize) (t : usize) (b : [u32; 256]) : unit
+  requires s <= t && t <= 256
+  requires forall (e in 0 .. t - s). laid p l d s e b.[s + e]
+  ensures forall (e in s .. t). stood p l d e b.[e]
+= for j in s .. t
+    invariant forall (e in s .. j). stood p l d e b.[e]
+  do stood_at p l d s j b.[j] done
 
-let lemma back_high (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (j : usize) (x : zq) (y : zq) : unit
-  requires shape_back l n m && k < m && s = 2 * n * k && s + n <= j && j < s + 2 * n && s + 2 * n <= 256
-  requires x = back p (l - 1) j && y = back p (l - 1) (j - n)
-  ensures unfold true zetas.[2 * m - 1 - k] x y = back p l j
-= pair_back l n m k s (j - n);
-  back_next p l j
-
-let lemma back_block (p : held) (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) (a : [u32; 256]) (b : [u32; 256]) : unit
-  requires shape_back l n m && k < m && s = 2 * n * k && s + 2 * n <= 256
-  requires forall (e in s .. 256). leaves a.[e] = back p (l - 1) e
-  requires forall (e in s .. s + n). leaves b.[e] = unfold false zetas.[2 * m - 1 - k] (leaves a.[e]) (leaves a.[e + n])
-  requires forall (e in s + n .. s + 2 * n). leaves b.[e] = unfold true zetas.[2 * m - 1 - k] (leaves a.[e]) (leaves a.[e - n])
-  ensures forall (e in s .. s + 2 * n). leaves b.[e] = back p l e
-= for j in s .. s + n
-    invariant forall (e in s .. j). leaves b.[e] = back p l e
-  do back_low p l n m k s j (leaves a.[j]) (leaves a.[j + n]) done;
-  for j in s + n .. s + 2 * n
-    invariant forall (e in s .. j). leaves b.[e] = back p l e
-  do back_high p l n m k s j (leaves a.[j]) (leaves a.[j - n]) done
+let back_pairs (spec p : held) (spec l : int{1..8}) (c : u32) (spec q : u32) (n : usize) (m : usize) (k : usize) (s : usize) (b : inout mutable [u32]) : unit
+  requires block_back l n m k s && c <= 1072693376 && many_q c q && k < m && m <= 128
+  requires n <= 128 && s <= 256 && s + 2 * n <= 256 && len b = 2 * n
+  requires forall (e in 0 .. 2 * n). stood p (l - 1) c (s + e) b.[e]
+  ensures len b = 2 * n
+  ensures forall (e in 0 .. 2 * n). laid p l (2 * c) s e b.[e]
+= turned_back_is m k;
+  joins p l c q n m k s zetas.[2 * m - 1 - k] (minus 0 zetas.[2 * m - 1 - k]) (negative_ratio (2 * m - 1 - k)) b.[0 .. n] b.[n .. 2 * n];
+  stood_halves p l (2 * c) s n b
 
 let back_blocks (spec p : held) (spec l : int{1..8}) (c : u32) (spec q : u32) (n : usize) (m : usize) (k : usize) (s : usize) (a : inout mutable [u32; 256]) : unit
-  requires shape_back l n m && k < m && s = 2 * n * k && s + 2 * n <= 256
-  requires 1 <= q && q <= 128 && int c = int q * 8380417
-  requires forall (e in 0 .. s). a.[e] < 2 * c
-  requires forall (e in s .. 256). a.[e] < c
-  ensures forall (e in 0 .. s + 2 * n). a.[e] < 2 * c
-  ensures forall (e in s + 2 * n .. 256). a.[e] < c
-  requires forall (e in 0 .. s). leaves a.[e] = back p l e
-  requires forall (e in s .. 256). leaves a.[e] = back p (l - 1) e
-  ensures forall (e in 0 .. s + 2 * n). leaves a.[e] = back p l e
-  ensures forall (e in s + 2 * n .. 256). leaves a.[e] = back p (l - 1) e
-= join_pairs zetas.[2 * m - 1 - k] (negative_ratio (2 * m - 1 - k)) c q s n a;
-  back_block p l n m k s (old a) a
+  requires block_back l n m k s && c <= 1072693376 && many_q c q
+  requires n <= 128 && s <= 256 && s + 2 * n <= 256 && k < m && m <= 128
+  requires forall (e in 0 .. s). stood p l (2 * c) e a.[e]
+  requires forall (e in s .. 256). stood p (l - 1) c e a.[e]
+  ensures forall (e in 0 .. s + 2 * n). stood p l (2 * c) e a.[e]
+  ensures forall (e in s + 2 * n .. 256). stood p (l - 1) c e a.[e]
+= back_pairs p l c q n m k s a.[s .. s + 2 * n];
+  stood_there p l (2 * c) s (s + 2 * n) a
 
 let back_layer (spec p : held) (spec l : int{1..8}) (c : u32) (spec q : u32) (n : usize) (m : usize) (a : inout mutable [u32; 256]) : unit
   requires shape_back l n m && 1 <= q && q <= 128 && int c = int q * 8380417
-  requires forall (e in 0 .. 256). a.[e] < c
-  ensures forall (e in 0 .. 256). a.[e] < 2 * c
-  requires forall (e in 0 .. 256). leaves a.[e] = back p (l - 1) e
-  ensures forall (e in 0 .. 256). leaves a.[e] = back p l e
+  requires forall (e in 0 .. 256). stood p (l - 1) c e a.[e]
+  ensures forall (e in 0 .. 256). stood p l (2 * c) e a.[e]
+  with many_q
 = let s : mutable usize = 0 in
-  first_block n;
+  first_block l;
   for k in 0 .. m
-    invariant s = begins n k && s <= 256
-    invariant forall (e in 0 .. s). a.[e] < 2 * c
-    invariant forall (e in s .. 256). a.[e] < c
-    invariant forall (e in 0 .. s). leaves a.[e] = back p l e
-    invariant forall (e in s .. 256). leaves a.[e] = back p (l - 1) e
+    invariant s = begins l k && s <= 256
+    invariant forall (e in 0 .. s). stood p l (2 * c) e a.[e]
+    invariant forall (e in s .. 256). stood p (l - 1) c e a.[e]
   do
-    block_at l n m k s;
+    block_back_starts l n m k s;
     back_blocks p l c q n m k s a;
     s <- s + 2 * n
   done;
-  all_blocks l n m
+  back_ends l n m
 
 let lemma back_start_at (a : [zq; 256]) (j : usize) : unit
   requires j < 256
@@ -881,10 +1019,24 @@ let scale (w : u32) (x : u32) : zq
 = let r = product 8347681 w x in
   if r >= 8380417 then r - 8380417 else r
 
+let first_back (spec p : held) (spec j : usize) (x : zq) : u32
+  requires j < 256 && x = back p 0 j
+  ensures stood p 0 8380417 j result
+  with stood
+= small_leaves x; x
+
+let last_back (spec p : held) (spec c : u32) (spec j : usize) (w : u32) (x : u32) : zq
+  requires j < 256 && stood p 8 c j x && ratio 8347681 w
+  ensures result = scaled (back p 8 j)
+  with stood
+= scale w x
+
 let restore (a : inout mutable [zq; 256]) : unit
 = let b : mutable [u32; 256] = zeros in
   back_start a;
-  widened a b;
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). stood (of_buffer (old a)) 0 8380417 e b.[e]
+  do b.[j] <- first_back (of_buffer (old a)) j a.[j] done;
   back_layer (of_buffer (old a)) 1 8380417 1 1 128 b;
   back_layer (of_buffer (old a)) 2 16760834 2 2 64 b;
   back_layer (of_buffer (old a)) 3 33521668 4 4 32 b;
@@ -896,4 +1048,4 @@ let restore (a : inout mutable [zq; 256]) : unit
   let w = ratio_of 8347681 in
   for j in 0 .. 256
     invariant forall (e in 0 .. j). a.[e] = scaled (back (of_buffer (old a)) 8 e)
-  do a.[j] <- scale w b.[j] done
+  do a.[j] <- last_back (of_buffer (old a)) 2145386752 j w b.[j] done
