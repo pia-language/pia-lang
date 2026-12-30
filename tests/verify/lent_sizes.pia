@@ -1,6 +1,6 @@
 (* How many bytes are lent may be said with `size_of`, and with a number that is
    narrower than an address (ADR 0148).
-// RUN: piac --verify --no-lint --allow-unproved=short %s | FileCheck %s
+// RUN: not piac --verify --no-lint %s | FileCheck %s
 *)
 module LentSizes @trusted
 

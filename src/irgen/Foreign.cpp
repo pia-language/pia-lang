@@ -1154,8 +1154,8 @@ Value Gen::elementSize(Location l, Type t) {
   Value whole = all;
   for (auto [i, f] : llvm::enumerate(rec.getFieldTypes()))
     if (!rec.isSpecField(i) && standIns_.contains(f))
-      whole = exactWrap(create<AddOp>(l, types_.usize(), whole,
-                                      sizeSymbol(l, f), wrap));
+      whole = exactWrap(
+          create<AddOp>(l, types_.usize(), whole, sizeSymbol(l, f), wrap));
   if (whole != all)
     derivedAssume(l, cmp(l, CmpPredicate::eq, s, whole));
   return s;
