@@ -201,10 +201,11 @@ std::vector<std::string> Gen::recordModules(llvm::ArrayRef<Type> types) {
 // exact type over a conversion), or equal on all of them and not
 // generic while the other is. The unique candidate that beats every
 // other viable one is called.
-R Gen::genOverloadedCall(const Node &n, const std::string &name,
+R Gen::genOverloadedCall(const Node &n, const std::string &called,
                          const std::vector<sema::FuncSig *> &set,
                          const Node *targs,
                          const std::vector<const Node *> &args, Type expected) {
+  const std::string name(sema::behindWrapper(called)); // as written
   // A lemma's arguments are spec, `spent c` included, when every
   // candidate is a lemma, as they are once one is chosen.
   bool lemmas = llvm::all_of(set, [](const sema::FuncSig *s) {
@@ -223,7 +224,7 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
         R last = std::nullopt;
         for (const std::string &c : counters) {
           std::string saved = std::exchange(costCounter_, c);
-          last = genOverloadedCall(n, name, set, targs, args, expected);
+          last = genOverloadedCall(n, called, set, targs, args, expected);
           costCounter_ = saved;
           if (!last)
             return std::nullopt;
@@ -347,7 +348,7 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
   };
   for (sema::FuncSig *cand : set) {
     std::string label =
-        !cand->isGeneric() ? cat("'", cand->name, "'")
+        !cand->isGeneric() ? cat("'", sema::behindWrapper(cand->name), "'")
         : generics == 1
             ? cat("the generic '", name, "'")
             : cat("the generic '", name, "' at line ", cand->item->loc.line);

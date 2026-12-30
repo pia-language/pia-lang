@@ -535,6 +535,13 @@ std::string Gen::specOnlyMessage(Type t) {
 
 // Why code cannot read the spec binding `b` (ADR 0058).
 std::string Gen::specReadMessage(const Binding &b) {
+  // Only a state of another module has a dot in its name and is spec state.
+  if (auto [module, state] = llvm::StringRef(b.name).rsplit('.');
+      !state.empty())
+    return cat("'", state.str(), "' is a state of the module ", module.str(),
+               ", which only contracts, loop invariants, asserts, lemma calls "
+               "and spec parameters may read here; code calls a function of "
+               "that module that returns what it needs (ADR 0144)");
   return cat("'", b.name,
              "' is spec state, which code may write but not "
              "read: only contracts, loop invariants, asserts, lemma calls and "
@@ -1904,6 +1911,15 @@ const Node &Gen::resolvedInvariant(const std::string &key,
   return r == stateInvariants_.end() ? written : *r->second;
 }
 
+// Whether the state `name`, whose buffer is a `t`, has no bytes: its values
+// are spec-only, or it is another module's, which holds them.
+bool Gen::noBytes(const std::string &name, Type t) const {
+  const auto &states = options_.moduleState->states;
+  auto d = states.find(name);
+  return (d != states.end() && d->second->foreign) ||
+         !hasCodeLeaf(mlir::cast<ArrayType>(t).getElementType());
+}
+
 // Binds the state `decl` to its global, and assumes what holds of it
 // between calls into the module, unless it is `fresh`.
 bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
@@ -1944,7 +1960,7 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
   b->writable = true;
   b->entry = op.getResult();
   b->state = true;
-  b->spec = !hasCodeLeaf(mlir::cast<ArrayType>(t).getElementType());
+  b->spec = noBytes(decl.name, t);
   if (b->spec)
     op->setAttr(PiaDialect::getSpecStateAttrName(), b_.getUnitAttr());
   b->lenders.push_back(regionBinding("program"));
@@ -2399,7 +2415,7 @@ void Gen::ensureStaticParams(const sema::FuncSig &csig) {
     p.modifiers = "borrowed inout mutable";
     // A state of only spec-only values, such as a theory's sort, has no bytes
     // (ADR 0144, section 2): codegen erases its buffer.
-    p.spec = !hasCodeLeaf(mlir::cast<ArrayType>(t).getElementType());
+    p.spec = noBytes(name, t);
     p.loc = at;
     p.isStatic = true;
     sig.params.push_back(std::move(p));
@@ -2459,7 +2475,14 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
         own.emplace(s, StaticInstance{s, {}});
     if (!own.empty()) {
       options_.collect->direct[sig.name].insert(own.begin(), own.end());
-      assignedInstances(orig, own, options_.collect->directWrites[sig.name]);
+      std::set<std::string> &writes = options_.collect->directWrites[sig.name];
+      assignedInstances(orig, own, writes);
+      if (const Node *said = resultAttr(&orig, "changes");
+          said && hasFlag(orig, "import"))
+        for (const syntax::NodePtr &a : said->kids)
+          if (std::string s = llvm::StringRef(a->text).trim('"').str();
+              own.contains(s))
+            writes.insert(s);
     }
     if (!sig.params.empty() && sig.params[0].name == kSelf)
       if (auto self = mlir::dyn_cast<RecordType>(sig.params[0].type))

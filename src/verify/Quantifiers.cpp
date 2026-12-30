@@ -76,6 +76,9 @@ Value Encoder::demand(Value v, Demand &d) {
   Operation *op = v.getDefiningOp();
   if (!op)
     return d.envForBlockArgs ? env_.lookup(v) : Value();
+  // The state that a wrapper binds is what it held then, not one more.
+  if (mlir::isa<StateOp>(op))
+    return env_.lookup(v);
   Value result;
   if (auto old = mlir::dyn_cast<contract::OldOp>(op);
       old && d.oldArrays && mlir::isa<ArrayType, SliceType>(v.getType()) &&

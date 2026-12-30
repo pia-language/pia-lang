@@ -54,7 +54,7 @@ class ImportTest(unittest.TestCase):
         cls.objects = {
             m: compile_module(cls.dir, os.path.join(INPUTS, m + ".pia"))
             for m in ("pixels", "tally_statics", "init_zulu", "init_mid",
-                      "init_alpha", "init_fails")}
+                      "init_alpha", "init_fails", "listed_count")}
 
     @classmethod
     def tearDownClass(cls):
@@ -65,6 +65,27 @@ class ImportTest(unittest.TestCase):
                 *("--module=" + self.objects[m] for m in modules)]
 
     # A cell calls the module's code, and is proved against its contracts.
+    def test_listed_state(self):
+        # Contracts in cells name a state that the interface lists, beside
+        # one of the session's own, and only the module holds its value.
+        cells = ["import Listed.Count.Counts as C",
+                 "let f () : u32 ensures C.n = 2 = "
+                 "C.zero (); C.bump (); C.bump (); C.now ()",
+                 "f ()",
+                 "let mine : mutable u32 = 5",
+                 "let g () : u32 ensures mine = 6 && C.n = 0 = "
+                 "mine <- 6; C.zero (); mine",
+                 "g () + C.now ()",
+                 "assert C.n = 0",
+                 "C.n"]
+        replies, _ = session(cells, "--iface-path=" + self.dir,
+                             "--module=" + self.objects["listed_count"])
+        self.assertEqual(value(replies[2]), "2")
+        self.assertEqual(value(replies[5]), "6")
+        self.assertFalse(replies[6]["ok"])
+        self.assertIn("is a state of the module Listed.Count",
+                      errors(replies[7]))
+
     def test_calls(self):
         r, _ = session([
             "import Image.Pixels.Ops as P",

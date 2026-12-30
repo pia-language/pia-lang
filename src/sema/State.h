@@ -37,6 +37,9 @@ inline constexpr const char *kInitPrefix = "__pia_init_";
 // The hidden function that proves that the initial values of a state and of
 // the others its invariant names meet that invariant together.
 inline constexpr const char *kMeetPrefix = "__pia_meet_";
+// The hidden function that proves that the invariant an interface publishes of
+// a state follows from those its module keeps.
+inline constexpr const char *kShownPrefix = "__pia_shown_";
 // The flag of an 'assume' that piac made and has a proof for.
 inline constexpr const char *kDerivedFlag = "derived";
 
@@ -68,6 +71,12 @@ struct StateDecl {
   // 9): a function that names it has a wrapper that holds its lock.
   bool locked = false;
   syntax::NodePtr initExpr;
+  // A state that another module's interface lists (ADR 0144, section 2). It
+  // has no bytes here: it says what the other module's state holds, and only
+  // calls into that module move it.
+  bool foreign = false;
+  // An interface of this module lists it.
+  bool listed = false;
 };
 
 // Whether the state or static `item` carries `@<mark>` after its type.
@@ -230,6 +239,10 @@ inline constexpr const char *kStatefulPrefix = "__pia_stateful_";
 // state's lock around it. The number tells overloads apart, since each has
 // locks of its own.
 inline constexpr const char *kLockedPrefix = "__pia_locked_";
+
+// What an assignment writes, or part of: the `s` of `s.f <- e`. Null for any
+// other node.
+const syntax::Node *assignedPlace(const syntax::Node &n);
 
 // The name that the program gave what is `name` behind a wrapper.
 std::string_view behindWrapper(std::string_view name);

@@ -27,6 +27,11 @@ them. This file proves, over a small language of code:
    and keep the state's invariant, at every call they make as well.
 8. `reentry_needed`: without it at the calls it is false, since the code a
    module calls may call back into the module (#1892).
+9. `listed_sound`: an importer may also name a state that the module's
+   interface lists, and take a call with no `@changes` of it to leave it as
+   it was, with no goal that says so (ADR 0144).
+10. `mark_needed`: that is false unless such a function sets the state
+    nowhere and calls only others like it.
 
 The model is small on purpose: one flat state, no spreads, errors, overflow
 or division, and a loop forgets all but its invariant. Buffers, aliasing and
@@ -101,7 +106,11 @@ def VerifiedFn (C : Fn → Contract S) (c : Code S) (k : Contract S) : Prop :=
 def Verified (P : Fn → Code S) (C : Fn → Contract S) : Prop :=
   ∀ f, VerifiedFn C (P f) (C f)
 
-theorem run_sound (P : Fn → Code S) (C : Fn → Contract S) (hv : Verified P C) :
+/-- `run_sound`, where what a caller knows of a callee may also come from its
+runs, and not from its goals alone. -/
+theorem run_sound_by (P : Fn → Code S) (C : Fn → Contract S)
+    (hv : ∀ f s, (C f).pre s → (∀ g ∈ goals C (P f) (fun x => x = s), Holds g) ∧
+      ∀ t, Run P C (P f) s (.ok t) → after C (P f) (fun x => x = s) t → (C f).post s t) :
     ∀ c s o, Run P C c s o → ∀ K : S → Prop, K s → (∀ g ∈ goals C c K, Holds g) →
       ∃ t, o = .ok t ∧ after C c K t := by
   intro c s o h
@@ -132,11 +141,11 @@ theorem run_sound (P : Fn → Code S) (C : Fn → Contract S) (hv : Verified P C
   | fails hp =>
     intro K hk hg
     exact absurd (hg (K, _) (by simp [goals]) _ hk) hp
-  | @call f s o hp _ ih =>
+  | @call f s o hp hr ih =>
     intro K hk _
     obtain ⟨hg, hpost⟩ := hv f s hp
     obtain ⟨t, ht, ha⟩ := ih (fun x => x = s) rfl hg
-    exact ⟨t, ht, s, hk, hpost t ha⟩
+    exact ⟨t, ht, s, hk, hpost t (ht ▸ hr) ha⟩
   | callB hp =>
     intro K hk hg
     exact absurd (hg (K, _) (by simp [goals]) _ hk) hp
@@ -163,6 +172,11 @@ theorem run_sound (P : Fn → Code S) (C : Fn → Contract S) (hv : Verified P C
     have hi : i s := hg (K, i) (by simp [goals]) s hk
     obtain ⟨t, ht, _⟩ := ihx (fun s => i s ∧ b s) ⟨hi, hb⟩ (fun g m => hg g (by simp [goals, m]))
     cases ht
+
+theorem run_sound (P : Fn → Code S) (C : Fn → Contract S) (hv : Verified P C) :
+    ∀ c s o, Run P C c s o → ∀ K : S → Prop, K s → (∀ g ∈ goals C c K, Holds g) →
+      ∃ t, o = .ok t ∧ after C c K t :=
+  run_sound_by P C fun f s h => ⟨(hv f s h).1, fun t _ => (hv f s h).2 t⟩
 
 /-- A program is started by the operating system, which proves nothing, so
 its entry's precondition is a goal of its own. -/
@@ -504,6 +518,125 @@ theorem reentry_needed : ∃ (P : Fn → Code (Int × Int)) (D : Fn → Contract
     exact ⟨hp.2, hp.2⟩
   · exact .seq .set (.seq (.call trivial (.call trivial .set)) .set)
 
+/-! ### States that an interface lists -/
+
+/-- Code that leaves what `view` shows as it was: nothing in it sets that to
+something else, and it calls only functions of `Q`. This is what the walk
+that works marks out asks of a body. -/
+def Still {V : Type} (view : S → V) (Q : Fn → Prop) : Code S → Prop
+  | .set f => ∀ s, view (f s) = view s
+  | .seq a b => Still view Q a ∧ Still view Q b
+  | .ite _ x y => Still view Q x ∧ Still view Q y
+  | .assert _ => True
+  | .call f => Q f
+  | .loop _ _ x => Still view Q x
+
+/-- `k`, and that what `view` shows is as it was where the function is in
+`Q`: what a caller knows of a function whose entry has no `@changes`. -/
+def Contract.still {V : Type} (view : S → V) (Q : Fn → Prop) (f : Fn) (k : Contract S) :
+    Contract S :=
+  ⟨k.pre, fun s t => k.post s t ∧ (Q f → view t = view s)⟩
+
+theorem still_keep {V : Type} (view : S → V) (Q : Fn → Prop) (I : S → Prop) :
+    ∀ c : Code S, Still view Q c → Still view Q (c.keep I) := by
+  intro c
+  induction c with
+  | set _ => exact id
+  | seq _ _ a b => exact fun h => ⟨a h.1, b h.2⟩
+  | ite _ _ _ a b => exact fun h => ⟨a h.1, b h.2⟩
+  | assert _ => exact id
+  | call _ => exact id
+  | loop _ _ _ a => exact fun h => a h
+
+/-- Where every function of `Q` has such a body, none of them moves the view,
+whatever its contract says. -/
+theorem still_run {V : Type} (view : S → V) (Q : Fn → Prop) (P : Fn → Code S)
+    (C : Fn → Contract S) (hq : ∀ f, Q f → Still view Q (P f)) :
+    ∀ c s o, Run P C c s o → Still view Q c → ∀ t, o = .ok t → view t = view s := by
+  intro c s o h
+  induction h with
+  | set => rintro hs _ ⟨⟩; exact hs _
+  | seq _ _ a b => exact fun hs t e => (b hs.2 t e).trans (a hs.1 _ rfl)
+  | seqB _ _ => rintro _ _ ⟨⟩
+  | then_ _ _ a => exact fun hs => a hs.1
+  | else_ _ _ a => exact fun hs => a hs.2
+  | holds _ => rintro _ _ ⟨⟩; rfl
+  | fails _ => rintro _ _ ⟨⟩
+  | call _ _ a => exact fun hs => a (hq _ hs)
+  | callB _ => rintro _ _ ⟨⟩
+  | done _ => rintro _ _ ⟨⟩; rfl
+  | again _ _ _ a b => exact fun hs t e => (b hs t e).trans (a hs _ rfl)
+  | againB _ _ _ => rintro _ _ ⟨⟩
+
+/-- An importer may name a listed state, `view`, in its contracts, and take a
+call of a function that is not marked to leave it as it was (ADR 0144,
+section 2). As `state_sound`, with those frames, `Q` being the functions with
+no `@changes` of the state: it is sound when no body of `Q` sets the state or
+calls a function outside `Q`, which is what piac checks of a promise and how
+it works a mark out. No goal has to state the frames. -/
+theorem listed_sound {V : Type} (view : S → V) (Q : Fn → Prop) (I : S → Prop)
+    (P : Fn → Code S) (D : Fn → Contract S) (inside : Fn → Prop)
+    (hq : ∀ f, Q f → Still view Q (P f))
+    (hin : ∀ f, inside f →
+      VerifiedFn (fun g => ((D g).still view Q g).keep I) (P f) ((D f).keep I))
+    (hout : ∀ f, ¬ inside f →
+      VerifiedFn (fun g => (D g).still view Q g) (P f) (D f) ∧ Outside I (P f))
+    (main : Fn) (s : S) (hs : (D main).pre s) (hi : I s) :
+    ∀ o, Run P (fun g => ((D g).still view Q g).keep I) (P main) s o →
+      ∃ t, o = .ok t ∧ (D main).post s t ∧ I t ∧ (Q main → view t = view s) := by
+  classical
+  intro o h
+  let E : Fn → Contract S := fun g => (D g).still view Q g
+  let P' : Fn → Code S := fun f => if inside f then P f else (P f).keep I
+  have hp : ∀ f, P' f = P f ∨ P' f = (P f).keep I := fun f => by
+    by_cases hf : inside f
+    · exact .inl (ite_eq_left hf)
+    · exact .inr (ite_eq_right hf)
+  have hq' : ∀ f, Q f → Still view Q (P' f) := fun f h => by
+    rcases hp f with e | e <;> rw [e]
+    · exact hq f h
+    · exact still_keep view Q I _ (hq f h)
+  have hv : ∀ f, VerifiedFn (fun g => (E g).keep I) (P' f) ((D f).keep I) := fun f => by
+    by_cases hf : inside f
+    · simpa only [P', ite_eq_left hf] using hin f hf
+    · simp only [P', ite_eq_right hf]
+      intro s₀ h₀
+      obtain ⟨hg, hd⟩ := (hout f hf).1 s₀ h₀.1
+      obtain ⟨g', a'⟩ := outside_goals I E (P f) (fun s => s = s₀) (fun s => s = s₀) (hout f hf).2
+        (fun s h => ⟨h, h ▸ h₀.2⟩) hg
+      exact ⟨g', fun t h => ⟨hd t (a' t h).1, (a' t h).2⟩⟩
+  have frame := still_run view Q P' (fun g => (E g).keep I) hq'
+  have h' : Run P' (fun g => (E g).keep I) (P' main) s o := by
+    obtain ⟨a, b⟩ := run_keep I P P' _ hp _ _ _ h
+    rcases hp main with e | e <;> rw [e]
+    · exact a
+    · exact b
+  obtain ⟨hg, hd⟩ := hv main s ⟨hs, hi⟩
+  obtain ⟨t, ht, ha⟩ := run_sound_by P' (fun g => (E g).keep I)
+    (fun f s h => ⟨(hv f s h).1, fun t r a =>
+      let k := (hv f s h).2 t a
+      ⟨⟨k.1, fun q => frame _ _ _ r (hq' f q) t rfl⟩, k.2⟩⟩)
+    _ _ _ h' (fun x => x = s) rfl hg
+  exact ⟨t, ht, (hd t ha).1, (hd t ha).2, fun q => frame _ _ _ h' (hq' main q) t ht⟩
+
+/-- Without the check a caller proves what is not so: 1 sets the state to 1
+through 2, has no mark, and says nothing of it, and 0 takes it to be as it
+was. Every function is proved. -/
+theorem mark_needed : ∃ (P : Fn → Code Int) (D : Fn → Contract Int) (Q : Fn → Prop),
+    (∀ f, VerifiedFn (fun g => (D g).still id Q g) (P f) (D f)) ∧ Q 1 ∧ ¬ Q 2 ∧
+    ∃ t, (D 0).pre 0 ∧ Run P D (P 0) 0 (.ok t) ∧ ¬ (D 0).post 0 t := by
+  refine ⟨fun f => if f = 0 then .call 1 else if f = 1 then .call 2 else .set fun _ => 1,
+    fun f => ⟨fun _ => True, fun s t => f = 0 → t = s⟩, fun f => f = 1, ?_, rfl, by simp, 1,
+    trivial, .call trivial (.call trivial .set), by simp⟩
+  intro f s₀ _
+  by_cases h0 : f = 0
+  · subst h0
+    refine ⟨by simp [goals, Holds, Contract.still], ?_⟩
+    rintro t ⟨_, rfl, h⟩ _
+    exact h.2 rfl
+  · refine ⟨?_, fun _ _ h => absurd h h0⟩
+    by_cases h1 : f = 1 <;> simp [h0, h1, goals, Holds, Contract.still]
+
 #print axioms program_sound
 #print axioms entry_needed
 #print axioms settled_sound
@@ -511,4 +644,6 @@ theorem reentry_needed : ∃ (P : Fn → Code (Int × Int)) (D : Fn → Contract
 #print axioms callee_needed
 #print axioms state_sound
 #print axioms reentry_needed
+#print axioms listed_sound
+#print axioms mark_needed
 end Pia.Contract

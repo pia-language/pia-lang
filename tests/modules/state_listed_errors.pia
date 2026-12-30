@@ -1,0 +1,15 @@
+(* An importer may not assign a listed state, read it in code, or make an
+   invariant of its own depend on it (ADR 0144, section 2).
+// RUN: piac --emit=interface -o %t %S/Inputs/listed_count.pia
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Listed.Count.Counts as C
+
+let write () : unit = C.n <- 3
+let mine : mutable u32 invariant mine <= C.n = 0
+let main () : i32 = 0
+
+(*
+// CHECK-DAG: :8:23: error: 'Listed.Count.n' is state of the module Listed.Count, whose interface lists it as 'fixed': only its own functions change it, so call one of them
+// CHECK-DAG: :9:39: error: the invariant of 'mine' names 'Listed.Count.n', which only the module Listed.Count changes, at any call into it, so this module cannot keep it
+*)

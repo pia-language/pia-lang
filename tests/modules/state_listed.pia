@@ -1,0 +1,42 @@
+(* States that an interface lists, seen from another module (ADR 0144,
+   section 2): contracts, asserts and loop invariants name them, the module's
+   functions change them as their contracts say, and a call that is not
+   marked leaves them as they are.
+// RUN: piac --verify %S/Inputs/undo_history.pia | FileCheck --check-prefix=MOD %s
+// RUN: piac --emit=interface -o %t %S/Inputs/undo_history.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Undo.History.piai
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Undo.History as U
+
+(* `put` makes `get` allowed, and `used_now`, which has no mark, keeps it. *)
+let both (x : u32) : u32
+  requires U.Stack.count U.steps < 8
+= U.put x; let n = U.used_now () in U.get ()
+
+(* What a loop leaves is said of the state. *)
+let fill () : unit
+  requires U.Stack.count U.steps = 0
+  ensures U.Stack.count U.steps = 5
+= for i in 0 .. 5
+    invariant U.Stack.count U.steps = i
+  do
+    U.put 1
+  done
+
+(* The published invariant is known wherever nobody holds the state. *)
+let known () : unit = assert U.Stack.count U.steps <= 8
+
+(* A program learns the first value by asking for it. *)
+let main () : i32 = if U.used_now () = 0 then (U.put 1; let x = U.get () in 0) else 1
+
+(*
+// MOD: proved: the invariant that the interface gives 'steps' holds
+// MOD: {{[1-9][0-9]*}} proved, 0 failed, 0 skipped
+// PIAI: let steps : fixed Stack.items invariant Stack.count steps <= 8
+// PIAI: let used_now : () -> usize @one_task ensures Stack.count steps = result
+// PIAI: let put : (x : u32) -> unit @changes(steps) @one_task {{.*}}requires
+// CHECK: proved: the precondition of 'Undo.get' holds
+// CHECK: proved: the loop invariant holds after each iteration
+// CHECK: {{[1-9][0-9]*}} proved, 0 failed, 0 skipped
+*)

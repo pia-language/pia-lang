@@ -709,6 +709,15 @@ bool Encoder::step(Operation *op) {
   if (semantics(op, operands, arrays_, lengths_, views_, results)) {
     for (auto [r, t] : llvm::zip(op->getResults(), results))
       env_[r] = t;
+    // An entry wrapper binds the module's states before anything runs, so
+    // what one holds then is what `old` of it means in the wrapper's contract
+    // (ADR 0144, section 2).
+    if (mlir::isa<StateOp>(op)) {
+      Value state = op->getResult(0);
+      entryArrays_[state] = arrays_.lookup(state);
+      if (Value lens = innerLengths_.lookup(state))
+        entryInner_[state] = lens;
+    }
     if (auto ld = mlir::dyn_cast<LoadOp>(op))
       if (auto it = mlir::dyn_cast<IntType>(ld.getType()))
         assertTerm(inRange(results[0], it));

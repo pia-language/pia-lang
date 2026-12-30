@@ -164,6 +164,22 @@ std::map<std::string, std::string> impureFunctions(const Node &resolved);
 // so an importer's function that waits may not call it.
 std::map<std::string, std::string> blockingFunctions(const Node &resolved);
 
+// Whether an interface entry lists a module state, `let s : fixed t` (ADR
+// 0144, section 2): others name it in contracts and never write it.
+bool listsState(const Node &entry);
+
+// The flag of the item that an importer has for such a state, `let M.s :
+// mutable t`, beside `import from:M`.
+inline constexpr const char *kForeignState = "foreign_state";
+
+// Whether the function `item` is the one that the interface entry `entry` of
+// its name lists. `overloaded` says whether others have its name.
+bool meetsEntry(const Node &item, const Node &entry, bool overloaded);
+
+// Gives `item`, which meets `entry`, the entry's contract in place of its own,
+// over its own parameters' names.
+void takeEntryContract(Node &item, const Node &entry);
+
 // Whether `item`, a definition, says `@allow(blocking)`.
 bool allowsBlocking(const Node &item);
 

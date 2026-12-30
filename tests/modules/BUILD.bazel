@@ -33,6 +33,7 @@ filegroup(
         "Inputs/init_fails.pia",
         "Inputs/init_mid.pia",
         "Inputs/init_zulu.pia",
+        "Inputs/listed_count.pia",
         "Inputs/pixels.pia",
         "Inputs/tally_statics.pia",
     ],
@@ -156,6 +157,46 @@ sh_test(
     srcs = ["shapes_run_test.sh"],
     args = ["$(rootpath :state_reentered_run)"],
     data = [":state_reentered_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Two modules whose interfaces list their states, one between them and a
+# program (ADR 0144, section 2).
+pia_library(
+    name = "undo_history",
+    src = "Inputs/undo_history.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "listed_count",
+    src = "Inputs/listed_count.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "listed_between",
+    src = "Inputs/listed_between.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":listed_count"],
+)
+
+pia_binary(
+    name = "state_listed_run",
+    src = "Inputs/state_listed_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":listed_between",
+        ":listed_count",
+        ":undo_history",
+    ],
+)
+
+sh_test(
+    name = "state_listed_run_test",
+    srcs = ["shapes_run_test.sh"],
+    args = ["$(rootpath :state_listed_run)"],
+    data = [":state_listed_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

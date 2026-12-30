@@ -131,6 +131,8 @@ layer.pia:13:5: proved: the model 'bits' meets the axiom 'Alloc.give_live' [smt]
 
 When the upper layer states cost bounds (`costs`, ADR 0062), the lower layer's operations should promise theirs in the theory's terms, such as `costs less <= Pia.Math.Log.bits (size m)`, so a client bounds its own cost without seeing the representation. An interface or a concept's requirement may state `costs` like `ensures`, and importers count calls by it.
 
+A module that keeps such a layer in its own state can list that state in its interface, `let steps : fixed Stack.items`, and other modules then prove against it with `Stack`'s axioms, without a handle to pass around (ADR 0144; `tests/modules/state_listed.pia`).
+
 ## 5. Measure again, and report
 
 Run the same command as in step 1, before and after, and compare `cost=`, `encode_ms`, `solve_ms`, `clauses=`, `peak_rss_kib` and wall time for the module and for its heaviest importers. Wall time varies by about 15% run to run; `cost=` does not. A theory changes goal counts in every importer's report, so update their `CHECK: N proved` lines. If the numbers do not move, or you stop before they do, file a `performance` issue with the repro and both sets of numbers (CLAUDE.md) rather than leave it.

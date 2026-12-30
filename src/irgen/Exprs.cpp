@@ -217,9 +217,12 @@ R Gen::genExprOf(const Node &n, Type expected) {
     spentOk_ = savedOk;
     if (!p)
       return p;
-    if (n.kind == NodeKind::Assert)
-      create<contract::AssertOp>(loc(n), p->value);
-    else
+    if (n.kind == NodeKind::Assert) {
+      auto a = create<contract::AssertOp>(loc(n), p->value);
+      // One that piac made says what it is for (sema/State.cpp).
+      if (!n.text.empty())
+        a->setAttr("pia.claim", b_.getStringAttr(n.text));
+    } else
       create<contract::AssumeOp>(loc(n), p->value);
     return unit();
   }

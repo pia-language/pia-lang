@@ -998,6 +998,115 @@ bool checkExportMarks(mlir::ModuleOp module) {
   return ok;
 }
 
+// Whether the function `symbol` may assign the state `key`, itself or through a
+// call, and not only through code that comes back.
+bool assigns(const pia::irgen::Options::StaticFootprints &footprints,
+             const std::string &symbol, const std::string &key) {
+  auto w = footprints.assigned.find(symbol);
+  return w != footprints.assigned.end() && w->second.contains(key);
+}
+
+// Holds each `@changes` to its promise (ADR 0144, section 2): a function that
+// has one changes no other state that an interface lists, and one that this
+// module exports with none changes no state that its interfaces list.
+bool checkChanges(const pia::syntax::Node &tree,
+                  const pia::irgen::Options::StaticFootprints &footprints,
+                  const pia::sema::ModuleState &state,
+                  pia::syntax::Diagnostics &diags) {
+  using pia::syntax::Node;
+  using pia::syntax::NodeKind;
+  struct Said {
+    bool entry = false, mark = false;
+    std::set<std::string> names;
+  };
+  std::map<std::string, Said> said;
+  auto note = [&](const Node &fn, const Node &attrs, bool entry) {
+    Said &s = said[std::string(pia::sema::behindWrapper(fn.text))];
+    s.entry |= entry;
+    for (const pia::syntax::NodePtr &a : attrs.kids)
+      if (a->kind == NodeKind::Attribute && a->text == "changes")
+        for (const pia::syntax::NodePtr &arg : a->kids) {
+          s.mark |= arg->kind == NodeKind::Name;
+          s.names.insert(arg->text);
+        }
+  };
+  // The functions as the program has them, to say where the change is.
+  std::multimap<std::string, const Node *> items;
+  for (const pia::syntax::NodePtr &item : tree.kids) {
+    if (item->kind == NodeKind::Interface)
+      for (const pia::syntax::NodePtr &k : item->kids)
+        if (k->kind == NodeKind::SigVal && k->flags.empty())
+          note(*k, *k->kids[1], true);
+    if (item->kind != NodeKind::LetItem || item->kids.size() < 4 ||
+        item->flags.find("from:") != std::string::npos)
+      continue;
+    if (item->kids[1]->kids.size() > 1)
+      note(*item, *item->kids[1]->kids[1], false);
+    if (item->flags.find("state_entry:") == std::string::npos)
+      items.emplace(item->text, item.get());
+  }
+  // `f`, or `f(u32)` for an overload, or `f<u32>` for a generic's instance.
+  auto baseOf = [](const std::string &symbol) {
+    return symbol.substr(0, symbol.find_first_of("(<#"));
+  };
+  // Where the body of `fn` changes `key`.
+  auto place = [&](const Node &fn, const std::string &key) {
+    const Node *at = nullptr;
+    std::string callee;
+    pia::syntax::preorder(*fn.kids[3], [&](const Node &n) {
+      if (at)
+        return false;
+      if (const Node *t = pia::sema::assignedPlace(n);
+          t && t->kind == NodeKind::Name && t->text == key) {
+        at = &n;
+        return false;
+      }
+      if (n.kind == NodeKind::Name)
+        for (const auto &[symbol, keys] : footprints.assigned)
+          if (keys.contains(key) && baseOf(symbol) == n.text) {
+            at = &n;
+            callee = pia::sema::behindWrapper(n.text);
+            break;
+          }
+      return true;
+    });
+    return std::pair(at, callee);
+  };
+  bool ok = true;
+  std::set<std::pair<std::string, std::string>> told;
+  for (const auto &[symbol, keys] : footprints.assigned) {
+    const std::string base = baseOf(symbol);
+    const std::string name(pia::sema::behindWrapper(base));
+    auto s = said.find(name);
+    if (s == said.end())
+      continue;
+    for (const std::string &key : keys) {
+      auto d = state.states.find(key);
+      if (d == state.states.end() || s->second.names.contains(key) ||
+          !(s->second.mark ? d->second->listed || d->second->foreign
+                           : s->second.entry && d->second->listed))
+        continue;
+      auto [first, last] = items.equal_range(base);
+      if (first == last || !told.emplace(name, key).second)
+        continue;
+      auto [at, callee] = place(*first->second, key);
+      for (auto it = first; !at && it != last; ++it)
+        std::tie(at, callee) = place(*it->second, key);
+      diags.error(
+          at ? at->loc : first->second->loc,
+          pia::cat(callee.empty()
+                       ? pia::cat("this changes '", key)
+                       : pia::cat("a call of '", callee, "' may change '", key),
+                   "', which an interface lists, and '", name,
+                   "' does not say so: add '", key, "' to the '@changes' ",
+                   (s->second.entry ? "of its interface entry"
+                                    : "after its result type")));
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // Refuses a module that exports a function which may do more to its
 // caller's statics than its interface says (#1840): importers' proofs keep
 // what they know of a static across a call by the marks, and
@@ -1039,7 +1148,15 @@ bool checkStaticMarks(
         held != footprints.footprint.end())
       for (const auto &[key, instance] : held->second) {
         auto family = state.families.find(instance.family);
-        if (family == state.families.end() || family->second.params.empty())
+        if (family == state.families.end())
+          continue;
+        // A state that another module's interface lists (ADR 0144).
+        if (family->second.isState) {
+          if (state.states.at(key)->foreign && assigns(footprints, symbol, key))
+            e.changes.insert(key);
+          continue;
+        }
+        if (family->second.params.empty())
           continue;
         const bool writes =
             w != footprints.writes.end() && w->second.count(key);
@@ -1085,7 +1202,10 @@ bool checkStaticMarks(
         listed.reenters |= pia::syntax::isReenters(*a);
         if (a->text == "changes")
           for (const pia::syntax::NodePtr &arg : a->kids)
-            listed.changes.insert(arg->text.substr(1, arg->text.size() - 2));
+            listed.changes.insert(
+                arg->kind == pia::syntax::NodeKind::StringLit
+                    ? arg->text.substr(1, arg->text.size() - 2)
+                    : arg->text);
         if (a->text == "reads")
           for (const pia::syntax::NodePtr &arg : a->kids)
             listed.reads.insert(arg->text.substr(1, arg->text.size() - 2));
@@ -4087,6 +4207,9 @@ int main(int argc, char **argv) {
       }
       if (module)
         pia::piac::stats::count("mlir_ops_irgen", countOps(*module));
+      if (module && !diags.hasErrors() &&
+          !checkChanges(*tree, footprints, moduleState, diags))
+        module = nullptr;
       if (module && !diags.hasErrors() &&
           !checkStaticMarks(*tree, *module, footprints, moduleState,
                             staticEffects, diags))

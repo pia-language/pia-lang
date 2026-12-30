@@ -73,6 +73,16 @@ std::vector<std::string> statesTaken(const Node &item) {
   return out;
 }
 
+const Node *assignedPlace(const Node &n) {
+  if (n.kind != NodeKind::Assign || n.kids.empty())
+    return nullptr;
+  const Node *target = n.kids[0].get();
+  while ((target->kind == NodeKind::Field || target->kind == NodeKind::Index) &&
+         !target->kids.empty())
+    target = target->kids[0].get();
+  return target;
+}
+
 std::string_view behindWrapper(std::string_view name) {
   if (name.starts_with(kStatefulPrefix))
     name.remove_prefix(std::string_view(kStatefulPrefix).size());
@@ -110,6 +120,11 @@ std::string importedFrom(const Node &item) {
   return m.substr(0, m.find(' '));
 }
 
+// Whether `item` is a state of another module, which its interface lists.
+bool isForeign(const Node &item) {
+  return item.flags.find(syntax::kForeignState) != std::string::npos;
+}
+
 using Errors = std::vector<std::pair<syntax::SourceLoc, std::string>>;
 
 // A name as written, or as a quote wrote it: a metaprogram's code reads and
@@ -121,6 +136,26 @@ bool isPlainName(const Node &n) {
 // The parameter through which a state's new initial value reads the value
 // it replaces.
 constexpr const char *kOldName = "__pia_old";
+
+// The first assignment to the state `s` in `n`, or null.
+const Node *writeTo(const Node &n, const std::string &s) {
+  if (n.kind == NodeKind::Quote)
+    return nullptr;
+  if (const Node *t = assignedPlace(n); t && isPlainName(*t) && t->text == s)
+    return &n;
+  for (const NodePtr &k : n.kids)
+    if (const Node *w = writeTo(*k, s))
+      return w;
+  return nullptr;
+}
+
+// The state that an argument of `@changes` names: `steps`, or a string with
+// its full name.
+std::string markedState(const Node &arg) {
+  if (arg.kind == NodeKind::StringLit && arg.text.size() > 1)
+    return arg.text.substr(1, arg.text.size() - 2);
+  return arg.kind == NodeKind::Name ? arg.text : "";
+}
 
 struct Rewriter {
   std::map<std::string, const StateDecl *> states;
@@ -159,6 +194,17 @@ struct Rewriter {
       refs(k);
   }
 
+  // The states that the function `item` of another module may change, as the
+  // `@changes` of its interface entry says.
+  void saidToChange(const Node &item, std::set<std::string> &out) const {
+    if (item.kids[1]->kids.size() > 1)
+      for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+        if (a->kind == NodeKind::Attribute && a->text == "changes")
+          for (const NodePtr &arg : a->kids)
+            if (std::string s = markedState(*arg); states.contains(s))
+              out.insert(s);
+  }
+
   // The states `n` names, the states it assigns, and the other names.
   void scan(const Node &n, std::set<std::string> &used,
             std::set<std::string> &written,
@@ -172,15 +218,9 @@ struct Rewriter {
         others.insert(n.text);
     }
     // `s <- e`, and a write to part of it, `s.f <- e` or `s.[i] <- e`.
-    if (n.kind == NodeKind::Assign && !n.kids.empty()) {
-      const Node *target = n.kids[0].get();
-      while ((target->kind == NodeKind::Field ||
-              target->kind == NodeKind::Index) &&
-             !target->kids.empty())
-        target = target->kids[0].get();
-      if (plain(*target) && names(target->text))
-        written.insert(target->text);
-    }
+    if (const Node *target = assignedPlace(n);
+        target && plain(*target) && names(target->text))
+      written.insert(target->text);
     for (const NodePtr &k : n.kids)
       scan(*k, used, written, others);
   }
@@ -481,6 +521,7 @@ NodePtr meetFunction(const StateDecl &d,
   NodePtr claim = syntax::clone(*d.invariant);
   prefixNames(*claim, names, prefix);
   (*at)->kids[0] = std::move(claim);
+  (*at)->text = cat("the initial values meet the invariant of '", d.name, "'");
   return fn;
 }
 
@@ -512,6 +553,7 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     d.type = syntax::clone(*k->kids[1]->kids[0]->kids[1]);
     d.perThread = stateMark(*k, "per_thread");
     d.locked = stateMark(*k, "locked");
+    d.foreign = isForeign(*k);
     if (!importedFrom(*k).empty())
       rw.imported.insert(d.name);
     for (NodePtr &c : k->kids[2]->kids) {
@@ -527,7 +569,7 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
       named.erase(d.name);
       d.others.assign(named.begin(), named.end());
     }
-    if (!isNew(*k)) {
+    if (d.foreign || !isNew(*k)) {
       out.states.push_back(std::move(d));
       it = program.kids.erase(it);
       continue;
@@ -541,9 +583,22 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     rw.states[d.name] = &d;
     rw.order.push_back(d.name);
   }
-  for (const StateDecl &d : out.states) {
-    if (d.others.empty())
+  for (StateDecl &d : out.states) {
+    if (d.others.empty() || d.foreign)
       continue;
+    // Its module may move the other one while none of this one's code runs.
+    if (auto o = llvm::find_if(
+            d.others,
+            [&](const std::string &s) { return rw.states.at(s)->foreign; });
+        o != d.others.end()) {
+      errors.emplace_back(
+          d.invariant->loc,
+          cat("the invariant of '", d.name, "' names '", *o,
+              "', which only the module ", o->substr(0, o->rfind('.')),
+              " changes, at any call into it, so this module cannot keep it; "
+              "say it in the contracts of the functions that need it"));
+      continue;
+    }
     bool ok = initial.contains(d.name);
     for (const std::string &s : d.others) {
       const StateDecl &o = *rw.states.at(s);
@@ -598,6 +653,10 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     rw.abroad = !importedFrom(n).empty();
     rw.scan(*n.kids[2], f.used, f.written, f.names);
     rw.scan(*n.kids[3], f.used, f.written, f.names);
+    if (rw.abroad) {
+      rw.saidToChange(n, f.written);
+      f.used.insert(f.written.begin(), f.written.end());
+    }
     return f;
   };
   // Adds what `from` uses and writes to `to`, but for the states it `binds`
@@ -618,6 +677,15 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
   std::vector<std::set<std::string>> bound;
   for (Node *n : items) {
     own.push_back(factsOf(*n));
+    if (importedFrom(*n).empty())
+      for (const std::string &s : own.back().written)
+        if (rw.states.at(s)->foreign)
+          errors.emplace_back(
+              writeTo(*n->kids[3], s)->loc,
+              cat("'", s, "' is state of the module ",
+                  s.substr(0, s.rfind('.')),
+                  ", whose interface lists it as 'fixed': only its own "
+                  "functions change it, so call one of them"));
     std::vector<std::string> states = statesLocked(*n);
     bound.emplace_back(states.begin(), states.end());
     merge(facts[n->text], own.back());
@@ -1188,9 +1256,17 @@ void addThreadedStates(const Node &program,
   for (const NodePtr &k : program.kids)
     if (k->kind == NodeKind::LetItem)
       ++defined[k->text];
+  // What an interface says of a state must hold of every call, so what each
+  // function does to it is found as IRGen resolves the calls.
+  auto shown = [&](const Node &item) {
+    return llvm::any_of(statesTaken(item), [&](const std::string &s) {
+      const StateDecl &d = *ms.states.at(s);
+      return d.foreign || d.listed;
+    });
+  };
   for (const NodePtr &k : program.kids) {
     if (k->kind != NodeKind::LetItem ||
-        (k->text != "drop" && defined[k->text] < 2 &&
+        (!shown(*k) && k->text != "drop" && defined[k->text] < 2 &&
          !syntax::isOperatorFunction(*k) && !reentering.count(k->text) &&
          !ms.use.required.count(k->text)))
       continue;
@@ -1395,6 +1471,104 @@ rewriteStatics(Node &program, const std::set<std::string> &declared,
   return families;
 }
 
+namespace {
+
+// The states that the program's interfaces list, `let s : fixed t` (ADR 0144,
+// section 2), by name. One that publishes an invariant gets a function that
+// proves it from what the module's states keep, which nothing calls.
+std::map<std::string, const Node *> shownStates(Node &program, Errors &errors) {
+  std::map<std::string, const Node *> shown;
+  std::vector<const Node *> published;
+  for (const NodePtr &k : program.kids)
+    if (k->kind == NodeKind::Interface)
+      for (const NodePtr &e : k->kids)
+        if (syntax::listsState(*e)) {
+          shown.emplace(e->text, e.get());
+          for (const NodePtr &c : e->kids[2]->kids)
+            if (c->kind == NodeKind::Invariant)
+              published.push_back(e.get());
+            else
+              errors.emplace_back(
+                  c->loc,
+                  "a state takes one 'invariant', and no other contract");
+        }
+  std::set<std::string> hidden;
+  for (const NodePtr &k : program.kids)
+    if (isStateItem(*k) && !shown.contains(k->text))
+      hidden.insert(k->text);
+  size_t made = 0;
+  for (const Node *e : published)
+    for (const NodePtr &c : e->kids[2]->kids) {
+      if (c->kind != NodeKind::Invariant)
+        continue;
+      std::set<std::string> names;
+      namesOf(*c, hidden, names);
+      if (!names.empty()) {
+        errors.emplace_back(c->loc,
+                            cat("the invariant that the interface gives '",
+                                e->text, "' names '", *names.begin(),
+                                "', a state that no interface lists"));
+        continue;
+      }
+      syntax::Diagnostics diags;
+      NodePtr fn =
+          std::move(syntax::parseProgram("let f () : unit = assert true", diags)
+                        ->kids[0]);
+      place(*fn, c->loc);
+      fn->text = cat(kShownPrefix, ++made, "_", e->text);
+      fn->kids[3]->kids[0] = syntax::clone(*c->kids[0]);
+      fn->kids[3]->text =
+          cat("the invariant that the interface gives '", e->text, "' holds");
+      program.kids.push_back(std::move(fn));
+    }
+  return shown;
+}
+
+// Whether a clause of `contracts` names a state in `states`.
+bool saysOf(const Node &contracts, const std::set<std::string> &states) {
+  std::set<std::string> names;
+  namesOf(contracts, states, names);
+  return !names.empty();
+}
+
+// The wrapper that code outside the module enters has the contract that code
+// sees, its interface entry's, where that or the definition's names a state:
+// no lemma could set the one against the other, since only the function's own
+// call changes the state between them.
+// Says whether it took one.
+bool takeShownContract(const Node &program, Node &wrapper, Errors &errors) {
+  std::set<std::string> states;
+  size_t same = 0;
+  for (const NodePtr &k : program.kids) {
+    if (isStateItem(*k))
+      states.insert(k->text);
+    same += k->kind == NodeKind::LetItem && k->text == wrapper.text;
+  }
+  if (states.empty() || isGenericItem(wrapper) ||
+      wrapper.kids[2]->flags == "inherited")
+    return false;
+  const Node *taken = nullptr;
+  for (const NodePtr &k : program.kids)
+    if (k->kind == NodeKind::Interface)
+      for (const NodePtr &e : k->kids) {
+        if (e->kind != NodeKind::SigVal || !e->flags.empty() ||
+            !syntax::meetsEntry(wrapper, *e, same > 1) ||
+            (!saysOf(*e->kids[2], states) && !saysOf(*wrapper.kids[2], states)))
+          continue;
+        if (taken)
+          errors.emplace_back(
+              e->loc, cat("'", e->text,
+                          "' is in another interface of this module too, and "
+                          "its contract names a state: list it in one"));
+        taken = e.get();
+      }
+  if (taken)
+    syntax::takeEntryContract(wrapper, *taken);
+  return taken;
+}
+
+} // namespace
+
 ModuleState moduleState(Node &program, const std::set<std::string> &declared,
                         const syntax::ModuleInit *init, Errors &errors,
                         const std::vector<std::string> &entries) {
@@ -1411,8 +1585,11 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       for (const NodePtr &sig : k->kids)
         if (sig->kind == NodeKind::SigVal)
           listed.insert(sig->text);
+  const std::map<std::string, const Node *> shown =
+      shownStates(program, errors);
   // Each overload of a name an interface lists is entered on its own.
   std::map<std::string, std::vector<NodePtr>> before;
+  std::set<std::string> told; // those with an entry that names a state
   for (const NodePtr &k : program.kids)
     if (k->kind == NodeKind::LetItem && listed.count(k->text) &&
         !isStateItem(*k)) {
@@ -1420,6 +1597,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       // The locks are taken by the function behind this one.
       if (size_t at = entry->flags.find(kStateLocks); at != std::string::npos)
         entry->flags.erase(at);
+      if (takeShownContract(program, *entry, errors))
+        told.insert(k->text);
       before[k->text].push_back(std::move(entry));
     }
 
@@ -1430,7 +1609,12 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     reentering = syntax::mayReenter(program);
   out.use =
       rewriteState(program, {}, [](const Node &) { return true; }, errors);
+  for (StateDecl &d : out.use.states)
+    d.listed = shown.contains(d.name);
   indexStates(out);
+  for (StateDecl &d : out.use.states)
+    if (d.foreign)
+      d.init = {0};
   for (NodePtr &k : program.kids) {
     if (k->kind != NodeKind::LetItem || k->text.rfind(kInitPrefix, 0) != 0)
       continue;
@@ -1524,7 +1708,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
            item.flags.find("lemma") == std::string::npos;
   };
   for (auto &[name, items] : before)
-    if ((out.use.uses.contains(name) && !suspending.all(name)) ||
+    if (((out.use.uses.contains(name) || told.contains(name)) &&
+         !suspending.all(name)) ||
         (name == "main" && launch)) {
       renamed[name] = kStatefulPrefix + name;
     } else if (!out.families.empty() && !suspending.all(name) &&
@@ -1775,16 +1960,29 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
         wrappers.emplace_back(name, std::move(item));
   for (auto &[name, w] : wrappers) {
     const std::string &inner = renamed[name];
-    for (const NodePtr &c : w->kids[2]->kids)
-      if (namesAny(*c, out.states))
-        errors.emplace_back(c->loc,
-                            cat("the contract of '", name,
-                                "', which code outside the module calls, "
-                                "names the module's state; exporting state "
-                                "is not built yet (ADR 0039, section 7)"));
+    // Its contract is of the states it binds, as they are when it is entered
+    // and when it returns.
+    std::set<std::string> said;
+    for (NodePtr &c : w->kids[2]->kids)
+      for (const auto &[s, d] : out.states) {
+        if (!namesAny(*c, {{s, d}}))
+          continue;
+        if (!d->listed && !d->foreign)
+          errors.emplace_back(
+              c->loc, cat("the contract of '", name,
+                          "', which code outside the module calls, names the "
+                          "state '",
+                          s, "', which no interface lists: add 'let ", s,
+                          " : fixed ...' to the interface (ADR 0144)"));
+        toValue(c, s);
+        said.insert(s);
+      }
     syntax::SourceLoc at = w->kids[3]->loc;
     // IRGen passes the states the wrapper binds.
-    const std::vector<std::string> &states = statesOf(name);
+    std::vector<std::string> states;
+    for (const StateDecl &d : out.use.states)
+      if (said.contains(d.name) || llvm::is_contained(statesOf(name), d.name))
+        states.push_back(d.name);
     NodePtr body = callBehind(*w, inner);
     if (suspending.has(*w)) {
       auto wait = makeNode(NodeKind::Apply, at);
