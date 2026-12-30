@@ -1781,6 +1781,8 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
       return;
     create<contract::RequiresOp>(loc(*c), p->value);
   }
+  if (!sayLentParams(item))
+    return;
   llvm::SmallVector<Value> rets;
   pushScope();
   if (sig.result && !isUnit(sig.result)) {
