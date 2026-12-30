@@ -653,6 +653,7 @@ private:
   llvm::DenseMap<Operation *, unsigned> opIndex_;
 
   void havocArray(Value root);
+  void forgetRange(Value root, Value off, Value len);
 
   // Typed faces (ADR 0130). A `cast` view of a byte buffer `m` reads the
   // face of its element type: one array per (m, t), indexed by byte

@@ -255,6 +255,28 @@ void Encoder::havocArray(Value root) {
     innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
 }
 
+// Something wrote the `len` elements from `off` of `root`, and nothing beside
+// them.
+void Encoder::forgetRange(Value root, Value off, Value len) {
+  // Through a face, or into bytes that have faces, only what overlaps the
+  // bytes written is forgotten (ADR 0130).
+  Value bytes = root;
+  if (auto f = faces_.find(root); f != faces_.end()) {
+    bytes = f->second.bytes;
+    unsigned k = f->second.size;
+    if (k > 1)
+      len = bvBin("mul", len, bv(k));
+  }
+  bool faced = bytes != root || facesOfBytes_.count(root);
+  preciseWrite_ = faced;
+  setArray(root, writtenThrough(arrays_[root], off, len));
+  preciseWrite_ = false;
+  if (faced)
+    forgetOverlapRange(bytes, root, off, len);
+  if (innerLengths_.count(root))
+    innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
+}
+
 // The slice a `cast` view was made from: genCast marks the view
 // `pia.within` and builds its address from the slice's.
 Value Encoder::castSource(Value v) {
@@ -281,7 +303,8 @@ Value Encoder::faceKey(Value view) {
   if (cur_)
     if (auto a = cur_->alias.find(bytes); a != cur_->alias.end())
       bytes = a->second.first;
-  if (bytes.getDefiningOp<ViewOp>())
+  // Bytes that a contract says are lent are a buffer like any other (ADR 0148).
+  if (auto of = bytes.getDefiningOp<ViewOp>(); of && !of->hasAttr("pia.lent"))
     return {};
   // Integers are wide bit-vectors in the solver, so sizes come from the
   // Pia types: bytes are 8-bit integers.

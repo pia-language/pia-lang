@@ -1,0 +1,23 @@
+(* `unsafe lent at n` in an interface (ADR 0148): an importer lends the bytes,
+   and knows nothing of them after the call.
+// RUN: piac --verify --no-lint %S/Inputs/lent_low.pia | FileCheck --check-prefix=LOW %s
+// RUN: piac --emit=interface -o %t %S/Inputs/lent_low.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+LOW: {{ }}0 failed
+*)
+module LentImport @trusted
+import Low.Lows
+
+let beside (b : inout mutable [u8]) : u8
+  requires len b = 16
+  ensures result = 2
+= b.[9] <- 2; Low.clear (unsafe pointer b); b.[9]
+
+(* CHECK: lent_import.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let stale (b : inout mutable [u8]) : u8
+  requires len b = 16
+  ensures result = 1
+= b.[1] <- 1; Low.clear (unsafe pointer b); b.[1]
+(* CHECK: {{ }}1 failed
+*)

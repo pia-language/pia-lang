@@ -1152,7 +1152,7 @@ Gen::requirementScope(const std::string &theory,
 // other than a stand-in: then it is no uninterpreted function. Nor is one
 // that may tell of a secret, which each call of it has to answer for.
 bool Gen::effectful(const sema::FuncSig &r) {
-  if (saysTells(*r.item))
+  if (shownByCall(*r.item))
     return true;
   if (mlir::isa<RecordType>(r.result) && !standIns_.contains(r.result))
     return true;

@@ -3116,6 +3116,35 @@ class Parser {
 
 namespace {
 
+// `unsafe lent x n` calls the file's own foreign function `lent` where it
+// declares one, as it did before the words were a contract (ADR 0148). The
+// name says so with a flag.
+void callOwnLent(Node &program) {
+  auto declares = [](const NodePtr &item) {
+    if (!item || item->kind != NodeKind::LetItem || item->text != "lent" ||
+        item->kids.size() < 4 || !item->kids[3])
+      return false;
+    const Node &body = *item->kids[3];
+    return body.kind == NodeKind::Apply && !body.kids.empty() &&
+           body.kids[0]->kind == NodeKind::Name &&
+           body.kids[0]->text == "extern";
+  };
+  if (std::none_of(program.kids.begin(), program.kids.end(), declares))
+    return;
+  std::vector<Node *> work{&program};
+  while (!work.empty()) {
+    Node &n = *work.back();
+    work.pop_back();
+    if (n.kind == NodeKind::Apply && n.kids.size() > 1 &&
+        n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == "unsafe" &&
+        n.kids[1]->kind == NodeKind::Name && n.kids[1]->text == "lent")
+      n.kids[1]->flags = "own";
+    for (const NodePtr &k : n.kids)
+      if (k)
+        work.push_back(k.get());
+  }
+}
+
 NodePtr parseWith(std::string_view source, Diagnostics &diags,
                   const OperatorTable &operators, bool literate,
                   bool expressionItems) {
@@ -3132,6 +3161,7 @@ NodePtr parseWith(std::string_view source, Diagnostics &diags,
   NodePtr tree = parser.program();
   attachComments(*tree, toks, comments, source);
   deriveTolerances(*tree, diags);
+  callOwnLent(*tree);
   return tree;
 }
 

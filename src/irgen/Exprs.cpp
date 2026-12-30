@@ -196,6 +196,8 @@ R Gen::genExprOf(const Node &n, Type expected) {
                      "prove the fact with 'assert' or a lemma, make it "
                      "a 'requires' if callers can promise it, or mark "
                      "the file '@trusted' on a line of its own");
+    if (n.kind == NodeKind::Assume && !assumeLent(*n.kids[0]))
+      return std::nullopt;
     bool savedOk = spentOk_;
     spentOk_ = true;
     R p = genPredicate(*n.kids[0]);

@@ -28,15 +28,15 @@ let post (q : borrowed [atomic u64]) (at : u64) (me : int{0..1023}) (x : u64) : 
 
 ### 1. A contract says that bytes are lent: `unsafe lent at n`
 
-`unsafe lent at n` is true where the `n` bytes from the address `at` are in one allocation and lent to the function that says it. It is for contracts, invariants and `assume`, in the modules that may write `unsafe`.
+`unsafe lent at n` is true where the `n` bytes from the address `at` are in one allocation and lent to the function that says it. It is for a function's `requires`, and for `assume`, on its own or as one side of `&&`, in the modules that may write `unsafe`. An interface that lists the function has to say it too.
 
 ```text
 let post (q : borrowed [atomic u64]) (at : u64) ... : unit
   requires unsafe lent at 8 && at % 8 = 0
 ```
 
-- **In the body**, a view of `at` is checked as ADR 0147 checks one of a buffer of `n` bytes: its ends and its alignment are goals. Two views of it see each other's writes.
-- **At a call**, it is a goal. It holds where `at` is in a buffer that the caller may write and that has `n` bytes left from there, or where the caller's own contract lends it those bytes.
+- **In the body**, a view of `at` is checked as ADR 0147 checks one of a buffer of `n` bytes: its ends and its alignment are goals. Two views of it see each other's writes, and none may outlive the call.
+- **At a call**, it is a goal. It holds where `at` is in a buffer that the caller may write and that has `n` bytes left from there, or where the caller's own contract lends it those bytes. An address that nothing says this of is an error. So is one in a buffer whose elements do not take every value, such as `bool`, since the function may leave any bytes there.
 - **After the call**, the caller has the bytes back, and what it knew of them is forgotten. That closes the case that ADR 0147 leaves open: an address handed on without its buffer.
 - **Two parameters** that are both lent are apart, as two buffers that may be written are. That is a goal at the call too.
 
@@ -97,7 +97,7 @@ The three views of `Heap.pia` that are trusted today are then checked. One state
 
 ## Steps
 
-1. `unsafe lent at n` in contracts, the goals at calls and views, and what a call forgets. `Pia.Mem` first: its three trusted views become goals, over one `assume`.
+1. `unsafe lent at n` in contracts, the goals at calls and views, and what a call forgets. `Pia.Mem` first: its three trusted views become goals, over one `assume`. Built.
 2. The rows for *lent* and *whole* in the core file, and `pia-check` laying them out for its kernel.
 3. The warning, off by default until `Pia.Mem` has none, then on. Then module by module: `Pia.Sync`, `Pia.Task`, `Pia.Io`, `Pia.Coro`, `Pia.Gpu`.
 

@@ -867,7 +867,7 @@ Gen::sigValUnmet(const Node &req, const std::string &key,
   if (found->item->kids[2]->flags == "inherited")
     return std::nullopt;
   if (!r->kids[2]->kids.empty() || (strict && ownRequires) ||
-      saysTells(*found->item))
+      shownByCall(*found->item))
     queueContractLemma(*r, key, names, *found, scope, via);
   return std::nullopt;
 }
@@ -1115,7 +1115,7 @@ void Gen::queueContractLemma(const Node &req, const std::string &key,
                               return c->kind == NodeKind::Costs ||
                                      c->kind == NodeKind::Tells;
                             }) ||
-               saysTells(*found.item);
+               !lentClauses(&req).empty() || shownByCall(*found.item);
   // A postcondition that names `result` more than once, as a `forall`
   // over it does, must mean one call: the lemma's copies of the call
   // would each be a fresh value when the function is not pure (#1394).

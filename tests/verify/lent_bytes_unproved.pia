@@ -1,0 +1,82 @@
+(* What `unsafe lent at n` asks of a call and of a view (ADR 0148), not met, and
+   what the caller knew of the bytes before the call, claimed after it.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+module LentBytesUnproved @trusted
+
+let put (at : u64) (x : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : mutable [u64] = unsafe view at 1 in
+  w.[0] <- x
+
+(* Past the eight bytes.
+   CHECK: lent_bytes_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the slice is within bounds
+*)
+let past (at : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : mutable [u64] = unsafe view (at + 8) 1 in w.[0] <- 0
+
+(* At an address of any alignment.
+   CHECK: lent_bytes_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the address is aligned for 'usize'
+*)
+let align (at : u64) : unit
+  requires unsafe lent at 8
+= let w : mutable [u64] = unsafe view at 1 in w.[0] <- 0
+
+(* More than the buffer has left.
+   CHECK: lent_bytes_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the slice is within bounds
+*)
+let short (b : inout mutable [u8]) : unit
+  requires len b = 12 && unsafe pointer b % 8 = 0
+= put (unsafe pointer b + 8) 3
+
+(* What the call wrote.
+   CHECK: lent_bytes_unproved.pia:[[@LINE+6]]:{{[0-9]+}}: failed: the assertion holds
+*)
+let stale (b : inout mutable [u8]) : u8
+  requires len b = 8 && unsafe pointer b % 8 = 0
+= b.[0] <- 4;
+  put (unsafe pointer b) 3;
+  assert b.[0] = 4;
+  b.[0]
+
+(* The same, of words.
+   CHECK: lent_bytes_unproved.pia:[[@LINE+6]]:{{[0-9]+}}: failed: the assertion holds
+*)
+let stale_words (b : inout mutable [u64]) : u64
+  requires len b = 1
+= b.[0] <- 4;
+  put (unsafe pointer b) 3;
+  assert b.[0] = 4;
+  b.[0]
+
+let two (at : u64) (q : inout mutable [u8]) : unit
+  requires unsafe lent at 1 && len q = 1
+= ()
+
+(* One byte, lent twice.
+   CHECK: lent_bytes_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the arguments for 'q' and 'at' of 'two' do not overlap
+*)
+let both (b : inout mutable [u8]) : unit
+  requires len b = 4
+= two (unsafe pointer b + 1) b.[1 .. 2]
+
+(* In a loop.
+   CHECK: lent_bytes_unproved.pia:[[@LINE+6]]:{{[0-9]+}}: failed: the assertion holds
+*)
+let loop (b : inout mutable [u64]) : unit
+  requires len b = 4
+= b.[1] <- 3;
+  for i in 0 .. 3 do put (unsafe pointer b + 8) 3 done;
+  assert b.[1] = 3
+
+(* More than was lent of a buffer: that is vouched for, and the buffer is forgotten.
+   CHECK: lent_bytes_unproved.pia:[[@LINE+8]]:{{[0-9]+}}: failed: the assertion holds
+*)
+let over (b : inout mutable [u8]) : unit
+  requires len b = 1
+= b.[0] <- 1;
+  let p = unsafe pointer b in
+  assume unsafe lent p 8 && p % 8 = 0;
+  put p 9;
+  assert b.[0] = 1

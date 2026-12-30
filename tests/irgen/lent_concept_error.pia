@@ -1,0 +1,19 @@
+(* A function that asks to be lent bytes (ADR 0148) meets no requirement of a
+   concept that does not say so.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+module LentConceptError @trusted
+
+let meta Poke (t : type) : concept = sig
+  let poke : (x : t) -> unit
+end
+
+let poke (at : u64) : unit
+  requires unsafe lent at 1
+= ()
+
+let go (t : type where Poke t) (x : t) : unit = ()
+
+(* CHECK: lent_concept_error.pia:{{[0-9]+}}:{{[0-9]+}}: error: 'poke' has to be lent the bytes at 'at'
+*)
+let run () : unit = go 3u64
