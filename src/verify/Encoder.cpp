@@ -939,6 +939,9 @@ void Encoder::runMeaning(const CalledAs &calls) {
         {a.getType(), buffer ? args.arrays.lookup(a) : args.values.lookup(a),
          buffer ? args.lengths.lookup(a) : Value(), args.inner.lookup(a)});
   }
+  // A function that only a contract calls has a name there too.
+  if (!calls.empty() && isPureFunction(fn_))
+    (void)ensurePureSpecFun(fn_);
   // Each result is what the function's own name gives for them.
   llvm::SmallVector<Value> flat;
   const bool named = specFunsOf(fn_) && flatSpecArgs(fn_, args, flat);

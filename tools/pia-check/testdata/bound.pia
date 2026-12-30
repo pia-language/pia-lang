@@ -48,7 +48,7 @@ let closer (k : u8) (m : u8) : unit
 let spec grade (x : u8) : u16 = 2 * x
 
 (* A query says first that what is read of `cs`, now and on entry, are numbers of
-   their types. It says what `grade` means there too, which no rule reads yet. *)
+   their types. It says what `grade` means there too. *)
 let set (cs : inout mutable [u8]) (i : usize) (v : u8) : unit
   requires i < len cs
   requires forall (j in 0 .. len cs). grade cs.[j] > 1

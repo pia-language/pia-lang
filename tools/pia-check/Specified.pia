@@ -520,8 +520,8 @@ with founded
       let b = base_of c k l m in
       find c k l m b size long by own one two since still held;
       if g < len c.fname then claim c k l g b m by one two since own held still size else ();
-      let lo : usize = b.term in
-      let hi : usize = if row l.tend m <= len inner then row l.tend m else 0 in
+      let lo : usize = from_row k.vend g in
+      let hi : usize = if row k.vend g <= len inner then row k.vend g else 0 in
       for t in lo .. hi do put inner t 0 done;
       let q = row k.takes g in
       let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
@@ -536,11 +536,11 @@ with founded
         let how = meaning c.class l.axiom x in
         if how <> 16 && how <> 24 then ()
         else if how = 24 && does_range c k l (if g < len c.fname then g else the_first c (row c.why m)) b m x ||
-                right && how = 16 && (if firm then is_defined c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = inner } z calls high same from whose g b m x
-                                       else is_defined c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } z calls high same from whose g b m x) ||
-                right && how = 16 && mark owed x = 1 && is_minded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } same from whose g b m
+                right && how = 16 && (if firm then is_defined c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = inner.[0 .. hi] } z calls high same from whose g b m x
+                                       else is_defined c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } z calls high same from whose g b m x) ||
+                right && how = 16 && mark owed x = 1 && is_minded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m
         then some <- some +| 1
-        else if right && how = 16 && mark owed x = 2 && is_minded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } same from whose g b m then other <- other +| 1
+        else if right && how = 16 && mark owed x = 2 && is_minded c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m then other <- other +| 1
         else left <- left +| 1
       done;
       \ The names are for the next row to give.
