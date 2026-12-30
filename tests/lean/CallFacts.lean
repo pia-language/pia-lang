@@ -1701,33 +1701,39 @@ inductive Tops (Cap Uncap : Term → Term → Nat → Prop) (facts so no : List 
 greater than h. `Lit` reads a literal, `Low z u` is that z says that u is no
 less than 0, and `Gives f g h k` that f makes of two that are so of g and of h,
 where it needs them, one that is so of k (Sizes.lean); `By f g n k` says it of
-a second term that is a literal. -/
+a second term that is a literal. `Splits f` is that f makes of a value no
+greater one where the second term is greater than 0, as `More z y` is that z
+says of y. -/
 inductive Sized (ite : Op) (Lit : Term → Nat → Prop) (Low : Term → Term → Prop)
     (Cap Uncap : Term → Term → Nat → Prop) (Gives : Op → Option Nat → Option Nat → Nat → Prop)
-    (By : Op → Nat → Nat → Nat → Prop) (facts : List Term) : List Term → List Term → Term → Nat → Prop where
-  | lit {so no u h} : Lit u h → Sized ite Lit Low Cap Uncap Gives By facts so no u h
+    (By : Op → Nat → Nat → Nat → Prop) (More : Term → Term → Prop) (Splits : Op → Prop) (facts : List Term) :
+    List Term → List Term → Term → Nat → Prop where
+  | lit {so no u h} : Lit u h → Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u h
   | told {so no u t z k} : t ∈ so ++ facts → Says so no z t → Low z u → Tops Cap Uncap facts so no u k →
-      Sized ite Lit Low Cap Uncap Gives By facts so no u k
-  | less {so no u h k} : Sized ite Lit Low Cap Uncap Gives By facts so no u h → Tops Cap Uncap facts so no u k →
-      Sized ite Lit Low Cap Uncap Gives By facts so no u (min h k)
-  | ite {so no c x y h k} : Sized ite Lit Low Cap Uncap Gives By facts (c :: so) no x h →
-      Sized ite Lit Low Cap Uncap Gives By facts so (c :: no) y k →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app ite [c, x, y]) (max h k)
-  | two {so no f x y h k m} : Sized ite Lit Low Cap Uncap Gives By facts so no x h →
-      Sized ite Lit Low Cap Uncap Gives By facts so no y k → Gives f (some h) (some k) m →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
-  | first {so no f x y h m} : Sized ite Lit Low Cap Uncap Gives By facts so no x h → Gives f (some h) none m →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
-  | second {so no f x y k m} : Sized ite Lit Low Cap Uncap Gives By facts so no y k → Gives f none (some k) m →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
-  | by_lit {so no f x y h n m} : Sized ite Lit Low Cap Uncap Gives By facts so no x h → Lit y n → By f h n m →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u k
+  | less {so no u h k} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u h → Tops Cap Uncap facts so no u k →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u (min h k)
+  | ite {so no c x y h k} : Sized ite Lit Low Cap Uncap Gives By More Splits facts (c :: so) no x h →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so (c :: no) y k →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app ite [c, x, y]) (max h k)
+  | two {so no f x y h k m} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no x h →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no y k → Gives f (some h) (some k) m →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) m
+  | first {so no f x y h m} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no x h → Gives f (some h) none m →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) m
+  | second {so no f x y k m} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no y k → Gives f none (some k) m →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) m
+  | by_lit {so no f x y h n m} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no x h → Lit y n → By f h n m →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) m
+  | split {so no f x y t z h} : Splits f → Sized ite Lit Low Cap Uncap Gives By More Splits facts so no x h →
+      t ∈ so ++ facts → Says so no z t → More z y →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) h
 
 /-- Sizes.pia: `Over` is that a value is no less than 0, `Under h` that it is
-no greater than h, and `Is n` that it is n. -/
+no greater than h, `Is n` that it is n, and `Past` that it is greater than 0. -/
 theorem sized_sound (S : Sem U) {ite : Op} {Lit : Term → Nat → Prop} {Low : Term → Term → Prop}
     {Cap Uncap : Term → Term → Nat → Prop} {Gives : Op → Option Nat → Option Nat → Nat → Prop}
-    {By : Op → Nat → Nat → Nat → Prop} (Over : U → Prop) (Under Is : Nat → U → Prop)
+    {By : Op → Nat → Nat → Nat → Prop} {More : Term → Term → Prop} {Splits : Op → Prop} (Over Past : U → Prop) (Under Is : Nat → U → Prop)
     (yes : ∀ c x y e, S.yes (c e) → S.op ite [c, x, y] e = x e)
     (not : ∀ c x y e, ¬ S.yes (c e) → S.op ite [c, x, y] e = y e)
     (a : Asg U)
@@ -1741,11 +1747,14 @@ theorem sized_sound (S : Sem U) {ite : Op} {Lit : Term → Nat → Prop} {Low : 
       (∀ n ∈ j, Over (h e) ∧ Under n (h e)) → Over (S.op f [g, h] e) ∧ Under k (S.op f [g, h] e))
     (byLit : ∀ f g h i n k e, By f i n k → Over (g e) ∧ Under i (g e) → Is n (h e) →
       Over (S.op f [g, h] e) ∧ Under k (S.op f [g, h] e))
+    (more : ∀ z u, More z u → Holds S a z → Past (eval S a u fun _ => default))
+    (splits : ∀ f g h i e, Splits f → Over (g e) ∧ Under i (g e) → Past (h e) →
+      Over (S.op f [g, h] e) ∧ Under i (S.op f [g, h] e))
     {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {so no : List Term} {u : Term} {h : Nat}
-    (hz : Sized ite Lit Low Cap Uncap Gives By facts so no u h) :
+    (hz : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u h) :
     (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) →
     Over (eval S a u fun _ => default) ∧ Under h (eval S a u fun _ => default) := by
-  have more : ∀ {P : Term → Prop} {c : Term} {qs : List Term}, P c → (∀ q ∈ qs, P q) → ∀ q ∈ c :: qs, P q := by
+  have also : ∀ {P : Term → Prop} {c : Term} {qs : List Term}, P c → (∀ q ∈ qs, P q) → ∀ q ∈ c :: qs, P q := by
     intro P c qs hc hq q hm
     rcases List.mem_cons.1 hm with rfl | hm
     · exact hc
@@ -1782,10 +1791,10 @@ theorem sized_sound (S : Sem U) {ite : Op} {Lit : Term → Nat → Prop} {Low : 
       simp only [eval, evals]
       by_cases hc : Holds S a c
       · rw [yes _ _ _ _ hc]
-        have := ix (more hc hs) hn
+        have := ix (also hc hs) hn
         exact ⟨this.1, wider _ _ _ this.2 (Nat.le_max_left _ _)⟩
       · rw [not _ _ _ _ hc]
-        have := iy hs (more hc hn)
+        have := iy hs (also hc hn)
         exact ⟨this.1, wider _ _ _ this.2 (Nat.le_max_right _ _)⟩
   | two _ _ hg ix iy =>
       intro hs hn
@@ -1800,6 +1809,9 @@ theorem sized_sound (S : Sem U) {ite : Op} {Lit : Term → Nat → Prop} {Low : 
   | by_lit _ ht hb ix =>
       intro hs hn; simp only [eval, evals]
       exact byLit _ _ _ _ _ _ _ hb (ix hs hn) (lit _ _ ht).2
+  | split hf ht ha hy hm ix =>
+      intro hs hn; simp only [eval, evals]
+      exact splits _ _ _ _ _ hf (ix hs hn) (more _ _ hm (said hy hs hn (all hs _ ha)))
 
 /-! ### What the elements of a buffer are -/
 

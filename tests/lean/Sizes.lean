@@ -96,6 +96,18 @@ theorem quotient {w : Nat} {x y : BitVec w} {h : Nat} (hx : Fits x h) (hy : y.ms
   rw [← ht, BitVec.ofNat_toNat, BitVec.setWidth_eq] at hs
   exact hs.1
 
+/-- Of a divisor that is greater than 0, all that says is that the quotient is
+no greater than the dividend. -/
+theorem less {w : Nat} {x y : BitVec w} {h : Nat} (hx : Fits x h) (hy : y.msb = false) (h0 : y ≠ 0) :
+    Fits (BitVec.smtSDiv x y) h := by
+  have : BitVec.smtSDiv x y = x.sdiv y := by
+    rw [BitVec.sdiv_eq]
+    unfold BitVec.smtSDiv
+    have hu : BitVec.smtUDiv x y = x.udiv y := by unfold BitVec.smtUDiv; simp_all
+    simp [((fits_iff x h).1 hx).1, hy, hu]
+  rw [this]
+  exact wider (quotient hx hy) (Nat.div_le_self _ _)
+
 theorem remainder {w : Nat} {x y : BitVec w} {h k : Nat} (hx : Fits x h) (hy : Fits y k) :
     Fits (x.srem y) h := by
   rw [fits_iff] at *
