@@ -261,6 +261,7 @@ let finish (t : type) (c : moved channel t) (at : u64) (block : Pia.Mem.Pool.num
      Pia.Mem.Heap.give g slots;
      Pia.Mem.Heap.close g
    | Err _ -> (assume false; let { slot; _ } = slots in ()));
+  assume unsafe lent at (size_of (cell t)) && at % 16 = 0;
   let slot : mutable [cell t] = unsafe view at 1 in
   Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
 
