@@ -155,6 +155,13 @@ lean_check_test(
     src = "Counts.lean",
 )
 
+# A claim that takes a theory's steps only under their guards says the same
+# whatever they are elsewhere (ADR 0144): the goals src/irgen/Guards.cpp makes.
+lean_check_test(
+    name = "guards_test",
+    src = "Guards.lean",
+)
+
 # What a quotient and a remainder are, at any width: what piac tells the goals
 # after a division, and pia-check's Meaning.pia holds them to.
 lean_check_test(

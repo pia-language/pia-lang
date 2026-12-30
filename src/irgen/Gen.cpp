@@ -358,6 +358,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
     (*module)->setAttr("pia.debug_boxes", b_.getDictionaryAttr(boxes));
   }
   declareDatatypes();
+  askGuards(*module);
   if (mlir::failed(mlir::verify(*module)))
     return nullptr;
   if (!leftKeptOpen())

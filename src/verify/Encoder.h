@@ -1451,6 +1451,12 @@ private:
     return funcNamed(b_.getStringAttr(name));
   }
   mlir::func::FuncOp funcNamed(mlir::StringAttr name);
+  // The lemma that holds the guard of a theory's step (Gen::genGuard), whose
+  // preconditions are goals at each of its calls, or null.
+  mlir::func::FuncOp guardOf(mlir::func::FuncOp step) {
+    auto g = step->getAttrOfType<mlir::FlatSymbolRefAttr>("pia.guard");
+    return g ? funcNamed(g.getAttr()) : mlir::func::FuncOp();
+  }
   llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> callees_;
 
   bool namesCost(mlir::func::FuncOp callee);

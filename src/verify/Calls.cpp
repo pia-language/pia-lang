@@ -203,6 +203,12 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         return true;
       }
   bool hasBody = callee && !callee.isExternal();
+  // A theory's step has no body: its guard is in a lemma beside it.
+  auto stated = callee && !call->hasAttr("pia.guard_asked")
+                    ? guardOf(callee)
+                    : mlir::func::FuncOp();
+  if (!stated && hasBody)
+    stated = callee;
   llvm::SaveAndRestore<Operation *> asked(askedOf_, call.getOperation());
   noteHolders(call);
   // The views this call's arguments make are shared by its own
@@ -243,9 +249,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   Value preHolds, unproved;
   Demand pre;
   pre.call = true;
-  const bool where = hasBody && asksWhere(callee);
-  if (hasBody) {
-    mlir::Block &entry = callee.getBody().front();
+  const bool where = stated && asksWhere(stated);
+  if (stated) {
+    mlir::Block &entry = stated.getBody().front();
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value formal = entry.getArgument(i), actual = call.getOperand(i);
       if (mlir::isa<IntType, SliceType>(actual.getType()) &&

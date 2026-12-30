@@ -44,7 +44,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Keeping proofs fast.** Opaque functions, lints and the cost report.
 
-**Theories.** Sorts, axioms and models. What a tank is, apart from any code.
+**Theories.** Sorts, axioms and models. What a tank is, apart from any code. A step with a guard: water is drawn only from a tank that holds some, said once and proved wherever a step draws.
 
 **Code that meets a theory.** `@refines` and `@implements`.
 
