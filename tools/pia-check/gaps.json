@@ -214,9 +214,7 @@
    "contracts": 1
   },
   "tests/verify/handouts_unsafe.pia": {},
-  "tests/verify/hidden_loans.pia": {
-   "contracts": 1
-  },
+  "tests/verify/hidden_loans.pia": {},
   "tests/verify/hof_overload.pia": {},
   "tests/verify/hof_threaded.pia": {},
   "tests/verify/inherited_quantified_contract.pia": {
@@ -377,6 +375,10 @@
    "facts": 2
   },
   "tests/verify/record_eq_buffers.pia": {},
+  "tests/verify/record_held_writes.pia": {
+   "goals": 2,
+   "promises": 1
+  },
   "tests/verify/record_literal_overloads.pia": {},
   "tests/verify/record_payloads.pia": {},
   "tests/verify/record_rows.pia": {
@@ -695,6 +697,7 @@
   "tests/verify/record_arrays_apart.pia",
   "tests/verify/record_carve.pia",
   "tests/verify/record_contract_guards.pia",
+  "tests/verify/record_held_writes_unproved.pia",
   "tests/verify/record_invariants.pia",
   "tests/verify/record_views_apart.pia",
   "tests/verify/refines_wrong.pia",
