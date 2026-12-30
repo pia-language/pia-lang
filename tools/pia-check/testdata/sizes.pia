@@ -62,3 +62,9 @@ let shared (x : int{0..177}) (by : int{3..36}) : u8
   requires low (x / by)
   ensures (x / by) < 99
 = 8
+
+(* So is one shifted left, where its sort has bits to spare. *)
+let moved_up (x : u16) : u8
+  requires low ((x & 12) << 4)
+  ensures ((x & 12) << 4) < 99
+= 9

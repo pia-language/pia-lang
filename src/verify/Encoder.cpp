@@ -916,7 +916,8 @@ Value Encoder::anyLength(Value lengths) {
 // range, which holds of every argument, and `ensures` for its
 // postconditions and its body, which hold where each clause marked
 // `requires` does: the ranges of the parameters and its preconditions.
-void Encoder::runMeaning(const CalledAs &calls) {
+void Encoder::runMeaning(const CalledAs &calls, const CalledAs &of,
+                         bool known) {
   declareSpecFunctions();
   mlir::Block &entry = fn_.getBody().front();
   Demand args;
@@ -958,11 +959,12 @@ void Encoder::runMeaning(const CalledAs &calls) {
       meaningOf_ = nullptr;
     }
   };
-  state(args);
+  if (known)
+    state(args);
   // The calls inside are under guards that say which arguments are in their
   // types, by how those were made: stated once for each way that the goals
   // have, all where each argument is in its type.
-  for (const std::string &how : calls) {
+  for (const std::string &how : of) {
     Demand with = args;
     with.path = boolConst(true);
     for (unsigned i = 0; i < entry.getNumArguments(); ++i) {

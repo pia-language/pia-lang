@@ -671,10 +671,10 @@ done
 core=$tmp/sizes.core
 "$piac" --verify --no-lint --core-file="$core" "$sizes" >"$tmp/report" ||
   fail "piac, on sizes"
-expect 0 "$core" "27 more say nothing, name a value"
+expect 0 "$core" "29 more say nothing, name a value"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "3 0 2" "177 256 2"; do
+for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "3 0 2" "177 256 2" "12 16 2"; do
   left=${change##* } change=${change% *}
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
@@ -690,9 +690,9 @@ done
 # One that is no better known still fits, where the other of the two does.
 LC_ALL=C sed "s/<15>/<-1>/g" "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
-# And the two sums may wrap in a sort that has no bits to spare.
+# And the two sums and what is shifted left may wrap in a sort that has no bits to spare.
 LC_ALL=C sed 's/!smt.bv<68>/!smt.bv<64>/g' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
 
 # What a function assumes of its own contract has names for what the calls in
 # it return: not when the contract asks for something else, and not when the

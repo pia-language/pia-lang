@@ -2281,7 +2281,8 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     if (!fn ||
         (fn.isExternal() && !fn->hasAttr(PiaDialect::getAbstractAttrName())))
       continue;
-    auto add = [&](core::Settled settled, llvm::StringRef what) {
+    auto rowOf = [&](core::Settled settled, llvm::StringRef what,
+                     const Encoder::CalledAs &of = {}, bool known = true) {
       core::Function f;
       f.name = cat(what, name, " ", width);
       f.settled = settled;
@@ -2292,23 +2293,47 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
                          if (fn.isExternal())
                            enc.runAbstract(settled == core::Settled::Meaning);
                          else if (settled == core::Settled::Meaning)
-                           enc.runMeaning(terms.calledAs[key]);
+                           enc.runMeaning(terms.calledAs[key], of, known);
                          else
                            enc.runContract(terms.buffers[key]);
                        },
                        &f.values)
                        .facts;
       f.params = f.values.size();
+      return f;
+    };
+    auto add = [&](core::Function f) {
       // Nothing to say of a call.
       if (f.contract == 0)
         return;
       core::arrange(f);
       out.push_back(std::move(f));
     };
-    if (called.count(key) != 0)
-      add(core::Settled::Contract, "contract ");
-    if (meant.count(key) != 0)
-      add(core::Settled::Meaning, "meaning ");
+    if (called.contains(key))
+      add(rowOf(core::Settled::Contract, "contract "));
+    if (!meant.contains(key))
+      continue;
+    // What a row states holds where all that it asks for does. A call made in
+    // a way that asks for something else has a row of its own.
+    const auto meaning = core::Settled::Meaning;
+    auto asks = [](const core::Function &f) {
+      return llvm::count_if(f.terms.facts(), [](const core::Fact &fact) {
+        return fact.axiom == "requires";
+      });
+    };
+    Encoder::CalledAs same, other;
+    if (const auto &ways = terms.calledAs[key]; !ways.empty()) {
+      const auto least = asks(rowOf(meaning, "meaning "));
+      for (const std::string &how : ways)
+        (asks(rowOf(meaning, "meaning ", {how})) == least ? same : other)
+            .insert(how);
+    }
+    add(rowOf(meaning, "meaning ", same));
+    for (const std::string &how : other) {
+      core::Function f = rowOf(meaning, "meaning ", {how}, false);
+      f.name += " " + how;
+      add(std::move(f));
+    }
   }
   // What a division gives, at each width a goal divides at.
   std::set<std::string> dividing;

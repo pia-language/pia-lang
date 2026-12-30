@@ -29,3 +29,44 @@ let lemma pages : unit @target(x86_64_linux)
 let lemma pages_arm : unit @target(arm64_macos)
   ensures Target.page_size = 16384
 = ()
+
+(* A function that a contract calls in two ways, one where its number is known
+   to be of its type and one where it is not, asks for something else in each:
+   what the second says is no less so for that. The number is one that is worked
+   out, inside a quantifier. *)
+let spec size (c : u32) : int{1..2} = if c <= 127 then 1 else 2
+
+let spec part (c : u32) (k : usize) : u8
+  requires k < size c
+= if k = 0 then c & 0x7F else (c >> 7) & 0x7F
+
+let spec starts (s : [u8]) (c : u32) : bool
+= forall (k in 0 .. len s). k < size c ==> s.[k] = part c k
+
+let begins (s : [u8]) (x : u8) : u8
+  requires starts s ((x & 0x3F) << 7)
+  ensures len s > 0 ==> s.[0] = 0
+= 1
+
+(* What a contract asks for may have a call inside a call, and the function's
+   goals a name for what each gives. *)
+let spec up (a : u32) (b : u32) : u32 @opaque
+= if a > 0xffff_ffff - b then 0xffff_ffff else a + b
+
+let spec grown (i : u32) (a : u32) : u32 @opaque
+= if i > a then i else a
+
+let lemma up_more (b : u32) (s : u32) (i : u32) (a : u32) : unit
+  requires s <= up b (grown i a)
+  ensures up s 0 <= up (up b (grown i a)) 0
+with up
+= ()
+
+let lemma up_same (b : u32) (s : u32) (i : u32) (a : u32) : unit
+  requires s <= up b (grown i a)
+  ensures up s 0 <= up (up b (grown i a)) 0
+= up_more b s i a
+
+let next (b : u32) (i : u32) (a : u32) : u32
+  ensures up result 0 <= up (up b (grown i a)) 0
+= up_same b 0 i a; 0

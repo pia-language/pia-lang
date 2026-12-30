@@ -77,6 +77,23 @@ theorem shift {w : Nat} {x : BitVec w} (y : BitVec w) {h : Nat} (hx : Fits x h) 
   have := Nat.div_le_self x.toNat (2 ^ y.toNat)
   simp at *; omega
 
+/-- A shift left, where what it gives is of 64 bits and the sort has 68 or more. -/
+theorem raise {w : Nat} {x : BitVec w} {h : Nat} (n : Nat) (hw : 68 ≤ w) (hx : Fits x h)
+    (hs : h * 2 ^ n < 2 ^ 64) : Fits (x <<< n) (h * 2 ^ n) := by
+  rw [fits_iff] at *
+  have hle : x.toNat * 2 ^ n ≤ h * 2 ^ n := Nat.mul_le_mul_right _ hx.2
+  have h1 : (2 : Nat) ^ 64 ≤ 2 ^ (w - 1) := Nat.pow_le_pow_right (by omega) (by omega)
+  have h2 : (2 : Nat) ^ w = 2 * 2 ^ (w - 1) := by
+    rw [← Nat.pow_succ']; congr 1; omega
+  have ht : (x <<< n).toNat = x.toNat * 2 ^ n := by
+    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by omega)]
+  refine ⟨?_, by rw [ht]; exact hle⟩
+  rw [BitVec.msb_eq_decide, ht]; simp; omega
+
+/-- In a sort with no bits to spare it may wrap. -/
+theorem room_needed : ∃ x : BitVec 8, Fits x 100 ∧ ¬ Fits (x <<< 1) 200 :=
+  ⟨100#8, by unfold Fits; decide, by unfold Fits; decide⟩
+
 theorem small {w : Nat} {x : BitVec w} {n : Nat} (hx : x.msb = false) (hn : n ≤ x.toNat) :
     (BitVec.ofNat w n).msb = false ∧ (BitVec.ofNat w n).toNat = n := by
   have hl := x.isLt

@@ -837,7 +837,7 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
       let lo : usize = from_row c.fend f in
       let tb = from_row l.tend f in
       \ What fits in one way only first: it says what the rest may fit.
-      for pass in 0 .. 3
+      for pass in 0 .. 4
         invariant used <= len subst
         invariant len by = old (len by) && len off = old (len off) && len subst = old (len subst) && len new = old (len new)
       do
@@ -853,11 +853,14 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
             if b <> 0 then (
               let at' = row off (o - 1) in
               let k : usize = b - 1 in
-              let _ = read_as c l whose subst new at' k tb x (pass < 2) in ())
+              let _ = read_as c l whose subst new at' k tb x (pass < 3) in ())
             else (
               let s = row c.callee (o - 1) in
               let k : mutable usize = row at s in
               let more : mutable bool = k <> 0 && k < 0xffff_ffff in
+              \ The first round leaves a call that two contracts fit, as a fact
+              \ with no number in it does, to the facts after that one.
+              let got : mutable u32 = 0 in
               while more && k <= len c.fname && k < 0xffff_ffff
                 invariant k > 0 || more = false
                 invariant used <= len subst
@@ -868,13 +871,22 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
                 let ke : usize = row l.tend (k - 1) in
                 if row c.how (k - 1) < 7 || row c.why (k - 1) <> s || ke < kb || ke - kb > len subst - used then more <- false
                 else if row c.how (k - 1) = 7 && is_like c l whose subst new used (k - 1) tb x then (
-                  put by (o - 1) k;
-                  put off (o - 1) used;
-                  used <- used + (ke - kb);
-                  let _ = read_as c l whose subst new (row off (o - 1)) (k - 1) tb x true in
-                  more <- false)
+                  (if got = 0 then got <- k else got <- 0);
+                  more <- pass = 0 && got <> 0;
+                  k <- k + 1)
                 else k <- k + 1
-              done))
+              done;
+              if got = 0 then ()
+              else (
+                let g : usize = got - 1 in
+                let from : usize = from_row l.tend g in
+                let to : usize = row l.tend g in
+                if to < from || to - from > len subst - used then ()
+                else (
+                  put by (o - 1) got;
+                  put off (o - 1) used;
+                  used <- used + (to - from);
+                  let _ = read_as c l whose subst new (row off (o - 1)) g tb x true in ()))))
         done
       done;
       read_new c l by off subst born whose f;

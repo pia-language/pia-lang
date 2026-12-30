@@ -1,7 +1,7 @@
 (* Pia.Check.Sizes: how great a number that a term works out may be (ADR 0122,
    amendment 1). Where the terms it is made of are no less than 0 and no
    greater than some numbers, so is what `smt.bv.add`, `smt.bv.and`,
-   `smt.bv.or`, `smt.bv.ashr`, `smt.bv.sdiv` or `smt.bv.srem` makes of them,
+   `smt.bv.or`, `smt.bv.ashr`, `smt.bv.shl`, `smt.bv.sdiv` or `smt.bv.srem` makes of them,
    or a condition chooses, by another number that follows. A literal is its own
    greatest, and of a term that the facts or the path say such a thing of, the
    least number that they give is. So a sum that is kept at a greatest number,
@@ -12,7 +12,9 @@
 
    This works in numbers, where Ranges.pia only compares what the file spells.
    A number is of 64 bits and two more, and a sum has a greatest one only in a
-   sort that has bits to spare for those, so that it does not wrap.
+   sort that has bits to spare for those, so that it does not wrap. Nor does a
+   number shifted left by a literal, which has a greatest one only there and
+   only where that is of 64 bits.
 
    tests/lean/Sizes.lean proves what it takes each operator to give, and
    `sized_sound` in tests/lean/CallFacts.lean the rule. *)
@@ -43,6 +45,8 @@ interface Sizes = sig
   let spec sum : (a : size) -> (b : size) -> size
   let spec either : (a : size) -> (b : size) -> size
   let spec shifted : (a : size) -> (b : size) -> size
+  (** a times 2 to the b, where that is of 64 bits. *)
+  let spec raised : (a : size) -> (b : size) -> size
   let spec shared : (a : size) -> (b : size) -> size
   let spec rest : (a : size) -> (b : size) -> (sure : bool) -> size
   (** The number that t says u is no greater than, on the way w. *)
@@ -133,6 +137,10 @@ let spec either (a : size) (b : size) : size @opaque
 let spec shifted (a : size) (b : size) : size @opaque
 = if a.ok && b.ok && a.big = 0 && b.big = 0 then { ok = true; big = 0; top = (if b.top < 64 then a.top >> b.top else 0) } else { ok = false; big = 0; top = 0 }
 
+let spec raised (a : size) (b : size) : size @opaque
+= if a.ok && b.ok && a.big = 0 && b.big = 0 && b.top < 64 && a.top <= 0xffff_ffff_ffff_ffff >> b.top then { ok = true; big = 0; top = a.top << b.top }
+  else { ok = false; big = 0; top = 0 }
+
 let spec shared (a : size) (b : size) : size @opaque
 = if a.ok && b.ok && a.big = 0 && b.big = 0 && b.top <> 0 then { ok = true; big = 0; top = a.top / b.top } else { ok = false; big = 0; top = 0 }
 
@@ -211,6 +219,7 @@ let spec made (k : u8) (sure : bool) (a : size) (b : size) : size @opaque
 = if k = 46 then least a b
   else if k = 47 then either a b
   else if k = 48 then shifted a b
+  else if k = 64 then raised a b
   else if k = 40 then (if sure then shared a b else a)
   else if k = 44 then rest a b sure
   else if k = 42 && sure then sum a b
@@ -225,7 +234,8 @@ let rec spec sized (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u
            (sized class l tb xb (into w (arg_of l (tb + u) 0) false) (arg_of l (tb + u) 2) y (n - 1))) class l tb xb w u y
   else if takes l (tb + u) 2 && (means class l.top (tb + u) = 40 || means class l.top (tb + u) = 42 || means class l.top (tb + u) = 44 || means class l.top (tb + u) >= 46) &&
     \ A shift is by a literal, and a divisor is one or is greater than 0.
-    ((means class l.top (tb + u) <> 48 && means class l.top (tb + u) <> 40) || means class l.top (tb + arg_of l (tb + u) 1) = 29 ||
+    ((means class l.top (tb + u) <> 48 && means class l.top (tb + u) <> 40 && means class l.top (tb + u) <> 64) ||
+     means class l.top (tb + arg_of l (tb + u) 1) = 29 && (means class l.top (tb + u) <> 64 || wide (means class l.sort (tb + u))) ||
      means class l.top (tb + u) = 40 && lows class l tb xb w (arg_of l (tb + u) 1) true y) then
     told (made (means class l.top (tb + u))
            (if means class l.top (tb + u) = 42 then wide (means class l.sort (tb + u)) else means class l.top (tb + arg_of l (tb + u) 1) = 29)
@@ -233,7 +243,7 @@ let rec spec sized (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u
   else told { ok = false; big = 0; top = 0 } class l tb xb w u y
 
 let spec tame (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (lit : u32) (low : bool) (y : u32) : bool @opaque
-= let s = sized class l tb xb w u y 6 in
+= let s = sized class l tb xb w u y 10 in
   let v = value l lit in
   s.ok && v.ok && (if low then v.big = 0 && v.top = 0 else less v s = false)
 
@@ -401,6 +411,13 @@ with sum
   else if a.big + b.big < 3 then { ok = true; big = a.big + b.big + 1; top = a.top - (0xffff_ffff_ffff_ffff - b.top) - 1 }
   else { ok = false; big = 0; top = 0 }
 
+let the_raised (a : size) (b : size) : size
+  ensures result = raised a b
+with raised
+= if a.ok = false || b.ok = false || a.big <> 0 || b.big <> 0 || b.top >= 64 then { ok = false; big = 0; top = 0 }
+  else if a.top <= 0xffff_ffff_ffff_ffff >> b.top then { ok = true; big = 0; top = a.top << b.top }
+  else { ok = false; big = 0; top = 0 }
+
 let what_made (k : u8) (sure : bool) (a : size) (b : size) : size
   ensures result = made k sure a b
 with made, either, shifted, shared, rest
@@ -409,6 +426,7 @@ with made, either, shifted, shared, rest
     if a.ok && b.ok && a.big = 0 && b.big = 0 then { ok = true; big = 0; top = the_ones (if a.top < b.top then b.top else a.top) 0 64 } else { ok = false; big = 0; top = 0 })
   else if k = 48 then (
     if a.ok && b.ok && a.big = 0 && b.big = 0 then { ok = true; big = 0; top = (if b.top < 64 then a.top >> b.top else 0) } else { ok = false; big = 0; top = 0 })
+  else if k = 64 then the_raised a b
   else if k = 40 then (
     if sure = false then a
     else if a.ok && b.ok && a.big = 0 && b.big = 0 && b.top <> 0 then { ok = true; big = 0; top = a.top / b.top } else { ok = false; big = 0; top = 0 })
@@ -437,7 +455,8 @@ with sized
          let g = nth_arg l a 0 in
          let h = nth_arg l a 1 in
          let lit = meaning class l.top (base + h) = 29 in
-         if lit = false && (k = 48 || k = 40 && is_lows class l tb xb w h true y = false) then { ok = false; big = 0; top = 0 }
+         if k = 64 && (lit = false || is_wide (meaning class l.sort a) = false) then { ok = false; big = 0; top = 0 }
+         else if lit = false && (k = 48 || k = 40 && is_lows class l tb xb w h true y = false) then { ok = false; big = 0; top = 0 }
          else what_made k (if k = 42 then is_wide (meaning class l.sort a) else lit)
            (the_size class l tb xb w g y (n - 1)) (the_size class l tb xb w h y (n - 1)))
        else { ok = false; big = 0; top = 0 }) in
@@ -448,7 +467,7 @@ with tame
 = let v = the_value l lit in
   if v.ok = false || (low && (v.big <> 0 || v.top <> 0)) then false
   else (
-    let s = the_size class l tb xb w u y 6 in
+    let s = the_size class l tb xb w u y 10 in
     s.ok && (low || is_less v s = false))
 
 let is_tamed (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (v : u32) (y : u32) : bool
