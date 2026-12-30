@@ -550,7 +550,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           match G.map s (12 * terms + 1) with
           | Err _ -> Err
           | Ok m15 ->
-          match G.map s (goals + 1) with
+          match G.map s (goals + terms + 1) with
           | Err _ -> Err
           | Ok m16 ->
           match G.map s (12 * terms + 1) with
@@ -592,6 +592,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let laws' : mutable [u8] = m9.[0 .. facts] in
           let parts' : mutable [u8] = m9.[facts .. 2 * facts] in
           let free : mutable [u8] = m16.[0 .. goals] in
+          let loose : mutable [u8] = m16.[goals .. goals + terms] in
           let turned : mutable [u8] = m11.[facts .. facts + ops] in
           let rounds : mutable [u8] = m11.[0 .. facts] in
           let follows : mutable [u8] = m11.[facts + ops .. 2 * facts + ops] in
@@ -601,7 +602,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           if len u <> room || len u' <> room || len v <> room then Err
           else (
             K.find c l by off u born high shut clear whose at new;
-            let w : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = none; free = none; kinds = kinds' } in
+            let w : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
             M.find c l w rule clause off' u' at new;
             let m : M.table = { rule = rule; clause = clause; off = off'; subst = u' } in
             M.check c l w m plain';
@@ -615,25 +616,26 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             E.check c l w phase own;
             N.check c l w at parts';
             N.frees c l w at free;
+            N.loosen c l w at loose;
             \ None of these needs the word of a call either.
             gather plain' own laws' parts' ranged wordless;
-            let k : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = wordless; free = free; kinds = kinds' } in
+            let k : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = wordless; free = free; loose = loose; kinds = kinds' } in
             let _ = K.check c l k said in
             S.repeats c l k proved;
-            L.find c l k.free phase one next new turned turn;
+            L.find c l k.free k.loose phase one next new turned turn;
             let phases : L.phases = { phase = phase; first = one; next = next } in
             L.check c l k phases rounds;
             X.find c l born' high';
             W.find c l rule' clause' born' high';
-            let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = shut; clear = clear; whose = whose; plain = none; free = none; kinds = kinds' } in
+            let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
             X.exits c l w' rounds;
             W.check c l w' phases { at = rule'; says = clause' } rounds;
             \ Only now: what a view is needs its constant, so no goal may drop it.
             B.find c l born'' high'';
-            let v' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; kinds = kinds' } in
+            let v' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
             B.views c l w v' parts';
             V.find c l placed born'' high'';
-            let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; kinds = kinds' } in
+            let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
             V.check c l w'' phases { place = placed } rounds;
             gather plain' own laws' parts' ranged wordless;
             match use_solver s o c l false said wordless proved rounds follows with
@@ -868,7 +870,7 @@ let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (
         if len u <> room then Err
         else (
           K.find c l by off u born high shut clear whose at new;
-          tell_goals s o c k l ranged { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = []; kinds = [] }))
+          tell_goals s o c k l ranged { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = []; loose = []; kinds = [] }))
 
 (* Says of how many operands that a call may keep the rules show that nobody
    else holds them where that matters, and gives of how many they do not. With

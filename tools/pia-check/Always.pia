@@ -349,7 +349,7 @@ let note_under (c : core) (l : logic) (kinds : [u32]) (f : usize) (y' : u32) (fi
   else (
     let tb = from_row l.tend f in
     put last f y';
-    let held : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
+    let held : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } in
     for t in tb .. row l.tend f
       invariant len subst = old (len subst) && used <= len subst
     do
