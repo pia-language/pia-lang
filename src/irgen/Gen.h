@@ -413,6 +413,12 @@ public:
            theoryInfo_.modelled.count("Target");
   }
   void setRegionInfo(RegionInfo info) { regionInfo_ = std::move(info); }
+  // The invariants of the module's states and statics with the names of
+  // theories' functions resolved, by `state s` and `family f` (#2415).
+  void setStateInvariants(
+      std::map<std::string, std::shared_ptr<syntax::Node>> resolved) {
+    stateInvariants_ = std::move(resolved);
+  }
   // Whether the file is marked `@trusted` (ADR 0023): only then may it use
   // `assume`.
   void setTrusted(bool trusted) { trusted_ = trusted; }
@@ -750,6 +756,8 @@ private:
 
   bool bindStates(const Node &item);
 
+  const Node &resolvedInvariant(const std::string &key,
+                                const Node &written) const;
   bool bindState(const Node &item, const sema::StateDecl &decl, bool fresh);
 
   bool capturedHere(const std::string &name);
@@ -4588,6 +4596,7 @@ private:
   // which the ops it makes from them point into.
   std::vector<syntax::NodePtr> generated_;
   RegionInfo regionInfo_; // fields that borrow from a region (ADR 0042)
+  std::map<std::string, std::shared_ptr<syntax::Node>> stateInvariants_;
   bool trusted_ = false;  // the file is marked @trusted (ADR 0023)
   std::deque<std::string> pendingInstances_; // generic instances to generate
   // Wrappers that function references call (ADR 0071): opaque to callers.

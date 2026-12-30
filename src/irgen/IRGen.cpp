@@ -23,6 +23,38 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
                   const Options &options);
 
+// The invariants of a module's states and statics, as sema::moduleState has
+// them, by a key each, carried through a pass over the program as items.
+struct StateInvariants : std::map<std::string, std::shared_ptr<Node>> {
+  static StateInvariants of(const sema::ModuleState &ms) {
+    StateInvariants out;
+    for (const auto &[name, d] : ms.states)
+      if (d->entryInvariant)
+        out[cat("state ", name)] = syntax::clone(*d->entryInvariant);
+    for (const auto &[name, f] : ms.families)
+      if (f.invariant)
+        out[cat("family ", name)] = syntax::clone(*f.invariant);
+    return out;
+  }
+  void addTo(Node &program) const {
+    for (const auto &[key, pred] : *this) {
+      auto item = syntax::makeNode(NodeKind::Invariant, pred->loc, key);
+      item->add(syntax::clone(*pred));
+      program.kids.push_back(std::move(item));
+    }
+  }
+  static StateInvariants takenFrom(Node &program) {
+    StateInvariants out;
+    llvm::erase_if(program.kids, [&](NodePtr &k) {
+      if (k->kind != NodeKind::Invariant)
+        return false;
+      out[k->text] = std::move(k->kids[0]);
+      return true;
+    });
+    return out;
+  }
+};
+
 // Whether the file claims an interface it declares, so that a definition
 // may take its contract from one (ADR 0077).
 bool claimsOwnInterface(const syntax::Node &program) {
@@ -704,8 +736,17 @@ generateOnce(const syntax::Node &program, std::string_view filename,
       for (const Refinement &r : refinements)
         for (const Refinement::Operation &o : r.operations)
           info.implementing[o.function] = r.sort.substr(0, r.sort.rfind('.'));
+    // The states' invariants name its functions too, and are not among the
+    // items (#2415).
+    const size_t written = flat->kids.size();
+    if (options.moduleState)
+      StateInvariants::of(*options.moduleState).addTo(*flat);
+    const bool invariants = flat->kids.size() != written;
     flattenTheories(*flat, diags, &info);
     if (diags.hasErrors()) return nullptr;
+    StateInvariants resolved;
+    if (invariants)
+      resolved = StateInvariants::takenFrom(*flat);
     const bool copied = copies && !info.witnesses.empty();
     info.targetOf = std::move(targetOf);
     // Trust grants, `import T trusting`, for --trust-report.
@@ -745,6 +786,7 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     auto module = runSettled(*flat, filename, ctx, diags, options,
                              discoveredTypeTheories, [&](Gen &gen) {
                                gen.setTheoryInfo(info);
+                               gen.setStateInvariants(resolved);
                                gen.setRegionInfo(regions);
                                gen.setTrusted(isTrustedFile(program));
                              });

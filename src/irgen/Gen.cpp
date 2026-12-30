@@ -1888,12 +1888,20 @@ bool Gen::bindStates(const Node &item) {
           return llvm::is_contained(fresh, o) || !llvm::is_contained(names, o);
         }))
       continue;
-    R p = genPredicate(*keep(syntax::clone(*d.entryInvariant)));
+    R p = genPredicate(*keep(syntax::clone(
+        resolvedInvariant(cat("state ", d.name), *d.entryInvariant))));
     if (!p)
       return false;
     derivedAssume(loc(item), p->value);
   }
   return true;
+}
+
+// The invariant `written` of the state or static that `key` names.
+const Node &Gen::resolvedInvariant(const std::string &key,
+                                   const Node &written) const {
+  auto r = stateInvariants_.find(key);
+  return r == stateInvariants_.end() ? written : *r->second;
 }
 
 // Binds the state `decl` to its global, and assumes what holds of it
@@ -1944,7 +1952,8 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
   if (!assumeStateHeld(item, op.getResult(), t, !fresh))
     return false;
   if (decl.entryInvariant && decl.others.empty() && !fresh) {
-    R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
+    R p = genPredicate(*keep(syntax::clone(
+        resolvedInvariant(cat("state ", decl.name), *decl.entryInvariant))));
     if (!p)
       return false;
     derivedAssume(loc(item), p->value);
@@ -2201,7 +2210,8 @@ void Gen::assignedInstances(const Node &n,
 // function's locals (#1306).
 syntax::NodePtr Gen::instanceInvariant(const sema::StaticFamily &f,
                                        const std::string &key) {
-  syntax::NodePtr p = syntax::clone(*f.invariant);
+  syntax::NodePtr p =
+      syntax::clone(resolvedInvariant(cat("family ", f.name), *f.invariant));
   syntax::renameBindersApart(*p, "inv");
   std::function<void(syntax::NodePtr &)> go = [&](syntax::NodePtr &n) {
     if (n->kind == NodeKind::Name && n->flags == sema::kStaticRefFlag &&
