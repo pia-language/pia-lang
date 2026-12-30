@@ -921,6 +921,10 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       if (raw) {
         view->setAttr("pia.raw", rw.getUnitAttr());
         view->setAttr("pia.unsafe", rw.getUnitAttr());
+        // One field's cells are not all of the source's bytes, so this is not
+        // `pia.within`; the trust report still tells whose memory it is.
+        if (op->hasAttr("pia.within"))
+          view->setAttr("pia.of_buffer", rw.getUnitAttr());
       } else {
         view->setAttr("pia.fill", rw.getIntegerAttr(i64, fill));
       }

@@ -1,0 +1,21 @@
+(* A view of a buffer's own address, run (ADR 0147): it is the same memory. *)
+module AddressViewsRun @trusted
+
+let put (b : inout mutable [u32]) (i : usize) (x : u8) : unit
+  requires i < len b
+= let v : mutable [u8] = unsafe view (unsafe pointer b.[i .. i + 1]) 4 in
+  v.[0] <- x;
+  v.[1] <- 0;
+  v.[2] <- 0;
+  v.[3] <- 0
+
+let main () : u8
+= let b : mutable [u32; 4] = [1; 2; 3; 4] in
+  put b.[0 .. 4] 2 42;
+  let at = unsafe pointer b in
+  let last : [u32] = unsafe view (at + 12) 1 in
+  if b.[1] <> 2 then 1
+  else if b.[2] <> 42 then 2
+  else if last.[0] <> 4 then 3
+  else if unsafe pointer b.[1 .. 4] <> at + 4 then 4
+  else 0

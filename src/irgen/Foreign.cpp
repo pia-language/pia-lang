@@ -974,6 +974,9 @@ R Gen::genUnsafe(const Node &n, Type expected) {
   if (n.kids[1]->text == "loan" && n.kids[1]->flags.empty() &&
       !lookup("loan") && overloadSet("loan").empty())
     return genLoan(n, expected);
+  if (n.kids[1]->text == "pointer" && n.kids[1]->flags.empty() &&
+      !lookup("pointer") && overloadSet("pointer").empty())
+    return genPointer(n);
   syntax::NodePtr call;
   if (n.kids.size() == 2) {
     call = syntax::clone(*n.kids[1]);
@@ -990,6 +993,146 @@ R Gen::genUnsafe(const Node &n, Type expected) {
   if (r)
     passLenders(n, *c);
   return r;
+}
+
+// `unsafe pointer b`: the address of `b`'s first element, as a number
+// (ADR 0147). The number may go anywhere; an `unsafe view` of it in this
+// function is a view of `b`, and lent from what `b` is.
+R Gen::genPointer(const Node &n) {
+  if (n.kids.size() != 3)
+    return fail(n, "'unsafe pointer' takes one buffer, as in "
+                   "'unsafe pointer b'");
+  R buf = genExpr(*n.kids[2], Type());
+  if (!buf)
+    return buf;
+  if (!elementType(buf->type))
+    return fail(
+        n, cat("'unsafe pointer' takes a buffer, found ", typeName(buf->type)));
+  Location l = loc(n);
+  Value whole = buf->value;
+  if (auto a = mlir::dyn_cast<ArrayType>(buf->type))
+    whole = create<SliceOp>(l, SliceType::get(&ctx_, a.getElementType()), whole,
+                            toIndex(l, counterConst(l, 0)),
+                            toIndex(l, counterConst(l, a.getLength())));
+  Value at = startOf(l, whole);
+  addresses_[at] = whole;
+  if (!contract_ && !ghost_)
+    addressLent_[at] = storageOf(*n.kids[2]);
+  return TV{at, at.getType()};
+}
+
+// Where `buffer` starts, as the verifier counts it: `pia.bytes` is how far
+// apart its elements are, when that is known.
+Value Gen::startOf(Location l, Value buffer) {
+  auto at = create<AddressOp>(l, b_.getIndexType(), buffer);
+  if (uint64_t size = elementBytes(elementType(buffer.getType())))
+    at->setAttr("pia.bytes", b_.getI64IntegerAttr(size));
+  Type usize = types_.usize();
+  Value start = create<FromIndexOp>(l, usize, at);
+  // All of it lies in the address space: a fact of memory, not of the program.
+  if (uint64_t size = elementBytes(elementType(buffer.getType()));
+      size != 0 && !contract_ && !ghost_) {
+    auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+    Value have = create<FromIndexOp>(
+        l, usize, create<LenOp>(l, b_.getIndexType(), buffer));
+    Value bytes =
+        exactWrap(create<MulOp>(l, usize, have, counterConst(l, size), wrap));
+    Value end = exactWrap(create<AddOp>(l, usize, start, bytes, wrap));
+    // `start` is bounded by itself too: the sum alone says nothing of a
+    // number so large that adding to it wraps in the solver's width.
+    Value top = counterConst(l, std::numeric_limits<uint64_t>::max());
+    derivedAssume(l, cmp(l, CmpPredicate::ge, start, counterConst(l, 0)));
+    derivedAssume(l, cmp(l, CmpPredicate::le, start, top));
+    derivedAssume(l, cmp(l, CmpPredicate::le, end, top));
+  }
+  return start;
+}
+
+// Where in a buffer an address is, when it was made by `unsafe pointer` in
+// this function (ADR 0147). Null for any other number.
+std::optional<Gen::Place> Gen::placeOf(Value v) {
+  if (auto it = addresses_.find(v); it != addresses_.end())
+    return Place{v, it->second, {}};
+  auto step = [&](Value from, bool less, Value by) -> std::optional<Place> {
+    std::optional<Place> at = placeOf(from);
+    if (at)
+      at->steps.emplace_back(less, by);
+    return at;
+  };
+  if (auto add = v.getDefiningOp<AddOp>()) {
+    if (placeOf(add.getRhs()))
+      return step(add.getRhs(), false, add.getLhs());
+    return step(add.getLhs(), false, add.getRhs());
+  }
+  if (auto sub = v.getDefiningOp<SubOp>())
+    return step(sub.getLhs(), true, sub.getRhs());
+  return std::nullopt;
+}
+
+// `unsafe view a n` where `a` is an address in a buffer the program has: a
+// view of those bytes, as a cast of `b.[k .. k + n * size]` is. That they are
+// the buffer's is the goal of that slice. The address has to be aligned for
+// the elements, which is a goal here and a test at run time in a cast.
+R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
+  Location l = loc(n);
+  Type usize = types_.usize(), elem = sl.getElementType();
+  Type held = elementType(at.buffer.getType());
+  uint64_t size = rawBytes(elem), from = elementBytes(held);
+  uint64_t align = recordBytes(elem, /*raw=*/true) ? recordAlign(elem) : size;
+  auto mode = OverflowModeAttr::get(&ctx_, OverflowMode::proof);
+  Value lo = counterConst(l, 0);
+  for (auto [less, by] : at.steps)
+    lo = less ? create<SubOp>(l, usize, lo, by, mode).getResult()
+              : create<AddOp>(l, usize, lo, by, mode).getResult();
+  Value count = create<FromIndexOp>(l, usize, len);
+  Value hi = create<AddOp>(
+      l, usize, lo, create<MulOp>(l, usize, count, counterConst(l, size), mode),
+      mode);
+  auto claim = [&](Value ok, const std::string &what) {
+    create<contract::AssertOp>(l, ok)->setAttr("pia.claim",
+                                               b_.getStringAttr(what));
+  };
+  if (from > 1) {
+    Value k = counterConst(l, from);
+    for (Value *end : {&lo, &hi}) {
+      claim(cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, *end, k, mode),
+                counterConst(l, 0)),
+            cat("the view is of whole elements of '", typeName(held), "'"));
+      *end = create<DivOp>(l, usize, *end, k, mode);
+    }
+  }
+  Value part = create<SliceOp>(l, SliceType::get(&ctx_, held), at.buffer,
+                               toIndex(l, lo), toIndex(l, hi));
+  writable_.insert(&n);
+  if (auto it = addressLent_.find(at.call); it != addressLent_.end())
+    lent_[&n] = it->second;
+  // The same elements are the slice itself, which the verifier follows.
+  if (held == elem)
+    return TV{part, sl};
+  Value start = create<FromIndexOp>(
+      l, usize, create<AddressOp>(l, b_.getIndexType(), part));
+  auto within = [&](Type t, Value many) {
+    auto view = create<ViewOp>(l, t, start, many);
+    view->setAttr("pia.within", b_.getUnitAttr());
+    return view;
+  };
+  // A cast to words of that alignment has all of them only where it is met.
+  if (align > from) {
+    Type word = types_.builtin(cat("u", 8 * align));
+    Value words =
+        create<MulOp>(l, usize, count, counterConst(l, size / align), mode);
+    auto probe = within(SliceType::get(&ctx_, word), toIndex(l, words));
+    probe->setAttr("pia.align", b_.getI64IntegerAttr(align));
+    Value got = create<FromIndexOp>(
+        l, usize, create<LenOp>(l, b_.getIndexType(), probe.getResult()));
+    claim(cmp(l, CmpPredicate::eq, got, words),
+          cat("the address is aligned for '", typeName(elem), "'"));
+  }
+  auto view = within(sl, len);
+  view->setAttr("pia.unsafe", b_.getUnitAttr());
+  if (!mlir::isa<IntType>(elem))
+    view->setAttr("pia.raw", b_.getUnitAttr());
+  return TV{view.getResult(), sl};
 }
 
 // `unsafe view addr n`: the n elements at the address addr, such as the
@@ -1030,6 +1173,11 @@ R Gen::genView(const Node &n, Type expected) {
   auto len = genIndexValue(*n.kids[3]);
   if (!len)
     return std::nullopt;
+  if (!contract_ && !ghost_)
+    if (std::optional<Place> at = placeOf(addr->value))
+      if (rawBytes(sl.getElementType()) != 0 &&
+          elementBytes(elementType(at->buffer.getType())) != 0)
+        return viewWithin(n, sl, *at, *len);
   auto op = create<ViewOp>(loc(n), sl, addr->value, *len);
   op->setAttr("pia.unsafe", b_.getUnitAttr());
   if (!mlir::isa<IntType>(sl.getElementType()))

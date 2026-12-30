@@ -1,0 +1,148 @@
+(* What a view of a buffer's own address writes, the buffer sees, and the
+   other way round (ADR 0147). Each function claims a value from before such a
+   write, or views what it may not, and fails.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+module AddressViewsUnproved @trusted
+
+let zero (w : inout mutable [u32]) : unit
+  requires len w = 1
+= w.[0] <- 0
+
+(* A local array.
+   CHECK: address_views_unproved.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let arr () : u32
+  ensures result = 5
+= let b : mutable [u32; 2] = zeros in
+  b.[0] <- 5;
+  let w : mutable [u32] = unsafe view (unsafe pointer b) 1 in
+  w.[0] <- 0;
+  b.[0]
+
+(* In a loop, which reaches the second word on its second round.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let loop (b : inout mutable [u32]) : u32
+  requires len b = 2
+  ensures result = 5
+= b.[1] <- 5;
+  let a = unsafe pointer b in
+  for i in 0 .. 2 do
+    let w : mutable [u32] = unsafe view (a + 4 * i) 1 in
+    w.[0] <- 0
+  done;
+  b.[1]
+
+(* By a call.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let call (b : inout mutable [u32]) : u32
+  requires len b = 2
+  ensures result = 5
+= b.[1] <- 5;
+  zero (unsafe view (unsafe pointer b + 4) 1);
+  b.[1]
+
+(* The bytes of a word.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let bytes (b : inout mutable [u32]) : u32
+  requires len b = 2
+  ensures result = 5
+= b.[1] <- 5;
+  let w : mutable [u8] = unsafe view (unsafe pointer b + 4) 4 in
+  w.[0] <- 0;
+  b.[1]
+
+(* An array that the caller reads.
+   CHECK: address_views_unproved.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let arg (b : inout mutable [u32; 2]) : unit
+  ensures b.[0] = 5
+= b.[0] <- 5;
+  let w : mutable [u32] = unsafe view (unsafe pointer b) 1 in
+  w.[0] <- 0
+
+(* An atomic store.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let atom (b : inout mutable [u8]) : u8
+  requires len b = 8 && unsafe pointer b % 8 = 0
+  ensures result = 5
+= b.[0] <- 5;
+  let w : [atomic u64] = unsafe view (unsafe pointer b) 1 in
+  atomic_store release w.[0] 0;
+  b.[0]
+
+(* The buffer, written under a view.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let back (b : inout mutable [u8]) : u64
+  requires len b = 8 && unsafe pointer b % 8 = 0
+  ensures result = 5
+= let w : mutable [u64] = unsafe view (unsafe pointer b) 1 in
+  w.[0] <- 5;
+  b.[3] <- 1;
+  w.[0]
+
+(* A view past the end.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the slice is within bounds
+*)
+let past (b : inout mutable [u8]) : unit
+  requires len b = 8
+= let w : mutable [u8] = unsafe view (unsafe pointer b +| 4) 5 in ()
+
+(* A view of what is before it.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: '-' does not overflow usize
+*)
+let before (b : inout mutable [u8]) : unit
+  requires len b = 8
+= let w : mutable [u8] = unsafe view (unsafe pointer b -| 1) 5 in ()
+
+(* A view that may not be aligned.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the address is aligned for 'u32'
+*)
+let mis (b : inout mutable [u8]) : unit
+  requires len b = 8
+= let w : mutable [u32] = unsafe view (unsafe pointer b) 1 in ()
+
+let pair = type { x : u32; y : u32 }
+
+(* One field of a record (#2396).
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let recs (b : inout mutable [u8]) : u8
+  requires len b = 8 && unsafe pointer b % 4 = 0
+  ensures result = 5
+= b.[7] <- 5;
+  let w : mutable [pair] = unsafe view (unsafe pointer b) 1 in
+  w.[0].y <- 0;
+  b.[7]
+
+(* A part that starts at another place than its buffer.
+   CHECK: address_views_unproved.pia:[[@LINE+7]]:{{[0-9]+}}: failed: the precondition of 'aligned' holds
+*)
+let aligned (b : [u8]) : unit
+  requires unsafe pointer b % 8 = 0
+= ()
+let shifted (b : [u8]) : unit
+  requires len b = 16 && unsafe pointer b % 8 = 0
+= aligned b.[4 .. 12]
+
+(* Two buffers that hold the same are at two places.
+   CHECK: address_views_unproved.pia:[[@LINE+6]]:{{[0-9]+}}: failed: the assertion holds
+*)
+let start (b : [u8]) : u64 = unsafe pointer b
+let alike (b : [u8]) (c : [u8]) : unit
+  requires len b = 1 && len c = 1 && b.[0] = c.[0]
+= let x = start b in
+  let y = start c in assert (x = y)
+
+(* An invariant that the part does not meet.
+   CHECK: address_views_unproved.pia:[[@LINE+2]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let block = type { bytes : [u8] } where unsafe pointer bytes % 8 = 0
+let off (b : [u8]) : block
+  requires len b = 32 && unsafe pointer b % 8 = 0
+= { bytes = b.[4 .. 20] }

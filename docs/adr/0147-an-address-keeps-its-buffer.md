@@ -11,9 +11,9 @@ Status: Proposed. Dean accepted the order of work on 2026-12-30: memory terms in
 ```text
 let stale (b : inout mutable [u8]) : u8
   requires len b = 8
-  ensures result = 5                    \ proved today, and false
+  ensures result = 5                    \ was proved, and is false
 = b.[0] <- 5;
-  let w : mutable [u64] = unsafe view (address b) 1 in
+  let w : mutable [u64] = unsafe view (unsafe pointer b) 1 in
   w.[0] <- 0;
   b.[0]
 ```
@@ -30,56 +30,50 @@ A `cast` has none of these problems. piac builds it as a view of its source's ow
 
 ## Decision
 
-### 1. A number that borrows a buffer is an address in it
+### 1. `unsafe pointer b` is an address in `b`
 
-`borrowed(b)` on a result says what the result borrows from. On an integer it means that the number is an address of memory of `b`. One library function makes one, in place of the six private copies that modules have now:
+`unsafe pointer b` is the address of the first element of `b`, as a `usize`. It takes the place of the six private `address` functions that modules have now, each with MLIR of its own. It stands beside `unsafe view` and `unsafe loan`, for the same modules.
 
-```text
-(** The address of the first byte of b. *)
-let address (t : type) (b : borrowed [t]) : borrowed(b) u64
-  ensures result = start b
-```
-
-`start b` is a spec function: a number that the verifier does not know, except that a part of a buffer starts where its first element is. `start b.[lo .. hi]` is `start b + lo * size_of t`.
+The verifier does not know the number, only that all of `b` lies in the address space and that a part of a buffer starts where its first element is: `unsafe pointer b.[lo .. hi]` is `unsafe pointer b + lo * size_of t`. Two buffers that hold the same are at different places, so a function that takes an address is not a function of what its arguments hold.
 
 The buffer that a number belongs to is its **provenance**. It is worked out in the function's body and costs nothing at run time:
 
 | The number | Its provenance |
 | --- | --- |
-| `address b` | the buffer that `b` is part of |
+| `unsafe pointer b` | `b` |
 | `a + k`, `a - k`, `a +\| k`, `a -\| k`, for an `a` that has one and a `k` that has none | that of `a` |
-| a `let` name, or an `if` or `match` whose arms agree | the same |
-| anything else, such as a number that was read from memory or came from C | none |
+| a `let` name | that of its value |
+| anything else, such as a number that a loop or an `if` chose, was read from memory, came from a call or from C | none |
 
-It belongs to the buffer and not to a lease of it. A buffer that is cut into blocks keeps one provenance, and which block an address is in follows from arithmetic on `start`.
+The number itself borrows nothing, so it may be stored, returned or sent to another task. Only a view does.
 
 ### 2. A view of an address with a provenance is of that buffer
 
 For `unsafe view a n : [t]`, where `a` has the provenance `b`:
 
-- **Two goals** are raised at the view: `start b <= a && a + n * size_of t <= start b + len b * size_of e`, where `e` is the element type of `b`, and `a % align_of t = 0`.
-- **It reads the face of `b` for `t`** from byte `a - start b`, as a `cast` does, where `b` is bytes and `t` is a type that has faces.
+- **Two goals** are raised at the view: all of it lies in `b`, and `a % align_of t = 0`. Where the elements of `b` are more than a byte, its two ends must be at whole elements of `b` too.
+- **It reads the face of `b` for `t`** from the byte that `a` is at, as a `cast` does, where `b` is bytes and `t` is a type that has faces.
 - **Otherwise it is opaque, and a write forgets.** A view of records or of a type that has no face is a buffer of its own, and a write on either side makes the overlapping part of the other unknown.
 - **Atomic cells stay as they are.** Each load gives a value that nobody knows ([ADR 0052](0052-atomics.md)). A store makes the bytes under the cell unknown.
-- **It borrows `b`**, so it may not outlive it. Both may be written while the view is in use, as with a `cast`: a write on either side forgets what it overlaps on the other.
+- **It borrows `b`**, so it may not outlive it, and is written only where `b` may be. Both may be written while the view is in use, as with a `cast`: a write on either side forgets what it overlaps on the other.
 
-piac builds such a view as it builds a `cast` of `b.[k .. k + n * size_of t]`, where `k` is how far `a` is from the start of `b`. The goal for the bounds is that slice's own. A first version for views of plain numbers does this. It refuses `stale`, proves that two views of one word agree and that a write to the next word leaves the first, and fails a goal for a view past the end and for a misaligned one.
+piac builds such a view as it builds a `cast` of `b.[k .. k + n * size_of t]`, where `k` is how far `a` is from the start of `b`. The goal for the bounds is that slice's own.
 
-A contract can already say that a buffer is aligned, by a `cast` in it that has all its elements, and the goal of a view in the body follows:
+A contract says that a buffer is aligned with the same form:
 
 ```text
-requires (let w : [u64] = cast b in len w = 1)
+requires len b = 8 && unsafe pointer b % 8 = 0
 ```
 
-The same `cast` inside a spec function does not help, since a spec function is given what a buffer holds and not where it is. `start b` says it plainly, `start b % 8 = 0`. It has the same limit at first: it is written in the contract itself.
+A caller proves it of the part that it cuts: `b.[8 .. 16]` meets it where `b` itself is aligned. A record's invariant may say it of a field, and then every value of the type has it. A spec function may not: it is given what a buffer holds and not where it is, so two buffers that hold the same would be at one place. An atomic store through a view needs no writable `b`, since cells may be stored to through any borrow. The trust report lists each view of cells for that reason.
 
 ### 3. A view of an address without one is as today
 
-It is a new buffer whose place the caller vouches for, and the trust report lists it. The report says which kind each view is, so the number of views that rest on trust can be seen going down.
+It is a new buffer whose place the caller vouches for, and the trust report lists it as foreign memory. A view with a provenance is listed only for what is not proved of it: that the bytes hold the records it says, or that nobody but the atomic operations of the program writes its cells. So the number of views that rest on trust can be seen going down. A `cast` of plain elements, which the report listed as foreign memory too, is no longer in it.
 
 ### 4. The core file says it in the terms it has
 
-A view within a buffer is already written to the core file as `pia.address` and `pia.view`. The new goals are ordinary arithmetic over `start`. The kernel that comes third reads ranges and provenance from those rows.
+A view within a buffer is already written to the core file as `pia.address` and `pia.view`. The new goals are ordinary arithmetic. The kernel that comes third reads ranges and provenance from those rows.
 
 ## What this step leaves
 
@@ -94,21 +88,22 @@ Each of these stays as trusted as it is today, and the trust report lists it:
 - **Strongest guarantee by default.** A view of a known buffer is checked with nothing to opt into. To be trusted, an address must have lost its provenance, and the report says so.
 - **No version numbers in plans.** This belongs to the "memory and containers" theme.
 - **Deferred steps.** They are listed above. No name promises more than it does: `unsafe` still marks what the caller vouches for, and less is left to vouch for.
-- **No workarounds in public APIs.** One public `address` replaces six private ones. It takes the buffer alone.
+- **No workarounds in public APIs.** One form replaces six private functions, and it takes the buffer alone.
 - **Benchmarks do like-for-like work.** None is promised. The proof cost of `Heap`, `Task` and `Sync` is measured before and after.
 
 ## Consequences
 
 - `stale` is refused, two views of one word agree, and a view past the end is a goal that fails.
 - A trusted module that views its own buffer may now be refused, for a goal it cannot prove, a fact that a write now forgets, or a view that outlives its buffer. User code that does so is affected too, so it is a breaking change. `unsafe view` of an address that has been through a plain `u64` parameter keeps its old meaning.
-- Alignment has to be stated where it was silently relied on. The heap's blocks are aligned by how they are cut, so its contracts say it of `start`.
+- Alignment has to be stated where it was silently relied on. The heap's blocks are aligned by how they are cut, so its contracts say it of `unsafe pointer`.
 - A write through a view costs what one through a `cast` does: a frame for the bytes and one for each other face.
 
 ## Steps
 
-1. `Pia.Mem.Address` with `address` and `start`, provenance in a function's body, the two goals, and the faces. Tests: the three programs above in `tests/verify/address_views.pia`, each beside its `cast`.
+1. `unsafe pointer b`, provenance in a function's body, the two goals, the faces, and the trust report (`tests/verify/address_views.pia`, `address_views_unproved.pia`). Built.
 2. The library's six copies of `address` give way to it, and each use in #2388 is checked or says at the access what it takes on trust.
-3. The trust report tells the two kinds of view apart.
+
+An earlier draft had a library function `address b : borrowed(b) u64` and a spec function `start b`. One form says both, needs no import, and lets a number that a record keeps go where it must.
 
 ## Open questions
 

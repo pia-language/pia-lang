@@ -1854,10 +1854,28 @@ void printTrustReport(
           ++n;
         }
     }
+    std::set<std::string> views; // a view of records is one for each field
     f.walk([&](pia::ViewOp v) {
-      os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe view "
-         << "of foreign memory in '" << f.getSymName().str() << "'\n";
-      ++n;
+      // A cast, and an `unsafe view` of a buffer's own address, are proved
+      // to lie in that buffer (ADR 0147). What such a view holds is vouched
+      // for where its elements are more than numbers, or are shared cells.
+      const bool own = v->hasAttr("pia.within") ||
+                       v->hasAttr("pia.of_buffer") || v->hasAttr("pia.fill");
+      auto held = mlir::cast<pia::SliceType>(v.getType()).getElementType();
+      const bool cells = mlir::isa<pia::AtomicType>(held);
+      if (own && !v->hasAttr("pia.raw") && !cells)
+        return;
+      std::string line = pia::verify::formatLoc(v.getLoc());
+      line += !own    ? ": trusted: the unsafe view of foreign memory"
+              : cells ? ": trusted: the view of a buffer's bytes as atomic "
+                        "cells"
+                      : ": trusted: that a buffer's bytes hold what the unsafe "
+                        "view says";
+      line += " in '" + f.getSymName().str() + "'\n";
+      if (views.insert(line).second) {
+        os << line;
+        ++n;
+      }
     });
     f.walk([&](pia::LoanOp v) {
       os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe loan "

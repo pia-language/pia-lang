@@ -1429,7 +1429,10 @@ R Gen::genElementFieldAssign(const Node &n) {
       viewsOf(b, *n.kids[1]);
     }
     lentByState(b, l, c->value);
-    forgetViews(l, {b}, rt);
+    // What `b` views was written too, as by a whole element.
+    if (!notKept(b, obj) || !wroteThrough(obj, b, b->value, rt))
+      return std::nullopt;
+    forgetBorrowers(l, b, rt, {}, nullptr, false, b->value);
   }
   return unit();
 }
