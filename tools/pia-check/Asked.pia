@@ -13,7 +13,8 @@
    - an operation gives v, and w is its operator over terms that say its
      operands, with the room for it that Pia.Check.Values asks for; or
    - a call of a specification function gives v, and w applies the name that
-     piac has for that function to terms that say the arguments. A buffer has
+     piac has for that function to terms that say the arguments, or is that name
+     where there are none (`sole`). A buffer has
      two, what it holds and its length. Or w is noted as what the code of the
      function called makes of them, by Pia.Check.Returns; or
    - an element of a buffer is v, and w reads the array that the buffer holds
@@ -298,7 +299,11 @@ interface Asked = sig
   let spec holds : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> bool
   (** The size of any value of the type that value v of function g has. *)
   let spec typed : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (v : u32) -> u8
-  (** Term w applies the specification function that operation p calls. *)
+  (** Term w is a constant that is named as a specification's function is, `spec.f`,
+      which no name of a program is: what such a function gives of no arguments. *)
+  let spec sole : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> bool
+  (** Term w applies the specification function that operation p calls, or is the
+      constant of one that takes nothing. *)
   let spec applies : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> bool
   (** Term u says that the term x is a number of the type named s, which has
       room in its terms for each. *)
@@ -584,8 +589,14 @@ let spec holds (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : pla
 let spec typed (c : core) (k : code) (l : logic) (g : usize) (v : u32) : u8 @opaque
 = sized c l (get k.types ((home c k l g).value + v))
 
+let spec sole (c : core) (l : logic) (b : base) (w : u32) : bool @opaque
+= let q = start l.nend (get l.top (b.term + w)) in
+  top c l b w = 25 && takes l (b.term + w) 0 && flag l.names (q + 6) = 115 && flag l.names (q + 7) = 112 && flag l.names (q + 8) = 101 &&
+  flag l.names (q + 9) = 99 && flag l.names (q + 10) = 46
+
 let spec applies (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool @opaque
-= top c l b w = 41 && names_it l (get l.top (b.term + arg_of l (b.term + w) 0)) (get c.callee p) 0
+= top c l b w = 41 && names_it l (get l.top (b.term + arg_of l (b.term + w) 0)) (get c.callee p) 0 ||
+  has k p 0 && sole c l b w && names_it l (get l.top (b.term + w)) (get c.callee p) 0
 
 let spec ranged (c : core) (l : logic) (b : base) (s : usize) (x : u32) (u : u32) : bool @opaque
 = let t = arg_of l (b.term + u) 1 in
@@ -944,7 +955,7 @@ let spec told_as (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : 
   else taken c k l n b s v w
 
 let spec ended (c : core) (k : code) (l : logic) (g : usize) (b : base) (v : u32) (w : u32) (e : u32) : u8 @opaque
-= if takes l (b.term + w) (e +| 1) then typed c k l g v else 0
+= if takes l (b.term + w) (e +| 1) || e = 0 && sole c l b w then typed c k l g v else 0
 
 let spec giver (c : core) (k : code) (l : logic) (n : notes) (g : usize) (v : u32) : usize @opaque
 = maker n (home c k l g) v
@@ -1295,11 +1306,20 @@ with holds
 = (v < s.past || s.first = 0xffff_ffff) && does_come s v &&
   (let x = the_source k s v in is_has_then c k l n b s.day (the_was c k n b s.day x) (if is_an_old c k n b s.day x then 0 else s.since) w)
 
+let is_sole (c : core) (l : logic) (b : base) (w : u32) : bool
+  ensures result = sole c l b w
+with sole
+= let tb : usize = b.term in
+  let q = from_row l.nend (row l.top (tb + w)) in
+  the_top c l b w = 25 && is_takes l (tb + w) 0 && mark l.names (q + 6) = 115 && mark l.names (q + 7) = 112 && mark l.names (q + 8) = 101 &&
+  mark l.names (q + 9) = 99 && mark l.names (q + 10) = 46
+
 let does_apply (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool
   ensures result = applies c k l b p w
 with applies
 = let tb : usize = b.term in
-  the_top c l b w = 41 && does_name l (row l.top (tb + nth_arg l (tb + w) 0)) (row c.callee p) 0
+  the_top c l b w = 41 && does_name l (row l.top (tb + nth_arg l (tb + w) 0)) (row c.callee p) 0 ||
+  does_have k p 0 && is_sole c l b w && does_name l (row l.top (tb + w)) (row c.callee p) 0
 
 let the_typed (c : core) (k : code) (l : logic) (g : usize) (v : u32) : u8
   ensures result = typed c k l g v
@@ -1926,7 +1946,7 @@ let is_ended (c : core) (k : code) (l : logic) (g : usize) (b : base) (v : u32) 
   ensures result = ended c k l g b v w e
 with ended
 = let tb : usize = b.term in
-  if is_takes l (tb + w) (e +| 1) then the_typed c k l g v else 0
+  if is_takes l (tb + w) (e +| 1) || e = 0 && is_sole c l b w then the_typed c k l g v else 0
 
 let the_giver (c : core) (k : code) (l : logic) (n : notes) (g : usize) (v : u32) : usize
   ensures result = giver c k l n g v

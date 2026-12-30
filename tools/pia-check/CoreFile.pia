@@ -311,7 +311,7 @@ classes [
   [ 39; "smt.array.broadcast" ]; [ 40; "smt.bv.sdiv" ];
   [ 41; "smt.apply_func" ]; [ 55; "smt.or" ]; [ 58; "smt.bv.mul" ];
   [ 42; "smt.bv.add" ]; [ 43; "smt.bv.neg" ]; [ 44; "smt.bv.srem" ];
-  [ 41; "smt.bv.cmp pred=5 : i64" ];
+  [ 206; "smt.bv.cmp pred=5 : i64" ];
   [ 45; "smt.forall weight=0 : i32 binds=1 gives=1" ];
   [ 59; "smt.forall weight=0 : i32 binds=1 gives=1 binds=1 gives=1" ];
   [ 60; "smt.forall weight=0 : i32 binds=2 gives=1" ];

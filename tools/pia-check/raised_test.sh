@@ -61,6 +61,7 @@ vowed=${55}
 unknown=${56}
 thrice=${57}
 leaning=${58}
+dearer=${59}
 
 asks() {
   said "$1" "$line"
@@ -1070,6 +1071,26 @@ if turn; then
     put "$tmp/bad.core" $((args + $1)) "$3"
     [ "$(asks "$tmp/bad.core")" = 18 ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with another condition, not 18"
+  done
+fi
+
+# What `cost of` gives is the larger of two costs, which piac says by bounds: at least
+# each, and at most their sum, or at most one of the two where a number may be negative.
+# A row stops counting when it says so of other terms or by another comparison, and when
+# the code picks the smaller. `spec.mark.cost.calls` has no arguments.
+if turn; then
+  core=$tmp/dearer.core
+  "$piac" --verify --no-lint --core-file="$core" "$dearer" >/dev/null ||
+    fail "piac, on dearer"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "0 more are not known to be"
+  [ "$(asks "$core")" = 13 ] || fail "$(asks "$core") facts of dearer are what the code gives, not 13"
+  for change in "pred=5_:_i64 pred=4_:_i64 11" "smt.or smt.an 11" "predicate=3 predicate=5 9" \
+    "spec.mark.cost.calls spec.mark.cost.callz 8" "int.cmp_pred=1 int.cmp_pred=0 12" "bv.add bv.mul 11"; do
+    set -- $change
+    LC_ALL=C sed "s/$(echo "$1" | tr _ ' ')/$(echo "$2" | tr _ ' ')/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
 fi
 echo PASS

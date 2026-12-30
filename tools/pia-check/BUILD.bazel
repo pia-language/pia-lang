@@ -468,6 +468,7 @@ pia_library(
         ":given",
         ":inlined",
         ":ladder",
+        ":larger",
         ":meaning",
         ":returns",
         ":states",
@@ -486,6 +487,21 @@ pia_library(
         ":core_file",
         ":forms",
         ":terms",
+    ],
+)
+
+pia_library(
+    name = "larger",
+    src = "Larger.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":names",
+        ":returns",
+        ":terms",
+        ":values",
     ],
 )
 
@@ -1187,6 +1203,7 @@ sh_test(
         "$(rootpath testdata/unknown.pia)",
         "$(rootpath testdata/thrice.pia)",
         "$(rootpath testdata/leaning.pia)",
+        "$(rootpath testdata/dearer.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1222,6 +1239,7 @@ sh_test(
         "testdata/unknown.pia",
         "testdata/thrice.pia",
         "testdata/leaning.pia",
+        "testdata/dearer.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
