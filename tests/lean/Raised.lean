@@ -914,6 +914,12 @@ theorem between_right {w b : Nat} {lo hi n : Int} {x y z : BitVec w} (hx : x.toI
     (hz : Right z n b) : (x.sle z = true ∧ z.sle y = true) ↔ (lo ≤ n ∧ n ≤ hi) := by
   rw [BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le, hx, hy, hz.1]
 
+/-- `target_row` in Targets.pia: what is proved of any value that a constant of the
+target's theory may have there, where it is said to be what one function gives, is so
+of what that function gives, which is what the constant is. -/
+theorem target_right {α : Type} {P : α → Prop} {gives : α} (proof : ∀ constant, constant = gives → P constant) :
+    P gives := proof gives rfl
+
 /-- The same of each element of a buffer, whose array has its term at each place,
 and of the length of each slice that a buffer holds (`of_lengths` in Typed.pia),
 whose bounds are those of an index. `bounds_in` in Asked.pia is each half of it,

@@ -504,9 +504,7 @@
   },
   "tests/verify/string_literals.pia": {},
   "tests/verify/string_patterns.pia": {},
-  "tests/verify/target_items.pia": {
-   "contracts": 42
-  },
+  "tests/verify/target_items.pia": {},
   "tests/verify/target_queries.pia": {},
   "tests/verify/target_theory.pia": {},
   "tests/verify/theory_check_budget.pia": {},

@@ -517,6 +517,19 @@ pia_library(
 )
 
 pia_library(
+    name = "targets",
+    src = "Targets.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "typed",
     src = "Typed.pia",
     target_compatible_with = PIA_TARGETS,
@@ -803,6 +816,7 @@ pia_binary(
         ":states",
         ":steps",
         ":sums",
+        ":targets",
         ":terms",
         ":typed",
         ":values",
@@ -1204,6 +1218,7 @@ sh_test(
         "$(rootpath testdata/thrice.pia)",
         "$(rootpath testdata/leaning.pia)",
         "$(rootpath testdata/dearer.pia)",
+        "$(rootpath testdata/aimed.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1240,6 +1255,7 @@ sh_test(
         "testdata/thrice.pia",
         "testdata/leaning.pia",
         "testdata/dearer.pia",
+        "testdata/aimed.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
