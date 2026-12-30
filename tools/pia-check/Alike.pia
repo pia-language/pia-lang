@@ -1,0 +1,298 @@
+(* Pia.Check.Alike: slices that are as long as each other because of what they
+   are (ADR 0122, amendment 1).
+
+   A slice of records is one slice for each field, and they have one length. piac
+   gives the slices of such a parameter, or of what a call returns, one name for
+   their lengths, so a goal about one field says what is known of another. The
+   core file does not say which slices are one slice of the program, and need not:
+
+   - the length of a parameter, or of what a call gives, is that name where the
+     name is an earlier one's of the same parameters or of the same call
+     (`beside`); and
+   - each call has to bear that out. Where the function called takes two
+     parameters for as long as each other, what is passed for them is so
+     (`passes`). Where the caller takes two results of the call for that, the
+     function called returns two that are (`returns`).
+
+   The second is counted, and what is not known to be so is one of the gaps.
+
+   And a slice's start and its length add up to where it ends, which is a number
+   of an index's type, so that sum does not go round (`reaches`). *)
+module Pia.Check.Alike : Alike
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from_row }
+import Pia.Check.Forms.Forms { base, notes, operand, has, top, the_operand, does_have, the_top }
+import Pia.Check.Names.Names { measurable, long_at, made_by, is_measurable, the_long }
+
+interface Alike = sig
+  (** Value v is a slice whose length has a name. *)
+  let spec sliced : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (v : u32) -> bool
+  (** Values u and v of the function at b are slices, and their lengths have one
+      name. *)
+  let spec one_name : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (u : u32) -> (v : u32) -> bool
+  (** The value whose length the name of v's belongs to. *)
+  let spec leader : (l : logic) -> (n : notes) -> (k : code) -> (b : base) -> (v : u32) -> u64
+  (** Value v is a parameter of function f, or a result of a call, and its length
+      has the name of an earlier one of them. *)
+  let spec beside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (v : u32) -> bool
+  let is_beside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (v : u32) -> bool
+    ensures result = beside c k l n f b v
+  (** Operation i of function f cuts a slice from another, and x is what it
+      gives. *)
+  let spec cuts : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (x : u32) -> bool
+  (** Operation i of function f is of class q, reads at least one value, and x is
+      all that it gives. *)
+  let spec gives_one : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (x : u32) -> (q : u8) -> bool
+  (** Value x is the number at which a slice starts, and y how long that slice
+      is, so that their sum is where it ends. *)
+  let spec reaches : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (y : u32) -> bool
+  let does_reach : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (y : u32) -> bool
+    ensures result = reaches c k n f b x y
+  (** The operations i and j cut from one number to another, and those are the same
+      two values in both. *)
+  let spec same_ends : (k : code) -> (b : base) -> (i : u32) -> (j : u32) -> bool
+  (** Values x and y are what two operations of function f cut from slices, from
+      one number to another, which are the same two values in both. *)
+  let spec cut_alike : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (y : u32) -> bool
+  (** The lengths of values x and y are known, and are one term, or they were cut
+      alike. *)
+  let spec as_long : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (y : u32) -> bool
+  (** What the call o passes for parameters u and v, or for v and each before it. *)
+  let spec pair_passed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (h : base) -> (u : u32) -> (v : u32) -> bool
+  let spec row_passed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (h : base) -> (v : u32) -> bool
+  (** Operation o, a call in the function at b, passes slices that are as long as
+      each other wherever the function g that it calls, at h, takes them for that. *)
+  let spec passes : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (g : usize) -> (h : base) -> bool
+  (** The same of the results u and v. *)
+  let spec pair_returned : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (r : u32) -> (e : usize) -> (g : usize) -> (h : base) -> (u : u32) -> (v : u32) -> bool
+  let spec row_returned : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (r : u32) -> (e : usize) -> (g : usize) -> (h : base) -> (v : u32) -> bool
+  (** Operation e returns from the function at h slices that are as long as each
+      other wherever the call o, whose first result is value r of the function at
+      b, takes them for that. *)
+  let spec returns : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (r : u32) -> (e : usize) -> (g : usize) -> (h : base) -> bool
+  (** Whether two of the m values from r on have one name for their lengths. *)
+  let has_two : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (r : u32) -> (m : u32) -> bool
+  let does_pass : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (g : usize) -> (h : base) -> bool
+    ensures result ==> passes c k l n f b o g h
+  let does_return : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (r : u32) -> (e : usize) -> (g : usize) -> (h : base) -> bool
+    ensures result ==> returns c k l n b o r e g h
+end
+
+let spec sliced (c : core) (k : code) (l : logic) (b : base) (v : u32) : bool @opaque
+= let q = means c.class k.types (b.value + v) in
+  (q = 109 || q = 202) && get k.long (b.value + v) <> 0 && top c l b (long_at k b v) = 22
+
+let spec one_name (c : core) (k : code) (l : logic) (b : base) (u : u32) (v : u32) : bool @opaque
+= sliced c k l b u && sliced c k l b v && long_at k b u = long_at k b v
+
+let spec leader (l : logic) (n : notes) (k : code) (b : base) (v : u32) : u64 @opaque
+= get n.own (get l.top (b.term + long_at k b v))
+
+let spec beside (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
+= let i = get n.by (b.value + v) in
+  let past : u64 = 2 * b.op + 2 * b.value + 2 in
+  let u = (leader l n k b v -| past) / 2 in
+  leader l n k b v = past + 2 * u && u < v && one_name c k l b u v && get n.by (b.value + u) = i &&
+  (if i = 0 then v < get k.takes f
+   else means c.class c.oname (b.op + (i - 1)) = 8 && made_by k f b (i - 1) <= u && v < get k.made (b.op + (i - 1)))
+
+let spec cuts (c : core) (k : code) (f : usize) (b : base) (i : u32) (x : u32) : bool @opaque
+= let o : usize = b.op + i in
+  o < get c.fend f && means c.class c.oname o = 106 && has k o 3 && get k.gives o = 1 && x = made_by k f b i
+
+let spec same_ends (k : code) (b : base) (i : u32) (j : u32) : bool @opaque
+= operand k (b.op + i) 1 = operand k (b.op + j) 1 && operand k (b.op + i) 2 = operand k (b.op + j) 2
+
+let spec cut_alike (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool @opaque
+= let i = get n.by (b.value + x) in
+  let j = get n.by (b.value + y) in
+  i <> 0 && j <> 0 && cuts c k f b (i - 1) x && cuts c k f b (j - 1) y && same_ends k b (i - 1) (j - 1)
+
+let spec gives_one (c : core) (k : code) (f : usize) (b : base) (i : u32) (x : u32) (q : u8) : bool @opaque
+= let o : usize = b.op + i in
+  o < get c.fend f && means c.class c.oname o = q && has k o 1 && get k.gives o = 1 && x = made_by k f b i
+
+let spec reaches (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool @opaque
+= let p = get n.by (b.value + x) in
+  let q = get n.by (b.value + y) in
+  p <> 0 && q <> 0 && gives_one c k f b (p - 1) x 80 && gives_one c k f b (q - 1) y 80 &&
+  (let z = operand k (b.op + (q - 1)) 0 in
+   let r = get n.by (b.value + z) in
+   r <> 0 && gives_one c k f b (r - 1) z 83 &&
+   (let s = operand k (b.op + (r - 1)) 0 in
+    let i = get n.by (b.value + s) in
+    i <> 0 && cuts c k f b (i - 1) s && operand k (b.op + (i - 1)) 1 = operand k (b.op + (p - 1)) 0))
+
+let spec as_long (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool @opaque
+= (measurable n b x && measurable n b y && long_at k b x = long_at k b y) || cut_alike c k n f b x y
+
+let spec pair_passed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (h : base) (u : u32) (v : u32) : bool @opaque
+= one_name c k l h u v ==> as_long c k n f b (operand k o u) (operand k o v)
+
+let spec row_passed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (h : base) (v : u32) : bool @opaque
+= forall (u in 0 .. v). pair_passed c k l n f b o h u v
+
+let spec passes (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (g : usize) (h : base) : bool @opaque
+= has k o (get k.takes g) && forall (v in 0 .. get k.takes g). row_passed c k l n f b o h v
+
+let spec pair_returned (c : core) (k : code) (l : logic) (n : notes) (b : base) (r : u32) (e : usize) (g : usize) (h : base) (u : u32) (v : u32) : bool @opaque
+= one_name c k l b (r +| u) (r +| v) ==> as_long c k n g h (operand k e u) (operand k e v)
+
+let spec row_returned (c : core) (k : code) (l : logic) (n : notes) (b : base) (r : u32) (e : usize) (g : usize) (h : base) (v : u32) : bool @opaque
+= forall (u in 0 .. v). pair_returned c k l n b r e g h u v
+
+let spec returns (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (r : u32) (e : usize) (g : usize) (h : base) : bool @opaque
+= means c.class c.oname e = 203 && has k e (get k.gives o) && forall (v in 0 .. get k.gives o). row_returned c k l n b r e g h v
+
+let is_sliced (c : core) (k : code) (l : logic) (b : base) (v : u32) : bool
+  ensures result = sliced c k l b v
+with sliced
+= let vb : usize = b.value in
+  let q = meaning c.class k.types (vb + v) in
+  (q = 109 || q = 202) && row k.long (vb + v) <> 0 && the_top c l b (the_long k b v) = 22
+
+let is_one_name (c : core) (k : code) (l : logic) (b : base) (u : u32) (v : u32) : bool
+  ensures result = one_name c k l b u v
+with one_name
+= the_long k b u = the_long k b v && is_sliced c k l b u && is_sliced c k l b v
+
+let the_leader (l : logic) (n : notes) (k : code) (b : base) (v : u32) : u64
+  ensures result = leader l n k b v
+with leader
+= let tb : usize = b.term in
+  row n.own (row l.top (tb + the_long k b v))
+
+let is_beside (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool
+  ensures result = beside c k l n f b v
+with beside
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + v) in
+  let ob' : u64 = b.op in
+  let vb' : u64 = b.value in
+  let past : u64 = 2 * ob' + 2 * vb' + 2 in
+  let to = the_leader l n k b v in
+  let u' : u64 = (to -| past) / 2 in
+  if to <> past + 2 * u' || u' >= v then false
+  else (
+    let u : u32 = u' in
+    is_one_name c k l b u v && row n.by (vb + u) = i &&
+    (if i = 0 then v < row k.takes f
+     else meaning c.class c.oname (ob + (i - 1)) = 8 && (if i = 1 then row k.takes f else row k.made (ob + (i - 1) - 1)) <= u && v < row k.made (ob + (i - 1))))
+
+let does_cut (c : core) (k : code) (f : usize) (b : base) (i : u32) (x : u32) : bool
+  ensures result = cuts c k f b i x
+with cuts
+= let ob : usize = b.op in
+  let o = ob + i in
+  o < row c.fend f && meaning c.class c.oname o = 106 && does_have k o 3 && row k.gives o = 1 &&
+  x = (if i = 0 then row k.takes f else row k.made (o - 1))
+
+let does_give_one (c : core) (k : code) (f : usize) (b : base) (i : u32) (x : u32) (q : u8) : bool
+  ensures result = gives_one c k f b i x q
+with gives_one
+= let ob : usize = b.op in
+  let o = ob + i in
+  o < row c.fend f && meaning c.class c.oname o = q && does_have k o 1 && row k.gives o = 1 &&
+  x = (if i = 0 then row k.takes f else row k.made (o - 1))
+
+let does_reach (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool
+  ensures result = reaches c k n f b x y
+with reaches
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let p = row n.by (vb + x) in
+  let q = row n.by (vb + y) in
+  if p = 0 || q = 0 then false
+  else if (does_give_one c k f b (p - 1) x 80 && does_give_one c k f b (q - 1) y 80) = false then false
+  else (
+    let z = the_operand k (ob + (q - 1)) 0 in
+    let r = row n.by (vb + z) in
+    if r = 0 then false
+    else if does_give_one c k f b (r - 1) z 83 = false then false
+    else (
+      let s = the_operand k (ob + (r - 1)) 0 in
+      let i = row n.by (vb + s) in
+      if i = 0 then false
+      else does_cut c k f b (i - 1) s && the_operand k (ob + (i - 1)) 1 = the_operand k (ob + (p - 1)) 0))
+
+let has_same_ends (k : code) (b : base) (i : u32) (j : u32) : bool
+  ensures result = same_ends k b i j
+with same_ends
+= let ob : usize = b.op in
+  the_operand k (ob + i) 1 = the_operand k (ob + j) 1 && the_operand k (ob + i) 2 = the_operand k (ob + j) 2
+
+let is_cut_alike (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool
+  ensures result = cut_alike c k n f b x y
+with cut_alike
+= let vb : usize = b.value in
+  let i = row n.by (vb + x) in
+  let j = row n.by (vb + y) in
+  if i = 0 || j = 0 then false
+  else does_cut c k f b (i - 1) x && does_cut c k f b (j - 1) y && has_same_ends k b (i - 1) (j - 1)
+
+let is_as_long (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool
+  ensures result = as_long c k n f b x y
+with as_long
+= (is_measurable n b x && is_measurable n b y && the_long k b x = the_long k b y) || is_cut_alike c k n f b x y
+
+let has_two (c : core) (k : code) (l : logic) (b : base) (r : u32) (m : u32) : bool
+= let some : mutable bool = false in
+  for v in 0 .. m do
+    if some || is_sliced c k l b (r +| v) = false then ()
+    else for u in 0 .. v do if is_one_name c k l b (r +| u) (r +| v) then some <- true else () done
+  done;
+  some
+
+let is_pair_passed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (h : base) (u : u32) (v : u32) : bool
+  ensures result = pair_passed c k l n f b o h u v
+with pair_passed
+= is_one_name c k l h u v = false || is_as_long c k n f b (the_operand k o u) (the_operand k o v)
+
+let is_row_passed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (h : base) (v : u32) : bool
+  ensures result ==> row_passed c k l n f b o h v
+with row_passed
+= let u : mutable u32 = 0 in
+  while u < v && is_pair_passed c k l n f b o h u v
+    invariant u <= v && forall (j in 0 .. u). pair_passed c k l n f b o h j v
+    decreases v - u
+  do u <- u + 1 done;
+  u >= v
+
+let does_pass (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (g : usize) (h : base) : bool
+  ensures result ==> passes c k l n f b o g h
+with passes
+= let m = row k.takes g in
+  let v : mutable u32 = 0 in
+  while v < m && is_row_passed c k l n f b o h v
+    invariant v <= m && forall (j in 0 .. v). row_passed c k l n f b o h j
+    decreases m - v
+  do v <- v + 1 done;
+  v >= m && does_have k o m
+
+let is_pair_returned (c : core) (k : code) (l : logic) (n : notes) (b : base) (r : u32) (e : usize) (g : usize) (h : base) (u : u32) (v : u32) : bool
+  ensures result = pair_returned c k l n b r e g h u v
+with pair_returned
+= is_one_name c k l b (r +| u) (r +| v) = false || is_as_long c k n g h (the_operand k e u) (the_operand k e v)
+
+let is_row_returned (c : core) (k : code) (l : logic) (n : notes) (b : base) (r : u32) (e : usize) (g : usize) (h : base) (v : u32) : bool
+  ensures result ==> row_returned c k l n b r e g h v
+with row_returned
+= let u : mutable u32 = 0 in
+  while u < v && is_pair_returned c k l n b r e g h u v
+    invariant u <= v && forall (j in 0 .. u). pair_returned c k l n b r e g h j v
+    decreases v - u
+  do u <- u + 1 done;
+  u >= v
+
+let does_return (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (r : u32) (e : usize) (g : usize) (h : base) : bool
+  ensures result ==> returns c k l n b o r e g h
+with returns
+= let m = row k.gives o in
+  let v : mutable u32 = 0 in
+  while v < m && is_row_returned c k l n b r e g h v
+    invariant v <= m && forall (j in 0 .. v). row_returned c k l n b r e g h j
+    decreases m - v
+  do v <- v + 1 done;
+  v >= m && meaning c.class c.oname e = 203 && does_have k e m

@@ -1,0 +1,80 @@
+(* A function that returns a record of scalars means its body's value in a
+   contract, field by field, as one that returns a number does. A field that
+   the body computes was unknown there, so true claims failed (#2276).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let pair = type { a : u8; b : u8 }
+
+let both (x : u8) (y : u8) : pair = { a = x & y; b = x }
+
+let lemma holds (x : u8) (y : u8) : unit
+  ensures (both x y).a = (x & y) && (both x y).b = x
+= ()
+
+let lemma every (x : u8) : unit
+  ensures forall (y : u8). (both x y).a = (x & y)
+= ()
+
+(* Code that calls it and a contract that does agree. *)
+let field (x : u8) (y : u8) : u8
+  ensures result = (both x y).a
+  ensures result = (x & y)
+= (both x y).a
+
+(* Through another function, a nested record and an `if`. *)
+let nest = type { p : pair; big : bool }
+
+let nested (x : u8) (y : u8) : nest =
+  let p = both y x in { p = p; big = if p.a > 9 then true else false }
+
+let lemma nests (x : u8) (y : u8) : unit
+  ensures (nested x y).p.a = (y & x)
+  ensures (nested x y).big = ((x & y) > 9)
+= ()
+
+(* A float field is known by the contract alone; the others by the body. *)
+let mixed = type { n : u8; f : f32 }
+
+let mix (x : u8) (y : u8) (z : f32) : mixed = { n = x | y; f = z + z }
+
+let lemma mixes (x : u8) (y : u8) (z : f32) : unit
+  ensures (mix x y z).n = (x | y)
+= ()
+
+(* Where there is a precondition, only where it holds; and what the
+   postconditions say is known beside the body. *)
+let split (x : u8) (y : u8) : pair
+  requires y > 0
+  ensures result.a <= x
+= { a = x / y; b = x % y }
+
+let lemma splits (x : u8) (y : u8) : unit
+  requires y > 0
+  ensures (split x y).a <= x && (split x y).b = x % y
+= ()
+
+let spec left (x : u8) (y : u8) : u8 = (split x y).b
+
+(* False, each of them, and refused.
+// CHECK-NOT: failed
+// CHECK: returned_fields.pia:[[#@LINE-4]]:{{.*}}: failed: the precondition of 'split' holds
+// CHECK-NOT: failed
+// CHECK: returned_fields.pia:[[#@LINE+4]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let lemma wrong (x : u8) (y : u8) : unit
+  ensures (both x y).a = x
+= ()
+
+(* Nothing is known of a call whose precondition does not hold.
+// CHECK: returned_fields.pia:[[#@LINE+5]]:{{.*}}: failed: the postcondition holds
+// CHECK-NOT: failed
+*)
+let lemma outside (x : u8) : unit
+  requires left x 0 = 0
+  ensures false
+= ()
+
+(*
+// CHECK: 3 failed, 0 skipped
+*)

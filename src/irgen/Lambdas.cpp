@@ -1308,14 +1308,19 @@ std::vector<sema::FuncSig *> Gen::hofsCalleesFirst() {
 // specialisation is then an instance of that proof: its argument was
 // checked against the arrow's contract where it was passed. An
 // effectful arrow, or one with a `requires`, is left to the
-// specialisations, since the generic proof cannot assume it yet.
-void Gen::proveOnce(const sema::FuncSig &hof) {
-  // One that takes a literal is made, and proved, for each it is given.
-  if (llvm::any_of(hof.valueParams, sema::isLiteralParam))
-    return;
+// specialisations, since the generic proof cannot assume it yet. Returns
+// why when it is left to them, and nothing when it was tried, which notes
+// its own reason if the proof is not kept.
+std::string Gen::proveOnce(const sema::FuncSig &hof) {
+  if (hasFlag(*hof.item, "import"))
+    return "";
   // A spec function has no goals of its own to share.
-  if (hasFlag(*hof.item, "spec") || hasFlag(*hof.item, "import"))
-    return;
+  if (hasFlag(*hof.item, "spec"))
+    return "a spec function that takes a function is unfolded at what it is "
+           "given";
+  // A value parameter has no stand-in (see checkDefinition).
+  if (!hof.valueParams.empty())
+    return onlyInstanceKnows(hof);
   syntax::SourceLoc at = hof.item->loc;
   std::vector<NodePtr> concepts;
   NodePtr proof = syntax::clone(*hof.item);
@@ -1329,11 +1334,11 @@ void Gen::proveOnce(const sema::FuncSig &hof) {
     }
     Arrow arrow = arrowOf(*q->kids[0]->kids[1]);
     if (effectfulArrow(arrow))
-      return;
+      return cat("'", q->text, "' may write what it captured");
     if (arrow.contracts)
       for (const NodePtr &c : arrow.contracts->kids)
         if (c->kind != NodeKind::Ensures && c->kind != NodeKind::Requires)
-          return;
+          return cat("the type of '", q->text, "' bounds what it costs");
     // Named after the function too: two proofs must not share the
     // instances made at their stand-ins.
     std::string tp = cat(hof.name, "#", q->text, "#type");
@@ -1407,8 +1412,9 @@ void Gen::proveOnce(const sema::FuncSig &hof) {
   proof->kids[0]->kids = std::move(params);
   for (NodePtr &c : concepts) {
     if (concepts_.count(c->text))
-      return;
+      return "";
     concepts_[c->text] = c.get();
+    requirementIndex_.any = false;
     synthesized_.push_back(std::move(c));
   }
   sema::FuncSig sig;
@@ -1443,6 +1449,7 @@ void Gen::proveOnce(const sema::FuncSig &hof) {
     notParametric_.push_back(std::move(*why));
   if (kept)
     hofProof_[hof.name] = symbol;
+  return "";
 }
 
 // Whether parameter `p` is written as a record type, or an instance of

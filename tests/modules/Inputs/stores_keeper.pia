@@ -1,0 +1,43 @@
+(* What a call keeps, for tests/modules/stores.pia. *)
+module Hoard : keeping
+
+interface keeping = sig
+  let lent = let (r : region) => type { m : borrowed(r) mutable [u8] }
+  let keep : (x : borrowed(program) mutable [u8]) -> unit
+  let fill : (x : borrowed(program) mutable [u8]) -> unit
+  let sum : (x : borrowed(program) [u8]) -> u8
+  let first : (x : borrowed(program) [u8]) -> (n : usize) -> borrowed(program) [u8]
+    requires n <= len x
+  let through : (x : borrowed(program) mutable [u8]) -> (y : borrowed(program) mutable [u8]) -> unit
+  let promised : (x : borrowed(program) mutable [u8]) -> unit @stores()
+  let both : (x : borrowed(program) mutable [u8]) -> (y : borrowed(program) mutable [u8]) -> unit
+  let grouped : (v : lent program) -> usize
+end
+
+let lent = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let box = let (t : type) => type { v : t }
+let box.k (t : type) : mutable lent program = { m = [] }
+
+let keep (x : borrowed(program) mutable [u8]) : unit = (box.k u8).m <- x
+
+let fill (x : borrowed(program) mutable [u8]) : unit =
+  let half : mutable = x.[0 .. len x] in
+  if len half > 0 then half.[0] <- 1 else ()
+
+let sum (x : borrowed(program) [u8]) : u8 =
+  if len x > 0 then x.[0] else 0
+
+let first (x : borrowed(program) [u8]) (n : usize) : borrowed(program) [u8] 
+  = x.[0 .. n]
+
+let through (x : borrowed(program) mutable [u8]) (y : borrowed(program) mutable [u8]) : unit =
+  let v : mutable lent program = { m = x } in
+  fill v.m;
+  keep y
+
+let promised (x : borrowed(program) mutable [u8]) : unit = fill x
+let grouped (v : lent program) : usize = len v.m
+
+let both (x : borrowed(program) mutable [u8]) (y : borrowed(program) mutable [u8]) : unit =
+  through x y;
+  keep x

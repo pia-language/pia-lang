@@ -1,0 +1,108 @@
+(* One module that boxes types as two concepts (ADR 0046, #2312): `cell` as
+   a Shape only, `user` as a Named only, and `square`, `wide` and `file` as
+   both. A type that is both has a `widen` and a `make` for each concept,
+   told apart by the box its context expects. `wide` is too large for a
+   box's line, and `file` has a drop, which runs once whichever box holds
+   it. box_two_concepts_test.c runs it.
+// RUN: piac --verify --no-lint %s | FileCheck %s --check-prefix=PROVED
+// PROVED: proved, 0 failed, 0 skipped
+*)
+module BoxTwoConcepts : Run
+
+interface Run @abi(c) = sig
+  let widened : (a : u8) -> (b : u8) -> u32
+  let apart : (a : u8) -> (k : u16) -> u32
+  let made : (k : u8) -> u32
+  let held : (fd : i32) -> u32
+  let consumed : (k : u8) -> u32
+end
+
+let oom = type | OutOfMemory
+let heap = type | Heap
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32 ensures result <= 100000
+end
+
+let meta Named (t : type) : concept = sig
+  let id : (s : t) -> u32 ensures result <= 100000
+end
+
+let square = type { side : u8 }
+let area (s : square) : u32 ensures result <= 100000 = (let n : u32 = s.side in n * n)
+let id (s : square) : u32 ensures result <= 100000 = (let n : u32 = s.side in n + 1000)
+
+let cell = type { side : u8 }
+let area (s : cell) : u32 ensures result <= 100000 = s.side
+
+let user = type { key : u16 }
+let id (s : user) : u32 ensures result <= 100000 = s.key
+
+(* 112 bytes: more than a box's line holds inline on either target. *)
+let wide = type { a : u64; b : u64; c : u64; d : u64; e : u64; f : u64; g : u64; h : u64; i : u64; j : u64; k : u64; l : u64; m : u64; n : u8 }
+let area (s : wide) : u32 ensures result <= 100000 = (let n : u32 = s.n in n + 1)
+let id (s : wide) : u32 ensures result <= 100000 = (let n : u32 = s.n in n + 2)
+
+let file = type { fd : i32 }
+let area (s : file) : u32 ensures result <= 100000 = 10
+let id (s : file) : u32 ensures result <= 100000 = 20
+let closed (fd : i32) : unit
+  ensures true
+= extern "closed_c"
+let drop (h : moved file) : unit = closed h.fd
+
+let shape_of (b : box square) : box Shape
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b
+let named_of (b : box square) : box Named
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b
+
+let widened (a : u8) (b : u8) : u32
+= let xs : mutable [square; 1] = [{ side = a }] in
+  let ys : mutable [square; 1] = [{ side = b }] in
+  let s = shape_of { slot = xs; state = 1 } in
+  let n = named_of { slot = ys; state = 1 } in
+  area s + id n
+
+let apart (a : u8) (k : u16) : u32
+= let c : cell = { side = a } in
+  let u : user = { key = k } in
+  let s : result (box Shape) oom = make Heap c in
+  let n : result (box Named) oom = make Heap u in
+  match s with
+  | Ok b -> (match n with | Ok m -> area b + id m | Err _ -> 0)
+  | Err _ -> 0
+
+let made (k : u8) : u32
+= let w : wide = { a = 1; b = 2; c = 3; d = 4; e = 5; f = 6; g = 7; h = 8; i = 9; j = 10; k = 11; l = 12; m = 13; n = k } in
+  let x : wide = { a = 1; b = 2; c = 3; d = 4; e = 5; f = 6; g = 7; h = 8; i = 9; j = 10; k = 11; l = 12; m = 13; n = k } in
+  let s : result (box Shape) oom = make Heap w in
+  let n : result (box Named) oom = make Heap x in
+  match s with
+  | Ok b -> (match n with | Ok m -> area b * 1000 + id m | Err _ -> 0)
+  | Err _ -> 0
+
+let held (fd : i32) : u32
+= let v : file = { fd = fd } in
+  let w : file = { fd = 1 } in
+  let s : result (box Shape) oom = make Heap v in
+  let n : result (box Named) oom = make Heap w in
+  match s with
+  | Ok b -> (match n with | Ok m -> area b + id m | Err _ -> 0)
+  | Err _ -> 0
+
+let consumed (k : u8) : u32
+= let v : square = { side = k } in
+  let n : result (box Named) oom = make Heap v in
+  match n with
+  | Ok b ->
+    (let c : mutable box Named = b in
+     match consume<square> c with
+     | Ok x -> x.side
+     | Err _ -> 0)
+  | Err _ -> 0

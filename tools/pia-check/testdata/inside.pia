@@ -1,0 +1,21 @@
+(* Calls that ask for something which another function works out, for
+   raised_test.sh: the goal has what that function's code makes of the arguments,
+   and not its name. *)
+let below (a : u8) (b : u8) : bool = a < b
+
+let apart (a : u8) (b : u8) : u8 = if below a b then b - a else a - b
+
+let hold (v : u8) (lo : u8) (hi : u8) : u8
+  requires below hi lo = false
+  ensures result >= lo && result <= hi
+= if v < lo then lo else if hi < v then hi else v
+
+let near (a : u8) (b : u8) : u8
+  requires apart a b < 9
+= if below a b then a else b
+
+let twice (x : u8) (y : int{0..99}) : u8
+  requires x <= y
+= let z = hold x 3 200 in hold z x (y + 100)
+
+let close (x : int{0..200}) : u8 = near x (x + 7)

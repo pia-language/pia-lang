@@ -764,8 +764,9 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
   }
 }
 
-// Whether a signature's type takes a type parameter, `(t : type) -> ...`, or
-// a literal, which its function is made for as a generic is for a type.
+// Whether a signature's type takes a type parameter, `(t : type) -> ...`, a
+// value parameter, `(v : row n) -> ...`, or a literal, which its function is
+// made for as a generic is for a type.
 bool Gen::isGenericSig(const Node &type) {
   for (const Node *cur = &type; cur->kind == NodeKind::ArrowType;
        cur = cur->kids[1].get())
@@ -773,7 +774,7 @@ bool Gen::isGenericSig(const Node &type) {
         (cur->kids[0]->kids[1]->kind == NodeKind::TypeKind ||
          sema::isLiteral(*cur->kids[0]->kids[1], types_)))
       return true;
-  return false;
+  return sema::takesValueParams(type, types_);
 }
 
 // An importer reads only the interface, so its entry says who suspends. What

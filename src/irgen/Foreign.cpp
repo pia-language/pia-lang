@@ -1,6 +1,8 @@
 // Gen's methods for lowerings, externs and boxes' operations.
 #include "irgen/Gen.h"
 
+#include "verify/Varying.h"
+
 namespace pia::irgen {
 
 // The `@lower` of `t`'s record type (ADR 0074, section 3), or null.
@@ -797,6 +799,32 @@ bool Gen::passesNoState(const Node &body, const BoxOp &box,
   return false;
 }
 
+// A proof takes a call through a box for a function of the box and the
+// arguments, whatever the box holds, so a box holds no object whose own
+// function may give two results for the same arguments (#2305).
+void Gen::checkPacked() {
+  if (packed_.empty())
+    return;
+  const llvm::DenseSet<mlir::Operation *> varying =
+      verify::varyingFunctions(module_);
+  std::set<std::string> said;
+  for (const Packed &p : packed_)
+    for (const auto &[thunk, requirement] : p.functions) {
+      auto f = module_.lookupSymbol<mlir::func::FuncOp>(thunk);
+      if (!f || !varying.contains(f) ||
+          !said.insert(cat(p.type, " ", thunk)).second)
+        continue;
+      diags_.error(p.at->loc,
+                   cat("a box holds a '", p.type, "', whose '", requirement,
+                       "' may give different results for the same arguments, "
+                       "since it reads an atomic or module state, or calls "
+                       "code that piac does not see; a proof takes a call "
+                       "through a box to give the same each time (ADR 0069), "
+                       "so do not box a '",
+                       p.type, "'"));
+    }
+}
+
 // The body of a box's own op (ADR 0046): one `pia.box_pack`,
 // `pia.box_call`, `pia.box_holds`, `pia.box_unpack`, `pia.box_empty` or
 // `pia.box_drop` of the parameters, which codegen lowers through the
@@ -825,6 +853,12 @@ R Gen::genBoxOp(const Node &body, const BoxOp &box, const sema::FuncSig &sig,
         return std::nullopt;
       thunks.push_back(b_.getStringAttr(t));
     }
+    if (!box.functions.empty())
+      packed_.push_back({&body,
+                         sig.params.empty() || !sig.params.back().type
+                             ? box.descriptor
+                             : typeName(sig.params.back().type),
+                         box.functions});
     mlir::StringAttr drop;
     if (!box.drop.empty()) {
       if (!passesNoState(body, box, box.drop, sig, "the drop"))
@@ -881,6 +915,8 @@ R Gen::genBoxOp(const Node &body, const BoxOp &box, const sema::FuncSig &sig,
     op = create<BoxCallOp>(loc(body), results, b_.getI64IntegerAttr(box.entry),
                            b_.getI64IntegerAttr(box.words), args)
              .getOperation();
+    if (box.function)
+      op->setAttr("pia.function", b_.getUnitAttr());
     if (!box.direct.empty())
       op->setAttr("pia.direct", b_.getStringAttr(box.direct));
     if (!inout.empty()) {

@@ -44,6 +44,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Verifier.h"
 #include "sema/Sema.h"
 #include "support/Cat.h"
@@ -99,6 +100,7 @@ struct Binding {
   bool isMutable = false;
   std::string modifiers; // a parameter's modifiers, empty for locals
   bool isParam = false;
+  bool isValueParam = false; // `n` in an instance for a `row 8 r`
   // For a read-only parameter that holds slices, which point into what
   // its caller lent: the loan a value read from it holds, so storing one
   // in an `inout` parameter needs `borrowed(w)` there (#1456). It stands
@@ -406,6 +408,23 @@ public:
   // Whether the file is marked `@trusted` (ADR 0023): only then may it use
   // `assume`.
   void setTrusted(bool trusted) { trusted_ = trusted; }
+
+  // A function's symbol, and which of its parameters.
+  using Argument = std::pair<std::string, unsigned>;
+  // Whether `run` met calls that may keep an argument, and that it could not
+  // tell yet, since their functions came later. Then what it made is not to
+  // be used, and a run that is given the answers makes it again.
+  bool leftKeptOpen() const { return !openKept_.empty(); }
+  // Whether a call keeps an argument, and where it does not, the marks of other
+  // modules' functions, worked out by piac, that say so.
+  struct Keeps {
+    bool kept = false;
+    std::set<Argument> by;
+  };
+  std::map<Argument, Keeps> settleKept();
+  void setKnownKept(std::map<Argument, Keeps> known) {
+    knownKept_ = std::move(known);
+  }
 
   mlir::OwningOpRef<mlir::ModuleOp> run(const Node &program);
 
@@ -1061,8 +1080,19 @@ private:
   enum class Keep { slot, payload, made, madePayload };
   Value slotHeld(Location l, Value v);
   bool keepsType(Location l, Value v, Type t, llvm::StringRef where,
-                 Keep how = Keep::slot);
+                 Keep how = Keep::slot, bool spec = false);
+  bool keepsRecs(Location l, Value v, Type t, llvm::StringRef where, Keep how,
+                 bool spec);
+  bool keepsFacts(Location l, Value v, Type t, llvm::StringRef where, Keep how);
+  bool keepsZeros(Location l, Type t);
   bool keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves);
+  bool quantifyRecursive(Type t);
+  bool fieldRefined(RecordType rec, unsigned i,
+                    llvm::function_ref<bool()> says);
+  bool refinesElements(Type t);
+  bool statesPayload(const std::string &name, Type payload);
+  static std::string whereOf(RecType rec, const sema::Ctor &c,
+                             bool own = false);
 
   bool keepSealed(llvm::ArrayRef<BindingPtr> vars);
   bool keepSealed(Value v, Type t);
@@ -1265,6 +1295,8 @@ private:
   Value placeholderReference(Location l, mlir::FunctionType ft);
 
   Value defaultValue(Location l, Type t);
+  Value makeRec(Location l, RecType rec, llvm::StringRef ctor,
+                mlir::ValueRange payload);
   Value fromLeaves(Location l, Type t, llvm::ArrayRef<int64_t> &leaves,
                    llvm::SmallVectorImpl<Value> *made = nullptr);
   llvm::SmallVector<int64_t> startingLeaves(Location l, Type t);
@@ -1700,6 +1732,7 @@ private:
                          std::vector<StorageKey> &out, bool &chosen,
                          std::set<std::pair<void *, size_t>> &seen);
 
+  static bool noElements(Value v);
   bool lendsFresh(const sema::FuncSig &sig);
 
   bool checkFreshResult(const Node &n, const TV &result);
@@ -1758,9 +1791,29 @@ private:
 
   bool checkLeftRecords(const Node &n, const sema::FuncSig &sig);
 
-  void mayKeep(const Node &a, Value v, const sema::Param &p);
+  void mayKeep(const Node &a, Value v, const sema::FuncSig &sig, unsigned i);
 
   void whenGenerated(const Node &n, Value v, std::function<bool(Value)> check);
+
+  // What a function's body does with an argument: whether it keeps it itself,
+  // and what it gives it to (Stores.cpp).
+  struct Stored {
+    bool kept = false;
+    bool derived = false; // its module's piac says that it does not
+    std::set<Argument> through;
+  };
+  Stored storedBy(mlir::func::FuncOp fn, const sema::FuncSig &sig,
+                  unsigned param);
+  bool isStateParam(const sema::Param &p) const;
+  std::optional<Keeps> keeps(const Argument &at);
+  static Stored saidOf(const sema::FuncSig &sig, const sema::Param &p);
+  void relyOn(const std::set<Argument> &marks, const Node &at);
+  void checkStores(const Node &program);
+  std::map<Argument, Stored> stored_;
+  // What an earlier run of the program found, and what this one leaves to
+  // the next: a call may keep an argument or not, and code hangs on which.
+  std::map<Argument, Keeps> knownKept_;
+  std::set<Argument> openKept_;
 
   // What a call may have kept, marked where its argument was made (#2085).
   struct Kept {
@@ -1769,26 +1822,65 @@ private:
     std::string param;
     bool lent;    // to be written, as the parameter or its type says
     bool toWrite; // as the parameter's modifier does
+    Argument to;
+    bool open = false;     // whether the call keeps it is not known yet
+    std::set<Argument> by; // else it does not, as these marks say
   };
   std::vector<Kept> kept_;
   // Where the body returns a value, and the expression whose value it is.
   std::vector<std::pair<mlir::UnrealizedConversionCastOp, const Node *>>
       returned_;
 
+  // Where each `writable` or `readable` of the program's own functions stands.
+  llvm::DenseMap<mlir::Operation *, syntax::SourceLoc> asserting_;
+
+  // A `read` block (ADR 0141): `x`, whose value is that of `begin`, is only
+  // read from there to `end`, which is null while the block is generated.
+  struct Reading {
+    BindingPtr x;
+    const Node *node;
+    mlir::UnrealizedConversionCastOp begin, end;
+  };
+  std::vector<Reading> readings_;
+
   void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
-                bool toWrite);
+                bool toWrite, Argument to);
+
+  void noteMayKeep(mlir::func::CallOp call, const Kept &k);
 
   void noteReturned(const Node &n, Value v);
 
+  void noteAsserted(contract::WritableOp w, std::string name, bool needless,
+                    bool fresh);
+
   struct MemoryUses;
+  struct ReadUses;
+
+  bool checkReadings(const Node &body, mlir::func::FuncOp fn,
+                     const std::vector<Kept> &kept);
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
+
+  bool readPartApart(const Reading &r, mlir::Operation *op, unsigned i);
 
   bool keptPartApart(const Kept &k, mlir::Operation *call, mlir::Operation *op,
                      unsigned i);
 
   bool checkMemory(const Node &body, mlir::func::FuncOp fn,
-                   const sema::FuncSig &sig, Value result, bool apart);
+                   const sema::FuncSig &sig, Value result, bool apart,
+                   std::function<void()> &atEnd);
+
+  static bool asksIn(const sema::FuncSig &sig, NodeKind kind);
+
+  static bool asksInRequires(const sema::FuncSig &sig);
+
+  bool asksWho(mlir::func::FuncOp fn, const sema::FuncSig &sig);
+
+  R genWritable(const Node &n, bool readable);
+
+  R genReading(const Node &n, Type expected);
+
+  bool notRead(const BindingPtr &b, const Node &at, const std::string &how);
 
   struct Views;
 
@@ -2024,7 +2116,9 @@ private:
 
   std::vector<sema::FuncSig *> hofsCalleesFirst();
 
-  void proveOnce(const sema::FuncSig &hof);
+  std::string proveOnce(const sema::FuncSig &hof);
+
+  static std::string onlyInstanceKnows(const sema::FuncSig &generic);
 
   bool headClash(const Node &p, Type t, const std::vector<std::string> &tps);
 
@@ -2359,11 +2453,13 @@ private:
 
   bool mentionsStandIn(Type t);
 
-  std::string unboundedCost(mlir::func::FuncOp f);
+  std::string unboundedCost(mlir::func::FuncOp f,
+                            const mlir::SymbolTable &symbols);
 
   std::string unboundedRequirement(const std::string &symbol,
                                    const std::string &counter,
-                                   std::set<std::string> &seen);
+                                   std::set<std::string> &seen,
+                                   const mlir::SymbolTable &symbols);
 
   void keepGenericProof(const sema::FuncSig &generic, const std::string &key,
                         const std::map<std::string, Type> &bound,
@@ -2724,6 +2820,19 @@ private:
 
   bool mayRead(RecordType rt, const Node &at);
 
+  bool markSecretRead(RecordType rt, const Node &at, mlir::Operation *read);
+
+  bool isSecret(Type t);
+
+  bool isRelease(llvm::StringRef callee);
+
+  void checkSecrets(const Node &program);
+  // Whether a value of type `t` is or holds a secret, of any module.
+  bool isOrHoldsSecret(Type t);
+  bool keepsSecret(Type t, unsigned depth = 0);
+  // Marks each function that has a value of a `@secret` type.
+  void markSecretHolders();
+
   R noSecretOp(const Node &n, const std::string &op, Type t);
 
   void markRelease(const Node &n, mlir::func::CallOp call,
@@ -2755,6 +2864,11 @@ private:
   void checkMigrates(const Node &within, mlir::func::FuncOp f);
 
   const Sealed *sealedElsewhere(RecordType rt);
+  // Whether only some modules may make a `rt`.
+  bool isSealed(RecordType rt) const {
+    return sealed_.contains(
+        llvm::StringRef(rt.getName()).split('<').first.str());
+  }
 
   bool mayBuild(RecordType rt, const Node &at, llvm::StringRef what);
 
@@ -2852,6 +2966,16 @@ private:
       "run at once";
   bool keepsAcross(const Node &n);
 
+  // The objects packed into boxes, for checkPacked: where, their type, and
+  // its functions as BoxOp has them.
+  struct Packed {
+    const Node *at;
+    std::string type;
+    std::vector<std::pair<std::string, std::string>> functions;
+  };
+  std::vector<Packed> packed_;
+  void checkPacked();
+
   // The boxed types passesNoState has reported.
   std::set<std::string> stateInBox_;
 
@@ -2871,6 +2995,7 @@ private:
   R genLoan(const Node &n, Type expected);
 
   static uint64_t plainBytes(Type t);
+  bool anyBytes(Type t);
 
   uint64_t elementBytes(Type t);
 
@@ -2913,6 +3038,7 @@ private:
 
   std::pair<Value, Value> countedBytes(Value have, Value size);
 
+  bool fillsOver(const Node &n, const Node &arg, Value bytes);
   R genCast(const Node &n, Type expected);
 
   // --- `drop` (#85) -----------------------------------------------------
@@ -3154,8 +3280,15 @@ private:
 
   std::string stillUsed(const BindingPtr &x, const Node &at, const Node *use);
 
-  void forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
-                     llvm::ArrayRef<Value> except = {}, Value by = Value());
+  // Leaves out a buffer that `known` holds of, and says whether there was one.
+  bool
+  forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
+                llvm::ArrayRef<Value> except = {}, Value by = Value(),
+                llvm::function_ref<bool(const StorageKey &)> known = nullptr);
+
+  bool namedApart(const Binding &x, const StorageKey &key, Value by,
+                  const std::set<Binding *> &written,
+                  const std::set<Binding *> *rebound);
 
   void sliceLeaves(Location l, Value v, Type t,
                    llvm::SmallVectorImpl<Value> &out,
@@ -4165,6 +4298,22 @@ private:
   unsigned loopDepth_ = 0;
   // How many quantifiers enclose the expression being generated.
   unsigned quantifierDepth_ = 0;
+  // Whether what a type says of its value counts the elements of its slices
+  // (typeFacts), as the range of a quantifier does. In code each element was
+  // checked when it was stored (keepsType).
+  bool sliceFacts_ = false;
+  // Whether it counts what a recursive value's payload says: of none, of those
+  // that spec fields hold, or of all. Only code shows it of what it makes.
+  enum class Recs { none, spec, all };
+  Recs recs_ = Recs::spec;
+  Recs recsIn(RecordType rec, unsigned i) const;
+  // Whether it counts nothing else, and is within a recursive value.
+  bool onlyRecs_ = false, inRec_ = false;
+  // Whether the array being made is spec state (genLocalArray).
+  bool specArray_ = false;
+  // The recursive types that a quantifier or an axiom ranges over, and
+  // those that they hold (quantifyRecursive).
+  std::set<std::string> quantifiedRecs_;
   // What each expression generated so far is borrowed from (#70).
   std::map<const Node *, std::vector<BindingPtr>> lent_;
   // The arrays with no name that slices view (arrayLender).
@@ -4274,6 +4423,7 @@ private:
   bool usesArenas_ = false; // the program has a `with_arena`
   std::vector<std::map<std::string, BindingPtr>> scopes_;
   bool contract_ = false;
+  bool inOld_ = false; // in the argument of `old`
   OverflowMode overflow_ = OverflowMode::proof;
   // Inside a mode written on an expression, `@overflow(wrap) e`, which a
   // contract keeps (arithMode).
@@ -4361,6 +4511,20 @@ private:
   // Concepts by name, and whether each (concept, arguments) is met: the
   // reason when it is not (ADR 0034).
   std::map<std::string, const Node *> concepts_;
+  // concepts_'s requirement names, worked out again when concepts_ grows
+  // (requirementIndex): overloadSet asks for every name it is given, and
+  // scanning every concept each time was a fifth of an importer's irgen
+  // (#1803). Every requirement but an include, and for each function
+  // requirement the modules of the concepts that require it, in
+  // concepts_'s order.
+  struct RequirementIndex {
+    size_t built = 0;
+    bool any = false;
+    std::set<std::string> names;
+    std::map<std::string, std::vector<std::string>> modules;
+  };
+  RequirementIndex requirementIndex_;
+  const RequirementIndex &requirementIndex();
   std::map<std::string, std::optional<std::string>> met_;
   // What each generic promises of its type parameters, by its module and
   // constraints (promisesOf); the stand-in for each type parameter and the

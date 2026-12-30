@@ -1,0 +1,65 @@
+(* Types boxed as two concepts in one module (ADR 0046, #2312): `cell` as a
+   Shape only, `user` as a Named only and `square` as both, whose two
+   `widen`s are told apart by the box the context expects. Each box is
+   told only its own concept's contract. tests/codegen/box_two_concepts.pia
+   compiles and runs the like.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32 ensures result <= 1000
+end
+let meta Named (t : type) : concept = sig
+  let id : (s : t) -> u32 ensures result > 0
+end
+
+let cell = type { side : u8 }
+let area (s : cell) : u32 ensures result <= 1000 = s.side
+
+let user = type { key : u8 }
+let id (s : user) : u32 ensures result > 0 = if s.key > 0 then s.key else 1
+
+let square = type { side : u8 }
+let area (s : square) : u32 ensures result <= 1000 = s.side
+let id (s : square) : u32 ensures result > 0 = 7
+
+(* Its id may be 0, so it is no Named: boxing it as one fails. *)
+let ghosted = type { key : u8 }
+let id (s : ghosted) : u32 = s.key
+
+let of_cell (b : box cell) : box Shape
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b
+
+let of_user (b : box user) : box Named
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b
+
+let as_shape (b : box square) : box Shape
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b
+
+let as_named (b : box square) : box Named
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= let n : box Named = widen b in n
+
+let both (s : box Shape) (n : box Named) : u32
+  requires full s && full n
+  ensures result <= 1000
+= if id n > 0 then area s else 2000
+
+let of_ghosted (b : box ghosted) : box Named
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b
+
+(* `ghosted` breaks what Named asks of `id`, and the rest is proved.
+// CHECK: box_two_concepts.pia:15:27: failed: the postcondition holds
+// CHECK: 72 proved, 1 failed, 0 skipped
+*)

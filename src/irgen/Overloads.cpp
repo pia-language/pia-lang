@@ -131,22 +131,16 @@ std::vector<sema::FuncSig *> Gen::overloadSet(const std::string &name) {
     return false;
   };
   if (name.find('.') == std::string::npos)
-    for (auto &[cname, item] : concepts_) {
-      llvm::StringRef module = llvm::StringRef(cname).rsplit('.').first;
-      if (module == cname)
-        continue;
-      bool needed = false;
-      for (const syntax::NodePtr &r : item->kids[3]->kids)
-        needed |= r->kind == NodeKind::SigVal && r->text == name;
-      if (!needed)
-        continue;
-      if (auto m = overloads_.find(cat(module.str(), ".", name));
-          m != overloads_.end())
-        for (const std::string &symbol : m->second)
-          if (auto s = sigs_.find(symbol); s != sigs_.end())
-            if (!llvm::is_contained(out, &s->second) && !shadowed(s->second))
-              out.push_back(&s->second);
-    }
+    if (auto req = requirementIndex().modules.find(name);
+        req != requirementIndex().modules.end())
+      for (const std::string &module : req->second) {
+        if (auto m = overloads_.find(cat(module, ".", name));
+            m != overloads_.end())
+          for (const std::string &symbol : m->second)
+            if (auto s = sigs_.find(symbol); s != sigs_.end())
+              if (!llvm::is_contained(out, &s->second) && !shadowed(s->second))
+                out.push_back(&s->second);
+      }
   return out;
 }
 
@@ -532,6 +526,19 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
     if (llvm::any_of(viable, fits))
       llvm::erase_if(viable, [&](const Candidate &c) { return !fits(c); });
   }
+  // So is `widen b` or `make h v` of a type the module boxes as two
+  // concepts: each concept has its own, and they differ only in the box they
+  // return (ADR 0046, #2312).
+  auto boxes = [&] {
+    return viable.size() > 1 && llvm::all_of(viable, [](const Candidate &c) {
+             return c.origin->item && hasFlag(*c.origin->item, "box_widen");
+           });
+  };
+  if (expected && boxes()) {
+    auto fits = [&](const Candidate &c) { return c.sig->result == expected; };
+    if (llvm::any_of(viable, fits))
+      llvm::erase_if(viable, [&](const Candidate &c) { return !fits(c); });
+  }
   auto beats = [&](const Candidate &a, const Candidate &b) {
     bool better = false;
     for (size_t i = 0; i < a.score.size(); ++i) {
@@ -594,6 +601,18 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
                        "most specific first");
       unmade(general);
       return genCall(n, general, args, &early);
+    }
+    if (boxes()) {
+      std::string made;
+      for (size_t i = 0; i < viable.size(); ++i) {
+        if (i)
+          made += i + 1 == viable.size() ? " or " : ", ";
+        made += typeName(viable[i].sig->result);
+      }
+      explain(nullptr, "they differ only in the box they make");
+      return fail(n,
+                  cat("this '", name, "' could make a ", made,
+                      "; say which, as in 'let b : box C = ", name, " ...'"));
     }
     std::string why = cat("the call of '", name, "' with ", argTypes(),
                           " is ambiguous between");

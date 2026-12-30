@@ -169,6 +169,58 @@ interface Slabs = sig
     ensures forall (x : u64). x <> result ==> taken p x = taken (old p) x
     costs calls <= 1
     costs iterations <= 0
+  (** Every block of mask w of span s, of class c, lent: what `pick_word` does to the heap. *)
+  let spec take_bits : (h : Pia.Mem.Blocks.Blocks.heap) -> (s : u64) -> (c : u64) -> (w : u64) -> Pia.Mem.Blocks.Blocks.heap
+  let lemma bits_live : (h : Pia.Mem.Blocks.Blocks.heap) -> (s : u64) -> (c : u64) -> (w : u64) -> unit
+    requires s < 8388608 && c < 7
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (take_bits h s c w) x = (Pia.Mem.Blocks.Blocks.live h x || (span x = s && cl x = c && has w (blk x)))
+  (** A mask within class c has no block past the class's last. *)
+  let lemma in_class : (b : u64) -> (c : u8) -> unit
+    requires c < 7 && (b & ~(full c)) = 0
+    ensures forall (j : u32). has b j ==> j < (64 >> c)
+  (** Span s of q, of class c with free mask b, has no free block in p. *)
+  let lemma word_taken : (t : type) -> (r : region) -> (p : slab t r) -> (q : slab t r) -> (s : usize) -> (c : u8) -> (b : u64) -> unit
+    requires c < 7 && s < q.used && p.used = q.used && len p.cls = len q.cls && len p.bits = len q.bits && q.used <= len q.bits && q.used <= len q.cls
+    requires q.cls.[s] = c && q.bits.[s] = b && p.bits.[s] = 0 && (b & ~(full c)) = 0
+    requires forall (y in 0 .. q.used). p.cls.[y] = q.cls.[y] && (y = s || p.bits.[y] = q.bits.[y])
+    ensures forall (x : u64). taken p x = (taken q x || (span x = s && cl x = c && has b (blk x)))
+    ensures forall (x : u64). (span x = s && cl x = c && has b (blk x)) ==> taken q x = false
+  (** Agreement survives taking every block of mask w of span s at once. *)
+  let lemma took_word : (t : type) -> (r : region) -> (p : slab t r) -> (q : slab t r) -> (s : u64) -> (c : u64) -> (w : u64) -> unit
+    requires agree q && s < 8388608 && c < 7 && p.heap = take_bits q.heap s c w
+    requires forall (x : u64). taken p x = (taken q x || (span x = s && cl x = c && has w (blk x)))
+    requires forall (x : u64). (span x = s && cl x = c && has w (blk x)) ==> taken q x = false
+    ensures agree p
+    ensures forall (x : u64). (span x = s && cl x = c && has w (blk x)) ==> Pia.Mem.Blocks.Blocks.live q.heap x = false
+  (** A block's span, as a number. *)
+  let lemma spans_are : (u : unit) -> unit
+    ensures forall (x : u64). span x = x >> 9
+  (** A nonzero mask has its lowest bit. *)
+  let lemma low_has : (w : u64) -> unit
+    requires w <> 0
+    ensures ctz w < 64 && has w (ctz w)
+  let clear_all : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> (s : usize) -> unit
+    requires core p && p.tops.[c] > 0 && s = p.lst.[(p.tops.[c] - 1) * 8 + c]
+    requires s < p.used && p.cls.[s] = c && p.bits.[s] <> 0 && p.pos.[s] = (p.tops.[c] - 1) * 8 + c
+    ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used && p.idle = old p.idle
+    ensures listed p
+    ensures placed_in p
+    ensures masks p
+    ensures p.bits.[s] = 0
+    ensures forall (y in 0 .. p.used). p.cls.[y] = old p.cls.[y] && (y = s || p.bits.[y] = old p.bits.[y])
+    costs calls <= 0
+    costs iterations <= 0
+  (** Takes every free block of the top free span of class c at once, and returns their mask: the span is block 0 of span `old p.lst.[(old p.tops.[c] - 1) * 8 + c]`. *)
+  let pick_word : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> u64
+    requires core p && p.tops.[c] > 0
+    ensures core p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.used = old p.used
+    ensures result <> 0 && (result & ~(full c)) = 0
+    ensures old p.lst.[(old p.tops.[c] - 1) * 8 + c] < p.used
+    ensures p.heap = take_bits (old p.heap) (old p.lst.[(old p.tops.[c] - 1) * 8 + c]) c result
+    ensures forall (x : u64). taken p x = (taken (old p) x || (span x = old p.lst.[(old p.tops.[c] - 1) * 8 + c] && cl x = c && has result (blk x)))
+    ensures forall (x : u64). (span x = old p.lst.[(old p.tops.[c] - 1) * 8 + c] && cl x = c && has result (blk x)) ==> taken (old p) x = false
+    costs calls <= 1
+    costs iterations <= 0
   let lemma fit : (j : u32) -> (c : u32) -> unit
     requires c < 7 && j < (64 >> c)
     ensures j * csize c + csize c <= 64
@@ -495,7 +547,10 @@ let refill (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usiz
      p.lst.[k] <- u;
      p.pos.[u] <- k;
      p.pos.[s] <- q0;
-     p.tops.[c] <- t0 + 1)
+     p.tops.[c] <- t0 + 1;
+     assert p.lst.[q0] = s && p.pos.[s] = q0;
+     assert k = q0 || (p.lst.[k] = u && p.pos.[u] = k);
+     assert (q0 & 7) = c && (q0 >> 3) = t0)
   else ()
 
 (* A fresh span for class c, with no free block yet. *)
@@ -612,6 +667,63 @@ let pick (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0.
   p.heap <- Pia.Mem.Blocks.Blocks.take p.heap i;
   (with listed, placed_in, masks in assert (core p));
   i
+
+let rec spec take_bits (h : Pia.Mem.Blocks.Blocks.heap) (s : u64) (c : u64) (w : u64) : Pia.Mem.Blocks.Blocks.heap
+  requires s < 8388608 && c < 7
+  decreases w
+= if w = 0 then h
+  else take_bits (Pia.Mem.Blocks.Blocks.take h ((s << 9) | ((ctz w) << 3) | c)) s c (w & (w - 1))
+
+let lemma bits_live (h : Pia.Mem.Blocks.Blocks.heap) (s : u64) (c : u64) (w : u64) : unit
+  decreases w
+  with span, blk, cl, has
+= if w = 0 then ()
+  else bits_live (Pia.Mem.Blocks.Blocks.take h ((s << 9) | ((ctz w) << 3) | c)) s c (w & (w - 1))
+
+let lemma in_class (b : u64) (c : u8) : unit
+  with has
+= ()
+
+let lemma took_word (t : type) (r : region) (p : slab t r) (q : slab t r) (s : u64) (c : u64) (w : u64) : unit
+  with agree
+= bits_live q.heap s c w
+
+let lemma spans_are (u : unit) : unit
+  with span
+= ()
+
+let lemma low_has (w : u64) : unit
+  with has
+= ()
+
+(* Clear every free bit of span s, the top free span of class c. *)
+let clear_all (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0..6}) (s : usize) : unit
+  with listed, placed_in, masks
+= let tc = p.tops.[c] in
+  p.bits.[s] <- 0;
+  p.tops.[c] <- tc - 1
+
+(* Span s of q, of class c with free mask b, has no free block in p. *)
+let lemma word_taken (t : type) (r : region) (p : slab t r) (q : slab t r) (s : usize) (c : u8) (b : u64) : unit
+  with taken, has
+= ()
+
+let pick_word (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0..6}) : u64
+  with taken
+= at_top p c;
+  let tc = p.tops.[c] in
+  let s = p.lst.[(tc - 1) * 8 + c] in
+  let b = p.bits.[s] in
+  span_ok p s;
+  in_class b c;
+  clear_all p c s;
+  word_taken p (old p) s c b;
+  let s8 : u64 = s in
+  let c8 : u64 = c in
+  bits_live p.heap s8 c8 b;
+  p.heap <- take_bits p.heap s8 c8 b;
+  (with listed, placed_in, masks in assert (core p));
+  b
 
 (* Block j of a class-c span fits in the span. *)
 let lemma fit (j : u32) (c : u32) : unit @solver(smt)
@@ -758,6 +870,9 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
               free block, and its mask says all its blocks are lent: the
               slab is whole, so vacate never sees these writes, nor this
               arm the writes of vacate (#2200). *)
+           assert p.lst.[f] = s && p.pos.[s] = f;
+           assert k0 = f || (p.lst.[k0] = a && p.pos.[a] = k0);
+           assert (f & 7) = c && (f >> 3) = t0 - 1;
            (with listed in assert (listed p));
            (with placed_in in assert (placed_in p));
            (with masks in assert (masks p));

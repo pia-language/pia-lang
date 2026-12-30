@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "codegen/Codegen.h"
+#include "codegen/SecretCheck.h"
 #include "codegen/StackCheck.h"
 #include "codegen/ThreadSlots.h"
 #include "comptime/SpreadRuntime.h"
@@ -32,6 +33,7 @@
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
 namespace pia::comptime {
@@ -42,6 +44,30 @@ void initHostTarget() {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
   });
+}
+
+// Makes the marks of secrets in `m` ready for the engine, and checks the code
+// that it will make of them (ADR 0104, section 3). The engine compiles on its
+// own, later, so what is checked is the object that a copy gives.
+static bool secretsHold(llvm::Module &m, std::string &error) {
+  auto builder = llvm::orc::JITTargetMachineBuilder::detectHost();
+  if (!builder) {
+    error = llvm::toString(builder.takeError());
+    return false;
+  }
+  auto tm = builder->createTargetMachine();
+  if (!tm) {
+    error = llvm::toString(tm.takeError());
+    return false;
+  }
+  m.setDataLayout((*tm)->createDataLayout());
+  m.setTargetTriple((*tm)->getTargetTriple());
+  codegen::settleSecretMarks(m, **tm, /*optimise=*/true);
+  std::unique_ptr<llvm::Module> copy = llvm::CloneModule(m);
+  llvm::SmallVector<char, 0> object;
+  llvm::raw_svector_ostream os(object);
+  return codegen::emitCheckingSecrets(*copy, **tm, os, /*assembly=*/false,
+                                      error);
 }
 
 std::unique_ptr<mlir::ExecutionEngine>
@@ -69,6 +95,8 @@ hostEngine(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
     }
     if (m)
       codegen::callThreadSlots(*m);
+    if (m && codegen::handlesSecrets(*m) && !secretsHold(*m, translateError))
+      m.reset();
     return m;
   };
   // translate has optimised the module already.
@@ -274,6 +302,7 @@ compileObject(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds) {
   // A stack bound counts what each call goes to, and the JIT's large code
   // model would make every call one through a register.
   bool stacks = codegen::hasStackBounds(*m);
+  bool secrets = codegen::handlesSecrets(*m);
   if (stacks)
     builder->setCodeModel(llvm::CodeModel::Small)
         .setRelocationModel(llvm::Reloc::PIC_);
@@ -284,12 +313,17 @@ compileObject(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds) {
   m->setTargetTriple((*tm)->getTargetTriple());
   packFunctionArguments(*m);
   codegen::defineThreadSlots(*m);
-  if (stacks) {
-    codegen::bindSupportEagerly(*m);
+  if (secrets)
+    codegen::settleSecretMarks(*m, **tm, /*optimise=*/true);
+  if (stacks || secrets) {
+    if (stacks)
+      codegen::bindSupportEagerly(*m);
     llvm::SmallVector<char, 0> object;
     llvm::raw_svector_ostream os(object);
     std::string error;
-    if (!codegen::emitCheckingStacks(*m, **tm, os, /*assembly=*/false, error))
+    if (!(stacks ? codegen::emitCheckingStacks
+                 : codegen::emitCheckingSecrets)(*m, **tm, os,
+                                                 /*assembly=*/false, error))
       return llvm::createStringError(llvm::inconvertibleErrorCode(), error);
     return std::make_unique<llvm::SmallVectorMemoryBuffer>(
         std::move(object), /*RequiresNullTerminator=*/false);

@@ -163,9 +163,9 @@ std::string smtSymbol(llvm::StringRef name);
 
 bool closureParam(mlir::func::FuncOp f, Type t);
 
-bool isAtomicOp(Operation *op);
-
 bool contractOnly(mlir::func::FuncOp f);
+
+bool returnsScalars(mlir::func::FuncOp f);
 
 bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,
                 const FunctionIndex *index = nullptr);
@@ -245,14 +245,20 @@ public:
   void runAbstract(bool meaning);
 
   bool ownName(llvm::StringRef name) const;
+  // The constant or function `v` declares as a core file names it: a program's
+  // function by its own symbol, `spec.pick(u8)#3`, which nothing else has. Its
+  // SMT name is not one function's alone, since signs SMT-LIB has no room for
+  // are replaced (#2300).
+  std::string coreName(Value v) const;
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
   // What runContract has for each parameter, then for each result, then for
   // each parameter again as the call leaves it: its type, its term or, for a
-  // buffer, that of its contents, and a buffer's length. Null for none.
+  // buffer, that of its contents, a buffer's length, and what innerLengths_
+  // has for it. Null for none.
   struct Stated {
     Type type;
-    Value term, length;
+    Value term, length, inner;
   };
   llvm::ArrayRef<Stated> stated() const { return stated_; }
   // The specification functions called, when the steps are kept.
@@ -410,6 +416,8 @@ private:
     // it puts in a value. Datatypes are then plain, and the depth and size
     // axioms, not Z3's own acyclicity, are what make them well founded.
     llvm::SmallVector<Type> wide;
+    // The elements of the payload's slices have a `where`, and its own records.
+    bool where = false, own = false;
     // Leaves that are the field buffers of one buffer of records, which
     // share its length: each leaf's group, or -1.
     llvm::SmallVector<int> group;
@@ -417,7 +425,8 @@ private:
 
   static void leafGroups(Type t, llvm::SmallVectorImpl<int> &out, int &next);
   struct RecInfo {
-    std::string sort; // rec.tree
+    std::string sort;        // rec.tree
+    bool quantified = false; // a quantifier or an axiom ranges over it
     std::vector<RecCtor> ctors;
     std::set<std::string> holds; // the datatypes its fields hold
     bool ok = true;
@@ -446,6 +455,17 @@ private:
   void recLeast(Value v, RecType t);
 
   Value recIs(Value v, RecType t, llvm::StringRef ctor);
+
+  bool recQuantified(RecType t);
+  Value recOk(Value v, RecType t);
+  Value recLent(Value v, RecType t);
+  void defineOk(RecType t);
+  Value recFact(Value v, Value term);
+  void defineWheres(DatatypeOp d, bool own);
+  void defineAlls(DatatypeOp d);
+  void printOk(llvm::raw_ostream &os, llvm::ArrayRef<std::string> order);
+  static Type bufferElement(Type t);
+  static bool typedElement(Type t);
 
   std::string recDecls();
 
@@ -479,9 +499,13 @@ private:
   Operation *assertTerm(Value t);
 
   Value inRange(Value t, IntType ty);
-  Value elementsInRange(Value array, uint64_t length, IntType type);
+  Value elementsInRange(Value array, uint64_t length, Type type);
 
   std::string specSymbol(mlir::func::FuncOp f, size_t result);
+  // Declares the function that result `result` of `f` is, or with `len` that
+  // its length is.
+  Value declareSpec(mlir::func::FuncOp f, size_t result, Type sort,
+                    llvm::StringRef len = "");
 
   Value declare(Type sort, const std::string &display, bool record = true);
 
@@ -514,7 +538,11 @@ private:
 
   Value exactCmp(CmpPredicate p, Value a, Value c, bool real);
 
-  std::optional<Value> havoc(Type t, const std::string &display = "");
+  std::optional<Value> havoc(Type t, const std::string &display = "",
+                             Value of = {});
+  std::optional<Value> havocFor(Value v, const std::string &display = "");
+  bool recKept(Value v);
+  bool recsKept(Value claim, mlir::func::CallOp call = {});
 
   IntType indexRange();
 
@@ -751,7 +779,8 @@ private:
 
   // Assertions that only say what a fresh constant is, each with that
   // constant, in the order they are made: the cells a spread's iteration
-  // owns, when that is a tile, and the tile's ends (#76). Some value of the
+  // owns, when that is a tile, and the tile's ends (#76), and the bytes after
+  // a cast that fills its view (#2296). Some value of the
   // constant always meets its definition, so where nothing else in a query
   // reads it, the query holds just as well without it. The queries of a
   // spread with no tiles stay as they are: dropping it there made them slower.
@@ -906,6 +935,18 @@ private:
   // The call whose arguments are being made, and whether it is in a
   // contract or calls a spec function.
   Operation *viewCall_ = nullptr;
+
+  // Who may hold memory (ADR 0141, section 2; Holders.cpp).
+  struct Holder {
+    Value any, toWrite; // whether it holds it at all, and to write it
+  };
+  llvm::DenseMap<int64_t, Holder> holders_;
+  Operation *askedOf_ = nullptr; // the call whose contract is being encoded
+  enum class Edge { None, Entry, After, Exit } edge_ = Edge::None;
+
+  Value nobody(mlir::ArrayAttr events, bool toWrite);
+  Value writableTerm(contract::WritableOp w, bool stepped, bool afterCall);
+  void noteHolders(mlir::func::CallOp call);
   bool viewSpec_ = false;
 
   Value viewArray(Value root, Value off, Value len, bool reuse = false,
@@ -1401,6 +1442,7 @@ private:
                     llvm::ArrayRef<Value> results, Value guard);
 
   bool definesValue(mlir::func::FuncOp f);
+  bool definesFields(mlir::func::FuncOp f);
 
   static bool projectsValue(mlir::func::FuncOp f);
   llvm::DenseMap<Operation *, bool> definesValue_;
@@ -1441,7 +1483,7 @@ private:
 
   void define(Value fact);
 
-  Value argsInRange(mlir::Block &entry, Demand &args);
+  Value argsInRange(mlir::Block &entry, Demand &args, bool exact = false);
 
   // `f a`, result `k`, where `args` maps f's parameters to the arguments.
   // How a buffer's contents came from earlier ones: a store at one index,
@@ -1508,6 +1550,8 @@ private:
 
   bool steppedOldCall(mlir::func::CallOp call, Value v, const Demand &d);
 
+  Value chosenBuffer(mlir::scf::IfOp ifOp, unsigned i, Value c, Demand &d);
+
   Value demand(Value v, Demand &d);
 
   static bool readsOnly(contract::RequiresOp r, mlir::Block &entry,
@@ -1562,6 +1606,8 @@ private:
   std::set<std::string> recUsed_;
   std::vector<Type> bufSorts_;
   bool recSize_ = false, recDepth_ = false;
+  std::set<std::string>
+      recOk_; // whether the query tells a type's values (recOk)
   // Whether the walk asserts the measures' facts: in a function that
   // recurses or measures a recursive value. And the buffers a payload
   // holds, with the value holding them, for the facts about their
@@ -1637,6 +1683,8 @@ private:
   // quantifier, which it takes as hypotheses.
   // Node-based: specFunsOf returns pointers into it.
   std::unordered_map<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // What coreName gives for the ones above.
+  llvm::DenseMap<Value, std::string> coreNames_;
   // Where specFunsOf declares, the functions it was asked for, and the last
   // declaration of each it declared, by its place in the module.
   Operation *specMark_ = nullptr;

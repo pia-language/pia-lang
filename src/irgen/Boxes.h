@@ -85,6 +85,9 @@ struct BoxOp {
   enum Kind { None, Pack, Call, Holds, Unpack, Empty, Drop, Give } kind = None;
   std::string descriptor; // Pack, Holds, Empty: the descriptor's symbol
   std::vector<std::string> thunks; // Pack: one per callable requirement
+  // Pack: the thunks of the requirements that proofs take for a function of
+  // the box and the arguments, each with its requirement's name.
+  std::vector<std::pair<std::string, std::string>> functions;
   std::string drop; // Pack: the thunk that drops the object, if it has one
   // Pack, Give: the lease's table, `pia$l$heap`, for a box made by `make`;
   // a Pack with one takes the block Give returned first.
@@ -95,6 +98,7 @@ struct BoxOp {
   int entry = 0; // Call: which requirement; Empty, and Holds of the empty
                  // block: how many
   int words = 0; // Call: the box's words
+  bool function = false; // Call: of a requirement among `functions`
   // Holds: the descriptor is the concept's empty control block, which the
   // module defines if nothing else has.
   bool emptyBlock = false;

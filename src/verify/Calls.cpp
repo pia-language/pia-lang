@@ -1,6 +1,8 @@
 // Encoder's methods for calls and pure functions.
 #include "verify/Encoder.h"
 
+#include "verify/Varying.h"
+
 namespace pia::verify {
 
 // Whether a while loop's condition calls a function `demand` cannot
@@ -200,6 +202,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         return true;
       }
   bool hasBody = callee && !callee.isExternal();
+  llvm::SaveAndRestore<Operation *> asked(askedOf_, call.getOperation());
+  noteHolders(call);
   // The views this call's arguments make are shared by its own
   // precondition and postcondition, and with contracts and spec
   // functions over the same slice (viewArray).
@@ -271,6 +275,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       }
     }
     for (auto r : entry.getOps<contract::RequiresOp>()) {
+      if (r->hasAttr("pia.of_rec") && recsKept(r.getPredicate(), call))
+        continue;
       // A precondition the verifier cannot encode is an unknown bool:
       // the goal fails, and assuming it later assumes nothing.
       Value p = demand(r.getPredicate(), pre);
@@ -432,7 +438,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       walkFacedView(call, r);
       continue;
     }
-    if (auto v = havoc(r.getType()))
+    if (auto v = havocFor(r))
       env_[r] = *v;
   }
   // A theory's abstract function is uninterpreted; a record result is
@@ -460,8 +466,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   // A spec function's result is its definition applied to the arguments,
   // and so is a pure function's, so a call in code and one in a contract
   // agree.
-  if (hasBody && (isSpecFunction(callee) || definesValue(callee) ||
-                  contractOnly(callee))) {
+  if (hasBody &&
+      (isSpecFunction(callee) || definesValue(callee) || contractOnly(callee) ||
+       (inContract && definesFields(callee) && ensurePureSpecFun(callee)))) {
     for (unsigned k = 0; k < call.getNumResults(); ++k) {
       Demand args = pre;
       Value app = specCall(callee, k, args);
@@ -480,7 +487,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       // own (#1843).
       if (app && r && app.getType() == r.getType()) {
         Value same = eq(r, app);
-        bool body = !isSpecFunction(callee) && definesValue(callee);
+        bool body = !isSpecFunction(callee) && !contractOnly(callee);
         if (body && !pre.computed.empty())
           assume(factGuard ? implies(factGuard, same) : same);
         else if (statementGuards_ == 0)
@@ -763,7 +770,8 @@ bool Encoder::canEncodeType(Type t) {
 
 // An ordinary function in this module that takes no mutable, atomic or
 // dynamic parameters, returns no buffers, and transitively performs no
-// atomic, foreign, unsafe, address or imported side-effecting operations is
+// atomic, foreign, unsafe, address or imported side-effecting operations, nor
+// calls code it cannot see through a reference or a box, is
 // deterministic: repeated calls on equal arguments return equal values
 // (#375).
 bool Encoder::isPureFunction(mlir::func::FuncOp f) {
@@ -812,9 +820,8 @@ bool Encoder::isPureFunction(mlir::func::FuncOp f) {
     cur.walk([&](Operation *op) {
       if (!ok)
         return;
-      if (isAtomicOp(op) ||
-          mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp, ArbitraryOp, AddressOp,
-                    AtAddressOp>(op)) {
+      if (mayVary(op) || mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp,
+                                   ArbitraryOp, AddressOp, AtAddressOp>(op)) {
         ok = false;
         return;
       }
@@ -943,8 +950,7 @@ bool Encoder::ensurePureSpecFun(mlir::func::FuncOp callee) {
       Type ft = domain.empty()
                     ? sort
                     : mlir::smt::SMTFuncType::get(ctx_, domain, sort);
-      funs.push_back(create<mlir::smt::DeclareFunOp>(
-          ft, b_.getStringAttr(specSymbol(callee, funs.size()))));
+      funs.push_back(declareSpec(callee, funs.size(), ft));
     }
     if (funs.empty())
       return false;
@@ -1012,9 +1018,9 @@ void Encoder::bindPureCall(mlir::func::FuncOp callee, const Demand &args,
   emitPureCallEqs(callee, args, results, pc);
 }
 
-// An ordinary function whose body is a definition: one scalar result,
-// scalar parameters, and a body of arithmetic, comparisons and pure
-// `if`s, with no call, loop, buffer or abort. It always returns, with
+// An ordinary function whose body is a definition: a scalar result, or a
+// record of them, scalar parameters, and a body of arithmetic, comparisons and
+// pure `if`s, with no call, loop, buffer or abort. It always returns, with
 // exactly the value its body computes, so a call to it in a contract may
 // be unfolded like a spec function's (guarded, as one is, by its
 // precondition). This is what lets a generic's contract, such as
@@ -1042,6 +1048,16 @@ bool Encoder::definesValue(mlir::func::FuncOp f) {
   return pureScalar(f, definesValue_, &scan_.functions);
 }
 
+// The same for a function that returns a record of scalars, one result per
+// field (#2276). Only a contract's call of one is unfolded: code's is known by
+// the function's contract, and is the same application as the contract's.
+// Unfolded in code too, the default points of a JSON reader's dead branch took
+// its proof from two seconds to all the memory there was.
+bool Encoder::definesFields(mlir::func::FuncOp f) {
+  return f && f.getNumResults() > 1 && returnsScalars(f) && isPureFunction(f) &&
+         pureScalar(f, definesValue_, &scan_.functions);
+}
+
 // A function with a spec-only result whose body only computes on its
 // parameters, without a call, a loop, an abort or a memory access, as
 // `held (m : bump) : Alloc.heap = m.h` does.
@@ -1055,7 +1071,7 @@ bool Encoder::projectsValue(mlir::func::FuncOp f) {
   f.walk([&](Operation *op) {
     if (mlir::isa<mlir::func::CallOp, mlir::scf::ForOp, mlir::scf::WhileOp,
                   AbortOp, LoadOp, StoreOp>(op) ||
-        isAtomicOp(op))
+        mayVary(op))
       ok = false;
     for (Type t : op->getResultTypes())
       if (mlir::isa<ArrayType, SliceType>(t))

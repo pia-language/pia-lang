@@ -1,0 +1,97 @@
+(* What a call is passed that is no parameter of the caller's: constant data, a
+   buffer that an `if` chooses, what a buffer had on entry, and numbers that a
+   specification works out. *)
+
+let first (xs : [u8]) : u8
+  requires len xs > 2
+  ensures result = xs.[0]
+= xs.[0]
+
+let spec total (xs : [u8]) (n : int) : int
+  requires 0 <= n && len xs > 0
+  ensures result >= 0
+= if n < 1 then 0 else int xs.[0] + n
+
+(* Constant data. *)
+let named () : u8
+  ensures result < 111
+= let word : [u8; 3] = [109; 97; 112] in
+  first word
+
+(* A buffer that a branch chose. *)
+let either (xs : [u8]) (ys : [u8]) (a : bool) : u8
+  requires len xs > 2 && len ys > 2
+  ensures result = (if a then xs.[0] else ys.[0])
+= let zs = if a then xs else ys in
+  first zs
+
+(* What a buffer had on entry, in a specification, and a number less one. *)
+let reset (xs : borrowed inout mutable [u8]) : unit
+  requires len xs > 2
+  ensures total (old xs) 2 >= 0
+= xs.[0] <- 0
+
+let lemma lower (xs : [u8]) (n : int) : unit
+  requires 1 <= n && len xs > 0
+  ensures total xs (n - 1) >= 0
+= ()
+
+(* Buffers whose length their type says, lent to one call and back from another. *)
+let pair (x : u8) : [u8; 2]
+  ensures result.[1] = x
+= [0; x]
+
+let bump (xs : borrowed inout mutable [u8; 2]) : unit
+  requires xs.[1] < 9
+  ensures xs.[1] = old (xs.[1]) + 1
+= xs.[1] <- xs.[1] + 1
+
+let bumped (xs : borrowed inout mutable [u8; 2]) : u8
+  requires xs.[1] < 9
+  ensures result = xs.[1]
+= bump xs;
+  let ys = pair xs.[1] in
+  ys.[1]
+
+(* What a call makes that no goal of the caller reads, or only a later one: the
+   length of a buffer that it hands back, a number, and an array that is read
+   after a call that writes nothing. *)
+let pool = type { cap : u8; mem : [u8] }
+
+let poke (@keeps p : inout mutable pool) : unit
+  requires len p.mem > 0
+  ensures p.mem.[0] = 7
+= p.mem.[0] <- 7
+
+let poked (@keeps p : inout mutable pool) : unit
+  requires len p.mem > 0
+  ensures p.mem.[0] = 7
+= poke p
+
+let token = type { n : u8 } @linear
+
+let next (t : moved token) : token
+  ensures result.n <= 9
+= match t with
+  | { n } -> { n = if n < 9 then n + 1 else 0 }
+
+let unread (k : u8) (b : bool) : u8
+= let t : mutable token = { n = 0 } in
+  for i in 0 .. k do
+    if b then t <- next t else t <- next (next t)
+  done;
+  match t with
+  | { n } -> n
+
+let peep (ys : [u8; 2]) : u8
+  ensures result = ys.[1]
+= let zs : mutable [u8; 2] = ys in
+  zs.[0] <- 0;
+  ys.[1]
+
+let later (x : u8) : u8
+  requires x < 9
+  ensures result = x
+= let ys = pair x in
+  let z = peep ys in
+  if z = 0 then 0 else ys.[1]

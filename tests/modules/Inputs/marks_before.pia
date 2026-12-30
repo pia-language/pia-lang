@@ -1,0 +1,21 @@
+(* The module that tests/modules/marks_link.pia is proved against. *)
+module Shelf : shelf
+
+interface shelf = sig
+  let lent = let (r : region) => type { m : borrowed(r) mutable [u8] }
+  let clear : (x : borrowed(program) mutable [u8]) -> unit
+  let store : (x : borrowed(program) mutable [u8]) -> unit
+  let sum : (x : borrowed(program) mutable [u8]) -> u8
+end
+
+let lent = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let box = let (t : type) => type { v : t }
+let box.k (t : type) : mutable lent program = { m = [] }
+
+let clear (x : borrowed(program) mutable [u8]) : unit =
+  let y : mutable = x.[0 .. len x] in
+  if len y > 0 then y.[0] <- 0 else ();
+  (box.k u8).m <- []
+let store (x : borrowed(program) mutable [u8]) : unit = (box.k u8).m <- x
+let sum (x : borrowed(program) mutable [u8]) : u8 =
+  if len x > 0 then x.[0] else 0

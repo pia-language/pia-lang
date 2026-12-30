@@ -5,7 +5,7 @@
    one starts after each operation that may write. A constant that is nobody
    else's may stand for what a buffer has in one of them (`contents` of
    Pia.Check.Values), and piac also builds such an array from the one before
-   it. Term w is what buffer v, a parameter, has in a state when
+   it. Term w is what buffer v has in a state when
 
    - it is such a constant; or
    - the operation that ended the state before is a `pia.store` to v, and w
@@ -14,46 +14,96 @@
    - that operation has nothing to do with v, and w is what v had before it.
      The values that it works on are then numbers, which are no part of a
      buffer, or other parameters, which have no element in common with v where
-     either is written: a call has a goal for that; or
+     either is written: a call has a goal for that; or arrays that a
+     `pia.region` of the function made, as v may be too, each a new one. A call
+     that may write none of its operands leaves every buffer, one that is no
+     parameter too; or
    - that operation ends an `if`, a loop or a quantifier in which nothing has
-     to do with v, and w is what v had before it; or it ends the first branch of an `if`,
-     and w is what v had before the `if`, where the second starts; or
+     to do with v, and w is what v had before it; or it is such a loop, whose
+     body follows; or it ends the first branch of an `if`, and w is what v had
+     before the `if`, where the second starts; or
+   - that operation is a `pia.copy` to v, and w is what the array it copies had
+     before it; or it is the `pia.region` that makes v, and w is an array of
+     zeros; or
+   - v is constant data, and w is what that lists (Pia.Check.Listed); or
+   - v is a slice that the code took out of a value of a recursive type, and w is
+     what that value has for it (Pia.Check.Parts): piac lets no function write
+     to one; or
+   - v is a row that the code loaded from another buffer, and w reads, at the
+     term of the index, what that buffer had then; or
+   - v is what a call gives back of its operands as it is, and w is what that has
+     after the call: the function called ends with the return of a parameter; or
    - it ends an `if`, and w chooses, by the term of its condition, between what
      v has at the ends of the two branches.
 
+   What the elements of v have beside their contents is an array of the same
+   kind: how long each slice is that v holds, or which slots are full. It is
+   asked for by other days (`slots_of`), and a store changes it only where it
+   fills a slot, moves an element out or puts a slice (`fills`).
+
    tests/lean/Raised.lean proves the rule (`put_right`, `kept_since`,
-   `apart_right`, `chosen_right`). *)
+   `apart_right`, `chosen_right`, `copied_right`, `back_right`, `fills_right`,
+   `element_kept`). *)
 module Pia.Check.Written : Written
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
-import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg }
-import Pia.Check.Values.Values { base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, ends_it, does_end_it, contents, is_contents, give_held, chosen, is_chosen }
+import Pia.Check.Terms.Terms { put, get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg }
+import Pia.Check.Forms.Forms { of_two, is_of_two, base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, chosen, is_chosen }
+import Pia.Check.Names.Names { at_place, is_at_place, contents, does_end_it, ends_it, give_held, is_contents, is_measurable, is_owned, little, long_at, measurable, owned, take_name, the_little, the_long }
+import Pia.Check.Parts.Parts { part_held, is_part_held }
 import Pia.Check.Reached.Reached { open_at, is_open_at }
+import Pia.Check.Listed.Listed { cleared, is_cleared, constant, is_constant }
 
 interface Written = sig
   (** The states of a function's buffers: `dawn` is the first, by `of_state` of
       Pia.Check.Values, and the function is `who` and has `given` parameters. The state that
-      `seen` of Pia.Check.Values numbers `s` is `dawn + 2 * s`. *)
-  let days = type { dawn : u64; given : u32; who : usize }
+      `seen` of Pia.Check.Values numbers `s` is `dawn + 2 * s`. With `slots`
+      not 0, what is told of a buffer is not its contents but what its elements
+      have beside them, which is an array too: the lengths of the slices it
+      holds, or which of its slots are full, 0 for one that was moved out of. It
+      is what a value has that is `slots` above the buffer. *)
+  let days = type { dawn : u64; given : u32; who : usize; slots : u64 }
   (** Those of function f, whose tables start at b. *)
   let spec day_of : (k : code) -> (f : usize) -> (b : base) -> days
   let the_day : (k : code) -> (f : usize) -> (b : base) -> days
     ensures result = day_of k f b
+  (** The same days, for what the elements have beside their contents. *)
+  let spec slots_of : (k : code) -> (y : days) -> days
+  let the_slots : (k : code) -> (y : days) -> days
+    ensures result = slots_of k y
   let spec state_at : (y : days) -> (s : u32) -> u64
+  (** The operation that the notes say gives value v. *)
+  let spec maker : (n : notes) -> (b : base) -> (v : u32) -> usize
+  (** Value v is an array of the function's own that a `pia.region` makes, which
+      has no element in common with any other value but what is cut from it. *)
+  let spec fresh : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
   (** Value x, counted in its function, is a number or a truth value, or a
-      parameter that is not v. *)
-  let spec apart : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
+      parameter or such an array that is not v. *)
+  let spec apart : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
+  (** Term w is a constant that stands for what v has in the state numbered s. *)
+  let spec told : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
+  let is_told : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
+    ensures result = told c l n b y v s w
+  (** The store p puts a part of an element in its place, which stays in its slot
+      and has no slice that changes: it neither fills a slot nor empties one. *)
+  let spec element_kept : (c : core) -> (k : code) -> (b : base) -> (p : usize) -> bool
   (** Operation p does not write its operand a: it is a store, which writes its
       operand 1, or a call, of which the core file says which it may. *)
-  let spec unwritten : (c : core) -> (k : code) -> (p : usize) -> (a : usize) -> bool
+  let spec unwritten : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (p : usize) -> (a : usize) -> bool
+  (** Value x is a number or a truth, through which nothing is written. *)
+  let spec plain : (c : core) -> (k : code) -> (b : base) -> (x : u32) -> bool
   (** Operation p writes nothing that is a part of v. *)
-  let spec leaves : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
+  let spec leaves : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
+  let does_leave : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
+    ensures result = leaves c k n b y v p
   (** Operation j does not, or the state after it is the one before. *)
   let spec stays : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (j : usize) -> bool
   (** None from q to p does, but for those after which the state is the same. *)
   let spec left_be : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (q : usize) -> (p : usize) -> bool
   (** The operation after p is the next one of the same region. *)
   let spec goes_on : (c : core) -> (k : code) -> (p : usize) -> bool
+  let does_go_on : (c : core) -> (k : code) -> (p : int{0..0xffff_ffff_ffff}) -> bool
+    ensures result = goes_on c k p
   (** The operation that p is nested in. *)
   let spec around : (c : core) -> (b : base) -> (p : usize) -> usize
   (** Operation p is the last of a branch or a body. *)
@@ -62,6 +112,9 @@ interface Written = sig
   let spec shuts : (c : core) -> (b : base) -> (p : usize) -> bool
   (** Operation p ends the first branch of an `if` that has a second. *)
   let spec turns_over : (c : core) -> (k : code) -> (b : base) -> (p : usize) -> bool
+  (** Operation p is a loop in which nothing has to do with v, so its body
+      starts with what v had before it. *)
+  let spec rounds : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
   (** What v has after operation p is what it had before operation `back`. *)
   let spec same_since : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
   let spec back : (c : core) -> (k : code) -> (b : base) -> (p : usize) -> usize
@@ -69,45 +122,129 @@ interface Written = sig
   let spec there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (p : usize) -> (w : u32) -> (u : u32) -> bool
   (** Operation p stores to v, and term w puts there what it stores. *)
   let spec puts : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> (w : u32) -> bool
+  (** Term u is what the store p leaves of its element beside its contents: 0 for
+      one that was moved out, the length of a slice, and 1 for a slot that it
+      fills. *)
+  let spec filled : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (p : usize) -> (u : u32) -> bool
+  (** Operation p stores to v, and term w puts that in its place. *)
+  let spec fills : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> (w : u32) -> bool
   (** Operation p ends an `if`, and term w chooses by the term of its
       condition. *)
   let spec meets : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (p : usize) -> (w : u32) -> bool
+  (** Operation p copies its first operand, an array, to v. *)
+  let spec copied : (c : core) -> (k : code) -> (y : days) -> (v : u32) -> (p : usize) -> bool
+  (** Operation p makes v, an array of zeros. *)
+  let spec born : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
+  (** Value v is constant data, and w is what that lists. *)
+  let spec steadily : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (w : u32) -> bool
+  (** Value v is a row that its maker loads from another buffer in the state
+      numbered s, and term w reads it there, at the term of the index. *)
+  let spec rowed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
+  (** How far there is to go back for value v in the state numbered s, and that
+      it is less far for v' in s', or in the same state. *)
+  let spec rank : (s : u32) -> (v : u32) -> u64
+  let spec sooner : (s' : u32) -> (s : u32) -> (v' : u32) -> (v : u32) -> bool
+  let spec under : (s : u32) -> (v' : u32) -> (v : u32) -> bool
   (** Where the first branch of that `if` ends. *)
   let spec first_end : (c : core) -> (n : notes) -> (b : base) -> (p : usize) -> usize
+  (** Value v is what a call, after which the state is s, gives, and the function
+      called ends with the return of a parameter: `back_at` says which. *)
+  let spec first_made : (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> u32
+  let spec called : (n : notes) -> (b : base) -> (v : u32) -> usize
+  let spec back_at : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> u32
+  let spec given_back : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> bool
+  (** Value v is a slice that an operation takes out of a value of a recursive type,
+      where state s is, and w is what it has. *)
+  let spec cased : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
   (** Term w is what v has in the state numbered s. *)
   let spec has_then : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
   let is_has_then : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
     ensures result = has_then c k l n b y v s w
   (** Has the constants in term w be what v has in the states it had them, if
       their names are nobody's yet. *)
-  let give_then : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (y : days) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (v : u32) -> (s : u32) -> (w : u32) -> (least : u64) -> unit
+  let give_then : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (y : days) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (v : u32) -> (s : u32) -> (w : u32) -> (least : u64) -> unit
     ensures len own = old (len own) && len held = old (len held)
 end
 
 let spec day_of (k : code) (f : usize) (b : base) : days @opaque
-= { dawn = 2 * get k.vend f + 2 * b.op + 2; given = get k.takes f; who = f }
+= { dawn = 2 * get k.vend f + 2 * b.op + 2; given = get k.takes f; who = f; slots = 0 }
 
 let the_day (k : code) (f : usize) (b : base) : days
 with day_of
 = let ob : u64 = b.op in
   let to : u64 = row k.vend f in
-  { dawn = 2 * to + 2 * ob + 2; given = row k.takes f; who = f }
+  { dawn = 2 * to + 2 * ob + 2; given = row k.takes f; who = f; slots = 0 }
+
+let spec slots_of (k : code) (y : days) : days
+= { dawn = y.dawn; given = y.given; who = y.who; slots = len k.types }
+
+let the_slots (k : code) (y : days) : days
+= { dawn = y.dawn; given = y.given; who = y.who; slots = len k.types }
+
+let spec told (c : core) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool @opaque
+= if y.slots = 0 then contents c l n b v (state_at y s) w
+  else v < y.slots && y.slots <= 0x7fff_ffff && owned c l n b w (if get n.still (b.value + v) = 0 then state_at y s else get n.still (b.value + v)) &&
+       get n.held (get l.top (b.term + w)) = int v + y.slots + 1
+
+let is_told (c : core) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool
+with told
+= let on : u64 = s in
+  let whose = y.dawn +| 2 * on in
+  if y.slots = 0 then is_contents c l n b v whose w
+  else (
+    let at : usize = b.value + v in
+    let tb : usize = b.term + w in
+    let x : u64 = v in
+    let far : u64 = row n.held (row l.top tb) in
+    let z = row n.still at in
+    v < y.slots && y.slots <= 0x7fff_ffff && is_owned c l n b w (if z = 0 then whose else z) && far = x + y.slots + 1)
+
+let give_told (c : core) (l : logic) (b : base) (y : days) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (s : u32) (w : u32) (least : u64) : unit
+= let on : u64 = s in
+  let whose = y.dawn +| 2 * on in
+  if y.slots = 0 then give_held c l b own held still v whose w least
+  else (
+    let at : usize = b.term + w in
+    let name : usize = row l.top at in
+    let vb : usize = b.value in
+    let z = row still (vb + v) in
+    if row own name >= least || v >= y.slots || y.slots > 0x7fff_ffff then ()
+    else if take_name c l own at (if z = 0 then whose else z) least then put held name (v + y.slots + 1)
+    else ())
 
 let spec state_at (y : days) (s : u32) : u64 = let on : u64 = s in y.dawn +| 2 * on
 
-let spec apart (c : core) (k : code) (b : base) (y : days) (v : u32) (x : u32) : bool @opaque
+let spec maker (n : notes) (b : base) (v : u32) : usize @opaque
+= b.op + (if get n.by (b.value + v) = 0 then 0 else get n.by (b.value + v) - 1)
+
+let spec fresh (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : bool @opaque
+= let i = get n.by (b.value + v) in
+  let o = maker n b v in
+  i <> 0 && means c.class c.oname o = 151 && get k.gives o = 1 && v = (if i = 1 then y.given else get k.made (if o = 0 then 0 else o - 1))
+
+let spec apart (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool @opaque
 = let q = means c.class k.types (b.value + x) in
-  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137)
+  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || fresh c k n b y x)
 
-let spec unwritten (c : core) (k : code) (p : usize) (a : usize) : bool @opaque
+(* Value x is a number or a truth, through which nothing is written. *)
+let spec plain (c : core) (k : code) (b : base) (x : u32) : bool @opaque
+= let q = means c.class k.types (b.value + x) in
+  q = 94 || q >= 96 && q <= 100 || q = 137
+
+let spec element_kept (c : core) (k : code) (b : base) (p : usize) : bool @opaque
+= let d = means c.class k.detail p in
+  let q = means c.class k.types (b.value + operand k p 0) in
+  d <> 146 && d <> 147 && q <> 107 && q <> 109 && q <> 202
+
+let spec unwritten (c : core) (k : code) (b : base) (y : days) (p : usize) (a : usize) : bool @opaque
 = let q = means c.class c.oname p in
-  q = 105 && a <> 1 || q = 8 && a < 31 && p < len k.writes && (get k.writes p >> a) & 1 = 0
+  q = 105 && (a <> 1 || y.slots <> 0 && element_kept c k b p) || q = 152 && a <> 1 || q = 8 && a < 31 && p < len k.writes && (get k.writes p >> a) & 1 = 0
 
-let spec leaves (c : core) (k : code) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
-= v < y.given && (forall (u in start k.uend p .. get k.uend p). unwritten c k p (u - start k.uend p) || apart c k b y v (get k.uses u))
+let spec leaves (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
+= forall (u in start k.uend p .. get k.uend p). unwritten c k b y p (u - start k.uend p) || plain c k b (get k.uses u) || (v < y.given || fresh c k n b y v) && apart c k n b y v (get k.uses u)
 
 let spec stays (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (j : usize) : bool @opaque
-= leaves c k b y v j || int (get n.since (j +| 1)) + b.op <> int j + 1
+= leaves c k n b y v j || int (get n.since (j +| 1)) + b.op <> int j + 1
 
 let spec left_be (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (q : usize) (p : usize) : bool @opaque
 = forall (j in q .. p). stays c k n b y v j
@@ -132,10 +269,14 @@ let spec turns_over (c : core) (k : code) (b : base) (p : usize) : bool @opaque
 let spec back (c : core) (k : code) (b : base) (p : usize) : usize
 = if closes c p then around c b p else p
 
+let spec rounds (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
+= let e : usize = b.op + (if get n.two p = 0 then 0 else get n.two p - 1) in
+  get n.two p <> 0 && (means c.class c.oname p = 101 || means c.class c.oname p = 102) && p < e && shuts c b e && around c b e = p && left_be c k n b y v p (e +| 1)
+
 let spec same_since (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
 = if closes c p then
     turns_over c k b p || shuts c b p && around c b p < p && left_be c k n b y v (around c b p) (p +| 1)
-  else goes_on c k p && leaves c k b y v p
+  else goes_on c k p && leaves c k n b y v p || rounds c k n b y v p
 
 let spec there (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (p : usize) (w : u32) (u : u32) : bool @opaque
 = w = u ||
@@ -143,10 +284,66 @@ let spec there (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : day
   open_at c k l n y.who b (p - b.op) (arg_of l (b.term + w) 0) 64
 
 let spec puts (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (p : usize) (w : u32) : bool @opaque
-= means c.class c.oname p = 105 && has k p 3 && operand k p 1 = v && goes_on c k p &&
+= y.slots = 0 && means c.class c.oname p = 105 && has k p 3 && operand k p 1 = v && goes_on c k p &&
   top c l b w = 38 && takes l (b.term + w) 3 &&
   known n b (operand k p 2) && arg_of l (b.term + w) 1 = term_at k b (operand k p 2) &&
   known n b (operand k p 0) && there c k l n b y p (arg_of l (b.term + w) 2) (term_at k b (operand k p 0))
+
+let spec filled (c : core) (k : code) (l : logic) (n : notes) (b : base) (p : usize) (u : u32) : bool @opaque
+= let d = means c.class k.detail p in
+  let x = operand k p 0 in
+  if d = 147 then little c l b u = 0
+  else if means c.class k.types (b.value + x) = 109 || means c.class k.types (b.value + x) = 202 then measurable n b x && u = long_at k b x
+  else d = 146 && little c l b u = 1
+
+let spec fills (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (p : usize) (w : u32) : bool @opaque
+= y.slots <> 0 && means c.class c.oname p = 105 && has k p 3 && operand k p 1 = v && goes_on c k p &&
+  top c l b w = 38 && takes l (b.term + w) 3 &&
+  known n b (operand k p 2) && arg_of l (b.term + w) 1 = term_at k b (operand k p 2) && filled c k l n b p (arg_of l (b.term + w) 2)
+
+let spec copied (c : core) (k : code) (y : days) (v : u32) (p : usize) : bool @opaque
+= y.slots = 0 && means c.class c.oname p = 152 && has k p 2 && operand k p 1 = v && goes_on c k p
+
+let spec born (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
+= y.slots = 0 && fresh c k n b y v && maker n b v = p && goes_on c k p
+
+let spec steadily (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (w : u32) : bool @opaque
+= y.slots = 0 && constant c k l n b y.given v w
+
+let spec rowed (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool @opaque
+= let i = get n.by (b.value + v) in
+  let m = maker n b v in
+  let q = means c.class k.types (b.value + v) in
+  y.slots = 0 && i <> 0 && means c.class c.oname m = 104 && get k.gives m = 1 && v = (if i = 1 then y.given else get k.made (if m = 0 then 0 else m - 1)) &&
+  (has k m 2 || has k m 3) && (q = 107 || q = 109 || q = 202) && get n.since m = s && operand k m 0 < v && known n b (operand k m 1) &&
+  of_two c l b w 37 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) && at_place c l b (arg_of l (b.term + w) 1) (term_at k b (operand k m 1))
+
+let spec cased (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool @opaque
+= let i = get n.by (b.value + v) in
+  let m = maker n b v in
+  y.slots = 0 && i <> 0 && get n.since m = s && part_held c k l n b m (if i = 1 then y.given else get k.made (if m = 0 then 0 else m - 1)) v w
+
+let spec first_made (k : code) (n : notes) (b : base) (y : days) (v : u32) : u32
+= let m = maker n b v in
+  if get n.by (b.value + v) = 1 then y.given else get k.made (if m = 0 then 0 else m - 1)
+
+let spec called (n : notes) (b : base) (v : u32) : usize
+= let g = get n.one (maker n b v) in
+  if g = 0 then 0 else g - 1
+
+let spec back_at (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : u32 @opaque
+= let e = get c.fend (called n b v) in
+  operand k (if e = 0 then 0 else e - 1) (v -| first_made k n b y v)
+
+let spec given_back (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (s : u32) : bool @opaque
+= let m = maker n b v in
+  let g = called n b v in
+  let e = get c.fend g in
+  let r = v -| first_made k n b y v in
+  let a = back_at c k n b y v in
+  m <= 0xffff_ffff_ffff && get n.by (b.value + v) <> 0 && means c.class c.oname m = 8 && first_made k n b y v <= v && r < get k.gives m && get n.since (m +| 1) = s && goes_on c k m &&
+  get n.one m <> 0 && g < len c.fname && get c.fname g = get c.callee m && start c.fend g < e && means c.class c.oname (if e = 0 then 0 else e - 1) = 203 &&
+  has k (if e = 0 then 0 else e - 1) (r +| 1) && a < get k.takes g && has k m (a +| 1)
 
 let spec first_end (c : core) (n : notes) (b : base) (p : usize) : usize
 = b.op + (if get n.one (around c b p) = 0 then 0 else get n.one (around c b p) - 1)
@@ -157,53 +354,108 @@ let spec meets (c : core) (k : code) (l : logic) (n : notes) (b : base) (p : usi
   ends_it c k b (q - b.op) (get n.one q - 1) 0 && has k q 1 &&
   top c l b w = 36 && takes l (b.term + w) 3 && known n b (operand k q 0) && arg_of l (b.term + w) 0 = term_at k b (operand k q 0)
 
+(* How far the walk has to go for value v in state s: the states count first. *)
+let spec rank (s : u32) (v : u32) : u64 @opaque
+= let far : u64 = s in
+  let near : u64 = v in
+  4294967296 * far + near
+
+let spec sooner (s' : u32) (s : u32) (v' : u32) (v : u32) : bool @opaque
+  ensures result ==> rank s' v' < rank s v
+with rank
+= s' < s
+
+let spec under (s : u32) (v' : u32) (v : u32) : bool @opaque
+  ensures result ==> rank s v' < rank s v
+with rank
+= v' < v
+
+let is_sooner (s' : u32) (s : u32) (v' : u32) (v : u32) : bool
+  ensures result = sooner s' s v' v
+with sooner
+= s' < s
+
+let is_under (s : u32) (v' : u32) (v : u32) : bool
+  ensures result = under s v' v
+with under
+= v' < v
+
 let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool @opaque
-  decreases s
+  decreases rank s v
 = let p : usize = b.op + (if s = 0 then 0 else s - 1) in
   let s' = get n.since p in
   let z = get n.since (back c k b p) in
   let i = get n.since (first_end c n b p) in
-  contents c l n b v (state_at y s) w ||
-  s <> 0 && (if puts c k l n b y v p w then s' < s && has_then c k l n b y v s' (arg_of l (b.term + w) 0)
-             else if same_since c k n b y v p then z < s && has_then c k l n b y v z w
-             else meets c k l n b p w && i < s && s' < s &&
+  told c l n b y v s w || steadily c k l n b y v w || cased c k l n b y v s w ||
+  rowed c k l n b y v s w && under s (operand k (maker n b v) 0) v && has_then c k l n b y (operand k (maker n b v) 0) s (arg_of l (b.term + w) 0) ||
+  given_back c k n b y v s && under s (operand k (maker n b v) (back_at c k n b y v)) v && has_then c k l n b y (operand k (maker n b v) (back_at c k n b y v)) s w ||
+  s <> 0 && (if copied c k y v p then sooner s' s (operand k p 0) v && has_then c k l n b y (operand k p 0) s' w
+             else if born c k n b y v p then cleared c l b w
+             else if puts c k l n b y v p w || fills c k l n b y v p w then sooner s' s v v && has_then c k l n b y v s' (arg_of l (b.term + w) 0)
+             else if same_since c k n b y v p then sooner z s v v && has_then c k l n b y v z w
+             else meets c k l n b p w && sooner i s v v && sooner s' s v v &&
                   has_then c k l n b y v i (arg_of l (b.term + w) 1) && has_then c k l n b y v s' (arg_of l (b.term + w) 2))
 
-let is_apart (c : core) (k : code) (b : base) (y : days) (v : u32) (x : u32) : bool
-  ensures result = apart c k b y v x
+let is_fresh (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : bool
+  ensures result = fresh c k n b y v
+with fresh, maker
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + v) in
+  let o = ob + (if i = 0 then 0 else i - 1) in
+  if i = 0 || meaning c.class c.oname o <> 151 || row k.gives o <> 1 then false
+  else v = (if i = 1 then y.given else row k.made (if o = 0 then 0 else o - 1))
+
+let is_apart (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool
+  ensures result = apart c k n b y v x
 with apart
 = let vb : usize = b.value in
   let q = meaning c.class k.types (vb + x) in
-  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137)
+  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || is_fresh c k n b y x)
 
-let is_unwritten (c : core) (k : code) (p : usize) (a : usize) : bool
-  ensures result = unwritten c k p a
+let is_plain (c : core) (k : code) (b : base) (x : u32) : bool
+  ensures result = plain c k b x
+with plain
+= let vb : usize = b.value in
+  let q = meaning c.class k.types (vb + x) in
+  q = 94 || q >= 96 && q <= 100 || q = 137
+
+let is_element_kept (c : core) (k : code) (b : base) (p : usize) : bool
+  ensures result = element_kept c k b p
+with element_kept
+= let d = meaning c.class k.detail p in
+  let vb : usize = b.value in
+  let q = meaning c.class k.types (vb + the_operand k p 0) in
+  d <> 146 && d <> 147 && q <> 107 && q <> 109 && q <> 202
+
+let is_unwritten (c : core) (k : code) (b : base) (y : days) (p : usize) (a : usize) : bool
+  ensures result = unwritten c k b y p a
 with unwritten
 = let q = meaning c.class c.oname p in
-  if q = 105 then a <> 1
+  if q = 105 then a <> 1 || y.slots <> 0 && is_element_kept c k b p
+  else if q = 152 then a <> 1
   else if q <> 8 || a >= 31 || p >= len k.writes then false
   else (k.writes.[p] >> a) & 1 = 0
 
-let does_leave (c : core) (k : code) (b : base) (y : days) (v : u32) (p : usize) : bool
-  ensures result = leaves c k b y v p
+let does_leave (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool
+  ensures result = leaves c k n b y v p
 with leaves
-= if v >= y.given then false
-  else (
-    let hi : usize = row k.uend p in
-    let lo : usize = from_row k.uend p in
-    let u : mutable usize = lo in
-    while u < hi && (is_unwritten c k p (u - lo) || is_apart c k b y v (row k.uses u))
-      invariant start k.uend p <= u && (u <= hi || u = start k.uend p)
-      invariant forall (j in start k.uend p .. u). unwritten c k p (j - start k.uend p) || apart c k b y v (get k.uses j)
-      decreases (if u < hi then hi - u else 0)
-    do u <- u + 1 done;
-    u >= hi)
+= let hi : usize = row k.uend p in
+  let lo : usize = from_row k.uend p in
+  let own = is_fresh c k n b y v in
+  let u : mutable usize = lo in
+  while u < hi && (is_unwritten c k b y p (u - lo) || is_plain c k b (row k.uses u) || (v < y.given || own) && is_apart c k n b y v (row k.uses u))
+    invariant start k.uend p <= u && (u <= hi || u = start k.uend p)
+    invariant forall (j in start k.uend p .. u). unwritten c k b y p (j - start k.uend p) || plain c k b (get k.uses j) || (v < y.given || fresh c k n b y v) && apart c k n b y v (get k.uses j)
+    decreases (if u < hi then hi - u else 0)
+  do u <- u + 1 done;
+  u >= hi
 
 let does_stay (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (j : int{0..0xffff_ffff_ffff}) : bool
   ensures result = stays c k n b y v j
 with stays
 = let ob : u64 = b.op in
-  row n.since (j + 1) + ob <> j + 1 || does_leave c k b y v j
+  row n.since (j + 1) + ob <> j + 1 || does_leave c k n b y v j
 
 let is_left_be (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (q : usize) (p : int{0..0xffff_ffff_ffff}) : bool
   ensures result = left_be c k n b y v q p
@@ -251,6 +503,17 @@ let the_back (c : core) (k : code) (b : base) (p : usize) : usize
   ensures result = back c k b p
 = if does_close c p then the_around c b p else p
 
+let does_round (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : int{0..0xffff_ffff_fff0}) : bool
+  ensures result = rounds c k n b y v p
+with rounds
+= let q = meaning c.class c.oname p in
+  let ob : usize = b.op in
+  let z = row n.two p in
+  if z = 0 || q <> 101 && q <> 102 then false
+  else (
+    let e = ob + (z - 1) in
+    p < e && does_shut c b e && the_around c b e = p && is_left_be c k n b y v p (e + 1))
+
 let is_same_since (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : int{0..0xffff_ffff_fff0}) : bool
   ensures result = same_since c k n b y v p
 with same_since
@@ -259,7 +522,7 @@ with same_since
     else (
       let q = the_around c b p in
       does_shut c b p && q < p && is_left_be c k n b y v q (p + 1)))
-  else does_go_on c k p && does_leave c k b y v p
+  else does_go_on c k p && does_leave c k n b y v p || does_round c k n b y v p
 
 let is_there (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (p : usize) (w : u32) (u : u32) : bool
   ensures result = there c k l n b y p w u
@@ -276,12 +539,84 @@ let does_put (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days)
   ensures result = puts c k l n b y v p w
 with puts
 = let at : usize = b.term + w in
-  if meaning c.class c.oname p <> 105 || does_have k p 3 = false then false
+  if y.slots <> 0 || meaning c.class c.oname p <> 105 || does_have k p 3 = false then false
   else (
     let i = the_operand k p 2 in
     let x = the_operand k p 0 in
     the_operand k p 1 = v && does_go_on c k p && the_top c l b w = 38 && is_takes l at 3 &&
     is_known n b i && nth_arg l at 1 = the_term k b i && is_known n b x && is_there c k l n b y p (nth_arg l at 2) (the_term k b x))
+
+let is_filled (c : core) (k : code) (l : logic) (n : notes) (b : base) (p : usize) (u : u32) : bool
+  ensures result = filled c k l n b p u
+with filled
+= let d = meaning c.class k.detail p in
+  let vb : usize = b.value in
+  let x = the_operand k p 0 in
+  if d = 147 then the_little c l b u = 0
+  else if meaning c.class k.types (vb + x) = 109 || meaning c.class k.types (vb + x) = 202 then is_measurable n b x && u = the_long k b x
+  else d = 146 && the_little c l b u = 1
+
+let does_fill (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (p : int{0..0xffff_ffff_ffff}) (w : u32) : bool
+  ensures result = fills c k l n b y v p w
+with fills
+= let at : usize = b.term + w in
+  if y.slots = 0 || meaning c.class c.oname p <> 105 || does_have k p 3 = false then false
+  else (
+    let i = the_operand k p 2 in
+    the_operand k p 1 = v && does_go_on c k p && the_top c l b w = 38 && is_takes l at 3 &&
+    is_known n b i && nth_arg l at 1 = the_term k b i && is_filled c k l n b p (nth_arg l at 2))
+
+let is_copied (c : core) (k : code) (y : days) (v : u32) (p : int{0..0xffff_ffff_ffff}) : bool
+  ensures result = copied c k y v p
+with copied
+= y.slots = 0 && meaning c.class c.oname p = 152 && does_have k p 2 && the_operand k p 1 = v && does_go_on c k p
+
+let is_born (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : int{0..0xffff_ffff_ffff}) : bool
+  ensures result = born c k n b y v p
+with born, maker
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + v) in
+  y.slots = 0 && ob + (if i = 0 then 0 else i - 1) = p && is_fresh c k n b y v && does_go_on c k p
+
+let is_steadily (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (w : u32) : bool
+  ensures result = steadily c k l n b y v w
+with steadily
+= y.slots = 0 && is_constant c k l n b y.given v w
+
+let the_maker (n : notes) (b : base) (v : u32) : usize
+  ensures result = maker n b v
+with maker
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + v) in
+  ob + (if i = 0 then 0 else i - 1)
+
+let is_rowed (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool
+  ensures result = rowed c k l n b y v s w
+with rowed
+= let vb : usize = b.value in
+  let tb : usize = b.term in
+  let i = row n.by (vb + v) in
+  let m = the_maker n b v in
+  let q = meaning c.class k.types (vb + v) in
+  if y.slots <> 0 || i = 0 || meaning c.class c.oname m <> 104 || row k.gives m <> 1 then false
+  else (
+    let x = the_operand k m 1 in
+    let a = nth_arg l (tb + w) 0 in
+    let z = nth_arg l (tb + w) 1 in
+    v = (if i = 1 then y.given else row k.made (if m = 0 then 0 else m - 1)) &&
+    (does_have k m 2 || does_have k m 3) && (q = 107 || q = 109 || q = 202) && row n.since m = s && the_operand k m 0 < v && is_known n b x &&
+    is_of_two c l b w 37 a z && is_at_place c l b z (the_term k b x))
+
+let is_cased (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool
+  ensures result = cased c k l n b y v s w
+with cased
+= let vb : usize = b.value in
+  let i = row n.by (vb + v) in
+  let m = the_maker n b v in
+  if y.slots <> 0 || i = 0 || row n.since m <> s then false
+  else is_part_held c k l n b m (if i = 1 then y.given else row k.made (if m = 0 then 0 else m - 1)) v w
 
 let the_first_end (c : core) (n : notes) (b : base) (p : usize) : usize
   ensures result = first_end c n b p
@@ -303,45 +638,93 @@ with meets
     does_end_it c k b (q - ob) (y - 1) 0 && does_have k q 1 && the_top c l b w = 36 && is_takes l at 3 &&
     is_known n b x && nth_arg l at 0 = the_term k b x)
 
+let the_first_made (k : code) (n : notes) (b : base) (y : days) (v : u32) : u32
+  ensures result = first_made k n b y v
+= let vb : usize = b.value in
+  let m = the_maker n b v in
+  if row n.by (vb + v) = 1 then y.given else row k.made (if m = 0 then 0 else m - 1)
+
+let the_back_at (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : u32
+  ensures result = back_at c k n b y v
+with back_at
+= let g' = row n.one (the_maker n b v) in
+  let e = row c.fend (if g' = 0 then 0 else g' - 1) in
+  the_operand k (if e = 0 then 0 else e - 1) (v -| the_first_made k n b y v)
+
+(* The operand that the call which gives v has for what it gives back. *)
+let the_lent (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : u32
+  ensures result = operand k (maker n b v) (back_at c k n b y v)
+= the_operand k (the_maker n b v) (the_back_at c k n b y v)
+
+let is_given_back (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (s : u32) : bool
+  ensures result = given_back c k n b y v s
+with given_back
+= let vb : usize = b.value in
+  let m = the_maker n b v in
+  let g' = row n.one m in
+  if row n.by (vb + v) = 0 || meaning c.class c.oname m <> 8 || g' = 0 || m > 0xffff_ffff_ffff then false
+  else (
+    let g : usize = g' - 1 in
+    let e = row c.fend g in
+    let lo = the_first_made k n b y v in
+    let r = v -| lo in
+    let a = the_back_at c k n b y v in
+    lo <= v && r < row k.gives m && row n.since (m + 1) = s && does_go_on c k m && g < len c.fname && row c.fname g = row c.callee m &&
+    from_row c.fend g < e && e <> 0 && meaning c.class c.oname (if e = 0 then 0 else e - 1) = 203 && does_have k (if e = 0 then 0 else e - 1) (r +| 1) &&
+    a < row k.takes g && does_have k m (a +| 1))
+
 let rec is_has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool
-  decreases s
+  decreases rank s v
 with has_then
-= let on : u64 = s in
-  if is_contents c l n b v (y.dawn +| 2 * on) w then true
+= let tb : usize = b.term in
+  let x = the_operand k (the_maker n b v) 0 in
+  if is_told c l n b y v s w || is_steadily c k l n b y v w || is_cased c k l n b y v s w then true
+  else if is_rowed c k l n b y v s w && is_under s x v && is_has_then c k l n b y x s (nth_arg l (tb + w) 0) then true
+  else if is_given_back c k n b y v s && is_under s (the_lent c k n b y v) v && is_has_then c k l n b y (the_lent c k n b y v) s w then true
   else if s = 0 then false
   else (
     let ob : usize = b.op in
     let at : usize = b.term + w in
     let p : usize = ob + (s - 1) in
     let s' = row n.since p in
-    if does_put c k l n b y v p w then s' < s && is_has_then c k l n b y v s' (nth_arg l at 0)
+    if is_copied c k y v p then is_sooner s' s (the_operand k p 0) v && is_has_then c k l n b y (the_operand k p 0) s' w
+    else if is_born c k n b y v p then is_cleared c l b w
+    else if does_put c k l n b y v p w || does_fill c k l n b y v p w then is_sooner s' s v v && is_has_then c k l n b y v s' (nth_arg l at 0)
     else if is_same_since c k n b y v p then (
       let z = row n.since (the_back c k b p) in
-      z < s && is_has_then c k l n b y v z w)
+      is_sooner z s v v && is_has_then c k l n b y v z w)
     else if does_meet c k l n b p w = false then false
     else (
       let i = row n.since (the_first_end c n b p) in
-      i < s && s' < s && is_has_then c k l n b y v i (nth_arg l at 1) && is_has_then c k l n b y v s' (nth_arg l at 2)))
+      is_sooner i s v v && is_sooner s' s v v && is_has_then c k l n b y v i (nth_arg l at 1) && is_has_then c k l n b y v s' (nth_arg l at 2)))
 
 (* The same walk. *)
-let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (s : u32) (w : u32) (least : u64) : unit
-  decreases s
-= let on : u64 = s in
-  let ob : usize = b.op in
+let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (s : u32) (w : u32) (least : u64) : unit
+  decreases rank s v
+= let ob : usize = b.op in
   let at : usize = b.term + w in
   let p : usize = ob + (if s = 0 then 0 else s - 1) in
   let s' = row since p in
   let q = meaning c.class l.top at in
-  let n : notes = { size = []; long = []; by = []; own = []; one = one; two = two; since = since; held = []; still = still; fine = [] } in
+  let n : notes = { size = []; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
   if q = 22 && row own (row l.top at) >= least then ()
-  else if s <> 0 && q = 38 && meaning c.class c.oname p = 105 && the_operand k p 1 = v then (
-    if s' < s then give_then c k l b y one two since own held still v s' (nth_arg l at 0) least else ())
+  else if q = 37 && y.slots = 0 && row since (the_maker n b v) = s && meaning c.class c.oname (the_maker n b v) = 104 then (
+    let x = the_operand k (the_maker n b v) 0 in
+    if is_under s x v then give_then c k l b y by one two since own held still x s (nth_arg l at 0) least else ())
+  else if is_given_back c k n b y v s then (
+    let x = the_lent c k n b y v in
+    if is_under s x v then give_then c k l b y by one two since own held still x s w least else ())
+  else if s <> 0 && is_copied c k y v p then (
+    if is_sooner s' s (the_operand k p 0) v then give_then c k l b y by one two since own held still (the_operand k p 0) s' w least else ())
+  else if s <> 0 && is_born c k n b y v p then ()
+  else if s <> 0 && q = 38 && meaning c.class c.oname p = 105 && the_operand k p 1 = v && (y.slots = 0 || is_element_kept c k b p = false) then (
+    if is_sooner s' s v v then give_then c k l b y by one two since own held still v s' (nth_arg l at 0) least else ())
   else if s <> 0 && is_same_since c k n b y v p then (
     let z = row since (the_back c k b p) in
-    if z < s then give_then c k l b y one two since own held still v z w least else ())
-  else if q = 22 then give_held c l b own held still v (y.dawn +| 2 * on) w least
+    if is_sooner z s v v then give_then c k l b y by one two since own held still v z w least else ())
+  else if q = 22 then give_told c l b y own held still v s w least
   else if s = 0 || q <> 36 || does_shut c b p = false then ()
   else (
     let i = row since (the_first_end c n b p) in
-    (if i < s then give_then c k l b y one two since own held still v i (nth_arg l at 1) least else ());
-    if s' < s then give_then c k l b y one two since own held still v s' (nth_arg l at 2) least else ())
+    (if is_sooner i s v v then give_then c k l b y by one two since own held still v i (nth_arg l at 1) least else ());
+    if is_sooner s' s v v then give_then c k l b y by one two since own held still v s' (nth_arg l at 2) least else ())

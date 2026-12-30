@@ -14,7 +14,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **States that cannot exist.** Records, variants, `match` and `where`. A valve that can't be open on a full tank. `match` on bytes takes string literals, `| "open" -> ...`, for the commands that the tank is sent.
 
-**Who owns a value.** `borrowed`, `inout`, `moved`, `@linear` and drops. A valve that must be closed.
+**Who owns a value.** `borrowed`, `inout`, `moved`, `@linear` and drops, and `read x do ... done` for a stretch of code that only reads. A valve that must be closed.
 
 **When things go wrong.** `result`, `?`, handlers and `defer`. A sensor that can fail. `?` in a `main`, whose error ends the program with a line that names it.
 
@@ -32,7 +32,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Memory and containers.** Allocators, `vec`, hash maps and ordered maps. Many tanks, found by name.
 
-**State that lasts.** Module state and its invariant.
+**State that lasts.** Module state and its invariant, and what a call may keep of what it was lent (`@stores`). `writable x`, proved when something lent has come back.
 
 **Several things at once.** Tasks, channels and `spread`.
 
@@ -51,6 +51,8 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 **Real numbers and floats.** Rounding and tolerance, for flow in litres a second.
 
 **Promises about cost.** `costs` and stack bounds, for a control step that ends in time.
+
+**Keeping a secret.** `secret t`, `select` and `reveal`, and the check that the compiled code's time tells nobody the controller's key.
 
 ## Part 5: Making the language yours
 

@@ -1,0 +1,179 @@
+(* Pia.Check.Listed: which array constant data is (ADR 0122, amendment 1).
+
+   `pia.const_array` gives an array of the numbers its attribute lists, in
+   read-only data, so it has them in every state. piac's term for it puts them,
+   the first at 0, in an array of zeros. The core file has the attribute as
+   text, "values=[109 : i128, 97 : i128]", after `label="its name" ` where it has
+   one, and the rule reads the two side by side. A slice that starts at 0 has the
+   same array. *)
+module Pia.Check.Listed : Listed
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
+import Pia.Check.Forms.Forms { near, base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, zero, is_zero, exactly, is_exactly, down, the_down, wide_as, the_width, same_number, is_same_number }
+
+interface Listed = sig
+  (** How many stores term w is, one in the other, counting up to d. *)
+  let spec tall : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (d : u8) -> u8
+  (** Term u puts at i the number spelt at p. *)
+  let spec put_at : (c : core) -> (l : logic) -> (b : base) -> (u : u32) -> (i : u8) -> (p : near) -> bool
+  (** The text at p is the type of a number, `i128`, after a colon. *)
+  let spec typed_so : (t : [u8]) -> (p : near) -> bool
+  (** The text at p lists what the n stores of w put from i on, and ends. *)
+  let spec lists : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (n : u8) -> (i : u8) -> (p : near) -> bool
+  (** Term w is an array of zeros. *)
+  let spec cleared : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> bool
+  let is_cleared : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> bool
+    ensures result = cleared c l b w
+  (** How many bytes there are at p before a quote, up to d. *)
+  let spec named : (t : [u8]) -> (p : near) -> (d : u8) -> u8
+  (** The text at p closes a name and opens a list. *)
+  let spec opens : (t : [u8]) -> (p : near) -> bool
+  (** Where the list of operation o starts, after its name if it has one, or 0. *)
+  let spec first : (c : core) -> (k : code) -> (l : logic) -> (o : usize) -> near
+  (** Value v, whose function has values from `given` on that operations give, is
+      constant data, and w is what it lists. *)
+  let spec listed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (given : u32) -> (v : u32) -> (w : u32) -> bool
+  (** Value x is such data, or a slice of it from 0 on. *)
+  let spec constant : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (given : u32) -> (x : u32) -> (w : u32) -> bool
+  let is_constant : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (given : u32) -> (x : u32) -> (w : u32) -> bool
+    ensures result = constant c k l n b given x w
+end
+
+let rec spec tall (c : core) (l : logic) (b : base) (w : u32) (d : u8) : u8 @opaque
+  ensures result <= d
+  decreases d
+= if d = 0 || top c l b w <> 38 then 0 else 1 + tall c l b (arg_of l (b.term + w) 0) (d - 1)
+
+let rec the_tall (c : core) (l : logic) (b : base) (w : u32) (d : u8) : u8
+  ensures result = tall c l b w d
+  decreases d
+with tall
+= let tb : usize = b.term in
+  if d = 0 || the_top c l b w <> 38 then 0 else 1 + the_tall c l b (nth_arg l (tb + w) 0) (d - 1)
+
+let spec put_at (c : core) (l : logic) (b : base) (u : u32) (i : u8) (p : near) : bool @opaque
+= let y = arg_of l (b.term + u) 2 in
+  top c l b u = 38 && takes l (b.term + u) 3 && exactly c l b (arg_of l (b.term + u) 1) i && top c l b y = 29 &&
+  same_number l.names p 32 (start l.nend (get l.top (b.term + y)) + 30) 62
+
+let does_put_at (c : core) (l : logic) (b : base) (u : u32) (i : u8) (p : near) : bool
+  ensures result = put_at c l b u i p
+with put_at
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + u) 2 in
+  the_top c l b u = 38 && is_takes l (tb + u) 3 && is_exactly c l b (nth_arg l (tb + u) 1) i && the_top c l b y = 29 &&
+  is_same_number l.names p 32 (from_row l.nend (row l.top (tb + y)) + 30) 62
+
+let spec typed_so (t : [u8]) (p : near) : bool @opaque
+= flag t p = 32 && flag t (p + 1) = 58 && flag t (p + 2) = 32 && flag t (p + 3) = 105 && flag t (p + 4) = 49 && flag t (p + 5) = 50 && flag t (p + 6) = 56
+
+let is_typed_so (t : [u8]) (p : near) : bool
+  ensures result = typed_so t p
+with typed_so
+= mark t p = 32 && mark t (p + 1) = 58 && mark t (p + 2) = 32 && mark t (p + 3) = 105 && mark t (p + 4) = 49 && mark t (p + 5) = 50 && mark t (p + 6) = 56
+
+let rec spec lists (c : core) (l : logic) (b : base) (w : u32) (n : u8) (i : u8) (p : near) : bool @opaque
+  decreases (if i < n then n - i else 0)
+= i < n && p < 0x1_0000_0000 && put_at c l b (down l b w (n - 1 - i)) i p && typed_so l.names (p + wide_as l.names p) &&
+  (if i + 1 = n then flag l.names (p + wide_as l.names p + 7) = 93
+   else flag l.names (p + wide_as l.names p + 7) = 44 && flag l.names (p + wide_as l.names p + 8) = 32 && lists c l b w n (i + 1) (p + wide_as l.names p + 9))
+
+let rec does_list (c : core) (l : logic) (b : base) (w : u32) (n : u8) (i : u8) (p : near) : bool
+  ensures result = lists c l b w n i p
+  decreases (if i < n then n - i else 0)
+with lists
+= if i >= n || p >= 0x1_0000_0000 then false
+  else (
+    let q = p + the_width l.names p in
+    if does_put_at c l b (the_down l b w (n - 1 - i)) i p = false || is_typed_so l.names q = false then false
+    else if i + 1 = n then mark l.names (q + 7) = 93
+    else mark l.names (q + 7) = 44 && mark l.names (q + 8) = 32 && does_list c l b w n (i + 1) (q + 9))
+
+let spec cleared (c : core) (l : logic) (b : base) (w : u32) : bool @opaque
+= top c l b w = 39 && takes l (b.term + w) 1 && zero c l b (arg_of l (b.term + w) 0)
+
+let is_cleared (c : core) (l : logic) (b : base) (w : u32) : bool
+  ensures result = cleared c l b w
+with cleared
+= let tb : usize = b.term in
+  the_top c l b w = 39 && is_takes l (tb + w) 1 && is_zero c l b (nth_arg l (tb + w) 0)
+
+let rec spec named (t : [u8]) (p : near) (d : u8) : u8 @opaque
+  ensures result <= d
+  decreases d
+= if d = 0 || p > 0x1_0000_0000 || flag t p = 34 then 0 else 1 + named t (p + 1) (d - 1)
+
+let spec opens (t : [u8]) (p : near) : bool @opaque
+= p <= 0x1_0000_0200 && flag t p = 34 && flag t (p + 1) = 32 && flag t (p + 2) = 118 && flag t (p + 3) = 97 && flag t (p + 4) = 108 && flag t (p + 5) = 117 &&
+  flag t (p + 6) = 101 && flag t (p + 7) = 115 && flag t (p + 8) = 61 && flag t (p + 9) = 91
+
+let spec first (c : core) (k : code) (l : logic) (o : usize) : near @opaque
+= let p : near = start l.nend (get k.detail o) in
+  let q : near = p + 7 + named l.names (p + 7) 250 in
+  if means c.class k.detail o = 144 then p + 8 else if means c.class k.detail o = 153 && opens l.names q then q + 10 else 0
+
+let spec listed (c : core) (k : code) (l : logic) (n : notes) (b : base) (given : u32) (v : u32) (w : u32) : bool @opaque
+= let i = get n.by (b.value + v) in
+  let o : usize = b.op + (if i = 0 then 0 else i - 1) in
+  i <> 0 && means c.class c.oname o = 108 && first c k l o <> 0 && get k.gives o = 1 &&
+  v = (if i = 1 then given else get k.made (if o = 0 then 0 else o - 1)) &&
+  lists c l b w (tall c l b w 250) 0 (first c k l o) && cleared c l b (down l b w (tall c l b w 250))
+
+let rec the_named (t : [u8]) (p : near) (d : u8) : u8
+  ensures result = named t p d
+  decreases d
+with named
+= if d = 0 || p > 0x1_0000_0000 || mark t p = 34 then 0 else 1 + the_named t (p + 1) (d - 1)
+
+let does_open (t : [u8]) (p : near) : bool
+  ensures result = opens t p
+with opens
+= p <= 0x1_0000_0200 && mark t p = 34 && mark t (p + 1) = 32 && mark t (p + 2) = 118 && mark t (p + 3) = 97 && mark t (p + 4) = 108 && mark t (p + 5) = 117 &&
+  mark t (p + 6) = 101 && mark t (p + 7) = 115 && mark t (p + 8) = 61 && mark t (p + 9) = 91
+
+let the_first (c : core) (k : code) (l : logic) (o : usize) : near
+  ensures result = first c k l o
+with first
+= let p : near = from_row l.nend (row k.detail o) in
+  let z = meaning c.class k.detail o in
+  if z = 144 then p + 8
+  else if z <> 153 then 0
+  else (
+    let q : near = p + 7 + the_named l.names (p + 7) 250 in
+    if does_open l.names q then q + 10 else 0)
+
+let is_listed (c : core) (k : code) (l : logic) (n : notes) (b : base) (given : u32) (v : u32) (w : u32) : bool
+  ensures result = listed c k l n b given v w
+with listed
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + v) in
+  let o = ob + (if i = 0 then 0 else i - 1) in
+  if i = 0 || meaning c.class c.oname o <> 108 then false
+  else if row k.gives o <> 1 || v <> (if i = 1 then given else row k.made (if o = 0 then 0 else o - 1)) then false
+  else (
+    let m = the_tall c l b w 250 in
+    let p = the_first c k l o in
+    p <> 0 && does_list c l b w m 0 p && is_cleared c l b (the_down l b w m))
+
+let spec constant (c : core) (k : code) (l : logic) (n : notes) (b : base) (given : u32) (x : u32) (w : u32) : bool @opaque
+= let i = get n.by (b.value + x) in
+  let o : usize = b.op + (if i = 0 then 0 else i - 1) in
+  listed c k l n b given x w ||
+  i <> 0 && means c.class c.oname o = 106 && has k o 3 && get k.gives o = 1 &&
+  x = (if i = 1 then given else get k.made (if o = 0 then 0 else o - 1)) &&
+  known n b (operand k o 1) && zero c l b (term_at k b (operand k o 1)) && listed c k l n b given (operand k o 0) w
+
+let is_constant (c : core) (k : code) (l : logic) (n : notes) (b : base) (given : u32) (x : u32) (w : u32) : bool
+with constant
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + x) in
+  let o = ob + (if i = 0 then 0 else i - 1) in
+  if is_listed c k l n b given x w then true
+  else if i = 0 || meaning c.class c.oname o <> 106 || does_have k o 3 = false then false
+  else if row k.gives o <> 1 || x <> (if i = 1 then given else row k.made (if o = 0 then 0 else o - 1)) then false
+  else (
+    let y = the_operand k o 1 in
+    is_known n b y && is_zero c l b (the_term k b y) && is_listed c k l n b given (the_operand k o 0) w)

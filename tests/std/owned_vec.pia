@@ -78,6 +78,8 @@ let demo (r : region) (am : moved Pia.Mem.Heap.typed (Pia.Text.String.string r) 
   | Err e -> (Pia.Mem.OwnedVec.free v; Err e)
   | Ok () ->
     let ok = extend v w in
+    (* Its first slot holds a string, not what a move left there. *)
+    Pia.Mem.OwnedVec.states_open v.buf.slot v.len;
     let n = Pia.Text.String.length v.buf.slot.[0] in
     Pia.Mem.OwnedVec.free v;
     Ok n

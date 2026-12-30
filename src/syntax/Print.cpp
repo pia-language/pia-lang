@@ -511,6 +511,8 @@ private:
       return cat("spread ", pattern(kid(e, 0)), " in ", atom(kid(e, 1)),
                  attrs(kid(e, 2)), contracts(kid(e, 3)), " do ",
                  atom(kid(e, 4)), " done");
+    case N::Reading:
+      return cat("read ", atom(kid(e, 0)), " do ", atom(kid(e, 1)), " done");
     case N::While:
       return cat("while ", atom(kid(e, 0)), contracts(kid(e, 1)), " do ",
                  atom(kid(e, 2)), " done");

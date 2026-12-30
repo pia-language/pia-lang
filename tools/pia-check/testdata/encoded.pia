@@ -1,0 +1,23 @@
+(* What claims say of the bits of a float, for raised_test.sh. *)
+module Pia.Check.Testdata.Encoded
+
+let alike (x : f32) (y : f32) : bool
+  ensures result <==> to_bits x = to_bits y
+= to_bits x = to_bits y
+
+let above (x : f64) (y : f64) : bool
+  ensures result <==> to_bits x > to_bits y
+= let a = to_bits x in
+  let b = to_bits y in
+  a > b
+
+(* Under a `forall`, and with a product, so that the contract of `alike` is worked
+   out in 132 bits too. *)
+let first (xs : [f32]) (y : f32) (w : u32) (h : u32) : u64
+  requires w <= 4096 && h <= 4096
+  requires forall (i in 0 .. len xs). to_bits xs.[i] = to_bits y
+  ensures forall (i in 0 .. len xs). to_bits xs.[i] = to_bits y
+  ensures result <= 4096 * 4096
+= let a : u64 = w in
+  let b : u64 = h in
+  if alike y y then a * b else 0

@@ -1,0 +1,44 @@
+(* A tag check from end to end (ADR 0104): it is proved to say whether the
+   tags are the same, and its machine code passes the check on each target,
+   optimised or not. leak_errors.pia has the one that stops at the first byte
+   that differs, which is refused.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Leak.pia
+// RUN: piac --verify --trust-report --iface-path=%t %s | FileCheck --check-prefix=PROVED %s
+// RUN: piac --emit=asm -o - --iface-path=%t --target=x86_64-unknown-linux-gnu %s | FileCheck --check-prefixes=ASM,X86 %s
+// RUN: piac --emit=asm -o - --iface-path=%t --target=aarch64-unknown-linux-gnu %s | FileCheck --check-prefixes=ASM,ARM %s
+// RUN: piac --emit=asm -o - --iface-path=%t --target=arm64-apple-macosx14.0.0 %s | FileCheck --check-prefix=APPLE %s
+// RUN: piac --emit=obj -O0 -o %t/x86.o --iface-path=%t --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --emit=obj -O0 -o %t/arm.o --iface-path=%t --target=aarch64-unknown-linux-gnu %s
+*)
+module Tag : Tag
+
+import Pia.Leak.Leak { secret, hide_all, reveal, same_bytes }
+
+interface Tag = sig
+  let tag_ok : (tag : [u8]) -> (want : [secret u8]) -> bool
+    requires len tag = 16 && len want = 16
+    ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
+end
+
+let tag_ok (tag : [u8]) (want : [secret u8]) : bool
+= reveal (same_bytes (hide_all tag) want)
+
+(* PROVED: trusted: that no instruction's time shows a secret on the CPU this runs on, as on those measured:
+   PROVED: trusted: 'Pia.Leak.reveal (Pia.Leak.same_bytes (Pia.Leak.hide_all tag) want)' makes a secret public
+   PROVED: 0 failed, 0 skipped
+
+   No branch, and the registers are cleared at the end.
+   ASM: Tag$tag_ok:
+   ASM-NOT: {{^[ \t]+(j[a-ln-z][a-z]*|b\.[a-z]+|cbn?z|tbn?z)[ \t]}}
+   X86: xorl %ecx, %ecx
+   ARM: mov x8, #0
+   ASM: ret
+
+   Apple's CPUs have data-independent timing, which a wrapper switches on.
+   APPLE: msr DIT, #1
+   APPLE: Tag$tag_ok.dit:
+   APPLE-NOT: {{^[ \t]+(b\.[a-z]+|cbn?z|tbn?z)[ \t]}}
+   APPLE: mov x8, #0
+   APPLE: ret
+*)

@@ -123,6 +123,7 @@ nav:
       - "Spectre, Meltdown and Rowhammer": cases/spectre-rowhammer.pia.md
       - When the prover was wrong: prover-wrong.md
       - "coal, a build tool that proves its own gate": cases/coal.md
+      - "Signature checks, proved and as fast as C": cases/signatures.md
   - Status and roadmap: status.md
   - Cutting a release: releasing.md
   - "Release notes: 0.3.0 (in progress)": releases/0.3.0.md

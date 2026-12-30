@@ -1,0 +1,24 @@
+(* Quantifiers that say first that an element of an array is in its type's
+   range, where what reads it is a function that the array is given to. *)
+let spec count (xs : [u16]) (x : usize) (k : usize) : usize
+  requires k <= len xs
+  ensures result <= len xs - k
+  decreases len xs - k
+= if k = len xs then 0 else (if xs.[k] = x then 1 else 0) + count xs x (k + 1)
+
+let spec own (xs : [u16]) (i : usize) : u16
+  requires i < len xs
+= xs.[i]
+
+\ `count` reads an element of its first operand.
+let counted (xs : [u16]) (n : usize) : usize
+  requires forall (x in 0 .. n). count xs x 0 = 0
+  ensures forall (x in 0 .. result). count xs x 0 = 0
+= n
+
+\ The array is another after each step of the loop.
+let clear (xs : inout mutable [u16]) : unit
+  ensures forall (i in 0 .. len xs). own xs i = 0
+= for i in 0 .. len xs
+    invariant forall (j in 0 .. i). own xs j = 0
+  do xs.[i] <- 0 done

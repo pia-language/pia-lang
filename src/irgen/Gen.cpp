@@ -201,8 +201,11 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   // specialisation of one another calls, made at the caller's stand-in,
   // is discharged by the callee's proof rather than proved again. Not by
   // position: the functions of an imported module all sit at its import.
+  std::vector<std::pair<const sema::FuncSig *, std::string>> perInstance;
   for (sema::FuncSig *h : hofsCalleesFirst())
-    proveOnce(*h);
+    if (std::string why = proveOnce(*h);
+        !why.empty() && fromModule(*h->item).empty())
+      perInstance.emplace_back(h, std::move(why));
   for (const syntax::NodePtr &item : program.kids) {
     if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
       genFunction(it->second);
@@ -266,16 +269,31 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   }
   if (diags_.hasErrors())
     return nullptr;
-  // A function is made and proved for each literal it is given, so one that
-  // is given none is not proved, which the report says.
-  for (const sema::FuncSig *g : generics)
-    if (llvm::any_of(g->valueParams, sema::isLiteralParam) &&
-        fromModule(*g->item).empty() && !g->literalResult) {
-      std::string made = cat(g->name, "<");
+  // A function with no proof at its definition, only at its instances, is
+  // proved nowhere here when nothing calls it, so the report names it
+  // (#2288). One with a value parameter is named either way (see
+  // checkDefinition).
+  auto called = [&](const sema::FuncSig &g) {
+    // `f<u8>`, or a higher-order function at what it is given, `f[g]`.
+    return llvm::any_of(llvm::StringRef("<["), [&](char open) {
+      std::string made = g.name + open;
       auto it = sigs_.lower_bound(made);
-      if (it == sigs_.end() || !llvm::StringRef(it->first).starts_with(made))
-        notParametric(*g, "it takes a literal, and nothing here gives it one");
-    }
+      return it != sigs_.end() && llvm::StringRef(it->first).starts_with(made);
+    });
+  };
+  for (const sema::FuncSig *g : generics)
+    if (!g->valueParams.empty() && fromModule(*g->item).empty() &&
+        !g->literalResult)
+      perInstance.emplace_back(g, onlyInstanceKnows(*g));
+  for (const auto &[g, why] : perInstance) {
+    // A function is made for each literal it is given, which needs no note.
+    bool values = !llvm::all_of(g->valueParams, sema::isLiteralParam);
+    bool literal = !values && !g->valueParams.empty();
+    if (bool used = called(*g); !used || values)
+      notParametric(*g, cat(why, used      ? ""
+                                 : literal ? ", and nothing here gives it one"
+                                           : ", and nothing here calls it"));
+  }
   // A state of cells that nothing uses is checked too.
   if (options_.moduleState)
     for (const auto &[name, c] : options_.moduleState->cells)
@@ -291,7 +309,10 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   for (auto f : module_.getOps<mlir::func::FuncOp>())
     if (!f->hasAttr("pia.generic_proof"))
       checkMigrates(program, f);
+  checkSecrets(program);
+  markSecretHolders();
   checkGenerators(program);
+  checkPacked();
   resolveCosts();
   resolveStacks();
   if (diags_.hasErrors())
@@ -339,11 +360,18 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   declareDatatypes();
   if (mlir::failed(mlir::verify(*module)))
     return nullptr;
+  if (!leftKeptOpen())
+    checkStores(program);
+  if (diags_.hasErrors())
+    return nullptr;
+  // What asks who may hold memory has its answer by now.
+  module->walk([](contract::WritableOp w) { w->setOperands({}); });
   return module;
 }
 
 // A pia.datatype for each recursive variant made (ADR 0047), first in
-// the module: its constructors in tag order and their payload types.
+// the module: its constructors in tag order and their payload types. One
+// that a quantifier ranges over has `pia.wheres` too (quantifyRecursive).
 void Gen::declareDatatypes() {
   OpBuilder::InsertionGuard guard(b_);
   b_.setInsertionPointToStart(module_.getBody());
@@ -355,8 +383,22 @@ void Gen::declareDatatypes() {
       payloads.push_back(
           mlir::TypeAttr::get(c->payload ? c->payload : b_.getNoneType()));
     }
-    create<DatatypeOp>(module_.getLoc(), b_.getStringAttr(rec.getName()),
-                       b_.getArrayAttr(names), b_.getArrayAttr(payloads));
+    auto d =
+        create<DatatypeOp>(module_.getLoc(), b_.getStringAttr(rec.getName()),
+                           b_.getArrayAttr(names), b_.getArrayAttr(payloads));
+    if (!quantifiedRecs_.contains(rec.getName().str()))
+      continue;
+    // Each constructor's `where` functions, or "" for one with none.
+    for (bool own : {false, true}) {
+      llvm::SmallVector<mlir::Attribute> wheres;
+      for (const sema::Ctor *c : types_.ctorsOf(rec)) {
+        std::string where = whereOf(rec, *c, own);
+        if (!module_.lookupSymbol<mlir::func::FuncOp>(where))
+          where.clear();
+        wheres.push_back(b_.getStringAttr(where));
+      }
+      d->setAttr(own ? "pia.owns" : "pia.wheres", b_.getArrayAttr(wheres));
+    }
   }
 }
 
@@ -714,12 +756,31 @@ bool Gen::ownFunction(const std::string &name) {
 
 // Whether some concept requires a function named `name`.
 bool Gen::isRequirementName(const std::string &name) {
-  for (const auto &[cname, c] : concepts_)
-    if (c && c->kids.size() > 3)
-      for (const syntax::NodePtr &r : c->kids[3]->kids)
-        if (r->kind != NodeKind::SigInclude && r->text == name)
-          return true;
-  return false;
+  return requirementIndex().names.contains(name);
+}
+
+// A concept's requirements never change once it is in concepts_, and
+// each write to concepts_ marks the index stale; its size is checked too.
+const Gen::RequirementIndex &Gen::requirementIndex() {
+  RequirementIndex &x = requirementIndex_;
+  if (x.any && x.built == concepts_.size())
+    return x;
+  x = RequirementIndex{concepts_.size(), true, {}, {}};
+  for (const auto &[cname, c] : concepts_) {
+    if (!c || c->kids.size() <= 3)
+      continue;
+    llvm::StringRef module = llvm::StringRef(cname).rsplit('.').first;
+    for (const syntax::NodePtr &r : c->kids[3]->kids) {
+      if (r->kind != NodeKind::SigInclude)
+        x.names.insert(r->text);
+      if (r->kind == NodeKind::SigVal && module != cname) {
+        std::vector<std::string> &ms = x.modules[r->text];
+        if (ms.empty() || ms.back() != module)
+          ms.push_back(module.str());
+      }
+    }
+  }
+  return x;
 }
 
 // Pia has no shadowing (ADR 0022): a binding written in the source may not
@@ -1606,10 +1667,14 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
   // A region's elements start as zero.
   Type elem = arr.getElementType();
   if (isZeros(value)) {
-    if (!contract_ && !ghost_ && arr.getLength() > 0 && holdsRefined(elem)) {
-      Value first = create<LoadOp>(l, elem, storage,
-                                   create<mlir::arith::ConstantIndexOp>(l, 0));
-      if (!keepsType(l, first, elem, "zero", Keep::made))
+    if (arr.getLength() > 0 && ((!contract_ && !ghost_) || specArray_)) {
+      if (holdsRefined(elem)) {
+        Value first = create<LoadOp>(
+            l, elem, storage, create<mlir::arith::ConstantIndexOp>(l, 0));
+        if (!keepsType(l, first, elem, "zero", Keep::made))
+          return std::nullopt;
+      }
+      if (!keepsZeros(l, elem))
         return std::nullopt;
     }
     return TV{storage, arr};
@@ -1631,7 +1696,9 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
       R c = coerce(*e, elem, k);
       if (!c)
         return c;
-      if (!keepsType(loc(k), c->value, elem, "the element"))
+      if (!keepsType(loc(k), c->value, elem, "the element") ||
+          (specArray_ && !keepsRecs(loc(k), c->value, elem, "the element",
+                                    Keep::slot, /*spec=*/true)))
         return std::nullopt;
       Value at =
           create<mlir::arith::ConstantIndexOp>(loc(k), static_cast<int64_t>(i));

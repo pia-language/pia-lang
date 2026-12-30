@@ -31,7 +31,7 @@ bool Encoder::stepIf(mlir::scf::IfOp ifOp) {
   Value c = term(ifOp.getCondition());
   if (!c) {
     for (Value r : ifOp.getResults())
-      if (auto v = havoc(r.getType()))
+      if (auto v = havocFor(r))
         env_[r] = *v;
     return true;
   }
@@ -243,7 +243,7 @@ bool Encoder::stepIf(mlir::scf::IfOp ifOp) {
     Value e = i < elseYields.size() ? elseYields[i] : Value();
     if (t && e)
       env_[ifOp.getResult(i)] = ite(c, t, e);
-    else if (auto v = havoc(ifOp.getResult(i).getType()))
+    else if (auto v = havocFor(ifOp.getResult(i)))
       env_[ifOp.getResult(i)] = *v;
   }
   return true;
@@ -984,6 +984,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   for (auto inv : invariants) {
     Demand d = at(lb, inits, forOp.getInitArgs());
     Value plain;
+    llvm::SaveAndRestore<Edge> edge(edge_, Edge::Entry);
     Value t = demandInvariant(inv.getPredicate(), d, plain);
     assumeAs_ = plain;
     goal(ObligationKind::invariant, inv, "the loop invariant holds on entry", t,
@@ -1022,7 +1023,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   ++statementGuards_;
   env_[forOp.getInductionVar()] = i;
   for (Value arg : forOp.getRegionIterArgs())
-    if (auto v = havoc(arg.getType()))
+    if (auto v = havocFor(arg))
       env_[arg] = *v;
   mlir::Attribute carried = forOp->getAttr("pia.carried_lengths");
   for (Value arg : forOp.getRegionIterArgs())
@@ -1110,10 +1111,12 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
     for (auto inv : invariants) {
       Demand d = at(next, yields, body.getTerminator()->getOperands());
       afterIteration_ = true;
+      edge_ = Edge::After;
       goal(ObligationKind::invariant, inv,
            "the loop invariant holds after each iteration",
            demandPredicate(inv.getPredicate(), d), false);
       afterIteration_ = false;
+      edge_ = Edge::None;
       if (done_)
         break;
     }
@@ -1141,7 +1144,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   for (Value r : forOp.getResults()) {
     if (isBuffer(r))
       freshBuffer(r, forOp.getResults(), carried);
-    auto v = havoc(r.getType());
+    auto v = havocFor(r);
     if (v)
       env_[r] = *v;
     results.push_back(v ? *v : Value());
@@ -1187,6 +1190,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
       assume(implies(ran, eq(exit, ub)));
   }
   for (auto inv : invariants) {
+    llvm::SaveAndRestore<Edge> edge(edge_, Edge::Exit);
     Demand d = at(exit, results, forOp.getResults());
     if (Value p = demand(inv.getPredicate(), d))
       assumeInvariant(inv, p);
@@ -1305,6 +1309,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   for (auto inv : invariants) {
     Demand d = at(inits, w.getInits());
     Value plain;
+    llvm::SaveAndRestore<Edge> edge(edge_, Edge::Entry);
     Value t = demandInvariant(inv.getPredicate(), d, plain);
     assumeAs_ = plain;
     goal(ObligationKind::invariant, inv, "the loop invariant holds on entry", t,
@@ -1331,7 +1336,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   pc_.push_back(iteration);
   ++statementGuards_;
   for (Value arg : before.getArguments())
-    if (auto v = havoc(arg.getType()))
+    if (auto v = havocFor(arg))
       env_[arg] = *v;
   mlir::Attribute carried = w->getAttr("pia.carried_lengths");
   for (Value arg : before.getArguments())
@@ -1366,7 +1371,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
       Value v = k + 1 < passed.size() ? passed[k + 1] : Value();
       if (v)
         env_[arg] = v;
-      else if (auto h = havoc(arg.getType()))
+      else if (auto h = havocFor(arg))
         env_[arg] = *h;
     }
     llvm::SmallVector<Value> yields;
@@ -1380,10 +1385,12 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
       for (auto inv : invariants) {
         Demand d = at(yields, yielded);
         afterIteration_ = true;
+        edge_ = Edge::After;
         goal(ObligationKind::invariant, inv,
              "the loop invariant holds after each iteration",
              demandPredicate(inv.getPredicate(), d), false);
         afterIteration_ = false;
+        edge_ = Edge::None;
         if (done_)
           break;
       }
@@ -1415,7 +1422,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   for (Value arg : before.getArguments()) {
     if (isBuffer(arg))
       freshBuffer(arg, before.getArguments(), carried);
-    auto v = havoc(arg.getType());
+    auto v = havocFor(arg);
     finals.push_back(v ? *v : Value());
   }
   if (trackSteps_) {
@@ -1456,9 +1463,11 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
     if (!exit.empty() && exit[0])
       assume(notOf(exit[0]));
   } else {
-    for (auto inv : invariants)
+    for (auto inv : invariants) {
+      llvm::SaveAndRestore<Edge> edge(edge_, Edge::Exit);
       if (Value p = demand(inv.getPredicate(), d))
         assumeInvariant(inv, p);
+    }
     if (Value c = demand(cond.getCondition(), d))
       assume(notOf(c));
   }
@@ -1478,7 +1487,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
     Value t = k + 1 < exit.size() ? exit[k + 1] : demand(v, d);
     if (t)
       env_[r] = t;
-    else if (auto h = havoc(r.getType()))
+    else if (auto h = havocFor(r))
       env_[r] = *h;
   }
   noteCarried(w.getResults(), w.getInits(), w);

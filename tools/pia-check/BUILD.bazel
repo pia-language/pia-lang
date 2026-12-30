@@ -88,8 +88,10 @@ pia_library(
     deps = [
         ":calls",
         ":core_file",
+        ":forms",
         ":meaning",
         ":terms",
+        ":typed",
     ],
 )
 
@@ -229,13 +231,74 @@ pia_library(
 )
 
 pia_library(
-    name = "values",
-    src = "Values.pia",
+    name = "forms",
+    src = "Forms.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
         ":literals",
         ":terms",
+    ],
+)
+
+pia_library(
+    name = "names",
+    src = "Names.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "alike",
+    src = "Alike.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":names",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "capped",
+    src = "Capped.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "parts",
+    src = "Parts.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "values",
+    src = "Values.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alike",
+        ":capped",
+        ":core_file",
+        ":forms",
+        ":names",
+        ":parts",
+        ":terms",
+        ":written",
     ],
 )
 
@@ -255,8 +318,9 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
+        ":names",
         ":terms",
-        ":values",
     ],
 )
 
@@ -266,9 +330,12 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
+        ":listed",
+        ":names",
+        ":parts",
         ":reached",
         ":terms",
-        ":values",
     ],
 )
 
@@ -278,8 +345,9 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
+        ":names",
         ":terms",
-        ":values",
     ],
 )
 
@@ -289,7 +357,11 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":forms",
+        ":names",
+        ":parts",
         ":terms",
+        ":typed",
         ":values",
         ":written",
     ],
@@ -313,13 +385,131 @@ pia_library(
     src = "Promises.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":asked",
         ":calls",
+        ":contents",
         ":core_file",
+        ":forms",
         ":given",
         ":named",
+        ":names",
+        ":returns",
+        ":terms",
+        ":typed",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
+    name = "flows",
+    src = "Flows.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":literals",
+        ":names",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "contents",
+    src = "Contents.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":flows",
+        ":forms",
+        ":terms",
+        ":typed",
+        ":values",
+    ],
+)
+
+pia_library(
+    name = "returns",
+    src = "Returns.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":given",
+        ":inlined",
+        ":states",
         ":terms",
         ":values",
         ":written",
+    ],
+)
+
+pia_library(
+    name = "ladder",
+    src = "Ladder.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "specified",
+    src = "Specified.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":always",
+        ":asked",
+        ":calls",
+        ":core_file",
+        ":forms",
+        ":given",
+        ":inlined",
+        ":ladder",
+        ":meaning",
+        ":returns",
+        ":states",
+        ":terms",
+        ":typed",
+        ":values",
+    ],
+)
+
+pia_library(
+    name = "inlined",
+    src = "Inlined.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "listed",
+    src = "Listed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "typed",
+    src = "Typed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":literals",
+        ":terms",
+        ":values",
     ],
 )
 
@@ -328,11 +518,32 @@ pia_library(
     src = "Given.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":asked",
         ":calls",
         ":core_file",
+        ":forms",
+        ":listed",
+        ":names",
         ":terms",
         ":values",
         ":written",
+    ],
+)
+
+pia_library(
+    name = "access",
+    src = "Access.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "held",
+    src = "Held.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":access",
+        ":core_file",
+        ":terms",
     ],
 )
 
@@ -341,15 +552,45 @@ pia_library(
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":alike",
         ":always",
         ":asked",
         ":calls",
+        ":contents",
         ":core_file",
+        ":forms",
         ":given",
+        ":inlined",
+        ":ladder",
+        ":meaning",
+        ":names",
         ":needed",
+        ":parts",
         ":promises",
         ":reached",
+        ":restated",
         ":states",
+        ":returns",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
+    name = "restated",
+    src = "Restated.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":always",
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":given",
+        ":names",
+        ":promises",
+        ":returns",
+        ":specified",
         ":terms",
         ":values",
         ":written",
@@ -500,6 +741,10 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     visibility = ["//visibility:public"],
     deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:pages",
+        ":access",
         ":always",
         ":asked",
         ":calls",
@@ -514,8 +759,11 @@ pia_binary(
         ":equality",
         ":exits",
         ":facts",
+        ":forms",
         ":graph",
         ":grown",
+        ":held",
+        ":inlined",
         ":instances",
         ":kernels",
         ":laws",
@@ -530,20 +778,20 @@ pia_binary(
         ":raised",
         ":ranges",
         ":reasons",
+        ":returns",
         ":rounds",
         ":sayings",
         ":sizes",
         ":solver",
+        ":specified",
         ":states",
         ":steps",
         ":sums",
         ":terms",
+        ":typed",
         ":values",
         ":views",
         ":written",
-        "//lib/Pia/Mem:alloc",
-        "//lib/Pia/Sys:fs",
-        "//lib/Pia/Sys:pages",
     ],
 )
 
@@ -878,6 +1126,7 @@ sh_test(
 sh_test(
     name = "raised_test",
     size = "medium",
+    # Each shard has 300 s, and one alone does not have enough on macOS.
     srcs = ["raised_test.sh"],
     args = [
         "$(rootpath core_files.sh)",
@@ -902,6 +1151,42 @@ sh_test(
         "$(rootpath testdata/ranged.pia)",
         "$(rootpath testdata/promised.pia)",
         "$(rootpath testdata/given.pia)",
+        "$(rootpath testdata/passed.pia)",
+        "$(rootpath testdata/returned.pia)",
+        "$(rootpath testdata/emptied.pia)",
+        "$(rootpath testdata/repeated.pia)",
+        "$(rootpath testdata/arrays.pia)",
+        "$(rootpath testdata/inside.pia)",
+        "$(rootpath testdata/met.pia)",
+        "$(rootpath testdata/lent.pia)",
+        "$(rootpath testdata/borrowing.pia)",
+        "$(rootpath testdata/lemmas.pia)",
+        "$(rootpath testdata/reading.pia)",
+        "$(rootpath testdata/bytes.pia)",
+        "$(rootpath testdata/tables.pia)",
+        "$(rootpath testdata/whole.pia)",
+        "$(rootpath testdata/around.pia)",
+        "$(rootpath testdata/rows.pia)",
+        "$(rootpath testdata/atomics.pia)",
+        "$(rootpath testdata/trees.pia)",
+        "$(rootpath testdata/costs.pia)",
+        "$(rootpath testdata/capped.pia)",
+        "$(rootpath testdata/leaving.pia)",
+        "$(rootpath testdata/back.pia)",
+        "$(rootpath testdata/reals.pia)",
+        "$(rootpath testdata/alike.pia)",
+        "$(rootpath testdata/tiles.pia)",
+        "$(rootpath testdata/every.pia)",
+        "$(rootpath testdata/echoed.pia)",
+        "$(rootpath testdata/restated.pia)",
+        "$(rootpath testdata/handed.pia)",
+        "$(rootpath testdata/encoded.pia)",
+        "$(rootpath testdata/defined.pia)",
+        "$(rootpath testdata/loose.pia)",
+        "$(rootpath testdata/vowed.pia)",
+        "$(rootpath testdata/unknown.pia)",
+        "$(rootpath testdata/thrice.pia)",
+        "$(rootpath testdata/leaning.pia)",
     ],
     data = [
         "core_files.sh",
@@ -915,15 +1200,71 @@ sh_test(
         "testdata/raised.pia",
         "testdata/ranged.pia",
         "testdata/reached.pia",
+        "testdata/repeated.pia",
+        "testdata/around.pia",
+        "testdata/rows.pia",
+        "testdata/atomics.pia",
+        "testdata/trees.pia",
+        "testdata/costs.pia",
+        "testdata/capped.pia",
+        "testdata/leaving.pia",
+        "testdata/back.pia",
+        "testdata/reals.pia",
+        "testdata/alike.pia",
+        "testdata/tiles.pia",
+        "testdata/every.pia",
+        "testdata/echoed.pia",
+        "testdata/restated.pia",
+        "testdata/encoded.pia",
+        "testdata/defined.pia",
+        "testdata/loose.pia",
+        "testdata/vowed.pia",
+        "testdata/unknown.pia",
+        "testdata/thrice.pia",
+        "testdata/leaning.pia",
+        "testdata/handed.pia",
+        "testdata/arrays.pia",
+        "testdata/inside.pia",
+        "testdata/borrowing.pia",
+        "testdata/bytes.pia",
+        "testdata/tables.pia",
+        "testdata/whole.pia",
+        "testdata/reading.pia",
+        "testdata/lemmas.pia",
+        "testdata/lent.pia",
+        "testdata/met.pia",
         "testdata/shifted.pia",
         "testdata/stopped.pia",
         "testdata/bound.pia",
         "testdata/own.pia",
         "testdata/given.pia",
+        "testdata/passed.pia",
+        "testdata/emptied.pia",
+        "testdata/returned.pia",
         "testdata/promised.pia",
         "testdata/quiet.pia",
         "testdata/tally.pia",
         "testdata/written.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    shard_count = 4,
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "held_test",
+    size = "small",
+    srcs = ["held_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/keeping.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/keeping.pia",
         ":pia-check",
         "//tools/piac",
     ],
@@ -1202,4 +1543,16 @@ pia_library(
         ":terms",
         ":world",
     ],
+)
+
+# What the nightly checker gaps job runs, for tests/ci, which holds its words
+# to those that pia-check writes.
+filegroup(
+    name = "gaps",
+    srcs = [
+        "gaps.json",
+        "gaps.py",
+        "pia-check.pia",
+    ],
+    visibility = ["//tests/ci:__pkg__"],
 )

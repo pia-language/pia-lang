@@ -799,8 +799,23 @@ const Encoder::BoundView *Encoder::boundViewOf(Value arr) {
 
 // Element `at` of a slice that boundView made is an element of its buffer.
 // Past the slice's length nothing is read where it matters: that a read is
-// in bounds is a goal of the function that makes it.
+// in bounds is a goal of the function that makes it. One that an `if` chooses
+// is an element of the taken branch's buffer (chosenBuffer).
 void Encoder::throughBoundView(Value &arr, Value &at) {
+  if (boundViews_.empty())
+    return;
+  if (auto either = arr.getDefiningOp<mlir::smt::IteOp>()) {
+    Value c = either.getCond(),
+          arrs[] = {either.getThenValue(), either.getElseValue()},
+          ats[] = {at, at};
+    for (int k : {0, 1})
+      throughBoundView(arrs[k], ats[k]);
+    if (arrs[0] == either.getThenValue() && arrs[1] == either.getElseValue())
+      return;
+    arr = arrs[0] == arrs[1] ? arrs[0] : ite(c, arrs[0], arrs[1]);
+    at = ats[0] == ats[1] ? at : ite(c, ats[0], ats[1]);
+    return;
+  }
   const BoundView *view = boundViewOf(arr);
   if (!view)
     return;
@@ -832,14 +847,14 @@ Value Encoder::writtenThrough(Value root, Value off, Value len) {
 // elements and the length of `now`, with the rest of the storage
 // `buffer` views as it was.
 void Encoder::writtenByLambda(Value buffer, Value now) {
-  Value root = rootOf(buffer), from = rootOf(now);
+  Value root = rootOf(buffer), from = now ? rootOf(now) : Value();
   if (!arrays_.count(root))
     return;
   Value off = views_.lookup(buffer), len = lengths_.lookup(buffer);
-  Value arr = from == now ? arrays_.lookup(from) : Value();
+  Value arr = now && from == now ? arrays_.lookup(from) : Value();
   if (arr && arr.getType() != arrays_[root].getType())
     arr = Value();
-  if (Value held = lengths_.lookup(now); held && len)
+  if (Value held = now ? lengths_.lookup(now) : Value(); held && len)
     assume(eq(held, len));
   bool faced = faces_.count(root) || facesOfBytes_.count(root);
   if (faced || (buffer != root && !(off && len))) {
@@ -856,6 +871,10 @@ void Encoder::writtenByLambda(Value buffer, Value now) {
     return;
   }
   Value after = writtenThrough(arrays_[root], off, len);
+  // A cast that fills its view (#2296): only a goal that reads the bytes
+  // after it needs to know which of them stand.
+  if (!now)
+    definitions_.emplace_back(after, lastAssert_);
   if (arr) {
     using P = mlir::smt::BVCmpPredicate;
     Type elem = mlir::cast<mlir::smt::ArrayType>(arr.getType()).getRangeType();
@@ -1206,6 +1225,19 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         (!afterIteration_ || feedsCall(ld)))
       if (Value r = elementRange(ld, x, it))
         bodyLoadRanges_.push_back(r);
+    // An element that the buffer has is a value of its recursive type.
+    if (auto rt = mlir::dyn_cast<RecType>(ld.getType());
+        rt && bodyLoadBlock_ && b_.getInsertionBlock() == bodyLoadBlock_ &&
+        recQuantified(rt)) {
+      using P = mlir::smt::BVCmpPredicate;
+      Value fact = recFact(ld.getResult(), x);
+      Value len = lengths.lookup(ld.getBuffer());
+      if (auto o = ld.getBuffer().getDefiningOp<contract::OldOp>(); o && !len)
+        len = lengths_.lookup(o.getValue());
+      if (fact && len)
+        bodyLoadRanges_.push_back(implies(
+            andOf(cmp(P::sge, in[1], bv(0)), cmp(P::slt, in[1], len)), fact));
+    }
     out.push_back(x);
     return true;
   }

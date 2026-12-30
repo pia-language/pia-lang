@@ -1148,9 +1148,11 @@ R Gen::genRecordLit(const Node &n, Type expected) {
     if (rt.isSpecField(*rt.fieldIndex(name.getValue())) && !contract_ &&
         !ghost_) {
       contract_ = true;
-      R sv = mlir::isa<ArrayType>(ft)
+      specArray_ = mlir::isa<ArrayType>(ft);
+      R sv = specArray_
                  ? genLocalArray(*init->kids[0], mlir::cast<ArrayType>(ft))
                  : genExpr(*init->kids[0], ft);
+      specArray_ = false;
       if (sv && !mlir::isa<ArrayType>(ft))
         sv = coerce(*sv, ft, *init->kids[0]);
       contract_ = false;
@@ -1324,7 +1326,10 @@ R Gen::genField(const Node &n, Type expected) {
     return std::nullopt;
   if (rt.isSpecField(*i))
     specFieldSeen_ = true;
-  Value v = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+  auto read = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+  if (!rt.isSpecField(*i) && !markSecretRead(rt, n, read))
+    return std::nullopt;
+  Value v = read;
   // A read through a loan a field holds (ADR 0105) is a borrow of the
   // lender: it may be read and lent again, never moved out.
   bool lent = rt.isLentField(*i) || lentReads_.count(n.kids[0].get());
@@ -1414,7 +1419,7 @@ R Gen::genElementFieldAssign(const Node &n) {
             ? c->value
             : create<FieldOp>(l, rt.getFieldTypes()[j], old, name).getResult());
   Value changed = create<RecordOp>(l, rt, fields);
-  if (!keepsType(l, changed, rt, "the element"))
+  if (!keepsType(l, changed, rt, "the element", Keep::slot, b->spec))
     return std::nullopt;
   create<StoreOp>(l, changed, b->value, *idx);
   // The buffer now holds what the value borrows, as a whole element
@@ -1777,7 +1782,8 @@ R Gen::genAssign(const Node &n) {
         contract_ = false;
         if (!c)
           return std::nullopt;
-        if (!keepsType(loc(n), c->value, elem, "the element"))
+        if (!keepsType(loc(n), c->value, elem, "the element", Keep::slot,
+                       /*spec=*/true))
           return std::nullopt;
         create<StoreOp>(loc(n), c->value, buf->value, *idx);
         return unit();
@@ -1855,7 +1861,8 @@ R Gen::genAssign(const Node &n) {
       contract_ = false;
       if (!c)
         return std::nullopt;
-      if (!keepsType(loc(n), c->value, elem, "the element"))
+      if (!keepsType(loc(n), c->value, elem, "the element", Keep::slot,
+                     /*spec=*/true))
         return std::nullopt;
       create<StoreOp>(loc(n), c->value, b->value, *idx);
       return unit();

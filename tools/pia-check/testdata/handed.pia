@@ -1,0 +1,26 @@
+(* Calls that give back a buffer they were passed, in a record that they change:
+   one buffer is a result and the parameter after the call, for raised_test.sh. *)
+module Pia.Check.Testdata.Handed
+
+let pile = type { n : usize; xs : [u8] }
+
+let tray = type { n : usize; rows : [[u8]] }
+
+let push (p : borrowed inout mutable pile) (x : u8) : unit
+  requires p.n < len p.xs
+  ensures p.n = old p.n + 1 && len p.xs = old (len p.xs)
+  ensures p.xs.[old p.n] = x
+= p.xs.[p.n] <- x;
+  p.n <- p.n + 1
+
+let skip (t : borrowed inout mutable tray) : unit
+  requires t.n < len t.rows && len t.rows.[t.n] = 4
+  ensures t.n = old t.n + 1 && len t.rows = old (len t.rows)
+  ensures len t.rows.[old t.n] = 4
+= t.n <- t.n + 1
+
+let use (p : borrowed inout mutable pile) (t : borrowed inout mutable tray) : u8
+  requires p.n = 0 && len p.xs = 2 && t.n = 0 && len t.rows = 2 && len t.rows.[0] = 4
+= push p 7;
+  skip t;
+  if len t.rows.[0] = 4 then p.xs.[0] else 0

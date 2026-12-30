@@ -1,0 +1,82 @@
+(* `writable x` and `readable x` are not proved where something may still hold
+   the memory, and the claim names what it is where that is known (ADR 0141).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let box = let (t : type) => type { v : t }
+let lent = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let seen = let (r : region) => type { s : borrowed(r) [u8] }
+let box.k (t : type) : mutable lent program = { m = [] }
+let box.r (t : type) : mutable seen program = { s = [] }
+
+let put (c : bool) (x : borrowed(program) mutable [u8]) : bool
+  ensures result = false ==> writable x
+= if c then ((box.k u8).m <- x; true) else false
+
+(* The flag says the opposite of what it does. *)
+let lies (c : bool) (x : borrowed(program) mutable [u8]) : bool
+  (*
+// CHECK: writable_unproved.pia:[[@LINE+2]]:3: failed: the postcondition holds
+  *)
+  ensures result ==> writable x
+= if c then ((box.k u8).m <- x; true) else false
+
+let watch (x : borrowed(program) [u8]) : unit
+  ensures readable x
+= (box.r u8).s <- x
+
+let alone (x : borrowed(program) [u8]) : unit
+  requires writable x
+= ()
+
+let watched () : unit =
+  let a : mutable = calloc 4 1 in
+  watch a;
+  (*
+// CHECK: writable_unproved.pia:[[@LINE+2]]:3: failed: the precondition of 'alone' holds
+  *)
+  alone a
+
+let unasked (c : bool) : unit =
+  let a : mutable = calloc 4 1 in
+  let kept = put c a in
+  (*
+// CHECK: writable_unproved.pia:[[@LINE+2]]:3: failed: nothing else may write 'a'
+  *)
+  assert readable a
+
+let twice (c : bool) (n : usize) : unit =
+  let a : mutable = calloc 4 1 in
+  let mine : mutable = true in
+  for i in 0 .. n do
+    if mine then (
+      (*
+// CHECK: writable_unproved.pia:[[@LINE+2]]:7: failed: nothing else may hold 'a', but it was lent to 'x' in a loop, whose invariant does not say what became of it
+      *)
+      assert writable a;
+      mine <- (if put c a then false else true)
+    ) else ()
+  done
+
+let after (c : bool) (n : usize) : unit =
+  let a : mutable = calloc 4 1 in
+  for i in 0 .. n
+    (*
+// CHECK: writable_unproved.pia:[[@LINE+3]]:5: proved: the loop invariant holds on entry
+// CHECK: writable_unproved.pia:[[@LINE+2]]:5: failed: the loop invariant holds after each iteration
+    *)
+    invariant writable a
+  do
+    put c a
+  done
+
+let states () : unit =
+  let a = (box.k u8).m in
+  (*
+// CHECK: writable_unproved.pia:[[@LINE+2]]:3: failed: nothing else may hold 'a', but the state 'box.k<u8>' may hold it
+  *)
+  assert writable a

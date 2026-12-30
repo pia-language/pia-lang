@@ -8,13 +8,13 @@
 // RUN: FileCheck --check-prefix=IFACE --input-file=%t/Demo.Toucher.Toucher.piai %s
 // RUN: piac --verify --no-lint --iface-path=%t %S/Inputs/static_toucher.pia | FileCheck --check-prefix=TOUCHER %s
 // RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
-// IFACE: let touch : (n : u64) -> u64 @changes("Demo.Counter.holder.count")
-// IFACE: let twice : (n : u64) -> u64 @changes("Demo.Counter.holder.count")
-// IFACE: let peek : (n : u64) -> u64 @reads("Demo.Counter.holder.count"){{$}}
-// IFACE: let drop : (x : moved ticket) -> unit @changes("Demo.Counter.holder.count")
-// IFACE: let apply : (n : u64) -> u64 @reenters
+// IFACE: let touch : (n : u64) -> u64 @one_task @changes("Demo.Counter.holder.count")
+// IFACE: let twice : (n : u64) -> u64 @one_task @changes("Demo.Counter.holder.count")
+// IFACE: let peek : (n : u64) -> u64 @one_task @reads("Demo.Counter.holder.count"){{$}}
+// IFACE: let drop : (x : moved ticket) -> unit @one_task @changes("Demo.Counter.holder.count")
+// IFACE: let apply : (n : u64) -> u64 @one_task @reenters
 // IFACE: let apart : (n : u64) -> u64{{$}}
-// IFACE: let alike : (a : u64) -> (b : u64) -> bool @changes("Demo.Counter.holder.count")
+// IFACE: let alike : (a : u64) -> (b : u64) -> bool @one_task @changes("Demo.Counter.holder.count")
 // TOUCHER: 0 failed
 *)
 import Demo.Counter.Counter

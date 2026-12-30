@@ -1,0 +1,380 @@
+(* Pia.Check.Restated: whether a row of a contract says what an `ensures` of its
+   function does (ADR 0122, amendment 1).
+
+   Pia.Check.Promises finds the goal that claims what a row of a contract says,
+   which it does where the two are the same terms. A contract that a caller with
+   a product needs is worked out in 132 bits, though, and the goals of the
+   function in 68; and piac may leave out of a goal what it can work out itself.
+   So here the row is held to the code: with what the contract has for the
+   parameters, for what the function returns, and for the parameters when it
+   does, the row has to say what the operand of an `ensures` is, by
+   Pia.Check.Asked, as the goal of that `ensures` has to. That goal asks for just
+   that, by Pia.Check.Raised, and was proved, so the operand is true each time
+   that the function returns, and the row with it, however many bits either has.
+
+   The same goes for what a function in a specification means, whose row has a name
+   for what the function returns, not a constant: `spec.f` of the parameters. That
+   is what it returns where it gives the same each time and may be called with
+   them, which Pia.Check.Specified asks. piac joins all the `ensures` of such a
+   function into one row with `and`, so each part may be what another one says
+   (`upheld`). A quantifier in the row says first what the calls in it give, which
+   the `ensures` does not. That has to be so by functions lower than f, as
+   Pia.Check.Specified asks of a definition (`sound`), so that no promise of f
+   rests on another.
+
+   The values and terms of the function have other tables for this: `size` and
+   `long` say which values the contract has a term for, and `said` and `far`
+   which. All others are read from the operations that give them.
+
+   tests/lean/Raised.lean proves it (`restated_sound`, and `vowed_right` for a
+   function in a specification). *)
+module Pia.Check.Restated : Restated
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, row, mark, meaning, from_row, nth_arg, is_takes, put }
+import Pia.Check.Forms.Forms { base, notes }
+import Pia.Check.Values.Values { sized, the_size, of_value, the_value, of_length, the_length, counted, is_counted }
+import Pia.Check.Names.Names { take_name }
+import Pia.Check.Written.Written { day_of, the_day }
+import Pia.Check.Asked.Asked { buffer, is_buffer, says, does_say }
+import Pia.Check.Given.Given { wants, the_wants, own_value, own_state, the_own_value, the_own_state, has_what, does_have_what, give_what }
+import Pia.Check.Promises.Promises { same_count, is_same_count }
+import Pia.Check.Returns.Returns { named, is_named }
+import Pia.Check.Always.Always { terms }
+import Pia.Check.Specified.Specified { sound, is_sound }
+
+interface Restated = sig
+  (** What the contract has for each value of the function, and for each of its
+      terms 1 more than the value of the contract that it is of. `said_so` is what
+      Pia.Check.Always says of its terms, by functions lower than f on `high`, and
+      `no` is empty. *)
+  let words = type { size : [u8]; long : [u8]; said : [u32]; far : [u32]; slot : [u32]; said_so : terms; high : [u32]; no : [u32] }
+  (** What Pia.Check.Given and Pia.Check.Asked say of term t of contract m with
+      those terms for the function's values: that it is what buffer x of f has in
+      state s, and that it says what operation p claims. *)
+  let spec held_as : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (x : u32) -> (s : u32) -> (t : u32) -> bool
+  let spec says_as : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (p : usize) -> (t : u32) -> bool
+  (** Term t of contract m is a constant. *)
+  let spec bare : (c : core) -> (l : logic) -> (m : usize) -> (t : u32) -> bool
+  (** It is one whose name is for `whose` alone, by the notes. *)
+  let spec only : (c : core) -> (l : logic) -> (n : notes) -> (m : usize) -> (t : u32) -> (whose : u64) -> bool
+  (** Row m says what f means, and has a value for each parameter of f and each
+      thing that o, its last operation, returns. *)
+  let spec meant : (c : core) -> (k : code) -> (f : usize) -> (o : usize) -> (m : usize) -> bool
+  (** Term t of row m, which says what f means, is the name of the result that its
+      value y is for. *)
+  let spec by_name : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (m : usize) -> (y : u32) -> (t : u32) -> bool
+  (** How row m has value v of f, its own y, as term t: by a constant for it alone,
+      or by the name of a result. *)
+  let spec stands : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (m : usize) -> (v : u32) -> (y : u32) -> (t : u32) -> bool
+  (** Value v of f, whose last operation is o, has the terms that value y of
+      contract m has, if it has any. *)
+  let spec fills : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> (y : u32) -> bool
+  let spec filled : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> bool
+  (** `whose`, which the notes have for the name of term t of contract m, is for
+      what value y of the contract has. *)
+  let spec lies : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> (y : u32) -> (whose : u64) -> bool
+  (** Where the notes say what the name of term t of contract m has, it is what a
+      value of the contract has. *)
+  let spec placed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (t : u32) -> bool
+  (** What `said_so` marks of row m, one of f, is always so. *)
+  let spec rests : (c : core) -> (k : code) -> (l : logic) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> bool
+  (** Row m is a contract of f, or says what f means, and what `w` and the notes say of it is so. *)
+  let spec ready : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> bool
+  let is_ready : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> bool
+    ensures result ==> ready c k l n w f b m
+  (** The rule: row x of contract m, one of its `ensures`, says what operation p
+      of f does, an `ensures` that is in no other operation. *)
+  let spec restated : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (x : usize) -> (p : usize) -> bool
+  let is_restated : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (x : usize) -> (p : usize) -> bool
+    requires ready c k l n w f b m
+    ensures result ==> restated c k l n w f b m x p
+  (** Term t of row m is `true`, what an `ensures` of f says whose goal `proved`
+      marks, or an `and` of two that are, which piac makes of what a function in a
+      specification promises. *)
+  let spec one_says : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (proved : [u8]) -> (t : u32) -> (p : usize) -> bool
+  let spec upheld : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (proved : [u8]) -> (t : u32) -> (d : u8) -> bool
+  (** Whether term t is, to a depth of d. *)
+  let is_upheld : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (proved : [u8]) -> (t : u32) -> (d : u8) -> bool
+    ensures result ==> upheld c k l n w f b m proved t d
+  (** Works out `words` for contract m of function f, and has the names in it be of
+      the values of f that they are for, if they are nobody's yet. *)
+  let note : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (m : usize) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (said : inout mutable [u32]) -> (far : inout mutable [u32]) -> (slot : inout mutable [u32]) -> unit
+end
+
+let spec held_as (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (x : u32) (s : u32) (t : u32) : bool @opaque
+= let k' : code = { takes = k.takes; vend = k.vend; speaks = k.speaks; detail = k.detail; region = k.region; gives = k.gives; made = k.made; uend = k.uend;
+                    writes = k.writes; keeps = k.keeps; lends = k.lends; uses = k.uses; types = k.types; said = w.said; long = w.far; inner = k.inner } in
+  let n' : notes = { size = w.size; long = w.long; by = n.by; own = n.own; one = n.one; two = n.two; since = n.since; held = n.held; still = n.still; fine = w.said_so.fine; inner = w.no } in
+  let b' : base = { op = b.op; term = start l.tend m; value = b.value } in
+  has_what c k' l n' b' (day_of k f b) x s t 8
+
+let spec says_as (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (p : usize) (t : u32) : bool @opaque
+= let k' : code = { takes = k.takes; vend = k.vend; speaks = k.speaks; detail = k.detail; region = k.region; gives = k.gives; made = k.made; uend = k.uend;
+                    writes = k.writes; keeps = k.keeps; lends = k.lends; uses = k.uses; types = k.types; said = w.said; long = w.far; inner = k.inner } in
+  let n' : notes = { size = w.size; long = w.long; by = n.by; own = n.own; one = n.one; two = n.two; since = n.since; held = n.held; still = n.still; fine = w.said_so.fine; inner = w.no } in
+  let b' : base = { op = b.op; term = start l.tend m; value = b.value } in
+  says c k' l n' f b' p t
+
+let spec bare (c : core) (l : logic) (m : usize) (t : u32) : bool @opaque
+= means c.class l.top (start l.tend m + t) = 22
+
+let spec only (c : core) (l : logic) (n : notes) (m : usize) (t : u32) (whose : u64) : bool @opaque
+= bare c l m t && get n.own (get l.top (start l.tend m + t)) = whose
+
+let is_bare (c : core) (l : logic) (m : usize) (t : u32) : bool
+  ensures result = bare c l m t
+with bare
+= let kb = from_row l.tend m in
+  meaning c.class l.top (kb + t) = 22
+
+let is_only (c : core) (l : logic) (n : notes) (m : usize) (t : u32) (whose : u64) : bool
+  ensures result = only c l n m t whose
+with only
+= let kb = from_row l.tend m in
+  is_bare c l m t && row n.own (row l.top (kb + t)) = whose
+
+let spec meant (c : core) (k : code) (f : usize) (o : usize) (m : usize) : bool @opaque
+= get c.how m = 8 && int (get k.takes m) = int (get k.takes f) + wants k o
+
+let is_so_meant (c : core) (k : code) (f : usize) (o : usize) (m : usize) : bool
+  ensures result = meant c k f o m
+with meant
+= let p : u64 = row k.takes f in
+  let q : u64 = row k.takes m in
+  row c.how m = 8 && q = p + the_wants k o
+
+let spec by_name (c : core) (k : code) (l : logic) (f : usize) (m : usize) (y : u32) (t : u32) : bool @opaque
+= y >= get k.takes f && named c k l f { op = 0; term = start l.tend m; value = start k.vend m } (if y < get k.takes f then 0 else y - get k.takes f) t
+
+let is_by_name (c : core) (k : code) (l : logic) (f : usize) (m : usize) (y : u32) (t : u32) : bool
+  ensures result = by_name c k l f m y t
+with by_name
+= let p = row k.takes f in
+  y >= p && is_named c k l f { op = 0; term = from_row l.tend m; value = from_row k.vend m } (if y < p then 0 else y - p) t
+
+let spec stands (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (m : usize) (v : u32) (y : u32) (t : u32) : bool @opaque
+= if get c.how m = 8 && y >= get k.takes f then by_name c k l f m y t else only c l n m t (of_value b v)
+
+let does_stand (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (m : usize) (v : u32) (y : u32) (t : u32) : bool
+  ensures result = stands c k l n f b m v y t
+with stands
+= if row c.how m = 8 && y >= row k.takes f then is_by_name c k l f m y t else is_only c l n m t (the_value b v)
+
+let spec fills (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) (y : u32) : bool @opaque
+= let to : usize = b.value + v in
+  let from : usize = start k.vend m + y in
+  let said = get k.said from in
+  let long = get k.long from in
+  y < get k.takes m && own_value k f o y = v && get w.said to = said && get w.far to = long &&
+  (flag w.size to = 0 ||
+   said <> 0 && buffer c k from = false && stands c k l n f b m v y (if said = 0 then 0 else said - 1) && flag w.size to = sized c l (get k.types from)) &&
+  (flag w.long to = 0 ||
+   long <> 0 && (only c l n m (if long = 0 then 0 else long - 1) (of_length b v) || counted c k l n { op = 0; term = start l.tend m; value = start k.vend m } y))
+
+let spec filled (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool @opaque
+= flag w.size (b.value + v) = 0 && flag w.long (b.value + v) = 0 || (exists (y in 0u32 .. 0xffff_ffffu32). fills c k l n w f b o m v y)
+
+let spec lies (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (y : u32) (whose : u64) : bool @opaque
+= let from : usize = start k.vend m + y in
+  let x = own_value k f o y in
+  y < get k.takes m &&
+  (get k.long from = int t + 1 && whose = of_length b x ||
+   get k.said from = int t + 1 && (if buffer c k from then held_as c k l n w f b m x (own_state k n f o y) t else whose = of_value b x))
+
+let spec placed (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) : bool @opaque
+= let whose = get n.own (get l.top (start l.tend m + t)) in
+  let y = get w.slot (start l.tend m + t) in
+  bare c l m t = false || whose < of_value b 0 || y <> 0 && lies c k l n w f b o m t (if y = 0 then 0 else y - 1) whose
+
+let spec rests (c : core) (k : code) (l : logic) (w : words) (f : usize) (b : base) (m : usize) : bool @opaque
+= len w.said_so.fine = 0 || sound c k l w.said_so w.high f { op = b.op; term = start l.tend m; value = start k.vend m } m
+
+let does_rest (c : core) (k : code) (l : logic) (w : words) (f : usize) (b : base) (m : usize) : bool
+  ensures result ==> rests c k l w f b m
+with rests
+= len w.said_so.fine = 0 || is_sound c k l w.said_so w.high f { op = b.op; term = from_row l.tend m; value = from_row k.vend m } m
+
+let spec ready (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) : bool @opaque
+= rests c k l w f b m && len w.no = 0 && m < len c.fname && get c.why m = get c.fname f && get c.fend f <> 0 && (get c.how m = 7 && same_count k f (get c.fend f - 1) m || meant c k f (get c.fend f - 1) m) &&
+  b.value = start k.vend f && b.op = start c.fend f &&
+  (forall (v in 0 .. 0xffff_ffff). b.value + v < get k.vend f ==> filled c k l n w f b (get c.fend f - 1) m v) &&
+  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==> placed c k l n w f b (get c.fend f - 1) m t)
+
+let spec restated (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (x : usize) (p : usize) : bool @opaque
+= ready c k l n w f b m && start l.xend m <= x && x < get l.xend m && means c.class l.axiom x = 16 &&
+  start c.fend f <= p && p < get c.fend f && means c.class c.oname p = 2 && get c.parent p = 0 &&
+  says_as c k l n w f b m p (get l.term x)
+
+let does_fill (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) (y : u32) : bool
+  ensures result = fills c k l n w f b o m v y
+with fills
+= let vb : usize = b.value in
+  let vm : usize = from_row k.vend m in
+  let to = vb + v in
+  let from = vm + y in
+  let said = row k.said from in
+  let long = row k.long from in
+  if y >= row k.takes m || the_own_value k f o y <> v || row w.said to <> said || row w.far to <> long then false
+  else (
+    let one = mark w.size to = 0 ||
+      said <> 0 && is_buffer c k from = false && does_stand c k l n f b m v y (if said = 0 then 0 else said - 1) && mark w.size to = the_size c l (row k.types from) in
+    one &&
+    (mark w.long to = 0 ||
+     long <> 0 && (is_only c l n m (if long = 0 then 0 else long - 1) (the_length b v) || is_counted c k l n { op = 0; term = from_row l.tend m; value = from_row k.vend m } y)))
+
+(* Which value of the contract that is: a parameter, or a result. *)
+
+let is_filled (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool
+  ensures result ==> filled c k l n w f b o m v
+with filled
+= let vb : usize = b.value in
+  if mark w.size (vb + v) = 0 && mark w.long (vb + v) = 0 then true
+  else (
+    let ok : mutable bool = v < 0xffff_ffff && does_fill c k l n w f b o m v v in
+    let p = row k.takes f in
+    let hi = row k.takes m in
+    let y : mutable u32 = p in
+    while ok = false && y < hi
+      invariant ok ==> (exists (u in 0u32 .. 0xffff_ffffu32). fills c k l n w f b o m v u)
+      decreases hi -| y
+    do
+      ok <- does_fill c k l n w f b o m v y;
+      y <- y + 1
+    done;
+    ok)
+
+let has_it (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (x : u32) (s : u32) (t : u32) : bool
+  ensures result = held_as c k l n w f b m x s t
+with held_as
+= let k' : mutable code = k in k'.said <- w.said; k'.long <- w.far;
+  let n' : mutable notes = n in n'.size <- w.size; n'.long <- w.long; n'.fine <- w.said_so.fine; n'.inner <- w.no;
+  does_have_what c k' l n' { op = b.op; term = from_row l.tend m; value = b.value } (the_day k f b) x s t 8
+
+let says_it (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (p : usize) (t : u32) : bool
+  ensures result = says_as c k l n w f b m p t
+with says_as
+= let k' : mutable code = k in k'.said <- w.said; k'.long <- w.far;
+  let n' : mutable notes = n in n'.size <- w.size; n'.long <- w.long; n'.fine <- w.said_so.fine; n'.inner <- w.no;
+  does_say c k' l n' f { op = b.op; term = from_row l.tend m; value = b.value } p t
+
+let does_lie (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) (y : u32) (whose : u64) : bool
+  ensures result = lies c k l n w f b o m t y whose
+with lies
+= let vm : usize = from_row k.vend m in
+  let from = vm + y in
+  let x = the_own_value k f o y in
+  let t' : u64 = t in
+  if y >= row k.takes m then false
+  else if row k.long from = t' + 1 && whose = the_length b x then true
+  else if row k.said from <> t' + 1 then false
+  else if is_buffer c k from then has_it c k l n w f b m x (the_own_state k n f o y) t
+  else whose = the_value b x
+
+let is_placed (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (t : u32) : bool
+  ensures result = placed c k l n w f b o m t
+with placed
+= let at : usize = from_row l.tend m in
+  if is_bare c l m t = false then true
+  else (
+    let whose = row n.own (row l.top (at + t)) in
+    let y = row w.slot (at + t) in
+    if whose < the_value b 0 then true
+    else y <> 0 && does_lie c k l n w f b o m t (if y = 0 then 0 else y - 1) whose)
+
+let is_ready (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) : bool
+with ready
+= let hi = row c.fend f in
+  let vb : usize = from_row k.vend f in
+  let ve = row k.vend f in
+  let kb : usize = from_row l.tend m in
+  let ke = row l.tend m in
+  if does_rest c k l w f b m = false || len w.no <> 0 || m >= len c.fname || row c.why m <> row c.fname f || hi = 0 || b.value <> vb || b.op <> from_row c.fend f then false
+  else (
+    let o : usize = hi - 1 in
+    if (row c.how m = 7 && is_same_count k f o m || is_so_meant c k f o m) = false then false
+    else (
+      let ok : mutable bool = true in
+      for v in 0 .. ve -| vb
+        invariant ok ==> (forall (u in 0 .. v). filled c k l n w f b o m u)
+      do ok <- ok && is_filled c k l n w f b o m v done;
+      for t in 0 .. ke -| kb
+        invariant ok ==> (forall (u in 0 .. t). placed c k l n w f b o m u)
+        invariant ok ==> (forall (v in 0 .. 0xffff_ffff). vb + v < get k.vend f ==> filled c k l n w f b o m v)
+      do ok <- ok && is_placed c k l n w f b o m t done;
+      ok))
+
+let is_restated (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (x : usize) (p : usize) : bool
+with restated
+= from_row l.xend m <= x && x < row l.xend m && meaning c.class l.axiom x = 16 &&
+  from_row c.fend f <= p && p < row c.fend f && meaning c.class c.oname p = 2 && row c.parent p = 0 &&
+  says_it c k l n w f b m p (row l.term x)
+
+let spec one_says (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (proved : [u8]) (t : u32) (p : usize) : bool @opaque
+= flag proved p <> 0 && means c.class c.oname p = 2 && get c.parent p = 0 && says_as c k l n w f b m p t
+
+let does_one_say (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (proved : [u8]) (t : u32) (p : usize) : bool
+  ensures result = one_says c k l n w f b m proved t p
+with one_says
+= mark proved p <> 0 && meaning c.class c.oname p = 2 && row c.parent p = 0 && says_it c k l n w f b m p t
+
+let rec spec upheld (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (proved : [u8]) (t : u32) (d : u8) : bool @opaque
+  decreases d
+= means c.class l.top (start l.tend m + t) = 21 ||
+  (exists (p in start c.fend f .. get c.fend f). one_says c k l n w f b m proved t p) ||
+  d > 0 && means c.class l.top (start l.tend m + t) = 18 && Pia.Check.Terms.takes l (start l.tend m + t) 2 &&
+  upheld c k l n w f b m proved (arg_of l (start l.tend m + t) 0) (d - 1) && upheld c k l n w f b m proved (arg_of l (start l.tend m + t) 1) (d - 1)
+
+let rec is_upheld (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (proved : [u8]) (t : u32) (d : u8) : bool
+  decreases d
+with upheld
+= let kb : usize = from_row l.tend m in
+  let q = meaning c.class l.top (kb + t) in
+  if q = 21 then true
+  else (
+    let found : mutable bool = false in
+    for p in from_row c.fend f .. row c.fend f
+      invariant found ==> (exists (u in start c.fend f .. get c.fend f). one_says c k l n w f b m proved t u)
+    do (if found || does_one_say c k l n w f b m proved t p = false then () else found <- true) done;
+    if found then true
+    else if d = 0 || q <> 18 || is_takes l (kb + t) 2 = false then false
+    else is_upheld c k l n w f b m proved (nth_arg l (kb + t) 0) (d - 1) && is_upheld c k l n w f b m proved (nth_arg l (kb + t) 1) (d - 1))
+
+let note (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (slot : inout mutable [u32]) : unit
+= let hi = row c.fend f in
+  let o : usize = if hi = 0 then 0 else hi - 1 in
+  let vb : usize = b.value in
+  let vm : usize = from_row k.vend m in
+  let kb : usize = from_row l.tend m in
+  for v in vb .. row k.vend f do put size v 0; put long v 0; put said v 0; put far v 0 done;
+  for t in kb .. row l.tend m do put slot t 0 done;
+  let least = the_value b 0 in
+  \ What the function returns goes last, as it may return a parameter.
+  for y in 0 .. row k.takes m do
+    let from = vm + y in
+    let u = row k.said from in
+    let z = row k.long from in
+    let to = vb + the_own_value k f o y in
+    (if u = 0 || y = 0xffff_ffff then () else put slot (kb + (u - 1)) (y + 1));
+    (if z = 0 || y = 0xffff_ffff then () else put slot (kb + (z - 1)) (y + 1));
+    if to >= row k.vend f || u = 0 && z = 0 || row said to <> 0 || row far to <> 0 then ()
+    else (
+      put said to u;
+      put far to z;
+      let x = the_own_value k f o y in
+      (if u <> 0 && is_buffer c k from = false && row c.how m = 8 && y >= row k.takes f then put size to (the_size c l (row k.types from))
+       else if u <> 0 && is_buffer c k from = false && is_bare c l m (u - 1) then (
+         put size to (the_size c l (row k.types from));
+         let _ = take_name c l own (kb + (u - 1)) (the_value b x) least in ())
+       else ());
+      if z <> 0 then (put long to 1; let _ = take_name c l own (kb + (z - 1)) (the_length b x) least in ()) else ())
+  done;
+  let day = the_day k f b in
+  let b' : base = { op = b.op; term = from_row l.tend m; value = b.value } in
+  for y in 0 .. row k.takes m do
+    let u = row k.said (vm + y) in
+    if u = 0 || is_buffer c k (vm + y) = false then ()
+    else (
+      let n : notes = { size = size; long = long; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
+      give_what c k l n b' day own held (the_own_value k f o y) (the_own_state k n f o y) (u - 1) least 8)
+  done

@@ -460,6 +460,19 @@ generateGenerators(const syntax::Node &programIn, std::string_view filename,
   }
 }
 
+// Where the type arguments start in `name`, an instance of the generic `fn`,
+// or 0 where it is not one. A module that boxes types as several concepts has
+// a generic of each name for each, and all but the first are numbered:
+// `widen<t>`, `widen#2<t>` (#2312).
+size_t instanceArgs(llvm::StringRef name, llvm::StringRef fn) {
+  llvm::StringRef rest = name;
+  if (!rest.consume_front(fn))
+    return 0;
+  if (rest.consume_front("#"))
+    rest = rest.drop_while(llvm::isDigit);
+  return rest.consume_front("<") ? name.size() - rest.size() : 0;
+}
+
 mlir::OwningOpRef<mlir::ModuleOp>
 generateInherited(const syntax::Node &programIn, std::string_view filename,
                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
@@ -516,16 +529,16 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
       llvm::StringRef name = f.getSymName();
       // `make_in` also returns its `inout` maker.
       if (!name.ends_with(">") || f.getNumResults() == 0 ||
-          (f.getNumResults() != 1 && !name.starts_with("make_in<")))
+          (f.getNumResults() != 1 && !instanceArgs(name, "make_in")))
         continue;
       // `widen` returns the box; `make`, through the lease, a result whose
       // value is the box (the 2026-11-30 amendment).
       RecordType rt;
       size_t open = 0;
-      if (name.starts_with("widen<")) {
+      if (size_t at = instanceArgs(name, "widen")) {
         rt = mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0));
-        open = 6;
-      } else if (name.starts_with("make_in<")) {
+        open = at;
+      } else if (size_t at = instanceArgs(name, "make_in")) {
         // In a shared allocator (ADR 0120, step 9): a `box_in_C`, whose
         // box is its field `b`; the boxed type is the first argument.
         if (auto r =
@@ -538,7 +551,7 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
                     ir && ir.getName().starts_with("box_") &&
                     !ir.getName().starts_with("box_in_"))
                   rt = ir;
-        open = 8;
+        open = at;
         if (rt) {
           std::string args = name.drop_front(open).drop_back(1).str();
           int depth = 0;
@@ -553,14 +566,14 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
             }
           }
         }
-      } else if (name.starts_with("make<")) {
+      } else if (size_t at = instanceArgs(name, "make")) {
         if (auto r =
                 mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0)))
           for (Type field : r.getFieldTypes())
             if (auto fr = mlir::dyn_cast<RecordType>(field);
                 fr && fr.getName().starts_with("box_"))
               rt = fr;
-        open = 5;
+        open = at;
       }
       if (!rt || !rt.getName().starts_with("box_")) continue;
       std::string t = name.drop_front(open).drop_back(1).str();
@@ -601,6 +614,46 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
   expandErasedBoxes(*second, options.source, diags, &byConcept, words, &facts);
   if (diags.hasErrors()) return nullptr;
   return generateWithTypeTheories(*second, filename, ctx, diags, options);
+}
+
+// Generates `source`. A call that may keep what it is given is judged by its
+// function's body (Gen::keeps), which may come later, as an instance does, or
+// be the caller's own. Where that decides whether the program is refused, a
+// second run is told what the first one found.
+mlir::OwningOpRef<mlir::ModuleOp>
+runSettled(const syntax::Node &source, std::string_view filename,
+           mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
+           const Options &options, std::vector<TypeTheoryReq> *requests,
+           llvm::function_ref<void(Gen &)> prepare) {
+  const size_t said = diags.count();
+  auto size = [](const auto *list) { return list ? list->size() : 0; };
+  const size_t asked = size(requests), widened = size(options.viewWidens),
+               embedded = size(options.resolvedEmbeds),
+               explained = size(options.explanations);
+  std::map<Gen::Argument, Gen::Keeps> known;
+  {
+    Gen gen(ctx, filename, diags, options);
+    gen.setTypeTheoryRequests(requests);
+    prepare(gen);
+    auto module = gen.run(source);
+    if (!module || !gen.leftKeptOpen())
+      return module;
+    known = gen.settleKept();
+  }
+  diags.truncate(said);
+  auto cut = [](auto *list, size_t to) {
+    if (list)
+      list->erase(list->begin() + to, list->end());
+  };
+  cut(requests, asked);
+  cut(options.viewWidens, widened);
+  cut(options.resolvedEmbeds, embedded);
+  cut(options.explanations, explained);
+  Gen gen(ctx, filename, diags, options);
+  gen.setTypeTheoryRequests(requests);
+  gen.setKnownKept(std::move(known));
+  prepare(gen);
+  return gen.run(source);
 }
 
 mlir::OwningOpRef<mlir::ModuleOp>
@@ -686,15 +739,15 @@ generateOnce(const syntax::Node &program, std::string_view filename,
       references.push_back(mlir::StringAttr::get(
           &ctx, cat(r.theory, " ", r.model, " ", std::string(filename), ":",
                     r.loc.line, ":", r.loc.column)));
-    Gen gen(ctx, filename, diags, options);
-    gen.setTheoryInfo(std::move(info));
-    gen.setTypeTheoryRequests(discoveredTypeTheories);
-    gen.setRegionInfo(regions);
-    gen.setTrusted(isTrustedFile(program));
     const size_t before = diags.count();
     const size_t requests =
         discoveredTypeTheories ? discoveredTypeTheories->size() : 0;
-    auto module = gen.run(*flat);
+    auto module = runSettled(*flat, filename, ctx, diags, options,
+                             discoveredTypeTheories, [&](Gen &gen) {
+                               gen.setTheoryInfo(info);
+                               gen.setRegionInfo(regions);
+                               gen.setTrusted(isTrustedFile(program));
+                             });
     // A copy in a model only explains a failed goal, and may be refused
     // where the program is not, such as when it makes a value of a type that
     // holds the theory's sort (#1807) or when an adapter names the type it
@@ -718,11 +771,11 @@ generateOnce(const syntax::Node &program, std::string_view filename,
       (*module)->setAttr("pia.refines", mlir::ArrayAttr::get(&ctx, refines));
     return module;
   }
-  Gen gen(ctx, filename, diags, options);
-  gen.setTypeTheoryRequests(discoveredTypeTheories);
-  gen.setRegionInfo(std::move(regions));
-  gen.setTrusted(isTrustedFile(program));
-  return gen.run(source);
+  return runSettled(source, filename, ctx, diags, options,
+                    discoveredTypeTheories, [&](Gen &gen) {
+                      gen.setRegionInfo(regions);
+                      gen.setTrusted(isTrustedFile(program));
+                    });
 }
 } // namespace
 

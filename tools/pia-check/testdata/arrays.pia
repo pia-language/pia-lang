@@ -1,0 +1,50 @@
+(* Arrays that a function makes, for raised_test.sh: zeros, a copy, a table with a
+   name and one without, and one that a loop leaves alone. Then a claim that calls
+   what reads an element, of which its goal says first that it is a number of its
+   type. *)
+let table : [u16; 4] = [1; 2; 4; 8]
+
+let zero () : u8
+  ensures result = 0
+= let a : mutable [u8; 4] = zeros in
+  let b : mutable [u8; 4] = zeros in
+  b.[1] <- 7;
+  a.[1]
+
+let copied (v : u8) : u8
+  ensures result = 5
+= let a : mutable [u8; 2] = [5; 6] in
+  let b : mutable [u8; 2] = a in
+  a.[0] <- v;
+  b.[0]
+
+let from_table (i : int{0..3}) : u16
+  requires i = 2
+  ensures result = 4
+= table.[i]
+
+let unnamed (i : int{0..2}) : u16
+  requires i = 1
+  ensures result = 7
+= let t : [u16; 3] = [9; 7; 5] in t.[i]
+
+let left (xs : inout mutable [u8]) (ys : inout mutable [u8]) : unit
+  requires len xs > 0 && len ys > 0
+  ensures xs.[0] = 1
+= xs.[0] <- 1;
+  for i in 0 .. len ys
+    invariant xs.[0] = 1
+  do ys.[i] <- 0 done
+
+let spec total (xs : [u8]) (n : usize) : u64
+  requires n <= len xs
+  decreases n
+= if n = 0 then 0 else (total xs (n - 1) + xs.[n - 1]) % 1000
+
+let sum (xs : [u8]) : u64
+  ensures result = total xs (len xs)
+= let s : mutable u64 = 0 in
+  for i in 0 .. len xs
+    invariant s = total xs i
+  do s <- (s + xs.[i]) % 1000 done;
+  s

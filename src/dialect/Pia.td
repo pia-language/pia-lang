@@ -995,6 +995,36 @@ def Pia_DebugLocalOp : Pia_Op<"debug_local", [MemoryEffects<[MemWrite]>]> {
   let assemblyFormat = "($values^ `:` type($values))? attr-dict";
 }
 
+def Pia_MarkOp : Pia_Op<"mark", [MemoryEffects<[MemWrite]>]> {
+  let summary = "from here on these values are secret, or public";
+  let description = [{
+    IRGen makes one after each read of a `@secret` record's field in code, and
+    one before a function that `@secret(f)` names returns (ADR 0104,
+    src/irgen/Secrets.cpp). It has no result, so the verifier's view of the
+    values is as it was. Codegen puts a `pia.marked` in its place once the
+    proofs are erased.
+  }];
+  let arguments = (ins Variadic<AnyType>:$values, UnitAttr:$released);
+  let assemblyFormat = [{
+    (`released` $released^)? ($values^ `:` type($values))? attr-dict
+  }];
+}
+
+def Pia_MarkedOp : Pia_Op<"marked", [SameOperandsAndResultType]> {
+  let summary = "a value, which is secret, or public, from here on";
+  let description = [{
+    The value itself. No pass may see through it, or it would learn what the
+    value is: codegen makes a call of it that the optimiser knows nothing of
+    but that it reads and writes no memory (src/codegen/SecretCheck.h).
+  }];
+  let arguments = (ins AnyType:$input, UnitAttr:$released);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = [{
+    (`released` $released^)? $input attr-dict `:` type($input)
+  }];
+  let hasFolder = 0;
+}
+
 def Pia_BoxPackOp : Pia_Op<"box_pack", [Pure]> {
   let summary = "put an object in a box over a concept's inline storage";
   let description = [{
@@ -1235,6 +1265,12 @@ def Pia_DatatypeOp : Pia_Op<"datatype"> {
     one's payload type (`none` for a constructor without one). Payloads
     keep their record types after ScalarizeRecords, which flattens only
     the values: the verifier and codegen read the datatype from here.
+
+    A `pia.wheres` attribute marks one that a quantifier or an axiom ranges
+    over. For each constructor whose payload has slices of records with a
+    `where`, it names the spec function that says what the payload's records
+    say of it, those elements included, or is empty. `pia.owns` names one that
+    says it without those elements, for each payload with a `where`.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, StrArrayAttr:$ctors,
                        TypeArrayAttr:$payloads);
@@ -1256,6 +1292,8 @@ def Pia_RecMakeOp : Pia_Op<"rec_make", [Pure]> {
     `%t = pia.rec_make "Node"(%p : !pia.record<"tree_Node", ...>) : !pia.rec<"tree">`.
     A constructor without a payload takes no operands. After
     ScalarizeRecords a record payload is passed as its fields, in order.
+    `pia.kept` marks one that code makes, whose payload a goal shows to be of
+    its type; a contract may make any.
   }];
   let arguments = (ins StrAttr:$ctor, Variadic<AnyType>:$payload);
   let results = (outs Pia_Rec:$result);

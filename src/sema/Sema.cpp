@@ -2170,6 +2170,16 @@ static bool checkLiterals(const Node &item, const TypeResolver &types,
   return ok;
 }
 
+bool takesValueParams(const Node &type, TypeResolver &types) {
+  std::set<std::string> declared;
+  const Node *cur = &type;
+  for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get())
+    declared.insert(cur->kids[0]->text);
+  FuncSig sig;
+  valueParamsIn(type, types, declared, sig);
+  return !sig.valueParams.empty();
+}
+
 // "regions:r,s" (irgen/Regions.cpp) -> {r, s}.
 static std::vector<std::string> regionsOf(llvm::StringRef flags) {
   std::vector<std::string> out;
@@ -2302,6 +2312,7 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     // `(w : borrowed(r) [u8])` says a read-only parameter's slices are in
     // the region `r`, as a field's `borrowed(r)` does (#1469).
     if (const Node *l = findLender(annot); l && l->flags == "region") {
+      param.inRegion = true;
       if (findLentAnnot(annot) != &annot) {
         diags.error(l->loc,
                     cat("'borrowed(", l->text,
@@ -2769,6 +2780,14 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
             if (c->kind == NodeKind::Requires) return true;
           return false;
         };
+        // A type boxed as two concepts has a `make` for each, told apart by
+        // the box the call's context expects (ADR 0046, #2312).
+        auto boxes = [](const Node &it) {
+          return (" " + it.flags + " ").find(" box_widen ") !=
+                 std::string::npos;
+        };
+        if (boxes(item) && boxes(*other.item) && sig.result != other.result)
+          continue;
         if (same && !hasRequires(item) && !hasRequires(*other.item)) {
           error(item.loc, cat("'", name,
                               "' is already defined with these "

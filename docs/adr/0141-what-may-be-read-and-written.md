@@ -2,7 +2,7 @@
 
 Date: 2026-12-27
 
-Status: Accepted (Dean, 2026-12-28). Dean asked for the analysis, the assertions and the ladder (2026-12-27), and decided on the [design doc](https://claude.ai/artifact/XnqcvP3GCp7eeSpyGB7wkd) that the two facts and the block come first, that the implementation leaves room for other analyses, that Pia's own solver checks this one, and that derived marks are a category of their own, checked, audited and linted. Step 1 is built for module states, on the walk in `src/irgen/Access.h` (#2111, #2114). For locals, `src/irgen/Views.cpp` follows values instead of paths, since a local has a new value wherever it changes, and tells the verifier what each write may have changed (#2124, #2128); the refusals of `Loans.cpp` stay as they were. The other steps are not built. Builds on [ADR 0005](0005-parameter-modifiers.md) (modifiers), [ADR 0042](0042-lifetimes-liveness-and-escape-analysis.md) (lifetimes) and [ADR 0103](0103-loans-end-at-writes-unless-kept.md) (loans).
+Status: Accepted (Dean, 2026-12-28). Dean asked for the analysis, the assertions and the ladder (2026-12-27), and decided on the [design doc](https://claude.ai/artifact/XnqcvP3GCp7eeSpyGB7wkd) that the two facts and the block come first, that the implementation leaves room for other analyses, that Pia's own solver checks this one, and that derived marks are a category of their own, checked, audited and linted. Step 1 is built for module states, on the walk in `src/irgen/Access.h` (#2111, #2114). For locals, `src/irgen/Views.cpp` follows values instead of paths, since a local has a new value wherever it changes, and tells the verifier what each write may have changed (#2124, #2128); the refusals of `Loans.cpp` stay as they were. Of step 2, piac works out what a call keeps from the body of a function in the same module (`src/irgen/Stores.cpp`); for other modules, `src/syntax/Stores.cpp` works it out from the source and writes it in the interface, and IRGen holds the body to it. The marks are apart from the interface hash, one by one: an object lists each that it was accepted by, with a witness symbol (certificate format 12), the trust report lists them, and the lint `derived_mark` warns. `@changes`, `@reads` and `@reenters` are still in the interface hash, which is stricter. Step 3 is built: IRGen names who may hold memory (`src/irgen/Kept.cpp`), and the verifier decides whether they do (`src/verify/Holders.cpp`). Step 4 is built (`src/irgen/Reading.cpp`). Step 6 is built: IRGen says which assertions nothing depends on (`needless_assert`), and piac makes and proves a function again without its unsafe loans (`needless_loan`, `tools/piac/Needless.cpp`). Memory that a function was given or read is left out, since whoever lent it may let another write it. Step 5 is built for what a call may keep (`tools/pia-check/Access.pia` and `Held.pia`), as the amendment to section 6 says. Builds on [ADR 0005](0005-parameter-modifiers.md) (modifiers), [ADR 0042](0042-lifetimes-liveness-and-escape-analysis.md) (lifetimes) and [ADR 0103](0103-loans-end-at-writes-unless-kept.md) (loans).
 
 ## Context
 
@@ -72,7 +72,7 @@ Each step down is weaker and leaves a clearer trace. Moving back up needs no cha
 
 ### 4. A call's summary is a derived mark: `@stores`
 
-For each function, the pass works out which arguments a call may keep. It writes `@stores("x")` after the function's type in the interface, and nothing where the call keeps nothing. A foreign function has no body to follow, so it states its own.
+For each function, the pass works out which arguments a call may keep. It writes `@derived(stores("x"))` after the function's type in the interface, and `@derived(stores())` where the call keeps nothing. An author's promise is written `@stores("x")`, so the two are told apart. Only a parameter that borrows from `program` can be kept, so only a function with one has a mark, and where such a function has none, a call may keep what it is given: a missing mark never lets a caller through. A foreign function has no body to follow, so it states its own.
 
 `@stores` is a **derived mark**: a fact that piac works out from a body and writes in the interface, apart from what the author promised (Dean, 2026-12-27). `@changes`, `@reads` and `@reenters`, which piac already writes, join the category.
 
@@ -105,6 +105,10 @@ Reading and writing is the first analysis and the only one this ADR builds. A se
 
 The core file gains the state of each piece of memory before and after each operation, and each call's `@stores` marks. The kernel needs no search: it has one rule for each operation's step. That a loop's state holds on entry and that a round keeps it is the core's own induction. A `writable x` that the states do not settle is a question for the other kernels, like any other goal.
 
+**Amendment (step 5, 2026-12-28).** The core file does not list the states. It says of each call which operands it may keep, and which of those to write (format 16), and `pia-check` finds the states itself: a search that is not trusted guesses which values may hold the memory and who else may hold it at each operation, and the proved rules check the guess. So piac cannot leave out a state, and the file stays small.
+
+What the rules do not show is a line in the report and not a refused file, as is so for the facts and the goals that no rule of `pia-check` answers for yet; `--require-kept` refuses it. They show 25 of the 71 operands that calls may keep in 115 modules of the library and the tests. They see no difference between the buffers that a loop makes, count memory from a module state as shared, and do not read `writable` or `unsafe loan`. `Loans.cpp` and `Views.cpp`, which look at locals, are not checked again.
+
 ## Steps
 
 | Step | What | Size |
@@ -130,6 +134,6 @@ Sizes compare the steps with each other; they are not durations.
 
 - One place answers who may write what, so a hole is closed once.
 - An interface shows which arguments a function keeps. A function that starts to keep one breaks only the callers that relied on its not doing so, unless it had promised.
-- The marks that piac writes today leave the interface hash when step 2 moves them to the hash of derived marks, so the hashes of the interfaces that have one change once.
+- `@changes`, `@reads` and `@reenters`, which piac wrote before, stay in the interface hash for now: a change in one refuses every importer, also those that did not rely on it. They leave it once an object can say which of them its proofs used, and then the hashes of the interfaces that have one change once.
 - Errors can name the other holder, since the pass follows it.
 - Step 1 must refuse every program that today's checks refuse, or show why it is safe. The programs in `tests/verify/kept_unproved.pia` and `tests/irgen/kept_errors.pia` are its first tests.

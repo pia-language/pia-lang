@@ -1,0 +1,25 @@
+(* What a buffer holds that a call gives back, for raised_test.sh. `same` ends
+   with the return of its parameter, so what its result holds is what the
+   argument held, also in a loop that writes to nothing. *)
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+
+let spec good (b : bag) (c : usize) : bool = c <= b.n && b.n <= 8
+
+let same (b : bag) (m : u8) : bag
+  ensures result.n = b.n
+= b
+
+let walked (b : bag) (m : u8) : usize
+= let d = same b m in
+  let c : mutable usize = 0 in
+  while c < d.n
+    invariant good d c
+    decreases d.n - c
+  do c <- c + 1 done;
+  c
+
+let named (b : bag) (m : u8) : u8
+= let d = same b m in
+  assert good b 0;
+  assert good d 0;
+  m

@@ -144,6 +144,15 @@ bool Encoder::step(Operation *op) {
     as->setAttr("pia.axiom", b_.getStringAttr(label));
     return true;
   }
+  if (auto w = mlir::dyn_cast<contract::WritableOp>(op)) {
+    env_[w.getResult()] = writableTerm(w, /*stepped=*/true, false);
+    return true;
+  }
+  if (auto p = mlir::dyn_cast<contract::PlacedOp>(op)) {
+    Value here = pathCondition();
+    holders_[p.getEvent()] = {here, here};
+    return true;
+  }
   // Checked by running, never proved or assumed (ADR 0101, section 3).
   if (mlir::isa<contract::CheckOp, contract::ShowOp>(op))
     return true;
@@ -156,6 +165,8 @@ bool Encoder::step(Operation *op) {
     return true;
   }
   if (auto e = mlir::dyn_cast<contract::EnsuresOp>(op)) {
+    if (e->hasAttr("pia.of_rec") && recsKept(e.getPredicate()))
+      return true;
     // A lemma of a model check says which axiom it proves (ADR 0036).
     // And a function of a type that refines a theory, which of the
     // theory's it implements (ADR 0102, section 5).
@@ -200,7 +211,8 @@ bool Encoder::step(Operation *op) {
       h && h->hasAttr("pia.written")) {
     if (chosen_.contains(rootOf(h.getBuffer())))
       refuseChosenWrite(op);
-    writtenByLambda(h.getBuffer(), h.getIv());
+    writtenByLambda(h.getBuffer(),
+                    h->hasAttr("pia.filled") ? Value() : h.getIv());
     return true;
   }
   if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
@@ -306,6 +318,8 @@ bool Encoder::step(Operation *op) {
     return true;
   }
   if (auto a = mlir::dyn_cast<contract::AssertOp>(op)) {
+    if (a->hasAttr("pia.of_rec") && recsKept(a.getPredicate()))
+      return true;
     // A contract lemma's assertion says whose precondition it checks.
     auto claim = fn_->getAttrOfType<mlir::StringAttr>("pia.assert_claim");
     // A spread's ownership goal names its own claim (ADR 0060).
@@ -658,6 +672,18 @@ bool Encoder::step(Operation *op) {
     if (auto ld = mlir::dyn_cast<LoadOp>(op))
       if (auto it = mlir::dyn_cast<IntType>(ld.getType()))
         assertTerm(inRange(results[0], it));
+    // What code makes or reads is a value of its type, on its path alone:
+    // elsewhere it may hold what no goal checked (#1843).
+    if (mlir::isa<LoadOp, RecMakeOp>(op))
+      if (auto rt = mlir::dyn_cast<RecType>(op->getResult(0).getType());
+          rt && results[0] && recQuantified(rt)) {
+        // A contract may make any value, `Range { lo = 7; hi = 3 }`, also in
+        // a case that it rules out.
+        if (Value fact = recFact(op->getResult(0), results[0])) {
+          Value path = pathCondition();
+          assertTerm(path ? implies(path, fact) : fact);
+        }
+      }
     if (auto ld = mlir::dyn_cast<LoadOp>(op);
         ld && ld->hasAttr("pia.owns") && !boundsShared(op) &&
         !mlir::isa<SliceType>(ld.getType()))
@@ -731,7 +757,7 @@ bool Encoder::step(Operation *op) {
           }
   } else {
     for (Value r : op->getResults())
-      if (auto v = havoc(r.getType()))
+      if (auto v = havocFor(r))
         env_[r] = *v;
   }
   return true;

@@ -525,6 +525,9 @@ R Gen::genApply(const Node &n, Type expected) {
                        "w : [u32] = cast b'");
       return genCast(n, expected);
     }
+    if ((fn.text == "writable" || fn.text == "readable") && !lookup(fn.text) &&
+        overloadSet(fn.text).empty())
+      return genWritable(n, fn.text == "readable");
     if (fn.text == "len") {
       if (argc != 1)
         return fail(n, "'len' takes one argument");
@@ -622,7 +625,11 @@ R Gen::genApply(const Node &n, Type expected) {
         first = boundCall_->getPrevNode();
         b_.setInsertionPoint(boundCall_);
       }
-      R v = genExpr(*n.kids[1], Type());
+      R v;
+      {
+        llvm::SaveAndRestore<bool> old(inOld_, true);
+        v = genExpr(*n.kids[1], Type());
+      }
       for (auto &[b, value] : saved)
         b->value = value;
       if (!v)
@@ -1340,6 +1347,8 @@ bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
       // Each pair once, when both may be written.
       if (j < i && y.written)
         continue;
+      if (noElements(x.value) || noElements(y.value))
+        continue;
       std::string what = argumentsFor(x, y, sig);
       Value bx = bufferOf(x.value), by = bufferOf(y.value);
       if (bx && by &&
@@ -1447,6 +1456,24 @@ bool Gen::lendsFresh(const sema::FuncSig &sig) {
                      return llvm::is_contained(sig.resultRegions, r);
                    });
           }));
+}
+
+// Whether `v` is a slice such as `m.mem.[0 .. 0]`, which holds no element, so
+// it shares none.
+bool Gen::noElements(Value v) {
+  while (Value from = castSource(v))
+    v = from;
+  auto s = v.getDefiningOp<SliceOp>();
+  if (!s)
+    return false;
+  auto constant = [](Value i) {
+    if (auto x = i.getDefiningOp<ToIndexOp>())
+      i = x->getOperand(0);
+    return i.getDefiningOp<ConstantOp>();
+  };
+  ConstantOp lo = constant(s.getLo()), hi = constant(s.getHi());
+  return lo && hi && lo.getValue() == hi.getValue() &&
+         !lo->hasAttr("pia.cost_of") && !hi->hasAttr("pia.cost_of");
 }
 
 // What a function returns as `borrowed(r) out` is memory that nothing else
@@ -1557,22 +1584,6 @@ bool Gen::checkFreshResult(const Node &n, const TV &result) {
       return k.first.getDefiningOp<EmptyOp>() != nullptr;
     });
     return keys;
-  };
-  // `m.mem.[0 .. 0]` holds no element, so it shares none.
-  auto noElements = [](Value v) {
-    while (Value from = castSource(v))
-      v = from;
-    auto s = v.getDefiningOp<SliceOp>();
-    if (!s)
-      return false;
-    auto constant = [](Value i) {
-      if (auto x = i.getDefiningOp<ToIndexOp>())
-        i = x->getOperand(0);
-      return i.getDefiningOp<ConstantOp>();
-    };
-    ConstantOp lo = constant(s.getLo()), hi = constant(s.getHi());
-    return lo && hi && lo.getValue() == hi.getValue() &&
-           !lo->hasAttr("pia.cost_of") && !hi->hasAttr("pia.cost_of");
   };
   llvm::SmallVector<Value> lent;
   leaves(result.value, result.type, lent, /*all=*/false);
@@ -1999,13 +2010,15 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                         sayProgram(x)));
     if (llvm::is_contained(param.regions, "program") && !param.spec &&
         !contract_ && !ghost_)
-      mayKeep(*args[i], c->value, param);
+      mayKeep(*args[i], c->value, sig, i);
     bool isOut = sema::hasModifier(param.modifiers, "out");
     bool isInout = !isOut && sema::hasModifier(param.modifiers, "inout");
     if ((isOut || (isInout && !param.keeps)) && !param.spec &&
         args[i]->kind == NodeKind::Name && args[i]->flags.empty())
       if (BindingPtr b = lookup(args[i]->text))
-        if (!notLent(
+        if (!notRead(b, *args[i],
+                     cat("passed to '", sig.name, "', which may write it,")) ||
+            !notLent(
                 b, *args[i],
                 isOut
                     ? cat("passed to '", param.name, "', which makes it anew,")
@@ -2174,6 +2187,9 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
     }
     if (b && b->isMutable && !path.empty() &&
         !notLent(b, *root, "given a new field"))
+      return std::nullopt;
+    if (b && !notRead(b, *root,
+                      cat("passed to '", sig.name, "', which may write it,")))
       return std::nullopt;
     if (!b || !b->isMutable)
       return fail(

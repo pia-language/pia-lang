@@ -1,0 +1,111 @@
+(* An imported function of scalars is one value for the same arguments, unless
+   its interface says that it may not be, as `@impure` or `@one_task` (#2308,
+   ADR 0069). piac writes the mark: here for module state, a static, state that
+   each thread has its own of, atomics and C, itself or through a call.
+// RUN: piac --emit=interface -o %t %S/Inputs/varying.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Varies.Calls.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// PIAI: let state : (x : u8) -> u8 @one_task{{$}}
+// PIAI: let static : (x : u8) -> u8 @one_task{{$}}
+// PIAI: let own : (x : u8) -> u8 @impure{{$}}
+// PIAI: let cell : (x : u8) -> u8 @impure{{$}}
+// PIAI: let local : (x : u8) -> u8 @impure{{$}}
+// PIAI: let write : (x : inout mutable u8) -> unit @impure{{$}}
+// PIAI: let foreign : (x : u8) -> u8 @trusted @one_task{{$}}
+// PIAI: let through : (x : u8) -> u8 @impure{{$}}
+// PIAI: let plain : (x : u8) -> u8{{$}}
+*)
+import Varies.Calls
+
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let state () : bool
+  ensures result = true
+= Varies.set 1;
+  let a = Varies.state 3 in
+  Varies.set 2;
+  let b = Varies.state 3 in
+  a = b
+
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let static () : bool
+  ensures result = true
+= let a = Varies.static 3 in
+  let b = Varies.static 3 in
+  a = b
+
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let own () : bool
+  ensures result = true
+= let a = Varies.own 3 in
+  let b = Varies.own 3 in
+  a = b
+
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let cell () : bool
+  ensures result = true
+= let a = Varies.cell 3 in
+  let b = Varies.cell 3 in
+  a = b
+
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let local () : bool
+  ensures result = true
+= let a = Varies.local 3 in
+  let b = Varies.local 3 in
+  a = b
+
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let foreign () : bool
+  ensures result = true
+= let a = Varies.foreign 3 in
+  let b = Varies.foreign 3 in
+  a = b
+
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let through () : bool
+  ensures result = true
+= let a = Varies.through 3 in
+  let b = Varies.through 3 in
+  a = b
+
+(* What it writes to a parameter is no more the same.
+// CHECK: varying_imports.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let write () : bool
+  ensures result = true
+= let a : mutable u8 = 3 in
+  let b : mutable u8 = 3 in
+  Varies.write a;
+  Varies.write b;
+  a = b
+
+(* CHECK: varying_imports.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let plain () : bool
+  ensures result = true
+= let a = Varies.plain 3 in
+  let b = Varies.plain 3 in
+  a = b
+
+(* A function that calls one is no more a requirement that gives the same.
+// CHECK: varying_imports.pia:[[@LINE+7]]:3: failed: the postcondition holds
+*)
+let meta Gives (t : type) : concept = sig
+  let give : (x : t) -> u8
+end
+let give (x : u8) : u8 = Varies.cell x
+let same (t : type where Gives t) (x : t) : bool
+  ensures result = true
+= let a = give x in
+  let b = give x in
+  a = b
+let same_u8 () : bool = same 3u8
+(* CHECK: 2 proved, 9 failed, 0 skipped
+*)
