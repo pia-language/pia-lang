@@ -198,6 +198,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
             bvType(), b_.getStringAttr(cat("pia_sz", nextName_++)));
         assertTerm(inRange(v, it));
         env_[call.getResult(0)] = v;
+        bothRuns_.insert(v);
         assume(eq(v, app));
         return true;
       }
@@ -242,6 +243,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   Value preHolds, unproved;
   Demand pre;
   pre.call = true;
+  const bool where = hasBody && asksWhere(callee);
   if (hasBody) {
     mlir::Block &entry = callee.getBody().front();
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
@@ -263,6 +265,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         pre.lengths[formal] = lengths_.lookup(actual);
         if (auto at = bytesAt(actual, views_); at.first)
           pre.alias[formal] = at;
+        if (where)
+          pre.place[formal] = startOf(actual, views_);
         if (holdsSlices(actual.getType())) {
           if (Value lens = calleeInner(actual))
             pre.inner[formal] = lens;
@@ -321,6 +325,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         return false;
     }
   }
+  if (hasBody && !inContract && !call->hasAttr("pia.in_ghost") &&
+      !tellsNoMore(call, callee, pre))
+    return false;
   // Facts hold under the guard, or for a call that is code, where its
   // precondition does (byPre), which a call without one always does.
   Value factGuard = !hasBody ? guard : byPre ? preHolds : guard;
@@ -406,6 +413,14 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         return false;
     }
   }
+  // What a call gives as public is the same in two runs that are told the
+  // same: what the callee tells is, by the goal above.
+  auto open =
+      call->getAttrOfType<mlir::DenseBoolArrayAttr>("pia.public_results");
+  auto isPublic = [&](Value r) {
+    unsigned k = mlir::cast<mlir::OpResult>(r).getResultNumber();
+    return open && k < open.size() && open[k];
+  };
   for (Value r : call.getResults()) {
     // A buffer returned by value is a fresh array, with its length.
     if (mlir::isa<ArrayType, SliceType>(r.getType())) {
@@ -413,6 +428,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       if (!sort)
         continue;
       arrays_[r] = declare(sort, "", false);
+      if (isPublic(r))
+        bothRuns_.insert(arrays_[r]);
       // A buffer lent as `out` holds nothing yet.
       if (callee && callee->hasAttr("pia.out_result"))
         outFresh_.insert(r);
@@ -434,12 +451,16 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         Value len = declare(bvType(), "", false);
         assertTerm(inRange(len, indexRange()));
         lengths_[r] = len;
+        bothRuns_.insert(len);
       }
       walkFacedView(call, r);
       continue;
     }
-    if (auto v = havocFor(r))
+    if (auto v = havocFor(r)) {
       env_[r] = *v;
+      if (isPublic(r))
+        bothRuns_.insert(*v);
+    }
   }
   // A theory's abstract function is uninterpreted; a record result is
   // one function per field (#1393).
@@ -597,7 +618,11 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
             lengths_[actual] = len;
           if (Value lens = post.inner.lookup(formal))
             innerLengths_[actual] = lens;
+          if (Value at = post.place.lookup(formal))
+            assume(eq(startOf(actual, views_), at));
         } else {
+          if (where)
+            post.place[formal] = startOf(actual, views_);
           post.arrays[formal] = arrays_.lookup(actual);
           post.lengths[formal] = lengths_.lookup(actual);
           if (Value lens = innerLengths_.lookup(actual))
@@ -642,6 +667,48 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   if (assumed && !llvm::is_contained(sentContracts_, callee.getSymName()))
     sentContracts_.push_back(callee.getSymName().str());
   return true;
+}
+
+// The goal that a call tells no more of this function's secrets than its own
+// `tells` clauses say (ADR 0104, section 2).
+bool Encoder::tellsNoMore(mlir::func::CallOp call, mlir::func::FuncOp callee,
+                          Demand &pre) {
+  std::vector<Told> told;
+  for (auto t : callee.getBody().front().getOps<contract::TellsOp>()) {
+    if (t->hasAttr("pia.each")) {
+      // `[e for i < n]`: a buffer whose elements are what the clause says.
+      Value all = t.getValues()[0];
+      Type sort = sortOf(all.getType());
+      Value count = demand(t.getValues()[1], pre);
+      if (!sort || !count) {
+        told.push_back({Value(), Value(), {}});
+        continue;
+      }
+      pre.arrays[all] = declare(sort, "", false);
+      pre.lengths[all] = count;
+      if (Value says = demand(t.getValues()[2], pre))
+        assume(says);
+      told.push_back({pre.arrays[all], count, {}});
+      continue;
+    }
+    for (Value v : t.getValues()) {
+      if (mlir::isa<ArrayType, SliceType>(v.getType()))
+        told.push_back({pre.arrays.lookup(v), pre.lengths.lookup(v), {}});
+      else
+        told.push_back({demand(v, pre), Value(), {}});
+    }
+  }
+  if (told.empty())
+    return true;
+  const std::string name = shownCallee(call.getCallee());
+  const bool says = !fn_.getBody().front().getOps<contract::TellsOp>().empty();
+  toldGoal(call,
+           says ? cat("'", name, "' tells no more than this function's 'tells'")
+                : cat("what '", name,
+                      "' tells is the same whatever the secrets are, as this "
+                      "function has no 'tells'"),
+           std::move(told));
+  return !done_;
 }
 
 // The operand a call result is the new value of, for a slice in an

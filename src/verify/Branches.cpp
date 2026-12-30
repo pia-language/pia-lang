@@ -874,12 +874,48 @@ Value Encoder::sharedLength(Value b, mlir::ValueRange group,
 // field buffers of a slice of records have one length: `shares`, an
 // attribute of the loop, names for each of `group` the one whose length it
 // has (#2001).
+// Whether `v`, an argument or a result of a loop, is the same in two runs of
+// the function that are told the same (Gen::markPublic). A while's condition
+// may pass on another value than it was given, so what it carries is meant.
+bool Encoder::isCarriedPublic(Value v) {
+  Operation *loop;
+  unsigned k;
+  if (auto a = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+    loop = a.getOwner()->getParentOp();
+    k = a.getArgNumber();
+    if (auto l = mlir::dyn_cast<mlir::scf::ForOp>(loop))
+      k -= l.getNumInductionVars();
+    else if (auto w = mlir::dyn_cast<mlir::scf::WhileOp>(loop);
+             !w || a.getOwner() != w.getBeforeBody())
+      return false;
+  } else {
+    loop = v.getDefiningOp();
+    k = mlir::cast<mlir::OpResult>(v).getResultNumber();
+    if (!mlir::isa<mlir::scf::ForOp>(loop))
+      return false;
+  }
+  auto marks =
+      loop->getAttrOfType<mlir::DenseBoolArrayAttr>("pia.public_carried");
+  return marks && k < marks.size() && marks[k];
+}
+
+// A value of a loop's that is any its type allows, for an arbitrary
+// iteration or after the last.
+std::optional<Value> Encoder::carriedAny(Value v) {
+  std::optional<Value> any = havocFor(v);
+  if (any && isCarriedPublic(v))
+    bothRuns_.insert(*any);
+  return any;
+}
+
 void Encoder::freshBuffer(Value b, mlir::ValueRange group,
                           mlir::Attribute shares) {
   Type sort = sortOf(b.getType());
   if (!sort)
     return;
   arrays_[b] = declare(sort, "", false);
+  if (isCarriedPublic(b))
+    bothRuns_.insert(arrays_[b]);
   if (auto a = mlir::dyn_cast<ArrayType>(b.getType())) {
     lengths_[b] = bv(APInt(64, a.getLength()));
   } else if (Value of = sharedLength(b, group, shares)) {
@@ -888,6 +924,7 @@ void Encoder::freshBuffer(Value b, mlir::ValueRange group,
     Value len = declare(bvType(), "", false);
     assertTerm(inRange(len, indexRange()));
     lengths_[b] = len;
+    bothRuns_.insert(len);
   }
   if (holdsSlices(b.getType()))
     innerLengths_[b] =
@@ -1012,6 +1049,9 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
     firsts = carriedTerms(inits, forOp.getInitArgs(), written);
   }
   Value i = declare(bvType(), "", false);
+  // Two runs that are told the same take the same turns: that a secret
+  // bounds no loop is what the check of the object says.
+  bothRuns_.insert(i);
   if (forOp->hasAttr("pia.spread") && target_ >= 0)
     spreadStart_[i] = i.getDefiningOp();
   Value iteration = andOf(declare(boolType(), "", false),
@@ -1023,7 +1063,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   ++statementGuards_;
   env_[forOp.getInductionVar()] = i;
   for (Value arg : forOp.getRegionIterArgs())
-    if (auto v = havocFor(arg))
+    if (auto v = carriedAny(arg))
       env_[arg] = *v;
   mlir::Attribute carried = forOp->getAttr("pia.carried_lengths");
   for (Value arg : forOp.getRegionIterArgs())
@@ -1144,7 +1184,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   for (Value r : forOp.getResults()) {
     if (isBuffer(r))
       freshBuffer(r, forOp.getResults(), carried);
-    auto v = havocFor(r);
+    auto v = carriedAny(r);
     if (v)
       env_[r] = *v;
     results.push_back(v ? *v : Value());
@@ -1156,6 +1196,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
     loops_.push_back(std::move(says));
   }
   Value exit = declare(bvType(), "", false);
+  bothRuns_.insert(exit);
   Value ran = cmp(P::slt, lb, ub);
   assume(implies(notOf(ran), eq(exit, lb)));
   // `exit - ub < st` wraps when `ub` is negative and `exit` large, which
@@ -1336,7 +1377,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   pc_.push_back(iteration);
   ++statementGuards_;
   for (Value arg : before.getArguments())
-    if (auto v = havocFor(arg))
+    if (auto v = carriedAny(arg))
       env_[arg] = *v;
   mlir::Attribute carried = w->getAttr("pia.carried_lengths");
   for (Value arg : before.getArguments())
@@ -1422,7 +1463,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   for (Value arg : before.getArguments()) {
     if (isBuffer(arg))
       freshBuffer(arg, before.getArguments(), carried);
-    auto v = havocFor(arg);
+    auto v = carriedAny(arg);
     finals.push_back(v ? *v : Value());
   }
   if (trackSteps_) {

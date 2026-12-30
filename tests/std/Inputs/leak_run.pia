@@ -12,7 +12,12 @@ let picks (a : u32) (b : u32) : u32
 let encrypt (m : inout mutable [secret u8]) (key : [secret u8]) : borrowed(m) [u8]
   requires len key = len m
   ensures len result = len m
-= for i in 0 .. len m invariant len m = old (len m) do
+  tells [m.[i].raw ^ key.[i].raw for i < len m]
+= for i in 0 .. len m
+    invariant len m = old (len m)
+    invariant forall (j in 0 .. i). m.[j].raw = (old m.[j].raw) ^ key.[j].raw
+    invariant forall (j in i .. len m). m.[j].raw = old m.[j].raw
+  do
     m.[i] <- m.[i] ^ key.[i]
   done;
   reveal_all m

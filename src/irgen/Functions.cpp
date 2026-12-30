@@ -739,6 +739,9 @@ void Gen::genFunction(const std::string &name) {
       if (!p)
         return;
       create<contract::RequiresOp>(loc(*c), p->value);
+    } else if (c->kind == NodeKind::Tells) {
+      if (!genTells(*c))
+        return;
     } else if (c->kind == NodeKind::Decreases) {
       R m = genContractExpr(*c->kids[0], Type());
       if (!m || !isMeasure(*m, *c->kids[0]))
@@ -1722,6 +1725,8 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
       fn->setAttr("pia.stack_bound", b_.getUnitAttr());
   }
   for (const syntax::NodePtr &c : contracts.kids) {
+    if (c->kind == NodeKind::Tells && !genTells(*c))
+      return;
     if (c->kind != NodeKind::Requires)
       continue;
     R p = genPredicate(*c->kids[0]);
@@ -2536,6 +2541,11 @@ void Gen::checkGhosts() {
       else if (mlir::isa<StoreOp>(op))
         diags_.error(sourceLoc(op->getLoc()),
                      "a spec function cannot write to a buffer");
+      else if (mlir::isa<AddressOp>(op) && op->hasAttr("pia.bytes"))
+        diags_.error(sourceLoc(op->getLoc()),
+                     "a spec function is given what a buffer holds and not "
+                     "where it is, so it cannot take an 'unsafe pointer'; "
+                     "write it in the contract itself");
       else if (mlir::isa<AbortOp>(op))
         diags_.error(sourceLoc(op->getLoc()),
                      "a spec function cannot 'abort'; give it a "

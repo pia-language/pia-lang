@@ -555,7 +555,8 @@ bool addFrame(const Node &gen, const std::vector<std::string> &slots,
         c->flags = kFrameFunction;
       k->kids[2]->flags = gen.kids[2]->flags;
       for (const NodePtr &c : gen.kids[2]->kids) {
-        if (c->kind != N::Requires && c->kind != N::Ensures)
+        if (c->kind != N::Requires && c->kind != N::Ensures &&
+            c->kind != N::Tells)
           continue;
         NodePtr own = syntax::clone(*c);
         if (own->kind == N::Ensures)
@@ -749,7 +750,7 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
       for (NodePtr &c : k->kids[2]->kids)
         c->flags = kFrameFunction;
       for (const NodePtr &c : f.kids[2]->kids) {
-        if (c->kind == N::Requires)
+        if (c->kind == N::Requires || c->kind == N::Tells)
           k->kids[2]->add(syntax::clone(*c));
         if (c->kind == N::Ensures)
           k->kids[2]->add(promise(*c, value, cat(base, "'seq")));

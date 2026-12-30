@@ -2362,7 +2362,16 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
         root = root->kids[0].get();
       BindingPtr rb = root->kind == NodeKind::Name && root->flags.empty()
                           ? lookup(root->text)
-                          : nullptr;
+                          : bufferNamed(*args[i]);
+      // An argument with no name, such as `cast b` or `if c then a else b`,
+      // is lent from what its parts are (#2393).
+      bool unnamed =
+          !rb && root->kind != NodeKind::Name && root->kind != NodeKind::Index;
+      if (unnamed) {
+        rb = std::make_shared<Binding>();
+        rb->name = "the argument";
+        rb->lenders = storageOf(*args[i]);
+      }
       if (!rb || !lendsStorage(rb))
         continue;
       // The call may write only elements of the argument's slices'
@@ -2385,7 +2394,18 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       eraseDeadFields(fieldReads);
       if (!ok)
         return std::nullopt;
+      // Nor is it known which of a lender's plain loans it is.
+      if (unnamed)
+        for (const BindingPtr &x : Lenders(rb->lenders))
+          if (!x->region && !x->arena && !x->selfLent && !x->kept)
+            forgetBorrowers(loc(n), x, Type());
     }
+  // A call given atomic cells may store to them, however it borrows them.
+  if (!contract_ && !ghost_)
+    for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
+      if (const sema::Param &p = sig.params[i];
+          !p.spec && p.type && holdsCells(p.type))
+        wroteCells(*args[i], operands[i]);
   // And slices kept in elements, or read from one, that view what the
   // call wrote are stale (#1715).
   if (out && !contract_ && !ghost_)

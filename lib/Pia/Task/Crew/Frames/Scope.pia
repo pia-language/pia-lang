@@ -21,7 +21,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Mem.Heap.Heaps
 import Pia.Sync.Handover.Handovers { grab }
-import Pia.Task.Queue.Queues { held, address, get, put }
+import Pia.Task.Queue.Queues { held, get, put }
 import Pia.Task.Tasks { Task, pause }
 import Pia.Task.Crew.Crews { set_code, enlist_frame, place_here, hand_here, put_away, open_door }
 import Pia.Task.Crew.Frames.Frames { runner, code_of, stop_at }
@@ -122,8 +122,7 @@ let new_cell () : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<cell> with
   | Err e -> Err e
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     for j in 0 .. 5 do set at j 0 done;
     Ok (at, i)
 
@@ -152,7 +151,7 @@ let make () : result scope Pia.Mem.Alloc.oom = make_bounded (max u64)
 
 (* Where the block of a task starts, with its first words written. *)
 let settle (slot : borrowed mutable [u64]) (i : Pia.Mem.Pool.number) (home : u64) : u64
-= let base = address (cast slot.[..]) in
+= let base = unsafe pointer slot in
   let at = (base +| 63) / 64 * 64 in
   set at 1 base;
   set at 2 (len slot);

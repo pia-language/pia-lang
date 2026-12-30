@@ -199,6 +199,12 @@ interface Slabs = sig
   let lemma low_has : (w : u64) -> unit
     requires w <> 0
     ensures ctz w < 64 && has w (ctz w)
+  (** And without it, the bits it had but that one. *)
+  let lemma low_off : (w : u64) -> unit
+    requires w <> 0
+    ensures forall (j : u32). has (w & (w - 1)) j = (has w j && j <> ctz w)
+  let lemma none_has : (u : unit) -> unit
+    ensures forall (j : u32). has 0 j = false
   let clear_all : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> (s : usize) -> unit
     requires core p && p.tops.[c] > 0 && s = p.lst.[(p.tops.[c] - 1) * 8 + c]
     requires s < p.used && p.cls.[s] = c && p.bits.[s] <> 0 && p.pos.[s] = (p.tops.[c] - 1) * 8 + c
@@ -693,6 +699,14 @@ let lemma spans_are (u : unit) : unit
 = ()
 
 let lemma low_has (w : u64) : unit
+  with has
+= ()
+
+let lemma low_off (w : u64) : unit
+  with has
+= ()
+
+let lemma none_has (u : unit) : unit
   with has
 = ()
 

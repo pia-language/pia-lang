@@ -18,7 +18,7 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Sync.Handover.Handovers { grab }
-import Pia.Task.Queue.Queues { address }
+import Pia.Task.Queue.Queues
 import Pia.Task.Crew.Line.Lines { line, no_line, door_at, stand, call }
 import Pia.Task.Crew.Crews { hand, wait_at, open_door, open_doors, spend }
 
@@ -107,8 +107,7 @@ let fresh (count : u64) (full : u64) : result (u64, Pia.Mem.Pool.number) Pia.Mem
 = match Pia.Mem.Cache.take<cell> with
   | Err e -> Err e
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     put at 0 0;
     keep_waiting at no_line;
     put at 3 count;

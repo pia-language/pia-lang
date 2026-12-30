@@ -1,0 +1,113 @@
+(* What a function lets out of a secret, proved for two runs at once (ADR
+   0104, section 2): whatever the secrets are, two runs that agree on what its
+   `tells` say reveal the same. The first is the tag check that says where the
+   tags differ, which tells more than whether they do. A failure shows what the
+   two runs tell.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Leak.pia
+// RUN: not piac --verify --no-lint --trust-report --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Leak.Leak { secret, hide, reveal, reveal_all, same, select, flip }
+
+(* The index of the first byte that differs, computed without a branch on a
+   secret, so its machine code would pass: what it reveals is too much. *)
+let first_wrong (tag : [secret u8]) (want : [secret u8]) : usize
+  requires len tag = 16 && len want = 16
+  tells forall (i in 0 .. 16). tag.[i].raw = want.[i].raw
+= let at : mutable (secret usize) = hide 16usize in
+  let found : mutable (secret bool) = hide false in
+  for i in 0 .. 16 invariant at.raw <= 16 do
+    let now = (found | flip (same tag.[i] want.[i])) in
+    at <- select (now ^ found) (hide i) at;
+    found <- now
+  done;
+  reveal at
+
+let silent (k : secret u32) : u32 = reveal k
+
+(* One bit, and the word it is of. *)
+let low (k : secret u32) : u32
+  tells k.raw & 1
+= reveal (k & hide 1u32)
+let low_only (k : secret u32) : u32
+  tells k.raw & 1
+= reveal k
+
+(* Of what is public nothing has to be said, and a call is held to what its
+   callee tells. *)
+let public (n : u32) : u32 = reveal (hide n ^ hide 7u32)
+let twice (k : secret u32) : u32
+  tells k.raw & 1
+= low k ^ low k
+let shifted (k : secret u32) : u32
+  tells k.raw & 1
+= low (k >> 1)
+
+(* Only where it is told: a public condition decides. *)
+let asked (k : secret u32) (c : bool) : u32
+  tells (if c then k.raw else 0)
+= if c then reveal k else 3
+let unasked (k : secret u32) (c : bool) : u32
+  tells (if c then k.raw else 0)
+= if c then 3 else reveal k
+
+(* A loop reveals as it goes, from a count and into a buffer that are public. *)
+let copy (a : [secret u8]) (o : inout mutable [u8]) : u32
+  requires len a = 8 && len o = 8
+  tells a
+= let k : mutable usize = 0 in
+  while k < 8
+    invariant k <= 8
+    decreases 8 - k
+  do o.[k] <- reveal a.[k]; k <- k + 1 done;
+  reveal (hide o.[0]) + reveal (hide o.[1])
+
+(* Each element of a buffer. *)
+let encrypt (m : inout mutable [secret u8]) (key : [secret u8]) : borrowed(m) [u8]
+  requires len key = len m
+  tells [m.[i].raw ^ key.[i].raw for i < len m]
+= for i in 0 .. len m
+    invariant len m = old (len m)
+    invariant forall (j in 0 .. i). m.[j].raw = (old m.[j].raw) ^ key.[j].raw
+    invariant forall (j in i .. len m). m.[j].raw = old m.[j].raw
+  do m.[i] <- m.[i] ^ key.[i] done;
+  reveal_all m
+let forgot (m : inout mutable [secret u8]) (key : [secret u8]) : borrowed(m) [u8]
+  requires len key = len m
+  tells [m.[i].raw ^ key.[i].raw for i < len m]
+= reveal_all m
+
+(* What a spec local follows is a secret too. *)
+let followed (a : [secret u8]) : u8
+  requires len a = 8
+= let spec last : mutable u8 = 0 in
+  let s : mutable (secret u8) = hide 0u8 in
+  for i in 0 .. 8 invariant s.raw = last do last <- a.[i].raw; s <- a.[i] done;
+  reveal s
+
+(*
+// CHECK: trusted: that 'first_wrong' may tell 'forall (i in 0 .. 16). tag.[i].raw = want.[i].raw'
+// CHECK: trusted: that 'low' may tell 'k.raw & 1'
+// CHECK: trusted: that 'asked' may tell 'if c then k.raw else 0'
+// CHECK: trusted: that 'copy' may tell 'a'
+// CHECK: trusted: that 'encrypt' may tell '[m.[i].raw ^ key.[i].raw for i < len m]'
+// CHECK: leak_tells.pia:24:3: failed: 'Pia.Leak.reveal<usize>' tells no more than this function's 'tells'
+// CHECK-NEXT: counterexample: {{.*}}what one run tells = {{[0-9]+}}, what another tells = {{[0-9]+}}
+// CHECK: leak_tells.pia:26:37: failed: what 'Pia.Leak.reveal<u32>' tells is the same whatever the secrets are, as this function has no 'tells'
+// CHECK-NEXT: counterexample: k.raw = {{[0-9]+}}, k.raw in another run = {{[0-9]+}}, what one run tells = {{[0-9]+}}, what another tells = {{[0-9]+}}
+// CHECK: leak_tells.pia:31:3: proved: 'Pia.Leak.reveal<u32>' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:34:3: failed: 'Pia.Leak.reveal<u32>' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:38:30: proved: what 'Pia.Leak.reveal<u32>' tells is the same whatever the secrets are
+// CHECK: leak_tells.pia:41:3: proved: 'low' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:41:11: proved: 'low' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:44:3: failed: 'low' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:49:13: proved: 'Pia.Leak.reveal<u32>' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:52:20: failed: 'Pia.Leak.reveal<u32>' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:62:15: proved: 'Pia.Leak.reveal<u8>' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:63:3: proved: 'Pia.Leak.reveal<u8>' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:63:25: proved: 'Pia.Leak.reveal<u8>' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:74:3: proved: 'Pia.Leak.reveal_all' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:78:3: failed: 'Pia.Leak.reveal_all' tells no more than this function's 'tells'
+// CHECK: leak_tells.pia:86:3: failed: what 'Pia.Leak.reveal<u8>' tells is the same whatever the secrets are
+// CHECK: 7 failed, 0 skipped
+*)

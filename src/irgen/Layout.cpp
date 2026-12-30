@@ -648,6 +648,10 @@ R Gen::genCast(const Node &n, Type expected) {
   // the view is never the empty one that misaligned bytes give.
   if (!abstractTo && !abstractFrom && !toRecord && !fromRecord && from >= size)
     op->setAttr("pia.aligned", b_.getUnitAttr());
+  // Records' fields are these bytes only where they lie side by side, which is
+  // checked when the cast runs (#2397).
+  if (fromRecord && mlir::isa<RecordType>(bs.getElementType()))
+    op->setAttr("pia.together", b_.getUnitAttr());
   if (fill) {
     op->setAttr("pia.fill", b_.getI64IntegerAttr(*fill));
     Type elem = sl.getElementType();

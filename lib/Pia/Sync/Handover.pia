@@ -19,7 +19,6 @@
 module Pia.Sync.Handover @trusted : Handovers
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
-import Pia.Task.Queue.Queues { address }
 
 interface Handovers = sig
   (** The memory of a slot or a desk: its words, and the data. *)
@@ -225,8 +224,7 @@ let cell_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrow
   | Err _ -> Err x
   | Ok lease ->
     let { slot = there; i; _ } = lease in
-    let bytes : [u8] = cast there in
-    let at = address bytes in
+    let at = unsafe pointer there in
     let w : mutable [u64] = unsafe view at 4 in
     for k in 0 .. 4 do w.[k] <- 0 done;
     assume held at;

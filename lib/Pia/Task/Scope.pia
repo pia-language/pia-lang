@@ -17,7 +17,7 @@
    of which leaves it `ready`, and each task gives back the block that was lent
    for it. *)
 module Pia.Task.Scope @trusted : Scopes
-import Pia.Task.Queue.Queues { node, held, line, no_line, stand, dismiss, no_more, address, get, put, install, vanish }
+import Pia.Task.Queue.Queues { node, held, line, no_line, stand, dismiss, no_more, get, put, install, vanish }
 import Pia.Task.Tasks { Task, pause }
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
@@ -115,8 +115,7 @@ let make () : result scope Pia.Mem.Alloc.oom
   | Ok { slot; i; _ } ->
     assume moved slot.[0];
     slot.[0] <- { live = 0; waiters = no_line };
-    let bytes : [u8] = cast slot in
-    Ok { at = address bytes; block = i }
+    Ok { at = unsafe pointer slot; block = i }
 
 (* Counts one task more, and one less: the last to end wakes the task that
    closes the scope. *)
@@ -166,8 +165,7 @@ let start (t : type where Sendable t && Task t unit) (s : borrowed(first) inout 
 = match Pia.Mem.Cache.take<cell t> with
   | Err _ -> Err first
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     assume held at && held s.at;
     set_member at { home = s.at; block = i };
     put (frame_of at) first;
@@ -207,7 +205,7 @@ let mem_in (a : type) (at : u64) (m : moved a) : unit
    `put` look for it. So `words` takes 15 words more than the frame. `settle`
    writes the place and is where the node is. *)
 let settle (slot : borrowed mutable [u64]) (i : Pia.Mem.Pool.number) (home : u64) : u64
-= let base = address (cast slot.[..]) in
+= let base = unsafe pointer slot in
   let from = (base +| 63) / 64 * 64 in
   let w : mutable [place] = unsafe view from 1 in
   w.[0] <- { base = base; long = len slot; block = i; home = home };
@@ -250,8 +248,7 @@ let make_in (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (m : move
   | Err _ -> Err m
   | Ok { slot; i; _ } ->
     let spec own : int = owner m in
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     let w : mutable [room] = unsafe view at 1 in
     assume moved w.[0];
     w.[0] <- { live = 0; waiters = no_line };

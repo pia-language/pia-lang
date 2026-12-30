@@ -1,0 +1,109 @@
+(* A write through a `cast` of an array, or of a view of it that has no name,
+   writes the array (#2393). Each function claims the value from before the
+   write, and fails.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let zero (w : inout mutable [u32]) : unit
+  requires len w = 1
+= w.[0] <- 0
+
+let part (x : borrowed mutable [u32]) : borrowed(x) mutable [u32]
+  requires len x = 1
+  ensures len result = 1
+= x.[0 .. 1]
+
+(* A local array.
+   CHECK: cast_writes_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let local () : u32
+  ensures result = 5
+= let b : mutable [u32; 2] = zeros in
+  b.[0] <- 5;
+  let w : mutable [u32] = cast b.[0 .. 1] in
+  w.[0] <- 0;
+  b.[0]
+
+(* A parameter's array, which the caller reads.
+   CHECK: cast_writes_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let parameter (b : inout mutable [u32; 2]) : unit
+  ensures b.[0] = 5
+= b.[0] <- 5;
+  let w : mutable [u32] = cast b.[0 .. 1] in
+  w.[0] <- 0
+
+(* The bytes of its elements.
+   CHECK: cast_writes_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let bytes () : bool
+  ensures result
+= let b : mutable [f32; 1] = zeros in
+  b.[0] <- 5.0;
+  let w : mutable [u8] = cast b.[0 .. 1] in
+  (if len w > 3 then w.[3] <- 0 else ());
+  b.[0] = 5.0f32
+
+(* In a loop.
+   CHECK: cast_writes_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let looped () : u32
+  ensures result = 5
+= let b : mutable [u32; 2] = zeros in
+  b.[0] <- 5;
+  let w : mutable [u32] = cast b.[0 .. 1] in
+  for i in 0 .. len w do w.[i] <- 0 done;
+  b.[0]
+
+(* A view of it that a call returned.
+   CHECK: cast_writes_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let returned () : u32
+  ensures result = 5
+= let b : mutable [u32; 1] = zeros in
+  b.[0] <- 5;
+  let w : mutable [u32] = part b.[0 .. 1] in
+  w.[0] <- 0;
+  b.[0]
+
+(* By a call, given the `cast` itself.
+   CHECK: cast_writes_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let argument () : u32
+  ensures result = 5
+= let b : mutable [u32; 1] = zeros in
+  b.[0] <- 5;
+  zero (cast b.[0 .. 1]);
+  b.[0]
+
+(* The same of a slice.
+   CHECK: cast_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let slice (b : inout mutable [u32]) : u32
+  requires len b = 1
+  ensures result = 5
+= b.[0] <- 5;
+  zero (cast b);
+  b.[0]
+
+(* By a call, given a part of the view.
+   CHECK: cast_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let part_of_view (b : inout mutable [u32]) : u32
+  requires len b = 1
+  ensures result = 5
+= b.[0] <- 5;
+  let w : mutable [u32] = cast b in
+  zero w.[0 .. 1];
+  b.[0]
+
+(* One field of a record (#2396).
+   CHECK: cast_writes_unproved.pia:[[@LINE+5]]:3: failed: the postcondition holds
+*)
+let pair = type { x : u32; y : u32 }
+let field (b : inout mutable [u8]) : u8
+  requires len b = 8
+  ensures result = 5
+= let w : mutable [pair] = cast b in
+  b.[7] <- 5;
+  (if len w = 1 then w.[0].y <- 0 else ());
+  b.[7]

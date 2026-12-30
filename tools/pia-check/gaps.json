@@ -39,7 +39,7 @@
    "contracts": 14
   },
   "lib/Pia/Core/Charconv.pia": {
-   "meanings": 3,
+   "meanings": 2,
    "facts": 12
   },
   "lib/Pia/Core/Digits.pia": {
@@ -49,7 +49,9 @@
    "contracts": 1
   },
   "lib/Pia/Core/Int.pia": {},
-  "lib/Pia/Core/Option.pia": {},
+  "lib/Pia/Core/Option.pia": {
+   "contracts": 1
+  },
   "lib/Pia/Core/Order.pia": {
    "facts": 3
   },
@@ -68,6 +70,13 @@
   },
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
+  "tests/verify/address_views.pia": {
+   "goals": 44,
+   "promises": 6,
+   "calls": 3,
+   "contracts": 4,
+   "facts": 35
+  },
   "tests/verify/arena.pia": {
    "goals": 3,
    "promises": 1,
@@ -88,8 +97,7 @@
    "contracts": 1
   },
   "tests/verify/blanket_param.pia": {
-   "contracts": 1,
-   "facts": 1
+   "contracts": 1
   },
   "tests/verify/body_after_ensures.pia": {},
   "tests/verify/borrow_interface.pia": {},
@@ -123,6 +131,11 @@
   },
   "tests/verify/cast_variants.pia": {
    "facts": 1
+  },
+  "tests/verify/cast_writes.pia": {
+   "goals": 5,
+   "promises": 2,
+   "calls": 1
   },
   "tests/verify/cells_state.pia": {
    "facts": 1
@@ -164,9 +177,7 @@
    "facts": 3
   },
   "tests/verify/defer.pia": {},
-  "tests/verify/defer_fallible.pia": {
-   "contracts": 1
-  },
+  "tests/verify/defer_fallible.pia": {},
   "tests/verify/destructuring.pia": {},
   "tests/verify/digit_separators.pia": {},
   "tests/verify/distinct_derives.pia": {},
@@ -175,12 +186,8 @@
   },
   "tests/verify/division_facts.pia": {},
   "tests/verify/emit.pia": {},
-  "tests/verify/error_set_unions.pia": {
-   "contracts": 1
-  },
-  "tests/verify/error_sets.pia": {
-   "contracts": 1
-  },
+  "tests/verify/error_set_unions.pia": {},
+  "tests/verify/error_sets.pia": {},
   "tests/verify/explicit_type_args_inout.pia": {},
   "tests/verify/foreign_slices.pia": {},
   "tests/verify/frames_opaque.pia": {
@@ -213,31 +220,24 @@
    "calls": 1
   },
   "tests/verify/guarded_spec_fallback.pia": {},
-  "tests/verify/handlers.pia": {
-   "contracts": 1
-  },
+  "tests/verify/handlers.pia": {},
   "tests/verify/handouts.pia": {
    "goals": 2,
    "contracts": 1
   },
   "tests/verify/handouts_unsafe.pia": {},
-  "tests/verify/hidden_loans.pia": {
-   "contracts": 1
-  },
+  "tests/verify/hidden_loans.pia": {},
   "tests/verify/hof_overload.pia": {},
   "tests/verify/hof_threaded.pia": {},
   "tests/verify/inherited_quantified_contract.pia": {
    "goals": 1,
    "promises": 1
   },
-  "tests/verify/inout_arguments.pia": {
-   "contracts": 2
-  },
+  "tests/verify/inout_arguments.pia": {},
   "tests/verify/inout_payload.pia": {
    "goals": 3,
    "promises": 1,
-   "calls": 4,
-   "facts": 1
+   "calls": 4
   },
   "tests/verify/int_blast_axioms.pia": {},
   "tests/verify/int_conversions.pia": {
@@ -250,7 +250,7 @@
    "facts": 1
   },
   "tests/verify/kept.pia": {
-   "facts": 5
+   "facts": 4
   },
   "tests/verify/lambda_captures.pia": {},
   "tests/verify/lambda_find.pia": {},
@@ -323,11 +323,9 @@
   "tests/verify/out_owned.pia": {},
   "tests/verify/overflow.pia": {},
   "tests/verify/overload_arity.pia": {},
-  "tests/verify/overloads.pia": {
-   "contracts": 1
-  },
+  "tests/verify/overloads.pia": {},
   "tests/verify/own_apply.pia": {
-   "contracts": 4,
+   "contracts": 3,
    "facts": 1
   },
   "tests/verify/parallel.pia": {},
@@ -354,9 +352,7 @@
   "tests/verify/proof_cache_linear_cost.pia": {},
   "tests/verify/proof_cache_stages.pia": {},
   "tests/verify/pure_contract_calls.pia": {
-   "goals": 1,
-   "contracts": 1,
-   "facts": 24
+   "goals": 1
   },
   "tests/verify/quantified_defs.pia": {
    "goals": 4,
@@ -365,19 +361,15 @@
   },
   "tests/verify/quantified_slots.pia": {},
   "tests/verify/range_adaptors.pia": {
-   "meanings": 1,
-   "facts": 6
+   "meanings": 1
   },
   "tests/verify/range_arith.pia": {},
   "tests/verify/range_bounds.pia": {
    "facts": 1
   },
-  "tests/verify/range_move.pia": {
-   "contracts": 1
-  },
+  "tests/verify/range_move.pia": {},
   "tests/verify/range_views.pia": {
-   "meanings": 1,
-   "facts": 1
+   "meanings": 1
   },
   "tests/verify/raw_strings.pia": {},
   "tests/verify/read_block.pia": {
@@ -392,24 +384,25 @@
   "tests/verify/rec_size.pia": {},
   "tests/verify/rec_types.pia": {},
   "tests/verify/record_buffers.pia": {
-   "facts": 3
+   "facts": 2
   },
   "tests/verify/record_eq_buffers.pia": {},
+  "tests/verify/record_held_writes.pia": {
+   "goals": 2,
+   "promises": 1
+  },
   "tests/verify/record_literal_overloads.pia": {},
   "tests/verify/record_payloads.pia": {},
   "tests/verify/record_rows.pia": {
    "goals": 2,
    "promises": 2,
-   "facts": 8
+   "facts": 1
   },
   "tests/verify/record_slice_many_fields.pia": {},
   "tests/verify/record_views_in_elements.pia": {
-   "goals": 1,
-   "facts": 6
+   "goals": 1
   },
-  "tests/verify/records.pia": {
-   "contracts": 1
-  },
+  "tests/verify/records.pia": {},
   "tests/verify/reference_model.pia": {},
   "tests/verify/refines.pia": {
    "goals": 1,
@@ -434,9 +427,7 @@
   },
   "tests/verify/shared_read_guards.pia": {},
   "tests/verify/shift_width.pia": {},
-  "tests/verify/short_circuit_writes.pia": {
-   "contracts": 5
-  },
+  "tests/verify/short_circuit_writes.pia": {},
   "tests/verify/size_classes.pia": {
    "calls": 1,
    "meanings": 1
@@ -507,6 +498,12 @@
   "tests/verify/target_items.pia": {},
   "tests/verify/target_queries.pia": {},
   "tests/verify/target_theory.pia": {},
+  "tests/verify/tells.pia": {
+   "goals": 20,
+   "calls": 14,
+   "contracts": 3,
+   "facts": 81
+  },
   "tests/verify/theory_check_budget.pia": {},
   "tests/verify/theory_record_triggers.pia": {
    "contracts": 2
@@ -514,9 +511,7 @@
   "tests/verify/total_metaprograms.pia": {},
   "tests/verify/trivial_model.pia": {},
   "tests/verify/trust_checks.pia": {},
-  "tests/verify/tuples.pia": {
-   "contracts": 1
-  },
+  "tests/verify/tuples.pia": {},
   "tests/verify/type_alias_params.pia": {},
   "tests/verify/type_aliases.pia": {},
   "tests/verify/type_bounds.pia": {},
@@ -552,8 +547,7 @@
   },
   "tests/verify/verify_only_generic.pia": {},
   "tests/verify/view_results.pia": {
-   "meanings": 1,
-   "facts": 1
+   "meanings": 1
   },
   "tests/verify/wait_overloads.pia": {},
   "tests/verify/walks.pia": {
@@ -574,12 +568,14 @@
  "refused": [
   "tests/verify/abort_record.pia",
   "tests/verify/abstract_rows.pia",
+  "tests/verify/address_views_unproved.pia",
   "tests/verify/and_call_guards.pia",
   "tests/verify/arg_overlap.pia",
   "tests/verify/argument_writes.pia",
   "tests/verify/array_assigned_lent.pia",
   "tests/verify/array_buffers.pia",
   "tests/verify/atomic_buffers.pia",
+  "tests/verify/atomic_cast_writes_unproved.pia",
   "tests/verify/atomics.pia",
   "tests/verify/bit_counts.pia",
   "tests/verify/borrow_call_write_through.pia",
@@ -598,6 +594,7 @@
   "tests/verify/cast_leases.pia",
   "tests/verify/cast_slices.pia",
   "tests/verify/cast_typed.pia",
+  "tests/verify/cast_writes_unproved.pia",
   "tests/verify/chosen_arrays.pia",
   "tests/verify/chosen_buffers.pia",
   "tests/verify/chosen_write_goals.pia",
@@ -721,6 +718,7 @@
   "tests/verify/record_arrays_apart.pia",
   "tests/verify/record_carve.pia",
   "tests/verify/record_contract_guards.pia",
+  "tests/verify/record_held_writes_unproved.pia",
   "tests/verify/record_invariants.pia",
   "tests/verify/record_views_apart.pia",
   "tests/verify/refines_wrong.pia",

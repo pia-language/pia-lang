@@ -922,6 +922,7 @@ import Pia.Leak.Leak { secret, hide_all, reveal, same_bytes, select, less }
 let tag_ok (tag : [u8]) (want : [secret u8]) : bool
   requires len tag = 16 && len want = 16
   ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
+  tells forall (i in 0 .. 16). tag.[i] = want.[i].raw
 = reveal (same_bytes (hide_all tag) want)
 
 let largest (a : secret u32) (b : secret u32) : secret u32
@@ -929,7 +930,7 @@ let largest (a : secret u32) (b : secret u32) : secret u32
 = select (less a b) b a
 ```
 
-The usual loop that stops at the first byte that differs is an error, since `tag.[i] = want.[i]` has no public answer ([tests/std/leak_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/leak_errors.pia)). A type names the functions that make it public, as `@secret(reveal, reveal_all)`, and `--trust-report` lists every call of one, because no proof can say that a program may tell a value. A module can have a secret type of its own ([tests/modules/secret.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/secret.pia)):
+The usual loop that stops at the first byte that differs is an error, since `tag.[i] = want.[i]` has no public answer ([tests/std/leak_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/leak_errors.pia)). A type names the functions that make it public, as `@secret(reveal, reveal_all)`, and a function that calls one says in a `tells` clause what it lets out. piac compares two runs with different secrets and proves that they tell no more than that, so a tag check that also said where the tags differ would fail ([what a reveal tells](hardware-attacks.md#what-a-reveal-tells)). `--trust-report` lists every clause, because whether a program may tell a value is for a person to decide. A module can have a secret type of its own ([tests/modules/secret.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/secret.pia)):
 
 ```ocaml
 let key = type { raw : u32 } @secret(open_key)
@@ -940,10 +941,11 @@ let bxor_key (a : key) (b : key) : key
 
 let open_key (k : key) : u32
   ensures result = k.raw
+  tells k
 = k.raw
 ```
 
-An importer writes `a ^ b` for `bxor_key a b`: an operator on a record calls the function of the type's module that is named for the operator and the type. These are rules about the Pia program. The compiled code is checked too, in every object piac makes for x86-64 and arm64: a secret that reaches a branch, an address, a division or an instruction whose time nobody has measured is an error there, whether the module's own code asked for it or the optimiser put it back ([hardware attacks](hardware-attacks.md#secrets-and-constant-time), [tests/codegen/secret_told.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/secret_told.pia)). A function that holds a secret clears its registers and its stack before it returns, and secrets in the heap are overwritten when their memory is given back ([erasure](hardware-attacks.md#erasure)).
+An importer writes `a ^ b` for `bxor_key a b`: an operator on a record calls the function of the type's module that is named for the operator and the type. These are rules about the Pia program. The compiled code is checked too, in every object piac makes for x86-64 and arm64: a secret that reaches a branch, an address, a division or an instruction whose time nobody has measured is an error there, whether the module's own code asked for it or the optimiser put it back ([hardware attacks](hardware-attacks.md#secrets-and-constant-time), [tests/codegen/secret_told.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/secret_told.pia)). A function that holds a secret clears its registers and its stack before it returns, and secrets in the heap are overwritten when their memory is given back ([erasure](hardware-attacks.md#erasure)). None of this protects a secret from Spectre yet ([speculation](hardware-attacks.md#speculation)).
 
 Arrays and slices can hold records. The compiler stores them as one buffer per field, so a loop over one field reads contiguous memory and vectorises:
 

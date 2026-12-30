@@ -52,7 +52,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Promises about cost.** `costs` and stack bounds, for a control step that ends in time.
 
-**Keeping a secret.** `secret t`, `select` and `reveal`, and the check that the compiled code's time tells nobody the controller's key.
+**Keeping a secret.** `secret t`, `select` and `reveal`, a `tells` clause that says what the program may show of the key and the proof that it shows no more, and the check that the compiled code's time tells nobody the controller's key.
 
 ## Part 5: Making the language yours
 

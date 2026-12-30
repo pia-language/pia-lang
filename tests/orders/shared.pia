@@ -3,7 +3,7 @@
 @trusted
 
 import Pia.Sys.Thread.Threads { spawn, join }
-import Pia.Task.Queue.Queues { address, held }
+import Pia.Task.Queue.Queues { held }
 import Pia.Task.Shared.Shareds { put, take }
 
 (* A digit in base 8 for each task, so that one taken twice shows. *)
@@ -29,6 +29,6 @@ let each_taken_once () : bool @anyorder
 = let words : mutable [u64; 48] = zeros in
   let first : mutable [u64; 1] = zeros in
   let second : mutable [u64; 1] = zeros in
-  let a = address (cast first.[..]) in
-  let b = address (cast second.[..]) in
+  let a = unsafe pointer first in
+  let b = unsafe pointer second in
   if a = 0 || b = 0 then true else program (cast words.[..]) a b

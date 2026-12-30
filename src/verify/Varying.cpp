@@ -19,7 +19,8 @@ bool isAtomicOp(Operation *op) {
 
 // An op whose result its operands do not decide: an atomic one, or a call of
 // code that is not here to read, C's or what a reference holds, or memory at
-// an address. A value that a spread gathers is the other iterations', not C's.
+// an address, or an address itself, since two buffers that hold the same are at
+// two. A value that a spread gathers is the other iterations', not C's.
 // A cast is a view within what it was given, or once split into its records'
 // fields, one that is filled. A call through a box gives what the box and its
 // arguments decide where the requirement is a function (`pia.function`), since
@@ -30,6 +31,8 @@ bool mayVary(Operation *op) {
   if (mlir::isa<ViewOp>(op))
     return !op->hasAttr("pia.within") && !op->hasAttr("pia.fill") &&
            !op->hasAttr(PiaDialect::getSpecStateAttrName());
+  if (mlir::isa<AddressOp>(op))
+    return op->hasAttr("pia.bytes"); // `unsafe pointer b`, no cast's own
   if (mlir::isa<BoxCallOp>(op))
     return !op->hasAttr("pia.function");
   return isAtomicOp(op) || mlir::isa<mlir::func::CallIndirectOp, StateOp>(op);

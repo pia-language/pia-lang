@@ -89,6 +89,7 @@ pia_library(
         ":calls",
         ":core_file",
         ":forms",
+        ":literals",
         ":meaning",
         ":terms",
         ":typed",
@@ -440,6 +441,7 @@ pia_library(
         ":inlined",
         ":states",
         ":terms",
+        ":typed",
         ":values",
         ":written",
     ],
@@ -1017,6 +1019,43 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# State again, for ranges of bytes that may overlap: what a range holds after
+# writes, its tag, and the state that it is in (#1300).
+# bytes_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "bytes",
+    src = "Bytes.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":claims",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "bytes_run",
+    src = "testdata/bytes_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":claims",
+        ":kernels",
+        ":bytes",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "bytes_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :bytes_run)"],
+    data = [":bytes_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Its fifth, operators: how what they make compares.
 # operators_run.pia exits with 0 when the two find what follows, and no more.
 pia_library(
@@ -1219,6 +1258,8 @@ sh_test(
         "$(rootpath testdata/leaning.pia)",
         "$(rootpath testdata/dearer.pia)",
         "$(rootpath testdata/aimed.pia)",
+        "$(rootpath testdata/parts.pia)",
+        "$(rootpath testdata/grids.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1256,6 +1297,8 @@ sh_test(
         "testdata/leaning.pia",
         "testdata/dearer.pia",
         "testdata/aimed.pia",
+        "testdata/parts.pia",
+        "testdata/grids.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",

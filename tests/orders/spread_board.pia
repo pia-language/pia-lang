@@ -5,7 +5,6 @@
 @trusted
 
 import Pia.Sys.Thread.Threads { spawn, join }
-import Pia.Task.Queue.Queues { address }
 import Pia.Task.Finish.Finishes { finish, over }
 import Pia.Task.Board.Boards { put_up, come_in, shut, leave, some }
 
@@ -60,4 +59,4 @@ let program (b : borrowed [atomic u64]) (at : u64) : bool
 let each_part_once () : bool @anyorder
 = let board : mutable [u64; 128] = zeros in
   let words : mutable [u64; 4] = zeros in
-  program (cast board.[..]) (address (cast words.[..]))
+  program (cast board.[..]) (unsafe pointer words)

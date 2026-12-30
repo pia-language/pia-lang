@@ -120,8 +120,38 @@ bool Encoder::step(Operation *op) {
     return true;
   }
 
-  if (mlir::isa<mlir::func::ReturnOp>(op))
+  if (auto ret = mlir::dyn_cast<mlir::func::ReturnOp>(op)) {
+    // What a function that `@secret(f)` names gives is public.
+    std::vector<Told> given;
+    for (auto [i, v] : llvm::enumerate(ret.getOperands()))
+      if (fn_.getResultAttr(i, "pia.told"))
+        given.push_back(toldOf(v));
+    if (!given.empty())
+      toldGoal(op, "what it makes public is no more than its 'tells'",
+               std::move(given));
     return true;
+  }
+  if (auto a = mlir::dyn_cast<ArbitraryOp>(op);
+      a && mlir::isa<SliceType>(a.getType())) {
+    if (Type sort = sortOf(a.getType())) {
+      arrays_[a] = declare(sort, "", false);
+      lengths_[a] = declare(bvType(), "", false);
+      assertTerm(inRange(lengths_[a], indexRange()));
+    }
+    return true;
+  }
+  if (auto t = mlir::dyn_cast<contract::TellsOp>(op)) {
+    if (t->hasAttr("pia.each")) {
+      // Its elements are those of a buffer that nothing else names.
+      assume(term(t.getValues()[2]));
+      ownTells_.push_back(
+          {arrays_.lookup(t.getValues()[0]), term(t.getValues()[1]), {}});
+      return true;
+    }
+    for (Value v : t.getValues())
+      ownTells_.push_back(toldOf(v));
+    return true;
+  }
 
   if (auto r = mlir::dyn_cast<contract::RequiresOp>(op)) {
     assume(term(r.getPredicate()));

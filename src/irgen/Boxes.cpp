@@ -237,6 +237,13 @@ std::vector<uint32_t> contractEnds(const std::vector<const Node *> &cs,
   return out;
 }
 
+// Whether the clause `c` goes where a call's clauses of kind `kind` do: what
+// it tells is read at entry, as what it requires is.
+bool isOf(const Node &c, NodeKind kind) {
+  return c.kind == kind ||
+         (kind == NodeKind::Requires && c.kind == NodeKind::Tells);
+}
+
 // What a requirement's bounds say of a call through a box: those on the
 // stack and the event counters. A bound on a function of the concept's
 // module counts nothing a box's caller names.
@@ -554,7 +561,8 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
     std::string out;
     std::vector<uint32_t> ends = contractEnds(cs, text);
     for (size_t i = 0; i < cs.size(); ++i)
-      if (cs[i]->kind != NodeKind::Costs) // code's, not an axiom's
+      if (cs[i]->kind != NodeKind::Costs &&
+          cs[i]->kind != NodeKind::Tells) // code's, not an axiom's
         out += cat("\n  ", text.contract(*cs[i], ends[i], rename));
     return out;
   };
@@ -682,7 +690,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
                        const std::map<std::string, std::string> &rename) {
       std::string out;
       for (size_t i = 0; i < q.contracts.size(); ++i)
-        if (q.contracts[i]->kind == kind)
+        if (isOf(*q.contracts[i], kind))
           out += cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
       return out;
     };
@@ -1007,7 +1015,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
           std::string out;
           std::vector<uint32_t> ends = contractEnds(q.contracts, text);
           for (size_t i = 0; i < q.contracts.size(); ++i)
-            if (q.contracts[i]->kind == kind)
+            if (isOf(*q.contracts[i], kind))
               out +=
                   cat("\n  ", text.contract(*q.contracts[i], ends[i], inner));
           return out;
@@ -1435,7 +1443,7 @@ viewSource(const std::string &entry, const Node &conceptItem, Text &text,
     std::string out;
     std::vector<uint32_t> ends = contractEnds(q.contracts, text);
     for (size_t i = 0; i < q.contracts.size(); ++i)
-      if (q.contracts[i]->kind == kind)
+      if (isOf(*q.contracts[i], kind))
         out += cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
     return out;
   };

@@ -404,11 +404,27 @@ struct Infix {
 };
 std::optional<Infix> infixOf(const Node &e) {
   static const std::map<std::string, std::pair<const char *, int>> calls = {
-      {"implies", {"==>", 1}}, {"or", {"||", 2}}, {"and", {"&&", 3}},
-      {"eq", {"=", 4}},        {"ne", {"<>", 4}}, {"lt", {"<", 4}},
-      {"le", {"<=", 4}},       {"gt", {">", 4}},  {"ge", {">=", 4}},
-      {"add", {"+", 5}},       {"sub", {"-", 5}}, {"mul", {"*", 6}},
-      {"div", {"/", 6}}};
+      {"implies", {"==>", 1}},
+      {"or", {"||", 2}},
+      {"and", {"&&", 3}},
+      {"eq", {"=", 4}},
+      {"ne", {"<>", 4}},
+      {"lt", {"<", 4}},
+      {"le", {"<=", 4}},
+      {"gt", {">", 4}},
+      {"ge", {">=", 4}},
+      {"add", {"+", 5}},
+      {"sub", {"-", 5}},
+      {"mul", {"*", 6}},
+      {"div", {"/", 6}},
+      {"rem", {"%", 6}},
+      // Bracketed beside any other, so that nobody has to know which binds
+      // tighter.
+      {"band", {"&", 0}},
+      {"bor", {"|", 0}},
+      {"bxor", {"^", 0}},
+      {"shl", {"<<", 0}},
+      {"shr", {">>", 0}}};
   if (e.kind == NodeKind::Binary && e.kids.size() == 2) {
     for (const auto &[name, op] : calls)
       if (e.text == op.first)
@@ -472,6 +488,32 @@ std::string show(const Node &e) {
       out += (i ? " " : "") + a;
     }
     return out;
+  }
+  case NodeKind::If:
+    if (e.kids.size() != 3)
+      return "...";
+    return cat("if ", show(*e.kids[0]), " then ", show(*e.kids[1]), " else ",
+               show(*e.kids[2]));
+  case NodeKind::ArrayFor:
+    return cat("[", show(*e.kids[0]), " for ", e.text, " < ", show(*e.kids[1]),
+               "]");
+  case NodeKind::Quantifier: {
+    std::string out = cat(e.text, " ");
+    for (size_t i = 0; i + 1 < e.kids.size(); ++i) {
+      const Node &b = *e.kids[i];
+      if (b.kids.empty())
+        return "...";
+      const Node &over = *b.kids[0];
+      if (b.kind == NodeKind::RangeBinder && over.kids.size() == 2)
+        out += cat("(", b.text, " in ", show(*over.kids[0]), " .. ",
+                   show(*over.kids[1]), ")");
+      else if (b.kind == NodeKind::Binder && over.kind == NodeKind::TypeName)
+        out += cat("(", b.text, " : ", over.text, ")");
+      else
+        return "...";
+      out += i + 2 < e.kids.size() ? " " : ". ";
+    }
+    return out + show(*e.kids.back());
   }
   default:
     return "...";

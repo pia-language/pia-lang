@@ -50,6 +50,19 @@ def Contract_ReadsOp : Contract_Op<"reads"> {
   let assemblyFormat = "$buffer `[` $lo `,` $hi `]` (`by` $owner^)? attr-dict `:` type($buffer) `,` type($lo) `,` type($hi) (`,` type($owner)^)?";
 }
 
+def Contract_TellsOp : Contract_Op<"tells"> {
+  let summary = "a value that a run of the function may tell of its secrets";
+  let description = [{
+    `tells e` on a function (ADR 0104, section 2). Two runs of the function
+    from the same public arguments, in which `e` is the same, make the same
+    values public. A call proves that the values its callee tells are the
+    same in two such runs of the caller. A record is its fields, and a buffer
+    is its elements at entry.
+  }];
+  let arguments = (ins Variadic<AnyType>:$values);
+  let assemblyFormat = "$values attr-dict `:` type($values)";
+}
+
 def Contract_EnsuresOp : Contract_Op<"ensures"> {
   let summary = "a postcondition the body must establish at every return";
   let arguments = (ins I1:$predicate);
@@ -277,6 +290,7 @@ def Contract_ObligationKind : I32EnumAttr<"ObligationKind", "where a proof goal 
       I32EnumAttrCase<"shift", 11>,     // a shift amount is below the width
       I32EnumAttrCase<"emptyslot", 12>, // an owning element written over owns nothing
       I32EnumAttrCase<"cleanup", 13>,   // an exit's cleanup loses no error
+      I32EnumAttrCase<"told", 14>,      // what a run makes public is in its `tells`
     ]> {
   let cppNamespace = "::pia::contract";
 }

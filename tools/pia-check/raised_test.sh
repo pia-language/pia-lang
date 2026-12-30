@@ -63,6 +63,8 @@ thrice=${57}
 leaning=${58}
 dearer=${59}
 aimed=${60}
+parts=${61}
+grids=${62}
 
 asks() {
   said "$1" "$line"
@@ -243,16 +245,17 @@ fi
 # The same of a quantifier over one variable, in what a call requires and in what
 # a loop keeps, whose body stands in another's and whose range is its type's. It
 # may say first that what it reads or calls gives numbers of their types, and it
-# may read the variable of one around it. No rule reads a definition stated there.
+# may read the variable of one around it, or what a function means of a number
+# that is one of its type.
 if turn; then
   core=$tmp/bound.core
   "$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
     fail "piac, on bound"
-  expect 0 "$core" "1 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 14"
-  renamed "pia_contract.forall 7" "pia_contract.exists 13" "pia_contract.yield 6" \
-    "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 14"
-  code 14 25 7 167
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 15 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 15"
+  renamed "pia_contract.forall 7" "pia_contract.exists 14" "pia_contract.yield 6" \
+    "smt.forall 7" "smt.exists 14" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 15"
+  code 15 25 7 187
 fi
 
 # The same of what a function's own claims say, and a callee's, where no term is
@@ -417,17 +420,16 @@ if turn; then
 fi
 
 # The same where what a function means asks for that range, of an array that a
-# goal has a name for or that an `if` chose. The one more is of what a store puts
-# in one. The type has to be that of the array, with the bounds that are asked for.
+# goal has a name for, that an `if` chose or that a store put a number in. The type has to be that of the array, with the bounds that are asked for.
 if turn; then
   core=$tmp/bytes.core
   "$piac" --verify --no-lint --core-file="$core" "$bytes" >/dev/null ||
     fail "piac, on bytes"
-  expect 0 "$core" "1 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") goals over an array of bytes ask what the code says, not 6"
-  renamed "smt.ite 5"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 7 ] || fail "$(asks "$core") goals over an array of bytes ask what the code says, not 7"
+  renamed "smt.ite 6"
   # So may the facts that goals assume, of the same functions at each element.
-  expect 0 "$core" "5 more follow from the range that the type of a number, a length or an element has"
+  expect 0 "$core" "6 more follow from the range that the type of a number, a length or an element has"
   for to in "slice<!pia.int<0, 255>/slice<!pia.int<0, 256> 3" "bv<255>/bv<254> 1"; do
     LC_ALL=C sed "s/${to% *}/g" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "0 more follow from the range that the type of a number, a length or an element has"
@@ -625,21 +627,22 @@ if turn; then
 fi
 
 # What a contract says that a function gives: the term its code makes of the
-# parameters, or its own name applied to them, for each thing it returns. One
-# counts no more when the name is another function's or another result's, or when
-# the code gives something else. One is a concept's requirement, which has no code,
-# and gives the same each time as what meets it does.
+# parameters, or its own name applied to them, for each thing it returns, and the
+# range of its type. One counts no more when the name is another function's or
+# another result's, or when the code gives something else. One is a concept's
+# requirement, which has no code, and gives the same each time as what meets it
+# does.
 if turn; then
   core=$tmp/returned.core
   "$piac" --verify --no-lint --core-file="$core" "$returned" >/dev/null ||
     fail "piac, on returned"
   line=" more are what a function gives by its own code"
   expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
-  [ "$(asks "$core")" = 24 ] || fail "$(asks "$core") rows are what a function gives, not 24"
-  renamed "spec.near(u8,.u8) 18" "spec.near(u8,.u8)!1 23" "spec.near(u8,.u8)#2!1 23" \
-    "spec.total 23" "spec.near_u8_u8_ 21" "smt.apply_func 7" "smt.eq 0" "scf.if 17" \
-    "arith.constant 22" "func.return 0"
-  code 24 42 6 23
+  [ "$(asks "$core")" = 37 ] || fail "$(asks "$core") rows are what a function gives, not 37"
+  renamed "spec.near(u8,.u8) 24" "spec.near(u8,.u8)!1 36" "spec.near(u8,.u8)#2!1 35" \
+    "spec.total 36" "spec.near_u8_u8_ 32" "smt.apply_func 11" "smt.eq 6" "scf.if 27" \
+    "arith.constant 35" "func.return 0"
+  code 37 42 6 40
 fi
 
 # What gives the same each time though it writes, as only its name says: by the
@@ -1111,6 +1114,46 @@ if turn; then
     LC_ALL=C sed "s/$(echo "$1" | sed 's/_/ /')/$(echo "$2" | sed 's/_/ /')/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what gives a value of the target with $2 for $1, not $3"
+  done
+fi
+
+# What a function gives as several things: each by its code or by its own name, and in a
+# caller by the row for that one. Two calls' flags are one term in `opened`. In
+# `whole` only a contract calls `split`, which says so in a row for what it means, as a
+# function in a specification does: five facts, that its code bears out.
+if turn; then
+  core=$tmp/parts.core
+  "$piac" --verify --no-lint --core-file="$core" "$parts" >/dev/null ||
+    fail "piac, on parts"
+  line=" more are what a function gives by its own code"
+  expect 0 "$core" "0 more say something else"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  [ "$(asks "$core")" = 39 ] || fail "$(asks "$core") facts of parts are what the code gives, not 39"
+  for change in "spec.split!1 spec.split!2 37" "bv.sdiv bv.srem 36" "spec.divided!1 spec.divided!0 36" \
+    "spec.divided spec.dividee 33" "pia.rem pia.div 38" "bv<10> bv<11> 38" "spec.opened!1 spec.opened!2 37"; do
+    set -- $change
+    LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
+  done
+  line=" facts of what a function in a specification means are"
+  [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of what split means are what its code gives, not 5"
+  renamed "spec.split!1 2" "smt.bv.sdiv 2" "spec.split 0"
+fi
+
+# A number read from an array of arrays is in the range of its type, however deep: by the
+# name for the whole, or by what was stored in it and what it started with. Not so when the
+# type or the bound is another, or when what was stored is no number of the type.
+if turn; then
+  core=$tmp/grids.core
+  "$piac" --verify --no-lint --core-file="$core" "$grids" >/dev/null ||
+    fail "piac, on grids"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  for change in "slice<!pia.int<0, 255>/slice<!pia.int<0, 256> 1" "bv<255>/bv<254> 1" "bv<65535>/bv<65534> 3" \
+    "bv<200>/bv<256> 1" "array.store/array.stole 1" "array.broadcast/array.broadcase 1" \
+    "array<2 x !pia.array<3/array<2 x !pia.arrow<3 3"; do
+    LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${change##* } more are taken on the compiler's word"
   done
 fi
 echo PASS

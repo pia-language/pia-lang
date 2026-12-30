@@ -302,7 +302,7 @@ std::map<const Node *, std::string> inheritedText(std::string_view text,
     std::vector<const Node *> clauses;
     for (const auto &c : h.entry->kids[2]->kids)
       if (c->kind == N::Requires || c->kind == N::Ensures ||
-          c->kind == N::Costs || c->kind == N::Reads)
+          c->kind == N::Costs || c->kind == N::Reads || c->kind == N::Tells)
         clauses.push_back(c.get());
     if (clauses.empty())
       continue;

@@ -1105,6 +1105,14 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     out.push_back(in[0]);
     return true;
   }
+  // Where a buffer starts, for a contract that says so and for what the
+  // library's `address` gives (ADR 0147). Other addresses are unknown.
+  if (auto a = mlir::dyn_cast<AddressOp>(op); a && a->hasAttr("pia.bytes")) {
+    Value at = startOf(a.getSlice(), views);
+    if (at)
+      out.push_back(at);
+    return at != Value();
+  }
   // `moved xs.[i]` (#1227): the slot's state, which the walk makes when
   // it is first asked for.
   if (auto m = mlir::dyn_cast<MovedOp>(op)) {

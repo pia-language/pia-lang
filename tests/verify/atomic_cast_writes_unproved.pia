@@ -1,0 +1,77 @@
+(* An atomic store to cells that a buffer was `cast` to writes the buffer
+   (#2394). Each function claims the value from before the store, and fails.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+@trusted
+module Atomic_cast_writes_unproved
+
+let set (c : borrowed atomic u32) : unit = atomic_store relaxed c 0
+
+let set_first (c : [atomic u32]) : unit
+  requires len c = 1
+= atomic_store relaxed c.[0] 0
+
+(* A store.
+   CHECK: atomic_cast_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let store (b : inout mutable [u32]) : u32
+  requires len b = 1
+  ensures result = 5
+= b.[0] <- 5;
+  let w : [atomic u32] = cast b in
+  atomic_store release w.[0] 0;
+  b.[0]
+
+(* A read and write.
+   CHECK: atomic_cast_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let added (b : inout mutable [u32]) : u32
+  requires len b = 1
+  ensures result = 5
+= b.[0] <- 5;
+  let w : [atomic u32] = cast b in
+  let _ = @wrap (atomic_add relaxed w.[0] 1) in
+  b.[0]
+
+(* A compare and swap.
+   CHECK: atomic_cast_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let swapped (b : inout mutable [u32]) : u32
+  requires len b = 1
+  ensures result = 5
+= b.[0] <- 5;
+  let w : [atomic u32] = cast b in
+  let _ = atomic_cas relaxed relaxed w.[0] 5 0 in
+  b.[0]
+
+(* A call given the cell.
+   CHECK: atomic_cast_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let by_cell (b : inout mutable [u32]) : u32
+  requires len b = 1
+  ensures result = 5
+= b.[0] <- 5;
+  let w : [atomic u32] = cast b in
+  set w.[0];
+  b.[0]
+
+(* A call given the `cast` itself.
+   CHECK: atomic_cast_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let by_cast (b : inout mutable [u32]) : u32
+  requires len b = 1
+  ensures result = 5
+= b.[0] <- 5;
+  set_first (cast b);
+  b.[0]
+
+(* The buffer is a local array.
+   CHECK: atomic_cast_writes_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let local () : u32
+  ensures result = 5
+= let b : mutable [u32; 1] = zeros in
+  b.[0] <- 5;
+  let w : [atomic u32] = cast b.[0 .. 1] in
+  atomic_store release w.[0] 0;
+  b.[0]

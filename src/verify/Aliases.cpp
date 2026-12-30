@@ -241,7 +241,16 @@ Encoder::Path Encoder::pathOf(Value v) {
 // Replaces a root buffer's contents with unknown ones, and its elements'
 // lengths too when it holds slices.
 void Encoder::havocArray(Value root) {
-  setArray(root, declare(arrays_[root].getType(), "", false));
+  Value any = declare(arrays_[root].getType(), "", false);
+  // A public buffer has the same contents in two runs that are told the same
+  // (Gen::markPublic).
+  auto arg = mlir::dyn_cast<mlir::BlockArgument>(root);
+  auto made = root.getDefiningOp<RegionOp>();
+  if (arg && arg.getOwner() == &fn_.getBody().front()
+          ? fn_.getArgAttr(arg.getArgNumber(), "pia.public") != nullptr
+          : made && made->hasAttr("pia.public"))
+    bothRuns_.insert(any);
+  setArray(root, any);
   if (innerLengths_.count(root))
     innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
 }
@@ -424,6 +433,54 @@ Value Encoder::alignOf(Value bytes) {
   if (!a)
     a = declare(bvType(), "", false);
   return a;
+}
+
+// Whether a contract or the body of `f` asks where a buffer starts.
+bool Encoder::asksWhere(mlir::func::FuncOp f) {
+  return f
+      .walk([](AddressOp a) {
+        return a->hasAttr("pia.bytes") ? mlir::WalkResult::interrupt()
+                                       : mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// The address of a buffer's first element. One of a callee is where the call's
+// own is (Demand::place), and an unknown number, new each time, where the call
+// does not say.
+Value Encoder::startOf(Value buffer, llvm::DenseMap<Value, Value> &views) {
+  Type t = buffer.getType();
+  Type e = mlir::isa<SliceType>(t) ? mlir::cast<SliceType>(t).getElementType()
+                                   : mlir::cast<ArrayType>(t).getElementType();
+  buffer = same(buffer);
+  if (cur_)
+    if (auto at = cur_->place.find(buffer); at != cur_->place.end())
+      return at->second;
+  Value root = rootBuf(buffer);
+  Value off = elementIndex(buffer, bv(0), views);
+  // Where a part of a buffer is that holds more than numbers is unknown.
+  uint64_t size = 0;
+  if (auto i = mlir::dyn_cast<IntType>(e))
+    size = llvm::PowerOf2Ceil(std::max(1u, (i.getStorageWidth() + 7) / 8));
+  else if (auto x = mlir::dyn_cast<mlir::FloatType>(e))
+    size = x.getWidth() / 8;
+  if (faceKey(buffer) || (buffer != root && (!off || size == 0)))
+    return declare(bvType(), "", false);
+  Value start;
+  if (cur_)
+    if (auto at = cur_->place.find(root); at != cur_->place.end())
+      start = at->second;
+  if (!start) {
+    mlir::Region *in = root.getParentRegion();
+    auto f = in->getParentOfType<mlir::func::FuncOp>();
+    start = f == fn_ ? alignOf(root) : declare(bvType(), "", false);
+    // An address is a `usize`, which its remainders rest on.
+    if (f == fn_ && quantifierDepth_ == 0 && placed_.insert(root).second)
+      assertTerm(inRange(start, indexRange()));
+  }
+  if (buffer == root)
+    return start;
+  return bvBin("add", start, size == 1 ? off : bvBin("mul", off, bv(size)));
 }
 
 // `at`, rounded down to an element of a face of `size`-byte elements.

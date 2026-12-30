@@ -632,19 +632,21 @@ core=$tmp/elements.core
 stored() {
   LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "$3 more say of an element of a buffer what each value stored there is"
+  expect 0 "$tmp/bad.core" "$([ "$2" = 99 ] && echo 0 || echo 1) more are taken on the compiler's word"
 }
-stored 23 99 4
+stored 23 99 3
 stored 23 -1 3
-stored 77 99 4
+stored 77 99 3
 stored 77 -1 3
-stored 41 -1 3
+stored 41 -1 2
 # Nor does the definition of a function in a specification hold of it then.
-expect 0 "$core" "28 more say nothing, name a value"
+expect 0 "$core" "29 more say nothing, name a value"
 LC_ALL=C sed "s/<55>/<-1>/g" "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "27 more say nothing, name a value"
+expect 0 "$tmp/bad.core" "28 more say nothing, name a value"
 # Nor is one of a buffer that a call gave back when the contract of the
 # function called, the first in the file, does not say it of that one: its
-# last clause but one, after the one on the buffer it is given.
+# last clause but one, after the one on the buffer it is given. The type of the
+# buffer says it then, with that of the number stored.
 fns=$(word 1)
 facts=$(word 6)
 term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
@@ -655,7 +657,8 @@ x=$(($(word $((9 + 5 * fns + f))) - 2))
 for w in $term $axiom; do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((w + x)) "$(word $((w + x - 1)))"
-  expect 0 "$tmp/bad.core" "3 more say of an element of a buffer"
+  expect 0 "$tmp/bad.core" "2 more say of an element of a buffer"
+  expect 0 "$tmp/bad.core" "1 more follow from the range that the type of a number, a length or an element has"
 done
 
 # How great a number may be that a mask, a shift, a quotient, a remainder, a

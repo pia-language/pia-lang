@@ -361,11 +361,33 @@ void Encoder::stateValue(llvm::ArrayRef<Value> results, const Demand &pre) {
   llvm::SmallVector<Value> flat;
   if (!specified && !flatSpecArgs(fn_, pre, flat))
     return;
-  for (auto [k, r] : llvm::enumerate(results)) {
+  auto state = [&](Value p) {
+    assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr("always"));
+  };
+  // What the code gives for result k, or null where that depends on what a
+  // call may give, which has a new constant here and says nothing to a caller.
+  auto given = [&](unsigned k) {
     Demand args = pre;
-    Value app = specified ? specCall(fn_, k, args) : applySpecFun(fn_, k, flat);
+    const auto unknowns = unknowns_;
+    const auto names = nextName_;
+    Value app = specCall(fn_, k, args);
+    return unknowns_ == unknowns && nextName_ == names ? app : Value();
+  };
+  for (auto [k, r] : llvm::enumerate(results)) {
+    Value app = specified ? given(k) : applySpecFun(fn_, k, flat);
     if (app && r && app.getType() == r.getType())
-      assertTerm(eq(r, app))->setAttr("pia.axiom", b_.getStringAttr("always"));
+      state(eq(r, app));
+  }
+  // A call in a contract of one that returns a record says what its code gives
+  // for each field too, where one in code only names it (stepCall).
+  if (specified || !definesFields(fn_))
+    return;
+  for (auto [k, r] : llvm::enumerate(results)) {
+    if (Value app = given(k); app && r && app.getType() == r.getType())
+      state(eq(r, app));
+    if (auto it = mlir::dyn_cast<IntType>(fn_.getResultTypes()[k]))
+      if (Value named = applySpecFun(fn_, k, flat))
+        state(inRange(named, it));
   }
 }
 

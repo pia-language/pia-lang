@@ -1,0 +1,44 @@
+(* What a function that returns several things gives, for raised_test.sh: by its own
+   code, by a call of another such function, and where two things that calls give
+   are one term, as the flags of `check` and `opened` are. *)
+let fault = type | Empty | Denied
+
+let split (x : u8) : (u8, u8)
+  ensures result.0 + result.1 = x
+= let half : u8 = x / 2 in
+  (half, x - half)
+
+let first (x : u8) : u8
+  ensures result <= x
+= let a, _ = split x in a
+
+let second (x : u8) : u8
+  ensures result <= x
+= let _, b = split x in b
+
+let divided (a : u32) (b : u32) : (u32, u32)
+  requires b > 0
+  ensures result.1 < b
+= (a / b, a % b)
+
+let digit (a : u32) : u32
+  ensures result < 10
+= let _, r = divided a 10 in r
+
+let check (x : u8) : result unit fault
+  ensures (match result with | Ok () -> x > 0 | Err _ -> true)
+= if x = 0 then Err Denied else Ok ()
+
+let read (x : u8) : result u8 fault
+  ensures (match result with | Ok v -> v = x | Err _ -> true)
+= if x = 0 then Err Empty else Ok x
+
+let opened (x : u8) : result u16 fault
+  ensures (match result with | Ok w -> w = x && x > 0 | Err _ -> true)
+= check x?;
+  let v = read x? in
+  Ok v
+
+let lemma whole () : unit
+  ensures forall (x : u8). (split x).0 + (split x).1 = x
+= ()
