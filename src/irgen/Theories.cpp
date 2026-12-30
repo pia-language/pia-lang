@@ -98,7 +98,7 @@ bool checkClauses(const Node &item, syntax::Diagnostics &diags) {
 
 // Whether `n` applies one of `fns`.
 bool names(const Node &n, const std::set<std::string> &fns) {
-  if (n.kind == NodeKind::Name && fns.count(n.text))
+  if (n.kind == NodeKind::Name && fns.contains(n.text))
     return true;
   return llvm::any_of(n.kids, [&](const NodePtr &k) { return names(*k, fns); });
 }
