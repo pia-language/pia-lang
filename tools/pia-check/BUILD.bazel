@@ -606,6 +606,19 @@ pia_library(
 )
 
 pia_library(
+    name = "lends",
+    src = "Lends.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":held",
+        ":starts",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
@@ -828,6 +841,7 @@ pia_binary(
         ":kernels",
         ":laws",
         ":laying",
+        ":lends",
         ":literals",
         ":loops",
         ":meaning",
@@ -1412,6 +1426,25 @@ sh_test(
     data = [
         "core_files.sh",
         "testdata/gone.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "lends_test",
+    size = "small",
+    srcs = ["lends_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/lends.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/lends.pia",
         ":pia-check",
         "//tools/piac",
     ],

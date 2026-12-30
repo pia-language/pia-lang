@@ -34,6 +34,8 @@ interface Starts = sig
   (** The bytes that a number takes in a buffer of the type that row at has: 0
       for a buffer of anything else, or of numbers that are not known here. *)
   let spec bytes : (c : core) -> (k : code) -> (l : logic) -> (at : usize) -> u8
+  let the_bytes : (c : core) -> (k : code) -> (l : logic) -> (at : usize) -> u8
+    ensures result = bytes c k l at
   (** Operation o, which makes v alone, is of class q and has m operands. *)
   let spec sole : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (o : usize) -> (q : u8) -> (m : u32) -> (v : u32) -> bool
   (** The buffer x is a part of y, from an index on whose term is right. *)

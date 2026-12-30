@@ -2067,6 +2067,14 @@ static std::string detailOf(Operation *op) {
   // The bytes that a call kept, which nothing may use after it.
   if (mlir::isa<contract::HavocOthersOp>(op) && op->hasAttr("pia.gone"))
     return "pia.gone";
+  // The bytes that a call lends to a contract that asks for them, and what a
+  // view of memory rests on: a contract, an `assume`, or nothing said.
+  if (mlir::isa<SliceOp>(op) && op->hasAttr("pia.lends"))
+    return "pia.lends";
+  if (mlir::isa<ViewOp>(op))
+    for (llvm::StringRef mark : {"pia.asked", "pia.lent", "pia.asks"})
+      if (op->hasAttr(mark))
+        return mark.str();
   return out;
 }
 
