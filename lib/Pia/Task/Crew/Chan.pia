@@ -148,19 +148,19 @@ let pull (t : type) (c : inout mutable channel t) : borrowed(program) t
 (* The channel at `at`, taken out of its memory by whoever has its word, and
    put back. *)
 let fetch (t : type) (at : u64) : channel t
-= assume Pia.Sync.Handover.held at;
+= assume unsafe lent at (32 + size_of (channel t)) && at % 16 = 0;
   grab at;
-  let w : mutable [channel t] = unsafe view (at +| 32) 1 in
+  let w : mutable [channel t] = unsafe view (at + 32) 1 in
   assume moved w.[0] = false;
   let c = w.[0] in
   assume sound c;
   c
 
 let store (t : type) (at : u64) (c : moved channel t) : unit
-= let w : mutable [channel t] = unsafe view (at +| 32) 1 in
+= assume unsafe lent at (32 + size_of (channel t)) && at % 16 = 0;
+  let w : mutable [channel t] = unsafe view (at + 32) 1 in
   assume moved w.[0];
   w.[0] <- c;
-  assume Pia.Sync.Handover.held at;
   Pia.Sync.Handover.release at
 
 (* The cell's type gives its size. Where its parts are is settled here, since a

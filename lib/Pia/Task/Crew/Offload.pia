@@ -65,8 +65,8 @@ let member = type { next : u64; block : Pia.Mem.Pool.number; ours : stream; it :
 (* What the pool keeps: its lock's word, and the first idle helper. *)
 let idle = type { words : [u64; 16] } @linear @sealed
 
-let lock (at : u64) : unit = assume Pia.Sync.Handover.held at; grab at
-let unlock (at : u64) : unit = assume Pia.Sync.Handover.held at; Pia.Sync.Handover.release at
+let lock (at : u64) : unit = assume unsafe lent at 4 && at % 4 = 0; grab at
+let unlock (at : u64) : unit = assume unsafe lent at 4 && at % 4 = 0; Pia.Sync.Handover.release at
 let first (at : u64) : u64 = let w : [u64] = unsafe view (at +| 64) 1 in w.[0]
 let put_first (at : u64) (h : u64) : unit = let w : mutable [u64] = unsafe view (at +| 64) 1 in w.[0] <- h
 

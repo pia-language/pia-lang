@@ -361,6 +361,9 @@ BindingPtr Gen::endsEarly(const Lenders &from) {
     if (x->state || x->ofState ||
         (x->region && x->regionOf.empty() && x->name == "program"))
       continue;
+    // Bytes that this function may give away do not end with it (ADR 0148).
+    if (x->mayGive)
+      continue;
     if (!x->kept)
       return x;
     if (BindingPtr y = endsEarly(x->lenders))

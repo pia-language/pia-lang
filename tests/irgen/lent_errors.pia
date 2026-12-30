@@ -27,7 +27,7 @@ let sum (at : u64) : unit
 
 let limit = 4
 
-(* CHECK: lent_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: how many bytes are lent is said with the parameters and numbers, and 'limit' is neither
+(* CHECK: lent_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: how many bytes are lent is said with the parameters, 'size_of' and numbers, and 'limit' is neither
 *)
 let named (at : u64) : unit
   requires unsafe lent at limit

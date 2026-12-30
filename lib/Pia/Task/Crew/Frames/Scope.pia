@@ -184,7 +184,7 @@ let words (t : type) : usize = size_of t / 8 +| 24
 let leave (task : u64) : unit
 = let at = task -| 64 in
   let home = word at 4 in
-  assume Pia.Sync.Handover.held home;
+  assume unsafe lent home 4 && home % 4 = 0;
   grab home;
   set at 0 (word home 1);
   set home 1 at;
@@ -230,7 +230,7 @@ let begin' (t : type where Sendable t && Task t unit) (r : region) (a : type whe
 (* Whether the task that waits at `door` has to, until `n` tasks have ended that
    were not taken from the list yet. *)
 let must_wait (home : u64) (n : u64) (door : u64) : bool
-= assume Pia.Sync.Handover.held home;
+= assume unsafe lent home 4 && home % 4 = 0;
   grab home;
   let there = word home 2 in
   (if there < n then (set home 3 door; set home 4 (n - there)));
@@ -239,7 +239,7 @@ let must_wait (home : u64) (n : u64) (door : u64) : bool
 
 (* The list, taken from the scope. *)
 let ended_ones (home : u64) : u64
-= assume Pia.Sync.Handover.held home;
+= assume unsafe lent home 4 && home % 4 = 0;
   grab home;
   let first = word home 1 in
   set home 1 0;

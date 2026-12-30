@@ -88,7 +88,7 @@ let first (at : u64) : u64
 (* Whether the lock was taken, and the task that waits at `door` stands in its
    line now. If not, the lock is this task's. *)
 let must_wait (at : u64) (door : u64) : bool
-= assume Pia.Sync.Handover.held at;
+= assume unsafe lent at 4 && at % 4 = 0;
   grab at;
   let busy = taken at in
   (if busy then queue at door else take_it at true);
@@ -97,7 +97,7 @@ let must_wait (at : u64) (door : u64) : bool
 
 (* Gives the lock to the first in the line, and says whether there was one. *)
 let pass_on (at : u64) : bool
-= assume Pia.Sync.Handover.held at;
+= assume unsafe lent at 4 && at % 4 = 0;
   grab at;
   let door = first at in
   (if door = 0 then take_it at false);
@@ -114,7 +114,7 @@ let seize (k : borrowed inout mutable hand) (at : u64) : unit
   if must_wait at door then wait_at k door
 
 let hand_on (k : borrowed inout mutable hand) (at : u64) : unit
-= assume Pia.Sync.Handover.held at;
+= assume unsafe lent at 4 && at % 4 = 0;
   grab at;
   let door = first at in
   (if door = 0 then take_it at false);

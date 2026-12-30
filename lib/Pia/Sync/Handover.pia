@@ -102,31 +102,32 @@ interface Handovers = sig
   let close_board : (t : type) -> (b : moved board t) -> (p : moved pen) -> unit
     requires p.id = b.id
 
-  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
-  let theory Cells
-  (** What the above is made of, each for a cell of this module: `held at` says that one is at `at`. *)
-  let spec held : (at : u64) -> bool
+  (** What the above is made of, for trusted code: each is lent a cell by its address, or the words at its start (ADR 0148). A `t` is 32 bytes into it. *)
   let cell_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (slot t) t
   let enter : (t : type) -> (at : u64) -> borrowed(program) t
-    requires held at
+    requires unsafe lent at (32 + size_of t) && at % 16 = 0
   let leave : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
-    requires held at
+    requires unsafe lent at (32 + size_of t) && at % 16 = 0
   let free : (t : type) -> (at : u64) -> (block : Pia.Mem.Pool.number) -> unit
-    requires held at
+    requires unsafe lent at (32 + size_of t) && at % 16 = 0
+    ensures unsafe lent at (32 + size_of t) = false
   let grab : (at : u64) -> unit
-    requires held at
+    requires unsafe lent at 4 && at % 4 = 0
   let release : (at : u64) -> unit
-    requires held at
+    requires unsafe lent at 4 && at % 4 = 0
   let next : (at : u64) -> u64
-    requires held at
+    requires unsafe lent at 24 && at % 8 = 0
   let turn : (at : u64) -> (which : usize) -> u64
-    requires held at && (which = 1 || which = 2)
+    requires unsafe lent at 24 && at % 8 = 0
+    requires which = 1 || which = 2
   let await : (at : u64) -> (which : usize) -> (n : u64) -> unit
-    requires held at && (which = 1 || which = 2)
+    requires unsafe lent at 24 && at % 8 = 0
+    requires which = 1 || which = 2
   let pass : (at : u64) -> (which : usize) -> unit
-    requires held at && (which = 1 || which = 2)
+    requires unsafe lent at 24 && at % 8 = 0
+    requires which = 1 || which = 2
   let call : (at : u64) -> (n : u64) -> unit
-    requires held at
+    requires unsafe lent at 24 && at % 8 = 0
 end
 
 let cell = let (t : type) => type { word : [u64; 4]; it : t } @linear @sealed
@@ -138,15 +139,6 @@ let pen = type { spec id : u64; n : u64 } @linear @sealed @sendable
 let board = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number; spec id : u64 } @linear @sealed @sendable @shareable
 let glass = type { spec id : u64 } @linear @sealed @sendable
 
-let theory Cells = sig
-  let spec here : (at : u64) -> bool
-end
-let model anywhere : Cells = struct
-  let spec here (at : u64) : bool = true
-end
-
-let spec held (at : u64) : bool = Cells.here at
-
 (* Lets the system run another thread. *)
 let give_way () : i32 @threadsafe
   ensures true
@@ -157,7 +149,6 @@ let give_way () : i32 @threadsafe
    not take it from each other. The count only shows the prover an end: it is
    more tries than a machine can make. *)
 let grab (at : u64) : unit
-  requires held at
 = let w : [atomic u32] = unsafe view at 1 in
   let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
   let got : mutable bool = false in
@@ -170,21 +161,17 @@ let grab (at : u64) : unit
   done
 
 let release (at : u64) : unit
-  requires held at
 = let w : [atomic u32] = unsafe view at 1 in atomic_store release w.[0] 0
 
 (* The words of a desk or a board: the next number, whose turn it is to write,
    and, for a board, whose turn it is to read. *)
 let next (at : u64) : u64
-  requires held at
 = let w : [atomic u64] = unsafe view at 3 in @wrap (atomic_add relaxed w.[0] 1)
 
 let turn (at : u64) (which : usize) : u64
-  requires held at && (which = 1 || which = 2)
 = let w : [atomic u64] = unsafe view at 3 in atomic_load relaxed w.[which]
 
 let await (at : u64) (which : usize) (n : u64) : unit
-  requires held at && (which = 1 || which = 2)
 = let w : [atomic u64] = unsafe view at 3 in
   let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
   while left > 0 && atomic_load acquire w.[which] <> n
@@ -196,26 +183,22 @@ let await (at : u64) (which : usize) (n : u64) : unit
 
 (* Readers end in any order, so a turn is counted up and not set. *)
 let pass (at : u64) (which : usize) : unit
-  requires held at && (which = 1 || which = 2)
 = let w : [atomic u64] = unsafe view at 3 in
   let _ = @wrap (atomic_add release w.[which] 1) in ()
 
 let call (at : u64) (n : u64) : unit
-  requires held at
 = let w : [atomic u64] = unsafe view at 3 in atomic_store release w.[1] n
 
 (* The data, taken out of the cell and put back. The type of the cell gives its
    size. Where its parts are is settled here, since a record may lay its fields
    out in another order: the words at `at`, and the data 32 bytes on. *)
 let enter (t : type) (at : u64) : borrowed(program) t
-  requires held at
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0] = false;
   w.[0]
 
 let leave (t : type) (at : u64) (x : borrowed(program) moved t) : unit
-  requires held at
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0];
   w.[0] <- x
 
@@ -227,12 +210,11 @@ let cell_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrow
     let at = unsafe pointer there in
     let w : mutable [u64] = unsafe view at 4 in
     for k in 0 .. 4 do w.[k] <- 0 done;
-    assume held at;
+    assume unsafe lent at (32 + size_of t) && at % 16 = 0;
     leave<t> at x;
     Ok { at = at; block = i }
 
 let free (t : type) (at : u64) (block : Pia.Mem.Pool.number) : unit
-  requires held at
 = let there : mutable [cell t] = unsafe view at 1 in
   Pia.Mem.Cache.give<cell t> { slot = there; i = block; owner = Pia.Mem.Cache.home }
 
@@ -241,21 +223,21 @@ let slot_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrow
 
 let take (t : type) (s : borrowed slot t) : borrowed(program) (gap, t)
 = let at = s.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   grab at;
   ({ at = at }, enter<t> at)
 
 let put (t : type) (s : borrowed slot t) (g : moved gap) (x : borrowed(program) moved t) : unit
 = let { _ } = g in
   let at = s.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   leave<t> at x;
   release at
 
 let close (t : type) (s : moved slot t) (g : moved gap) : unit
 = let { _ } = g in
   let { at; block } = s in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   free<t> at block
 
 (* A desk's id is told to nobody, so no number of another desk, such as an
@@ -269,32 +251,32 @@ let desk_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrow
 
 let draw (t : type) (d : borrowed desk t) : number
 = let at = d.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   { id = d.id; n = next at }
 
 let called (t : type) (d : borrowed desk t) (k : borrowed number) : bool
 = let at = d.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   turn at 1 = k.n
 
 let take_turn (t : type) (d : borrowed desk t) (k : moved number) : borrowed(program) (pen, t)
 = let { n; _ } = k in
   let at = d.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   await at 1 n;
   ({ id = d.id; n = n }, enter<t> at)
 
 let end_turn (t : type) (d : borrowed desk t) (p : moved pen) (x : borrowed(program) moved t) : unit
 = let { n; _ } = p in
   let at = d.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   leave<t> at x;
   call at (n +| 1)
 
 let close_desk (t : type) (d : moved desk t) (p : moved pen) : unit
 = let { n; _ } = p in
   let { at; block; _ } = d in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   free<t> at block
 
 let board_of (t : type where Sendable t && Shareable t) (x : borrowed(program) moved t) : borrowed(program) result (board t) t @allow(generic_candidate)
@@ -306,47 +288,49 @@ let board_of (t : type where Sendable t && Shareable t) (x : borrowed(program) m
 
 let draw (t : type) (b : borrowed board t) : number
 = let at = b.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   { id = b.id; n = next at }
 
 let may_read (t : type) (b : borrowed board t) (k : borrowed number) : bool
 = let at = b.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   turn at 2 = k.n
 
 let may_write (t : type) (b : borrowed board t) (k : borrowed number) : bool @allow(metaprogram_candidate)
 = let at = b.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   turn at 1 = k.n
 
 let start_read (t : type) (b : borrowed board t) (k : moved number) : glass
 = let { n; _ } = k in
   let at = b.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   await at 2 n;
   pass at 2;
   { id = b.id }
 
 let look (t : type) (b : borrowed board t) (g : borrowed glass) : borrowed(g) [t]
-= let at = b.at in unsafe view (at +| 32) 1
+= let at = b.at in
+  \ It outlives this call, as long as the glass.
+  @allow(unsafe_hazard) unsafe view (at +| 32) 1
 
 let end_read (t : type) (b : borrowed board t) (g : moved glass) : unit
 = let { _ } = g in
   let at = b.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   pass at 1
 
 let start_write (t : type) (b : borrowed board t) (k : moved number) : borrowed(program) (pen, t)
 = let { n; _ } = k in
   let at = b.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   await at 1 n;
   ({ id = b.id; n = n }, enter<t> at)
 
 let end_write (t : type) (b : borrowed board t) (p : moved pen) (x : borrowed(program) moved t) : unit
 = let { n; _ } = p in
   let at = b.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   leave<t> at x;
   pass at 2;
   pass at 1
@@ -354,5 +338,5 @@ let end_write (t : type) (b : borrowed board t) (p : moved pen) (x : borrowed(pr
 let close_board (t : type) (b : moved board t) (p : moved pen) : unit
 = let { n; _ } = p in
   let { at; block; _ } = b in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   free<t> at block

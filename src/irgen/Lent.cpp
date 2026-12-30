@@ -107,6 +107,9 @@ bool Gen::checkLentForms(const Node &item, const sema::FuncSig &sig,
     params.insert(p.name);
   std::function<const Node *(const Node &)> other =
       [&](const Node &n) -> const Node * {
+    if (n.kind == NodeKind::Apply && n.kids.size() == 2 &&
+        n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == "size_of")
+      return nullptr;
     if (n.kind == NodeKind::Name && !hasFlag(n, "prelude") &&
         !params.contains(n.text))
       return &n;
@@ -140,7 +143,7 @@ bool Gen::checkLentForms(const Node &item, const sema::FuncSig &sig,
           .has_value();
     if (const Node *o = other(*c->kids[3]))
       return fail(*o, cat("how many bytes are lent is said with the "
-                          "parameters and numbers, and '",
+                          "parameters, 'size_of' and numbers, and '",
                           o->text, "' is neither"))
           .has_value();
   }
@@ -182,12 +185,32 @@ R Gen::genLent(const Node &n) {
 // the address to be part of, if anything.
 bool Gen::takeLent(const Node &clause, Value at,
                    const std::optional<Place> &over, bool mayGive) {
-  auto len = genIndexValue(*clause.kids[3]);
-  if (!len)
-    return false;
   Location l = loc(clause);
+  R count = genContractExpr(*clause.kids[3], types_.usize());
+  if (!count)
+    return false;
+  // That many bytes are in the address space, so a sum such as `32 + size_of t`
+  // is one of its numbers: the call that lent them has shown that
+  // (lendBytes), or the program vouches for it. A product is a goal here.
+  Type usize = types_.usize();
+  auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+  std::function<void(Value)> fits = [&](Value v) {
+    auto add = v.getDefiningOp<AddOp>();
+    if (!add || add->hasAttr("pia.exact"))
+      return;
+    Value a = add.getLhs(), b = add.getRhs();
+    fits(a);
+    fits(b);
+    add.setOverflowAttr(wrap);
+    exactWrap(add);
+    Value top = counterConst(l, std::numeric_limits<uint64_t>::max());
+    derivedAssume(l, cmp(l, CmpPredicate::le, a,
+                         exactWrap(create<SubOp>(l, usize, top, b, wrap))));
+  };
+  fits(count->value);
+  Value len = toIndex(l, count->value);
   auto view =
-      create<ViewOp>(l, SliceType::get(&ctx_, types_.builtin("u8")), at, *len);
+      create<ViewOp>(l, SliceType::get(&ctx_, types_.builtin("u8")), at, len);
   view->setAttr("pia.lent", b_.getUnitAttr());
   Value start = startOf(l, view);
   derivedAssume(l, cmp(l, CmpPredicate::eq, start, at));
@@ -340,7 +363,12 @@ bool Gen::lendBytes(const Node &n, const sema::FuncSig &sig,
     pushScope();
     for (size_t k = 0; k < sig.params.size() && k < operands.size(); ++k)
       bind(sig.params[k].name, operands[k], sig.params[k].type, false);
+    // `size_of t` is of the callee's t.
+    std::vector<std::map<std::string, Type>> outer =
+        types_.replaceTypeScopes({});
+    pushTypesOf(sig);
     std::optional<Value> count = genIndexValue(*c->kids[3]);
+    types_.replaceTypeScopes(std::move(outer));
     popScope();
     if (!count)
       return false;

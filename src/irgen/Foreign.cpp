@@ -1149,6 +1149,15 @@ Value Gen::elementSize(Location l, Type t) {
   if (sum)
     all = exactWrap(create<AddOp>(l, types_.usize(), sum, all, wrap));
   derivedAssume(l, cmp(l, CmpPredicate::ge, s, all));
+  // With its type parameters' fields, which `least` leaves out, that is all
+  // there is: a buffer of records is one buffer per field, with no padding.
+  Value whole = all;
+  for (auto [i, f] : llvm::enumerate(rec.getFieldTypes()))
+    if (!rec.isSpecField(i) && standIns_.contains(f))
+      whole = exactWrap(create<AddOp>(l, types_.usize(), whole,
+                                      sizeSymbol(l, f), wrap));
+  if (whole != all)
+    derivedAssume(l, cmp(l, CmpPredicate::eq, s, whole));
   return s;
 }
 

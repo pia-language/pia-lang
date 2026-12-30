@@ -111,8 +111,8 @@ let how_far (at : u64) : stage
   if w.[0] = 0 then Empty else if w.[0] = 1 then Coming else There
 let set_how_far (at : u64) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| 8) 1 in w.[0] <- x
 
-let lock (at : u64) : unit = assume Pia.Sync.Handover.held at; grab at
-let unlock (at : u64) : unit = assume Pia.Sync.Handover.held at; Pia.Sync.Handover.release at
+let lock (at : u64) : unit = assume unsafe lent at 4 && at % 4 = 0; grab at
+let unlock (at : u64) : unit = assume unsafe lent at 4 && at % 4 = 0; Pia.Sync.Handover.release at
 
 let fresh (t : type) : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<cell t> with

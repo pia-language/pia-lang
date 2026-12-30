@@ -2533,6 +2533,7 @@ private:
   Value standInEq(Location l, Value a, Value b, Type t);
 
   Value standInSize(Location l, Type t);
+  Value sizeSymbol(Location l, Type t);
 
   void notParametric(const sema::FuncSig &generic, const std::string &why);
 

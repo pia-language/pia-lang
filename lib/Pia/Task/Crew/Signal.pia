@@ -90,8 +90,8 @@ let barrier = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @se
 let word (at : u64) (i : int{0..4}) : u64 = let w : [u64] = unsafe view (at +| i * 8) 1 in w.[0]
 let put (at : u64) (i : int{0..4}) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| i * 8) 1 in w.[0] <- x
 
-let lock (at : u64) : unit = assume Pia.Sync.Handover.held at; grab at
-let unlock (at : u64) : unit = assume Pia.Sync.Handover.held at; Pia.Sync.Handover.release at
+let lock (at : u64) : unit = assume unsafe lent at 4 && at % 4 = 0; grab at
+let unlock (at : u64) : unit = assume unsafe lent at 4 && at % 4 = 0; Pia.Sync.Handover.release at
 
 let those_waiting (at : u64) : line = let l : [line] = unsafe view (at +| 8) 1 in l.[0]
 let keep_waiting (at : u64) (x : line) : unit = let l : mutable [line] = unsafe view (at +| 8) 1 in l.[0] <- x

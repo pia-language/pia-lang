@@ -409,6 +409,14 @@ Value Gen::standInEq(Location l, Value a, Value b, Type t) {
 // a byte (elementBytes is 0 only for types `size_of` rejects), a fact of
 // the compiler.
 Value Gen::standInSize(Location l, Type t) {
+  Value s = sizeSymbol(l, t);
+  if (!contract_ && !ghost_)
+    derivedAssume(l, cmp(l, CmpPredicate::ge, s, counterConst(l, 1)));
+  return s;
+}
+
+// That constant, with nothing said about it.
+Value Gen::sizeSymbol(Location l, Type t) {
   std::string name = cat("pia.size_of<", typeName(t), ">");
   Type usize = types_.usize();
   if (!module_.lookupSymbol<mlir::func::FuncOp>(name)) {
@@ -424,12 +432,9 @@ Value Gen::standInSize(Location l, Type t) {
     f->setAttr("pia.generic_size", b_.getUnitAttr());
   }
   sized_ = true;
-  Value s = create<mlir::func::CallOp>(l, name, mlir::TypeRange{usize},
-                                       mlir::ValueRange{})
-                .getResult(0);
-  if (!contract_ && !ghost_)
-    derivedAssume(l, cmp(l, CmpPredicate::ge, s, counterConst(l, 1)));
-  return s;
+  return create<mlir::func::CallOp>(l, name, mlir::TypeRange{usize},
+                                    mlir::ValueRange{})
+      .getResult(0);
 }
 
 // Why a generic with a value parameter is proved only at its instances.
