@@ -56,6 +56,7 @@ let fill (fd : i32) (at : usize) (to : u64) (n : usize) : result usize errno
 = assume n <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - n;
   let ps : [place] = unsafe view 1 n in
   assume from ps fd at;
+  assume unsafe lent to n;
   let buf : mutable [u8] = unsafe view to n in
   read_at fd ps at buf
 

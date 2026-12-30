@@ -1232,13 +1232,14 @@ bool Gen::anyPattern(Type t) {
 }
 
 // The bytes of an element that a view reads as they are, 0 where only an
-// instance knows them, and what its address is a multiple of.
+// instance knows them, and what its address is a multiple of: a word at most,
+// which is the widest thing that memory holds.
 std::pair<uint64_t, uint64_t> Gen::placeNeeds(Type elem) {
   if (sizeUnknown(elem))
-    return {0,
-            mlir::isa<RecordType>(elem) && !standIns_.contains(elem) ? 8 : 16};
+    return {0, 8};
   uint64_t size = rawBytes(elem);
-  return {size, recordBytes(elem, /*raw=*/true) ? recordAlign(elem) : size};
+  return {size, recordBytes(elem, /*raw=*/true) ? recordAlign(elem)
+                                                : std::min<uint64_t>(size, 8)};
 }
 
 // `unsafe view a n` where `a` is an address in a buffer the program has: a

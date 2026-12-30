@@ -59,6 +59,7 @@ interface Threads = sig
   let claim : (q : key) -> int{0..1023}
   let give_up : (q : key) -> (slot : int{0..1023}) -> unit
   let create : (q : key) -> (l : launch) -> (at : u64) -> result usize failure
+    requires unsafe lent at 8 && at % 8 = 0
     costs stack <= 1024
   let await_end : (q : key) -> (id : usize) -> unit
   let give_back : (q : key) -> (heap : moved Pia.Mem.Heap.global u64) -> (block : moved Pia.Mem.Pool.lease u64 program) -> unit
@@ -100,14 +101,15 @@ let wide (t : type) (q : key) : usize
 let place (t : type) (q : key) (a : u64) : result (slot t program) failure
 = if size_of t > 65536 then Err NoMemory
   else
-    (let b : mutable [u8] = unsafe view a (size_of t) in
+    \ The slot outlives this call, as long as the thread's block.
+    (let b : mutable [u8] = @allow(unsafe_hazard) unsafe view a (size_of t) in
      let w : mutable [t] = cast b in
      if len w = 1 then (let s : mutable [t] = unsafe loan w in Ok { at = s })
      else Err NoMemory)
 
 (* The slot that `place` made at `a`, with what is in it: `place` empties it. *)
 let seen (t : type) (q : key) (a : u64) : slot t program
-= let v : mutable [t] = unsafe view a 1 in
+= let v : mutable [t] = @allow(unsafe_hazard) unsafe view a 1 in
   { at = v }
 
 let put (t : type) (q : key) (s : inout mutable slot t program) (x : moved t) : unit
@@ -158,8 +160,9 @@ let launch = type { first : (at : u64) -> unit } @sealed
 
 (* The second word has the body's number, and the thread's slot above it. *)
 let enter (at : usize) : usize
-= let l : [launch] = unsafe view at 1 in
-  let n : [u64] = unsafe view (at +| 8) 1 in
+= assume unsafe lent at 16 && at % 8 = 0;
+  let l : [launch] = unsafe view at 1 in
+  let n : [u64] = unsafe view (at + 8) 1 in
   set_slot (n.[0] / 4294967296);
   l.[0].first at;
   give_slot ();
@@ -181,7 +184,8 @@ let begin (r : type) (f : type where Body f r) (at : u64) : unit @threadsafe
 = let q : key = { k = 0 } in
   let o : mutable slot (held r) program = seen<held r> q (at +| 16) in
   let c : mutable slot (held f) program = seen<held f> q (at +| 16 +| wide<held r> q * 8) in
-  let n : [u64] = unsafe view (at +| 8) 1 in
+  assume unsafe lent at 16 && at % 8 = 0;
+  let n : [u64] = unsafe view (at + 8) 1 in
   match get q c with
   | Held g -> put q o (Held (apply g (n.[0] % 4294967296)))
 
