@@ -298,7 +298,7 @@ let close (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : moved 
   ensures ready result && owner result = s.own
 = let spec own : int = s.own in
   let { at; block; _ } = s in
-  assume unsafe lent at 24 && at % 8 = 0;
+  assume unsafe lent at (64 + size_of a) && at % 16 = 0;
   (if must_wait at then wait pause);
   let w : mutable [room] = unsafe view at 1 in
   assume moved w.[0] = false;
@@ -306,7 +306,6 @@ let close (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : moved 
   no_more waiters;
   let m = mem_out<a> at in
   assume ready m && owner m = own;
-  assume unsafe lent at (size_of (room_in a)) && at % 16 = 0;
   let slot : mutable [room_in a] = unsafe view at 1 in
   Pia.Mem.Cache.give<room_in a> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
   m
