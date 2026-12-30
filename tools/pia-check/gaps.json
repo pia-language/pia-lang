@@ -2,8 +2,7 @@
  "files": {
   "lib/Pia/Core/Algo/BinarySearch.pia": {},
   "lib/Pia/Core/Algo/Heap.pia": {
-   "meanings": 3,
-   "facts": 1
+   "meanings": 3
   },
   "lib/Pia/Core/Algo/Merge.pia": {
    "goals": 1,
@@ -11,9 +10,7 @@
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
   "lib/Pia/Core/Algo/Numeric.pia": {},
-  "lib/Pia/Core/Algo/PartialSort.pia": {
-   "facts": 1
-  },
+  "lib/Pia/Core/Algo/PartialSort.pia": {},
   "lib/Pia/Core/Algo/Partition.pia": {},
   "lib/Pia/Core/Algo/Permutation.pia": {},
   "lib/Pia/Core/Algo/Remove.pia": {},
@@ -49,21 +46,18 @@
   "lib/Pia/Core/Option.pia": {
    "contracts": 1
   },
-  "lib/Pia/Core/Order.pia": {
-   "facts": 3
-  },
+  "lib/Pia/Core/Order.pia": {},
   "lib/Pia/Core/Ratio.pia": {
    "goals": 1,
    "contracts": 1
   },
   "lib/Pia/Core/Result.pia": {},
   "lib/Pia/Core/Utf8.pia": {
-   "meanings": 2,
-   "facts": 9
+   "meanings": 1
   },
   "lib/Pia/Math/Cost.pia": {
    "meanings": 3,
-   "facts": 5
+   "facts": 3
   },
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
@@ -158,7 +152,6 @@
   "tests/verify/contract_equality.pia": {},
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
-   "meanings": 2,
    "facts": 1
   },
   "tests/verify/cost_contract_branches.pia": {},
@@ -208,9 +201,7 @@
   "tests/verify/goal_keys.pia": {},
   "tests/verify/goal_stats.pia": {},
   "tests/verify/goals_deterministic.pia": {},
-  "tests/verify/goals_deterministic_cost.pia": {
-   "meanings": 2
-  },
+  "tests/verify/goals_deterministic_cost.pia": {},
   "tests/verify/goals_model_copy.pia": {
    "goals": 4,
    "promises": 1,

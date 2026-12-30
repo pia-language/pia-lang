@@ -91,6 +91,8 @@ pia_library(
         ":forms",
         ":literals",
         ":meaning",
+        ":ranges",
+        ":sizes",
         ":terms",
         ":typed",
     ],

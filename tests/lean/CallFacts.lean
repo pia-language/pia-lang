@@ -850,12 +850,14 @@ theorem number_sound (S : Sem U) {Kind : Nat → (U → Prop) → Prop} {p : U �
   fun a e ha => asks a e (by simpa only [eval] using ha _ _ hk)
 
 /-- `owed`: z is a part of a condition, or of a fact before where it reads no
-variable, or right whatever its constants and variables are, or wherever the
+variable, or a bound that those facts give a number (`sized_sound`), or right
+whatever its constants and variables are, or wherever the
 arrays have in them what their types say (`Typed`), or joins two. -/
 inductive Owed (S : Sem U) (Typed : Asg U → Prop) (facts ps : List Term) : Term → Prop where
   | path {p z} : p ∈ ps → Within p z → Owed S Typed facts ps z
   | fact {t z} : t ∈ facts → Within t z → Closed z → Owed S Typed facts ps z
   | right {z} : (∀ a e, S.yes (eval S a z e)) → Owed S Typed facts ps z
+  | sized {z} : Closed z → (∀ a, (∀ t ∈ facts, Holds S a t) → Holds S a z) → Owed S Typed facts ps z
   | typed {z} : (∀ a e, Typed a → S.yes (eval S a z e)) → Owed S Typed facts ps z
   | both {g h} : Owed S Typed facts ps g → Owed S Typed facts ps h → Owed S Typed facts ps (.app .both [g, h])
 
@@ -866,6 +868,7 @@ theorem owed_sound (S : Sem U) {Typed : Asg U → Prop} (a : Asg U) (ht : Typed 
   | path hm hw => exact within_at S a e hw (hp _ hm)
   | fact hm hw hc => rw [eval_closed S a _ hc e (fun _ => default)]; exact within_sound S a hw (hf _ hm)
   | right hr => exact hr a e
+  | sized hc hr => rw [eval_closed S a _ hc e (fun _ => default)]; exact hr a hf
   | typed hr => exact hr a e ht
   | both _ _ hg hh => simp only [eval, evals, S.both]; exact ⟨hg, hh⟩
 

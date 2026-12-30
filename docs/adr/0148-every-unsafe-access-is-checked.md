@@ -2,7 +2,7 @@
 
 Date: 2026-12-30
 
-Status: Proposed. It follows [ADR 0147](0147-an-address-keeps-its-buffer.md) and "A memory kernel for the prover" in the [design doc](https://claude.ai/artifact/PJZ76bXRWUnQ1CUwjzne36) (#1300). It covers the doc's hazards, and not its proposal for `@base`, which stands on its own.
+Status: Accepted (Dean, 2026-12-31). It follows [ADR 0147](0147-an-address-keeps-its-buffer.md) and "A memory kernel for the prover" in the [design doc](https://claude.ai/artifact/PJZ76bXRWUnQ1CUwjzne36) (#1300). It covers the doc's hazards, and not its proposal for `@base`, which stands on its own.
 
 ## Context
 
@@ -109,4 +109,4 @@ The three views of `Heap.pia` that are trusted today are then checked. One state
 ## Open questions
 
 - **The word.** `unsafe lent at n` stands beside `unsafe view`, `unsafe pointer` and `unsafe loan`. `loan` makes one and `lent` asks for one, which are close. I recommend `lent` all the same, since the rest of the memory theory uses it.
-- **Is a write to a listed block an error or a warning?** I recommend an error, as the design doc does.
+- **Is a write to a listed block an error or a warning?** An error, as is every access that is known to be wrong (Dean, 2026-12-31).

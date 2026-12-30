@@ -240,7 +240,10 @@ public:
   // How the arguments of a function's calls were made (coreArgs), of the ones
   // whose definitions the goals assume.
   using CalledAs = std::set<std::string>;
-  void runMeaning(const CalledAs &calls);
+  // Of `calls`, how all of them are made, only what those in `of` state, and
+  // with `known` what one states whose arguments are known to be in their
+  // types.
+  void runMeaning(const CalledAs &calls, const CalledAs &of, bool known);
 
   void runAbstract(bool meaning);
 

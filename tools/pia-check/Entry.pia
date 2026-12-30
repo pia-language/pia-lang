@@ -17,7 +17,7 @@ module Pia.Check.Entry : Entry
 import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
 import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok }
 import Pia.Check.Cells.Cells { at_index, is_at_index, index_in }
-import Pia.Check.Named.Named { named_as, renamed, is_renamed, name_of, is_binds_none }
+import Pia.Check.Named.Named { named_as, renamed, is_renamed, name_like, is_binds_none }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, paired, all_paired, alike_made, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, put, unify }
 
 interface Entry = sig
@@ -199,9 +199,12 @@ let rec trace (c : core) (l : logic) (pair : inout mutable [u32]) (new : inout m
   let b = q + u in
   if unify c l true [] pair new kb kb tb e u then true
   else (
-    let z = name_of c.class l tb xb u y in
+    let z = name_like c.class l tb xb a u y in
     if z <> 0 && unify c l true [] pair new kb kb tb e (z - 1) then true
-    else if n = 0 || is_binds_none (meaning c.class l.top a) = false || row l.top a <> row l.top b then false
+    else if n = 0 || is_binds_none (meaning c.class l.top a) = false then false
+    else if row l.top a <> row l.top b then (
+      \ What the name says may have names in it too.
+      if z <> 0 then trace c l pair new kb tb xb e (z - 1) y (n - 1) else false)
     else if is_takes l a 1 && is_takes l b 1 then trace c l pair new kb tb xb (nth_arg l a 0) (nth_arg l b 0) y (n - 1)
     else if is_takes l a 2 && is_takes l b 2 then (
       if trace c l pair new kb tb xb (nth_arg l a 0) (nth_arg l b 0) y (n - 1) then

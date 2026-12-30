@@ -74,7 +74,7 @@ interface Elements = sig
   let spec needless : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (o : usize) -> (g : usize) -> (n : u32) -> bool
   (** So it does of the function that it is a goal of. *)
   let spec free_ok : (c : core) -> (l : logic) -> (p : work) -> (g : usize) -> (n : u32) -> bool
-  (** Notes in `free` how many such conditions a goal has, up to 16: what one
+  (** Notes in `free` how many such conditions a goal has, up to 200: what one
       proved holds without them. *)
   let frees : (c : core) -> (l : logic) -> (p : work) -> (at : inout mutable [u32]) -> (free : inout mutable [u8]) -> unit
     ensures len at = old (len at) && len free = old (len free)
@@ -400,8 +400,8 @@ with needless
     let z = the_claim l tb a in
     let base : usize = tb in
     let what = meaning c.class l.top (base + z) in
-    if what = 20 then count_free c l p f k tb (from_row l.xend f) false z (row l.facts g) 16
-    else if what = 45 then count_free c l p f k tb (from_row l.xend f) true (the_arg l tb (the_arg l tb z 1) 1) (row l.facts g) 16
+    if what = 20 then count_free c l p f k tb (from_row l.xend f) false z (row l.facts g) 200
+    else if what = 45 then count_free c l p f k tb (from_row l.xend f) true (the_arg l tb (the_arg l tb z 1) 1) (row l.facts g) 200
     else 0)
 
 let lemma goes_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) (n : u32) : unit
