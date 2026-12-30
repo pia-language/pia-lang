@@ -8,8 +8,10 @@
    meet. With --require-facts the status is 1 too when a goal assumes a
    fact that is still left, and each function with one is named. With
    --require-kept it is 1 when a call may keep memory that Pia.Check.Held does
-   not show to be nobody else's where that matters, or something may use the
-   bytes that a call was lent and kept, for all that Pia.Check.Gone shows. With
+   not show to be nobody else's where that matters, something may use the
+   bytes that a call was lent and kept, for all that Pia.Check.Gone shows, or
+   a call may not lend the bytes that it has to, for all that Pia.Check.Lends
+   shows. With
    --solve it says how many goals Pia.Check.Solver proves again, and how many the graph
    solver does, Pia.Check.Graph. *)
 import Pia.Mem.Alloc.Allocators
@@ -55,6 +57,7 @@ import Pia.Check.Specified.Specified as Spec
 import Pia.Check.Always.Always
 import Pia.Check.Held.Held as HD
 import Pia.Check.Gone.Gone as GN
+import Pia.Check.Lends.Lends as LD
 
 (** What is asked of a file besides the check: nothing, that a rule answers
     for each fact, or that the goals are tried with the solver here. *)
@@ -118,6 +121,9 @@ says "say_shared" " more may be, for all that the rules here show"
 says "say_gone" " calls keep memory that nothing uses after them"
 says "say_late" ": something may use memory after a call that keeps it"
 says "say_used" " more may be followed by a use of what they keep, for all that the rules here show"
+says "say_lends" " times a call lends the bytes that the function asks for"
+says "say_lacks" ": the bytes that a call has to lend are not known to be"
+says "say_unlent" " more may lend too few, for all that the rules here show"
 says "say_solved" " goals proved here again without Z3"
 says "say_open" " goals that this does not reach"
 says "say_graphed" " of those proved by the graph solver, which goes first"
@@ -920,9 +926,36 @@ let tell_gone (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (
         (if left > 0 then (put_number o left; say_used o) else ());
         Ok left)
 
+(* Says how often a call lends the bytes that the function asks for, by the
+   rules, and gives how often they do not show it. With `names` it names the
+   functions that make those calls. *)
+let tell_lends (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (names : bool) : result usize unit
+  requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+= let k = R.code_of n w in
+  let values = len k.said in
+  if values > 0x4000_0000 || size_of u32 <> 4 then Err
+  else (
+    match G.map s (4 * values + 4) with
+    | Err _ -> Err
+    | Ok m ->
+      let by : mutable [u32] = cast m.[0 .. 4 * values + 4] in
+      let l = R.logic_of n w b in
+      LD.fill c k by;
+      let some : mutable usize = 0 in
+      let left : mutable usize = 0 in
+      for f in 0 .. len c.fname do
+        let more, rest = LD.count c l k by f in
+        some <- some +| more;
+        left <- left +| rest;
+        if names && rest > 0 then (put o (name b n w c.fname.[f]); say_lacks o) else ()
+      done;
+      (if some > 0 then (put_number o some; say_lends o) else ());
+      (if left > 0 then (put_number o left; say_unlent o) else ());
+      Ok left)
+
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
    rule here answers for all of it, or when it is Kept, for all that calls may
-   keep or were lent. When it is Solve, tries the goals too. *)
+   keep, were lent or have to lend. When it is Solve, tries the goals too. *)
 let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) (mode : asked) : u8
   requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
   requires len c.fname = n.fns && len c.oname = n.ops && len c.kind = n.goals && len c.class = n.names
@@ -946,12 +979,15 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       match tell_gone s o b n w c (match mode with | Kept -> true | _ -> false) with
       | Err -> (say_memory o; 2)
       | Ok used ->
+      match tell_lends s o b n w c (match mode with | Kept -> true | _ -> false) with
+      | Err -> (say_memory o; 2)
+      | Ok unlent ->
       match tell_facts s o b n w c l at ranged strict with
       | Err -> (say_memory o; 2)
       | Ok rest ->
         match mode with
         | Strict -> if rest > 0 then 1 else 0
-        | Kept -> if shared > 0 || used > 0 then 1 else 0
+        | Kept -> if shared > 0 || used > 0 || unlent > 0 then 1 else 0
         | Solve -> (
           match G.map s 1 with
           | Err _ -> (say_memory o; 2)

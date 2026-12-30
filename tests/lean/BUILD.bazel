@@ -190,6 +190,13 @@ lean_check_test(
     src = "Starts.lean",
 )
 
+# That the slice which a call has for a clause `unsafe lent at n` is those n
+# bytes, by the rules of pia-check's Lends.pia (ADR 0148).
+lean_check_test(
+    name = "lends_test",
+    src = "Lends.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and
