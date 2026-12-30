@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-Status: Proposed. Dean asked for contracts that depend on each other through a shared state, such as a pop that is valid only when the container is not empty, from functions up to theories and models (2026-12-28). On the [design doc](https://claude.ai/artifact/F7WkEVB8seUJBRkjbRvdD7) Dean decided that a function says what it changes with a mark, `@changes(steps)`, that a step's guard is written once, on the theory's step, and that threads belong in this ADR, built last. Nothing is built, except that piac now refuses a guard it would not check ([#2205](https://github.com/pia-language/pia-lang/issues/2205)). Builds [ADR 0039](0039-module-and-interface-syntax.md) section 7 (module state in interfaces), and extends [ADR 0036](0036-library-theories.md) (theories) and [ADR 0141](0141-what-may-be-read-and-written.md) (the walk, derived marks).
+Status: Accepted (Dean, 2026-12-30). Dean asked for contracts that depend on each other through a shared state, such as a pop that is valid only when the container is not empty, from functions up to theories and models (2026-12-28). On the [design doc](https://claude.ai/artifact/F7WkEVB8seUJBRkjbRvdD7) Dean decided that a function says what it changes with a mark, `@changes(steps)`, that a step's guard is written once, on the theory's step, and that threads belong in this ADR, built last. Nothing is built, except that piac now refuses a guard it would not check ([#2205](https://github.com/pia-language/pia-lang/issues/2205)). Builds [ADR 0039](0039-module-and-interface-syntax.md) section 7 (module state in interfaces), and extends [ADR 0036](0036-library-theories.md) (theories) and [ADR 0141](0141-what-may-be-read-and-written.md) (the walk, derived marks).
 
 ## Context
 
