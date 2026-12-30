@@ -9,9 +9,13 @@ handles of a type do, so the code assumes:
 * `lend`, through a handle: the block it just lent is in no handle's books
   (`fresh`);
 * `hand_back`, on the thread whose heap lent the block: the block is live
-  in that heap (`given_live`), and that heap is made (`given_made`);
-* `collect`: a block it takes from its mail is live in its heap
-  (`mail_live`).
+  in that heap (`given_live`), neither on its list nor in the word of blocks
+  it keeps (`given_lent`), and that heap is made (`given_made`);
+* `fetch`: the blocks it finds in its inbox are live in its heap, are not
+  in the word it keeps, and are there once each (`fetched`).
+
+That a block of the list or of the word is live, and that the heap lends
+each of them once, it proves (`placed` in Pia.Mem.Heap).
 
 The model is of one type. A block is the slot of the thread whose heap
 lends it and its number there, which is what a block's number says
@@ -25,6 +29,9 @@ lends it and its number there, which is what a block's number says
   in it to its heap, one block at a time (`collect`). That a block a thread
   posts is there once for the owner, with all that was written to it, is
   the protocol of three writes, tests/memory/inbox.pia.
+* A heap may take a word of blocks at once and lend from it (`carve`,
+  `pick`). A block that goes from the word or the list to a caller, as in
+  `from_word` and `remail`, is `pick` or `collect` and then `lend`.
 * A handle has books of the blocks it took and has not given back
   (`books`), and gives back only those. A cache of boxes has no handle:
   `lend none` is its take.
@@ -45,6 +52,8 @@ structure World where
   leases : Block → Nat
   inbox : Block → Nat
   mail : Block → Nat
+  /-- The words of blocks the heaps keep. -/
+  word : Block → Nat
   /-- Each handle's books, while it exists. -/
   books : Nat → Option (Block → Bool)
   /-- The next handle. -/
@@ -67,7 +76,7 @@ def unbook (f : Nat → Option (Block → Bool)) (b : Block) : Nat → Option (B
 
 def empty : World :=
   { made := fun _ => false, live := fun _ => false, leases := fun _ => 0,
-    inbox := fun _ => 0, mail := fun _ => 0, books := fun _ => none, next := 0 }
+    inbox := fun _ => 0, mail := fun _ => 0, word := fun _ => 0, books := fun _ => none, next := 0 }
 
 inductive Step : World → World → Prop
   /-- `share`: a handle with no block. -/
@@ -103,6 +112,14 @@ inductive Step : World → World → Prop
   | collect (w : World) (b : Block) :
       0 < w.mail b →
       Step w { w with live := mark w.live b false, mail := put w.mail b (w.mail b - 1) }
+  /-- Thread b.1 takes a block for the word its heap keeps. -/
+  | carve (w : World) (b : Block) :
+      w.made b.1 = true → w.live b = false →
+      Step w { w with live := mark w.live b true, word := put w.word b (w.word b + 1) }
+  /-- A block leaves the word of thread b.1's heap. -/
+  | pick (w : World) (b : Block) :
+      0 < w.word b →
+      Step w { w with live := mark w.live b false, word := put w.word b (w.word b - 1) }
   /-- The end of a handle. -/
   | close (w : World) (h : Nat) : Step w { w with books := setBooks w.books h none }
 
@@ -111,8 +128,9 @@ inductive Reach : World → Prop
   | step (w w' : World) : Reach w → Step w w' → Reach w'
 
 structure Inv (w : World) : Prop where
-  /-- A live block is in one place: a lease, an inbox or an owner's mail. -/
-  one : ∀ b, w.leases b + w.inbox b + w.mail b = if w.live b then 1 else 0
+  /-- A live block is in one place: a lease, an inbox, an owner's mail or
+  its word. -/
+  one : ∀ b, w.leases b + w.inbox b + w.mail b + w.word b = if w.live b then 1 else 0
   /-- A booked block has its lease. -/
   booked : ∀ h s b, w.books h = some s → s b = true → w.leases b = 1
   /-- No block is in two handles' books. -/
@@ -190,7 +208,7 @@ theorem inv_step (w w' : World) (hi : Inv w) (st : Step w w') : Inv w' := by
     have := hi.made b hb
     simp [this]
   | box b hm hl =>
-    have none : w.leases b + w.inbox b + w.mail b = 0 := by have := hi.one b; simpa [hl] using this
+    have none : w.leases b + w.inbox b + w.mail b + w.word b = 0 := by have := hi.one b; simpa [hl] using this
     refine ⟨?_, ?_, hi.apart, hi.below, ?_⟩
     · intro c
       simp only [put, mark]
@@ -209,7 +227,7 @@ theorem inv_step (w w' : World) (hi : Inv w) (st : Step w w') : Inv w' := by
       · subst e; exact hm
       · simp [e] at hc; exact hi.made c hc
   | lend h s b hm hl hs =>
-    have none : w.leases b + w.inbox b + w.mail b = 0 := by have := hi.one b; simpa [hl] using this
+    have none : w.leases b + w.inbox b + w.mail b + w.word b = 0 := by have := hi.one b; simpa [hl] using this
     have off : ∀ g t, w.books g = some t → t b = false := by
       intro g t ht
       cases q : t b
@@ -306,6 +324,32 @@ theorem inv_step (w w' : World) (hi : Inv w) (st : Step w w') : Inv w' := by
       by_cases e : c = b
       · simp [e] at hc
       · simp [e] at hc; exact hi.made c hc
+  | carve b hm hl =>
+    have none : w.leases b + w.inbox b + w.mail b + w.word b = 0 := by have := hi.one b; simpa [hl] using this
+    refine ⟨?_, hi.booked, hi.apart, hi.below, ?_⟩
+    · intro c
+      simp only [put, mark]
+      by_cases e : c = b
+      · subst e; simp; omega
+      · simp [e]; exact hi.one c
+    · intro c hc
+      simp only [mark] at hc
+      by_cases e : c = b
+      · subst e; exact hm
+      · simp [e] at hc; exact hi.made c hc
+  | pick b hn =>
+    have o := hi.one b
+    refine ⟨?_, hi.booked, hi.apart, hi.below, ?_⟩
+    · intro c
+      simp only [put, mark]
+      by_cases e : c = b
+      · subst e; simp; split at o <;> omega
+      · simp [e]; exact hi.one c
+    · intro c hc
+      simp only [mark] at hc
+      by_cases e : c = b
+      · simp [e] at hc
+      · simp [e] at hc; exact hi.made c hc
   | close h =>
     refine ⟨hi.one, ?_, ?_, ?_, hi.made⟩
     · intro g s b hs hb
@@ -357,13 +401,19 @@ theorem given_made (w : World) (r : Reach w) (b : Block) (hn : 0 < w.leases b) :
     w.made b.1 = true :=
   (inv_reach w r).made b (given_live w r b hn)
 
-/-- What `collect` assumes. -/
-theorem mail_live (w : World) (r : Reach w) (b : Block) (hn : 0 < w.mail b) :
-    w.live b = true := by
+/-- What `hand_back` assumes of where the block is not. -/
+theorem given_lent (w : World) (r : Reach w) (b : Block) (hn : 0 < w.leases b) :
+    w.mail b = 0 ∧ w.word b = 0 := by
+  have := (inv_reach w r).one b
+  split at this <;> omega
+
+/-- What `fetch` assumes. -/
+theorem fetched (w : World) (r : Reach w) (b : Block) (hn : 0 < w.inbox b) :
+    w.live b = true ∧ w.word b = 0 ∧ w.inbox b = 1 := by
   have := (inv_reach w r).one b
   cases q : w.live b
   · simp [q] at this; omega
-  · rfl
+  · simp [q] at this; exact ⟨rfl, by omega, by omega⟩
 
 /-- A block that waits in an inbox is nobody else's, so its thread may write
 the chain in it. -/
@@ -377,5 +427,6 @@ end Threads
 #print axioms Threads.fresh
 #print axioms Threads.given_live
 #print axioms Threads.given_made
-#print axioms Threads.mail_live
+#print axioms Threads.given_lent
+#print axioms Threads.fetched
 #print axioms Threads.posted_alone
