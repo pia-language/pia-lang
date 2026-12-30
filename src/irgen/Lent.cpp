@@ -184,7 +184,7 @@ R Gen::genLent(const Node &n) {
 // checked as those of any buffer (viewWithin). `over` is what the program knew
 // the address to be part of, if anything.
 bool Gen::takeLent(const Node &clause, Value at,
-                   const std::optional<Place> &over, bool mayGive) {
+                   const std::optional<Place> &over, bool mayGive, bool asked) {
   Location l = loc(clause);
   R count = genContractExpr(*clause.kids[3], types_.usize());
   if (!count)
@@ -221,6 +221,9 @@ bool Gen::takeLent(const Node &clause, Value at,
   auto view =
       create<ViewOp>(l, SliceType::get(&ctx_, types_.builtin("u8")), at, len);
   view->setAttr("pia.lent", b_.getUnitAttr());
+  // For the core file: what a contract says, not an `assume` (Pia.Check.Lends).
+  if (asked)
+    view->setAttr("pia.asked", b_.getUnitAttr());
   Value start = startOf(l, view);
   derivedAssume(l, cmp(l, CmpPredicate::eq, start, at));
   // A view of the bytes may not outlive the call: they are the caller's again.
@@ -245,8 +248,28 @@ bool Gen::takeLentParams(const Node &item) {
     if (at)
       at = coerce(*at, types_.usize(), *c->kids[2]);
     if (!at || !takeLent(*c, at->value, std::nullopt,
-                         givesAway(&item, c->kids[2]->text)))
+                         givesAway(&item, c->kids[2]->text), /*asked=*/true))
       return false;
+  }
+  return true;
+}
+
+// What an imported function's `requires` asks to be lent. There is no body to
+// use it: a call is held to it, and the core file says so.
+bool Gen::sayLentParams(const Node &item) {
+  for (const Node *c : lentClauses(&item)) {
+    BindingPtr b = lookup(c->kids[2]->text);
+    R at = b ? genExpr(*c->kids[2], types_.usize()) : R();
+    if (at)
+      at = coerce(*at, types_.usize(), *c->kids[2]);
+    std::optional<Value> count = at ? genIndexValue(*c->kids[3]) : std::nullopt;
+    if (!count)
+      return false;
+    auto view =
+        create<ViewOp>(loc(*c), SliceType::get(&ctx_, types_.builtin("u8")),
+                       at->value, *count);
+    view->setAttr("pia.lent", b_.getUnitAttr());
+    view->setAttr("pia.asked", b_.getUnitAttr());
   }
   return true;
 }
@@ -394,6 +417,8 @@ bool Gen::lendBytes(const Node &n, const sema::FuncSig &sig,
     lent.param = i;
     lent.part = create<SliceOp>(l, SliceType::get(&ctx_, byte), bytesOf(l, *at),
                                 toIndex(l, lo), toIndex(l, hi));
+    // For the core file: these are the bytes that the call lends.
+    lent.part.getDefiningOp()->setAttr("pia.lends", b_.getUnitAttr());
     lent.elements = lent.part;
     // Of a buffer of wider numbers, each one that has a byte of them.
     Type held = elementType(at->buffer.getType());

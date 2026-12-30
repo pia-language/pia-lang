@@ -103,7 +103,7 @@ The three views of `Heap.pia` that are trusted today are then checked. One state
 ## Steps
 
 1. `unsafe lent at n` in contracts, the goals at calls and views, and what a call forgets. `Pia.Mem` first: its three trusted views become goals, over one `assume`. Built.
-2. The rows for *lent* and *whole* in the core file, and `pia-check` laying them out for its kernel. Built so far: the checker reads where each buffer and view starts, how long it is and that it is aligned from the code (`tools/pia-check/Starts.pia`), and shows that nothing uses the bytes that a call kept after it (`tools/pia-check/Gone.pia`).
+2. The rows for *lent* and *whole* in the core file, and `pia-check` laying them out for its kernel. Built so far: the checker reads where each buffer and view starts, how long it is and that it is aligned from the code (`tools/pia-check/Starts.pia`), and shows that nothing uses the bytes that a call kept after it (`tools/pia-check/Gone.pia`), and that a call lends the bytes that the function asks for (`tools/pia-check/Lends.pia`). The core file marks a view whose bytes a contract or an `assume` says are lent, and one that nothing vouches for. Left: the views without a mark, which see a buffer's bytes as another type, and *whole*.
 3. The warning, on by default since `Pia.Mem` has none, and the error for an address that can only be wrong (0, misaligned, or past the last one). Built (`tests/lint/unsafe_hazard.pia`, `tests/verify/wrong_views.pia`). The error for bytes that were given back, a listed block's among them, is built too (`tests/irgen/lent_given_errors.pia`). `Pia.Sync`, `Pia.Chan`, `Pia.Task`, `Pia.Io`, `Pia.Sys`, `Pia.Coro` and `Pia.Gpu` say what they are lent, and no module of the library has the warning.
 
 ## Alternatives

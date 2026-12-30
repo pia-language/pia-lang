@@ -1673,9 +1673,10 @@ private:
   R genLent(const Node &n);
 
   bool takeLent(const Node &clause, Value at, const std::optional<Place> &over,
-                bool mayGive);
+                bool mayGive, bool asked = false);
 
   bool takeLentParams(const Node &item);
+  bool sayLentParams(const Node &item);
 
   bool assumeLent(const Node &predicate);
 

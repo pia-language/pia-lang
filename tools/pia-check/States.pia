@@ -97,7 +97,7 @@ interface States = sig
     ensures result ==> timed c k calls pure since
   (** Operation o says that its function leaves a state as it was. *)
   let promises : (c : core) -> (k : code) -> (o : usize) -> bool
-    ensures result = (means c.class c.oname o = 201 && means c.class k.detail o = 226)
+    ensures result = (means c.class c.oname o = 201 && means c.class k.detail o = 231)
   let does_leave : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> (f : usize) -> (o : usize) -> bool
     ensures result ==> leaves c k calls pure still f o
 end
@@ -174,7 +174,7 @@ let spec hushed (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u
 = forall (f in 0 .. len c.fname). quiet_in c k calls pure still f
 
 let spec leaves (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (o : usize) : bool @opaque
-= means c.class c.oname o = 201 && means c.class k.detail o = 226 && o >= start c.fend f && o < get c.fend f &&
+= means c.class c.oname o = 201 && means c.class k.detail o = 231 && o >= start c.fend f && o < get c.fend f &&
   get k.made o >= 1 && get k.made o - 1 = (if o = start c.fend f then get k.takes f else start k.made o) &&
   (forall (p in start c.fend f .. get c.fend f). lets c k calls pure still f p (get k.made o - 1))
 
@@ -451,7 +451,7 @@ let note_still (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : ino
   if more then (for v in 0 .. len still do put still v 0 done) else ()
 
 let promises (c : core) (k : code) (o : usize) : bool
-= meaning c.class c.oname o = 201 && meaning c.class k.detail o = 226
+= meaning c.class c.oname o = 201 && meaning c.class k.detail o = 231
 
 let does_leave (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (o : usize) : bool
 with leaves

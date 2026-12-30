@@ -258,7 +258,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
   let numbered = let (test) (ends) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<!pia.int<" 202 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 (prefixed test "!pia.sort<" 205 (prefixed test "count=" 206 (prefixed test "!pia.rec<" 208 (prefixed test "ctor=" 209 (prefixed test "kind=" 214 (prefixed ends "!pia.record<\"" 159 `( 0 )))))))))))))))))))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<!pia.int<" 202 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 (prefixed test "!pia.sort<" 205 (prefixed test "count=" 206 (prefixed test "!pia.rec<" 208 (prefixed test "ctor=" 209 (prefixed test "kind=" 214 (prefixed test "pia.size_of<" 230 (prefixed ends "!pia.record<\"" 159 `( 0 ))))))))))))))))))))))) in
   let chain = let (test) (begins) (ends) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -281,7 +281,7 @@ classes [
   [ 11; "main" ];
   [ 12; "pia.generic_imported" ];
   [ 145; "declaration" ]; [ 154; "pia.meets" ]; [ 146; "pia.fills" ]; [ 147; "pia.moved_out" ];
-  [ 226; "pia.unchanged" ];
+  [ 231; "pia.unchanged" ];
   [ 13; "pia.import" ];
   [ 155; "pia.repeats" ];
   [ 13; "pia.extern" ];
@@ -380,7 +380,7 @@ classes [
   [ 200; "pia.loan" ]; [ 200; "pia.share" ]; [ 200; "pia.debug_local" ];
   [ 200; "pia_contract.havoc_others" ]; [ 200; "pia_contract.placed" ];
   [ 200; "pia_contract.writable" ]; [ 201; "pia.state" ]; [ 204; "loop_bound=unit" ];
-  [ 207; "pia.cells" ]; [ 225; "pia.gone" ] ]
+  [ 207; "pia.cells" ]; [ 225; "pia.gone" ]; [ 226; "pia.asked" ]; [ 227; "pia.lends" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
