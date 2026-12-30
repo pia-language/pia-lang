@@ -65,6 +65,31 @@ interface Held = sig
   (** The lists are right for operand x of the file, one of function f. *)
   let spec traced : (c : core) -> (k : code) -> (p : part) -> (from : [u8]) -> (may : [u8]) -> (x : usize) -> bool
   let spec told_so : (c : core) -> (k : code) -> (p : part) -> (may : [u8]) -> (arms : [u8]) -> (does : [A.deed]) -> bool
+  (** The same, computed. *)
+  let is_bit : (m : u32) -> (i : usize) -> bool
+    ensures result = bit m i
+  let does_hold : (c : core) -> (k : code) -> (p : part) -> (v : u32) -> bool
+    ensures result = holds c k p v
+  let up_of : (c : core) -> (p : part) -> (o : usize) -> usize
+    ensures result = at_up c p o
+  let was_before : (k : code) -> (p : part) -> (o : usize) -> u32
+    ensures result = before_it k p o
+  let up_from : (lo : usize) -> (hi : usize) -> usize
+    ensures result = (if hi < lo then lo else hi)
+  let gives_none : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (o : usize) -> bool
+    ensures result ==> none_given c k p m o
+  let gets_all : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (o : usize) -> bool
+    ensures result ==> all_got c k p m o
+  let is_within : (from : [u8]) -> (may : [u8]) -> bool
+    ensures result ==> within from may
+  (** Puts what operation o gives to in m, and says whether that is more. *)
+  let note_got : (c : core) -> (k : code) -> (p : part) -> (m : inout mutable [u8]) -> (o : usize) -> bool
+    ensures len m = old (len m)
+  (** Whether nobody else holds the memory where that matters, in a run that
+      starts with no other holder. *)
+  let is_clear : (up : [u32]) -> (places : [u32]) -> (arms : [u8]) -> (does : [A.deed]) -> (came : inout mutable [A.level]) -> (went : inout mutable [A.level]) -> (round : inout mutable [A.level]) -> (seen : inout mutable [u32]) -> (ended : inout mutable [u8]) -> bool
+    requires len up <= 0xffff_fffe
+    ensures result ==> A.checked { up = up; part = places; arms = arms; does = does } { came = came; went = went; round = round } 0
   (** How many operands in function f that a call may keep nobody else may hold
       where it matters, by the rules, and how many the rules do not show it of:
       none where its own goals do not prove it. There is a row to work in for

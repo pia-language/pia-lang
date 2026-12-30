@@ -2064,6 +2064,9 @@ static std::string detailOf(Operation *op) {
     for (llvm::StringRef mark : {"pia.fills", "pia.moved_out"})
       if (op->hasAttr(mark))
         return mark.str();
+  // The bytes that a call kept, which nothing may use after it.
+  if (mlir::isa<contract::HavocOthersOp>(op) && op->hasAttr("pia.gone"))
+    return "pia.gone";
   return out;
 }
 

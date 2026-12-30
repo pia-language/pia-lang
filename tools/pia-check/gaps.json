@@ -468,6 +468,10 @@
   "tests/verify/state_constant.pia": {
    "facts": 1
   },
+  "tests/verify/state_logical.pia": {
+   "goals": 3,
+   "contracts": 1
+  },
   "tests/verify/state_overloads.pia": {
    "goals": 1,
    "promises": 1,
@@ -477,6 +481,13 @@
    "facts": 2
   },
   "tests/verify/state_slice_lengths.pia": {},
+  "tests/verify/states_together.pia": {
+   "goals": 6,
+   "promises": 7,
+   "calls": 2,
+   "contracts": 1,
+   "facts": 7
+  },
   "tests/verify/statics_concepts.pia": {},
   "tests/verify/statics_deduced.pia": {
    "facts": 2
@@ -754,8 +765,10 @@
   "tests/verify/stack_bounds.pia",
   "tests/verify/state_drop.pia",
   "tests/verify/state_drop_exported.pia",
+  "tests/verify/state_loop_reader.pia",
   "tests/verify/state_operators.pia",
   "tests/verify/states_share_unproved.pia",
+  "tests/verify/states_together_errors.pia",
   "tests/verify/statics.pia",
   "tests/verify/statics_generic.pia",
   "tests/verify/statics_instances.pia",
@@ -789,6 +802,7 @@
   "tests/verify/wait_calls.pia",
   "tests/verify/where_kept.pia",
   "tests/verify/while_effect_condition.pia",
-  "tests/verify/writable_unproved.pia"
+  "tests/verify/writable_unproved.pia",
+  "tests/verify/write_parts.pia"
  ]
 }

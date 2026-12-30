@@ -421,13 +421,16 @@ bool Gen::lendBytes(const Node &n, const sema::FuncSig &sig,
 bool Gen::takeBack(const std::vector<const Node *> &args,
                    llvm::ArrayRef<Lent> lents, llvm::StringRef callee) {
   auto forget = [&](const Node &at, Value buffer, bool range,
-                    const std::vector<BindingPtr> &lenders) {
+                    const std::vector<BindingPtr> &lenders, bool gone = false) {
     Location l = loc(at);
     auto h = create<contract::HavocOthersOp>(l, buffer, buffer, Value(),
                                              Value(), Value(), Value());
     h->setAttr("pia.lent", b_.getUnitAttr());
     if (range)
       h->setAttr("pia.range", b_.getUnitAttr());
+    // For the core file: the call keeps the bytes (pia-check, Pia.Check.Gone).
+    if (gone)
+      h->setAttr("pia.gone", b_.getUnitAttr());
     auto rb = std::make_shared<Binding>();
     rb->name = "the memory at this address";
     rb->lenders = lenders;
@@ -451,7 +454,8 @@ bool Gen::takeBack(const std::vector<const Node *> &args,
                             args[x.param],
                             false,
                             loopDepth_};
-    if (!forget(*args[x.param], x.elements, /*range=*/true, x.lenders))
+    if (!forget(*args[x.param], x.elements, /*range=*/true, x.lenders,
+                /*gone=*/x.gone != nullptr))
       return false;
     if (!x.over || x.gone)
       continue;

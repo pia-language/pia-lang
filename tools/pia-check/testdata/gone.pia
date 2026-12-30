@@ -1,0 +1,138 @@
+(* What gone_test.sh asks pia-check about: a call that was lent bytes, and what
+   the caller does with them after it (ADR 0148). Only `keep` keeps them, as the
+   compiler refuses a use after that. The test says of the calls of `fill` too
+   that they keep them. *)
+module Gone @trusted
+
+let keep (at : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false
+= let w : mutable [u64] = unsafe view at 1 in w.[0] <- 0
+
+let fill (at : u64) (v : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : mutable [u64] = unsafe view at 1 in w.[0] <- v
+
+let next (at : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : [u64] = unsafe view at 1 in w.[0]
+
+let first (xs : [u64]) : u64
+  requires len xs = 1
+= xs.[0]
+
+let kept (at : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false
+= keep at
+
+(* Nothing uses them after it. *)
+let yes_last (at : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+= let v = next at in fill at 1; if at > 9 then v else at
+
+let yes_other (at : u64) (to : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+  requires unsafe lent to 8 && to % 8 = 0
+= fill at 1; next to
+
+let yes_branch (at : u64) (c : bool) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+= if c then (fill at 1; 0) else next at
+
+let yes_chain (from : u64) : unit
+= let at : mutable u64 = from in
+  for i in 0 .. 9 do
+    (let one = at in
+     assume unsafe lent one 8 && one % 8 = 0;
+     at <- next one;
+     fill one i)
+  done
+
+let yes_while (from : u64) : unit
+= let at : mutable u64 = from in
+  let left : mutable u64 = 9 in
+  while at <> 0 && left > 0
+    decreases left
+  do
+    let one = at in
+    assume unsafe lent one 8 && one % 8 = 0;
+    at <- next one;
+    left <- left - 1;
+    fill one 0
+  done
+
+(* Something does, in each one. *)
+let no_view (at : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : [u64] = unsafe view at 1 in fill at 1; w.[0]
+
+let no_again (at : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+= fill at 1; let w : [u64] = unsafe view at 1 in w.[0]
+
+let no_call (at : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : [u64] = unsafe view at 1 in fill at 1; first w
+
+let no_twice (at : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false
+= fill at 1; keep at
+
+let no_after (at : u64) (c : bool) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+= (if c then fill at 1 else ()); next at
+
+let no_round (at : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+= for i in 0 .. 9 do fill at i done
+
+let no_same (from : u64) : unit
+= let at : mutable u64 = from in
+  for i in 0 .. 9 do
+    (let one = at in
+     assume unsafe lent one 8 && one % 8 = 0;
+     fill one i;
+     at <- one + 0 * i)
+  done
+
+let no_start (from : u64) : u64
+  requires unsafe lent from 8 && from % 8 = 0
+= let at : mutable u64 = from in
+  let sum : mutable u64 = 0 in
+  for i in 0 .. 9 do
+    (let w : [u64] = unsafe view from 1 in sum <- w.[0];
+     let one = at in
+     assume unsafe lent one 8 && one % 8 = 0;
+     at <- next one;
+     fill one i)
+  done;
+  sum
+
+let no_end (from : u64) : u64
+  requires unsafe lent from 8 && from % 8 = 0
+= let at : mutable u64 = from in
+  for i in 0 .. 9 do
+    (let one = at in
+     assume unsafe lent one 8 && one % 8 = 0;
+     at <- next one;
+     fill one i)
+  done;
+  next from
+
+let no_part (at : u64) : u64
+  requires unsafe lent at 16 && at % 8 = 0 && at < 1000000
+= fill (8 + at) 1; let w : [u64] = unsafe view at 2 in w.[1]
+
+let no_choice (at : u64) (to : u64) (c : bool) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+  requires unsafe lent to 8 && to % 8 = 0
+= let one = if c then at else to in
+  assume unsafe lent one 8 && one % 8 = 0;
+  fill one 1;
+  next to
+
+let no_buffer (xs : inout mutable [u64]) : u64
+  requires len xs = 1 && unsafe pointer xs % 8 = 0
+= let at = unsafe pointer xs in fill at 1; xs.[0]
