@@ -529,11 +529,29 @@ NodePtr importedFunction(const Node &val, const std::string &module,
     while (annot->kids.size() < 3) annot->add(makeNode(N::None, at));
   }
   // A value, `let n : u32`, is a function of no parameters to its
-  // importers. State, `let count : fixed u32`, comes with step 5.
+  // importers. A state, `let count : fixed u32`, is one to them too, which
+  // has no bytes there: it says what the module's holds (ADR 0144, section
+  // 2).
+  if (listsState(val)) {
+    item->flags = cat("import from:", module, " ", kForeignState);
+    Node *ret = item->add(makeNode(N::RetAnnot, at));
+    Node *annot = ret->add(makeNode(N::Annot, at));
+    annot->add(makeNode(N::Modifiers, at, "mutable"));
+    annot->add(clone(*type));
+    annot->add(makeNode(N::None, at));
+    ret->add(makeNode(N::Attrs, at));
+    qualify(*ret, module, members, names);
+    NodePtr invariant = clone(*val.kids[2]);
+    qualify(*invariant, module, members, names);
+    item->add(std::move(invariant));
+    item->add(makeNode(N::Unit, at));
+    relocate(*item, at);
+    return item;
+  }
   if (params->kids.empty() && !val.kids[0]->kids[0]->text.empty()) {
-    diags.error(at, cat("'", val.text, "' in ", where,
-                        " is module state; importing state is not supported "
-                        "yet (ADR 0039, step 5)"));
+    diags.error(at, cat("'", val.text, "' in ", where, " is '",
+                        val.kids[0]->kids[0]->text,
+                        "'; an interface lists a module state as 'fixed'"));
     return nullptr;
   }
   Node *ret = item->add(makeNode(N::RetAnnot, at));
@@ -1968,9 +1986,11 @@ EffectGraph effectGraph(const Node &resolved) {
     if (metaprogramItem(*item) && item->kids.size() > 3 &&
         item->kids[3]->kind == N::Sig)
       concepts.insert(item->text);
-  std::set<std::string> functions, defined;
+  std::set<std::string> functions, defined, theories;
   for (const NodePtr &item : resolved.kids) {
     defined.insert(item->text);
+    if (item->kind == N::Theory)
+      theories.insert(item->text);
     if (ordinaryFunction(*item))
       functions.insert(item->text);
   }
@@ -2002,7 +2022,11 @@ EffectGraph effectGraph(const Node &resolved) {
     for (size_t at = name->find('.'); at != std::string::npos;
          at = name->find('.', at + 1)) {
       const std::string of = name->substr(0, at);
-      if (values.count(of) || statics.count(of) || defined.count(of))
+      if (values.contains(of) || statics.contains(of))
+        return false;
+      if (theories.contains(of))
+        return true;
+      if (defined.contains(of))
         return false;
     }
     return f.kind == N::Field;
@@ -2113,10 +2137,16 @@ EffectGraph effectGraph(const Node &resolved) {
         });
         return false;
       }
+      // What another module's entry names is that module's. What this one's
+      // own marks name is found in the body (checkStaticMarks).
       if (n.kind == N::Attribute && (n.text == "changes" || n.text == "reads"))
-        for (const NodePtr &arg : n.kids)
-          (n.text == "reads" ? d.does.reads : d.does.changes)
-              .insert(arg->text.substr(1, arg->text.size() - 2));
+        for (const NodePtr &arg : n.kids) {
+          if (arg->kind == N::StringLit)
+            (n.text == "reads" ? d.does.reads : d.does.changes)
+                .insert(arg->text.substr(1, arg->text.size() - 2));
+          else if (hasWord(item->flags, "import"))
+            d.does.changes.insert(arg->text);
+        }
       if (isReenters(n))
         d.does.reenters = true;
       if ((n.kind == N::Attribute && n.text == "spreads") || spreadsHere(n))
@@ -2815,7 +2845,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         continue;
       }
       if (k->kind != N::SigVal || k->flags == "meta" || k->flags == "spec" ||
-          findSigEmbedAttr(*k) || inlinedSig(*k, *item))
+          findSigEmbedAttr(*k) || inlinedSig(*k, *item) || listsState(*k))
         continue;
       if (k->kids.size() > 1 && k->kids[1]->kind == N::Attrs)
         for (const NodePtr &a : k->kids[1]->kids)
@@ -2852,7 +2882,16 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                 does.reenters = does.spreads = false;
               if (a->text == "changes" || a->text == "reads")
                 for (const NodePtr &arg : a->kids) {
-                  std::string s = arg->text.substr(1, arg->text.size() - 2);
+                  std::string s;
+                  if (arg->kind == N::StringLit) {
+                    s = arg->text.substr(1, arg->text.size() - 2);
+                  } else {
+                    // Another module's state, by whatever name.
+                    NodePtr full = clone(*arg);
+                    qualifyNames(*full, importedNames);
+                    if (auto d = dotted(*full))
+                      s = *d;
+                  }
                   does.reads.erase(s);
                   if (a->text == "changes")
                     does.changes.erase(s);
@@ -3526,8 +3565,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
     std::set<std::string> typesAndConcepts, inlined;
     for (const NodePtr &k : iface->kids) {
       // Spec functions are named through the module too: they are not
-      // overloaded, so the name finds the one definition.
-      if (k->kind == N::SigType ||
+      // overloaded, so the name finds the one definition. So are states.
+      if (k->kind == N::SigType || listsState(*k) ||
           (k->kind == N::SigVal && (k->flags == "meta" || k->flags == "spec")))
         typesAndConcepts.insert(k->text);
       if (inlinedSig(*k, *iface))
@@ -3940,6 +3979,37 @@ struct Entry {
 };
 
 } // namespace
+
+bool listsState(const Node &entry) {
+  return entry.kind == N::SigVal && entry.flags.empty() &&
+         entry.kids.size() > 2 && entry.kids[0]->kids.size() > 1 &&
+         entry.kids[0]->kids[0]->text == "fixed" &&
+         entry.kids[0]->kids[1]->kind != N::ArrowType &&
+         !findSigEmbedAttr(entry);
+}
+
+bool meetsEntry(const Node &item, const Node &entry, bool overloaded) {
+  std::vector<const Node *> doms = domainsOf(entry);
+  return item.text == entry.text && doms.size() == item.kids[0]->kids.size() &&
+         (!overloaded || sameParamTypes(item, doms));
+}
+
+void takeEntryContract(Node &item, const Node &entry) {
+  std::map<std::string, std::string> rename;
+  std::vector<const Node *> doms = domainsOf(entry);
+  for (size_t i = 0; i < doms.size(); ++i)
+    if (const Node &p = *item.kids[0]->kids[i]; p.kind == N::Param)
+      rename[doms[i]->text] = p.text;
+  auto contracts = makeNode(N::Contracts, item.kids[2]->loc);
+  contracts->flags = "inherited";
+  for (const NodePtr &c : entry.kids[2]->kids)
+    if (callerClause(*c)) {
+      NodePtr copy = clone(*c);
+      renameParams(*copy, rename);
+      contracts->add(std::move(copy));
+    }
+  item.kids[2] = std::move(contracts);
+}
 
 std::vector<InheritedContract> inheritedContracts(const Node &program,
                                                   Diagnostics &diags) {

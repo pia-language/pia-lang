@@ -145,6 +145,8 @@ struct Options {
     std::map<std::string, std::set<std::string>> directChanges, changes;
     // The instances each function assigns, itself and through its calls.
     std::map<std::string, std::set<std::string>> directWrites, writes;
+    // `writes`, but for what only code that comes back may do.
+    std::map<std::string, std::set<std::string>> assigned;
     std::map<std::string, std::map<std::string, Instance>> footprint;
     // The states a lambda captures, `[inout count]`: its closure holds
     // their buffers, so its calls do not reach them for its caller.

@@ -1740,7 +1740,12 @@ size_t Gen::writtenParams(const sema::FuncSig &sig) {
 // An error for a function that uses module state given as a value:
 // whoever calls it would write the state without saying so.
 bool Gen::refuseStateValue(const Node &at, const sema::FuncSig &f) {
-  if (!f.item || sema::statesTaken(*f.item).empty())
+  // Another module's state is moved by that module's code, whoever calls it,
+  // and the entry of a reference binds it as it does a static.
+  if (!f.item ||
+      llvm::all_of(sema::statesTaken(*f.item), [&](const std::string &s) {
+        return options_.moduleState->states.at(s)->foreign;
+      }))
     return false;
   failStateValue(at, f);
   return true;

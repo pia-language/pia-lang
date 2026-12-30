@@ -1044,9 +1044,52 @@ undo.pia:26:24: failed: the postcondition holds [the solver gave up: smt tactic 
 - **An invariant may name other states of its module.** A function that uses one of them takes all that the invariant speaks of. It may rely on the invariant, and leaves it true, also where it names only `used`. So does a function that reaches them through a call, a drop or an operator.
 - **The first values** are proved to meet it together.
 - **Code that comes back**, through a function reference or a box, finds the invariant true, and after it only the invariant is known.
-- **Not yet:** a state that is `@locked` or `@per_thread`, and one that an earlier [REPL](repl.md#state) cell made, can stand only in an invariant of its own. An interface cannot list a state yet.
+- **Not yet:** a state that is `@locked` or `@per_thread`, and one that an earlier [REPL](repl.md#state) cell made, can stand only in an invariant of its own.
 
 The examples in [states_together.pia](../tests/verify/states_together.pia), [states_together_errors.pia](../tests/verify/states_together_errors.pia) and [state_logical.pia](../tests/verify/state_logical.pia) show each rule.
+
+## A state that an interface lists
+
+Other modules can speak of a module's state when an interface lists it as `fixed`. They name it in their contracts and never write it ([ADR 0144](adr/0144-shared-state-contracts.md), section 2). Here is the interface of the module above, with eight slots:
+
+<!-- untested: an interface alone; tests/modules/Inputs/undo_history.pia is the tested module -->
+```ocaml
+interface History = sig
+  let theory Stack
+  let steps : fixed Stack.items invariant Stack.count steps <= 8
+  let used_now : () -> usize ensures Stack.count steps = result
+  let put : (x : u32) -> unit @changes(steps)
+    requires Stack.count steps < 8
+    ensures steps = Stack.push (old steps)
+  let get : () -> u32 @changes(steps)
+    requires Stack.count steps > 0
+    ensures steps = Stack.pop (old steps)
+end
+```
+
+A module that imports it can then promise things about the stack, and piac proves that no `get` runs on an empty one:
+
+<!-- untested: needs the interface; tests/modules/state_listed.pia is the tested copy -->
+```ocaml
+import Undo.History as U
+
+let both (x : u32) : u32
+  requires U.Stack.count U.steps < 8
+= U.put x; let n = U.used_now () in U.get ()
+
+let twice () : u32
+  requires U.Stack.count U.steps = 1
+= U.get (); U.get ()    \ failed: the precondition of 'Undo.get' holds
+```
+
+- **`@changes(steps)` is a promise.** You write it by hand for each listed state that a function may change. A function that may change one and does not name it is an error, at the assignment or the call that changes it. So `both` knows that `used_now` left `steps` as it was.
+- **Only the module writes it.** An importer that assigns a listed state gets an error, and so does one whose code reads it: code calls a function, such as `used_now`, and its `ensures` says what the result has to do with the state. A state that has bytes, such as a counter, can be listed too, by the same rules.
+- **The `invariant` in the interface** is what importers know when they know nothing else, such as when `main` starts or after a call that may change the state and does not say how. It must follow from the module's own invariants, which stay private.
+- **The interface's contracts name listed states only**, since an importer could not read the others. The definition's own contract may name any.
+- **A module in between** says nothing by hand. If its function calls `put`, piac records in its interface that it may change `Undo.steps`, and its contracts may name that state, as `marked` does in [listed_between.pia](../tests/modules/Inputs/listed_between.pia).
+- **Not yet:** a state cannot be tied to one of several queues or files by a name of its own, and a listed state is one that a single task uses.
+
+The examples are [state_listed.pia](../tests/modules/state_listed.pia), [state_listed_through.pia](../tests/modules/state_listed_through.pia), with a module in between and code that comes back, and the mistakes in [state_changes_errors.pia](../tests/irgen/state_changes_errors.pia) and [state_listed_unproved.pia](../tests/modules/state_listed_unproved.pia).
 
 ## Theories over types
 

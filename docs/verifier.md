@@ -355,6 +355,7 @@ What is proved is that a file it accepts meets the first two sets of rules, and 
 | --- | --- |
 | After a call, the caller still knows each buffer the callee's contract does not list as `out` or `inout` (`program_sound`) | functions write only what their contracts list (`writes_needed`), and a call lends a buffer that is written under one name only (`apart_needed`) |
 | An importer's proof may leave out a module's state (`state_sound`) | the module's functions ask for the state's invariant and keep it, at each call they make too, since what they call may call back (`reentry_needed`) |
+| An importer may name a state that the interface lists, and take a call with no `@changes` of it to leave it as it was (`listed_sound`) | such a function sets the state nowhere, and calls only functions like it (`mark_needed`) |
 | Code that is proved and then erased changes no result (`erased_sound`) | it writes only spec state, which code that runs does not read, and it ends (`ends_needed`) |
 
 piac does not yet meet the second when a module calls a function reference or a box that it was given ([#1892](https://github.com/pia-language/pia-lang/issues/1892)).

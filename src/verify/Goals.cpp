@@ -1000,8 +1000,11 @@ Encoder::describe(Operation *op) {
     out.emplace_back(ObligationKind::inbounds, "the slice is within bounds");
   if (mlir::isa<AbortOp>(op))
     out.emplace_back(ObligationKind::assert_, "'abort' is never reached");
-  if (mlir::isa<contract::AssertOp>(op))
-    out.emplace_back(ObligationKind::assert_, "the assertion holds");
+  if (mlir::isa<contract::AssertOp>(op)) {
+    auto claim = op->getAttrOfType<mlir::StringAttr>("pia.claim");
+    out.emplace_back(ObligationKind::assert_,
+                     claim ? claim.getValue().str() : "the assertion holds");
+  }
   if (mlir::isa<contract::EnsuresOp>(op)) {
     auto claim = op->getAttrOfType<mlir::StringAttr>("pia.claim");
     out.emplace_back(ObligationKind::ensures, claim

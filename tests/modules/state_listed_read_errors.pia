@@ -1,0 +1,11 @@
+(* Code may not read a listed state: its bytes are its module's.
+// RUN: piac --emit=interface -o %t %S/Inputs/listed_count.pia
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Listed.Count.Counts as C
+
+let read () : u32 = C.n
+
+(*
+// CHECK: :7:21: error: 'n' is a state of the module Listed.Count, which only contracts, loop invariants, asserts, lemma calls and spec parameters may read here; code calls a function of that module that returns what it needs (ADR 0144)
+*)

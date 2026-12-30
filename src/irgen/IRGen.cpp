@@ -106,6 +106,12 @@ void Options::StaticFootprints::close() {
       }
     }
   }
+  assigned = writes;
+  for (const auto &[f, families] : changes)
+    if (auto held = footprint.find(f); held != footprint.end())
+      for (const auto &[k, i] : held->second)
+        if (families.contains(i.family))
+          assigned[f].insert(k);
   // The code that comes back may write whatever the function holds, and a
   // call may write the instances of a family it says it changes.
   for (const auto &[f, held] : footprint) {

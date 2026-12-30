@@ -758,6 +758,7 @@ private:
 
   const Node &resolvedInvariant(const std::string &key,
                                 const Node &written) const;
+  bool noBytes(const std::string &name, Type t) const;
   bool bindState(const Node &item, const sema::StateDecl &decl, bool fresh);
 
   bool capturedHere(const std::string &name);
@@ -2484,6 +2485,8 @@ private:
   void checkInterface(const Node &header, const Node &iface,
                       const std::set<std::string> &shown);
 
+  void checkListedState(const Node &entry, const std::string &unmet);
+  bool checkChanges(const Node &mark, bool entry);
   static bool sameContract(const Node &def, const Node &req);
 
   void checkGenericInterface(const Node &req, const std::string &key,

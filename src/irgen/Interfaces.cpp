@@ -493,6 +493,14 @@ void Gen::checkInterface(const Node &header, const Node &iface,
       if (!sigs_.count(r.text) || types_.resolve(type) != Type(c->second.type))
         continue;
     }
+    if (syntax::listsState(r)) {
+      checkListedState(r, unmet);
+      continue;
+    }
+    if (r.kids[1]->kind == NodeKind::Attrs)
+      for (const NodePtr &a : r.kids[1]->kids)
+        if (a->kind == NodeKind::Attribute && a->text == "changes")
+          checkChanges(*a, /*entry=*/true);
     if (auto e = embeds_.find(r.text); e != embeds_.end()) {
       if (!syntax::findSigEmbedAttr(r)) {
         diags_.error(r.loc,
@@ -624,6 +632,67 @@ void Gen::checkInterface(const Node &header, const Node &iface,
     if (hasAbiC(iface))
       abiC_.insert(symbol);
   }
+}
+
+// An interface entry `let s : fixed t` lists a state of the module (ADR 0144,
+// section 2).
+void Gen::checkListedState(const Node &entry, const std::string &unmet) {
+  const sema::ModuleState *ms = options_.moduleState;
+  auto found = ms ? ms->states.find(entry.text) : decltype(ms->states.end())();
+  if (!ms || found == ms->states.end() || found->second->foreign) {
+    diags_.error(entry.loc, cat(unmet, "no state '", entry.text,
+                                "'; the module defines one as 'let ",
+                                entry.text, " : mutable t = e'"));
+    return;
+  }
+  const sema::StateDecl &d = *found->second;
+  if (d.locked || d.perThread) {
+    diags_.error(entry.loc,
+                 cat("'", entry.text, "' is ",
+                     (d.locked ? "@locked, so another thread may change it "
+                                 "between any two calls"
+                               : "@per_thread, so it is not one state"),
+                     ", and an interface cannot list it"));
+    return;
+  }
+  Type own = stateType(d);
+  Type said = types_.resolve(*entry.kids[0]->kids[1]);
+  if (own && said && mlir::cast<ArrayType>(own).getElementType() != said)
+    diags_.error(entry.loc,
+                 cat(unmet, "'", entry.text, "' has type ",
+                     typeName(mlir::cast<ArrayType>(own).getElementType())));
+}
+
+// Whether what `@changes(...)` names are states: of this module or of one it
+// imports, and in an interface's `entry` those that an interface lists.
+bool Gen::checkChanges(const Node &mark, bool entry) {
+  const sema::ModuleState *ms = options_.moduleState;
+  for (const syntax::NodePtr &a : mark.kids) {
+    if (a->kind == NodeKind::StringLit)
+      continue;
+    const sema::StateDecl *d = nullptr;
+    if (ms && a->kind == NodeKind::Name)
+      if (auto s = ms->states.find(a->text); s != ms->states.end())
+        d = s->second;
+    if (d && (!entry || d->listed || d->foreign))
+      continue;
+    // What another module's entry says of a third one's, which this program
+    // may not import.
+    if (!d && a->kind == NodeKind::Name && a->text.contains('.'))
+      continue;
+    std::string name = a->kind == NodeKind::Name ? a->text : "this";
+    diags_.error(a->loc,
+                 d ? cat("'", name,
+                         "' is a state that no interface lists, so importers "
+                         "do not know it: add 'let ",
+                         name, " : fixed ...', or leave it out of '@changes'")
+                   : cat("'@changes' names the states that a function may "
+                         "change, and ",
+                         (name == "this" ? name : cat("'", name, "'")),
+                         " is not one"));
+    return false;
+  }
+  return true;
 }
 
 // A generic is exported with its definition, and importers instantiate

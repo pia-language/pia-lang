@@ -232,6 +232,18 @@ Sizes compare the steps with each other; they are not durations. Each step bring
 - A write to part of an array state is made where the part lies ([#2410](https://github.com/pia-language/pia-lang/issues/2410)).
 - `pia-check` needs no new rule: the invariant is an ordinary contract clause, and a write to a part is a load, a store and a store back.
 
+### As built: step 2, states in interfaces
+
+- To an importer a listed state is one more state that is threaded through its functions, with no bytes. Its name is whole, `Undo.steps`, under any alias.
+- The function that code outside the module enters has the contract of its interface entry, over the states it binds. The definition keeps its own.
+- The interface's invariant is proved once, by a function that nothing calls, from what the module keeps.
+- A promise is checked on what each function may change, through its calls and drops (`checkChanges` in `tools/piac/piac.cpp`). What it does only by calling code that may come back is left out, as `@reenters` says that.
+- What an importer's own functions change is worked out, and written in its interface as `@changes("Undo.steps")`.
+- An importer's `main` knows the published invariant and not the first value. It learns the value from a function's `ensures`, or resets it.
+- `Contract.lean` has the version of `state_sound` for listed states, `listed_sound`, and a program that goes wrong when an unmarked function changes the state (`mark_needed`).
+- `pia-check` accepts these proofs with no new rule: the promises that a module makes of its states are goals. That a call with no mark leaves a state alone it takes on piac's word, until the core file has the marks.
+- Left of step 2: `@changes` on part of a parameter and in a concept, the marks in the core file, and `redundant_call`.
+
 ## Alternatives
 
 - **A `writes steps` clause** instead of the mark. It reads like `requires`, but piac already writes `@changes` in interfaces, and ADR 0141 already makes a mark written by hand a promise (Dean, 2026-12-28).

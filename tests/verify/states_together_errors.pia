@@ -56,6 +56,6 @@ let main () : i32 = 0
 // CHECK: states_together_errors.pia:38:1: proved
 // CHECK: states_together_errors.pia:29:23: failed: the postcondition holds
 // CHECK: states_together_errors.pia:47:38: failed: the postcondition holds
-// CHECK: states_together_errors.pia:47:38: failed: the assertion holds
+// CHECK: states_together_errors.pia:47:38: failed: the initial values meet the invariant of
 // CHECK: 4 failed, 0 skipped
 *)

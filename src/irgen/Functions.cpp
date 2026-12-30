@@ -741,6 +741,11 @@ void Gen::genFunction(const std::string &name) {
   const Node &contracts = *item.kids[2];
   if (!checkLentForms(item, sig, isSpec || isLemma))
     return;
+  // What a wrapper's contract says is of the states it binds.
+  const bool enters = item.flags.find("state_entry:") != std::string::npos &&
+                      !contracts.kids.empty();
+  if (enters && !bindStates(item))
+    return;
   // A state's slot is full when the function is called (#1254).
   for (size_t i : heldStates(sig))
     create<contract::RequiresOp>(loc(item),
@@ -1140,7 +1145,7 @@ void Gen::genFunction(const std::string &name) {
   // as a spread iteration `b` would (ADR 0060).
   if (!owns_.empty() && !footprintScope(item))
     return;
-  if (!bindStates(item) || !bindInstances(item, entryInstances))
+  if ((!enters && !bindStates(item)) || !bindInstances(item, entryInstances))
     return;
   // The launch's own functions move each state with a drop out of its
   // global once, at exit, as `drop s.[0]` (ADR 0033).
@@ -2972,12 +2977,18 @@ bool Gen::genAttributes(const Node &attrs) {
       continue;
     // `@changes("M.t.s")`: the statics of generic types an imported
     // function may change (#1840), as its interface says; `@reads(...)`,
-    // those it only reads.
+    // those it only reads. `@changes(s)` names a state, and is a promise that
+    // no other that an interface lists changes (ADR 0144, section 2).
     if ((a->text == "changes" || a->text == "reads") &&
         llvm::all_of(a->kids, [](const syntax::NodePtr &k) {
           return k->kind == NodeKind::StringLit;
         }))
       continue;
+    if (a->text == "changes") {
+      if (!checkChanges(*a, /*entry=*/false))
+        return false;
+      continue;
+    }
     // `@stores("x")`: the arguments that a call may keep in a module state,
     // and none that it leaves out (checkStores); `@derived(...)`, the same as
     // piac wrote it in an interface (ADR 0141).
