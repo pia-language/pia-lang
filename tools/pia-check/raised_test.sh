@@ -61,6 +61,8 @@ vowed=${55}
 unknown=${56}
 thrice=${57}
 leaning=${58}
+dearer=${59}
+aimed=${60}
 
 asks() {
   said "$1" "$line"
@@ -1070,6 +1072,45 @@ if turn; then
     put "$tmp/bad.core" $((args + $1)) "$3"
     [ "$(asks "$tmp/bad.core")" = 18 ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with another condition, not 18"
+  done
+fi
+
+# What `cost of` gives is the larger of two costs, which piac says by bounds: at least
+# each, and at most their sum, or at most one of the two where a number may be negative.
+# A row stops counting when it says so of other terms or by another comparison, and when
+# the code picks the smaller. `spec.mark.cost.calls` has no arguments.
+if turn; then
+  core=$tmp/dearer.core
+  "$piac" --verify --no-lint --core-file="$core" "$dearer" >/dev/null ||
+    fail "piac, on dearer"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "0 more are not known to be"
+  [ "$(asks "$core")" = 13 ] || fail "$(asks "$core") facts of dearer are what the code gives, not 13"
+  for change in "pred=5_:_i64 pred=4_:_i64 11" "smt.or smt.an 11" "predicate=3 predicate=5 9" \
+    "spec.mark.cost.calls spec.mark.cost.callz 8" "int.cmp_pred=1 int.cmp_pred=0 12" "bv.add bv.mul 11"; do
+    set -- $change
+    LC_ALL=C sed "s/$(echo "$1" | tr _ ' ')/$(echo "$2" | tr _ ' ')/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
+  done
+fi
+
+# A function for one target takes each value of the target to be what the row after it
+# in the file says gives it, by name.
+if turn; then
+  core=$tmp/aimed.core
+  "$piac" --verify --no-lint --core-file="$core" "$aimed" >/dev/null ||
+    fail "piac, on aimed"
+  line=" more are what gives a value of the target that the function is for"
+  expect 0 "$core" "0 more say something else"
+  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") facts are what gives a value of the target, not 14"
+  for change in "const_Target.page_size const_Target.page_sizf 13" "pia.meets pia.meett 0" \
+    "const_spec.x86_64_linux. const_spec.x86_64_linuy. 0" "const_spec.arm64_macos. const_spec.arm64_macot. 0"; do
+    set -- $change
+    grep -q "$(echo "$1" | sed 's/_/ /')" "$core" || continue
+    LC_ALL=C sed "s/$(echo "$1" | sed 's/_/ /')/$(echo "$2" | sed 's/_/ /')/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what gives a value of the target with $2 for $1, not $3"
   done
 fi
 echo PASS

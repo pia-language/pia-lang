@@ -49,9 +49,7 @@
    "contracts": 1
   },
   "lib/Pia/Core/Int.pia": {},
-  "lib/Pia/Core/Option.pia": {
-   "meanings": 2
-  },
+  "lib/Pia/Core/Option.pia": {},
   "lib/Pia/Core/Order.pia": {
    "facts": 3
   },
@@ -59,9 +57,7 @@
    "goals": 1,
    "contracts": 1
   },
-  "lib/Pia/Core/Result.pia": {
-   "meanings": 1
-  },
+  "lib/Pia/Core/Result.pia": {},
   "lib/Pia/Core/Utf8.pia": {
    "meanings": 2,
    "facts": 9
@@ -152,7 +148,7 @@
   "tests/verify/contract_equality.pia": {},
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
-   "meanings": 5,
+   "meanings": 2,
    "facts": 1
   },
   "tests/verify/cost_contract_branches.pia": {},
@@ -161,9 +157,7 @@
   "tests/verify/cost_named.pia": {},
   "tests/verify/cost_parameters.pia": {},
   "tests/verify/cost_requirements.pia": {},
-  "tests/verify/cost_spec_counters.pia": {
-   "meanings": 2
-  },
+  "tests/verify/cost_spec_counters.pia": {},
   "tests/verify/cost_sums.pia": {},
   "tests/verify/cost_total.pia": {},
   "tests/verify/cost_weights.pia": {
@@ -211,7 +205,7 @@
   "tests/verify/goal_stats.pia": {},
   "tests/verify/goals_deterministic.pia": {},
   "tests/verify/goals_deterministic_cost.pia": {
-   "meanings": 4
+   "meanings": 2
   },
   "tests/verify/goals_model_copy.pia": {
    "goals": 4,
@@ -510,9 +504,7 @@
   },
   "tests/verify/string_literals.pia": {},
   "tests/verify/string_patterns.pia": {},
-  "tests/verify/target_items.pia": {
-   "contracts": 42
-  },
+  "tests/verify/target_items.pia": {},
   "tests/verify/target_queries.pia": {},
   "tests/verify/target_theory.pia": {},
   "tests/verify/theory_check_budget.pia": {},
@@ -570,9 +562,7 @@
   "tests/verify/where_region_arg.pia": {
    "contracts": 1
   },
-  "tests/verify/where_type_args.pia": {
-   "goals": 1
-  },
+  "tests/verify/where_type_args.pia": {},
   "tests/verify/widths.pia": {},
   "tests/verify/writable.pia": {
    "goals": 13,
@@ -625,6 +615,7 @@
   "tests/verify/cost_generic_once.pia",
   "tests/verify/cost_interfaces.pia",
   "tests/verify/cost_references.pia",
+  "tests/verify/cost_spec_signed.pia",
   "tests/verify/costs.pia",
   "tests/verify/derive_drop.pia",
   "tests/verify/element_invariants.pia",

@@ -914,6 +914,12 @@ theorem between_right {w b : Nat} {lo hi n : Int} {x y z : BitVec w} (hx : x.toI
     (hz : Right z n b) : (x.sle z = true ∧ z.sle y = true) ↔ (lo ≤ n ∧ n ≤ hi) := by
   rw [BitVec.sle_iff_toInt_le, BitVec.sle_iff_toInt_le, hx, hy, hz.1]
 
+/-- `target_row` in Targets.pia: what is proved of any value that a constant of the
+target's theory may have there, where it is said to be what one function gives, is so
+of what that function gives, which is what the constant is. -/
+theorem target_right {α : Type} {P : α → Prop} {gives : α} (proof : ∀ constant, constant = gives → P constant) :
+    P gives := proof gives rfl
+
 /-- The same of each element of a buffer, whose array has its term at each place,
 and of the length of each slice that a buffer holds (`of_lengths` in Typed.pia),
 whose bounds are those of an index. `bounds_in` in Asked.pia is each half of it,
@@ -1327,5 +1333,36 @@ theorem only_needed : ∃ (claim extra : Prop), ¬(Ask.both (.leaf extra) (.leaf
 no answer and says nothing of the claim. -/
 theorem under_needed : ∃ (claim extra : Prop), ¬(Ask.under (.leaf extra) (.leaf ¬claim)).holds ∧ ¬claim :=
   ⟨False, False, fun h => h fun e => e.elim, id⟩
+
+/-- `larger` in Larger.pia: the larger of two numbers with no sign is at least each,
+and at most their sum in w bits, where the first is, which is where that does not
+wrap. -/
+theorem larger_right (w p q : Nat) (_ : p < 2 ^ w) (hq : q < 2 ^ w) :
+    let r := if q ≤ p then p else q
+    p ≤ r ∧ q ≤ r ∧ (p ≤ (p + q) % 2 ^ w → r ≤ (p + q) % 2 ^ w) := by
+  intro r
+  have hr : r = if q ≤ p then p else q := rfl
+  by_cases h : q ≤ p <;> simp only [h, ite_true, ite_false] at hr <;> rw [hr]
+  · exact ⟨Nat.le_refl p, h, id⟩
+  · refine ⟨by omega, Nat.le_refl q, fun hs => ?_⟩
+    by_cases k : p + q < 2 ^ w
+    · rw [Nat.mod_eq_of_lt k]; omega
+    · rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)] at hs
+      omega
+
+/-- `is_either` there: with a sign or not, the larger is at most one of the two. -/
+theorem one_of_right (p q : Int) :
+    let r := if q ≤ p then p else q
+    p ≤ r ∧ q ≤ r ∧ (r ≤ p ∨ r ≤ q) := by
+  intro r
+  have hr : r = if q ≤ p then p else q := rfl
+  by_cases h : q ≤ p <;> simp only [h, ite_true, ite_false] at hr <;> rw [hr]
+  · exact ⟨Int.le_refl p, h, .inl (Int.le_refl p)⟩
+  · exact ⟨by omega, Int.le_refl q, .inr (Int.le_refl q)⟩
+
+/-- Of numbers with a sign the sum will not do: the larger of -1 and 5 is more than their
+sum, which is at least the first. -/
+theorem larger_needed : ∃ p q : Int, p ≤ p + q ∧ ¬(if q ≤ p then p else q) ≤ p + q :=
+  ⟨-1, 5, by decide, by decide⟩
 
 end Pia.Raised

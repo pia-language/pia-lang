@@ -48,6 +48,7 @@ import Pia.Check.Forms.Forms
 import Pia.Check.Values.Values
 import Pia.Check.Raised.Raised as J
 import Pia.Check.Typed.Typed as Kinds
+import Pia.Check.Targets.Targets as Aims
 import Pia.Check.Returns.Returns as Back
 import Pia.Check.Specified.Specified as Spec
 import Pia.Check.Always.Always
@@ -104,6 +105,7 @@ says "say_alike" " calls pass, and get back, slices of one length where that is 
 says "say_unlike" " more may not, for all that the rules here show"
 says "say_typed" " more that calls rely on are what the types of a contract say"
 says "say_back" " more are what a function gives by its own code"
+says "say_aimed" " more are what gives a value of the target that the function is for"
 says "say_untyped" " more say something else, such as what a result is of what a call is given"
 says "say_defined" " facts of what a function in a specification means are what its code gives"
 says "say_vowed" " more are what one that is proved another way promises"
@@ -754,17 +756,19 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let v = 6 * t4 + 4 * names in
           let same : mutable [u32] = cast m4.[v .. v + 4 * fns] in
           let owed : mutable [u8] = m4.[v + 4 * fns .. v + 4 * fns + len l.axiom] in
-          match G.map s (10 * values + 8 * names + ops + 1) with
+          match G.map s (8 * values + 8 * names + 1) with
           | Err _ -> Err
           | Ok m5 ->
           let said' : mutable [u32] = cast m5.[0 .. a] in
           let far : mutable [u32] = cast m5.[a .. 2 * a] in
-          let u = 2 * a + 8 * names in
           let own' : mutable [u32] = cast m5.[2 * a .. 2 * a + 4 * names] in
-          let held' : mutable [u32] = cast m5.[2 * a + 4 * names .. u] in
-          let size' : mutable [u8] = m5.[u .. u + values] in
-          let long' : mutable [u8] = m5.[u + values .. u + 2 * values] in
-          let proved : mutable [u8] = m5.[u + 2 * values .. u + 2 * values + ops] in
+          let held' : mutable [u32] = cast m5.[2 * a + 4 * names .. 2 * a + 8 * names] in
+          match G.map s (2 * values + ops + 1) with
+          | Err _ -> Err
+          | Ok m7 ->
+          let size' : mutable [u8] = m7.[0 .. values] in
+          let long' : mutable [u8] = m7.[values .. 2 * values] in
+          let proved : mutable [u8] = m7.[2 * values .. 2 * values + ops] in
           match G.map s (4 * fns + 1) with
           | Err _ -> Err
           | Ok m6 ->
@@ -796,7 +800,10 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           say_typed o;
           put_number o back;
           say_back o;
-          put_number o (untyped -| back -| seen);
+          let aimed = Aims.tally_targets c k l in
+          put_number o aimed;
+          say_aimed o;
+          put_number o (untyped -| back -| seen -| aimed);
           say_untyped o;
           let meant, elsewhere, unmeant = tally_defined s c k l calls pure size long by own one two since held still first owed fine shut last rule clause off subst reach low at new in
           put_number o meant;

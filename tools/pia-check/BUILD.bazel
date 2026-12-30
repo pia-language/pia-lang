@@ -468,6 +468,7 @@ pia_library(
         ":given",
         ":inlined",
         ":ladder",
+        ":larger",
         ":meaning",
         ":returns",
         ":states",
@@ -490,6 +491,21 @@ pia_library(
 )
 
 pia_library(
+    name = "larger",
+    src = "Larger.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":names",
+        ":returns",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "listed",
     src = "Listed.pia",
     target_compatible_with = PIA_TARGETS,
@@ -497,6 +513,19 @@ pia_library(
         ":core_file",
         ":forms",
         ":terms",
+    ],
+)
+
+pia_library(
+    name = "targets",
+    src = "Targets.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":terms",
+        ":values",
     ],
 )
 
@@ -787,6 +816,7 @@ pia_binary(
         ":states",
         ":steps",
         ":sums",
+        ":targets",
         ":terms",
         ":typed",
         ":values",
@@ -1187,6 +1217,8 @@ sh_test(
         "$(rootpath testdata/unknown.pia)",
         "$(rootpath testdata/thrice.pia)",
         "$(rootpath testdata/leaning.pia)",
+        "$(rootpath testdata/dearer.pia)",
+        "$(rootpath testdata/aimed.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1222,6 +1254,8 @@ sh_test(
         "testdata/unknown.pia",
         "testdata/thrice.pia",
         "testdata/leaning.pia",
+        "testdata/dearer.pia",
+        "testdata/aimed.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",

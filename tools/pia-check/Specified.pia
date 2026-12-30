@@ -28,6 +28,8 @@
    that the row has for a buffer of that type (`names_right`). A parameter that is a
    number may be out of its type's range, in a branch that is not taken.
 
+   A term that is the larger of two costs is said by bounds (Pia.Check.Larger).
+
    The row says too that the result is in the range of its type, of any arguments,
    which a name may be taken to be where f is not called.
 
@@ -47,6 +49,7 @@ import Pia.Check.Calls.Calls { work }
 import Pia.Check.Meaning.Meaning { table }
 import Pia.Check.Always.Always { terms, whole, is_whole, grounded, is_grounded, note_row }
 import Pia.Check.Ladder.Ladder { falls, does_fall, check_ordered, note_heights }
+import Pia.Check.Larger.Larger { larger, is_larger }
 import Pia.Check.Returns.Returns { called, is_called, named, is_named, all_tied, is_all_tied, claim, check_repeats, note_repeats }
 
 interface Specified = sig
@@ -429,7 +432,8 @@ let spec defined (c : core) (k : code) (l : logic) (n : notes) (ts : terms) (cal
   let j = arg_of l (b.term + z) 1 in
   let o : usize = if get c.fend g = 0 then 0 else get c.fend g - 1 in
   founded c k l n ts high g b m && defines c k g o m && steady c k l n m b && all_tied c k l n g b m && all_fitted c k l n g b (at_entry (get k.takes g)) from whose && (asks_all c k l n g b m || loose c k calls high g b o) &&
-  means c.class l.axiom x = 16 && of_two c l b z 27 i j && (exists (r in 0 .. wants k o). called c k l n same g b o r i j)
+  means c.class l.axiom x = 16 &&
+  (of_two c l b z 27 i j && (exists (r in 0 .. wants k o). called c k l n same g b o r i j) || (exists (r in 0 .. wants k o). larger c k l n same g b o r z))
 
 let is_defined (c : core) (k : code) (l : logic) (n : notes) (ts : terms) (calls : [u32]) (high : [u32]) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool
   requires founded c k l n ts high g b m
@@ -444,14 +448,18 @@ with defined
     let o : usize = row c.fend g - 1 in
     let q = row k.takes g in
     let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-    if meaning c.class l.axiom x <> 16 || is_of_two c l b z 27 i j = false || does_define c k g o m = false || check c k l n m b = false || is_all_tied c k l n g b m = false ||
+    if meaning c.class l.axiom x <> 16 || (is_of_two c l b z 27 i j || the_top c l b z = 18) = false || does_define c k g o m = false || check c k l n m b = false || is_all_tied c k l n g b m = false ||
        is_all_fitted c k l n g b s from whose = false || does_ask_all c k l n g b m = false && is_loose c k calls high g b o = false then false
     else (
       let found : mutable bool = false in
       for r in 0 .. the_wants k o
         invariant found ==> (exists (u in 0 .. wants k o). called c k l n same g b o u i j)
       do (if found || is_called c k l n same g b o r i j = false then () else found <- true) done;
-      found))
+      let most : mutable bool = false in
+      for r in 0 .. the_wants k o
+        invariant most ==> (exists (u in 0 .. wants k o). larger c k l n same g b o u z)
+      do (if most || is_larger c k l n same g b o r z = false then () else most <- true) done;
+      found && is_of_two c l b z 27 i j || most))
 
 let spec minded (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) : bool @opaque
 = get same g <> 0 && defines c k g (if get c.fend g = 0 then 0 else get c.fend g - 1) m && steady c k l n m b && all_tied c k l n g b m &&
