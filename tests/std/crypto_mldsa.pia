@@ -16,7 +16,7 @@
 
 (*
 // RING-NOT: failed
-// RING: 731 proved, 0 failed, 0 skipped
+// RING: 735 proved, 0 failed, 0 skipped
 // SAMPLE-NOT: failed
 // SAMPLE: 462 proved, 0 failed, 0 skipped
 // DECODE-NOT: failed
