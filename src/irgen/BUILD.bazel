@@ -48,6 +48,7 @@ cc_library(
         "Kept.cpp",
         "Lambdas.cpp",
         "Layout.cpp",
+        "Lent.cpp",
         "Loans.cpp",
         "Literals.cpp",
         "Loops.cpp",

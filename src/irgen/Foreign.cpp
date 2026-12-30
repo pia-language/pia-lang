@@ -974,6 +974,9 @@ R Gen::genUnsafe(const Node &n, Type expected) {
   if (n.kids[1]->text == "loan" && n.kids[1]->flags.empty() &&
       !lookup("loan") && overloadSet("loan").empty())
     return genLoan(n, expected);
+  // The form, unless the file has a foreign function `lent` (callOwnLent).
+  if (n.kids[1]->text == "lent" && n.kids[1]->flags.empty())
+    return genLent(n);
   if (n.kids[1]->text == "pointer" && n.kids[1]->flags.empty() &&
       !lookup("pointer") && overloadSet("pointer").empty())
     return genPointer(n);
@@ -1028,12 +1031,14 @@ R Gen::genPointer(const Node &n) {
                             toIndex(l, counterConst(l, 0)),
                             toIndex(l, counterConst(l, a.getLength())));
   Value at = startOf(l, whole);
-  addresses_[at] = whole;
-  // Its widest field is laid first, and aligned.
+  // A number is aligned for its size, and a record for its widest field, which
+  // is laid first.
   Type held = elementType(whole.getType());
-  if (auto rec = mlir::dyn_cast<RecordType>(held);
-      rec && !standIns_.contains(held) && !contract_ && !ghost_)
-    if (uint64_t align = recordAlign(held); align > 1) {
+  const bool number = mlir::isa<IntType, mlir::FloatType>(held);
+  if ((number || mlir::isa<RecordType>(held)) && !standIns_.contains(held) &&
+      !contract_ && !ghost_)
+    if (uint64_t align = number ? elementBytes(held) : recordAlign(held);
+        align > 1 && align <= 8) {
       Type usize = types_.usize();
       auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
       Value low = create<RemOp>(l, usize, at, counterConst(l, align), wrap);
@@ -1044,8 +1049,10 @@ R Gen::genPointer(const Node &n) {
           l, create<mlir::arith::OrIOp>(
                  l, none, cmp(l, CmpPredicate::eq, low, counterConst(l, 0))));
     }
-  if (!contract_ && !ghost_)
-    addressLent_[at] = lentBy(*n.kids[2]);
+  addresses_[at] = {whole,
+                    contract_ || ghost_ ? std::vector<BindingPtr>()
+                                        : lentBy(*n.kids[2]),
+                    nullptr};
   return TV{at, at.getType()};
 }
 
@@ -1077,10 +1084,14 @@ Value Gen::startOf(Location l, Value buffer) {
 }
 
 // Where in a buffer an address is, when it was made by `unsafe pointer` in
-// this function (ADR 0147). Null for any other number.
+// this function (ADR 0147), or its bytes are said to be lent (ADR 0148). Null
+// for any other number. What was said of it last counts, where it was said on
+// every way here.
 std::optional<Gen::Place> Gen::placeOf(Value v) {
-  if (auto it = addresses_.find(v); it != addresses_.end())
-    return Place{v, it->second, {}};
+  if (auto it = addresses_.find(v); it != addresses_.end()) {
+    const Known &k = it->second;
+    return Place{v, k.buffer, {}, k.lenders, k.over};
+  }
   auto step = [&](Value from, bool less, Value by) -> std::optional<Place> {
     std::optional<Place> at = placeOf(from);
     if (at)
@@ -1167,6 +1178,44 @@ Value Gen::bytesOfRecords(Location l, const Place &at) {
   return view.getResult();
 }
 
+// The bytes of the buffer that an address is in.
+Value Gen::bytesOf(Location l, const Place &at) {
+  Type held = elementType(at.buffer.getType()), byte = types_.builtin("u8");
+  if (elementsAreFields(held))
+    return bytesOfRecords(l, at);
+  if (held == byte)
+    return at.buffer;
+  Type usize = types_.usize();
+  auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+  Value have = create<FromIndexOp>(
+      l, usize, create<LenOp>(l, b_.getIndexType(), at.buffer));
+  Value count = exactWrap(
+      create<MulOp>(l, usize, have, counterConst(l, elementBytes(held)), wrap));
+  Value start = create<FromIndexOp>(
+      l, usize, create<AddressOp>(l, b_.getIndexType(), at.buffer));
+  auto view =
+      create<ViewOp>(l, SliceType::get(&ctx_, byte), start, toIndex(l, count));
+  for (const char *mark : {"pia.within", "pia.aligned"})
+    view->setAttr(mark, b_.getUnitAttr());
+  return view.getResult();
+}
+
+// Whether every pattern of its bits is a value of `t`.
+bool Gen::anyPattern(Type t) {
+  if (auto i = mlir::dyn_cast<IntType>(t)) {
+    unsigned bits = i.getStorageWidth();
+    if (bits % 8 != 0 || bits > 64)
+      return false;
+    llvm::APInt lo = i.isSigned() ? llvm::APInt::getSignedMinValue(bits)
+                                  : llvm::APInt::getMinValue(bits);
+    llvm::APInt hi = i.isSigned() ? llvm::APInt::getSignedMaxValue(bits)
+                                  : llvm::APInt::getMaxValue(bits);
+    return i.contains(i.isSigned() ? lo.sext(kWidth) : lo.zext(kWidth)) &&
+           i.contains(i.isSigned() ? hi.sext(kWidth) : hi.zext(kWidth));
+  }
+  return mlir::isa<mlir::FloatType>(t);
+}
+
 // `unsafe view a n` where `a` is an address in a buffer the program has: a
 // view of those bytes, as a cast of `b.[k .. k + n * size]` is. That they are
 // the buffer's is the goal of that slice. The address has to be aligned for
@@ -1175,6 +1224,10 @@ R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
   Location l = loc(n);
   Type usize = types_.usize(), elem = sl.getElementType();
   Value buffer = at.buffer;
+  if (at.over)
+    return fail(n, "the bytes at this address were said to be lent as they "
+                   "are, beside the buffer it was taken from; view them in a "
+                   "function that 'requires unsafe lent' of it");
   if (elementsAreFields(elementType(buffer.getType())))
     buffer = bytesOfRecords(l, at);
   Type held = elementType(buffer.getType());
@@ -1211,8 +1264,7 @@ R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
   Value part = create<SliceOp>(l, SliceType::get(&ctx_, held), buffer,
                                toIndex(l, lo), toIndex(l, hi));
   writable_.insert(&n);
-  if (auto it = addressLent_.find(at.call); it != addressLent_.end())
-    lent_[&n] = it->second;
+  lent_[&n] = at.lenders;
   // The same elements are the slice itself, which the verifier follows.
   if (held == elem)
     return TV{part, sl};
@@ -1230,7 +1282,9 @@ R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
   auto view = create<ViewOp>(l, sl, start, len);
   view->setAttr("pia.within", b_.getUnitAttr());
   view->setAttr("pia.unsafe", b_.getUnitAttr());
-  if (!mlir::isa<IntType>(elem))
+  // Nothing checks that what the bytes hold is a value of the elements on
+  // either side, so the trust report lists it (#2401).
+  if (!anyPattern(elem) || !anyPattern(held))
     view->setAttr("pia.raw", b_.getUnitAttr());
   return TV{view.getResult(), sl};
 }

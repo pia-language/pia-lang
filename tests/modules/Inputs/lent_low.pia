@@ -1,0 +1,12 @@
+(* An interface says that bytes are lent (ADR 0148). *)
+@trusted
+module Low : Lows
+
+interface Lows = sig
+  (** Clears the first of the 8 bytes at `at`. *)
+  let clear : (at : u64) -> unit
+    requires unsafe lent at 8
+end
+
+let clear (at : u64) : unit
+= let v : mutable [u8] = unsafe view at 8 in v.[0] <- 0

@@ -14,7 +14,9 @@ let pair = type { x : u32; y : u32 }
    CHECK-DAG: trusted: that a buffer's bytes hold what the unsafe view says in 'records'
    CHECK-DAG: trusted: the view of a buffer's bytes as atomic cells in 'cells'
    CHECK-DAG: trusted: that the fields of a buffer of records lie side by side in 'definition of clear'
-   CHECK: 7 trusted items
+   CHECK-DAG: trusted: that a buffer's bytes hold what the unsafe view says in 'read_digits'
+   CHECK-DAG: trusted: that a buffer's bytes hold what the unsafe view says in 'write_digits'
+   CHECK: 9 trusted items
 *)
 
 (* Two views of one word are one word. *)
@@ -110,6 +112,16 @@ let records (b : inout mutable [u8]) : u32
 = let v : mutable [pair] = unsafe view (unsafe pointer b + 8) 1 in
   v.[0] <- { x = 1; y = 2 };
   v.[0].y
+
+(* Elements that do not take every value: nothing checks that the bytes are one
+   of them, on either side (#2401). *)
+let read_digits (b : [u8]) : int{0..9}
+  requires len b = 4
+= let v : [int{0..9}] = unsafe view (unsafe pointer b) 4 in v.[0]
+
+let write_digits (b : inout mutable [int{0..9}]) : unit
+  requires len b = 4
+= let v : mutable [u8] = unsafe view (unsafe pointer b) 4 in v.[0] <- 9
 
 let cells (b : inout mutable [u8]) : u64
   requires len b = 8 && unsafe pointer b % 8 = 0
