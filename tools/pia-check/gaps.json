@@ -227,8 +227,7 @@
   "tests/verify/inout_payload.pia": {
    "goals": 3,
    "promises": 1,
-   "calls": 4,
-   "facts": 1
+   "calls": 4
   },
   "tests/verify/int_blast_axioms.pia": {},
   "tests/verify/int_conversions.pia": {
@@ -241,7 +240,7 @@
    "facts": 1
   },
   "tests/verify/kept.pia": {
-   "facts": 5
+   "facts": 4
   },
   "tests/verify/lambda_captures.pia": {},
   "tests/verify/lambda_find.pia": {},
@@ -375,7 +374,7 @@
   "tests/verify/rec_size.pia": {},
   "tests/verify/rec_types.pia": {},
   "tests/verify/record_buffers.pia": {
-   "facts": 3
+   "facts": 2
   },
   "tests/verify/record_eq_buffers.pia": {},
   "tests/verify/record_literal_overloads.pia": {},
@@ -383,12 +382,11 @@
   "tests/verify/record_rows.pia": {
    "goals": 2,
    "promises": 2,
-   "facts": 8
+   "facts": 1
   },
   "tests/verify/record_slice_many_fields.pia": {},
   "tests/verify/record_views_in_elements.pia": {
-   "goals": 1,
-   "facts": 6
+   "goals": 1
   },
   "tests/verify/records.pia": {},
   "tests/verify/reference_model.pia": {},

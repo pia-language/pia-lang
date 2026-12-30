@@ -775,39 +775,67 @@ theorem within_at (S : Sem U) (a : Asg U) (e : Env U) {t z : Term} (h : Within t
 
 end
 
-/-- `of_kind` in Nested.pia: every element of the array t is as p says, such as
-no more than 255. The array is one that the goals name, and `Kind` says so of
-that name, by the type of what it stands for, or one of two that an `if` has. -/
-inductive OfKind (ite : Op) (Kind : Nat → (U → Prop) → Prop) (p : U → Prop) : Term → Prop where
-  | name {k} : Kind k p → OfKind ite Kind p (.con k)
-  | pick {c x y} : OfKind ite Kind p x → OfKind ite Kind p y → OfKind ite Kind p (.app ite [c, x, y])
+/-- `d` selects from u, each at any place, give what is as p says. -/
+def Deep (S : Sem U) (sel : Op) (p : U → Prop) (e : Env U) : Nat → U → Prop
+  | 0, u => p u
+  | d + 1, u => ∀ g h, g e = u → Deep S sel p e d (S.op sel [g, h] e)
 
-/-- What `kinds_right` in Contents.pia makes so: a name stands for what a buffer
-has in it in some state, and every element is as the buffer's type says. -/
-def Holding (S : Sem U) (sel : Op) (Kind : Nat → (U → Prop) → Prop) (a : Asg U) : Prop :=
-  ∀ k p, Kind k p → ∀ g h e, g e = a k → p (S.op sel [g, h] e)
+/-- `of_kind` in Nested.pia: each number d deep in t is as p says, such as no
+more than 255. t is a name of the goals, and `Kind` says so of it, by the type
+of what it stands for; a literal, which is right of itself; an element of an
+array that is so one deeper; an array with one element put in, or the same one
+at each place; or one of two that an `if` has. -/
+inductive OfKind (S : Sem U) (sel sto all ite : Op) (Kind : Nat → Nat → (U → Prop) → Prop) (p : U → Prop) :
+    Nat → Term → Prop where
+  | name {d k} : Kind d k p → OfKind S sel sto all ite Kind p d (.con k)
+  | value {t} : (∀ a e, p (eval S a t e)) → OfKind S sel sto all ite Kind p 0 t
+  | pick {d c x y} : OfKind S sel sto all ite Kind p d x → OfKind S sel sto all ite Kind p d y →
+      OfKind S sel sto all ite Kind p d (.app ite [c, x, y])
+  | part {d x i} : OfKind S sel sto all ite Kind p (d + 1) x → OfKind S sel sto all ite Kind p d (.app sel [x, i])
+  | put {d x i v} : OfKind S sel sto all ite Kind p (d + 1) x → OfKind S sel sto all ite Kind p d v →
+      OfKind S sel sto all ite Kind p (d + 1) (.app sto [x, i, v])
+  | same {d v} : OfKind S sel sto all ite Kind p d v → OfKind S sel sto all ite Kind p (d + 1) (.app all [v])
 
-/-- `in_kind`: what a row asks of an element of such an array is so, at any
-place, whatever variables the place reads. This is the `typed` of `Owed`. -/
-theorem kind_sound (S : Sem U) {sel ite : Op} {Kind : Nat → (U → Prop) → Prop} {p : U → Prop}
+/-- What `kinds_right` in Contents.pia makes so: a name stands for a number, or
+for what a buffer has in it in some state, and what is in it, d deep, is as the
+buffer's type says. -/
+def Holding (S : Sem U) (sel : Op) (Kind : Nat → Nat → (U → Prop) → Prop) (a : Asg U) : Prop :=
+  ∀ d k p, Kind d k p → ∀ e, Deep S sel p e d (a k)
+
+/-- `in_kind`: what a row asks of such a number is so, whatever variables it
+reads. This is the `typed` of `Owed`. An element of an array with one put in is
+that one or the array's (`stored`), and of one that has the same at each place
+that one (`spread`). -/
+theorem kind_sound (S : Sem U) {sel sto all ite : Op} {Kind : Nat → Nat → (U → Prop) → Prop} {p : U → Prop}
     (choose : ∀ c g h e, S.op ite [c, g, h] e = g e ∨ S.op ite [c, g, h] e = h e)
-    {t i z : Term} (hk : OfKind ite Kind p t)
-    (asks : ∀ a e, p (eval S a (.app sel [t, i]) e) → S.yes (eval S a z e)) :
+    (stored : ∀ x i v g h e, g e = S.op sto [x, i, v] e → S.op sel [g, h] e = v e ∨ S.op sel [g, h] e = S.op sel [x, h] e)
+    (spread : ∀ v g h e, g e = S.op all [v] e → S.op sel [g, h] e = v e)
+    {t z : Term} (hk : OfKind S sel sto all ite Kind p 0 t)
+    (asks : ∀ a e, p (eval S a t e) → S.yes (eval S a z e)) :
     ∀ a e, Holding S sel Kind a → S.yes (eval S a z e) := by
   intro a e ha
-  have any : ∀ g : Env U → U, g e = eval S a t e → ∀ h, p (S.op sel [g, h] e) := by
-    clear asks
+  have any : ∀ d t, OfKind S sel sto all ite Kind p d t → Deep S sel p e d (eval S a t e) := by
+    intro d t hk
     induction hk with
-    | name hn => exact fun g hg h => ha _ _ hn g h e hg
-    | @pick c x y _ _ hx hy =>
-        intro g hg h
-        simp only [eval, evals] at hg
+    | name hn => simpa only [eval] using ha _ _ _ hn e
+    | value hv => exact hv a e
+    | @pick d c x y _ _ hx hy =>
+        simp only [eval, evals]
         rcases choose (eval S a c) (eval S a x) (eval S a y) e with he | he
-        · exact hx g (hg.trans he) h
-        · exact hy g (hg.trans he) h
-  refine asks a e ?_
-  simp only [eval, evals]
-  exact any _ rfl _
+        · rw [he]; exact hx
+        · rw [he]; exact hy
+    | part _ hx => simp only [eval, evals]; exact hx _ _ rfl
+    | @put d x i v _ _ hx hv =>
+        intro g h hg
+        simp only [eval, evals] at hg
+        rcases stored _ _ _ g h e hg with he | he
+        · rw [he]; exact hv
+        · rw [he]; exact hx _ _ rfl
+    | same _ hv =>
+        intro g h hg
+        simp only [eval, evals] at hg
+        rw [spread _ g h e hg]; exact hv
+  exact asks a e (any _ _ hk)
 
 /-- What `kinds_right` makes so of the other names: each stands for a number, or
 the length of a buffer, that is as its type says. -/

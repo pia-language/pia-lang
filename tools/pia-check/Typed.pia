@@ -41,6 +41,11 @@ interface Typed = sig
   let spec whole : (c : core) -> (l : logic) -> (b : base) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   (** Where the type of the elements starts in the name of a buffer's type s. *)
   let spec inner : (c : core) -> (l : logic) -> (s : usize) -> near
+  (** An array is spelt at p. *)
+  let spec arrays_at : (t : [u8]) -> (p : near) -> bool
+  (** Where the type of what is d deep in it starts, in the type that is spelt at
+      p, or a place too far on for a type to be. *)
+  let spec deeper : (t : [u8]) -> (p : near) -> (d : u32) -> near
   (** Term u says that term z is no less than the least number of the type that
       is spelt at p, or than 0 where that is no less, or no more than its most,
       or than a greater number, and has room for it. *)
@@ -49,6 +54,11 @@ interface Typed = sig
   let spec side_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
   let is_side_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
     ensures result = side_of c l b s u z
+  (** It says that of the numbers in the elements of such a buffer that are
+      buffers themselves, d deep. *)
+  let spec side_in : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> (d : u32) -> bool
+  let is_side_in : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> (d : u32) -> bool
+    ensures result = side_in c l b s u z d
   (** It says that of numbers of the type s, or of lengths. *)
   let spec side_as : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
   let is_side_as : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (u : u32) -> (z : u32) -> bool
@@ -110,6 +120,17 @@ with slices_at
 = let i : usize = p in
   mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
   mark t (i + 5) = 115 && mark t (i + 6) = 108 && mark t (i + 7) = 105 && mark t (i + 8) = 99 && mark t (i + 9) = 101 && mark t (i + 10) = 60
+
+let spec arrays_at (t : [u8]) (p : near) : bool @opaque
+= flag t p = 33 && flag t (p + 1) = 112 && flag t (p + 2) = 105 && flag t (p + 3) = 97 && flag t (p + 4) = 46 &&
+  flag t (p + 5) = 97 && flag t (p + 6) = 114 && flag t (p + 7) = 114 && flag t (p + 8) = 97 && flag t (p + 9) = 121 && flag t (p + 10) = 60
+
+let are_arrays_at (t : [u8]) (p : near) : bool
+  ensures result = arrays_at t p
+with arrays_at
+= let i : usize = p in
+  mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
+  mark t (i + 5) = 97 && mark t (i + 6) = 114 && mark t (i + 7) = 114 && mark t (i + 8) = 97 && mark t (i + 9) = 121 && mark t (i + 10) = 60
 
 let spec between (c : core) (l : logic) (b : base) (z : u32) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let i = arg_of l (b.term + z) 0 in
@@ -216,6 +237,33 @@ let is_side_of (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32)
   ensures result = side_of c l b s u z
 with side_of
 = let p = the_inner c l s in
+  let q = the_kind (mark c.class s) in
+  (q = 107 || q = 109) && p <= 0x1_0000_0ff0 && are_numbers_at l.names p && is_one_side c l b (p + 9) u z
+
+let rec spec deeper (t : [u8]) (p : near) (d : u32) : near @opaque
+  decreases d
+= if d = 0 || p > 0x1_0000_0f00 then p
+  else if slices_at t p then deeper t (p + 11) (d - 1)
+  else if arrays_at t p then deeper t (p + 11 + wide_as t (p + 11) + 3) (d - 1)
+  else 0x1_0000_1000
+
+let rec the_deeper (t : [u8]) (p : near) (d : u32) : near
+  ensures result = deeper t p d
+  decreases d
+with deeper
+= if d = 0 || p > 0x1_0000_0f00 then p
+  else if are_slices_at t p then the_deeper t (p + 11) (d - 1)
+  else if are_arrays_at t p then the_deeper t (p + 11 + the_width t (p + 11) + 3) (d - 1)
+  else 0x1_0000_1000
+
+let spec side_in (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) (d : u32) : bool @opaque
+= let p = deeper l.names (inner c l s) d in
+  let q = kind (flag c.class s) in
+  (q = 107 || q = 109) && p <= 0x1_0000_0ff0 && numbers_at l.names p && one_side c l b (p + 9) u z
+
+let is_side_in (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) (d : u32) : bool
+with side_in
+= let p = the_deeper l.names (the_inner c l s) d in
   let q = the_kind (mark c.class s) in
   (q = 107 || q = 109) && p <= 0x1_0000_0ff0 && are_numbers_at l.names p && is_one_side c l b (p + 9) u z
 

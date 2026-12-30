@@ -64,6 +64,7 @@ leaning=${58}
 dearer=${59}
 aimed=${60}
 parts=${61}
+grids=${62}
 
 asks() {
   said "$1" "$line"
@@ -244,16 +245,17 @@ fi
 # The same of a quantifier over one variable, in what a call requires and in what
 # a loop keeps, whose body stands in another's and whose range is its type's. It
 # may say first that what it reads or calls gives numbers of their types, and it
-# may read the variable of one around it. No rule reads a definition stated there.
+# may read the variable of one around it, or what a function means of a number
+# that is one of its type.
 if turn; then
   core=$tmp/bound.core
   "$piac" --verify --no-lint --core-file="$core" "$bound" >/dev/null ||
     fail "piac, on bound"
-  expect 0 "$core" "1 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 14"
-  renamed "pia_contract.forall 7" "pia_contract.exists 13" "pia_contract.yield 6" \
-    "smt.forall 7" "smt.exists 13" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 14"
-  code 14 25 7 167
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 15 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 15"
+  renamed "pia_contract.forall 7" "pia_contract.exists 14" "pia_contract.yield 6" \
+    "smt.forall 7" "smt.exists 14" "smt.implies 6" "bound 6" "spec.near(u8,.u8) 15"
+  code 15 25 7 187
 fi
 
 # The same of what a function's own claims say, and a callee's, where no term is
@@ -418,17 +420,16 @@ if turn; then
 fi
 
 # The same where what a function means asks for that range, of an array that a
-# goal has a name for or that an `if` chose. The one more is of what a store puts
-# in one. The type has to be that of the array, with the bounds that are asked for.
+# goal has a name for, that an `if` chose or that a store put a number in. The type has to be that of the array, with the bounds that are asked for.
 if turn; then
   core=$tmp/bytes.core
   "$piac" --verify --no-lint --core-file="$core" "$bytes" >/dev/null ||
     fail "piac, on bytes"
-  expect 0 "$core" "1 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") goals over an array of bytes ask what the code says, not 6"
-  renamed "smt.ite 5"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 7 ] || fail "$(asks "$core") goals over an array of bytes ask what the code says, not 7"
+  renamed "smt.ite 6"
   # So may the facts that goals assume, of the same functions at each element.
-  expect 0 "$core" "5 more follow from the range that the type of a number, a length or an element has"
+  expect 0 "$core" "6 more follow from the range that the type of a number, a length or an element has"
   for to in "slice<!pia.int<0, 255>/slice<!pia.int<0, 256> 3" "bv<255>/bv<254> 1"; do
     LC_ALL=C sed "s/${to% *}/g" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "0 more follow from the range that the type of a number, a length or an element has"
@@ -1138,5 +1139,21 @@ if turn; then
   line=" facts of what a function in a specification means are"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of what split means are what its code gives, not 5"
   renamed "spec.split!1 2" "smt.bv.sdiv 2" "spec.split 0"
+fi
+
+# A number read from an array of arrays is in the range of its type, however deep: by the
+# name for the whole, or by what was stored in it and what it started with. Not so when the
+# type or the bound is another, or when what was stored is no number of the type.
+if turn; then
+  core=$tmp/grids.core
+  "$piac" --verify --no-lint --core-file="$core" "$grids" >/dev/null ||
+    fail "piac, on grids"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  for change in "slice<!pia.int<0, 255>/slice<!pia.int<0, 256> 1" "bv<255>/bv<254> 1" "bv<65535>/bv<65534> 3" \
+    "bv<200>/bv<256> 1" "array.store/array.stole 1" "array.broadcast/array.broadcase 1" \
+    "array<2 x !pia.array<3/array<2 x !pia.arrow<3 3"; do
+    LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${change##* } more are taken on the compiler's word"
+  done
 fi
 echo PASS
