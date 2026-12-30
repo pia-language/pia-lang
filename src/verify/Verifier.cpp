@@ -2520,7 +2520,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   std::vector<Job> jobs;
   // The SMT goals, for the vacuity check.
   std::vector<Proof> proofs;
-  std::vector<Probe> probes;
+  std::vector<Probe> probes, hazards;
   // Each function's goal ops, by their index in its walk (#758).
   std::map<Operation *, std::vector<Operation *>> goalOps;
   if (options.probeArms)
@@ -3334,7 +3334,16 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       // A probe is solved after the proofs, on its own budget, and only
       // marks its arm: it is not an outcome (#685).
       if (g.probeArm >= 0) {
-        probes.push_back({fn, i, width, g.op, g.probeArm});
+        Probe probe{fn, i, width, g.op, g.probeArm};
+        if (g.probeArm < kHazard)
+          probes.push_back(probe);
+        else if (options.only.empty() ||
+                 std::any_of(options.only.begin(), options.only.end(),
+                             [&](const std::string &spec) {
+                               return selects(spec, formatLoc(g.op->getLoc()),
+                                              fn.getSymName().str());
+                             }))
+          hazards.push_back(probe);
         continue;
       }
       Outcome out;
@@ -3639,8 +3648,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   // `--emit=goals` writes goals, not code: the build that compiles the
   // module asks the probes (ADR 0115).
   bool compiling = options.goalsDir.empty() || options.assumeEncoded;
-  if (compiling)
+  if (compiling) {
     probeArms(module, probes, options, st);
+    for (Wrong &w : probeHazards(module, hazards, options, st)) {
+      opOf.push_back(w.op);
+      outcomes.push_back(std::move(w.outcome));
+    }
+  }
   module->removeAttr(kProbeArms);
   // The same builds ask which accesses never meet (#807).
   if (options.probeArms && compiling)

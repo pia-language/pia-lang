@@ -17,6 +17,37 @@ void Encoder::probeArm(mlir::scf::IfOp ifOp, int arm) {
        boolConst(false), false, {}, arm);
 }
 
+// The questions about the address of an `unsafe view` that no buffer and no
+// contract gives (ADR 0148): that it is 0, that it is not a multiple of what
+// the elements need, or that the elements end past the last address. Each is
+// proved exactly when the view is wrong on every run that gets there.
+void Encoder::probePlace(ViewOp view, Value at, Value count) {
+  auto asks = view->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.asks");
+  if (!asks || !at || !count)
+    return;
+  uint64_t size = asks[0], align = asks[1];
+  using P = mlir::smt::BVCmpPredicate;
+  Value some = cmp(P::sgt, count, bv(0));
+  Value null = eq(at, bv(0));
+  Value uneven = align > 1 ? notOf(eq(bvBin("and", at, bv(align - 1)), bv(0)))
+                           : boolConst(false);
+  Value wrong = orOf(null, uneven);
+  // The first element ends past the last address, or all of them do where
+  // their number is a literal.
+  APInt end = APInt::getOneBitSet(130, 64);
+  APInt bytes = APInt(130, asks[2] < 0 ? 1 : asks[2]) * APInt(130, size);
+  if (width_ > 64 && !bytes.isZero() && bytes.ule(end))
+    wrong = orOf(wrong, cmp(P::sgt, at, bv(end - bytes)));
+  auto ask = [&](Value claim, int which) {
+    goal(ObligationKind::assert_, view, "the address is wrong", claim, false,
+         {}, which);
+  };
+  ask(andOf(some, wrong), kHazard);
+  ask(boolConst(false), kUnreached);
+  ask(null, kNull);
+  ask(uneven, kUnaligned);
+}
+
 // Whether a branch yields, as another result than `i`, a buffer kept in
 // `root`.
 bool Encoder::yieldedTwice(mlir::scf::YieldOp y, unsigned i, Value root) {

@@ -2220,6 +2220,7 @@ let regain (r : region) (@keeps h : inout mutable local r) (b : moved Pia.Mem.Po
 let post (q : borrowed [atomic u64]) (at : u64) (me : int{0..1023}) (x : u64) : unit
   requires len q = 16384 && x < 8589934592
   requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false
   costs calls <= 1
   costs iterations <= 0
 = let first : mutable [u64] = unsafe view at 1 in
@@ -2378,6 +2379,7 @@ let freshen (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64
 let keep_one (@keeps h : inout mutable local program) (at : u64) (x : u64) : unit
   requires ok h && x < 8589934592 && h.held < 256 && lent h x
   requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false
   ensures ok h && h.id = old h.id && h.me = old h.me && h.heap = old h.heap
   costs calls <= 1
   costs iterations <= 0
@@ -2475,13 +2477,13 @@ let hand_back (d : borrowed(program) inout mutable made) (q : borrowed [atomic u
      \ a word and has one at least (Pia.Mem.Tiers.offset).
      assume unsafe lent at 8 && at % 8 = 0;
      match d with
-     | Unmade (borrowed p) -> (post q at from x; match b with | { slot; _ } -> ())
+     | Unmade (borrowed p) -> ((match b with | { slot; _ } -> ()); post q at from x)
      | Made (inout h) ->
        if h.me = from then
          (assume lent h x;
-          if h.held < 256 then (keep_one h at x; match b with | { slot; _ } -> ())
+          if h.held < 256 then ((match b with | { slot; _ } -> ()); keep_one h at x)
           else (match b with | { slot; _ } -> regain h { slot = slot; i = x; owner = h.id }))
-       else (post q at from x; match b with | { slot; _ } -> ()))
+       else ((match b with | { slot; _ } -> ()); post q at from x))
 
 (* A block starts on a multiple of its size's largest power of two, so its
    cast is never empty; were it, the block would stay lent and the take

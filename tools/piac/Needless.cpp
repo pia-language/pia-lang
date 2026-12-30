@@ -2,12 +2,16 @@
 
 #include <algorithm>
 #include <iostream>
+#include <map>
 #include <set>
 #include <vector>
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 
+#include "dialect/PiaDialect.h"
 #include "support/Cat.h"
 #include "syntax/Diagnostics.h"
 #include "syntax/Interfaces.h"
@@ -179,6 +183,37 @@ void warnNeedlessLoans(const Node &tree, const std::string &file,
     if (!a.needless)
       l.message +=
           cat(", after 'assert writable ", a.name.empty() ? "b" : a.name, "'");
+    syntax::printLint(std::cerr, l, file, source);
+  }
+}
+
+void warnHazards(mlir::ModuleOp module, const std::string &file,
+                 std::string_view source) {
+  // One view may stand in several instances of a generic function.
+  std::map<std::pair<unsigned, unsigned>, bool> found;
+  module.walk([&](ViewOp v) {
+    auto asks = v->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.asks");
+    if (!asks || v->hasAttr("pia.accepted"))
+      return;
+    auto at = v.getLoc()->findInstanceOf<mlir::FileLineColLoc>();
+    if (at && at.getFilename().getValue() == file)
+      found[{at.getLine(), at.getColumn()}] |= asks[1] > 1;
+  });
+  for (const auto &[at, aligned] : found) {
+    syntax::Lint l;
+    l.name = "unsafe_hazard";
+    l.loc.line = at.first;
+    l.loc.column = at.second;
+    size_t offset = 0;
+    for (unsigned line = 1; line < at.first; ++line)
+      offset = source.find('\n', offset) + 1;
+    l.loc.offset = static_cast<uint32_t>(offset + at.second - 1);
+    l.message = cat(
+        "nothing says that this memory is there",
+        aligned ? ", that its address is aligned" : "",
+        " or that it is lent to this function; say so with 'unsafe lent at n' "
+        "in a 'requires', or in an 'assume' before the view, or accept it with "
+        "'@allow(unsafe_hazard)' in front of the view");
     syntax::printLint(std::cerr, l, file, source);
   }
 }

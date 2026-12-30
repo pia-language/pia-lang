@@ -2603,6 +2603,24 @@ class Parser {
       n->add(unary());
       return n;
     }
+    // `@allow(unsafe_hazard) unsafe view a n`: the author accepts that
+    // nothing says what is at `a` (ADR 0148). The mark is the view's own.
+    if (at(K::AttrOpen) && tok().text == "@allow(") {
+      take();
+      if (!at(K::Ident) || tok().text != "unsafe_hazard" ||
+          kind(1) != K::RParen)
+        fail("before an expression, '@allow' takes 'unsafe_hazard' alone; the "
+             "other lints are allowed for a whole function, after its return "
+             "type");
+      take();
+      take();
+      if (tok().text != "unsafe" || tok(1).text != "view")
+        fail("'@allow(unsafe_hazard)' marks one 'unsafe view', as in "
+             "'@allow(unsafe_hazard) unsafe view a n'");
+      NodePtr n = application();
+      n->flags = "unsafe_hazard";
+      return n;
+    }
     return application();
   }
 

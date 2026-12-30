@@ -40,6 +40,8 @@ let post (q : borrowed [atomic u64]) (at : u64) ... : unit
 - **After the call**, the caller has the bytes back, and what it knew of them is forgotten. That closes the case that ADR 0147 leaves open: an address handed on without its buffer.
 - **Two parameters** that are both lent are apart, as two buffers that may be written are. That is a goal at the call too.
 
+- **Bytes that stay away.** A function that keeps the bytes says so, `ensures unsafe lent at 8 = false`, with the count that its `requires` lent. It has nothing to prove, since the clause only takes from its caller. There, a view of the bytes after the call, another call that is lent them, and another `assume` of them are errors, and so is a view from before the call that is used after it. The caller can give up only what it may: what its own contract lent, where that says the same, or what an `assume` vouched for. Where the program knew the bytes to be part of a buffer, that buffer has to be moved away first, so that nothing else reaches them.
+
 ### 2. Four questions at each unsafe access
 
 | Question | It holds where |
@@ -56,22 +58,23 @@ The first two are goals today, for an address with a buffer. A view that section
 Where a question has no answer, because the address was read from memory or came from C, the access has the warning `unsafe_hazard`, which names the question. Two marks quiet it, both on the line, and the trust report lists both:
 
 - `assume unsafe lent at 8`: what the access needs, stated. This is the one to prefer, since what follows is then checked against it.
-- `@allow(unsafe_hazard)`: the author accepts that it is not known.
+- `@allow(unsafe_hazard)`, in front of the view: the author accepts that it is not known. After a function's return type, it stands for all of its views.
 
 A question whose answer is *no* is an error, and neither mark quiets it. An access to a range that is known to have been given back is one.
 
 ### 4. A listed block is written only by its list
 
-A write to a block that its heap has on a list is an error everywhere but in the functions that push to the list and pop from it, whose contracts say so. With `Pia.Mem.Blocks`'s `Listed`, those are the two that change `h.list`.
+A write to a block that its heap has on a list is an error everywhere but in the functions that push to the list and pop from it, whose contracts say so. The two that push, `post` and `keep_one`, are lent the block's first word and say `ensures unsafe lent at 8 = false`: whoever gave the block back cannot reach it any more.
 
 ## Worked example: a heap's give
 
 ```text
 give h b          b.slot, one byte or more of a block, is lent to the caller, who moves it in
   assume unsafe lent p 8 && p % 8 = 0      p = unsafe pointer b.slot: the whole block comes back
+  b ends               b.slot is lent to nobody, so only p reaches the block
   post q p from x      goal: lent p 8, from what was just said
     first.[0] <- ...   goal: in range of the 8 bytes lent; aligned, from the contract
-  b ends               b.slot is lent to nobody: a view of p from here on is an error
+                       post keeps them: a view of p from here on is an error
 ```
 
 The three views of `Heap.pia` that are trusted today are then checked. One statement takes their place, where the block comes back: that it starts on a word and has eight bytes at least, all of them free to use again. `Pia.Mem.Tiers.offset` proves that of every block that it cuts. What is left to trust is that this block is one of those, which `hand_back` assumes today without saying what it means for the bytes.
@@ -81,6 +84,8 @@ The three views of `Heap.pia` that are trusted today are then checked. One state
 - **Addresses in memory.** A task's handle, a queue's node and a coroutine's frame keep an address and read it back. Until a record's invariant can lend what it points to, each such access states its `assume`. That is no weaker than today, where it states nothing, and the trust report then counts them.
 - **Other threads.** What they may do stays with the theorems in `tests/lean/Threads.lean`.
 - **Memory of C and of devices.** An extern's contract may say `ensures unsafe lent result n`, which is trusted, as the rest of it is.
+
+- **Bytes given back in another function.** The error follows a call's contract, so it covers the function that made the call and, through its own contract, those that lent it the bytes. An address that was stored before and is read back later is one that nothing vouches for, with its warning. An `assume` inside a loop speaks for each turn of it.
 
 ## Checklist
 
@@ -98,8 +103,8 @@ The three views of `Heap.pia` that are trusted today are then checked. One state
 ## Steps
 
 1. `unsafe lent at n` in contracts, the goals at calls and views, and what a call forgets. `Pia.Mem` first: its three trusted views become goals, over one `assume`. Built.
-2. The rows for *lent* and *whole* in the core file, and `pia-check` laying them out for its kernel.
-3. The warning, off by default until `Pia.Mem` has none, then on. Then module by module: `Pia.Sync`, `Pia.Task`, `Pia.Io`, `Pia.Coro`, `Pia.Gpu`.
+2. The rows for *lent* and *whole* in the core file, and `pia-check` laying them out for its kernel. Built so far: the checker reads where each buffer and view starts, how long it is and that it is aligned from the code (`tools/pia-check/Starts.pia`).
+3. The warning, on by default since `Pia.Mem` has none, and the error for an address that can only be wrong (0, misaligned, or past the last one). Built (`tests/lint/unsafe_hazard.pia`, `tests/verify/wrong_views.pia`). The error for bytes that were given back, a listed block's among them, is built too (`tests/irgen/lent_given_errors.pia`). Then module by module: `Pia.Sync`, `Pia.Task`, `Pia.Io`, `Pia.Coro`, `Pia.Gpu`.
 
 ## Alternatives
 

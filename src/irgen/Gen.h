@@ -146,6 +146,8 @@ struct Binding {
   bool temporary = false;
   // Whether it is the bytes that a contract lends at an address (takeLent).
   bool atAddress = false;
+  // Such bytes that a call may keep (`ensures unsafe lent at n = false`).
+  bool mayGive = false;
   // A match's binder of a part of a value this function only borrows: it
   // borrows that part too, so its scope's end does not drop it (#1241).
   bool borrowedPart = false;
@@ -1649,15 +1651,22 @@ private:
     Value part, elements;
     std::vector<BindingPtr> lenders;
     std::shared_ptr<Place> over;
+    // Where the callee does not give them back: what they were lent from.
+    BindingPtr gone;
   };
 
   static std::vector<const Node *> lentClauses(const Node *item);
+  static std::vector<const Node *> givenClauses(const Node *item);
+  static bool givesAway(const Node *item, llvm::StringRef param);
+  static bool saysGivenAway(const Node &n);
+  bool stillLent(const Node &n, const Place &at);
 
   bool checkLentForms(const Node &item, const sema::FuncSig &sig, bool noCode);
 
   R genLent(const Node &n);
 
-  bool takeLent(const Node &clause, Value at, const std::optional<Place> &over);
+  bool takeLent(const Node &clause, Value at, const std::optional<Place> &over,
+                bool mayGive);
 
   bool takeLentParams(const Node &item);
 
@@ -1668,7 +1677,7 @@ private:
                  llvm::ArrayRef<Value> operands, std::vector<Lent> &out);
 
   bool takeBack(const std::vector<const Node *> &args,
-                llvm::ArrayRef<Lent> lents);
+                llvm::ArrayRef<Lent> lents, llvm::StringRef callee);
 
   Value bytesOf(Location l, const Place &at);
 
@@ -1690,6 +1699,7 @@ private:
 
   Value bytesOfRecords(Location l, const Place &at);
 
+  std::pair<uint64_t, uint64_t> placeNeeds(Type elem);
   R viewWithin(const Node &n, SliceType sl, const Place &at, Value len);
 
   static Value storageBuffer(Value v);

@@ -183,6 +183,13 @@ lean_check_test(
     src = "Sizes.lean",
 )
 
+# Where buffers and their parts are in memory, and what is so of each that
+# pia-check's Starts.pia takes a goal to assume.
+lean_check_test(
+    name = "starts_test",
+    src = "Starts.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and

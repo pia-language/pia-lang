@@ -1,0 +1,54 @@
+(* An `unsafe view` that is wrong on every run that gets to it is an error
+   (ADR 0148, section 3): one at address 0, one whose address is not a multiple
+   of what its elements need, and one that ends past the last address. No mark
+   on the line quiets it.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+module WrongViews @trusted
+
+(* CHECK-NOT: failed
+   CHECK: wrong_views.pia:[[@LINE+5]]:44: failed: the view is at an address other than 0 [it never is]
+   CHECK-NEXT: hint: this view is wrong on every run that gets to it
+*)
+let null (at : u64) : u64
+= if at = 0 then
+    (let w : [u64] = @allow(unsafe_hazard) unsafe view at 1 in w.[0])
+  else 0
+
+(* CHECK-NEXT: wrong_views.pia:[[@LINE+3]]:41: failed: the view's address is aligned for its elements [it never is]
+*)
+let odd (k : int{0..1000}) : u64
+= let w : [u64] = @allow(unsafe_hazard) unsafe view (k * 8 + 4) 1 in w.[0]
+
+(* A field sets what a record's address has to be.
+   CHECK: wrong_views.pia:[[@LINE+5]]:20: failed: the view's address is aligned for its elements [it never is]
+*)
+let pair = type { a : u64; b : u8 }
+let record (at : u64) : u8
+  requires at % 2 = 1
+= let w : [pair] = unsafe view at 1 in w.[0].b
+
+(* CHECK: wrong_views.pia:[[@LINE+3]]:19: failed: the view ends before the last address does [it never is]
+*)
+let past () : u64
+= let w : [u64] = unsafe view 0xFFFF'FFFF'FFFF'FFF8 2 in w.[0]
+
+(* None of these is known to be wrong.
+   CHECK: 4 failed
+*)
+let even (k : int{0..1000}) : u32
+= let w : [u32] = unsafe view (k * 8 + 4) 1 in w.[0]
+
+let perhaps (at : u64) (n : u64) : u64
+= let w : [u64] = unsafe view at n in if n > 0 then w.[0] else 0
+
+let empty (n : u64) : usize
+= let w : [u64] = unsafe view 64 n in len w
+
+let last () : u64
+= let w : [u64] = unsafe view 0xFFFF'FFFF'FFFF'FFF8 1 in w.[0]
+
+(* Nothing gets here. *)
+let never (at : u64) : u64
+  requires at = 0 && at = 1
+= let w : [u64] = unsafe view at 1 in w.[0]

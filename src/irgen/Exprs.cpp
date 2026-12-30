@@ -26,6 +26,10 @@ R Gen::genExpr(const Node &n, Type expected) {
   // A spec-only place in code, such as `p.heap <- Alloc.take p.heap s`
   // or a spec-only argument: its value is specification, as in a
   // contract, and codegen erases it (ADR 0041).
+  // `ensures unsafe lent at n = false` (ADR 0148) is true, and says something
+  // to a call.
+  if (contract_ && saysGivenAway(n))
+    return TV{boolConst(loc(n), true), boolType()};
   if (!contract_ && !ghost_ && isSpecScalar(expected)) {
     contract_ = true;
     R r = genExprOf(n, expected);

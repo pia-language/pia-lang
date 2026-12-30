@@ -36,6 +36,11 @@ void warnNeedlessLoans(const syntax::Node &tree, const std::string &file,
                        const irgen::Options &irgenOptions,
                        const verify::Options &verifyOptions);
 
+// The unsafe_hazard lint (ADR 0148, section 3): an `unsafe view` of an address
+// that no buffer and no contract gives, so that nothing says what is there.
+void warnHazards(mlir::ModuleOp module, const std::string &file,
+                 std::string_view source);
+
 } // namespace pia::piac
 
 #endif // PIA_TOOLS_PIAC_NEEDLESS_H

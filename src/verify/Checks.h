@@ -45,6 +45,20 @@ struct Probe {
 void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
                const Options &options, Stats &st);
 
+// Solves the questions about addresses that nothing vouches for (ADR 0148),
+// and returns a failed goal for each view that can only be wrong: one that is
+// reached as far as the solver can tell, and never at an address that its
+// elements could be at. What is not known to be wrong is the unsafe_hazard
+// lint's. Unlike an arm's probe, one may rest on an `assume` or a contract
+// that is trusted, since it adds a goal and takes none away.
+struct Wrong {
+  Operation *op;
+  Outcome outcome;
+};
+std::vector<Wrong> probeHazards(mlir::ModuleOp module,
+                                const std::vector<Probe> &probes,
+                                const Options &options, Stats &st);
+
 // Runs `work(k)` for k below `n` on --jobs threads, as probeArms does.
 void onThreads(mlir::ModuleOp module, const Options &options, size_t n,
                llvm::function_ref<void(size_t)> work);

@@ -1302,6 +1302,8 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
       out.push_back(bv(0)); // a placeholder: buffers are not terms
       return true;
     }
+    if (&arrays == &arrays_)
+      probePlace(v, in[0], in[1]);
     arrays[v.getResult()] = declare(sort, "", false);
     lengths[v.getResult()] = in[1];
     // A foreign `@length(n)` result: `n` elements, or none when C failed.

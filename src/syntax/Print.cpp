@@ -584,7 +584,8 @@ private:
     }
     if (head.kind == N::Name && head.text == "cost of" && e.kids.size() == 2)
       return cat("cost of ", atom(*e.kids[1]));
-    std::string out = atom(head);
+    std::string out = cat(
+        e.flags == "unsafe_hazard" ? "@allow(unsafe_hazard) " : "", atom(head));
     for (size_t i = 1; i < e.kids.size(); ++i)
       out += cat(" ", atom(*e.kids[i]));
     return out;
