@@ -184,8 +184,7 @@ R Gen::genLent(const Node &n) {
 // checked as those of any buffer (viewWithin). `over` is what the program knew
 // the address to be part of, if anything.
 bool Gen::takeLent(const Node &clause, Value at,
-                   const std::optional<Place> &over, bool mayGive,
-                   bool asked) {
+                   const std::optional<Place> &over, bool mayGive, bool asked) {
   Location l = loc(clause);
   R count = genContractExpr(*clause.kids[3], types_.usize());
   if (!count)
