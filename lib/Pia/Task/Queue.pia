@@ -31,8 +31,6 @@ interface Queues = sig
   let theory Cells
   (** Whether a task's cell is at `at`. *)
   let spec held : (at : u64) -> bool
-  (** Where a buffer is. *)
-  let address : (b : borrowed [u8]) -> u64
   (** The frame in the cell at `at`, taken out of it, and put back. *)
   let get : (t : type) -> (at : u64) -> t
     requires held at
@@ -170,13 +168,6 @@ let lined : u64 = 5
    news, so they wait for each other; or a line would keep the address of a task
    after that has gone. *)
 let stuck () : unit ensures false = extern "abort"
-
-(* Where a buffer is. *)
-let meta address_of (b : syntax) : string =
-  let n = name b in
-  concat (concat "%s, %o, %n, %d = memref.extract_strided_metadata $" (concat n (concat " : $" (concat n ".type -> memref<i8>, index, index, index\n"))))
-    "%p = memref.extract_aligned_pointer_as_index %s : memref<i8> -> index\n%r = arith.addi %p, %o : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
-let address (b : borrowed [u8]) : u64 @lower(address_of b) = 0
 
 (* A frame, taken out of its cell and put back. *)
 let get (t : type) (at : u64) : t

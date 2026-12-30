@@ -71,11 +71,11 @@
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
   "tests/verify/address_views.pia": {
-   "goals": 33,
-   "promises": 5,
-   "calls": 2,
-   "contracts": 3,
-   "facts": 11
+   "goals": 44,
+   "promises": 6,
+   "calls": 3,
+   "contracts": 4,
+   "facts": 35
   },
   "tests/verify/arena.pia": {
    "goals": 3,
@@ -498,6 +498,12 @@
   "tests/verify/target_items.pia": {},
   "tests/verify/target_queries.pia": {},
   "tests/verify/target_theory.pia": {},
+  "tests/verify/tells.pia": {
+   "goals": 20,
+   "calls": 14,
+   "contracts": 3,
+   "facts": 81
+  },
   "tests/verify/theory_check_budget.pia": {},
   "tests/verify/theory_record_triggers.pia": {
    "contracts": 2

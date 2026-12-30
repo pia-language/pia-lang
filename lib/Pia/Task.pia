@@ -14,7 +14,7 @@
    Trusted for this: a task's frame changes only as `step` runs it, so it is
    the one that was spawned, further on. *)
 module Pia.Task @trusted : Tasks
-import Pia.Task.Queue.Queues { node, held, address, get, put, install, over, park, settle, shuffle, restore }
+import Pia.Task.Queue.Queues { node, held, get, put, install, over, park, settle, shuffle, restore }
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 
@@ -109,8 +109,7 @@ let spawn (t : type where Sendable t) (r : type where Task t r && Sendable r) (f
 = match Pia.Mem.Cache.take<cell t> with
   | Err _ -> Err first
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     let h : task t r = { at = at; block = i; runs = first } in
     assume held at;
     put at first;

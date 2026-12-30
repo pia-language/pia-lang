@@ -16,7 +16,7 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Sync.Handover.Handovers { grab }
-import Pia.Task.Queue.Queues { address }
+import Pia.Task.Queue.Queues
 import Pia.Task.Crew.Line.Lines { door_at }
 import Pia.Task.Crew.Crews { hand, thread, spawn, join, Body, wait_at, open_door }
 
@@ -77,8 +77,7 @@ let make_bounded (most : u64{1..}) : result scope Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<cell> with
   | Err e -> Err e
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     for j in 0 .. 5 do set at j 0 done;
     Ok { at = at; block = i; live = 0; most = most }
 
@@ -94,8 +93,7 @@ let new_ticket () : u64
 = match Pia.Mem.Cache.take<ticket> with
   | Err _ -> 0
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     set at 1 i;
     assume held at;
     at

@@ -32,7 +32,7 @@ A `cast` has none of these problems. piac builds it as a view of its source's ow
 
 ### 1. `unsafe pointer b` is an address in `b`
 
-`unsafe pointer b` is the address of the first element of `b`, as a `usize`. It takes the place of the six private `address` functions that modules have now, each with MLIR of its own. It stands beside `unsafe view` and `unsafe loan`, for the same modules.
+`unsafe pointer b` is the address of the first element of `b`, as a `usize`. It takes the place of the six private `address` functions that modules had, each with MLIR of its own. It stands beside `unsafe view` and `unsafe loan`, for the same modules.
 
 The verifier does not know the number, only that all of `b` lies in the address space and that a part of a buffer starts where its first element is: `unsafe pointer b.[lo .. hi]` is `unsafe pointer b + lo * size_of t`. Two buffers that hold the same are at different places, so a function that takes an address is not a function of what its arguments hold.
 
@@ -102,7 +102,7 @@ Each of these stays as trusted as it is today, and the trust report lists it:
 ## Steps
 
 1. `unsafe pointer b`, provenance in a function's body, the two goals, the faces, and the trust report (`tests/verify/address_views.pia`, `address_views_unproved.pia`). Built.
-2. The library's six copies of `address` give way to it, and each use in #2388 is checked or says at the access what it takes on trust.
+2. The library's six copies of `address` give way to it, and each use in #2388 is checked or says at the access what it takes on trust. Built. The words that link a heap's returned blocks are views of the tier's memory, whose alignment the heap still assumes, since a tier does not say that its memory is whole pages.
 
 An earlier draft had a library function `address b : borrowed(b) u64` and a spec function `start b`. One form says both, needs no import, and lets a number that a record keeps go where it must.
 

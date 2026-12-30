@@ -16,7 +16,7 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Sync.Handover.Handovers { grab }
-import Pia.Task.Queue.Queues { address }
+import Pia.Task.Queue.Queues
 import Pia.Task.Crew.Line.Lines { line, no_line, door_at, stand }
 import Pia.Task.Crew.Crews { hand, wait_at, open_doors, spend }
 
@@ -119,8 +119,7 @@ let fresh (t : type) : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
   | Err e -> Err e
   | Ok l ->
     let { slot; i; _ } = l in
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     let w : mutable [u64] = unsafe view at 4 in
     for j in 0 .. 4 do w.[j] <- 0 done;
     assume held at;

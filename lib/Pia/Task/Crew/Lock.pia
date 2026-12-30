@@ -17,7 +17,7 @@ module Pia.Task.Crew.Lock @trusted : Locks
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Sync.Handover.Handovers { grab }
-import Pia.Task.Queue.Queues { address }
+import Pia.Task.Queue.Queues
 import Pia.Task.Crew.Line.Lines { line, door_at, stand, call }
 import Pia.Task.Crew.Crews { hand, wait_at, open_door, rest, spend, hand_here, put_away }
 
@@ -138,8 +138,7 @@ let mutex_of (t : type where Sendable t) (x : borrowed(program) moved t) : borro
   | Err _ -> Err x
   | Ok lease ->
     let { slot; i; _ } = lease in
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     let w : mutable [u64] = unsafe view at 4 in
     for j in 0 .. 4 do w.[j] <- 0 done;
     assume held at;

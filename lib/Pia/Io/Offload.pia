@@ -19,7 +19,7 @@ import Pia.Sync.Signal.Signals { semaphore, make_semaphore, acquire, release }
 import Pia.Sys.Helper.Helpers { helper, hire, hand_over, spare, dismiss, pack, unpack }
 import Pia.Sys.Net.Net
 import Pia.Sys.Thread.Threads { Body }
-import Pia.Task.Queue.Queues { address }
+import Pia.Task.Queue.Queues
 
 interface Offloads = sig
   (** Threads that run what would block, started as they are needed. *)
@@ -95,8 +95,7 @@ let one_more (p : borrowed pool) : result u64 trouble
         | Ok it ->
           \ The helper closes its end.
           let { raw = _; _ } = b in
-          let bytes : [u8] = cast slot in
-          let at = address bytes in
+          let at = unsafe pointer slot in
           let m : mutable [member] = unsafe view at 1 in
           assume moved m.[0];
           m.[0] <- { next = 0; block = i; ours = ours; it = it };
@@ -161,8 +160,7 @@ let open_pool (l : borrowed io) (most : int{1..512}) : result (borrowed(l) pool)
     | Ok { slot; i; _ } ->
       let s : mutable [idle] = slot in
       s.[0] <- { first = 0 };
-      let bytes : [u8] = cast s in
-      Ok { home = l; turns = turns; at = address bytes; block = i }
+      Ok { home = l; turns = turns; at = unsafe pointer s; block = i }
 
 let close_pool (p : moved pool) : unit
 = let { turns; at; block; _ } = p in
