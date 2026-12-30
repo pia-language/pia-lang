@@ -207,7 +207,7 @@ let spec claim_of (l : logic) (tb : u32) (a : u32) : u32 @opaque
 let rec spec all_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (t : u32) (y : u32) (n : u32) : bool @opaque
   decreases n
 = n = 0 ||
-  means c.class l.top (tb + t) = 20 && takes l (tb + t) 2 && all_loaded c l p f k tb xb deep (arg_of l (tb + t) 0) y 6 &&
+  means c.class l.top (tb + t) = 20 && takes l (tb + t) 2 && all_loaded c l p f k tb xb deep (arg_of l (tb + t) 0) y 32 &&
   all_free c l p f k tb xb deep (arg_of l (tb + t) 1) y (n - 1)
 
 let spec needless (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) (n : u32) : bool @opaque
@@ -417,7 +417,7 @@ let rec count_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb
   ensures result <= n && all_free c l p f k tb xb deep t y result
   decreases n
 with all_free
-= if n = 0 || is_of c l tb t 20 2 = false || are_loaded c l p f k tb xb deep (the_arg l tb t 0) y 6 = false then 0
+= if n = 0 || is_of c l tb t 20 2 = false || are_loaded c l p f k tb xb deep (the_arg l tb t 0) y 32 = false then 0
   else count_free c l p f k tb xb deep (the_arg l tb t 1) y (n - 1) + 1
 
 (* How many. *)

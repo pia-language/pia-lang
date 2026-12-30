@@ -716,8 +716,8 @@ let read_high (c : core) (l : logic) (born : [u32]) (high : inout mutable [u32])
 (* Reads fact x as a clause of contract k: as itself, or as what it says
    under one, two or three conditions. Of the clauses it fits, the one that puts
    a term for the fewest constants; with `sure`, only where no other does, or
-   where it puts none. *)
-let read_as (c : core) (l : logic) (made : [u32]) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (x : usize) (sure : bool) : bool
+   where it puts none. With `flat`, only as itself. *)
+let read_as (c : core) (l : logic) (made : [u32]) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (x : usize) (flat : bool) (sure : bool) : bool
   ensures len subst = old (len subst) && len new = old (len new)
 = let u : mutable u32 = row l.term x in
   let best : mutable u32 = 0 in
@@ -745,13 +745,13 @@ let read_as (c : core) (l : logic) (made : [u32]) (subst : inout mutable [u32]) 
             if best = 0 || n < best then (best <- n; e' <- row l.term e; u' <- u) else ()))
       done;
       let g = base + u in
-      if meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else more <- false)
+      if flat = false && meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else more <- false)
   done;
   if best = 0 || (sure && two && best <> 1) then false
   else unify c l false made subst new off kb tb e' u'
 
-(* Whether fact x fits a clause of contract k. *)
-let is_like (c : core) (l : logic) (made : [u32]) (subst : [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (x : usize) : bool
+(* Whether fact x fits a clause of contract k, with `flat` as itself. *)
+let is_like (c : core) (l : logic) (made : [u32]) (subst : [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (x : usize) (flat : bool) : bool
   ensures len new = old (len new)
 = let u : mutable u32 = row l.term x in
   let found : mutable bool = false in
@@ -770,7 +770,7 @@ let is_like (c : core) (l : logic) (made : [u32]) (subst : [u32]) (new : inout m
         else found <- suits c l false made subst new off (from_row l.tend k) tb (row l.term e) u <> 0
       done;
       let g = base + u in
-      if meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else more <- false)
+      if flat = false && meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else more <- false)
   done;
   found
 
@@ -836,8 +836,10 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
       read_terms c l born shut clear f;
       let lo : usize = from_row c.fend f in
       let tb = from_row l.tend f in
-      \ What fits in one way only first: it says what the rest may fit.
-      for pass in 0 .. 4
+      \ What fits as it stands first, then in one way only: it says what the
+      \ rest may fit. What a function in a specification means, on a condition,
+      \ may look like a clause that calls it.
+      for pass in 0 .. 5
         invariant used <= len subst
         invariant len by = old (len by) && len off = old (len off) && len subst = old (len subst) && len new = old (len new)
       do
@@ -853,12 +855,12 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
             if b <> 0 then (
               let at' = row off (o - 1) in
               let k : usize = b - 1 in
-              let _ = read_as c l whose subst new at' k tb x (pass < 3) in ())
+              let _ = read_as c l whose subst new at' k tb x (pass = 0) (pass < 4) in ())
             else (
               let s = row c.callee (o - 1) in
               let k : mutable usize = row at s in
               let more : mutable bool = k <> 0 && k < 0xffff_ffff in
-              \ The first round leaves a call that two contracts fit, as a fact
+              \ The first two rounds leave a call that two contracts fit, as a fact
               \ with no number in it does, to the facts after that one.
               let got : mutable u32 = 0 in
               while more && k <= len c.fname && k < 0xffff_ffff
@@ -870,9 +872,9 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
                 let kb : usize = from_row l.tend (k - 1) in
                 let ke : usize = row l.tend (k - 1) in
                 if row c.how (k - 1) < 7 || row c.why (k - 1) <> s || ke < kb || ke - kb > len subst - used then more <- false
-                else if row c.how (k - 1) = 7 && is_like c l whose subst new used (k - 1) tb x then (
+                else if row c.how (k - 1) = 7 && is_like c l whose subst new used (k - 1) tb x (pass = 0) then (
                   (if got = 0 then got <- k else got <- 0);
-                  more <- pass = 0 && got <> 0;
+                  more <- pass < 2 && got <> 0;
                   k <- k + 1)
                 else k <- k + 1
               done;
@@ -886,7 +888,7 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
                   put by (o - 1) got;
                   put off (o - 1) used;
                   used <- used + (to - from);
-                  let _ = read_as c l whose subst new (row off (o - 1)) g tb x true in ()))))
+                  let _ = read_as c l whose subst new (row off (o - 1)) g tb x (pass = 0) true in ()))))
         done
       done;
       read_new c l by off subst born whose f;
