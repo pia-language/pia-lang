@@ -41,6 +41,7 @@ import Pia.Check.Values.Values { base_of, steady, find, check, the_value }
 import Pia.Check.Written.Written { give_then }
 import Pia.Check.States.States { check_calm, check_timed, check_hushed }
 import Pia.Check.Given.Given { wants, the_wants }
+import Pia.Check.Typed.Typed { between, is_between, of_numbers, is_of_numbers }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, names_it, does_name, buffer, is_buffer, the_operands }
 
@@ -118,6 +119,10 @@ interface Returns = sig
     ensures result = named c k l g b r j
   (** The rule for a row x of contract m that names a result. *)
   let spec named_back : (c : core) -> (k : code) -> (l : logic) -> (same : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
+  (** The rule for a row of contract m that says that the name of a result is in the
+      range of the result's type. *)
+  let spec name_within : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (r : u32) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let spec name_ranged : (c : core) -> (k : code) -> (l : logic) -> (same : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
   (** The same for a function with no code, which a theory, the target or a
       concept only names. *)
   let spec named_only : (c : core) -> (k : code) -> (l : logic) -> (same : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> (x : usize) -> bool
@@ -478,6 +483,48 @@ let spec named_back (c : core) (k : code) (l : logic) (same : [u32]) (g : usize)
   states c k g o m && get same g <> 0 && tells c l x && of_two c l b z 27 i j &&
   (exists (r in 0 .. wants k o). stands_for k g b r i && named c k l g b r j)
 
+\ Terms x and y are the bounds of the type of result r of g, and term w is its name.
+let spec name_within (c : core) (k : code) (l : logic) (g : usize) (b : base) (r : u32) (x : u32) (w : u32) (y : u32) : bool @opaque
+= let p : u64 = get k.takes g in
+  named c k l g b r w && of_numbers c l b (get k.types (b.value + (p + r))) x w y
+
+let is_name_within (c : core) (k : code) (l : logic) (g : usize) (b : base) (r : u32) (x : u32) (w : u32) (y : u32) : bool
+  ensures result = name_within c k l g b r x w y
+with name_within
+= let vb : u64 = b.value in
+  let p : u64 = row k.takes g in
+  is_named c k l g b r w && is_of_numbers c l b (row k.types (vb + (p + r))) x w y
+
+let spec name_ranged (c : core) (k : code) (l : logic) (same : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool @opaque
+= let z = get l.term x in
+  let i = arg_of l (b.term + z) 0 in
+  let lo = arg_of l (b.term + i) 0 in
+  let w = arg_of l (b.term + i) 1 in
+  let hi = arg_of l (b.term + arg_of l (b.term + z) 1) 1 in
+  let o : usize = if get c.fend g = 0 then 0 else get c.fend g - 1 in
+  states c k g o m && get same g <> 0 && means c.class l.axiom x = 24 && between c l b z lo w hi &&
+  (exists (r in 0 .. wants k o). name_within c k l g b r lo w hi)
+
+let is_name_ranged (c : core) (k : code) (l : logic) (same : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool
+  ensures result ==> name_ranged c k l same g b m x
+with name_ranged
+= let tb : usize = b.term in
+  let z = row l.term x in
+  let i = nth_arg l (tb + z) 0 in
+  let lo = nth_arg l (tb + i) 0 in
+  let w = nth_arg l (tb + i) 1 in
+  let hi = nth_arg l (tb + nth_arg l (tb + z) 1) 1 in
+  if g >= len c.fname || m >= len c.fname || row c.fend g = 0 || row same g = 0 || meaning c.class l.axiom x <> 24 then false
+  else (
+    let o : usize = row c.fend g - 1 in
+    if is_between c l b z lo w hi = false || does_state c k g o m = false then false
+    else (
+      let found : mutable bool = false in
+      for r in 0 .. the_wants k o
+        invariant found ==> (exists (u in 0 .. wants k o). name_within c k l g b u lo w hi)
+      do (if found || is_name_within c k l g b r lo w hi = false then () else found <- true) done;
+      found))
+
 \ The rule for a function with no code, for a row that names its one result.
 let spec named_only (c : core) (k : code) (l : logic) (same : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool @opaque
 = let z = get l.term x in
@@ -534,15 +581,15 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
         let b = base_of c k l m in
         find c k l m b size long by own one two since still held;
         claim c k l g b m by one two since own held still size;
-        let lo : usize = b.term in
-        let hi : usize = if row l.tend m <= len inner then row l.tend m else 0 in
+        let lo : usize = from_row k.vend g in
+        let hi : usize = if row k.vend g <= len inner then row k.vend g else 0 in
         for t in lo .. hi do put inner t 0 done;
         let q = row k.takes g in
         let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
         note c k l at size long by own one two since held still inner from whose g b (row l.tend m) start';
         for x in from_row l.xend m .. row l.xend m do
           let due = meaning c.class l.axiom x = 16 in
-          if row c.how m = 7 && (meaning c.class l.axiom x = 24 || due && mark owed x <> 0) && (is_named_back c k l same g b m x || is_named_only c k l same g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m x)
+          if row c.how m = 7 && (meaning c.class l.axiom x = 24 || due && mark owed x <> 0) && (is_named_back c k l same g b m x || is_named_only c k l same g b m x || is_name_ranged c k l same g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m x)
           then (if due then more <- more +| 1 else some <- some +| 1) else ()
         done;
         \ The names are for the next contract to give.

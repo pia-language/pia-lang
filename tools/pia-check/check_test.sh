@@ -632,19 +632,21 @@ core=$tmp/elements.core
 stored() {
   LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "$3 more say of an element of a buffer what each value stored there is"
+  expect 0 "$tmp/bad.core" "$([ "$2" = 99 ] && echo 0 || echo 1) more are taken on the compiler's word"
 }
-stored 23 99 4
+stored 23 99 3
 stored 23 -1 3
-stored 77 99 4
+stored 77 99 3
 stored 77 -1 3
-stored 41 -1 3
+stored 41 -1 2
 # Nor does the definition of a function in a specification hold of it then.
-expect 0 "$core" "28 more say nothing, name a value"
+expect 0 "$core" "29 more say nothing, name a value"
 LC_ALL=C sed "s/<55>/<-1>/g" "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "27 more say nothing, name a value"
+expect 0 "$tmp/bad.core" "28 more say nothing, name a value"
 # Nor is one of a buffer that a call gave back when the contract of the
 # function called, the first in the file, does not say it of that one: its
-# last clause but one, after the one on the buffer it is given.
+# last clause but one, after the one on the buffer it is given. The type of the
+# buffer says it then, with that of the number stored.
 fns=$(word 1)
 facts=$(word 6)
 term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
@@ -655,21 +657,23 @@ x=$(($(word $((9 + 5 * fns + f))) - 2))
 for w in $term $axiom; do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((w + x)) "$(word $((w + x - 1)))"
-  expect 0 "$tmp/bad.core" "3 more say of an element of a buffer"
+  expect 0 "$tmp/bad.core" "2 more say of an element of a buffer"
+  expect 0 "$tmp/bad.core" "1 more follow from the range that the type of a number, a length or an element has"
 done
 
 # How great a number may be that a mask, a shift, a quotient, a remainder, a
 # sum or a condition makes, by what it is made of: not where one of those is
-# below 0, or gives a number that is too great, nor of a quotient by 0. So is
-# a count that a loop keeps at a greatest one: when it starts below 0, or what
-# is added is, only by its type, and not at all when the code has that number.
+# below 0, or gives a number that is too great, nor of a quotient by 0 or by a
+# number that may be 0. So is a count that a loop keeps at a greatest one: when
+# it starts below 0, or what is added is, only by its type, and not at all when
+# the code has that number.
 core=$tmp/sizes.core
 "$piac" --verify --no-lint --core-file="$core" "$sizes" >"$tmp/report" ||
   fail "piac, on sizes"
-expect 0 "$core" "23 more say nothing, name a value"
+expect 0 "$core" "27 more say nothing, name a value"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2"; do
+for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "3 0 2" "177 256 2"; do
   left=${change##* } change=${change% *}
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
@@ -692,10 +696,11 @@ expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
 # What a function assumes of its own contract has names for what the calls in
 # it return: not when the contract asks for something else, and not when the
 # fact that says what the name is says something else.
+# What a function called promises without naming it is known all the same.
 core=$tmp/names.core
 "$piac" --verify --no-lint --core-file="$core" "$names" >/dev/null ||
   fail "piac, on names"
-expect 0 "$core" "15 more say what the function's own contract asks of its callers"
+expect 0 "$core" "21 more say what the function's own contract asks of its callers"
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
 term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
@@ -707,7 +712,7 @@ renamed() {
   x=$(($(word $((9 + 5 * fns + f))) - $2))
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + x)) "$(word $((term + x - 1)))"
-  expect 0 "$tmp/bad.core" "14 more say what the function's own contract asks of its callers"
+  expect 0 "$tmp/bad.core" "20 more say what the function's own contract asks of its callers"
 }
 renamed 7 6
 renamed 0 14

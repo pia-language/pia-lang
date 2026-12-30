@@ -1,0 +1,55 @@
+(* A field that only the verifier reads, such as an allocator's books, is
+   neither loaded from a by-reference block nor stored into one (#1300).
+   Its word stays in the block, whose layout comes from the types: `books`
+   is word 9 of `store`, at byte 72, and `last` is at byte 80. *)
+(*
+// RUN: piac -O2 --emit=llvm --no-lint %s 2>/dev/null | FileCheck %s
+// CHECK: define internal {{.*}}void @deep({{.*}}ptr noalias {{.*}}dereferenceable(88) {{.*}})
+// CHECK-NOT: i64 72
+// CHECK: i64 80
+// CHECK-NOT: i64 72
+*)
+module ByReferenceSpec : Api
+
+let theory Books = sig
+  let sort book
+  let spec none : book
+  let spec put : (b : book) -> (x : u32) -> book
+  let spec size : (b : book) -> int
+  let axiom none_size ensures size none = 0
+  let axiom put_size (b : book) (x : u32) ensures size (put b x) = size b + 1
+end
+
+let model counts : Books = struct
+  let sort book = int
+  let spec none : book = 0
+  let spec put (b : book) (x : u32) : book = b + 1
+  let spec size (b : book) : int = b
+end
+
+interface Api @abi(c) = sig
+  let run : (x : u32) -> (n : u8) -> u64
+end
+
+let store = type { sum : u64; odd : u64; even : u64; a : u64; b : u64; c : u64; d : u64; e : u64; f : u64; books : Books.book; last : u32 }
+
+let count (t : inout mutable store) (v : u32) : unit
+  ensures Books.size t.books = old (Books.size t.books) + 1
+= t.sum <- t.sum +| v;
+  t.last <- v;
+  t.books <- Books.put t.books v;
+  if v % 2 = 1 then t.odd <- t.odd +| 1 else t.even <- t.even +| 1
+
+(* Recursion keeps `deep` out of line. *)
+let deep (t : inout mutable store) (x : u32) (d : u8) : unit
+  decreases d
+= if d = 0 then count t 3
+  else (
+    count t x;
+    deep t (x ^ d) (d - 1);
+    count t (x / 2))
+
+let run (x : u32) (n : u8) : u64
+= let t : mutable store = { sum = 0; odd = 0; even = 0; a = x; b = 1; c = 2; d = 3; e = 4; f = 5; books = Books.none; last = 0 } in
+  deep t x n;
+  t.sum +| t.odd +| t.even +| t.last +| t.a

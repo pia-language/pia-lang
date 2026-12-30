@@ -653,6 +653,7 @@ private:
   llvm::DenseMap<Operation *, unsigned> opIndex_;
 
   void havocArray(Value root);
+  void forgetRange(Value root, Value off, Value len);
 
   // Typed faces (ADR 0130). A `cast` view of a byte buffer `m` reads the
   // face of its element type: one array per (m, t), indexed by byte
@@ -668,7 +669,10 @@ private:
   std::map<std::pair<const void *, const void *>, Value> faceKeyOf_;
   llvm::DenseMap<Value, Face> faces_;
   llvm::DenseMap<Value, llvm::SmallVector<Value, 2>> facesOfBytes_;
-  llvm::DenseMap<Value, Value> align_; // a byte buffer's address mod 8
+  // A buffer's address. A byte buffer's is only read modulo 8, but where the
+  // program takes it (ADR 0147).
+  llvm::DenseMap<Value, Value> align_;
+  llvm::DenseSet<Value> placed_; // those said to be addresses
 
   static Value castSource(Value v);
 
@@ -690,6 +694,8 @@ private:
   unsigned strideOf(Value buffer);
 
   Value alignOf(Value bytes);
+  static bool asksWhere(mlir::func::FuncOp f);
+  Value startOf(Value buffer, llvm::DenseMap<Value, Value> &views);
 
   Value faceElementAt(Value bytes, unsigned size, Value at);
 
@@ -761,6 +767,31 @@ private:
   std::string parameterOf(Value array);
 
   Value raceWitness(Operation *op, Value negated);
+
+  // What two runs of the function that are told the same have in common
+  // (ADR 0104, section 2): its public parameters, the public results of its
+  // calls, the lengths of buffers, and every function of the logic.
+  llvm::DenseSet<Value> bothRuns_;
+  // A value a run makes public or says it tells, as the run has it: a
+  // number, or a buffer's elements with its length. Null when it could not be
+  // encoded.
+  struct Told {
+    Value value, length;
+    std::vector<Value> path; // under which it is told
+  };
+  // What the function's own clauses tell, and what its calls told so far.
+  std::vector<Told> ownTells_, earlierTold_;
+  // The goal that asks about `told` now, if one does.
+  const std::vector<Told> *asksTold_ = nullptr;
+
+  struct Demand;
+  Told toldOf(Value v);
+  void toldGoal(Operation *op, std::string claim, std::vector<Told> told);
+  bool tellsNoMore(mlir::func::CallOp call, mlir::func::FuncOp callee,
+                   Demand &pre);
+  mlir::IRMapping secondRun();
+  Value sameTold(const Told &t, const mlir::IRMapping &second);
+  Value toldNegated(Value path);
 
   unsigned witnessDepth_ = 0;
   llvm::DenseSet<Value> witnessReads_;
@@ -1108,6 +1139,9 @@ private:
     // byte where the argument starts in it: a cast of the parameter reads
     // the caller's faces (ADR 0130, decision 4).
     llvm::DenseMap<Value, std::pair<Value, Value>> alias;
+    // Where a callee's buffer starts, by its parameter or what it returns, if
+    // its contract asks (asksWhere, ADR 0147).
+    llvm::DenseMap<Value, Value> place;
     // A spec call whose result is a cast view (inlineFacedView): the face
     // it reads; its byte offset is in `views`.
     llvm::DenseMap<Value, Value> faced;
@@ -1354,6 +1388,8 @@ private:
   static bool mayBeNegative(Value bound);
 
   void freshBuffer(Value b, mlir::ValueRange group, mlir::Attribute shares);
+  bool isCarriedPublic(Value v);
+  std::optional<Value> carriedAny(Value v);
   Value sharedLength(Value b, mlir::ValueRange group, mlir::Attribute shares);
 
   bool stepFor(mlir::scf::ForOp forOp);

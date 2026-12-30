@@ -280,8 +280,8 @@ lean_check_test(
 
 # The heaps of a type on any number of threads (ADR 0132, section 7): a block
 # a heap lends is in no handle's books, and a block given back, on its own
-# thread or through its owner's inbox, is live. Pia.Mem.Heap and
-# Pia.Mem.Cache assume these.
+# thread or through its owner's inbox, is live
+# and in no other place. Pia.Mem.Heap and Pia.Mem.Cache assume these.
 lean_check_test(
     name = "threads_test",
     src = "Threads.lean",

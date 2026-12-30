@@ -1147,6 +1147,31 @@ private:
         found, [&](Callee &c) { return !byRef.contains(c.f.getSymName()); });
   }
 
+  // Whether value k of `c` is one that only the verifier reads, such as an
+  // allocator's books: a bit that means nothing, so it is neither stored
+  // into a block nor loaded from one. Its word stays, since every module
+  // lays a block out from the types alone.
+  static bool holdsNothing(const Callee &c, unsigned k) {
+    return c.erased.test(k) && c.types[k].isInteger(1);
+  }
+
+  // Value k of `c`, from the block at `root` that starts at `base`.
+  Value loadValue(mlir::OpBuilder &b, mlir::Location loc, const Callee &c,
+                  unsigned k, Value root, int64_t base) {
+    if (!holdsNothing(c, k))
+      return load(b, loc, root, base + c.offsets[k], c.types[k]);
+    auto any =
+        make<mlir::arith::ConstantOp>(b, loc, b.getIntegerAttr(c.types[k], 0));
+    helper(any);
+    return any;
+  }
+
+  void storeValue(mlir::OpBuilder &b, mlir::Location loc, const Callee &c,
+                  unsigned k, Value root, int64_t base, Value v) {
+    if (!holdsNothing(c, k))
+      store(b, loc, root, base + c.offsets[k], v);
+  }
+
   Value at(mlir::OpBuilder &b, mlir::Location loc, Value root, int64_t off) {
     if (off == 0)
       return root;
@@ -1337,7 +1362,7 @@ private:
     auto rangeName = mlir::LLVM::LLVMDialect::getRangeAttrName();
     for (auto [k, a] : llvm::enumerate(c.threaded)) {
       Value arg = entry.getArgument(a);
-      Value v = load(b, arg.getLoc(), p, c.offsets[k], c.types[k]);
+      Value v = loadValue(b, arg.getLoc(), c, k, p, 0);
       // A range resolveFacts proved for the argument holds for the load.
       if (auto range =
               f.getArgAttrOfType<mlir::LLVM::ConstantRangeAttr>(a, rangeName))
@@ -1349,7 +1374,7 @@ private:
     f.walk([&](mlir::func::ReturnOp ret) {
       b.setInsertionPoint(ret);
       for (unsigned k = 0; k < c.threaded.size(); ++k)
-        store(b, ret.getLoc(), p, c.offsets[k], ret.getOperand(c.kept + k));
+        storeValue(b, ret.getLoc(), c, k, p, 0, ret.getOperand(c.kept + k));
       ret->eraseOperands(c.kept, c.threaded.size());
     });
     llvm::BitVector results(f.getNumResults());
@@ -1469,7 +1494,7 @@ private:
       mlir::OpBuilder b(call);
       mlir::Location loc = call.getLoc();
       for (auto [k, a] : llvm::enumerate(c.threaded))
-        store(b, loc, root, base + c.offsets[k], call.getOperand(a));
+        storeValue(b, loc, c, k, root, base, call.getOperand(a));
       llvm::SmallVector<Value> operands;
       llvm::DenseSet<unsigned> inMemory(c.threaded.begin(), c.threaded.end());
       for (unsigned i = 0; i < call.getNumOperands(); ++i)
@@ -1484,7 +1509,7 @@ private:
       for (unsigned i = 0; i < c.kept; ++i)
         replace(call.getResult(i), next.getResult(i));
       for (unsigned k = 0; k < c.threaded.size(); ++k) {
-        Value v = load(b, loc, root, base + c.offsets[k], c.types[k]);
+        Value v = loadValue(b, loc, c, k, root, base);
         replace(call.getResult(c.kept + k), v);
       }
       call.erase();

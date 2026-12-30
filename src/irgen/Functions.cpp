@@ -729,6 +729,8 @@ void Gen::genFunction(const std::string &name) {
   }
 
   const Node &contracts = *item.kids[2];
+  if (!checkLentForms(item, sig, isSpec || isLemma))
+    return;
   // A state's slot is full when the function is called (#1254).
   for (size_t i : heldStates(sig))
     create<contract::RequiresOp>(loc(item),
@@ -739,6 +741,9 @@ void Gen::genFunction(const std::string &name) {
       if (!p)
         return;
       create<contract::RequiresOp>(loc(*c), p->value);
+    } else if (c->kind == NodeKind::Tells) {
+      if (!genTells(*c))
+        return;
     } else if (c->kind == NodeKind::Decreases) {
       R m = genContractExpr(*c->kids[0], Type());
       if (!m || !isMeasure(*m, *c->kids[0]))
@@ -891,6 +896,8 @@ void Gen::genFunction(const std::string &name) {
     ~LentScope() { moves = std::move(saved); }
   } lentScope{lentMoves_, std::move(lentMoves_)};
   lentMoves_.clear();
+  // What its numbers are the addresses of is known in this function alone.
+  Addresses addressScope(addresses_, {});
   loopDepth_ = 0;
   frames_.clear();
   frames_.emplace_back();
@@ -994,6 +1001,8 @@ void Gen::genFunction(const std::string &name) {
         }
   if (!isSpec)
     addTails(*bodyPtr);
+  if (!isSpec && !ghost_ && !isExtern && !takeLentParams(item))
+    return;
   if (variadic_ && !isExtern) {
     fail(*variadicNode_, "@variadic is only for a foreign declaration, "
                          "'= extern \"symbol\"'");
@@ -1328,6 +1337,12 @@ void Gen::genFunction(const std::string &name) {
         mlir::isa<ArrayType>(body->type))
       arrayLenders(*bodyPtr, body->value, lent);
     for (const BindingPtr &l : lent) {
+      if (l->atAddress) {
+        fail(bodyNode,
+             cat("'", name, "' returns a view of the bytes at '", l->name,
+                 "', which are its caller's again after the call"));
+        return;
+      }
       if (l->temporary) {
         fail(bodyNode, cat("'", name,
                            "' returns a view of an array made in this call, "
@@ -1722,6 +1737,8 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
       fn->setAttr("pia.stack_bound", b_.getUnitAttr());
   }
   for (const syntax::NodePtr &c : contracts.kids) {
+    if (c->kind == NodeKind::Tells && !genTells(*c))
+      return;
     if (c->kind != NodeKind::Requires)
       continue;
     R p = genPredicate(*c->kids[0]);
@@ -2536,6 +2553,11 @@ void Gen::checkGhosts() {
       else if (mlir::isa<StoreOp>(op))
         diags_.error(sourceLoc(op->getLoc()),
                      "a spec function cannot write to a buffer");
+      else if (mlir::isa<AddressOp>(op) && op->hasAttr("pia.bytes"))
+        diags_.error(sourceLoc(op->getLoc()),
+                     "a spec function is given what a buffer holds and not "
+                     "where it is, so it cannot take an 'unsafe pointer'; "
+                     "write it in the contract itself");
       else if (mlir::isa<AbortOp>(op))
         diags_.error(sourceLoc(op->getLoc()),
                      "a spec function cannot 'abort'; give it a "

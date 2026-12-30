@@ -1309,7 +1309,8 @@ std::string Gen::mayBeWritten(const Passed &x) {
 bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
                                  const std::vector<const Node *> &args,
                                  llvm::ArrayRef<Value> operands,
-                                 llvm::ArrayRef<BorrowedWrite> lambdas) {
+                                 llvm::ArrayRef<BorrowedWrite> lambdas,
+                                 llvm::ArrayRef<Lent> lents) {
   if (args.size() != sig.params.size() || operands.size() != args.size())
     return true;
   std::vector<Passed> passed = passedBy(sig, args, operands, lambdas);
@@ -1319,10 +1320,14 @@ bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
       slotTaken(*p.node, *p.node, true);
   if (!contract_ && !ghost_ && !checkViewsApart(sig, args, passed))
     return false;
+  for (const Lent &x : lents)
+    passed.push_back({x.param, &sig.params[x.param], args[x.param], x.part,
+                      x.part.getType(), true, "", x.lenders});
   std::vector<std::optional<std::vector<BindingPtr>>> storage(passed.size());
   auto storageAt = [&](size_t i) -> const std::vector<BindingPtr> & {
     if (!storage[i])
-      storage[i] = storageOf(*passed[i].node);
+      storage[i] =
+          passed[i].lenders ? *passed[i].lenders : storageOf(*passed[i].node);
     return *storage[i];
   };
   for (size_t i = 0; i < passed.size(); ++i) {
@@ -2259,12 +2264,16 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                          "buffer you may write, an 'out' or 'inout' "
                          "parameter or a 'mutable' local"));
     }
+  std::vector<Lent> lents;
+  if (!lendBytes(n, sig, args, operands, lents))
+    return std::nullopt;
   if (!contract_ && !ghost_ &&
       !(sig.item &&
         (hasFlag(*sig.item, "spec") || hasFlag(*sig.item, "lemma"))) &&
       !checkDisjointArguments(n, sig, args, operands,
                               llvm::ArrayRef<BorrowedWrite>(borrowedWrites_)
-                                  .drop_front(writesBefore)))
+                                  .drop_front(writesBefore),
+                              lents))
     return std::nullopt;
   // In a definition check, a requirement's precondition is a goal at
   // each call, which its uninterpreted function cannot raise itself
@@ -2362,7 +2371,16 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
         root = root->kids[0].get();
       BindingPtr rb = root->kind == NodeKind::Name && root->flags.empty()
                           ? lookup(root->text)
-                          : nullptr;
+                          : bufferNamed(*args[i]);
+      // An argument with no name, such as `cast b` or `if c then a else b`,
+      // is lent from what its parts are (#2393).
+      bool unnamed =
+          !rb && root->kind != NodeKind::Name && root->kind != NodeKind::Index;
+      if (unnamed) {
+        rb = std::make_shared<Binding>();
+        rb->name = "the argument";
+        rb->lenders = storageOf(*args[i]);
+      }
       if (!rb || !lendsStorage(rb))
         continue;
       // The call may write only elements of the argument's slices'
@@ -2385,7 +2403,20 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       eraseDeadFields(fieldReads);
       if (!ok)
         return std::nullopt;
+      // Nor is it known which of a lender's plain loans it is.
+      if (unnamed)
+        for (const BindingPtr &x : Lenders(rb->lenders))
+          if (!x->region && !x->arena && !x->selfLent && !x->kept)
+            forgetBorrowers(loc(n), x, Type());
     }
+  if (out && !takeBack(args, lents))
+    return std::nullopt;
+  // A call given atomic cells may store to them, however it borrows them.
+  if (!contract_ && !ghost_)
+    for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
+      if (const sema::Param &p = sig.params[i];
+          !p.spec && p.type && holdsCells(p.type))
+        wroteCells(*args[i], operands[i]);
   // And slices kept in elements, or read from one, that view what the
   // call wrote are stale (#1715).
   if (out && !contract_ && !ghost_)

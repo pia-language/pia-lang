@@ -50,7 +50,7 @@ KEYWORD_EXEMPT = {
 }
 
 # Contextual keywords (src/syntax/Lexer.cpp): keywords only in one place.
-CONTEXTUAL = ["spec", "lemma", "reads", "step"]
+CONTEXTUAL = ["spec", "lemma", "reads", "step", "tells"]
 
 
 def root():

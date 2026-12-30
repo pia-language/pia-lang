@@ -23,7 +23,7 @@ import Pia.Sys.Thread.Threads { Body }
 import Pia.Task.Crew.Crews { hand }
 import Pia.Task.Crew.Io.Ios { trouble, stream }
 import Pia.Task.Crew.Signal.Signals { semaphore, make_semaphore, acquire, release }
-import Pia.Task.Queue.Queues { address }
+import Pia.Task.Queue.Queues
 
 interface Offloads = sig
   (** Threads that run what would block, started as they are needed. *)
@@ -101,8 +101,7 @@ let one_more (k : borrowed hand) : result u64 trouble
       | Ok it ->
         \ The helper closes its end.
         let { raw = _; _ } = theirs in
-        let bytes : [u8] = cast slot in
-        let at = address bytes in
+        let at = unsafe pointer slot in
         let m : mutable [member] = unsafe view at 1 in
         assume moved m.[0];
         m.[0] <- { next = 0; block = i; ours = here; it = it };
@@ -168,8 +167,7 @@ let open_pool (most : int{1..512}) : result pool Pia.Mem.Alloc.oom
     match Pia.Mem.Cache.take<idle> with
     | Err e -> (Pia.Task.Crew.Signal.close turns; Err e)
     | Ok { slot; i; _ } ->
-      let bytes : [u8] = cast slot in
-      let at = address bytes in
+      let at = unsafe pointer slot in
       let w : mutable [u64] = unsafe view at 16 in
       w.[0] <- 0;
       put_first at 0;

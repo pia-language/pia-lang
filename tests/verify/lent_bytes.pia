@@ -1,0 +1,99 @@
+(* `unsafe lent at n` (ADR 0148): a contract says that the n bytes from an
+   address are lent to the function. A view of them is checked as one of a
+   buffer is, a call shows that they are the caller's to lend, and after it the
+   caller knows of them no more than the contract says.
+// RUN: piac --verify --no-lint --trust-report %s | FileCheck %s
+CHECK-NOT: failed
+*)
+module LentBytes @trusted
+
+(* Only what the last function says of its address is trusted.
+   CHECK: trusted: the 'assume' in 'vouched'
+   CHECK-NEXT: 1 trusted item
+*)
+
+(* The body: a view of `at` is one of a buffer of eight bytes. *)
+let put (at : u64) (x : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : mutable [u64] = unsafe view at 1 in
+  w.[0] <- x
+
+let twice (at : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+  ensures result = 5
+= let v : mutable [u64] = unsafe view at 1 in
+  v.[0] <- 5;
+  let w : [u64] = unsafe view at 1 in
+  w.[0]
+
+let second (at : u64) (n : int{1..100}) : u32
+  requires unsafe lent at (n * 8) && at % 4 = 0
+  ensures result = 7
+= let v : mutable [u32] = unsafe view (at + 4) 1 in
+  v.[0] <- 7;
+  let w : mutable [u32] = unsafe view at 1 in
+  w.[0] <- 0;
+  v.[0]
+
+(* Handed on. *)
+let on (at : u64) : unit
+  requires unsafe lent at 16 && at % 8 = 0
+= put at 1; put (at + 8) 2
+
+(* The caller's side. Bytes that were not lent are as they were. *)
+let give (b : inout mutable [u8]) : u8
+  requires len b = 32 && unsafe pointer b % 8 = 0
+  requires b.[20] = 9
+  ensures result = 9
+= put (unsafe pointer b + 8) 3;
+  b.[20]
+
+let words (b : inout mutable [u64]) : u64
+  requires len b = 4 && b.[0] = 1
+  ensures result = 1
+= put (unsafe pointer b + 8) 3;
+  b.[0]
+
+(* Two buffers may be cut from one, where they do not overlap. *)
+let two (at : u64) (q : inout mutable [u8]) : unit
+  requires unsafe lent at 1 && len q = 1
+= q.[0] <- 1
+
+let beside (b : inout mutable [u8]) : unit
+  requires len b = 4
+= two (unsafe pointer b + 2) b.[1 .. 2]
+
+(* For any type of its other argument. *)
+let clear (t : type) (at : u64) (n : usize{1..}) (x : t) : t
+  requires unsafe lent at n
+= let v : mutable [u8] = unsafe view at 1 in v.[0] <- 0; x
+
+let clear_two (b : inout mutable [u8]) : u8
+  requires len b = 4
+  ensures result = 7
+= b.[3] <- 7;
+  let r = clear (unsafe pointer b) 2 true in
+  b.[3]
+
+(* In a branch and in the body of a loop. *)
+let at_times (b : inout mutable [u8]) (n : usize) (c : bool) : u8
+  requires len b = 16
+  ensures result = 1
+= b.[9] <- 1;
+  let p = unsafe pointer b in
+  (if c then (let r = clear p 8 true in ()) else ());
+  for i in 0 .. n invariant b.[9] = 1 do
+    (if i > 3 then (let r = clear p 8 true in ()) else ())
+  done;
+  let i : mutable usize = 0 in
+  while i < n invariant b.[9] = 1 decreases n - i do
+    let r = clear p 8 true in
+    i <- i + 1
+  done;
+  b.[9]
+
+let vouched (at : u64) : unit
+  requires at % 8 = 0
+= assume unsafe lent at 8; put at 1
+(* CHECK: {{ }}0 failed
+*)

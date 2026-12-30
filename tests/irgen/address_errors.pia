@@ -1,0 +1,24 @@
+(* `unsafe pointer b` (ADR 0147): the address of a buffer, whose views borrow it.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+module AddressErrors @trusted
+
+(* CHECK: address_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'unsafe pointer' takes a buffer, found u32
+*)
+let number (n : u32) : u64 = unsafe pointer n
+
+(* CHECK: address_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'unsafe pointer' takes one buffer, as in 'unsafe pointer b'
+*)
+let two (b : [u8]) : u64 = unsafe pointer b b
+
+(* CHECK: address_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: this value is borrowed from 'b', so it cannot outlive 'b', whose scope ends here
+*)
+let outlives () : [u32]
+= let b : mutable [u32; 2] = zeros in
+  let w : mutable [u32] = unsafe view (unsafe pointer b) 1 in w
+
+(* CHECK: address_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'w' is lent from 'b', which this function borrows read-only, so it cannot be written through; take 'b' 'inout'
+*)
+let read_only (b : [u32]) : unit
+  requires len b = 1
+= let w : mutable [u32] = unsafe view (unsafe pointer b) 1 in w.[0] <- 0

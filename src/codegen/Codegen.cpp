@@ -2521,6 +2521,16 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       Value none = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
       len = make<mlir::arith::SelectOp>(rw, loc, failed, none, len);
     }
+    // A cast from records whose fields do not lie side by side (#2397).
+    if (op->hasAttr("pia.together")) {
+      Location loc = op.getLoc();
+      Value zero =
+          make<mlir::arith::ConstantOp>(rw, loc, rw.getI64IntegerAttr(0));
+      Value apart = make<mlir::arith::CmpIOp>(
+          rw, loc, mlir::arith::CmpIPredicate::eq, addr, zero);
+      Value none = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
+      len = make<mlir::arith::SelectOp>(rw, loc, apart, none, len);
+    }
     // A field of a buffer of records cast from bytes (ADR 0116, step 1):
     // it starts after the n elements of each larger field, offset bytes
     // per element.
@@ -2714,7 +2724,30 @@ struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
     Value src = adaptor.getSlice();
     if (!mlir::isa<mlir::MemRefType>(src.getType()))
       return mlir::failure();
-    rw.replaceOp(op, firstAddress(rw, loc, src));
+    Value at = firstAddress(rw, loc, src);
+    // The fields of a buffer of records are its bytes where they lie side by
+    // side (#2397).
+    if (auto offsets =
+            op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.offsets");
+        offsets && !offsets.empty()) {
+      Value n = make<mlir::memref::DimOp>(rw, loc, src, 0);
+      Value together;
+      for (auto [i, field] : llvm::enumerate(adaptor.getRest())) {
+        Value per = make<mlir::arith::ConstantIndexOp>(rw, loc, offsets[i]);
+        Value want = make<mlir::arith::AddIOp>(
+            rw, loc, at, make<mlir::arith::MulIOp>(rw, loc, n, per));
+        Value here =
+            make<mlir::arith::CmpIOp>(rw, loc, mlir::arith::CmpIPredicate::eq,
+                                      firstAddress(rw, loc, field), want);
+        together =
+            together
+                ? make<mlir::arith::AndIOp>(rw, loc, together, here).getResult()
+                : here;
+      }
+      Value none = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
+      at = make<mlir::arith::SelectOp>(rw, loc, together, at, none);
+    }
+    rw.replaceOp(op, at);
     return mlir::success();
   }
 };
@@ -3786,7 +3819,8 @@ bool isContractStatement(mlir::Operation *op) {
                    contract::DecreasesOp, contract::AssertOp,
                    contract::AssumeOp, contract::ObligationOp,
                    contract::HavocOthersOp, contract::ReadsOp,
-                   contract::RevealOp, contract::PlacedOp>(op);
+                   contract::RevealOp, contract::PlacedOp, contract::TellsOp>(
+      op);
 }
 
 // An op whose results are unused and that has no effect but reading.

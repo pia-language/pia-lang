@@ -144,6 +144,8 @@ struct Binding {
   // An array with no name, such as a call's result, whose storage is in this
   // frame: a slice of it is lent from this (#1766).
   bool temporary = false;
+  // Whether it is the bytes that a contract lends at an address (takeLent).
+  bool atAddress = false;
   // A match's binder of a part of a value this function only borrows: it
   // borrows that part too, so its scope's end does not drop it (#1241).
   bool borrowedPart = false;
@@ -1615,6 +1617,74 @@ private:
   static Value bufferOf(Value v);
 
   static Value castSource(Value v);
+  // An address's place in a buffer the program has (ADR 0147): the call that
+  // gave the address, the buffer, and what was added to it, or taken away.
+  struct Place {
+    Value call, buffer;
+    std::vector<std::pair<bool, Value>> steps;
+    // What it is borrowed from.
+    std::vector<BindingPtr> lenders;
+    // What it was known to be in when an `assume` said that its bytes are lent.
+    std::shared_ptr<Place> over;
+  };
+
+  // What an address is known to be the start of.
+  struct Known {
+    Value buffer;
+    std::vector<BindingPtr> lenders;
+    std::shared_ptr<Place> over;
+  };
+
+  // The bytes that a call lends for an `unsafe lent` of its callee (ADR 0148),
+  // the parameter that it is about, the elements of the buffer that they lie
+  // in, and what they are borrowed from.
+  struct Lent {
+    size_t param;
+    Value part, elements;
+    std::vector<BindingPtr> lenders;
+    std::shared_ptr<Place> over;
+  };
+
+  static std::vector<const Node *> lentClauses(const Node *item);
+
+  bool checkLentForms(const Node &item, const sema::FuncSig &sig, bool noCode);
+
+  R genLent(const Node &n);
+
+  bool takeLent(const Node &clause, Value at, const std::optional<Place> &over);
+
+  bool takeLentParams(const Node &item);
+
+  bool assumeLent(const Node &predicate);
+
+  bool lendBytes(const Node &n, const sema::FuncSig &sig,
+                 const std::vector<const Node *> &args,
+                 llvm::ArrayRef<Value> operands, std::vector<Lent> &out);
+
+  bool takeBack(const std::vector<const Node *> &args,
+                llvm::ArrayRef<Lent> lents);
+
+  Value bytesOf(Location l, const Place &at);
+
+  static bool anyPattern(Type t);
+
+  R genPointer(const Node &n);
+
+  std::vector<BindingPtr> lentBy(const Node &b);
+
+  Value startOf(Location l, Value buffer);
+
+  std::optional<Place> placeOf(Value address);
+
+  bool elementsAreFields(Type t);
+
+  bool sizeUnknown(Type t);
+
+  Value elementSize(Location l, Type t);
+
+  Value bytesOfRecords(Location l, const Place &at);
+
+  R viewWithin(const Node &n, SliceType sl, const Place &at, Value len);
 
   static Value storageBuffer(Value v);
 
@@ -1698,6 +1768,8 @@ private:
     bool written;
     // The variable's name, for a capture.
     std::string capture;
+    // What the bytes at an address are borrowed from (lendBytes).
+    std::optional<std::vector<BindingPtr>> lenders = std::nullopt;
   };
 
   std::vector<Passed> passedBy(const sema::FuncSig &sig,
@@ -1713,7 +1785,8 @@ private:
   bool checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
                               const std::vector<const Node *> &args,
                               llvm::ArrayRef<Value> operands,
-                              llvm::ArrayRef<BorrowedWrite> lambdas);
+                              llvm::ArrayRef<BorrowedWrite> lambdas,
+                              llvm::ArrayRef<Lent> lents);
 
   // The function whose body is generated, when what it returns is new memory
   // of a region (lendsFresh), and how many of its results were
@@ -2826,6 +2899,19 @@ private:
 
   bool isRelease(llvm::StringRef callee);
 
+  bool genTells(const Node &clause);
+  bool genTellsEach(const Node &clause);
+  // Whether only a call shows that the function `item` meets a contract: it
+  // states a `tells` clause, or asks to be lent bytes (ADR 0148).
+  static bool shownByCall(const Node &item) {
+    return !lentClauses(&item).empty() ||
+           llvm::any_of(item.kids[2]->kids, [](const syntax::NodePtr &c) {
+             return c->kind == NodeKind::Tells;
+           });
+  }
+  bool isPublic(Type t, unsigned depth = 0);
+  void markPublic(mlir::func::FuncOp f, llvm::function_ref<bool(Value)> held);
+
   void checkSecrets(const Node &program);
   // Whether a value of type `t` is or holds a secret, of any module.
   bool isOrHoldsSecret(Type t);
@@ -2834,9 +2920,6 @@ private:
   void markSecretHolders();
 
   R noSecretOp(const Node &n, const std::string &op, Type t);
-
-  void markRelease(const Node &n, mlir::func::CallOp call,
-                   const std::string &callee);
 
   // --- `Sendable` and `Shareable` (#75) ----------------------------------
 
@@ -3486,6 +3569,14 @@ private:
   lendersBehind(const std::vector<BindingPtr> &from);
 
   static bool lentByParams(const BindingPtr &l);
+
+  bool holdsCells(Type t, unsigned depth = 0);
+
+  void wroteCells(const Node &at, Value buffer);
+
+  static Value plainSlice(Value by);
+
+  void forgetArray(Location l, Value array, Value by);
 
   bool wroteThrough(const Node &at, const BindingPtr &b, Value buffer,
                     Type elem);
@@ -4316,6 +4407,12 @@ private:
   std::set<std::string> quantifiedRecs_;
   // What each expression generated so far is borrowed from (#70).
   std::map<const Node *, std::vector<BindingPtr>> lent_;
+  // What a number is known to be the address of (genPointer, takeLent). What
+  // an `assume` says of one in a branch or a loop's body holds only there, and
+  // is in a block that may not be in its region yet: such code runs under a
+  // copy (`Addresses here(addresses_, addresses_)`).
+  using Addresses = llvm::SaveAndRestore<llvm::DenseMap<Value, Known>>;
+  llvm::DenseMap<Value, Known> addresses_;
   // The arrays with no name that slices view (arrayLender).
   std::map<const Node *, BindingPtr> temporaries_;
   // The calls whose result may be a slice they were given, with no loan in

@@ -12,7 +12,7 @@
    belongs to the worker that runs it, whose queues order what one worker wrote
    before what the next one reads. *)
 module Pia.Task.Crew.Frames @trusted : Frames
-import Pia.Task.Queue.Queues { held, address, get, put }
+import Pia.Task.Queue.Queues { held, get, put }
 import Pia.Task.Tasks { Task, pause }
 import Pia.Task.Finish.Finishes as Finish
 import Pia.Task.Crew.Crews { hand, set_code, enlist_frame, man_frame, ask_here, wait_at, wait_asked, lend_place, spent_here }
@@ -110,8 +110,7 @@ let spawn (t : type where Sendable t) (r : type where Task t r && Sendable r) (f
 = match Pia.Mem.Cache.take<cell t> with
   | Err _ -> Err first
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     let h : task t r = { at = at; block = i; runs = first } in
     assume held at;
     set_up at first;
@@ -131,8 +130,7 @@ let run (t : type where Sendable t) (r : type where Task t r && Sendable r) (n :
 = match Pia.Mem.Cache.take<cell t> with
   | Err _ -> Err first
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     let h : task t r = { at = at; block = i; runs = first } in
     assume held at;
     set_up at first;

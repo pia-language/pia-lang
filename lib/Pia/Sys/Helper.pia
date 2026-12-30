@@ -19,7 +19,7 @@ import Pia.Mem.Heap.Heaps
 import Pia.Mem.Pool.Pools
 import Pia.Sys.Net.Net { socket }
 import Pia.Sys.Thread.Threads { Body }
-import Pia.Task.Queue.Queues { address }
+import Pia.Task.Queue.Queues
 
 interface Helpers = sig
   (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
@@ -117,8 +117,7 @@ let pack (r : type) (f : type where Body f r) (g : moved f) : result job Pia.Mem
        match got with
        | Err _ -> Err Pia.Mem.Alloc.OutOfMemory
        | Ok l ->
-         let bytes : [u8] = cast l.slot in
-         let at = address bytes in
+         let at = unsafe pointer l.slot in
          let code = at +| 8 +| 8 * a in
          assume held at && held code;
          let runs : launch = { first = let (a : u64) : unit => run_job<r, f> a } in
@@ -185,8 +184,7 @@ let hire (theirs : i32) : result helper Pia.Mem.Alloc.oom @allow(blocking)
 = match Pia.Mem.Cache.take<desk> with
   | Err e -> Err e
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
     let end' : mutable [i32] = unsafe view (at +| 8) 1 in
     end'.[0] <- theirs;
     let id : mutable [usize; 1] = [0] in

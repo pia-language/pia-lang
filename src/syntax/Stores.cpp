@@ -299,6 +299,10 @@ private:
       if (*name == "unsafe" && given == 2 && n.kids[1]->kind == N::Name &&
           n.kids[1]->text == "loan")
         return visit(n.kids[2], sink);
+      // A number, as a call that returns one gives.
+      if (*name == "unsafe" && given == 2 && n.kids[1]->kind == N::Name &&
+          n.kids[1]->text == "pointer")
+        return visit(n.kids[2], dropped);
     }
     bool known = defs != items_.end() && !params.contains(*name) &&
                  !locals.contains(*name);

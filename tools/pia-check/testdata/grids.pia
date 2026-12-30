@@ -1,0 +1,15 @@
+(* Numbers read from arrays of arrays, for raised_test.sh: each is in the range of its
+   type, by the name for the whole, by what was stored in it, and by the zeros that it
+   starts with. *)
+let pick (g : [[u8]; 2]) (i : usize) : u8
+  requires i < len g.[1]
+= g.[1].[i]
+
+let corner (g : [[[u16; 2]; 3]; 2]) (i : usize) : u32
+  requires i < 2
+= let a : u32 = g.[1].[2].[i] in a + 1
+
+let listed (i : usize) : u8
+  requires i < 2
+= let g : [[u8; 2]; 2] = [[7; 9]; [200; 3]] in
+  g.[1].[i]

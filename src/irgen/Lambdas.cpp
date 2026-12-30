@@ -198,9 +198,11 @@ void Gen::arrowContracts(const Arrow &arrow, NodeKind kind,
   if (!arrow.contracts)
     return;
   for (const NodePtr &c : arrow.contracts->kids) {
-    // Its cost bounds go with what it ensures.
+    // Its cost bounds go with what it ensures, and what it tells, which is
+    // read at entry, with what it requires.
     if (c->kind != kind &&
-        !(kind == NodeKind::Ensures && c->kind == NodeKind::Costs))
+        !(kind == NodeKind::Ensures && c->kind == NodeKind::Costs) &&
+        !(kind == NodeKind::Requires && c->kind == NodeKind::Tells))
       continue;
     NodePtr copy = syntax::clone(*c);
     if (at)
@@ -1053,7 +1055,9 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
   // An instance is called by its symbol, as any function is by its name.
   if (given && !overloads_.count(f.name))
     addOverload(f.name, f.name);
-  if (!reference && (!arrow.contracts || arrow.contracts->kids.empty()))
+  // An arrow that says nothing says that the function tells nothing.
+  if (!reference && !shownByCall(*f.item) &&
+      (!arrow.contracts || arrow.contracts->kids.empty()))
     return f.name;
   std::string symbol =
       cat(given ? "reference to " : "", f.name, "@", placeOf(name));
@@ -1176,7 +1180,8 @@ const sema::FuncSig *Gen::applyFor(Type t, size_t arity) {
 std::optional<std::string> Gen::objectApply(const Node &site,
                                             const sema::FuncSig &ap,
                                             const Arrow &arrow) {
-  if (!arrow.contracts || arrow.contracts->kids.empty())
+  if (!shownByCall(*ap.item) &&
+      (!arrow.contracts || arrow.contracts->kids.empty()))
     return "apply";
   std::string symbol = cat("apply@", placeOf(site));
   if (sigs_.count(symbol))
@@ -1338,7 +1343,9 @@ std::string Gen::proveOnce(const sema::FuncSig &hof) {
     if (arrow.contracts)
       for (const NodePtr &c : arrow.contracts->kids)
         if (c->kind != NodeKind::Ensures && c->kind != NodeKind::Requires)
-          return cat("the type of '", q->text, "' bounds what it costs");
+          return cat("the type of '", q->text, "' ",
+                     c->kind == NodeKind::Tells ? "says what it tells"
+                                                : "bounds what it costs");
     // Named after the function too: two proofs must not share the
     // instances made at their stand-ins.
     std::string tp = cat(hof.name, "#", q->text, "#type");

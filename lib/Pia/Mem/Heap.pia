@@ -50,7 +50,9 @@
    spec-only. Their `take` and `give` assume what tests/lean/Threads.lean
    proves for any number of threads: a block just lent is in no handle's
    books, and one that a thread gives back, or finds in its inbox, is live
-   in the heap of the thread that lent it, which is made. *)
+   in the heap of the thread that lent it, which is made, and is in no
+   other place. That such a heap lends each of the blocks it keeps once is
+   proved (`placed`). *)
 @trusted
 
 module Pia.Mem.Heap : Heaps
@@ -149,8 +151,16 @@ interface Heaps = sig
   (** The right to make one default heap, which each type's static starts with. *)
   let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache") @shareable
   (** One type's own heap on one thread (ADR 0132): blocks up to 512 bytes and up to 32 KiB on runs of the pool every type shares, `small` and `large`, with the books for `top0` and `top1` spans they move to when those they started with are full; the blocks of both that are live, by a number whose bit 32 says which of them has it; the thread's slot, `me`; the first of the blocks that were given back and the heap has not taken yet, plus one (`mail`); and about how many of those its own thread gave back (`held`). *)
-  let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int; me : int{0..1023}; mail : u64; held : u32; cw : u64; cs : u64 } @linear @sealed @shareable
+  let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int; me : int{0..1023}; list : Pia.Mem.Blocks.Listed.list; mail : u64; held : u32; cw : u64; cs : u64 } @linear @sealed @shareable
   let spec sorted : (r : region) -> (h : local r) -> bool
+  (** m, a heap's mail, is the number of the first block of list l and one, or 0 where there is none. *)
+  let spec leads : (m : u64) -> (l : Pia.Mem.Blocks.Listed.list) -> bool
+  (** Block cs is the first of a span of tier 0. *)
+  let spec one_span : (cs : u64) -> bool
+  (** Block x is one of the word w of free blocks in the span of block cs. *)
+  let spec in_word : (w : u64) -> (cs : u64) -> (x : u64) -> bool
+  (** Each block on list l is live in b and so is each of word w in the span of cs, and none is both. *)
+  let spec placed : (b : Pia.Mem.Blocks.Blocks.heap) -> (l : Pia.Mem.Blocks.Listed.list) -> (w : u64) -> (cs : u64) -> bool
   let spec ok : (r : region) -> (h : local r) -> bool
   (** `ok`, which says a great deal of both tiers, under a name that says nothing until `with` opens it: what a type's static promises, so that a program that boxes a value proves its own goals without the insides of the heap. *)
   let spec sound : (r : region) -> (h : local r) -> bool
@@ -1008,6 +1018,8 @@ let settle1 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
      let o = gone in
      if o < h.s1.n then
        (h.w1.at.[o] <- 3;
+        assert (Pia.Mem.Slab.ok h.s1);
+        assert (o >= h.s1.used || h.s1.cls.[o] >= 7);
         Pia.Mem.Slab.idle_free h.s1 o (o + 1);
         release_free h.s1 o (o + 1);
         let _ = advise h.s1.mem.[o * 32768 .. o * 32768 + 32768] 32768 Pia.Sys.Posix.madv_release in ())
@@ -1529,10 +1541,16 @@ let close (t : type) (r : region) (m : moved typed t r) : unit
    heap touches nothing shared. One that gives back another's puts it in the
    owner's inbox (`post`), and the owner takes it from there (`collect`).
 
+   A block that its own thread gave back, or that the heap took from its
+   inbox, waits on the heap's list, linked through its first word, and stays
+   live in the books. `placed` says where the live blocks are: on the list,
+   in the word of blocks the heap keeps, or lent, and never in two of these.
+
    What is assumed here, since a heap cannot see what the other threads and
    handles hold, is what tests/lean/Threads.lean proves of any number of
-   threads: a block in a heap's inbox is live in that heap, and in no other
-   inbox or handle. *)
+   threads: a block given back is one the heap lent (`hand_back`), the
+   blocks in its inbox are lent ones, each there once (`fetch`), and the
+   first word of a listed block says which is next (`word`). *)
 let spec home : int = 0 - 36893488147419103232
 
 (* The right to make one default heap: each type's static starts with
@@ -1543,7 +1561,7 @@ let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache") @s
 (* The books each tier grows into are laid out when the heap is made:
    growing is then five copies and no system call, and cannot fail, inside
    a take. *)
-let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int; me : int{0..1023}; mail : u64; held : u32; cw : u64; cs : u64 } @linear @sealed @shareable
+let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int; me : int{0..1023}; list : Pia.Mem.Blocks.Listed.list; mail : u64; held : u32; cw : u64; cs : u64 } @linear @sealed @shareable
 
 (* Block x of the heap is block x & (2^32 - 1) of the tier x >> 32 names. *)
 let spec sorted (r : region) (h : local r) : bool @opaque =
@@ -1552,8 +1570,103 @@ let spec sorted (r : region) (h : local r) : bool @opaque =
      else if (x >> 32) = 1 then Pia.Mem.Blocks.Blocks.live h.large.p.heap (x & 4294967295)
      else false)
 
+(* Block x is one of the word w of free blocks that lie in the span and have
+   the class of block cs, its first. *)
+let spec in_word (w : u64) (cs : u64) (x : u64) : bool =
+  Pia.Mem.Slab.has w (Pia.Mem.Slab.blk x) && Pia.Mem.Slab.span x = Pia.Mem.Slab.span cs && Pia.Mem.Slab.cl x = Pia.Mem.Slab.cl cs
+
+(* Block cs is the first of a span of tier 0. *)
+let spec one_span (cs : u64) : bool = cs < 4294967296 && (cs & 7) < 7 && (cs & 504) = 0
+
+(* The word m, a heap's mail or the first word of a block, leads to list l:
+   it is one more than the first block's number, or 0. Closed, so that goals
+   about the heap do not mix its words with the theory's integers. *)
+let spec leads (m : u64) (l : Pia.Mem.Blocks.Listed.list) : bool @opaque = m = Pia.Mem.Blocks.Listed.first l
+
+(* The blocks on list l and those of the word are live, and none is both. *)
+let spec placed (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (w : u64) (cs : u64) : bool @opaque =
+  (forall (x : u64). Pia.Mem.Blocks.Listed.has l x ==> Pia.Mem.Blocks.Blocks.live b x)
+  && (forall (x : u64). in_word w cs x ==> (Pia.Mem.Blocks.Blocks.live b x && Pia.Mem.Blocks.Listed.has l x = false))
+
+(* Block x is live and in neither place, so it is lent. *)
+let spec lent (r : region) (h : local r) (x : u64) : bool =
+  Pia.Mem.Blocks.Blocks.live h.heap x && Pia.Mem.Blocks.Listed.has h.list x = false && in_word h.cw h.cs x = false
+
+let lemma placed_none (cs : u64) : unit
+  ensures placed Pia.Mem.Blocks.Blocks.none Pia.Mem.Blocks.Listed.none 0 cs && leads 0 Pia.Mem.Blocks.Listed.none
+  with placed, leads
+= Pia.Mem.Slab.none_has ()
+
+(* A block that was not live is lent. *)
+let lemma placed_took (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (w : u64) (cs : u64) (x : u64) : unit
+  requires placed b l w cs && Pia.Mem.Blocks.Blocks.live b x = false
+  ensures placed (Pia.Mem.Blocks.Blocks.take b x) l w cs
+  ensures Pia.Mem.Blocks.Listed.has l x = false && in_word w cs x = false
+  with placed
+= ()
+
+(* Every block of a new word is taken at once. *)
+let lemma placed_word (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (s : u64) (c : u64) (w : u64) (cs : u64) : unit
+  requires placed b l 0 cs && s < 8388608 && c < 7
+  requires forall (x : u64). (Pia.Mem.Slab.span x = s && Pia.Mem.Slab.cl x = c && Pia.Mem.Slab.has w (Pia.Mem.Slab.blk x)) ==> Pia.Mem.Blocks.Blocks.live b x = false
+  ensures placed (Pia.Mem.Slab.take_bits b s c w) l w ((s << 9) | c) && one_span ((s << 9) | c)
+  with placed
+= let s32 : u32 = s in
+  let c32 : u32 = c in
+  Pia.Mem.Slab.unpack ((s << 9) | c) s32 0 c32;
+  Pia.Mem.Slab.bits_live b s c w
+
+(* The first block of the word leaves it. *)
+let lemma placed_cut (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (w : u64) (cs : u64) (x : u64) : unit
+  requires placed b l w cs && w <> 0 && one_span cs && x = (cs | (ctz w << 3))
+  ensures placed b l (w & (w - 1)) cs && x < 4294967296
+  ensures Pia.Mem.Blocks.Blocks.live b x && Pia.Mem.Blocks.Listed.has l x = false && in_word (w & (w - 1)) cs x = false
+  with placed
+= let s32 : u32 = cs >> 9 in
+  let c32 : u32 = cs & 7 in
+  let j32 : u32 = ctz w in
+  Pia.Mem.Slab.low_has w;
+  Pia.Mem.Slab.low_off w;
+  Pia.Mem.Slab.unpack cs s32 0 c32;
+  Pia.Mem.Slab.unpack x s32 j32 c32
+
+let lemma leads_push (l : Pia.Mem.Blocks.Listed.list) (x : u64) : unit
+  requires Pia.Mem.Blocks.Listed.has l x = false && x < 8589934592
+  ensures leads (x + 1) (Pia.Mem.Blocks.Listed.push l x)
+  with leads
+= ()
+
+let lemma leads_rest (l : Pia.Mem.Blocks.Listed.list) (m : u64{1..}) : unit
+  requires leads m l
+  ensures Pia.Mem.Blocks.Listed.has l (m - 1) && Pia.Mem.Blocks.Listed.has (Pia.Mem.Blocks.Listed.rest l) (m - 1) = false
+  with leads
+= ()
+
+(* A lent block goes on the list. *)
+let lemma placed_push (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (w : u64) (cs : u64) (x : u64) : unit
+  requires placed b l w cs && Pia.Mem.Blocks.Blocks.live b x && Pia.Mem.Blocks.Listed.has l x = false && in_word w cs x = false && x < 8589934592
+  ensures placed b (Pia.Mem.Blocks.Listed.push l x) w cs && leads (x + 1) (Pia.Mem.Blocks.Listed.push l x)
+  with placed
+= leads_push l x
+
+(* The first block of the list is live, and lent once it is off it. *)
+let lemma placed_rest (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (w : u64) (cs : u64) (m : u64{1..}) : unit
+  requires placed b l w cs && leads m l
+  ensures placed b (Pia.Mem.Blocks.Listed.rest l) w cs
+  ensures Pia.Mem.Blocks.Blocks.live b (m - 1) && Pia.Mem.Blocks.Listed.has (Pia.Mem.Blocks.Listed.rest l) (m - 1) = false && in_word w cs (m - 1) = false
+  with placed
+= leads_rest l m
+
+(* A lent block goes back to its tier. *)
+let lemma placed_gave (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (w : u64) (cs : u64) (x : u64) : unit
+  requires placed b l w cs && Pia.Mem.Blocks.Listed.has l x = false && in_word w cs x = false
+  ensures placed (Pia.Mem.Blocks.Blocks.give b x) l w cs
+  with placed
+= ()
+
 let spec ok (r : region) (h : local r) : bool = Pia.Mem.Tiers.ok h.small 0 && Pia.Mem.Tiers.fits h.small 0 h.next0 h.top0
   && Pia.Mem.Tiers.ok h.large 1 && Pia.Mem.Tiers.fits h.large 1 h.next1 h.top1 && sorted h
+  && leads h.mail h.list && (h.cw = 0 || one_span h.cs) && placed h.heap h.list h.cw h.cs
 
 let spec sound (r : region) (h : local r) : bool @opaque = ok h
 
@@ -1607,6 +1720,14 @@ let lemma sorted_gave (r : region) (h : local r) (g : local r) (x : u64) : unit
   ensures sorted h
   with sorted
 = ()
+
+(* What is not live in tier 0 is not in the heap, for the blocks of a span. *)
+let lemma sorted_new (r : region) (h : local r) (s : u64) (c : u64) (w : u64) : unit
+  requires sorted h && s < 8388608
+  requires forall (x : u64). (Pia.Mem.Slab.span x = s && Pia.Mem.Slab.cl x = c && Pia.Mem.Slab.has w (Pia.Mem.Slab.blk x)) ==> Pia.Mem.Blocks.Blocks.live h.small.p.heap x = false
+  ensures forall (x : u64). (Pia.Mem.Slab.span x = s && Pia.Mem.Slab.cl x = c && Pia.Mem.Slab.has w (Pia.Mem.Slab.blk x)) ==> Pia.Mem.Blocks.Blocks.live h.heap x = false
+  with sorted
+= Pia.Mem.Slab.spans_are ()
 
 (* The numbers of a byte heap's blocks fit in 32 bits. *)
 let lemma low (r : region) (h : heap r) (i : u64) : unit
@@ -1803,8 +1924,9 @@ let on_books (id : int) (now0 : borrowed(program) mutable [u8]) (later0 : borrow
     | { t = t0; next = e0; _ } ->
     match b with
     | { t = t1; next = e1; _ } ->
-    let h : local program = { small = t0; large = t1; next0 = e0; next1 = e1; top0 = n0; top1 = n1; heap = Pia.Mem.Blocks.Blocks.none; id = id; me = my_slot (); mail = 0; held = 0; cw = 0; cs = 0 } in
+    let h : local program = { small = t0; large = t1; next0 = e0; next1 = e1; top0 = n0; top1 = n1; heap = Pia.Mem.Blocks.Blocks.none; id = id; me = my_slot (); list = Pia.Mem.Blocks.Listed.none; mail = 0; held = 0; cw = 0; cs = 0 } in
     sorted_none h;
+    placed_none 0;
     Ok h
 
 (* The calling thread's slot, which piac's own routine gives, in a word. *)
@@ -1943,7 +2065,7 @@ let far_trim () : unit
    the tiers' books where they are. *)
 let grow_small (r : region) (h : inout mutable local r) : unit
   requires ok h && h.small.p.used = h.small.p.n && h.small.p.idle = 0 && h.small.p.n < h.top0
-  ensures ok h && h.id = old h.id && h.me = old h.me && h.mail = old h.mail && h.heap = old h.heap
+  ensures ok h && h.id = old h.id && h.me = old h.me && h.cw = old h.cw && h.heap = old h.heap
   costs calls <= 7
   costs iterations <= 0
 = Pia.Mem.Tiers.grow h.small 0 h.next0 h.top0;
@@ -1951,7 +2073,7 @@ let grow_small (r : region) (h : inout mutable local r) : unit
 
 let grow_large (r : region) (h : inout mutable local r) : unit
   requires ok h && h.large.p.used = h.large.p.n && h.large.p.idle = 0 && h.large.p.n < h.top1
-  ensures ok h && h.id = old h.id && h.me = old h.me && h.mail = old h.mail && h.heap = old h.heap
+  ensures ok h && h.id = old h.id && h.me = old h.me && h.cw = old h.cw && h.heap = old h.heap
   costs calls <= 7
   costs iterations <= 0
 = Pia.Mem.Tiers.grow h.large 1 h.next1 h.top1;
@@ -1961,7 +2083,7 @@ let grow_large (r : region) (h : inout mutable local r) : unit
    larger books when those it has are full. *)
 let widen_for (r : region) (h : inout mutable local r) (n : int{0..32768}) : unit
   requires ok h
-  ensures ok h && h.id = old h.id && h.me = old h.me && h.mail = old h.mail && h.heap = old h.heap
+  ensures ok h && h.id = old h.id && h.me = old h.me && h.cw = old h.cw && h.heap = old h.heap
   costs calls <= 8
   costs iterations <= 0
 = if n <= 512 then
@@ -1972,9 +2094,9 @@ let widen_for (r : region) (h : inout mutable local r) (n : int{0..32768}) : uni
 (* A block of at least n bytes. *)
 let carve (r : region) (h : inout mutable local r) (n : int{0..32768}) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
   requires ok h
-  ensures ok h && h.id = old h.id && h.me = old h.me && h.mail = old h.mail
+  ensures ok h && h.id = old h.id && h.me = old h.me
   ensures (match result with
-           | Ok b -> b.owner = h.id && len b.slot >= n && b.i < 8589934592 && Pia.Mem.Blocks.Blocks.live (old h.heap) b.i = false && h.heap = Pia.Mem.Blocks.Blocks.take (old h.heap) b.i
+           | Ok b -> b.owner = h.id && len b.slot >= n && b.i < 8589934592 && lent h b.i && Pia.Mem.Blocks.Blocks.live (old h.heap) b.i = false && h.heap = Pia.Mem.Blocks.Blocks.take (old h.heap) b.i
            | Err _ -> h.heap = old h.heap)
   costs calls <= 22
   costs iterations <= 0
@@ -1984,6 +2106,7 @@ let carve (r : region) (h : inout mutable local r) (n : int{0..32768}) : result 
      | Err e -> (sorted_kept h (old h); Err e)
      | Ok b ->
        sorted_at (old h) b.i;
+       placed_took h.heap h.list h.cw h.cs b.i;
        h.heap <- Pia.Mem.Blocks.Blocks.take h.heap b.i;
        sorted_took h (old h) 0 b.i b.i;
        Ok b)
@@ -1996,6 +2119,7 @@ let carve (r : region) (h : inout mutable local r) (n : int{0..32768}) : result 
        | { slot; i; _ } ->
          let x : Pia.Mem.Pool.number = (i | 4294967296) in
          sorted_at (old h) x;
+         placed_took h.heap h.list h.cw h.cs x;
          h.heap <- Pia.Mem.Blocks.Blocks.take h.heap x;
          sorted_took h (old h) 1 i x;
          Ok { slot = slot; i = x; owner = h.id })
@@ -2004,10 +2128,10 @@ let carve (r : region) (h : inout mutable local r) (n : int{0..32768}) : result 
    at once: the heap keeps the rest of the word in cw, and the next takes
    of the class lend from it without the tier's books (#1300). *)
 let carve_word (r : region) (h : inout mutable local r) (n : int{0..512}) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
-  requires ok h
-  ensures ok h && h.id = old h.id && h.me = old h.me && h.mail = old h.mail
+  requires ok h && h.cw = 0
+  ensures ok h && h.id = old h.id && h.me = old h.me
   ensures (match result with
-           | Ok b -> b.owner = h.id && len b.slot >= n && b.i < 4294967296
+           | Ok b -> b.owner = h.id && len b.slot >= n && b.i < 4294967296 && lent h b.i
            | Err _ -> true)
   costs calls <= 24
   costs iterations <= 0
@@ -2015,6 +2139,8 @@ let carve_word (r : region) (h : inout mutable local r) (n : int{0..512}) : resu
   match Pia.Mem.Tiers.take_word h.small k with
   | Err e -> (sorted_kept h (old h); Err e)
   | Ok q ->
+    sorted_new (old h) q.s q.c q.w;
+    placed_word h.heap h.list q.s q.c q.w h.cs;
     h.heap <- Pia.Mem.Slab.take_bits h.heap q.s q.c q.w;
     Pia.Mem.Slab.low_has q.w;
     let j : u64 = ctz q.w in
@@ -2025,48 +2151,46 @@ let carve_word (r : region) (h : inout mutable local r) (n : int{0..512}) : resu
     Pia.Mem.Slab.unpack i s32 j32 c32;
     Pia.Mem.Slab.bits_live h.small.p.heap q.s q.c q.w;
     Pia.Mem.Slab.bits_live (old h.small.p.heap) q.s q.c q.w;
-    h.cw <- q.w & (q.w - 1);
     h.cs <- ((q.s << 9) | q.c);
+    placed_cut h.heap h.list q.w h.cs i;
+    h.cw <- q.w & (q.w - 1);
     let b = Pia.Mem.Tiers.again h.small 0 i h.id in
     sorted_word h (old h) q.s q.c q.w;
     Ok b
 
-(* The next block of the word the heap keeps, when it is of n's class. To
-   the verifier the word's blocks are lent, as they were when the word was
-   taken; that the heap lends each of them once is what
-   tests/lean/Threads.lean proves of the mail, which keeps blocks the same
-   way. *)
+(* The next block of the word the heap keeps, when it is of n's class. *)
 let from_word (r : region) (h : inout mutable local r) (n : int{0..32768}) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
   requires ok h
-  ensures ok h && h.id = old h.id && h.me = old h.me && h.mail = old h.mail
+  ensures ok h && h.id = old h.id && h.me = old h.me
   ensures (match result with
-           | Ok b -> b.owner = h.id && len b.slot >= n && b.i < 4294967296
+           | Ok b -> b.owner = h.id && len b.slot >= n && b.i < 4294967296 && lent h b.i
            | Err _ -> true)
   costs calls <= 2
   costs iterations <= 0
 = if h.cw = 0 || n > 512 then Err Pia.Mem.Alloc.OutOfMemory
   else
     (let c : u64 = h.cs & 7 in
-     let e : u64 = (if c < 7 then 8 << c else 0) in
+     let e : u64 = 8 << c in
      if e < n || (e / 2 >= n && c <> 0) then Err Pia.Mem.Alloc.OutOfMemory
      else
        (let i : u64 = h.cs | (ctz h.cw << 3) in
-        if i >= 4294967296 then Err Pia.Mem.Alloc.OutOfMemory
-        else
-          (assume Pia.Mem.Blocks.Blocks.live h.heap i;
-           sorted_at h i;
-           let b = Pia.Mem.Tiers.again h.small 0 i h.id in
-           h.cw <- h.cw & (h.cw - 1);
-           sorted_kept h (old h);
-           Ok b)))
+        placed_cut h.heap h.list h.cw h.cs i;
+        sorted_at h i;
+        let b = Pia.Mem.Tiers.again h.small 0 i h.id in
+        h.cw <- h.cw & (h.cw - 1);
+        sorted_kept h (old h);
+        Ok b))
+
+(* Takes a block that is lent back. *)
 
 let regain (r : region) (@keeps h : inout mutable local r) (b : moved Pia.Mem.Pool.lease u8 r) : unit
-  requires ok h && Pia.Mem.Blocks.Blocks.live h.heap b.i
-  ensures ok h && h.id = old h.id && h.me = old h.me && h.mail = old h.mail && h.heap = Pia.Mem.Blocks.Blocks.give (old h.heap) b.i
+  requires ok h && lent h b.i
+  ensures ok h && h.id = old h.id && h.me = old h.me && h.cw = old h.cw && h.heap = Pia.Mem.Blocks.Blocks.give (old h.heap) b.i
   costs calls <= 7
   costs iterations <= 0
 = let x : u64 = b.i in
   sorted_at h x;
+  placed_gave h.heap h.list h.cw h.cs x;
   h.heap <- Pia.Mem.Blocks.Blocks.give h.heap x;
   if (x >> 32) = 0 then
     (Pia.Mem.Tiers.give h.small 0 b;
@@ -2075,16 +2199,8 @@ let regain (r : region) (@keeps h : inout mutable local r) (b : moved Pia.Mem.Po
     (Pia.Mem.Tiers.give h.large 1 b;
      sorted_gave h (old h) x)
 
-(* The address of a buffer's first byte. *)
-let meta address_of (b : syntax) : string =
-  let n = name b in
-  concat (concat "%s, %o, %n, %d = memref.extract_strided_metadata $" (concat n (concat " : $" (concat n ".type -> memref<i8>, index, index, index\n"))))
-    "%p = memref.extract_aligned_pointer_as_index %s : memref<i8> -> index\n%r = arith.addi %p, %o : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
-
-let address (b : borrowed [u8]) : u64 @lower(address_of b) = 0
-
-(* Gives the block at b, number x without its thread, back to the thread
-   with slot `me`, in three writes and no loop, so a thread that gives a
+(* Gives the block at address `at`, number x without its thread, back to the
+   thread with slot `me`, in three writes and no loop, so a thread that gives a
    block back never waits for another:
 
    1. the block's first word says that what it holds is not known yet;
@@ -2097,22 +2213,39 @@ let address (b : borrowed [u8]) : u64 @lower(address_of b) = 0
    that this thread, and those before it in the chain, did with their
    blocks behind it (tests/memory/inbox.pia). Write 1 is a plain one: nobody
    else has the block yet, and what its last user kept there, which may have
-   been atomic cells of another size, ends with it. *)
-let post (q : borrowed [atomic u64]) (b : borrowed [u8]) (me : int{0..1023}) (x : u64) : unit
+   been atomic cells of another size, ends with it.
+
+   It is lent the block's first word by its address and not as the slice that
+   was lent of it, which may be shorter: a block has eight bytes at least. *)
+let post (q : borrowed [atomic u64]) (at : u64) (me : int{0..1023}) (x : u64) : unit
   requires len q = 16384 && x < 8589934592
+  requires unsafe lent at 8 && at % 8 = 0
   costs calls <= 1
   costs iterations <= 0
-= let at = address b in
-  let first : mutable [u64] = unsafe view at 1 in
+= let first : mutable [u64] = unsafe view at 1 in
   first.[0] <- max u64;
   let w : [atomic u64] = unsafe view at 1 in
   let before = atomic_swap acq_rel q.[me * 16] (x + 1) in
   atomic_store release w.[0] before
 
-(* The word at the start of live block x of the heap: one more than the
-   number of the block that was given back before it, 0 for none, or the
-   largest number while the thread that gave it back is not done. *)
+(* The word at the start of block x, the first on the heap's list: one more
+   than the number of the block after it, 0 for none, or the largest number
+   while the thread that gave it back is not done. That the word says so is
+   assumed, as what `post` and `keep_one` wrote there. *)
 let word (r : region) (h : local r) (x : u64) : u64
+  requires ok h && h.mail > 0 && x = h.mail - 1
+  ensures result = max u64 || leads result (Pia.Mem.Blocks.Listed.rest h.list)
+  costs calls <= 3
+  costs iterations <= 0
+= placed_rest h.heap h.list h.cw h.cs h.mail;
+  sorted_at h x;
+  let before = front h x in
+  assume before = max u64 || leads before (Pia.Mem.Blocks.Listed.rest h.list);
+  before
+
+(* The first word of live block x. A tier's memory is whole pages of a
+   mapping, so it starts on a word. *)
+let front (r : region) (h : local r) (x : u64) : u64
   requires ok h && Pia.Mem.Blocks.Blocks.live h.heap x
   costs calls <= 2
   costs iterations <= 0
@@ -2120,11 +2253,13 @@ let word (r : region) (h : local r) (x : u64) : u64
   let i : u64 = x & 4294967295 in
   if (x >> 32) = 0 then
     (let at = Pia.Mem.Tiers.offset h.small 0 i in
-     let w : [atomic u64] = unsafe view (address h.small.p.mem.[at .. at + 8]) 1 in
+     assume unsafe pointer h.small.p.mem % 8 = 0;
+     let w : [atomic u64] = unsafe view (unsafe pointer h.small.p.mem + at) 1 in
      atomic_load acquire w.[0])
   else
     (let at = Pia.Mem.Tiers.offset h.large 1 i in
-     let w : [atomic u64] = unsafe view (address h.large.p.mem.[at .. at + 8]) 1 in
+     assume unsafe pointer h.large.p.mem % 8 = 0;
+     let w : [atomic u64] = unsafe view (unsafe pointer h.large.p.mem + at) 1 in
      atomic_load acquire w.[0])
 
 (* Takes the first block of the heap's mail back, if the thread that gave
@@ -2132,16 +2267,17 @@ let word (r : region) (h : local r) (x : u64) : u64
 let collect (@keeps h : inout mutable local program) : bool
   requires ok h
   ensures ok h && h.id = old h.id && h.me = old h.me
-  costs calls <= 11
+  costs calls <= 12
   costs iterations <= 0
 = if h.mail = 0 then false
   else
     (let x : u64 = h.mail - 1 in
-     assume Pia.Mem.Blocks.Blocks.live h.heap x;
      let before = word h x in
      if before = max u64 then false
      else
-       (h.mail <- before;
+       (placed_rest h.heap h.list h.cw h.cs h.mail;
+        h.list <- Pia.Mem.Blocks.Listed.rest h.list;
+        h.mail <- before;
         h.held <- (if h.held > 0 then h.held - 1 else 0);
         sorted_kept h (old h);
         sorted_at h x;
@@ -2149,14 +2285,28 @@ let collect (@keeps h : inout mutable local program) : bool
         regain h b;
         true))
 
-(* The heap's mail, from its inbox once it has taken what it had. *)
+(* A list alone, for `any_list`. *)
+let waiting = type { list : Pia.Mem.Blocks.Listed.list }
+
+(* Forgets which blocks are on a list: to a caller they are any. *)
+let any_list (w : inout mutable waiting) : unit
+  costs calls <= 0
+  costs iterations <= 0
+= ()
+
+(* The heap's mail, from its inbox once it has taken what it had. The blocks
+   in the inbox were lent, and each was given back once. *)
 let fetch (@keeps h : inout mutable local program) (q : borrowed [atomic u64]) : unit
   requires ok h && len q = 16384
   ensures ok h && h.id = old h.id && h.me = old h.me && h.heap = old h.heap
-  costs calls <= 0
+  costs calls <= 1
   costs iterations <= 0
 = if h.mail = 0 && atomic_load relaxed q.[h.me * 16] <> 0 then
     (h.mail <- atomic_swap acquire q.[h.me * 16] 0;
+     let w : mutable waiting = { list = h.list } in
+     any_list w;
+     h.list <- w.list;
+     assume leads h.mail h.list && placed h.heap h.list h.cw h.cs;
      sorted_kept h (old h))
   else ()
 
@@ -2166,7 +2316,7 @@ let fetch (@keeps h : inout mutable local program) (q : borrowed [atomic u64]) :
 let settle (@keeps h : inout mutable local program) (q : borrowed [atomic u64]) : unit
   requires ok h && len q = 16384
   ensures ok h && h.id = old h.id && h.me = old h.me
-  costs calls <= 25
+  costs calls <= 28
   costs iterations <= 0
 = fetch h q;
   if h.mail <> 0 then (if collect h then (let _ = collect h in ()) else ()) else ()
@@ -2195,7 +2345,7 @@ let settled (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64
   requires fine d c && len q = 16384
   ensures fine d c && result = there (old d)
   ensures result = false ==> there d = false
-  costs calls <= (if there (old d) then 26 else 0)
+  costs calls <= (if there (old d) then 29 else 0)
   costs iterations <= 0
   with sound
 = match d with
@@ -2206,7 +2356,7 @@ let settled (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64
 let freshen (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64]) (c : int{0..1}) : unit
   requires fine d c && len q = 16384
   ensures fine d c
-  costs calls <= (if there (old d) then 27 else 84)
+  costs calls <= (if there (old d) then 30 else 84)
   costs iterations <= 0
   with sound
 = if settled d q c then ()
@@ -2225,13 +2375,16 @@ let freshen (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64
    block goes back to its tier, so that spans still come back. To the
    other threads it is as if the block were posted to this heap's inbox
    and taken from there (tests/lean/Threads.lean, `post` then `fetch`). *)
-let keep_one (@keeps h : inout mutable local program) (b : borrowed [u8]) (x : u64) : unit
-  requires ok h && x < 8589934592 && h.held < 256
+let keep_one (@keeps h : inout mutable local program) (at : u64) (x : u64) : unit
+  requires ok h && x < 8589934592 && h.held < 256 && lent h x
+  requires unsafe lent at 8 && at % 8 = 0
   ensures ok h && h.id = old h.id && h.me = old h.me && h.heap = old h.heap
   costs calls <= 1
   costs iterations <= 0
-= let first : mutable [u64] = unsafe view (address b) 1 in
+= let first : mutable [u64] = unsafe view at 1 in
   first.[0] <- h.mail;
+  placed_push h.heap h.list h.cw h.cs x;
+  h.list <- Pia.Mem.Blocks.Listed.push h.list x;
   h.mail <- x + 1;
   h.held <- h.held + 1;
   sorted_kept h (old h)
@@ -2247,8 +2400,8 @@ let keep_one (@keeps h : inout mutable local program) (b : borrowed [u8]) (x : u
 let remail (r : region) (h : inout mutable local r) (z : int{0..32768}) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
   requires ok h
   ensures ok h && h.id = old h.id && h.me = old h.me
-  ensures (match result with | Ok b -> len b.slot >= z | Err _ -> true)
-  costs calls <= 5
+  ensures (match result with | Ok b -> len b.slot >= z && lent h b.i | Err _ -> true)
+  costs calls <= 6
   costs iterations <= 0
 = if h.mail = 0 then Err Pia.Mem.Alloc.OutOfMemory
   else
@@ -2257,11 +2410,12 @@ let remail (r : region) (h : inout mutable local r) (z : int{0..32768}) : result
      let e : int{8..65536} = (1 << (x & 7)) * (if k = 0 then 8 else 512) in
      if (x >> 32) <> k || e < z || (e / 2 >= z && (x & 7) <> 0) then Err Pia.Mem.Alloc.OutOfMemory
      else
-       (assume Pia.Mem.Blocks.Blocks.live h.heap x;
-        let before = word h x in
+       (let before = word h x in
         if before = max u64 then Err Pia.Mem.Alloc.OutOfMemory
         else
-          (sorted_at h x;
+          (placed_rest h.heap h.list h.cw h.cs h.mail;
+           sorted_at h x;
+           h.list <- Pia.Mem.Blocks.Listed.rest h.list;
            let i : u64 = x & 4294967295 in
            h.mail <- before;
            h.held <- (if h.held > 0 then h.held - 1 else 0);
@@ -2275,7 +2429,7 @@ let from_mail (d : borrowed(program) inout mutable made) (q : borrowed [atomic u
   requires fine d c && len q = 16384
   ensures fine d c && there d = there (old d)
   ensures (match result with | Ok b -> b.owner = home - c && len b.slot >= z | Err _ -> true)
-  costs calls <= (if there (old d) then 11 else 0)
+  costs calls <= (if there (old d) then 13 else 0)
   costs iterations <= 0
   with sound
 = match d with
@@ -2288,14 +2442,14 @@ let from_mail (d : borrowed(program) inout mutable made) (q : borrowed [atomic u
     | Err _ ->
       match from_word h z with
       | Err e -> Err e
-      | Ok b -> match b with | { slot; i; _ } -> Ok { slot = slot; i = me * 17179869184 + i; owner = home - c }
+      | Ok b -> match b with | { slot; i; _ } -> (assert (len slot >= z); Ok { slot = slot; i = me * 17179869184 + i; owner = home - c })
 
 let lend (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64]) (c : int{0..1}) (z : usize) : result (Pia.Mem.Pool.lease u8 program) Pia.Mem.Alloc.oom
   with sound
 = if z > 32768 then
     (match far_take z with
      | Err e -> Err e
-     | Ok b -> match b with | { slot; i; _ } -> Ok { slot = slot; i = i | 8589934592; owner = home - c })
+     | Ok b -> match b with | { slot; i; _ } -> (assert (len slot >= z); Ok { slot = slot; i = i | 8589934592; owner = home - c }))
   else
     (match from_mail d q c z with
      | Ok b -> Ok b
@@ -2308,7 +2462,7 @@ let lend (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64]) 
        let me : int{0..1023} = h.me in
        match (if z <= 512 && h.cw = 0 then carve_word h z else carve h z) with
        | Err err -> Err err
-       | Ok b -> match b with | { slot; i; _ } -> Ok { slot = slot; i = me * 17179869184 + i; owner = home - c })
+       | Ok b -> match b with | { slot; i; _ } -> (assert (len slot >= z); Ok { slot = slot; i = me * 17179869184 + i; owner = home - c }))
 
 let hand_back (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64]) (c : int{0..1}) (b : moved Pia.Mem.Pool.lease u8 program) : unit
   with sound
@@ -2316,15 +2470,18 @@ let hand_back (d : borrowed(program) inout mutable made) (q : borrowed [atomic u
   let from : int{0..1023} = (b.i >> 34) & 1023 in
   if (x >> 32) >= 2 then far_give b
   else
-    (match d with
-     | Unmade (borrowed p) -> (post q b.slot from x; match b with | { slot; _ } -> ())
+    (let at = unsafe pointer b.slot in
+     \ All of the block comes back, not only what was lent of it. It starts on
+     \ a word and has one at least (Pia.Mem.Tiers.offset).
+     assume unsafe lent at 8 && at % 8 = 0;
+     match d with
+     | Unmade (borrowed p) -> (post q at from x; match b with | { slot; _ } -> ())
      | Made (inout h) ->
        if h.me = from then
-         (if h.held < 256 then (keep_one h b.slot x; match b with | { slot; _ } -> ())
-          else
-            (assume Pia.Mem.Blocks.Blocks.live h.heap x;
-             match b with | { slot; _ } -> regain h { slot = slot; i = x; owner = h.id }))
-       else (post q b.slot from x; match b with | { slot; _ } -> ()))
+         (assume lent h x;
+          if h.held < 256 then (keep_one h at x; match b with | { slot; _ } -> ())
+          else (match b with | { slot; _ } -> regain h { slot = slot; i = x; owner = h.id }))
+       else (post q at from x; match b with | { slot; _ } -> ()))
 
 (* A block starts on a multiple of its size's largest power of two, so its
    cast is never empty; were it, the block would stay lent and the take
@@ -2344,8 +2501,8 @@ let bytes_of (t : type) (b : moved Pia.Mem.Pool.lease t program) : Pia.Mem.Pool.
 
 (* Gives back block i, which the heap keeps for itself. *)
 let give_one (h : inout mutable local program) (i : u64) : unit
-  requires ok h && i < 4294967296 && Pia.Mem.Blocks.Blocks.live h.heap i
-  ensures ok h && h.id = old h.id && h.me = old h.me
+  requires ok h && i < 4294967296 && lent h i
+  ensures ok h && h.id = old h.id && h.me = old h.me && h.cw = old h.cw
 = sorted_at h i;
   let b = Pia.Mem.Tiers.again h.small 0 i h.id in
   sorted_kept h (old h);
@@ -2356,21 +2513,22 @@ let give_one (h : inout mutable local program) (i : u64) : unit
 let flush_word (h : inout mutable local program) : unit
   requires ok h
   ensures ok h && h.id = old h.id && h.me = old h.me
-= let w : mutable u64 = h.cw in
-  let s : u64 = h.cs in
-  h.cw <- 0;
-  sorted_kept h (old h);
-  while w <> 0
+= while h.cw <> 0
     invariant ok h && h.id = old h.id && h.me = old h.me
-    decreases w
+    decreases h.cw
   do
-    let i : u64 = (s | (ctz w << 3)) in
-    w <- w & (w - 1);
-    if i < 4294967296 then
-      (assume Pia.Mem.Blocks.Blocks.live h.heap i;
-       give_one h i)
-    else ()
+    give_next h
   done
+
+(* Gives back the first block of the word. *)
+let give_next (h : inout mutable local program) : unit
+  requires ok h && h.cw <> 0
+  ensures ok h && h.id = old h.id && h.me = old h.me && h.cw < old h.cw
+= let i : u64 = (h.cs | (ctz h.cw << 3)) in
+  placed_cut h.heap h.list h.cw h.cs i;
+  h.cw <- h.cw & (h.cw - 1);
+  sorted_kept h (old h);
+  give_one h i
 
 let trim_tiers (@keeps h : inout mutable local program) : unit
   requires ok h

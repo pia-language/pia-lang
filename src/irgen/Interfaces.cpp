@@ -688,9 +688,12 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
   for (const syntax::NodePtr &p : def.kids[0]->kids)
     if (p->kind == NodeKind::Param && !sema::isTypeParam(*p))
       call->add(syntax::makeNode(NodeKind::Name, at, p->text));
-  bool costs = llvm::any_of(req.kids[2]->kids, [](const NodePtr &c) {
-    return c->kind == NodeKind::Costs;
-  });
+  bool costs = llvm::any_of(req.kids[2]->kids,
+                            [](const NodePtr &c) {
+                              return c->kind == NodeKind::Costs ||
+                                     c->kind == NodeKind::Tells;
+                            }) ||
+               !lentClauses(&req).empty() || shownByCall(def);
   bool lemma =
       !costs && !writesParam(*req.kids[0]->kids[1]) && !generatorOf(def);
   auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);

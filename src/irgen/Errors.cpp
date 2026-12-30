@@ -18,6 +18,7 @@ R Gen::genWhile(const Node &n) {
       l, types, values(vars),
       [&](OpBuilder &ob, Location, mlir::ValueRange args) {
         OpBuilder::InsertionGuard guard(b_);
+        Addresses here(addresses_, addresses_);
         b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
         pushScope();
         // MLIR gives each argument its first value's location, and with it
@@ -45,6 +46,7 @@ R Gen::genWhile(const Node &n) {
         if (!ok)
           return;
         OpBuilder::InsertionGuard guard(b_);
+        Addresses here(addresses_, addresses_);
         b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
         pushScope();
         setValues(vars, args);

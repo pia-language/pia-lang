@@ -21,7 +21,7 @@ module Pia.Task.Nook @trusted : Nooks
 import Pia.Core.Option.Optional
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
-import Pia.Task.Queue.Queues { address, one_thread }
+import Pia.Task.Queue.Queues { one_thread }
 
 interface Nooks = sig
   (** The memory of a nook: whether the data is in, how many hold it, and the data. *)
@@ -146,8 +146,7 @@ let nook_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrow
   | Err _ -> Err x
   | Ok lease ->
     let { slot = there; i; _ } = lease in
-    let bytes : [u8] = cast there in
-    let at = address bytes in
+    let at = unsafe pointer there in
     let w : mutable [u64] = unsafe view at 2 in
     w.[0] <- 1;
     w.[1] <- 1;

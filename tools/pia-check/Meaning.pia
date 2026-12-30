@@ -616,6 +616,27 @@ let rows_of (c : core) (l : logic) (at : inout mutable [u32]) : unit
       done
   done
 
+\ The first row that says what the function named s means: 1 more than it, or 0.
+let row_of (c : core) (s : u32) : u32
+= let k : mutable u32 = 0 in
+  let found : mutable bool = false in
+  while found = false && k < len c.fname && k < 0xffff_ffff
+    decreases 0xffff_ffff - k + (if found then 0 else 1)
+  do
+    if row c.how k = 8 && row c.why k = s then found <- true else k <- k + 1
+  done;
+  if found && k < 0xffff_ffff then k + 1 else 0
+
+\ What a fact says under its conditions, up to three of them.
+let what_of (c : core) (l : logic) (tb : u32) (t : u32) : u32
+= let base : usize = tb in
+  let u : mutable u32 = t in
+  for i in 0 .. 3 do
+    let g = base + u in
+    if meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else ()
+  done;
+  u
+
 let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
 = rows_of c l at;
   let used : mutable usize = 0 in
@@ -640,7 +661,11 @@ let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause 
         \ the first three that it does are tried, under each condition.
         let d : mutable u32 = 0 in
         let past : mutable u32 = 0 in
-        for i in 0 .. 12
+        \ A clause need not name the function that it is of. One of the next
+        \ few facts does then, as they are what the same call means, or it is
+        \ the function that the fact's operation calls.
+        let near : mutable u32 = 0 in
+        for i in 0 .. 32
           invariant used <= len subst
           invariant len rule = old (len rule) && len clause = old (len clause) && len off = old (len off)
           invariant len subst = old (len subst) && len at = old (len at) && len new = old (len new)
@@ -648,8 +673,16 @@ let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause 
           if more = false then ()
           else (
             let skip : mutable u32 = past in
-            let s : usize = called c l tb u 6 skip in
-            let k : mutable usize = (if s = 0 then 0 else row at (s - 1)) in
+            let beside = x +| near in
+            let s : usize =
+              (if near = 0 then called c l tb u 6 skip
+               else if beside < row l.xend f then called c l tb (what_of c l tb (row l.term beside)) 6 skip
+               else 0) in
+            let k : mutable usize =
+              (if near = 5 then (
+                 let i' = row l.from x in
+                 if i' = 0 then 0 else row_of c (row c.callee (from_row c.fend f + i' - 1)))
+               else if s = 0 then 0 else row at (s - 1)) in
             let why = row c.why (k -| 1) in
             let going : mutable bool = k <> 0 in
             while going && k <= len c.fname && k < 0xffff_ffff
@@ -674,8 +707,9 @@ let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause 
                   more <- false))
             done;
             let g = base + u in
-            if s <> 0 && past < 2 then past <- past + 1
+            if s <> 0 && past < 2 && near = 0 then past <- past + 1
             else if d < 3 && meaning c.class l.top g = 20 && is_takes l g 2 then (u <- nth_arg l g 1; d <- d + 1; past <- 0)
+            else if near < 5 then (u <- row l.term x; d <- 0; past <- 0; near <- near + 1)
             else more <- false)
         done
       done)

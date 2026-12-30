@@ -5,7 +5,7 @@
 @trusted
 
 import Pia.Sys.Thread.Threads { spawn, join }
-import Pia.Task.Queue.Queues { address, held }
+import Pia.Task.Queue.Queues { held }
 import Pia.Task.Shared.Shareds { put, take, some }
 import Pia.Task.Idle.Idlers { rest, leave, rouse }
 
@@ -34,7 +34,7 @@ let nobody_sleeps_through () : bool @anyorder
 = let words : mutable [u64; 48] = zeros in
   let list : mutable [u64; 17] = zeros in
   let link : mutable [u64; 1] = zeros in
-  let at = address (cast link.[..]) in
+  let at = unsafe pointer link in
   if at = 0 then true else program (cast words.[..]) (cast list.[..]) at
 
 (* The same for a worker that wakes for a reason of its own, and so may be on
@@ -66,5 +66,5 @@ let nobody_sleeps_through_later () : bool @anyorder
 = let words : mutable [u64; 48] = zeros in
   let list : mutable [u64; 17] = zeros in
   let link : mutable [u64; 1] = zeros in
-  let at = address (cast link.[..]) in
+  let at = unsafe pointer link in
   if at = 0 then true else program_again (cast words.[..]) (cast list.[..]) at

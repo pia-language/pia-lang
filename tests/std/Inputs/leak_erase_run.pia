@@ -3,7 +3,7 @@
    it once its memory was given back, and searches the stack below it once
    a function that worked on secrets has returned. It exits 0 when nothing was
    left, and otherwise with the number of the first check that failed. *)
-import Pia.Leak.Leak { secret, hide, reveal, reveal_all, bxor_secret, wrapping_add, rotate_left }
+import Pia.Leak.Leak { secret, hide, reveal, reveal_all, same, select, wrapping_add, rotate_left }
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
@@ -29,8 +29,9 @@ let mix (s : inout mutable [secret u64; 8]) (k : secret u64) : unit
   done
 
 (* Keeps the key in locals, over calls and in a buffer too large for
-   registers. *)
-let work (n : int{0..511}) : u64
+   registers. It tells nothing of what it made: `x` is what `select` gives,
+   which the optimiser does not see. *)
+let work (n : int{0..511}) : bool
 = let k = hide (unsafe key ()) in
   let s : mutable [secret u64; 8] = [k; k; k; k; k; k; k; k] in
   mix s k;
@@ -38,11 +39,16 @@ let work (n : int{0..511}) : u64
   t.[0] <- s.[1];
   for i in 1 .. 512 do t.[i] <- wrapping_add t.[i - 1] k done;
   mix s t.[9];
-  reveal (s.[0] ^ t.[n])
+  let x = s.[0] ^ t.[n] in
+  reveal (same x (select (hide true) x (hide 0u64)))
 
 (* A block of the default heap, with the key in it a hundred times. *)
+let spec byte_of (k : u64) (i : usize) : u8 = (k >> (8 * (i & 7))) & 0xff
 let fill (b : inout mutable [secret u8]) (k : u64) : unit
-= for i in 0 .. len b do (let x : u8 = (k >> (8 * (i & 7))) & 0xff in b.[i] <- hide x) done
+  ensures forall (i in 0 .. len b). b.[i].raw = byte_of k i
+= for i in 0 .. len b
+    invariant forall (j in 0 .. i). b.[j].raw = byte_of k j
+  do (let x : u8 = (k >> (8 * (i & 7))) & 0xff in b.[i] <- hide x) done
 
 let heap () : result u8 Pia.Mem.Alloc.oom
 = let g : mutable = Pia.Mem.Heap.share<secret u8>? in
@@ -58,7 +64,7 @@ let heap () : result u8 Pia.Mem.Alloc.oom
     Ok (if before <> 100 then 2 else if after <> 0 then 3 else 0)
 
 let main () : u8
-= let x = work 300 in
+= let kept = work 300 in
   if unsafe below () <> 0 then 4
-  else if x = 0 then 5
+  else if kept = false then 5
   else (match heap () with | Ok n -> n | Err _ -> 6)

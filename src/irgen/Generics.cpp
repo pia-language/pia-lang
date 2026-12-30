@@ -1149,8 +1149,11 @@ Gen::requirementScope(const std::string &theory,
 }
 
 // Whether the requirement `r` writes a parameter or returns a record
-// other than a stand-in: then it is no uninterpreted function.
+// other than a stand-in: then it is no uninterpreted function. Nor is one
+// that may tell of a secret, which each call of it has to answer for.
 bool Gen::effectful(const sema::FuncSig &r) {
+  if (shownByCall(*r.item))
+    return true;
   if (mlir::isa<RecordType>(r.result) && !standIns_.contains(r.result))
     return true;
   for (const sema::Param &p : r.params)
@@ -1236,7 +1239,7 @@ bool Gen::queueRequirementAxiom(const sema::FuncSig &r, const std::string &name,
   for (const syntax::NodePtr &c : req.kids[2]->kids) {
     // A cost bound is no fact about the result: calls read it from the
     // requirement itself, so the axiom leaves it out.
-    if (c->kind == NodeKind::Costs)
+    if (c->kind == NodeKind::Costs || c->kind == NodeKind::Tells)
       continue;
     NodePtr copy = syntax::clone(*c);
     renameNames(*copy, {}, c->kind == NodeKind::Ensures ? call.get() : nullptr);

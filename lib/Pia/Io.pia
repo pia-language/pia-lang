@@ -15,7 +15,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Sys.Fs.Fs { errno }
 import Pia.Sys.Net.Net { socket }
 import Pia.Sys.Poll.Poll { poller, event, open_poller, close_poller, attach, detach, changes, now }
-import Pia.Task.Queue.Queues { line, no_line, stand, stand_apart, call_from, myself, dismiss, no_more, held, address, watch, watching, unwatch, watcher }
+import Pia.Task.Queue.Queues { line, no_line, stand, stand_apart, call_from, myself, dismiss, no_more, held, watch, watching, unwatch, watcher }
 import Pia.Task.Tasks { pause }
 
 interface Ios = sig
@@ -342,14 +342,12 @@ let open_io () : result io trouble
         match Pia.Mem.Cache.take<room> with
         | Err _ -> (close_poller p; free t; Pia.Mem.Cache.give<post> from; Err No_memory)
         | Ok { slot; i; _ } ->
-          let bytes : [u8] = cast slot in
-          let at = address bytes in
+          let at = unsafe pointer slot in
           assume held at && at > 0;
           none t.slot;
           store at { sys = p; waits = 0; spare = 0; due = t; count = 0 };
           let { slot = w; i = block; _ } = from in
-          let words : [u8] = cast w in
-          let ear = address words in
+          let ear = unsafe pointer w in
           assume held ear && ear > 0;
           let asks : mutable [watcher] = unsafe view ear 1 in
           asks.[0] <- { at = at; look = look };
@@ -449,8 +447,7 @@ let spare_gate (home : u64) : result (u64, Pia.Mem.Pool.number) trouble
      match Pia.Mem.Cache.take<gate> with
      | Err _ -> Err No_memory
      | Ok { slot; i; _ } ->
-       let bytes : [u8] = cast slot in
-       Ok (address bytes, i))
+       Ok (unsafe pointer slot, i))
 
 let new_gate (block : Pia.Mem.Pool.number) : gate
 = { before = 0; after = 0; readers = no_line; writers = no_line; limit = 0; armed = 0; timers = 0; block = block; stopped = false; closed = false }

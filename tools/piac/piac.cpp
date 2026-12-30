@@ -1743,6 +1743,7 @@ void printTrustReport(
   };
   unsigned n = 0, assumes = 0;
   std::set<std::string> trustedAxioms;  // and `assume file:line:col`
+  std::set<std::string> told;
   // A lowering's MLIR is trusted to do what the proved body does (ADR
   // 0065, step 1). Its text is known once codegen has spliced in the core
   // types, so this compiles a copy of the module that far. With
@@ -1828,18 +1829,57 @@ void printTrustReport(
          << "of '" << c.getCallee().str() << "'\n";
       ++n;
     });
-    f.walk([&](mlir::func::CallOp c) {
-      if (!c->hasAttr("pia.releases"))
-        return;
-      os << pia::verify::formatLoc(c.getLoc()) << ": trusted: '"
-         << c->getAttrOfType<mlir::StringAttr>("pia.releases").getValue().str()
-         << "' makes a secret public\n";
-      ++n;
-    });
+    // What a function tells of a secret is proved to be no more than it says
+    // in its 'tells' (ADR 0104, section 2). That it may tell this is for
+    // people to judge. An instance says what its generic does, and what piac
+    // made says what is written elsewhere.
+    if (!f->hasAttr("pia.instance_of") && !f->hasAttr("pia.generic_imported") &&
+        !f->hasAttr("pia.stand_in_of") && !f.isExternal() &&
+        !f->hasAttr(pia::PiaDialect::getImportAttrName())) {
+      auto generic = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof");
+      std::string of = (generic ? generic.getValue() : f.getSymName()).str();
+      of = of.substr(0, of.find('('));
+      if (of.find_first_of("@'#[") == std::string::npos &&
+          f.getSymName().find("(box_") == llvm::StringRef::npos &&
+          !llvm::StringRef(of).starts_with("erased_"))
+        for (auto t : f.getBody().front().getOps<pia::contract::TellsOp>()) {
+          std::string line = pia::cat(
+              pia::verify::formatLoc(t.getLoc()), ": trusted: that '", of,
+              "' may tell '",
+              t->getAttrOfType<mlir::StringAttr>("pia.text").getValue().str(),
+              "'\n");
+          if (!told.insert(line).second)
+            continue;
+          os << line;
+          ++n;
+        }
+    }
+    std::set<std::string> views; // a view of records is one for each field
     f.walk([&](pia::ViewOp v) {
-      os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe view "
-         << "of foreign memory in '" << f.getSymName().str() << "'\n";
-      ++n;
+      // A cast, and an `unsafe view` of a buffer's own address, are proved
+      // to lie in that buffer (ADR 0147). What such a view holds is vouched
+      // for where its elements are more than numbers, or are shared cells.
+      const bool own = v->hasAttr("pia.within") ||
+                       v->hasAttr("pia.of_buffer") || v->hasAttr("pia.fill") ||
+                       v->hasAttr("pia.lent");
+      auto held = mlir::cast<pia::SliceType>(v.getType()).getElementType();
+      const bool cells = mlir::isa<pia::AtomicType>(held);
+      const bool fields = v->hasAttr("pia.vouched");
+      if (own && !v->hasAttr("pia.raw") && !cells && !fields)
+        return;
+      std::string line = pia::verify::formatLoc(v.getLoc());
+      line += !own     ? ": trusted: the unsafe view of foreign memory"
+              : fields ? ": trusted: that the fields of a buffer of records "
+                         "lie side by side"
+              : cells  ? ": trusted: the view of a buffer's bytes as atomic "
+                         "cells"
+                      : ": trusted: that a buffer's bytes hold what the unsafe "
+                        "view says";
+      line += " in '" + f.getSymName().str() + "'\n";
+      if (views.insert(line).second) {
+        os << line;
+        ++n;
+      }
     });
     f.walk([&](pia::LoanOp v) {
       os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe loan "

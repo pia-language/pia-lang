@@ -775,39 +775,67 @@ theorem within_at (S : Sem U) (a : Asg U) (e : Env U) {t z : Term} (h : Within t
 
 end
 
-/-- `of_kind` in Nested.pia: every element of the array t is as p says, such as
-no more than 255. The array is one that the goals name, and `Kind` says so of
-that name, by the type of what it stands for, or one of two that an `if` has. -/
-inductive OfKind (ite : Op) (Kind : Nat → (U → Prop) → Prop) (p : U → Prop) : Term → Prop where
-  | name {k} : Kind k p → OfKind ite Kind p (.con k)
-  | pick {c x y} : OfKind ite Kind p x → OfKind ite Kind p y → OfKind ite Kind p (.app ite [c, x, y])
+/-- `d` selects from u, each at any place, give what is as p says. -/
+def Deep (S : Sem U) (sel : Op) (p : U → Prop) (e : Env U) : Nat → U → Prop
+  | 0, u => p u
+  | d + 1, u => ∀ g h, g e = u → Deep S sel p e d (S.op sel [g, h] e)
 
-/-- What `kinds_right` in Contents.pia makes so: a name stands for what a buffer
-has in it in some state, and every element is as the buffer's type says. -/
-def Holding (S : Sem U) (sel : Op) (Kind : Nat → (U → Prop) → Prop) (a : Asg U) : Prop :=
-  ∀ k p, Kind k p → ∀ g h e, g e = a k → p (S.op sel [g, h] e)
+/-- `of_kind` in Nested.pia: each number d deep in t is as p says, such as no
+more than 255. t is a name of the goals, and `Kind` says so of it, by the type
+of what it stands for; a literal, which is right of itself; an element of an
+array that is so one deeper; an array with one element put in, or the same one
+at each place; or one of two that an `if` has. -/
+inductive OfKind (S : Sem U) (sel sto all ite : Op) (Kind : Nat → Nat → (U → Prop) → Prop) (p : U → Prop) :
+    Nat → Term → Prop where
+  | name {d k} : Kind d k p → OfKind S sel sto all ite Kind p d (.con k)
+  | value {t} : (∀ a e, p (eval S a t e)) → OfKind S sel sto all ite Kind p 0 t
+  | pick {d c x y} : OfKind S sel sto all ite Kind p d x → OfKind S sel sto all ite Kind p d y →
+      OfKind S sel sto all ite Kind p d (.app ite [c, x, y])
+  | part {d x i} : OfKind S sel sto all ite Kind p (d + 1) x → OfKind S sel sto all ite Kind p d (.app sel [x, i])
+  | put {d x i v} : OfKind S sel sto all ite Kind p (d + 1) x → OfKind S sel sto all ite Kind p d v →
+      OfKind S sel sto all ite Kind p (d + 1) (.app sto [x, i, v])
+  | same {d v} : OfKind S sel sto all ite Kind p d v → OfKind S sel sto all ite Kind p (d + 1) (.app all [v])
 
-/-- `in_kind`: what a row asks of an element of such an array is so, at any
-place, whatever variables the place reads. This is the `typed` of `Owed`. -/
-theorem kind_sound (S : Sem U) {sel ite : Op} {Kind : Nat → (U → Prop) → Prop} {p : U → Prop}
+/-- What `kinds_right` in Contents.pia makes so: a name stands for a number, or
+for what a buffer has in it in some state, and what is in it, d deep, is as the
+buffer's type says. -/
+def Holding (S : Sem U) (sel : Op) (Kind : Nat → Nat → (U → Prop) → Prop) (a : Asg U) : Prop :=
+  ∀ d k p, Kind d k p → ∀ e, Deep S sel p e d (a k)
+
+/-- `in_kind`: what a row asks of such a number is so, whatever variables it
+reads. This is the `typed` of `Owed`. An element of an array with one put in is
+that one or the array's (`stored`), and of one that has the same at each place
+that one (`spread`). -/
+theorem kind_sound (S : Sem U) {sel sto all ite : Op} {Kind : Nat → Nat → (U → Prop) → Prop} {p : U → Prop}
     (choose : ∀ c g h e, S.op ite [c, g, h] e = g e ∨ S.op ite [c, g, h] e = h e)
-    {t i z : Term} (hk : OfKind ite Kind p t)
-    (asks : ∀ a e, p (eval S a (.app sel [t, i]) e) → S.yes (eval S a z e)) :
+    (stored : ∀ x i v g h e, g e = S.op sto [x, i, v] e → S.op sel [g, h] e = v e ∨ S.op sel [g, h] e = S.op sel [x, h] e)
+    (spread : ∀ v g h e, g e = S.op all [v] e → S.op sel [g, h] e = v e)
+    {t z : Term} (hk : OfKind S sel sto all ite Kind p 0 t)
+    (asks : ∀ a e, p (eval S a t e) → S.yes (eval S a z e)) :
     ∀ a e, Holding S sel Kind a → S.yes (eval S a z e) := by
   intro a e ha
-  have any : ∀ g : Env U → U, g e = eval S a t e → ∀ h, p (S.op sel [g, h] e) := by
-    clear asks
+  have any : ∀ d t, OfKind S sel sto all ite Kind p d t → Deep S sel p e d (eval S a t e) := by
+    intro d t hk
     induction hk with
-    | name hn => exact fun g hg h => ha _ _ hn g h e hg
-    | @pick c x y _ _ hx hy =>
-        intro g hg h
-        simp only [eval, evals] at hg
+    | name hn => simpa only [eval] using ha _ _ _ hn e
+    | value hv => exact hv a e
+    | @pick d c x y _ _ hx hy =>
+        simp only [eval, evals]
         rcases choose (eval S a c) (eval S a x) (eval S a y) e with he | he
-        · exact hx g (hg.trans he) h
-        · exact hy g (hg.trans he) h
-  refine asks a e ?_
-  simp only [eval, evals]
-  exact any _ rfl _
+        · rw [he]; exact hx
+        · rw [he]; exact hy
+    | part _ hx => simp only [eval, evals]; exact hx _ _ rfl
+    | @put d x i v _ _ hx hv =>
+        intro g h hg
+        simp only [eval, evals] at hg
+        rcases stored _ _ _ g h e hg with he | he
+        · rw [he]; exact hv
+        · rw [he]; exact hx _ _ rfl
+    | same _ hv =>
+        intro g h hg
+        simp only [eval, evals] at hg
+        rw [spread _ g h e hg]; exact hv
+  exact asks a e (any _ _ hk)
 
 /-- What `kinds_right` makes so of the other names: each stands for a number, or
 the length of a buffer, that is as its type says. -/
@@ -1673,33 +1701,39 @@ inductive Tops (Cap Uncap : Term → Term → Nat → Prop) (facts so no : List 
 greater than h. `Lit` reads a literal, `Low z u` is that z says that u is no
 less than 0, and `Gives f g h k` that f makes of two that are so of g and of h,
 where it needs them, one that is so of k (Sizes.lean); `By f g n k` says it of
-a second term that is a literal. -/
+a second term that is a literal. `Splits f` is that f makes of a value no
+greater one where the second term is greater than 0, as `More z y` is that z
+says of y. -/
 inductive Sized (ite : Op) (Lit : Term → Nat → Prop) (Low : Term → Term → Prop)
     (Cap Uncap : Term → Term → Nat → Prop) (Gives : Op → Option Nat → Option Nat → Nat → Prop)
-    (By : Op → Nat → Nat → Nat → Prop) (facts : List Term) : List Term → List Term → Term → Nat → Prop where
-  | lit {so no u h} : Lit u h → Sized ite Lit Low Cap Uncap Gives By facts so no u h
+    (By : Op → Nat → Nat → Nat → Prop) (More : Term → Term → Prop) (Splits : Op → Prop) (facts : List Term) :
+    List Term → List Term → Term → Nat → Prop where
+  | lit {so no u h} : Lit u h → Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u h
   | told {so no u t z k} : t ∈ so ++ facts → Says so no z t → Low z u → Tops Cap Uncap facts so no u k →
-      Sized ite Lit Low Cap Uncap Gives By facts so no u k
-  | less {so no u h k} : Sized ite Lit Low Cap Uncap Gives By facts so no u h → Tops Cap Uncap facts so no u k →
-      Sized ite Lit Low Cap Uncap Gives By facts so no u (min h k)
-  | ite {so no c x y h k} : Sized ite Lit Low Cap Uncap Gives By facts (c :: so) no x h →
-      Sized ite Lit Low Cap Uncap Gives By facts so (c :: no) y k →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app ite [c, x, y]) (max h k)
-  | two {so no f x y h k m} : Sized ite Lit Low Cap Uncap Gives By facts so no x h →
-      Sized ite Lit Low Cap Uncap Gives By facts so no y k → Gives f (some h) (some k) m →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
-  | first {so no f x y h m} : Sized ite Lit Low Cap Uncap Gives By facts so no x h → Gives f (some h) none m →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
-  | second {so no f x y k m} : Sized ite Lit Low Cap Uncap Gives By facts so no y k → Gives f none (some k) m →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
-  | by_lit {so no f x y h n m} : Sized ite Lit Low Cap Uncap Gives By facts so no x h → Lit y n → By f h n m →
-      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u k
+  | less {so no u h k} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u h → Tops Cap Uncap facts so no u k →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u (min h k)
+  | ite {so no c x y h k} : Sized ite Lit Low Cap Uncap Gives By More Splits facts (c :: so) no x h →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so (c :: no) y k →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app ite [c, x, y]) (max h k)
+  | two {so no f x y h k m} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no x h →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no y k → Gives f (some h) (some k) m →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) m
+  | first {so no f x y h m} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no x h → Gives f (some h) none m →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) m
+  | second {so no f x y k m} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no y k → Gives f none (some k) m →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) m
+  | by_lit {so no f x y h n m} : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no x h → Lit y n → By f h n m →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) m
+  | split {so no f x y t z h} : Splits f → Sized ite Lit Low Cap Uncap Gives By More Splits facts so no x h →
+      t ∈ so ++ facts → Says so no z t → More z y →
+      Sized ite Lit Low Cap Uncap Gives By More Splits facts so no (.app f [x, y]) h
 
 /-- Sizes.pia: `Over` is that a value is no less than 0, `Under h` that it is
-no greater than h, and `Is n` that it is n. -/
+no greater than h, `Is n` that it is n, and `Past` that it is greater than 0. -/
 theorem sized_sound (S : Sem U) {ite : Op} {Lit : Term → Nat → Prop} {Low : Term → Term → Prop}
     {Cap Uncap : Term → Term → Nat → Prop} {Gives : Op → Option Nat → Option Nat → Nat → Prop}
-    {By : Op → Nat → Nat → Nat → Prop} (Over : U → Prop) (Under Is : Nat → U → Prop)
+    {By : Op → Nat → Nat → Nat → Prop} {More : Term → Term → Prop} {Splits : Op → Prop} (Over Past : U → Prop) (Under Is : Nat → U → Prop)
     (yes : ∀ c x y e, S.yes (c e) → S.op ite [c, x, y] e = x e)
     (not : ∀ c x y e, ¬ S.yes (c e) → S.op ite [c, x, y] e = y e)
     (a : Asg U)
@@ -1713,11 +1747,14 @@ theorem sized_sound (S : Sem U) {ite : Op} {Lit : Term → Nat → Prop} {Low : 
       (∀ n ∈ j, Over (h e) ∧ Under n (h e)) → Over (S.op f [g, h] e) ∧ Under k (S.op f [g, h] e))
     (byLit : ∀ f g h i n k e, By f i n k → Over (g e) ∧ Under i (g e) → Is n (h e) →
       Over (S.op f [g, h] e) ∧ Under k (S.op f [g, h] e))
+    (more : ∀ z u, More z u → Holds S a z → Past (eval S a u fun _ => default))
+    (splits : ∀ f g h i e, Splits f → Over (g e) ∧ Under i (g e) → Past (h e) →
+      Over (S.op f [g, h] e) ∧ Under i (S.op f [g, h] e))
     {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {so no : List Term} {u : Term} {h : Nat}
-    (hz : Sized ite Lit Low Cap Uncap Gives By facts so no u h) :
+    (hz : Sized ite Lit Low Cap Uncap Gives By More Splits facts so no u h) :
     (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) →
     Over (eval S a u fun _ => default) ∧ Under h (eval S a u fun _ => default) := by
-  have more : ∀ {P : Term → Prop} {c : Term} {qs : List Term}, P c → (∀ q ∈ qs, P q) → ∀ q ∈ c :: qs, P q := by
+  have also : ∀ {P : Term → Prop} {c : Term} {qs : List Term}, P c → (∀ q ∈ qs, P q) → ∀ q ∈ c :: qs, P q := by
     intro P c qs hc hq q hm
     rcases List.mem_cons.1 hm with rfl | hm
     · exact hc
@@ -1754,10 +1791,10 @@ theorem sized_sound (S : Sem U) {ite : Op} {Lit : Term → Nat → Prop} {Low : 
       simp only [eval, evals]
       by_cases hc : Holds S a c
       · rw [yes _ _ _ _ hc]
-        have := ix (more hc hs) hn
+        have := ix (also hc hs) hn
         exact ⟨this.1, wider _ _ _ this.2 (Nat.le_max_left _ _)⟩
       · rw [not _ _ _ _ hc]
-        have := iy hs (more hc hn)
+        have := iy hs (also hc hn)
         exact ⟨this.1, wider _ _ _ this.2 (Nat.le_max_right _ _)⟩
   | two _ _ hg ix iy =>
       intro hs hn
@@ -1772,6 +1809,9 @@ theorem sized_sound (S : Sem U) {ite : Op} {Lit : Term → Nat → Prop} {Low : 
   | by_lit _ ht hb ix =>
       intro hs hn; simp only [eval, evals]
       exact byLit _ _ _ _ _ _ _ hb (ix hs hn) (lit _ _ ht).2
+  | split hf ht ha hy hm ix =>
+      intro hs hn; simp only [eval, evals]
+      exact splits _ _ _ _ _ hf (ix hs hn) (more _ _ hm (said hy hs hn (all hs _ ha)))
 
 /-! ### What the elements of a buffer are -/
 
