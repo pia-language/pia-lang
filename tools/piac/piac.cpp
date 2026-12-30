@@ -4539,6 +4539,10 @@ int main(int argc, char **argv) {
         if (lints.on("needless_loan"))
           pia::piac::warnNeedlessLoans(*tree, file, source, ctx, irgenOptions,
                                        options);
+        // A goal that failed is assumed by what follows it.
+        if (lints.on("redundant_call") && !failed && verifyOnly.empty())
+          pia::piac::warnRedundantCalls(*tree, *module, moduleState, file,
+                                        source, ctx, irgenOptions, options);
         if (mode == "--emit=mlir") module->print(llvm::outs());
         // A property the solver gave up on is still run (ADR 0101, section
         // 1). Its runs are evidence beside the goal, which stays unproved.

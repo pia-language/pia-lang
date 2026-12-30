@@ -1,0 +1,70 @@
+(* A function that an interface lists is entered from outside through a
+   wrapper, which binds the module's states. Generic code that calls it by the
+   requirement it meets passes them itself, so it means the function behind
+   the wrapper (#2423). An overload that no interface lists has no wrapper, so
+   its contract may name a state (#2425).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+module M : I
+
+interface I = sig
+  let write : (x : u8) -> unit
+  let put : (x : inout mutable u8) -> unit
+  let mark : (x : u8) -> unit
+  let go : () -> u32
+end
+
+let n : mutable u32 = 0
+let cell = let (t : type) => type { v : t }
+let cell.count (t : type) : mutable u32 = 0
+
+let meta Log (t : type) : concept = sig
+  let write : (x : t) -> unit @changes(n) ensures n = 7
+end
+let meta Put (t : type) : concept = sig
+  let put : (x : inout mutable t) -> unit @changes(n) ensures n = 8
+end
+(* It says nothing of a state. A static of a generic type is each instance's
+   own affair, so a function that changes one meets it. *)
+let meta Count (t : type) : concept = sig let count : (x : t) -> unit end
+
+let write (x : u8) : unit ensures n = 7 = n <- 7
+let write (x : u16) : unit ensures n = 7 = n <- 7
+let put (x : inout mutable u8) : unit ensures n = 8 = n <- 8; x <- 1
+let count (x : u8) : unit ensures cell.count u8 = 7 = cell.count u8 <- 7
+
+let log (t : type where Log t) (x : t) : unit ensures n = 7 = write x
+let twice (t : type where Put t) (x : inout mutable t) : unit
+  ensures n = 8
+= put x; put x
+let counted (t : type where Count t) (x : t) : unit = count x
+
+let go () : u32
+  ensures result = 7
+= let y : mutable u8 = 3 in
+  (twice y; assert n = 8; log 1u8; assert n = 7; log 1u16; n)
+
+(* Its requirement says nothing of a state either. The entry of `mark` changes
+   `n`, which each caller of the instance sees. *)
+let meta Mark (t : type) : concept = sig let mark : (x : t) -> unit end
+let mark (x : u8) : unit = n <- 5
+let marked (t : type where Mark t) (x : t) : unit = mark x
+let loses () : u32
+  (*
+// CHECK: [[@LINE+2]]:{{[0-9]+}}: failed: the postcondition holds
+  *)
+  ensures result = 0
+= n <- 0; marked 1u8; n
+
+(* A call of `counted` may change the static, which the caller sees. *)
+let forgets () : u32
+  (*
+// CHECK: [[@LINE+2]]:{{[0-9]+}}: failed: the postcondition holds
+  *)
+  ensures result = 0
+= cell.count u8 <- 0; counted 1u8; cell.count u8
+
+(*
+// CHECK-NOT: error
+// CHECK: 2 failed, 0 skipped
+*)

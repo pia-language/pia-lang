@@ -1,0 +1,22 @@
+(* A call through a box passes no state, so one whose requirement says that
+   it may change one is not made through a box (ADR 0144, section 2).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let lines : mutable u64 = 0
+
+let meta Log (q : type) : concept = sig
+  let write : (x : q) -> unit @changes(lines)
+end
+
+let note = type { n : u32 }
+let write (x : note) : unit = lines <- 1
+
+let all (s : box Log) : unit
+  requires full s
+= write s
+
+(*
+// CHECK: :18:3: error: 'write' cannot be called through a box over 'Log': it may use the state 'lines', and a call through a box's descriptor passes no state
+*)

@@ -222,6 +222,8 @@ R Gen::genExprOf(const Node &n, Type expected) {
       // One that piac made says what it is for (sema/State.cpp).
       if (!n.text.empty())
         a->setAttr("pia.claim", b_.getStringAttr(n.text));
+      if (n.flags == sema::kStateBefore)
+        a->setAttr("pia.asks", b_.getUnitAttr());
     } else
       create<contract::AssumeOp>(loc(n), p->value);
     return unit();

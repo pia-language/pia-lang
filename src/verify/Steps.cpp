@@ -366,6 +366,10 @@ bool Encoder::step(Operation *op) {
     if (auto own = a->getAttrOfType<mlir::StringAttr>("pia.claim"))
       claim = own;
     recordAccess(a);
+    // One that only asks holds of nothing after it: it is no part of the
+    // program, and a false one would prove those that follow.
+    llvm::SaveAndRestore<Value> asks(
+        assumeAs_, a->hasAttr("pia.asks") ? boolConst(true) : assumeAs_);
     goal(ObligationKind::assert_, op,
          claim ? claim.getValue().str() : "the assertion holds",
          term(a.getPredicate()), false);

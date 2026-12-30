@@ -1,0 +1,22 @@
+(* '@changes(d.depth)' on an 'inout' parameter says that its other fields
+   are as they were (ADR 0144, section 2): the function is proved to leave
+   them, and callers use it. For changes_part_import.pia. *)
+module Tanks : T
+
+interface T = sig
+  let at = type { x : u8; y : u8 }
+  let tank = type { depth : u32; level : f32; name : [u8; 4]; at : at }
+  let bag = let (t : type) => type { n : u32; m : t; k : t }
+  let fill : (d : inout mutable tank) -> unit @changes(d.depth) ensures d.depth = 3
+  let move : (d : inout mutable tank) -> unit @changes(d.at.x, d.depth)
+  let put : (t : type) -> (b : inout mutable bag t) -> (x : t) -> unit @changes(b.m) ensures b.m = x
+end
+let at = type { x : u8; y : u8 }
+let tank = type { depth : u32; level : f32; name : [u8; 4]; at : at }
+let bag = let (t : type) => type { n : u32; m : t; k : t }
+let fill (e : inout mutable tank) : unit = e.depth <- 3
+let move (e : inout mutable tank) : unit ensures e.at.x = 1 = e.at <- { x = 1; y = e.at.y }; e.depth <- 0
+let put (t : type) (b : inout mutable bag t) (x : t) : unit = b.m <- x
+let own (d : inout mutable tank) (n : u8) : unit @changes(d.at) = d.at <- { x = n; y = n }
+let use (d : inout mutable tank) : unit @changes(d.at, d.depth) = fill d; move d; own d 3
+let main () : i32 = 0

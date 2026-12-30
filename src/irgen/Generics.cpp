@@ -364,10 +364,6 @@ void Gen::checkDefinition(const std::string &symbol) {
       ++it;
       continue;
     }
-    // A signature made again later, such as `share<k>` in the next
-    // generic's check or `share<u8>` after a dropped proof, takes its
-    // instance buffers again (ensureStaticParams, #1329).
-    staticParamsAdded_.erase(it->first);
     it = sigs_.erase(it);
   }
   pendingInstances_.resize(pending);
@@ -1083,7 +1079,8 @@ bool Gen::queueLawAxiom(const std::string &name, const Node &r,
     syntax::preorder(root, [&](const Node &n) {
       if (n.kind == NodeKind::Apply && !n.kids.empty() &&
           n.kids[0]->kind == NodeKind::Name &&
-          promisedFns_.count(n.kids[0]->text)) {
+          promisedFns_.contains(
+              std::string(sema::behindWrapper(n.kids[0]->text)))) {
         calls.push_back(&n);
         return false;
       }
@@ -1155,9 +1152,10 @@ Gen::requirementScope(const std::string &theory,
 
 // Whether the requirement `r` writes a parameter or returns a record
 // other than a stand-in: then it is no uninterpreted function. Nor is one
-// that may tell of a secret, which each call of it has to answer for.
+// that may tell of a secret, which each call of it has to answer for, or that
+// says which states it changes (ADR 0144, section 2).
 bool Gen::effectful(const sema::FuncSig &r) {
-  if (shownByCall(*r.item))
+  if (shownByCall(*r.item) || sema::speaksOfStates(*r.item))
     return true;
   if (mlir::isa<RecordType>(r.result) && !standIns_.contains(r.result))
     return true;
@@ -1178,6 +1176,8 @@ bool Gen::queueRequirementImport(const sema::FuncSig &r,
   auto item = syntax::makeNode(NodeKind::LetItem, at, r.name);
   item->flags = "import";
   Node *params = item->add(syntax::makeNode(NodeKind::Params, at));
+  // The states it takes (sema::rewriteState).
+  params->flags = req.kids[0]->flags;
   const Node *cur = req.kids[0]->kids[1].get();
   for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get()) {
     const Node &d = *cur->kids[0];
@@ -1194,7 +1194,9 @@ bool Gen::queueRequirementImport(const sema::FuncSig &r,
   annot->add(syntax::makeNode(NodeKind::Modifiers, at));
   annot->add(syntax::clone(*cur));
   annot->add(syntax::makeNode(NodeKind::None, at));
-  ret->add(syntax::makeNode(NodeKind::Attrs, at));
+  Node *attrs = ret->add(syntax::makeNode(NodeKind::Attrs, at));
+  if (const Node *mark = sema::changesMark(req))
+    attrs->add(syntax::clone(*mark));
   item->add(syntax::clone(*req.kids[2]));
   item->add(syntax::makeNode(NodeKind::Unit, at));
   sema::FuncSig sig;

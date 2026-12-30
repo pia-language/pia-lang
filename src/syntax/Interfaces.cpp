@@ -2144,7 +2144,7 @@ EffectGraph effectGraph(const Node &resolved) {
           if (arg->kind == N::StringLit)
             (n.text == "reads" ? d.does.reads : d.does.changes)
                 .insert(arg->text.substr(1, arg->text.size() - 2));
-          else if (hasWord(item->flags, "import"))
+          else if (arg->kind == N::Name && hasWord(item->flags, "import"))
             d.does.changes.insert(arg->text);
         }
       if (isReenters(n))
@@ -2505,6 +2505,8 @@ std::vector<NodePtr> generatedExports(const Node &program, const Node &iface,
 
 } // namespace
 
+static void takeEntryClauses(Node &program, Diagnostics &diags);
+
 void markValueGenerics(Node &program, const Node &resolved) {
   // Which parameters of each generic type are values: neither `type` nor
   // `region`.
@@ -2649,7 +2651,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
   if (!inherits.empty()) {
     withInherited = clone(program);
     Diagnostics ignored;
-    inheritInterfaceContracts(*withInherited, ignored);
+    // The parts of parameters that an entry's `@changes` names stay in its
+    // mark, from which an importer makes the clauses.
+    takeEntryClauses(*withInherited, ignored);
     // The text states the clauses, so it reads back without the mark.
     for (const auto &[index, h] : inherits)
       withInherited->kids[index]->kids[2]->flags.clear();
@@ -3449,6 +3453,10 @@ importedBitcode(const std::vector<InterfaceArtifact> &imported,
   return found;
 }
 
+namespace {
+void giveParts(const Node &entry, Node &item);
+} // namespace
+
 std::string importedDefinitionText(const std::string &qualified) {
   auto it = definitionTexts().find(qualified);
   return it == definitionTexts().end() ? std::string() : it->second;
@@ -3822,6 +3830,15 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
                          [](const NodePtr &a) { return isReenters(*a); }))
           attrs.add(makeNode(N::Attribute, def.loc, "suspends"));
       }
+      // So may it leave the parts of parameters that it changes.
+      auto named = [&](const NodePtr &k) {
+        return k->kind == N::SigVal && k->text == def.text;
+      };
+      bool overloaded =
+          std::count_if(iface->kids.begin(), iface->kids.end(), named) > 1;
+      for (const NodePtr &k : iface->kids)
+        if (named(k) && meetsEntry(def, *k, overloaded))
+          giveParts(*k, *copy);
       if (!imported.insert(cat(copy->text, " = ", shape(*copy))).second)
         continue;
       // Parameters keep their names; no binding shadows a member, since
@@ -4131,7 +4148,229 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
   return out;
 }
 
-void inheritInterfaceContracts(Node &program, Diagnostics &diags) {
+namespace {
+
+// `@changes(d.depth)` on an `inout` parameter `d` (ADR 0144, section 2) says
+// that `d`'s other fields are as they were. Each is an `ensures` from here
+// on, which the function is proved to meet and its callers use.
+class FieldFrames {
+public:
+  FieldFrames(const Node &program, Diagnostics &diags) : diags_(diags) {
+    // A type that the module leaves to its interface is found there.
+    for (const NodePtr &item : program.kids)
+      if (item->kind == N::Interface)
+        for (const NodePtr &k : item->kids)
+          if (k->kind == N::SigType && !k->kids.empty())
+            types_[k->text] = k->kids[0].get();
+    for (const NodePtr &item : program.kids)
+      if (item->kind == N::LetItem && item->kids.size() > 3)
+        types_[item->text] = item->kids[3].get();
+  }
+
+  // Takes the parts out of the marks in `attrs`, and gives `contracts` the
+  // clauses they stand for. `params` are the parameters' annotations.
+  void take(Node &attrs, const std::map<std::string, const Node *> &params,
+            Node &contracts) {
+    std::map<std::string, std::vector<Part>> parts;
+    for (const NodePtr &a : attrs.kids) {
+      if (a->text != "changes")
+        continue;
+      dropIf(a->kids, [&](const NodePtr &arg) {
+        std::optional<std::string> name = dotted(*arg);
+        if (!name)
+          return false;
+        size_t dot = name->find('.');
+        auto p = params.find(name->substr(0, dot));
+        if (dot == std::string::npos || p == params.end())
+          return false;
+        if (!hasWord(p->second->kids[0]->text, "inout")) {
+          diags_.error(arg->loc, cat("'", p->first,
+                                     "' is not 'inout', so a call cannot "
+                                     "change a part of it"));
+          return true;
+        }
+        parts[p->first].push_back({name->substr(dot + 1), arg->loc});
+        return true;
+      });
+    }
+    dropIf(attrs.kids, [](const NodePtr &a) {
+      return a->text == "changes" && a->kids.empty();
+    });
+    for (const auto &[param, named] : parts) {
+      auto root = makeNode(N::Name, named.front().loc, param);
+      frame(*root, param, *params.at(param)->kids[1], named, contracts);
+    }
+  }
+
+private:
+  struct Part {
+    std::string path; // `at.x` of `d.at.x`
+    SourceLoc loc;
+  };
+
+  template <class Kids, class Fn>
+  static void dropIf(Kids &kids, const Fn &drop) {
+    kids.erase(std::remove_if(kids.begin(), kids.end(), drop), kids.end());
+  }
+
+  // The fields of the record type `type`, or null where it is none.
+  const Node *fieldsOf(const Node &type) const {
+    const Node *t = &type;
+    if (t->kind == N::TypeApp && !t->kids.empty())
+      t = t->kids[0].get();
+    if (t->kind != N::TypeName)
+      return nullptr;
+    auto it = types_.find(t->text);
+    if (it == types_.end())
+      return nullptr;
+    const Node *value = it->second;
+    if (value->kind == N::Lambda && !value->kids.empty())
+      value = value->kids.back().get();
+    if (value->kind != N::TypeValue || value->kids.empty())
+      return nullptr;
+    const Node *record = value->kids[0].get();
+    // `type t = u`, another name of the type.
+    if (hasWord(value->flags, "alias"))
+      return fieldsOf(*record);
+    return record->kind == N::RecordType ? record : nullptr;
+  }
+
+  // Clauses for all of `value`, a `type`, but what `named` names.
+  void frame(const Node &value, const std::string &shown, const Node &type,
+             const std::vector<Part> &named, Node &contracts) {
+    const Node *record = fieldsOf(type);
+    if (!record) {
+      diags_.error(named.front().loc,
+                   cat("'@changes' names a part of '", shown,
+                       "', whose type is not a record with fields known here"));
+      return;
+    }
+    std::map<std::string, std::vector<Part>> below;
+    for (const Part &p : named) {
+      size_t dot = p.path.find('.');
+      std::vector<Part> &in = below[p.path.substr(0, dot)];
+      in.push_back(
+          {dot == std::string::npos ? "" : p.path.substr(dot + 1), p.loc});
+    }
+    for (const NodePtr &f : record->kids) {
+      if (f->kind != N::FieldDecl)
+        continue;
+      auto at = named.front().loc;
+      auto field = makeNode(N::Field, at, f->text);
+      field->add(clone(value));
+      std::string name = cat(shown, ".", f->text);
+      if (auto it = below.find(f->text); it != below.end()) {
+        bool whole = std::any_of(it->second.begin(), it->second.end(),
+                                 [](const Part &p) { return p.path.empty(); });
+        if (!whole)
+          frame(*field, name, *f->kids[0]->kids[1], it->second, contracts);
+        below.erase(it);
+        continue;
+      }
+      auto same = makeNode(N::Binary, at, "=");
+      same->flags = "same_value"; // Gen::kSameValue
+      auto old = makeNode(N::Apply, at);
+      old->add(makeNode(N::Name, at, "old"));
+      old->add(clone(*field));
+      same->add(std::move(field));
+      same->add(std::move(old));
+      auto ensures = makeNode(
+          N::Ensures, at,
+          cat("'", name, "' is as it was, as '@changes' does not name it"));
+      ensures->add(std::move(same));
+      // Before any `with`, as a clause that is written is.
+      auto end =
+          std::find_if(contracts.kids.begin(), contracts.kids.end(),
+                       [](const NodePtr &c) { return c->kind == N::Reveal; });
+      contracts.kids.insert(end, std::move(ensures));
+    }
+    for (const auto &[name, parts] : below)
+      diags_.error(parts.front().loc,
+                   cat("'", shown, "' has no field '", name, "'"));
+  }
+
+  Diagnostics &diags_;
+  std::map<std::string, const Node *> types_;
+};
+
+// Whether a mark in `attrs` names a part of something.
+bool namesPart(const Node &attrs) {
+  for (const NodePtr &a : attrs.kids)
+    if (a->text == "changes")
+      for (const NodePtr &arg : a->kids)
+        if (arg->kind == N::Field)
+          return true;
+  return false;
+}
+
+// Gives the marks on parts of parameters in `entry` to the definition `item`,
+// which has names of its own for them.
+void giveParts(const Node &entry, Node &item) {
+  if (entry.kids.size() < 2 || item.kids[1]->kids.size() < 2 ||
+      !namesPart(*entry.kids[1]))
+    return;
+  std::map<std::string, std::string> rename;
+  std::vector<const Node *> doms = domainsOf(entry);
+  for (size_t i = 0; i < doms.size(); ++i)
+    if (const Node &p = *item.kids[0]->kids[i]; p.kind == N::Param)
+      rename[doms[i]->text] = p.text;
+  for (const NodePtr &a : entry.kids[1]->kids) {
+    if (a->text != "changes")
+      continue;
+    NodePtr mark = clone(*a);
+    mark->kids.erase(
+        std::remove_if(mark->kids.begin(), mark->kids.end(),
+                       [](const NodePtr &k) { return k->kind != N::Field; }),
+        mark->kids.end());
+    renameParams(*mark, rename);
+    item.kids[1]->kids[1]->add(std::move(mark));
+  }
+}
+
+void takeFieldFrames(Node &program, Diagnostics &diags) {
+  // Entries and requirements first, so that a definition with a contract of
+  // its own is held to what its entry says of parts too.
+  std::map<std::string, unsigned> defined;
+  std::map<std::string, std::vector<Node *>> items;
+  for (const NodePtr &item : program.kids)
+    if (item->kind == N::LetItem && item->kids.size() > 2) {
+      ++defined[item->text];
+      items[item->text].push_back(item.get());
+    }
+  for (const NodePtr &iface : program.kids)
+    if (iface->kind == N::Interface)
+      for (const NodePtr &k : iface->kids)
+        if (k->kind == N::SigVal && k->kids.size() > 2 &&
+            k->kids[1]->kind == N::Attrs)
+          for (Node *item : items[k->text])
+            if (statesContract(*item) &&
+                meetsEntry(*item, *k, defined[item->text] > 1))
+              giveParts(*k, *item);
+
+  FieldFrames frames(program, diags);
+  preorder(program, [&](Node &n) {
+    std::map<std::string, const Node *> params;
+    if (n.kind == N::SigVal && n.kids.size() > 2 &&
+        n.kids[1]->kind == N::Attrs && namesPart(*n.kids[1])) {
+      for (const Node *d : domainsOf(n))
+        if (!d->kids.empty() || d->kind != N::ParamUnit)
+          params[d->text] = d;
+      frames.take(*n.kids[1], params, *n.kids[2]);
+    } else if (n.kind == N::LetItem && n.kids.size() > 2 &&
+               n.kids[1]->kids.size() > 1 && namesPart(*n.kids[1]->kids[1])) {
+      for (const NodePtr &p : n.kids[0]->kids)
+        if (p->kind == N::Param && !p->kids.empty())
+          params[p->text] = p->kids[0].get();
+      frames.take(*n.kids[1]->kids[1], params, *n.kids[2]);
+    }
+    return true;
+  });
+}
+
+} // namespace
+
+// As inheritInterfaceContracts, of the clauses as they are written.
+static void takeEntryClauses(Node &program, Diagnostics &diags) {
   for (InheritedContract &h : inheritedContracts(program, diags)) {
     Node &contracts = *program.kids[h.item]->kids[2];
     // Marked, so that IRGen does not prove that the interface's contract
@@ -4154,6 +4393,11 @@ void inheritInterfaceContracts(Node &program, Diagnostics &diags) {
     contracts.kids.insert(at, std::make_move_iterator(copies.begin()),
                           std::make_move_iterator(copies.end()));
   }
+}
+
+void inheritInterfaceContracts(Node &program, Diagnostics &diags) {
+  takeFieldFrames(program, diags);
+  takeEntryClauses(program, diags);
 }
 
 bool inheritInterfaceTypes(Node &program, Diagnostics &diags) {
