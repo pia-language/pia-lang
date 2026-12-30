@@ -199,14 +199,14 @@ What could make it unsound, and the rule that stops it:
 | Code called through a reference or a box changes the state | the invariant holds before the call, and only it is known after |
 | Another thread changes the state between two lines | a clause may say only what stands |
 | Two values claim one receiver's side | the holder is `@linear` and `@sealed`, and the owner proves that it makes one |
-| A guard is assumed and never proved | a step with a guard is refused until step 1 checks it, as it is now |
+| A guard is assumed and never proved | each call of the step has a goal, and `pia-check` refuses a call in code without one |
 | The state says one thing and the bytes another | the invariant is a goal of the module that owns both |
 
 ## Steps
 
 | Step | What | Waits for | Size |
 | --- | --- | --- | --- |
-| 1 | Guards: a `requires` on a theory's step is a goal wherever code takes it, and a condition on contracts and axioms that apply it. It replaces today's refusal | nothing | S |
+| 1 | Guards: a `requires` on a theory's step is a goal wherever code takes it, and a condition on contracts and axioms that apply it. It replaces the refusal of #2205. Built, below | nothing | S |
 | 2 | Listed states: states with no bytes, invariants over several states, states in interfaces, `@changes` as a promise, also for a part of a parameter and in a concept, and the `redundant_call` lint | nothing | L |
 | 3 | States with a name, and `unused` | 2 | M |
 | 4 | Sides, `@side`, and the goal that a clause stands | 1, 3 | L |
@@ -214,6 +214,14 @@ What could make it unsound, and the rule that stops it:
 | 6 | The library stated this way: the heap's free list, then `Crew.Chan` and `Handover` | 4, 5 | M |
 
 Sizes compare the steps with each other; they are not durations. Each step brings its rule in Pia's own checker, and that rule's proof in Lean, in the same pull request.
+
+### As built: step 1
+
+- The abstract function has no body. A lemma beside it holds its `requires`, which each call of the step asks as any call asks its callee's (`src/irgen/Guards.cpp`).
+- An `ensures` that takes a step is asked of the contract alone, in a copy of the function whose body gives the results and `inout` parameters any value.
+- An axiom shows the guards of its steps from its own `requires` and the axioms before it.
+- `pia-check` refuses a call in code with no proved goal for the guard. It does not look at calls under a quantifier, and takes piac's word for the guards in axioms and for those a contract shows without its body.
+- The rule is proved in `tests/lean/Guards.lean`.
 
 ## Alternatives
 

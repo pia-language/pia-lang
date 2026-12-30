@@ -61,6 +61,15 @@ struct TheoryInfo {
     std::string model, axiom, requirement;
   };
   std::map<std::string, Applies> applies;
+  // `T.guards.a` -> the check that the axiom T.a applies each guarded step
+  // only where its guard holds (ADR 0144, section 1): a lemma with T.a's
+  // contract, of which only the preconditions are goals, proved without
+  // `later`, T.a and the axioms after it.
+  struct Guards {
+    std::string axiom;
+    std::vector<std::string> later;
+  };
+  std::map<std::string, Guards> guards;
   // The theories this program declares, which the verifier searches for a
   // one-point model (ADR 0102, section 3) -> where, and whether
   // `@allow(trivial_model)` accepts one.

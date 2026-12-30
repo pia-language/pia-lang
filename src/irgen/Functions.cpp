@@ -585,6 +585,15 @@ void Gen::genFunction(const std::string &name) {
                                  ? std::string()
                                  : cat(" in the model '", what.model, "'"))));
   }
+  // The check that an axiom keeps to its steps' guards (ADR 0144, section 1).
+  if (auto g = theoryInfo_.guards.find(itemNameOf(sig));
+      g != theoryInfo_.guards.end()) {
+    llvm::SmallVector<mlir::Attribute> later;
+    for (const std::string &a : g->second.later)
+      later.push_back(b_.getStringAttr(a));
+    fn->setAttr("pia.guards", b_.getStringAttr(g->second.axiom));
+    fn->setAttr("pia.guards_without", b_.getArrayAttr(later));
+  }
   // A concept's law at a type says which law it is (requirementsUnmet).
   if (auto l = lawClaims_.find(sig.name); l != lawClaims_.end()) {
     fn->setAttr("pia.obligation", b_.getStringAttr(l->second));
@@ -617,7 +626,8 @@ void Gen::genFunction(const std::string &name) {
   // A theory's abstract spec function has no body: to the verifier it is
   // an uninterpreted function (ADR 0036).
   if (hasFlag(item, "abstract")) {
-    fn.getBody().getBlocks().clear();
+    if (!genGuard(item, sig, fn))
+      return;
     fn.setPrivate();
     fn->setAttr(PiaDialect::getSpecAttrName(), b_.getUnitAttr());
     fn->setAttr(PiaDialect::getAbstractAttrName(), b_.getUnitAttr());

@@ -1990,6 +1990,24 @@ std::optional<solve::Manifest> trustedManifest(const std::string &name,
   return m;
 }
 
+// Whether `fn` is there only to ask for the guards of the steps that an axiom
+// or another function's contract takes. A core file leaves it out: what it asks
+// is a goal of that function too, from what its body does.
+static bool onlyGuards(mlir::func::FuncOp fn) {
+  return fn->hasAttr("pia.guards") || fn->hasAttr("pia.promise_of") ||
+         fn->hasAttr("pia.promise_any");
+}
+
+// Whether a goal at `op` is that the guard of a theory's step holds.
+static bool asksGuard(mlir::SymbolTable &symbols, Operation *op) {
+  if (op->hasAttr("pia.guards_step"))
+    return true;
+  auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+  auto callee =
+      call ? symbols.lookup<mlir::func::FuncOp>(call.getCallee()) : nullptr;
+  return callee && callee->hasAttr("pia.guard");
+}
+
 // Whether a function raises no goal of its own here: another function's
 // proof, another module's, or nothing but trust stands behind it.
 static llvm::StringRef elsewhereMark(mlir::func::FuncOp fn) {
@@ -2114,6 +2132,8 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
   }
   std::vector<core::Function> out;
   for (auto fn : module.getOps<mlir::func::FuncOp>()) {
+    if (onlyGuards(fn))
+      continue;
     core::Function f;
     f.name = fn.getSymName().str();
     f.spec = fn->hasAttr(PiaDialect::getSpecAttrName());
@@ -2163,7 +2183,11 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
                        : mlir::WalkResult::interrupt();
           }).wasInterrupted())
       addLoops(module, scan, fn, width->second, terms);
-    const llvm::DenseMap<Operation *, uint32_t> indexOf = coreIndex(fn);
+    // The code of a theory's step is its guard's, whose preconditions are those
+    // that a call of the step has to meet (ADR 0144, section 1).
+    auto guard = fn->getAttrOfType<mlir::FlatSymbolRefAttr>("pia.guard");
+    mlir::func::FuncOp code = guard ? functions.lookup(guard.getValue()) : fn;
+    const llvm::DenseMap<Operation *, uint32_t> indexOf = coreIndex(code);
     llvm::DenseMap<Value, uint32_t> valueAt;
     auto number = [&](mlir::ValueRange values) {
       for (Value v : values) {
@@ -2175,11 +2199,11 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
              length == terms.lengths.end() ? 0 : length->second.second + 1});
       }
     };
-    fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
-      if (op == fn) {
-        number(fn.getArguments());
+    code.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
+      if (op == code) {
+        number(code.getArguments());
         // A declaration has parameters but no code to read them.
-        if (fn.isExternal())
+        if (code.isExternal())
           for (mlir::Type t : fn.getArgumentTypes())
             f.values.push_back({textOf(t), 0, 0});
         f.params = f.values.size();
@@ -2187,7 +2211,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       }
       core::Op o;
       o.name = op->getName().getStringRef().str();
-      if (op->getParentOp() != fn)
+      if (op->getParentOp() != code)
         o.parent = indexOf.at(op->getParentOp()) + 1;
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
         o.callee = call.getCallee().str();
@@ -2278,7 +2302,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     const unsigned width = key.second;
     auto fn = symbols.lookup<mlir::func::FuncOp>(name);
     // Of a function with no body, only an abstract one is stated.
-    if (!fn ||
+    if (!fn || onlyGuards(fn) ||
         (fn.isExternal() && !fn->hasAttr(PiaDialect::getAbstractAttrName())))
       continue;
     auto add = [&](core::Settled settled, llvm::StringRef what) {
@@ -3291,7 +3315,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       Outcome out;
       out.kind = g.kind;
       out.where = formatLoc(g.op->getLoc());
-      out.function = fn.getSymName().str();
+      auto promiser = fn->getAttrOfType<mlir::StringAttr>("pia.promise_of");
+      out.function = (promiser ? promiser : fn.getSymNameAttr()).str();
       out.claim = g.claim;
       out.generic = fn->hasAttr("pia.generic_proof");
       if (!options.only.empty() &&
@@ -3315,6 +3340,16 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         outcomes.push_back(std::move(out));
         continue;
       }
+      // An axiom, or a function's contract without its body, is asked only
+      // for its steps' guards (ADR 0144, section 1).
+      if ((fn->hasAttr("pia.guards") || fn->hasAttr("pia.promise_of")) &&
+          !asksGuard(symbols, g.op))
+        continue;
+      // One in a postcondition is asked there, of less. pia-check looks for it
+      // at the call.
+      if (g.op->hasAttr("pia.guard_twin") && !coreTerms &&
+          g.kind == ObligationKind::requires_)
+        continue;
       if (fn->hasAttr("pia.refutable") && g.kind == ObligationKind::ensures) {
         ++st.goals;
         mlir::func::FuncOp wf;
@@ -3648,6 +3683,26 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     }
   if (options.narrowTrust)
     narrowTrust(module, proofs, goalOps, outcomes, options, st);
+  // What shows a step's guard in a contract or an axiom (ADR 0144, section
+  // 1), where the function's own code cannot.
+  for (size_t i = 0; i < outcomes.size() && i < opOf.size(); ++i) {
+    if (outcomes[i].status != Status::Failed || !opOf[i])
+      continue;
+    auto of = mlir::isa<mlir::func::FuncOp>(opOf[i])
+                  ? mlir::cast<mlir::func::FuncOp>(opOf[i])
+                  : opOf[i]->getParentOfType<mlir::func::FuncOp>();
+    if (!of)
+      continue;
+    if (of->hasAttr("pia.promise_of"))
+      outcomes[i].hint =
+          "a contract takes a step only where the contract itself shows its "
+          "guard, not the function's body: say it in a 'requires', or in an "
+          "'ensures' before this one or to the left of '&&' or '==>'";
+    else if (of->hasAttr("pia.guards"))
+      outcomes[i].hint = "an axiom takes a step only under its guard, shown "
+                         "from the axioms before it: add the guard to its "
+                         "'requires'";
+  }
   // The report names type parameters as they are written, not stand-ins.
   if (auto names =
           module->getAttrOfType<mlir::DictionaryAttr>("pia.stand_ins")) {

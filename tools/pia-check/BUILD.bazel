@@ -1195,6 +1195,24 @@ sh_test(
 )
 
 sh_test(
+    name = "guarded_test",
+    size = "medium",
+    srcs = ["guarded_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/guarded.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/guarded.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+)
+
+sh_test(
     name = "raised_test",
     size = "medium",
     # Each shard has 300 s, and one alone does not have enough on macOS.

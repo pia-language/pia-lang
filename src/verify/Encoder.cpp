@@ -1130,10 +1130,20 @@ void Encoder::addAxioms(bool all) {
   // itself, one that denies its own `requires` would never apply.
   auto asked = fn_ ? fn_->getAttrOfType<mlir::StringAttr>("pia.applies")
                    : mlir::StringAttr();
+  // Whether an axiom keeps to its steps' guards is asked of those before it
+  // (ADR 0144, section 1).
+  auto without = fn_ ? fn_->getAttrOfType<mlir::ArrayAttr>("pia.guards_without")
+                     : mlir::ArrayAttr();
+  auto keptOut = [&](mlir::func::FuncOp axiom) {
+    return without &&
+           llvm::is_contained(
+               without, b_.getStringAttr(axiom.getSymName().split('<').first));
+  };
   std::vector<bool> sent(axioms.size(), false);
   for (size_t i = 0; i < axioms.size(); ++i)
     sent[i] = llvm::is_contained(sentAxioms_, axioms[i].getSymName().str()) ||
-              (asked && axioms[i].getSymName() == asked.getValue());
+              (asked && axioms[i].getSymName() == asked.getValue()) ||
+              keptOut(axioms[i]);
   // A generic's proof (ADR 0043) may use only the theories of the
   // concepts its own constraints promise.
   std::set<std::string> allowed;

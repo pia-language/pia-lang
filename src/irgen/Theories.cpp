@@ -25,6 +25,7 @@ struct Theory {
   const char *kind = "theory";  // or "model", for messages
   std::set<std::string> sorts, abstracts;  // a theory's
   std::set<std::string> constants; // the abstracts that take no parameters
+  std::set<std::string> guarded;   // the abstracts with a `requires`
   std::vector<NodePtr> axioms;  // qualified copies, for the model check
   // A theory over types (#1404): its parameters, `(k : type) (v : type)`,
   // which every member takes first, and their names.
@@ -70,20 +71,18 @@ bool unfoldArrow(Node &item, syntax::Diagnostics &diags) {
   return true;
 }
 
-// An abstract function has no body to prove a clause of, and nothing raises
-// a goal where it is used, so a clause on one would say something that piac
+// The clauses an abstract function may have. Its `requires` is the guard of
+// a step (ADR 0144, section 1): a goal wherever the step is taken. It has no
+// body to prove any other clause of, so one would say something that piac
 // never checks (#2205). An axiom says it, and the model proves the axiom.
-void refuseClauses(const Node &item, syntax::Diagnostics &diags) {
+// Returns whether it has a guard.
+bool checkClauses(const Node &item, syntax::Diagnostics &diags) {
   const std::string start =
       cat("the abstract spec function '", item.text, "' cannot take ");
+  bool guarded = false;
   for (const NodePtr &c : item.kids[2]->kids) {
     if (c->kind == NodeKind::Requires)
-      diags.error(c->loc,
-                  cat(start,
-                      "'requires', which nothing would check: put it on "
-                      "the axioms it is for, and on the functions "
-                      "whose contracts use '",
-                      item.text, "'"));
+      guarded = true;
     else if (c->kind == NodeKind::Ensures)
       diags.error(c->loc, cat(start, "'ensures', which nothing would check: "
                                      "state it as an axiom, 'let axiom name "
@@ -91,8 +90,17 @@ void refuseClauses(const Node &item, syntax::Diagnostics &diags) {
                                      "proves"));
     else
       diags.error(c->loc,
-                  cat(start, "a contract clause, since it has no body"));
+                  cat(start, "a contract clause but 'requires', since it has "
+                             "no body"));
   }
+  return guarded;
+}
+
+// Whether `n` applies one of `fns`.
+bool names(const Node &n, const std::set<std::string> &fns) {
+  if (n.kind == NodeKind::Name && fns.count(n.text))
+    return true;
+  return llvm::any_of(n.kids, [&](const NodePtr &k) { return names(*k, fns); });
 }
 
 // Names the theory's members by their qualified names inside its items,
@@ -675,7 +683,8 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       } else if (hasFlag(*m, "abstract")) {
         t.abstracts.insert(cat(t.name, ".", m->text));
         if (!unfoldArrow(*m, diags)) continue;
-        refuseClauses(*m, diags);
+        if (checkClauses(*m, diags))
+          t.guarded.insert(cat(t.name, ".", m->text));
         if (m->kids[0]->kids.empty())
           t.constants.insert(cat(t.name, ".", m->text));
       } else if (hasFlag(*m, "axiom") && hasFlag(*m, "rec")) {
@@ -701,6 +710,27 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       if (hasFlag(*m, "axiom")) t.axioms.push_back(syntax::clone(*m));
       out.push_back(std::move(m));
     }
+    // An axiom may apply a guarded step only where the guard holds, shown
+    // from the axioms before it, so that none shows its own (ADR 0144,
+    // section 1). A step's guard may name one declared after the axiom, so
+    // this waits for the whole theory.
+    if (info && !t.guarded.empty() && !hasFlag(*item, "imported") &&
+        !hasFlag(*item, "box"))
+      for (size_t i = 0; i < t.axioms.size(); ++i) {
+        const Node &axiom = *t.axioms[i];
+        if (!names(axiom, t.guarded))
+          continue;
+        NodePtr lemma = syntax::clone(axiom);
+        lemma->text = cat(t.name, ".guards", axiom.text.substr(t.name.size()));
+        lemma->flags = "lemma theory";
+        lemma->kids[1] = unitResult(axiom.loc);
+        lemma->kids[3] = syntax::makeNode(NodeKind::Unit, axiom.loc);
+        TheoryInfo::Guards &g = info->guards[lemma->text];
+        g.axiom = axiom.text;
+        for (size_t k = i; k < t.axioms.size(); ++k)
+          g.later.push_back(t.axioms[k]->text);
+        out.push_back(std::move(lemma));
+      }
   }
   // Once every theory is known: each model's sorts and functions become
   // `m.x`, and each axiom of its theory, with them in place of the

@@ -911,6 +911,68 @@ let lemma at_most (l : [u8]) (k : int{0..320}) (b : int{1..15}) : unit
 
 `count_step` takes `k1` beside `k`, rather than `k + 1`, because a trigger cannot hold arithmetic, and both are `int{0..320}`, the type the callers pass, since a conversion in the call would hide the term from the trigger. A buffer of buffers cannot be an axiom's parameter: the solver would need each element's length too. A query whose axioms quantify over buffers runs without Z3's model-based quantifier instantiation, which searches arrays for a long time before giving up, so a false goal fails at once, as "the solver gave up", with no counterexample ([theory_buffers.pia](../tests/verify/theory_buffers.pia)).
 
+## Steps with a guard
+
+Some functions of a theory only make sense for some values: a pop needs a stack that holds something. A `requires` on the abstract function says so once. It is the step's **guard**, and every contract, lemma and line of code that takes the step proves it there, in every module.
+
+<!-- example: guard.pia -->
+<!-- expect: fail -->
+```ocaml
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0
+
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+
+let many = type { n : int where n >= 0 }
+let model counts : Stack = struct
+  let sort items = many
+  let spec none : many = { n = 0 }
+  let spec count (s : many) : int = s.n
+  let spec push (s : many) : many = { n = s.n + 1 }
+  let spec pop (s : many) : many = if s.n > 0 then { n = s.n - 1 } else s
+end
+
+let stack = type { data : [u32; 64]; n : usize; items : Stack.items }
+let spec ok (s : stack) : bool = s.n <= 64 && Stack.count s.items = s.n
+
+let get (s : inout mutable stack) : u32
+  requires ok s && Stack.count s.items > 0
+  ensures ok s && s.items = Stack.pop (old s.items)
+= let i = s.n - 1 in
+  s.n <- i;
+  s.items <- Stack.pop s.items;
+  s.data.[i]
+
+let forgets (s : inout mutable stack) : unit
+  requires ok s
+= s.items <- Stack.pop s.items
+```
+
+`get` proves. `forgets` takes the step where nothing says that there is a value to pop, and fails:
+
+```
+guard.pia:38:14: failed: the precondition of 'Stack.pop' holds [the solver gave up: smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)]
+...
+24 proved, 1 failed, 0 skipped
+```
+
+- **In a contract**, a step stands only where the contract itself shows its guard: in the `requires`, in an `ensures` before it, or to the left of `&&` or `==>`. That the body checks first is not enough, since a caller reads only the contract. For a function that may find the stack empty, write `ensures result ==> Stack.count (old s.items) > 0` before `ensures result ==> s.items = Stack.pop (old s.items)`.
+- **In an axiom**, the guard must follow from the axiom's own `requires`, as in `pop_count`.
+- **The model** defines the step for every value. What it says where the guard fails is never used.
+- **A step that is always allowed has no guard.** Emptying a stack works on an empty one too, so a `clear` takes no `requires`.
+
+The guard works in a [theory over types](#theories-over-types) and across modules too, where the interface carries it ([step_guards.pia](../tests/verify/step_guards.pia), [step_guards_types.pia](../tests/verify/step_guards_types.pia), [tests/modules/step_guards.pia](../tests/modules/step_guards.pia)). How piac checks it is in [theories in the verifier](verifier.md#theories).
+
 ## Theories over types
 
 A theory can take types, `let theory S = let (t : type) => sig ... end`, the way a generic type does (#1404). Every sort of `S` is then a generic type, `S.set t`, and every spec function, axiom and lemma takes `t` first. Inside the theory its members are written plainly, `set` and `mem s x`, and mean `S.set t` and `S.mem<t> s x`. A client generic in `t` is proved once, over a stand-in for `t`, from the axioms at that stand-in, and its instances are discharged by that proof; a client at `u16` proves from the axioms at `u16`. A constant names its instance, `S.empty<u16>`.

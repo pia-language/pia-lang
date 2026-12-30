@@ -384,6 +384,10 @@ struct TypeTheoryReq {
 // reach (Gen::prepareStatics).
 inline constexpr const char *kHeldState = "held";
 
+// Makes the goals that each guarded step a contract applies is applied under
+// its guard, where no call that the verifier walks has one (Guards.cpp).
+void askGuards(mlir::ModuleOp module);
+
 class Gen {
 public:
   Gen(mlir::MLIRContext &ctx, std::string_view filename,
@@ -1099,6 +1103,8 @@ private:
   bool keepSealed(llvm::ArrayRef<BindingPtr> vars);
   bool keepSealed(Value v, Type t);
 
+  bool genGuard(const Node &item, const sema::FuncSig &sig,
+                mlir::func::FuncOp fn);
   void genAxiom(const Node &item, const sema::FuncSig &sig);
 
   void genLeanLemma(const Node &item, const sema::FuncSig &sig);
