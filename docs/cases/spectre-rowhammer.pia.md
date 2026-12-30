@@ -297,7 +297,7 @@ $ piac --verify spectre-rowhammer.pia.md
 | --- | --- | --- |
 | Spectre v1 | A hand-written `Speculation` theory checks a gadget; masked reads prove. Code that handles secrets has no protection yet | The verifier tells stable facts from control-derived ones and masks only loads that need it, where a program asks with `@harden(spectre)` and in code that handles secrets |
 | Spectre v2 and straight-line speculation | Nothing | Indirect calls devirtualised by proof; retpolines, BTI or IBT and barriers by target, checked in the object |
-| Timing leaks | `Pia.Leak`'s `secret t`, which code cannot branch on, with `select` and `reveal`, branchless code with exact contracts, the object checked after optimisation against the instructions measured data-independent, DIT on arm64, and registers, stack and freed memory cleared of secrets | Proofs that compare two runs |
+| Timing leaks | `Pia.Leak`'s `secret t`, which code cannot branch on, with `select` and `reveal`, branchless code with exact contracts, the object checked after optimisation against the instructions measured data-independent, DIT on arm64, and registers, stack and freed memory cleared of secrets. What a function reveals is proved, over two runs, to be no more than its `tells` says | Nothing more is planned |
 | Meltdown, L1TF, MDS | Secrets erased when a function returns or their memory is freed | Environment facts listed in the certificate and checked against a host before deployment, an opt-in run-time check |
 | Rowhammer | A hand-written fault model; duplicated data proved correct under it | `Pia.Fault` in the library, and a guard-row allocator over a measured DRAM map on Linux |
 

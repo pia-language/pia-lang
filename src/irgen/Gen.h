@@ -2826,6 +2826,17 @@ private:
 
   bool isRelease(llvm::StringRef callee);
 
+  bool genTells(const Node &clause);
+  bool genTellsEach(const Node &clause);
+  // Whether the function `item` states a `tells` clause.
+  static bool saysTells(const Node &item) {
+    return llvm::any_of(item.kids[2]->kids, [](const syntax::NodePtr &c) {
+      return c->kind == NodeKind::Tells;
+    });
+  }
+  bool isPublic(Type t, unsigned depth = 0);
+  void markPublic(mlir::func::FuncOp f, llvm::function_ref<bool(Value)> held);
+
   void checkSecrets(const Node &program);
   // Whether a value of type `t` is or holds a secret, of any module.
   bool isOrHoldsSecret(Type t);
@@ -2834,9 +2845,6 @@ private:
   void markSecretHolders();
 
   R noSecretOp(const Node &n, const std::string &op, Type t);
-
-  void markRelease(const Node &n, mlir::func::CallOp call,
-                   const std::string &callee);
 
   // --- `Sendable` and `Shareable` (#75) ----------------------------------
 

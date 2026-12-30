@@ -2734,6 +2734,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
              (t.kind == K::Ident && t.text == "costs" &&
               i + 2 < tokens.size() && tokens[i + 1].kind == K::Ident &&
               tokens[i + 2].text == "<=") ||
+             (t.kind == K::Ident && t.text == "tells") ||
              (t.kind == K::Let &&
               !(i + 1 < tokens.size() && tokens[i + 1].kind == K::LParen))))
           break;
@@ -2955,6 +2956,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           if (u.kind == K::Ensures || u.kind == K::Requires ||
               u.kind == K::Let || u.kind == K::End || u.kind == K::Sep ||
               u.kind == K::Eof || u.kind == K::Eq ||
+              (u.kind == K::Ident && u.text == "tells") ||
               (u.kind == K::Op && (u.text == "&&" || u.text == "||" ||
                                    u.text == "==>" || u.text == "<==>")))
             break;
@@ -3851,7 +3853,7 @@ namespace {
 // one still takes its interface's contract.
 bool callerClause(const Node &c) {
   return c.kind == N::Requires || c.kind == N::Ensures || c.kind == N::Costs ||
-         c.kind == N::Reads;
+         c.kind == N::Reads || c.kind == N::Tells;
 }
 
 bool statesContract(const Node &item) {

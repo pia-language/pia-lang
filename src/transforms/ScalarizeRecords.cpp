@@ -1052,6 +1052,10 @@ struct TriggerLowering : mlir::OpConversionPattern<contract::TriggerOp> {
 // its attributes, so codegen sees the object's fields and the box's words.
 // An `abort ()` where a record is wanted is one of its fields' types, the
 // same way (#1744).
+constexpr llvm::StringLiteral kPublicResults = "pia.public_results";
+constexpr llvm::StringLiteral kPublicCarried = "pia.public_carried";
+constexpr llvm::StringLiteral kTold = "pia.told";
+
 template <typename Op> struct FlattenLowering : mlir::OpConversionPattern<Op> {
   using mlir::OpConversionPattern<Op>::OpConversionPattern;
   mlir::LogicalResult matchAndRewrite(
@@ -1071,6 +1075,14 @@ template <typename Op> struct FlattenLowering : mlir::OpConversionPattern<Op> {
     state.addTypes(types);
     state.addAttributes(op->getAttrs());
     mlir::Operation *flat = rw.create(state);
+    // Which results are public (ADR 0104): each of a record's fields is.
+    if (auto marks = op->template getAttrOfType<mlir::DenseBoolArrayAttr>(
+            kPublicResults)) {
+      llvm::SmallVector<bool> each;
+      for (auto [n, is] : llvm::zip(counts, marks.asArrayRef()))
+        each.append(n, is);
+      flat->setAttr(kPublicResults, rw.getDenseBoolArrayAttr(each));
+    }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
     unsigned next = 0;
     for (unsigned n : counts) {
@@ -1288,15 +1300,20 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     mlir::Location loc;
   };
   std::vector<std::pair<mlir::func::FuncOp, std::vector<Named>>> params;
-  // For each function's loops, in order, what shares a length (#2001).
-  using LoopLengths =
-      std::pair<mlir::func::FuncOp,
-                std::vector<std::pair<mlir::Attribute, mlir::Attribute>>>;
+  // For each function's loops, in order, what shares a length (#2001), and
+  // which of what it carries is public (ADR 0104).
+  struct LoopMarks {
+    mlir::Attribute carried, results, open;
+  };
+  using LoopLengths = std::pair<mlir::func::FuncOp, std::vector<LoopMarks>>;
   std::vector<LoopLengths> loopLengths;
   // The results' leaves that are spec fields (ADR 0058), for every
   // function, declarations included.
   std::vector<std::pair<mlir::func::FuncOp, llvm::SmallVector<bool>>>
       specResults;
+  // The leaves of the results that a function makes public (ADR 0104).
+  std::vector<std::pair<mlir::func::FuncOp, llvm::SmallVector<bool>>>
+      toldResults;
   // The results that are an `option` of a reference, by their first
   // leaf, and the tag of the constructor with the reference (ADR 0071).
   std::vector<
@@ -1313,6 +1330,12 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
       leafSpec(t, false, rs);
     if (llvm::is_contained(rs, true))
       specResults.emplace_back(f, rs);
+    llvm::SmallVector<bool> told;
+    for (unsigned i = 0; i < f.getNumResults(); ++i)
+      told.append(leafCount(f.getResultTypes()[i]),
+                  f.getResultAttr(i, kTold) != nullptr);
+    if (llvm::is_contained(told, true))
+      toldResults.emplace_back(f, std::move(told));
     if (mlir::Attribute a = sharedLengths(f.getResultTypes()))
       f->setAttr("pia.result_lengths", a);
     llvm::SmallVector<std::pair<unsigned, mlir::Attribute>> marks;
@@ -1332,10 +1355,18 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     // attributes, so these go on after it.
     LoopLengths &loops =
         loopLengths.emplace_back(f, LoopLengths::second_type{});
-    eachLoop(f,
-             [&](mlir::Operation *, mlir::TypeRange in, mlir::TypeRange out) {
-               loops.second.emplace_back(sharedLengths(in), sharedLengths(out));
-             });
+    eachLoop(
+        f, [&](mlir::Operation *op, mlir::TypeRange in, mlir::TypeRange out) {
+          mlir::Attribute open;
+          if (auto marks =
+                  op->getAttrOfType<mlir::DenseBoolArrayAttr>(kPublicCarried)) {
+            llvm::SmallVector<bool> each;
+            for (auto [t, is] : llvm::zip(in, marks.asArrayRef()))
+              each.append(leafCount(t), is);
+            open = mlir::DenseBoolArrayAttr::get(ctx, each);
+          }
+          loops.second.push_back({sharedLengths(in), sharedLengths(out), open});
+        });
     if (f.isExternal())
       declArgs.emplace_back(f, llvm::SmallVector<Type>(f.getArgumentTypes()));
   }
@@ -1410,21 +1441,22 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
   });
 
   mlir::RewritePatternSet patterns(ctx);
-  patterns.add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
-               HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
-               SliceLowering, LoanLowering, LenLowering, MovedLowering,
-               ViewLowering, ShareLowering, AddressLowering, RecMakeLowering,
-               RecPayloadLowering, RegionLowering, StateLowering, CopyLowering,
-               TriggerLowering, ShowLowering, UnitLowering,
-               FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
-               FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
-               FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
-               FlattenLowering<BoxGiveOp>, FlattenLowering<GeneratorOp>,
-               FlattenLowering<DebugLocalOp>, FlattenLowering<MarkOp>,
-               FlattenLowering<ClosureEnvOp>, FlattenLowering<ClosureUnpackOp>,
-               FlattenLowering<ClosureStoreOp>, FlattenLowering<AbortOp>,
-               QuantifierLowering<contract::ForallOp>,
-               QuantifierLowering<contract::ExistsOp>>(types, ctx);
+  patterns
+      .add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
+           HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
+           SliceLowering, LoanLowering, LenLowering, MovedLowering,
+           ViewLowering, ShareLowering, AddressLowering, RecMakeLowering,
+           RecPayloadLowering, RegionLowering, StateLowering, CopyLowering,
+           TriggerLowering, ShowLowering, UnitLowering,
+           FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
+           FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
+           FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
+           FlattenLowering<BoxGiveOp>, FlattenLowering<GeneratorOp>,
+           FlattenLowering<DebugLocalOp>, FlattenLowering<MarkOp>,
+           FlattenLowering<contract::TellsOp>, FlattenLowering<ClosureEnvOp>,
+           FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
+           FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
+           QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   // A call keeps its attributes, as a box op does: MLIR's own call
@@ -1444,11 +1476,13 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     size_t k = 0;
     eachLoop(loops.first,
              [&](mlir::Operation *op, mlir::TypeRange, mlir::TypeRange) {
-               const auto &lengths = loops.second[k++];
-               if (lengths.first)
-                 op->setAttr("pia.carried_lengths", lengths.first);
-               if (lengths.second)
-                 op->setAttr("pia.result_lengths", lengths.second);
+               const LoopMarks &marks = loops.second[k++];
+               if (marks.carried)
+                 op->setAttr("pia.carried_lengths", marks.carried);
+               if (marks.results)
+                 op->setAttr("pia.result_lengths", marks.results);
+               if (marks.open)
+                 op->setAttr(kPublicCarried, marks.open);
              });
   }
 
@@ -1582,6 +1616,14 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     for (auto &[i, m] : marks)
       f.setResultAttr(i, PiaDialect::getOneAddressAttrName(), m);
   }
+  for (auto &[f, rs] : toldResults)
+    for (auto [i, is] : llvm::enumerate(rs))
+      if (i < f.getNumResults()) {
+        if (is)
+          f.setResultAttr(i, kTold, mlir::UnitAttr::get(ctx));
+        else
+          f.removeResultAttr(i, mlir::StringAttr::get(ctx, kTold));
+      }
   for (auto &[f, rs] : specResults)
     for (auto [i, sp] : llvm::enumerate(rs))
       if (sp && i < f.getNumResults())

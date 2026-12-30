@@ -1,5 +1,5 @@
 (* A tag check from end to end (ADR 0104): it is proved to say whether the
-   tags are the same, and its machine code passes the check on each target,
+   tags are the same and to tell nothing else of them, and its machine code passes the check on each target,
    optimised or not. leak_errors.pia has the one that stops at the first byte
    that differs, which is refused.
 // RUN: rm -rf %t && mkdir -p %t
@@ -18,6 +18,7 @@ import Pia.Leak.Leak { secret, hide_all, reveal, same_bytes }
 interface Tag = sig
   let tag_ok : (tag : [u8]) -> (want : [secret u8]) -> bool
     requires len tag = 16 && len want = 16
+    tells forall (i in 0 .. 16). tag.[i] = want.[i].raw
     ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
 end
 
@@ -25,7 +26,8 @@ let tag_ok (tag : [u8]) (want : [secret u8]) : bool
 = reveal (same_bytes (hide_all tag) want)
 
 (* PROVED: trusted: that no instruction's time shows a secret on the CPU this runs on, as on those measured:
-   PROVED: trusted: 'Pia.Leak.reveal (Pia.Leak.same_bytes (Pia.Leak.hide_all tag) want)' makes a secret public
+   PROVED: trusted: that 'tag_ok' may tell 'forall (i in 0 .. 16). tag.[i] = want.[i].raw'
+   PROVED: proved: 'Pia.Leak.reveal<bool>' tells no more than this function's 'tells'
    PROVED: 0 failed, 0 skipped
 
    No branch, and the registers are cleared at the end.

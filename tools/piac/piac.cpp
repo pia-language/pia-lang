@@ -1743,6 +1743,7 @@ void printTrustReport(
   };
   unsigned n = 0, assumes = 0;
   std::set<std::string> trustedAxioms;  // and `assume file:line:col`
+  std::set<std::string> told;
   // A lowering's MLIR is trusted to do what the proved body does (ADR
   // 0065, step 1). Its text is known once codegen has spliced in the core
   // types, so this compiles a copy of the module that far. With
@@ -1828,14 +1829,31 @@ void printTrustReport(
          << "of '" << c.getCallee().str() << "'\n";
       ++n;
     });
-    f.walk([&](mlir::func::CallOp c) {
-      if (!c->hasAttr("pia.releases"))
-        return;
-      os << pia::verify::formatLoc(c.getLoc()) << ": trusted: '"
-         << c->getAttrOfType<mlir::StringAttr>("pia.releases").getValue().str()
-         << "' makes a secret public\n";
-      ++n;
-    });
+    // What a function tells of a secret is proved to be no more than it says
+    // in its 'tells' (ADR 0104, section 2). That it may tell this is for
+    // people to judge. An instance says what its generic does, and what piac
+    // made says what is written elsewhere.
+    if (!f->hasAttr("pia.instance_of") && !f->hasAttr("pia.generic_imported") &&
+        !f->hasAttr("pia.stand_in_of") && !f.isExternal() &&
+        !f->hasAttr(pia::PiaDialect::getImportAttrName())) {
+      auto generic = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof");
+      std::string of = (generic ? generic.getValue() : f.getSymName()).str();
+      of = of.substr(0, of.find('('));
+      if (of.find_first_of("@'#[") == std::string::npos &&
+          f.getSymName().find("(box_") == llvm::StringRef::npos &&
+          !llvm::StringRef(of).starts_with("erased_"))
+        for (auto t : f.getBody().front().getOps<pia::contract::TellsOp>()) {
+          std::string line = pia::cat(
+              pia::verify::formatLoc(t.getLoc()), ": trusted: that '", of,
+              "' may tell '",
+              t->getAttrOfType<mlir::StringAttr>("pia.text").getValue().str(),
+              "'\n");
+          if (!told.insert(line).second)
+            continue;
+          os << line;
+          ++n;
+        }
+    }
     f.walk([&](pia::ViewOp v) {
       os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe view "
          << "of foreign memory in '" << f.getSymName().str() << "'\n";

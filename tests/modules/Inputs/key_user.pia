@@ -6,4 +6,5 @@ let mix (a : Keys.key) (b : Keys.key) : Keys.key
 = a ^ b ^ { raw = 1 }
 
 let told (a : Keys.key) (b : Keys.key) : u32
+  tells a.raw ^ b.raw
 = Keys.open_key (a ^ b)

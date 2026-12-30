@@ -1,0 +1,35 @@
+(* What a `tells` clause may not say (ADR 0104, section 2).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let key = type { raw : u32 } @secret(shown)
+let shown (k : key) : u32
+  tells k
+= k.raw
+
+let spec doubled (k : key) : u64
+  tells k
+= 2 * k.raw
+let lemma small (k : key) : unit
+  tells k
+  ensures k.raw <= max u32
+= ()
+
+let last (k : key) : u32
+  tells result
+= shown k
+
+let whole (a : [key]) : u32
+  requires len a = 3
+  tells [a.[i] for i < 3]
+= shown a.[0]
+
+let closed (k : key) : u32
+= let f = (let (x : key) : u32 tells x => shown x) in f k
+
+(*
+// CHECK: tells_errors.pia:10:3: error: a spec function or a lemma never runs, so it tells nothing; a 'tells' clause belongs on code
+// CHECK: tells_errors.pia:13:3: error: a spec function or a lemma never runs, so it tells nothing; a 'tells' clause belongs on code
+// CHECK: tells_errors.pia:18:9: error: unknown name 'result'
+// CHECK: tells_errors.pia:23:10: error: each element that '{{[[]}}... for i < n]' tells is an integer or a bool, not a key; name the field, as in 'xs.{{[[]}}i].raw'
+// CHECK: tells_errors.pia:27:32: error: a lambda takes only 'requires' and 'ensures'; a recursive helper is a named 'let rec'
+*)

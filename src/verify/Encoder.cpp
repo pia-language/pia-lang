@@ -226,7 +226,8 @@ bool isContractSink(Operation *op) {
                    contract::HoldsOp, contract::InvariantOp,
                    contract::DecreasesOp, contract::AssertOp,
                    contract::AssumeOp, contract::ObligationOp, contract::OldOp,
-                   contract::YieldOp, contract::TriggerOp>(op);
+                   contract::YieldOp, contract::TriggerOp, contract::TellsOp>(
+      op);
 }
 
 bool insideQuantifier(Operation *op) {
@@ -1445,6 +1446,7 @@ Value Encoder::recApply(const std::string &name, llvm::ArrayRef<Value> args,
     b_.setInsertionPointToStart(solverBlock_);
     Value c = create<mlir::smt::DeclareFunOp>(range, b_.getStringAttr(name));
     interpreted_[name] = c;
+    bothRuns_.insert(c);
     return c;
   }
   return apply(name, args, range);
@@ -2081,6 +2083,7 @@ Value Encoder::declareSpec(mlir::func::FuncOp f, size_t result, Type sort,
   if (result > 0)
     own += cat("!", result);
   coreNames_[fun] = own + len.str();
+  bothRuns_.insert(fun);
   return fun;
 }
 
@@ -2113,6 +2116,7 @@ Value Encoder::interpreted(llvm::StringRef name, llvm::ArrayRef<Type> domain,
   Value f = create<mlir::smt::DeclareFunOp>(
       mlir::smt::SMTFuncType::get(ctx_, domain, range), b_.getStringAttr(name));
   interpreted_[name] = f;
+  bothRuns_.insert(f);
   return f;
 }
 
@@ -2407,6 +2411,8 @@ void Encoder::declareParam(mlir::BlockArgument arg, unsigned index) {
       return;
     arrays_[arg] = declare(sort, "");
     symbolsOf(index).value = declaredName(arrays_[arg]);
+    if (fn_.getArgAttr(index, "pia.public"))
+      bothRuns_.insert(arrays_[arg]);
     // An `out` buffer holds nothing yet: every element is empty
     // (ADR 0048, section 6).
     if (holdsSlices(t))
@@ -2434,12 +2440,15 @@ void Encoder::declareParam(mlir::BlockArgument arg, unsigned index) {
       assertTerm(inRange(len, indexRange()));
       lengths_[arg] = len;
       symbolsOf(index).length = declaredName(len);
+      bothRuns_.insert(len);
     }
     return;
   }
   if (auto v = havocFor(arg, name)) {
     env_[arg] = *v;
     symbolsOf(index).value = declaredName(*v);
+    if (fn_.getArgAttr(index, "pia.public"))
+      bothRuns_.insert(*v);
   }
 }
 
