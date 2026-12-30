@@ -41,6 +41,10 @@ constexpr Hint kHints[] = {
     {"the postcondition holds", "contracts",
      "either the ensures is wrong, or the body lost a fact: callers see only "
      "a callee's ensures, and after a loop only its invariant."},
+    {"keeps the invariant of '", "contracts",
+     "a function that changes a state leaves its invariant true when it "
+     "returns: change the other states that the invariant names too, or ask "
+     "for what is missing with a requires."},
     {"the loop invariant holds", "loops",
      "an invariant must hold on entry and survive one iteration on its own; "
      "bound accumulators by the loop variable."},

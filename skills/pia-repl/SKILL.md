@@ -98,7 +98,7 @@ level : mutable u8 = 0  (* 1 proved *)
 raise : () -> unit  (* 5 proved *)
 - : unit = ()
 - : u8 = 1
-[1]:2:19: failed: the postcondition holds
+[1]:2:19: failed: 'force' keeps the invariant of 'level'
 [5]: error: 1 obligation failed; nothing was committed
 level : mutable u16 = 10  (redefined, migrated from mutable u8)  (* 3 proved *)
 - : u16 = 10

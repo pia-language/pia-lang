@@ -1,0 +1,45 @@
+(* States that an interface lists, for the rule of Pia.Check.States that a
+   function whose entry has no `@changes` of one leaves it as it was. Of those
+   that say nothing, `peek`, `most`, `over`, `sums`, `look` and `both` get a
+   state and pass it on, and only read. *)
+module Marks.Tank : Tanks
+
+interface Tanks = sig
+  let level : fixed u32 invariant level <= 100
+  let last : fixed u32
+  let fill : (n : u32) -> unit @changes(level) requires n <= 100 ensures level = n
+  let peek : () -> u32 ensures result = level
+  let most : (n : u32) -> u32 ensures result >= level
+  let over : (n : u32) -> bool ensures result = (level > n)
+  let sums : (n : u8) -> u32
+  let look : () -> u32
+  let both : () -> u32 @changes(last) ensures last = level
+  let plain : () -> u32
+end
+
+let level : mutable u32 invariant level <= 100 = 0
+let last : mutable u32 = 0
+\ No interface lists it, so nobody is told of it.
+let calls : mutable u32 = 0
+
+let fill (n : u32) : unit = level <- n
+let peek () : u32 = level
+
+\ Reads in one arm, and in a call in a branch.
+let most (n : u32) : u32 = if n < level then level else n
+let over (n : u32) : bool = if n = 0 then peek () > 0 else level > n
+
+\ Reads in a loop.
+let sums (n : u8) : u32 =
+  let sum : mutable u32 = 0 in
+  (for i in 0 .. n do sum <- (sum % 1000) + level done);
+  sum
+
+\ Writes what is not listed.
+let look () : u32 = calls <- (calls % 1000) + 1; level
+
+\ Changes one of the two, and passes both to one that changes neither.
+let gap () : bool = last < level
+let both () : u32 = last <- level; if gap () then 1 else level
+
+let plain () : u32 = 3

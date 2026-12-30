@@ -1419,6 +1419,27 @@ sh_test(
 )
 
 sh_test(
+    name = "marks_test",
+    size = "small",
+    srcs = ["marks_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/marks.pia)",
+        "$(rootpath testdata/marks_on.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/marks.pia",
+        "testdata/marks_on.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
     name = "solve_test",
     size = "small",
     srcs = ["solve_test.sh"],

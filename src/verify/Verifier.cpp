@@ -2067,7 +2067,23 @@ static std::string detailOf(Operation *op) {
   // The bytes that a call kept, which nothing may use after it.
   if (mlir::isa<contract::HavocOthersOp>(op) && op->hasAttr("pia.gone"))
     return "pia.gone";
+  // Importers take the function to leave this state as it was (ADR 0144).
+  if (mlir::isa<StateOp>(op) && op->hasAttr("pia.unchanged"))
+    return "pia.unchanged";
   return out;
+}
+
+// Whether `@changes` of the imported `fn` names the state that its argument
+// `arg` is. The states come last, in the order of `pia.statics`.
+static bool saysChanges(mlir::func::FuncOp fn, unsigned arg) {
+  auto statics = fn->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+  auto changes = fn->getAttrOfType<mlir::ArrayAttr>("pia.changes");
+  unsigned at = 0;
+  for (unsigned i = 0; i < arg; ++i)
+    at += fn.getArgAttr(i, "pia.static") != nullptr;
+  if (!statics || at >= statics.size())
+    return true;
+  return changes && llvm::is_contained(changes, statics[at]);
 }
 
 // Which operands a call may write what they hold of, as core::Op::writes. What
@@ -2080,6 +2096,14 @@ static uint32_t writesOf(mlir::func::CallOp call, mlir::func::FuncOp callee) {
   const bool any = !callee || call->hasAttr("pia.unsafe") ||
                    (callee.isExternal() &&
                     !callee->hasAttr(PiaDialect::getAbstractAttrName()));
+  // Another module's listed state, which its interface does not say the
+  // function changes: that module's core file answers for it (ADR 0144).
+  auto leaves = [&](unsigned i) {
+    return callee->hasAttr(PiaDialect::getImportAttrName()) &&
+           !callee->hasAttr("pia.reenters") &&
+           callee.getArgAttr(i, PiaDialect::getSpecStateAttrName()) &&
+           !saysChanges(callee, i);
+  };
   uint32_t out = 0;
   for (auto [i, v] : llvm::enumerate(call.getOperands())) {
     // A number is given by what it is.
@@ -2091,7 +2115,7 @@ static uint32_t writesOf(mlir::func::CallOp call, mlir::func::FuncOp callee) {
     auto has = [&](const char *word) {
       return mods && sema::hasModifier(mods.getValue(), word);
     };
-    if (any || has("out") || has("inout") || has("mutable"))
+    if (any || ((has("out") || has("inout") || has("mutable")) && !leaves(i)))
       out |= uint32_t(1) << std::min<size_t>(i, 31);
   }
   return out;

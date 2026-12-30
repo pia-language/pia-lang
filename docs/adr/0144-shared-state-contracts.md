@@ -228,6 +228,7 @@ Sizes compare the steps with each other; they are not durations. Each step bring
 - A state of a sort or of `int` is a hidden parameter that is spec state, and codegen erases its ops. `zeros`, which the example uses for `data`, does not exist for arrays: the array is written out.
 - `src/sema/State.cpp` gives a function that uses a state, or writes one that an invariant over several names, every state of that invariant. The launch proves that the initial values meet it together.
 - A `@locked` or `@per_thread` state, and one that an earlier REPL cell made, cannot stand in an invariant over several states yet: no point in the program is known where all of them are at rest.
+- A goal that fails says who broke what, `'clear' keeps the invariant of 'level'`, at the invariant.
 - Each state has a frame of its own: a function ensures that each state it does not write is unchanged, and its loops keep that ([#2412](https://github.com/pia-language/pia-lang/issues/2412)).
 - A write to part of an array state is made where the part lies ([#2410](https://github.com/pia-language/pia-lang/issues/2410)).
 - `pia-check` needs no new rule: the invariant is an ordinary contract clause, and a write to a part is a load, a store and a store back.
@@ -241,8 +242,15 @@ Sizes compare the steps with each other; they are not durations. Each step bring
 - What an importer's own functions change is worked out, and written in its interface as `@changes("Undo.steps")`.
 - An importer's `main` knows the published invariant and not the first value. It learns the value from a function's `ensures`, or resets it.
 - `Contract.lean` has the version of `state_sound` for listed states, `listed_sound`, and a program that goes wrong when an unmarked function changes the state (`mark_needed`).
-- `pia-check` accepts these proofs with no new rule: the promises that a module makes of its states are goals. That a call with no mark leaves a state alone it takes on piac's word, until the core file has the marks.
-- Left of step 2: the marks in the core file.
+- `pia-check` accepts these proofs with no new rule: the promises that a module makes of its states are goals. That a call with no mark leaves a state alone it checks itself, below.
+
+### As built: step 2, the marks in the core file
+
+- The core file marks each listed state that an exported function gets and its interface entry does not name in `@changes`: `pia.unchanged`, beside the `pia.state` that gets it (`markUnchanged` in `tools/piac/piac.cpp`). Its format is as it was.
+- `pia-check` shows of each that no operation of the function may write the state, through the functions it calls (`leaves` in `tools/pia-check/States.pia`). It counts those it shows, and with `--require-facts` it refuses a file with one that it does not, and names the function.
+- A call of another module's function writes a listed state only if that module's interface says so. That module's core file answers for it.
+- This is the premise that `listed_sound` in `Contract.lean` has of an unmarked function: its body sets the state nowhere, and calls only others like it.
+- Which functions the interface leaves unmarked stays piac's word, as the contracts do. So does what code that comes back may change, which `@reenters` says.
 
 ### As built: step 2, part of a parameter
 

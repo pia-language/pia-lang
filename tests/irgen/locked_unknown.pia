@@ -15,7 +15,7 @@ let read_back () : unit =
   assert x = 3
 
 (* The lock is given back with the state's invariant true. *)
-(* CHECK: locked_unknown.pia:[[@LINE+2]]:49: failed: the postcondition holds
+(* CHECK: locked_unknown.pia:[[@LINE+2]]:49: failed: 'grow' keeps the invariant of 'small'
 *)
 let small : mutable u32 @locked invariant small <= 9 = 0
 let grow () : unit = small <- 10
