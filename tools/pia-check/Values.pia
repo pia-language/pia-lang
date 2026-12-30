@@ -32,7 +32,8 @@
    in a fixed array's type, a slice's end less its start, 0 for an empty one, how
    many atomic cells a module's state has, what a `while` loop hands its body,
    what an `if` picks between those its branches yield, or what a buffer of slices
-   has at the index that the code loads.
+   has at the index that the code loads, or how long a view of memory was asked for
+   to be (Pia.Check.Starts).
 
    A term counts in 68 or 132 bits, and the code in whole numbers, so a mark
    also has how great the number may be: `size` is 1 more than a count of bits
@@ -51,7 +52,7 @@ import Pia.Check.Names.Names { at_place, is_at_place, does_end_it, does_test, en
 import Pia.Check.Parts.Parts { columns, the_columns, does_wrap, gauged, head, is_gauged, is_named_so, named_so, the_head, wraps, tagged, is_tagged, part, is_part, part_long, is_part_long }
 import Pia.Check.Capped.Capped { adds_up, does_add_up }
 import Pia.Check.Alike.Alike { beside, is_beside, reaches, does_reach }
-import Pia.Check.Starts.Starts { placed, is_placed }
+import Pia.Check.Starts.Starts { placed, is_placed, viewed, is_viewed }
 import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
 
 interface Values = sig
@@ -675,7 +676,7 @@ let spec inside (c : core) (l : logic) (b : base) (w : u32) : u32 @opaque
 let spec fenced (c : core) (k : code) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
   let d = means c.class k.detail o in
-  d = 117 && q >= 74 && q <= 77 || d = 148 && (q >= 74 && q <= 76 || q = 113 || q = 114)
+  d = 117 && q >= 74 && q <= 77 || d = 148 && (q >= 74 && q <= 78 || q = 113 || q = 114)
 
 let spec confined (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (w : u32) (z : u32) : bool @opaque
 = if means c.class k.detail o = 117 then stopped c l b s w z else means c.class k.detail o = 148 && turned c l b s w z
@@ -683,7 +684,7 @@ let spec confined (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : 
 let spec exact (c : core) (l : logic) (b : base) (o : usize) (z : u32) (x : u32) (y : u32) (i : u8) (j : u8) : bool @opaque
 = let q = means c.class c.oname o in
   let m = breadth c l b z in
-  i <> 0 && j <> 0 && worked c l b q 84 z x y && (if q = 77 || q = 114 then i < m else has_room q i (reach c l b q o z y j) m)
+  i <> 0 && j <> 0 && worked c l b q 84 z x y && (if q = 77 || q = 78 || q = 114 then i < m else has_room q i (reach c l b q o z y j) m)
 
 let spec clamps (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool @opaque
 = let t = get k.types (b.value + v) in
@@ -825,7 +826,7 @@ let spec drawn (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usi
 let spec spans (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = measurable n b v = false ||
   (get k.long (b.value + v) <> 0 && int b.term + long_at k b v < get l.tend f &&
-   (counted c k l n b v || beside c k l n f b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v || either c k l n f b (get n.by (b.value + v) - 1) v || former c k n f b (get n.by (b.value + v) - 1) v || outright c k l f b (get n.by (b.value + v) - 1) v || lodged c k l n f b (get n.by (b.value + v) - 1) v || dealt c k l n f b (get n.by (b.value + v) - 1) v)))
+   (counted c k l n b v || beside c k l n f b v || viewed c k n f b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v || either c k l n f b (get n.by (b.value + v) - 1) v || former c k n f b (get n.by (b.value + v) - 1) v || outright c k l f b (get n.by (b.value + v) - 1) v || lodged c k l n f b (get n.by (b.value + v) - 1) v || dealt c k l n f b (get n.by (b.value + v) - 1) v)))
 
 let spec stands (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = known n b v = false ||
@@ -1411,7 +1412,7 @@ let is_fenced (c : core) (k : code) (o : usize) : bool
 with fenced
 = let q = meaning c.class c.oname o in
   let d = meaning c.class k.detail o in
-  d = 117 && q >= 74 && q <= 77 || d = 148 && (q >= 74 && q <= 76 || q = 113 || q = 114)
+  d = 117 && q >= 74 && q <= 77 || d = 148 && (q >= 74 && q <= 78 || q = 113 || q = 114)
 
 let is_confined (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (w : u32) (z : u32) : bool
   ensures result = confined c k l b o s w z
@@ -1424,7 +1425,7 @@ let is_exact (c : core) (l : logic) (b : base) (o : usize) (z : u32) (x : u32) (
 with exact
 = let q = meaning c.class c.oname o in
   let m = the_breadth c l b z in
-  i <> 0 && j <> 0 && is_worked c l b q 84 z x y && (if q = 77 || q = 114 then i < m else does_have_room q i (the_reach c l b q o z y j) m)
+  i <> 0 && j <> 0 && is_worked c l b q 84 z x y && (if q = 77 || q = 78 || q = 114 then i < m else does_have_room q i (the_reach c l b q o z y j) m)
 
 let does_clamp (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool
   ensures result = clamps c k l n b o v
@@ -1689,6 +1690,7 @@ with spans
     if row k.long at = 0 || tb + w >= row l.tend f then false
     else if is_counted c k l n b v then true
     else if is_beside c k l n f b v then true
+    else if is_viewed c k n f b v then true
     else i <> 0 && (is_cut c k l n f b (i - 1) v || is_lengthy c k n b (i - 1) v || is_either c k l n f b (i - 1) v || is_former c k n f b (i - 1) v || is_outright c k l f b (i - 1) v || is_lodged c k l n f b (i - 1) v || is_dealt c k l n f b (i - 1) v))
 
 let does_stand (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool
@@ -1885,6 +1887,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
     else if meaning c.class c.oname o = 115 then (
       if is_former c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o = 211 then (if is_dealt c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
+    else if meaning c.class c.oname o = 224 then (if is_viewed c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b v then put long at 1 else ())
     else if meaning c.class c.oname o <> 106 then ()
     else if is_known { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b (the_operand k o 1) &&
             is_known { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b (the_operand k o 2) &&

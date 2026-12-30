@@ -98,7 +98,7 @@ The three views of `Heap.pia` that are trusted today are then checked. One state
 ## Steps
 
 1. `unsafe lent at n` in contracts, the goals at calls and views, and what a call forgets. `Pia.Mem` first: its three trusted views become goals, over one `assume`. Built.
-2. The rows for *lent* and *whole* in the core file, and `pia-check` laying them out for its kernel.
+2. The rows for *lent* and *whole* in the core file, and `pia-check` laying them out for its kernel. Built so far: the checker reads where each buffer and view starts, how long it is and that it is aligned from the code (`tools/pia-check/Starts.pia`).
 3. The warning, off by default until `Pia.Mem` has none, then on. Then module by module: `Pia.Sync`, `Pia.Task`, `Pia.Io`, `Pia.Coro`, `Pia.Gpu`.
 
 ## Alternatives

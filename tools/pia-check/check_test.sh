@@ -42,6 +42,7 @@ views=${25}
 counted=${26}
 assumed=${27}
 eased=${28}
+starts=${29}
 core=$tmp/good.core
 
 "$piac" --verify --core-file="$core" "$src" >"$tmp/report" || fail "piac"
@@ -1029,6 +1030,29 @@ for x in 0 6 7; do
   # The last two are themselves counted here.
   [ "$x" = 0 ] || got=$((got + 1))
   [ "$got" -lt "$have" ] || fail "a loop's end without fact $x: $got, not under $have"
+done
+
+# Where a buffer, a part of one or a view is, that all of it is in the address
+# space, and that it is aligned for its elements: not when the elements, the
+# parts or the address are another's, or the greatest address is, nor of a view
+# when what makes it is something else. A goal about an address asks for it.
+core=$tmp/starts.core
+"$piac" --verify --no-lint --core-file="$core" "$starts" >/dev/null ||
+  fail "piac, on starts"
+expect 0 "$core" "23 more follow from the range that the type of a number, a length or an element has, or say where a buffer is"
+expect 0 "$core" "0 more ask for something that no rule here says yet"
+expect 0 "$core" "6 more are taken on the compiler's word"
+for change in "slice<!pia.int<0, 65535>/slice<!pia.int<0, 65536> 1 9" \
+  "slice<!pia.int<0, 18446744073709551615>/slice<!pia.int<1, 18446744073709551615> 0 9" \
+  "slice<!pia.int<0, 4294967295>/slice<!pia.int<0, 1294967295> 1 11" \
+  "pia.address/pia.addrexx 3 22" "pia.view/pia.vixw 3 8" "pia.rem/pia.xem 2 10" \
+  "bv<18446744073709551615>/bv<18446744073709551614> 8 24"; do
+  left=${change##* } change=${change% *}
+  LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "
+${change##* } more ask for something that no rule here says yet"
+  expect 0 "$tmp/bad.core" "
+$left more are taken on the compiler's word"
 done
 
 # What an `assume` in the program says is counted apart from the compiler's

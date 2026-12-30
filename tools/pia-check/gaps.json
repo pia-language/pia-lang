@@ -62,11 +62,11 @@
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
   "tests/verify/address_views.pia": {
-   "goals": 46,
+   "goals": 17,
    "promises": 6,
    "calls": 3,
    "contracts": 4,
-   "facts": 41
+   "facts": 21
   },
   "tests/verify/arena.pia": {
    "goals": 3,
@@ -84,7 +84,6 @@
    "goals": 2
   },
   "tests/verify/bits.pia": {
-   "goals": 1,
    "contracts": 1
   },
   "tests/verify/blanket_param.pia": {
@@ -113,20 +112,17 @@
   },
   "tests/verify/by_lean.pia": {},
   "tests/verify/callee_exact.pia": {},
-  "tests/verify/cast_aligned.pia": {
-   "goals": 2
-  },
+  "tests/verify/cast_aligned.pia": {},
   "tests/verify/cast_arrays.pia": {
-   "goals": 2,
+   "goals": 1,
    "facts": 3
   },
   "tests/verify/cast_variants.pia": {
    "facts": 1
   },
   "tests/verify/cast_writes.pia": {
-   "goals": 5,
-   "promises": 2,
-   "calls": 1
+   "goals": 3,
+   "promises": 2
   },
   "tests/verify/cells_state.pia": {
    "facts": 1
@@ -259,11 +255,10 @@
   "tests/verify/law_conclusion_trigger.pia": {},
   "tests/verify/lease_moved_out.pia": {},
   "tests/verify/lent_bytes.pia": {
-   "goals": 28,
+   "goals": 10,
    "promises": 2,
-   "calls": 1,
    "contracts": 3,
-   "facts": 24
+   "facts": 4
   },
   "tests/verify/lent_numbers.pia": {},
   "tests/verify/lent_record.pia": {
