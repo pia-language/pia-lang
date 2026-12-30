@@ -80,7 +80,7 @@ A view within a buffer is already written to the core file as `pia.address` and 
 
 Each of these stays as trusted as it is today, and the trust report lists it:
 
-- **An address kept in memory or handed to another function without its buffer**, as a task's handle keeps its cell's. It has no provenance, so its view is of section 3. The next step, the list's invariant as a theory, says what the words of listed blocks hold.
+- **An address kept in memory or handed to another function without its buffer**, as a task's handle keeps its cell's. It has no provenance, so its view is of section 3. What the words of listed blocks hold is said by the next step, the list's invariant as a theory (`Listed` in `Pia.Mem.Blocks`, [ADR 0132](0132-types-share-spans-through-one-span-pool.md), section 7).
 - **What other threads write.** The theorems in `tests/lean/Threads.lean` back it.
 - **Hazards other than bounds and alignment**, such as a use after a block was given back. They need the states of ranges, which the third step brings.
 
