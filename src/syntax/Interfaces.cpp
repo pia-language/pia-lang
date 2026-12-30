@@ -149,7 +149,8 @@ void resolveDotted(Node &root, const Imported &imp) {
     // The interface qualifies the word where the file imports a type of
     // that name.
     if (n.kids.size() > 1 && n.kids[1]->kind == N::Field && unsafeWord(n, 1))
-      if (auto d = dotted(*n.kids[1]); d && imp.types.contains(unalias(*d, imp))) {
+      if (auto d = dotted(*n.kids[1]);
+          d && imp.types.contains(unalias(*d, imp))) {
         n.kids[1]->kind = N::Name;
         n.kids[1]->kids.clear();
       }
