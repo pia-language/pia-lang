@@ -7,6 +7,9 @@
    least number that they give is. So a sum that is kept at a greatest number,
    `if x + 1 > m then m else x + 1`, is no greater than m.
 
+   A quotient is no greater than what is divided, where a literal divides it
+   or the facts say that the divisor is greater than 0.
+
    This works in numbers, where Ranges.pia only compares what the file spells.
    A number is of 64 bits and two more, and a sum has a greatest one only in a
    sort that has bits to spare for those, so that it does not wrap.
@@ -44,25 +47,29 @@ interface Sizes = sig
   let spec rest : (a : size) -> (b : size) -> (sure : bool) -> size
   (** The number that t says u is no greater than, on the way w. *)
   let spec top_in : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (t : u32) -> (u : u32) -> (n : u32) -> size
-  (** t says that a number with no sign is no greater than u. *)
-  let spec low_in : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (t : u32) -> (u : u32) -> (n : u32) -> bool
+  (** A number with no sign, and not 0 where `more`. *)
+  let spec floor : (a : size) -> (more : bool) -> bool
+  (** t says that a number with no sign is no greater than u, or, where
+      `more`, that u is greater than 0. *)
+  let spec low_in : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (t : u32) -> (u : u32) -> (more : bool) -> (n : u32) -> bool
   (** The same of the condition q, 1 more than its term, or 0. *)
   let spec top_if : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (q : u32) -> (u : u32) -> size
-  let spec low_if : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (q : u32) -> (u : u32) -> bool
+  let spec low_if : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (q : u32) -> (u : u32) -> (more : bool) -> bool
   (** The same of the condition q where it does not hold: that u is greater
       than a literal, or no less than one. *)
   let spec top_not : (class : [u8]) -> (l : logic) -> (tb : u32) -> (q : u32) -> (u : u32) -> size
   (** The least that the facts that end at y give. *)
   let spec top_by : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> size
-  let spec low_by : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> bool
+  let spec low_by : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (more : bool) -> (y : u32) -> bool
   (** The least that the way w and the facts give of u. *)
   let spec tops : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> size
-  (** They say that u is no less than 0. *)
-  let spec lows : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> bool
+  (** They say that u is no less than 0, or, where `more`, greater. *)
+  let spec lows : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (more : bool) -> (y : u32) -> bool
   (** What they give of u, where r is what its terms do. *)
   let spec told : (r : size) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> size
   (** What an operator of the class k gives, of what its terms are, where
-      `sure` says that a sum has bits to spare or that a divisor is a literal. *)
+      `sure` says that a sum has bits to spare or that a divisor is a literal.
+      A divisor that is none is greater than 0. *)
   let spec made : (k : u8) -> (sure : bool) -> (a : size) -> (b : size) -> size
   let spec sized : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> (n : u32) -> size
   (** So u is no less than the literal named lit, or no greater. *)
@@ -149,18 +156,22 @@ let rec spec top_in (class : [u8]) (l : logic) (tb : u32) (w : way) (t : u32) (u
   then top_in class l tb w (arg_of l (tb + t) 1) u (n - 1)
   else { ok = false; big = 0; top = 0 }
 
-let rec spec low_in (class : [u8]) (l : logic) (tb : u32) (w : way) (t : u32) (u : u32) (n : u32) : bool @opaque
+let spec floor (a : size) (more : bool) : bool
+= a.ok && (more = false || a.big <> 0 || a.top <> 0)
+
+let rec spec low_in (class : [u8]) (l : logic) (tb : u32) (w : way) (t : u32) (u : u32) (more : bool) (n : u32) : bool @opaque
   decreases n
 = takes l (tb + t) 2 &&
   (means class l.top (tb + t) = 30 && arg_of l (tb + t) 1 = u && means class l.top (tb + arg_of l (tb + t) 0) = 29 &&
-   (value l (get l.top (tb + arg_of l (tb + t) 0))).ok ||
+   floor (value l (get l.top (tb + arg_of l (tb + t) 0))) more ||
    (means class l.top (tb + t) = 34 || means class l.top (tb + t) = 35) && arg_of l (tb + t) 0 = u &&
-   means class l.top (tb + arg_of l (tb + t) 1) = 29 && (value l (get l.top (tb + arg_of l (tb + t) 1))).ok ||
+   means class l.top (tb + arg_of l (tb + t) 1) = 29 &&
+   floor (value l (get l.top (tb + arg_of l (tb + t) 1))) (more && means class l.top (tb + t) = 35) ||
    n <> 0 &&
    (means class l.top (tb + t) = 18 &&
-    (low_in class l tb w (arg_of l (tb + t) 0) u (n - 1) || low_in class l tb w (arg_of l (tb + t) 1) u (n - 1)) ||
+    (low_in class l tb w (arg_of l (tb + t) 0) u more (n - 1) || low_in class l tb w (arg_of l (tb + t) 1) u more (n - 1)) ||
     means class l.top (tb + t) = 20 && on_way class l tb w (arg_of l (tb + t) 0) 32 &&
-    low_in class l tb w (arg_of l (tb + t) 1) u (n - 1)))
+    low_in class l tb w (arg_of l (tb + t) 1) u more (n - 1)))
 
 let spec top_if (class : [u8]) (l : logic) (tb : u32) (w : way) (q : u32) (u : u32) : size @opaque
 = if q = 0 then { ok = false; big = 0; top = 0 } else top_in class l tb w (q - 1) u 32
@@ -171,8 +182,8 @@ let spec top_not (class : [u8]) (l : logic) (tb : u32) (q : u32) (u : u32) : siz
   else if means class l.top (tb + q - 1) = 35 then under_it (value l (get l.top (tb + arg_of l (tb + q - 1) 1)))
   else { ok = false; big = 0; top = 0 }
 
-let spec low_if (class : [u8]) (l : logic) (tb : u32) (w : way) (q : u32) (u : u32) : bool @opaque
-= q <> 0 && low_in class l tb w (q - 1) u 32
+let spec low_if (class : [u8]) (l : logic) (tb : u32) (w : way) (q : u32) (u : u32) (more : bool) : bool @opaque
+= q <> 0 && low_in class l tb w (q - 1) u more 32
 
 let rec spec top_by (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (y : u32) : size @opaque
   decreases y
@@ -180,27 +191,27 @@ let rec spec top_by (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (
   else least (top_in class l tb w (get l.term (xb + y - 1)) u 8)
     (if get l.before (xb + y - 1) < y then top_by class l tb xb w u (get l.before (xb + y - 1)) else { ok = false; big = 0; top = 0 })
 
-let rec spec low_by (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (y : u32) : bool @opaque
+let rec spec low_by (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (more : bool) (y : u32) : bool @opaque
   decreases y
 = y <> 0 &&
-  (low_in class l tb w (get l.term (xb + y - 1)) u 8 ||
-   get l.before (xb + y - 1) < y && low_by class l tb xb w u (get l.before (xb + y - 1)))
+  (low_in class l tb w (get l.term (xb + y - 1)) u more 8 ||
+   get l.before (xb + y - 1) < y && low_by class l tb xb w u more (get l.before (xb + y - 1)))
 
 let spec tops (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (y : u32) : size @opaque
 = least (top_if class l tb w w.path u) (least (top_if class l tb w w.so u) (least (top_if class l tb w w.so' u)
     (least (top_not class l tb w.no u) (least (top_not class l tb w.no' u) (top_by class l tb xb w u y)))))
 
-let spec lows (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (y : u32) : bool @opaque
-= low_if class l tb w w.path u || low_if class l tb w w.so u || low_if class l tb w w.so' u || low_by class l tb xb w u y
+let spec lows (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (more : bool) (y : u32) : bool @opaque
+= low_if class l tb w w.path u more || low_if class l tb w w.so u more || low_if class l tb w w.so' u more || low_by class l tb xb w u more y
 
 let spec told (r : size) (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (y : u32) : size @opaque
-= if r.ok || lows class l tb xb w u y then least r (tops class l tb xb w u y) else { ok = false; big = 0; top = 0 }
+= if r.ok || lows class l tb xb w u false y then least r (tops class l tb xb w u y) else { ok = false; big = 0; top = 0 }
 
 let spec made (k : u8) (sure : bool) (a : size) (b : size) : size @opaque
 = if k = 46 then least a b
   else if k = 47 then either a b
   else if k = 48 then shifted a b
-  else if k = 40 then shared a b
+  else if k = 40 then (if sure then shared a b else a)
   else if k = 44 then rest a b sure
   else if k = 42 && sure then sum a b
   else { ok = false; big = 0; top = 0 }
@@ -213,8 +224,9 @@ let rec spec sized (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u
     told (most (sized class l tb xb (into w (arg_of l (tb + u) 0) true) (arg_of l (tb + u) 1) y (n - 1))
            (sized class l tb xb (into w (arg_of l (tb + u) 0) false) (arg_of l (tb + u) 2) y (n - 1))) class l tb xb w u y
   else if takes l (tb + u) 2 && (means class l.top (tb + u) = 40 || means class l.top (tb + u) = 42 || means class l.top (tb + u) = 44 || means class l.top (tb + u) >= 46) &&
-    \ A shift and a divisor are no more than a literal only where they are one.
-    ((means class l.top (tb + u) <> 48 && means class l.top (tb + u) <> 40) || means class l.top (tb + arg_of l (tb + u) 1) = 29) then
+    \ A shift is by a literal, and a divisor is one or is greater than 0.
+    ((means class l.top (tb + u) <> 48 && means class l.top (tb + u) <> 40) || means class l.top (tb + arg_of l (tb + u) 1) = 29 ||
+     means class l.top (tb + u) = 40 && lows class l tb xb w (arg_of l (tb + u) 1) true y) then
     told (made (means class l.top (tb + u))
            (if means class l.top (tb + u) = 42 then wide (means class l.sort (tb + u)) else means class l.top (tb + arg_of l (tb + u) 1) = 29)
            (sized class l tb xb w (arg_of l (tb + u) 0) y (n - 1)) (sized class l tb xb w (arg_of l (tb + u) 1) y (n - 1))) class l tb xb w u y
@@ -280,8 +292,12 @@ with top_in
     else if k = 20 && is_on_way class l tb w p 32 then the_top class l tb w q u (n - 1)
     else { ok = false; big = 0; top = 0 })
 
-let rec is_low (class : [u8]) (l : logic) (tb : u32) (w : way) (t : u32) (u : u32) (n : u32) : bool
-  ensures result = low_in class l tb w t u n
+let is_floor (a : size) (more : bool) : bool
+  ensures result = floor a more
+= a.ok && (more = false || a.big <> 0 || a.top <> 0)
+
+let rec is_low (class : [u8]) (l : logic) (tb : u32) (w : way) (t : u32) (u : u32) (more : bool) (n : u32) : bool
+  ensures result = low_in class l tb w t u more n
   decreases n
 with low_in
 = let base : usize = tb in
@@ -292,12 +308,12 @@ with low_in
     let p = nth_arg l a 0 in
     let q = nth_arg l a 1 in
     if k = 30 then (
-      if q = u && meaning class l.top (base + p) = 29 then (let v = the_value l (row l.top (base + p)) in v.ok) else false)
+      if q = u && meaning class l.top (base + p) = 29 then is_floor (the_value l (row l.top (base + p))) more else false)
     else if k = 34 || k = 35 then (
-      if p = u && meaning class l.top (base + q) = 29 then (let v = the_value l (row l.top (base + q)) in v.ok) else false)
+      if p = u && meaning class l.top (base + q) = 29 then is_floor (the_value l (row l.top (base + q))) (more && k = 35) else false)
     else if n = 0 then false
-    else if k = 18 then is_low class l tb w p u (n - 1) || is_low class l tb w q u (n - 1)
-    else if k = 20 then is_low class l tb w q u (n - 1) && is_on_way class l tb w p 32
+    else if k = 18 then is_low class l tb w p u more (n - 1) || is_low class l tb w q u more (n - 1)
+    else if k = 20 then is_low class l tb w q u more (n - 1) && is_on_way class l tb w p 32
     else false)
 
 let the_top_if (class : [u8]) (l : logic) (tb : u32) (w : way) (q : u32) (u : u32) : size
@@ -320,10 +336,10 @@ with top_not
       else if k = 34 then the_value l (row l.top (base + v))
       else one_under (the_value l (row l.top (base + v)))))
 
-let is_low_if (class : [u8]) (l : logic) (tb : u32) (w : way) (q : u32) (u : u32) : bool
-  ensures result = low_if class l tb w q u
+let is_low_if (class : [u8]) (l : logic) (tb : u32) (w : way) (q : u32) (u : u32) (more : bool) : bool
+  ensures result = low_if class l tb w q u more
 with low_if
-= if q = 0 then false else is_low class l tb w (q - 1) u 32
+= if q = 0 then false else is_low class l tb w (q - 1) u more 32
 
 let the_top_by (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (last : u32) : size
   ensures result = top_by class l tb xb w u last
@@ -343,19 +359,19 @@ with top_by
   done;
   the_least so_far { ok = false; big = 0; top = 0 }
 
-let is_low_by (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (last : u32) : bool
-  ensures result = low_by class l tb xb w u last
+let is_low_by (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (more : bool) (last : u32) : bool
+  ensures result = low_by class l tb xb w u more last
 with low_by
 = let y : mutable u32 = last in
   let found : mutable bool = false in
   let base : usize = xb in
   while found = false && y <> 0
-    invariant (found || low_by class l tb xb w u y) = low_by class l tb xb w u last
+    invariant (found || low_by class l tb xb w u more y) = low_by class l tb xb w u more last
     decreases y
   do
     let at = base + y - 1 in
     let b = row l.before at in
-    (if is_low class l tb w (row l.term at) u 8 then found <- true else ());
+    (if is_low class l tb w (row l.term at) u more 8 then found <- true else ());
     y <- (if b < y then b else 0)
   done;
   found
@@ -366,15 +382,15 @@ with tops
 = the_least (the_top_if class l tb w w.path u) (the_least (the_top_if class l tb w w.so u) (the_least (the_top_if class l tb w w.so' u)
     (the_least (the_top_not class l tb w.no u) (the_least (the_top_not class l tb w.no' u) (the_top_by class l tb xb w u y)))))
 
-let is_lows (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (y : u32) : bool
-  ensures result = lows class l tb xb w u y
+let is_lows (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (more : bool) (y : u32) : bool
+  ensures result = lows class l tb xb w u more y
 with lows
-= is_low_if class l tb w w.path u || is_low_if class l tb w w.so u || is_low_if class l tb w w.so' u || is_low_by class l tb xb w u y
+= is_low_if class l tb w w.path u more || is_low_if class l tb w w.so u more || is_low_if class l tb w w.so' u more || is_low_by class l tb xb w u more y
 
 let what_told (r : size) (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (y : u32) : size
   ensures result = told r class l tb xb w u y
 with told
-= if r.ok || is_lows class l tb xb w u y then the_least r (the_tops class l tb xb w u y) else { ok = false; big = 0; top = 0 }
+= if r.ok || is_lows class l tb xb w u false y then the_least r (the_tops class l tb xb w u y) else { ok = false; big = 0; top = 0 }
 
 let the_sum (a : size) (b : size) : size
   ensures result = sum a b
@@ -394,7 +410,8 @@ with made, either, shifted, shared, rest
   else if k = 48 then (
     if a.ok && b.ok && a.big = 0 && b.big = 0 then { ok = true; big = 0; top = (if b.top < 64 then a.top >> b.top else 0) } else { ok = false; big = 0; top = 0 })
   else if k = 40 then (
-    if a.ok && b.ok && a.big = 0 && b.big = 0 && b.top <> 0 then { ok = true; big = 0; top = a.top / b.top } else { ok = false; big = 0; top = 0 })
+    if sure = false then a
+    else if a.ok && b.ok && a.big = 0 && b.big = 0 && b.top <> 0 then { ok = true; big = 0; top = a.top / b.top } else { ok = false; big = 0; top = 0 })
   else if k = 44 then (
     if a.ok && b.ok then (if sure && b.big = 0 && b.top <> 0 && is_less a b = false then { ok = true; big = 0; top = b.top - 1 } else a)
     else { ok = false; big = 0; top = 0 })
@@ -420,7 +437,7 @@ with sized
          let g = nth_arg l a 0 in
          let h = nth_arg l a 1 in
          let lit = meaning class l.top (base + h) = 29 in
-         if (k = 48 || k = 40) && lit = false then { ok = false; big = 0; top = 0 }
+         if lit = false && (k = 48 || k = 40 && is_lows class l tb xb w h true y = false) then { ok = false; big = 0; top = 0 }
          else what_made k (if k = 42 then is_wide (meaning class l.sort a) else lit)
            (the_size class l tb xb w g y (n - 1)) (the_size class l tb xb w h y (n - 1)))
        else { ok = false; big = 0; top = 0 }) in

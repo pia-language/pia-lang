@@ -55,3 +55,10 @@ let capped (n : int{0..9}) : u8
     k <- k - 1
   done;
   x
+
+(* A quotient by a number that is greater than 0 is no greater than what it
+   divides, which is all that is known of it. *)
+let shared (x : int{0..177}) (by : int{3..36}) : u8
+  requires low (x / by)
+  ensures (x / by) < 99
+= 8

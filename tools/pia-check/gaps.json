@@ -3,16 +3,16 @@
   "lib/Pia/Core/Algo/BinarySearch.pia": {},
   "lib/Pia/Core/Algo/Heap.pia": {
    "meanings": 3,
-   "facts": 16
+   "facts": 1
   },
   "lib/Pia/Core/Algo/Merge.pia": {
    "goals": 1,
-   "facts": 5
+   "facts": 3
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
   "lib/Pia/Core/Algo/Numeric.pia": {},
   "lib/Pia/Core/Algo/PartialSort.pia": {
-   "facts": 12
+   "facts": 1
   },
   "lib/Pia/Core/Algo/Partition.pia": {},
   "lib/Pia/Core/Algo/Permutation.pia": {},
@@ -29,9 +29,7 @@
   "lib/Pia/Core/Algo/SetUnion.pia": {
    "meanings": 1
   },
-  "lib/Pia/Core/Algo/Sort.pia": {
-   "facts": 9
-  },
+  "lib/Pia/Core/Algo/Sort.pia": {},
   "lib/Pia/Core/Ascii.pia": {},
   "lib/Pia/Core/Bit.pia": {
    "goals": 4,
@@ -40,7 +38,7 @@
   },
   "lib/Pia/Core/Charconv.pia": {
    "meanings": 2,
-   "facts": 12
+   "facts": 2
   },
   "lib/Pia/Core/Digits.pia": {
    "promises": 1
@@ -71,11 +69,11 @@
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
   "tests/verify/address_views.pia": {
-   "goals": 44,
+   "goals": 46,
    "promises": 6,
    "calls": 3,
    "contracts": 4,
-   "facts": 35
+   "facts": 41
   },
   "tests/verify/arena.pia": {
    "goals": 3,
@@ -272,6 +270,13 @@
   },
   "tests/verify/law_conclusion_trigger.pia": {},
   "tests/verify/lease_moved_out.pia": {},
+  "tests/verify/lent_bytes.pia": {
+   "goals": 28,
+   "promises": 2,
+   "calls": 1,
+   "contracts": 3,
+   "facts": 24
+  },
   "tests/verify/lent_numbers.pia": {},
   "tests/verify/lent_record.pia": {
    "calls": 1,
@@ -405,8 +410,7 @@
   "tests/verify/records.pia": {},
   "tests/verify/reference_model.pia": {},
   "tests/verify/refines.pia": {
-   "goals": 1,
-   "facts": 3
+   "goals": 1
   },
   "tests/verify/refines_generic.pia": {},
   "tests/verify/refines_unit.pia": {},
@@ -669,6 +673,7 @@
   "tests/verify/lambda_named.pia",
   "tests/verify/lambda_requires.pia",
   "tests/verify/lambda_writes.pia",
+  "tests/verify/lent_bytes_unproved.pia",
   "tests/verify/lent_slots.pia",
   "tests/verify/linear_overwrite_errors.pia",
   "tests/verify/loop_moves_keep.pia",
