@@ -3280,8 +3280,15 @@ private:
 
   std::string stillUsed(const BindingPtr &x, const Node &at, const Node *use);
 
-  void forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
-                     llvm::ArrayRef<Value> except = {}, Value by = Value());
+  // Leaves out a buffer that `known` holds of, and says whether there was one.
+  bool
+  forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
+                llvm::ArrayRef<Value> except = {}, Value by = Value(),
+                llvm::function_ref<bool(const StorageKey &)> known = nullptr);
+
+  bool namedApart(const Binding &x, const StorageKey &key, Value by,
+                  const std::set<Binding *> &written,
+                  const std::set<Binding *> *rebound);
 
   void sliceLeaves(Location l, Value v, Type t,
                    llvm::SmallVectorImpl<Value> &out,
