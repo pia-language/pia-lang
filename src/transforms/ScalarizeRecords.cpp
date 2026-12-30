@@ -907,6 +907,14 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     for (unsigned j : castOrder(leafTypes, bytes)) {
       auto view = make<ViewOp>(rw, op.getLoc(), leafTypes[j], addr,
                                shared ? shared : len);
+      // The first field's view stands for them all: the elements of the record
+      // are in the buffer, and each other field is a part of them.
+      if (auto each = op->getAttr("pia.each"); each && !shared && bytes[j] != 0)
+        view->setAttr("pia.each", each);
+      else if (auto none = op->getAttr("pia.no_bytes"); none && !shared)
+        view->setAttr("pia.no_bytes", none);
+      else if (shared || bytes[j] == 0)
+        view->setAttr("pia.part", rw.getUnitAttr());
       if (bytes[j] == 0) {
         if (spec[j])
           view->setAttr(PiaDialect::getSpecStateAttrName(), rw.getUnitAttr());

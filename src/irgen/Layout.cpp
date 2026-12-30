@@ -447,6 +447,19 @@ bool Gen::fillsOver(const Node &n, const Node &arg, Value bytes) {
   return true;
 }
 
+// Says on a view of a buffer how many elements of the one make an element of
+// the other, as the file for the checker has it: the detail of a constant, or
+// the name of what stands for a type's unknown size.
+void Gen::sayEach(mlir::Operation *view, Value ratio) {
+  if (auto k = ratio.getDefiningOp<ConstantOp>())
+    view->setAttr(
+        "pia.each",
+        b_.getStringAttr(cat("value=", llvm::toString(k.getValue(), 10, true),
+                             " : i", k.getValue().getBitWidth())));
+  else if (auto call = ratio.getDefiningOp<mlir::func::CallOp>())
+    view->setAttr("pia.each", b_.getStringAttr(call.getCallee()));
+}
+
 // `cast b`: the elements of `b` seen as elements of another plain type,
 // the slice type the context gives, `let w : [u32] = cast b` (ADR 0100,
 // amendment, section 8). Plain types are whole integer types and
@@ -562,10 +575,11 @@ R Gen::genCast(const Node &n, Type expected) {
   std::string what = typeName(sl.getElementType());
   // Sizes are powers of two, so one divides the other: k old elements
   // make a new one, or one old element makes k new ones.
-  Value count;
+  Value count, ratio;
   if (abstractTo || abstractFrom) {
     Value s =
         standInSize(l, abstractTo ? sl.getElementType() : bs.getElementType());
+    ratio = s;
     // Bytes counted out as k elements, `b.[0 .. k * size_of t]` with an
     // exact product, are k elements: the whole-number goal is that the
     // bytes are the product, and the count is k, so the proof never
@@ -606,7 +620,7 @@ R Gen::genCast(const Node &n, Type expected) {
       count = exactWrap(create<MulOp>(l, usize, have, s, wrap));
     }
   } else if (from <= size) {
-    Value k = counterConst(l, size / from);
+    Value k = ratio = counterConst(l, size / from);
     if (!contract_ && !ghost_) {
       auto whole = create<contract::AssertOp>(
           l, cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, k, mode),
@@ -626,7 +640,8 @@ R Gen::genCast(const Node &n, Type expected) {
       derivedAssume(l, cmp(l, CmpPredicate::le, have,
                            counterConst(l, top.getZExtValue())));
     }
-    count = create<MulOp>(l, usize, have, counterConst(l, from / size), mode);
+    ratio = counterConst(l, from / size);
+    count = create<MulOp>(l, usize, have, ratio, mode);
   }
   Value at = create<FromIndexOp>(
       l, usize, create<AddressOp>(l, b_.getIndexType(), b->value));
@@ -637,6 +652,7 @@ R Gen::genCast(const Node &n, Type expected) {
   // The view covers its source's bytes and no others, so the overlap
   // checks may count it as a span of the source (castSource).
   op->setAttr("pia.within", b_.getUnitAttr());
+  sayEach(op, ratio);
   // A record's fields are laid out largest first, each aligned to its
   // own size, at most a word.
   op->setAttr("pia.align",

@@ -49,7 +49,11 @@ broken() {
   out=$("$check" --require-kept "$tmp/bad.core") || status=$?
   lacks=$(printf '%s\n' "$out" |
     sed -n 's/: the bytes that a call has to lend are not known to be$//p' | tr '\n' ' ')
-  [ "$status" = "$([ -z "$lacks" ] && echo 0 || echo 1)" ] ||
+  # A view of the bytes may be what is wrong instead (within_test.sh).
+  want=0
+  [ -z "$lacks" ] || want=1
+  case $out in *"is known to be there"*) want=1 ;; esac
+  [ "$status" = "$want" ] ||
     fail "--require-kept: status $status where '$lacks' may lend too few"
   lacks=${lacks% }
   echo "${lacks:--}"
@@ -97,7 +101,8 @@ each "$types" "$(word 8)" "$bytes" "$wide"
 # means. Its two widths are asked about, but not what no slice is made of.
 each "$detail" "$ops" "$exact" "$empty"
 [ "$seen" = " - - - - - as_many as_many - - - - - at_start - further - - further further further further - on on on - - as_many as_many as_many as_many as_many" ] || fail "with sums that may wrap:$seen"
-# Another constant, 4 for 8: in `one` it is what every call has to lend.
+# Another constant, 4 for 8: in `one` it is what every call has to lend. What
+# the file says of a view has the same text, and is nothing to a call.
 each "$detail" "$ops" "$(string 'value=8 : i128')" "$(string 'value=4 : i128')"
-[ "$seen" = " - at_start+further+on - - as_many - at_start - - - further - - on - as_many" ] || fail "with another constant:$seen"
+[ "$seen" = " - at_start+further+on - - - as_many - at_start - - - further - - on - as_many" ] || fail "with another constant:$seen"
 echo PASS
