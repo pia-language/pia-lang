@@ -35,6 +35,9 @@ enum class Settled : std::uint32_t {
                  // requirement of a concept, at the instances of the generics
                  // whose proofs call it: one operation, `pia.meets`, for each,
                  // right after `why`
+  Target = 11,   // it is no function, but the function that gives what `why`,
+                 // a constant of a theory, is on the target compiled for: one
+                 // operation, `pia.meets`, right after `why`
 };
 
 // A term of a query: an operator with its attributes, a declared constant

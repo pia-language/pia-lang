@@ -2223,6 +2223,16 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     core::arrange(f);
     dropMadeByCalls(f, terms);
     out.push_back(std::move(f));
+    // What gives a constant of the target's theory where the module runs.
+    if (auto by = text(fn, "pia.target_value");
+        fn.isExternal() && fn.getNumArguments() == 0 && functions.count(by)) {
+      core::Function given;
+      given.name = cat("target ", fn.getSymName().str());
+      given.settled = core::Settled::Target;
+      given.why = fn.getSymName().str();
+      given.ops.push_back({"pia.meets", 0, by});
+      out.push_back(std::move(given));
+    }
     if (!fn.isExternal() || !isRequirement(fn))
       continue;
     // What met it at the instances that rest on a proof that calls it.

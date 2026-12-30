@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-Status: Proposed. Dean asked for string literals and `print` in the next minor release ([#2238](https://github.com/pia-language/pia-lang/issues/2238)), and chose on the [design doc](https://claude.ai/artifact/U6P8zd9Q1ztb2YP7A6692H) that a `print` that fails returns the error, that every function is imported, `print` too, that literals have a type of their own, and that there are raw ones. The rest is for review. All of it is built. Builds on [ADR 0028](0028-error-propagation-and-cleanup.md) (errors), [ADR 0039](0039-module-and-interface-syntax.md) (imports) and [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (slices of slices).
+Status: Accepted (Dean, 2026-12-30). Dean asked for string literals and `print` in the next minor release ([#2238](https://github.com/pia-language/pia-lang/issues/2238)), and chose on the [design doc](https://claude.ai/artifact/U6P8zd9Q1ztb2YP7A6692H) that a `print` that fails returns the error, that every function is imported, `print` too, that literals have a type of their own, and that there are raw ones. All of it is built. Builds on [ADR 0028](0028-error-propagation-and-cleanup.md) (errors), [ADR 0039](0039-module-and-interface-syntax.md) (imports) and [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (slices of slices).
 
 ## Context
 
