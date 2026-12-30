@@ -8,7 +8,7 @@ Amended by [ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md) 
 
 Amended by [ADR 0134](0134-pregel-vertex-programs-over-semiring-kernels.md) (SQL/PGQ graph queries join the milestone) and [ADR 0137](0137-sql-dsl-as-a-compiler-in-metaprograms.md) (the SQL DSL is a compiler in metaprograms, each query's output proved, a query a `Pia.Exec` sender the engine schedules).
 
-[ADR 0146](0146-a-storage-engine-that-runs-pushed-code.md) (Proposed) would amend libraries 4 and 5: the engine runs pushed, proved code in its block scan, reads and writes pages itself instead of mapping files, and starts with a B+ tree.
+[ADR 0146](0146-a-storage-engine-that-runs-pushed-code.md) amends libraries 4 and 5: the engine runs pushed, proved code in its block scan, reads and writes pages itself instead of mapping files, and starts with a B+ tree.
 
 ## Context
 

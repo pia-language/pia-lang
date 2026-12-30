@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-Status: Proposed. Sections 3, 4, 5 and 6 record Dean's answers on decision cards (2026-12-28)
+Status: Accepted (Dean, 2026-12-30), section 8 included. Sections 3, 4, 5 and 6 record Dean's answers on decision cards (2026-12-28). Nothing here is built
 
 Amends [ADR 0082](0082-release-0-3-0-gates.md) (libraries 4 and 5: block I/O and the embedded database) and fills in step 10 of [ADR 0137](0137-sql-dsl-as-a-compiler-in-metaprograms.md).
 
@@ -66,19 +66,19 @@ Each write requires that recovery from every state a crash could leave gives the
 
 ### 8. One writer, many readers on snapshots
 
-This section is new since the design doc, and is a proposal. One transaction writes at a time, and readers work on snapshots that a writer never changes, so transactions are serialisable. A secondary index is a B+ tree of its own, changed in the transaction that changes its table, and an invariant ties the two. Changing a table's columns while it holds data waits for live-value migration ([#1608](https://github.com/pia-language/pia-lang/issues/1608)).
+(Dean, 2026-12-30.) One writer is the simplest rule to prove, and a later ADR can loosen it. One transaction writes at a time, and readers work on snapshots that a writer never changes, so transactions are serialisable. A secondary index is a B+ tree of its own, changed in the transaction that changes its table, and an invariant ties the two. Changing a table's columns while it holds data waits for live-value migration ([#1608](https://github.com/pia-language/pia-lang/issues/1608)).
 
 ## Steps
 
-1. The block view, the pushed stages and their laws, over tables in memory.
-2. Boxed block stages and the change-over to a session. The compiler calls such stages through a box since [#2243](https://github.com/pia-language/pia-lang/pull/2243).
-3. The device theory, the crash rule, and a device in memory and one over a file.
-4. The page pool.
-5. The log, recovery and checkpoints.
-6. The B+ tree on pages, with zone maps in parents, and secondary indexes.
-7. Raw devices on Linux.
+1. The block view, the pushed stages and their laws, over tables in memory ([#2381](https://github.com/pia-language/pia-lang/issues/2381)).
+2. Boxed block stages and the change-over to a session. The compiler calls such stages through a box since [#2243](https://github.com/pia-language/pia-lang/pull/2243) ([#2382](https://github.com/pia-language/pia-lang/issues/2382)).
+3. The device theory, the crash rule, and a device in memory and one over a file ([#2383](https://github.com/pia-language/pia-lang/issues/2383)).
+4. The page pool ([#2384](https://github.com/pia-language/pia-lang/issues/2384)).
+5. The log, recovery and checkpoints ([#2385](https://github.com/pia-language/pia-lang/issues/2385)).
+6. The B+ tree on pages, with zone maps in parents, and secondary indexes ([#2386](https://github.com/pia-language/pia-lang/issues/2386)).
+7. Raw devices on Linux ([#2387](https://github.com/pia-language/pia-lang/issues/2387)).
 
-Steps 1 to 3 need neither SQL nor networking and can go side by side.
+Steps 1 and 3 need neither each other, SQL nor networking, and can go side by side. Step 2 follows step 1.
 
 ## How the ADR checklist holds
 
