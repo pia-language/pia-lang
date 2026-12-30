@@ -1,0 +1,135 @@
+(* What a record holds may be the memory written, by another name, and then
+   what was read through the record is not known after the write (#2370). Each
+   function claims the value from before the write, and fails.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let pair = type { a : [u32]; b : [u32] }
+let hold = let (r : region) => type { s : borrowed(r) mutable [u32] }
+
+let head (xs : [u32]) : borrowed(xs) [u32]
+  requires len xs > 0
+  ensures len result = 1 && result.[0] = xs.[0]
+= xs.[0 .. 1]
+
+let part (r : region) (h : borrowed mutable hold r) : borrowed(r) mutable [u32]
+  ensures result = h.s
+= h.s
+
+let poke (@keeps p : inout mutable [u32]) : unit
+  requires len p > 0
+  ensures p.[0] = 1
+= p.[0] <- 1
+
+(* A view of it that has no name of its own.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let unnamed (b : inout mutable [u32]) (c : [u32]) : u32
+  requires len b > 0 && b.[0] = 7
+  ensures result = 7
+= let m : pair = { a = head b; b = c } in
+  b.[0] <- 1;
+  m.a.[0]
+
+(* A view of it that has a name.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let named (b : inout mutable [u32]) (c : [u32]) : u32
+  requires len b > 0 && b.[0] = 7
+  ensures result = 7
+= let s = head b in
+  let m : pair = { a = s; b = c } in
+  b.[0] <- 1;
+  m.a.[0]
+
+(* Another name for it.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let renamed (b : inout mutable [u32]) (c : [u32]) : u32
+  requires len b > 0 && b.[0] = 7
+  ensures result = 7
+= let n = b in
+  let m : pair = { a = n; b = c } in
+  b.[0] <- 1;
+  m.a.[0]
+
+(* The record in another record's place, and a call that writes.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let called (b : inout mutable [u32]) (c : [u32]) : u32
+  requires len b > 0 && b.[0] = 7
+  ensures result = 7
+= let m : pair = { a = b; b = c } in
+  let n = m in
+  poke b;
+  n.a.[0]
+
+(* The part of it that is written.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let a_part (b : inout mutable [u32]) : u32
+  requires len b > 3 && b.[2] = 7
+  ensures result = 7
+= let m : pair = { a = b.[0 .. 2]; b = b.[2 .. 4] } in
+  b.[2] <- 1;
+  m.b.[0]
+
+(* A record that an `if` chose.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let chosen (a : [u32]) (b : inout mutable [u32]) (c : [u32]) (k : bool) : u32
+  requires len a > 0 && len b > 0 && a.[0] = 7 && b.[0] = 7
+  ensures result = 7
+= let m : pair = if k then { a = a; b = c } else { a = b; b = c } in
+  b.[0] <- 1;
+  m.a.[0]
+
+(* A view of the same region.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let in_region (r : region) (h : inout mutable hold r) (c : [u32]) : u32
+  requires len h.s = 1 && h.s.[0] = 7
+  ensures result = 7
+= let p = part h in
+  let m : pair = { a = p; b = c } in
+  h.s.[0] <- 1;
+  m.a.[0]
+
+(* The write goes through the view.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let through_view (r : region) (h : inout mutable hold r) (c : [u32]) : u32
+  requires len h.s = 1 && h.s.[0] = 7
+  ensures result = 7
+= let p : mutable = part h in
+  let m : pair = { a = h.s; b = c } in
+  p.[0] <- 1;
+  m.a.[0]
+
+(* The second iteration reads what the first wrote.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+7]]:19: failed: the loop invariant holds after each iteration
+*)
+let in_loop (b : inout mutable [u32]) (c : [u32]) : u32
+  requires len b > 0 && b.[0] = 7
+  ensures result = 7
+= let m : pair = { a = b; b = c } in
+  let x : mutable u32 = 7 in
+  for i in 0 .. 2 invariant x = 7 do
+    x <- m.a.[0];
+    b.[0] <- 1
+  done;
+  x
+
+(* Beside a buffer that it may not be: the caller's to prove.
+   CHECK: record_held_writes_unproved.pia:[[@LINE+9]]:10: failed: the arguments for 'b' and 'a' of 'beside' do not overlap
+*)
+let beside (a : [u32]) (b : inout mutable [u32]) : u32
+  requires len a > 0 && len b > 0 && a.[0] = 7
+  ensures result = 7
+= let m : pair = { a = a; b = b } in b.[0] <- 1; m.a.[0]
+let twice (b : inout mutable [u32]) : u32
+  requires len b > 0 && b.[0] = 7
+  ensures result = 7
+= beside b b
+
+(* CHECK: 10 failed
+*)
