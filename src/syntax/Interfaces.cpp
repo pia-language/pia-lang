@@ -134,7 +134,7 @@ bool unsafeWord(const Node &n, size_t i) {
     return false;
   const Node &word = *n.kids[1];
   return (word.kind == N::Name || word.kind == N::Field) &&
-         words.count(word.text);
+         words.contains(word.text);
 }
 
 // `M.f` in the program becomes the Name `M.f` of the imported item.
@@ -149,7 +149,7 @@ void resolveDotted(Node &root, const Imported &imp) {
     // The interface qualifies the word where the file imports a type of
     // that name.
     if (n.kids.size() > 1 && n.kids[1]->kind == N::Field && unsafeWord(n, 1))
-      if (auto d = dotted(*n.kids[1]); d && imp.types.count(unalias(*d, imp))) {
+      if (auto d = dotted(*n.kids[1]); d && imp.types.contains(unalias(*d, imp))) {
         n.kids[1]->kind = N::Name;
         n.kids[1]->kids.clear();
       }
@@ -179,11 +179,11 @@ void resolveDotted(Node &root, const Imported &imp) {
 void rewrite(Node &root, const Imported &imp, Diagnostics &diags) {
   std::set<const Node *> words;
   preorder(root, [&](Node &n) {
-    if (words.count(&n))
+    if (words.contains(&n))
       return false;
     if (n.kids.size() > 1 && n.kids[1]->kind == N::Name && unsafeWord(n, 1))
       if (auto u = imp.unqualified.find(n.kids[1]->text);
-          u != imp.unqualified.end() && imp.types.count(u->second))
+          u != imp.unqualified.end() && imp.types.contains(u->second))
         words.insert(n.kids[1].get());
     if (n.kind == N::TypeName || n.kind == N::TypeInst ||
         n.kind == N::SigInclude) {
