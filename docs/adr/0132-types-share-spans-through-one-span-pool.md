@@ -104,6 +104,14 @@ Amendment (2026-12-27): **heaps for each thread, and how a block goes home, as b
 - **A thread that ends hands nothing over.** Its heaps, and what is in its inboxes, wait in its slot for the next thread that has it.
 - **Blocks over 32 KiB** come from the process's one heap, behind a lock (section 9), whichever thread takes or gives them.
 
+Amendment (2026-12-30, Dean on his decision dashboard): **a word of free blocks, as built** ([#1300](https://github.com/pia-language/pia-lang/issues/1300), PR [#2310](https://github.com/pia-language/pia-lang/pull/2310)). A heap for each thread keeps, beside its mail, one span's free blocks of the smallest tier as a word: `cw`, a bit for each free block, and `cs`, the span and its size class (`(span << 9) | class`).
+
+- **Taken whole.** When the mail is empty and a take is for 512 bytes or less, `carve_word` takes every free block of the class's top span at once: `Pia.Mem.Slab.pick_word` clears the span's mask in the slab's books and `Pia.Mem.Tiers.take_word` passes it up, so the books say all of them are lent, in one write rather than one for each block.
+- **Served by bit.** `from_word` lends the word's lowest block (`tzcnt`) and clears its bit (`blsr`), without touching the tiers' books, which already say it is lent. It runs after the mail: the mail is read, and filled again from the inbox, first. With the word first, 64 types took 8% longer, for six more instructions on each take.
+- **Given back on tidy.** `tidy` gives each block still in the word back to the tiers (`flush_word`), so a heap that stops allocating keeps none. The proofs see the word through `Listed`, as the list above.
+- **Measured** (`bench/heaps` in a cloud container, medians of 7, nanoseconds an object, before and after, with glibc for comparison): 100 rounds of 100,000 made then dropped, 33.4 to 30.3 (glibc 25.2); 1,000,000 at a time, 51.3 to 47.1 (glibc 43.9); one made and dropped, and four threads, unchanged. Under callgrind, a take of a batch fell from 200 instructions to 111, and the batch case from 268.0M to 229.3M in all.
+- **One of each of 64 types got slower,** 20.6 to 23.8 ns (glibc 12.8), with the same instructions: the 64 copies of each type's take conflict in the instruction cache (I1 misses 7.42M to 9.00M), which [#2309](https://github.com/pia-language/pia-lang/issues/2309) tracks.
+
 ### 8. Checklist
 
 - **Strongest guarantee by default.** Every default heap and every heap a program makes uses the pool; nothing opts in. The only trusted fact stays `mmap`'s in `Pia.Sys.Pages`. Every block is proved to go back to the heap that lent it and every run to the pool.
