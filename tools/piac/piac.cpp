@@ -1863,12 +1863,15 @@ void printTrustReport(
                        v->hasAttr("pia.of_buffer") || v->hasAttr("pia.fill");
       auto held = mlir::cast<pia::SliceType>(v.getType()).getElementType();
       const bool cells = mlir::isa<pia::AtomicType>(held);
-      if (own && !v->hasAttr("pia.raw") && !cells)
+      const bool fields = v->hasAttr("pia.vouched");
+      if (own && !v->hasAttr("pia.raw") && !cells && !fields)
         return;
       std::string line = pia::verify::formatLoc(v.getLoc());
-      line += !own    ? ": trusted: the unsafe view of foreign memory"
-              : cells ? ": trusted: the view of a buffer's bytes as atomic "
-                        "cells"
+      line += !own     ? ": trusted: the unsafe view of foreign memory"
+              : fields ? ": trusted: that the fields of a buffer of records "
+                         "lie side by side"
+              : cells  ? ": trusted: the view of a buffer's bytes as atomic "
+                         "cells"
                       : ": trusted: that a buffer's bytes hold what the unsafe "
                         "view says";
       line += " in '" + f.getSymName().str() + "'\n";

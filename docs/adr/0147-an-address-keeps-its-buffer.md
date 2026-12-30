@@ -51,7 +51,8 @@ The number itself borrows nothing, so it may be stored, returned or sent to anot
 
 For `unsafe view a n : [t]`, where `a` has the provenance `b`:
 
-- **Two goals** are raised at the view: all of it lies in `b`, and `a % align_of t = 0`. Where the elements of `b` are more than a byte, its two ends must be at whole elements of `b` too.
+- **Two goals** are raised at the view: all of it lies in `b`, and `a % align_of t = 0`. Where the elements of `b` are numbers of more than a byte, its two ends must be at whole elements of `b` too.
+- **Records are bytes as a cast lays them.** A buffer of records is one buffer per field, side by side only where a cast of bytes made it. A view of its address is taken from those bytes, the widest field first, and any write through it forgets the records. That the fields lie so is vouched for, and the trust report says it. The size of a type that holds a type parameter is unknown but for its other fields, so such a goal holds at every size.
 - **It reads the face of `b` for `t`** from the byte that `a` is at, as a `cast` does, where `b` is bytes and `t` is a type that has faces.
 - **Otherwise it is opaque, and a write forgets.** A view of records or of a type that has no face is a buffer of its own, and a write on either side makes the overlapping part of the other unknown.
 - **Atomic cells stay as they are.** Each load gives a value that nobody knows ([ADR 0052](0052-atomics.md)). A store makes the bytes under the cell unknown.

@@ -941,7 +941,9 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
 };
 
 // The address of a buffer of records, cast back to bytes: its most
-// aligned field's, which a cast laid first.
+// aligned field's, which a cast laid first. The others go with it, since only
+// a cast laid them side by side: a part of a longer buffer and a local array
+// have them apart (#2397). `unsafe pointer` vouches for that itself.
 struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
@@ -952,17 +954,32 @@ struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
     mlir::ValueRange buffers = adaptor.getSlice();
     llvm::SmallVector<bool> spec;
     leafSpec(op.getSlice().getType(), false, spec);
-    unsigned first = 0;
-    uint64_t most = 0;
-    for (unsigned i = 0; i < buffers.size(); ++i)
-      if (uint64_t b = spec[i] ? 0 : castLeafAlign(buffers[i].getType());
-          b > most) {
-        most = b;
-        first = i;
+    llvm::SmallVector<Type> leafTypes;
+    llvm::SmallVector<uint64_t> bytes;
+    for (auto [i, b] : llvm::enumerate(buffers)) {
+      leafTypes.push_back(b.getType());
+      bytes.push_back(spec[i] ? 0 : castLeafBytes(b.getType()));
+    }
+    llvm::SmallVector<unsigned> order = castOrder(leafTypes, bytes);
+    llvm::SmallVector<Value> rest;
+    llvm::SmallVector<int64_t> offsets;
+    uint64_t offset = bytes[order.front()];
+    const bool vouched = op->hasAttr("pia.bytes") || op->hasAttr("pia.vouched");
+    if (!vouched)
+      for (unsigned j : llvm::ArrayRef(order).drop_front()) {
+        if (bytes[j] == 0)
+          continue;
+        rest.push_back(buffers[j]);
+        offsets.push_back(offset);
+        offset += bytes[j];
       }
-    rw.replaceOp(
-        op, make<AddressOp>(rw, op.getLoc(), rw.getIndexType(), buffers[first])
-                .getResult());
+    auto at = make<AddressOp>(rw, op.getLoc(), rw.getIndexType(),
+                              buffers[order.front()], rest);
+    if (op->hasAttr("pia.bytes"))
+      at->setAttr("pia.bytes", op->getAttr("pia.bytes"));
+    if (!vouched)
+      at->setAttr("pia.offsets", rw.getDenseI64ArrayAttr(offsets));
+    rw.replaceOp(op, at.getResult());
     return mlir::success();
   }
 };

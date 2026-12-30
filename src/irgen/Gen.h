@@ -1624,9 +1624,20 @@ private:
 
   R genPointer(const Node &n);
 
+  std::vector<BindingPtr> lentBy(const Node &b);
+
   Value startOf(Location l, Value buffer);
 
   std::optional<Place> placeOf(Value address);
+
+  bool elementsAreFields(Type t);
+
+  bool sizeUnknown(Type t);
+
+  Value elementSize(Location l, Type t);
+
+  Value bytesOfRecords(Location l, const Place &at);
+
   R viewWithin(const Node &n, SliceType sl, const Place &at, Value len);
 
   static Value storageBuffer(Value v);

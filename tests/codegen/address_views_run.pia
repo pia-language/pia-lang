@@ -9,6 +9,20 @@ let put (b : inout mutable [u32]) (i : usize) (x : u8) : unit
   v.[2] <- 0;
   v.[3] <- 0
 
+let pair = type { x : u8; y : u32 }
+
+(* The bytes of records lie as a cast lays them, the widest field first. *)
+let fields (bytes : inout mutable [u8]) : bool
+  requires len bytes = 10
+= let ps : mutable [pair] = cast bytes in
+  if len ps <> 2 then false
+  else
+    (ps.[1] <- { x = 9; y = 7 };
+     let w : mutable [u32] = unsafe view (unsafe pointer ps + 4) 1 in
+     let got = w.[0] in
+     w.[0] <- 8;
+     got = 7 && ps.[1].y = 8 && ps.[1].x = 9)
+
 let main () : u8
 = let b : mutable [u32; 4] = [1; 2; 3; 4] in
   put b.[0 .. 4] 2 42;
@@ -18,4 +32,7 @@ let main () : u8
   else if b.[2] <> 42 then 2
   else if last.[0] <> 4 then 3
   else if unsafe pointer b.[1 .. 4] <> at + 4 then 4
-  else 0
+  else
+    (let mem : mutable [u32; 4] = zeros in
+     let bytes : mutable [u8] = cast mem.[..] in
+     if len bytes = 16 && fields bytes.[0 .. 10] then 0 else 5)

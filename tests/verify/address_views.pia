@@ -9,10 +9,12 @@ module AddressViews @trusted
 let pair = type { x : u32; y : u32 }
 
 (* What is vouched for is what the bytes hold where elements are more than
-   numbers, and what other threads do to cells.
-   CHECK: trusted: that a buffer's bytes hold what the unsafe view says in 'records'
-   CHECK: trusted: the view of a buffer's bytes as atomic cells in 'cells'
-   CHECK: 2 trusted items
+   numbers, what other threads do to cells, and that records lie as a cast laid
+   them.
+   CHECK-DAG: trusted: that a buffer's bytes hold what the unsafe view says in 'records'
+   CHECK-DAG: trusted: the view of a buffer's bytes as atomic cells in 'cells'
+   CHECK-DAG: trusted: that the fields of a buffer of records lie side by side in 'definition of clear'
+   CHECK: 7 trusted items
 *)
 
 (* Two views of one word are one word. *)
@@ -116,3 +118,40 @@ let cells (b : inout mutable [u8]) : u64
   atomic_load acquire v.[0]
 (* CHECK: {{ }}0 failed
 *)
+
+(* The bytes of records, of any type. *)
+let cell = let (t : type) => type { word : [u64; 4]; it : t }
+
+(* The words of a cell, whatever it holds. *)
+let clear (t : type) (c : inout mutable [cell t]) : u64
+  requires len c = 1
+  ensures result = 7
+= let w : mutable [u64] = unsafe view (unsafe pointer c) 4 in
+  w.[3] <- 7;
+  w.[3]
+
+(* Its bytes start on a word. *)
+let on_word (t : type) (c : [cell t]) : unit
+  requires len c = 1
+= let at = unsafe pointer c in assert at % 8 = 0
+
+let same (t : type) (c : inout mutable [cell t]) : usize
+  requires len c = 1
+= let w : mutable [cell t] = unsafe view (unsafe pointer c) 1 in len w
+
+let clear_one (c : inout mutable [cell u8]) : u64
+  requires len c = 1
+  ensures result = 7
+= clear c
+
+(* A record's size counts what a field of its own takes. *)
+let nest = let (t : type) => type { first : u64; within : cell t; it : t }
+let fifth (t : type) (c : inout mutable [nest t]) : unit
+  requires len c = 1
+= let w : mutable [u64] = unsafe view (unsafe pointer c) 5 in w.[4] <- 1
+
+(* A view through a local slice is lent from what the slice is, so it may
+   outlive the name. *)
+let back (b : inout mutable [u32]) : borrowed(b) mutable [u64]
+  requires len b = 4 && unsafe pointer b % 8 = 0
+= let s : mutable [u32] = b.[2 .. 4] in unsafe view (unsafe pointer s) 1

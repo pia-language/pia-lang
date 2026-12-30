@@ -146,3 +146,53 @@ let block = type { bytes : [u8] } where unsafe pointer bytes % 8 = 0
 let off (b : [u8]) : block
   requires len b = 32 && unsafe pointer b % 8 = 0
 = { bytes = b.[4 .. 20] }
+
+(* A write of one word of a record is a write of the record.
+   CHECK: address_views_unproved.pia:[[@LINE+5]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let two = type { a : u64; b : u64 }
+let kept (c : inout mutable [two]) : unit
+  requires len c = 1
+  ensures c.[0].b = old (c.[0].b)
+= let w : mutable [u64] = unsafe view (unsafe pointer c) 1 in w.[0] <- 7
+
+(* Nor is another view of it as it was.
+   CHECK: address_views_unproved.pia:[[@LINE+8]]:{{[0-9]+}}: failed: the assertion holds
+*)
+let other (c : inout mutable [two]) : unit
+  requires len c = 1
+= let w : mutable [u64] = unsafe view (unsafe pointer c) 1 in
+  let v : [u64] = unsafe view (unsafe pointer c) 1 in
+  let x = v.[0] in
+  w.[0] <- 7;
+  assert v.[0] = x
+
+(* A word of a record starts on a word.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the address is aligned for 'usize'
+*)
+let odd (c : [two]) : u64
+  requires len c = 1
+= let w : [u64] = unsafe view (unsafe pointer c + 4) 1 in w.[0]
+
+(* A write through a local slice's address reaches what the slice is of.
+   CHECK: address_views_unproved.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let through (c : inout mutable [u32]) : unit
+  requires len c = 4 && unsafe pointer c % 8 = 0
+  ensures c.[2] = old (c.[2])
+= let s : mutable [u32] = c.[2 .. 4] in
+  let w : mutable [u64] = unsafe view (unsafe pointer s) 1 in w.[0] <- 7
+
+(* What a type parameter's elements take is unknown, so a cell may have no fifth
+   word, and its fourth is one that its buffer has too.
+   CHECK: not proved generically: 'past' {{.*}} the slice is within bounds is false
+   CHECK: not proved generically: 'next' {{.*}} the postcondition holds is false
+*)
+let cell = let (t : type) => type { word : [u64; 4]; it : t }
+let past (t : type) (c : [cell t]) : u64
+  requires len c = 1
+= let w : [u64] = unsafe view (unsafe pointer c) 5 in w.[4]
+let next (t : type) (c : inout mutable [cell t]) : unit
+  requires len c = 1
+  ensures c.[0].word.[3] = old (c.[0].word.[3])
+= let w : mutable [u64] = unsafe view (unsafe pointer c) 4 in w.[3] <- 7
