@@ -49,6 +49,8 @@ the call's own terms put for the contract's constants. This file proves:
    values it starts with, and of those an iteration leaves, holds at each
    iteration, and `leave_sound`: of the values after the loop. `told_sound`:
    so it does where the invariant has a name for what a call in it returned.
+   `opened_sound`: and where a goal says it of each value of a variable, on a
+   condition that asks for less.
    `needless_sound`: a goal that asks for something under conditions that
    the facts give proves it without them, and `eased_sound`
    (tools/pia-check/Calls.pia): so it does under a quantifier.
@@ -64,7 +66,8 @@ the call's own terms put for the contract's constants. This file proves:
    (tools/pia-check/Sizes.pia): so does a range that a sum, a shift or a mask
    keeps to, as Sizes.lean says. `filled_sound`
    (tools/pia-check/Elements.pia): so does what they say of the elements of a
-   buffer, by what was stored there.
+   buffer, by what was stored there. `led_sound`: so does what they say of
+   where a loop starts and ends, of the loop's variable.
 10. `borne_sound` (tools/pia-check/Promises.pia): what the calls of a function
    assume that it `ensures` is what its own goals prove, with what it gives
    back for the constants that stand for that, so `Meets` holds.
@@ -850,14 +853,16 @@ theorem number_sound (S : Sem U) {Kind : Nat → (U → Prop) → Prop} {p : U �
   fun a e ha => asks a e (by simpa only [eval] using ha _ _ hk)
 
 /-- `owed`: z is a part of a condition, or of a fact before where it reads no
-variable, or a bound that those facts give a number (`sized_sound`), or right
+variable, or a bound that those facts and the conditions `qs`, which read no
+variable either, give a number (`sized_sound`), or right
 whatever its constants and variables are, or wherever the
 arrays have in them what their types say (`Typed`), or joins two. -/
 inductive Owed (S : Sem U) (Typed : Asg U → Prop) (facts ps : List Term) : Term → Prop where
   | path {p z} : p ∈ ps → Within p z → Owed S Typed facts ps z
   | fact {t z} : t ∈ facts → Within t z → Closed z → Owed S Typed facts ps z
   | right {z} : (∀ a e, S.yes (eval S a z e)) → Owed S Typed facts ps z
-  | sized {z} : Closed z → (∀ a, (∀ t ∈ facts, Holds S a t) → Holds S a z) → Owed S Typed facts ps z
+  | sized {z} {qs : List Term} : Closed z → (∀ q ∈ qs, q ∈ ps ∧ Closed q) →
+      (∀ a, (∀ t ∈ facts, Holds S a t) → (∀ q ∈ qs, Holds S a q) → Holds S a z) → Owed S Typed facts ps z
   | typed {z} : (∀ a e, Typed a → S.yes (eval S a z e)) → Owed S Typed facts ps z
   | both {g h} : Owed S Typed facts ps g → Owed S Typed facts ps h → Owed S Typed facts ps (.app .both [g, h])
 
@@ -868,7 +873,11 @@ theorem owed_sound (S : Sem U) {Typed : Asg U → Prop} (a : Asg U) (ht : Typed 
   | path hm hw => exact within_at S a e hw (hp _ hm)
   | fact hm hw hc => rw [eval_closed S a _ hc e (fun _ => default)]; exact within_sound S a hw (hf _ hm)
   | right hr => exact hr a e
-  | sized hc hr => rw [eval_closed S a _ hc e (fun _ => default)]; exact hr a hf
+  | sized hc hq hr =>
+      rw [eval_closed S a _ hc e (fun _ => default)]
+      refine hr a hf fun q h => ?_
+      have := hp q (hq q h).1
+      rwa [eval_closed S a _ (hq q h).2 e (fun _ => default)] at this
   | typed hr => exact hr a e ht
   | both _ _ hg hh => simp only [eval, evals, S.both]; exact ⟨hg, hh⟩
 
@@ -1484,6 +1493,54 @@ theorem eased_sound (S : Sem U) {every : Op}
   simp only [eval, evals, S.imp] at h ⊢
   exact fun hr => under_sound S a q e' cs (h hr) fun c hc' => hc c hc' a ha e'
 
+/-- `weaker` (tools/pia-check/Loops.pia): where `t` holds, so does `u`. Each of
+what `u` joins is one of what `t` joins, or is that under a condition `q` that
+asks for more: each of what `t`'s own condition joins is a part of `q`, as a
+goal on a path says the path too. -/
+inductive Gives : Term → Term → Prop where
+  | tru {q} : Gives q (.app .tru [])
+  | among {q p} : Within q p → Gives q p
+  | both {q g h} : Gives q g → Gives q h → Gives q (.app .both [g, h])
+
+inductive Weaker : Term → Term → Prop where
+  | same {t} : Weaker t t
+  | under {p q z} : Gives q p → Weaker (.app .imp [p, z]) (.app .imp [q, z])
+  | both {t t' u u'} : Weaker t u → Weaker t' u' → Weaker (.app .both [t, t']) (.app .both [u, u'])
+
+theorem gives_sound (S : Sem U) (a : Asg U) (e : Env U) {q p : Term} (h : Gives q p) :
+    S.yes (eval S a q e) → S.yes (eval S a p e) := by
+  induction h with
+  | tru => intro _; simp only [eval, evals]; exact S.tru e
+  | among hw => exact within_at S a e hw
+  | both _ _ ih ih' => intro hq; simp only [eval, evals, S.both]; exact ⟨ih hq, ih' hq⟩
+
+theorem weaker_sound (S : Sem U) (a : Asg U) (e : Env U) {t u : Term} (h : Weaker t u) :
+    S.yes (eval S a t e) → S.yes (eval S a u e) := by
+  induction h with
+  | same => exact id
+  | under hg =>
+      intro ht
+      simp only [eval, evals, S.imp] at ht ⊢
+      exact fun hq => ht (gives_sound S a e hg hq)
+  | both _ _ ih ih' =>
+      intro ht
+      simp only [eval, evals, S.both] at ht ⊢
+      exact ⟨ih ht.1, ih' ht.2⟩
+
+/-- `opened`: a goal that asks for `q` of each value of a variable where `u` is
+so proves it where `t` is, of which `u` follows. -/
+theorem opened_sound (S : Sem U) {every : Op}
+    (less : ∀ v g h e, (∀ e', S.yes (g e') → S.yes (h e')) → S.yes (S.op every [v, g] e) → S.yes (S.op every [v, h] e))
+    {facts : List Term} {p v t u q : Term} (hw : Weaker t u)
+    (hq : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] (.app every [v, .app .imp [u, q]]))) :
+    ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] (.app every [v, .app .imp [t, q]])) := by
+  intro a ha
+  rw [holds_on]
+  intro hp
+  refine less _ _ _ _ (fun e' h => ?_) ((holds_on S a _ [p]).1 (hq a ha) hp)
+  simp only [eval, evals, S.imp] at h ⊢
+  exact fun ht => h (weaker_sound S a e' hw ht)
+
 /-- `told`: the loop's goals say it of a term `says` with what a call's facts
 say a constant is in the place of the constant (`known`, each on a path that
 the invariant's goes on from), so `loop_sound` gives the invariant with that
@@ -1884,6 +1941,18 @@ theorem filled_sound (S : Sem U) {ite store broad : Op} {Past : List Term → Li
       by_cases hc : Holds S a c
       · simp only [eval, evals, yes _ (eval S a x) (eval S a y) _ hc]; exact ix (more hc hs) hn j
       · simp only [eval, evals, not _ (eval S a x) (eval S a y) _ hc]; exact iy hs (more hc hn) j
+
+/-- `led` (tools/pia-check/Elements.pia): a condition `p` that holds says that
+z is no less than v, which is no less than the literal n, so neither is z: a
+loop's variable is no less than where the loop starts. With `AtMost` turned
+round it is the same of the greatest. -/
+theorem led_sound (S : Sem U) {le : Op} {a : Asg U} {p n v z : Term}
+    (trans : ∀ x y w e, S.yes (S.op le [x, y] e) → S.yes (S.op le [y, w] e) → S.yes (S.op le [x, w] e))
+    (hp : Holds S a p) (hw : Within p (.app le [v, z])) (hv : Holds S a (.app le [n, v])) :
+    Holds S a (.app le [n, z]) := by
+  have h := within_sound S a hw hp
+  simp only [Holds, eval, evals] at h hv ⊢
+  exact trans _ _ _ _ hv h
 
 /-! ### Each condition is needed
 

@@ -1381,6 +1381,25 @@ sh_test(
 )
 
 sh_test(
+    name = "counting_test",
+    size = "small",
+    srcs = ["counting_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/counting.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/counting.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
     name = "gone_test",
     size = "small",
     srcs = ["gone_test.sh"],
