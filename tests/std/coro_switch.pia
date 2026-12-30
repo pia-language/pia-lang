@@ -14,7 +14,7 @@
 // TRUST-DAG: trusted: the lowering of 'prepare_x86_64' to MLIR ({{.*}}llvm.inline_asm
 // TRUST-DAG: trusted: the contract of the foreign function 'enter_at' (C symbol '__pia_enter_stack')
 // TRUST-DAG: trusted: the contract of the foreign function 'left' (C symbol '__pia_leave_stack')
-// TRUST: 9 trusted items
+// TRUST: 8 trusted items
 // X86-LABEL: __pia$Pia$Coro$Switch$switch:
 // X86: movq {{.*}}, %rsp
 // X86: jmpq *24(%rsi)

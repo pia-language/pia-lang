@@ -85,10 +85,10 @@ interface Tiers = sig
     ensures t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used = old t.p.used && t.p.heap = Pia.Mem.Blocks.Blocks.give (old t.p.heap) (b.i & 4294967295)
     costs calls <= 6
     costs iterations <= 0
-  (** Where live block i starts in the pool's memory, which has all of its bytes, eight at least. *)
+  (** Where live block i starts in the pool's memory, which has all of its bytes, eight at least. It starts on a word of it. *)
   let offset : (r : region) -> (t : tier r) -> (k : int{0..1}) -> (i : u64) -> usize
     requires ok t k && Pia.Mem.Blocks.Blocks.live t.p.heap i
-    ensures result = start t k i && result + bytes k i <= len t.p.mem && bytes k i >= 8
+    ensures result = start t k i && result + bytes k i <= len t.p.mem && bytes k i >= 8 && result % 8 = 0
     costs calls <= 0
     costs iterations <= 0
   (** Live block i lent once more, by o, for a caller that has its last lease back. The books say it is lent, before and after. *)

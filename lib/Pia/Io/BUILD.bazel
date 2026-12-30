@@ -61,6 +61,5 @@ pia_library(
         "//lib/Pia:task",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:parts",
-        "//lib/Pia/Task:queue",
     ],
 )

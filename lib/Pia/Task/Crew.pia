@@ -623,7 +623,7 @@ let common : atomic u64 = atomic_new 0
 (* Its one task waits at a door that nobody opens, a word of its own frame. *)
 let serve (k : borrowed inout mutable hand) : unit
 = let door : mutable [u64; 1] = [0] in
-  let at = address door.[..] in
+  let at = unsafe pointer door.[..] in
   atomic_store seq_cst common (word (worker_of k.at) 0);
   assume held at;
   wait_at k at
@@ -678,7 +678,7 @@ let share_out (code : u64) (env : u64) (n : u64) (most : int{1..1024}) : unit
      let size = (n - 1) / (8 * hands) + 1 in
      let parts = (n - 1) / size + 1 in
      let r : mutable [u64; 8] = [code; env; n; size; parts; 0; 0; 0] in
-     let at = address r.[..] in
+     let at = unsafe pointer r.[..] in
      let place = if parts < 2 || hands < 2 || at = 0 || at >= 0x1'0000'0000'0000 || at % 2 <> 0 then 8 else Board.put_up spreads at in
      if place = 8 then run_part code env 0 n
      else
@@ -820,7 +820,7 @@ let muster (n : int{1..1024}) (at : u64) (kind : int{0..2}) : result unit Pia.Sy
     | Ok b0 ->
       let b : mutable = b0 in
       assert Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks m) b.i;
-      let from = address b.slot in
+      let from = unsafe pointer b.slot in
       let all : mutable [u64] = unsafe view from (words n + 16) in
       for i in 0 .. len all do all.[i] <- 0 done;
       let ship = from +| (128 - from % 128) % 128 in
@@ -834,13 +834,6 @@ let muster (n : int{1..1024}) (at : u64) (kind : int{0..2}) : result unit Pia.Sy
 
 let man (q : key) (n : int{1..1024}) (at : u64) : result unit Pia.Sys.Thread.failure = muster n at 0
 let man_frame (n : int{1..1024}) (at : u64) : result unit Pia.Sys.Thread.failure = muster n at 2
-
-(* The address of a buffer's first word. *)
-let meta address_of (b : syntax) : string =
-  let n = name b in
-  concat (concat "%s, %o, %n, %d = memref.extract_strided_metadata $" (concat n (concat " : $" (concat n ".type -> memref<i64>, index, index, index\n"))))
-    "%p = memref.extract_aligned_pointer_as_index %s : memref<i64> -> index\n%e = arith.constant 8 : index\n%q = arith.muli %o, %e : index\n%r = arith.addi %p, %q : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
-let address (b : borrowed [u64]) : u64 @lower(address_of b) = 0
 
 (* What a new stack runs: the body, given the hand of the task at `at`. Any
    worker may run it, beside others, so it reaches no state of one task. *)
@@ -971,7 +964,7 @@ let place_here () : u64
   door
 
 let lend_place (k : borrowed hand) (place : borrowed mutable [u64]) : unit
-= set (worker_of k.at +| 64) 2 (address place.[..])
+= set (worker_of k.at +| 64) 2 (unsafe pointer place.[..])
 
 let spent_here () : bool
 = let w = post_here in

@@ -24,7 +24,7 @@ import Pia.Mem.Cache.Caches
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Blocks.Protocol
 import Pia.Sync.Handover.Handovers { grab }
-import Pia.Task.Queue.Queues { address }
+import Pia.Task.Queue.Queues
 import Pia.Task.Crew.Line.Lines { line, no_line, door_at, stand, call }
 import Pia.Task.Crew.Crews { hand, wait_at, open_door, spend }
 
@@ -173,8 +173,7 @@ let make (t : type where Sendable t) (n : usize) : result (ends t) Pia.Mem.Alloc
     | Err e -> (Pia.Mem.Cache.give l; Err e)
     | Ok c ->
       let { slot; i; _ } = l in
-      let bytes : [u8] = cast slot in
-      let at = address bytes in
+      let at = unsafe pointer slot in
       let words : mutable [u64] = unsafe view at 4 in
       for j in 0 .. 4 do words.[j] <- 0 done;
       let w : mutable [channel t] = unsafe view (at +| 32) 1 in

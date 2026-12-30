@@ -29,7 +29,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Sync.Handover.Handovers { grab }
 import Pia.Sys.Fs.Fs { errno }
 import Pia.Sys.Poll.Poll { poller, event, open_poller, close_poller, attach, changes, now }
-import Pia.Task.Queue.Queues { address, held }
+import Pia.Task.Queue.Queues { held }
 import Pia.Task.Crew.Line.Lines { line, no_line, stand, call }
 
 interface Nets = sig
@@ -317,8 +317,7 @@ let open_port (ear : i32) (crew : u64) : result u64 refusal
         match Pia.Mem.Cache.take<room> with
         | Err _ -> (close_poller p; give_timers t; Err No_room)
         | Ok { slot; i; _ } ->
-          let bytes : [u8] = cast slot in
-          let at = address bytes in
+          let at = unsafe pointer slot in
           assume held at;
           none t.slot;
           store at { sys = p; crew = crew; spare = 0; used = false; due = t; count = 0; block = i };
@@ -365,8 +364,7 @@ let open_gate (port : u64) (one : bool) : result u64 refusal
      match Pia.Mem.Cache.take<cell> with
      | Err _ -> Err No_room
      | Ok { slot; i; _ } ->
-       let bytes : [u8] = cast slot in
-       let new = address bytes in
+       let new = unsafe pointer slot in
        for k in 0 .. 16 do set new k 0 done;
        set new 11 i;
        set new 13 (if one then 1 else 0);
