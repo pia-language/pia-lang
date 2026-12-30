@@ -67,16 +67,18 @@ interface Elements = sig
   (** What a goal asks for, when it asks the term before a (terms start at
       tb). *)
   let spec claim_of : (l : logic) -> (tb : u32) -> (a : u32) -> u32
-  (** Goal g, of operation o of function f, asks for something under a
-      condition that says so, or for each value of a bound variable. *)
-  let spec needless : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (o : usize) -> (g : usize) -> bool
+  (** The term t says something under n conditions that say so. *)
+  let spec all_free : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (tb : u32) -> (xb : u32) -> (deep : bool) -> (t : u32) -> (y : u32) -> (n : u32) -> bool
+  (** Goal g, of operation o of function f, asks for something under n
+      conditions that say so, or for each value of a bound variable. *)
+  let spec needless : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (o : usize) -> (g : usize) -> (n : u32) -> bool
   (** So it does of the function that it is a goal of. *)
-  let spec free_ok : (c : core) -> (l : logic) -> (p : work) -> (g : usize) -> bool
-  (** Marks in `free` such goals: what one proved holds without the
-      condition. *)
+  let spec free_ok : (c : core) -> (l : logic) -> (p : work) -> (g : usize) -> (n : u32) -> bool
+  (** Notes in `free` how many such conditions a goal has, up to 16: what one
+      proved holds without them. *)
   let frees : (c : core) -> (l : logic) -> (p : work) -> (at : inout mutable [u32]) -> (free : inout mutable [u8]) -> unit
     ensures len at = old (len at) && len free = old (len free)
-    ensures forall (g in 0 .. len free). free.[g] <> 0 ==> free_ok c l p g
+    ensures forall (g in 0 .. len free). free.[g] <> 0 ==> free_ok c l p g free.[g]
   (** Marks in `good` the facts that the rule answers for. `at` has a word for
       each name, to work in. *)
   let check : (c : core) -> (l : logic) -> (p : work) -> (at : inout mutable [u32]) -> (good : inout mutable [u8]) -> unit
@@ -184,19 +186,24 @@ let rec spec all_loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize
 let spec claim_of (l : logic) (tb : u32) (a : u32) : u32 @opaque
 = arg_of l (tb + arg_of l (tb + (a -| 1)) 1) 0
 
-let spec needless (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) : bool @opaque
+let rec spec all_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (t : u32) (y : u32) (n : u32) : bool @opaque
+  decreases n
+= n = 0 ||
+  means c.class l.top (tb + t) = 20 && takes l (tb + t) 2 && all_loaded c l p f k tb xb deep (arg_of l (tb + t) 0) y 6 &&
+  all_free c l p f k tb xb deep (arg_of l (tb + t) 1) y (n - 1)
+
+let spec needless (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) (n : u32) : bool @opaque
 = let tb = start l.tend f in
   let a = get l.asks g in
   let z = claim_of l tb a in
   start c.fend f <= o && o < get c.fend f && start c.oend o <= g && g < get c.oend o && a <> 0 &&
-  (means c.class l.top (tb + z) = 20 && takes l (tb + z) 2 &&
-   all_loaded c l p f k tb (start l.xend f) false (arg_of l (tb + z) 0) (get l.facts g) 6 ||
+  (means c.class l.top (tb + z) = 20 && all_free c l p f k tb (start l.xend f) false z (get l.facts g) n ||
    means c.class l.top (tb + z) = 45 &&
-   all_loaded c l p f k tb (start l.xend f) true (arg_of l (tb + arg_of l (tb + arg_of l (tb + z) 1) 1) 0) (get l.facts g) 6)
+   all_free c l p f k tb (start l.xend f) true (arg_of l (tb + arg_of l (tb + z) 1) 1) (get l.facts g) n)
 
-let spec free_ok (c : core) (l : logic) (p : work) (g : usize) : bool @opaque
+let spec free_ok (c : core) (l : logic) (p : work) (g : usize) (n : u32) : bool @opaque
 = exists (f in 0 .. len c.fname) (k in 0 .. len c.fname) (o in 0 .. len c.oname).
-    kept c l p f && get c.how k = 7 && get c.why k = get c.fname f && needless c l p f k o g
+    kept c l p f && get c.how k = 7 && get c.why k = get c.fname f && needless c l p f k o g n
 
 let is_same (l : logic) (kb : u32) (t : u32) (tb : u32) (z : u32) : bool
   ensures result = same l kb t tb z
@@ -373,25 +380,34 @@ with claim_of
 = let base : usize = tb in
   nth_arg l (base + nth_arg l (base + a - 1) 1) 0
 
-let is_needless (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) : bool
-  ensures result ==> needless c l p f k o g
+let rec count_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (t : u32) (y : u32) (n : u8) : u8
+  ensures result <= n && all_free c l p f k tb xb deep t y result
+  decreases n
+with all_free
+= if n = 0 || is_of c l tb t 20 2 = false || are_loaded c l p f k tb xb deep (the_arg l tb t 0) y 6 = false then 0
+  else count_free c l p f k tb xb deep (the_arg l tb t 1) y (n - 1) + 1
+
+(* How many. *)
+let needs_less (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) : u8
+  ensures result <> 0 ==> needless c l p f k o g result
 with needless
 = let tb = from_row l.tend f in
   let lo : usize = from_row c.fend f in
   let from : usize = from_row c.oend o in
   let a = row l.asks g in
-  if o < lo || o >= row c.fend f || g < from || g >= row c.oend o || a = 0 then false
+  if o < lo || o >= row c.fend f || g < from || g >= row c.oend o || a = 0 then 0
   else (
     let z = the_claim l tb a in
     let base : usize = tb in
     let what = meaning c.class l.top (base + z) in
-    if what = 20 then is_takes l (base + z) 2 && are_loaded c l p f k tb (from_row l.xend f) false (the_arg l tb z 0) (row l.facts g) 6
-    else what = 45 && are_loaded c l p f k tb (from_row l.xend f) true (the_arg l tb (the_arg l tb (the_arg l tb z 1) 1) 0) (row l.facts g) 6)
+    if what = 20 then count_free c l p f k tb (from_row l.xend f) false z (row l.facts g) 16
+    else if what = 45 then count_free c l p f k tb (from_row l.xend f) true (the_arg l tb (the_arg l tb z 1) 1) (row l.facts g) 16
+    else 0)
 
-let lemma goes_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) : unit
+let lemma goes_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) (n : u32) : unit
   requires f < len c.fname && k < len c.fname && o < len c.oname && get c.how k = 7 && get c.why k = get c.fname f
-  requires kept c l p f && needless c l p f k o g
-  ensures free_ok c l p g
+  requires kept c l p f && needless c l p f k o g n
+  ensures free_ok c l p g n
 with free_ok
 = ()
 
@@ -402,20 +418,22 @@ let frees (c : core) (l : logic) (p : work) (at : inout mutable [u32]) (free : i
   index c at;
   for f in 0 .. len c.fname
     invariant len at = old (len at) && len free = old (len free)
-    invariant forall (g in 0 .. len free). free.[g] <> 0 ==> free_ok c l p g
+    invariant forall (g in 0 .. len free). free.[g] <> 0 ==> free_ok c l p g free.[g]
   do
     let k : usize = row at (row c.fname f) in
     if k = 0 || k > len c.fname || row c.how f >= 7 || row c.how (k - 1) <> 7 || row c.why (k - 1) <> row c.fname f || fn_ok c l p f = false then ()
     else
       for o in from_row c.fend f .. row c.fend f
         invariant len free = old (len free)
-        invariant forall (g in 0 .. len free). free.[g] <> 0 ==> free_ok c l p g
+        invariant forall (g in 0 .. len free). free.[g] <> 0 ==> free_ok c l p g free.[g]
       do
         for g in from_row c.oend o .. row c.oend o
           invariant len free = old (len free)
-          invariant forall (h in 0 .. len free). free.[h] <> 0 ==> free_ok c l p h
+          invariant forall (h in 0 .. len free). free.[h] <> 0 ==> free_ok c l p h free.[h]
         do
-          if g < len free && o < len c.oname && is_needless c l p f (k - 1) o g then (goes_free c l p f (k - 1) o g; free.[g] <- 1)
+          if g < len free && o < len c.oname then (
+            let n = needs_less c l p f (k - 1) o g in
+            if n <> 0 then (goes_free c l p f (k - 1) o g n; free.[g] <- n) else ())
           else ()
         done
       done

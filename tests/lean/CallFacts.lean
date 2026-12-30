@@ -49,8 +49,8 @@ the call's own terms put for the contract's constants. This file proves:
    values it starts with, and of those an iteration leaves, holds at each
    iteration, and `leave_sound`: of the values after the loop. `told_sound`:
    so it does where the invariant has a name for what a call in it returned.
-   `needless_sound`: a goal that asks for something under a condition that
-   the facts give proves it without the condition, and `eased_sound`
+   `needless_sound`: a goal that asks for something under conditions that
+   the facts give proves it without them, and `eased_sound`
    (tools/pia-check/Calls.pia): so it does under a quantifier.
    `exit_sound` (tools/pia-check/Exits.pia): what piac says of the loop's
    variable there can be met, whatever is true. `end_sound`
@@ -1439,33 +1439,47 @@ theorem leave_sound (S : Sem U) {L K : Loop} (hL : L.Fits) (hK : K.Fits) {body b
       exact (holds_image S _ hK.next _).1 (hl _ hf hxs hm.2)
 
 /-- `needless` (tools/pia-check/Elements.pia): a proved goal asks for `q` where
-`c` is so, and what the goal assumes gives `c`, such as that an element is in
-its type's range. So it holds without `c`. -/
-theorem needless_sound (S : Sem U) {facts : List Term} {p c q : Term}
-    (hq : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p, c] q))
-    (hc : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a c) :
+the conditions `cs` are so, one within the other, and what the goal assumes
+gives each, such as that an element is in its type's range. So it holds
+without them. -/
+theorem needless_sound (S : Sem U) {facts cs : List Term} {p q : Term}
+    (hq : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on (p :: cs) q))
+    (hc : ∀ c ∈ cs, ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a c) :
     ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] q) := by
   intro a ha
   rw [holds_on]
   intro hp
-  exact (holds_on S a q [p, c]).1 (hq a ha) (by simpa using ⟨by simpa using hp, hc a ha⟩)
+  refine (holds_on S a q (p :: cs)).1 (hq a ha) fun c h => ?_
+  rcases List.mem_cons.1 h with rfl | h
+  · exact hp c (by simp)
+  · exact hc c h a ha
 
-/-- `eased` (tools/pia-check/Calls.pia): so it does in a quantifier's body,
-when `c` holds for every value of the variables. `filled_sound` gives that of
-the elements of a buffer that reads no variable, whatever index they are read
-at. `every` is the quantifier, whose claim follows from a stronger one. -/
+/-- `under` (tools/pia-check/Calls.pia): so it does for each value of the
+quantified variables. -/
+theorem under_sound (S : Sem U) (a : Asg U) (q : Term) (e : Env U) :
+    ∀ cs, S.yes (eval S a (on cs q) e) → (∀ c ∈ cs, S.yes (eval S a c e)) → S.yes (eval S a q e)
+  | [], h, _ => h
+  | c :: cs, h, hc => by
+      simp only [on, eval, evals, S.imp] at h
+      exact under_sound S a q e cs (h (hc c (by simp))) fun d hd => hc d (by simp [hd])
+
+/-- `eased` (tools/pia-check/Calls.pia) and `opened` (tools/pia-check/Loops.pia):
+so it does in a quantifier's body, when each of the conditions holds for every
+value of the variables. `filled_sound` gives that of the elements of a buffer
+that reads no variable, whatever index they are read at. `every` is the
+quantifier, whose claim follows from a stronger one. -/
 theorem eased_sound (S : Sem U) {every : Op}
     (weaker : ∀ v g h e, (∀ e', S.yes (g e') → S.yes (h e')) → S.yes (S.op every [v, g] e) → S.yes (S.op every [v, h] e))
-    {facts : List Term} {p v r c q : Term}
-    (hq : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] (.app every [v, .app .imp [r, .app .imp [c, q]]])))
-    (hc : ∀ a, (∀ f ∈ facts, Holds S a f) → ∀ e, S.yes (eval S a c e)) :
+    {facts cs : List Term} {p v r q : Term}
+    (hq : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] (.app every [v, .app .imp [r, on cs q]])))
+    (hc : ∀ c ∈ cs, ∀ a, (∀ f ∈ facts, Holds S a f) → ∀ e, S.yes (eval S a c e)) :
     ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] (.app every [v, .app .imp [r, q]])) := by
   intro a ha
   rw [holds_on]
   intro hp
   refine weaker _ _ _ _ (fun e' h => ?_) ((holds_on S a _ [p]).1 (hq a ha) hp)
   simp only [eval, evals, S.imp] at h ⊢
-  exact fun hr => h hr (hc a ha e')
+  exact fun hr => under_sound S a q e' cs (h hr) fun c hc' => hc c hc' a ha e'
 
 /-- `told`: the loop's goals say it of a term `says` with what a call's facts
 say a constant is in the place of the constant (`known`, each on a path that
