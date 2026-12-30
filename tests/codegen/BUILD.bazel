@@ -709,6 +709,22 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# state_arrays_run.pia, states that hold arrays, and writes to part of what a
+# buffer holds (#2410, #2411). codegen_tests runs its RUN line.
+pia_binary(
+    name = "state_arrays_run",
+    src = "state_arrays_run.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "state_arrays_exit_test",
+    srcs = ["run_main_test.sh"],
+    args = ["$(rootpath :state_arrays_run)"],
+    data = [":state_arrays_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # main_args_run.pia, a `main` that takes the command line and returns its
 # exit status as a `u8` (#547), and main_unit_run.pia, one that returns
 # `unit`, which is exit status 0 (#1692).

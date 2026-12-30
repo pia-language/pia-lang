@@ -34,11 +34,20 @@ namespace pia::sema {
 // The hidden function whose body is a state's initial value, and which
 // proves that value meets the invariant.
 inline constexpr const char *kInitPrefix = "__pia_init_";
+// The hidden function that proves that the initial values of a state and of
+// the others its invariant names meet that invariant together.
+inline constexpr const char *kMeetPrefix = "__pia_meet_";
+// The flag of an 'assume' that piac made and has a proof for.
+inline constexpr const char *kDerivedFlag = "derived";
 
 struct StateDecl {
   std::string name;
   syntax::NodePtr type;      // the element type, without `mutable`
   syntax::NodePtr invariant; // null for none
+  // The other states of its module that its invariant names (ADR 0144, section
+  // 2). A function that takes this one takes them too, and one that writes one
+  // of them takes this one.
+  std::vector<std::string> others;
   syntax::SourceLoc loc;
   // Its initial value names `old <name>`: the value of the definition it
   // replaces, which its `__pia_init_` function then takes as a buffer, under
@@ -204,8 +213,15 @@ std::map<std::string, StaticFamily>
 rewriteStatics(syntax::Node &program, const std::set<std::string> &declared,
                std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
 
-// Adds `invariant pred` to every loop in `body`.
-void addLoopInvariant(syntax::Node &body, const syntax::Node &pred);
+// Adds `invariant pred` to every loop in `body`, or, given `calls`, to those
+// that name something it picks.
+void addLoopInvariant(
+    syntax::Node &body, const syntax::Node &pred,
+    const std::function<bool(const std::string &)> &calls = {});
+
+// Takes out of the loops in `body` the invariants that rewriteState added to
+// say that one of `states` is unchanged.
+void eraseLoopFrames(syntax::Node &body, const std::set<std::string> &states);
 
 inline constexpr const char *kStatefulPrefix = "__pia_stateful_";
 

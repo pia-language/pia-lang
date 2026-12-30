@@ -1,0 +1,58 @@
+(* States that hold arrays, and writes to part of what a buffer or a state
+   holds (#2410): the program's exit status is 0 when every read sees what the
+   writes before it left. One element of an array is read and written where it
+   lies (#2411), so no function here loads or stores a whole array but where
+   the source stores one.
+// RUN: piac -O0 --emit=llvm --no-lint %s 2>/dev/null | FileCheck %s
+*)
+let pair = type { x : u32; v : [u32; 2] }
+let ring = type { data : [u32; 64]; n : u32 }
+let sheet = type { g : [[u32; 3]; 2] }
+
+let first : mutable [u32; 4] = [1; 2; 3; 4]
+let r : mutable ring =
+  { data = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0];
+    n = 7 }
+let grid : mutable sheet = { g = [[1; 2; 3]; [4; 5; 6]] }
+
+let put (i : usize) (v : u32) : unit requires i < 64 ensures r.data.[i] = v
+= r.data.[i] <- v
+
+let get (i : usize) : u32 requires i < 64 = r.data.[i]
+
+let cross () : u32 = grid.g.[1].[2] <- grid.g.[0].[1] ^ 8; grid.g.[1].[2]
+
+let before (xs : inout mutable [pair]) : u32
+  requires len xs > 1
+  ensures result = old xs.[0].v.[1]
+= let was = xs.[0].v in xs.[0].v.[1] <- 40; xs.[1].x <- 41; was.[1]
+
+\ The row is copied: the buffer changes before its element is read.
+let replaced (xs : inout mutable [[u32; 4]]) : u32
+  requires len xs > 1
+  ensures result = old xs.[0].[1]
+= let row = xs.[0] in xs.[0] <- xs.[1]; row.[1]
+
+let main () : i32 =
+  put 2 7; put 63 9; first.[1] <- 20;
+  let a = get 2 in let b = get 63 in let c = get 3 in
+  let d = cross () in
+  let ps : mutable [pair; 2] =
+    [{ x = 1; v = [2; 3] }; { x = 4; v = [5; 6] }] in
+  let e = before ps in
+  let rows : mutable [[u32; 4]; 2] = [[1; 2; 3; 4]; [5; 6; 7; 8]] in
+  let f = replaced rows in
+  if a = 7 && b = 9 && c = 0 && r.n = 7 && d = 10 && grid.g.[1].[0] = 4
+     && first.[0] = 1 && first.[1] = 20 && first.[3] = 4
+     && e = 3 && ps.[0].v.[1] = 40 && ps.[0].v.[0] = 2 && ps.[1].x = 41
+     && f = 2 && rows.[0].[1] = 6
+  then 0 else 1
+
+(*
+// CHECK-LABEL: define {{.*}}put{{.*}}(
+// CHECK-NOT: {{(load|store) .*\[64 x i32\]}}
+// CHECK: ret void
+// CHECK-LABEL: define {{.*}}get{{.*}}(
+// CHECK-NOT: {{(load|store) .*\[64 x i32\]}}
+// CHECK: ret i32
+*)

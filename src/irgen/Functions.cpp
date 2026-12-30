@@ -2115,7 +2115,9 @@ static void loadsWithin(Value v, llvm::SetVector<Value> &loads) {
     if (!op || op->getNumRegions() != 0)
       continue;
     if (mlir::isa<LoadOp>(op)) {
-      loads.insert(x);
+      // One that was written through holds what was written (storePart).
+      if (!op->hasAttr(PiaDialect::getInPlaceAttrName()))
+        loads.insert(x);
       continue;
     }
     if (mlir::isa<mlir::func::CallOp>(op))

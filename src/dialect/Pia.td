@@ -64,6 +64,13 @@ def Pia_Dialect : Dialect {
       return ::llvm::StringLiteral("pia.bounds_shared");
     }
 
+    /// The unit attribute on a load of an element whose part is then written,
+    /// and on the store that puts the element back (#2410). Codegen writes
+    /// the part where it lies, and the store back is no code.
+    static constexpr ::llvm::StringLiteral getInPlaceAttrName() {
+      return ::llvm::StringLiteral("pia.in_place");
+    }
+
     /// The unit attribute on a function whose signature or body had a
     /// buffer of records before it was split into one buffer per field.
     /// The verifier slices its goals automatically (docs/verifier.md,

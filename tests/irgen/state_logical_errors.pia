@@ -1,0 +1,10 @@
+(* Code cannot compute with a state that only contracts read (ADR 0144, section 2).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let total : mutable int = 0
+let used : mutable u32 = 0
+let leak () : unit = if total > 0 then used <- 1 else ()
+
+(*
+// CHECK: state_logical_errors.pia:6:25: error: 'total' is spec state, which code may write but not read
+*)

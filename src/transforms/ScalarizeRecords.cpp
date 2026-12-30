@@ -474,6 +474,12 @@ void shareBounds(mlir::ConversionPatternRewriter &rw, mlir::Operation *op) {
   op->setAttr(PiaDialect::getBoundsSharedAttrName(), rw.getUnitAttr());
 }
 
+// A load or store of a field's array is written in place as its record's is.
+void keepInPlace(mlir::Operation *record, mlir::Operation *field) {
+  if (mlir::Attribute mark = record->getAttr(PiaDialect::getInPlaceAttrName()))
+    field->setAttr(PiaDialect::getInPlaceAttrName(), mark);
+}
+
 // `xs[i]` on a buffer of records reads element i of each field's buffer.
 struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -518,6 +524,9 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
         load->setAttr("pia.shared", shared);
       if (mlir::Attribute owns = op->getAttr("pia.owns"))
         load->setAttr("pia.owns", owns);
+      // Only an array is written through; a scalar is read as any other.
+      if (mlir::isa<ArrayType>(load.getType()))
+        keepInPlace(op, load);
       fields.push_back(load);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
@@ -569,9 +578,11 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
       // the other fields, needs no write.
       // Not a move out of a linear element, whose mark the verifier reads
       // on the first store (#1227).
-      if (auto load = v.getDefiningOp<LoadOp>();
-          load && load.getBuffer() == b && load.getIndex() == index &&
-          !op->hasAttr("pia.moved_out"))
+      // Nor an array that was written through.
+      auto load = v.getDefiningOp<LoadOp>();
+      bool written = load && load->hasAttr(PiaDialect::getInPlaceAttrName());
+      if (load && load.getBuffer() == b && load.getIndex() == index &&
+          !written && !op->hasAttr("pia.moved_out"))
         continue;
       // The first store written carries the bounds goal, whichever field
       // it is.
@@ -580,6 +591,8 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
       for (llvm::StringRef mark : {"pia.moved_out", "pia.fills", "pia.yielded"})
         if (op->hasAttr(mark) && !(sharer && mark == "pia.fills"))
           store->setAttr(mark, op->getAttr(mark));
+      if (written)
+        keepInPlace(op, store);
       if (!first) shareBounds(rw, store);
       first = false;
     }

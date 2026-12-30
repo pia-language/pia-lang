@@ -2769,6 +2769,10 @@ private:
   R genField(const Node &n, Type expected = Type());
 
   R genElementFieldAssign(const Node &n);
+  std::optional<R> genPartAssign(const Node &n);
+  bool storePart(Location l, Value buffer, llvm::ArrayRef<const Node *> steps,
+                 llvm::ArrayRef<Value> indices, Value v, bool spec);
+  Value fieldOf(Location l, Value r, llvm::StringRef name);
 
   std::vector<BindingPtr> lendersBack(const BindingPtr &b, const Node &v);
 

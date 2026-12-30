@@ -973,6 +973,81 @@ guard.pia:38:14: failed: the precondition of 'Stack.pop' holds [the solver gave 
 
 The guard works in a [theory over types](#theories-over-types) and across modules too, where the interface carries it ([step_guards.pia](../tests/verify/step_guards.pia), [step_guards_types.pia](../tests/verify/step_guards_types.pia), [tests/modules/step_guards.pia](../tests/modules/step_guards.pia)). How piac checks it is in [theories in the verifier](verifier.md#theories).
 
+## A state that is a theory's value
+
+A theory's value can stand in a module's state, and then contracts speak of the whole module as they speak of a record. `used` and `data` below are what the code keeps, `steps` is what they mean, and the invariant on `steps` says how the two agree ([ADR 0144](adr/0144-shared-state-contracts.md), section 2):
+
+<!-- example: undo.pia -->
+<!-- expect: fail -->
+```ocaml
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+let many = type { n : int where n >= 0 }
+let model counts : Stack = struct
+  let sort items = many
+  let spec none : many = { n = 0 }
+  let spec count (s : many) : int = s.n
+  let spec push (s : many) : many = { n = s.n + 1 }
+  let spec pop (s : many) : many = if s.n > 0 then { n = s.n - 1 } else s
+end
+
+let data : mutable [u32; 64] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+let used : mutable usize = 0
+let steps : mutable Stack.items
+  invariant used <= 64 && Stack.count steps = used
+  = Stack.none
+
+let put (x : u32) : unit
+  requires Stack.count steps < 64
+  ensures steps = Stack.push (old steps)
+= data.[used] <- x;
+  used <- used + 1;
+  steps <- Stack.push steps
+
+let get () : u32
+  requires Stack.count steps > 0
+  ensures steps = Stack.pop (old steps)
+= used <- used - 1;
+  steps <- Stack.pop steps;
+  data.[used]
+
+let forgets () : u32
+  requires Stack.count steps > 0
+= used <- used - 1;
+  data.[used]
+
+let echo (x : u32) : u32
+  requires Stack.count steps < 64
+= put x; get ()
+```
+
+`put` and `get` prove, and `echo` may call `get` because `put` left a value there. `forgets` takes a value out and leaves `steps` as it was, so the invariant fails:
+
+```
+undo.pia:26:24: failed: the postcondition holds [the solver gave up: smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)]
+...
+57 proved, 1 failed, 0 skipped
+```
+
+- **It has no bytes.** A state of a theory's sort, or of another type that only contracts can use, such as `int`, is not in the compiled program, and neither are the assignments to it. Code that reads one to compute something is refused.
+- **An invariant may name other states of its module.** A function that uses one of them takes all that the invariant speaks of. It may rely on the invariant, and leaves it true, also where it names only `used`. So does a function that reaches them through a call, a drop or an operator.
+- **The first values** are proved to meet it together.
+- **Code that comes back**, through a function reference or a box, finds the invariant true, and after it only the invariant is known.
+- **Not yet:** a state that is `@locked` or `@per_thread`, and one that an earlier [REPL](repl.md#state) cell made, can stand only in an invariant of its own. An interface cannot list a state yet.
+
+The examples in [states_together.pia](../tests/verify/states_together.pia), [states_together_errors.pia](../tests/verify/states_together_errors.pia) and [state_logical.pia](../tests/verify/state_logical.pia) show each rule.
+
 ## Theories over types
 
 A theory can take types, `let theory S = let (t : type) => sig ... end`, the way a generic type does (#1404). Every sort of `S` is then a generic type, `S.set t`, and every spec function, axiom and lemma takes `t` first. Inside the theory its members are written plainly, `set` and `mem s x`, and mean `S.set t` and `S.mem<t> s x`. A client generic in `t` is proved once, over a stand-in for `t`, from the axioms at that stand-in, and its instances are discharged by that proof; a client at `u16` proves from the axioms at `u16`. A constant names its instance, `S.empty<u16>`.

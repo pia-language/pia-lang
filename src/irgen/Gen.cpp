@@ -1879,6 +1879,20 @@ bool Gen::bindStates(const Node &item) {
     if (!bindState(item, *d->second, llvm::is_contained(fresh, n)))
       return false;
   }
+  // An invariant over several states holds once all of them are bound. Where
+  // one is stored first, the wrapper says so after its stores.
+  for (llvm::StringRef n : names) {
+    const sema::StateDecl &d = *ms->states.at(n.str());
+    if (d.others.empty() || llvm::is_contained(fresh, n) ||
+        llvm::any_of(d.others, [&](const std::string &o) {
+          return llvm::is_contained(fresh, o) || !llvm::is_contained(names, o);
+        }))
+      continue;
+    R p = genPredicate(*keep(syntax::clone(*d.entryInvariant)));
+    if (!p)
+      return false;
+    derivedAssume(loc(item), p->value);
+  }
   return true;
 }
 
@@ -1922,11 +1936,14 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
   b->writable = true;
   b->entry = op.getResult();
   b->state = true;
+  b->spec = !hasCodeLeaf(mlir::cast<ArrayType>(t).getElementType());
+  if (b->spec)
+    op->setAttr(PiaDialect::getSpecStateAttrName(), b_.getUnitAttr());
   b->lenders.push_back(regionBinding("program"));
   lendState(b);
   if (!assumeStateHeld(item, op.getResult(), t, !fresh))
     return false;
-  if (decl.entryInvariant && !fresh) {
+  if (decl.entryInvariant && decl.others.empty() && !fresh) {
     R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
     if (!p)
       return false;
@@ -2370,6 +2387,9 @@ void Gen::ensureStaticParams(const sema::FuncSig &csig) {
     p.name = name;
     p.type = t;
     p.modifiers = "borrowed inout mutable";
+    // A state of only spec-only values, such as a theory's sort, has no bytes
+    // (ADR 0144, section 2): codegen erases its buffer.
+    p.spec = !hasCodeLeaf(mlir::cast<ArrayType>(t).getElementType());
     p.loc = at;
     p.isStatic = true;
     sig.params.push_back(std::move(p));
@@ -2473,6 +2493,12 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
              c->kids[0]->flags == "state_frame" &&
              fp->count(c->kids[0]->kids[0]->kids[0]->text);
     });
+    std::set<std::string> written;
+    for (auto &[key, inst] : *fp)
+      if (wrote && wrote->count(key))
+        written.insert(key);
+    if (copy->kids.size() > 3 && !written.empty())
+      sema::eraseLoopFrames(*copy->kids[3], written);
     // An instance the function never assigns, itself or through a call,
     // keeps its value, as a module state it only reads does (#1254).
     for (auto &[key, inst] : *fp) {

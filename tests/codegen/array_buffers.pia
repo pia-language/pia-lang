@@ -1,13 +1,17 @@
 (* Buffers of fixed arrays in code (tests/verify/array_buffers.pia proves
    them): a buffer of `[u32; 4]` is one block of rows, each in its C
-   layout, so C passes a pointer to rows of four and their count. Reading a
-   row copies it to the stack, and writing one stores it whole. A record
+   layout, so C passes a pointer to rows of four and their count. An element
+   of a row is read where it lies (#2411): `pick` loads one word, whichever
+   it is, and copies no row. Writing a row stores it whole. A record
    with an array field in a slice is a buffer per field, the array field's
    a buffer of rows. array_buffers_test.c runs them.
 // RUN: piac --emit=llvm --no-lint -O2 %s | FileCheck %s
 // CHECK-LABEL: define {{.*}} @pick(
-// CHECK: getelementptr inbounds nuw i8, ptr %2, i64 16
-// CHECK: load i32
+// CHECK-NOT: alloca
+// CHECK-NOT: load [4 x i32]
+// CHECK: getelementptr i8, ptr %2
+// CHECK-NEXT: load i32
+// CHECK-NEXT: ret i32
 *)
 module ArrayBuffers : Run
 interface Run @abi(c) = sig
