@@ -48,11 +48,12 @@ let largest (a : secret u32) (b : secret u32) : secret u32
 let tag_ok (tag : [u8]) (want : [secret u8]) : bool
   requires len tag = 16 && len want = 16
   ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
+  tells forall (i in 0 .. 16). tag.[i] = want.[i].raw
 = reveal (same_bytes (hide_all tag) want)
 \ `while i < 16 && tag.[i] = want.[i]` is a type error
 ```
 
-Making a secret public again is the one place where a proof cannot help, because it is a policy: a MAC that verified may say so, a password check may not say where it failed. So `reveal` is a function in `Pia.Leak`, and the trust report lists every call of it with what it releases, like an `assume`, which keeps the relaxation explicit.
+Making a secret public again is a policy: a MAC that verified may say so, a password check may not say where it failed. So `reveal` is a function in `Pia.Leak`, the function that calls it [says what it may tell](#what-a-reveal-tells), and piac proves that it tells no more.
 
 The type rules hold of the Pia program, and LLVM sees something else. So the theory's observations are checked again, on the object and against a measured instruction set:
 
@@ -95,6 +96,62 @@ tag.pia:10:23: trusted: that no instruction's time shows a secret on the CPU thi
 ```
 
 Three limits are worth knowing. Finding no difference says only that one is smaller than the battery would have seen, which is under a tenth of a clock tick for each instruction and which the measurements record. The default arm64 CPU on Linux, `generic`, may not have data-independent timing, so nothing switches it on there, and the trust report says that too. And code for the GPU is not checked, so using a secret there is an error, as is LLVM bitcode for a ThinLTO link of a module that reads secrets, because another tool would make its machine code; `piac --link` checks what it makes.
+
+### What a reveal tells
+
+A function that makes something of a secret public says what, in a `tells` clause. piac proves that this is all it says, by comparing two runs of the function: whatever the secrets are in each, if the runs are given the same public values and agree on every `tells`, then they reveal the same. `tag_ok` above may tell whether the tags are equal. A version that finds the first byte that differs, without a branch, would pass every check of the machine code, and still help someone guess a tag byte by byte. Its clause catches it, and the counterexample shows what the two runs told:
+
+```text
+leak_tells.pia:24:3: failed: 'Pia.Leak.reveal<usize>' tells no more than this function's 'tells'
+  counterexample: len tag.raw = 16, len want.raw = 16, what one run tells = 2, what another tells = 1
+```
+
+Here is the same with a secret type of the file's own, whose way out is `open_key`:
+
+<!-- example: tells.pia -->
+<!-- expect: fail -->
+```ocaml
+let key = type { raw : u32 } @secret(open_key)
+
+let open_key (k : key) : u32
+  tells k
+= k.raw
+
+\ One bit of a key.
+let parity (k : key) : u32
+  tells k.raw & 1
+= open_key { raw = k.raw & 1 }
+
+let more (k : key) : u32
+  tells k.raw & 1
+= open_key k
+
+let silent (k : key) : u32 = parity k
+```
+
+```console
+$ piac --verify tells.pia
+tells.pia:3:1: proved: what it makes public is no more than its 'tells' [presburger]
+tells.pia:10:26: proved: '&' does not overflow u32 [intervals]
+tells.pia:10:3: proved: 'open_key' tells no more than this function's 'tells' [presburger]
+tells.pia:14:3: failed: 'open_key' tells no more than this function's 'tells'
+  counterexample: k.raw = 4294967294, k.raw in another run = 0, what one run tells = 4294967294, what another tells = 0
+tells.pia:16:30: failed: what 'parity' tells is the same whatever the secrets are, as this function has no 'tells'
+  counterexample: k.raw = 1, k.raw in another run = 0, what one run tells = 1, what another tells = 0
+3 proved, 2 failed, 0 skipped
+```
+
+The rules:
+
+- **No clause means nothing.** A function without `tells` may reveal only what is the same in both runs, such as `reveal (hide 5)` or what a call before it already made public. A `tells` on a caller covers its callees: each call is held to the caller's clauses, by what the callee's own say.
+- **A clause is any contract expression over the parameters**, read when the function starts. `tells k` is all of `k`, and a condition limits when: `tells (if ok then k.raw else 0)`. Several clauses add up.
+- **`tells [e for i < n]` is a whole buffer**, element by element. An encryption that publishes its ciphertext says `tells [m.[i].raw ^ stream.[i].raw for i < len m]`, and a buffer it forgot to encrypt is refused.
+- **Each way to call a function is covered**: a function value, a concept's requirement and a box say what they tell in their types, `(k : key) -> u32 tells k`, a generator and a task tell when they are made, and an interface shows the clause to importers.
+- **`--trust-report` lists each clause**, as `trusted: that 'parity' may tell 'k.raw & 1'`. The proof says the program tells no more than that, and whether that is acceptable stays a person's decision. It is the list to read in a review.
+
+The two runs know of a loop only its invariants, and of a call only its contract. So a value that a loop computed from secrets, and that its invariants do not describe, counts as different in each run, and the proof fails until an invariant or an `ensures` says what the value is. `tells` covers the values a program makes public. What its time tells is the check of the object's part, and neither covers [speculation](#speculation).
+
+Worked examples: [tests/std/leak_tells.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/leak_tells.pia) for `Pia.Leak`, [tests/verify/tells.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/tells.pia) for each kind of call, and [tests/modules/tells.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/tells.pia) for interfaces.
 
 ### Erasure
 

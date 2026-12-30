@@ -9,9 +9,12 @@
    rotations by a public amount, comparisons whose answer is a
    `secret bool`, and `select`, which chooses without a branch.
 
-   `reveal` and `reveal_all` are the only ways out, and the trust report
-   lists every call of one: that a program may tell a value is its
-   author's decision, which no proof makes.
+   `reveal` and `reveal_all` are the only ways out. A function that uses
+   one says what it lets out, `tells tag_ok`, and piac proves it for two
+   runs at once: whatever the secrets are, two runs that agree on what the
+   function tells reveal the same values. A function with no `tells` tells
+   nothing. The trust report lists each `tells`: that a program may let that
+   much out is its author's decision, which no proof makes.
 
    `barrier` returns its argument through an empty piece of assembly, so
    the optimiser cannot learn that a mask came from a bool and put the
@@ -46,6 +49,7 @@ interface Leak = sig
   let hide : (t : type where Word t) -> (x : t) -> secret t
     ensures result.raw = x
   let reveal : (t : type where Word t) -> (s : secret t) -> t
+    tells s
     ensures result = s.raw
   let select : (c : secret bool) -> (a : secret bool) -> (b : secret bool) -> secret bool
     ensures result.raw = (if c.raw then a.raw else b.raw)
@@ -245,6 +249,7 @@ interface Leak = sig
     ensures len result = len b
     ensures forall (i in 0 .. len b). result.[i].raw = b.[i]
   let reveal_all : (s : [secret u8]) -> borrowed(s) [u8]
+    tells s
     ensures len result = len s
     ensures forall (i in 0 .. len s). result.[i] = s.[i].raw
 end
@@ -356,8 +361,8 @@ let hide_all (b : [u8]) : borrowed(b) [secret u8]
   assume (forall (i in 0 .. len b). s.[i].raw = b.[i]);
   s
 
-(** `s`, made public, such as a ciphertext. The trust report lists every
-    call. *)
+(** `s`, made public, such as a ciphertext, whose elements the caller says
+    it tells: `tells [m.[i].raw ^ key.[i].raw for i < len m]`. *)
 let reveal_all (s : [secret u8]) : borrowed(s) [u8]
 = let b : [u8] = cast s in
   assume (forall (i in 0 .. len s). b.[i] = s.[i].raw);

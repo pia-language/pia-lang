@@ -8,6 +8,7 @@ interface Keyring = sig
     ensures result.raw = a.raw ^ b.raw
   let open_key : (k : key) -> u32
     ensures result = k.raw
+    tells k
 end
 
 let key = type { raw : u32 } @secret(open_key)

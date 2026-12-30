@@ -1008,7 +1008,7 @@ class Parser {
   // `invariant` is a contract of a state (ADR 0031); loops read their own.
   bool atContract() const {
     return at(K::Requires) || at(K::Ensures) || at(K::Decreases) ||
-           at(K::Invariant) || at(K::Reads) || atCosts();
+           at(K::Invariant) || at(K::Reads) || atCosts() || atTells();
   }
 
   // `costs c <= e` (ADR 0062). `costs` is a keyword only here, before a
@@ -1016,6 +1016,15 @@ class Parser {
   bool atCosts() const {
     return at(K::Ident) && tok().text == "costs" && kind(1) == K::Ident &&
            kind(2) == K::Op && tok(2).text == "<=";
+  }
+
+  // `tells e` (ADR 0104). `tells` is a keyword only here, after a complete
+  // type or clause and before an expression, so it takes no name away from
+  // code either.
+  bool atTells() const {
+    return at(K::Ident) && tok().text == "tells" &&
+           (canStartAtom(kind(1)) || kind(1) == K::Forall ||
+            kind(1) == K::Exists || kind(1) == K::If);
   }
 
   NodePtr contract() {
@@ -1036,6 +1045,7 @@ class Parser {
           : at(K::Ensures)   ? N::Ensures
           : at(K::Invariant) ? N::Invariant
           : at(K::Reads)     ? N::Reads
+          : atTells()        ? N::Tells
                              : N::Decreases;
     auto c = makeNode(k, loc());
     take();
@@ -1534,7 +1544,8 @@ class Parser {
         if (!t)
           t = atom();
         args.push_back(std::move(t));
-      } else if ((canStartTypeAtom(kind()) && !at(K::Type) && !atCosts()) ||
+      } else if ((canStartTypeAtom(kind()) && !at(K::Type) && !atCosts() &&
+                  !atTells()) ||
                  atLevel()) {
         args.push_back(typeAtom());
       } else {
@@ -2614,7 +2625,8 @@ class Parser {
     // A cost clause after a predicate ends it: `ensures result <= len xs`
     // then `costs iterations <= len xs`.
     auto argument = [&] {
-      return canStartAtom(kind()) && !(contractMode_ && atCosts()) &&
+      return canStartAtom(kind()) &&
+             !(contractMode_ && (atCosts() || atTells())) &&
              !(tolerance_ && at(K::Ident) && tok().text == "within");
     };
     if (argument()) {

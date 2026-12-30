@@ -241,7 +241,16 @@ Encoder::Path Encoder::pathOf(Value v) {
 // Replaces a root buffer's contents with unknown ones, and its elements'
 // lengths too when it holds slices.
 void Encoder::havocArray(Value root) {
-  setArray(root, declare(arrays_[root].getType(), "", false));
+  Value any = declare(arrays_[root].getType(), "", false);
+  // A public buffer has the same contents in two runs that are told the same
+  // (Gen::markPublic).
+  auto arg = mlir::dyn_cast<mlir::BlockArgument>(root);
+  auto made = root.getDefiningOp<RegionOp>();
+  if (arg && arg.getOwner() == &fn_.getBody().front()
+          ? fn_.getArgAttr(arg.getArgNumber(), "pia.public") != nullptr
+          : made && made->hasAttr("pia.public"))
+    bothRuns_.insert(any);
+  setArray(root, any);
   if (innerLengths_.count(root))
     innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
 }

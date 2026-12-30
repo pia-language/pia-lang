@@ -110,8 +110,6 @@ R Gen::emitOneCall(const Node &n, const sema::FuncSig &sig,
         call.getResult(results.size() - through.size() + k));
   if (unsafeAt_ == &n)
     call->setAttr("pia.unsafe", b_.getUnitAttr());
-  if (!contract_ && !ghost_ && !secret_.empty() && sig.item)
-    markRelease(n, call, sig.source());
   // A call a contract makes, such as `g a` in `ensures result = g a`,
   // never runs, so a callee's inferred cost leaves it out, as a cost
   // clause on the function itself does (#1202).

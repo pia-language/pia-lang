@@ -1030,7 +1030,7 @@ class TextTest(unittest.TestCase):
         run = subprocess.run(
             [PIA, "repl"], capture_output=True, text=True, timeout=120,
             input="let key = type { raw : u32 } @secret(open_key)\n"
-                  "let open_key (k : key) : u32 = k.raw\n"
+                  "let open_key (k : key) : u32\n  tells k\n= k.raw\n"
                   "let hide (x : u32) : key = { raw = x }\n"
                   "let mix (k : key) : key = { raw = k.raw ^ 3 }\n"
                   "open_key (mix (hide 5))\n"

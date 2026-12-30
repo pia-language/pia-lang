@@ -516,7 +516,7 @@ private:
 
   static bool isCallerClause(const Node &c) {
     return c.kind == N::Requires || c.kind == N::Ensures ||
-           c.kind == N::Costs || c.kind == N::Reads;
+           c.kind == N::Costs || c.kind == N::Reads || c.kind == N::Tells;
   }
 
   void walk(const Node &root) {

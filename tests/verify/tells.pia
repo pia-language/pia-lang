@@ -1,0 +1,121 @@
+(* `tells e` (ADR 0104, section 2) over every kind of call: what a function
+   lets out of a secret is held to its own clause where it calls another,
+   calls what it was given, a requirement of a concept or a box, or walks a
+   generator, and an entry that says less than its function fails.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let key = type { raw : u32 } @secret(shown, over)
+let shown (k : key) : u32
+  tells k
+= k.raw
+let over (k : key) : u32
+  tells k.raw & 1
+= k.raw
+
+(* A function value: its type says what it tells, and one that says nothing
+   takes only a function that tells nothing. *)
+let ap (f : (k : key) -> u32 tells k) (k : key) : u32
+  tells k
+= f k
+let quiet (f : (k : key) -> u32) (k : key) : u32 = f k
+let given (k : key) : u32
+  tells k
+= ap shown k
+let given_more (k : key) : u32 = ap shown k
+let lambda (k : key) : u32
+  tells k
+= ap (let (x : key) => shown x) k
+let hidden (k : key) : u32
+  tells k
+= quiet shown k
+let object = type { n : u32 }
+let apply (o : object) (k : key) : u32
+  tells k
+= shown k
+let hidden_object (k : key) : u32
+  tells k
+= let o : object = { n = 1 } in quiet o k
+
+(* A generic is proved once, for what its concept says. *)
+let meta Reader (t : type) : concept = sig
+  let mute : (r : t) -> (k : key) -> u32
+  let read : (r : t) -> (k : key) -> u32 tells k
+end
+let through (t : type where Reader t) (r : t) (k : key) : u32
+  tells k
+= read r k + 0
+let through_more (t : type where Reader t) (r : t) (k : key) : u32
+= read r k
+let good = type { a : u8 }
+let mute (r : good) (k : key) : u32 = 1
+let read (r : good) (k : key) : u32
+  tells k
+= shown k
+let bad = type { b : u8 }
+let mute (r : bad) (k : key) : u32
+  tells k
+= shown k
+let read (r : bad) (k : key) : u32 = 2
+let uses (r : good) (k : key) : u32
+  tells k
+= through r k
+let uses_bad (r : bad) (k : key) : u32
+  tells k
+= through r k
+
+(* What a generator tells is told when it is made. *)
+let words (k : key) : gen u32
+  tells k
+= let first = shown k in
+  yield first; yield 3
+let walk (k : key) : u32
+  tells k
+= let t : mutable u32 = 0 in
+  for w in words k do t <- w done;
+  t
+let walk_more (k : key) : u32
+= let t : mutable u32 = 0 in
+  for w in words k do t <- w done;
+  t
+
+(* A recursion keeps to its own clause. *)
+let rec down (k : key) (n : u32) : u32
+  tells k
+  decreases n
+= if n = 0 then shown k else down k (n - 1)
+let rec down_more (k : key) (n : u32) : u32
+  decreases n
+= if n = 0 then 0 else down_more k (n - 1) ^ shown k
+
+(*
+// CHECK: {{.*}}tells.pia:46:3: proved: 'Reader<t>.read' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:48:3: failed: what 'Reader<t>.read' tells is the same whatever the secrets are, as this function has no 'tells'
+// CHECK: {{.*}}tells.pia:8:1: proved: what it makes public is no more than its 'tells'
+// CHECK: {{.*}}tells.pia:11:1: failed: what it makes public is no more than its 'tells'
+// CHECK: {{.*}}tells.pia:23:3: proved: 'ap{{[[]}}shown@tells.pia:23:6]' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:24:34: failed: what 'ap{{[[]}}shown@tells.pia:24:37]' tells is the same whatever the secrets are, as this function has no 'tells'
+// CHECK: {{.*}}tells.pia:27:3: proved: 'ap{{[[]}}lambda@tells.pia:27:7]' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:34:3: proved: 'shown' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:53:3: proved: 'shown' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:57:3: proved: 'shown' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:61:3: proved: 'through<good>' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:64:3: proved: 'through<bad>' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:69:15: proved: 'shown' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:74:12: proved: 'words' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:78:12: failed: what 'words' tells is the same whatever the secrets are, as this function has no 'tells'
+// CHECK: {{.*}}tells.pia:85:17: proved: 'shown' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:85:30: proved: 'down' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:88:46: failed: what 'shown' tells is the same whatever the secrets are, as this function has no 'tells'
+// CHECK: {{.*}}tells.pia:23:6: proved: 'shown' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:19:3: proved: 'shown@tells.pia:23:6' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:24:37: proved: 'shown' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:19:3: proved: 'shown@tells.pia:24:37' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:27:24: proved: 'shown' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:19:3: proved: 'lambda@tells.pia:27:7' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:30:9: failed: what 'shown' tells is the same whatever the secrets are, as this function has no 'tells'
+// CHECK: {{.*}}tells.pia:20:1: proved: 'quiet{{[[]}}shown@tells.pia:30:9]' is an instance of the generic proof of 'quiet#proof'
+// CHECK: {{.*}}tells.pia:37:39: failed: what 'apply' tells is the same whatever the secrets are, as this function has no 'tells'
+// CHECK: {{.*}}tells.pia:42:3: proved: 'read(good, key)' tells no more than this function's 'tells'
+// CHECK: {{.*}}tells.pia:41:3: failed: what 'mute(bad, key)' tells is the same whatever the secrets are, as this function has no 'tells'
+// CHECK: 8 failed, 0 skipped
+*)

@@ -173,6 +173,9 @@ private:
       case N::Costs:
         out += cat(" costs ", c->text, " <= ", atom(e));
         break;
+      case N::Tells:
+        out += cat(" tells ", atom(e));
+        break;
       case N::Reads: // a keyword only first on its line (ADR 0060)
         out += cat("\n  reads ", atom(e));
         if (c->kids.size() > 1)

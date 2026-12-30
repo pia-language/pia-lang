@@ -866,7 +866,8 @@ Gen::sigValUnmet(const Node &req, const std::string &key,
   // lemma, a call outside a spread, could not be formed at all (ADR 0086).
   if (found->item->kids[2]->flags == "inherited")
     return std::nullopt;
-  if (!r->kids[2]->kids.empty() || (strict && ownRequires))
+  if (!r->kids[2]->kids.empty() || (strict && ownRequires) ||
+      saysTells(*found->item))
     queueContractLemma(*r, key, names, *found, scope, via);
   return std::nullopt;
 }
@@ -1108,10 +1109,13 @@ void Gen::queueContractLemma(const Node &req, const std::string &key,
   // requirement's precondition, spends within it: the call adds the
   // function's own bound, so this is ADR 0062's refinement goal. Only
   // code has a cost, so the proof is a function, not a lemma.
-  bool costs =
-      req.kids.size() > 2 && req.kids[2]->kind == NodeKind::Contracts &&
-      llvm::any_of(req.kids[2]->kids,
-                   [](const NodePtr &c) { return c->kind == NodeKind::Costs; });
+  // What the function tells of a secret is shown by a call too (ADR 0104).
+  bool costs = llvm::any_of(req.kids[2]->kids,
+                            [](const NodePtr &c) {
+                              return c->kind == NodeKind::Costs ||
+                                     c->kind == NodeKind::Tells;
+                            }) ||
+               saysTells(*found.item);
   // A postcondition that names `result` more than once, as a `forall`
   // over it does, must mean one call: the lemma's copies of the call
   // would each be a fresh value when the function is not pure (#1394).

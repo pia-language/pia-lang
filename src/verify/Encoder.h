@@ -762,6 +762,31 @@ private:
 
   Value raceWitness(Operation *op, Value negated);
 
+  // What two runs of the function that are told the same have in common
+  // (ADR 0104, section 2): its public parameters, the public results of its
+  // calls, the lengths of buffers, and every function of the logic.
+  llvm::DenseSet<Value> bothRuns_;
+  // A value a run makes public or says it tells, as the run has it: a
+  // number, or a buffer's elements with its length. Null when it could not be
+  // encoded.
+  struct Told {
+    Value value, length;
+    std::vector<Value> path; // under which it is told
+  };
+  // What the function's own clauses tell, and what its calls told so far.
+  std::vector<Told> ownTells_, earlierTold_;
+  // The goal that asks about `told` now, if one does.
+  const std::vector<Told> *asksTold_ = nullptr;
+
+  struct Demand;
+  Told toldOf(Value v);
+  void toldGoal(Operation *op, std::string claim, std::vector<Told> told);
+  bool tellsNoMore(mlir::func::CallOp call, mlir::func::FuncOp callee,
+                   Demand &pre);
+  mlir::IRMapping secondRun();
+  Value sameTold(const Told &t, const mlir::IRMapping &second);
+  Value toldNegated(Value path);
+
   unsigned witnessDepth_ = 0;
   llvm::DenseSet<Value> witnessReads_;
   // The witnesses and the calls' values at them, which only the lead query
@@ -1354,6 +1379,8 @@ private:
   static bool mayBeNegative(Value bound);
 
   void freshBuffer(Value b, mlir::ValueRange group, mlir::Attribute shares);
+  bool isCarriedPublic(Value v);
+  std::optional<Value> carriedAny(Value v);
   Value sharedLength(Value b, mlir::ValueRange group, mlir::Attribute shares);
 
   bool stepFor(mlir::scf::ForOp forOp);

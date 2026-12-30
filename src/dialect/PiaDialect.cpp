@@ -240,6 +240,14 @@ LogicalResult PiaDialect::verifyRegionArgAttribute(Operation *op, unsigned,
     return op->emitError() << "'pia.may_write' on argument " << argIndex
                            << " must be a unit or a list of leaves";
   }
+  // `{pia.public}`: two runs that are told the same have it in common (ADR
+  // 0104).
+  if (attr.getName() == "pia.public") {
+    if (isa<UnitAttr>(attr.getValue()))
+      return success();
+    return op->emitError() << "'pia.public' on argument " << argIndex
+                           << " must be a unit attribute";
+  }
   if (attr.getName() == "pia.lower_threaded") {
     if (isa<UnitAttr>(attr.getValue()))
       return success();

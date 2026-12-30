@@ -3786,7 +3786,8 @@ bool isContractStatement(mlir::Operation *op) {
                    contract::DecreasesOp, contract::AssertOp,
                    contract::AssumeOp, contract::ObligationOp,
                    contract::HavocOthersOp, contract::ReadsOp,
-                   contract::RevealOp, contract::PlacedOp>(op);
+                   contract::RevealOp, contract::PlacedOp, contract::TellsOp>(
+      op);
 }
 
 // An op whose results are unused and that has no effect but reading.

@@ -13,6 +13,18 @@
 
 namespace pia::irgen {
 
+namespace {
+
+bool isProofOp(mlir::Operation *op) {
+  return op->hasAttr("pia.in_contract") ||
+         llvm::isa_and_nonnull<contract::ContractDialect>(op->getDialect()) ||
+         mlir::isa<DebugLocalOp, MarkOp>(op);
+}
+
+bool isBuffer(Type t) { return mlir::isa<ArrayType, SliceType>(t); }
+
+} // namespace
+
 // `@secret`, or `@secret(reveal)` with the functions of the type's module
 // that make its values public.
 void Gen::collectSecret(const Node &program) {
@@ -158,12 +170,187 @@ bool Gen::isRelease(llvm::StringRef callee) {
   });
 }
 
-// Marks a call of a function that makes a secret public, which the trust
-// report lists: nothing proves that the program may tell it.
-void Gen::markRelease(const Node &n, mlir::func::CallOp call,
-                      const std::string &callee) {
-  if (isRelease(callee))
-    call->setAttr("pia.releases", b_.getStringAttr(syntax::show(n)));
+// `tells e` (ADR 0104, section 2): a value that a run of the function may
+// tell of its secrets, read at entry.
+bool Gen::genTells(const Node &clause) {
+  const Node &e = *clause.kids[0];
+  if (ghost_) {
+    fail(clause, "a spec function or a lemma never runs, so it tells nothing; "
+                 "a 'tells' clause belongs on code");
+    return false;
+  }
+  if (e.kind == NodeKind::ArrayFor)
+    return genTellsEach(clause);
+  R v = genContractExpr(e, Type());
+  if (!v)
+    return false;
+  if (!v->value) {
+    fail(e, "'tells' names a value, and this has none");
+    return false;
+  }
+  bool views = v->type
+                   .walk([](Type t) {
+                     return isBuffer(t) ? mlir::WalkResult::interrupt()
+                                        : mlir::WalkResult::advance();
+                   })
+                   .wasInterrupted();
+  BindingPtr named = e.kind == NodeKind::Name ? lookup(e.text) : BindingPtr();
+  if (views && !(named && named->isParam)) {
+    fail(e, "'tells' names a buffer by the parameter that lends it, and tells "
+            "all of its elements; for a part of one, say what is told of it, "
+            "as in 'tells xs.[0]' or 'tells [xs.[i] for i < 4]'");
+    return false;
+  }
+  auto op = create<contract::TellsOp>(loc(clause), mlir::ValueRange{v->value});
+  op->setAttr("pia.text", b_.getStringAttr(syntax::show(e)));
+  return true;
+}
+
+// `tells [e for i < n]`: `e` for each `i` below `n`, which needs no literal
+// length here, since nothing holds the array. The clause has a buffer that
+// only it names, how many elements are told, and that they are `e`.
+bool Gen::genTellsEach(const Node &clause) {
+  const Node &e = *clause.kids[0];
+  syntax::SourceLoc at = e.loc;
+  auto node = [&](NodeKind k, std::string text, std::vector<NodePtr> kids) {
+    NodePtr n = syntax::makeNode(k, at, std::move(text));
+    for (NodePtr &c : kids)
+      n->add(std::move(c));
+    return n;
+  };
+  // `forall (i in 0 .. n). body`.
+  auto each = [&](NodePtr body) {
+    std::vector<NodePtr> ends, range, all;
+    ends.push_back(node(NodeKind::IntLit, "0", {}));
+    ends.push_back(syntax::clone(*e.kids[1]));
+    range.push_back(node(NodeKind::Range, "", std::move(ends)));
+    all.push_back(node(NodeKind::RangeBinder, e.text, std::move(range)));
+    all.push_back(std::move(body));
+    return node(NodeKind::Quantifier, "forall", std::move(all));
+  };
+  auto equal = [&](NodePtr a, NodePtr b) {
+    std::vector<NodePtr> kids;
+    kids.push_back(node(NodeKind::Name, "eq", {}));
+    kids[0]->flags = "prelude";
+    kids.push_back(std::move(a));
+    kids.push_back(std::move(b));
+    return node(NodeKind::Apply, "", std::move(kids));
+  };
+  R n = genContractExpr(*e.kids[1], types_.usize());
+  if (!n)
+    return false;
+  // The element's type is that of `e` where `i` is an index.
+  Type elem;
+  {
+    auto q = create<contract::ForallOp>(loc(e), b_.getI1Type());
+    OpBuilder::InsertionGuard guard(b_);
+    Block *block =
+        b_.createBlock(&q->getRegion(0), {}, {types_.usize()}, {loc(e)});
+    if (!checkFresh(e.text, at))
+      return false;
+    pushScope();
+    bind(e.text, block->getArgument(0), types_.usize(), false);
+    ++quantifierDepth_;
+    R one = genContractExpr(*e.kids[0], Type());
+    --quantifierDepth_;
+    popScope();
+    q->erase();
+    if (!one)
+      return false;
+    elem = one->type;
+  }
+  if (!mlir::isa<IntType>(elem) && !elem.isInteger(1)) {
+    fail(*e.kids[0],
+         cat("each element that '[... for ", e.text,
+             " < n]' tells is an integer or a bool, not a ", typeName(elem),
+             "; name the field, as in 'xs.[", e.text, "].raw'"));
+    return false;
+  }
+  Type all = SliceType::get(&ctx_, elem);
+  Value told = create<ArbitraryOp>(loc(e), all);
+  const std::string name = "told'each";
+  pushScope();
+  bind(name, told, all, false);
+  std::vector<NodePtr> kids;
+  kids.push_back(node(NodeKind::Name, name, {}));
+  kids.push_back(node(NodeKind::Name, e.text, {}));
+  NodePtr says = each(equal(node(NodeKind::Index, "", std::move(kids)),
+                            syntax::clone(*e.kids[0])));
+  R holds = genContractExpr(*says, b_.getI1Type());
+  popScope();
+  generated_.push_back(std::move(says));
+  if (!holds)
+    return false;
+  auto op = create<contract::TellsOp>(
+      loc(clause), mlir::ValueRange{told, n->value, holds->value});
+  op->setAttr("pia.text", b_.getStringAttr(syntax::show(e)));
+  op->setAttr("pia.each", b_.getUnitAttr());
+  return true;
+}
+
+// Whether every value of type `t` is public: it has no secret in it, and
+// nothing that may hide one, as a box and a type parameter may.
+bool Gen::isPublic(Type t, unsigned depth) {
+  if (depth > 8)
+    return false;
+  if (mlir::isa<IntType, mlir::FloatType>(t) || t.isInteger(1))
+    return true;
+  if (Type e = elementType(t))
+    return isPublic(e, depth + 1);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt || isSecret(rt) || standIns_.contains(t) ||
+      isConceptBox(rt.getName().str()))
+    return false;
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+    if (rt.isSpecField(i) || !isPublic(f, depth + 1))
+      return false;
+  return true;
+}
+
+// Marks what of `f` is the same in two runs that are told the same: the
+// parameters, the buffers it makes, what its loops carry and the results of
+// calls that are public, by their types and by what `held` says of values read
+// from a secret. The verifier's second run has them in common with the first
+// (Encoder::secondRun).
+void Gen::markPublic(mlir::func::FuncOp f,
+                     llvm::function_ref<bool(Value)> held) {
+  mlir::Block &entry = f.getBody().front();
+  for (mlir::BlockArgument a : entry.getArguments())
+    if (isPublic(a.getType()) && !held(a) &&
+        !f.getArgAttr(a.getArgNumber(), PiaDialect::getSpecStateAttrName()))
+      f.setArgAttr(a.getArgNumber(), "pia.public", b_.getUnitAttr());
+  auto mark = [&](mlir::Operation *op, llvm::StringRef as,
+                  mlir::ValueRange vs) {
+    llvm::SmallVector<bool> marks;
+    for (Value v : vs)
+      marks.push_back(isPublic(v.getType()) && !held(v));
+    if (llvm::is_contained(marks, true))
+      op->setAttr(as, b_.getDenseBoolArrayAttr(marks));
+  };
+  f.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+    if (isProofOp(op))
+      return mlir::WalkResult::skip();
+    if (auto r = mlir::dyn_cast<RegionOp>(op)) {
+      if (isPublic(r.getType()) && !held(r))
+        r->setAttr("pia.public", b_.getUnitAttr());
+    } else if (auto l = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+      mark(op, "pia.public_carried", l.getRegionIterArgs());
+    } else if (auto w = mlir::dyn_cast<mlir::scf::WhileOp>(op)) {
+      mark(op, "pia.public_carried", w.getBeforeArguments());
+    }
+    auto c = mlir::dyn_cast<mlir::func::CallOp>(op);
+    if (!c || c.getNumResults() == 0 || c->hasAttr("pia.in_ghost"))
+      return mlir::WalkResult::advance();
+    auto g = module_.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
+    // Nothing checks what C code does with a secret it is passed.
+    if (!g || isErasedCallee(g) ||
+        (g->hasAttr("pia.extern") &&
+         llvm::any_of(c.getOperandTypes(),
+                      [&](Type t) { return isOrHoldsSecret(t); })))
+      return mlir::WalkResult::advance();
+    mark(op, "pia.public_results", c.getResults());
+    return mlir::WalkResult::advance();
+  });
 }
 
 // Notes a read of the field of a `rt` in code, where checkSecrets starts, if
@@ -254,11 +441,13 @@ void Gen::markSecretHolders() {
 namespace {
 
 // Where a value read from a secret may have come from: bit 0 is a read in the
-// function itself, bit i + 1 its parameter i, and the last bit every later
-// parameter.
+// function itself, bit i + 1 its parameter i, and bit 62 every later
+// parameter. The last bit is a read that only proofs see, as a spec local's
+// is: no code has it, and it is not public either.
 using From = uint64_t;
 
-From fromParam(unsigned i) { return From(1) << std::min(i + 1, 63u); }
+constexpr From kInProofs = From(1) << 63;
+From fromParam(unsigned i) { return From(1) << std::min(i + 1, 62u); }
 
 // What each value of one function may hold of a secret. A buffer's is what
 // its elements may hold.
@@ -278,14 +467,6 @@ struct Held {
     old |= f;
   }
 };
-
-bool isProofOp(mlir::Operation *op) {
-  return op->hasAttr("pia.in_contract") ||
-         llvm::isa_and_nonnull<contract::ContractDialect>(op->getDialect()) ||
-         mlir::isa<DebugLocalOp, MarkOp>(op);
-}
-
-bool isBuffer(Type t) { return mlir::isa<ArrayType, SliceType>(t); }
 
 // What decided that `op` runs: the conditions of the `if`s and loops around
 // it.
@@ -332,7 +513,34 @@ void Gen::checkSecrets(const Node &program) {
         f->hasAttr(PiaDialect::getAxiomAttrName()) || isErasedCallee(f))
       continue;
     code.push_back(f);
-    f.walk([&](FieldOp r) { any |= r->hasAttr("pia.reads_secret"); });
+    // Read in code, or kept in a value that only proofs read.
+    f.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+      if (isProofOp(op))
+        return mlir::WalkResult::skip();
+      auto r = mlir::dyn_cast<FieldOp>(op);
+      auto c = mlir::dyn_cast<mlir::func::CallOp>(op);
+      any |= (r && isSecret(r->getOperand(0).getType())) ||
+             (c && isErasedCallee(module_.lookupSymbol<mlir::func::FuncOp>(
+                       c.getCallee())));
+      return any ? mlir::WalkResult::interrupt() : mlir::WalkResult::advance();
+    });
+  }
+  const bool defines = llvm::any_of(
+      secret_, [&](auto &s) { return s.second.module == moduleName_; });
+  // A generic's own proof is over types it does not know, of which a read is
+  // not followed, so where a secret's fields are read nothing is known public.
+  auto none = [](Value) { return false; };
+  for (auto f : module_.getOps<mlir::func::FuncOp>()) {
+    if (f.isExternal() || f->hasAttr(PiaDialect::getAxiomAttrName()) ||
+        isErasedCallee(f))
+      continue;
+    if (f->hasAttr("pia.generic_proof") ? !defines : !any)
+      markPublic(f, none);
+    // What a function that makes a secret public gives is in what it tells.
+    if (isRelease(sourceName(f.getSymName().str())))
+      for (auto [i, t] : llvm::enumerate(f.getResultTypes()))
+        if (!isOrHoldsSecret(t))
+          f.setResultAttr(i, "pia.told", b_.getUnitAttr());
   }
   if (!any)
     return;
@@ -362,7 +570,10 @@ void Gen::checkSecrets(const Node &program) {
         h.add(t, h.at(v) | more);
     };
     if (auto r = mlir::dyn_cast<FieldOp>(op)) {
-      h.add(r.getResult(), r->hasAttr("pia.reads_secret") ? From(1) : in);
+      h.add(r.getResult(), r->hasAttr("pia.reads_secret") ? From(1)
+                           : isSecret(r->getOperand(0).getType())
+                               ? in | kInProofs
+                               : in);
     } else if (auto r = mlir::dyn_cast<RecordOp>(op)) {
       h.add(r.getResult(), in);
     } else if (mlir::isa<LenOp>(op)) {
@@ -379,7 +590,14 @@ void Gen::checkSecrets(const Node &program) {
       h.add(l.getResult(), in | (root ? h.at(root) : From(0)));
     } else if (auto c = mlir::dyn_cast<mlir::func::CallOp>(op)) {
       mlir::func::FuncOp g = calleeOf(c);
-      if (!g || g.isExternal() || releases(g) || isErasedCallee(g))
+      if (g && isErasedCallee(g)) {
+        if (in || llvm::any_of(c.getOperandTypes(),
+                               [&](Type t) { return isOrHoldsSecret(t); }))
+          for (Value r : c.getResults())
+            h.add(r, kInProofs);
+        return;
+      }
+      if (!g || g.isExternal() || releases(g))
         return;
       for (auto [i, r] : llvm::enumerate(c.getResults())) {
         From out = i < gives[g].size() ? gives[g][i] : From(0);
@@ -443,8 +661,11 @@ void Gen::checkSecrets(const Node &program) {
       do {
         h.changed = false;
         f.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
-          if (isProofOp(op))
+          if (isProofOp(op)) {
+            for (Value r : op->getResults())
+              h.add(r, kInProofs);
             return mlir::WalkResult::skip();
+          }
           if (op != f)
             step(f, h, op);
           return mlir::WalkResult::advance();
@@ -480,6 +701,12 @@ void Gen::checkSecrets(const Node &program) {
           }
       });
   }
+
+  for (mlir::func::FuncOp f : code)
+    markPublic(f, [&](Value v) {
+      From x = held[f].at(v);
+      return isHeld(f, x) || (x & kInProofs);
+    });
 
   const char *hide = "make it a secret again first, as '{ raw = x }' does";
   for (mlir::func::FuncOp f : code) {

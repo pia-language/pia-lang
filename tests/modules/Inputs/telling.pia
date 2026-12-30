@@ -1,0 +1,26 @@
+(* What a module's exported functions tell of a secret, which its interface
+   says (tests/modules/tells.pia). *)
+module Telling : Oracle
+
+interface Oracle = sig
+  let key = type { raw : u32 } @secret(shown)
+  let make : (raw : u32) -> key
+  let shown : (k : key) -> u32
+    tells k
+  let odd : (k : key) -> u32
+    ensures result = k.raw & 1
+    tells k.raw & 1
+  let two : (k : key) -> u32
+    tells k.raw & 3
+  let bytes : (k : key) -> gen u32
+    tells k.raw & 3
+end
+
+let key = type { raw : u32 } @secret(shown)
+let make (raw : u32) : key = { raw = raw }
+let shown (k : key) : u32 = k.raw
+let odd (k : key) : u32 = shown { raw = k.raw & 1 }
+let two (k : key) : u32 = shown { raw = k.raw & 3 }
+let bytes (k : key) : gen u32
+= let low = two k in
+  yield low
