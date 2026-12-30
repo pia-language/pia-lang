@@ -561,6 +561,7 @@ pia_library(
         ":forms",
         ":given",
         ":inlined",
+        ":ladder",
         ":meaning",
         ":names",
         ":needed",
@@ -581,6 +582,7 @@ pia_library(
     src = "Restated.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":always",
         ":asked",
         ":core_file",
         ":forms",
@@ -588,6 +590,7 @@ pia_library(
         ":names",
         ":promises",
         ":returns",
+        ":specified",
         ":terms",
         ":values",
         ":written",

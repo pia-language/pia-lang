@@ -103,6 +103,10 @@ interface Specified = sig
   (** What `fine` marks of row m, of what function g means, is always so, by what
       functions lower than g mean. *)
   let spec founded : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (z : terms) -> (high : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> bool
+  (** So is what z marks of a row that is of function g in any way. *)
+  let spec sound : (c : core) -> (k : code) -> (l : logic) -> (z : terms) -> (high : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> bool
+  let is_sound : (c : core) -> (k : code) -> (l : logic) -> (z : terms) -> (high : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> bool
+    ensures result ==> sound c k l z high g b m
   (** Term z of a row is `true`, or that a term is itself. *)
   let spec empty_words : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> bool
   (** What term z of a row says: of one that joins such a term with another by
@@ -371,6 +375,24 @@ with names_right
 
 let spec founded (c : core) (k : code) (l : logic) (n : notes) (z : terms) (high : [u32]) (g : usize) (b : base) (m : usize) : bool @opaque
 = len n.fine = 0 || whole c l z n.fine m && grounded c l high z g m && all_ranged c k l z g b m && names_right c k l g b z.held.kinds
+
+let lemma no_names (c : core) (k : code) (l : logic) (g : usize) (b : base) (kinds : [u32]) : unit
+  requires len kinds = 0
+  ensures names_right c k l g b kinds
+with names_right
+= ()
+
+let spec sound (c : core) (k : code) (l : logic) (z : terms) (high : [u32]) (g : usize) (b : base) (m : usize) : bool @opaque
+= whole c l z z.fine m && grounded c l high z g m && all_ranged c k l z g b m && names_right c k l g b z.held.kinds
+
+(* For a row that has the type of no name. *)
+let is_sound (c : core) (k : code) (l : logic) (z : terms) (high : [u32]) (g : usize) (b : base) (m : usize) : bool
+  ensures result ==> sound c k l z high g b m
+with sound
+= if len z.held.kinds <> 0 then false
+  else (
+    no_names c k l g b z.held.kinds;
+    is_whole c l z m && is_grounded c l high z g m && are_ranged c k l z g b m)
 
 let spec empty_words (c : core) (l : logic) (b : base) (z : u32) : bool @opaque
 = top c l b z = 21 || top c l b z = 27 && takes l (b.term + z) 2 && arg_of l (b.term + z) 0 = arg_of l (b.term + z) 1

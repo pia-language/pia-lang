@@ -63,3 +63,16 @@ let read (xs : [u8]) (ys : [u16]) (i : usize) : unit
   requires i < len xs && i < len ys && both xs ys i <= 70
   ensures int xs.[i] + int ys.[i] <= 70
 = ()
+
+(* A promise that is a quantifier has the same conditions before its body, in the
+   goal that claims it and in the row that tells it. *)
+let spec lesser (a : usize) (w : usize) : usize = if a <= w then a else w
+
+let spec under (xs : [u8]) : bool
+  ensures forall (a : usize). lesser a (len xs) <= len xs
+= true
+
+let pick (a : usize) (xs : [u8]) : unit
+  requires under xs
+  ensures lesser a (len xs) <= len xs
+= ()

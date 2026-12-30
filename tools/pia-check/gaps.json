@@ -2,7 +2,7 @@
  "files": {
   "lib/Pia/Core/Algo/BinarySearch.pia": {},
   "lib/Pia/Core/Algo/Heap.pia": {
-   "meanings": 5,
+   "meanings": 3,
    "facts": 16
   },
   "lib/Pia/Core/Algo/Merge.pia": {
@@ -12,12 +12,9 @@
   "lib/Pia/Core/Algo/Modify.pia": {},
   "lib/Pia/Core/Algo/Numeric.pia": {},
   "lib/Pia/Core/Algo/PartialSort.pia": {
-   "meanings": 1,
    "facts": 12
   },
-  "lib/Pia/Core/Algo/Partition.pia": {
-   "meanings": 1
-  },
+  "lib/Pia/Core/Algo/Partition.pia": {},
   "lib/Pia/Core/Algo/Permutation.pia": {},
   "lib/Pia/Core/Algo/Remove.pia": {},
   "lib/Pia/Core/Algo/Search.pia": {
@@ -33,7 +30,6 @@
    "meanings": 1
   },
   "lib/Pia/Core/Algo/Sort.pia": {
-   "meanings": 3,
    "facts": 9
   },
   "lib/Pia/Core/Ascii.pia": {},
@@ -71,7 +67,6 @@
    "facts": 9
   },
   "lib/Pia/Math/Cost.pia": {
-   "promises": 1,
    "meanings": 3,
    "facts": 9
   },
@@ -258,7 +253,6 @@
   "tests/verify/int_measures.pia": {},
   "tests/verify/intervals.pia": {},
   "tests/verify/invariant_call_frame.pia": {
-   "promises": 1,
    "facts": 1
   },
   "tests/verify/kept.pia": {
@@ -329,7 +323,6 @@
    "contracts": 1
   },
   "tests/verify/opaque_nested.pia": {
-   "promises": 1,
    "facts": 1
   },
   "tests/verify/open_ranges.pia": {},
