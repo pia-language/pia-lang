@@ -298,6 +298,7 @@ R Gen::genAtomic(const Node &n, const std::string &name, Type expected,
     if (!v)
       return std::nullopt;
     create<AtomicStoreOp>(l, *o, *v, c->first);
+    wroteCells(*n.kids[2], c->first);
     return unit();
   }
   if (name == "atomic_cas") {
@@ -327,6 +328,7 @@ R Gen::genAtomic(const Node &n, const std::string &name, Type expected,
       return std::nullopt;
     Type elem = c->second.getElementType();
     Value old = create<AtomicCasOp>(l, elem, *ok, *bad, c->first, *e, *d);
+    wroteCells(*n.kids[3], c->first);
     return TV{old, elem};
   }
   return genAtomicRmw(n, name, mode);
@@ -403,6 +405,7 @@ R Gen::genAtomicRmw(const Node &n, const std::string &name,
     return std::nullopt;
   Location l = loc(n);
   Value old = create<AtomicRmwOp>(l, elem, kind, *o, c->first, *v, overflow);
+  wroteCells(*n.kids[2], c->first);
   // The goal of `@proof`: from any value the range allows, the result
   // stays in it. `old` is such a value, and nothing else is known of it.
   // The sum itself is only checked; codegen drops it.

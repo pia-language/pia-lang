@@ -3487,6 +3487,14 @@ private:
 
   static bool lentByParams(const BindingPtr &l);
 
+  bool holdsCells(Type t, unsigned depth = 0);
+
+  void wroteCells(const Node &at, Value buffer);
+
+  static Value plainSlice(Value by);
+
+  void forgetArray(Location l, Value array, Value by);
+
   bool wroteThrough(const Node &at, const BindingPtr &b, Value buffer,
                     Type elem);
 
