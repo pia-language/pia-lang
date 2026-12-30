@@ -1117,13 +1117,16 @@ if turn; then
 fi
 
 # What a function gives as several things: each by its code or by its own name, and in a
-# caller by the row for that one. Two calls' flags are one term in `opened`.
+# caller by the row for that one. Two calls' flags are one term in `opened`. In
+# `whole` only a contract calls `split`, which says so in a row for what it means, as a
+# function in a specification does: five facts, that its code bears out.
 if turn; then
   core=$tmp/parts.core
   "$piac" --verify --no-lint --core-file="$core" "$parts" >/dev/null ||
     fail "piac, on parts"
   line=" more are what a function gives by its own code"
   expect 0 "$core" "0 more say something else"
+  expect 0 "$core" "0 more are taken on the compiler's word"
   [ "$(asks "$core")" = 39 ] || fail "$(asks "$core") facts of parts are what the code gives, not 39"
   for change in "spec.split!1 spec.split!2 37" "bv.sdiv bv.srem 36" "spec.divided!1 spec.divided!0 36" \
     "spec.divided spec.dividee 33" "pia.rem pia.div 38" "bv<10> bv<11> 38" "spec.opened!1 spec.opened!2 37"; do
@@ -1132,5 +1135,8 @@ if turn; then
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
+  line=" facts of what a function in a specification means are"
+  [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of what split means are what its code gives, not 5"
+  renamed "spec.split!1 2" "smt.bv.sdiv 2" "spec.split 0"
 fi
 echo PASS

@@ -38,3 +38,7 @@ let opened (x : u8) : result u16 fault
 = check x?;
   let v = read x? in
   Ok v
+
+let lemma whole () : unit
+  ensures forall (x : u8). (split x).0 + (split x).1 = x
+= ()

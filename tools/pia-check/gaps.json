@@ -90,8 +90,7 @@
    "contracts": 1
   },
   "tests/verify/blanket_param.pia": {
-   "contracts": 1,
-   "facts": 1
+   "contracts": 1
   },
   "tests/verify/body_after_ensures.pia": {},
   "tests/verify/borrow_interface.pia": {},
@@ -344,8 +343,7 @@
   "tests/verify/proof_cache_linear_cost.pia": {},
   "tests/verify/proof_cache_stages.pia": {},
   "tests/verify/pure_contract_calls.pia": {
-   "goals": 1,
-   "facts": 6
+   "goals": 1
   },
   "tests/verify/quantified_defs.pia": {
    "goals": 4,
@@ -354,8 +352,7 @@
   },
   "tests/verify/quantified_slots.pia": {},
   "tests/verify/range_adaptors.pia": {
-   "meanings": 1,
-   "facts": 6
+   "meanings": 1
   },
   "tests/verify/range_arith.pia": {},
   "tests/verify/range_bounds.pia": {
@@ -363,8 +360,7 @@
   },
   "tests/verify/range_move.pia": {},
   "tests/verify/range_views.pia": {
-   "meanings": 1,
-   "facts": 1
+   "meanings": 1
   },
   "tests/verify/raw_strings.pia": {},
   "tests/verify/read_block.pia": {
@@ -533,8 +529,7 @@
   },
   "tests/verify/verify_only_generic.pia": {},
   "tests/verify/view_results.pia": {
-   "meanings": 1,
-   "facts": 1
+   "meanings": 1
   },
   "tests/verify/wait_overloads.pia": {},
   "tests/verify/walks.pia": {
