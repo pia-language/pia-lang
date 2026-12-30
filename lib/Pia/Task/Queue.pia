@@ -171,21 +171,35 @@ let stuck () : unit ensures false = extern "abort"
 
 (* A frame, taken out of its cell and put back. *)
 let get (t : type) (at : u64) : t
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= assume unsafe lent at (32 + size_of t) && at % 16 = 0;
+  let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0] = false;
   w.[0]
 
 let put (t : type) (at : u64) (x : moved t) : unit
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= assume unsafe lent at (32 + size_of t) && at % 16 = 0;
+  let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0];
   w.[0] <- x
 
-let next_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].next
-let set_next (at : u64) (n : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].next <- n
-let waiter_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].waiter
-let set_waiter (at : u64) (n : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].waiter <- n
-let word_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].state
-let set_word (at : u64) (s : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].state <- s
+let next_of (at : u64) : u64
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : [node] = unsafe view at 1 in w.[0].next
+let set_next (at : u64) (n : u64) : unit
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : mutable [node] = unsafe view at 1 in w.[0].next <- n
+let waiter_of (at : u64) : u64
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : [node] = unsafe view at 1 in w.[0].waiter
+let set_waiter (at : u64) (n : u64) : unit
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : mutable [node] = unsafe view at 1 in w.[0].waiter <- n
+let word_of (at : u64) : u64
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : [node] = unsafe view at 1 in w.[0].state
+let set_word (at : u64) (s : u64) : unit
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : mutable [node] = unsafe view at 1 in w.[0].state <- s
 (* `state` is how many lines the task stands in, times 8, and what it does. *)
 let state_of (at : u64) : u64 = word_of at % 8
 let set_state (at : u64) (s : u64) : unit = set_word at ((word_of at / 8 * 8) +| s)
@@ -360,7 +374,8 @@ let wake (at : u64) : unit
 
 (* Puts a new task's node in its cell, and the task in the queue. *)
 let install (at : u64) (first : node) : unit
-= let w : mutable [node] = unsafe view at 1 in
+= assume unsafe lent at 32 && at % 8 = 0;
+  let w : mutable [node] = unsafe view at 1 in
   w.[0] <- first;
   enqueue at
 
@@ -371,7 +386,8 @@ let turn () : bool @reenters
 = let n = pick in
   if n = 0 then false
   else
-    (let w : [node] = unsafe view n 1 in
+    (assume unsafe lent n 32 && n % 8 = 0;
+     let w : [node] = unsafe view n 1 in
      let before = running in
      running <- n;
      assume held n;
@@ -406,7 +422,7 @@ let turns : mutable u64 = 0
 let watch (at : u64) : bool = if watched <> 0 then false else (watched <- at; true)
 let watching () : u64
 = let from = watched in
-  if from = 0 then 0 else (let w : [watcher] = unsafe view from 1 in w.[0].at)
+  if from = 0 then 0 else (assume unsafe lent from 16 && from % 8 = 0; let w : [watcher] = unsafe view from 1 in w.[0].at)
 let unwatch () : unit = watched <- 0
 let one_thread () : unit = let _ = watched in ()
 
@@ -416,7 +432,8 @@ let news (idle : bool) : bool @reenters
   let from = watched in
   if from = 0 then false
   else
-    (let w : [watcher] = unsafe view from 1 in
+    (assume unsafe lent from 16 && from % 8 = 0;
+     let w : [watcher] = unsafe view from 1 in
      let at = w.[0].at in
      assume held at;
      w.[0].look at idle)

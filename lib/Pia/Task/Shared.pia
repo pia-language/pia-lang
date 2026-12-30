@@ -34,8 +34,12 @@ end
 
 let words : usize = 48
 
-let next_of (at : u64) : u64 = let w : [u64] = unsafe view at 1 in w.[0]
-let set_next (at : u64) (n : u64) : unit = let w : mutable [u64] = unsafe view at 1 in w.[0] <- n
+let next_of (at : u64) : u64
+= assume unsafe lent at 8 && at % 8 = 0;
+  let w : [u64] = unsafe view at 1 in w.[0]
+let set_next (at : u64) (n : u64) : unit
+= assume unsafe lent at 8 && at % 8 = 0;
+  let w : mutable [u64] = unsafe view at 1 in w.[0] <- n
 
 (* It tries again only when another task was put in or all were taken in
    between. *)
