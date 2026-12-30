@@ -379,7 +379,7 @@ classes [
   [ 200; "pia.loan" ]; [ 200; "pia.share" ]; [ 200; "pia.debug_local" ];
   [ 200; "pia_contract.havoc_others" ]; [ 200; "pia_contract.placed" ];
   [ 200; "pia_contract.writable" ]; [ 201; "pia.state" ]; [ 204; "loop_bound=unit" ];
-  [ 207; "pia.cells" ] ]
+  [ 207; "pia.cells" ]; [ 225; "pia.gone" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
