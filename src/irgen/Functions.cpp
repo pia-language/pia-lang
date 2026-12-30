@@ -729,6 +729,8 @@ void Gen::genFunction(const std::string &name) {
   }
 
   const Node &contracts = *item.kids[2];
+  if (!checkLentForms(item, sig, isSpec || isLemma))
+    return;
   // A state's slot is full when the function is called (#1254).
   for (size_t i : heldStates(sig))
     create<contract::RequiresOp>(loc(item),
@@ -894,6 +896,8 @@ void Gen::genFunction(const std::string &name) {
     ~LentScope() { moves = std::move(saved); }
   } lentScope{lentMoves_, std::move(lentMoves_)};
   lentMoves_.clear();
+  // What its numbers are the addresses of is known in this function alone.
+  Addresses addressScope(addresses_, {});
   loopDepth_ = 0;
   frames_.clear();
   frames_.emplace_back();
@@ -997,6 +1001,8 @@ void Gen::genFunction(const std::string &name) {
         }
   if (!isSpec)
     addTails(*bodyPtr);
+  if (!isSpec && !ghost_ && !isExtern && !takeLentParams(item))
+    return;
   if (variadic_ && !isExtern) {
     fail(*variadicNode_, "@variadic is only for a foreign declaration, "
                          "'= extern \"symbol\"'");
@@ -1331,6 +1337,12 @@ void Gen::genFunction(const std::string &name) {
         mlir::isa<ArrayType>(body->type))
       arrayLenders(*bodyPtr, body->value, lent);
     for (const BindingPtr &l : lent) {
+      if (l->atAddress) {
+        fail(bodyNode,
+             cat("'", name, "' returns a view of the bytes at '", l->name,
+                 "', which are its caller's again after the call"));
+        return;
+      }
       if (l->temporary) {
         fail(bodyNode, cat("'", name,
                            "' returns a view of an array made in this call, "

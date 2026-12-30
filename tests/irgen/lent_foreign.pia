@@ -1,0 +1,12 @@
+(* A file that has a foreign function `lent` calls it with `unsafe lent`, as
+   any other: the words are a contract (ADR 0148) only where it has none.
+// RUN: piac --emit=mlir --no-lint %s | FileCheck %s
+*)
+@trusted
+
+(* CHECK-LABEL: func.func @f(
+   CHECK: call @lent({{.*}}) {pia.unsafe}
+*)
+let f (a : u64) : u64 = unsafe lent a 8
+
+let lent (at : u64) (n : u64) : u64 = extern "lent"

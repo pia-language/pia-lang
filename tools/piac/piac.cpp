@@ -1860,7 +1860,8 @@ void printTrustReport(
       // to lie in that buffer (ADR 0147). What such a view holds is vouched
       // for where its elements are more than numbers, or are shared cells.
       const bool own = v->hasAttr("pia.within") ||
-                       v->hasAttr("pia.of_buffer") || v->hasAttr("pia.fill");
+                       v->hasAttr("pia.of_buffer") || v->hasAttr("pia.fill") ||
+                       v->hasAttr("pia.lent");
       auto held = mlir::cast<pia::SliceType>(v.getType()).getElementType();
       const bool cells = mlir::isa<pia::AtomicType>(held);
       const bool fields = v->hasAttr("pia.vouched");

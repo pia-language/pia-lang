@@ -2020,6 +2020,7 @@ R Gen::genSpread(const Node &n) {
     spread_ = std::move(sc);
     LoopScope inLoop(frames_);
     Deeper deeper(loopDepth_);
+    Addresses here(addresses_, addresses_);
     R r = genExpr(body, Type());
     if (r && !checkLoopMoves())
       r = std::nullopt;

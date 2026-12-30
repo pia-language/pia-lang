@@ -1056,7 +1056,7 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
   if (given && !overloads_.count(f.name))
     addOverload(f.name, f.name);
   // An arrow that says nothing says that the function tells nothing.
-  if (!reference && !saysTells(*f.item) &&
+  if (!reference && !shownByCall(*f.item) &&
       (!arrow.contracts || arrow.contracts->kids.empty()))
     return f.name;
   std::string symbol =
@@ -1180,7 +1180,7 @@ const sema::FuncSig *Gen::applyFor(Type t, size_t arity) {
 std::optional<std::string> Gen::objectApply(const Node &site,
                                             const sema::FuncSig &ap,
                                             const Arrow &arrow) {
-  if (!saysTells(*ap.item) &&
+  if (!shownByCall(*ap.item) &&
       (!arrow.contracts || arrow.contracts->kids.empty()))
     return "apply";
   std::string symbol = cat("apply@", placeOf(site));

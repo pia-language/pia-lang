@@ -2213,11 +2213,11 @@ let regain (r : region) (@keeps h : inout mutable local r) (b : moved Pia.Mem.Po
    else has the block yet, and what its last user kept there, which may have
    been atomic cells of another size, ends with it.
 
-   It takes the block's address and not what was lent of it, which may be
-   shorter than the word: a block has eight bytes at least, and what was lent
-   of one ends here. *)
+   It is lent the block's first word by its address and not as the slice that
+   was lent of it, which may be shorter: a block has eight bytes at least. *)
 let post (q : borrowed [atomic u64]) (at : u64) (me : int{0..1023}) (x : u64) : unit
   requires len q = 16384 && x < 8589934592
+  requires unsafe lent at 8 && at % 8 = 0
   costs calls <= 1
   costs iterations <= 0
 = let first : mutable [u64] = unsafe view at 1 in
@@ -2375,6 +2375,7 @@ let freshen (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64
    and taken from there (tests/lean/Threads.lean, `post` then `fetch`). *)
 let keep_one (@keeps h : inout mutable local program) (at : u64) (x : u64) : unit
   requires ok h && x < 8589934592 && h.held < 256 && lent h x
+  requires unsafe lent at 8 && at % 8 = 0
   ensures ok h && h.id = old h.id && h.me = old h.me && h.heap = old h.heap
   costs calls <= 1
   costs iterations <= 0
@@ -2467,14 +2468,18 @@ let hand_back (d : borrowed(program) inout mutable made) (q : borrowed [atomic u
   let from : int{0..1023} = (b.i >> 34) & 1023 in
   if (x >> 32) >= 2 then far_give b
   else
-    (match d with
-     | Unmade (borrowed p) -> (post q (unsafe pointer b.slot) from x; match b with | { slot; _ } -> ())
+    (let at = unsafe pointer b.slot in
+     \ All of the block comes back, not only what was lent of it. It starts on
+     \ a word and has one at least (Pia.Mem.Tiers.offset).
+     assume unsafe lent at 8 && at % 8 = 0;
+     match d with
+     | Unmade (borrowed p) -> (post q at from x; match b with | { slot; _ } -> ())
      | Made (inout h) ->
        if h.me = from then
          (assume lent h x;
-          if h.held < 256 then (keep_one h (unsafe pointer b.slot) x; match b with | { slot; _ } -> ())
+          if h.held < 256 then (keep_one h at x; match b with | { slot; _ } -> ())
           else (match b with | { slot; _ } -> regain h { slot = slot; i = x; owner = h.id }))
-       else (post q (unsafe pointer b.slot) from x; match b with | { slot; _ } -> ()))
+       else (post q at from x; match b with | { slot; _ } -> ()))
 
 (* A block starts on a multiple of its size's largest power of two, so its
    cast is never empty; were it, the block would stay lent and the take

@@ -693,7 +693,7 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
                               return c->kind == NodeKind::Costs ||
                                      c->kind == NodeKind::Tells;
                             }) ||
-               saysTells(def);
+               !lentClauses(&req).empty() || shownByCall(def);
   bool lemma =
       !costs && !writesParam(*req.kids[0]->kids[1]) && !generatorOf(def);
   auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);

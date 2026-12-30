@@ -540,27 +540,10 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
     Value before = arrays_[root];
     Value off = views_.lookup(actual), len = lengths_.lookup(actual);
     keepAliases_ = !aliasOf_.empty() && !callStores(call, i);
-    if (actual != root && off && len) {
-      // Through a face, or into bytes that have faces, only what overlaps
-      // the bytes written is forgotten (ADR 0130).
-      Value bytes = root;
-      if (auto f = faces_.find(root); f != faces_.end()) {
-        bytes = f->second.bytes;
-        unsigned k = f->second.size;
-        if (k > 1)
-          len = bvBin("mul", len, bv(k));
-      }
-      bool faced = bytes != root || facesOfBytes_.count(root);
-      preciseWrite_ = faced;
-      setArray(root, writtenThrough(arrays_[root], off, len));
-      preciseWrite_ = false;
-      if (faced)
-        forgetOverlapRange(bytes, root, off, len);
-      if (innerLengths_.count(root))
-        innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
-    } else {
+    if (actual != root && off && len)
+      forgetRange(root, off, len);
+    else
       havocArray(root);
-    }
     keepAliases_ = false;
     // A spec function with a footprint keeps its value across the call
     // where the callee's ensures keep the footprint's cells.

@@ -1,0 +1,109 @@
+(* Where `unsafe lent at n` may stand, and calls that lend nothing (ADR 0148).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+module LentErrors @trusted
+
+let use (at : u64) : unit
+  requires unsafe lent at 1
+= ()
+
+(* CHECK: lent_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'unsafe lent' stands on its own or as one side of '&&' in a 'requires' or an 'assume'
+*)
+let nested (at : u64) (c : bool) : unit
+  requires c || unsafe lent at 1
+= ()
+
+(* CHECK: lent_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'unsafe lent' stands on its own or as one side of '&&' in a 'requires' or an 'assume'
+*)
+let promised (at : u64) : unit
+  ensures unsafe lent at 1
+= ()
+
+(* CHECK: lent_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'unsafe lent' in a contract is about a parameter, which holds the address
+*)
+let sum (at : u64) : unit
+  requires unsafe lent (at + 1) 1
+= ()
+
+let limit = 4
+
+(* CHECK: lent_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: how many bytes are lent is said with the parameters and numbers, and 'limit' is neither
+*)
+let named (at : u64) : unit
+  requires unsafe lent at limit
+= ()
+
+(* CHECK: lent_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'at' is lent twice
+*)
+let dup (at : u64) : unit
+  requires unsafe lent at 1 && unsafe lent at 2
+= ()
+
+(* CHECK: lent_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'unsafe lent' is for a function that runs, not for a concept, a spec function or a lemma
+*)
+let spec sp (at : u64) : bool
+  requires unsafe lent at 1
+= true
+
+(* CHECK: lent_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'unsafe lent' stands on its own or as one side of '&&' in a 'requires' or an 'assume'
+*)
+let code (at : u64) : bool = unsafe lent at 1
+
+(* CHECK: lent_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'use' has to be lent the bytes at 'at', and nothing here says what this address is in: pass one made with 'unsafe pointer' in this function, or say 'assume unsafe lent' of it
+*)
+let number (at : u64) : unit = use at
+
+(* CHECK: lent_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'the memory at this address' is lent from 'b', which this function borrows read-only, so it cannot be written through; take 'b' 'inout'
+*)
+let ro (b : [u8]) : unit
+  requires len b = 1
+= use (unsafe pointer b)
+
+(* CHECK: lent_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'escape' returns a view of the bytes at 'at', which are its caller's again after the call
+*)
+let escape (at : u64) : [u8]
+  requires unsafe lent at 4
+= let v : [u8] = unsafe view at 4 in v
+
+(* CHECK: lent_errors.pia:[[@LINE+6]]:{{[0-9]+}}: error: the bytes at this address were said to be lent as they are, beside the buffer it was taken from; view them in a function that 'requires unsafe lent' of it
+*)
+let kept (b : inout mutable [u8]) : u8
+  requires len b = 4
+= let p = unsafe pointer b in
+  assume unsafe lent p 8;
+  let v : [u8] = unsafe view p 4 in v.[0]
+
+(* CHECK: lent_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'use' has to be lent the bytes at 'at', and in a 'spread' the other iterations may reach them too
+*)
+let share (b : inout mutable [u8]) : unit
+  requires len b = 4
+= spread i in 0 .. 4 do use (unsafe pointer b) done
+
+(* CHECK: lent_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'use' has to be lent the bytes at 'at', and nothing here says what this address is in: pass one made with 'unsafe pointer' in this function, or say 'assume unsafe lent' of it
+*)
+let branch (at : u64) (c : bool) : unit
+= (if c then (assume unsafe lent at 1; use at) else ());
+  use at
+
+(* CHECK: lent_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'use' has to be lent the bytes at 'at', and may leave any bytes there, which need not be a value of 'bool'; say 'assume unsafe lent' of the address if what it leaves is never read as one
+*)
+let digit (b : inout mutable [bool]) : unit
+  requires len b = 1
+= use (unsafe pointer b)
+
+let four = type { m : [u8; 4] }
+
+let store : mutable four = { m = [0; 0; 0; 0] }
+
+let touch (at : u64) : unit
+  requires unsafe lent at 1
+= store.m <- [1; 0; 0; 0]
+
+(* CHECK: lent_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: the arguments for 'store' and 'at' of 'touch' may share storage, and 'store' may be written: pass views of one buffer that do not overlap, as in 'xs.[0 .. k]' and 'xs.[k .. n]'
+*)
+let state () : unit = touch (unsafe pointer store.m)
+
+(* CHECK: lent_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'touch' has to be lent the bytes at 'at', and nothing here says what this address is in: pass one made with 'unsafe pointer' in this function, or say 'assume unsafe lent' of it
+*)
+let one_branch (at : u64) (c : bool) : unit
+= (if c then (assume unsafe lent at 1) else ()); touch at

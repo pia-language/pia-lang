@@ -253,6 +253,16 @@ bool Encoder::step(Operation *op) {
     // is kept, so its length stands, but every element is unknown (ADR
     // 0103, step 2).
     Value root = rootOf(h.getBuffer());
+    // The bytes that a call was lent by their address (ADR 0148).
+    if (h->hasAttr("pia.range") && arrays_.count(root)) {
+      Value off = views_.lookup(h.getBuffer()),
+            len = lengths_.lookup(h.getBuffer());
+      if (h.getBuffer() != root && off && len)
+        forgetRange(root, off, len);
+      else
+        havocArray(root);
+      return true;
+    }
     // What the slices in a buffer's elements view was written (#1715):
     // the slices stand, with their lengths, and their contents are
     // unknown. A field buffer that holds no slices is as it was.

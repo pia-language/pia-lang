@@ -97,6 +97,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 - `src/irgen/Reading.cpp`: the `read x do ... done` block, and the checks that nothing in it writes what it reads or gives it away (ADR 0141).
 - `src/irgen/Loops.cpp`: `if`, `for`, ranges, walks and pipelines; `src/irgen/Spread.cpp`: `spread`, collectives, the GPU, and what may not run on several threads, in a task (`checkBlocking`) or under a lock (`checkAcquires`: lock levels, `@acquires`); `src/irgen/Errors.cpp`: `while`, `?`, `defer`, handlers.
 - `src/irgen/Foreign.cpp`: `@lower`, externs, box operations and `unsafe`.
+- `src/irgen/Lent.cpp`: `unsafe lent at n` (ADR 0148): the bytes at an address that a contract lends.
 - `src/irgen/Theories.{h,cpp}` flattens theories and models (ADR 0036) and detects `@trusted`.
 - `src/irgen/Target.{h,cpp}` adds the built-in theory `Target` (ADR 0049), written in `src/irgen/Target.pia` and compiled in, with the model of the target being compiled for. `tests/verify/target_theory.pia` proves its models. `piac --heap-bytes` replaces the model's `heap_bytes` (#1375), and the changed model is proved in that build; `tests/codegen/target_heap_bytes.pia` checks both, and `//tools/piac:heap_bytes` sets it for a Bazel build.
 - `src/irgen/Memory.{h,cpp}` adds the built-in theories `Memory` (RC11), `Tso` and `Armv8` (ADR 0052), written in `src/irgen/Memory.pia` and compiled in, to a program that names it. `tests/memory/theory.pia` proves its model.
