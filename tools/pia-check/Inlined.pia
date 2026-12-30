@@ -9,8 +9,8 @@
    call passes there, by Pia.Check.Asked; elsewhere the two are the same operator
    of terms that match in turn.
 
-   The notes have for a term the value that a call gives and that it says, and
-   which row of which contract shows it. A call that is passed what another gives
+   The notes have for a value that a call gives the term that says it, and which
+   row of which contract shows it. Two values may have one term. A call that is passed what another gives
    uses the other's note, so all the notes of a contract stand or fall together
    (`all_fitted`). They hold of every run that ends: a call ends before the run
    that makes it.
@@ -25,7 +25,7 @@ module Pia.Check.Inlined : Inlined
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, means, start, arg_of, takes, row, meaning, from_row, nth_arg, is_takes, put }
 import Pia.Check.Forms.Forms { base, notes, top, the_top, of_two, is_of_two, operand, the_operand }
-import Pia.Check.Asked.Asked { home, place, image, find_image, buffer, is_buffer, operands, the_operands, held_there, is_held_there, length_there, is_length_there, giver, the_giver, is_giver, has_giver }
+import Pia.Check.Asked.Asked { home, place, image, find_image, buffer, is_buffer, operands, the_operands, held_there, is_held_there, length_there, is_length_there, giver, the_giver, is_giver, has_giver, does_apply }
 
 interface Inlined = sig
   (** One more than the last of the first i values of the contract at h that has
@@ -40,15 +40,17 @@ interface Inlined = sig
       of its operands from a on is. *)
   let spec puts : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (h : base) -> (x : u32) -> (w : u32) -> (a : u32) -> (d : u32) -> bool
   (** Contract m is of the function that p calls, and has the values that it
-      takes, the one it gives, and those it takes again. *)
+      takes, those it gives, and those it takes again. *)
   let spec fits : (c : core) -> (k : code) -> (p : usize) -> (m : usize) -> bool
-  (** Row x of the contract at h is that what p gives there, term i, is term j. *)
-  let spec says_it : (c : core) -> (k : code) -> (l : logic) -> (h : base) -> (p : usize) -> (x : usize) -> (i : u32) -> (j : u32) -> bool
+  (** Which of the values that p gives v is. *)
+  let spec which : (k : code) -> (p : usize) -> (v : u32) -> u64
+  (** Row x of the contract at h is that result r of p, term i there, is term j. *)
+  let spec says_it : (c : core) -> (k : code) -> (l : logic) -> (h : base) -> (p : usize) -> (r : u64) -> (x : usize) -> (i : u32) -> (j : u32) -> bool
   let spec less : (i : u32) -> u32
-  (** Row x of contract m says so of what the function that p calls gives. *)
-  let spec brings : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (m : usize) -> (x : usize) -> (w : u32) -> bool
-  (** The rule for what the notes have for term w. *)
-  let spec fitted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (from : [u32]) -> (whose : [u32]) -> (w : u32) -> bool
+  (** Row x of contract m says so of result r of the function that p calls. *)
+  let spec brings : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (r : u64) -> (m : usize) -> (x : usize) -> (w : u32) -> bool
+  (** The rule for what the notes have for value v of g. *)
+  let spec fitted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (from : [u32]) -> (whose : [u32]) -> (v : u32) -> bool
   let spec all_fitted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (from : [u32]) -> (whose : [u32]) -> bool
   let is_all_fitted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (from : [u32]) -> (whose : [u32]) -> bool
     ensures result ==> all_fitted c k l n g b s from whose
@@ -131,36 +133,45 @@ with puts
   else does_put c k l n g b s p h (nth_arg l (hb + x) a) (nth_arg l (tb + w) a) 0 (d - 1) && does_put c k l n g b s p h x w (a +| 1) (d - 1)
 
 let spec fits (c : core) (k : code) (p : usize) (m : usize) : bool @opaque
-= get c.how m = 7 && get c.why m = get c.callee p && get k.gives p = 1 &&
-  int (get k.takes m) = 2 * int (operands k p) + 1
+= get c.how m = 7 && get c.why m = get c.callee p && int (get k.takes m) = 2 * int (operands k p) + int (get k.gives p)
 
 let does_fit (c : core) (k : code) (p : usize) (m : usize) : bool
   ensures result = fits c k p m
 with fits
 = let t : u64 = the_operands k p in
   let all : u64 = row k.takes m in
-  row c.how m = 7 && row c.why m = row c.callee p && row k.gives p = 1 && all = 2 * t + 1
+  row c.how m = 7 && row c.why m = row c.callee p && all = 2 * t + row k.gives p
 
-let spec says_it (c : core) (k : code) (l : logic) (h : base) (p : usize) (x : usize) (i : u32) (j : u32) : bool @opaque
-= means c.class l.axiom x = 24 && of_two c l h (get l.term x) 27 i j && get k.said (h.value + operands k p) = int i + 1
+let spec which (k : code) (p : usize) (v : u32) : u64 @opaque
+= let g : u64 = get k.gives p in
+  (g + v) -| get k.made p
 
-let does_say_it (c : core) (k : code) (l : logic) (h : base) (p : usize) (x : usize) (i : u32) (j : u32) : bool
-  ensures result = says_it c k l h p x i j
+let the_which (k : code) (p : usize) (v : u32) : u64
+  ensures result = which k p v
+with which
+= let g : u64 = row k.gives p in
+  (g + v) -| row k.made p
+
+let spec says_it (c : core) (k : code) (l : logic) (h : base) (p : usize) (r : u64) (x : usize) (i : u32) (j : u32) : bool @opaque
+= means c.class l.axiom x = 24 && of_two c l h (get l.term x) 27 i j && r < get k.gives p && get k.said (h.value + operands k p + (if r < get k.gives p then r else 0)) = int i + 1
+
+let does_say_it (c : core) (k : code) (l : logic) (h : base) (p : usize) (r : u64) (x : usize) (i : u32) (j : u32) : bool
+  ensures result = says_it c k l h p r x i j
 with says_it
 = let vb : u64 = h.value in
   let t : u64 = the_operands k p in
   let i' : u64 = i in
-  meaning c.class l.axiom x = 24 && is_of_two c l h (row l.term x) 27 i j && row k.said (vb + t) = i' + 1
+  meaning c.class l.axiom x = 24 && is_of_two c l h (row l.term x) 27 i j && r < row k.gives p && row k.said (vb + t + (if r < row k.gives p then r else 0)) = i' + 1
 
-let spec brings (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (m : usize) (x : usize) (w : u32) : bool @opaque
+let spec brings (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (r : u64) (m : usize) (x : usize) (w : u32) : bool @opaque
 = let h = home c k l m in
   let z = get l.term x in
   let i = arg_of l (h.term + z) 0 in
   let j = arg_of l (h.term + z) 1 in
-  means c.class c.oname p = 8 && start l.xend m <= x && x < get l.xend m && fits c k p m && says_it c k l h p x i j && puts c k l n g b s p h j w 0 200
+  means c.class c.oname p = 8 && start l.xend m <= x && x < get l.xend m && fits c k p m && says_it c k l h p r x i j && puts c k l n g b s p h j w 0 200
 
-let does_bring (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (m : usize) (x : usize) (w : u32) : bool
-  ensures result = brings c k l n g b s p m x w
+let does_bring (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (r : u64) (m : usize) (x : usize) (w : u32) : bool
+  ensures result = brings c k l n g b s p r m x w
 with brings
 = if meaning c.class c.oname p <> 8 || x < from_row l.xend m || x >= row l.xend m then false
   else (
@@ -169,51 +180,53 @@ with brings
     let z = row l.term x in
     let i = nth_arg l (hb + z) 0 in
     let j = nth_arg l (hb + z) 1 in
-    does_fit c k p m && does_say_it c k l h p x i j && does_put c k l n g b s p h j w 0 200)
+    does_fit c k p m && does_say_it c k l h p r x i j && does_put c k l n g b s p h j w 0 200)
 
 let spec less (i : u32) : u32 = if i = 0 then 0 else i - 1
 
-let spec fitted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) (w : u32) : bool @opaque
-= let i = get n.inner (b.term + w) in
-  let p = giver c k l n g (less i) in
-  i = 0 || is_giver c k l n g (less i) &&
-    brings c k l n g b s p (less (get whose (b.term + w))) (less (get from (b.term + w))) w
+let spec fitted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) (v : u32) : bool @opaque
+= let at : usize = start k.vend g + v in
+  let i = get n.inner at in
+  let p = giver c k l n g v in
+  i = 0 || is_giver c k l n g v &&
+    brings c k l n g b s p (which k p v) (less (get whose at)) (less (get from at)) (less i)
 
-let is_fitted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) (w : u32) : bool
-  ensures result = fitted c k l n g b s from whose w
+let is_fitted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) (v : u32) : bool
+  ensures result = fitted c k l n g b s from whose v
 with fitted
-= let t : usize = b.term + w in
+= let vb : usize = from_row k.vend g in
+  let t : usize = vb + v in
   let i = row n.inner t in
   if i = 0 then true
   else (
-    let v = i - 1 in
     let x = row from t in
     let m = row whose t in
     if has_giver c k l n g v = false then false
     else (
       let p = the_giver c k l n g v in
-      does_bring c k l n g b s p (if m = 0 then 0 else m - 1) (if x = 0 then 0 else x - 1) w))
+      does_bring c k l n g b s p (the_which k p v) (if m = 0 then 0 else m - 1) (if x = 0 then 0 else x - 1) (i - 1)))
 
 let spec all_fitted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) : bool @opaque
-= forall (w in 0 .. 0xffff_ffff). b.term + w < len n.inner ==> fitted c k l n g b s from whose w
+= forall (v in 0 .. 0xffff_ffff). start k.vend g + v < len n.inner ==> fitted c k l n g b s from whose v
 
 let is_all_fitted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) : bool
 with all_fitted
-= let tb : usize = b.term in
+= let vb : usize = from_row k.vend g in
   let hi = len n.inner in
-  let w : mutable u32 = 0 in
+  let v : mutable u32 = 0 in
   let on : mutable bool = true in
-  while on && w < 0xffff_ffff && tb + w < hi
-    invariant on ==> (forall (u in 0 .. w). b.term + u < len n.inner ==> fitted c k l n g b s from whose u)
-    decreases 0xffff_ffff - w
+  while on && v < 0xffff_ffff && vb + v < hi
+    invariant on ==> (forall (u in 0 .. v). start k.vend g + u < len n.inner ==> fitted c k l n g b s from whose u)
+    decreases 0xffff_ffff - v
   do
-    if is_fitted c k l n g b s from whose w then () else on <- false;
-    w <- w + 1
+    if is_fitted c k l n g b s from whose v then () else on <- false;
+    v <- v + 1
   done;
   on
 
 let note (c : core) (k : code) (l : logic) (at : [u32]) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (g : usize) (b : base) (hi : usize) (s : place) : unit
 = let tb : usize = b.term in
+  let vb : usize = from_row k.vend g in
   for p in from_row c.fend g .. row c.fend g do
     if meaning c.class c.oname p <> 8 || row at (row c.callee p) = 0 then ()
     else (
@@ -222,15 +235,24 @@ let note (c : core) (k : code) (l : logic) (at : [u32]) (size : [u8]) (long : [u
         invariant len inner = old (len inner)
         decreases len c.fname - j
       do
+        let h : base = { op = from_row c.fend j; term = from_row l.tend j; value = from_row k.vend j } in
+        let hb : usize = h.term in
         for x in from_row l.xend j .. row l.xend j invariant len inner = old (len inner) do
-          let made = row k.made p in
-          let some = meaning c.class l.axiom x = 24 && row k.gives p = 1 in
+          let z = row l.term x in
+          let x' = nth_arg l (hb + z) 0 in
+          let y' = nth_arg l (hb + z) 1 in
+          for r in 0 .. row k.gives p invariant len inner = old (len inner) do
+          let v : usize = vb + ((row k.made p -| row k.gives p) +| r) in
+          \ What the function is named as needs no note: Asked reads it. Of two
+          \ terms the later is kept, which the other may be a part of.
+          let some = does_say_it c k l h p r x x' y' && does_apply c k l h p r y' = false in
           for t in tb .. (if some && hi <= 0xffff_ffff then hi else tb) invariant len inner = old (len inner) do
-            if row inner t <> 0 || does_bring c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } g b s p j x (t - tb) = false then ()
+            if row inner v > t - tb || does_bring c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } g b s p r j x (t - tb) = false then ()
             else (
-              put inner t made;
-              put from t (if x < 0xffff_ffff then x + 1 else 0);
-              put whose t (if j < 0xffff_ffff then j + 1 else 0))
+              put inner v (t - tb + 1);
+              put from v (if x < 0xffff_ffff then x + 1 else 0);
+              put whose v (if j < 0xffff_ffff then j + 1 else 0))
+          done
           done
         done;
         j <- j + 1

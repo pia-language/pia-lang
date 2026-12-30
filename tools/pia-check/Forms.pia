@@ -28,8 +28,9 @@ interface Forms = sig
       is not 0 for a parameter whose buffer the function never writes, which
       has one state throughout, by Pia.Check.States: the first of its
       function. `fine` is not 0 for a term that is true whatever its constants
-      and variables are, by Pia.Check.Always. `inner` is 1 more than a value, for
-      a term that says what the call that gives it does, by Pia.Check.Returns. *)
+      and variables are, by Pia.Check.Always. `inner` is 1 more than the
+      term that says what a value is that a call gives, by the code of the
+      function called, as Pia.Check.Inlined shows. *)
   let notes = type { size : [u8]; long : [u8]; by : [u32]; own : [u32]; one : [u32]; two : [u32]; since : [u32]; held : [u32]; still : [u32]; fine : [u8]; inner : [u32] }
   let spec known : (n : notes) -> (b : base) -> (v : u32) -> bool
   (** The term of value v. *)

@@ -178,8 +178,8 @@ interface Asked = sig
   (** The operation of function g that the notes say gives value v, and that it
       does. *)
   (** `inner` says that term w is what the call that gives value v gives, by the
-      code of the function called. *)
-  let spec within : (n : notes) -> (b : base) -> (v : u32) -> (w : u32) -> bool
+      code of the function called. The first value of v's function is at `at`. *)
+  let spec within : (n : notes) -> (at : u32) -> (v : u32) -> (w : u32) -> bool
   let spec giver : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (v : u32) -> usize
   let the_giver : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (v : u32) -> usize
     ensures result = giver c k l n g v
@@ -261,7 +261,8 @@ interface Asked = sig
   (** The size of what operation p gives of two numbers of sizes i and j whose
       terms are in w, where w is its term, else 0. *)
   let spec of_both : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> (i : u8) -> (j : u8) -> u8
-  (** Operation p, counted in function g, gives value v alone. *)
+  (** Operation p, counted in function g, gives value v: alone, or as one of
+      those that a call, an `if` or a loop gives. *)
   let spec gives_it : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : u32) -> (v : u32) -> bool
   (** Operation p only changes the type of its operand. *)
   let spec same_value : (c : core) -> (k : code) -> (l : logic) -> (p : usize) -> bool
@@ -302,9 +303,11 @@ interface Asked = sig
   (** Term w is a constant that is named as a specification's function is, `spec.f`,
       which no name of a program is: what such a function gives of no arguments. *)
   let spec sole : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> bool
-  (** Term w applies the specification function that operation p calls, or is the
-      constant of one that takes nothing. *)
-  let spec applies : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> bool
+  (** Term w applies the specification function that operation p calls, by the
+      name of its result r, or is the constant of one that takes nothing. *)
+  let spec applies : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (r : u32) -> (w : u32) -> bool
+  let does_apply : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (r : u32) -> (w : u32) -> bool
+    ensures result = applies c k l b p r w
   (** Term u says that the term x is a number of the type named s, which has
       room in its terms for each. *)
   let spec ranged : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (u : u32) -> bool
@@ -529,7 +532,7 @@ let spec settled (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
 let spec gives_it (c : core) (k : code) (l : logic) (g : usize) (p : u32) (v : u32) : bool @opaque
 = let o : usize = (home c k l g).op + p in
   let lo = made_by k g (home c k l g) p in
-  o < get c.fend g && (get k.gives o = 1 && v = lo || (means c.class c.oname o = 81 || means c.class c.oname o = 102) && lo <= v && v < int lo + get k.gives o)
+  o < get c.fend g && (get k.gives o = 1 && v = lo || (means c.class c.oname o = 81 || means c.class c.oname o = 102 || means c.class c.oname o = 8) && lo <= v && v < int lo + get k.gives o)
 
 let spec same_value (c : core) (k : code) (l : logic) (p : usize) : bool @opaque
 = means c.class c.oname p = 79 && means c.class k.detail p = 84 || means c.class c.oname p = 80 && bare k l p
@@ -594,9 +597,9 @@ let spec sole (c : core) (l : logic) (b : base) (w : u32) : bool @opaque
   top c l b w = 25 && takes l (b.term + w) 0 && flag l.names (q + 6) = 115 && flag l.names (q + 7) = 112 && flag l.names (q + 8) = 101 &&
   flag l.names (q + 9) = 99 && flag l.names (q + 10) = 46
 
-let spec applies (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool @opaque
-= top c l b w = 41 && names_it l (get l.top (b.term + arg_of l (b.term + w) 0)) (get c.callee p) 0 ||
-  has k p 0 && sole c l b w && names_it l (get l.top (b.term + w)) (get c.callee p) 0
+let spec applies (c : core) (k : code) (l : logic) (b : base) (p : usize) (r : u32) (w : u32) : bool @opaque
+= top c l b w = 41 && names_it l (get l.top (b.term + arg_of l (b.term + w) 0)) (get c.callee p) r ||
+  has k p 0 && sole c l b w && names_it l (get l.top (b.term + w)) (get c.callee p) r
 
 let spec ranged (c : core) (l : logic) (b : base) (s : usize) (x : u32) (u : u32) : bool @opaque
 = let t = arg_of l (b.term + u) 1 in
@@ -820,7 +823,7 @@ let spec next_value (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p
   else operand k (if binder c p then closes n (home c k l g) p else if means c.class c.oname p = 83 then lender c k l n g p else p) (if means c.class c.oname p = 83 || means c.class c.oname p = 104 || means c.class c.oname p = 150 then 1 else 0)
 
 let spec element (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (z : u32) : bool @opaque
-= if means c.class c.oname p = 8 then get k.gives p = 1 && applies c k l b p z
+= if means c.class c.oname p = 8 then get k.gives p = 1 && applies c k l b p 0 z
   else means c.class c.oname p = 104 && has k p 2 && top c l b z = 37 && takes l (b.term + z) 2 &&
        (held_there c k l n g b s p (operand k p 0) (arg_of l (b.term + z) 0) ||
         holds c k l n b (on_entry k g b s) (operand k p 0) (arg_of l (b.term + z) 0))
@@ -964,8 +967,8 @@ let spec is_giver (c : core) (k : code) (l : logic) (n : notes) (g : usize) (v :
 = let i = get n.by ((home c k l g).value + v) in
   i <> 0 && gives_it c k l g (i - 1) v
 
-let spec within (n : notes) (b : base) (v : u32) (w : u32) : bool @opaque
-= get n.inner (b.term + w) = int v + 1
+let spec within (n : notes) (at : u32) (v : u32) (w : u32) : bool @opaque
+= get n.inner (at + v) = int w + 1
 
 let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8 @opaque
   decreases d
@@ -978,7 +981,7 @@ let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
        (image c k l n g b s (value_one c k l n g p v) (one_of c k l b p w) 0 0 (d - 1))
        (image c k l n g b s (value_two c k l n g p v) (two_of c k l b p w) 0 0 (d - 1)))
   else if means c.class c.oname p = 8 then
-    (if applies c k l b p w = false then (if gone s = false && within n b v w then typed c k l g v else 0)
+    (if applies c k l b p (nth_result c k l g p v) w = false then (if gone s = false && within n (start k.vend g) v w then typed c k l g v else 0)
      else if a >= operands k p then ended c k l g b v w e
      else if buffer c k ((home c k l g).value + operand k p a) then
        (if handed c k l n g b s p (operand k p a) (arg_of l (b.term + w) (e +| 1)) (arg_of l (b.term + w) (e +| 2))
@@ -1195,7 +1198,7 @@ with gives_it
   let on : u64 = v in
   let from : u64 = lo in
   let many : u64 = row k.gives at in
-  at < row c.fend g && (many = 1 && v = lo || (meaning c.class c.oname at = 81 || meaning c.class c.oname at = 102) && lo <= v && on < from + many)
+  at < row c.fend g && (many = 1 && v = lo || (meaning c.class c.oname at = 81 || meaning c.class c.oname at = 102 || meaning c.class c.oname at = 8) && lo <= v && on < from + many)
 
 let is_same_value (c : core) (k : code) (l : logic) (p : usize) : bool
   ensures result = same_value c k l p
@@ -1314,12 +1317,12 @@ with sole
   the_top c l b w = 25 && is_takes l (tb + w) 0 && mark l.names (q + 6) = 115 && mark l.names (q + 7) = 112 && mark l.names (q + 8) = 101 &&
   mark l.names (q + 9) = 99 && mark l.names (q + 10) = 46
 
-let does_apply (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : bool
-  ensures result = applies c k l b p w
+let does_apply (c : core) (k : code) (l : logic) (b : base) (p : usize) (r : u32) (w : u32) : bool
+  ensures result = applies c k l b p r w
 with applies
 = let tb : usize = b.term in
-  the_top c l b w = 41 && does_name l (row l.top (tb + nth_arg l (tb + w) 0)) (row c.callee p) 0 ||
-  does_have k p 0 && is_sole c l b w && does_name l (row l.top (tb + w)) (row c.callee p) 0
+  the_top c l b w = 41 && does_name l (row l.top (tb + nth_arg l (tb + w) 0)) (row c.callee p) r ||
+  does_have k p 0 && is_sole c l b w && does_name l (row l.top (tb + w)) (row c.callee p) r
 
 let the_typed (c : core) (k : code) (l : logic) (g : usize) (v : u32) : u8
   ensures result = typed c k l g v
@@ -1673,7 +1676,7 @@ let is_element (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : ba
 with element
 = let q = meaning c.class c.oname p in
   let at : usize = b.term + z in
-  if q = 8 then row k.gives p = 1 && does_apply c k l b p z
+  if q = 8 then row k.gives p = 1 && does_apply c k l b p 0 z
   else if q <> 104 || does_have k p 2 = false || the_top c l b z <> 37 || is_takes l at 2 = false then false
   else (
     let v = the_operand k p 0 in
@@ -1963,12 +1966,11 @@ with is_giver
   let i = row n.by (vb + v) in
   if i = 0 then false else does_give c k l g (i - 1) v
 
-let is_within (n : notes) (b : base) (v : u32) (w : u32) : bool
-  ensures result = within n b v w
+let is_within (n : notes) (at : u32) (v : u32) (w : u32) : bool
+  ensures result = within n at v w
 with within
-= let tb : usize = b.term in
-  let v' : u64 = v in
-  row n.inner (tb + w) = v' + 1
+= let w' : u64 = w in
+  row n.inner (at + v) = w' + 1
 
 let rec find_image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8
   ensures result = image c k l n g b s v w a e d
@@ -1989,7 +1991,7 @@ with image
           let j' = find_image c k l n g b s (the_value_two c k l n g p v) (the_two c k l b p w) 0 0 (d - 1) in
           is_of_them c k l b { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } v p w i' j'))
       else if meaning c.class c.oname p = 8 then
-        (if does_apply c k l b p w = false then (if s.skip <> 1 && is_within n b v w then the_typed c k l g v else 0)
+        (if does_apply c k l b p (the_nth_result c k l g p v) w = false then (if s.skip <> 1 && is_within n vb v w then the_typed c k l g v else 0)
          else (
            let tb : usize = b.term in
            if a >= the_operands k p then is_ended c k l g b v w e
@@ -2276,7 +2278,7 @@ let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) 
     let q = meaning c.class c.oname p in
     let x = the_operand k p 0 in
     if q = 8 && is_equating l (row c.callee p) = false then (
-      if a >= the_operands k p || does_apply c k l b p w = false then ()
+      if a >= the_operands k p || does_apply c k l b p (the_nth_result c k l g p v) w = false then ()
       else (
         let y = the_operand k p a in
         let z = nth_arg l (tb + w) (e +| 1) in

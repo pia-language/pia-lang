@@ -63,6 +63,7 @@ thrice=${57}
 leaning=${58}
 dearer=${59}
 aimed=${60}
+parts=${61}
 
 asks() {
   said "$1" "$line"
@@ -625,21 +626,22 @@ if turn; then
 fi
 
 # What a contract says that a function gives: the term its code makes of the
-# parameters, or its own name applied to them, for each thing it returns. One
-# counts no more when the name is another function's or another result's, or when
-# the code gives something else. One is a concept's requirement, which has no code,
-# and gives the same each time as what meets it does.
+# parameters, or its own name applied to them, for each thing it returns, and the
+# range of its type. One counts no more when the name is another function's or
+# another result's, or when the code gives something else. One is a concept's
+# requirement, which has no code, and gives the same each time as what meets it
+# does.
 if turn; then
   core=$tmp/returned.core
   "$piac" --verify --no-lint --core-file="$core" "$returned" >/dev/null ||
     fail "piac, on returned"
   line=" more are what a function gives by its own code"
   expect 0 "$core" "0 more say something else, such as what a result is of what a call is given"
-  [ "$(asks "$core")" = 24 ] || fail "$(asks "$core") rows are what a function gives, not 24"
-  renamed "spec.near(u8,.u8) 18" "spec.near(u8,.u8)!1 23" "spec.near(u8,.u8)#2!1 23" \
-    "spec.total 23" "spec.near_u8_u8_ 21" "smt.apply_func 7" "smt.eq 0" "scf.if 17" \
-    "arith.constant 22" "func.return 0"
-  code 24 42 6 23
+  [ "$(asks "$core")" = 37 ] || fail "$(asks "$core") rows are what a function gives, not 37"
+  renamed "spec.near(u8,.u8) 24" "spec.near(u8,.u8)!1 36" "spec.near(u8,.u8)#2!1 35" \
+    "spec.total 36" "spec.near_u8_u8_ 32" "smt.apply_func 11" "smt.eq 6" "scf.if 27" \
+    "arith.constant 35" "func.return 0"
+  code 37 42 6 40
 fi
 
 # What gives the same each time though it writes, as only its name says: by the
@@ -1111,6 +1113,24 @@ if turn; then
     LC_ALL=C sed "s/$(echo "$1" | sed 's/_/ /')/$(echo "$2" | sed 's/_/ /')/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what gives a value of the target with $2 for $1, not $3"
+  done
+fi
+
+# What a function gives as several things: each by its code or by its own name, and in a
+# caller by the row for that one. Two calls' flags are one term in `opened`.
+if turn; then
+  core=$tmp/parts.core
+  "$piac" --verify --no-lint --core-file="$core" "$parts" >/dev/null ||
+    fail "piac, on parts"
+  line=" more are what a function gives by its own code"
+  expect 0 "$core" "0 more say something else"
+  [ "$(asks "$core")" = 39 ] || fail "$(asks "$core") facts of parts are what the code gives, not 39"
+  for change in "spec.split!1 spec.split!2 37" "bv.sdiv bv.srem 36" "spec.divided!1 spec.divided!0 36" \
+    "spec.divided spec.dividee 33" "pia.rem pia.div 38" "bv<10> bv<11> 38" "spec.opened!1 spec.opened!2 37"; do
+    set -- $change
+    LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
 fi
 echo PASS

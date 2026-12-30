@@ -70,6 +70,8 @@ interface Typed = sig
     ensures result = kind q
   (** They are those of a number of the type s, an index, or a slice's length. *)
   let spec of_numbers : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+  let is_of_numbers : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
+    ensures result = of_numbers c l b s x w y
   (** They are those of term w, which is an element of what the value of row at
       has, or the length of one. *)
   let spec by_place : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (at : usize) -> (x : u32) -> (w : u32) -> (y : u32) -> bool

@@ -440,6 +440,7 @@ pia_library(
         ":inlined",
         ":states",
         ":terms",
+        ":typed",
         ":values",
         ":written",
     ],
@@ -1219,6 +1220,7 @@ sh_test(
         "$(rootpath testdata/leaning.pia)",
         "$(rootpath testdata/dearer.pia)",
         "$(rootpath testdata/aimed.pia)",
+        "$(rootpath testdata/parts.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1256,6 +1258,7 @@ sh_test(
         "testdata/leaning.pia",
         "testdata/dearer.pia",
         "testdata/aimed.pia",
+        "testdata/parts.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
