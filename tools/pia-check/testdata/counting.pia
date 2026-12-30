@@ -1,0 +1,66 @@
+module Test.Check.Counting
+
+(* A loop that keeps a quantified claim of what a recursive function gives: a
+   goal has the call's promise and its definition first, under the path that it
+   is on, and a fact of an iteration that no one names has them with no path. *)
+
+let rec spec times (xs : [u8]) (v : u8) (k : usize) : usize
+  requires k <= len xs
+  decreases k
+  ensures result <= k
+= if k = 0 then 0 else if xs.[k - 1] = v then times xs v (k - 1) + 1 else times xs v (k - 1)
+
+let alike (xs : [u8]) (ys : [u8]) : usize
+  requires len ys = len xs && (forall (j in 0 .. len xs). ys.[j] = xs.[j])
+  ensures result <= len xs
+  ensures forall (v : u8). result <= len xs ==> times ys v result = times xs v result
+= let i : mutable usize = 0 in
+  for k in 0 .. len xs
+    invariant i <= k
+    invariant i <= len xs
+    invariant forall (v : u8). times ys v i = times xs v i
+  do
+    if xs.[k] = 0 && i < len xs then (
+      assert (xs.[i] = ys.[i]);
+      assert (forall (v : u8). times ys v (i + 1) = times xs v (i + 1));
+      i <- i + 1)
+    else ()
+  done;
+  i
+
+(* A function called at a loop's variable, which is in its type's range as it is
+   no less than where the loop starts and below where it ends. *)
+let spec within (n : usize) (a : usize) (h : usize) : bool
+= a <= n && h < n - a
+
+let spec small (xs : [u8]) (a : usize) (h : usize) : bool @opaque
+= within (len xs) a h ==> xs.[a + h] <= 9
+
+let lemma small_is (xs : [u8]) (a : usize) (h : usize) : unit
+  ensures small xs a h = (within (len xs) a h ==> xs.[a + h] <= 9)
+  with small
+= ()
+
+let lemma all_small (xs : [u8]) (n : usize) (b : usize) (e : usize) : unit
+  requires b <= e && e <= 8 && n * 8 + 8 <= len xs
+  requires forall (i in 0 .. len xs). xs.[i] <= 9
+  ensures forall (h in 0 .. e - b). small xs (n * 8 + b) h
+= for j in 0 .. e - b
+    invariant forall (h in 0 .. j). small xs (n * 8 + b) h
+  do small_is xs (n * 8 + b) j done
+
+let lemma from_b (xs : [u8]) (n : usize) (b : usize) (e : usize) : unit
+  requires b <= e && e <= 8 && n * 8 + 8 <= len xs
+  requires forall (i in 0 .. len xs). xs.[i] <= 9
+  ensures forall (h in b .. e). small xs (n * 8) h
+= for j in b .. e
+    invariant forall (h in b .. j). small xs (n * 8) h
+  do small_is xs (n * 8) j done
+
+(* An index that only the condition before it keeps in the buffer. *)
+let spec slot (live : [bool]) (deg : [usize]) (lo : usize) (e : usize) : bool
+= (e / 8 < len live && e / 8 < len deg && live.[e / 8] && lo <= e % 8 && e % 8 < deg.[e / 8]) ==> e % 8 <= 7
+
+let lemma all_slots (live : [bool]) (deg : [usize]) (lo : usize) (e : usize) : unit
+  ensures slot live deg lo e
+= ()
