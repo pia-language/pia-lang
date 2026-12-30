@@ -207,8 +207,17 @@ bool Gen::takeLent(const Node &clause, Value at,
     derivedAssume(l, cmp(l, CmpPredicate::le, a,
                          exactWrap(create<SubOp>(l, usize, top, b, wrap))));
   };
-  fits(count->value);
-  Value len = toIndex(l, count->value);
+  Value len;
+  if (mlir::isa<IntType>(count->value.getType())) {
+    fits(count->value);
+    len = toIndex(l, count->value);
+  } else {
+    // Of a narrower number, such as `i * 8 + 8`, which counts as in code.
+    auto index = genIndexValue(*clause.kids[3]);
+    if (!index)
+      return false;
+    len = *index;
+  }
   auto view =
       create<ViewOp>(l, SliceType::get(&ctx_, types_.builtin("u8")), at, len);
   view->setAttr("pia.lent", b_.getUnitAttr());
@@ -222,6 +231,7 @@ bool Gen::takeLent(const Node &clause, Value at,
   // What was vouched for may be given away; what a caller lent, where the
   // contract says so.
   lender->mayGive = mayGive;
+  lender->loopDepth = loopDepth_;
   addresses_[at] = {
       view, {lender}, over ? std::make_shared<Place>(*over) : nullptr};
   return true;

@@ -28,7 +28,7 @@ let post (q : borrowed [atomic u64]) (at : u64) (me : int{0..1023}) (x : u64) : 
 
 ### 1. A contract says that bytes are lent: `unsafe lent at n`
 
-`unsafe lent at n` is true where the `n` bytes from the address `at` are in one allocation and lent to the function that says it. It is for a function's `requires`, and for `assume`, on its own or as one side of `&&`, in the modules that may write `unsafe`. An interface that lists the function has to say it too.
+`unsafe lent at n` is true where the `n` bytes from the address `at` are in one allocation and lent to the function that says it. It is for a function's `requires`, and for `assume`, on its own or as one side of `&&`, in the modules that may write `unsafe`. An interface that lists the function has to say it too. The count is said with the parameters, numbers and `size_of t`.
 
 ```text
 let post (q : borrowed [atomic u64]) (at : u64) ... : unit
