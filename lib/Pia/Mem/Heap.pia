@@ -1008,6 +1008,8 @@ let settle1 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
      let o = gone in
      if o < h.s1.n then
        (h.w1.at.[o] <- 3;
+        assert (Pia.Mem.Slab.ok h.s1);
+        assert (o >= h.s1.used || h.s1.cls.[o] >= 7);
         Pia.Mem.Slab.idle_free h.s1 o (o + 1);
         release_free h.s1 o (o + 1);
         let _ = advise h.s1.mem.[o * 32768 .. o * 32768 + 32768] 32768 Pia.Sys.Posix.madv_release in ())
@@ -2288,14 +2290,14 @@ let from_mail (d : borrowed(program) inout mutable made) (q : borrowed [atomic u
     | Err _ ->
       match from_word h z with
       | Err e -> Err e
-      | Ok b -> match b with | { slot; i; _ } -> Ok { slot = slot; i = me * 17179869184 + i; owner = home - c }
+      | Ok b -> match b with | { slot; i; _ } -> (assert (len slot >= z); Ok { slot = slot; i = me * 17179869184 + i; owner = home - c })
 
 let lend (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64]) (c : int{0..1}) (z : usize) : result (Pia.Mem.Pool.lease u8 program) Pia.Mem.Alloc.oom
   with sound
 = if z > 32768 then
     (match far_take z with
      | Err e -> Err e
-     | Ok b -> match b with | { slot; i; _ } -> Ok { slot = slot; i = i | 8589934592; owner = home - c })
+     | Ok b -> match b with | { slot; i; _ } -> (assert (len slot >= z); Ok { slot = slot; i = i | 8589934592; owner = home - c }))
   else
     (match from_mail d q c z with
      | Ok b -> Ok b
@@ -2308,7 +2310,7 @@ let lend (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64]) 
        let me : int{0..1023} = h.me in
        match (if z <= 512 && h.cw = 0 then carve_word h z else carve h z) with
        | Err err -> Err err
-       | Ok b -> match b with | { slot; i; _ } -> Ok { slot = slot; i = me * 17179869184 + i; owner = home - c })
+       | Ok b -> match b with | { slot; i; _ } -> (assert (len slot >= z); Ok { slot = slot; i = me * 17179869184 + i; owner = home - c }))
 
 let hand_back (d : borrowed(program) inout mutable made) (q : borrowed [atomic u64]) (c : int{0..1}) (b : moved Pia.Mem.Pool.lease u8 program) : unit
   with sound
