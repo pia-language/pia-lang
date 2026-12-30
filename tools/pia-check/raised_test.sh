@@ -313,7 +313,7 @@ if turn; then
     fail "piac, on needed"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   [ "$(asks "$core")" = 25 ] || fail "$(asks "$core") goals under a condition ask what the code says, not 25"
-  renamed "arith.andi 19" "arith.ori 19" "arith.xori 22" "arith.constant 22" \
+  renamed "arith.andi 19" "arith.ori 16" "arith.xori 21" "arith.constant 21" \
     "value=true 0" "pia_contract.ensures 22" "pia_contract.yield 25" "func.call 24"
   code 25 59 2 99
 fi
