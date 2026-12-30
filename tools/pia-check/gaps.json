@@ -548,7 +548,8 @@
    "promises": 3,
    "calls": 5,
    "contracts": 1
-  }
+  },
+  "tests/verify/wrong_views.pia": {}
  },
  "refused": [
   "tests/verify/abort_record.pia",

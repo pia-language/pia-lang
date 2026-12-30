@@ -1684,6 +1684,7 @@ private:
 
   Value bytesOfRecords(Location l, const Place &at);
 
+  std::pair<uint64_t, uint64_t> placeNeeds(Type elem);
   R viewWithin(const Node &n, SliceType sl, const Place &at, Value len);
 
   static Value storageBuffer(Value v);

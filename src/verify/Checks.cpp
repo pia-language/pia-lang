@@ -296,6 +296,77 @@ void onThreads(mlir::ModuleOp module, const Options &options, size_t n,
 // per goal and 16 probes per function (raiseAccessProbes).
 constexpr unsigned kAccessProbeBudget = 200'000;
 
+std::vector<Wrong> probeHazards(mlir::ModuleOp module,
+                                const std::vector<Probe> &probes,
+                                const Options &options, Stats &st) {
+  std::vector<Wrong> wrong;
+  if (probes.empty())
+    return wrong;
+  const ModuleScan scan(module);
+  // The questions of one view stand side by side, kHazard first.
+  std::vector<size_t> views;
+  for (size_t k = 0; k < probes.size(); ++k)
+    if (probes[k].arm == kHazard)
+      views.push_back(k);
+  struct Result {
+    std::string claim;
+    unsigned asked = 0;
+    unsigned long long cost = 0;
+  };
+  std::vector<Result> results(views.size());
+  onThreads(module, options, views.size(), [&](size_t v) {
+    Result &res = results[v];
+    auto holds = [&](int which) {
+      const Probe &pr = probes[views[v] + (which - kHazard)];
+      std::vector<Goal> unused;
+      Query q = buildQuery(module, scan, pr.fn, pr.width,
+                           static_cast<int>(pr.goal), unused);
+      if (q.smtlib.empty() || !q.reached)
+        return false;
+      ++res.asked;
+      z3::context ctx;
+      z3::params p(ctx);
+      p.set("timeout", options.timeoutMs);
+      p.set("rlimit", options.rlimit ? std::min(kProbeBudget, options.rlimit)
+                                     : kProbeBudget);
+      z3::solver s(ctx);
+      s.set(p);
+      try {
+        s.from_string(scriptOf(q.smtlib).c_str());
+        unsigned long long before = rlimitCount(s);
+        bool none = s.check() == z3::unsat;
+        res.cost += rlimitCount(s) - before;
+        return none;
+      } catch (const z3::exception &) {
+        return false;
+      }
+    };
+    if (!holds(kHazard) || holds(kUnreached))
+      return;
+    res.claim = holds(kNull) ? "the view is at an address other than 0"
+                : holds(kUnaligned)
+                    ? "the view's address is aligned for its elements"
+                    : "the view ends before the last address does";
+  });
+  for (size_t v = 0; v < views.size(); ++v) {
+    st.probes += results[v].asked;
+    st.probeCost += results[v].cost;
+    if (results[v].claim.empty())
+      continue;
+    Probe pr = probes[views[v]];
+    Outcome out;
+    out.status = Status::Failed;
+    out.kind = contract::ObligationKind::assert_;
+    out.where = formatLoc(pr.op->getLoc());
+    out.function = pr.fn.getSymName().str();
+    out.claim = results[v].claim;
+    out.method = "it never is";
+    out.hint = "this view is wrong on every run that gets to it";
+    wrong.push_back({pr.op, std::move(out)});
+  }
+  return wrong;
+}
+
 void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
   std::vector<AccessProbe> probes = raiseAccessProbes(module);
   if (probes.empty())

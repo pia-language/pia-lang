@@ -1216,6 +1216,16 @@ bool Gen::anyPattern(Type t) {
   return mlir::isa<mlir::FloatType>(t);
 }
 
+// The bytes of an element that a view reads as they are, 0 where only an
+// instance knows them, and what its address is a multiple of.
+std::pair<uint64_t, uint64_t> Gen::placeNeeds(Type elem) {
+  if (sizeUnknown(elem))
+    return {0,
+            mlir::isa<RecordType>(elem) && !standIns_.contains(elem) ? 8 : 16};
+  uint64_t size = rawBytes(elem);
+  return {size, recordBytes(elem, /*raw=*/true) ? recordAlign(elem) : size};
+}
+
 // `unsafe view a n` where `a` is an address in a buffer the program has: a
 // view of those bytes, as a cast of `b.[k .. k + n * size]` is. That they are
 // the buffer's is the goal of that slice. The address has to be aligned for
@@ -1231,14 +1241,9 @@ R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
   if (elementsAreFields(elementType(buffer.getType())))
     buffer = bytesOfRecords(l, at);
   Type held = elementType(buffer.getType());
-  // The size of a type parameter's elements is known at each instance.
+  uint64_t from = elementBytes(held);
+  const auto [size, align] = placeNeeds(elem);
   const bool sized = !sizeUnknown(elem);
-  uint64_t size = sized ? rawBytes(elem) : 0, from = elementBytes(held);
-  uint64_t align =
-      !sized
-          ? (mlir::isa<RecordType>(elem) && !standIns_.contains(elem) ? 8 : 16)
-      : recordBytes(elem, /*raw=*/true) ? recordAlign(elem)
-                                        : size;
   Value bytes = sized ? counterConst(l, size) : elementSize(l, elem);
   auto mode = OverflowModeAttr::get(&ctx_, OverflowMode::proof);
   Value lo = counterConst(l, 0);
@@ -1332,6 +1337,26 @@ R Gen::genView(const Node &n, Type expected) {
       return viewWithin(n, sl, *at, *len);
   auto op = create<ViewOp>(loc(n), sl, addr->value, *len);
   op->setAttr("pia.unsafe", b_.getUnitAttr());
+  // Nothing says what is at this address. The verifier asks whether it can
+  // be right at all, and the unsafe_hazard lint names it (ADR 0148).
+  // How many elements it asks for is a literal, or not known here (-1).
+  Value count = *len;
+  if (auto from = count.getDefiningOp<ToIndexOp>())
+    count = from.getInput();
+  auto literal = count.getDefiningOp<ConstantOp>();
+  const int64_t asked = literal ? literal.getValue().getLimitedValue(
+                                      std::numeric_limits<int64_t>::max())
+                                : -1;
+  if (!contract_ && !ghost_ && !erased && asked != 0) {
+    const auto [size, align] = placeNeeds(sl.getElementType());
+    op->setAttr("pia.asks",
+                b_.getDenseI64ArrayAttr({static_cast<int64_t>(size),
+                                         static_cast<int64_t>(size ? align : 1),
+                                         asked}));
+    if (n.flags == "unsafe_hazard" ||
+        (itemNow_ && syntax::allowsLint(*itemNow_, "unsafe_hazard")))
+      op->setAttr("pia.accepted", b_.getUnitAttr());
+  }
   if (!mlir::isa<IntType>(sl.getElementType()))
     op->setAttr("pia.raw", b_.getUnitAttr());
   writable_.insert(&n);

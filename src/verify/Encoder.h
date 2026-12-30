@@ -1103,6 +1103,8 @@ private:
 
   void probeArm(mlir::scf::IfOp ifOp, int arm);
 
+  void probePlace(ViewOp view, Value at, Value count);
+
   bool yieldedTwice(mlir::scf::YieldOp y, unsigned i, Value root);
 
   bool stepIf(mlir::scf::IfOp ifOp);

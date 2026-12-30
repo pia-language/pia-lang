@@ -1,0 +1,59 @@
+(* The unsafe_hazard lint (ADR 0148, section 3): an `unsafe view` of an address
+   that no buffer and no contract gives. `unsafe lent` in a contract or in an
+   `assume` answers it, and `@allow(unsafe_hazard)` accepts it, for one view or
+   for a function. The trust report tells the two apart.
+// RUN: piac --verify --no-lint=assume --no-lint=duplicate_function --no-lint=generic_candidate %s 2>&1 | FileCheck %s
+// RUN: piac --verify --no-lint=unsafe_hazard %s 2>&1 | FileCheck %s --check-prefix=OFF
+// RUN: piac --verify --no-lint --trust-report %s | FileCheck %s --check-prefix=TRUST
+// OFF-NOT: [unsafe_hazard]
+*)
+module UnsafeHazard @trusted
+
+(*
+// CHECK: unsafe_hazard.pia:[[@LINE+3]]:19: warning: nothing says that this memory is there, that its address is aligned or that it is lent to this function; say so with 'unsafe lent at n' in a 'requires', or in an 'assume' before the view, or accept it with '@allow(unsafe_hazard)' in front of the view [unsafe_hazard]
+*)
+let word (at : u64) : u64
+= let w : [u64] = unsafe view at 1 in w.[0]
+
+(* A byte has no alignment to ask about.
+// CHECK: unsafe_hazard.pia:[[@LINE+3]]:18: warning: nothing says that this memory is there or that it is lent to this function;
+*)
+let byte (at : u64) : u8
+= let w : [u8] = unsafe view at 1 in w.[0]
+
+(* One warning, for all the types that it is used at.
+// CHECK: unsafe_hazard.pia:[[@LINE+4]]:17: warning: nothing says that this memory is there{{.*}} [unsafe_hazard]
+// CHECK-NOT: [unsafe_hazard]
+*)
+let first (t : type) (at : u64) (x : t) : t
+= let w : [t] = unsafe view at 1 in w.[0]
+
+let firsts (at : u64) : bool = first at 1u32 = 0 && first at 1u16 = 0
+
+let lent (at : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : [u64] = unsafe view at 1 in w.[0]
+
+(* TRUST: [[@LINE+3]]:3: trusted: the 'assume' in 'said'
+*)
+let said (at : u64) : u64
+= assume unsafe lent at 8 && at % 8 = 0;
+  let w : [u64] = unsafe view at 1 in w.[0]
+
+(* TRUST: [[@LINE+3]]:41: trusted: the unsafe view of foreign memory, accepted, in 'accepted'
+*)
+let accepted (at : u64) : u64
+= let w : [u64] = @allow(unsafe_hazard) unsafe view at 1 in w.[0]
+
+let all (at : u64) : u64 @allow(unsafe_hazard)
+= let v : [u64] = unsafe view at 1 in
+  let w : [u64] = unsafe view (at + 0) 1 in
+  v.[0] & w.[0]
+
+(* Nothing is viewed. *)
+let none (at : u64) : usize = let w : [u8] = unsafe view at 0 in len w
+
+(* An address taken from a buffer is checked against it. *)
+let own (b : [u64]) : u64
+  requires len b = 2
+= let w : [u64] = unsafe view (unsafe pointer b + 8) 1 in w.[0]

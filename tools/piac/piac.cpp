@@ -1868,7 +1868,8 @@ void printTrustReport(
       if (own && !v->hasAttr("pia.raw") && !cells && !fields)
         return;
       std::string line = pia::verify::formatLoc(v.getLoc());
-      line += !own     ? ": trusted: the unsafe view of foreign memory"
+      line += !own ? pia::cat(": trusted: the unsafe view of foreign memory",
+                              v->hasAttr("pia.accepted") ? ", accepted," : "")
               : fields ? ": trusted: that the fields of a buffer of records "
                          "lie side by side"
               : cells  ? ": trusted: the view of a buffer's bytes as atomic "
@@ -4099,6 +4100,8 @@ int main(int argc, char **argv) {
           recordMarks(cg, provided, relied);
         if (lints.on("derived_mark"))
           warnMarks(relied, *tree, file, source);
+        if (lints.on("unsafe_hazard"))
+          pia::piac::warnHazards(*module, file, source);
         if (lints.on("needless_assert"))
           pia::piac::warnNeedlessAsserts(asserted, *tree, file, source);
       }

@@ -56,7 +56,7 @@ The first two are goals today, for an address with a buffer. A view that section
 Where a question has no answer, because the address was read from memory or came from C, the access has the warning `unsafe_hazard`, which names the question. Two marks quiet it, both on the line, and the trust report lists both:
 
 - `assume unsafe lent at 8`: what the access needs, stated. This is the one to prefer, since what follows is then checked against it.
-- `@allow(unsafe_hazard)`: the author accepts that it is not known.
+- `@allow(unsafe_hazard)`, in front of the view: the author accepts that it is not known. After a function's return type, it stands for all of its views.
 
 A question whose answer is *no* is an error, and neither mark quiets it. An access to a range that is known to have been given back is one.
 
@@ -99,7 +99,7 @@ The three views of `Heap.pia` that are trusted today are then checked. One state
 
 1. `unsafe lent at n` in contracts, the goals at calls and views, and what a call forgets. `Pia.Mem` first: its three trusted views become goals, over one `assume`. Built.
 2. The rows for *lent* and *whole* in the core file, and `pia-check` laying them out for its kernel. Built so far: the checker reads where each buffer and view starts, how long it is and that it is aligned from the code (`tools/pia-check/Starts.pia`).
-3. The warning, off by default until `Pia.Mem` has none, then on. Then module by module: `Pia.Sync`, `Pia.Task`, `Pia.Io`, `Pia.Coro`, `Pia.Gpu`.
+3. The warning, on by default since `Pia.Mem` has none, and the error for an address that can only be wrong (0, misaligned, or past the last one). Built (`tests/lint/unsafe_hazard.pia`, `tests/verify/wrong_views.pia`). Still to build: the error for bytes that were given back, a listed block's among them. Then module by module: `Pia.Sync`, `Pia.Task`, `Pia.Io`, `Pia.Coro`, `Pia.Gpu`.
 
 ## Alternatives
 

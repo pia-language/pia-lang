@@ -921,6 +921,11 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       if (raw) {
         view->setAttr("pia.raw", rw.getUnitAttr());
         view->setAttr("pia.unsafe", rw.getUnitAttr());
+        // What is asked of the address is asked once.
+        if (auto asks = op->getAttr("pia.asks"); asks && !shared)
+          view->setAttr("pia.asks", asks);
+        if (auto accepted = op->getAttr("pia.accepted"))
+          view->setAttr("pia.accepted", accepted);
         // One field's cells are not all of the source's bytes, so this is not
         // `pia.within`; the trust report still tells whose memory it is.
         if (op->hasAttr("pia.within"))
