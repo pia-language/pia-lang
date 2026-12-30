@@ -1162,8 +1162,8 @@ bool Gen::namedApart(const Binding &x, const StorageKey &key, Value by,
       if (its.first != key.first || its.second.size() > key.second.size() ||
           !std::equal(its.second.begin(), its.second.end(), key.second.begin()))
         continue;
-      if (moved_.count(y) || (rebound && rebound->count(y.get())) ||
-          (!direct && written.count(y.get())) ||
+      if (moved_.contains(y) || (rebound && rebound->contains(y.get())) ||
+          (!direct && written.contains(y.get())) ||
           (!slice && !y->lenders.empty()))
         return false;
       named = true;
@@ -1768,9 +1768,10 @@ void Gen::forgetLoans(Location l, const BindingPtr &lender, Type elem,
             mlir::isa<SliceType>(x->type) &&
             storageKey(x->value).first == storageKey(by).first)
           continue;
+        const Binding &holder = *x;
         forgetBuffers(l, x->value, x->type, from.any ? Type() : elem, except,
                       by, [&](const StorageKey &key) {
-                        return namedApart(*x, key, by, written, rebound);
+                        return namedApart(holder, key, by, written, rebound);
                       });
       }
   }
