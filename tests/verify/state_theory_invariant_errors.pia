@@ -1,0 +1,38 @@
+(* A state whose invariant applies a theory's function must hold after each
+   function that writes it, a static of a generic type's too (#2415).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+module Levels : L
+
+interface L = sig
+  let read : () -> u32 ensures result <= 4
+end
+
+let theory Level = sig
+  let spec ok : (n : u32) -> bool
+  let axiom low (n : u32) requires ok n ensures n <= 4
+  let axiom zero ensures ok 0
+end
+let model small : Level = struct
+  let spec ok (n : u32) : bool = n <= 4
+end
+
+(*
+// CHECK-DAG: [[@LINE+2]]:35: failed: the postcondition holds
+*)
+let level : mutable u32 invariant Level.ok level = 0
+let read () : u32 = level
+let clear () : unit = level <- 5
+
+let cell = let (t : type) => type { v : t }
+(*
+// CHECK-DAG: [[@LINE+2]]:50: failed: the postcondition holds
+*)
+let cell.last (t : type) : mutable u32 invariant Level.ok (cell.last t) = 0
+let last (t : type) (x : t) : u32 ensures result <= 4 = cell.last t
+let forget (t : type) (x : t) : unit = cell.last t <- 5
+
+let main () : i32 = clear (); forget 1u8; if last 1u8 <= 4 then 0 else 1
+(*
+// CHECK: 3 failed, 0 skipped
+*)
