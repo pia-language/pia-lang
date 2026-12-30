@@ -1,0 +1,121 @@
+(* Bytes that a call does not give back, `ensures unsafe lent at n = false`, are
+   the function's no more (ADR 0148).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+module LentGivenErrors @trusted
+
+let post (at : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false
+= let w : mutable [u64] = unsafe view at 1 in w.[0] <- 1
+
+let lease = type { slot : [u8]; i : u32 } @linear
+
+(* Written again after it was given back.
+   CHECK: lent_given_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: the bytes at this address are not this function's any more: 'at' was given away to 'post' at line
+*)
+let after (at : u64) : unit
+= assume unsafe lent at 8 && at % 8 = 0;
+  post at;
+  let w : mutable [u64] = unsafe view at 1 in w.[0] <- 2
+
+(* Read again: a mark does not quiet it.
+   CHECK: lent_given_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: the bytes at this address are not this function's any more: 'at' was given away to 'post' at line
+*)
+let marked (at : u64) : u64
+= assume unsafe lent at 8 && at % 8 = 0;
+  post at;
+  let w : [u64] = @allow(unsafe_hazard) unsafe view at 1 in w.[0]
+
+(* Nor does it to say again that they are lent.
+   CHECK: lent_given_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: the bytes at this address are not this function's any more: 'at' was given away to 'post' at line
+*)
+let again (at : u64) : unit
+= assume unsafe lent at 8 && at % 8 = 0;
+  post at;
+  assume unsafe lent at 8
+
+(* Given back twice.
+   CHECK: lent_given_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: the bytes at this address are not this function's any more: 'at' was given away to 'post' at line
+*)
+let twice (at : u64) : unit
+= assume unsafe lent at 8 && at % 8 = 0;
+  post at;
+  post at
+
+(* On some paths.
+   CHECK: lent_given_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: the bytes at this address are not this function's any more: 'at' may have been given away to 'post' at line
+*)
+let branch (at : u64) (c : bool) : u64
+= assume unsafe lent at 8 && at % 8 = 0;
+  (if c then post at else ());
+  let w : [u64] = unsafe view at 1 in w.[0]
+
+(* In a loop.
+   CHECK: lent_given_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'at' is moved inside a loop, so the next iteration would use it after the move
+*)
+let looped (at : u64) : unit
+= assume unsafe lent at 8 && at % 8 = 0;
+  for i in 0 .. 3 do post at done
+
+(* A view from before the call.
+   CHECK: lent_given_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: 'at' is lent to 'w', so it cannot be given away to 'post' here; 'w' is used later
+*)
+let still (at : u64) : u64
+= assume unsafe lent at 8 && at % 8 = 0;
+  let w : [u64] = unsafe view at 1 in
+  post at;
+  w.[0]
+
+(* A buffer that is there after the call.
+   CHECK: lent_given_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'post' does not give back the bytes at 'at', and this address is in a buffer that is still there after the call
+*)
+let own (b : inout mutable [u8]) : unit
+  requires len b = 8 && unsafe pointer b % 8 = 0
+= post (unsafe pointer b)
+
+(* So it is where the bytes were said to be lent.
+   CHECK: lent_given_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: 'post' does not give back the bytes at 'at', which are part of 'b'; give up 'b' before the call, as a 'match' that takes it apart does
+*)
+let part (b : inout mutable [u8]) : unit
+= let at = unsafe pointer b in
+  assume unsafe lent at 8 && at % 8 = 0;
+  post at
+
+(* A block is taken apart before the call, not after it.
+   CHECK: lent_given_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: 'post' does not give back the bytes at 'at', which are part of 'b'; give up 'b' before the call, as a 'match' that takes it apart does
+*)
+let early (b : moved lease) : unit
+= let at = unsafe pointer b.slot in
+  assume unsafe lent at 8 && at % 8 = 0;
+  post at;
+  (match b with | { slot; _ } -> ())
+
+(* The caller has to be told.
+   CHECK: lent_given_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'post' does not give back the bytes at 'at', and the caller of this function gets them back; say 'ensures unsafe lent at ... = false' here too
+*)
+let kept (at : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+= post at
+
+(* Only what was lent can be kept.
+   CHECK: lent_given_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: bytes that are not lent after the call were lent to it: say the same 'unsafe lent' in a 'requires'
+*)
+let unasked (at : u64) : unit
+  ensures unsafe lent at 8 = false
+= ()
+
+(* As many as were lent.
+   CHECK: lent_given_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: bytes that are not lent after the call were lent to it: say the same 'unsafe lent' in a 'requires'
+*)
+let fewer (at : u64) : unit
+  requires unsafe lent at 8
+  ensures unsafe lent at 4 = false
+= ()
+
+(* It is no fact to assert.
+   CHECK: lent_given_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'unsafe lent' stands on its own or as one side of '&&' in a 'requires' or an 'assume', or in an 'ensures' with '= false' after it
+*)
+let claim (at : u64) : unit
+  requires unsafe lent at 8
+= assert unsafe lent at 8 = false

@@ -1234,6 +1234,8 @@ R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
   Location l = loc(n);
   Type usize = types_.usize(), elem = sl.getElementType();
   Value buffer = at.buffer;
+  if (!stillLent(n, at))
+    return std::nullopt;
   if (at.over)
     return fail(n, "the bytes at this address were said to be lent as they "
                    "are, beside the buffer it was taken from; view them in a "

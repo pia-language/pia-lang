@@ -1,0 +1,20 @@
+(* An interface has to say that its function does not give back the bytes it was
+   lent (ADR 0148).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+@trusted
+module LentGivenUnlisted : Lows
+
+interface Lows = sig
+  (** Keeps 8 bytes.
+   *)
+  (* CHECK: lent_given_unlisted.pia:{{[0-9]+}}:{{[0-9]+}}: error: 'keep' does not give back the bytes at 'at', and the caller of this function gets them back
+  *)
+  let keep : (at : u64) -> unit
+    requires unsafe lent at 8
+end
+
+let keep (at : u64) : unit
+  requires unsafe lent at 8
+  ensures unsafe lent at 8 = false
+= ()

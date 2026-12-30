@@ -260,6 +260,11 @@
    "contracts": 3,
    "facts": 4
   },
+  "tests/verify/lent_given.pia": {
+   "goals": 7,
+   "promises": 2,
+   "contracts": 1
+  },
   "tests/verify/lent_numbers.pia": {},
   "tests/verify/lent_record.pia": {
    "calls": 1,

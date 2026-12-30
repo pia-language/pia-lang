@@ -31,7 +31,59 @@ void lentIn(const Node &n, std::vector<const Node *> &out) {
   }
 }
 
+// `unsafe lent at n = false`: the bytes are not the caller's again. Null for
+// anything else.
+const Node *givenAway(const Node &n) {
+  const bool eq =
+      (n.kind == NodeKind::Binary && n.text == "=") ||
+      (n.kind == NodeKind::Apply && n.kids.size() == 3 &&
+       n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == "eq" &&
+       n.kids[0]->flags.find("prelude") != std::string::npos);
+  if (!eq || n.kids.size() < 2)
+    return nullptr;
+  const Node &what = *n.kids[n.kids.size() - 2], &no = *n.kids.back();
+  return isLent(what) && no.kind == NodeKind::BoolLit && no.text == "false"
+             ? &what
+             : nullptr;
+}
+
+void givenIn(const Node &n, std::vector<const Node *> &out) {
+  if (isAnd(n)) {
+    givenIn(*n.kids[n.kids.size() - 2], out);
+    givenIn(*n.kids.back(), out);
+  } else if (const Node *what = givenAway(n)) {
+    out.push_back(what);
+  }
+}
+
+bool sameText(const Node &a, const Node &b) {
+  return a.kind == b.kind && a.text == b.text &&
+         llvm::equal(a.kids, b.kids,
+                     [](const syntax::NodePtr &x, const syntax::NodePtr &y) {
+                       return (!x && !y) || (x && y && sameText(*x, *y));
+                     });
+}
+
 } // namespace
+
+// The `unsafe lent at n = false` of its `ensures`.
+std::vector<const Node *> Gen::givenClauses(const Node *item) {
+  std::vector<const Node *> out;
+  if (!item || item->kids.size() < 3 || !item->kids[2])
+    return out;
+  for (const syntax::NodePtr &c : item->kids[2]->kids)
+    if (c->kind == NodeKind::Ensures)
+      givenIn(*c->kids[0], out);
+  return out;
+}
+
+bool Gen::givesAway(const Node *item, llvm::StringRef param) {
+  return llvm::any_of(givenClauses(item), [&](const Node *c) {
+    return c->kids.size() > 2 && c->kids[2]->text == param;
+  });
+}
+
+bool Gen::saysGivenAway(const Node &n) { return givenAway(n) != nullptr; }
 
 std::vector<const Node *> Gen::lentClauses(const Node *item) {
   std::vector<const Node *> out;
@@ -92,6 +144,13 @@ bool Gen::checkLentForms(const Node &item, const sema::FuncSig &sig,
                           o->text, "' is neither"))
           .has_value();
   }
+  for (const Node *c : givenClauses(&item)) {
+    if (llvm::none_of(asked, [&](const Node *a) { return sameText(*a, *c); }))
+      return fail(*c, "bytes that are not lent after the call were lent to it: "
+                      "say the same 'unsafe lent' in a 'requires'")
+          .has_value();
+    said.insert(c);
+  }
   std::function<bool(const Node &)> walk = [&](const Node &n) {
     if (n.kind == NodeKind::Assume) {
       std::vector<const Node *> assumed;
@@ -100,7 +159,9 @@ bool Gen::checkLentForms(const Node &item, const sema::FuncSig &sig,
     }
     if (isLent(n) && !said.contains(&n))
       return fail(n, "'unsafe lent' stands on its own or as one side of '&&' "
-                     "in a 'requires' or an 'assume'")
+                     "in a 'requires' or an 'assume', or in an 'ensures' with "
+                     "'= false' after it, where the bytes are not the "
+                     "caller's again")
           .has_value();
     return llvm::all_of(
         n.kids, [&](const syntax::NodePtr &k) { return !k || walk(*k); });
@@ -120,7 +181,7 @@ R Gen::genLent(const Node &n) {
 // checked as those of any buffer (viewWithin). `over` is what the program knew
 // the address to be part of, if anything.
 bool Gen::takeLent(const Node &clause, Value at,
-                   const std::optional<Place> &over) {
+                   const std::optional<Place> &over, bool mayGive) {
   auto len = genIndexValue(*clause.kids[3]);
   if (!len)
     return false;
@@ -135,6 +196,9 @@ bool Gen::takeLent(const Node &clause, Value at,
   lender->name =
       clause.kids[2]->kind == NodeKind::Name ? clause.kids[2]->text : "at";
   lender->temporary = lender->atAddress = true;
+  // What was vouched for may be given away; what a caller lent, where the
+  // contract says so.
+  lender->mayGive = mayGive;
   addresses_[at] = {
       view, {lender}, over ? std::make_shared<Place>(*over) : nullptr};
   return true;
@@ -147,7 +211,8 @@ bool Gen::takeLentParams(const Node &item) {
     R at = b ? genExpr(*c->kids[2], types_.usize()) : R();
     if (at)
       at = coerce(*at, types_.usize(), *c->kids[2]);
-    if (!at || !takeLent(*c, at->value, std::nullopt))
+    if (!at || !takeLent(*c, at->value, std::nullopt,
+                         givesAway(&item, c->kids[2]->text)))
       return false;
   }
   return true;
@@ -168,9 +233,28 @@ bool Gen::assumeLent(const Node &predicate) {
     R at = genExpr(*c->kids[2], types_.usize());
     if (at)
       at = coerce(*at, types_.usize(), *c->kids[2]);
-    if (!at || !takeLent(*c, at->value, placeOf(at->value)))
+    if (!at)
+      return false;
+    std::optional<Place> in = placeOf(at->value);
+    if (in && !stillLent(*c, *in))
+      return false;
+    if (!takeLent(*c, at->value, in, /*mayGive=*/true))
       return false;
   }
+  return true;
+}
+
+// Whether the bytes at an address are still the function's: a call may have
+// given them away, or what they are part of was moved.
+bool Gen::stillLent(const Node &n, const Place &at) {
+  for (const BindingPtr &x : at.lenders)
+    if (auto m = moved_.find(x); m != moved_.end() && !m->second.unset)
+      return fail(n,
+                  cat("the bytes at this address are not this function's "
+                      "any more: '",
+                      x->name, m->second.maybe ? "' may have been " : "' was ",
+                      m->second.what, " at line ", m->second.at.line))
+          .has_value();
   return true;
 }
 
@@ -202,6 +286,47 @@ bool Gen::lendBytes(const Node &n, const sema::FuncSig &sig,
                             "pass one made with 'unsafe pointer' in this "
                             "function, or say 'assume unsafe lent' of it"))
           .has_value();
+    if (!stillLent(*args[i], *at))
+      return false;
+    Lent lent;
+    if (givesAway(sig.item, sig.params[i].name)) {
+      if (at->lenders.size() != 1 || !at->lenders[0]->mayGive)
+        return fail(
+                   *args[i],
+                   cat("'", sig.source(), "' does not give back the bytes at '",
+                       sig.params[i].name, "', and ",
+                       at->lenders.size() == 1 && at->lenders[0]->atAddress
+                           ? cat("the caller of this function gets them back; "
+                                 "say 'ensures unsafe lent ",
+                                 at->lenders[0]->name, " ... = false' here too")
+                           : std::string("this address is in a buffer that is "
+                                         "still there after the call")))
+            .has_value();
+      // What they were known to be part of would still reach them.
+      if (at->over) {
+        const std::vector<BindingPtr> &from = at->over->lenders;
+        auto given = [&](const BindingPtr &x) {
+          auto m = moved_.find(x);
+          return m != moved_.end() && !m->second.maybe;
+        };
+        // A region, and what a parameter holds of its caller's, have no name
+        // here: these bytes of theirs were reached through what was given up.
+        const bool any = llvm::any_of(from, given);
+        auto kept = llvm::find_if(from, [&](const BindingPtr &x) {
+          return !given(x) && !(any && (x->region || x->selfLent));
+        });
+        if (kept != from.end())
+          return fail(*args[i],
+                      cat("'", sig.source(),
+                          "' does not give back the bytes at '",
+                          sig.params[i].name, "', which are part of '",
+                          (*kept)->name, "'; give up '", (*kept)->name,
+                          "' before the call, as a 'match' that takes it "
+                          "apart does"))
+              .has_value();
+      }
+      lent.gone = at->lenders[0];
+    }
     // The callee may leave any bytes there.
     if (Type held = elementType(at->buffer.getType()); !anyPattern(held))
       return fail(*args[i],
@@ -228,7 +353,6 @@ bool Gen::lendBytes(const Node &n, const sema::FuncSig &sig,
                 : create<AddOp>(l, usize, lo, by, mode).getResult();
     Value hi = create<AddOp>(
         l, usize, lo, create<FromIndexOp>(l, usize, *count).getResult(), mode);
-    Lent lent;
     lent.param = i;
     lent.part = create<SliceOp>(l, SliceType::get(&ctx_, byte), bytesOf(l, *at),
                                 toIndex(l, lo), toIndex(l, hi));
@@ -257,7 +381,7 @@ bool Gen::lendBytes(const Node &n, const sema::FuncSig &sig,
 // After the call, the bytes are the caller's again, and what it knew of them is
 // not known any more.
 bool Gen::takeBack(const std::vector<const Node *> &args,
-                   llvm::ArrayRef<Lent> lents) {
+                   llvm::ArrayRef<Lent> lents, llvm::StringRef callee) {
   auto forget = [&](const Node &at, Value buffer, bool range,
                     const std::vector<BindingPtr> &lenders) {
     Location l = loc(at);
@@ -282,9 +406,16 @@ bool Gen::takeBack(const std::vector<const Node *> &args,
     return true;
   };
   for (const Lent &x : lents) {
+    if (x.gone)
+      moved_[x.gone] = Move{args[x.param]->loc,
+                            cat("given away to '", callee, "'"),
+                            false,
+                            args[x.param],
+                            false,
+                            loopDepth_};
     if (!forget(*args[x.param], x.elements, /*range=*/true, x.lenders))
       return false;
-    if (!x.over)
+    if (!x.over || x.gone)
       continue;
     if (!forget(*args[x.param], x.over->buffer, /*range=*/false,
                 x.over->lenders))
