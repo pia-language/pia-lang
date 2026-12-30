@@ -1,0 +1,157 @@
+(* `unsafe pointer b` is the address of `b`'s first element, and an
+   `unsafe view` of it is a view of that memory (ADR 0147): it has to lie in
+   `b` and be aligned, and what is written on one side is read on the other.
+// RUN: piac --verify --no-lint --trust-report %s | FileCheck %s
+CHECK-NOT: failed
+*)
+module AddressViews @trusted
+
+let pair = type { x : u32; y : u32 }
+
+(* What is vouched for is what the bytes hold where elements are more than
+   numbers, what other threads do to cells, and that records lie as a cast laid
+   them.
+   CHECK-DAG: trusted: that a buffer's bytes hold what the unsafe view says in 'records'
+   CHECK-DAG: trusted: the view of a buffer's bytes as atomic cells in 'cells'
+   CHECK-DAG: trusted: that the fields of a buffer of records lie side by side in 'definition of clear'
+   CHECK: 7 trusted items
+*)
+
+(* Two views of one word are one word. *)
+let twice (b : inout mutable [u8]) : u64
+  requires len b = 8 && unsafe pointer b % 8 = 0
+  ensures result = 5
+= let v : mutable [u64] = unsafe view (unsafe pointer b) 1 in
+  v.[0] <- 5;
+  let w : [u64] = unsafe view (unsafe pointer b) 1 in
+  w.[0]
+
+(* A write of the next word leaves the first. *)
+let beside (b : inout mutable [u8]) : u64
+  requires len b = 16 && unsafe pointer b % 8 = 0
+  ensures result = 5
+= let at = unsafe pointer b in
+  let v : mutable [u64] = unsafe view at 1 in
+  let w : mutable [u64] = unsafe view (at + 8) 1 in
+  v.[0] <- 5;
+  w.[0] <- 0;
+  v.[0]
+
+(* So does a write of the buffer itself, outside the view. *)
+let around (b : inout mutable [u8]) : u8
+  requires len b = 8
+  ensures result = 5
+= let v : mutable [u8] = unsafe view (unsafe pointer b) 4 in
+  v.[0] <- 5;
+  b.[7] <- 0;
+  b.[0]
+
+(* A part of a buffer starts where its first element is, so a caller that cuts
+   an aligned buffer at whole words can call what asks for alignment. *)
+let part (b : inout mutable [u8]) : u64
+  requires len b = 32 && unsafe pointer b % 16 = 0
+  ensures result = 5
+= twice b.[8 .. 16]
+
+(* The same of words, a remainder that is not 0, and parts of parts. *)
+let odd (b : [u32]) : unit
+  requires len b = 4 && unsafe pointer b % 16 = 8
+= ()
+
+let even (b : [u32]) : unit
+  requires len b = 8 && unsafe pointer b % 16 = 0
+= odd b.[2 .. 6]
+
+let each (b : [u8]) : unit
+  requires len b = 32
+  requires forall (i in 0 .. 4). unsafe pointer b.[8 * i .. 32] % 8 = 0
+= ()
+
+let all (b : [u8]) : unit
+  requires len b = 32 && unsafe pointer b % 8 = 0
+= each b
+
+(* A record's invariant may say it, so a value of the type brings it along,
+   from the call that made it too. *)
+let block = type { bytes : [u8]; n : u32 }
+  where len bytes = 16 && unsafe pointer bytes % 8 = 0
+
+let first (h : inout mutable block) : u64
+= let v : [u64] = unsafe view (unsafe pointer h.bytes) 1 in v.[0]
+
+let second (b : [u8]) : block
+  requires len b = 32 && unsafe pointer b % 8 = 0
+= { bytes = b.[8 .. 24]; n = 1 }
+
+let through (b : borrowed mutable [u8]) : u64
+  requires len b = 32 && unsafe pointer b % 8 = 0
+= let h : mutable block = { bytes = b.[16 .. 32]; n = 0 } in
+  first h
+
+let made (b : [u8]) : u64
+  requires len b = 32 && unsafe pointer b % 8 = 0
+= let h = second b in
+  let v : [u64] = unsafe view (unsafe pointer h.bytes + 8) 1 in v.[0]
+
+let starts (b : [u32]) : unit
+  requires len b = 8
+= let whole = unsafe pointer b in
+  let from = unsafe pointer b.[2 .. 8] in
+  assert (from = whole + 8)
+
+(* Words are aligned for themselves and for anything smaller. *)
+let words (b : inout mutable [u64]) (i : usize) : unit
+  requires i < len b
+= let v : mutable [u8] = unsafe view (unsafe pointer b.[i .. i + 1]) 8 in
+  v.[0] <- 1
+
+let records (b : inout mutable [u8]) : u32
+  requires len b = 16 && unsafe pointer b % 4 = 0
+= let v : mutable [pair] = unsafe view (unsafe pointer b + 8) 1 in
+  v.[0] <- { x = 1; y = 2 };
+  v.[0].y
+
+let cells (b : inout mutable [u8]) : u64
+  requires len b = 8 && unsafe pointer b % 8 = 0
+= let v : [atomic u64] = unsafe view (unsafe pointer b) 1 in
+  atomic_store release v.[0] 7;
+  atomic_load acquire v.[0]
+(* CHECK: {{ }}0 failed
+*)
+
+(* The bytes of records, of any type. *)
+let cell = let (t : type) => type { word : [u64; 4]; it : t }
+
+(* The words of a cell, whatever it holds. *)
+let clear (t : type) (c : inout mutable [cell t]) : u64
+  requires len c = 1
+  ensures result = 7
+= let w : mutable [u64] = unsafe view (unsafe pointer c) 4 in
+  w.[3] <- 7;
+  w.[3]
+
+(* Its bytes start on a word. *)
+let on_word (t : type) (c : [cell t]) : unit
+  requires len c = 1
+= let at = unsafe pointer c in assert at % 8 = 0
+
+let same (t : type) (c : inout mutable [cell t]) : usize
+  requires len c = 1
+= let w : mutable [cell t] = unsafe view (unsafe pointer c) 1 in len w
+
+let clear_one (c : inout mutable [cell u8]) : u64
+  requires len c = 1
+  ensures result = 7
+= clear c
+
+(* A record's size counts what a field of its own takes. *)
+let nest = let (t : type) => type { first : u64; within : cell t; it : t }
+let fifth (t : type) (c : inout mutable [nest t]) : unit
+  requires len c = 1
+= let w : mutable [u64] = unsafe view (unsafe pointer c) 5 in w.[4] <- 1
+
+(* A view through a local slice is lent from what the slice is, so it may
+   outlive the name. *)
+let back (b : inout mutable [u32]) : borrowed(b) mutable [u64]
+  requires len b = 4 && unsafe pointer b % 8 = 0
+= let s : mutable [u32] = b.[2 .. 4] in unsafe view (unsafe pointer s) 1

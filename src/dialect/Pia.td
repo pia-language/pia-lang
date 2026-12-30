@@ -798,10 +798,21 @@ def Pia_AddressOp : Pia_Op<"address", [Pure]> {
     Codegen only: an element of a buffer of slices is stored as its
     address and its length, each in a buffer of its own (ADR 0048,
     section 4). The address of an empty slice is not read again.
+
+    A buffer of records that a cast gives back as bytes is one buffer per
+    field, in `$slice` and `$rest`. They are those bytes only where `rest[i]`
+    starts `pia.offsets[i]` bytes per element after `$slice`, as a cast lays
+    them; elsewhere the address is 0, and the cast's view, marked
+    `pia.together`, is empty (#2397).
   }];
-  let arguments = (ins Pia_SliceType:$slice);
+  let arguments = (ins Pia_SliceType:$slice, Variadic<Pia_SliceType>:$rest);
   let results = (outs Index:$result);
-  let assemblyFormat = "$slice attr-dict `:` type($slice)";
+  let builders = [OpBuilder<(ins "mlir::Type":$result, "mlir::Value":$slice), [{
+    build($_builder, $_state, result, slice, mlir::ValueRange{});
+  }]>];
+  let assemblyFormat = [{
+    $slice (`then` $rest^)? attr-dict `:` type($slice) (`,` type($rest)^)?
+  }];
 }
 
 def Pia_AtAddressOp : Pia_Op<"at_address", [Pure]> {

@@ -1,0 +1,38 @@
+(* A buffer of records is one buffer per field. A cast from bytes lays them side
+   by side, and only then are they bytes again: a cast of a part of a longer
+   buffer, or of a local array, whose fields are apart, gives an empty view, and
+   not memory outside the buffer (#2397). *)
+module CastApart
+
+let pair = type { a : u64; b : u64 }
+let named = type { name : [u8]; n : u8 }
+
+let poke (s : inout mutable [pair]) : usize
+= let b : mutable [u8] = cast s in
+  let n = len b in
+  if n > 8 then b.[8] <- 77 else ();
+  n
+
+let bytes_in (s : [named]) : usize = let b : [u8] = cast s in len b
+
+(* What a cast laid out is its bytes again, and a part of it is not. *)
+let laid (bytes : inout mutable [u8]) : u8
+= if len bytes <> 128 then 1
+  else
+    (let ps : mutable [pair] = cast bytes.[0 .. 64] in
+     let ns : mutable [named] = cast bytes.[64 .. 64 + 34] in
+     if len ps <> 4 || len ns <> 2 then 2
+     else if poke ps <> 64 then 3
+     else if poke ps.[0 .. 2] <> 0 then 4
+     else if bytes_in ns <> 34 then 5
+     else if bytes_in ns.[0 .. 1] <> 0 then 6
+     else 0)
+
+let main () : u8
+= let xs : mutable [pair; 2] = [{ a = 1; b = 2 }; { a = 3; b = 4 }] in
+  let part = poke xs.[0 .. 1] in
+  if part <> 0 || xs.[1].a <> 3 || xs.[0].b <> 2 then 7
+  else
+    (let mem : mutable [u64; 16] = zeros in
+     let bytes : mutable [u8] = cast mem.[..] in
+     laid bytes)

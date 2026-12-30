@@ -668,7 +668,10 @@ private:
   std::map<std::pair<const void *, const void *>, Value> faceKeyOf_;
   llvm::DenseMap<Value, Face> faces_;
   llvm::DenseMap<Value, llvm::SmallVector<Value, 2>> facesOfBytes_;
-  llvm::DenseMap<Value, Value> align_; // a byte buffer's address mod 8
+  // A buffer's address. A byte buffer's is only read modulo 8, but where the
+  // program takes it (ADR 0147).
+  llvm::DenseMap<Value, Value> align_;
+  llvm::DenseSet<Value> placed_; // those said to be addresses
 
   static Value castSource(Value v);
 
@@ -690,6 +693,8 @@ private:
   unsigned strideOf(Value buffer);
 
   Value alignOf(Value bytes);
+  static bool asksWhere(mlir::func::FuncOp f);
+  Value startOf(Value buffer, llvm::DenseMap<Value, Value> &views);
 
   Value faceElementAt(Value bytes, unsigned size, Value at);
 
@@ -1133,6 +1138,9 @@ private:
     // byte where the argument starts in it: a cast of the parameter reads
     // the caller's faces (ADR 0130, decision 4).
     llvm::DenseMap<Value, std::pair<Value, Value>> alias;
+    // Where a callee's buffer starts, by its parameter or what it returns, if
+    // its contract asks (asksWhere, ADR 0147).
+    llvm::DenseMap<Value, Value> place;
     // A spec call whose result is a cast view (inlineFacedView): the face
     // it reads; its byte offset is in `views`.
     llvm::DenseMap<Value, Value> faced;

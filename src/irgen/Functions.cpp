@@ -2541,6 +2541,11 @@ void Gen::checkGhosts() {
       else if (mlir::isa<StoreOp>(op))
         diags_.error(sourceLoc(op->getLoc()),
                      "a spec function cannot write to a buffer");
+      else if (mlir::isa<AddressOp>(op) && op->hasAttr("pia.bytes"))
+        diags_.error(sourceLoc(op->getLoc()),
+                     "a spec function is given what a buffer holds and not "
+                     "where it is, so it cannot take an 'unsafe pointer'; "
+                     "write it in the contract itself");
       else if (mlir::isa<AbortOp>(op))
         diags_.error(sourceLoc(op->getLoc()),
                      "a spec function cannot 'abort'; give it a "

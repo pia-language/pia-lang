@@ -1615,6 +1615,30 @@ private:
   static Value bufferOf(Value v);
 
   static Value castSource(Value v);
+  // An address's place in a buffer the program has (ADR 0147): the call that
+  // gave the address, the buffer, and what was added to it, or taken away.
+  struct Place {
+    Value call, buffer;
+    std::vector<std::pair<bool, Value>> steps;
+  };
+
+  R genPointer(const Node &n);
+
+  std::vector<BindingPtr> lentBy(const Node &b);
+
+  Value startOf(Location l, Value buffer);
+
+  std::optional<Place> placeOf(Value address);
+
+  bool elementsAreFields(Type t);
+
+  bool sizeUnknown(Type t);
+
+  Value elementSize(Location l, Type t);
+
+  Value bytesOfRecords(Location l, const Place &at);
+
+  R viewWithin(const Node &n, SliceType sl, const Place &at, Value len);
 
   static Value storageBuffer(Value v);
 
@@ -4332,6 +4356,10 @@ private:
   std::set<std::string> quantifiedRecs_;
   // What each expression generated so far is borrowed from (#70).
   std::map<const Node *, std::vector<BindingPtr>> lent_;
+  // The buffer that a number is the address of (genPointer).
+  llvm::DenseMap<Value, Value> addresses_;
+  // What an address that a call gave is borrowed from.
+  llvm::DenseMap<Value, std::vector<BindingPtr>> addressLent_;
   // The arrays with no name that slices view (arrayLender).
   std::map<const Node *, BindingPtr> temporaries_;
   // The calls whose result may be a slice they were given, with no loan in

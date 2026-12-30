@@ -243,6 +243,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   Value preHolds, unproved;
   Demand pre;
   pre.call = true;
+  const bool where = hasBody && asksWhere(callee);
   if (hasBody) {
     mlir::Block &entry = callee.getBody().front();
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
@@ -264,6 +265,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         pre.lengths[formal] = lengths_.lookup(actual);
         if (auto at = bytesAt(actual, views_); at.first)
           pre.alias[formal] = at;
+        if (where)
+          pre.place[formal] = startOf(actual, views_);
         if (holdsSlices(actual.getType())) {
           if (Value lens = calleeInner(actual))
             pre.inner[formal] = lens;
@@ -615,7 +618,11 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
             lengths_[actual] = len;
           if (Value lens = post.inner.lookup(formal))
             innerLengths_[actual] = lens;
+          if (Value at = post.place.lookup(formal))
+            assume(eq(startOf(actual, views_), at));
         } else {
+          if (where)
+            post.place[formal] = startOf(actual, views_);
           post.arrays[formal] = arrays_.lookup(actual);
           post.lengths[formal] = lengths_.lookup(actual);
           if (Value lens = innerLengths_.lookup(actual))

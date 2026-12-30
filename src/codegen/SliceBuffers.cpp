@@ -358,17 +358,38 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
   }
 };
 
-// The address of a buffer of slices is its addresses' buffer's.
+// The address of a buffer of slices is its addresses' buffer's. In a cast
+// back to bytes (`pia.offsets`) its lengths' lie after it, 8 bytes per element
+// on, and so on for each part.
 struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
   matchAndRewrite(AddressOp op, OneToNOpAdaptor adaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!heldSlice(op.getSlice().getType()))
+    if (!heldSlice(op.getSlice().getType()) &&
+        llvm::none_of(op.getRest().getTypes(),
+                      [](Type t) { return static_cast<bool>(heldSlice(t)); }))
       return mlir::failure();
-    rw.replaceOp(op, make<AddressOp>(rw, op.getLoc(), rw.getIndexType(),
-                                     adaptor.getSlice()[0])
-                         .getResult());
+    mlir::ValueRange slice = adaptor.getSlice();
+    auto starts = op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.offsets");
+    llvm::SmallVector<Value> rest;
+    llvm::SmallVector<int64_t> offsets;
+    if (starts) {
+      auto add = [&](mlir::ValueRange parts, int64_t from, size_t skip) {
+        for (size_t k = skip; k < parts.size(); ++k) {
+          rest.push_back(parts[k]);
+          offsets.push_back(from + 8 * static_cast<int64_t>(k));
+        }
+      };
+      add(slice, 0, 1);
+      for (auto [i, parts] : llvm::enumerate(adaptor.getRest()))
+        add(parts, starts[i], 0);
+    }
+    auto at =
+        make<AddressOp>(rw, op.getLoc(), rw.getIndexType(), slice[0], rest);
+    if (starts)
+      at->setAttr("pia.offsets", rw.getDenseI64ArrayAttr(offsets));
+    rw.replaceOp(op, at.getResult());
     return mlir::success();
   }
 };
