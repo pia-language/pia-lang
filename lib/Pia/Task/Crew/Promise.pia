@@ -33,35 +33,33 @@ interface Promises = sig
   let once = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** What reads a value: a function, or a lambda with all that it captures. *)
   let meta Look : concept
-  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
-  let theory Cells
-  (** What `make_promise` and the others are made of. `held at` says that a cell is at `at`, which nothing outside this module proves. *)
-  let spec held : (at : u64) -> bool
+  (** What `make_promise` and the others are made of, each lent a cell by its address, or the four words at its start (ADR 0148). *)
   let stage = type | Empty | Coming | There
   let fresh : (t : type) -> result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
-    ensures (match result with | Ok (at, _) -> held at | Err _ -> true)
   let claim : (at : u64) -> stage
-    requires held at
+    requires unsafe lent at 32 && at % 8 = 0
   let wait_until_there : (k : borrowed inout mutable hand) -> (at : u64) -> unit @reenters
-    requires held at
+    requires unsafe lent at 32 && at % 8 = 0
     costs stack <= 3072
   (** For `Pia.Task.Crew.Frames.Promise`: whether the value is still to come, and the task that waits at `door` stands in line for it now. *)
   let waits_for : (at : u64) -> (door : u64) -> bool
-    requires held at && Pia.Task.Queue.held door
+    requires unsafe lent at 32 && at % 8 = 0
+    requires Pia.Task.Queue.held door
     costs stack <= 1024
   let is_there : (at : u64) -> bool
-    requires held at
+    requires unsafe lent at 32 && at % 8 = 0
   let say_so : (k : borrowed hand) -> (at : u64) -> unit
-    requires held at
+    requires unsafe lent at 32 && at % 8 = 0
   let fill : (t : type) -> (k : borrowed hand) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
-    requires held at
+    requires unsafe lent at (32 + size_of t) && at % 16 = 0
+  (** The value of the cell at `at`, for as long as the cell is there, which may be past this call. *)
   let shown : (t : type) -> (at : u64) -> borrowed(program) [t]
-    requires held at
     ensures len result = 1
   let empty : (t : type) -> (at : u64) -> borrowed(program) t
-    requires held at
+    requires unsafe lent at (32 + size_of t) && at % 16 = 0
   let finish : (t : type) -> (at : u64) -> (block : Pia.Mem.Pool.number) -> unit
-    requires held at
+    requires unsafe lent at (128 + size_of t) && at % 16 = 0
+    ensures unsafe lent at (128 + size_of t) = false
   (** A promise of a `t`, and the future that it is for. *)
   let make_promise : (t : type where Sendable t) -> result (promised t) Pia.Mem.Alloc.oom
   (** Keeps a promise: gives `x` to whoever waits for it. *)
@@ -94,25 +92,23 @@ let meta Look (f : type) (t : type) (r : type) : concept = sig
   let apply : (g : borrowed f) -> (it : borrowed t) -> r
 end
 
-let theory Cells = sig
-  let spec here : (at : u64) -> bool
-end
-let model anywhere : Cells = struct
-  let spec here (at : u64) : bool = true
-end
-
-let spec held (at : u64) : bool = Cells.here at
-
 (* A cell's words are the one that Pia.Sync.Handover takes, how far the value is,
    and the two of the line. The value comes after them, wherever a record would
    have it. *)
 let how_far (at : u64) : stage
-= let w : [u64] = unsafe view (at +| 8) 1 in
+  requires unsafe lent at 32 && at % 8 = 0
+= let w : [u64] = unsafe view (at + 8) 1 in
   if w.[0] = 0 then Empty else if w.[0] = 1 then Coming else There
-let set_how_far (at : u64) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| 8) 1 in w.[0] <- x
+let set_how_far (at : u64) (x : u64) : unit
+  requires unsafe lent at 32 && at % 8 = 0
+= let w : mutable [u64] = unsafe view (at + 8) 1 in w.[0] <- x
 
-let lock (at : u64) : unit = assume Pia.Sync.Handover.held at; grab at
-let unlock (at : u64) : unit = assume Pia.Sync.Handover.held at; Pia.Sync.Handover.release at
+let lock (at : u64) : unit
+  requires unsafe lent at 32 && at % 8 = 0
+= grab at
+let unlock (at : u64) : unit
+  requires unsafe lent at 32 && at % 8 = 0
+= Pia.Sync.Handover.release at
 
 let fresh (t : type) : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<cell t> with
@@ -122,7 +118,6 @@ let fresh (t : type) : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
     let at = unsafe pointer slot in
     let w : mutable [u64] = unsafe view at 4 in
     for j in 0 .. 4 do w.[j] <- 0 done;
-    assume held at;
     Ok (at, i)
 
 (* How far it is, and the task that finds nothing is to bring the value. *)
@@ -144,7 +139,7 @@ let waits_for (at : u64) (door : u64) : bool
   match how_far at with
   | There -> (unlock at; false)
   | _ ->
-    let l : mutable [line] = unsafe view (at +| 16) 1 in
+    let l : mutable [line] = unsafe view (at + 16) 1 in
     let all : mutable line = l.[0] in
     stand all door;
     l.[0] <- all;
@@ -162,22 +157,22 @@ let wait_until_there (k : borrowed inout mutable hand) (at : u64) : unit
 let say_so (k : borrowed hand) (at : u64) : unit
 = lock at;
   set_how_far at 2;
-  let l : mutable [line] = unsafe view (at +| 16) 1 in
+  let l : mutable [line] = unsafe view (at + 16) 1 in
   let all = l.[0] in
   l.[0] <- no_line;
   unlock at;
   open_doors k all
 
 let fill (t : type) (k : borrowed hand) (at : u64) (x : borrowed(program) moved t) : unit
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0];
   w.[0] <- x;
   say_so k at
 
-let shown (t : type) (at : u64) : borrowed(program) [t] = unsafe view (at +| 32) 1
+let shown (t : type) (at : u64) : borrowed(program) [t] = @allow(unsafe_hazard) unsafe view (at +| 32) 1
 
 let empty (t : type) (at : u64) : borrowed(program) t
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0] = false;
   w.[0]
 
@@ -192,12 +187,12 @@ let make_promise (t : type where Sendable t) : result (promised t) Pia.Mem.Alloc
 
 let keep (t : type where Sendable t) (k : borrowed hand) (p : moved promise t) (x : borrowed(program) moved t) : unit
 = let { at } = p in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   fill<t> k at x
 
 let take (t : type where Sendable t) (k : borrowed inout mutable hand) (f : moved future t) : borrowed(program) t
 = let { at; block } = f in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   wait_until_there k at;
   let x = empty<t> at in
   finish<t> at block;
@@ -205,7 +200,7 @@ let take (t : type where Sendable t) (k : borrowed inout mutable hand) (f : move
 
 let read (t : type where Sendable t && Shareable t) (r : type) (f : type where Look f t r && Sendable f) (k : borrowed inout mutable hand) (w : borrowed future t) (g : f) : r
 = let at = w.at in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   wait_until_there k at;
   let it = shown<t> at in
   apply g it.[0]
@@ -217,21 +212,21 @@ let make_once (t : type where Sendable t && Shareable t) : result (once t) Pia.M
 
 let offer (t : type where Sendable t && Shareable t) (k : borrowed hand) (o : borrowed once t) (x : borrowed(program) moved t) : borrowed(program) result unit t
 = let at = o.at in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   match claim at with
   | Empty -> fill<t> k at x; Ok ()
   | _ -> Err x
 
 let read (t : type where Sendable t && Shareable t) (r : type) (f : type where Look f t r && Sendable f) (k : borrowed inout mutable hand) (o : borrowed once t) (g : f) : r
 = let at = o.at in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   wait_until_there k at;
   let it = shown<t> at in
   apply g it.[0]
 
 let read_or (t : type where Sendable t && Shareable t) (r : type) (f : type where Look f t r && Sendable f) (k : borrowed inout mutable hand) (o : borrowed once t) (make : () -> t) (g : f) : r
 = let at = o.at in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   (match claim at with
    | Empty -> let x : t = make () in fill<t> k at x
    | Coming -> wait_until_there k at
@@ -241,7 +236,7 @@ let read_or (t : type where Sendable t && Shareable t) (r : type) (f : type wher
 
 let into_inner (t : type) (o : moved once t) : borrowed(program) Pia.Core.Option.option t
 = let { at; block } = o in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   if is_there at then
     (let x = empty<t> at in
      finish<t> at block;

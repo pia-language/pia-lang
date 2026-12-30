@@ -204,8 +204,8 @@ let pass_on (from : u64) (most : u64) (ready : inout mutable line) : unit
   done;
   w.[0] <- l
 
-let lock (gate : u64) : unit = assume Pia.Sync.Handover.held gate; grab gate
-let unlock (gate : u64) : unit = assume Pia.Sync.Handover.held gate; Pia.Sync.Handover.release gate
+let lock (gate : u64) : unit = assume unsafe lent gate 4 && gate % 4 = 0; grab gate
+let unlock (gate : u64) : unit = assume unsafe lent gate 4 && gate % 4 = 0; Pia.Sync.Handover.release gate
 
 (* Everyone at the gate goes on, to look again. *)
 let rouse (gate : u64) (ready : inout mutable line) : unit

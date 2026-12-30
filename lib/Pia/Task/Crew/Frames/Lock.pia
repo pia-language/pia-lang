@@ -18,7 +18,7 @@ end
 
 let lock (t : type where Sendable t) (r : type) (m : borrowed mutex t) (f : (it : inout mutable t) -> r) : r @suspends
 = let at = m.at in
-  assume Pia.Task.Crew.Lock.held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   let door = place_here in
   (if must_wait at door then wait (stop_at door));
   let it : mutable t = enter<t> at in

@@ -64,20 +64,17 @@ interface Nooks = sig
   (** Stops the program where a value is left that nobody should have. *)
   let stop_with : (t : type) -> (x : borrowed(program) moved t) -> unit
     ensures false
-  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
-  let theory Cells
-  (** What the above is made of: `held at` says that a cell of this module is at `at`. *)
-  let spec held : (at : u64) -> bool
+  (** What the above is made of, for trusted code: each is lent a cell by its address, or the two words at its start (ADR 0148). *)
   let mark : (at : u64) -> (full : bool) -> unit
-    requires held at
+    requires unsafe lent at 16 && at % 8 = 0
   let read_by : (at : u64) -> (more : bool) -> unit
-    requires held at
+    requires unsafe lent at 16 && at % 8 = 0
   let count : (at : u64) -> (more : bool) -> u64
-    requires held at
+    requires unsafe lent at 16 && at % 8 = 0
   let out_of : (t : type) -> (at : u64) -> borrowed(program) t
-    requires held at
+    requires unsafe lent at (32 + size_of t) && at % 16 = 0
   let into : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
-    requires held at
+    requires unsafe lent at (32 + size_of t) && at % 16 = 0
 end
 
 let cell = let (t : type) => type { word : [u64; 4]; it : t } @linear @sealed
@@ -87,15 +84,6 @@ let glass = type { spec at : u64 } @linear @sealed
 let alone = type { spec at : u64 } @sealed @sendable
 
 let for_one () : alone = { at = 0 }
-
-let theory Cells = sig
-  let spec here : (at : u64) -> bool
-end
-let model anywhere : Cells = struct
-  let spec here (at : u64) : bool = true
-end
-
-let spec held (at : u64) : bool = Cells.here at
 
 let halt () : unit ensures false = extern "abort"
 let stop () : unit = halt
@@ -126,20 +114,21 @@ let count (at : u64) (more : bool) : u64
 (* A record may lay its fields out in another order, so where the parts are is
    settled here: the words at `at`, and the data 32 bytes on. *)
 let out_of (t : type) (at : u64) : borrowed(program) t
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0] = false;
   w.[0]
 
 let into (t : type) (at : u64) (x : borrowed(program) moved t) : unit
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0];
   w.[0] <- x
 
 (* Nothing after `stop` runs. It says where the value goes. *)
 let stop_with (t : type) (x : borrowed(program) moved t) : unit
 = stop;
-  assume held 0;
-  into<t> 0 x
+  let at : u64 = 0 in
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
+  into<t> at x
 
 let nook_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (nook t) t
 = match Pia.Mem.Cache.take<cell t> with
@@ -150,47 +139,49 @@ let nook_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrow
     let w : mutable [u64] = unsafe view at 2 in
     w.[0] <- 1;
     w.[1] <- 1;
-    assume held at;
+    assume unsafe lent at (32 + size_of t) && at % 16 = 0;
     into<t> at x;
     Ok { at = at; block = i }
 
 let share (t : type) (n : borrowed nook t) : nook t
 = let at = n.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   let _ = count at true in
   { at = at; block = n.block }
 
 let take (t : type) (n : borrowed nook t) : borrowed(program) (hole, t)
 = let at = n.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   mark at false;
   ({ at = at }, out_of<t> at)
 
 let put (t : type) (n : borrowed nook t) (h : moved hole) (x : borrowed(program) moved t) : unit
 = let { _ } = h in
   let at = n.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   mark at true;
   into<t> at x
 
 let start_read (t : type) (n : borrowed nook t) : glass
 = let at = n.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   read_by at true;
   { at = at }
 
 let look (t : type) (n : borrowed nook t) (g : borrowed glass) : borrowed(g) [t]
-= let at = n.at in unsafe view (at +| 32) 1
+= let at = n.at in
+  \ It outlives this call, as long as the glass.
+  @allow(unsafe_hazard) unsafe view (at +| 32) 1
 
 let end_read (t : type) (n : borrowed nook t) (g : moved glass) : unit
 = let { _ } = g in
   let at = n.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   read_by at false
 
 let leave (t : type) (n : moved nook t) : borrowed(program) Pia.Core.Option.option t
 = let { at; block } = n in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   if count at false > 0 then None
   else
     (mark at false;

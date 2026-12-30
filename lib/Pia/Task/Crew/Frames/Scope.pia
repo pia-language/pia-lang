@@ -115,19 +115,25 @@ let room = type { base : u64; long : u64; block : Pia.Mem.Pool.number }
    words are the next one on the list, where what was lent starts, how long that
    is, its number, and the scope. The task's own words come 64 bytes on, which is
    where the workers know it, and its frame 64 bytes after those. *)
-let word (at : u64) (i : int{0..4}) : u64 = let w : [u64] = unsafe view (at +| i * 8) 1 in w.[0]
-let set (at : u64) (i : int{0..4}) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| i * 8) 1 in w.[0] <- x
+let word (at : u64) (i : int{0..4}) : u64
+  requires unsafe lent at (i * 8 + 8) && at % 8 = 0
+= let w : [u64] = unsafe view (at + i * 8) 1 in w.[0]
+let set (at : u64) (i : int{0..4}) (x : u64) : unit
+  requires unsafe lent at (i * 8 + 8) && at % 8 = 0
+= let w : mutable [u64] = unsafe view (at + i * 8) 1 in w.[0] <- x
 
 let new_cell () : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<cell> with
   | Err e -> Err e
   | Ok { slot; i; _ } ->
     let at = unsafe pointer slot in
+    assume unsafe lent at 40 && at % 8 = 0;
     for j in 0 .. 5 do set at j 0 done;
     Ok (at, i)
 
 let finish (at : u64) (block : Pia.Mem.Pool.number) : unit
-= let slot : mutable [cell] = unsafe view at 1 in
+= assume unsafe lent at 128 && at % 8 = 0;
+  let slot : mutable [cell] = unsafe view at 1 in
   Pia.Mem.Cache.give<cell> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
 
 let make_in (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (most : u64{1..}) (m : moved a) : borrowed(r) result (scope_in a) a
@@ -153,6 +159,7 @@ let make () : result scope Pia.Mem.Alloc.oom = make_bounded (max u64)
 let settle (slot : borrowed mutable [u64]) (i : Pia.Mem.Pool.number) (home : u64) : u64
 = let base = unsafe pointer slot in
   let at = (base +| 63) / 64 * 64 in
+  assume unsafe lent at 40 && at % 8 = 0;
   set at 1 base;
   set at 2 (len slot);
   set at 3 i;
@@ -161,17 +168,21 @@ let settle (slot : borrowed mutable [u64]) (i : Pia.Mem.Pool.number) (home : u64
   at
 
 let room_of (at : u64) : room
-= let n = word at 3 in
+= assume unsafe lent at 40 && at % 8 = 0;
+  let n = word at 3 in
   assume n <= 4'611'686'018'427'387'903;
   { base = word at 1; long = word at 2; block = n }
 
-let after (at : u64) : u64 = let next = word at 0 in assume held next; next
+let after (at : u64) : u64
+= assume unsafe lent at 8 && at % 8 = 0; let next = word at 0 in assume held next; next
 let task_of (at : u64) : u64 = let task = at +| 64 in assume held task; task
 let door_of (at : u64) : u64 = let door = at +| 72 in assume held door; door
 let frame_of (at : u64) : u64 = let from = at +| 96 in assume held from; from
 
 let give_block (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (m : borrowed inout mutable a) (at : u64) : unit
 = let { base; long; block } = room_of at in
+  assume long <= 0x1FFF'FFFF'FFFF'FFFF;
+  assume unsafe lent base (long * 8) && base % 8 = 0;
   let slot : mutable [u64] = unsafe view base long in
   assume ready m && Pia.Mem.Blocks.Blocks.live (blocks m) block;
   give m { slot = slot; i = block; owner = owner m }
@@ -183,8 +194,9 @@ let words (t : type) : usize = size_of t / 8 +| 24
    ended. *)
 let leave (task : u64) : unit
 = let at = task -| 64 in
+  assume unsafe lent at 40 && at % 8 = 0;
   let home = word at 4 in
-  assume Pia.Sync.Handover.held home;
+  assume unsafe lent home 40 && home % 8 = 0;
   grab home;
   set at 0 (word home 1);
   set home 1 at;
@@ -230,7 +242,7 @@ let begin' (t : type where Sendable t && Task t unit) (r : region) (a : type whe
 (* Whether the task that waits at `door` has to, until `n` tasks have ended that
    were not taken from the list yet. *)
 let must_wait (home : u64) (n : u64) (door : u64) : bool
-= assume Pia.Sync.Handover.held home;
+= assume unsafe lent home 40 && home % 8 = 0;
   grab home;
   let there = word home 2 in
   (if there < n then (set home 3 door; set home 4 (n - there)));
@@ -239,7 +251,7 @@ let must_wait (home : u64) (n : u64) (door : u64) : bool
 
 (* The list, taken from the scope. *)
 let ended_ones (home : u64) : u64
-= assume Pia.Sync.Handover.held home;
+= assume unsafe lent home 40 && home % 8 = 0;
   grab home;
   let first = word home 1 in
   set home 1 0;

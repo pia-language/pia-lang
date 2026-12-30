@@ -1273,6 +1273,10 @@ void Gen::genFunction(const std::string &name) {
         // from that record, which it cannot outlive.
         if (l == b || l->kept || l->shared || l == b->selfLoan)
           continue;
+        // Bytes that this function may give away do not end with it (ADR
+        // 0148).
+        if (l->mayGive)
+          continue;
         // What `program` lends may stay anywhere.
         if (l->region && l->regionOf.empty() && l->name == "program")
           continue;

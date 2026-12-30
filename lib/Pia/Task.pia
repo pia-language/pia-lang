@@ -122,6 +122,7 @@ let reap (t : type) (r : type where Task t r) (h : moved task t r) : r
   let it : t = get h.at in
   assume ok it && ended it && same_task it h.runs;
   let { at; block; _ } = h in
+  assume unsafe lent at (size_of (cell t)) && at % 16 = 0;
   let slot : mutable [cell t] = unsafe view at 1 in
   Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
   outcome it

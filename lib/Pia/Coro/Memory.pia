@@ -100,7 +100,8 @@ let has_none (w : [u64]) : bool
 
 (* The new stack's words are in its own memory, which the system reads at once. *)
 let set_signals (at : u64) (none : bool) : bool
-= let w : mutable [u64] = unsafe view at 3 in
+= assume unsafe lent at 24 && at % 8 = 0;
+  let w : mutable [u64] = unsafe view at 3 in
   let size : u64 = signal_bytes in
   w.[0] <- at;
   w.[1] <- (if Target.is x86_64_linux then (if none then 2 else 0) else size);

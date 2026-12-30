@@ -361,6 +361,9 @@ BindingPtr Gen::endsEarly(const Lenders &from) {
     if (x->state || x->ofState ||
         (x->region && x->regionOf.empty() && x->name == "program"))
       continue;
+    // Bytes that this function may give away do not end with it (ADR 0148).
+    if (x->mayGive)
+      continue;
     if (!x->kept)
       return x;
     if (BindingPtr y = endsEarly(x->lenders))
@@ -768,8 +771,10 @@ void Gen::noteLenders(const Node &n, const TV &r) {
         addLenders(l, {b});
     } else if (viewsStorage(r.type) && !ownsSlicesWithin(r.type)) {
       // A slice the element only shares borrows what the buffer's
-      // elements do.
+      // elements do. It does not point into the bytes that were lent at an
+      // address, so it may be used after they are given back (ADR 0148).
       l = lendersOf(*n.kids[0]);
+      llvm::erase_if(l, [](const BindingPtr &x) { return x->atAddress; });
     }
     break;
   case NodeKind::ListLit:

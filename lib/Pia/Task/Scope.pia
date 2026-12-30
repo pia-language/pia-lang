@@ -34,11 +34,11 @@ interface Scopes = sig
   let member = type { home : u64; block : Pia.Mem.Pool.number }
   (** What `make` and the others are made of. *)
   let enter : (at : u64) -> unit
-    requires held at
+    requires unsafe lent at 24 && at % 8 = 0
   let leave : (at : u64) -> unit
-    requires held at
+    requires unsafe lent at 24 && at % 8 = 0
   let must_wait : (at : u64) -> bool
-    requires held at
+    requires unsafe lent at 24 && at % 8 = 0
   let member_of : (at : u64) -> member
     requires held at
     ensures held result.home
@@ -97,12 +97,16 @@ let cell = let (t : type) => type { node : [u64; 4]; home : u64; block : u64; it
 let member = type { home : u64; block : Pia.Mem.Pool.number }
 
 let member_of (at : u64) : member
-= let w : [member] = unsafe view (at +| 32) 1 in
+= let inside = at +| 32 in
+  assume unsafe lent inside 16 && inside % 8 = 0;
+  let w : [member] = unsafe view inside 1 in
   let m = w.[0] in
   assume held m.home;
   m
 let set_member (at : u64) (m : member) : unit
-= let w : mutable [member] = unsafe view (at +| 32) 1 in w.[0] <- m
+= let inside = at +| 32 in
+  assume unsafe lent inside 16 && inside % 8 = 0;
+  let w : mutable [member] = unsafe view inside 1 in w.[0] <- m
 
 (* Where `get` and `put` find the frame, which they take to be after a node: 16
    bytes on, past those two. tools/debug/pia_fibres.py finds it there too. *)
@@ -120,11 +124,9 @@ let make () : result scope Pia.Mem.Alloc.oom
 (* Counts one task more, and one less: the last to end wakes the task that
    closes the scope. *)
 let enter (at : u64) : unit
-  requires held at
 = let w : mutable [room] = unsafe view at 1 in w.[0].live <- w.[0].live +| 1
 
 let leave (at : u64) : unit
-  requires held at
 = let w : mutable [room] = unsafe view at 1 in
   w.[0].live <- w.[0].live -| 1;
   if w.[0].live = 0 then
@@ -133,7 +135,6 @@ let leave (at : u64) : unit
      w.[0].waiters <- l)
 
 let must_wait (at : u64) : bool
-  requires held at
 = let w : mutable [room] = unsafe view at 1 in
   let some = w.[0].live > 0 in
   (if some then
@@ -153,9 +154,11 @@ let turn (t : type where Task t unit) (at : u64) : bool @reenters
   else
     (let { home; block } = member_of at in
      outcome it;
+     assume unsafe lent at (size_of (cell t)) && at % 16 = 0;
      let slot : mutable [cell t] = unsafe view at 1 in
      vanish;
      Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+     assume unsafe lent home 24 && home % 8 = 0;
      leave home;
      true)
 
@@ -170,13 +173,15 @@ let start (t : type where Sendable t && Task t unit) (s : borrowed(first) inout 
     set_member at { home = s.at; block = i };
     put (frame_of at) first;
     install at { go = turn<t>; next = 0; waiter = 0; state = 0 };
-    enter s.at;
+    let home = s.at in
+    assume unsafe lent home 24 && home % 8 = 0;
+    enter home;
     Ok ()
 
 let close (s : moved scope) : unit @suspends
   ensures true
 = let { at; block } = s in
-  assume held at;
+  assume unsafe lent at 24 && at % 8 = 0;
   (if must_wait at then wait pause);
   let slot : mutable [room] = unsafe view at 1 in
   assume moved slot.[0] = false;
@@ -191,12 +196,16 @@ let place = type { base : u64; long : u64; block : Pia.Mem.Pool.number; home : u
 (* The count is a `room`, so `enter`, `leave` and `must_wait` serve both kinds of
    scope. The allocator comes after it, wherever a record would have it. *)
 let mem_out (a : type) (at : u64) : a
-= let w : mutable [a] = unsafe view (at +| 32) 1 in
+= let inside = at +| 32 in
+  assume unsafe lent inside (size_of a) && inside % 16 = 0;
+  let w : mutable [a] = unsafe view inside 1 in
   assume moved w.[0] = false;
   w.[0]
 
 let mem_in (a : type) (at : u64) (m : moved a) : unit
-= let w : mutable [a] = unsafe view (at +| 32) 1 in
+= let inside = at +| 32 in
+  assume unsafe lent inside (size_of a) && inside % 16 = 0;
+  let w : mutable [a] = unsafe view inside 1 in
   assume moved w.[0];
   w.[0] <- m
 
@@ -207,6 +216,7 @@ let mem_in (a : type) (at : u64) (m : moved a) : unit
 let settle (slot : borrowed mutable [u64]) (i : Pia.Mem.Pool.number) (home : u64) : u64
 = let base = unsafe pointer slot in
   let from = (base +| 63) / 64 * 64 in
+  assume unsafe lent from 32 && from % 8 = 0;
   let w : mutable [place] = unsafe view from 1 in
   w.[0] <- { base = base; long = len slot; block = i; home = home };
   let at = from +| 32 in
@@ -216,7 +226,9 @@ let settle (slot : borrowed mutable [u64]) (i : Pia.Mem.Pool.number) (home : u64
 let words (t : type) : usize = size_of t / 8 +| 16
 
 let place_of (at : u64) : place
-= let w : [place] = unsafe view (at -| 32) 1 in
+= let from = at -| 32 in
+  assume unsafe lent from 32 && from % 8 = 0;
+  let w : [place] = unsafe view from 1 in
   let p = w.[0] in
   assume held p.home;
   p
@@ -234,10 +246,13 @@ let turn_in (t : type where Task t unit) (r : region) (a : type where Pia.Mem.Po
      outcome it;
      vanish;
      let m : mutable a = mem_out<a> home in
+     assume long <= 0x1FFF'FFFF'FFFF'FFFF;
+     assume unsafe lent base (long * 8) && base % 8 = 0;
      let slot : mutable [u64] = unsafe view base long in
      assume ready m && Pia.Mem.Blocks.Blocks.live (blocks m) block;
      give m { slot = slot; i = block; owner = owner m };
      mem_in home m;
+     assume unsafe lent home 24 && home % 8 = 0;
      leave home;
      true)
 
@@ -271,14 +286,16 @@ let start (t : type where Sendable t && Task t unit) (r : region) (a : type wher
     let at = settle slot i s.at in
     put at first;
     install at { go = turn_in<t, a>; next = 0; waiter = 0; state = 0 };
-    enter s.at;
+    let home = s.at in
+    assume unsafe lent home 24 && home % 8 = 0;
+    enter home;
     Ok ()
 
 let close (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (s : moved scope_in a) : borrowed(r) a @suspends
   ensures ready result && owner result = s.own
 = let spec own : int = s.own in
   let { at; block; _ } = s in
-  assume held at;
+  assume unsafe lent at (64 + size_of a) && at % 16 = 0;
   (if must_wait at then wait pause);
   let w : mutable [room] = unsafe view at 1 in
   assume moved w.[0] = false;

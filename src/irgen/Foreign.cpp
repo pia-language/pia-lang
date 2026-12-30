@@ -1131,13 +1131,18 @@ Value Gen::elementSize(Location l, Type t) {
   // A field that is a record with a size of its own is counted by it. One of a
   // type parameter's may take no bytes at all.
   Value sum;
+  bool exact = true; // `least` and `sum` leave out type parameters' fields only
   for (auto [i, f] : llvm::enumerate(rec.getFieldTypes())) {
     uint64_t known = mlir::isa<RecordType>(f) && !rec.isSpecField(i) &&
                              !standIns_.contains(f) && sizeUnknown(f)
                          ? recordBytes(f)
                          : 0;
-    if (known == 0)
+    if (known == 0) {
+      // A slice takes 16 bytes for each field of its elements, so of a type
+      // parameter's only an instance knows it.
+      exact &= rec.isSpecField(i) || standIns_.contains(f) || !sizeUnknown(f);
       continue;
+    }
     least -= known;
     Value one = elementSize(l, f);
     auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
@@ -1149,6 +1154,16 @@ Value Gen::elementSize(Location l, Type t) {
   if (sum)
     all = exactWrap(create<AddOp>(l, types_.usize(), sum, all, wrap));
   derivedAssume(l, cmp(l, CmpPredicate::ge, s, all));
+  // With its type parameters' fields, which `least` leaves out, that is all
+  // there is: a buffer of records is one buffer per field, with no padding.
+  if (!exact)
+    return s;
+  Value whole = all;
+  for (auto [i, f] : llvm::enumerate(rec.getFieldTypes()))
+    if (!rec.isSpecField(i) && standIns_.contains(f))
+      whole = exactWrap(
+          create<AddOp>(l, types_.usize(), whole, sizeSymbol(l, f), wrap));
+  derivedAssume(l, cmp(l, CmpPredicate::eq, s, whole));
   return s;
 }
 

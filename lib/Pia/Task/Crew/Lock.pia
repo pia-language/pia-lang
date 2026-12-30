@@ -26,30 +26,28 @@ interface Locks = sig
   let cell = let (t : type) => type { words : [u64; 4]; it : t; apart : [u64; 12] } @linear @sealed
   (** A lock on a `t`, which one task reaches at a time. *)
   let mutex = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
-  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
-  let theory Cells
-  (** What `lock` is made of. `held at` says that a lock's cell is at `at`, which nothing outside this module proves. *)
-  let spec held : (at : u64) -> bool
+  (** What `lock` is made of, each lent a lock's cell by its address, or the four words at its start (ADR 0148). *)
   let seize : (k : borrowed inout mutable hand) -> (at : u64) -> unit @reenters
-    requires held at
+    requires unsafe lent at 32 && at % 8 = 0
     costs stack <= 3072
   let hand_on : (k : borrowed inout mutable hand) -> (at : u64) -> unit @reenters
-    requires held at
+    requires unsafe lent at 32 && at % 8 = 0
     costs stack <= 3072
   let enter : (t : type) -> (at : u64) -> borrowed(program) t
-    requires held at
+    requires unsafe lent at (32 + size_of t) && at % 16 = 0
   let leave : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
-    requires held at
+    requires unsafe lent at (32 + size_of t) && at % 16 = 0
   (** A lock on `x`, or `x` again when there is no memory. *)
   let mutex_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (mutex t) t
   (** Runs `f` on the data, once it is this task's turn. *)
   let lock : (t : type where Sendable t) -> (r : type) -> (k : borrowed inout mutable hand) -> (m : borrowed mutex t) -> (f : (it : inout mutable t) -> r) -> r @reenters
   (** For `Pia.Task.Crew.Frames.Lock`: takes the lock, or stands in line for it, and gives it to the first in the line or to nobody. *)
   let must_wait : (at : u64) -> (door : u64) -> bool
-    requires held at && Pia.Task.Queue.held door
+    requires unsafe lent at 32 && at % 8 = 0
+    requires Pia.Task.Queue.held door
     costs stack <= 1024
   let pass_on : (at : u64) -> bool
-    requires held at
+    requires unsafe lent at 32 && at % 8 = 0
     costs stack <= 3072
   (** The data, once no task can reach the lock any more. *)
   let into_inner : (t : type) -> (m : moved mutex t) -> borrowed(program) t
@@ -58,28 +56,25 @@ end
 let cell = let (t : type) => type { words : [u64; 4]; it : t; apart : [u64; 12] } @linear @sealed
 let mutex = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
 
-let theory Cells = sig
-  let spec here : (at : u64) -> bool
-end
-let model anywhere : Cells = struct
-  let spec here (at : u64) : bool = true
-end
-
-let spec held (at : u64) : bool = Cells.here at
-
 (* A lock's words are the one that Pia.Sync.Handover takes, whether a task has the
    lock, and those of the line. *)
-let taken (at : u64) : bool = let w : [u64] = unsafe view (at +| 8) 1 in w.[0] <> 0
-let take_it (at : u64) (now : bool) : unit = let w : mutable [u64] = unsafe view (at +| 8) 1 in w.[0] <- (if now then 1 else 0)
+let taken (at : u64) : bool
+  requires unsafe lent at 32 && at % 8 = 0
+= let w : [u64] = unsafe view (at + 8) 1 in w.[0] <> 0
+let take_it (at : u64) (now : bool) : unit
+  requires unsafe lent at 32 && at % 8 = 0
+= let w : mutable [u64] = unsafe view (at + 8) 1 in w.[0] <- (if now then 1 else 0)
 let queue (at : u64) (door : u64) : unit
+  requires unsafe lent at 32 && at % 8 = 0
   requires Pia.Task.Queue.held door
-= let l : mutable [line] = unsafe view (at +| 16) 1 in
+= let l : mutable [line] = unsafe view (at + 16) 1 in
   let it : mutable line = l.[0] in
   stand it door;
   l.[0] <- it
 let first (at : u64) : u64
+  requires unsafe lent at 32 && at % 8 = 0
   ensures Pia.Task.Queue.held result
-= let l : mutable [line] = unsafe view (at +| 16) 1 in
+= let l : mutable [line] = unsafe view (at + 16) 1 in
   let it : mutable line = l.[0] in
   let door = call it in
   l.[0] <- it;
@@ -88,8 +83,7 @@ let first (at : u64) : u64
 (* Whether the lock was taken, and the task that waits at `door` stands in its
    line now. If not, the lock is this task's. *)
 let must_wait (at : u64) (door : u64) : bool
-= assume Pia.Sync.Handover.held at;
-  grab at;
+= grab at;
   let busy = taken at in
   (if busy then queue at door else take_it at true);
   Pia.Sync.Handover.release at;
@@ -97,8 +91,7 @@ let must_wait (at : u64) (door : u64) : bool
 
 (* Gives the lock to the first in the line, and says whether there was one. *)
 let pass_on (at : u64) : bool
-= assume Pia.Sync.Handover.held at;
-  grab at;
+= grab at;
   let door = first at in
   (if door = 0 then take_it at false);
   Pia.Sync.Handover.release at;
@@ -114,20 +107,19 @@ let seize (k : borrowed inout mutable hand) (at : u64) : unit
   if must_wait at door then wait_at k door
 
 let hand_on (k : borrowed inout mutable hand) (at : u64) : unit
-= assume Pia.Sync.Handover.held at;
-  grab at;
+= grab at;
   let door = first at in
   (if door = 0 then take_it at false);
   Pia.Sync.Handover.release at;
   if door <> 0 then (open_door k door; rest k) else spend k
 
 let enter (t : type) (at : u64) : borrowed(program) t
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0] = false;
   w.[0]
 
 let leave (t : type) (at : u64) (x : borrowed(program) moved t) : unit
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
+= let w : mutable [t] = unsafe view (at + 32) 1 in
   assume moved w.[0];
   w.[0] <- x
 
@@ -141,13 +133,13 @@ let mutex_of (t : type where Sendable t) (x : borrowed(program) moved t) : borro
     let at = unsafe pointer slot in
     let w : mutable [u64] = unsafe view at 4 in
     for j in 0 .. 4 do w.[j] <- 0 done;
-    assume held at;
+    assume unsafe lent at (32 + size_of t) && at % 16 = 0;
     leave<t> at x;
     Ok { at = at; block = i }
 
 let lock (t : type where Sendable t) (r : type) (k : borrowed inout mutable hand) (m : borrowed mutex t) (f : (it : inout mutable t) -> r) : r
 = let at = m.at in
-  assume held at;
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
   seize k at;
   let it : mutable t = enter<t> at in
   let made = f it in
@@ -157,7 +149,7 @@ let lock (t : type where Sendable t) (r : type) (k : borrowed inout mutable hand
 
 let into_inner (t : type) (m : moved mutex t) : borrowed(program) t
 = let { at; block } = m in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   let x = enter<t> at in
   let slot : mutable [cell t] = unsafe view at 1 in
   Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };

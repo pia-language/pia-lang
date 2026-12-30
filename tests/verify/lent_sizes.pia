@@ -1,0 +1,88 @@
+(* How many bytes are lent may be said with `size_of`, and with a number that is
+   narrower than an address (ADR 0148).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+module LentSizes @trusted
+
+(* Four words, then a value of any type: a cell at an address. *)
+let cell = let (t : type) => type { words : [u64; 4]; it : t } @linear
+
+let put (t : type) (at : u64) (x : moved t) : unit
+  requires unsafe lent at (32 + size_of t) && at % 16 = 0
+= let w : mutable [t] = unsafe view (at + 32) 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+let get (t : type) (at : u64) : t
+  requires unsafe lent at (32 + size_of t) && at % 16 = 0
+= let w : mutable [t] = unsafe view (at + 32) 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+(* A call lends the callee's type its bytes, and all the bytes of a cell are its
+   words and its value, so the cell can be viewed whole. *)
+let through (t : type) (at : u64) (x : moved t) : t
+= assume unsafe lent at (32 + size_of t) && at % 16 = 0;
+  put<t> at x;
+  get<t> at
+
+let count (t : type) (at : u64) : usize
+  requires unsafe lent at (32 + size_of t) && at % 16 = 0
+  ensures result = 1
+= let c : [cell t] = unsafe view at 1 in len c
+
+(* The words up to the one asked for. *)
+let word (at : u64) (i : int{0..4}) : u64
+  requires unsafe lent at (i * 8 + 8) && at % 8 = 0
+= let w : [u64] = unsafe view (at + i * 8) 1 in w.[0]
+
+(* Bytes that a turn of a loop is lent may be given away in it. *)
+let back (at : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false
+= word at 0
+
+let all_back (first : u64) : unit
+= let at : mutable u64 = first in
+  for i in 0 .. 9 do
+    (let one = at in
+     assume unsafe lent one 8 && one % 8 = 0;
+     at <- back one)
+  done
+
+(* A value taken out of the bytes may hold slices of its own. They are not of
+   those bytes, so it may be returned. *)
+let part = type { text : [u8]; at_byte : u64 }
+let part_out (at : u64) : part
+  requires unsafe lent at 56 && at % 16 = 0
+= get<part> at
+
+(* A cell of a record that holds a type parameter's values: the record's bytes
+   are counted whole, whatever they are. *)
+let several = let (t : type) => type { all : [t]; one : t } @linear
+let put_several (t : type) (at : u64) (x : moved several t) : usize
+= assume unsafe lent at (32 + size_of (several t)) && at % 16 = 0;
+  put<several t> at x;
+  let c : [cell (several t)] = unsafe view at 1 in len c
+
+(* 39 bytes are one too few for a word after the four.
+   CHECK-NOT: failed
+   CHECK: lent_sizes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the slice is within bounds
+*)
+let short (at : u64) : unit
+= assume unsafe lent at 39 && at % 16 = 0;
+  put<u64> at 3
+
+(* A slice of `t` takes 16 bytes for each field of `t`, so what holds for one
+   type does not for another.
+   CHECK: lent_sizes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the slice is within bounds
+*)
+let guess (t : type) (at : u64) : usize
+  requires unsafe lent at (16 + size_of t) && at % 16 = 0
+= let c : [several t] = unsafe view at 1 in len c
+let two = type { a : u64; b : u64 }
+let guess_two (at : u64) : usize
+= assume unsafe lent at 32 && at % 16 = 0;
+  guess<two> at
+(* CHECK: {{ }}2 failed
+*)
