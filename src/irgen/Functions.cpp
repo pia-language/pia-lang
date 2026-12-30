@@ -3149,7 +3149,12 @@ R Gen::genSpecBody(const Node &body, Type result) {
                             "outside a cost clause returns a bool or an "
                             "integer, found ",
                             typeName(v->type)));
-    Value below = cmp(l, CmpPredicate::le, all->value, v->value);
+    Value below =
+        mlir::isa<UnboundedIntType>(v->type)
+            ? create<ExactCmpOp>(l, b_.getI1Type(),
+                                 CmpPredicateAttr::get(&ctx_, CmpPredicate::le),
+                                 all->value, v->value)
+            : cmp(l, CmpPredicate::le, all->value, v->value);
     auto thenBlock = std::make_unique<Block>();
     auto elseBlock = std::make_unique<Block>();
     {

@@ -1,0 +1,33 @@
+(* What a spec function makes of `cost of` may be a negative number. It means
+   the larger of the two counters' there too (#2373), also as an `int` (#2374).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let g (n : u8) : u8
+  costs iterations <= 0
+  costs calls <= 5
+= n
+
+let spec f (n : u8) : i8 = if cost of g n = 0 then -1 else 5
+
+let spec f' (n : u8) : int = if cost of g n = 0 then -1 else 5
+
+let lemma larger (n : u8) : unit
+  ensures f n = 5
+  ensures f' n = 5
+= ()
+
+let lemma smaller (n : u8) : unit
+  ensures f n = -1
+= ()
+
+let lemma smaller' (n : u8) : unit
+  ensures f' n = -1
+= ()
+
+(* Expected: f is 5, by calls, and not -1, by iterations.
+// CHECK: cost_spec_signed.pia:15:3: proved: the postcondition holds
+// CHECK: cost_spec_signed.pia:16:3: proved: the postcondition holds
+// CHECK: cost_spec_signed.pia:20:3: failed: the postcondition holds
+// CHECK: cost_spec_signed.pia:24:3: failed: the postcondition holds
+// CHECK: 4 proved, 2 failed, 0 skipped
+*)
