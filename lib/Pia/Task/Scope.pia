@@ -34,11 +34,11 @@ interface Scopes = sig
   let member = type { home : u64; block : Pia.Mem.Pool.number }
   (** What `make` and the others are made of. *)
   let enter : (at : u64) -> unit
-    requires held at
+    requires unsafe lent at 24 && at % 8 = 0
   let leave : (at : u64) -> unit
-    requires held at
+    requires unsafe lent at 24 && at % 8 = 0
   let must_wait : (at : u64) -> bool
-    requires held at
+    requires unsafe lent at 24 && at % 8 = 0
   let member_of : (at : u64) -> member
     requires held at
     ensures held result.home
@@ -124,11 +124,9 @@ let make () : result scope Pia.Mem.Alloc.oom
 (* Counts one task more, and one less: the last to end wakes the task that
    closes the scope. *)
 let enter (at : u64) : unit
-  requires unsafe lent at 24 && at % 8 = 0
 = let w : mutable [room] = unsafe view at 1 in w.[0].live <- w.[0].live +| 1
 
 let leave (at : u64) : unit
-  requires unsafe lent at 24 && at % 8 = 0
 = let w : mutable [room] = unsafe view at 1 in
   w.[0].live <- w.[0].live -| 1;
   if w.[0].live = 0 then
@@ -137,7 +135,6 @@ let leave (at : u64) : unit
      w.[0].waiters <- l)
 
 let must_wait (at : u64) : bool
-  requires unsafe lent at 24 && at % 8 = 0
 = let w : mutable [room] = unsafe view at 1 in
   let some = w.[0].live > 0 in
   (if some then
