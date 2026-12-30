@@ -556,7 +556,8 @@ let refill (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usiz
      p.tops.[c] <- t0 + 1;
      assert p.lst.[q0] = s && p.pos.[s] = q0;
      assert k = q0 || (p.lst.[k] = u && p.pos.[u] = k);
-     assert (q0 & 7) = c && (q0 >> 3) = t0)
+     assert (q0 & 7) = c && (q0 >> 3) = t0;
+     assert (forall (y in 0 .. p.used). p.lst.[p.pos.[y]] = y))
   else ()
 
 (* A fresh span for class c, with no free block yet. *)
@@ -574,10 +575,12 @@ let assign (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{
 = let s = p.used in
   let nc = p.cnt.[c] in
   let q = nc * 8 + c in
+  assert (forall (y in 0 .. s). p.pos.[y] <> q);
   p.cls.[s] <- c;
   p.bits.[s] <- 0;
   p.lst.[q] <- s;
   p.pos.[s] <- q;
+  assert (forall (y in 0 .. s). p.lst.[p.pos.[y]] = y);
   p.cnt.[c] <- nc + 1;
   p.used <- s + 1
 
@@ -622,11 +625,14 @@ let revive (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{
   let s = p.lst.[d * 8 + 7] in
   let nc = p.cnt.[c] in
   let q = nc * 8 + c in
+  assert (forall (y in 0 .. p.used). p.pos.[y] <> q);
   p.idle <- d;
   p.cls.[s] <- c;
   p.bits.[s] <- 0;
   p.lst.[q] <- s;
   p.pos.[s] <- q;
+  assert (forall (y in 0 .. p.used). p.lst.[p.pos.[y]] = y);
+  assert (q >> 3) >= p.tops.[c] && (q & 7) = c;
   p.cnt.[c] <- nc + 1;
   s
 
