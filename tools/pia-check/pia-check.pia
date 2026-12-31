@@ -13,7 +13,9 @@
    bytes that a call was lent and kept, for all that Pia.Check.Gone shows, a
    call may not lend the bytes that it has to, for all that Pia.Check.Lends
    shows, or a view may go past the buffer that it is made of, for all that
-   Pia.Check.Within shows, or is of memory that nothing vouches for. With
+   Pia.Check.Within shows, or is of memory that nothing vouches for, or when
+   an iteration of a parallel loop may use memory that another one writes, for
+   all that Pia.Check.Tiles shows. With
    --require-copies it is 1 when an instance of a generic is not one that
    Pia.Check.Copies shows to run the code that its proof proved. With
    --solve it says how many goals Pia.Check.Solver proves again, and how many the graph
@@ -63,6 +65,7 @@ import Pia.Check.Held.Held as HD
 import Pia.Check.Gone.Gone as GN
 import Pia.Check.States.States as St
 import Pia.Check.Lends.Lends as LD
+import Pia.Check.Tiles.Tiles as TL
 import Pia.Check.Within.Within as WI
 import Pia.Check.Lasting.Lasting as LA
 import Pia.Check.Runs.Runs as RU
@@ -142,6 +145,9 @@ says "say_within" " casts stay within the buffer that they are made of"
 says "say_past" ": a view may be of more memory than is known to be there"
 says "say_beyond" " more may go past it, for all that the rules here show"
 says "say_unvouched" " views are of memory that nothing vouches for"
+says "say_tiled" " uses of memory in parallel loops are ones that no other iteration can be in the way of"
+says "say_mixed" ": iterations of a parallel loop may use the same memory"
+says "say_untiled" " more may be of what another iteration writes, for all that the rules here show"
 says "say_copies" " instances run the code that their proofs proved"
 says "say_whole" " more do once their types are taken whole, which piac says is the same code"
 says "say_strange" ": not known to run the code that its proof proved"
@@ -1044,6 +1050,44 @@ let tell_lends (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
       (if left > 0 then (put_number o left; say_unlent o) else ());
       Ok left)
 
+(* The same of what the iterations of a parallel loop use. *)
+let tell_tiles (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (names : bool) : result usize unit
+  requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+= let k = R.code_of n w in
+  let values = len k.said in
+  if values > 0x4000_0000 || size_of u32 <> 4 then Err
+  else (
+    let bytes = 4 * values + 4 in
+    match G.map s bytes with
+    | Err _ -> Err
+    | Ok m0 ->
+    match G.map s bytes with
+    | Err _ -> Err
+    | Ok m1 ->
+    match G.map s bytes with
+    | Err _ -> Err
+    | Ok m2 ->
+    match G.map s bytes with
+    | Err _ -> Err
+    | Ok m3 ->
+      let by : mutable [u32] = cast m0.[0 .. 4 * values + 4] in
+      let kinds : mutable [u32] = cast m1.[0 .. 4 * values + 4] in
+      let bases : mutable [u32] = cast m2.[0 .. 4 * values + 4] in
+      let sizes : mutable [u32] = cast m3.[0 .. 4 * values + 4] in
+      let l = R.logic_of n w b in
+      LD.fill c k by;
+      let some : mutable usize = 0 in
+      let left : mutable usize = 0 in
+      for f in 0 .. len c.fname do
+        let more, rest = TL.count c l k by kinds bases sizes f in
+        some <- some +| more;
+        left <- left +| rest;
+        if names && rest > 0 then (put o (name b n w c.fname.[f]); say_mixed o) else ()
+      done;
+      (if some > 0 then (put_number o some; say_tiled o) else ());
+      (if left > 0 then (put_number o left; say_untiled o) else ());
+      Ok left)
+
 (* The same of the casts that stay in the buffer that they are made of, and of
    the views of memory that no contract and no `assume` vouches for. *)
 let tell_within (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (names : bool) : result usize unit
@@ -1146,8 +1190,8 @@ let find_runs (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (
 
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
    rule here answers for all of it, or when it is Kept, for all that calls may
-   keep, were lent or have to lend, and for all views of memory, or when it is
-   Copied, for all instances. When it is Solve, tries the goals too. *)
+   keep, were lent or have to lend, for all views of memory and for what the
+   iterations of parallel loops use, or when it is Copied, for all instances. When it is Solve, tries the goals too. *)
 let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) (mode : asked) : u8
   requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
   requires len c.fname = n.fns && len c.oname = n.ops && len c.kind = n.goals && len c.class = n.names
@@ -1184,6 +1228,9 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       match tell_within s o b n w c (match mode with | Kept -> true | _ -> false) with
       | Err -> (say_memory o; 2)
       | Ok beyond ->
+      match tell_tiles s o b n w c (match mode with | Kept -> true | _ -> false) with
+      | Err -> (say_memory o; 2)
+      | Ok mixed ->
       match tell_copies s o b n w c (match mode with | Copied -> true | _ -> false) with
       | Err -> (say_memory o; 2)
       | Ok apart ->
@@ -1198,7 +1245,7 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       | Ok rest ->
         match mode with
         | Strict -> if rest > 0 || broken > 0 then 1 else 0
-        | Kept -> if shared > 0 || used > 0 || unlent > 0 || beyond > 0 then 1 else 0
+        | Kept -> if shared > 0 || used > 0 || unlent > 0 || beyond > 0 || mixed > 0 then 1 else 0
         | Copied -> if apart > 0 then 1 else 0
         | Solve -> (
           match G.map s 1 with

@@ -197,6 +197,13 @@ lean_check_test(
     src = "Lends.lean",
 )
 
+# That no two iterations of a parallel loop share a cell that one of them
+# writes, by the rules of pia-check's Tiles.pia (ADR 0060).
+lean_check_test(
+    name = "tiles_test",
+    src = "Tiles.lean",
+)
+
 # That a view of a buffer as another type stays in the buffer, by the rules of
 # pia-check's Within.pia (ADR 0148).
 lean_check_test(

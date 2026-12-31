@@ -61,9 +61,10 @@ LINES = {
     "meanings": "more are not known to be",
     "facts": "more are taken on the compiler's word",
     "instances": "more instances are taken to, on the compiler's word",
+    "spreads": "more may be of what another iteration writes, for all that the rules here show",
 }
-# Only a file with an instance has this one.
-MAY_LACK = {"instances"}
+# Only a file with an instance, or with a parallel loop, has these.
+MAY_LACK = {"instances", "spreads"}
 SETTLED = {}  # the goals of each file that the rules settle, for the summary
 LIMIT_S = 300  # for one file; a run of them all takes three minutes on four cores
 

@@ -520,7 +520,8 @@
   "tests/verify/state_sides.pia": {
    "goals": 8,
    "promises": 5,
-   "contracts": 2
+   "contracts": 2,
+   "spreads": 24
   },
   "tests/verify/state_slice_lengths.pia": {},
   "tests/verify/state_theory_invariant.pia": {
