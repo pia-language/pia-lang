@@ -3007,11 +3007,20 @@ private:
 
   void collectSides(const Node &program);
   const Side *sideOf(Type t) const;
-  // One that a `t` is, or holds, or null.
-  const Side *holdsSide(Type t, unsigned depth = 0);
+  // Those that a `t` is, or holds.
+  void sidesIn(Type t, llvm::SmallVectorImpl<const Side *> &out,
+               unsigned depth = 0);
+  bool holdsSide(Type t);
+  std::set<std::string> sidesTaken(const sema::FuncSig &sig);
   bool sideMade(RecordType rt, const Node &n, const Node &id);
   void keepSides();
-  void keepSides(Value v, Type t, std::set<std::string> &said, unsigned depth);
+  void eachSide(Value v, Type t, std::set<std::string> &said, unsigned depth,
+                llvm::function_ref<void(const Side &, Value)> each);
+  bool handSides(const Node &n, Value v, Type t, const std::string &how);
+  bool passSides(const Node &n, const sema::FuncSig &sig,
+                 llvm::ArrayRef<Value> operands);
+  bool captureSides(const Node &lam, const Captures &caps);
+  void lambdaSides(const sema::FuncSig &sig);
   void checkSides(const Node &within, mlir::func::FuncOp f);
 
   bool ownsSlices(Type t, unsigned depth = 0);
@@ -4577,6 +4586,8 @@ private:
   // against their definitions once the generics are (#725).
   std::vector<std::tuple<const Node *, std::string, std::string>>
       genericInterfaceChecks_;
+  // The names given in each state, before the call that shareStatics is at.
+  std::map<std::string, Value> usedBefore_;
   // The generics, and higher-order functions' proofs (`f#proof`), that
   // this module's interfaces export: their proofs must hold here (#1338).
   std::set<std::string> exportedGenerics_;

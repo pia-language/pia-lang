@@ -1,5 +1,5 @@
-(* A side goes only to who says what becomes of its state, and one that is for
-   one holder to one task (ADR 0144, section 4).
+(* A side that is for one holder goes to one task. 'generic' may hand one on: piac
+   works out what may change (ADR 0144, section 4).
 // RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
 *)
 let theory Chan = sig
@@ -43,11 +43,10 @@ let pop (r : borrowed receiver) : u32 @changes(line r.id)
 let ready (r : borrowed receiver) : bool = false
 let keep (t : type) (x : moved t) : moved t = x
 
-let generic (r : moved receiver) : receiver @changes(line r.id) = keep r
+let generic (r : moved receiver) : receiver = keep r
 let shared (r : borrowed receiver) (n : usize) : unit @changes(line r.id)
 = spread i in 0 .. n do let _ = if ready r then pop r else 0 in () done
 
 (*
 // CHECK: :48:36: error: the iterations of a spread run at the same time and cannot share this: a value of 'receiver' is for one task at a time, since its module does not mark the type @shareable
-// CHECK: :46:67: error: 'keep' is given a value that holds a side of 'line', and does not say what becomes of 'line': a function that takes it over names 'line' in its '@changes', and any may borrow it
 *)

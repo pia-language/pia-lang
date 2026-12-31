@@ -140,6 +140,20 @@ Node *typeValue(Node &item) {
   return v->kind == N::TypeValue ? v : nullptr;
 }
 
+// The record that an interface's entry gives a type as, generic or not, or
+// null.
+Node *entryType(Node &entry) {
+  Node *found = nullptr;
+  for (NodePtr &t : entry.kids) {
+    if (t->kind == N::TypeValue)
+      found = t.get();
+    else if (t->kind == N::Lambda && !t->kids.empty() &&
+             t->kids.back()->kind == N::TypeValue)
+      found = t->kids.back().get();
+  }
+  return found;
+}
+
 // The parameters of a definition, as (name, annotation) nodes, or the domains
 // of an interface's entry.
 std::vector<const Node *> paramsOf(const Node &item) {
@@ -222,6 +236,10 @@ void Sides::take() {
   for (NodePtr &k : program_.kids)
     if (Node *t = typeValue(*k)) {
       types_[k->text] = t->kids[0].get();
+      if (const Node &v = *k->kids[3]; v.kind == N::Lambda)
+        for (const NodePtr &p : v.kids)
+          if (p->kind == N::LParam)
+            typeParams_[k->text].push_back(p->kids[0]->text);
       if (t->kids[0]->kind == N::RecordType)
         records_[k->text] = t->kids[0].get();
     }
@@ -230,6 +248,7 @@ void Sides::take() {
   handles();
   concepts();
   kept();
+  inferred();
   marks();
   for (NodePtr &k : program_.kids)
     if (isFunction(*k) && k->kids[3]->kind != N::Sig) {
@@ -503,9 +522,8 @@ void Sides::handles() {
       read(*t, k->text, homeOf(*k));
     if (k->kind == N::Interface)
       for (NodePtr &e : k->kids)
-        for (NodePtr &t : e->kids)
-          if (t->kind == N::TypeValue)
-            read(*t, e->text, "");
+        if (Node *t = entryType(*e))
+          read(*t, e->text, "");
   }
 }
 
@@ -571,6 +589,82 @@ void Sides::sites(Node &n, const std::string &fn, unsigned &count) const {
     sites(*k, fn, count);
 }
 
+// Marks each function of this file that no interface lists, and that has no
+// `@changes`, with the shared states that it may change: by a step, by a call,
+// or by taking over a side. So its callers know as much as of any function
+// with that mark, such as that a name that was given stays given.
+void Sides::inferred() {
+  std::map<std::string, std::set<std::string>> changes; // by function
+  std::set<std::string> listed{"main"};
+  std::vector<Node *> plain;
+  for (const NodePtr &k : program_.kids)
+    if (k->kind == N::Interface)
+      for (const NodePtr &e : k->kids)
+        listed.insert(e->text);
+  eachFunction(program_, [&](Node &item) {
+    const Node *attrs = attrsOf(item);
+    if (attrs && hasMark(*attrs, "changes")) {
+      std::set<std::string> &mine = changes[item.text];
+      preorder(*attrs, [&](const Node &n) {
+        if (std::string s = dotted(n); shared_.contains(s))
+          mine.insert(s);
+        return true;
+      });
+    } else if (attrs && item.kind == N::LetItem && moduleOf(item).empty() &&
+               !listed.contains(item.text) && item.kids[3]->kind != N::None &&
+               !hasWord(item.flags, "spec") && !hasWord(item.flags, "lemma") &&
+               !hasWord(item.flags, "axiom")) {
+      plain.push_back(&item);
+    }
+  });
+  // What each takes over, and the states and functions that it names.
+  std::vector<std::set<std::string>> found(plain.size()), names(plain.size());
+  for (size_t i = 0; i < plain.size(); ++i) {
+    for (const Node *p : paramsOf(*plain[i])) {
+      const Node &a = annotOf(*p);
+      if (a.kids.size() > 1 && !hasWord(p->flags, "spec") &&
+          modifiers(a).find("borrowed") == std::string::npos &&
+          !hasWord(modifiers(a), "inout") && !hasWord(modifiers(a), "out"))
+        holds(*a.kids[1], found[i]);
+    }
+    preorder(*plain[i]->kids[3], [&](const Node &n) {
+      if (n.kind == N::Assign && n.kids[0]->kind == N::Apply)
+        if (std::string s = dotted(*n.kids[0]->kids[0]); shared_.contains(s))
+          found[i].insert(s);
+      if (n.kind == N::Name || n.kind == N::Field)
+        names[i].insert(dotted(n));
+      return true;
+    });
+  }
+  for (bool more = true; more;) {
+    more = false;
+    for (size_t i = 0; i < plain.size(); ++i) {
+      const size_t before = found[i].size();
+      for (const std::string &n : names[i])
+        if (auto c = changes.find(n); c != changes.end())
+          found[i].insert(c->second.begin(), c->second.end());
+      changes[plain[i]->text].insert(found[i].begin(), found[i].end());
+      more |= found[i].size() != before;
+    }
+  }
+  for (size_t i = 0; i < plain.size(); ++i) {
+    if (found[i].empty())
+      continue;
+    SourceLoc at = plain[i]->loc;
+    Node *mark = attrsOf(*plain[i])->add(makeNode(N::Attribute, at, "changes"));
+    for (const std::string &s : found[i])
+      mark->add(name(at, s));
+  }
+}
+
+static void renameAll(Node &n, const std::map<std::string, std::string> &to) {
+  if (n.kind == N::Name)
+    if (auto r = to.find(n.text); r != to.end())
+      n.text = r->second;
+  for (NodePtr &k : n.kids)
+    renameAll(*k, to);
+}
+
 // Keeps what each function's `@changes` names of the shared states, and asks a
 // function that takes over a side to say that the state may change.
 void Sides::marks() {
@@ -589,6 +683,26 @@ void Sides::marks() {
             m.whole.insert(s);
         }
       }
+    marks_[&item] = std::move(m);
+  });
+  // A definition that says none has its entry's.
+  Diagnostics ignored;
+  for (const InheritedContract &h :
+       inheritedContracts(program_, ignored, /*listed=*/true)) {
+    auto of = marks_.find(h.entry);
+    Mark &own = marks_[program_.kids[h.item].get()];
+    if (own.any || of == marks_.end())
+      continue;
+    own = Mark{of->second.any, of->second.whole, {}};
+    for (const auto &[state, ids] : of->second.names)
+      for (const NodePtr &id : ids) {
+        NodePtr mine = clone(*id);
+        renameAll(*mine, h.rename);
+        own.names[state].push_back(std::move(mine));
+      }
+  }
+  eachFunction(program_, [&](Node &item) {
+    Mark &m = marks_[&item];
     if (!hasWord(item.flags, "lemma") && !hasWord(item.flags, "spec"))
       for (const Node *p : paramsOf(item)) {
         const Node &a = annotOf(*p);
@@ -627,7 +741,6 @@ void Sides::marks() {
           }
         }
       }
-    marks_[&item] = std::move(m);
   });
 }
 
@@ -661,6 +774,16 @@ void Sides::assigns(Node &item) {
       held(*annotOf(*p).kids[1], name(p->loc, p->text), hs);
   bool shares = false;
   ownSteps(item.kids[3], hs, shares, nullptr);
+  // What a function assumes of a shared state is so when it runs, and what it
+  // promises from that has to stand after the steps of others too.
+  preorder(*item.kids[3], [&](const Node &n) {
+    if (n.kind == N::Assume)
+      preorder(n, [&](const Node &k) {
+        shares |= k.kind == N::Name && shared_.contains(k.text);
+        return !shares;
+      });
+    return !shares;
+  });
   if (shares)
     steppers_.push_back(&item);
 }
@@ -762,6 +885,63 @@ unsigned Sides::ownSteps(NodePtr &n, const std::vector<Held> &hs, bool &shares,
   return taken;
 }
 
+// What a value of `type` at `at` says of the names of the sides it holds, by
+// `of`: of each side there, and of each in what a variant carries.
+void Sides::sayOfNames(const Node &type, const NodePtr &at,
+                       const std::function<NodePtr(Held &)> &of,
+                       const std::function<void(NodePtr)> &say,
+                       unsigned depth) const {
+  std::vector<Held> hs;
+  held(type, clone(*at), hs);
+  for (Held &h : hs)
+    say(of(h));
+  const Node &head = type.kind == N::TypeApp ? *type.kids[0] : type;
+  const unsigned deepest = 3;
+  if (head.kind != N::TypeName || depth > deepest)
+    return;
+  // What each constructor carries, `result` being the compiler's own.
+  std::vector<std::pair<std::string, NodePtr>> carries;
+  if (auto t = types_.find(head.text); t != types_.end()) {
+    std::map<std::string, const Node *> args;
+    if (auto ps = typeParams_.find(head.text); ps != typeParams_.end())
+      for (size_t i = 0; i < ps->second.size() && i + 1 < type.kids.size(); ++i)
+        args[ps->second[i]] = type.kids[i + 1].get();
+    std::function<void(NodePtr &)> put = [&](NodePtr &n) {
+      if (auto a = args.find(n->text);
+          n->kind == N::TypeName && a != args.end()) {
+        n = clone(*a->second);
+        return;
+      }
+      for (NodePtr &k : n->kids)
+        put(k);
+    };
+    if (t->second->kind == N::Variants)
+      for (const NodePtr &c : t->second->kids)
+        if (c->kind == N::Ctor && !c->kids.empty()) {
+          carries.emplace_back(c->text, clone(*c->kids[0]));
+          put(carries.back().second);
+        }
+  } else if (head.text == "result" && type.kids.size() == 3) {
+    carries.emplace_back("Ok", clone(*type.kids[1]));
+    carries.emplace_back("Err", clone(*type.kids[2]));
+  }
+  SourceLoc where = at->loc;
+  const std::string payload = cat("__pia_payload", depth);
+  for (auto &[ctor, carried] : carries)
+    sayOfNames(
+        *carried, name(where, payload), of,
+        [&](NodePtr p) {
+          say(node(
+              N::Match, where, "", clone(*at),
+              node(N::Arm, where, "",
+                   node(N::PCtor, where, ctor, node(N::PVar, where, payload)),
+                   std::move(p)),
+              node(N::Arm, where, "", node(N::PVar, where, "_"),
+                   boolean(where, true))));
+        },
+        depth + 1);
+}
+
 void Sides::addClauses(Node &contracts, const std::vector<const Node *> &params,
                        const Node *result) const {
   auto say = [&](N kind, const char *says, NodePtr p) {
@@ -769,27 +949,27 @@ void Sides::addClauses(Node &contracts, const std::vector<const Node *> &params,
     addClause(contracts, node(kind, at, says, std::move(p)));
   };
   static const char *used = "the name that a side is of was given";
+  auto given = [](Held &h) { return isUsed(h.handle->state, clone(*h.id)); };
   for (const Node *p : params) {
     const Node &a = annotOf(*p);
     if (a.kids.size() < 2)
       continue;
-    std::vector<Held> hs;
-    held(*a.kids[1], name(p->loc, p->text), hs);
-    for (Held &h : hs) {
-      if (hasWord(modifiers(a), "inout")) {
+    NodePtr at = name(p->loc, p->text);
+    if (hasWord(modifiers(a), "inout")) {
+      std::vector<Held> hs;
+      held(*a.kids[1], clone(*at), hs);
+      for (Held &h : hs)
         say(N::Ensures, "a side stays of the name it was of",
             binary("=", clone(*h.id), call(h.id->loc, "old", clone(*h.id))));
-        say(N::Ensures, used, isUsed(h.handle->state, clone(*h.id)));
-      }
-      say(N::Requires, used, isUsed(h.handle->state, std::move(h.id)));
+      sayOfNames(*a.kids[1], at, given,
+                 [&](NodePtr p) { say(N::Ensures, used, std::move(p)); });
     }
+    sayOfNames(*a.kids[1], at, given,
+               [&](NodePtr p) { say(N::Requires, used, std::move(p)); });
   }
-  if (!result)
-    return;
-  std::vector<Held> hs;
-  held(*result, name(result->loc, "result"), hs);
-  for (Held &h : hs)
-    say(N::Ensures, used, isUsed(h.handle->state, std::move(h.id)));
+  if (result)
+    sayOfNames(*result, name(result->loc, "result"), given,
+               [&](NodePtr p) { say(N::Ensures, used, std::move(p)); });
 }
 
 void Sides::clauses() {
@@ -1063,6 +1243,12 @@ void Sides::standsOf(const Node &item, std::vector<NodePtr> &made) {
         Moved{states, inouts, now}.in(p, false);
         suppose(std::move(p));
       }
+      // The names of the sides it holds were given, and stay so.
+      for (const Held &h : hs)
+        if (h.handle->state == s)
+          suppose(binary("=",
+                         call(at, kNamesAt, now(used, false), clone(*h.id)),
+                         boolean(at, true)));
       suppose(std::move(may));
       auto after = [&](bool oldToo) {
         return [&, oldToo](const std::string &n, bool old) -> NodePtr {

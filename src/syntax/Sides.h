@@ -7,6 +7,7 @@
 #ifndef PIA_SYNTAX_SIDES_H
 #define PIA_SYNTAX_SIDES_H
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -85,6 +86,7 @@ private:
   void invariants();
   void handles();
   void concepts();
+  void inferred();
   void marks();
   void assigns(Node &item);
   void oneStep(SourceLoc at);
@@ -97,6 +99,10 @@ private:
                  unsigned depth = 0) const;
   void kept();
   void sites(Node &n, const std::string &fn, unsigned &count) const;
+  void sayOfNames(const Node &type, const NodePtr &at,
+                  const std::function<NodePtr(Held &)> &of,
+                  const std::function<void(NodePtr)> &say,
+                  unsigned depth = 0) const;
   void addClauses(Node &contracts, const std::vector<const Node *> &params,
                   const Node *result) const;
   void standsOf(const Node &item, std::vector<NodePtr> &made);
@@ -110,6 +116,7 @@ private:
   std::map<const Node *, Mark> marks_;    // by definition or entry
   std::vector<const Node *> steppers_;    // definitions that take steps
   std::map<std::string, const Node *> records_, types_;
+  std::map<std::string, std::vector<std::string>> typeParams_; // by type
   // The definitions that take over a side, and the states of those.
   std::map<Node *, std::set<std::string>> givers_;
 };

@@ -1,0 +1,86 @@
+(* What an importer does with the ends of a generic pipe: finds them in an 'Ok',
+   gives them to functions of its own, to a lambda and to a loop, and makes many
+   in a loop. A name that was given stays given, whatever ran, so each end is
+   still a real one after a call that runs other tasks (ADR 0144, section 4).
+// RUN: piac --verify --no-lint %S/Inputs/sided_pipe.pia
+// RUN: piac --emit=interface -o %t %S/Inputs/sided_pipe.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Sided.Pipe.Pipes { Flow, flow, make, named, push, pop, ready, wait, shut, close, close_with, sender, receiver, ends }
+
+(* A private helper that takes an end over, and one that calls it: neither says
+   what may change. *)
+let finish (r : moved receiver u32) : unit = close r
+let finish_after (s : borrowed sender u32) (r : moved receiver u32) : unit
+= push s 1;
+  finish r
+
+let each (t : type) (f : () -> t) : t = f ()
+let given (t : type) (r : moved receiver t) (f : (r : borrowed receiver t) -> unit) : unit
+= f r;
+  close r
+
+let once () : u32
+= match make<u32> 2 with
+  | Err _ -> 0
+  | Ok e ->
+    let { tx; rx } = e in
+    push tx 1;
+    let v : u32 = if ready rx && pop rx then 1 else 0 in
+    finish_after tx rx;
+    shut tx;
+    v
+
+let waits () : unit
+= let { tx; rx } = named<u32> 1 in
+  for i in 0 .. 3 do
+    let _ = wait rx (let () : unit => ()) in
+    push tx 1
+  done;
+  if wait rx (let () : unit => ()) then push tx 2;
+  close rx;
+  shut tx
+
+let many (n : int{0..8}) : u32
+= let done' : mutable u32 = 0 in
+  for i in 0 .. n do
+    done' <- done' +| once ()
+  done;
+  done'
+
+(* The lambdas borrow the ends, and use them when they run. *)
+let lent () : unit
+= let { tx; rx } = named<u32> 1 in
+  each (let [borrowed tx] () : unit => push tx 1);
+  let _ = each (let [borrowed rx] () : bool => if ready rx then pop rx else false) in
+  given rx (let [borrowed tx] (r : borrowed receiver u32) : unit =>
+    (push tx 3; if ready r then (let _ = pop r in ())));
+  shut tx
+
+let maybe = let (t : type) => type | None | Some of t @linear
+
+(* What a variant or an error carries is an end of a name that was given too. *)
+let kept (r : moved receiver u32) (b : bool) : maybe (receiver u32)
+= if b then Some r else (close r; None)
+let handed (r : moved receiver u32) (b : bool) : result u32 (receiver u32)
+= if b then Err r else (close r; Ok 1)
+let carried (b : bool) : unit
+= let { tx; rx } = named<u32> 1 in
+  shut tx;
+  match kept rx b with
+  | None -> ()
+  | Some r -> (match handed r b with | Ok _ -> () | Err r' -> close r')
+
+(* What is sent on may go to another pipe. *)
+let sent_on () : unit
+= let { tx = a; rx = b } = named<u32> 1 in
+  let { tx = c; rx = d } = named<u32> 1 in
+  shut a;
+  close_with b (let [borrowed c] (x : u32) : unit => push c x);
+  shut c;
+  close d
+
+(*
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)

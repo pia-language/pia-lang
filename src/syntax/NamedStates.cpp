@@ -405,7 +405,7 @@ private:
     // from before is the state.
     if (n->kind == N::Apply && n->kids.size() == 2 &&
         n->kids[0]->kind == N::Name && n->kids[0]->text == "old" &&
-        mentions(*n->kids[1], "result"))
+        ofResult(*n->kids[1]))
       if (NodePtr was = reads(*n->kids[1], /*old=*/true)) {
         n = std::move(was);
         return;
@@ -421,9 +421,25 @@ private:
                                s, " k'"));
       return;
     }
+    // In `match result with | Ok e -> ...`, `e` is a part of the result.
+    const std::set<std::string> outer = resultParts_;
+    if (n->kind == N::Match && ofResult(*n->kids[0]))
+      for (size_t i = 1; i < n->kids.size(); ++i)
+        preorder(*n->kids[i]->kids[0], [&](const Node &p) {
+          if (p.kind == N::PVar && p.text != "_")
+            resultParts_.insert(p.text);
+          return true;
+        });
     // Of a state's own item, nothing is a use of it but its invariant.
     for (NodePtr &k : n->kids)
       rewrite(k);
+    resultParts_ = outer;
+  }
+
+  // Whether `n` names the result, or a part of it that a `match` gave a name.
+  bool ofResult(const Node &n) const {
+    return std::any_of(resultParts_.begin(), resultParts_.end(),
+                       [&](const std::string &r) { return mentions(n, r); });
   }
 
   // `line k <- v` changes the state of `k`, and marks the name as used.
@@ -452,6 +468,7 @@ private:
   Node &program_;
   Diagnostics &diags_;
   std::string module_; // whose code is being rewritten
+  std::set<std::string> resultParts_{"result"};
   std::set<std::string> states_;
   std::map<std::string, std::vector<std::string>> byModule_;
 };

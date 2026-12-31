@@ -1167,6 +1167,7 @@ void Gen::genFunction(const std::string &name) {
     return;
   if ((!enters && !bindStates(item)) || !bindInstances(item, entryInstances))
     return;
+  lambdaSides(sig);
   // The launch's own functions move each state with a drop out of its
   // global once, at exit, as `drop s.[0]` (ADR 0033).
   llvm::SaveAndRestore<bool> launch(

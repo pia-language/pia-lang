@@ -2670,6 +2670,33 @@ void Gen::noteReenters() {
     options_.collect->directReenters.insert(costSymbol_);
 }
 
+// `forall i, before i ==> used i`, of the names `before`, a value, and of the
+// state `used`.
+static NodePtr staysGiven(syntax::SourceLoc at, const std::string &before,
+                          const std::string &used) {
+  auto name = [&](const std::string &text) {
+    return syntax::makeNode(NodeKind::Name, at, text);
+  };
+  auto of = [&](NodePtr names) {
+    auto n = syntax::makeNode(NodeKind::Apply, at);
+    n->add(name(syntax::kNamesAt));
+    n->add(std::move(names));
+    n->add(name("__pia_name"));
+    return n;
+  };
+  auto now = syntax::makeNode(NodeKind::Index, at);
+  now->add(name(used));
+  now->add(syntax::makeNode(NodeKind::IntLit, at, "0"));
+  auto stays = syntax::makeNode(NodeKind::Binary, at, "==>");
+  stays->add(of(name(before)));
+  stays->add(of(std::move(now)));
+  auto all = syntax::makeNode(NodeKind::Quantifier, at, "forall");
+  all->add(syntax::makeNode(NodeKind::Binder, at, "__pia_name"))
+      ->add(syntax::makeNode(NodeKind::TypeName, at, "int"));
+  all->add(std::move(stays));
+  return all;
+}
+
 // The instances this function holds and a call of `sig` may change without
 // taking: any of them, when the call may run such code, which may come
 // back to them (ADR 0120), or those of the families an imported function
@@ -2681,12 +2708,15 @@ bool Gen::shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
     return true;
   const bool any = fp->reenters.count(sig.name) != 0;
   auto changed = fp->changes.find(sig.name);
-  if (!any && changed == fp->changes.end())
+  auto its = fp->footprint.find(sig.name);
+  // One whose `@changes` names a state says that itself.
+  const bool silent = its != fp->footprint.end() && sig.item &&
+                      !resultAttr(sig.item, "changes");
+  if (!any && changed == fp->changes.end() && !silent)
     return true;
   auto mine = fp->footprint.find(costSymbol_);
   if (mine == fp->footprint.end())
     return true;
-  auto its = fp->footprint.find(sig.name);
   Location l = loc(n);
   auto oblige = [&](Value p, const std::string &key, const char *what) {
     auto o =
@@ -2696,22 +2726,47 @@ bool Gen::shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
                    "'", key, "' ", what, " where '", sourceName(sig.name),
                    any ? "' may run code that uses it" : "' may change it")));
   };
+  auto writes = fp->writes.find(sig.name);
   for (const auto &[key, inst] : mine->second) {
-    if (its != fp->footprint.end() && its->second.count(key))
+    const bool takes = its != fp->footprint.end() && its->second.count(key);
+    const bool used = llvm::StringRef(key).ends_with(syntax::kUsedSuffix);
+    if (takes && (!silent || !used || writes == fp->writes.end() ||
+                  !writes->second.contains(key)))
       continue;
-    if (!any && !changed->second.count(inst.family))
+    if (!takes && !any &&
+        (changed == fp->changes.end() || !changed->second.count(inst.family)))
       continue;
     BindingPtr b = lookup(key);
     const sema::StaticFamily *f = staticFamily(inst.family);
     if (!b || !f)
       continue;
     auto arr = mlir::dyn_cast<ArrayType>(b->type);
+    // A name that was given stays given, whatever ran (ADR 0144, section 4).
+    Type names = used && arr ? arr.getElementType() : Type();
+    auto staysUsed = [&] {
+      const std::string before = "__pia_used_before";
+      bind(before, usedBefore_.at(key), names, false);
+      R p = genPredicate(*keep(staysGiven(n.loc, before, key)));
+      if (p)
+        derivedAssume(l, p->value);
+      return p.has_value();
+    };
+    if (!after && used)
+      usedBefore_[key] = create<LoadOp>(
+          l, names, b->value, create<mlir::arith::ConstantIndexOp>(l, 0));
+    if (takes) {
+      if (after && !staysUsed())
+        return false;
+      continue;
+    }
     if (after) {
       forgetBorrowers(l, b, Type());
       auto h = create<contract::HavocOthersOp>(l, b->value, b->value, Value(),
                                                Value(), Value(), Value());
       h->setAttr("pia.lent", b_.getUnitAttr());
       if (!assumeStateHeld(n, b->value, b->type, true))
+        return false;
+      if (used && !staysUsed())
         return false;
     } else if (arr && stateHasSlot(arr.getElementType())) {
       oblige(stateHeld(n, b->value), key, "holds its value");
