@@ -6,11 +6,13 @@
 
 #include "dialect/ContractDialect.h"
 #include "dialect/PiaDialect.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
 #include "sema/Sema.h"
 #include "support/Cat.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 
 namespace pia::verify {
@@ -24,6 +26,9 @@ using mlir::Value;
 constexpr llvm::StringLiteral kSays = "pia.size_says";
 constexpr llvm::StringLiteral kFact = "pia.size_fact";
 constexpr llvm::StringLiteral kEachSays = "pia.each_says";
+constexpr llvm::StringLiteral kWrites = "pia.writes";
+// How the name of the type ends that a proof has for a function it takes.
+constexpr llvm::StringLiteral kFunction = "#type";
 constexpr llvm::StringLiteral kSizeOf = "pia.size_of<";
 
 std::vector<Operation *> opsOf(mlir::func::FuncOp f) {
@@ -79,6 +84,56 @@ std::string typeAt(llvm::StringRef name,
   return out;
 }
 
+// The functions that the instance `name` is made for: `f` and
+// `lambda@a.pia:3:4` of `both[f, lambda@a.pia:3:4]<u8>`.
+llvm::SmallVector<llvm::StringRef> functionsOf(llvm::StringRef name) {
+  llvm::SmallVector<llvm::StringRef> functions;
+  llvm::StringRef in = name.split('[').second;
+  if (name.split('[').first.contains('<'))
+    return functions;
+  in = in.take_front(in.find(']'));
+  if (!in.empty())
+    in.split(functions, ", ");
+  return functions;
+}
+
+// The proof of a generic that takes a function has a value for it, of a type of
+// its own, `f#type`. An instance has the closure there, or nothing where a
+// function captures nothing. Gives `copy` a value for each of the latter, puts
+// it in `given`, and the names of the types of all of them in `put`. False
+// where the two do not take the same otherwise.
+bool takeFunctions(mlir::func::FuncOp copy, mlir::func::FuncOp proof,
+                   llvm::StringRef name, llvm::DenseSet<Value> &given,
+                   std::vector<std::string> &put) {
+  llvm::SmallVector<llvm::StringRef> functions = functionsOf(name);
+  size_t next = 0;
+  for (auto [i, type] : llvm::enumerate(proof.getArgumentTypes())) {
+    auto of = mlir::dyn_cast<RecordType>(type);
+    if (!of || !of.getName().ends_with(kFunction))
+      continue;
+    if (next == functions.size() || i > copy.getNumArguments())
+      return false;
+    // One that another proof takes is of the type that it has there.
+    llvm::StringRef function = functions[next++];
+    function.consume_front("type#standin#");
+    put.push_back(function.str());
+    if (i < copy.getNumArguments())
+      if (auto has = mlir::dyn_cast<RecordType>(copy.getArgumentTypes()[i]);
+          has && has.getName() == function)
+        continue;
+    auto none = RecordType::get(
+        copy.getContext(), StringAttr::get(copy.getContext(), function),
+        llvm::ArrayRef<StringAttr>{}, llvm::ArrayRef<Type>{});
+    if (mlir::failed(copy.insertArgument(
+            i, none, mlir::DictionaryAttr::get(copy.getContext()),
+            copy.getLoc())))
+      return false;
+    given.insert(copy.getArgument(i));
+  }
+  return next == functions.size() &&
+         copy.getNumArguments() == proof.getNumArguments();
+}
+
 // Whether `op` only forgets what a buffer holds, or reads the field that holds
 // the buffer for that alone.
 bool onlyForgets(Operation *op) {
@@ -87,11 +142,40 @@ bool onlyForgets(Operation *op) {
   return mlir::isa<FieldOp>(op) && llvm::all_of(op->getUsers(), onlyForgets);
 }
 
+// Notes which operands `call` may write what they hold of, as writesOf in
+// Verifier.cpp gives them.
+void sayWrites(mlir::func::CallOp call, uint32_t writes) {
+  call->setAttr(kWrites,
+                mlir::IntegerAttr::get(
+                    mlir::IntegerType::get(call.getContext(), 32), writes));
+}
+
+// Passes the function `v` to `call` as its k-th operand, which writes nothing.
+void passOn(mlir::func::CallOp call, size_t k, Value v) {
+  if (auto writes = call->getAttrOfType<mlir::IntegerAttr>(kWrites);
+      writes && k < 31) {
+    const uint32_t all = writes.getValue().getZExtValue();
+    const uint32_t before = all & ((uint32_t(1) << k) - 1);
+    sayWrites(call, before | (all & ~before) << 1 | (all & uint32_t(1) << 31));
+  }
+  call->insertOperands(k, v);
+}
+
+// Whether `op` compares two numbers where a proof's `asked` compares two values
+// of a type that it knows nothing of, `pia.eq<t>`.
+bool comparesFor(Operation *op, Operation *asked) {
+  auto call = mlir::dyn_cast<mlir::func::CallOp>(asked);
+  return call && call.getCallee().starts_with("pia.eq<") &&
+         mlir::isa<CmpOp, mlir::arith::CmpIOp>(op);
+}
+
 // Asks for each size in `copy` where `proof` does, and gives what it is told of
-// that size, whose types are `at` by their names in the proof. False where the
-// two are not the same operations otherwise.
+// that size, whose types are `at` by their names in the proof. Passes on the
+// functions `given` it where `proof` does. False where the two are not the same
+// operations otherwise. Sets `changed` where it forgets more than the instance.
 bool askSizes(mlir::func::FuncOp copy, mlir::func::FuncOp proof,
-              const std::map<std::string, std::string> &at) {
+              const std::map<std::string, std::string> &at,
+              const llvm::DenseSet<Value> &given, bool &changed) {
   std::vector<Operation *> mine = opsOf(copy), theirs = opsOf(proof);
   std::vector<Operation *> gone;
   // The next of `copy`'s operations, beside the proof's j-th.
@@ -139,9 +223,28 @@ bool askSizes(mlir::func::FuncOp copy, mlir::func::FuncOp proof,
         has.map(v, w);
       continue;
     }
+    // An instance's type may hold buffers of which its proof knows nothing.
+    while (i < mine.size() && mine[i]->getName() != asked->getName() &&
+           onlyForgets(mine[i]))
+      changed = drop(mine[i++]);
     if (sizeOf(asked).empty() || asked->hasAttr(kFact)) {
-      if (i == mine.size() || mine[i]->getName() != asked->getName())
+      if (i == mine.size() || (mine[i]->getName() != asked->getName() &&
+                               !comparesFor(mine[i], asked)))
         return false;
+      if (mlir::isa<mlir::func::CallOp>(asked))
+        for (auto [k, v] : llvm::enumerate(asked->getOperands()))
+          if (Value w = has.lookupOrNull(v);
+              w && given.contains(w) && k <= mine[i]->getNumOperands())
+            passOn(mlir::cast<mlir::func::CallOp>(mine[i]), k, w);
+      // A buffer that another wrote: an instance may know which one, by which
+      // more of it stands, where the proof forgets it all.
+      if (auto all = mlir::dyn_cast<contract::HavocOthersOp>(asked);
+          all && all->hasAttr("pia.lent") && !all.getOwner())
+        if (auto some = mlir::cast<contract::HavocOthersOp>(mine[i]);
+            some->hasAttr("pia.lent") && some.getOwner()) {
+          some.getOwnerMutable().clear();
+          changed = true;
+        }
       for (auto [v, w] : llvm::zip(asked->getResults(), mine[i]->getResults()))
         has.map(v, w);
       for (auto [a, b] : llvm::zip(asked->getRegions(), mine[i]->getRegions()))
@@ -204,20 +307,32 @@ bool askSizes(mlir::func::FuncOp copy, mlir::func::FuncOp proof,
 }
 } // namespace
 
-std::vector<mlir::func::FuncOp> wholeInstances(mlir::ModuleOp module) {
+std::vector<mlir::func::FuncOp>
+wholeInstances(mlir::ModuleOp module,
+               llvm::function_ref<uint32_t(mlir::func::CallOp)> writesOf) {
   mlir::SymbolTable symbols(module);
   std::vector<mlir::func::FuncOp> copies;
   for (auto f : llvm::to_vector(module.getOps<mlir::func::FuncOp>())) {
     mlir::func::FuncOp proof = proofOf(f, symbols);
     if (!proof || proof == f || f.isExternal() || proof.isExternal())
       continue;
-    const std::vector<std::string> put = typesOf(f), names = typesOf(proof);
+    std::vector<std::string> put = typesOf(f);
+    std::vector<std::string> names = typesOf(proof);
+    // What a function it takes is of is not among an instance's.
+    llvm::erase_if(
+        names, [](llvm::StringRef name) { return name.ends_with(kFunction); });
     if (put.size() != names.size())
       continue;
     std::map<std::string, std::string> at;
     for (auto [name, type] : llvm::zip(names, put))
       at.emplace(name, type);
-    bool records = false;
+    mlir::func::FuncOp copy = f.clone();
+    llvm::DenseSet<Value> given;
+    if (!takeFunctions(copy, proof, f.getSymName(), given, put)) {
+      copy.erase();
+      continue;
+    }
+    bool records = !given.empty();
     mlir::AttrTypeReplacer whole;
     whole.addReplacement([&](RecordType t) -> std::optional<Type> {
       if (t.getFieldTypes().empty() ||
@@ -228,13 +343,21 @@ std::vector<mlir::func::FuncOp> wholeInstances(mlir::ModuleOp module) {
                              llvm::ArrayRef<StringAttr>{},
                              llvm::ArrayRef<Type>{});
     });
-    mlir::func::FuncOp copy = f.clone();
     whole.recursivelyReplaceElementsIn(copy, /*replaceAttrs=*/true,
                                        /*replaceLocs=*/false,
                                        /*replaceTypes=*/true);
     bool sizes = false;
     proof.walk([&](mlir::func::CallOp c) { sizes |= !sizeOf(c).empty(); });
-    if ((!records && !sizes) || !askSizes(copy, proof, at)) {
+    // Where nothing that a call takes is split, which would number it anew.
+    copy.walk([&](mlir::func::CallOp c) {
+      if (llvm::none_of(c.getOperandTypes(), [](Type t) {
+            auto record = mlir::dyn_cast<RecordType>(t);
+            return record && !record.getFieldTypes().empty();
+          }))
+        sayWrites(c, writesOf(c));
+    });
+    bool changed = records || sizes;
+    if (!askSizes(copy, proof, at, given, changed) || !changed) {
       copy.erase();
       continue;
     }

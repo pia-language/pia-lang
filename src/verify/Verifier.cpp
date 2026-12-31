@@ -2143,6 +2143,10 @@ static uint32_t writesOf(mlir::func::CallOp call, mlir::func::FuncOp callee) {
   };
   uint32_t out = 0;
   for (auto [i, v] : llvm::enumerate(call.getOperands())) {
+    // The function that an instance is made for (wholeInstances), which its
+    // callee takes no value for.
+    if (callee && i >= callee.getNumArguments())
+      break;
     // A number is given by what it is.
     if (mlir::isa<IntType>(v.getType()) || v.getType().isIntOrFloat())
       continue;
@@ -2300,7 +2304,11 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
         o.parent = indexOf.at(op->getParentOp()) + 1;
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
         o.callee = call.getCallee().str();
-        o.writes = writesOf(call, FunctionIndex::callee(&scan.functions, call));
+        auto known = call->getAttrOfType<mlir::IntegerAttr>("pia.writes");
+        o.writes =
+            known
+                ? static_cast<uint32_t>(known.getValue().getZExtValue())
+                : writesOf(call, FunctionIndex::callee(&scan.functions, call));
         if (auto keeps =
                 call->getAttrOfType<mlir::DenseI32ArrayAttr>("pia.may_keep")) {
           o.keeps = keeps[0];
@@ -2348,7 +2356,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       given.ops.push_back({"pia.meets", 0, by});
       out.push_back(std::move(given));
     }
-    if (!fn.isExternal() || !isRequirement(fn))
+    if (!isRequirement(fn))
       continue;
     // What met it at the instances that rest on a proof that calls it.
     core::Function met;
@@ -2613,8 +2621,12 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   // For the core file, each instance as its proof has it. They are no part of
   // the module while it is proved.
   std::vector<mlir::func::FuncOp> whole;
-  if (!options.coreFile.empty())
-    whole = wholeInstances(module);
+  if (!options.coreFile.empty()) {
+    mlir::SymbolTable names(module);
+    whole = wholeInstances(module, [&](mlir::func::CallOp call) {
+      return writesOf(call, names.lookup<mlir::func::FuncOp>(call.getCallee()));
+    });
+  }
   (void)transforms::scalarizeRecords(module);
   for (mlir::func::FuncOp f : whole) {
     f->remove();
