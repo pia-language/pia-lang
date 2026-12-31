@@ -46,7 +46,9 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, near, wide_as, same_number, is_known, the_term, the_operand, does_have, zero, is_zero, nought, is_nought, the_top, is_of_two, is_of_one, the_width, is_same_number, breadth, the_breadth, spelt, is_spelt }
 import Pia.Check.Starts.Starts { mark_laid }
-import Pia.Check.Values.Values { sized, the_size, stands, steady, base_of, find, check }
+import Pia.Check.Views.Views { read_view }
+import Pia.Check.Cuts.Cuts { mark_cuts }
+import Pia.Check.Values.Values { sized, the_size, the_value, stands, steady, base_of, find, check }
 import Pia.Check.Alike.Alike { has_two, does_pass, does_return }
 import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
 import Pia.Check.Reached.Reached { branch, count_of, strides, ranges, goes_on, turn, is_branch, is_turn }
@@ -129,8 +131,11 @@ interface Raised = sig
       more there are, with a word for each value, name, operation and function
       to work in. `fine` has the terms that are always true, and the ten after
       it, and `kinds`, are for finding them.
-      `ranged` marks each fact that is so because of the range that each element
-      of an array is in.
+      `ranged` marks with 1 each fact that is so because of the range that each
+      element of an array is in, with 3 one that says what a slice has of its
+      buffer (Pia.Check.Cuts), and with 2 one that says what the elements are of
+      a constant which goals take for what a buffer holds, and that no rule
+      there bears out.
       Then how many promises that calls rely on are what a goal of the function
       proved (Pia.Check.Promises), how many of a function with goals are not, and
       how many are of one that is proved another way. `at` has 1 more than the
@@ -655,6 +660,19 @@ let order (c : core) (calls : [u32]) (high : inout mutable [u32]) (seen : inout 
 = note_heights c calls high seen queue;
   if check_ordered c calls high then () else for g in 0 .. len high do put high g 0 done
 
+(* Marks with 2 each fact of f that says what the elements are of a constant
+   which goals here take for what a buffer holds. *)
+let note_buffers (c : core) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (least : u64) (ranged : inout mutable [u8]) : unit
+  ensures len ranged = old (len ranged)
+= let tb : u32 = from_row l.tend f in
+  for x in from_row l.xend f .. row l.xend f
+    invariant len ranged = old (len ranged)
+  do
+    let n = read_view c.class l tb (row l.term x) in
+    let name : usize = row l.top (tb + n) in
+    if x < len ranged && ranged.[x] = 0 && n < max u32 && row own name >= least && row held name <> 0 then ranged.[x] <- 2 else ()
+  done
+
 let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (high : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
@@ -711,6 +729,8 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = [] } in
       let good = sound && check c k l n f b in
       (if good then mark_laid c k l n f b ranged else ());
+      (if good && right then mark_cuts c k l n f b ranged else ());
+      note_buffers c l own held f (the_value b 0) ranged;
       put sure f (if good && right then 1 else 0);
       for i in 0 .. ops do
         for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do

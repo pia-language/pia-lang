@@ -10,6 +10,10 @@
    may: this one is only for a constant that no call makes, and for a fact that
    reads nothing its operation or a later one makes.
 
+   Nor may the constant be what a goal takes a buffer to hold, by Pia.Check.Raised:
+   what that holds is for the code to say, not for whoever picks a constant.
+   `stands` has 2 for a fact about such a one.
+
    In the same way `fresh line` (ADR 0144) gives the goals after it a new name
    and says that it is not one of those used. Only finitely many are, so one
    that is not can be picked, whatever is true.
@@ -18,7 +22,7 @@
 module Pia.Check.Views : Views
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
-import Pia.Check.Terms.Terms { get, means, start, takes, arg_of, row, meaning, from_row, is_takes, nth_arg, put }
+import Pia.Check.Terms.Terms { get, flag, mark, means, start, takes, arg_of, row, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
 import Pia.Check.Carried.Carried { unread, is_unread }
 
@@ -38,17 +42,20 @@ interface Views = sig
   (** Fact x of function f says that the constant n, of which the same is so, is
       not among the names used that its operation, a `fresh`, is given. *)
   let spec picked : (c : core) -> (k : code) -> (l : logic) -> (v : work) -> (w : work) -> (f : usize) -> (x : usize) -> (n : u32) -> bool
-  let spec view_ok : (c : core) -> (k : code) -> (l : logic) -> (v : work) -> (w : work) -> (x : usize) -> bool
+  let spec view_ok : (c : core) -> (k : code) -> (l : logic) -> (v : work) -> (w : work) -> (stands : [u8]) -> (x : usize) -> bool
+  (** The constant that the term t gives the elements of, or that it may say is
+      not among some names, or 0xffff_ffff. *)
+  let read_view : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> u32
   (** Gives each such constant its place in `born`, 1 more than the first fact
       that says so of it, and each term in `high` the greatest place of what it
       reads. *)
   let find : (c : core) -> (l : logic) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> unit
     ensures len born = old (len born) && len high = old (len high)
   (** Marks in `good`, beside those marked there, such facts. *)
-  let views : (c : core) -> (k : code) -> (l : logic) -> (v : work) -> (w : work) -> (good : inout mutable [u8]) -> unit
+  let views : (c : core) -> (k : code) -> (l : logic) -> (v : work) -> (w : work) -> (stands : [u8]) -> (good : inout mutable [u8]) -> unit
     requires len good = len l.before
     ensures len good = len l.before
-    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || view_ok c k l v w x
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || view_ok c k l v w stands x
 end
 
 let spec dealt (class : [u8]) (l : logic) (w : work) (tb : u32) (t : u32) (k : u32) (i : u32) : bool @opaque
@@ -92,9 +99,9 @@ let spec picked (c : core) (k : code) (l : logic) (v : work) (w : work) (f : usi
   get v.high (tb + t) < get l.from x && get w.high (tb + a) < i &&
   unread l w tb (start l.xend f) i (get l.before x)
 
-let spec view_ok (c : core) (k : code) (l : logic) (v : work) (w : work) (x : usize) : bool @opaque
+let spec view_ok (c : core) (k : code) (l : logic) (v : work) (w : work) (stands : [u8]) (x : usize) : bool @opaque
 = exists (f in 0 .. len c.fname) (n in 0 .. 0xffff_ffff).
-    start l.xend f <= x && x < get l.xend f && kept c l v f && kept c l w f && (lent c l v w f x n || picked c k l v w f x n)
+    start l.xend f <= x && x < get l.xend f && kept c l v f && kept c l w f && (flag stands x <> 2 && lent c l v w f x n || picked c k l v w f x n)
 
 (* The constant whose elements t may give, or that it may say is not among some
    names, or 0xffff_ffff. *)
@@ -196,25 +203,25 @@ with picked
   row v.high (base + t) < row l.from x && row w.high (base + a) < i &&
   is_unread l w tb (from_row l.xend f) i (row l.before x)
 
-let lemma lends_it (c : core) (k : code) (l : logic) (v : work) (w : work) (f : usize) (x : usize) (n : u32) : unit
+let lemma lends_it (c : core) (k : code) (l : logic) (v : work) (w : work) (stands : [u8]) (f : usize) (x : usize) (n : u32) : unit
   requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l v f && kept c l w f
-  requires n < 0xffff_ffff && (lent c l v w f x n || picked c k l v w f x n)
-  ensures view_ok c k l v w x
+  requires n < 0xffff_ffff && (flag stands x <> 2 && lent c l v w f x n || picked c k l v w f x n)
+  ensures view_ok c k l v w stands x
 with view_ok
 = ()
 
-let views (c : core) (k : code) (l : logic) (v : work) (w : work) (good : inout mutable [u8]) : unit
+let views (c : core) (k : code) (l : logic) (v : work) (w : work) (stands : [u8]) (good : inout mutable [u8]) : unit
 = for f in 0 .. len c.fname
     invariant len good = len l.before
-    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || view_ok c k l v w x
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || view_ok c k l v w stands x
   do
     if fn_ok c l v f && fn_ok c l w f then
       for x in from_row l.xend f .. row l.xend f
         invariant len good = len l.before
-        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || view_ok c k l v w y
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || view_ok c k l v w stands y
       do
         let n = read_view c.class l (from_row l.tend f) (row l.term x) in
-        if x < len good && n < max u32 && (is_lent c l v w f x n || is_picked c k l v w f x n) then (lends_it c k l v w f x n; good.[x] <- 1) else ()
+        if x < len good && n < max u32 && (mark stands x <> 2 && is_lent c l v w f x n || is_picked c k l v w f x n) then (lends_it c k l v w stands f x n; good.[x] <- 1) else ()
       done
     else ()
   done

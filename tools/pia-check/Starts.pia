@@ -46,6 +46,8 @@ interface Starts = sig
     ensures result = bytes c k l at
   (** Operation o, which makes v alone, is of class q and has m operands. *)
   let spec sole : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (o : usize) -> (q : u8) -> (m : u32) -> (v : u32) -> bool
+  let is_sole : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (o : usize) -> (q : u8) -> (m : u32) -> (v : u32) -> bool
+    ensures result = sole c k f b o q m v
   (** The buffer x is a part of y, from an index on whose term is right. *)
   let spec part_of : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (y : u32) -> bool
   (** The buffer that x is a part of. *)

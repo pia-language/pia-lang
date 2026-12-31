@@ -48,6 +48,8 @@ interface Given = sig
   (** The state that the buffers of value v are in: where the call starts for an
       operand, and after it for the rest. *)
   let spec state_for : (c : core) -> (k : code) -> (since : [u32]) -> (b : base) -> (o : usize) -> (v : u32) -> u32
+  let the_state_for : (c : core) -> (k : code) -> (since : [u32]) -> (b : base) -> (o : usize) -> (v : u32) -> u32
+    ensures result = state_for c k since b o v
   (** Term w is the length of value x of function f. *)
   let spec long_is : (k : code) -> (n : notes) -> (b : base) -> (x : u32) -> (w : u32) -> bool
   let is_long : (k : code) -> (n : notes) -> (b : base) -> (x : u32) -> (w : u32) -> bool

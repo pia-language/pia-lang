@@ -77,9 +77,13 @@ interface Written = sig
   (** Value v is an array of the function's own that a `pia.region` makes, which
       has no element in common with any other value but what is cut from it. *)
   let spec fresh : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
+  let is_fresh : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
+    ensures result = fresh c k n b y v
   (** Value x, counted in its function, is a number or a truth value, or a
       parameter or such an array that is not v. *)
   let spec apart : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
+  let is_apart : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
+    ensures result = apart c k n b y v x
   (** Term w is a constant that stands for what v has in the state numbered s. *)
   let spec told : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
   let is_told : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
@@ -90,8 +94,12 @@ interface Written = sig
   (** Operation p does not write its operand a: it is a store, which writes its
       operand 1, or a call, of which the core file says which it may. *)
   let spec unwritten : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (p : usize) -> (a : usize) -> bool
+  let is_unwritten : (c : core) -> (k : code) -> (b : base) -> (y : days) -> (p : usize) -> (a : usize) -> bool
+    ensures result = unwritten c k b y p a
   (** Value x is a number or a truth, through which nothing is written. *)
   let spec plain : (c : core) -> (k : code) -> (b : base) -> (x : u32) -> bool
+  let is_plain : (c : core) -> (k : code) -> (b : base) -> (x : u32) -> bool
+    ensures result = plain c k b x
   (** Operation p writes nothing that is a part of v. *)
   let spec leaves : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
   let does_leave : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool

@@ -27,6 +27,7 @@ assumed=${18}
 lent_sums=${19}
 exacts=${20}
 clamped=${21}
+left=${22}
 
 # A loop's invariant that calls a function has a name for what the call gives,
 # and its goals have the call: not when the fact that says what the name is
@@ -305,7 +306,7 @@ core=$tmp/asked.core
 expect 0 "$core" "0 more are taken on the compiler's word"
 
 # A slice of a buffer has the elements it is a part of: not when what they are
-# reads the slice, or when an earlier fact does.
+# reads the slice. An earlier fact may, as this is so by the code.
 core=$tmp/views.core
 "$piac" --verify --no-lint --core-file="$core" "$views" >/dev/null ||
   fail "piac, on views"
@@ -318,7 +319,31 @@ put "$tmp/bad.core" $((args + 74)) 29
 expect 0 "$tmp/bad.core" "1 more say of an element of a buffer"
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + 13)) 47
-expect 0 "$tmp/bad.core" "1 more say of an element of a buffer"
+expect 0 "$tmp/bad.core" "2 more say of an element of a buffer"
+
+# A call that is given a slice leaves the rest of the buffer as it was, and the
+# slice has a part of what the buffer has: by the code, so not when any word of
+# the terms that say so is another. Nor does it count that a buffer could have
+# what a fact says of one that goals read, as after the parallel loop here.
+core=$tmp/left.core
+"$piac" --verify --no-lint --core-file="$core" "$left" >/dev/null ||
+  fail "piac, on left"
+expect 0 "$core" "3 more say of an element of a buffer"
+expect 0 "$core" "2 more are taken on the compiler's word"
+args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+i=231
+while [ "$i" -le 257 ]; do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + i)) 1
+  got=$("$check" "$tmp/bad.core" | sed -n "s/ more say of an element.*//p")
+  [ "$got" -lt 3 ] || fail "what a call leaves, with word $i another: $got"
+  i=$((i + 1))
+done
+# What the slice has before the call no goal reads, so some buffer has that: not
+# when a fact before says something else of it.
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((args + $(word 5) + $(word 6) + 16)) 41
+expect 0 "$tmp/bad.core" "2 more say of an element of a buffer"
 
 # After a loop from 0 its variable is its end: not when no fact before says
 # what it is where the loop does not run, that it met its end, or that this is

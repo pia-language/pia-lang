@@ -1,0 +1,228 @@
+(* Pia.Check.Cuts: what a slice has of the buffer that it is cut from (ADR 0122,
+   amendment 1).
+
+   A call that is given `xs.[2 .. n]` reads or writes a part of xs, and piac
+   says so of the terms: the goals after it have one constant for what the slice
+   has and another for what xs has, and two facts tie them. Each element of the
+   slice is the one of xs so many places on (`shared`), both as they are when
+   the call starts, or after it. And a call that may write no more of xs than
+   the slice leaves each element outside it as it was (`rest_kept`).
+
+   Goals take such constants for what the buffers hold, so that some buffer has
+   those elements does not bear these facts out (Pia.Check.Views). Here they are
+   read against the code: the constants are what the slice and its buffer have
+   in those states, by Pia.Check.Given, and the bounds are the terms of the two
+   that the slice was made with. A call writes through what it is given, so what
+   else it has is a number, or only read, or is a parameter or an array of the
+   function's own that is another buffer, or a slice of one (`spared`).
+
+   tests/lean/Cuts.lean proves both over buffers that a call may write a part
+   of. *)
+module Pia.Check.Cuts : Cuts
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, zero, is_known, is_zero, the_term, the_operand, does_have, the_top, is_of_two }
+import Pia.Check.Names.Names { less_by, is_less_by }
+import Pia.Check.Starts.Starts { sole, is_sole }
+import Pia.Check.Written.Written { days, day_of, the_day, fresh, is_fresh, apart, is_apart, unwritten, is_unwritten, plain, is_plain }
+import Pia.Check.Given.Given { has_what, does_have_what, state_for, the_state_for, wants, the_wants }
+
+interface Cuts = sig
+  (** Operation p makes the slice v alone, and the terms of its two bounds are
+      right. *)
+  let spec cut : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (p : usize) -> (v : u32) -> bool
+  (** The condition z of a term over the index r says that r is one of a slice
+      from the term lo up to hi, or, where `beyond`, of what is outside it in the
+      buffer. *)
+  let spec bounds : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (r : u32) -> (lo : u32) -> (hi : u32) -> (beyond : bool) -> bool
+  (** Term t says that at each index r where z holds, the array q has what the
+      array m has at r, or, where lo is a term, so many places on. *)
+  let spec copies : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (z : u32) -> (r : u32) -> (q : u32) -> (m : u32) -> (lo : u32) -> bool
+  (** Fact x, of the operation o, says that q, which v has where o starts or
+      after it, is so cut from what u has then. *)
+  let spec shared : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
+  (** Nothing that operand a of the call o may write is a part of u but what is
+      in v. *)
+  let spec spared : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (u : u32) -> (v : u32) -> (a : u32) -> bool
+  (** The call o may write nothing else of u, and term t says that what u has
+      after it is what it had, outside v. *)
+  let spec rest_kept : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
+  (** Operand a of the operation that fact x of function f is from is a slice,
+      and the fact says one of these of it. *)
+  let spec cut_so : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : usize) -> (a : u32) -> bool
+  (** Marks with 3 in `good`, beside those marked there, such facts of
+      function f. *)
+  let mark_cuts : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (good : inout mutable [u8]) -> unit
+    ensures len good = old (len good)
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || (exists (a in 0 .. 64). cut_so c k l n f b x a)
+end
+
+let spec cut (c : core) (k : code) (n : notes) (f : usize) (b : base) (p : usize) (v : u32) : bool @opaque
+= sole c k f b p 106 3 v && known n b (operand k p 1) && known n b (operand k p 2)
+
+let is_cut (c : core) (k : code) (n : notes) (f : usize) (b : base) (p : usize) (v : u32) : bool
+  ensures result = cut c k n f b p v
+with cut
+= is_sole c k f b p 106 3 v && is_known n b (the_operand k p 1) && is_known n b (the_operand k p 2)
+
+let spec bounds (c : core) (l : logic) (b : base) (z : u32) (r : u32) (lo : u32) (hi : u32) (beyond : bool) : bool @opaque
+= let g = arg_of l (b.term + z) 0 in
+  let h = arg_of l (b.term + z) 1 in
+  let e = arg_of l (b.term + h) 1 in
+  if beyond then
+    of_two c l b z 55 g h && of_two c l b g 33 r lo && of_two c l b h 35 r e && of_two c l b e 42 lo (arg_of l (b.term + e) 1) &&
+    less_by c l b (arg_of l (b.term + e) 1) hi lo
+  else of_two c l b z 18 g h && of_two c l b g 35 r (arg_of l (b.term + g) 1) && zero c l b (arg_of l (b.term + g) 1) && of_two c l b h 33 r e && less_by c l b e hi lo
+
+let does_bound (c : core) (l : logic) (b : base) (z : u32) (r : u32) (lo : u32) (hi : u32) (beyond : bool) : bool
+  ensures result = bounds c l b z r lo hi beyond
+with bounds
+= let tb : usize = b.term in
+  let g = nth_arg l (tb + z) 0 in
+  let h = nth_arg l (tb + z) 1 in
+  let e = nth_arg l (tb + h) 1 in
+  if beyond then (
+    let d = nth_arg l (tb + e) 1 in
+    is_of_two c l b z 55 g h && is_of_two c l b g 33 r lo && is_of_two c l b h 35 r e && is_of_two c l b e 42 lo d && is_less_by c l b d hi lo)
+  else (
+    let y = nth_arg l (tb + g) 1 in
+    is_of_two c l b z 18 g h && is_of_two c l b g 35 r y && is_zero c l b y && is_of_two c l b h 33 r e && is_less_by c l b e hi lo)
+
+let spec copies (c : core) (l : logic) (b : base) (t : u32) (z : u32) (r : u32) (q : u32) (m : u32) (lo : u32) : bool @opaque
+= let e = arg_of l (b.term + arg_of l (b.term + t) 1) 1 in
+  let y = arg_of l (b.term + e) 1 in
+  of_two c l b t 45 r (arg_of l (b.term + t) 1) && top c l b r = 23 && of_two c l b (arg_of l (b.term + t) 1) 20 z e &&
+  of_two c l b e 27 (arg_of l (b.term + e) 0) y && of_two c l b (arg_of l (b.term + e) 0) 37 q r &&
+  of_two c l b y 37 m (arg_of l (b.term + y) 1) &&
+  (if lo = max u32 then arg_of l (b.term + y) 1 = r else of_two c l b (arg_of l (b.term + y) 1) 42 lo r)
+
+(* The parts of such a term, which are for `does_copy` to judge. *)
+let pieces = type { z : u32; r : u32; q : u32; m : u32 }
+
+let take_apart (l : logic) (b : base) (t : u32) : pieces
+= let tb : usize = b.term in
+  let i = tb + nth_arg l (tb + t) 1 in
+  let e = tb + nth_arg l i 1 in
+  { z = nth_arg l i 0; r = nth_arg l (tb + t) 0; q = nth_arg l (tb + nth_arg l e 0) 0; m = nth_arg l (tb + nth_arg l e 1) 0 }
+
+let does_copy (c : core) (l : logic) (b : base) (t : u32) (z : u32) (r : u32) (q : u32) (m : u32) (lo : u32) : bool
+  ensures result = copies c l b t z r q m lo
+with copies
+= let tb : usize = b.term in
+  let i = nth_arg l (tb + t) 1 in
+  let e = nth_arg l (tb + i) 1 in
+  let x = nth_arg l (tb + e) 0 in
+  let y = nth_arg l (tb + e) 1 in
+  let j = nth_arg l (tb + y) 1 in
+  is_of_two c l b t 45 r i && the_top c l b r = 23 && is_of_two c l b i 20 z e && is_of_two c l b e 27 x y && is_of_two c l b x 37 q r &&
+  is_of_two c l b y 37 m j && (if lo = max u32 then j = r else is_of_two c l b j 42 lo r)
+
+let spec shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool @opaque
+= let y = day_of k f b in
+  let u = operand k p 0 in
+  let lo = term_at k b (operand k p 1) in
+  let from = state_for c k n.since b o 0 in
+  let to = state_for c k n.since b o (wants k o) in
+  exists (z : u32) (r : u32) (q : u32) (m : u32).
+    copies c l b t z r q m lo && bounds c l b z r lo (term_at k b (operand k p 2)) false &&
+    (has_what c k l n b y v from q 8 && has_what c k l n b y u from m 8 || has_what c k l n b y v to q 8 && has_what c k l n b y u to m 8)
+
+let is_shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool
+  ensures result ==> shared c k l n f b o p v t
+with shared
+= let y = the_day k f b in
+  let u = the_operand k p 0 in
+  let lo = the_term k b (the_operand k p 1) in
+  let e = take_apart l b t in
+  if does_copy c l b t e.z e.r e.q e.m lo = false || does_bound c l b e.z e.r lo (the_term k b (the_operand k p 2)) false = false then false
+  else (
+    let from = the_state_for c k n.since b o 0 in
+    let to = the_state_for c k n.since b o (the_wants k o) in
+    does_have_what c k l n b y v from e.q 8 && does_have_what c k l n b y u from e.m 8 ||
+    does_have_what c k l n b y v to e.q 8 && does_have_what c k l n b y u to e.m 8)
+
+let spec spared (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : usize) (u : u32) (v : u32) (a : u32) : bool @opaque
+= let y = day_of k f b in
+  let x = operand k o a in
+  let i = get n.by (b.value + x) in
+  let p : usize = b.op + (i -| 1) in
+  x = v || unwritten c k b y o a || plain c k b x ||
+  (u < y.given || fresh c k n b y u) && (apart c k n b y u x || sole c k f b p 106 3 x && apart c k n b y u (operand k p 0))
+
+let is_spared (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : usize) (u : u32) (v : u32) (a : u32) : bool
+  ensures result = spared c k n f b o u v a
+with spared
+= let y = the_day k f b in
+  let x = the_operand k o a in
+  let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + x) in
+  let p = ob + (i -| 1) in
+  x = v || is_unwritten c k b y o a || is_plain c k b x ||
+  (u < y.given || is_fresh c k n b y u) && (is_apart c k n b y u x || is_sole c k f b p 106 3 x && is_apart c k n b y u (the_operand k p 0))
+
+let spec rest_kept (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool @opaque
+= let y = day_of k f b in
+  let u = operand k p 0 in
+  means c.class c.oname o = 8 && (forall (a in 0 .. wants k o). spared c k n f b o u v a) &&
+  (exists (z : u32) (r : u32) (q : u32) (m : u32).
+    copies c l b t z r q m (max u32) && bounds c l b z r (term_at k b (operand k p 1)) (term_at k b (operand k p 2)) true &&
+    has_what c k l n b y u (state_for c k n.since b o (wants k o)) q 8 && has_what c k l n b y u (state_for c k n.since b o 0) m 8)
+
+let is_rest_kept (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool
+  ensures result ==> rest_kept c k l n f b o p v t
+with rest_kept
+= let y = the_day k f b in
+  let u = the_operand k p 0 in
+  let e = take_apart l b t in
+  if meaning c.class c.oname o <> 8 || does_copy c l b t e.z e.r e.q e.m (max u32) = false ||
+     does_bound c l b e.z e.r (the_term k b (the_operand k p 1)) (the_term k b (the_operand k p 2)) true = false then false
+  else if does_have_what c k l n b y u (the_state_for c k n.since b o (the_wants k o)) e.q 8 = false ||
+          does_have_what c k l n b y u (the_state_for c k n.since b o 0) e.m 8 = false then false
+  else (
+    let hi = the_wants k o in
+    let a : mutable u32 = 0 in
+    while a < hi && is_spared c k n f b o u v a
+      invariant a <= hi
+      invariant forall (j in 0 .. a). spared c k n f b o u v j
+      decreases hi - a
+    do a <- a + 1 done;
+    a >= hi)
+
+let spec cut_so (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) (a : u32) : bool @opaque
+= let o : usize = b.op + (get l.from x -| 1) in
+  let v = operand k o a in
+  let p : usize = b.op + (get n.by (b.value + v) -| 1) in
+  start l.xend f <= x && x < get l.xend f && get l.from x <> 0 && o < get c.fend f && a < wants k o && p < o && cut c k n f b p v &&
+  (shared c k l n f b o p v (get l.term x) || rest_kept c k l n f b o p v (get l.term x))
+
+let is_cut_so (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) (a : u32) : bool
+  ensures result ==> cut_so c k l n f b x a
+with cut_so
+= let ob : usize = b.op in
+  let vb : usize = b.value in
+  let i = row l.from x in
+  let o = ob + (i -| 1) in
+  let v = the_operand k o a in
+  let p = ob + (row n.by (vb + v) -| 1) in
+  from_row l.xend f <= x && x < row l.xend f && i <> 0 && o < row c.fend f && a < the_wants k o && p < o && is_cut c k n f b p v &&
+  (is_shared c k l n f b o p v (row l.term x) || is_rest_kept c k l n f b o p v (row l.term x))
+
+(* Whether one of the operands of the operation is such a slice. *)
+let find_cut (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) : bool
+  ensures result ==> (exists (a in 0 .. 64). cut_so c k l n f b x a)
+= let a : mutable u32 = 0 in
+  while a < 64 && is_cut_so c k l n f b x a = false
+    invariant a <= 64
+    decreases 64 - a
+  do a <- a + 1 done;
+  a < 64
+
+let mark_cuts (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (good : inout mutable [u8]) : unit
+= for x in from_row l.xend f .. row l.xend f
+    invariant len good = old (len good)
+    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || (exists (a in 0 .. 64). cut_so c k l n f b y a)
+  do
+    if x < len good && good.[x] = 0 && the_top c l b (row l.term x) = 45 && find_cut c k l n f b x then good.[x] <- 3 else ()
+  done
