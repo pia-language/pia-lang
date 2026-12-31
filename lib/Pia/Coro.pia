@@ -134,6 +134,9 @@ interface Coroutines = sig
   let place : (t : type) -> (q : key) -> (a : u64) -> result (slot t program) Pia.Mem.Alloc.oom
   let sent_at : (q : key) -> (at : u64) -> u64
     costs stack <= 256
+  (** The three slots of a block at `at`, for what the coroutine yields, is sent and ends with, or none when `fit` is false. *)
+  let slots : (y : type) -> (v : type) -> (d : type) -> (q : key) -> (at : u64) -> (fit : bool) -> result (slot y program, slot v program, slot (outcome d) program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok (a, b, c) -> len a.at = 1 && len b.at = 1 && len c.at = 1 | Err _ -> true)
   let got_at : (y : type) -> (q : key) -> (at : u64) -> u64
   let fin_at : (y : type) -> (v : type) -> (q : key) -> (at : u64) -> u64
   let span : (y : type) -> (v : type) -> (d : type) -> (f : type) -> (q : key) -> usize
@@ -481,7 +484,6 @@ let sign (w : borrowed out mutable [u64]) (at : u64) (size : u64) : unit
    sent and ends with, or none when `fit` is false: made and made_deep then
    have one exit, not four, where memory is short (#2431). *)
 let slots (y : type) (v : type) (d : type) (q : key) (at : u64) (fit : bool) : result (slot y program, slot v program, slot (outcome d) program) Pia.Mem.Alloc.oom
-  ensures (match result with | Ok (a, b, c) -> len a.at = 1 && len b.at = 1 && len c.at = 1 | Err _ -> true)
 = if fit = false then Err Pia.Mem.Alloc.OutOfMemory
   else
    (match place<y> q (sent_at q at) with
