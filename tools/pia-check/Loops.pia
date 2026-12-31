@@ -32,9 +32,12 @@
 
    One with a quantifier says first what the calls in it mean, and its goals
    ask for less there where that is so only on the iteration's path (`weaker`).
+   With one quantifier in another its goals may also have conditions that only
+   say that elements of buffers are in their types' ranges, which always holds,
+   so the fact may leave them out wherever they are (`looser`).
 
    tests/lean/CallFacts.lean proves the rule (`loop_sound`, `leave_sound`,
-   `told_sound`, `opened_sound`), and that it needs `unsaid` (`unsaid_needed`).
+   `told_sound`, `opened_sound`, `looser_sound`), and that it needs `unsaid` (`unsaid_needed`).
    Two things about the goals are piac's word: that the one on entry reads
    nothing that the loop makes, and that the values in the other are the ones
    the iteration leaves, on each path that goes round. *)

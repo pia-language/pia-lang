@@ -1219,6 +1219,7 @@ sh_test(
         "$(rootpath testdata/assumed.pia)",
         "$(rootpath testdata/eased.pia)",
         "$(rootpath testdata/starts.pia)",
+        "$(rootpath testdata/twofold.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1246,6 +1247,7 @@ sh_test(
         "testdata/starts.pia",
         "testdata/theory.pia",
         "testdata/told.pia",
+        "testdata/twofold.pia",
         "testdata/views.pia",
         "testdata/whiles.pia",
         ":pia-check",

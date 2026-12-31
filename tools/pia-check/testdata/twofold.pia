@@ -1,0 +1,18 @@
+(* Loops whose invariants have one quantifier in another, so that what piac asks
+   for on entry and after an iteration has conditions on the elements of buffers
+   between the two, for check_test.sh. *)
+
+(* Bucket h is owner.[lo.[h] .. lo.[h + 1]], and each of its cells says h. *)
+let label (lo : [usize]) (owner : out mutable [u16]) : unit
+  requires len lo = 9 && lo.[0] = 0 && lo.[8] <= len owner
+  requires forall (h in 0 .. 8). lo.[h] <= lo.[h + 1] && lo.[h + 1] <= len owner
+  ensures forall (h in 0 .. 8) (q in 0 .. len owner). lo.[h] <= q && q < lo.[h + 1] ==> owner.[q] = h
+= for h in 0 .. 8
+    invariant forall (g in 0 .. h) (q in 0 .. len owner). lo.[g] <= q && q < lo.[g + 1] ==> owner.[q] = g
+    invariant forall (g in h .. 8). lo.[h] <= lo.[g]
+  do
+    for p in lo.[h] .. lo.[h + 1]
+      invariant forall (g in 0 .. h) (q in 0 .. len owner). lo.[g] <= q && q < lo.[g + 1] ==> owner.[q] = g
+      invariant forall (q in lo.[h] .. p). owner.[q] = h
+    do owner.[p] <- h done
+  done

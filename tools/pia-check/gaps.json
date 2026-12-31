@@ -409,9 +409,7 @@
   "tests/verify/sediment_order.pia": {
    "goals": 4,
    "promises": 4,
-   "calls": 1,
-   "contracts": 1,
-   "facts": 14
+   "contracts": 1
   },
   "tests/verify/sediment_transport.pia": {},
   "tests/verify/shapes.pia": {

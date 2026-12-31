@@ -10,6 +10,10 @@
    made of holds nothing else. Meaning.pia asks the same of an element that a
    function in a specification is given.
 
+   A condition that says no more than such ranges, by the contracts alone, holds
+   whatever a quantifier's variables are. `loosen` marks the terms that have one
+   (`slack`), and Loops.pia and Calls.pia read what a goal asks for without it.
+
    tests/lean/CallFacts.lean proves the rule (`filled_sound`), and
    `led_sound` that what a path says of where a loop starts and ends holds of
    the loop's variable. *)
