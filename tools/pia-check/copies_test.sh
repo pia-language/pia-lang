@@ -8,17 +8,14 @@ set -eu
 piac=$2
 check=$3
 instances=$4
+wholes=$5
 
 core=$tmp/instances.core
 "$piac" --verify --no-lint --core-file="$core" "$instances" >/dev/null ||
   fail "piac, on instances"
 expect 0 "$core" "15 instances run the code that their proofs proved"
-expect 0 "$core" "1 more instances are taken to, on the compiler's word"
-out=$("$check" --require-copies "$core") && fail "--require-copies"
-case $out in
-  *"first<pair>: not known to run the code that its proof proved"*) ;;
-  *) fail "--require-copies names another: $out" ;;
-esac
+expect 0 "$core" "1 more do once their types are taken whole"
+"$check" --require-copies "$core" >/dev/null || fail "--require-copies"
 
 fns=$(word 1)
 ops=$(word 2)
@@ -31,8 +28,9 @@ type=$((use + uses))
 strings=$((type + 4 * values))
 text=$((8 + 4 * (strings + $(word 0))))
 
-# each <first> <n> <old> <new>: how many instances are still shown when each of
-# the n words from there on that is <old> is <new>.
+# each <first> <n> <old> <new> [<words>]: how many instances are still shown, or
+# what the report has before those words, when each of the n words from there on
+# that is <old> is <new>.
 each() {
   seen=
   i=$1
@@ -40,7 +38,7 @@ each() {
     if [ "$v" = "$3" ]; then
       cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
       put "$tmp/bad.core" "$i" "$4"
-      said "$tmp/bad.core" " instances run"
+      said "$tmp/bad.core" "${5:- instances run}"
       seen="$seen ${n:--}"
     fi
     i=$((i + 1))
@@ -53,7 +51,7 @@ is() { [ "$2" = "$3" ] || fail "$1:$2"; }
 # A slice of another type than the values beside it.
 is "a slice" "$(each "$type" "$values" "$(string '!pia.slice<!pia.int<0, 255>>')" "$(string '!pia.slice<!pia.int<0, 4294967295>>')")" " 15 15 14 15 14 14"
 # Another type for one that the proof knows.
-is "a known type" "$(each "$type" "$values" "$(string i1)" "$(string index)")" " 12 12 12 12 12 12 14 14 14 14 14 14 14 14 14 14 14 14 13 14 14 15 13 13 13 13 15 15 15 15 15 15 15 15 15 15 15 15 14 14 15 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14"
+is "a known type" "$(each "$type" "$values" "$(string i1)" "$(string index)")" " 12 12 12 12 12 12 14 14 14 14 14 14 14 14 14 14 14 14 13 14 14 15 13 13 13 13 15 15 15 15 15 15 15 15 15 15 15 15 14 14 15 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 14 15"
 # The state of another type is one put for t, and another state of u8 is not.
 spelt() {
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
@@ -70,4 +68,36 @@ is "a requirement" "$(each $((named + 2 * ops)) "$ops" "$(string 'Same<u>.same')
 # A store that is not made, and another number.
 is "an operation" "$(each "$named" "$ops" "$(string pia.store)" "$(string pia.load)")" " 12 14 13 14 14 14 14"
 is "a number" "$(each "$detail" "$ops" "$(string 'value=9 : i128')" "$(string 'value=1 : i128')")" " 15 13 13 13 13 15 15 15 15 15 14 14 14 14 14 14 14 14"
+
+# An instance at a record, or at a type whose size is asked for, is compared by
+# the second one that piac writes of it: not when that has another name, is of
+# another proof, or stores, counts or asks for something else.
+core=$tmp/wholes.core
+"$piac" --verify --no-lint --core-file="$core" "$wholes" >/dev/null ||
+  fail "piac, on wholes"
+taken() {
+  expect 0 "$1" "$2 more do once their types are taken whole"
+  out=$("$check" --require-copies "$1") && fail "--require-copies, $3"
+  case $out in
+    *"$3: not known to run the code that its proof proved"*) ;;
+    *) fail "--require-copies names another, not $3: $out" ;;
+  esac
+}
+expect 0 "$core" "4 more do once their types are taken whole"
+expect 0 "$core" "4 by the proof of the generic they come from"
+"$check" --require-copies "$core" >/dev/null || fail "--require-copies, on wholes"
+for change in "whole choose/wh0le choose" "whole choose<pair>/whole choose<pare>"; do
+  LC_ALL=C sed "s/$change/" "$core" >"$tmp/bad.core"
+  taken "$tmp/bad.core" 3 "choose<pair>"
+done
+# Each store and each division in turn, of the proofs, of the instances and of
+# what is compared in their place. Not those of the instances: that these are the
+# same code is what piac says.
+fns=$(word 1)
+ops=$(word 2)
+named=$((9 + 6 * fns))
+strings=$((named + 7 * ops + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * fns + 8 * ops + $(word 7) + 4 * $(word 8)))
+text=$((8 + 4 * (strings + $(word 0))))
+is "a store" "$(each "$named" "$ops" "$(string pia.store)" "$(string pia.len)" " more do once")" " 3 4 4 3"
+is "a division" "$(each "$named" "$ops" "$(string pia.div)" "$(string pia.len)" " more do once")" " 2 4 4 3 3"
 echo PASS

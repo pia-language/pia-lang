@@ -34,6 +34,7 @@
 #include "verify/Encoder.h"
 #include "verify/GoalFile.h"
 #include "verify/GoalKey.h"
+#include "verify/Instances.h"
 #include "verify/Jobs.h"
 #include "verify/Presburger.h"
 #include "verify/Queries.h"
@@ -2175,8 +2176,17 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     fn.walk([&](mlir::func::CallOp c) { calls.push_back(c); });
     return calls;
   };
+  // An imported generic that calls itself does so at its own stand-ins.
+  auto copied = [&](mlir::func::FuncOp fn) {
+    llvm::StringRef mark = elsewhereMark(fn);
+    if (mark == "pia.generic_imported" && madeOf(fn) &&
+        madeOf(fn) == fn->getAttr("pia.generic_proof"))
+      return madeOf(fn);
+    return mark == "pia.proved_by" ? fn->getAttrOfType<mlir::StringAttr>(mark)
+                                   : mlir::StringAttr();
+  };
   for (auto fn : module.getOps<mlir::func::FuncOp>()) {
-    auto by = fn->getAttrOfType<mlir::StringAttr>("pia.proved_by");
+    mlir::StringAttr by = copied(fn);
     auto proof = by ? functions.lookup(cat("definition of ", by.str())) : fn;
     if (!by || !proof)
       continue;
@@ -2188,16 +2198,28 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
         metBy[of.getSymName().str()].insert(a.getCallee().str());
   }
   std::vector<core::Function> out;
+  // The instances and copies, and the proof that each rests on.
+  llvm::StringMap<std::string> onProofs;
   for (auto fn : module.getOps<mlir::func::FuncOp>()) {
     if (onlyGuards(fn))
+      continue;
+    // One that is proved on its own is compared with no proof.
+    const bool whole = fn->hasAttr("pia.whole");
+    auto instance =
+        whole ? onProofs.find(fn.getSymName().drop_front(kWhole.size()))
+              : onProofs.end();
+    if (whole && instance == onProofs.end())
       continue;
     core::Function f;
     f.name = fn.getSymName().str();
     f.spec = fn->hasAttr(PiaDialect::getSpecAttrName());
     llvm::StringRef mark = elsewhereMark(fn);
-    if (mark == "pia.proved_by") {
+    if (whole) {
+      f.settled = core::Settled::Instance;
+      f.why = instance->second;
+    } else if (mlir::StringAttr by = copied(fn)) {
       f.settled = core::Settled::Copy;
-      f.why = cat("definition of ", text(fn, "pia.proved_by"));
+      f.why = cat("definition of ", by.str());
     } else if (!mark.empty()) {
       // Whether two calls of an import with the same arguments give the same
       // result, which its body, not here, would say.
@@ -2306,6 +2328,9 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.terms = std::move(t->second);
     core::arrange(f);
     dropMadeByCalls(f, terms);
+    if (f.settled == core::Settled::Instance ||
+        f.settled == core::Settled::Copy)
+      onProofs[f.name] = f.why;
     out.push_back(std::move(f));
     // What gives a constant of the target's theory where the module runs.
     if (auto by = text(fn, "pia.target_value");
@@ -2561,7 +2586,19 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   }
   module.getContext()->loadDialect<mlir::smt::SMTDialect>();
   // The encoding has no records: each record value becomes its fields.
+  // For the core file, each instance as its proof has it. They are no part of
+  // the module while it is proved.
+  std::vector<mlir::func::FuncOp> whole;
+  if (!options.coreFile.empty())
+    whole = wholeInstances(module);
   (void)transforms::scalarizeRecords(module);
+  for (mlir::func::FuncOp f : whole) {
+    f->remove();
+    if (!f.getSymName().starts_with(kWhole))
+      continue;
+    f->removeAttr("pia.generic_proof");
+    f->setAttr("pia.whole", mlir::UnitAttr::get(module.getContext()));
+  }
   markRecursiveGroups(module);
   // Every function's encoding width looks up the functions it reaches;
   // the verifier adds and erases none, so one index serves them all.
@@ -3708,6 +3745,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                          "as in 'invariant len yielded <= i'";
   }
   if (!options.coreFile.empty()) {
+    for (mlir::func::FuncOp f : whole)
+      module.push_back(f);
     std::set<std::string> exported;
     for (auto fn : module.getOps<mlir::func::FuncOp>())
       if (fn->hasAttr("pia.exported_proof"))

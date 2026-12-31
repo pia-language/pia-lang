@@ -1,6 +1,6 @@
 (* Instances of generics for tools/pia-check/copies_test.sh. Each runs the code
-   that its generic's proof proved, but for the one at a record, whose fields the
-   checker has no rule for yet. *)
+   that its generic's proof proved, the one at a record once its fields are taken
+   as one, as wholes.pia has more of. *)
 let meta Same (t : type) : concept = sig
   let same : (a : t) -> (b : t) -> bool
 end

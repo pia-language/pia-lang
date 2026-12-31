@@ -8,7 +8,8 @@
    proof d, column by column:
 
    - the same operations in the same order, nested alike, on the same values,
-     with the same results and the same effects;
+     with the same results and the same effects, and no call that may keep an
+     operand which the proof's may not;
    - every type of f is d's, or d's with one put for the type in it of which the
      proof knows nothing (`fits`), and it is the same one wherever that type is,
      on its own or in a slice (`one_for_one`, `one_type`). A state that belongs
@@ -24,7 +25,10 @@
 
    An instance whose types are records has one value for each field where the
    proof has one in all, and one at a type of a known size a number where the
-   proof asks for it. No rule here says yet that those are copies. *)
+   proof asks for it. For those piac writes a second function, named as the
+   instance after `whole `, before it splits the records and with each size asked
+   for, and `has_whole` compares that one with the proof. That the two are the
+   same code is piac's word. *)
 module Pia.Check.Copies : Copies
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -33,6 +37,10 @@ import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from
 interface Copies = sig
   (** The n words from q on are those from p on. *)
   let spec same : (xs : [u32]) -> (p : usize) -> (q : usize) -> (n : usize) -> bool
+  (** The operands that b has a bit for are some that a has one for. *)
+  let spec some_of : (a : u32) -> (b : u32) -> bool
+  (** Each of the n words from q on has only operands of the one from p on. *)
+  let spec no_more : (xs : [u32]) -> (p : usize) -> (q : usize) -> (n : usize) -> bool
   (** How far after the start of row p that of row x ends. *)
   let spec along : (ends : [u32]) -> (p : usize) -> (x : usize) -> int
   (** The n rows from q on end as far after their start as those from p on. *)
@@ -116,6 +124,15 @@ interface Copies = sig
   let copied : (c : core) -> (k : code) -> (l : logic) -> (at : [u32]) -> (f : usize) -> (to : inout mutable [u32]) -> bool
     ensures len to = old (len to)
     ensures result ==> is_copy c k l f
+  (** The name a is of what piac writes beside the instance b, `whole <b>`. *)
+  let spec whole_of : (l : logic) -> (a : u32) -> (b : u32) -> bool
+  (** Beside function f is one that is a copy of the proof that f rests on. *)
+  let spec has_whole : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> bool
+  (** Whether the name a is of such a one, of any instance. *)
+  let is_whole : (l : logic) -> (a : u32) -> bool
+  let whole_copied : (c : core) -> (k : code) -> (l : logic) -> (at : [u32]) -> (f : usize) -> (to : inout mutable [u32]) -> bool
+    ensures len to = old (len to)
+    ensures result ==> has_whole c k l f
 end
 
 let spec same (xs : [u32]) (p : usize) (q : usize) (n : usize) : bool @opaque
@@ -129,6 +146,28 @@ with same
   for i in 0 .. n
     invariant ok ==> (forall (j in 0 .. i). get xs (p + j) = get xs (q + j))
   do ok <- ok && row xs (p + i) = row xs (q + i) done;
+  ok
+
+let spec some_of (a : u32) (b : u32) : bool @opaque = (a | b) = a
+
+let are_some_of (a : u32) (b : u32) : bool
+  ensures result = some_of a b
+with some_of
+= (a | b) = a
+
+(* What an instance's calls may keep, piac may know better than what the proof's
+   do, whose callee it had not read yet. *)
+let spec no_more (xs : [u32]) (p : usize) (q : usize) (n : usize) : bool @opaque
+= forall (i in 0 .. n). some_of (get xs (p + i)) (get xs (q + i))
+
+let is_no_more (xs : [u32]) (p : usize) (q : usize) (n : usize) : bool
+  requires p + n <= max usize && q + n <= max usize
+  ensures result ==> no_more xs p q n
+with no_more
+= let ok : mutable bool = true in
+  for i in 0 .. n
+    invariant ok ==> (forall (j in 0 .. i). some_of (get xs (p + j)) (get xs (q + j)))
+  do ok <- ok && are_some_of (row xs (p + i)) (row xs (q + i)) done;
   ok
 
 \ How far after the start of row p that of row x ends.
@@ -745,7 +784,7 @@ let spec same_code (c : core) (k : code) (l : logic) (f : usize) (d : usize) : b
   let n = rows c.fend d in
   rows c.fend f = n && get k.takes f = get k.takes d && get k.speaks f = get k.speaks d &&
   same c.oname p q n && same c.parent p q n && same k.region p q n && same k.gives p q n && same k.made p q n &&
-  same k.writes p q n && same k.keeps p q n && same k.lends p q n && moved_on k.uend p q n &&
+  same k.writes p q n && no_more k.keeps p q n && no_more k.lends p q n && moved_on k.uend p q n &&
   same k.uses (start k.uend p) (start k.uend q) (reads k p n) && all_called c l p q n
 
 let spec same_types (c : core) (k : code) (l : logic) (f : usize) (d : usize) : bool @opaque
@@ -773,7 +812,7 @@ with same_code
   if rows_of c.fend f <> n || row k.takes f <> row k.takes d || row k.speaks f <> row k.speaks d then false
   else if is_same c.oname p q n = false || is_same c.parent p q n = false || is_same k.region p q n = false then false
   else if is_same k.gives p q n = false || is_same k.made p q n = false || is_same k.writes p q n = false then false
-  else if is_same k.keeps p q n = false || is_same k.lends p q n = false || is_moved_on k.uend p q n = false then false
+  else if is_no_more k.keeps p q n = false || is_no_more k.lends p q n = false || is_moved_on k.uend p q n = false then false
   else if is_same k.uses (from_row k.uend p) (from_row k.uend q) (reads_of k p n) = false then false
   else are_called c l at p q n
 
@@ -818,3 +857,30 @@ with is_copy
     else (
       let is_alike = is_same_code c k l at f d in
       is_alike && is_same_types c k l f d to))
+
+let is_whole (l : logic) (a : u32) : bool = does_spell l.names (from_row l.nend a) "whole "
+
+let spec whole_of (l : logic) (a : u32) (b : u32) : bool @opaque
+= spells l.names (start l.nend a) "whole " && left l a 6 = left l b 0 && go_alike l.names (start l.nend a + 6) (start l.nend b) (left l b 0)
+
+let is_whole_of (l : logic) (a : u32) (b : u32) : bool
+  ensures result ==> whole_of l a b
+with whole_of
+= let p : usize = from_row l.nend a in
+  let n = left_of l b 0 in
+  left_of l a 6 = n && does_spell l.names p "whole " && are_alike l.names (p + 6) (from_row l.nend b) n
+
+let spec has_whole (c : core) (k : code) (l : logic) (f : usize) : bool @opaque
+= exists (g in 0 .. len c.fname). whole_of l c.fname.[g] (get c.fname f) && get c.why g = get c.why f && is_copy c k l g
+
+let whole_copied (c : core) (k : code) (l : logic) (at : [u32]) (f : usize) (to : inout mutable [u32]) : bool
+with has_whole
+= let ok : mutable bool = false in
+  for g in 0 .. len c.fname
+    invariant len to = old (len to)
+    invariant ok ==> (exists (h in 0 .. g). whole_of l c.fname.[h] (get c.fname f) && get c.why h = get c.why f && is_copy c k l h)
+  do
+    if ok = false && is_whole_of l c.fname.[g] (row c.fname f) && row c.why g = row c.why f then ok <- copied c k l at g to
+    else ()
+  done;
+  ok

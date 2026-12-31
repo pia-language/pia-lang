@@ -89,6 +89,7 @@ void Gen::genFunction(const std::string &name) {
   adapted_ = sig.adapted;
   adapterFor_ = sig.adapterFor;
   llvm::SaveAndRestore<bool> instance(inInstance_, !sig.typeArgs.empty());
+  llvm::SaveAndRestore<std::vector<Type>> types(instanceTypes_, typeArgs);
 
   llvm::SmallVector<Type> argTypes;
   for (const sema::Param &p : sig.params)

@@ -2552,6 +2552,10 @@ private:
   Value standInEq(Location l, Value a, Value b, Type t);
 
   Value standInSize(Location l, Type t);
+  Value saySize(Value v, Type t);
+  bool ofInstance(Type t);
+  mlir::Operation *lastMade();
+  void markSizeFacts(mlir::Operation *size, mlir::Operation *before);
   Value sizeSymbol(Location l, Type t);
 
   void notParametric(const sema::FuncSig &generic, const std::string &why);
@@ -4454,6 +4458,8 @@ private:
   bool launchItem_ = false;
   // Generating an instance of a generic, whose type arguments are known.
   bool inInstance_ = false;
+  // Those types.
+  std::vector<Type> instanceTypes_;
   unsigned loopDepth_ = 0;
   // How many quantifiers enclose the expression being generated.
   unsigned quantifierDepth_ = 0;

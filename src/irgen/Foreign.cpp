@@ -1136,8 +1136,9 @@ Value Gen::elementSize(Location l, Type t) {
   if (!sizeUnknown(t)) {
     uint64_t bytes = elementBytes(t);
     noBytes_ |= bytes == 0 && !contract_ && !ghost_;
-    return counterConst(l, bytes);
+    return saySize(counterConst(l, bytes), t);
   }
+  mlir::Operation *before = lastMade();
   Value s = standInSize(l, t);
   auto rec = mlir::dyn_cast<RecordType>(t);
   uint64_t least = elementBytes(t);
@@ -1171,14 +1172,17 @@ Value Gen::elementSize(Location l, Type t) {
   derivedAssume(l, cmp(l, CmpPredicate::ge, s, all));
   // With its type parameters' fields, which `least` leaves out, that is all
   // there is: a buffer of records is one buffer per field, with no padding.
-  if (!exact)
+  if (!exact) {
+    markSizeFacts(s.getDefiningOp(), before);
     return s;
+  }
   Value whole = all;
   for (auto [i, f] : llvm::enumerate(rec.getFieldTypes()))
     if (!rec.isSpecField(i) && standIns_.contains(f))
       whole = exactWrap(
           create<AddOp>(l, types_.usize(), whole, sizeSymbol(l, f), wrap));
   derivedAssume(l, cmp(l, CmpPredicate::eq, s, whole));
+  markSizeFacts(s.getDefiningOp(), before);
   return s;
 }
 
@@ -1279,7 +1283,8 @@ R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
   uint64_t from = elementBytes(held);
   const auto [size, align] = placeNeeds(elem);
   const bool sized = !sizeUnknown(elem);
-  Value bytes = sized ? counterConst(l, size) : elementSize(l, elem);
+  Value bytes =
+      sized ? saySize(counterConst(l, size), elem) : elementSize(l, elem);
   auto mode = OverflowModeAttr::get(&ctx_, OverflowMode::proof);
   Value lo = counterConst(l, 0);
   for (auto [less, by] : at.steps)
