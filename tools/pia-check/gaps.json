@@ -558,12 +558,7 @@
    "goals": 3,
    "contracts": 1
   },
-  "tests/verify/state_named.pia": {
-   "calls": 13,
-   "contracts": 1,
-   "goals": 39,
-   "promises": 32
-  },
+  "tests/verify/state_named.pia": {},
   "tests/verify/state_overloads.pia": {
    "goals": 1,
    "promises": 1
