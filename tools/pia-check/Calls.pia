@@ -85,7 +85,7 @@ interface Calls = sig
   let does_earn : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (g : usize) -> (t : u32) -> bool
     ensures result ==> earns c l w tb g t
   (** One of the goals lo to hi was proved and asks for t, which is clear,
-      perhaps under a condition it holds without. *)
+      perhaps under a condition it holds without. It is not about two runs. *)
   let spec earned : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (lo : u32) -> (hi : usize) -> (t : u32) -> bool
   (** One of the facts that end at y is from operation o, the i-th of its
       function, which earned it, and says u', or says it under the
@@ -107,7 +107,9 @@ interface Calls = sig
   let spec clean : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (lo : u32) -> (g : usize) -> (i : u32) -> (y : u32) -> (z : u32) -> bool
   (** Each proved goal of operation o, the i-th of f, assumes only what those
       that end at z say before the call, and what goals proved before it ask
-      for: not what the call promises. *)
+      for: not what the call promises. One about two runs, kind 14, bears out
+      nothing that a call asks, so it may assume more: that both are told the
+      same (ADR 0104). *)
   let spec fair : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (o : usize) -> (i : u32) -> (z : u32) -> bool
   (** The facts that end at y and are not from operation i read nothing that
       it or a later one makes. *)
@@ -229,7 +231,7 @@ let spec earns (c : core) (l : logic) (w : work) (tb : u32) (g : usize) (t : u32
   (refutes c.class l tb (a - 1) t || flag w.free g <> 0 && frees c.class l tb (a - 1) t || looses c.class l w.loose tb (a - 1) t)
 
 let spec earned (c : core) (l : logic) (w : work) (tb : u32) (lo : u32) (hi : usize) (t : u32) : bool @opaque
-= flag w.clear (tb + t) <> 0 && exists (g in lo .. hi). earns c l w tb g t
+= flag w.clear (tb + t) <> 0 && exists (g in lo .. hi). get c.kind g <> 14 && earns c l w tb g t
 
 let rec spec held (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (o : usize) (i : u32) (t : u32) (u : u32) (u' : u32) (d : u32) (y : u32) : bool @opaque
   decreases y
@@ -269,7 +271,7 @@ let rec spec clean (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo :
 
 let spec fair (c : core) (l : logic) (w : work) (f : usize) (o : usize) (i : u32) (z : u32) : bool @opaque
 = forall (g in start c.oend o .. get c.oend o).
-    get c.status g = 0 ==>
+    get c.status g = 0 && get c.kind g <> 14 ==>
       clean c l w (start l.tend f) (start l.xend f) (start c.oend o) g i (get l.facts g) z
 
 let rec spec older (l : logic) (w : work) (tb : u32) (xb : u32) (i : u32) (y : u32) : bool @opaque
@@ -450,8 +452,8 @@ with earned
 = let base : usize = tb in
   let ok : mutable bool = false in
   for g in lo .. hi
-    invariant ok ==> (exists (h in lo .. hi). earns c l w tb h t)
-  do if ok then () else if does_earn c l w tb g t then ok <- true else () done;
+    invariant ok ==> (exists (h in lo .. hi). get c.kind h <> 14 && earns c l w tb h t)
+  do if ok || row c.kind g = 14 then () else if does_earn c l w tb g t then ok <- true else () done;
   ok && mark w.clear (base + t) <> 0
 
 (* Whether one of the facts that end at y is what `held` asks for. *)
@@ -589,10 +591,10 @@ with fair
   let lo = from_row c.oend o in
   for g in lo .. row c.oend o
     invariant ok ==> (forall (h in lo .. g).
-      get c.status h = 0 ==>
+      get c.status h = 0 && get c.kind h <> 14 ==>
         clean c l w (start l.tend f) (start l.xend f) lo h i (get l.facts h) z)
   do
-    if ok && row c.status g = 0
+    if ok && row c.status g = 0 && row c.kind g <> 14
     then ok <- is_clean c l w (from_row l.tend f) (from_row l.xend f) lo g i (row l.facts g) z
     else ()
   done;

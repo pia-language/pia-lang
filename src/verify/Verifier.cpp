@@ -730,12 +730,19 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
     core::Term t;
     t.sort = textOf(v.getType());
     if (auto d = mlir::dyn_cast<mlir::smt::DeclareFunOp>(op)) {
+      // One of a second run is named by the first's.
+      const Value key = v, first = enc.firstRun(v);
+      if (first) {
+        v = first;
+        d = v.getDefiningOp<mlir::smt::DeclareFunOp>();
+      }
       llvm::StringRef name = d.getNamePrefix().value_or("");
-      t.op = cat(v == enc.anyIndex() ? "any "
+      t.op = cat(first ? "again " : "",
+                 v == enc.anyIndex() ? "any "
                  : enc.ownName(name) ? "own "
                                      : "const ",
                  enc.coreName(v));
-      return made[v] = terms.term(std::move(t));
+      return made[key] = terms.term(std::move(t));
     }
     t.op = op->getName().getStringRef().str();
     // The names of a quantifier's variables say nothing.
@@ -777,7 +784,8 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
   std::set<std::pair<uint32_t, std::string>> read;
   for (Operation &op : block) {
     auto a = mlir::dyn_cast<mlir::smt::AssertOp>(op);
-    if (!a || (markedOnly && !a->hasAttr("pia.axiom")))
+    if (!a || a->hasAttr("pia.shown") ||
+        (markedOnly && !a->hasAttr("pia.axiom")))
       continue;
     uint32_t t = term(a.getInput());
     if (a == enc.goalAssertion()) {

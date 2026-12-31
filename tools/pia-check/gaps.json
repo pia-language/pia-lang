@@ -492,9 +492,8 @@
   "tests/verify/target_theory.pia": {},
   "tests/verify/tells.pia": {
    "goals": 20,
-   "calls": 14,
    "contracts": 3,
-   "facts": 81
+   "facts": 8
   },
   "tests/verify/theory_check_budget.pia": {},
   "tests/verify/theory_record_triggers.pia": {
