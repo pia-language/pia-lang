@@ -60,7 +60,10 @@ LINES = {
     "contracts": "more say something else, such as what a result is of what a call is given",
     "meanings": "more are not known to be",
     "facts": "more are taken on the compiler's word",
+    "instances": "more instances are taken to, on the compiler's word",
 }
+# Only a file with an instance has this one.
+MAY_LACK = {"instances"}
 SETTLED = {}  # the goals of each file that the rules settle, for the summary
 LIMIT_S = 300  # for one file; a run of them all takes three minutes on four cores
 
@@ -71,9 +74,9 @@ def read(report):
     counts = {}
     for name, words in LINES.items():
         m = re.search(r"^(\d+) %s$" % re.escape(words), report, re.M)
-        if not m:
+        if not m and name not in MAY_LACK:
             return None
-        counts[name] = int(m.group(1))
+        counts[name] = int(m.group(1)) if m else 0
     return counts
 
 
