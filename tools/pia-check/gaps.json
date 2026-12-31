@@ -335,9 +335,8 @@
   "tests/verify/locked_state.pia": {},
   "tests/verify/loop_array_lengths.pia": {},
   "tests/verify/loop_slots_carried.pia": {
-   "goals": 4,
-   "contracts": 1,
-   "meanings": 2
+   "goals": 2,
+   "contracts": 1
   },
   "tests/verify/main_unit_init.pia": {},
   "tests/verify/memory_independent_cost.pia": {},
@@ -481,7 +480,6 @@
   "tests/verify/slice_slots_generic.pia": {
    "goals": 1,
    "calls": 3,
-   "meanings": 2,
    "facts": 2,
    "instances": 1
   },
@@ -494,9 +492,7 @@
   "tests/verify/spec_short_circuit.pia": {},
   "tests/verify/spec_short_circuit_generic.pia": {},
   "tests/verify/spec_slice_ranges.pia": {},
-  "tests/verify/spec_slot_states.pia": {
-   "meanings": 2
-  },
+  "tests/verify/spec_slot_states.pia": {},
   "tests/verify/spread_fields.pia": {},
   "tests/verify/spread_foreign.pia": {
    "facts": 1
