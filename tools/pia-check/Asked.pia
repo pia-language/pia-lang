@@ -936,7 +936,7 @@ let spec next_term (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
 let spec of_one_on (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) (i : u8) : u8 @opaque
 = if i = 0 then 0 else if binder c p then 250 else if means c.class c.oname p = 104 then typed c k l g v
   else if means c.class c.oname p = 156 then typed c k l g v
-  else if counter c p then (if i <= counted_on c k l g p +| 1 then typed c k l g v else 0)
+  else if counter c p then (if means c.class c.oname p <> 140 || i <= counted_on c k l g p +| 1 then typed c k l g v else 0)
   else if means c.class c.oname p = 119 then (if i <= 68 then 250 else 0) else if means c.class c.oname p = 150 then 250 else if means c.class c.oname p = 83 then 65 else i
 
 let spec equates (l : logic) (u : u32) : bool @opaque
@@ -1920,7 +1920,7 @@ with of_one_on
 = let q = meaning c.class c.oname p in
   if i = 0 then 0 else if q = 9 || q = 10 then 250 else if q = 104 then the_typed c k l g v
   else if q = 156 then the_typed c k l g v
-  else if q >= 138 && q <= 140 then (if i <= the_counted c k l g p +| 1 then the_typed c k l g v else 0)
+  else if q >= 138 && q <= 140 then (if q <> 140 || i <= the_counted c k l g p +| 1 then the_typed c k l g v else 0)
   else if q = 119 then (if i <= 68 then 250 else 0) else if q = 150 then 250 else if q = 83 then 65 else i
 
 let is_equating (l : logic) (u : u32) : bool
