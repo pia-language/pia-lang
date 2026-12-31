@@ -64,6 +64,10 @@ interface Forms = sig
   let spec exactly : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (v : u64) -> bool
   (** Term t is the literal 0. *)
   let spec zero : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> bool
+  (** Term t is the number 0 of the machine, or the real number 0. *)
+  let spec nought : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> bool
+  let is_nought : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> bool
+    ensures result = nought c l b t
   let is_known : (n : notes) -> (b : base) -> (v : u32) -> bool
     ensures result = known n b v
   let is_zero : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> bool
@@ -96,8 +100,10 @@ interface Forms = sig
     ensures result = chosen c l b w t x y
   let the_breadth : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> u8
     ensures result = breadth c l b w
+  (** Term w is the whole number that term x of the machine stands for. *)
+  let spec signed : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
   (** Term w is the whole number that term x of the machine stands for, below 0
-      where its sign says so. *)
+      where its sign says so, or that number as a real one. *)
   let spec opened : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
   (** Term w is what the function on real numbers of class q gives of the terms x
       and y. *)
@@ -161,6 +167,15 @@ let spec same_number (t : [u8]) (p : near) (e : u8) (q : near) (e' : u8) : bool 
 let spec zero (c : core) (l : logic) (b : base) (t : u32) : bool @opaque
 = let p = start l.nend (get l.top (b.term + t)) in
   top c l b t = 29 && flag l.names (p + 30) = 48 && flag l.names (p + 31) = 62
+
+let spec nought (c : core) (l : logic) (b : base) (t : u32) : bool @opaque
+= zero c l b t ||
+  top c l b t = 41 && takes l (b.term + t) 2 && top c l b (arg_of l (b.term + t) 0) = 222 && top c l b (arg_of l (b.term + t) 1) = 136
+
+let is_nought (c : core) (l : logic) (b : base) (t : u32) : bool
+with nought
+= let at : usize = b.term + t in
+  is_zero c l b t || the_top c l b t = 41 && is_takes l at 2 && the_top c l b (nth_arg l at 0) = 222 && the_top c l b (nth_arg l at 1) = 136
 
 let is_known (n : notes) (b : base) (v : u32) : bool
 = let lo : usize = b.value in
@@ -285,6 +300,10 @@ let spec digits (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u3
   same_number l.names (start l.nend (get k.detail p) + 7) 34 (start l.nend (get l.top (b.term + w)) + 23) 32
 
 let spec opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
+= signed c l b w x ||
+  top c l b w = 41 && takes l (b.term + w) 2 && top c l b (arg_of l (b.term + w) 0) = 222 && signed c l b (arg_of l (b.term + w) 1) x
+
+let spec signed (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
 = let u = arg_of l (b.term + w) 0 in
   let t = arg_of l (b.term + w) 1 in
   let h = arg_of l (b.term + t) 0 in
@@ -296,6 +315,7 @@ let spec opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @op
 
 let spec reckoned (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
 = if q = 246 then of_two c l b w 37 x y
+  else if q = 235 then real_two c l b w 236 x y
   else if q <> 120 then of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y || real_two c l b w (if q = 121 then 216 else if q = 122 then 217 else 215) x y
   else if d = 87 then of_two c l b w 27 x y
   else if d = 88 then of_one c l b w 19 (arg_of l (b.term + w) 0) && of_two c l b (arg_of l (b.term + w) 0) 27 x y
@@ -325,6 +345,13 @@ with digits
 let is_opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
   ensures result = opened c l b w x
 with opened
+= let at : usize = b.term + w in
+  is_signed c l b w x ||
+  the_top c l b w = 41 && is_takes l at 2 && the_top c l b (nth_arg l at 0) = 222 && is_signed c l b (nth_arg l at 1) x
+
+let is_signed (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
+  ensures result = signed c l b w x
+with signed
 = let tb : usize = b.term in
   let u = nth_arg l (tb + w) 0 in
   let t = nth_arg l (tb + w) 1 in
@@ -343,6 +370,7 @@ let is_reckoned (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x
 with reckoned
 = let tb : usize = b.term in
   if q = 246 then is_of_two c l b w 37 x y
+  else if q = 235 then is_real_two c l b w 236 x y
   else if q <> 120 then is_of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y || is_real_two c l b w (if q = 121 then 216 else if q = 122 then 217 else 215) x y
   else if d = 87 then is_of_two c l b w 27 x y
   else if d = 88 then (

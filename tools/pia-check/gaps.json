@@ -38,32 +38,22 @@
   },
   "lib/Pia/Core/Algo/Sort.pia": {},
   "lib/Pia/Core/Ascii.pia": {},
-  "lib/Pia/Core/Bit.pia": {
-   "goals": 4,
-   "promises": 4,
-   "contracts": 14
-  },
+  "lib/Pia/Core/Bit.pia": {},
   "lib/Pia/Core/Charconv.pia": {
    "meanings": 2
   },
   "lib/Pia/Core/Digits.pia": {
    "promises": 1
   },
-  "lib/Pia/Core/Hash.pia": {
-   "contracts": 1
-  },
+  "lib/Pia/Core/Hash.pia": {},
   "lib/Pia/Core/Int.pia": {},
   "lib/Pia/Core/Option.pia": {
-   "contracts": 1,
    "instances": 1
   },
   "lib/Pia/Core/Order.pia": {
    "instances": 58
   },
-  "lib/Pia/Core/Ratio.pia": {
-   "goals": 1,
-   "contracts": 1
-  },
+  "lib/Pia/Core/Ratio.pia": {},
   "lib/Pia/Core/Result.pia": {
    "instances": 10
   },

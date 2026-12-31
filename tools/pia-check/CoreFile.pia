@@ -363,12 +363,13 @@ classes [
   [ 118; "pia.exact.constant" ]; [ 119; "pia.exact.convert" ];
   [ 120; "pia.exact.cmp" ]; [ 121; "pia.exact.add" ];
   [ 122; "pia.exact.sub" ]; [ 123; "pia.exact.mul" ];
+  [ 235; "pia.exact.div" ]; [ 236; "const /" ];
   [ 125; "smt.int.add" ]; [ 126; "smt.int.sub" ]; [ 127; "smt.int.mul" ];
   [ 128; "smt.int.cmp pred=0 : i64" ]; [ 129; "smt.int.cmp pred=1 : i64" ];
   [ 130; "smt.int.cmp pred=2 : i64" ]; [ 131; "smt.int.cmp pred=3 : i64" ];
   [ 133; "smt.int.constant value=295147905179352825856 : i71" ];
   [ 134; "smt.int.constant value=5444517870735015415413993718908291383296 : i135" ];
-  [ 135; "const bv2int" ]; [ 136; "smt.int.constant value=0 : i65" ];
+  [ 135; "const bv2int" ]; [ 136; "smt.int.constant value=0 : i65" ]; [ 136; "smt.int.constant value=0 : i64" ];
   [ 215; "const *" ]; [ 216; "const +" ]; [ 217; "const -" ];
   [ 218; "const <" ]; [ 219; "const <=" ]; [ 220; "const >" ]; [ 221; "const >=" ];
   [ 222; "const to_real" ];

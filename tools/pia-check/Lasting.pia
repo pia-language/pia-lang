@@ -209,14 +209,14 @@ with one_state
 
 let spec keeps_on (c : core) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
-  q >= 1 && q <= 6 || q = 54 || q >= 67 && q <= 83 || q = 104 || q >= 110 && q <= 116 || q >= 118 && q <= 123 ||
+  q >= 1 && q <= 6 || q = 54 || q >= 67 && q <= 83 || q = 104 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 ||
   q >= 138 && q <= 140 || q = 201
 
 let does_keep_on (c : core) (o : usize) : bool
   ensures result = keeps_on c o
 with keeps_on
 = let q = meaning c.class c.oname o in
-  q >= 1 && q <= 6 || q = 54 || q >= 67 && q <= 83 || q = 104 || q >= 110 && q <= 116 || q >= 118 && q <= 123 ||
+  q >= 1 && q <= 6 || q = 54 || q >= 67 && q <= 83 || q = 104 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 ||
   q >= 138 && q <= 140 || q = 201
 
 let spec first_read (c : core) (k : code) (l : logic) (f : usize) (v : u32) (q : u32) (r : usize) : bool @opaque
