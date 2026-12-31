@@ -54,6 +54,12 @@ interface Keccak = sig
       rounds and j parts of the next. *)
   let spec lane : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (k : usize) -> (j : usize) -> (i : usize) -> u64
     requires i < 25 && k <= 24 && j <= 2 && fits<t> r x && n < 72057594037927936
+  (** The block that x's last bytes and the padding are in. *)
+  let spec end_of : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> int{0..8477648662778726}
+    requires fits<t> r x
+  let lemma end_is : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> unit
+    requires fits<t> r x && n = Message.span x
+    ensures end_of<t> r x = block_of r n
   (** Byte i of what the function gives for x. *)
   let byte_of : (w : u64) -> (i : usize) -> u8
     requires i < 8
@@ -70,19 +76,19 @@ interface Keccak = sig
       own messages. *)
   let give : (t : type where Message.Message t) -> (r : u8) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (b : usize) -> (at : usize) -> (s : [u64; 25]) -> (d : inout mutable [u8]) -> unit
     requires fits<t> r x && Message.split<t> x p m && len d <= 1048576 && b <= len d && at = start r b && at <= len d
-    requires forall (e in 0 .. 25). s.[e] = lane<t> r x (block_of r (Message.span x) + b) 24 0 e
+    requires forall (e in 0 .. 25). s.[e] = lane<t> r x (end_of<t> r x + b) 24 0 e
     requires forall (e in 0 .. at). d.[e] = output<t> r x e
     ensures len d = old (len d)
     ensures forall (e in 0 .. len d). e < at + r ==> d.[e] = output<t> r x e
   let absorb : (t : type where Message.Message t) -> (r : u8) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (s : inout mutable [u64; 25]) -> unit
     requires fits<t> r x && Message.split<t> x p m
-    ensures forall (e in 0 .. 25). s.[e] = lane<t> r x (block_of r (Message.span x)) 24 0 e
+    ensures forall (e in 0 .. 25). s.[e] = lane<t> r x (end_of<t> r x) 24 0 e
   let onward : (t : type where Message.Message t) -> (r : u8) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (b : usize) -> (at : usize) -> (s : inout mutable [u64; 25]) -> (d : inout mutable [u8]) -> unit
     requires fits<t> r x && Message.split<t> x p m && len d <= 1048576 && b <= len d && at = start r b && at + r <= len d
-    requires forall (e in 0 .. 25). s.[e] = lane<t> r x (block_of r (Message.span x) + b) 24 0 e
+    requires forall (e in 0 .. 25). s.[e] = lane<t> r x (end_of<t> r x + b) 24 0 e
     requires forall (e in 0 .. len d). e < at + r ==> d.[e] = output<t> r x e
     ensures len d = old (len d)
-    ensures forall (e in 0 .. 25). s.[e] = lane<t> r x (block_of r (Message.span x) + (b + 1)) 24 0 e
+    ensures forall (e in 0 .. 25). s.[e] = lane<t> r x (end_of<t> r x + (b + 1)) 24 0 e
     ensures forall (e in 0 .. len d). e < at + r + r ==> d.[e] = output<t> r x e
   let first : (t : type where Message.Message t) -> (r : u8) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (s : inout mutable [u64; 25]) -> unit
     requires fits<t> r x && Message.split<t> x p m
@@ -93,7 +99,7 @@ interface Keccak = sig
     ensures forall (e in 0 .. 25). s.[e] = lane<t> r x n 24 0 e
   let lemma output_at : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (b : usize) -> (q : usize) -> (i : usize) -> (w : u64) -> unit
     requires fits<t> r x && i <= 1048576 && q < r && b <= i && start r b + q = i
-    requires w = lane<t> r x (block_of r (Message.span x) + b) 24 0 (q / 8)
+    requires w = lane<t> r x (end_of<t> r x + b) 24 0 (q / 8)
     ensures output<t> r x i = byte_of w (q % 8)
   let spec byte_at : (w : u64) -> (i : usize) -> u8
     requires i < 8
@@ -110,11 +116,11 @@ interface Keccak = sig
     ensures (i * 8 + e) / 8 = i && (i * 8 + e) % 8 = e
   let lemma output_in : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (b : usize) -> (i : usize) -> (o : usize) -> (w : u64) -> (e : usize) -> unit
     requires fits<t> r x && o <= 1048568 && i * 8 < r && b <= o && start r b + i * 8 = o && o <= e && e < o + 8
-    requires w = lane<t> r x (block_of r (Message.span x) + b) 24 0 i
+    requires w = lane<t> r x (end_of<t> r x + b) 24 0 i
     ensures output<t> r x e = byte_at w (e - o)
   let lemma outputs_at : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (b : usize) -> (i : usize) -> (o : usize) -> (w : u64) -> unit
     requires fits<t> r x && o <= 1048568 && i * 8 < r && b <= o && start r b + i * 8 = o
-    requires w = lane<t> r x (block_of r (Message.span x) + b) 24 0 i
+    requires w = lane<t> r x (end_of<t> r x + b) 24 0 i
     ensures forall (e in o .. o + 8). output<t> r x e = byte_at w (e - o)
   let permute : (s : inout mutable [u64; 25]) -> unit
     ensures forall (e in 0 .. 25). s.[e] = part_of (old s) 24 0 e
@@ -133,13 +139,26 @@ interface Keccak = sig
     ensures (lane<t> r x n 0 0 i = lane<t> r x (n - 1) 24 0 i ^ word<t> r x n i)
   let lemma place_is : (r : u8) -> (b : usize) -> (q : usize) -> (i : usize) -> unit
     requires (r = 136 || r = 168) && i <= 1048576 && q < r && b <= i && start r b + q = i
-    ensures block_of r i = b && place_of r i = q
+    ensures block_of r i = b
+    ensures place_of r i = q
   let spec part_of : (a : [u64; 25]) -> (k : usize) -> (j : usize) -> (i : usize) -> u64
     requires i < 25 && k <= 24 && j <= 2
   let lemma follow_column : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (a : [u64; 25]) -> (k : usize) -> unit
     requires fits<t> r x && n < 72057594037927936 && k < 24
     requires forall (e in 0 .. 25). part_of a k 0 e = lane<t> r x n k 0 e
     ensures forall (e in 0 .. 25). part_of a k 1 e = lane<t> r x n k 1 e
+  let lemma rolled_from : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (a : [u64; 25]) -> (k : usize) -> (i : usize) -> (s : usize) -> (c : usize) -> (d : usize) -> unit
+    requires i < 25 && fits<t> r x && n < 72057594037927936 && k < 24
+    requires s = source.[i] && c = right source.[i] 4 && d = right source.[i] 1 && s < 25 && c < 25 && d < 25
+    requires part_of a k 0 s = lane<t> r x n k 0 s
+    requires part_of a k 1 c = lane<t> r x n k 1 c
+    requires part_of a k 1 d = lane<t> r x n k 1 d
+    ensures part_of a k 2 i = lane<t> r x n k 2 i
+  let lemma rolled_same : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (a : [u64; 25]) -> (k : usize) -> (i : usize) -> unit
+    requires i < 25 && fits<t> r x && n < 72057594037927936 && k < 24
+    requires forall (e in 0 .. 25). part_of a k 0 e = lane<t> r x n k 0 e
+    requires forall (e in 0 .. 25). part_of a k 1 e = lane<t> r x n k 1 e
+    ensures part_of a k 2 i = lane<t> r x n k 2 i
   let lemma follow_rolled : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (a : [u64; 25]) -> (k : usize) -> unit
     requires fits<t> r x && n < 72057594037927936 && k < 24
     requires forall (e in 0 .. 25). part_of a k 0 e = lane<t> r x n k 0 e
@@ -277,8 +296,15 @@ let spec lane (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (k
 let byte_of (w : u64) (i : usize) : u8
 = (w >> (i * 8)) & 255
 
+let spec end_of (t : type where Message.Message t) (r : u8) (x : t) : int{0..8477648662778726} @opaque
+= block_of r (Message.span x)
+
+let lemma end_is (t : type where Message.Message t) (r : u8) (x : t) (n : usize) : unit
+  with end_of
+= ()
+
 let spec output (t : type where Message.Message t) (r : u8) (x : t) (i : usize) : u8 @opaque
-= byte_of (lane<t> r x (block_of r (Message.span x) + block_of r i) 24 0 (place_of r i / 8)) (place_of r i % 8)
+= byte_of (lane<t> r x (end_of<t> r x + block_of r i) 24 0 (place_of r i / 8)) (place_of r i % 8)
 
 let xor5 (a : u64) (b : u64) (c : u64) (d : u64) (e : u64) : u64
   ensures result = all_of a b c d e
@@ -475,10 +501,16 @@ let lemma follow_column (t : type where Message.Message t) (r : u8) (x : t) (n :
     invariant forall (e in 0 .. i). part_of a k 1 e = lane<t> r x n k 1 e
   do lane_column<t> r x n k i; column_is a k i done
 
+let lemma rolled_from (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (a : [u64; 25]) (k : usize) (i : usize) (s : usize) (c : usize) (d : usize) : unit
+= lane_rolled<t> r x n k i; rolled_is a k i
+
+let lemma rolled_same (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (a : [u64; 25]) (k : usize) (i : usize) : unit
+= rolled_from<t> r x n a k i source.[i] (right source.[i] 4) (right source.[i] 1)
+
 let lemma follow_rolled (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (a : [u64; 25]) (k : usize) : unit
 = for i in 0 .. 25
     invariant forall (e in 0 .. i). part_of a k 2 e = lane<t> r x n k 2 e
-  do lane_rolled<t> r x n k i; rolled_is a k i done
+  do rolled_same<t> r x n a k i done
 
 let lemma follow_crossed (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (a : [u64; 25]) (k : usize) : unit
 = for i in 0 .. 25
@@ -562,7 +594,7 @@ let next (t : type where Message.Message t) (r : u8) (spec x : t) (p : [u8]) (m 
   permute s
 
 let lemma place_is (r : u8) (b : usize) (q : usize) (i : usize) : unit
-= ()
+= if r = 136 then () else ()
 
 let lemma output_at (t : type where Message.Message t) (r : u8) (x : t) (b : usize) (q : usize) (i : usize) (w : u64) : unit
   with output
@@ -577,15 +609,20 @@ let lemma byte_is (w : u64) (i : usize) : unit
 = ()
 
 (* The bytes of a lane, which go out as one word. *)
-let put (w : u64) (d : inout mutable [u8]) (o : usize) : unit
-= for e in o .. o + 8
-    invariant len d = old (len d)
-    invariant forall (f in 0 .. o). d.[f] = old d.[f]
-    invariant forall (f in o .. e). d.[f] = byte_at w (f - o)
+let put_all (w : u64) (v : inout mutable [u8]) : unit
+  requires len v = 8
+  ensures len v = 8
+  ensures forall (e in 0 .. 8). v.[e] = byte_at w e
+= for e in 0 .. 8
+    invariant len v = 8
+    invariant forall (f in 0 .. e). v.[f] = byte_at w f
   do
-    byte_is w (e - o);
-    d.[e] <- byte_of w (e - o)
+    byte_is w e;
+    v.[e] <- byte_of w e
   done
+
+let put (w : u64) (d : inout mutable [u8]) (o : usize) : unit
+= put_all w d.[o .. o + 8]
 
 let lemma in_lane (i : usize) (e : usize) : unit
 = ()
@@ -628,6 +665,7 @@ let give (t : type where Message.Message t) (r : u8) (spec x : t) (p : [u8]) (m 
 (* The state after the whole message. *)
 let absorb (t : type where Message.Message t) (r : u8) (spec x : t) (p : [u8]) (m : [u8]) (s : inout mutable [u64; 25]) : unit
 = Message.split_size<t> x p m;
+  end_is<t> r x (len p + len m);
   first<t> r x p m s;
   for n in 0 .. block_of r (len p + len m)
     invariant forall (e in 0 .. 25). s.[e] = lane<t> r x n 24 0 e
@@ -636,6 +674,7 @@ let absorb (t : type where Message.Message t) (r : u8) (spec x : t) (p : [u8]) (
 (* The block after b, and its bytes. *)
 let onward (t : type where Message.Message t) (r : u8) (spec x : t) (p : [u8]) (m : [u8]) (b : usize) (at : usize) (s : inout mutable [u64; 25]) (d : inout mutable [u8]) : unit
 = Message.split_size<t> x p m;
+  end_is<t> r x (len p + len m);
   let n : usize = block_of r (len p + len m) + (b + 1) in
   next<t> r x p m n s;
   give<t> r x p m (b + 1) (at + r) s d
@@ -648,7 +687,7 @@ let shake (t : type where Message.Message t) (r : u8) (spec x : t) (p : [u8]) (m
   let at : mutable usize = 0 in
   while at + r < len d
     invariant len d = old (len d) && at <= len d && b <= len d && at = start r b
-    invariant forall (e in 0 .. 25). s.[e] = lane<t> r x (block_of r (Message.span x) + b) 24 0 e
+    invariant forall (e in 0 .. 25). s.[e] = lane<t> r x (end_of<t> r x + b) 24 0 e
     invariant forall (e in 0 .. len d). e < at + r ==> d.[e] = output<t> r x e
     decreases len d - at
   do
