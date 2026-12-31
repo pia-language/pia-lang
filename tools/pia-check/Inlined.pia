@@ -25,7 +25,7 @@ module Pia.Check.Inlined : Inlined
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, means, start, arg_of, takes, row, meaning, from_row, nth_arg, is_takes, put }
 import Pia.Check.Forms.Forms { base, notes, top, the_top, of_two, is_of_two, operand, the_operand }
-import Pia.Check.Asked.Asked { home, place, image, find_image, buffer, is_buffer, operands, the_operands, held_there, is_held_there, length_there, is_length_there, giver, the_giver, is_giver, has_giver, does_apply }
+import Pia.Check.Asked.Asked { home, place, image, find_image, buffer, is_buffer, operands, the_operands, held_there, is_held_there, length_there, is_length_there, giver, the_giver, is_giver, has_giver, does_apply, clear, the_clear }
 
 interface Inlined = sig
   (** One more than the last of the first i values of the contract at h that has
@@ -56,7 +56,7 @@ interface Inlined = sig
     ensures result ==> all_fitted c k l n g b s from whose
   (** Looks among the terms of b up to `hi` for those that say what a call of
       function g gives, where s has the terms of its parameters. *)
-  let note : (c : core) -> (k : code) -> (l : logic) -> (at : [u32]) -> (size : [u8]) -> (long : [u8]) -> (by : [u32]) -> (own : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (held : [u32]) -> (still : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (g : usize) -> (b : base) -> (hi : usize) -> (s : place) -> unit
+  let note : (c : core) -> (k : code) -> (l : logic) -> (at : [u32]) -> (size : [u8]) -> (long : [u8]) -> (by : [u32]) -> (own : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (held : [u32]) -> (still : [u32]) -> (fine : [u8]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (g : usize) -> (b : base) -> (hi : usize) -> (s : place) -> unit
     ensures len inner = old (len inner)
 end
 
@@ -86,7 +86,7 @@ let spec passes (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
 = let y = operand k p j in
   if get k.said (h.value + j) <> int x + 1 then length_there c k l n g b s y w
   else if buffer c k (h.value + j) then held_there c k l n g b s p y w
-  else image c k l n g b s y w 0 0 40 <> 0
+  else image c k l n g b s y w 0 0 40 <> 0 || image c k l n g b s y (clear c l n b w) 0 0 40 <> 0
 
 let does_pass (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (h : base) (j : u32) (x : u32) (w : u32) : bool
   ensures result = passes c k l n g b s p h j x w
@@ -96,7 +96,7 @@ with passes
   let x' : u64 = x in
   if row k.said (vb + j) <> x' + 1 then is_length_there c k l n g b s y w
   else if is_buffer c k (vb + j) then is_held_there c k l n g b s p y w
-  else find_image c k l n g b s y w 0 0 40 <> 0
+  else find_image c k l n g b s y w 0 0 40 <> 0 || find_image c k l n g b s y (the_clear c l n b w) 0 0 40 <> 0
 
 let spec like (c : core) (l : logic) (b : base) (h : base) (x : u32) (w : u32) : bool @opaque
 = get l.top (h.term + x) = get l.top (b.term + w) && get l.sort (h.term + x) = get l.sort (b.term + w) &&
@@ -224,7 +224,7 @@ with all_fitted
   done;
   on
 
-let note (c : core) (k : code) (l : logic) (at : [u32]) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (g : usize) (b : base) (hi : usize) (s : place) : unit
+let note (c : core) (k : code) (l : logic) (at : [u32]) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u8]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (g : usize) (b : base) (hi : usize) (s : place) : unit
 = let tb : usize = b.term in
   let vb : usize = from_row k.vend g in
   for p in from_row c.fend g .. row c.fend g do
@@ -247,7 +247,7 @@ let note (c : core) (k : code) (l : logic) (at : [u32]) (size : [u8]) (long : [u
           \ terms the later is kept, which the other may be a part of.
           let some = does_say_it c k l h p r x x' y' && does_apply c k l h p r y' = false in
           for t in tb .. (if some && hi <= 0xffff_ffff then hi else tb) invariant len inner = old (len inner) do
-            if row inner v > t - tb || does_bring c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner } g b s p r j x (t - tb) = false then ()
+            if row inner v > t - tb || does_bring c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = fine; inner = inner } g b s p r j x (t - tb) = false then ()
             else (
               put inner v (t - tb + 1);
               put from v (if x < 0xffff_ffff then x + 1 else 0);

@@ -606,7 +606,7 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
         for t in lo .. hi do put inner t 0 done;
         let q = row k.takes g in
         let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-        note c k l at size long by own one two since held still inner from whose g b (row l.tend m) start';
+        note c k l at size long by own one two since held still [] inner from whose g b (row l.tend m) start';
         for x in from_row l.xend m .. row l.xend m do
           let due = meaning c.class l.axiom x = 16 in
           if row c.how m = 7 && (meaning c.class l.axiom x = 24 || due && mark owed x <> 0) && (is_named_back c k l same g b m x || is_named_only c k l same g b m x || is_name_ranged c k l same g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m x)

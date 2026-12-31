@@ -322,6 +322,8 @@ interface Asked = sig
   (** Term z, or what an `if` in it chooses where `fine` has its condition as one
       that is always so. *)
   let spec clear : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (z : u32) -> u32
+  let the_clear : (c : core) -> (l : logic) -> (n : notes) -> (b : base) -> (z : u32) -> u32
+    ensures result = clear c l n b z
   let spec eased : (c : core) -> (l : logic) -> (b : base) -> (u : u32) -> u32
   (** The type named at t is a stand-in for one that a generic takes, and the
       term x is of the sort that has its values and no others. *)

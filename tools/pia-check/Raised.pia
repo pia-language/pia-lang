@@ -514,7 +514,7 @@ let try_inside (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by
     let to = row k.takes p in
     let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
     for t in lo .. hi do put inner t 0 done;
-    note c k l at size long by own one two since held still inner from whose p b (row l.tend f) s;
+    note c k l at size long by own one two since held still [] inner from whose p b (row l.tend f) s;
     let n' : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = fine; inner = inner.[0 .. hi] } in
     check c k l n' f b && is_met_inside c k l n' m from whose f b i g)
 
