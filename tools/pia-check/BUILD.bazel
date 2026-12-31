@@ -1709,10 +1709,12 @@ sh_test(
         "$(rootpath :pia-check)",
         "$(rootpath testdata/instances.pia)",
         "$(rootpath testdata/wholes.pia)",
+        "$(rootpath testdata/twins.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/instances.pia",
+        "testdata/twins.pia",
         "testdata/wholes.pia",
         ":pia-check",
         "//tools/piac",

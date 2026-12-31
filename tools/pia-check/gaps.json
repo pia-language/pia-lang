@@ -3,25 +3,17 @@
   "lib/Pia/Core/Algo/BinarySearch.pia": {
    "instances": 3
   },
-  "lib/Pia/Core/Algo/Heap.pia": {
-   "instances": 15
-  },
+  "lib/Pia/Core/Algo/Heap.pia": {},
   "lib/Pia/Core/Algo/Merge.pia": {
    "goals": 1
   },
   "lib/Pia/Core/Algo/Modify.pia": {},
-  "lib/Pia/Core/Algo/Numeric.pia": {
-   "instances": 3
-  },
-  "lib/Pia/Core/Algo/PartialSort.pia": {
-   "instances": 22
-  },
+  "lib/Pia/Core/Algo/Numeric.pia": {},
+  "lib/Pia/Core/Algo/PartialSort.pia": {},
   "lib/Pia/Core/Algo/Partition.pia": {},
   "lib/Pia/Core/Algo/Permutation.pia": {},
   "lib/Pia/Core/Algo/Remove.pia": {},
-  "lib/Pia/Core/Algo/Search.pia": {
-   "instances": 3
-  },
+  "lib/Pia/Core/Algo/Search.pia": {},
   "lib/Pia/Core/Algo/Set.pia": {
    "instances": 9
   },
@@ -40,23 +32,16 @@
   "lib/Pia/Core/Digits.pia": {},
   "lib/Pia/Core/Hash.pia": {},
   "lib/Pia/Core/Int.pia": {},
-  "lib/Pia/Core/Option.pia": {
-   "instances": 1
-  },
+  "lib/Pia/Core/Option.pia": {},
   "lib/Pia/Core/Order.pia": {
-   "asks": 8,
-   "instances": 58
+   "asks": 8
   },
   "lib/Pia/Core/Ratio.pia": {},
-  "lib/Pia/Core/Result.pia": {
-   "instances": 10
-  },
+  "lib/Pia/Core/Result.pia": {},
   "lib/Pia/Core/Utf8.pia": {
    "meanings": 1
   },
-  "lib/Pia/Math/Cost.pia": {
-   "instances": 6
-  },
+  "lib/Pia/Math/Cost.pia": {},
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
   "tests/verify/address_views.pia": {
@@ -87,8 +72,7 @@
    "contracts": 1
   },
   "tests/verify/blanket_param.pia": {
-   "contracts": 1,
-   "instances": 1
+   "contracts": 1
   },
   "tests/verify/body_after_ensures.pia": {},
   "tests/verify/borrow_interface.pia": {},
@@ -105,7 +89,7 @@
    "goals": 4,
    "promises": 1,
    "calls": 5,
-   "instances": 5
+   "instances": 1
   },
   "tests/verify/box_error_payload.pia": {
    "facts": 2
@@ -147,9 +131,7 @@
   "tests/verify/concept_writing_requirement.pia": {
    "instances": 1
   },
-  "tests/verify/concepts.pia": {
-   "instances": 1
-  },
+  "tests/verify/concepts.pia": {},
   "tests/verify/const_array_views.pia": {
    "meanings": 1
   },
@@ -161,7 +143,7 @@
   },
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
-   "instances": 7
+   "instances": 5
   },
   "tests/verify/cost_contract_branches.pia": {},
   "tests/verify/cost_functions.pia": {},
@@ -204,9 +186,7 @@
   "tests/verify/frames_opaque.pia": {
    "facts": 2
   },
-  "tests/verify/generic_calls.pia": {
-   "instances": 4
-  },
+  "tests/verify/generic_calls.pia": {},
   "tests/verify/generic_concrete_call.pia": {},
   "tests/verify/generic_inherited_contract.pia": {},
   "tests/verify/generic_lemma_calls.pia": {},
@@ -219,9 +199,7 @@
    "instances": 2
   },
   "tests/verify/generic_partial_instance.pia": {},
-  "tests/verify/generic_requirement_costs.pia": {
-   "instances": 1
-  },
+  "tests/verify/generic_requirement_costs.pia": {},
   "tests/verify/generic_size_of.pia": {
    "facts": 6,
    "instances": 4
@@ -289,7 +267,7 @@
   "tests/verify/lambda_in_generic.pia": {
    "contracts": 8,
    "facts": 2,
-   "instances": 2
+   "instances": 1
   },
   "tests/verify/lambda_once.pia": {
    "instances": 1
@@ -597,7 +575,7 @@
    "goals": 5,
    "promises": 4,
    "calls": 3,
-   "instances": 3
+   "instances": 2
   },
   "tests/verify/vec_region.pia": {
    "goals": 4,

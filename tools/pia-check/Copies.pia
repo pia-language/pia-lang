@@ -4,7 +4,7 @@
    A generic is proved once, over types of which nothing is known, and that
    proof then stands for each instance. It does where the instance runs the
    same code, at types put for those (`instance_ok` in
-   tests/lean/Contract.lean). `copies` compares the two, function f and its
+   tests/lean/Contract.lean). `matched` compares the two, function f and its
    proof d, column by column:
 
    - the same operations in the same order, nested alike, on the same values,
@@ -17,6 +17,13 @@
    - each calls the same function, or two copies of one proof, or f calls one
      that meets the requirement that d calls, or neither has a proof here and
      their names differ only in types, as `C<t>.f` and `C<u>.f` (`called`).
+     The one that d calls may have been proved again for d: with the code of the
+     proof that the one f calls is a copy of, or with that of the one f calls,
+     which was proved again for f (`again`).
+
+   A proof asks whether two values of such a type are the same by a call of
+   `pia.eq<t>`, which means just that. At a type of numbers an instance has the
+   comparison in its place (`equals`).
 
    tests/lean/Copies.lean proves that such code is the proof's with one type put
    for each, and that it need not be where one is put for two. That the size of a
@@ -67,8 +74,9 @@ interface Copies = sig
   (** Each of the n names from q on may be put for the one at its place from p
       on. *)
   let spec all_fit : (class : [u8]) -> (l : logic) -> (xs : [u32]) -> (p : usize) -> (q : usize) -> (n : usize) -> bool
-  (** Where two of those from p on are the same, so are those put for them. *)
-  let spec one_for_one : (xs : [u32]) -> (p : usize) -> (q : usize) -> (n : usize) -> bool
+  (** Where two of those from p on are the same, so are those put for them,
+      except for the name `but`. *)
+  let spec one_for_one : (xs : [u32]) -> (p : usize) -> (q : usize) -> (n : usize) -> (but : u32) -> bool
   (** The n bytes from p on are those from q on. *)
   let spec go_alike : (names : [u8]) -> (p : usize) -> (q : usize) -> (n : usize) -> bool
   (** The types of which a proof knows nothing that are named at p and at q are
@@ -104,16 +112,39 @@ interface Copies = sig
   (** The names a and b are the same but for the types in them. *)
   let spec but_for_types : (l : logic) -> (a : u32) -> (b : u32) -> bool
   let spec called : (c : core) -> (l : logic) -> (a : u32) -> (b : u32) -> bool
-  let spec all_called : (c : core) -> (l : logic) -> (p : usize) -> (q : usize) -> (n : usize) -> bool
+  (** Operation p asks whether two values are the same, by the name that this has
+      for a type that a proof knows nothing of, and q whether two numbers or two bools are. *)
+  let spec equals : (c : core) -> (k : code) -> (l : logic) -> (p : usize) -> (q : usize) -> bool
+  (** Each of the n operations from q on is the one at its place from p on, but
+      where it `equals`. *)
+  let spec same_ops : (c : core) -> (k : code) -> (l : logic) -> (p : usize) -> (q : usize) -> (n : usize) -> bool
+  (** The name of no bytes, which an operation has that says no more of itself, if
+      it is the first one, and none if not. *)
+  let spec silent : (l : logic) -> u32
   (** How many rows the part of f has, where parts end at `ends`. *)
   let spec rows : (ends : [u32]) -> (f : usize) -> u32
   (** How many operands the n operations from p on have. *)
   let spec reads : (k : code) -> (p : u32) -> (n : u32) -> u32
-  (** The code of function f is that of d. *)
-  let spec same_code : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (d : usize) -> bool
+  (** The code of function f is that of d, but for what it names. *)
+  let spec same_code : (c : core) -> (k : code) -> (f : usize) -> (d : usize) -> bool
   (** At types put for those of d. *)
   let spec same_types : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (d : usize) -> bool
-  let spec copies : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (d : usize) -> bool
+  (** Each of the first i operations of f calls what `goes`, or two functions of
+      which that is so for them have the same code, at types put for those of one,
+      and all that they call goes in turn, n deep. *)
+  let spec all_go : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (d : usize) -> (n : u8) -> (i : u32) -> bool
+  (** Function f has the code of d, at types put for those of d. *)
+  let spec matched : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (d : usize) -> (n : u8) -> bool
+  (** What the i-th operation of f calls does what the proof d took that of its
+      own to: they are `called` so, or each calls itself. *)
+  let spec goes : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (d : usize) -> (i : u32) -> bool
+  (** No other's proof stands for that of function g: it has its own goals, here or
+      in the module it is from. *)
+  let spec stands_alone : (c : core) -> (g : usize) -> bool
+  (** Or it does if the code of g is that of e, which has some: d's `stands_alone`
+      and is e, and f's is g, another one, or else d's is g, and f's rests on the
+      proof e. *)
+  let spec again : (c : core) -> (a : u32) -> (b : u32) -> (g : usize) -> (e : usize) -> bool
   (** Function f is a copy of the proof that it rests on. *)
   let spec is_copy : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> bool
   (** Writes where each name's function is, for `copied`. *)
@@ -529,62 +560,63 @@ with one_type
 let spec all_fit (class : [u8]) (l : logic) (xs : [u32]) (p : usize) (q : usize) (n : usize) : bool @opaque
 = forall (i in 0 .. n). fits class l (get xs (p + i)) (get xs (q + i))
 
-let spec one_for_one (xs : [u32]) (p : usize) (q : usize) (n : usize) : bool @opaque
-= forall (i in 0 .. n) (j in 0 .. n). get xs (p + i) = get xs (p + j) ==> get xs (q + i) = get xs (q + j)
+let spec one_for_one (xs : [u32]) (p : usize) (q : usize) (n : usize) (but : u32) : bool @opaque
+= forall (i in 0 .. n) (j in 0 .. n). get xs (p + i) = get xs (p + j) && get xs (p + i) <> but ==> get xs (q + i) = get xs (q + j)
 
 let spec is_put (to : [u32]) (a : u32) (b : u32) : bool @opaque
 = get to a > 0 && get to a - 1 = b
 
 (* The names there are put for those that `to` has them for. *)
-let spec noted (to : [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) : bool @opaque
-= forall (i in 0 .. n). is_put to (get xs (p + i)) (get xs (q + i))
+let spec noted (to : [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) (but : u32) : bool @opaque
+= forall (i in 0 .. n). get xs (p + i) = but || is_put to (get xs (p + i)) (get xs (q + i))
 
-let lemma none_noted (to : [u32]) (xs : [u32]) (p : usize) (q : usize) : unit
-  ensures noted to xs p q 0
+let lemma none_noted (to : [u32]) (xs : [u32]) (p : usize) (q : usize) (but : u32) : unit
+  ensures noted to xs p q 0 but
 with noted
 = ()
 
-let lemma one_noted (to : [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) : unit
-  requires n < max u32 && noted to xs p q n && is_put to (get xs (p + n)) (get xs (q + n))
-  ensures noted to xs p q (n + 1)
+let lemma one_noted (to : [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) (but : u32) : unit
+  requires n < max u32 && noted to xs p q n but && (get xs (p + n) = but || is_put to (get xs (p + n)) (get xs (q + n)))
+  ensures noted to xs p q (n + 1) but
 with noted
 = ()
 
-let lemma so_one (to : [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) : unit
-  requires noted to xs p q n
-  ensures one_for_one xs p q n
+let lemma so_one (to : [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) (but : u32) : unit
+  requires noted to xs p q n but
+  ensures one_for_one xs p q n but
 with noted, one_for_one, is_put
 = ()
 
 (* Notes that b is put for a, unless another is. *)
-let note (to : inout mutable [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) (a : u32) (b : u32) : bool
-  requires noted to xs p q n
+let note (to : inout mutable [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) (but : u32) (a : u32) (b : u32) : bool
+  requires noted to xs p q n but
   ensures len to = old (len to)
-  ensures noted to xs p q n
+  ensures noted to xs p q n but
   ensures result ==> is_put to a b
 with noted, is_put
 = if a >= len to || b = max u32 then false
   else if to.[a] = 0 then (to.[a] <- b + 1; true)
   else to.[a] = b + 1
 
-(* Whether the n names from q on are each put for one name from p on. *)
-let is_one (to : inout mutable [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) : bool
+(* Whether the n names from q on are each put for one name from p on, which is
+   not `but`. *)
+let is_one (to : inout mutable [u32]) (xs : [u32]) (p : usize) (q : usize) (n : usize) (but : u32) : bool
   requires p + n <= max usize && q + n <= max usize && n <= max u32
   ensures len to = old (len to)
-  ensures result ==> one_for_one xs p q n
-= none_noted to xs p q;
+  ensures result ==> one_for_one xs p q n but
+= none_noted to xs p q but;
   let ok : mutable bool = true in
   let i : mutable usize = 0 in
   while ok && i < n
     invariant i <= n && len to = old (len to)
-    invariant ok ==> noted to xs p q i
+    invariant ok ==> noted to xs p q i but
     decreases n - i + (if ok then 1 else 0)
   do
     let a = row xs (p + i) in
     let b = row xs (q + i) in
-    if note to xs p q i a b then (one_noted to xs p q i; i <- i + 1) else ok <- false
+    if a = but || note to xs p q i but a b then (one_noted to xs p q i but; i <- i + 1) else ok <- false
   done;
-  (if ok then so_one to xs p q i else ());
+  (if ok then so_one to xs p q i but else ());
   ok
 
 (* Forgets them. *)
@@ -741,18 +773,44 @@ let is_called (c : core) (l : logic) (at : [u32]) (a : u32) (b : u32) : bool
   else if does_meet c at a b then true
   else are_elsewhere c at a b && is_but_for_types l a b
 
-let spec all_called (c : core) (l : logic) (p : usize) (q : usize) (n : usize) : bool @opaque
-= forall (i in 0 .. n). called c l (get c.callee (p + i)) (get c.callee (q + i))
+let spec equals (c : core) (k : code) (l : logic) (p : usize) (q : usize) : bool @opaque
+= means c.class c.oname p = 8 && (means c.class c.oname q = 69 && means c.class k.detail q = 87 || means c.class c.oname q = 70 && means c.class k.detail q = 93) &&
+  start l.nend (get k.detail p) = get l.nend (get k.detail p) &&
+  int (start l.nend (get c.callee p)) + 7 <= get l.nend (get c.callee p) &&
+  spells l.names (start l.nend (get c.callee p)) "pia.eq<"
 
-let are_called (c : core) (l : logic) (at : [u32]) (p : usize) (q : usize) (n : usize) : bool
+let does_equal (c : core) (k : code) (l : logic) (p : usize) (q : usize) : bool
+  ensures result ==> equals c k l p q
+with equals
+= let how = meaning c.class c.oname q in
+  let what = meaning c.class k.detail q in
+  if meaning c.class c.oname p <> 8 || ((how <> 69 || what <> 87) && (how <> 70 || what <> 93)) then false
+  else (
+    let s = row k.detail p in
+    let g = row c.callee p in
+    let at : usize = from_row l.nend g in
+    from_row l.nend s = row l.nend s && at + 7 <= row l.nend g && does_spell l.names at "pia.eq<")
+
+let spec same_ops (c : core) (k : code) (l : logic) (p : usize) (q : usize) (n : usize) : bool @opaque
+= forall (i in 0 .. n). get c.oname (p + i) = get c.oname (q + i) && fits c.class l (get k.detail (p + i)) (get k.detail (q + i)) || equals c k l (p + i) (q + i)
+
+let are_same_ops (c : core) (k : code) (l : logic) (p : usize) (q : usize) (n : usize) : bool
   requires p + n <= max usize && q + n <= max usize
-  ensures result ==> all_called c l p q n
-with all_called
+  ensures result ==> same_ops c k l p q n
+with same_ops
 = let ok : mutable bool = true in
   for i in 0 .. n
-    invariant ok ==> (forall (j in 0 .. i). called c l (get c.callee (p + j)) (get c.callee (q + j)))
-  do ok <- ok && is_called c l at (row c.callee (p + i)) (row c.callee (q + i)) done;
+    invariant ok ==> (forall (j in 0 .. i). get c.oname (p + j) = get c.oname (q + j) && fits c.class l (get k.detail (p + j)) (get k.detail (q + j)) || equals c k l (p + j) (q + j))
+  do
+    ok <- ok && (row c.oname (p + i) = row c.oname (q + i) && does_fit c.class l (row k.detail (p + i)) (row k.detail (q + i)) || does_equal c k l (p + i) (q + i))
+  done;
   ok
+
+let spec silent (l : logic) : u32 = if get l.nend 0 = 0 then 0 else max u32
+
+let the_silent (l : logic) : u32
+  ensures result = silent l
+= if row l.nend 0 = 0 then 0 else max u32
 
 let spec rows (ends : [u32]) (f : usize) : u32 @opaque
 = if start ends f <= get ends f then get ends f - start ends f else 0
@@ -778,14 +836,14 @@ with reads
     let b = row k.uend (e - 1) in
     if a <= b then b - a else 0)
 
-let spec same_code (c : core) (k : code) (l : logic) (f : usize) (d : usize) : bool @opaque
+let spec same_code (c : core) (k : code) (f : usize) (d : usize) : bool @opaque
 = let p = start c.fend d in
   let q = start c.fend f in
   let n = rows c.fend d in
   rows c.fend f = n && get k.takes f = get k.takes d && get k.speaks f = get k.speaks d &&
-  same c.oname p q n && same c.parent p q n && same k.region p q n && same k.gives p q n && same k.made p q n &&
+  same c.parent p q n && same k.region p q n && same k.gives p q n && same k.made p q n &&
   same k.writes p q n && no_more k.keeps p q n && no_more k.lends p q n && moved_on k.uend p q n &&
-  same k.uses (start k.uend p) (start k.uend q) (reads k p n) && all_called c l p q n
+  same k.uses (start k.uend p) (start k.uend q) (reads k p n)
 
 let spec same_types (c : core) (k : code) (l : logic) (f : usize) (d : usize) : bool @opaque
 = let p = start c.fend d in
@@ -794,27 +852,66 @@ let spec same_types (c : core) (k : code) (l : logic) (f : usize) (d : usize) : 
   let a : usize = start k.vend d in
   let b : usize = start k.vend f in
   let m = rows k.vend d in
-  rows k.vend f = m && all_fit c.class l k.types a b m && one_for_one k.types a b m && one_type l k.types a b m &&
-  all_fit c.class l k.detail p q n && one_for_one k.detail p q n && one_for_one c.callee p q n
+  rows k.vend f = m && all_fit c.class l k.types a b m && one_for_one k.types a b m (max u32) && one_type l k.types a b m &&
+  same_ops c k l p q n && one_for_one k.detail p q n (silent l) && one_for_one c.callee p q n (max u32)
 
-let spec copies (c : core) (k : code) (l : logic) (f : usize) (d : usize) : bool = same_code c k l f d && same_types c k l f d
+let spec goes (c : core) (k : code) (l : logic) (f : usize) (d : usize) (i : u32) : bool @opaque
+= called c l (get c.callee (start c.fend d + i)) (get c.callee (start c.fend f + i)) || equals c k l (start c.fend d + i) (start c.fend f + i) ||
+  get c.callee (start c.fend d + i) = get c.fname d && get c.callee (start c.fend f + i) = get c.fname f
+
+let spec stands_alone (c : core) (g : usize) : bool = get c.how g = 0 || get c.how g = 4
+
+let spec again (c : core) (a : u32) (b : u32) (g : usize) (e : usize) : bool @opaque
+= rows c.fend e > 0 &&
+  (stands_alone c e && stands_alone c g && get c.fname e = a && get c.fname g = b ||
+   stands_alone c g && get c.fname g = a &&
+   (exists (h in 0 .. len c.fname). c.fname.[h] = b && (get c.how h = 1 || get c.how h = 6) && get c.why h = get c.fname e))
+
+let rec spec all_go (c : core) (k : code) (l : logic) (f : usize) (d : usize) (n : u8) (i : u32) : bool @opaque
+  decreases 0x1_0000_0000 * int n + i
+= i = 0 ||
+  all_go c k l f d n (i - 1) &&
+  (goes c k l f d (i - 1) ||
+   n > 0 && (exists (g in 0 .. len c.fname) (e in 0 .. len c.fname).
+     again c (get c.callee (start c.fend d + (i - 1))) (get c.callee (start c.fend f + (i - 1))) g e &&
+     same_code c k g e && same_types c k l g e && all_go c k l g e (n - 1) (rows c.fend e)))
+
+let spec matched (c : core) (k : code) (l : logic) (f : usize) (d : usize) (n : u8) : bool @opaque
+= same_code c k f d && same_types c k l f d && all_go c k l f d n (rows c.fend d)
+
+let lemma none_go (c : core) (k : code) (l : logic) (f : usize) (d : usize) (n : u8) : unit
+  ensures all_go c k l f d n 0
+with all_go
+= ()
+
+let lemma one_goes (c : core) (k : code) (l : logic) (f : usize) (d : usize) (n : u8) (i : u32) : unit
+  requires i < max u32 && all_go c k l f d n i && goes c k l f d i
+  ensures all_go c k l f d n (i + 1)
+with all_go
+= ()
+
+let lemma one_again (c : core) (k : code) (l : logic) (f : usize) (d : usize) (n : u8) (i : u32) (g : usize) (e : usize) : unit
+  requires i < max u32 && n > 0 && all_go c k l f d n i && g < len c.fname && e < len c.fname && matched c k l g e (n - 1)
+  requires again c (get c.callee (start c.fend d + i)) (get c.callee (start c.fend f + i)) g e
+  ensures all_go c k l f d n (i + 1)
+with all_go, matched
+= ()
 
 let spec is_copy (c : core) (k : code) (l : logic) (f : usize) : bool @opaque
 = f < len c.fname && (get c.how f = 1 || get c.how f = 6) &&
-  (exists (d in 0 .. len c.fname). c.fname.[d] = get c.why f && copies c k l f d)
+  (exists (d in 0 .. len c.fname). c.fname.[d] = get c.why f && matched c k l f d 3)
 
-let is_same_code (c : core) (k : code) (l : logic) (at : [u32]) (f : usize) (d : usize) : bool
-  ensures result ==> same_code c k l f d
+let is_same_code (c : core) (k : code) (f : usize) (d : usize) : bool
+  ensures result ==> same_code c k f d
 with same_code
 = let p = from_row c.fend d in
   let q = from_row c.fend f in
   let n = rows_of c.fend d in
   if rows_of c.fend f <> n || row k.takes f <> row k.takes d || row k.speaks f <> row k.speaks d then false
-  else if is_same c.oname p q n = false || is_same c.parent p q n = false || is_same k.region p q n = false then false
+  else if is_same c.parent p q n = false || is_same k.region p q n = false then false
   else if is_same k.gives p q n = false || is_same k.made p q n = false || is_same k.writes p q n = false then false
   else if is_no_more k.keeps p q n = false || is_no_more k.lends p q n = false || is_moved_on k.uend p q n = false then false
-  else if is_same k.uses (from_row k.uend p) (from_row k.uend q) (reads_of k p n) = false then false
-  else are_called c l at p q n
+  else is_same k.uses (from_row k.uend p) (from_row k.uend q) (reads_of k p n)
 
 let is_same_types (c : core) (k : code) (l : logic) (f : usize) (d : usize) (to : inout mutable [u32]) : bool
   ensures len to = old (len to)
@@ -827,15 +924,64 @@ with same_types
   let b : usize = from_row k.vend f in
   let m = rows_of k.vend d in
   if rows_of k.vend f <> m then false
-  else if do_all_fit c.class l k.types a b m = false || do_all_fit c.class l k.detail p q n = false then false
+  else if do_all_fit c.class l k.types a b m = false || are_same_ops c k l p q n = false then false
   else (
-    let one = is_one to k.types a b m in
-    let two = one && is_one to k.detail p q n in
-    let three = two && is_one to c.callee p q n in
+    let one = is_one to k.types a b m (max u32) in
+    let two = one && is_one to k.detail p q n (the_silent l) in
+    let three = two && is_one to c.callee p q n (max u32) in
     forget to k.types a m;
     forget to k.detail p n;
     forget to c.callee p n;
     three && is_one_type l k.types a b m)
+
+let does_go (c : core) (k : code) (l : logic) (at : [u32]) (f : usize) (d : usize) (i : u32) : bool
+  ensures result ==> goes c k l f d i
+with goes
+= let p : usize = from_row c.fend d + i in
+  let q : usize = from_row c.fend f + i in
+  let a = row c.callee p in
+  let b = row c.callee q in
+  is_called c l at a b || does_equal c k l p q || a = row c.fname d && b = row c.fname f
+
+(* Which two would have to have the same code for that, if any would do. *)
+let which (c : core) (at : [u32]) (a : u32) (b : u32) : (g : usize, e : usize)
+  ensures g < len c.fname && e < len c.fname ==> again c a b g e
+with again
+= let x = find c at a in
+  let y = find c at b in
+  let none = len c.fname in
+  if x >= none || y >= none || rows_of c.fend x = 0 || (row c.how x <> 0 && row c.how x <> 4) then (none, none)
+  else if row c.how y = 0 || row c.how y = 4 then (y, x)
+  else if row c.how y = 1 || row c.how y = 6 then (
+    let e = find c at (row c.why y) in
+    if e >= none || rows_of c.fend e = 0 || row c.fname e <> row c.why y then (none, none) else (x, e))
+  else (none, none)
+
+let rec is_matched (c : core) (k : code) (l : logic) (at : [u32]) (f : usize) (d : usize) (n : u8) (to : inout mutable [u32]) : bool
+  ensures len to = old (len to)
+  ensures result ==> matched c k l f d n
+  decreases n
+with matched
+= if is_same_code c k f d = false || is_same_types c k l f d to = false then false
+  else (
+    let m = rows_of c.fend d in
+    let ok : mutable bool = true in
+    let i : mutable u32 = 0 in
+    none_go c k l f d n;
+    while ok && i < m
+      invariant i <= m && len to = old (len to)
+      invariant ok ==> all_go c k l f d n i
+      decreases m - i + (if ok then 1 else 0)
+    do
+      if does_go c k l at f d i then (one_goes c k l f d n i; i <- i + 1)
+      else if n = 0 then ok <- false
+      else (
+        let g, e = which c at (row c.callee (from_row c.fend d + i)) (row c.callee (from_row c.fend f + i)) in
+        if g >= len c.fname || e >= len c.fname then ok <- false
+        else if is_matched c k l at g e (n - 1) to then (one_again c k l f d n i g e; i <- i + 1)
+        else ok <- false)
+    done;
+    ok)
 
 let place (c : core) (at : inout mutable [u32]) : unit
 = for s in 0 .. len at
@@ -854,9 +1000,7 @@ with is_copy
   else (
     let d = find c at (row c.why f) in
     if d >= len c.fname then false
-    else (
-      let is_alike = is_same_code c k l at f d in
-      is_alike && is_same_types c k l f d to))
+    else is_matched c k l at f d 3 to)
 
 let is_whole (l : logic) (a : u32) : bool = does_spell l.names (from_row l.nend a) "whole "
 

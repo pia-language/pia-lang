@@ -9,6 +9,7 @@ piac=$2
 check=$3
 instances=$4
 wholes=$5
+twins=$6
 
 core=$tmp/instances.core
 "$piac" --verify --no-lint --core-file="$core" "$instances" >/dev/null ||
@@ -100,4 +101,25 @@ strings=$((named + 7 * ops + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(w
 text=$((8 + 4 * (strings + $(word 0))))
 is "a store" "$(each "$named" "$ops" "$(string pia.store)" "$(string pia.len)" " more do once")" " 3 4 4 3"
 is "a division" "$(each "$named" "$ops" "$(string pia.div)" "$(string pia.len)" " more do once")" " 2 4 4 3 3"
+
+# What was made again for the proof of a generic is compared by its code: a
+# specification function that calls itself, and one of a function's parameter.
+# The two that are left are at a lambda, whose operands are other ones.
+core=$tmp/twins.core
+"$piac" --verify --no-lint --core-file="$core" "$twins" >/dev/null ||
+  fail "piac, on twins"
+expect 0 "$core" "7 instances run the code that their proofs proved"
+expect 0 "$core" "2 more instances are taken to, on the compiler's word"
+fns=$(word 1)
+ops=$(word 2)
+named=$((9 + 6 * fns))
+detail=$((named + 7 * ops + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * fns))
+strings=$((detail + 8 * ops + $(word 7) + 4 * $(word 8)))
+text=$((8 + 4 * (strings + $(word 0))))
+is "a comparison" "$(each "$detail" "$ops" "$(string 'predicate=0 : i32')" "$(string 'predicate=2 : i32')")" " 3 3 6 6 6"
+is "an operation of one made again" "$(each "$detail" "$ops" "$(string 'predicate=4 : i32')" "$(string 'predicate=3 : i32')")" " 3 3 6 6"
+callee=$((named + 2 * ops))
+is "a call of itself" "$(each "$callee" "$ops" "$(string 'none_less<t>')" "$(string 'less(u16, u16)')")" " 3 3 5 5"
+# Neither of these two has any code to compare.
+is "a requirement of another" "$(each "$callee" "$ops" "$(string 'less(u16, u16)')" "$(string "both#rel<both#rel#type, t'>.apply")")" " - - 6 6 -"
 echo PASS

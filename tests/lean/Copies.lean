@@ -16,6 +16,11 @@ the instance may do what the proof has shown that no code does, and
 of a slice, which comparing whole types does not find. `known_needed` is the same
 of a type that the proof does know.
 
+`again_sound` is that a function made again for one that calls it gives what the
+other does: both have the same code (`shape`), and what each calls in the same
+place is one function, or two of which that is so in turn, which may be the two
+themselves.
+
 That a contract means the same at an instance also needs what it calls to promise
 what the proof took from it, which is `instance_ok` in Contract.lean.
 -/
@@ -117,5 +122,31 @@ theorem known_needed : ∃ (goals : (Nat → Ty) → Prop) (ts us : Nat → Ty),
     Local 1 goals ∧ Proved goals ts ∧ ¬ goals us :=
   ⟨fun ts => ts 0 = .known 0, fun _ => .known 0, fun _ => .known 1,
     fun _ _ h g => (h 0 (by decide)).symm.trans g, fun _ => rfl, by simp⟩
+
+/-- What function f gives where calls are n deep at most: `shape f` says it from
+what each call in its code gives, and `callee f i` is what the i-th one calls. -/
+def run {U : Type} (shape : Nat → (Nat → U → U) → U → U) (callee : Nat → Nat → Nat)
+    (none : U → U) : Nat → Nat → U → U
+  | 0, _ => none
+  | n + 1, f => shape f (fun i => run shape callee none n (callee f i))
+
+/-- `again` and `matched` (tools/pia-check/Copies.pia), with R the pairs of
+functions that they compare. -/
+theorem again_sound {U : Type} (shape : Nat → (Nat → U → U) → U → U) (callee : Nat → Nat → Nat)
+    (none : U → U) (R : Nat → Nat → Prop) (same : ∀ f d, R f d → shape f = shape d)
+    (goes : ∀ f d i, R f d → callee f i = callee d i ∨ R (callee f i) (callee d i)) :
+    ∀ n f d, R f d → run shape callee none n f = run shape callee none n d := by
+  intro n
+  induction n with
+  | zero => intro _ _ _; rfl
+  | succ n ih =>
+    intro f d h
+    simp only [run]
+    rw [same f d h]
+    congr 1
+    funext i
+    rcases goes f d i h with e | r
+    · rw [e]
+    · exact ih _ _ r
 
 end Pia.Copies
