@@ -701,6 +701,41 @@ theorem used_stays : ∀ (ks : List Int) (used : Names Bool) (j : Int),
     · rfl
     · exact h
 
+/-- What any thread may do to the names that were given and to the handles that
+there are, wherever they are kept: in a variable, a record, a lambda or memory.
+`asks` is whether a handle is made only for a name that was given, which is the
+goal at each literal. -/
+inductive Moves (asks : Prop) (x : Names Bool × (Int → Prop)) : Names Bool × (Int → Prop) → Prop where
+  | refl : Moves asks x x
+  /-- Assigns the state of `k`, which gives the name if it was not. -/
+  | assign {used has} (k : Int) : Moves asks x (used, has) → Moves asks x (used.put k true, has)
+  | make {used has} (k : Int) : Moves asks x (used, has) → (asks → used k = true) →
+      Moves asks x (used, fun j => j = k ∨ has j)
+  /-- Ends some handles. One that is handed over is there still. -/
+  | drop {used has has'} : Moves asks x (used, has) → (∀ j, has' j → has j) → Moves asks x (used, has')
+
+/-- So a name that was given is given after whatever ran, and the name of any
+handle was: what a function knows of its own handles after a call that runs
+other tasks, and what a lambda knows of those it captures or is passed. -/
+theorem given_stays {x y : Names Bool × (Int → Prop)} (m : Moves True x y)
+    (h : ∀ j, x.2 j → x.1 j = true) :
+    (∀ j, x.1 j = true → y.1 j = true) ∧ ∀ j, y.2 j → y.1 j = true := by
+  induction m with
+  | refl => exact ⟨fun _ hj => hj, h⟩
+  | @assign used _ k _ ih =>
+    exact ⟨fun j hj => used_stays [k] used j (ih.1 j hj), fun j hj => used_stays [k] used j (ih.2 j hj)⟩
+  | make k _ a ih =>
+    refine ⟨ih.1, fun j hj => ?_⟩
+    rcases hj with e | hj
+    · subst e; exact a trivial
+    · exact ih.2 j hj
+  | drop _ sub ih => exact ⟨ih.1, fun j hj => ih.2 j (sub j hj)⟩
+
+/-- Without the goal at the literal, a handle may be of a name nobody gave. -/
+theorem given_needed : ∃ y : Names Bool × (Int → Prop),
+    Moves False (fun _ => false, fun _ => False) y ∧ ∃ j, y.2 j ∧ y.1 j = false :=
+  ⟨_, .make 0 .refl False.elim, 0, .inl rfl, rfl⟩
+
 /-- A name that is made while the ones before it are used is none of them, so
 what is done to its state leaves theirs alone. -/
 theorem fresh_apart {V : Type} (used : Names Bool) (s t : Names V) (a b : Int)
@@ -1021,6 +1056,8 @@ end Sides
 #print axioms mark_needed
 #print axioms names_frames
 #print axioms used_stays
+#print axioms given_stays
+#print axioms given_needed
 #print axioms fresh_apart
 #print axioms int_needed
 #print axioms threads_sound

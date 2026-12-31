@@ -157,11 +157,13 @@ bool isPlainName(const Node &n) {
 // it replaces.
 constexpr const char *kOldName = "__pia_old";
 
-// The first assignment to the state `s` in `n`, or null.
+// The first assignment to the state `s` in `n`, or null. One that only says
+// that whoever a handle is given to may change `s` is none (ADR 0144).
 const Node *writeTo(const Node &n, const std::string &s) {
   if (n.kind == NodeKind::Quote)
     return nullptr;
-  if (const Node *t = assignedPlace(n); t && isPlainName(*t) && t->text == s)
+  if (const Node *t = assignedPlace(n);
+      t && isPlainName(*t) && t->text == s && n.flags != syntax::kGivenFlag)
     return &n;
   for (const NodePtr &k : n.kids)
     if (const Node *w = writeTo(*k, s))
@@ -281,8 +283,12 @@ struct Rewriter {
                 scan(*c, in, w, o), in.contains(s))
               addLoopInvariant(
                   *item.kids[3], *c->kids[0],
+                  // A call that takes over a side, or that runs other tasks,
+                  // changes a state that it does not name, and leaves the
+                  // names that were given given.
                   [&](const std::string &name) {
-                    return name == s || takes(name, s);
+                    return s.ends_with(syntax::kUsedSuffix) || name == s ||
+                           takes(name, s);
                   },
                   sided(s));
     for (const std::string &s : states) {
@@ -769,13 +775,13 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     own.push_back(factsOf(*n));
     if (importedFrom(*n).empty())
       for (const std::string &s : own.back().written)
-        if (rw.states.at(s)->foreign)
+        if (const Node *w = writeTo(*n->kids[3], s);
+            w && rw.states.at(s)->foreign)
           errors.emplace_back(
-              writeTo(*n->kids[3], s)->loc,
-              cat("'", s, "' is state of the module ",
-                  s.substr(0, s.rfind('.')),
-                  ", whose interface lists it as 'fixed': only its own "
-                  "functions change it, so call one of them"));
+              w->loc, cat("'", s, "' is state of the module ",
+                          s.substr(0, s.rfind('.')),
+                          ", whose interface lists it as 'fixed': only its own "
+                          "functions change it, so call one of them"));
     std::vector<std::string> states = statesLocked(*n);
     bound.emplace_back(states.begin(), states.end());
     merge(facts[n->text], own.back());
@@ -1410,7 +1416,8 @@ void addThreadedStates(const Node &program,
   auto shown = [&](const Node &item) {
     return llvm::any_of(statesTaken(item), [&](const std::string &s) {
       const StateDecl &d = *ms.states.at(s);
-      return d.foreign || d.listed;
+      // Or shared: a call that takes over a side may change it (ADR 0144).
+      return d.foreign || d.listed || d.type->flags == syntax::kSharedFlag;
     });
   };
   auto thread = [&](const std::string &name) {
@@ -2248,6 +2255,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   }
   return out;
 }
+
+void stateToValue(NodePtr &n, const std::string &name) { toValue(n, name); }
 
 void dropWrappers(Node &program, const std::set<std::string> &names) {
   if (names.empty())

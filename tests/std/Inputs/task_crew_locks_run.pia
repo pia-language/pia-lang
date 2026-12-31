@@ -3,7 +3,7 @@
 import Pia.Mem.Alloc.Allocators
 import Pia.Task.Crew.Crews { hand, thread, spawn, rest, join, run }
 import Pia.Task.Crew.Lock.Locks { mutex, mutex_of, lock, into_inner }
-import Pia.Task.Crew.Chan.Chans { sender, receiver, absent, make, send, recv, clone, offer, poll, close, close_with }
+import Pia.Task.Crew.Chan.Chans { sender, receiver, absent, make, send, recv, clone, offer, poll, ready, next, close, close_with }
 
 (* 5000 times one more, which are lost if two do it at once. *)
 let bump (k : borrowed inout mutable hand) (m : borrowed mutex u64) : u64
@@ -160,6 +160,22 @@ let sent_on (k : borrowed inout mutable hand) : u64
     close k rx;
     a +| b
 
+(* What 'ready' saw is there for 'next', which has no error to handle. *)
+let taken_at_once (k : borrowed inout mutable hand) : u64
+= match make<u64> 4 with
+  | Err _ -> 0
+  | Ok e ->
+    let { tx; rx } = e in
+    let none = ready rx in
+    for i in 0 .. 3 do (match offer k tx (10 + i) with | Ok -> () | Err _ -> ()) done;
+    let sum : mutable u64 = 0 in
+    for i in 0 .. 8 do
+      if ready rx then sum <- sum +| next k rx
+    done;
+    close k tx;
+    close k rx;
+    if none then 0 else sum
+
 let main () : i32
 = let n = (match run 4 (let (k : borrowed inout mutable hand) : u64 => counted k) with Ok x -> x | Err _ -> 0) in
   let s = (match run 4 (let (k : borrowed inout mutable hand) : u64 => piped k) with Ok x -> x | Err _ -> 0) in
@@ -167,7 +183,8 @@ let main () : i32
   let one = (match run 1 (let (k : borrowed inout mutable hand) : u64 => piped k) with Ok x -> x | Err _ -> 0) in
   let now = (match run 1 (let (k : borrowed inout mutable hand) : bool => at_once k) with Ok x -> x | Err _ -> false) in
   let left = (match run 1 (let (k : borrowed inout mutable hand) : u64 => sent_on k) with Ok x -> x | Err _ -> 0) in
-  if now = false then 6 else if left <> 41 then 7 else if n <> 15000 then 1 else if s <> 71994000 then 2 else if e = false then 3 else if one <> 71994000 then 4
+  let there = (match run 1 (let (k : borrowed inout mutable hand) : u64 => taken_at_once k) with Ok x -> x | Err _ -> 0) in
+  if now = false then 6 else if there <> 33 then 8 else if left <> 41 then 7 else if n <> 15000 then 1 else if s <> 71994000 then 2 else if e = false then 3 else if one <> 71994000 then 4
   else
     (match run 1 (let (k : borrowed inout mutable hand) : u64 => turns k) with
      | Err _ -> 5

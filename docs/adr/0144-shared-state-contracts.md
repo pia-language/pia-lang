@@ -300,6 +300,17 @@ Sizes compare the steps with each other; they are not durations. Each step bring
 - **`pia-check`** has a rule for the one new fact, that a `fresh` name is unused (class 250, `picked` in `tools/pia-check/Views.pia`, by `picked_sound` in `CallFacts.lean`). It proves the lemmas as any others. That there is one for every step it takes piac's word for, as it does that a function holds the side it takes a step of: a core file does not say which sides a theory has.
 - **Not yet:** a concept's requirement that names a shared state, a handle in a module state, and the REPL.
 
+### As built: step 6, the channel
+
+`Pia.Task.Crew.Chan` has the theory `Flow` and a state `flow (id : int)` for each channel. `sender` has the side of `sent`, for any number of holders, and `receiver` that of `taken`, for one. New are `ready`, which promises `Flow.waiting (flow r.id) > 0`, and `next`, which requires it and so neither waits nor fails. No other signature changed but for the marks.
+
+- **What the channel says of the bytes** is two assumptions, in `next` and where a value is taken: the count in memory, read under the channel's own lock, and `Flow.waiting` agree as far as the step needs.
+- **`send` and `recv` may change every channel.** They run other tasks while they wait, and those may use any. So they have `@changes(flow)`, and what a task knew before is forgotten. `offer`, `poll` and `next` do not wait and change one channel. `close_with` runs a function of its caller's, which may send on another, and so changes any too. It first said `@changes(flow r.id)`, and a program in `tests/std` that does so did not prove.
+- **Marks that are worked out.** A private function that takes a side over, or calls one that does, has the mark without writing it (`Sides::inferred`), and so does each call of an importer's (`Gen::sidesTaken`). A definition whose interface has the mark takes it from there.
+- **The names of handles stay given** across every call, also one that runs other tasks (`Gen::shareStatics`), and in a loop. A lambda is made where the names of the handles it captures were given, and is called where those it is passed were, which are goals there, and it knows so when it runs (`captureSides`, `passSides`, `lambdaSides` in `src/irgen/Moves.cpp`). `given_stays` in `Contract.lean` proves that both are so whatever ran, wherever the handles are kept, and `given_needed` that it takes the goal at each literal. `pia-check` takes piac's word that a fact is one of these, and counts it: a core file does not say which types are handles.
+- **`assume` has the goals too.** A function that takes no step, but assumes something of a shared state, now has to promise what stands. `ready` is one.
+- **`Handover`** comes in a pull request of its own.
+
 ## Alternatives
 
 - **A `writes steps` clause** instead of the mark. It reads like `requires`, but piac already writes `@changes` in interfaces, and ADR 0141 already makes a mark written by hand a promise (Dean, 2026-12-28).

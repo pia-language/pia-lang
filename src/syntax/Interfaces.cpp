@@ -3486,6 +3486,7 @@ importedBitcode(const std::vector<InterfaceArtifact> &imported,
 
 namespace {
 void giveParts(const Node &entry, Node &item);
+void giveStates(const Node &entry, Node &item);
 } // namespace
 
 std::string importedDefinitionText(const std::string &qualified) {
@@ -3868,8 +3869,10 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       bool overloaded =
           std::count_if(iface->kids.begin(), iface->kids.end(), named) > 1;
       for (const NodePtr &k : iface->kids)
-        if (named(k) && meetsEntry(def, *k, overloaded))
+        if (named(k) && meetsEntry(def, *k, overloaded)) {
+          giveStates(*k, *copy);
           giveParts(*k, *copy);
+        }
       if (!imported.insert(cat(copy->text, " = ", shape(*copy))).second)
         continue;
       // Parameters keep their names; no binding shadows a member, since
@@ -4063,8 +4066,8 @@ void takeEntryContract(Node &item, const Node &entry) {
   item.kids[2] = std::move(contracts);
 }
 
-std::vector<InheritedContract> inheritedContracts(const Node &program,
-                                                  Diagnostics &diags) {
+std::vector<InheritedContract>
+inheritedContracts(const Node &program, Diagnostics &diags, bool listed) {
   std::vector<InheritedContract> out;
   const Node *header = nullptr;
   std::map<std::string, const Node *> interfaces;
@@ -4092,7 +4095,7 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
       const Node &val = *k;
       if (val.kind != N::SigVal || val.kids.size() < 3 || val.flags == "meta")
         continue;
-      bool any = false;
+      bool any = listed;
       for (const NodePtr &c : val.kids[2]->kids)
         any = any || callerClause(*c);
       if (any)
@@ -4108,7 +4111,7 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
   for (size_t index = 0; index < program.kids.size(); ++index) {
     const NodePtr &item = program.kids[index];
     if (item->kind != N::LetItem || item->kids.size() < 4 ||
-        metaprogramItem(*item) || statesContract(*item))
+        metaprogramItem(*item) || (!listed && statesContract(*item)))
       continue;
     auto e = entries.find(item->text);
     if (e == entries.end())
@@ -4338,12 +4341,10 @@ bool namesPart(const Node &attrs) {
   return false;
 }
 
-// Gives the marks on parts of parameters in `entry` to the definition `item`,
-// which has names of its own for them.
-void giveParts(const Node &entry, Node &item) {
-  if (entry.kids.size() < 2 || item.kids[1]->kids.size() < 2 ||
-      !namesPart(*entry.kids[1]))
-    return;
+// Gives what the marks in `entry` name, where `is` holds of it, to the
+// definition `item`, which has names of its own for the parameters.
+void giveMarks(const Node &entry, Node &item,
+               const std::function<bool(const Node &)> &is) {
   std::map<std::string, std::string> rename;
   std::vector<const Node *> doms = domainsOf(entry);
   for (size_t i = 0; i < doms.size(); ++i)
@@ -4353,13 +4354,36 @@ void giveParts(const Node &entry, Node &item) {
     if (a->text != "changes")
       continue;
     NodePtr mark = clone(*a);
-    mark->kids.erase(
-        std::remove_if(mark->kids.begin(), mark->kids.end(),
-                       [](const NodePtr &k) { return k->kind != N::Field; }),
-        mark->kids.end());
+    mark->kids.erase(std::remove_if(mark->kids.begin(), mark->kids.end(),
+                                    [&](const NodePtr &k) { return !is(*k); }),
+                     mark->kids.end());
     renameParams(*mark, rename);
-    item.kids[1]->kids[1]->add(std::move(mark));
+    if (!mark->kids.empty())
+      item.kids[1]->kids[1]->add(std::move(mark));
   }
+}
+
+void giveParts(const Node &entry, Node &item) {
+  if (entry.kids.size() < 2 || item.kids[1]->kids.size() < 2 ||
+      !namesPart(*entry.kids[1]))
+    return;
+  giveMarks(entry, item, [](const Node &k) { return k.kind == N::Field; });
+}
+
+// As giveParts, of the states that a definition leaves to its entry to name,
+// each `line` or `line r.id`. One that names any names all of them.
+void giveStates(const Node &entry, Node &item) {
+  auto state = [](const Node &k) {
+    return k.kind == N::Name || k.kind == N::Apply;
+  };
+  if (entry.kids.size() < 2 || item.kids[1]->kids.size() < 2)
+    return;
+  for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+    if (a->text == "changes" &&
+        std::any_of(a->kids.begin(), a->kids.end(),
+                    [&](const NodePtr &k) { return state(*k); }))
+      return;
+  giveMarks(entry, item, state);
 }
 
 void takeFieldFrames(Node &program, Diagnostics &diags) {

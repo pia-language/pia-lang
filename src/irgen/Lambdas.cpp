@@ -901,7 +901,7 @@ Gen::closureOf(const Node &lam, const Arrow *arrow,
                const std::vector<std::string> &typeParams,
                const std::string &what, const Captures &caps,
                const std::map<std::string, Type> *bound) {
-  if (!capturesApart(lam, caps))
+  if (!capturesApart(lam, caps) || !captureSides(lam, caps))
     return std::nullopt;
   static const std::map<std::string, Type> none;
   // One lambda in the source may capture different things in different

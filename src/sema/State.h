@@ -103,6 +103,10 @@ std::vector<std::string> statesTaken(const syntax::Node &item);
 // takes them.
 std::vector<std::string> statesLocked(const syntax::Node &item);
 
+// Makes the state `name` in `n` the value in its buffer, `name.[0]`, as it is
+// in the contract of a wrapper.
+void stateToValue(syntax::NodePtr &n, const std::string &name);
+
 // Whether `item` is a state: a `let` with no parameters whose annotation
 // says `mutable`.
 bool isStateItem(const syntax::Node &item);

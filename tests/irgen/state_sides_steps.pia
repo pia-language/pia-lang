@@ -1,5 +1,6 @@
-(* A function that takes over a side says so, and takes one step of a shared
-   state (ADR 0144, section 4).
+(* A function takes one step of a shared state (ADR 0144, section 4). One that
+   takes over a side need not say so while it is private: see
+   state_sides_exported.pia.
 // RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
 *)
 let theory Chan = sig
@@ -48,7 +49,6 @@ let many (t : borrowed sender) (n : usize) : unit @changes(line t.id)
 = for i in 0 .. n do line t.id <- Chan.send (line t.id) done
 
 (*
-// CHECK: :43:12: error: 'taken' takes over the side that 'r' holds, after which others may change 'line r.id', so say '@changes(line r.id)'
-// CHECK: :46:3: error: a function takes one step of a shared state each time it is called, and this may be one more: between two steps others may take theirs, so take each in a function of its own
-// CHECK: :48:22: error: a function takes one step of a shared state each time it is called, and this may be one more: between two steps others may take theirs, so take each in a function of its own
+// CHECK: :47:3: error: a function takes one step of a shared state each time it is called, and this may be one more: between two steps others may take theirs, so take each in a function of its own
+// CHECK: :49:22: error: a function takes one step of a shared state each time it is called, and this may be one more: between two steps others may take theirs, so take each in a function of its own
 *)
