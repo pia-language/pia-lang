@@ -149,4 +149,29 @@ theorem again_sound {U : Type} (shape : Nat → (Nat → U → U) → U → U) (
     · rw [e]
     · exact ih _ _ r
 
+/-- `any_value` (tools/pia-check/Copies.pia): what is proved with any value of a
+type in one place holds with the one that an instance has there. -/
+theorem any_value_sound {V : Type} (goal : V → Prop) (proved : ∀ v, goal v) (c : V) : goal c :=
+  proved c
+
+/-- What a call may leave of the memory `m`: other values at the operands it
+writes, and the same at the rest. -/
+def Left {V : Type} (writes : Nat → Prop) (m m' : Nat → V) : Prop :=
+  ∀ i, ¬ writes i → m' i = m i
+
+/-- `no_more` for what a call writes: what is proved of all that the proof's call
+may leave holds of what one that writes less leaves. -/
+theorem less_sound {V : Type} (may does : Nat → Prop) (less : ∀ i, does i → may i)
+    (goal : (Nat → V) → Prop) (m : Nat → V) (proved : ∀ m', Left may m m' → goal m') :
+    ∀ m', Left does m m' → goal m' :=
+  fun m' h => proved m' (fun i no => h i (fun d => no (less i d)))
+
+/-- One that writes more may leave what the proof knows nothing of. -/
+theorem less_needed : ∃ (may does : Nat → Prop) (goal : (Nat → Nat) → Prop) (m : Nat → Nat),
+    (∀ m', Left may m m' → goal m') ∧ ¬ ∀ m', Left does m m' → goal m' :=
+  ⟨fun _ => False, fun _ => True, fun m' => m' 0 = 0, fun _ => 0,
+    fun _ h => h 0 (fun f => f), fun h => by
+      have := h (fun _ => 1) (fun _ no => absurd trivial no)
+      simp at this⟩
+
 end Pia.Copies

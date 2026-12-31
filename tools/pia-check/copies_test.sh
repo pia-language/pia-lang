@@ -10,6 +10,7 @@ check=$3
 instances=$4
 wholes=$5
 twins=$6
+taken=$7
 
 core=$tmp/instances.core
 "$piac" --verify --no-lint --core-file="$core" "$instances" >/dev/null ||
@@ -104,7 +105,8 @@ is "a division" "$(each "$named" "$ops" "$(string pia.div)" "$(string pia.len)" 
 
 # What was made again for the proof of a generic is compared by its code: a
 # specification function that calls itself, and one of a function's parameter.
-# The two that are left are at a lambda, whose operands are other ones.
+# The two that are left call such a one at a lambda that captures nothing, which
+# has no value for it as the one in the proof has.
 core=$tmp/twins.core
 "$piac" --verify --no-lint --core-file="$core" "$twins" >/dev/null ||
   fail "piac, on twins"
@@ -122,4 +124,29 @@ callee=$((named + 2 * ops))
 is "a call of itself" "$(each "$callee" "$ops" "$(string 'none_less<t>')" "$(string 'less(u16, u16)')")" " 3 3 5 5"
 # Neither of these two has any code to compare.
 is "a requirement of another" "$(each "$callee" "$ops" "$(string 'less(u16, u16)')" "$(string "both#rel<both#rel#type, t'>.apply")")" " - - 6 6 -"
+
+# What an instance is made for: a function, where the proof has a value for it
+# and the instance none, one that meets a requirement and writes, a sort of a
+# theory over types, and the first value of a type where the proof has any.
+core=$tmp/taken.core
+"$piac" --verify --no-lint --core-file="$core" "$taken" >/dev/null ||
+  fail "piac, on taken"
+expect 0 "$core" "7 instances run the code that their proofs proved"
+expect 0 "$core" "3 more do once their types are taken whole"
+"$check" --require-copies "$core" >/dev/null || fail "--require-copies, on taken"
+fns=$(word 1)
+ops=$(word 2)
+uses=$(word 7)
+values=$(word 8)
+named=$((9 + 6 * fns))
+detail=$((named + 7 * ops + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * fns))
+type=$((detail + 8 * ops + uses))
+strings=$((type + 4 * values))
+text=$((8 + 4 * (strings + $(word 0))))
+callee=$((named + 2 * ops))
+is "a function" "$(each "$callee" "$ops" "$(string small)" "$(string put)" " more do once")" " - - -"
+is "one that writes" "$(each "$callee" "$ops" "$(string put)" "$(string small)")" " 6 6"
+is "any value" "$(each "$named" "$ops" "$(string pia.arbitrary)" "$(string pia.constant)")" " 7 6"
+is "a sort" "$(each "$type" "$values" "$(string '!pia.sort<"Cell.seq<u8>">')" "$(string '!pia.int<0, 255>')")" " 7 7 7 7 7 7 6 6 7 7 7 7 7 7 7 7 7"
+is "another sort" "$(each "$type" "$values" "$(string '!pia.sort<"Cell.seq<k>">')" "$(string '!pia.integer')")" " 6 6 7 7 7 7 7 7 7 7 7 7 7 7 7"
 echo PASS

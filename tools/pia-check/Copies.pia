@@ -8,12 +8,13 @@
    proof d, column by column:
 
    - the same operations in the same order, nested alike, on the same values,
-     with the same results and the same effects, and no call that may keep an
-     operand which the proof's may not;
+     with the same results, and no call that may keep an operand, or write what
+     it holds, which the proof's may not;
    - every type of f is d's, or d's with one put for the type in it of which the
      proof knows nothing (`fits`), and it is the same one wherever that type is,
      on its own or in a slice (`one_for_one`, `one_type`). A state that belongs
-     to such a type may be that of another, one for each;
+     to such a type may be that of another, one for each, and a sort of a theory
+     over types one at others;
    - each calls the same function, or two copies of one proof, or f calls one
      that meets the requirement that d calls, or neither has a proof here and
      their names differ only in types, as `C<t>.f` and `C<u>.f` (`called`).
@@ -23,7 +24,8 @@
 
    A proof asks whether two values of such a type are the same by a call of
    `pia.eq<t>`, which means just that. At a type of numbers an instance has the
-   comparison in its place (`equals`).
+   comparison in its place (`equals`). Where a proof has any value of such a type
+   an instance has one, the first of the type (`any_value`).
 
    tests/lean/Copies.lean proves that such code is the proof's with one type put
    for each, and that it need not be where one is put for two. That the size of a
@@ -32,10 +34,11 @@
 
    An instance whose types are records has one value for each field where the
    proof has one in all, and one at a type of a known size a number where the
-   proof asks for it. For those piac writes a second function, named as the
-   instance after `whole `, before it splits the records and with each size asked
-   for, and `has_whole` compares that one with the proof. That the two are the
-   same code is piac's word. *)
+   proof asks for it. One made for a function that captures nothing has no value
+   for it, where the proof has one. For those piac writes a second function, named
+   as the instance after `whole `, before it splits the records, with each size
+   asked for and each function passed on, and `has_whole` compares that one with
+   the proof. That the two are the same code is piac's word. *)
 module Pia.Check.Copies : Copies
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -62,8 +65,11 @@ interface Copies = sig
   let spec of_type : (names : [u8]) -> (p : usize) -> (e : usize) -> bool
   (** One of the first n bytes of the name a starts a symbol. *)
   let spec in_symbol : (l : logic) -> (a : u32) -> (n : usize) -> bool
+  (** The types of a theory's sort start n bytes into the name a:
+      `!pia.sort<"Cells.seq<t>">` at the t. *)
+  let spec of_sort : (l : logic) -> (a : u32) -> (n : usize) -> bool
   (** The name of a type of which a proof knows nothing starts n bytes into the
-      name a, on its own or in the symbol of a state. *)
+      name a, on its own, in the symbol of a state or as one that a sort is of. *)
   let spec named : (l : logic) -> (a : u32) -> (n : usize) -> bool
   (** The name a is of a store into a slot that was moved out of, and b of none
       that says so. *)
@@ -115,8 +121,10 @@ interface Copies = sig
   (** Operation p asks whether two values are the same, by the name that this has
       for a type that a proof knows nothing of, and q whether two numbers or two bools are. *)
   let spec equals : (c : core) -> (k : code) -> (l : logic) -> (p : usize) -> (q : usize) -> bool
+  (** Operation p gives any value of its type, and q a constant. *)
+  let spec any_value : (c : core) -> (l : logic) -> (p : usize) -> (q : usize) -> bool
   (** Each of the n operations from q on is the one at its place from p on, but
-      where it `equals`. *)
+      where it `equals`, or gives one of `any_value`. *)
   let spec same_ops : (c : core) -> (k : code) -> (l : logic) -> (p : usize) -> (q : usize) -> (n : usize) -> bool
   (** The name of no bytes, which an operation has that says no more of itself, if
       it is the first one, and none if not. *)
@@ -305,10 +313,21 @@ let lemma now_in (l : logic) (a : u32) (n : usize) : unit
 with in_symbol
 = ()
 
+let spec of_sort (l : logic) (a : u32) (n : usize) : bool @opaque
+= 13 <= n && n <= max u32 && flag l.names (start l.nend a + n - 1) = 60 && spells l.names (start l.nend a) "!pia.sort<\""
+
+let is_of_sort (l : logic) (a : u32) (n : usize) : bool
+  requires n <= max u32
+  ensures result ==> of_sort l a n
+with of_sort
+= let at : usize = from_row l.nend a in
+  13 <= n && mark l.names (at + n - 1) = 60 && does_spell l.names at "!pia.sort<\""
+
 (* The name of a type starts n bytes into the name a. *)
 let spec named (l : logic) (a : u32) (n : usize) : bool @opaque
 = n <= max u32 && start l.nend a + n <= get l.nend a &&
-  (spells l.names (start l.nend a + n) "!pia.record<\"" || in_symbol l a n && of_type l.names (start l.nend a + n) (get l.nend a))
+  (spells l.names (start l.nend a + n) "!pia.record<\"" || in_symbol l a n && of_type l.names (start l.nend a + n) (get l.nend a) ||
+   of_sort l a n)
 
 let is_named (l : logic) (a : u32) (n : usize) (symbol : bool) : bool
   requires n <= max u32 && (symbol ==> in_symbol l a n)
@@ -316,7 +335,7 @@ let is_named (l : logic) (a : u32) (n : usize) (symbol : bool) : bool
 with named
 = let at : usize = from_row l.nend a + n in
   let e : usize = row l.nend a in
-  at < e && (does_spell l.names at "!pia.record<\"" || (symbol && is_of_type l.names at e))
+  at < e && (does_spell l.names at "!pia.record<\"" || (symbol && is_of_type l.names at e) || is_of_sort l a n)
 
 (* A store into a slot that was moved out of is one into any slot for a type whose
    values are not moved. *)
@@ -791,8 +810,22 @@ with equals
     let at : usize = from_row l.nend g in
     from_row l.nend s = row l.nend s && at + 7 <= row l.nend g && does_spell l.names at "pia.eq<")
 
+(* What holds of any value holds of that one. *)
+let spec any_value (c : core) (l : logic) (p : usize) (q : usize) : bool @opaque
+= means c.class c.oname q = 67 && int (start l.nend (get c.oname p)) + 13 = get l.nend (get c.oname p) &&
+  spells l.names (start l.nend (get c.oname p)) "pia.arbitrary"
+
+let is_any_value (c : core) (l : logic) (p : usize) (q : usize) : bool
+  ensures result ==> any_value c l p q
+with any_value
+= if meaning c.class c.oname q <> 67 then false
+  else (
+    let a = row c.oname p in
+    let at : usize = from_row l.nend a in
+    at + 13 = row l.nend a && does_spell l.names at "pia.arbitrary")
+
 let spec same_ops (c : core) (k : code) (l : logic) (p : usize) (q : usize) (n : usize) : bool @opaque
-= forall (i in 0 .. n). get c.oname (p + i) = get c.oname (q + i) && fits c.class l (get k.detail (p + i)) (get k.detail (q + i)) || equals c k l (p + i) (q + i)
+= forall (i in 0 .. n). get c.oname (p + i) = get c.oname (q + i) && fits c.class l (get k.detail (p + i)) (get k.detail (q + i)) || equals c k l (p + i) (q + i) || any_value c l (p + i) (q + i)
 
 let are_same_ops (c : core) (k : code) (l : logic) (p : usize) (q : usize) (n : usize) : bool
   requires p + n <= max usize && q + n <= max usize
@@ -800,9 +833,9 @@ let are_same_ops (c : core) (k : code) (l : logic) (p : usize) (q : usize) (n : 
 with same_ops
 = let ok : mutable bool = true in
   for i in 0 .. n
-    invariant ok ==> (forall (j in 0 .. i). get c.oname (p + j) = get c.oname (q + j) && fits c.class l (get k.detail (p + j)) (get k.detail (q + j)) || equals c k l (p + j) (q + j))
+    invariant ok ==> (forall (j in 0 .. i). get c.oname (p + j) = get c.oname (q + j) && fits c.class l (get k.detail (p + j)) (get k.detail (q + j)) || equals c k l (p + j) (q + j) || any_value c l (p + j) (q + j))
   do
-    ok <- ok && (row c.oname (p + i) = row c.oname (q + i) && does_fit c.class l (row k.detail (p + i)) (row k.detail (q + i)) || does_equal c k l (p + i) (q + i))
+    ok <- ok && (row c.oname (p + i) = row c.oname (q + i) && does_fit c.class l (row k.detail (p + i)) (row k.detail (q + i)) || does_equal c k l (p + i) (q + i) || is_any_value c l (p + i) (q + i))
   done;
   ok
 
@@ -842,7 +875,7 @@ let spec same_code (c : core) (k : code) (f : usize) (d : usize) : bool @opaque
   let n = rows c.fend d in
   rows c.fend f = n && get k.takes f = get k.takes d && get k.speaks f = get k.speaks d &&
   same c.parent p q n && same k.region p q n && same k.gives p q n && same k.made p q n &&
-  same k.writes p q n && no_more k.keeps p q n && no_more k.lends p q n && moved_on k.uend p q n &&
+  no_more k.writes p q n && no_more k.keeps p q n && no_more k.lends p q n && moved_on k.uend p q n &&
   same k.uses (start k.uend p) (start k.uend q) (reads k p n)
 
 let spec same_types (c : core) (k : code) (l : logic) (f : usize) (d : usize) : bool @opaque
@@ -909,7 +942,7 @@ with same_code
   let n = rows_of c.fend d in
   if rows_of c.fend f <> n || row k.takes f <> row k.takes d || row k.speaks f <> row k.speaks d then false
   else if is_same c.parent p q n = false || is_same k.region p q n = false then false
-  else if is_same k.gives p q n = false || is_same k.made p q n = false || is_same k.writes p q n = false then false
+  else if is_same k.gives p q n = false || is_same k.made p q n = false || is_no_more k.writes p q n = false then false
   else if is_no_more k.keeps p q n = false || is_no_more k.lends p q n = false || is_moved_on k.uend p q n = false then false
   else is_same k.uses (from_row k.uend p) (from_row k.uend q) (reads_of k p n)
 

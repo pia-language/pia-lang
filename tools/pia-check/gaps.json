@@ -80,8 +80,7 @@
   "tests/verify/box.pia": {
    "goals": 1,
    "promises": 1,
-   "calls": 5,
-   "instances": 1
+   "calls": 5
   },
   "tests/verify/box_error_payload.pia": {
    "facts": 2
@@ -108,20 +107,14 @@
   "tests/verify/cells_state.pia": {},
   "tests/verify/concept_drop.pia": {},
   "tests/verify/concept_includes.pia": {},
-  "tests/verify/concept_moved_params.pia": {
-   "instances": 3
-  },
+  "tests/verify/concept_moved_params.pia": {},
   "tests/verify/concept_ranking.pia": {},
-  "tests/verify/concept_read_only_param.pia": {
-   "instances": 1
-  },
+  "tests/verify/concept_read_only_param.pia": {},
   "tests/verify/concept_result_once.pia": {},
   "tests/verify/concept_slice_requirement.pia": {
    "contracts": 1
   },
-  "tests/verify/concept_writing_requirement.pia": {
-   "instances": 1
-  },
+  "tests/verify/concept_writing_requirement.pia": {},
   "tests/verify/concepts.pia": {},
   "tests/verify/const_array_views.pia": {},
   "tests/verify/constraint_deduction.pia": {},
@@ -210,12 +203,8 @@
   },
   "tests/verify/handouts_unsafe.pia": {},
   "tests/verify/hidden_loans.pia": {},
-  "tests/verify/hof_overload.pia": {
-   "instances": 2
-  },
-  "tests/verify/hof_threaded.pia": {
-   "instances": 2
-  },
+  "tests/verify/hof_overload.pia": {},
+  "tests/verify/hof_threaded.pia": {},
   "tests/verify/inherited_quantified_contract.pia": {
    "goals": 1,
    "promises": 1
@@ -237,33 +226,22 @@
   "tests/verify/kept.pia": {
    "facts": 5
   },
-  "tests/verify/lambda_captures.pia": {
-   "instances": 1
-  },
-  "tests/verify/lambda_find.pia": {
-   "instances": 2
-  },
-  "tests/verify/lambda_generic.pia": {
-   "instances": 2
-  },
-  "tests/verify/lambda_generic_forms.pia": {
-   "instances": 2
-  },
+  "tests/verify/lambda_captures.pia": {},
+  "tests/verify/lambda_find.pia": {},
+  "tests/verify/lambda_generic.pia": {},
+  "tests/verify/lambda_generic_forms.pia": {},
   "tests/verify/lambda_in_generic.pia": {
    "contracts": 6,
-   "facts": 2,
-   "instances": 1
+   "facts": 2
   },
-  "tests/verify/lambda_once.pia": {
-   "instances": 1
-  },
+  "tests/verify/lambda_once.pia": {},
   "tests/verify/lambda_overloads.pia": {
    "calls": 1,
    "facts": 2,
-   "instances": 3
+   "instances": 1
   },
   "tests/verify/lambda_results.pia": {
-   "instances": 2
+   "instances": 1
   },
   "tests/verify/law_conclusion_trigger.pia": {},
   "tests/verify/lease_moved_out.pia": {},
@@ -325,13 +303,10 @@
   "tests/verify/overload_arity.pia": {},
   "tests/verify/overloads.pia": {},
   "tests/verify/own_apply.pia": {
-   "facts": 1,
-   "instances": 1
+   "facts": 1
   },
   "tests/verify/parallel.pia": {},
-  "tests/verify/pattern_params.pia": {
-   "instances": 1
-  },
+  "tests/verify/pattern_params.pia": {},
   "tests/verify/per_thread.pia": {},
   "tests/verify/pipelines.pia": {},
   "tests/verify/pool.pia": {},
@@ -362,7 +337,7 @@
   },
   "tests/verify/range_move.pia": {},
   "tests/verify/range_views.pia": {
-   "instances": 3
+   "instances": 2
   },
   "tests/verify/raw_strings.pia": {},
   "tests/verify/read_block.pia": {
@@ -396,9 +371,7 @@
   "tests/verify/refines.pia": {
    "goals": 1
   },
-  "tests/verify/refines_generic.pia": {
-   "instances": 3
-  },
+  "tests/verify/refines_generic.pia": {},
   "tests/verify/refines_unit.pia": {},
   "tests/verify/repeated_call_ranges.pia": {},
   "tests/verify/sediment.pia": {},
@@ -479,9 +452,7 @@
   "tests/verify/statics_concepts.pia": {
    "instances": 1
   },
-  "tests/verify/statics_deduced.pia": {
-   "instances": 2
-  },
+  "tests/verify/statics_deduced.pia": {},
   "tests/verify/statics_lambda.pia": {},
   "tests/verify/statics_overloads.pia": {},
   "tests/verify/step_guards_axiom.pia": {
@@ -512,7 +483,7 @@
    "instances": 2
   },
   "tests/verify/unit_results.pia": {
-   "instances": 4
+   "instances": 2
   },
   "tests/verify/vacuity.pia": {},
   "tests/verify/value_params.pia": {},
@@ -530,21 +501,17 @@
   "tests/verify/vec_generic.pia": {
    "goals": 3,
    "promises": 2,
-   "calls": 1,
-   "instances": 2
+   "calls": 1
   },
   "tests/verify/vec_region.pia": {
    "goals": 4,
-   "promises": 3,
-   "instances": 1
+   "promises": 3
   },
   "tests/verify/verify_only_generic.pia": {},
   "tests/verify/view_results.pia": {},
   "tests/verify/wait_overloads.pia": {},
   "tests/verify/walks.pia": {},
-  "tests/verify/where_region_arg.pia": {
-   "instances": 1
-  },
+  "tests/verify/where_region_arg.pia": {},
   "tests/verify/where_type_args.pia": {},
   "tests/verify/widths.pia": {},
   "tests/verify/writable.pia": {

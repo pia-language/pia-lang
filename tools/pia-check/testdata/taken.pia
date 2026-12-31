@@ -1,0 +1,66 @@
+(* Instances of generics that take what their proofs know nothing of, for
+   copies_test.sh: a function, which a proof has a value for and an instance has
+   none where the function captures nothing; one that meets a requirement and
+   writes; a sort of a theory over types; and any value of a type, where the
+   instance has 0. piac writes the first a second time as the proof has them. *)
+let find (xs : [u8]) (p : u8 -> bool) : usize
+  ensures result <= len xs
+= let i : mutable usize = 0 in
+  while i < len xs && p xs.[i] = false
+    invariant i <= len xs
+    decreases len xs - i
+  do i <- i + 1 done;
+  i
+
+let small (x : u8) : bool = x < 10
+
+let both (a : bool) (f : bool -> bool) (g : bool -> bool) : bool = f (g a)
+
+let finds (xs : [u8]) (k : u8) : bool
+= let a = find xs small in
+  let b = find xs (let (x : u8) => x > 3) in
+  let c = find xs (let [k] (x : u8) => x = k) in
+  both (a < b) (let (y : bool) => y = false) (let [c, b] (y : bool) => y && c < b)
+
+let meta Sink (c : type) : concept = sig
+  let put : (d : inout mutable c) -> (x : u32) -> unit
+end
+
+let put (d : inout mutable u64) (x : u32) : unit
+  ensures d = x
+= d <- x
+
+let give (c : type where Sink c) (d : inout mutable c) : unit = put d 7
+
+let filled (d : inout mutable u64) : unit = give d
+
+let theory Cell = let (t : type) => sig
+  let sort seq
+  let spec none : seq
+  let spec size : (s : seq) -> int
+  let spec push : (s : seq) -> (v : t) -> seq
+  let axiom none_size ensures size none = 0
+  let axiom push_size (s : seq) (v : t) ensures size (push s v) = size s + 1
+end
+
+let model counts : Cell = struct
+  let sort seq = int
+  let spec none : seq = 0
+  let spec size (s : seq) : int = s
+  let spec push (s : seq) (v : t) : seq = s + 1
+end
+
+let run = let (k : type) =>
+  type { spec abs : Cell.seq k; last : k; n : u32 } where int n = Cell.size abs
+
+let grow (k : type) (s : run k) (v : k) : run k
+  requires s.n < 100
+= { abs = Cell.push s.abs v; last = v; n = s.n + 1 }
+
+let grown (b : run u8) : run u8
+  requires b.n < 3
+= grow b 3u8
+
+let pick (t : type) (n : u32) : result t u32 = Err n
+
+let picked (k : u8) : result u8 u32 = pick 1
