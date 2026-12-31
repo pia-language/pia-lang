@@ -1105,6 +1105,7 @@ struct TriggerLowering : mlir::OpConversionPattern<contract::TriggerOp> {
 constexpr llvm::StringLiteral kPublicResults = "pia.public_results";
 constexpr llvm::StringLiteral kPublicCarried = "pia.public_carried";
 constexpr llvm::StringLiteral kTold = "pia.told";
+constexpr llvm::StringLiteral kMayKeep = "pia.may_keep";
 
 template <typename Op> struct FlattenLowering : mlir::OpConversionPattern<Op> {
   using mlir::OpConversionPattern<Op>::OpConversionPattern;
@@ -1132,6 +1133,21 @@ template <typename Op> struct FlattenLowering : mlir::OpConversionPattern<Op> {
       for (auto [n, is] : llvm::zip(counts, marks.asArrayRef()))
         each.append(n, is);
       flat->setAttr(kPublicResults, rw.getDenseBoolArrayAttr(each));
+    }
+    // Which operands a call may keep (Gen::noteMayKeep): each of a record's
+    // fields is.
+    if (auto marks =
+            op->template getAttrOfType<mlir::DenseI32ArrayAttr>(kMayKeep)) {
+      llvm::SmallVector<uint32_t> bits(marks.size(), 0);
+      size_t at = 0;
+      for (auto [i, parts] : llvm::enumerate(adaptor.getOperands()))
+        for (size_t part = 0; part < parts.size(); ++part, ++at)
+          for (auto [to, from] : llvm::zip(bits, marks.asArrayRef()))
+            if (uint32_t(from) >> std::min<size_t>(i, 31) & 1)
+              to |= uint32_t(1) << std::min<size_t>(at, 31);
+      flat->setAttr(kMayKeep,
+                    rw.getDenseI32ArrayAttr(llvm::to_vector(llvm::map_range(
+                        bits, [](uint32_t b) { return int32_t(b); }))));
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
     unsigned next = 0;

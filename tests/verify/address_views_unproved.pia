@@ -183,6 +183,14 @@ let through (c : inout mutable [u32]) : unit
 = let s : mutable [u32] = c.[2 .. 4] in
   let w : mutable [u64] = unsafe view (unsafe pointer s) 1 in w.[0] <- 7
 
+(* A record that holds a function's address is on a word, as its own is.
+   CHECK: address_views_unproved.pia:[[@LINE+5]]:{{[0-9]+}}: failed: the address is aligned for 'step'
+*)
+let step = type { run : (at : u64) -> unit }
+let put_step (b : inout mutable [u8]) (x : step) : unit
+  requires len b = 64
+= let w : mutable [step] = unsafe view (unsafe pointer b + 1) 1 in w.[0] <- x
+
 (* What a type parameter's elements take is unknown, so a cell may have no fifth
    word, and its fourth is one that its buffer has too.
    CHECK: not proved generically: 'past' {{.*}} the slice is within bounds is false
