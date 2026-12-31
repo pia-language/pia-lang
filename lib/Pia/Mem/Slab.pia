@@ -358,6 +358,17 @@ interface Slabs = sig
     ensures result ==> (forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x = false)
     costs calls <= p.used
     costs iterations <= p.used
+  (** Every span in use is idle or has all its blocks free but those of mask w of span s: a live block is one of those. *)
+  let lemma only_word : (t : type) -> (r : region) -> (p : slab t r) -> (s : usize) -> (w : u64) -> unit
+    requires ok p
+    requires forall (z in 0 .. p.used). p.cls.[z] >= 7 || (p.bits.[z] | (if z = s then w else 0)) = full p.cls.[z]
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x ==> (span x = s && s < p.used && cl x = p.cls.[s] && has w (blk x))
+  (** `vacant` but for the blocks of mask w of span s, which may be taken: no other block is. For an allocator that keeps a word of blocks it lends to no one (Pia.Mem.Heap). *)
+  let vacant_word : (t : type) -> (r : region) -> (p : slab t r) -> (s : usize) -> (w : u64) -> bool
+    requires ok p
+    ensures result ==> (forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x ==> (span x = s && s < p.used && cl x = p.cls.[s] && has w (blk x)))
+    costs calls <= p.used
+    costs iterations <= p.used
   (** No block of spans a to b - 1 is live when each is idle or past the spans in use, so an allocator may give their pages back to the system (#1258). *)
   let lemma idle_free : (t : type) -> (r : region) -> (p : slab t r) -> (a : usize) -> (b : usize) -> unit
     requires ok p
@@ -1057,6 +1068,21 @@ let vacant (t : type) (r : region) (p : slab t r) : bool
     if c < 7 then (if p.bits.[y] <> mask c then all <- false else ()) else ()
   done;
   if all then (none_taken p; none_live p; true) else false
+
+let lemma only_word (t : type) (r : region) (p : slab t r) (s : usize) (w : u64) : unit
+  with taken, agree, has
+= full_bits 0; full_bits 1; full_bits 2; full_bits 3; full_bits 4; full_bits 5; full_bits 6
+
+let vacant_word (t : type) (r : region) (p : slab t r) (s : usize) (w : u64) : bool
+= let all : mutable bool = true in
+  for y in 0 .. p.used
+    invariant all ==> (forall (z in 0 .. y). p.cls.[z] >= 7 || (p.bits.[z] | (if z = s then w else 0)) = full p.cls.[z])
+    invariant spent calls <= y && spent iterations <= y
+  do
+    let c = p.cls.[y] in
+    if c < 7 then (if (p.bits.[y] | (if y = s then w else 0)) <> mask c then all <- false else ()) else ()
+  done;
+  if all then (only_word p s w; true) else false
 
 (* A block of an idle span, or of one past those in use, is not taken. *)
 let lemma idle_free (t : type) (r : region) (p : slab t r) (a : usize) (b : usize) : unit

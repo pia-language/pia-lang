@@ -72,7 +72,7 @@ interface Heaps = sig
   (** The idle pages a tier of small blocks keeps charged to the process (#1258): a queue of the last pages all of whose blocks were given back, `ring`, whose next place is the heap's `hand0` or `hand1`, and what each page of the tier is, `at`: 0 not in the queue, 1 in it, 2 in it and idle again since it joined, 3 released to the system. A page is 32 spans of tier 0, or one span of tier 1. *)
   let warm = let (r : region) => type { at : borrowed(r) mutable [u8]; ring : borrowed(r) mutable [u32] } @sendable @shareable
   (** Four tiers of slabs over mapped bytes, the space blocks over 128 MiB are mapped from and which of their 64 numbers are live, and the blocks of all of them that are live. *)
-  let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; advice : i32; spec peak : usize } @linear @sealed @sendable @shareable
+  let heap = let (r : region) => type { cw : u64; cs : u64; s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; advice : i32; spec peak : usize } @linear @sealed @sendable @shareable
   (** The live blocks of tier t's slab. *)
   let spec tier : (r : region) -> (h : heap r) -> (t : u32) -> Pia.Mem.Blocks.Blocks.heap
   (** Block x is live in its tier's slab, or is a live block over 128 MiB. *)
@@ -87,6 +87,16 @@ interface Heaps = sig
   (** Well formed: four slabs, each with room for its units, and agreeing. *)
   let spec ok : (r : region) -> (h : heap r) -> bool
   (** The most spans the heap's four tiers have used at once, or more, which closing it looks at. Giving the books of an empty tier back does not lower it, so a give leaves it as it was. *)
+  (** The word's blocks are tier 0's, of the span and class of block cs. *)
+  let lemma word_of : (r : region) -> (h : heap r) -> unit
+    requires agree h && h.cw <> 0
+    ensures one_span h.cs && h.cs < 1073741824
+    ensures forall (x : u64). (Pia.Mem.Slab.span x = (h.cs >> 9) && Pia.Mem.Slab.cl x = (h.cs & 7) && Pia.Mem.Slab.has h.cw (Pia.Mem.Slab.blk x)) ==> Pia.Mem.Blocks.Blocks.live h.s0.heap x
+  (** Tier 0 lends only the word's blocks: the heap lends none of tier 0's. *)
+  let lemma word_only : (r : region) -> (h : heap r) -> unit
+    requires h.cw <> 0 && one_span h.cs
+    requires forall (x : u64). Pia.Mem.Blocks.Blocks.live h.s0.heap x ==> (Pia.Mem.Slab.span x = (h.cs >> 9) && Pia.Mem.Slab.cl x = (h.cs & 7) && Pia.Mem.Slab.has h.cw (Pia.Mem.Slab.blk x))
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live h.s0.heap x ==> in_word h.cw h.cs x
   let spec spans : (r : region) -> (h : heap r) -> usize
     ensures result <= 8388608
   (** A lease of at least n bytes, or OutOfMemory with nothing changed. *)
@@ -137,7 +147,7 @@ interface Heaps = sig
   (** Ends the heap and unmaps its memory: every tier that lends no block is unmapped, memory and books. A tier that still lends a block gives its pages back and stays mapped, so the lease's slice is still memory. *)
   let close : (r : region) -> (h : moved heap r) -> unit
     requires ok h
-    costs calls <= 94 + spans h
+    costs calls <= 97 + spans h
     costs iterations <= spans h
   (** A heap over mapped bytes, with n0 to n3 spans in its tiers: at most
       n0 * 512 B of blocks to 512 B, n1 * 32 KiB to 32 KiB, n2 * 2 MiB to
@@ -342,7 +352,7 @@ let cache = let (r : region) => type { k1 : borrowed(r) mutable [u64]; k2 : borr
 
 let warm = let (r : region) => type { at : borrowed(r) mutable [u8]; ring : borrowed(r) mutable [u32] } @sendable @shareable
 
-let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; advice : i32; spec peak : usize } @linear @sealed @sendable @shareable
+let heap = let (r : region) => type { cw : u64; cs : u64; s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; advice : i32; spec peak : usize } @linear @sealed @sendable @shareable
 
 let spec tier (r : region) (h : heap r) (t : u32) : Pia.Mem.Blocks.Blocks.heap =
   if t = 0 then h.s0.heap else if t = 1 then h.s1.heap else if t = 2 then h.s2.heap else h.s3.heap
@@ -353,10 +363,18 @@ let spec tier (r : region) (h : heap r) (t : u32) : Pia.Mem.Blocks.Blocks.heap =
 let spec held (r : region) (h : heap r) (x : u64) : bool =
   if (x >> 32) <> 0 then false
   else if (x >> 29) = 7 then (x & 536870911) < 64 && ((h.big >> (x & 63)) & 1) = 1
+  else if (x >> 30) = 0 then Pia.Mem.Blocks.Blocks.live h.s0.heap x && in_word h.cw h.cs x = false
   else Pia.Mem.Blocks.Blocks.live (tier h (x >> 30)) (x & 1073741823)
 
+(* The heap's blocks are those its tiers lend, but for tier 0's word cw of
+   free blocks of the span and class of block cs, which tier 0 lends to
+   the heap and the heap lends to no one: take hands out its blocks and
+   give puts the blocks of that span back into it, with no walk of the
+   books (#1300). *)
 let spec agree (r : region) (h : heap r) : bool @opaque =
-  forall (x : u64). Pia.Mem.Blocks.Blocks.live h.heap x = held h x
+  (forall (x : u64). Pia.Mem.Blocks.Blocks.live h.heap x = held h x)
+  && (h.cw = 0 || (one_span h.cs && h.cs < 1073741824))
+  && (forall (x : u64). in_word h.cw h.cs x ==> Pia.Mem.Blocks.Blocks.live h.s0.heap x)
 
 (* Tier t's slab is well formed, its blocks are numbered below 2^30, and
    its bytes hold its spans of 64 units of u bytes. *)
@@ -437,7 +455,8 @@ let spec ok (r : region) (h : heap r) : bool = shaped h && counted h && agree h
 (* One tier took block j, numbered x in the heap: they still agree. *)
 let lemma took_at (r : region) (h : heap r) (g : heap r) (x : u64) : unit
   requires x < 4294967296
-  requires agree g && h.heap = Pia.Mem.Blocks.Blocks.take g.heap x && h.big = g.big && (x >> 29) <> 7
+  requires agree g && h.heap = Pia.Mem.Blocks.Blocks.take g.heap x && h.big = g.big && (x >> 29) <> 7 && h.cw = g.cw && h.cs = g.cs
+  requires (x >> 30) <> 0 || Pia.Mem.Blocks.Blocks.live g.s0.heap x = false
   requires (if (x >> 30) = 0 then h.s0.heap = Pia.Mem.Blocks.Blocks.take g.s0.heap (x & 1073741823) else h.s0.heap = g.s0.heap)
   requires (if (x >> 30) = 1 then h.s1.heap = Pia.Mem.Blocks.Blocks.take g.s1.heap (x & 1073741823) else h.s1.heap = g.s1.heap)
   requires (if (x >> 30) = 2 then h.s2.heap = Pia.Mem.Blocks.Blocks.take g.s2.heap (x & 1073741823) else h.s2.heap = g.s2.heap)
@@ -448,7 +467,8 @@ let lemma took_at (r : region) (h : heap r) (g : heap r) (x : u64) : unit
 
 (* One tier gave block j back, numbered x in the heap: they still agree. *)
 let lemma gave_at (r : region) (h : heap r) (g : heap r) (x : u64) : unit
-  requires agree g && h.heap = Pia.Mem.Blocks.Blocks.give g.heap x && h.big = g.big && (x >> 29) <> 7
+  requires agree g && h.heap = Pia.Mem.Blocks.Blocks.give g.heap x && h.big = g.big && (x >> 29) <> 7 && h.cw = g.cw && h.cs = g.cs
+  requires Pia.Mem.Blocks.Blocks.live g.heap x
   requires (if (x >> 30) = 0 then h.s0.heap = Pia.Mem.Blocks.Blocks.give g.s0.heap (x & 1073741823) else h.s0.heap = g.s0.heap)
   requires (if (x >> 30) = 1 then h.s1.heap = Pia.Mem.Blocks.Blocks.give g.s1.heap (x & 1073741823) else h.s1.heap = g.s1.heap)
   requires (if (x >> 30) = 2 then h.s2.heap = Pia.Mem.Blocks.Blocks.give g.s2.heap (x & 1073741823) else h.s2.heap = g.s2.heap)
@@ -461,14 +481,14 @@ let lemma gave_at (r : region) (h : heap r) (g : heap r) (x : u64) : unit
 let lemma fresh (r : region) (h : heap r) : unit
   requires h.heap = Pia.Mem.Blocks.Blocks.none
   requires h.s0.heap = Pia.Mem.Blocks.Blocks.none && h.s1.heap = Pia.Mem.Blocks.Blocks.none
-  requires h.s2.heap = Pia.Mem.Blocks.Blocks.none && h.s3.heap = Pia.Mem.Blocks.Blocks.none && h.big = 0
+  requires h.s2.heap = Pia.Mem.Blocks.Blocks.none && h.s3.heap = Pia.Mem.Blocks.Blocks.none && h.big = 0 && h.cw = 0
   ensures agree h
   with agree
-= ()
+= Pia.Mem.Slab.none_has ()
 
 (* No tier's live blocks changed: they still agree. *)
 let lemma kept (r : region) (h : heap r) (g : heap r) : unit
-  requires agree g && h.heap = g.heap
+  requires agree g && h.heap = g.heap && h.cw = g.cw && h.cs = g.cs
   requires h.s0.heap = g.s0.heap && h.s1.heap = g.s1.heap && h.s2.heap = g.s2.heap && h.s3.heap = g.s3.heap && h.big = g.big
   ensures agree h
   with agree
@@ -477,7 +497,7 @@ let lemma kept (r : region) (h : heap r) (g : heap r) : unit
 (* A block over 128 MiB, bit k of big, was taken (on) or given back, and
    no tier changed: they still agree. *)
 let lemma big_at (r : region) (h : heap r) (g : heap r) (k : u32) (on : bool) : unit
-  requires agree g && k < 64
+  requires agree g && k < 64 && h.cw = g.cw && h.cs = g.cs
   requires h.s0.heap = g.s0.heap && h.s1.heap = g.s1.heap && h.s2.heap = g.s2.heap && h.s3.heap = g.s3.heap
   requires on ==> h.big = (g.big | (1u64 << k)) && h.heap = Pia.Mem.Blocks.Blocks.take g.heap (3758096384 | k)
   requires on = false ==> h.big = (g.big & ~(1u64 << k)) && h.heap = Pia.Mem.Blocks.Blocks.give g.heap (3758096384 | k)
@@ -491,6 +511,73 @@ let lemma agreeing (r : region) (h : heap r) (x : u64) : unit
   ensures Pia.Mem.Blocks.Blocks.live h.heap x = held h x
   with agree
 = ()
+
+(* The word's blocks are tier 0's, of the span and class of block cs. *)
+let lemma word_of (r : region) (h : heap r) : unit
+  with agree
+= let s32 : u32 = h.cs >> 9 in
+  let c32 : u32 = h.cs & 7 in
+  Pia.Mem.Slab.unpack h.cs s32 0 c32
+
+(* Tier 0 took every free block of mask w of span s, of class c, at once,
+   for the word, which was empty. *)
+let lemma word_new (r : region) (h : heap r) (g : heap r) (s : u64) (c : u64) (w : u64) : unit
+  requires agree g && g.cw = 0 && s < 2097152 && c < 7
+  requires forall (x : u64). (Pia.Mem.Slab.span x = s && Pia.Mem.Slab.cl x = c && Pia.Mem.Slab.has w (Pia.Mem.Slab.blk x)) ==> Pia.Mem.Blocks.Blocks.live g.s0.heap x = false
+  requires h.s0.heap = Pia.Mem.Slab.take_bits g.s0.heap s c w && h.cw = w && h.cs = ((s << 9) | c)
+  requires h.heap = g.heap && h.big = g.big && h.s1.heap = g.s1.heap && h.s2.heap = g.s2.heap && h.s3.heap = g.s3.heap
+  ensures agree h
+  with agree
+= let s32 : u32 = s in
+  let c32 : u32 = c in
+  Pia.Mem.Slab.unpack ((s << 9) | c) s32 0 c32;
+  Pia.Mem.Slab.bits_live g.s0.heap s c w;
+  Pia.Mem.Slab.none_has ()
+
+(* The word's first block leaves it, and the heap lends it. *)
+let lemma word_cut (r : region) (h : heap r) (g : heap r) (x : u64) : unit
+  requires agree g && g.cw <> 0 && x = (g.cs | (ctz g.cw << 3))
+  requires h.heap = Pia.Mem.Blocks.Blocks.take g.heap x && h.cw = (g.cw & (g.cw - 1)) && h.cs = g.cs
+  requires h.big = g.big && h.s0.heap = g.s0.heap && h.s1.heap = g.s1.heap && h.s2.heap = g.s2.heap && h.s3.heap = g.s3.heap
+  ensures agree h && x < 1073741824 && (x & 7) = (g.cs & 7) && (x & 7) < 7
+  ensures Pia.Mem.Blocks.Blocks.live g.heap x = false && Pia.Mem.Blocks.Blocks.live g.s0.heap x
+  with agree
+= let s32 : u32 = g.cs >> 9 in
+  let c32 : u32 = g.cs & 7 in
+  let j32 : u32 = ctz g.cw in
+  Pia.Mem.Slab.low_has g.cw;
+  Pia.Mem.Slab.low_off g.cw;
+  Pia.Mem.Slab.unpack g.cs s32 0 c32;
+  Pia.Mem.Slab.unpack x s32 j32 c32;
+  Pia.Mem.Slab.pieces x
+
+(* A lent block of the word's span and class joins the word. *)
+let lemma word_add (r : region) (h : heap r) (g : heap r) (x : u64) : unit
+  requires agree g && g.cw <> 0 && x < 4294967296 && (x & 4294966791) = g.cs && Pia.Mem.Blocks.Blocks.live g.heap x
+  requires h.heap = Pia.Mem.Blocks.Blocks.give g.heap x && h.cw = (g.cw | (1u64 << ((x >> 3) & 63))) && h.cs = g.cs
+  requires h.big = g.big && h.s0.heap = g.s0.heap && h.s1.heap = g.s1.heap && h.s2.heap = g.s2.heap && h.s3.heap = g.s3.heap
+  ensures agree h
+  with agree
+= let s32 : u32 = g.cs >> 9 in
+  let c32 : u32 = g.cs & 7 in
+  let j32 : u32 = (x >> 3) & 63 in
+  Pia.Mem.Slab.unpack g.cs s32 0 c32;
+  Pia.Mem.Slab.unpack x s32 j32 c32;
+  Pia.Mem.Slab.or_bit g.cw j32;
+  Pia.Mem.Slab.pieces x
+
+(* The word went back to tier 0. *)
+let lemma word_gone (r : region) (h : heap r) (g : heap r) : unit
+  requires agree g && g.cw <> 0 && h.cw = 0 && one_span g.cs
+  requires h.s0.heap = Pia.Mem.Slab.give_bits g.s0.heap (g.cs >> 9) (g.cs & 7) g.cw
+  requires h.heap = g.heap && h.big = g.big && h.s1.heap = g.s1.heap && h.s2.heap = g.s2.heap && h.s3.heap = g.s3.heap
+  ensures agree h
+  with agree
+= let s32 : u32 = g.cs >> 9 in
+  let c32 : u32 = g.cs & 7 in
+  Pia.Mem.Slab.unpack g.cs s32 0 c32;
+  Pia.Mem.Slab.bits_dead g.s0.heap (g.cs >> 9) (g.cs & 7) g.cw;
+  Pia.Mem.Slab.none_has ()
 
 (* A block of k units of u bytes from tier t's slab p: Slab.take, with
    each slot u bytes wide, numbered (t << 30) | j for the slab's block j,
@@ -593,10 +680,146 @@ let take_big (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.M
    overloaded name is taken to do what each function of that name does, and
    the handles' `take` and `give` write a type's static: then `lend` would,
    and no caller could let it work on that static in place (#1840). *)
+(* Tier 0 lends only the word's blocks: the heap lends none of tier 0's. *)
+let lemma word_only (r : region) (h : heap r) : unit
+= let s32 : u32 = h.cs >> 9 in
+  let c32 : u32 = h.cs & 7 in
+  Pia.Mem.Slab.unpack h.cs s32 0 c32
+
+(* Tier 0's word of free blocks (#1300). take hands out its blocks with no
+   walk of tier 0's books, and give puts back into it a block of its span;
+   only when it is empty does take ask tier 0 for every free block of a span
+   at once, and trim and close give it back. *)
+
+(* `ok`, closed, so that where take's word paths join a goal does not
+   open the heap's books on each of them. *)
+let spec okw (r : region) (h : heap r) : bool @opaque = ok h
+
+let lemma okw_of (r : region) (h : heap r) : unit
+  requires ok h
+  ensures okw h
+  with okw
+= ()
+
+let lemma okw_is (r : region) (h : heap r) : unit
+  requires okw h
+  ensures ok h
+  with okw
+= ()
+
+(* The pages of block i, which settle0 or trim may have released, are
+   charged to the process again, as relend0 does, with nothing else in the
+   heap changed. *)
+let charge0 (r : region) (@keeps h : inout mutable heap r) (i : u64) : unit
+  requires ok h && ((i & 1073741823) >> 9) < h.s0.n
+  ensures ok h && h.id = old h.id && h.heap = old h.heap && h.cw = old h.cw && h.cs = old h.cs && spans h = old (spans h)
+  costs calls <= 3
+  costs iterations <= 0
+= relend0 h i;
+  kept h (old h);
+  counted_kept h (old h)
+
+(* The word's first block, lent: it holds n bytes at least. *)
+let cut0 (r : region) (h : inout mutable heap r) (n : usize) : Pia.Mem.Pool.lease u8 r
+  requires ok h && h.cw <> 0 && n <= 512 && (8 << (h.cs & 7)) >= n
+  ensures okw h && h.id = old h.id && spans h = old (spans h)
+  ensures result.owner = h.id && len result.slot >= n && (result.i >> 30) = 0
+  ensures Pia.Mem.Blocks.Blocks.live (old h.heap) result.i = false && h.heap = Pia.Mem.Blocks.Blocks.take (old h.heap) result.i
+  costs calls <= 0
+  costs iterations <= 0
+= let x : u64 = (h.cs | (ctz h.cw << 3)) in
+  h.heap <- Pia.Mem.Blocks.Blocks.take h.heap x;
+  h.cw <- h.cw & (h.cw - 1);
+  word_cut h (old h) x;
+  counted_kept h (old h);
+  Pia.Mem.Slab.within h.s0 x;
+  Pia.Mem.Slab.based x;
+  let z : int{1..64} = 1 << (x & 7) in
+  let at : usize = (x >> 9) * 64 + ((x >> 3) & 63) * z in
+  in_mem h.s0 8 at (at + z);
+  units_span at z 8;
+  okw_of h;
+  let b : mutable Pia.Mem.Pool.lease u8 = { slot = h.s0.mem.[at * 8 .. (at + z) * 8]; i = x; owner = h.id } in
+  b
+
+(* The empty word takes every free block of a span of the class of n
+   bytes, with a span made ready for the class first if it lists none, and
+   lends the first: OutOfMemory when tier 0 has no span left. *)
+let fill_cut (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+  requires ok h && h.cw = 0 && n <= 512
+  ensures okw h && h.id = old h.id
+  ensures (match result with | Ok b -> b.owner = h.id && len b.slot >= n | Err _ -> true)
+  ensures (match result with
+           | Ok b -> Pia.Mem.Blocks.Blocks.live (old h.heap) b.i = false && h.heap = Pia.Mem.Blocks.Blocks.take (old h.heap) b.i
+           | Err _ -> h.heap = old h.heap)
+  ensures spans h <= old (spans h) + 1
+  costs calls <= 12
+  costs iterations <= 0
+= let k : int{1..64} = if n <= 8 then 1 else (n + 7) / 8 in
+  let c = Pia.Mem.Slab.class_of k in
+  Pia.Mem.Slab.grow h.s0 c;
+  h.peak <- (if h.peak < 8388608 then h.peak + 1 else 8388608);
+  if h.s0.tops.[c] = 0 then
+    (Pia.Mem.Slab.kept h.s0 (old h.s0);
+     fits_kept (old h.s0) h.s0 8;
+     kept h (old h);
+     counted_up h (old h) 0;
+     okw_of h;
+     Err Pia.Mem.Alloc.OutOfMemory)
+  else
+    (let s : usize = h.s0.lst.[(h.s0.tops.[c] - 1) * 8 + c] in
+     let w = Pia.Mem.Slab.pick_word h.s0 c in
+     let s8 : u64 = s in
+     let c8 : u64 = c in
+     Pia.Mem.Slab.took_word h.s0 (old h.s0) s8 c8 w;
+     fits_kept (old h.s0) h.s0 8;
+     h.cw <- w;
+     h.cs <- ((s8 << 9) | c8);
+     word_new h (old h) s8 c8 w;
+     counted_up h (old h) 0;
+     charge0 h (s8 << 9);
+     Ok (cut0 h n))
+
+(* A lent block of the word's span goes back into the word. *)
+let give0 (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.Mem.Pool.lease u8 r) : unit
+  requires ok h && h.cw <> 0 && b.i < 4294967296 && (b.i & 4294966791) = h.cs && Pia.Mem.Blocks.Blocks.live h.heap b.i
+  ensures ok h && h.id = old h.id && h.heap = Pia.Mem.Blocks.Blocks.give (old h.heap) b.i && spans h = old (spans h)
+  costs calls <= 0
+  costs iterations <= 0
+= let x : u64 = b.i in
+  (match b with | { slot; _ } -> ());
+  h.heap <- Pia.Mem.Blocks.Blocks.give h.heap x;
+  h.cw <- (h.cw | (1u64 << ((x >> 3) & 63)));
+  word_add h (old h) x;
+  counted_kept h (old h)
+
+(* The word goes back to tier 0, which lends its blocks no more. *)
+let word_back0 (r : region) (@keeps h : inout mutable heap r) : unit
+  requires ok h
+  ensures ok h && h.id = old h.id && h.heap = old h.heap && h.cw = 0 && spans h = old (spans h)
+  costs calls <= 2
+  costs iterations <= 0
+= if h.cw = 0 then ()
+  else
+    (word_of h;
+     let s : usize = h.cs >> 9 in
+     let c : u64 = h.cs & 7 in
+     Pia.Mem.Slab.word_live h.s0 (h.cs >> 9) c h.cw;
+     Pia.Mem.Slab.give_word h.s0 s h.cw;
+     fits_kept (old h.s0) h.s0 8;
+     h.cw <- 0;
+     word_gone h (old h);
+     counted_kept h (old h))
+
 let heap_take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
 = if n > 134217728 then take_big h n
   else
-    (if n <= 512 then
+    (let w : int{0..2} =
+       (if n > 512 then 0 else if h.cw = 0 then 1
+        else if (8 << (h.cs & 7)) >= n && ((h.cs & 7) = 0 || (4 << (h.cs & 7)) < n) then 2 else 0) in
+     if w = 1 then (let got = fill_cut h n in okw_is h; got)
+     else if w = 2 then (let b = cut0 h n in okw_is h; Ok b)
+     else if n <= 512 then
        (match take_in h.s0 0 8 (units n 8) h.id with
         | Err e -> (h.peak <- (if h.peak < 8388608 then h.peak + 1 else 8388608); kept h (old h); counted_up h (old h) 0; Err e)
         | Ok b ->
@@ -669,7 +892,7 @@ let heap_take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.
    themselves, not reuse, so take's calls stay within its bound. *)
 let relend0 (r : region) (@keeps h : inout mutable heap r) (i : u64) : unit
   requires shaped h && ((i & 1073741823) >> 9) < h.s0.n
-  ensures shaped h && trimmed h (old h) && h.s0.used = old h.s0.used
+  ensures shaped h && trimmed h (old h) && h.cw = old h.cw && h.cs = old h.cs && h.s0.used = old h.s0.used
   costs calls <= 2
   costs iterations <= 0
 = let g : usize = (i & 1073741823) >> 14 in
@@ -683,7 +906,7 @@ let relend0 (r : region) (@keeps h : inout mutable heap r) (i : u64) : unit
    give kept charged are no longer the cache's to count. *)
 let relend1 (r : region) (@keeps h : inout mutable heap r) (i : u64) : unit
   requires shaped h && ((i & 1073741823) >> 9) < h.s1.n
-  ensures shaped h && trimmed h (old h) && h.s0.used = old h.s0.used
+  ensures shaped h && trimmed h (old h) && h.cw = old h.cw && h.cs = old h.cs && h.s0.used = old h.s0.used
   costs calls <= 2
   costs iterations <= 0
 = let s : usize = (i & 1073741823) >> 9 in
@@ -785,7 +1008,9 @@ let heap_give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable 
      hold no whole page: settle0 and settle1 release the pages whose
      blocks are all free (#1258). *)
   (let i = x & 1073741823 in
-   if t = 0 then
+   let into : bool = (if t = 0 then h.cw <> 0 && (x & 4294966791) = h.cs else false) in
+   if into then give0 h b
+   else if t = 0 then
      (Pia.Mem.Slab.within h.s0 i;
       Pia.Mem.Slab.give_masked h.s0 b 1073741823;
       (if h.s0.cls.[i >> 9] >= 7 then settle0 h (i >> 9) else ());
@@ -956,7 +1181,7 @@ let lemma page_free (r : region) (p : Pia.Mem.Slab.slab u8 r) (g : usize) : unit
    spans, and all its memory and books go back to the system at once. *)
 let settle0 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
   requires shaped h && s < h.s0.n
-  ensures shaped h && h.id = old h.id && h.big = old h.big && h.heap = old h.heap && h.peak = old h.peak
+  ensures shaped h && h.id = old h.id && h.big = old h.big && h.heap = old h.heap && h.peak = old h.peak && h.cw = old h.cw && h.cs = old h.cs
   ensures h.s0.heap = old h.s0.heap && h.s1.heap = old h.s1.heap && h.s2.heap = old h.s2.heap && h.s3.heap = old h.s3.heap
   ensures h.s0.used <= old h.s0.used && h.s1.used <= old h.s1.used && h.s2.used <= old h.s2.used && h.s3.used <= old h.s3.used
   costs calls <= 2
@@ -993,7 +1218,7 @@ let settle0 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
    units in `cached` is that budget's, and leaves the queue. *)
 let settle1 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
   requires shaped h && s < h.s1.n
-  ensures shaped h && h.id = old h.id && h.big = old h.big && h.heap = old h.heap && h.peak = old h.peak
+  ensures shaped h && h.id = old h.id && h.big = old h.big && h.heap = old h.heap && h.peak = old h.peak && h.cw = old h.cw && h.cs = old h.cs
   ensures h.s0.heap = old h.s0.heap && h.s1.heap = old h.s1.heap && h.s2.heap = old h.s2.heap && h.s3.heap = old h.s3.heap
   ensures h.s0.used <= old h.s0.used && h.s1.used <= old h.s1.used && h.s2.used <= old h.s2.used && h.s3.used <= old h.s3.used
   costs calls <= 2
@@ -1072,7 +1297,7 @@ let spec trimmed (r : region) (h : heap r) (g : heap r) : bool =
    lends no block, all its memory and books. *)
 let trim0 (r : region) (@keeps h : inout mutable heap r) (advice : i32) : unit
   requires shaped h && h.s0.used <= 2097152
-  ensures shaped h && trimmed h (old h)
+  ensures shaped h && trimmed h (old h) && h.cw = old h.cw && h.cs = old h.cs
   costs calls <= old h.s0.used + 2
   costs iterations <= old h.s0.used + 1
 = if h.s0.idle = h.s0.used && h.s0.cnt.[0] = 0 && h.s0.cnt.[1] = 0 && h.s0.cnt.[2] = 0 && h.s0.cnt.[3] = 0 && h.s0.cnt.[4] = 0 && h.s0.cnt.[5] = 0 && h.s0.cnt.[6] = 0 then
@@ -1095,7 +1320,7 @@ let trim0 (r : region) (@keeps h : inout mutable heap r) (advice : i32) : unit
    blocks of whole pages it keeps charged. *)
 let trim1 (r : region) (@keeps h : inout mutable heap r) (advice : i32) : unit
   requires shaped h && h.s1.used <= 2097152
-  ensures shaped h && trimmed h (old h)
+  ensures shaped h && trimmed h (old h) && h.cw = old h.cw && h.cs = old h.cs
   costs calls <= 65 * h.s1.used
   costs iterations <= 65 * h.s1.used
 = for s in 0 .. h.s1.used
@@ -1117,7 +1342,7 @@ let trim1 (r : region) (@keeps h : inout mutable heap r) (advice : i32) : unit
 (* The same for tiers 2 and 3, whose blocks are all whole pages. *)
 let trim2 (r : region) (@keeps h : inout mutable heap r) (advice : i32) : unit
   requires shaped h && h.s2.used <= 2097152 && h.s3.used <= 2097152
-  ensures shaped h && trimmed h (old h)
+  ensures shaped h && trimmed h (old h) && h.cw = old h.cw && h.cs = old h.cs
   costs calls <= 65 * h.s2.used + 65 * h.s3.used
   costs iterations <= 65 * h.s2.used + 65 * h.s3.used
 = for s in 0 .. h.s2.used
@@ -1147,7 +1372,13 @@ let lemma trim_costs (a : usize) (b : usize) (c : usize) (d : usize) (n : usize)
   ensures a + 65 * b + (65 * c + 65 * d) <= 66 * n
 = ()
 
-let trim (r : region) (@keeps h : inout mutable heap r) : unit
+(* trim's steps once the word is back in tier 0. *)
+let trim_all (r : region) (@keeps h : inout mutable heap r) : unit
+  requires ok h
+  ensures ok h && h.id = old h.id && h.heap = old h.heap
+  ensures spans h = old (spans h)
+  costs calls <= 12 + 66 * spans h
+  costs iterations <= 16 + 66 * spans h
 = counted_is h;
   trim_costs h.s0.used h.s1.used h.s2.used h.s3.used (spans h);
   let advice = Pia.Sys.Posix.madv_release in
@@ -1157,6 +1388,10 @@ let trim (r : region) (@keeps h : inout mutable heap r) : unit
   h.cached <- 0;
   kept h (old h);
   counted_kept h (old h)
+
+let trim (r : region) (@keeps h : inout mutable heap r) : unit
+= word_back0 h;
+  trim_all h
 
 (* What makes releasing spans a to b - 1 sound, asked for by name where
    settle0, settle1 and trim release them: no block of them is live, so
@@ -1296,8 +1531,10 @@ let end_tiers (r : region) (s0 : moved Pia.Mem.Slab.slab u8 r) (s1 : moved Pia.M
    with no live block has none out: its mappings go back to the system,
    and making and freeing heaps runs in bounded address space. *)
 let close (r : region) (h : moved heap r) : unit
-= counted_is h;
-  match h with
+= let g : mutable heap = h in
+  word_back0 g;
+  counted_is g;
+  match g with
   | { s0; s1; s2; s3; _ } ->
     let v0 = Pia.Mem.Slab.vacant s0 in
     let v1 = Pia.Mem.Slab.vacant s1 in
@@ -1405,7 +1642,7 @@ let build (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (id : 
   let pages0 : usize = n0 / 32 in
   let w0 = warm_in all.[u0 .. t0] n0 (pages0 + 1) warm_pages? in
   let w1 = warm_in p1.[u1 .. t1] n1 n1 warm_spans? in
-  (let h : heap = { s0 = s0; s1 = s1; s2 = s2; s3 = s3; sp = { maps = 0 }; big = 0; heap = Pia.Mem.Blocks.Blocks.none; id = id; kept = { k1 = k1; k2 = k2; k3 = k3 }; cached = 0; w0 = w0; w1 = w1; hand0 = 0; hand1 = 0; advice = Pia.Sys.Posix.madv_release; peak = 0 } in
+  (let h : heap = { s0 = s0; s1 = s1; s2 = s2; s3 = s3; sp = { maps = 0 }; big = 0; cw = 0; cs = 0; heap = Pia.Mem.Blocks.Blocks.none; id = id; kept = { k1 = k1; k2 = k2; k3 = k3 }; cached = 0; w0 = w0; w1 = w1; hand0 = 0; hand1 = 0; advice = Pia.Sys.Posix.madv_release; peak = 0 } in
      fresh h;
      counted_none h;
      Ok h))
@@ -1433,8 +1670,16 @@ let spec owner (t : type) (r : region) (m : typed t r) : int = m.bytes.id
    everywhere, and agree says the heap's blocks are what held says. *)
 let vacant (t : type) (r : region) (m : borrowed typed t r) : bool
   with ready, agree
-= m.bytes.big = 0
-  && Pia.Mem.Slab.vacant m.bytes.s0 && Pia.Mem.Slab.vacant m.bytes.s1
+= let v0 : bool =
+    (if m.bytes.cw = 0 then Pia.Mem.Slab.vacant m.bytes.s0
+     else
+       (word_of m.bytes;
+        Pia.Mem.Slab.word_live m.bytes.s0 (m.bytes.cs >> 9) (m.bytes.cs & 7) m.bytes.cw;
+        let v = Pia.Mem.Slab.vacant_word m.bytes.s0 (m.bytes.cs >> 9) m.bytes.cw in
+        (if v then word_only m.bytes else ());
+        v)) in
+  m.bytes.big = 0 && v0
+  && Pia.Mem.Slab.vacant m.bytes.s1
   && Pia.Mem.Slab.vacant m.bytes.s2 && Pia.Mem.Slab.vacant m.bytes.s3
 
 let hold (t : type) (r : region) (m : inout mutable typed t r) (b : borrowed Pia.Mem.Pool.lease t r) : unit
@@ -1450,7 +1695,7 @@ let lemma whole (k : int{0..1099511627776}) (e : int{1..65536}) : unit
 (* One call to end the byte heap, and what that costs. Opaque, so a
    container's goals see the bound, not the heap's tiers. *)
 let spec closing (t : type) (r : region) (m : typed t r) : usize @opaque
-= 95 + spans m.bytes
+= 98 + spans m.bytes
 
 (* n * size_of t bytes from the byte heap, cast to n elements of t. A cast
    whose bytes are not aligned for t gives no elements; heap blocks are
