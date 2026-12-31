@@ -1,0 +1,47 @@
+(* Instances of generics for tools/pia-check/copies_test.sh. Each runs the code
+   that its generic's proof proved, but for the one at a record, whose fields the
+   checker has no rule for yet. *)
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+let same (a : u16) (b : u16) : bool = a = b
+
+let pair = type { a : u8; b : u32 }
+
+let first (t : type) (xs : [t]) (x : t) : t
+= if len xs = 0 then x else xs.[0]
+
+let fill (t : type) (xs : inout mutable [t]) (x : t) : usize
+  ensures result = len xs
+= for i in 0 .. len xs do xs.[i] <- x done;
+  len xs
+
+let both (t : type where Same t) (a : t) (b : t) (c : t) : bool
+= if same a b then same b c else false
+
+let mixed (t : type where Same t) (u : type where Same u) (a : t) (b : u) : bool = both a a a && both b b b
+
+let twice (t : type) (xs : inout mutable [t]) (x : t) : usize
+  ensures result = len xs
+= let y = first xs x in fill xs y
+
+let cell = let (t : type) => type { at : t }
+let cell.count (t : type) : mutable u32 invariant cell.count t <= 9 = 0
+
+let cell.hits (t : type) : atomic u32 = atomic_new 0
+
+let hit (t : type) (x : t) : unit
+= atomic_store release (cell.hits t) 1u32
+
+let tick (t : type) (x : t) : u32
+  ensures result <= 9
+= if cell.count t < 9 then cell.count t <- cell.count t + 1 else ();
+  cell.count t
+
+let use (xs : inout mutable [u8]) (ys : inout mutable [u32]) (ps : [pair]) (p : pair) : bool
+= let n = twice xs 7 in
+  let m = twice ys 9 in
+  let q = first ps p in
+  if n <= m then both 1u16 2u16 3u16 && mixed 4u16 5u16 else q.a = 0
+
+let ticks () : u32 = hit 1u8; tick 1u8 + tick 2u32

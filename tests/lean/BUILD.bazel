@@ -218,6 +218,14 @@ lean_check_test(
     src = "Runs.lean",
 )
 
+# That an instance with its generic's code, and one type put for each that the
+# proof knows nothing of, is one that the proof is about, by the rules of
+# pia-check's Copies.pia (ADR 0122).
+lean_check_test(
+    name = "copies_test",
+    src = "Copies.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and
