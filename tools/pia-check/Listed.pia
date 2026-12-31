@@ -44,6 +44,8 @@ interface Listed = sig
   (** Value v, whose function has values from `given` on that operations give, is
       constant data, and w is what it lists. *)
   let spec listed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (given : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_listed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (given : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = listed c k l n b given v w
   (** Value x is such data, or a slice of it from 0 on. *)
   let spec constant : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (given : u32) -> (x : u32) -> (w : u32) -> bool
   let is_constant : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (given : u32) -> (x : u32) -> (w : u32) -> bool

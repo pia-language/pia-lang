@@ -50,7 +50,7 @@ import Pia.Check.Meaning.Meaning { table }
 import Pia.Check.Always.Always { terms, whole, is_whole, grounded, is_grounded, note_row }
 import Pia.Check.Ladder.Ladder { falls, does_fall, check_ordered, note_heights }
 import Pia.Check.Larger.Larger { larger, is_larger }
-import Pia.Check.Returns.Returns { called, is_called, named, is_named, all_tied, is_all_tied, claim, check_repeats, note_repeats }
+import Pia.Check.Returns.Returns { called, is_called, named, is_named, all_tied, is_all_tied, claim, check_repeats, note_repeats, long_named, is_long_named }
 
 interface Specified = sig
   (** Row m says what calls of function g in a specification give, over a value for
@@ -86,7 +86,7 @@ interface Specified = sig
       gives the same each time. *)
   let spec minded : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (from : [u32]) -> (whose : [u32]) -> (g : usize) -> (b : base) -> (m : usize) -> bool
   (** Term x is a parameter's, or the name of a result of g for the parameters
-      of the row. A row of g that says a range of any other term says nothing of
+      of the row, or of the length of a slice that g gives. A row of g that says a range of any other term says nothing of
       g. *)
   let spec speaks_of : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (m : usize) -> (x : u32) -> bool
   (** Row e of m says that such a term is in the range of its type. *)
@@ -302,12 +302,12 @@ with loose
   on
 
 let spec speaks_of (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (x : u32) : bool @opaque
-= top c l b x = 22 || (exists (r in 0 .. get k.takes m). named c k l g b r x)
+= top c l b x = 22 || long_named c k l g b x || (exists (r in 0 .. get k.takes m). named c k l g b r x)
 
 let does_speak_of (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (x : u32) : bool
   ensures result ==> speaks_of c k l g b m x
 with speaks_of
-= if the_top c l b x = 22 then true
+= if the_top c l b x = 22 || is_long_named c k l g b x then true
   else (
     let found : mutable bool = false in
     for r in 0 .. row k.takes m

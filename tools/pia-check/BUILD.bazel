@@ -375,6 +375,7 @@ pia_library(
     deps = [
         ":core_file",
         ":forms",
+        ":listed",
         ":names",
         ":parts",
         ":terms",
@@ -1539,6 +1540,7 @@ sh_test(
         "$(rootpath testdata/anywhere.pia)",
         "$(rootpath testdata/begun.pia)",
         "$(rootpath testdata/computed.pia)",
+        "$(rootpath testdata/matched.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1546,6 +1548,7 @@ sh_test(
         "testdata/anywhere.pia",
         "testdata/begun.pia",
         "testdata/computed.pia",
+        "testdata/matched.pia",
         "testdata/called.pia",
         "testdata/distances.pia",
         "testdata/ended.pia",

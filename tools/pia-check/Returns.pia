@@ -44,7 +44,7 @@ import Pia.Check.Given.Given { wants, the_wants }
 import Pia.Check.Typed.Typed { between, is_between, of_numbers, is_of_numbers }
 import Pia.Check.Built.Built { built, is_built }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
-import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, names_it, does_name, buffer, is_buffer, the_operands }
+import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, names_it, does_name, buffer, is_buffer, the_operands, same_bytes, is_same_bytes }
 
 interface Returns = sig
   (** Function g has no code: a specification has it as a name alone. It is what
@@ -116,6 +116,12 @@ interface Returns = sig
     ensures result = lists c k l b w 0 p e
   (** Term i is what the contract has for result r of g. *)
   let spec stands_for : (k : code) -> (g : usize) -> (b : base) -> (r : u32) -> (i : u32) -> bool
+  (** Text h names the length of the slice that the function named u gives. *)
+  let spec long_name : (l : logic) -> (h : u32) -> (u : u32) -> bool
+  (** Term j is the length that goals have for the slice which g gives. *)
+  let spec long_named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (j : u32) -> bool
+  let is_long_named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (j : u32) -> bool
+    ensures result = long_named c k l g b j
   (** Term j is the name of result r of g, applied to its parameters. *)
   let spec named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (r : u32) -> (j : u32) -> bool
   let is_named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (r : u32) -> (j : u32) -> bool
@@ -325,9 +331,46 @@ with lists
   done;
   on && is_takes l (tb + w) i
 
+let spec long_name (l : logic) (h : u32) (u : u32) : bool @opaque
+= let p = start l.nend u in
+  let q = start l.nend h in
+  let n = if get l.nend u < p then 0 else get l.nend u - p in
+  let end' : u64 = q + 6 + n in
+  p <= get l.nend u && q < 0xffff_fff0 && end' < 0xffff_fff0 && get l.nend h = end' + 4 &&
+  flag l.names q = 99 && flag l.names (q + 1) = 111 && flag l.names (q + 2) = 110 && flag l.names (q + 3) = 115 &&
+  flag l.names (q + 4) = 116 && flag l.names (q + 5) = 32 && same_bytes l.names p (q +| 6) n &&
+  flag l.names end' = 33 && flag l.names (end' + 1) = 108 && flag l.names (end' + 2) = 101 && flag l.names (end' + 3) = 110
+
+let is_long_name (l : logic) (h : u32) (u : u32) : bool
+  ensures result = long_name l h u
+with long_name
+= let p = from_row l.nend u in
+  let q = from_row l.nend h in
+  let hi = row l.nend u in
+  let hi' : u64 = row l.nend h in
+  let at : usize = q in
+  if p > hi || q >= 0xffff_fff0 then false
+  else (
+    let n = hi - p in
+    let end' : u64 = at + 6 + n in
+    if end' >= 0xffff_fff0 || hi' <> end' + 4 then false else (
+    mark l.names at = 99 && mark l.names (at + 1) = 111 && mark l.names (at + 2) = 110 && mark l.names (at + 3) = 115 &&
+    mark l.names (at + 4) = 116 && mark l.names (at + 5) = 32 && is_same_bytes l.names p (q +| 6) n &&
+    mark l.names end' = 33 && mark l.names (end' + 1) = 108 && mark l.names (end' + 2) = 101 && mark l.names (end' + 3) = 110))
+
+let spec long_named (c : core) (k : code) (l : logic) (g : usize) (b : base) (j : u32) : bool @opaque
+= get k.takes g <> 0 && top c l b j = 41 && long_name l (get l.top (b.term + arg_of l (b.term + j) 0)) (get c.fname g) && lists c k l b j 0 (get k.takes g) 1
+
 let spec named (c : core) (k : code) (l : logic) (g : usize) (b : base) (r : u32) (j : u32) : bool @opaque
 = if get k.takes g = 0 then names_it l (get l.top (b.term + j)) (get c.fname g) r
   else top c l b j = 41 && names_it l (get l.top (b.term + arg_of l (b.term + j) 0)) (get c.fname g) r && lists c k l b j 0 (get k.takes g) 1
+
+let is_long_named (c : core) (k : code) (l : logic) (g : usize) (b : base) (j : u32) : bool
+  ensures result = long_named c k l g b j
+with long_named
+= let tb : usize = b.term in
+  let p = row k.takes g in
+  p <> 0 && the_top c l b j = 41 && is_long_name l (row l.top (tb + nth_arg l (tb + j) 0)) (row c.fname g) && does_list c k l b j p 1
 
 let is_named (c : core) (k : code) (l : logic) (g : usize) (b : base) (r : u32) (j : u32) : bool
   ensures result = named c k l g b r j
