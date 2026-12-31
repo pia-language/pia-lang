@@ -633,6 +633,17 @@ pia_library(
 )
 
 pia_library(
+    name = "runs",
+    src = "Runs.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "within",
     src = "Within.pia",
     target_compatible_with = PIA_TARGETS,
@@ -883,6 +894,7 @@ pia_binary(
         ":reasons",
         ":returns",
         ":rounds",
+        ":runs",
         ":sayings",
         ":sizes",
         ":solver",
@@ -1496,6 +1508,25 @@ sh_test(
     data = [
         "core_files.sh",
         "testdata/opened.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "runs_test",
+    size = "small",
+    srcs = ["runs_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/secrets.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/secrets.pia",
         ":pia-check",
         "//tools/piac",
     ],

@@ -469,11 +469,12 @@ mlir::IRMapping Encoder::secondRun() {
       if (bothRuns_.contains(d.getResult()))
         continue;
       auto as = shown.find(d.getNamePrefix().value_or(""));
-      second.map(d.getResult(),
-                 as == shown.end()
-                     ? declare(d.getType(), "", false)
-                     : declare(d.getType(),
-                               cat(as->second->display, " in another run")));
+      Value other = as == shown.end()
+                        ? declare(d.getType(), "", false)
+                        : declare(d.getType(),
+                                  cat(as->second->display, " in another run"));
+      second.map(d.getResult(), other);
+      firstRuns_[other] = d.getResult();
       continue;
     }
     bool differs = false;
@@ -531,8 +532,11 @@ Value Encoder::toldNegated(Value path) {
     return both;
   };
   for (const Told &t : ownTells_)
-    if (Value same = sameTold(t, second))
-      assertTerm(same);
+    if (Value same = sameTold(t, second)) {
+      Operation *a = assertTerm(same);
+      if (trackSteps_ && t.by)
+        steps_[a] = t.by;
+    }
   for (const Told &t : earlierTold_)
     if (Value same = sameTold(t, second))
       assertTerm(t.path.empty() ? same : implies(pathOf(t.path), same));
@@ -561,7 +565,8 @@ Value Encoder::toldNegated(Value path) {
                .getNamePrefix()
                ->str(),
            as, sortKind(value.getType())});
-      assertTerm(eq(w, value));
+      // A name for the counterexample alone, so no fact of the goal's.
+      assertTerm(eq(w, value))->setAttr("pia.shown", b_.getUnitAttr());
     }
   }
   return andOf(andOf(path, pathOf(pc_)), differs);

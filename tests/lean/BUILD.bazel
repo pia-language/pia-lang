@@ -211,6 +211,13 @@ lean_check_test(
     src = "Lasting.lean",
 )
 
+# That a goal about two runs may have each fact twice, and the function's other
+# goals too, by the rules of pia-check's Runs.pia (ADR 0122).
+lean_check_test(
+    name = "runs_test",
+    src = "Runs.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and

@@ -244,7 +244,8 @@ with bare
 (* Writes `class_of`, the number of the row whose text a name is or 0 for
    none, and `classify`, which computes it. A constant that piac numbered is
    22, a bound variable 23, a specification function or one with no body 25, a
-   constant of one goal's query 26, the numbers that
+   constant of one goal's query 26, one that a second run has for one of the
+   first 233, the numbers that
    constant data lists 144, or a name for them first 153, one that any index may be put for 31, a
    number 29, a whole number of a specification 124 (132 as the code has it), and
    what names an `assume` of the program 53, whatever the number or name, and the
@@ -258,7 +259,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
   let numbered = let (test) (ends) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<!pia.int<" 202 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 (prefixed test "!pia.sort<" 205 (prefixed test "count=" 206 (prefixed test "!pia.rec<" 208 (prefixed test "ctor=" 209 (prefixed test "kind=" 214 (prefixed test "pia.size_of<" 230 (prefixed ends "!pia.record<\"" 159 `( 0 ))))))))))))))))))))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "again " 233 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<!pia.int<" 202 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 (prefixed test "!pia.sort<" 205 (prefixed test "count=" 206 (prefixed test "!pia.rec<" 208 (prefixed test "ctor=" 209 (prefixed test "kind=" 214 (prefixed test "pia.size_of<" 230 (prefixed ends "!pia.record<\"" 159 `( 0 )))))))))))))))))))))))) in
   let chain = let (test) (begins) (ends) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -382,7 +383,8 @@ classes [
   [ 200; "pia_contract.writable" ]; [ 201; "pia.state" ]; [ 204; "loop_bound=unit" ];
   [ 207; "pia.cells" ]; [ 225; "pia.gone" ]; [ 226; "pia.asked" ]; [ 227; "pia.lends" ];
   [ 228; "pia.part" ]; [ 231; "pia.lent" ]; [ 231; "pia.may_fail" ]; [ 231; "pia.no_bytes" ];
-  [ 231; "pia.vouched" ]; [ 232; "pia.asks" ] ]
+  [ 231; "pia.vouched" ]; [ 232; "pia.asks" ];
+  [ 234; "pia_contract.tells" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
