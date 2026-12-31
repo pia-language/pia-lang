@@ -4780,6 +4780,9 @@ private:
   // Whether the generic being checked takes the unknown size of a stand-in
   // (standInSize).
   bool sized_ = false;
+  // Whether the code being generated takes the size of a type that has none,
+  // such as unit (genSizeOf).
+  bool noBytes_ = false;
   // Module name from ModuleHeader (ADR 0088), for resolving canonical
   // generated theory names inside the defining module.
   std::string moduleName_;

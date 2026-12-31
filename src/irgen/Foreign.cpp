@@ -1133,8 +1133,11 @@ bool Gen::sizeUnknown(Type t) {
 // The bytes an element of `t` takes, which for a type that holds a type
 // parameter's are at least those of its other fields.
 Value Gen::elementSize(Location l, Type t) {
-  if (!sizeUnknown(t))
-    return counterConst(l, elementBytes(t));
+  if (!sizeUnknown(t)) {
+    uint64_t bytes = elementBytes(t);
+    noBytes_ |= bytes == 0 && !contract_ && !ghost_;
+    return counterConst(l, bytes);
+  }
   Value s = standInSize(l, t);
   auto rec = mlir::dyn_cast<RecordType>(t);
   uint64_t least = elementBytes(t);

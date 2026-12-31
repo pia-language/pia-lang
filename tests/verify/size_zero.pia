@@ -1,0 +1,43 @@
+(* A generic's proof takes the unknown size of its type parameter to be at
+   least a byte (#1513). `unit`, and a record of spec fields only, take
+   none, so an instance that finds a size to be 0 is proved on its own
+   (#2447). Before, `least<unit>` was taken to return at least 1, and `main`
+   was proved to return 0 where it returned 7.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let seen = type { spec n : u8 }
+
+let least (t : type) (x : t) : usize
+  ensures result >= 1
+= size_of t
+
+let fit (t : type) (x : t) (n : usize) : usize
+= n / size_of t
+
+(* Asks first, so it holds at every size. *)
+let fit_any (t : type) (x : t) (n : usize) : usize
+  ensures result <= n
+= if size_of t = 0 then 0 else n / size_of t
+
+let words (n : usize) : usize = least 1u32 + fit 1u32 n / 2
+
+let ghosts (s : seen) (n : usize) : usize = fit s n
+
+let nothing (n : usize) : usize = fit_any () n
+
+let main () : u8
+  ensures result = 0
+= if least () >= 1 then 0 else 7
+
+(*
+// CHECK: size_zero.pia:12:3: proved: the postcondition holds [generic]
+// CHECK: size_zero.pia:16:5: proved: the divisor is not zero [generic]
+// CHECK: 'least<u32>' is an instance of the generic proof of 'least'
+// CHECK: 'fit<u32>' is an instance of the generic proof of 'fit'
+// CHECK-NOT: 'fit<
+// CHECK: size_zero.pia:16:5: failed: the divisor is not zero
+// CHECK-NOT: 'least<
+// CHECK: size_zero.pia:12:3: failed: the postcondition holds
+// CHECK: 2 failed
+*)
