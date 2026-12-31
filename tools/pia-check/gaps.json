@@ -42,9 +42,7 @@
   "lib/Pia/Core/Charconv.pia": {
    "meanings": 2
   },
-  "lib/Pia/Core/Digits.pia": {
-   "promises": 1
-  },
+  "lib/Pia/Core/Digits.pia": {},
   "lib/Pia/Core/Hash.pia": {},
   "lib/Pia/Core/Int.pia": {},
   "lib/Pia/Core/Option.pia": {
@@ -544,7 +542,7 @@
   },
   "tests/verify/states_together.pia": {
    "goals": 6,
-   "promises": 7,
+   "promises": 2,
    "calls": 2,
    "contracts": 1,
    "facts": 7
