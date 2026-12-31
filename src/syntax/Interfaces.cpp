@@ -23,6 +23,7 @@
 #include "syntax/NamedStates.h"
 #include "syntax/Parser.h"
 #include "syntax/Print.h"
+#include "syntax/Sides.h"
 
 namespace pia::syntax {
 
@@ -1023,6 +1024,27 @@ bool sharedStateItem(const Node &item) {
   return stateItem(item);
 }
 
+// Whether `item` is a state whose theory in `program` has sides: tasks share
+// it, and each takes only the steps of a side that it holds (ADR 0144).
+bool sidedState(const Node &item, const Node &program) {
+  if (!stateItem(item) || item.kids[1]->kind != N::RetAnnot)
+    return false;
+  const Node *t = item.kids[1]->kids[0]->kids[1].get();
+  if (t->kind == N::TypeName && t->text == kNamesType)
+    t = t->kids[0].get();
+  size_t dot = t->text.rfind('.');
+  return t->kind == N::TypeName && dot != std::string::npos &&
+         std::any_of(program.kids.begin(), program.kids.end(),
+                     [&](const NodePtr &k) {
+                       return k->kind == N::Theory &&
+                              k->text == t->text.substr(0, dot) &&
+                              std::any_of(k->kids.begin(), k->kids.end(),
+                                          [](const NodePtr &m) {
+                                            return m->kind == N::SideItem;
+                                          });
+                     });
+}
+
 // Whether `n` may give another value each time it runs with the same
 // operands, though it names no foreign function and no state: an atomic
 // operation, which another task may come before, memory at an address, `unsafe
@@ -1527,7 +1549,7 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     if (oneTask && seek != Seek::Blocking && hasWord(item->flags, "one_task"))
       w = cat("'", item->text, "', which its module keeps to one task");
     if (oneTask && seek != Seek::Blocking && w.empty() &&
-        sharedStateItem(*item))
+        sharedStateItem(*item) && !sidedState(*item, resolved))
       w = cat("the module state '", item->text, "'");
     // Other tasks, or an earlier call, may have changed what these hold
     // (#2305, #2308).
@@ -4409,9 +4431,13 @@ static void takeEntryClauses(Node &program, Diagnostics &diags) {
 }
 
 void inheritInterfaceContracts(Node &program, Diagnostics &diags) {
+  Sides sides(program, diags);
+  sides.take();
   takeNamedStates(program, diags);
+  sides.clauses();
   takeFieldFrames(program, diags);
   takeEntryClauses(program, diags);
+  sides.stands();
 }
 
 bool inheritInterfaceTypes(Node &program, Diagnostics &diags) {

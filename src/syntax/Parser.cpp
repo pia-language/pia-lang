@@ -412,7 +412,9 @@ class Parser {
         continue;
       }
       if (!at(K::Let)) fail("expected 'let' or 'end' in a theory");
-      if (kind(1) == K::Ident && tok(1).text == "sort" &&
+      if (atSide()) {
+        n->add(side());
+      } else if (kind(1) == K::Ident && tok(1).text == "sort" &&
                  (kind(2) == K::Ident || kind(2) == K::SpliceIdent)) {
         auto sort = makeNode(N::SortItem, loc());
         take();
@@ -572,8 +574,38 @@ class Parser {
     return let(/*allowItem=*/true, allowIn);
   }
 
+  // `let side sender @many = send, close`: who may take which steps of the
+  // state that a theory describes (ADR 0144, section 4).
+  bool atSide() const {
+    return kind(1) == K::Ident && tok(1).text == "side" && kind(2) == K::Ident;
+  }
+
+  NodePtr side() {
+    auto n = makeNode(N::SideItem, loc());
+    take();
+    take();
+    n->text = std::string(take().text);
+    if (at(K::Attr)) {
+      if (tok().text != "@many")
+        fail("a side takes no mark but '@many', for one that any number may "
+             "hold");
+      take();
+      n->flags = "many";
+    }
+    expect(K::Eq, "'=' and the steps of the side, as in 'let side sender = "
+                  "send'");
+    do {
+      if (!at(K::Ident))
+        fail("expected the name of a step of the theory");
+      n->add(makeNode(N::Name, loc(), std::string(take().text)));
+    } while (accept(K::Comma));
+    return n;
+  }
+
   // One member of a theory, as in theoryItem.
   NodePtr theoryMember() {
+    if (atSide())
+      return side();
     if (kind(1) == K::Ident && tok(1).text == "sort") {
       auto sort = makeNode(N::SortItem, loc());
       take();

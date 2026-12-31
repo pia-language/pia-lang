@@ -45,6 +45,7 @@ namespace pia::syntax {
   X(Adapter)       /* text=name; concept type, item* */                      \
   X(Theory)        /* text=name; SortItem|LetItem* (ADR 0036) */            \
   X(SortItem)      /* text=name; abbreviated type? */                        \
+  X(SideItem)      /* text=name, flags=many; step Name* (ADR 0144) */        \
   X(Model)         /* text=name; TypeName theory, SortItem|LetItem*|ByLean */\
   X(FileAttr)      /* text=name: `@trusted` for the file; `@test` holds an item */ \
   X(Paths)         /* Path* */                                               \

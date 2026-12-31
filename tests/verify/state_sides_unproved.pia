@@ -1,0 +1,69 @@
+(* What does not stand in a state that threads share, and a step of a side that
+   the function does not hold (ADR 0144, section 4).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let side sender @many = send
+  let side receiver = recv
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+let sender = type { at : u64; spec id : int } @linear @sealed @side(Chan.sender id)
+let receiver = type { at : u64; spec id : int } @linear @sealed @side(Chan.receiver id)
+let ends = type { tx : sender; rx : receiver }
+let line (id : int) : mutable Chan.chan
+  invariant Chan.waiting (line id) >= 0
+= Chan.empty
+
+let make () : ends @changes(line result.tx.id)
+  ensures result.tx.id = result.rx.id
+= let spec i : int = fresh line in
+  line i <- Chan.empty;
+  { tx = { at = 0; id = i }; rx = { at = 0; id = i } }
+let push (t : borrowed sender) (x : u32) : unit @changes(line t.id)
+= line t.id <- Chan.send (line t.id)
+let pop (r : borrowed receiver) : u32 @changes(line r.id)
+  requires Chan.waiting (line r.id) > 0
+= line r.id <- Chan.recv (line r.id); 0
+let less (r : borrowed receiver) : u32 @changes(line r.id)
+  requires Chan.waiting (line r.id) > 0
+  ensures Chan.waiting (line r.id) = Chan.waiting (old (line r.id)) - 1
+= line r.id <- Chan.recv (line r.id); 0
+let at_least (r : borrowed receiver) : u32 @changes(line r.id)
+  requires Chan.waiting (line r.id) > 0
+  ensures Chan.waiting (line r.id) >= Chan.waiting (old (line r.id)) - 1
+= line r.id <- Chan.recv (line r.id); 0
+let some (t : borrowed sender) : unit @changes(line t.id)
+  ensures Chan.waiting (line t.id) > 0
+= line t.id <- Chan.send (line t.id)
+let not_mine (r : borrowed receiver) : unit @changes(line r.id)
+= line r.id <- Chan.send (line r.id)
+let odd (r : borrowed receiver) (spec j : int) : bool @changes(line r.id)
+  requires Chan.waiting (line r.id) > 0 && j <> r.id
+  ensures Chan.waiting (old (line j)) >= 3 ==> result
+= line r.id <- Chan.recv (line r.id); true
+
+(*
+// CHECK: :55:3: failed: the function holds the side 'sender' of this name, which may take the step 'send', or the name was unused
+// CHECK: :45:3: failed: this still holds after the step 'send', which another thread may take
+// CHECK: :52:3: failed: this still holds after the step 'recv', which another thread may take
+// CHECK-NEXT: counterexample in the model 'counts': {{.*}}the name that changes = [[E:[0-9]+]], its state before that step = 1
+// CHECK: :58:3: failed: this still holds after the step 'send', which another thread may take, to a name that this function leaves as it was
+// CHECK: :58:3: failed: this still holds after another thread gives a new name to 'line', to a name that this function leaves as it was
+// CHECK: 5 failed, 0 skipped
+*)

@@ -1,0 +1,54 @@
+(* Who may make a value that holds a side (ADR 0144, section
+   4).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let side sender @many = send
+  let side receiver = recv
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+let sender = type { at : u64; spec id : int } @linear @sealed @side(Chan.sender id)
+let receiver = type { at : u64; spec id : int } @linear @sealed @side(Chan.receiver id)
+let ends = type { tx : sender; rx : receiver }
+let line (id : int) : mutable Chan.chan
+  invariant Chan.waiting (line id) >= 0
+= Chan.empty
+
+let make () : ends @changes(line result.tx.id)
+  ensures result.tx.id = result.rx.id
+= let spec i : int = fresh line in
+  line i <- Chan.empty;
+  { tx = { at = 0; id = i }; rx = { at = 0; id = i } }
+let push (t : borrowed sender) (x : u32) : unit @changes(line t.id)
+= line t.id <- Chan.send (line t.id)
+let pop (r : borrowed receiver) : u32 @changes(line r.id)
+  requires Chan.waiting (line r.id) > 0
+= line r.id <- Chan.recv (line r.id); 0
+let two () : (receiver, receiver) @changes(line result.0.id)
+= let spec i : int = fresh line in
+  line i <- Chan.empty;
+  let a : receiver = { at = 0; id = i } in
+  let b : receiver = { at = 0; id = i } in
+  (a, b)
+let renamed (r : inout mutable receiver) : unit = r.id <- 3
+
+(*
+// CHECK: :47:22: error: one receiver may be made for each name, and this function makes another; make each in a call of its own
+// CHECK: :49:51: error: 'id' says of which name of 'line' a receiver holds a side, so it stays as it was made
+*)

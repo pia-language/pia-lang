@@ -284,6 +284,7 @@ classes [
   [ 145; "declaration" ]; [ 154; "pia.meets" ]; [ 146; "pia.fills" ]; [ 147; "pia.moved_out" ];
   [ 245; "pia.unchanged" ];
   [ 246; "pia.names.at" ]; [ 247; "pia.names.put" ]; [ 248; "pia.names.fill" ];
+  [ 250; "pia.names.fresh" ];
   [ 13; "pia.import" ];
   [ 155; "pia.repeats" ];
   [ 13; "pia.extern" ];

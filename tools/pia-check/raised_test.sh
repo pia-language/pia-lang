@@ -66,6 +66,7 @@ aimed=${60}
 parts=${61}
 grids=${62}
 named=${63}
+sided=${64}
 
 asks() {
   said "$1" "$line"
@@ -1171,5 +1172,17 @@ if turn; then
   renamed "pia.names.at 23" "pia.names.put 24" "pia.names.fill 30" "smt.array.select 22" \
     "smt.array.store 24" "smt.array.broadcast 30" "!pia.integer 29"
   code 31 74 10 244
+fi
+
+# That a name that is `fresh` is one that no state has had is a rule, and is taken
+# on the compiler's word when the operation that picks it is another.
+if turn; then
+  core=$tmp/sided.core
+  "$piac" --verify --no-lint --core-file="$core" "$sided" >/dev/null ||
+    fail "piac, on sided"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  [ "$(asks "$core")" = 53 ] || fail "$(asks "$core") goals of a state that threads share ask what the code says, not 53"
+  LC_ALL=C sed "s/pia.names.fresh/xxx.names.fresh/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 fi
 echo PASS

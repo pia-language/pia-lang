@@ -1457,6 +1457,14 @@ R Gen::genNames(const Node &n, Type expected) {
   auto names = mlir::dyn_cast<NamesType>(held->type);
   if (!names)
     return fail(*n.kids[1], "this is not a state with a name");
+  if (what == syntax::kNamesFresh) {
+    if (!freshOk_)
+      return fail(n, "'fresh' picks a name for a spec local, as in 'let spec "
+                     "i : int = fresh line in ...'; a contract says "
+                     "'unused k' of one");
+    return TV{create<NamesFreshOp>(loc(n), held->value),
+              UnboundedIntType::get(&ctx_)};
+  }
   R id = operand(2, UnboundedIntType::get(&ctx_));
   if (!id)
     return id;
