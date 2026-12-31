@@ -124,7 +124,8 @@
   },
   "tests/verify/cast_writes.pia": {
    "goals": 3,
-   "promises": 2
+   "promises": 2,
+   "facts": 1
   },
   "tests/verify/cells_state.pia": {
    "facts": 1
@@ -268,7 +269,7 @@
   "tests/verify/intervals.pia": {},
   "tests/verify/invariant_call_frame.pia": {},
   "tests/verify/kept.pia": {
-   "facts": 4
+   "facts": 5
   },
   "tests/verify/lambda_captures.pia": {
    "instances": 1
@@ -306,7 +307,7 @@
    "goals": 10,
    "promises": 2,
    "contracts": 3,
-   "facts": 4
+   "facts": 9
   },
   "tests/verify/lent_given.pia": {
    "goals": 7,
@@ -315,8 +316,7 @@
   },
   "tests/verify/lent_numbers.pia": {},
   "tests/verify/lent_record.pia": {
-   "calls": 1,
-   "facts": 1
+   "calls": 1
   },
   "tests/verify/lent_sizes.pia": {
    "goals": 5,
@@ -425,7 +425,7 @@
   "tests/verify/rec_size.pia": {},
   "tests/verify/rec_types.pia": {},
   "tests/verify/record_buffers.pia": {
-   "facts": 2
+   "facts": 1
   },
   "tests/verify/record_eq_buffers.pia": {},
   "tests/verify/record_held_writes.pia": {
@@ -502,7 +502,7 @@
   },
   "tests/verify/spread_tiles.pia": {
    "contracts": 1,
-   "facts": 10
+   "facts": 12
   },
   "tests/verify/stack_frame.pia": {},
   "tests/verify/stack_generics.pia": {},

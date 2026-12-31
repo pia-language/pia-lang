@@ -577,6 +577,21 @@ pia_library(
 )
 
 pia_library(
+    name = "cuts",
+    src = "Cuts.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":given",
+        ":names",
+        ":starts",
+        ":terms",
+        ":written",
+    ],
+)
+
+pia_library(
     name = "access",
     src = "Access.pia",
     target_compatible_with = PIA_TARGETS,
@@ -691,6 +706,7 @@ pia_library(
         ":calls",
         ":contents",
         ":core_file",
+        ":cuts",
         ":forms",
         ":given",
         ":inlined",
@@ -707,6 +723,7 @@ pia_library(
         ":states",
         ":terms",
         ":values",
+        ":views",
         ":written",
     ],
 )
@@ -1321,6 +1338,7 @@ sh_test(
         "$(rootpath testdata/lent_sums.pia)",
         "$(rootpath testdata/exacts.pia)",
         "$(rootpath testdata/clamped.pia)",
+        "$(rootpath testdata/left.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1334,6 +1352,7 @@ sh_test(
         "testdata/eased.pia",
         "testdata/exacts.pia",
         "testdata/held.pia",
+        "testdata/left.pia",
         "testdata/lent_sums.pia",
         "testdata/made.pia",
         "testdata/slices.pia",

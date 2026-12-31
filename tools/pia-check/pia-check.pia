@@ -299,7 +299,7 @@ let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8])
         else if x < len lasting && lasting.[x] = 1 then t <- t +| 1
         else if x < len lasting && lasting.[x] <> 0 then u <- u +| 1
         else if x < len loops && loops.[x] <> 0 then i <- i +| 1
-        else if x < len ranged && ranged.[x] <> 0 then g <- g +| 1
+        else if x < len ranged && ranged.[x] = 1 then g <- g +| 1
         else if x < len follows && follows.[x] <> 0 then d <- d +| 1
         else if is_assumed c l f x then a <- a +| 1
         else rest <- rest +| 1
@@ -314,7 +314,7 @@ let gather (a : [u8]) (b : [u8]) (c : [u8]) (d : [u8]) (e : [u8]) (to : inout mu
     invariant len to = old (len to)
   do
     to.[x] <- (if x < len a && a.[x] <> 0 || x < len b && b.[x] <> 0 || x < len c && c.[x] <> 0 || x < len d && d.[x] <> 0 ||
-                  x < len e && e.[x] <> 0
+                  x < len e && e.[x] = 1
                then 1 else 0)
   done
 
@@ -667,7 +667,8 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             \ Only now: what a view is needs its constant, so no goal may drop it.
             B.find c l born'' high'';
             let v' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
-            B.views c (R.code_of n words) l w v' parts';
+            B.views c (R.code_of n words) l w v' ranged parts';
+            for x in 0 .. len parts' do (if x < len ranged && ranged.[x] = 3 then parts'.[x] <- 1 else ()) done;
             V.find c l placed born'' high'';
             let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
             V.check c l w'' phases { place = placed } rounds;
