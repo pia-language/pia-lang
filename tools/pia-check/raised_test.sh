@@ -70,6 +70,8 @@ sided=${64}
 anywhere=${65}
 begun=${66}
 computed=${67}
+matched=${68}
+fronts=${69}
 
 asks() {
   said "$1" "$line"
@@ -807,7 +809,7 @@ if turn; then
   [ "$(asks "$core")" = 7 ] || fail "$(asks "$core") goals of trees ask what the code says, not 7"
   renamed "rec.tree.tag 0" "rec.tree.Node.0 5" "rec.tree.Node.1 4" "rec.tree.Node.3 6" "rec.tree.Leaf 6"
   renamed "rec.buf0.at 4" "rec.buf0.of 6" "rec.tree.depth 6" "rec.tree.size 6" 'kind="size 6' 'ctor="Leaf 6'
-  code 7 35 4 60
+  code 7 31 4 60
 fi
 
 # What a cost adds up to has the name of a function that the file has, and the
@@ -983,6 +985,26 @@ if turn; then
     line=" facts of what a function in a specification means are what its code gives"
     [ "$goals $(asks "$tmp/bad.core")" = "$want" ] ||
       fail "$goals $(asks "$tmp/bad.core") goals and facts are what the code gives after ${change% * *}, not $want"
+  done
+fi
+
+# A definition may go through a value of a recursive type by its tag, its parts and
+# the slices in it, hand on constant data, take the real number a float is, or wrap
+# with a sign; and a concept's slice has a length. Another part, constructor, float
+# type, byte or size is another definition.
+if turn; then
+  core=$tmp/matched.core
+  "$piac" --verify --no-lint --core-file="$core" "$matched" >/dev/null ||
+    fail "piac, on matched"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "0 more are not known to be"
+  [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") facts of matched are what the code gives, not 10"
+  for change in "node.Leaf.0/node.Leaf.1 7" "node.Many.1/node.Many.0 7" "node.Many.0/node.Many.1 8" \
+    "node.tag/node.tog 7" "buf0.at/buf0.of 8" 'ctor="Leaf"/ctor="Many" 7' 'ctor="Many"/ctor="Leaf" 7' \
+    "f32.to_real/f64.to_real 9" "bv<115>/bv<114> 9" "bv<4294967296>/bv<4294967295> 9" "rest!len/rest!lem 9"; do
+    LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "${change##* }" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives after ${change% *}, not ${change##* }"
   done
 fi
 
@@ -1273,5 +1295,18 @@ if turn; then
   expect 0 "$tmp/bad.core" "5 more ask for something that no rule here says yet"
   expect 0 "$tmp/bad.core" "14 more are a loop's invariant"
   expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
+fi
+
+# A slice that starts where its buffer does has what the buffer has, before a
+# write and after it, and one that starts later is something else.
+if turn; then
+  core=$tmp/fronts.core
+  "$piac" --verify --no-lint --core-file="$core" "$fronts" >/dev/null ||
+    fail "piac, on fronts"
+  line=" calls assume a contract of what they pass and what they get back"
+  expect 0 "$core" "0 more are not known to"
+  [ "$(asks "$core")" = 4 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 4"
+  renamed "pia.slice 0" "smt.array.store 3"
+  code 4 23 5 31
 fi
 echo PASS

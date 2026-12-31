@@ -1,0 +1,32 @@
+(* Slices that start where their buffer does, for raised_test.sh: each has what the
+   buffer has, before a write and after it. The buffer is read too, so the constant
+   for what it has can't be the slice's alone. *)
+module Pia.Check.Testdata.Fronts : Fronts
+
+interface Fronts = sig
+  let ends : (x : inout mutable [u8]) -> (n : usize) -> u8
+    requires n >= 2 && n <= len x
+    ensures result <= 9
+end
+
+let head (a : [u8]) : u8
+  requires len a > 0
+  ensures result = a.[0]
+= a.[0]
+
+let fill (a : inout mutable [u8]) : unit
+  requires len a > 0
+  ensures a.[0] = 7
+= a.[0] <- 7
+
+let ends (x : inout mutable [u8]) (n : usize) : u8
+= let p = head x.[0 .. 2] in
+  let q = x.[0] in
+  assert p = q;
+  x.[0] <- 3;
+  let r = head x.[0 .. n] in
+  let s = head x.[1 .. n] in
+  assert s = x.[1];
+  fill x.[0 .. 1];
+  let t = x.[0] in
+  if q = r && s = 1 then r else t

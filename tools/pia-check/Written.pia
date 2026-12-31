@@ -31,6 +31,8 @@
      to one; or
    - v is a row that the code loaded from another buffer, and w reads, at the
      term of the index, what that buffer had then; or
+   - v is a slice that starts where another buffer does, and w is what that has in
+     the same state, whose elements are at the same places; or
    - v is what a call gives back of its operands as it is, and w is what that has
      after the call: the function called ends with the return of a parameter; or
    - it ends an `if`, and w chooses, by the term of its condition, between what
@@ -42,13 +44,13 @@
    fills a slot, moves an element out or puts a slice (`fills`).
 
    tests/lean/Raised.lean proves the rule (`put_right`, `kept_since`,
-   `apart_right`, `chosen_right`, `copied_right`, `back_right`, `fills_right`,
-   `element_kept`). *)
+   `apart_right`, `chosen_right`, `copied_right`, `back_right`, `front_right`,
+   `fills_right`, `element_kept`). *)
 module Pia.Check.Written : Written
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { put, get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg }
-import Pia.Check.Forms.Forms { of_two, is_of_two, base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, chosen, is_chosen }
+import Pia.Check.Forms.Forms { of_two, is_of_two, base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, chosen, is_chosen, zero, is_zero }
 import Pia.Check.Names.Names { at_place, is_at_place, contents, does_end_it, ends_it, give_held, is_contents, is_measurable, is_owned, little, long_at, measurable, owned, take_name, the_little, the_long }
 import Pia.Check.Parts.Parts { part_held, is_part_held }
 import Pia.Check.Reached.Reached { open_at, is_open_at }
@@ -162,6 +164,9 @@ interface Written = sig
   let spec called : (n : notes) -> (b : base) -> (v : u32) -> usize
   let spec back_at : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> u32
   let spec given_back : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> bool
+  (** Value v is a slice of the first operand of its maker, from the first element
+      on. *)
+  let spec from_start : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
   (** Value v is a slice that an operation takes out of a value of a recursive type,
       where state s is, and w is what it has. *)
   let spec cased : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
@@ -354,6 +359,11 @@ let spec given_back (c : core) (k : code) (n : notes) (b : base) (y : days) (v :
   get n.one m <> 0 && g < len c.fname && get c.fname g = get c.callee m && start c.fend g < e && means c.class c.oname (if e = 0 then 0 else e - 1) = 203 &&
   has k (if e = 0 then 0 else e - 1) (r +| 1) && a < get k.takes g && has k m (a +| 1)
 
+let spec from_start (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) : bool @opaque
+= let m = maker n b v in
+  get n.by (b.value + v) <> 0 && means c.class c.oname m = 106 && has k m 3 && get k.gives m = 1 && v = first_made k n b y v &&
+  known n b (operand k m 1) && zero c l b (term_at k b (operand k m 1))
+
 let spec first_end (c : core) (n : notes) (b : base) (p : usize) : usize
 = b.op + (if get n.one (around c b p) = 0 then 0 else get n.one (around c b p) - 1)
 
@@ -398,6 +408,7 @@ let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (
   told c l n b y v s w || steadily c k l n b y v w || cased c k l n b y v s w ||
   rowed c k l n b y v s w && under s (operand k (maker n b v) 0) v && has_then c k l n b y (operand k (maker n b v) 0) s (arg_of l (b.term + w) 0) ||
   given_back c k n b y v s && under s (operand k (maker n b v) (back_at c k n b y v)) v && has_then c k l n b y (operand k (maker n b v) (back_at c k n b y v)) s w ||
+  from_start c k l n b y v && under s (operand k (maker n b v) 0) v && has_then c k l n b y (operand k (maker n b v) 0) s w ||
   s <> 0 && (if copied c k y v p then sooner s' s (operand k p 0) v && has_then c k l n b y (operand k p 0) s' w
              else if born c k n b y v p then lacking c l (get k.types (b.value + v)) = false && cleared c l b w
              else if puts c k l n b y v p w || fills c k l n b y v p w then sooner s' s v v && has_then c k l n b y v s' (arg_of l (b.term + w) 0)
@@ -682,6 +693,16 @@ with given_back
     from_row c.fend g < e && e <> 0 && meaning c.class c.oname (if e = 0 then 0 else e - 1) = 203 && does_have k (if e = 0 then 0 else e - 1) (r +| 1) &&
     a < row k.takes g && does_have k m (a +| 1))
 
+let is_from_start (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) : bool
+  ensures result = from_start c k l n b y v
+with from_start
+= let vb : usize = b.value in
+  let m = the_maker n b v in
+  if row n.by (vb + v) = 0 || meaning c.class c.oname m <> 106 || does_have k m 3 = false || row k.gives m <> 1 || v <> the_first_made k n b y v then false
+  else (
+    let i = the_operand k m 1 in
+    is_known n b i && is_zero c l b (the_term k b i))
+
 let rec is_has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool
   decreases rank s v
 with has_then
@@ -690,6 +711,7 @@ with has_then
   if is_told c l n b y v s w || is_steadily c k l n b y v w || is_cased c k l n b y v s w then true
   else if is_rowed c k l n b y v s w && is_under s x v && is_has_then c k l n b y x s (nth_arg l (tb + w) 0) then true
   else if is_given_back c k n b y v s && is_under s (the_lent c k n b y v) v && is_has_then c k l n b y (the_lent c k n b y v) s w then true
+  else if is_from_start c k l n b y v && is_under s x v && is_has_then c k l n b y x s w then true
   else if s = 0 then false
   else (
     let ob : usize = b.op in
@@ -722,6 +744,9 @@ let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : 
     if is_under s x v then give_then c k l b y by one two since own held still x s (nth_arg l at 0) least else ())
   else if is_given_back c k n b y v s then (
     let x = the_lent c k n b y v in
+    if is_under s x v then give_then c k l b y by one two since own held still x s w least else ())
+  else if row by (b.value + v) <> 0 && meaning c.class c.oname (the_maker n b v) = 106 && is_zero c l b (the_term k b (the_operand k (the_maker n b v) 1)) then (
+    let x = the_operand k (the_maker n b v) 0 in
     if is_under s x v then give_then c k l b y by one two since own held still x s w least else ())
   else if s <> 0 && is_copied c k y v p then (
     if is_sooner s' s (the_operand k p 0) v then give_then c k l b y by one two since own held still (the_operand k p 0) s' w least else ())

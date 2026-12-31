@@ -165,8 +165,12 @@ interface Values = sig
   let spec stops : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
   (** Terms lo and hi are the least and the greatest number of the type named s. *)
   let spec ends_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (lo : u32) -> (hi : u32) -> bool
+  (** How many bits a machine number of the type named s has, or 0. *)
+  let spec wide : (c : core) -> (s : usize) -> u8
+  (** Term t is the least number of the type named s. *)
+  let spec lowest : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (t : u32) -> bool
   (** Term t is the literal of how many numbers the type named s has, which is one
-      of 8, 16, 32 or 64 bits with no sign. *)
+      of 8, 16, 32 or 64 bits. *)
   let spec as_many : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (t : u32) -> bool
   (** Term w is z, or the end of the type named s that z is past. *)
   let spec stopped : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (w : u32) -> (z : u32) -> bool
@@ -646,8 +650,16 @@ let spec ends_of (c : core) (l : logic) (b : base) (s : usize) (lo : u32) (hi : 
   same_number l.names p 44 (start l.nend (get l.top (b.term + lo)) + 30) 62 &&
   same_number l.names (p + wide_as l.names p + 2) 62 (start l.nend (get l.top (b.term + hi)) + 30) 62
 
+let spec wide (c : core) (s : usize) : u8 @opaque
+= if s >= len c.class then 0
+  else if c.class.[s] = 96 then 8 else if c.class.[s] = 97 then 16 else if c.class.[s] = 98 then 32 else if c.class.[s] = 99 then 64 else 0
+
+let spec lowest (c : core) (l : logic) (b : base) (s : usize) (t : u32) : bool @opaque
+= if unsigned c l s <> 0 then zero c l b t
+  else top c l b t = 29 && same_number l.names (start l.nend s + 9) 44 (start l.nend (get l.top (b.term + t)) + 30) 62
+
 let spec as_many (c : core) (l : logic) (b : base) (s : usize) (t : u32) : bool @opaque
-= let n = unsigned c l s in
+= let n = wide c s in
   let p : near = start l.nend (get l.top (b.term + t)) + 30 in
   if n = 64 then top c l b t = 29 && spelt l.names p 19 184'4674'4073'7095'5161 && flag l.names (p + 19) = 54 && flag l.names (p + 20) = 62
   else n <> 0 && exactly c l b t (if n = 8 then 0x100 else if n = 16 then 0x1_0000 else 0x1_0000_0000)
@@ -666,7 +678,7 @@ let spec turned (c : core) (l : logic) (b : base) (s : usize) (w : u32) (z : u32
   let m = arg_of l (b.term + u) 1 in
   let e = arg_of l (b.term + d) 1 in
   of_two c l b w 42 lo u && of_two c l b u 65 d m && of_two c l b d 42 z e && of_one c l b e 43 (arg_of l (b.term + e) 0) &&
-  zero c l b lo && zero c l b (arg_of l (b.term + e) 0) && as_many c l b s m && breadth c l b u >= 68
+  lowest c l b s lo && lowest c l b s (arg_of l (b.term + e) 0) && as_many c l b s m && breadth c l b u >= 68
 
 let spec inside (c : core) (l : logic) (b : base) (w : u32) : u32 @opaque
 = if top c l b w = 42 then arg_of l (b.term + arg_of l (b.term + arg_of l (b.term + w) 1) 0) 0
@@ -1378,10 +1390,26 @@ with ends_of
   is_same_number l.names p 44 (from_row l.nend (row l.top (tb + lo)) + 30) 62 &&
   is_same_number l.names (p + the_width l.names p + 2) 62 (from_row l.nend (row l.top (tb + hi)) + 30) 62
 
+let the_wide (c : core) (s : usize) : u8
+  ensures result = wide c s
+with wide
+= if s >= len c.class then 0
+  else (
+    let q = c.class.[s] in
+    if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else if q = 99 then 64 else 0)
+
+let is_lowest (c : core) (l : logic) (b : base) (s : usize) (t : u32) : bool
+  ensures result = lowest c l b s t
+with lowest
+= if is_unsigned c l s <> 0 then is_zero c l b t
+  else (
+    let tb : usize = b.term in
+    the_top c l b t = 29 && is_same_number l.names (from_row l.nend s + 9) 44 (from_row l.nend (row l.top (tb + t)) + 30) 62)
+
 let is_as_many (c : core) (l : logic) (b : base) (s : usize) (t : u32) : bool
   ensures result = as_many c l b s t
 with as_many
-= let n = is_unsigned c l s in
+= let n = the_wide c s in
   if n <> 64 then n <> 0 && is_exactly c l b t (if n = 8 then 0x100 else if n = 16 then 0x1_0000 else 0x1_0000_0000)
   else (
     let tb : usize = b.term in
@@ -1410,7 +1438,7 @@ with turned
   let e = nth_arg l (tb + d) 1 in
   let f = nth_arg l (tb + e) 0 in
   is_of_two c l b w 42 lo u && is_of_two c l b u 65 d m && is_of_two c l b d 42 z e && is_of_one c l b e 43 f &&
-  is_zero c l b lo && is_zero c l b f && is_as_many c l b s m && the_breadth c l b u >= 68
+  is_lowest c l b s lo && is_lowest c l b s f && is_as_many c l b s m && the_breadth c l b u >= 68
 
 let the_inside (c : core) (l : logic) (b : base) (w : u32) : u32
   ensures result = inside c l b w
