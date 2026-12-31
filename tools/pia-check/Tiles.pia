@@ -1,0 +1,554 @@
+(* Pia.Check.Tiles: that the iterations of a `spread` share no cell that one of
+   them writes (ADR 0060).
+
+   The iterations run at the same time, so a cell that one writes is for no
+   other to read or write. piac gives each buffer that the loop writes a tile
+   for each iteration, and just before each use of it asks that the cell is in
+   the tile of this one. The core file has those conditions as code, and marks
+   which loops are such. The rules here read the tiles from it and show three
+   things of each use of a buffer in the loop:
+   - A condition is asked in the same block before it (`placed`), and says of
+     the cell that is used that it is in a tile (`cell_in`), or of all cells of
+     a slice (`run_in`). A slice in a slice starts as far on as both do.
+   - The tile is the one that `tiles` has for the buffer, for every use. It is
+     made of the iteration's number and of values from before the loop, so two
+     iterations have two tiles of one kind, and those share no cell: cell i,
+     cell i - lead, cell base + i, cells base + size * i on, or those that a
+     buffer nobody writes says are of i.
+   - Or it only reads, and `tiles` says that no use in the loop writes that
+     buffer.
+   That the condition holds is a goal. That two buffers from before the loop are
+   apart is a goal too, or the callers'.
+
+   What the loop's contract reads is code as well, and is not there when the
+   program runs. The rules leave out what a quantifier reads, and otherwise
+   count such a read as any.
+
+   tests/lean/Tiles.lean proves that the tiles of two iterations are apart. *)
+module Pia.Check.Tiles : Tiles
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from_row, put }
+import Pia.Check.Forms.Forms { operand, has, the_operand, does_have }
+import Pia.Check.Held.Held { part, before_it, was_before, up_from, holds, does_hold, bit, is_bit }
+import Pia.Check.Lends.Lends { maker, bare, steady, one, the_maker, the_bare, is_steady, is_one, part_at }
+
+interface Tiles = sig
+  (** What an iteration owns of a buffer, by the values that say so: nothing
+      that the loop writes (0), cell i (1), i - base (2), base + i (3), the size
+      cells from base + size * i on (4), or those that the buffer base has i
+      for (5). A base of 0xffff_ffff is none. *)
+  let tile = type { kind : u32; base : u32; size : u32 }
+  (** A loop: which operation it is, and the first value that its body makes,
+      which is the iteration's number. *)
+  let loop = type { at : usize; i : u32 }
+  (** 1 more than the operation that made value v, or the one that it is another
+      width of, if that is a q of n operands, and 0 otherwise. *)
+  let spec made : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (q : u8) -> (n : u32) -> usize
+  (** Value v says that x is d than y: 90 for at most, 89 for less, 87 for the
+      same. *)
+  let spec says : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (d : u8) -> (x : u32) -> (y : u32) -> bool
+  (** Value v is x and y by q, a sum (74), a difference (75) or a product (76),
+      where that is exact. *)
+  let spec comes : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (q : u8) -> (x : u32) -> (y : u32) -> bool
+  (** The number is there before the loop, or the same in each iteration. *)
+  let spec even : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (e : loop) -> (v : u32) -> bool
+  (** Value v is the size of the tile times i. *)
+  let spec product : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (t : tile) -> (i : u32) -> (v : u32) -> bool
+  (** Value v is where the cells of iteration i start, or end. *)
+  let spec starts_at : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (t : tile) -> (i : u32) -> (v : u32) -> bool
+  let spec ends_at : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (t : tile) -> (i : u32) -> (v : u32) -> bool
+  (** The two sides of the condition a say that x is the one cell of a tile that
+      is `base` off (2 and 3), that x and what y is d than are in one of
+      several (4), or that the buffer `base` has i for x (5). *)
+  let spec moved_in : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (t : tile) -> (i : u32) -> (a : usize) -> (x : u32) -> bool
+  let spec tiled_in : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (t : tile) -> (i : u32) -> (a : usize) -> (d : u8) -> (x : u32) -> (y : u32) -> bool
+  let spec told_in : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (t : tile) -> (i : u32) -> (v : u32) -> (x : u32) -> bool
+  (** Condition v says that iteration i owns the cell x. *)
+  let spec cell_in : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (t : tile) -> (i : u32) -> (v : u32) -> (x : u32) -> bool
+  (** Value v is the constant whose one digit is d. *)
+  let spec digit : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (d : u8) -> bool
+  (** Condition v says that it owns all of the buffer b, whose cells start at
+      x. *)
+  let spec run_in : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (t : tile) -> (i : u32) -> (v : u32) -> (b : u32) -> (x : u32) -> bool
+  (** The slice that made the value v in the loop, 1 more, or 0. *)
+  let spec cut : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (e : loop) -> (v : u32) -> usize
+  (** The buffer that v is a slice of, or v. *)
+  let spec root : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (e : loop) -> (v : u32) -> (n : u8) -> u32
+  (** Values x and y are one number, or the same product. *)
+  let spec alike : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (x : u32) -> (y : u32) -> bool
+  (** Cell x of the root of v is where v starts, or cell y of v. *)
+  let spec begins : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (e : loop) -> (v : u32) -> (x : u32) -> (n : u8) -> bool
+  let spec lands : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (e : loop) -> (v : u32) -> (y : u32) -> (x : u32) -> bool
+  (** Operation a asks for a condition just before operation o. *)
+  let spec placed : (c : core) -> (k : code) -> (a : usize) -> (o : usize) -> bool
+  (** The tile is made of nothing that the loop makes or writes. *)
+  let spec sound : (c : core) -> (k : code) -> (by : [u32]) -> (kinds : [u32]) -> (p : part) -> (e : loop) -> (t : tile) -> bool
+  (** What operation a asks says that iteration i owns cell y of the buffer v,
+      or all of v where `whole`. *)
+  let spec asks : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (e : loop) -> (t : tile) -> (a : usize) -> (v : u32) -> (y : u32) -> (whole : bool) -> bool
+  (** Some operation of the loop before o does. *)
+  let spec owned : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (e : loop) -> (t : tile) -> (o : usize) -> (v : u32) -> (y : u32) -> (whole : bool) -> bool
+  (** The use of buffer v by operation o is one that no other iteration can be
+      in the way of. *)
+  let spec alone : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (kinds : [u32]) -> (p : part) -> (e : loop) -> (t : tile) -> (o : usize) -> (v : u32) -> (y : u32) -> (whole : bool) -> (writes : bool) -> bool
+  (** Operand x of operation o, which holds memory, is used so. *)
+  let spec apart : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (kinds : [u32]) -> (p : part) -> (e : loop) -> (t : tile) -> (o : usize) -> (x : u32) -> bool
+  (** How many uses of memory in the loops of function f are so by the rules,
+      and of how many the rules do not show it. `kinds`, `bases` and `sizes`
+      are to work in, with a place for each value. *)
+  let count : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (kinds : inout mutable [u32]) -> (bases : inout mutable [u32]) -> (sizes : inout mutable [u32]) -> (f : usize) -> (usize, usize)
+end
+
+let spec made (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (q : u8) (n : u32) : usize @opaque
+= let o = maker k by p (bare c k by p v 8) in
+  if o <> 0 && means c.class c.oname (o -| 1) = q && has k (o -| 1) n then o else 0
+
+let spec says (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (d : u8) (x : u32) (y : u32) : bool @opaque
+= let o = made c k by p v 69 2 in
+  o <> 0 && means c.class k.detail (o -| 1) = d &&
+  one c k by p (operand k (o -| 1) 0) x && one c k by p (operand k (o -| 1) 1) y
+
+(* Where it wraps, what it is for is shown to be in range another way: a slice
+   is within its buffer, and a difference is asked for beside what makes it at
+   least 0. *)
+let spec comes (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (q : u8) (x : u32) (y : u32) : bool @opaque
+= let o = made c k by p v q 2 in
+  o <> 0 && (means c.class k.detail (o -| 1) = 84 || q <> 76 && means c.class k.detail (o -| 1) = 148) &&
+  one c k by p (operand k (o -| 1) 0) x && one c k by p (operand k (o -| 1) 1) y
+
+let spec even (c : core) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) : bool @opaque
+= let b = bare c k by p v 8 in
+  let o = maker k by p b in
+  b < e.i || o <> 0 && steady c k (o -| 1)
+
+let spec product (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) : bool @opaque
+= comes c k by p v 76 t.size i
+
+let spec starts_at (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) : bool @opaque
+= if t.base = max u32 then product c k by p t i v
+  else (
+    let o = made c k by p v 74 2 in
+    comes c k by p v 74 t.base (operand k (o -| 1) 1) && product c k by p t i (operand k (o -| 1) 1))
+
+let spec ends_at (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) : bool @opaque
+= let o = made c k by p v 74 2 in
+  comes c k by p v 74 (operand k (o -| 1) 0) t.size && starts_at c k by p t i (operand k (o -| 1) 0)
+
+(* The two sides of the condition a, an `and`. *)
+let spec moved_in (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (a : usize) (x : u32) : bool @opaque
+= let u = operand k (a -| 1) 0 in
+  let w = operand k (a -| 1) 1 in
+  let y = made c k by p w 69 2 in
+  if t.kind = 2 then
+    says c k by p u 90 t.base i && says c k by p w 87 x (operand k (y -| 1) 1) && comes c k by p (operand k (y -| 1) 1) 75 i t.base
+  else
+    t.kind = 3 && says c k by p u 90 t.base x && says c k by p w 87 (operand k (y -| 1) 0) i && comes c k by p (operand k (y -| 1) 0) 75 x t.base
+
+let spec tiled_in (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (a : usize) (d : u8) (x : u32) (y : u32) : bool @opaque
+= let u = operand k (a -| 1) 0 in
+  let w = operand k (a -| 1) 1 in
+  let g = operand k (made c k by p u 69 2 -| 1) 0 in
+  let h = operand k (made c k by p w 69 2 -| 1) 1 in
+  t.kind = 4 && says c k by p u 90 g x && starts_at c k by p t i g && says c k by p w d y h && ends_at c k by p t i h
+
+let spec told_in (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) (x : u32) : bool @opaque
+= let g = operand k (made c k by p v 69 2 -| 1) 0 in
+  let o = made c k by p g 104 2 in
+  says c k by p v 87 g i && o <> 0 && operand k (o -| 1) 0 = t.base && one c k by p (operand k (o -| 1) 1) x
+
+let spec cell_in (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) (x : u32) : bool @opaque
+= if t.kind = 1 then says c k by p v 87 x i
+  else if t.kind = 5 then told_in c k by p t i v x
+  else (
+    let a = made c k by p v 72 2 in
+    a <> 0 && (moved_in c k by p t i a x || tiled_in c k by p t i a 89 x x))
+
+let spec digit (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (v : u32) (d : u8) : bool @opaque
+= let o = maker k by p (bare c k by p v 8) in
+  let t = start l.nend (get k.detail (o -| 1)) in
+  o <> 0 && has k (o -| 1) 0 &&
+  (means c.class c.oname (o -| 1) = 67 || means c.class c.oname (o -| 1) = 68) && means c.class k.detail (o -| 1) = 95 &&
+  flag l.names (t +| 6) = d && flag l.names (t +| 7) = 32
+
+(* It has no cell, or one that is in the tile, or all that it has are. *)
+let spec run_in (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) (b : u32) (x : u32) : bool @opaque
+= let o = made c k by p v 73 2 in
+  let z = operand k (o -| 1) 0 in
+  let a = made c k by p (operand k (o -| 1) 1) 72 2 in
+  let m = operand k (made c k by p z 69 2 -| 1) 0 in
+  let n = made c k by p m 83 1 in
+  let u = operand k (a -| 1) 0 in
+  let y = operand k (made c k by p (operand k (a -| 1) 1) 69 2 -| 1) 0 in
+  o <> 0 && a <> 0 && n <> 0 && operand k (n -| 1) 0 = b &&
+  says c k by p z 87 m (operand k (made c k by p z 69 2 -| 1) 1) && digit c l k by p (operand k (made c k by p z 69 2 -| 1) 1) 48 &&
+  (says c k by p u 87 m (operand k (made c k by p u 69 2 -| 1) 1) && digit c l k by p (operand k (made c k by p u 69 2 -| 1) 1) 49 &&
+     cell_in c k by p t i (operand k (a -| 1) 1) x ||
+   comes c k by p y 74 x m && tiled_in c k by p t i a 90 x y)
+
+let spec cut (c : core) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) : usize @opaque
+= let o = maker k by p v in
+  if e.i < v && o <> 0 && means c.class c.oname (o -| 1) = 106 && has k (o -| 1) 3 then o else 0
+
+let rec spec root (c : core) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) (n : u8) : u32 @opaque
+  decreases n
+= let o = cut c k by p e v in
+  if n = 0 || o = 0 then v else root c k by p e (operand k (o -| 1) 0) (n - 1)
+
+let rec spec begins (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) (x : u32) (n : u8) : bool @opaque
+  decreases n
+= let o = cut c k by p e v in
+  let b = operand k (o -| 1) 0 in
+  let s = made c k by p x 74 2 in
+  if o = 0 then digit c l k by p x 48
+  else if cut c k by p e b = 0 then one c k by p x (operand k (o -| 1) 1)
+  else
+    n <> 0 && comes c k by p x 74 (operand k (s -| 1) 0) (operand k (o -| 1) 1) &&
+    begins c l k by p e b (operand k (s -| 1) 0) (n - 1)
+
+(* A loop's own contract writes the index out again. *)
+let spec alike (c : core) (k : code) (by : [u32]) (p : part) (x : u32) (y : u32) : bool @opaque
+= let o = made c k by p y 76 2 in
+  let a = operand k (o -| 1) 0 in
+  let b = operand k (o -| 1) 1 in
+  one c k by p x y || comes c k by p x 76 a b && comes c k by p y 76 a b
+
+let spec lands (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) (y : u32) (x : u32) : bool @opaque
+= if cut c k by p e v = 0 then alike c k by p x y
+  else (
+    let s = made c k by p x 74 2 in
+    comes c k by p x 74 (operand k (s -| 1) 0) y && begins c l k by p e v (operand k (s -| 1) 0) 8)
+
+let spec placed (c : core) (k : code) (a : usize) (o : usize) : bool @opaque
+= a < o && means c.class c.oname a = 5 && get c.parent a = get c.parent o && get k.region a = get k.region o
+
+let spec sound (c : core) (k : code) (by : [u32]) (kinds : [u32]) (p : part) (e : loop) (t : tile) : bool @opaque
+= if t.kind = 1 then true
+  else if t.kind = 5 then t.base < e.i && get kinds (p.vb +| t.base) = 0
+  else if t.kind = 4 then (t.base = max u32 || even c k by p e t.base) && even c k by p e t.size
+  else (t.kind = 2 || t.kind = 3) && even c k by p e t.base
+
+let spec asks (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (e : loop) (t : tile) (a : usize) (v : u32) (y : u32) (whole : bool) : bool @opaque
+= let g = operand k a 0 in
+  if whole then has k a 4 && run_in c l k by p t e.i g v (operand k a 2) && begins c l k by p e v (operand k a 2) 8
+  else has k a 3 && cell_in c k by p t e.i g (operand k a 2) && lands c l k by p e v y (operand k a 2)
+
+let spec owned (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (e : loop) (t : tile) (o : usize) (v : u32) (y : u32) (whole : bool) : bool @opaque
+= exists (a in e.at .. o). placed c k a o && asks c l k by p e t a v y whole
+
+let spec alone (c : core) (l : logic) (k : code) (by : [u32]) (kinds : [u32]) (p : part) (e : loop) (t : tile) (o : usize) (v : u32) (y : u32) (whole : bool) (writes : bool) : bool @opaque
+= let r = root c k by p e v 8 in
+  r < e.i &&
+  (writes = false && get kinds (p.vb +| r) = 0 ||
+   get kinds (p.vb +| r) = t.kind && sound c k by kinds p e t && owned c l k by p e t o v y whole)
+
+(* A load, a store of a number, and an operand of a call. How long a buffer is
+   and which part a slice is of it uses no cell, and to forget what others did
+   to it (200) is for the proof alone. A record of buffers has that class too:
+   what is read from it later is made in the loop, and no buffer of before. *)
+let spec apart (c : core) (l : logic) (k : code) (by : [u32]) (kinds : [u32]) (p : part) (e : loop) (t : tile) (o : usize) (x : u32) : bool @opaque
+= let q = means c.class c.oname o in
+  let v = operand k o x in
+  if q = 104 then x = 0 && has k o 2 && alone c l k by kinds p e t o v (operand k o 1) false false
+  else if q = 105 then x = 1 && has k o 3 && alone c l k by kinds p e t o v (operand k o 2) false true
+  else if q = 8 then alone c l k by kinds p e t o v 0 true (bit (get k.writes o) x)
+  else q = 83 || q = 200 || q = 106 && x = 0
+
+(* The same, computed. *)
+let is_made (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (q : u8) (n : u32) : usize
+  ensures result = made c k by p v q n
+with made
+= let o = the_maker k by p (the_bare c k by p v 8) in
+  if o <> 0 && meaning c.class c.oname (o -| 1) = q && does_have k (o -| 1) n then o else 0
+
+let does_say (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (d : u8) (x : u32) (y : u32) : bool
+  ensures result = says c k by p v d x y
+with says
+= let o = is_made c k by p v 69 2 in
+  o <> 0 && meaning c.class k.detail (o -| 1) = d &&
+  is_one c k by p (the_operand k (o -| 1) 0) x && is_one c k by p (the_operand k (o -| 1) 1) y
+
+let does_come (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (q : u8) (x : u32) (y : u32) : bool
+  ensures result = comes c k by p v q x y
+with comes
+= let o = is_made c k by p v q 2 in
+  o <> 0 && (meaning c.class k.detail (o -| 1) = 84 || q <> 76 && meaning c.class k.detail (o -| 1) = 148) &&
+  is_one c k by p (the_operand k (o -| 1) 0) x && is_one c k by p (the_operand k (o -| 1) 1) y
+
+let is_even (c : core) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) : bool
+  ensures result = even c k by p e v
+with even
+= let b = the_bare c k by p v 8 in
+  let o = the_maker k by p b in
+  b < e.i || o <> 0 && is_steady c k (o -| 1)
+
+let is_product (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) : bool
+  ensures result = product c k by p t i v
+with product
+= does_come c k by p v 76 t.size i
+
+let does_start_at (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) : bool
+  ensures result = starts_at c k by p t i v
+with starts_at
+= if t.base = max u32 then is_product c k by p t i v
+  else (
+    let g = the_operand k (is_made c k by p v 74 2 -| 1) 1 in
+    does_come c k by p v 74 t.base g && is_product c k by p t i g)
+
+let does_end_at (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) : bool
+  ensures result = ends_at c k by p t i v
+with ends_at
+= let g = the_operand k (is_made c k by p v 74 2 -| 1) 0 in
+  does_come c k by p v 74 g t.size && does_start_at c k by p t i g
+
+let is_moved_in (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (a : usize) (x : u32) : bool
+  ensures result = moved_in c k by p t i a x
+with moved_in
+= let u = the_operand k (a -| 1) 0 in
+  let w = the_operand k (a -| 1) 1 in
+  let y = is_made c k by p w 69 2 in
+  if t.kind = 2 then (
+    let g = the_operand k (y -| 1) 1 in
+    does_say c k by p u 90 t.base i && does_say c k by p w 87 x g && does_come c k by p g 75 i t.base)
+  else if t.kind = 3 then (
+    let h = the_operand k (y -| 1) 0 in
+    does_say c k by p u 90 t.base x && does_say c k by p w 87 h i && does_come c k by p h 75 x t.base)
+  else false
+
+let is_tiled_in (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (a : usize) (d : u8) (x : u32) (y : u32) : bool
+  ensures result = tiled_in c k by p t i a d x y
+with tiled_in
+= let u = the_operand k (a -| 1) 0 in
+  let w = the_operand k (a -| 1) 1 in
+  let g = the_operand k (is_made c k by p u 69 2 -| 1) 0 in
+  let h = the_operand k (is_made c k by p w 69 2 -| 1) 1 in
+  t.kind = 4 && does_say c k by p u 90 g x && does_start_at c k by p t i g && does_say c k by p w d y h && does_end_at c k by p t i h
+
+let is_told_in (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) (x : u32) : bool
+  ensures result = told_in c k by p t i v x
+with told_in
+= let g = the_operand k (is_made c k by p v 69 2 -| 1) 0 in
+  let o = is_made c k by p g 104 2 in
+  does_say c k by p v 87 g i && o <> 0 && the_operand k (o -| 1) 0 = t.base && is_one c k by p (the_operand k (o -| 1) 1) x
+
+let is_cell_in (c : core) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) (x : u32) : bool
+  ensures result = cell_in c k by p t i v x
+with cell_in
+= if t.kind = 1 then does_say c k by p v 87 x i
+  else if t.kind = 5 then is_told_in c k by p t i v x
+  else (
+    let a = is_made c k by p v 72 2 in
+    a <> 0 && (is_moved_in c k by p t i a x || is_tiled_in c k by p t i a 89 x x))
+
+let is_digit (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (v : u32) (d : u8) : bool
+  ensures result = digit c l k by p v d
+with digit
+= let o = the_maker k by p (the_bare c k by p v 8) in
+  let t : usize = from_row l.nend (row k.detail (o -| 1)) in
+  o <> 0 && does_have k (o -| 1) 0 &&
+  (meaning c.class c.oname (o -| 1) = 67 || meaning c.class c.oname (o -| 1) = 68) && meaning c.class k.detail (o -| 1) = 95 &&
+  mark l.names (t +| 6) = d && mark l.names (t +| 7) = 32
+
+let is_run_in (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (t : tile) (i : u32) (v : u32) (b : u32) (x : u32) : bool
+  ensures result = run_in c l k by p t i v b x
+with run_in
+= let o = is_made c k by p v 73 2 in
+  let z = the_operand k (o -| 1) 0 in
+  let a = is_made c k by p (the_operand k (o -| 1) 1) 72 2 in
+  let q = is_made c k by p z 69 2 in
+  let m = the_operand k (q -| 1) 0 in
+  let zero = the_operand k (q -| 1) 1 in
+  let n = is_made c k by p m 83 1 in
+  let u = the_operand k (a -| 1) 0 in
+  let w = the_operand k (a -| 1) 1 in
+  let y = the_operand k (is_made c k by p w 69 2 -| 1) 0 in
+  let single = the_operand k (is_made c k by p u 69 2 -| 1) 1 in
+  o <> 0 && a <> 0 && n <> 0 && the_operand k (n -| 1) 0 = b &&
+  does_say c k by p z 87 m zero && is_digit c l k by p zero 48 &&
+  (does_say c k by p u 87 m single && is_digit c l k by p single 49 && is_cell_in c k by p t i w x ||
+   does_come c k by p y 74 x m && is_tiled_in c k by p t i a 90 x y)
+
+let is_cut (c : core) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) : usize
+  ensures result = cut c k by p e v
+with cut
+= let o = the_maker k by p v in
+  if e.i < v && o <> 0 && meaning c.class c.oname (o -| 1) = 106 && does_have k (o -| 1) 3 then o else 0
+
+let rec the_root (c : core) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) (n : u8) : u32
+  ensures result = root c k by p e v n
+  decreases n
+with root
+= let o = is_cut c k by p e v in
+  if n = 0 || o = 0 then v else the_root c k by p e (the_operand k (o -| 1) 0) (n - 1)
+
+let rec does_begin (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) (x : u32) (n : u8) : bool
+  ensures result = begins c l k by p e v x n
+  decreases n
+with begins
+= let o = is_cut c k by p e v in
+  let b = the_operand k (o -| 1) 0 in
+  let g = the_operand k (is_made c k by p x 74 2 -| 1) 0 in
+  if o = 0 then is_digit c l k by p x 48
+  else if is_cut c k by p e b = 0 then is_one c k by p x (the_operand k (o -| 1) 1)
+  else if n = 0 then false
+  else does_come c k by p x 74 g (the_operand k (o -| 1) 1) && does_begin c l k by p e b g (n - 1)
+
+let is_alike (c : core) (k : code) (by : [u32]) (p : part) (x : u32) (y : u32) : bool
+  ensures result = alike c k by p x y
+with alike
+= let o = is_made c k by p y 76 2 in
+  let a = the_operand k (o -| 1) 0 in
+  let b = the_operand k (o -| 1) 1 in
+  is_one c k by p x y || does_come c k by p x 76 a b && does_come c k by p y 76 a b
+
+let does_land (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (e : loop) (v : u32) (y : u32) (x : u32) : bool
+  ensures result = lands c l k by p e v y x
+with lands
+= if is_cut c k by p e v = 0 then is_alike c k by p x y
+  else (
+    let g = the_operand k (is_made c k by p x 74 2 -| 1) 0 in
+    does_come c k by p x 74 g y && does_begin c l k by p e v g 8)
+
+let is_placed (c : core) (k : code) (a : usize) (o : usize) : bool
+  ensures result = placed c k a o
+with placed
+= a < o && meaning c.class c.oname a = 5 && row c.parent a = row c.parent o && row k.region a = row k.region o
+
+let is_sound (c : core) (k : code) (by : [u32]) (kinds : [u32]) (p : part) (e : loop) (t : tile) : bool
+  ensures result = sound c k by kinds p e t
+with sound
+= if t.kind = 1 then true
+  else if t.kind = 5 then t.base < e.i && row kinds (p.vb +| t.base) = 0
+  else if t.kind = 4 then (t.base = max u32 || is_even c k by p e t.base) && is_even c k by p e t.size
+  else (t.kind = 2 || t.kind = 3) && is_even c k by p e t.base
+
+let does_ask (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (e : loop) (t : tile) (a : usize) (v : u32) (y : u32) (whole : bool) : bool
+  ensures result = asks c l k by p e t a v y whole
+with asks
+= let g = the_operand k a 0 in
+  let x = the_operand k a 2 in
+  if whole then does_have k a 4 && is_run_in c l k by p t e.i g v x && does_begin c l k by p e v x 8
+  else does_have k a 3 && is_cell_in c k by p t e.i g x && does_land c l k by p e v y x
+
+let is_owned (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (e : loop) (t : tile) (o : usize) (v : u32) (y : u32) (whole : bool) : bool
+  ensures result = owned c l k by p e t o v y whole
+with owned
+= let found : mutable bool = false in
+  for a in e.at .. up_from e.at o
+    invariant found = (exists (u in e.at .. a). placed c k u o && asks c l k by p e t u v y whole)
+  do found <- found || is_placed c k a o && does_ask c l k by p e t a v y whole done;
+  found
+
+let is_alone (c : core) (l : logic) (k : code) (by : [u32]) (kinds : [u32]) (p : part) (e : loop) (t : tile) (o : usize) (v : u32) (y : u32) (whole : bool) (writes : bool) : bool
+  ensures result = alone c l k by kinds p e t o v y whole writes
+with alone
+= let r = the_root c k by p e v 8 in
+  let q = row kinds (p.vb +| r) in
+  if r >= e.i then false
+  else if writes = false && q = 0 then true
+  else q = t.kind && is_sound c k by kinds p e t && is_owned c l k by p e t o v y whole
+
+let is_apart (c : core) (l : logic) (k : code) (by : [u32]) (kinds : [u32]) (p : part) (e : loop) (t : tile) (o : usize) (x : u32) : bool
+  ensures result = apart c l k by kinds p e t o x
+with apart
+= let q = meaning c.class c.oname o in
+  let v = the_operand k o x in
+  if q = 104 then x = 0 && does_have k o 2 && is_alone c l k by kinds p e t o v (the_operand k o 1) false false
+  else if q = 105 then x = 1 && does_have k o 3 && is_alone c l k by kinds p e t o v (the_operand k o 2) false true
+  else if q = 8 then is_alone c l k by kinds p e t o v 0 true (is_bit (row k.writes o) x)
+  else q = 83 || q = 200 || q = 106 && x = 0
+
+(* What nothing trusts but for the count: the tile that a condition seems to be
+   of. *)
+let rec guess (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (n : u8) : tile
+  decreases n
+= let none : tile = { kind = 0; base = max u32; size = 0 } in
+  let any = is_made c k by p v 73 2 in
+  let a = is_made c k by p v 72 2 in
+  let q = is_made c k by p v 69 2 in
+  if n = 0 then none
+  else if any <> 0 then guess c k by p (the_operand k (any -| 1) 1) (n - 1)
+  else if q <> 0 then (
+    let m = is_made c k by p (the_operand k (q -| 1) 0) 104 2 in
+    if m <> 0 then { kind = 5; base = the_operand k (m -| 1) 0; size = 0 } else { kind = 1; base = max u32; size = 0 })
+  else if a = 0 then none
+  else (
+    let w = the_operand k (a -| 1) 1 in
+    let y = is_made c k by p w 69 2 in
+    if y = 0 then guess c k by p w (n - 1)
+    else if meaning c.class k.detail (y -| 1) = 87 then (
+      let u = is_made c k by p (the_operand k (a -| 1) 0) 69 2 in
+      let s = is_made c k by p (the_operand k (y -| 1) 1) 75 2 in
+      let s' = is_made c k by p (the_operand k (y -| 1) 0) 75 2 in
+      if u <> 0 && meaning c.class k.detail (u -| 1) = 87 then guess c k by p w (n - 1)
+      else if s <> 0 then { kind = 2; base = the_operand k (s -| 1) 1; size = 0 }
+      else if s' <> 0 then { kind = 3; base = the_operand k (s' -| 1) 1; size = 0 }
+      else none)
+    else (
+      let h = is_made c k by p (the_operand k (y -| 1) 1) 74 2 in
+      let g = is_made c k by p (the_operand k (h -| 1) 0) 74 2 in
+      if h = 0 then none
+      else { kind = 4; base = (if g = 0 then max u32 else the_operand k (g -| 1) 0); size = the_operand k (h -| 1) 1 }))
+
+let tile_at (kinds : [u32]) (bases : [u32]) (sizes : [u32]) (v : usize) : tile
+= { kind = row kinds v; base = row bases v; size = row sizes v }
+
+(* Operand x of operation o is a buffer that it may write, or only read. *)
+let writes_it (c : core) (k : code) (o : usize) (x : u32) : bool
+= let q = meaning c.class c.oname o in
+  q = 105 && x = 1 || q = 8 && is_bit (row k.writes o) x
+
+let operands (k : code) (o : usize) : u32
+= row k.uend o -| from_row k.uend o
+
+(* Whether operation o is in operation g, or in more others than n. *)
+let rec inside (c : core) (p : part) (o : usize) (g : usize) (n : u8) : bool
+  decreases n
+= let u : usize = row c.parent o in
+  u <> 0 && (n = 0 || p.lo +| (u -| 1) = g || inside c p (p.lo +| (u -| 1)) g (n - 1))
+
+(* Whether operation o is in a quantifier. *)
+let rec quantified (c : core) (p : part) (o : usize) (n : u8) : bool
+  decreases n
+= let q = meaning c.class c.oname o in
+  let u : usize = row c.parent o in
+  q = 9 || q = 10 || n <> 0 && u <> 0 && quantified c p (p.lo +| (u -| 1)) (n - 1)
+
+let count (c : core) (l : logic) (k : code) (by : [u32]) (kinds : inout mutable [u32]) (bases : inout mutable [u32]) (sizes : inout mutable [u32]) (f : usize) : (usize, usize)
+= let some : mutable usize = 0 in
+  let left : mutable usize = 0 in
+  let p = part_at c k f in
+  if row c.how f >= 7 then ()
+  else
+    for g in p.lo .. up_from p.lo p.hi do
+      if meaning c.class k.detail g <> 251 then ()
+      else (
+        let e : loop = { at = g; i = was_before k p g +| row k.gives g } in
+        for v in p.vb .. up_from p.vb (p.vb +| e.i) do put kinds v 0 done;
+        for turn in 0 .. 2 do
+          for o in g .. up_from g p.hi do
+            for x in 0 .. (if inside c p o g 64 then operands k o else 0) do
+              if (turn = 1 || writes_it c k o x) = false || does_hold c k p (the_operand k o x) = false || writes_it c k o x = false && quantified c p o 16 then ()
+              else (
+                let v = the_operand k o x in
+                let r : usize = p.vb +| the_root c k by p e v 8 in
+                let q = meaning c.class c.oname o in
+                if q = 82 || q = 83 || q = 200 || q = 106 && x = 0 then ()
+                else if turn = 0 then
+                  for a in g .. up_from g o do
+                    if row kinds r <> 0 || is_placed c k a o = false then ()
+                    else (
+                      let t = guess c k by p (the_operand k a 0) 8 in
+                      if does_ask c l k by p e t a v (the_operand k o (if q = 104 then 1 else 2)) (q = 8) then (
+                        put kinds r t.kind;
+                        put bases r t.base;
+                        put sizes r t.size)
+                      else ())
+                  done
+                else if is_apart c l k by kinds p e (tile_at kinds bases sizes r) o x then some <- some +| 1
+                else left <- left +| 1)
+            done
+          done
+        done)
+    done;
+  (some, left)

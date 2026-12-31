@@ -2080,6 +2080,9 @@ static std::string detailOf(Operation *op) {
   // The bytes that a call kept, which nothing may use after it.
   if (mlir::isa<contract::HavocOthersOp>(op) && op->hasAttr("pia.gone"))
     return "pia.gone";
+  // Its iterations run at the same time (ADR 0060).
+  if (mlir::isa<mlir::scf::ForOp>(op) && op->hasAttr("pia.spread"))
+    return "pia.spread";
   // Importers take the function to leave this state as it was (ADR 0144).
   if (mlir::isa<StateOp>(op) && op->hasAttr("pia.unchanged"))
     return "pia.unchanged";

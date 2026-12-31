@@ -71,6 +71,8 @@ interface Lends = sig
     ensures result = maker k by p v
   let the_bare : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (n : u8) -> u32
     ensures result = bare c k by p v n
+  let is_steady : (c : core) -> (k : code) -> (o : usize) -> bool
+    ensures result = steady c k o
   let is_one : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (w : u32) -> bool
     ensures result = one c k by p v w
   let does_sum : (c : core) -> (k : code) -> (o : usize) -> (q : u8) -> (strict : bool) -> bool
