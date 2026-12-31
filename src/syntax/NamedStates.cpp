@@ -364,8 +364,12 @@ private:
       rewrite(n.kids[1]);
       return op(n.loc, kNamesAt, held(n.loc, *s, old), std::move(n.kids[1]));
     }
-    if (n.kind != N::Apply || n.kids.size() != 2 ||
-        n.kids[0]->kind != N::Name || n.kids[0]->text != "unused")
+    if (n.kind != N::Apply || n.kids.size() != 2 || n.kids[0]->kind != N::Name)
+      return nullptr;
+    if (n.kids[0]->text == "fresh")
+      if (std::string s = stateOf(*n.kids[1]); !s.empty())
+        return op(n.loc, kNamesFresh, held(n.loc, s + kUsedSuffix, old));
+    if (n.kids[0]->text != "unused")
       return nullptr;
     const std::vector<std::string> *all = asked(n.loc);
     if (!all)

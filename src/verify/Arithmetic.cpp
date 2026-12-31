@@ -1087,6 +1087,14 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     out.push_back(create<mlir::smt::ArraySelectOp>(e, in[0], in[1]));
     return true;
   }
+  // Some name is unused, as only finitely many are used.
+  if (mlir::isa<NamesFreshOp>(op)) {
+    Value name = declare(intType(), "", false);
+    Value used = create<mlir::smt::ArraySelectOp>(boolType(), in[0], name);
+    assume(create<mlir::smt::NotOp>(used));
+    out.push_back(name);
+    return true;
+  }
   if (mlir::isa<NamesPutOp>(op)) {
     out.push_back(
         create<mlir::smt::ArrayStoreOp>(in[0].getType(), in[0], in[1], in[2]));

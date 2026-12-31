@@ -1,0 +1,35 @@
+(* How a theory's sides are declared, and the types that hold them (ADR 0144,
+   section 4).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let side sender @many = send
+  let side reader = waiting
+end
+let line (id : int) : mutable Chan.chan
+  invariant Chan.waiting (line id) >= Chan.waiting (line 0)
+= Chan.empty
+let one : mutable Chan.chan = Chan.empty
+let left (id : int) : mutable int
+  invariant Chan.waiting (line id) >= left id
+= 0
+let copied = type { at : u64; spec id : int } @side(Chan.sender id)
+let nameless = type { at : u64 } @linear @sealed @side(Chan.sender id)
+let nobody = type { at : u64; spec id : int } @linear @sealed @side(Chan.waiter id)
+let sender = type { at : u64; spec id : int } @linear @sealed @side(Chan.sender id)
+let kept : mutable option sender = None
+
+(*
+// CHECK: :11:21: error: a side takes steps, and 'waiting' is not one: a step is a spec function of the theory from its sort to its sort, as in 'let spec waiting : (c : s) -> s', and all are of one sort
+// CHECK: :16:1: error: the theory 'Chan' has sides, so threads share its states and a handle says whose each is: give 'one' names, as in 'let one (id : int) : mutable Chan.chan'
+// CHECK: :14:53: error: threads share 'line', so its invariant says something of the value of one name, 'line id', and of no other
+// CHECK: :18:27: error: the invariant of 'left' cannot speak of a state that threads share, which they change while this one stays; a new name is 'fresh', as in 'let spec i = fresh line'
+// CHECK: :20:47: error: 'copied' holds a side, so it is @linear, which nothing copies, and @sealed, which only its module makes
+// CHECK: :21:68: error: '@side' needs a field 'spec id : int' in 'nameless', the name of the state
+// CHECK: :22:69: error: there is no side 'Chan.waiter'
+// CHECK: :24:1: error: 'kept' would hold a side of 'line', which no function could then say that it has; pass the value from function to function
+*)

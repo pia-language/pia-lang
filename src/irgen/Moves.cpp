@@ -1,6 +1,8 @@
 // Gen's methods for moves and linear values.
 #include "irgen/Gen.h"
 #include "irgen/Generators.h"
+#include "syntax/NamedStates.h"
+#include "syntax/Sides.h"
 
 namespace pia::irgen {
 
@@ -492,7 +494,9 @@ void Gen::collectCrossing(const Node &program) {
     Crossing c;
     const Node *claim = nullptr;
     const Node *local = nullptr;
+    bool one = false; // a side of a state that one value holds
     for (const syntax::NodePtr &a : tv->kids[1]->kids) {
+      one |= a->text == "side" && a->flags != "many";
       c.sendable |= a->text == "sendable";
       c.shareable |= a->text == "shareable";
       if (a->text == "sendable" || a->text == "shareable")
@@ -511,7 +515,10 @@ void Gen::collectCrossing(const Node &program) {
                        " is for a type of a @trusted module, whose integers "
                        "may hide addresses; here the type's fields decide, "
                        "so remove it"));
-    if (!claim && !local && (imported || !trusted_))
+    // Two tasks that borrow it would both take the side's steps.
+    if (one && !claim && !local && (imported || !trusted_))
+      c.sendable = true;
+    else if (!claim && !local && (imported || !trusted_))
       continue;
     crossing_[item->text] = c;
     if (!imported && !moduleName_.empty())
@@ -593,6 +600,18 @@ bool Gen::isHandle(Type t) const {
          sealed_.contains(name);
 }
 
+// Whether `op` reads a field that only a proof asks for, so that no iteration
+// reads anything.
+static bool readsForProof(mlir::Operation *op) {
+  auto f = mlir::dyn_cast<FieldOp>(op);
+  if (!f)
+    return false;
+  if (auto rt = mlir::dyn_cast<RecordType>(f.getInput().getType()))
+    if (rt.isSpecField(f.getIndex()))
+      return true;
+  return !op->use_empty() && llvm::all_of(op->getUsers(), readsForProof);
+}
+
 // The iterations of a spread run at once, and each may read what the code
 // around it owns, so that must be `Shareable`.
 void Gen::checkShared(const Node &program) {
@@ -601,7 +620,7 @@ void Gen::checkShared(const Node &program) {
       return;
     std::set<const void *> said;
     loop.getBody()->walk([&](mlir::Operation *op) {
-      if (op->hasAttr("pia.in_contract"))
+      if (op->hasAttr("pia.in_contract") || readsForProof(op))
         return;
       for (Value v : op->getOperands()) {
         if (loop.getRegion().isAncestor(v.getParentRegion()) ||
@@ -751,6 +770,14 @@ const Gen::Sealed *Gen::sealedElsewhere(RecordType rt) {
 // error at `at` says so. `what` is "built" or "changed".
 bool Gen::mayBuild(RecordType rt, const Node &at, llvm::StringRef what) {
   const Sealed *sealed = sealedElsewhere(rt);
+  if (const Side *side = sideOf(rt);
+      side && !sealed && what == "changed" && at.text == side->field) {
+    fail(at, cat("'", side->field, "' says of which name of '", side->state,
+                 "' a ", typeName(rt),
+                 " holds a side, so it stays as it was "
+                 "made"));
+    return false;
+  }
   if (!sealed)
     return true;
   const Sealed &s = *sealed;
@@ -766,6 +793,232 @@ bool Gen::mayBuild(RecordType rt, const Node &at, llvm::StringRef what) {
                "functions ",
                s.module, " exports"));
   return false;
+}
+
+// What syntax::Sides left in the types marked `@side`.
+void Gen::collectSides(const Node &program) {
+  for (const syntax::NodePtr &item : program.kids) {
+    const Node *tv = nullptr;
+    if (sema::isGenericTypeItem(*item))
+      tv = item->kids[3]->kids.back().get();
+    else if (sema::isTypeItem(*item))
+      tv = item->kids[3].get();
+    if (!tv || tv->kids.size() < 2)
+      continue;
+    for (const syntax::NodePtr &a : tv->kids[1]->kids)
+      if (a->text == "side" && a->kids.size() == 2) {
+        Side s{a->kids[0]->text, a->kids[1]->text, a->flags == "many"};
+        if (item->text.find('.') == std::string::npos && !moduleName_.empty())
+          sides_[cat(moduleName_, ".", item->text)] = s;
+        sides_[item->text] = std::move(s);
+      }
+  }
+}
+
+const Gen::Side *Gen::sideOf(Type t) const {
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (sides_.empty() || !rt)
+    return nullptr;
+  auto it = sides_.find(rt.getName().split('<').first.str());
+  return it == sides_.end() ? nullptr : &it->second;
+}
+
+const Gen::Side *Gen::holdsSide(Type t, unsigned depth) {
+  const unsigned deepest = 8;
+  if (sides_.empty() || !t || depth > deepest)
+    return nullptr;
+  if (Type e = elementType(t))
+    return holdsSide(e, depth + 1);
+  if (const Side *s = sideOf(t))
+    return s;
+  if (auto rt = mlir::dyn_cast<RecordType>(t))
+    for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isSpecField(i) && !rt.isLentField(i))
+        if (const Side *s = holdsSide(f, depth + 1))
+          return s;
+  if (auto rec = mlir::dyn_cast<RecType>(t))
+    for (const sema::Ctor *c : types_.ctorsOf(rec))
+      if (c->payload)
+        if (const Side *s = holdsSide(c->payload, depth + 1))
+          return s;
+  return nullptr;
+}
+
+// The record literal `n` makes a value that holds a side of the name `id`.
+// Nobody else may hold one of that name: the function that makes it is the
+// first to use the name, and makes one. Where any number may hold the side,
+// the name is one that was used.
+bool Gen::sideMade(RecordType rt, const Node &n, const Node &id) {
+  const Side &side = *sideOf(rt);
+  const std::string used = side.state + syntax::kUsedSuffix;
+  if (!lookup(used)) {
+    fail(n, cat("a ", typeName(rt), " holds a side of '", side.state,
+                "', so it is made by a function that gives '", side.state,
+                "' a value for its name, as in 'let spec i : int = fresh ",
+                side.state, " in ", side.state, " i <- ...'"));
+    return false;
+  }
+  if (!side.many) {
+    llvm::StringRef site = n.flags;
+    if (!site.consume_front(syntax::kSiteFlag)) {
+      fail(n, cat("one ", typeName(rt),
+                  " may be made for each name, and a "
+                  "loop or a lambda may run more than "
+                  "once; make it in a function that "
+                  "the loop calls"));
+      return false;
+    }
+    auto [fn, which] = site.rsplit(':');
+    auto [first, isNew] = sideSites_.try_emplace(
+        {fn.str(), rt.getName().split('<').first.str()}, which.str());
+    if (!isNew && first->second != which) {
+      fail(n, cat("one ", typeName(rt),
+                  " may be made for each name, and this "
+                  "function makes another; make each in "
+                  "a call of its own"));
+      return false;
+    }
+  }
+  auto name = [&](const std::string &text) {
+    return syntax::makeNode(NodeKind::Name, n.loc, text);
+  };
+  // Whether the name is used, now or before the function.
+  auto isUsed = [&](bool before) {
+    auto state = syntax::makeNode(NodeKind::Index, n.loc);
+    state->add(name(used));
+    state->add(syntax::makeNode(NodeKind::IntLit, n.loc, "0"));
+    if (before) {
+      auto old = syntax::makeNode(NodeKind::Apply, n.loc);
+      old->add(name("old"));
+      old->add(std::move(state));
+      state = std::move(old);
+    }
+    auto at = syntax::makeNode(NodeKind::Apply, n.loc);
+    at->add(name(syntax::kNamesAt));
+    at->add(std::move(state));
+    at->add(syntax::clone(id));
+    auto is = syntax::makeNode(NodeKind::Binary, n.loc, "=");
+    is->add(std::move(at));
+    is->add(
+        syntax::makeNode(NodeKind::BoolLit, n.loc, before ? "false" : "true"));
+    return is;
+  };
+  auto ask = syntax::makeNode(
+      NodeKind::Assert, n.loc,
+      side.many ? "the name that this holds a side of was given"
+                : "no other value holds this side of the name, as it was "
+                  "unused before");
+  syntax::NodePtr what = isUsed(false);
+  if (!side.many) {
+    auto both = syntax::makeNode(NodeKind::Binary, n.loc, "&&");
+    both->add(isUsed(true));
+    both->add(std::move(what));
+    what = std::move(both);
+  }
+  ask->add(std::move(what));
+  return genExpr(*ask, Type()).has_value();
+}
+
+// A loop that may change a state with sides keeps that the names of the sides
+// this function holds were given: a name that was given stays given.
+void Gen::keepSides() {
+  if (sides_.empty() || ghost_ || contract_)
+    return;
+  std::set<std::string> hidden, said;
+  std::vector<BindingPtr> held;
+  for (const auto &scope : llvm::reverse(scopes_))
+    for (const auto &[name, b] : scope)
+      if (hidden.insert(name).second && b->value && holdsSide(b->type) &&
+          !moved_.contains(b))
+        held.push_back(b);
+  for (const BindingPtr &b : held)
+    keepSides(b->value, b->type, said, 0);
+}
+
+// `said` has the handles that are done, each by the value it is a part of and
+// the fields that lead to it.
+void Gen::keepSides(Value v, Type t, std::set<std::string> &said,
+                    unsigned depth) {
+  const unsigned deepest = 4;
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt || depth > deepest || types_.isVariant(rt))
+    return;
+  Location l = v.getLoc();
+  const Side *side = sideOf(rt);
+  for (const auto &[i, name, ft] :
+       llvm::enumerate(rt.getFieldNames(), rt.getFieldTypes())) {
+    if (!side) {
+      if (!rt.isSpecField(i) && !rt.isLentField(i) && holdsSide(ft)) {
+        auto part = create<FieldOp>(l, ft, v, name);
+        keepSides(part, ft, said, depth + 1);
+        if (part->use_empty())
+          part->erase();
+      }
+      continue;
+    }
+    if (name.getValue() != side->field)
+      continue;
+    std::string path;
+    Value whole = v;
+    while (auto f = whole.getDefiningOp<FieldOp>()) {
+      path += cat(".", f.getField().str());
+      whole = f.getInput();
+    }
+    path +=
+        cat(" of ", reinterpret_cast<uintptr_t>(whole.getAsOpaquePointer()));
+    BindingPtr used = lookup(side->state + syntax::kUsedSuffix);
+    auto arr = used ? mlir::dyn_cast<ArrayType>(used->type) : ArrayType();
+    auto names =
+        arr ? mlir::dyn_cast<NamesType>(arr.getElementType()) : NamesType();
+    if (!names || !said.insert(path).second)
+      return;
+    Value zero = create<mlir::arith::ConstantIndexOp>(l, 0);
+    Value all = create<LoadOp>(l, names, used->value, zero);
+    create<contract::InvariantOp>(
+        l, create<NamesAtOp>(l, names.getValueType(), all,
+                             create<FieldOp>(l, ft, v, name)));
+    return;
+  }
+}
+
+// A value that holds a side goes only to a function that says what becomes of
+// the state, or that borrows it. After any other call nobody could say who
+// holds the side, and so who may change the state.
+void Gen::checkSides(const Node &within, mlir::func::FuncOp f) {
+  if (sides_.empty())
+    return;
+  f.walk([&](mlir::Operation *op) {
+    if (op->hasAttr("pia.in_contract") ||
+        !mlir::isa<mlir::func::CallOp, mlir::func::CallIndirectOp, BoxCallOp>(
+            op))
+      return;
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+    auto sig = call ? sigs_.find(call.getCallee().str()) : sigs_.end();
+    for (auto [i, v] : llvm::enumerate(op->getOperands())) {
+      const Side *side = holdsSide(v.getType());
+      if (!side)
+        continue;
+      std::string callee = call ? call.getCallee().str() : "this function";
+      if (sig != sigs_.end()) {
+        const sema::FuncSig &s = sig->second;
+        if (i < s.params.size() &&
+            (s.params[i].spec ||
+             (sema::hasModifier(s.params[i].modifiers, "borrowed") &&
+              !sema::hasModifier(s.params[i].modifiers, "inout"))))
+          continue;
+        if (s.item &&
+            llvm::is_contained(sema::statesTaken(*s.item), side->state))
+          continue;
+        callee = s.source();
+      }
+      failAt(within, op->getLoc(),
+             cat("'", callee, "' is given a value that holds a side of '",
+                 side->state, "', and does not say what becomes of '",
+                 side->state, "': a function that takes it over names '",
+                 side->state, "' in its '@changes', and any may borrow it"));
+      return;
+    }
+  });
 }
 
 // A `@linear` type, or a record, variant or instance holding one.

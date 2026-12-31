@@ -441,7 +441,7 @@ R Gen::genApply(const Node &n, Type expected) {
       return genAbort(n, expected);
     }
     if (fn.text == syntax::kNamesAt || fn.text == syntax::kNamesPut ||
-        fn.text == syntax::kNamesFill)
+        fn.text == syntax::kNamesFill || fn.text == syntax::kNamesFresh)
       return genNames(n, expected);
     if (fn.text == "bnot") {
       if (argc != 1)

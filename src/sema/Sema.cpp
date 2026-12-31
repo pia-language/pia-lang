@@ -1379,7 +1379,7 @@ static mlir::Type buildType(const std::string &name, const Node &value,
              attr->text != "secret" && attr->text != "concurrent" &&
              attr->text != "sendable" && attr->text != "shareable" &&
              attr->text != "local" && attr->text != "migrates" &&
-             attr->text != "waits")
+             attr->text != "waits" && attr->text != "side")
       diags.error(attr->loc, cat("the attribute @", attr->text,
                                  " on a type is not supported yet"));
   }

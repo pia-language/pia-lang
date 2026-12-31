@@ -652,7 +652,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             \ Only now: what a view is needs its constant, so no goal may drop it.
             B.find c l born'' high'';
             let v' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
-            B.views c l w v' parts';
+            B.views c (R.code_of n words) l w v' parts';
             V.find c l placed born'' high'';
             let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
             V.check c l w'' phases { place = placed } rounds;

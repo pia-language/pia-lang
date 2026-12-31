@@ -831,6 +831,9 @@ private:
   // generic type's static, whose buffer is the parameter `key`.
   bool perThread(const std::string &key) const;
   bool lockedState(const std::string &key) const;
+  // Whether tasks share the state, and each takes only the steps of a side that
+  // it holds (ADR 0144, section 4).
+  bool sidedState(const std::string &key) const;
 
   static bool hasStaticRef(const Node &n);
 
@@ -2992,6 +2995,25 @@ private:
 
   bool mayBuild(RecordType rt, const Node &at, llvm::StringRef what);
 
+  // --- `@side` (ADR 0144, section 4) --------------------------------------
+
+  // The record types whose values hold a side of a state with a name, by
+  // name: the state, the field that says of which name, and whether any number
+  // of values may hold the side of one name.
+  struct Side {
+    std::string state, field;
+    bool many = false;
+  };
+
+  void collectSides(const Node &program);
+  const Side *sideOf(Type t) const;
+  // One that a `t` is, or holds, or null.
+  const Side *holdsSide(Type t, unsigned depth = 0);
+  bool sideMade(RecordType rt, const Node &n, const Node &id);
+  void keepSides();
+  void keepSides(Value v, Type t, std::set<std::string> &said, unsigned depth);
+  void checkSides(const Node &within, mlir::func::FuncOp f);
+
   bool ownsSlices(Type t, unsigned depth = 0);
 
   bool viewsSlices(Type t, unsigned depth = 0);
@@ -4530,6 +4552,10 @@ private:
   std::set<const void *> waits_;    // types marked `@waits` or `@migrates`
   std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
+  std::map<std::string, Side> sides_;    // types marked `@side`, by name
+  // The record literal that makes each side for one holder, by the function
+  // that it is in and the type.
+  std::map<std::pair<std::string, std::string>, std::string> sideSites_;
   std::map<std::string, Secret> secret_; // types marked `@secret`, by name
   // Types that say whether they may cross to another task, by name (#75).
   std::map<std::string, Crossing> crossing_;
@@ -4594,6 +4620,7 @@ private:
   const Node *length_ = nullptr;
   std::string solver_; // @solver(...) on it (ADR 0036)
   bool ghost_ = false; // generating a spec function or a lemma
+  bool freshOk_ = false; // at the value of a spec local, `fresh line`
   // While a spec write's place is generated, a spec field may be named
   // (ADR 0058); specFieldSeen_ says one was.
   bool specPlace_ = false;

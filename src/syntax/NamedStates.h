@@ -21,6 +21,8 @@ inline constexpr const char *kNamesAt = "#names_at";
 inline constexpr const char *kNamesPut = "#names_put";
 // The states where each name's holds the same: `#names_fill v`.
 inline constexpr const char *kNamesFill = "#names_fill";
+// A name that no state has: `#names_fresh line__pia_used`, of `fresh line`.
+inline constexpr const char *kNamesFresh = "#names_fresh";
 // After a state's name: the state that says which names were given a value,
 // which `unused k` reads.
 inline constexpr const char *kUsedSuffix = "__pia_used";

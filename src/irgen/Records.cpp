@@ -1233,6 +1233,10 @@ R Gen::genRecordLit(const Node &n, Type expected) {
   }
   if (!contract_ && !ghost_ && !checkApartFields(rt, sources, 0))
     return std::nullopt;
+  if (const Side *side = contract_ || ghost_ ? nullptr : sideOf(rt))
+    for (const syntax::NodePtr &f : n.kids)
+      if (f->text == side->field && !sideMade(rt, n, *f->kids[0]))
+        return std::nullopt;
   return TV{create<RecordOp>(loc(n), rt, fields), rt};
 }
 

@@ -230,10 +230,16 @@ rewriteStatics(syntax::Node &program, const std::set<std::string> &declared,
                std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
 
 // Adds `invariant pred` to every loop in `body`, or, given `calls`, to those
-// that name something it picks.
+// that name something it picks. With `spreads`, to every such spread too, whose
+// iterations take the steps of one state among them (ADR 0144, section 3).
 void addLoopInvariant(
     syntax::Node &body, const syntax::Node &pred,
-    const std::function<bool(const std::string &)> &calls = {});
+    const std::function<bool(const std::string &)> &calls = {},
+    bool spreads = false);
+
+// Flags an invariant that the compiler gave a spread, which takes none of the
+// program's own.
+inline constexpr const char *kSpreadKeeps = "spread_keeps";
 
 // Takes out of the loops in `body` the invariants that rewriteState added to
 // say that one of `states` is unchanged.

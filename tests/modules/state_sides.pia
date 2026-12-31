@@ -1,0 +1,23 @@
+(* What an importer may know of a state that threads share (ADR 0144, section 4):
+   what the module's functions say, which stands whatever others do.
+// RUN: piac --emit=interface -o %t %S/Inputs/sided_queue.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Sided.Queue.Queues { Chan, line, make, push, pop, ready, shut, close, sender, receiver }
+
+let once () : u32
+= let e = make () in
+  let { tx; rx } = e in
+  push tx 1;
+  let v = if ready rx then pop rx else 0 in
+  close rx; shut tx; v
+let peek (r : borrowed receiver) : bool
+  ensures result ==> Chan.waiting (line r.id) > 0
+= ready r
+let fan (t : borrowed sender) (n : usize) : unit @changes(line t.id)
+= spread i in 0 .. n do push t 1 done
+
+(*
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)

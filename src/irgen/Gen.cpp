@@ -1,5 +1,7 @@
 // Gen's methods for the module, names and scopes, values, statics' instances.
 #include "irgen/Gen.h"
+#include "syntax/NamedStates.h"
+#include "syntax/Sides.h"
 
 namespace pia::irgen {
 
@@ -80,6 +82,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   hiding_ = sema::typesThatHideLoans(sigs_, types_);
   collectLinear(program);
   collectSealed(program);
+  collectSides(program);
   collectSecret(program);
   collectCrossing(program);
   collectConstants(program);
@@ -307,8 +310,10 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   checkAcquires(program);
   checkShared(program);
   for (auto f : module_.getOps<mlir::func::FuncOp>())
-    if (!f->hasAttr("pia.generic_proof"))
+    if (!f->hasAttr("pia.generic_proof")) {
       checkMigrates(program, f);
+      checkSides(program, f);
+    }
   checkSecrets(program);
   markSecretHolders();
   checkGenerators(program);
@@ -1955,6 +1960,8 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
     op->setAttr("pia.locked", b_.getUnitAttr());
   if (decl.perThread)
     op->setAttr("pia.per_thread", b_.getStringAttr(decl.name));
+  if (sidedState(decl.name))
+    op->setAttr("pia.sided", b_.getUnitAttr());
   if (decl.entryInvariant)
     op->setAttr("pia.starts",
                 b_.getStringAttr(cat(sema::kInitPrefix, decl.name)));
@@ -2103,6 +2110,17 @@ bool Gen::lockedState(const std::string &key) const {
     return false;
   auto d = ms->states.find(key);
   return d != ms->states.end() && d->second->locked;
+}
+
+bool Gen::sidedState(const std::string &key) const {
+  const sema::ModuleState *ms = options_.moduleState;
+  if (!ms)
+    return false;
+  llvm::StringRef name(key);
+  name.consume_back(syntax::kUsedSuffix);
+  auto d = ms->states.find(name.str());
+  return d != ms->states.end() && d->second->type &&
+         d->second->type->flags == syntax::kSharedFlag;
 }
 
 bool Gen::hasStaticRef(const Node &n) {

@@ -6,6 +6,7 @@
 #include "syntax/Interfaces.h"
 #include "syntax/NamedStates.h"
 #include "syntax/Parser.h"
+#include "syntax/Sides.h"
 
 #include "support/Cat.h"
 #include <algorithm>
@@ -213,6 +214,16 @@ struct Rewriter {
       refs(k);
   }
 
+  // Whether each task has a side of the state `s`, so that several share it
+  // (ADR 0144, section 3).
+  bool sided(std::string s) const {
+    if (s.ends_with(syntax::kUsedSuffix))
+      s.resize(s.size() - std::string(syntax::kUsedSuffix).size());
+    auto d = states.find(s);
+    return d != states.end() && d->second->type &&
+           d->second->type->flags == syntax::kSharedFlag;
+  }
+
   // The states that the function `item` of another module may change, as the
   // `@changes` of its interface entry says.
   void saidToChange(const Node &item, std::set<std::string> &out) const {
@@ -268,10 +279,12 @@ struct Rewriter {
           for (const std::string &s : states)
             if (std::set<std::string> in, w, o;
                 scan(*c, in, w, o), in.contains(s))
-              addLoopInvariant(*item.kids[3], *c->kids[0],
-                               [&](const std::string &name) {
-                                 return name == s || takes(name, s);
-                               });
+              addLoopInvariant(
+                  *item.kids[3], *c->kids[0],
+                  [&](const std::string &name) {
+                    return name == s || takes(name, s);
+                  },
+                  sided(s));
     for (const std::string &s : states) {
       const StateDecl &d = *this->states.at(s);
       if (d.invariant) {
@@ -307,9 +320,10 @@ struct Rewriter {
         // A call takes the state's buffer to write, so a loop with one forgets
         // what the state was (#2412).
         if (body)
-          addLoopInvariant(*item.kids[3], *same, [&](const std::string &name) {
-            return takes(name, s);
-          });
+          addLoopInvariant(
+              *item.kids[3], *same,
+              [&](const std::string &name) { return takes(name, s); },
+              sided(s));
         e->add(std::move(same));
         after.push_back(std::move(e));
       }
@@ -356,11 +370,16 @@ struct Rewriter {
           loops(*k, held);
       return;
     }
-    if (n.kind == NodeKind::For || n.kind == NodeKind::While)
+    const bool spread = n.kind == NodeKind::Spread;
+    if (spread || n.kind == NodeKind::For || n.kind == NodeKind::While)
       for (NodePtr &k : n.kids)
         if (k->kind == NodeKind::LoopAnnots)
           for (const auto &[state, inv] : invs) {
+            if (spread && !sided(state))
+              continue;
             NodePtr i = makeNode(NodeKind::Invariant, inv->loc);
+            if (spread)
+              i->flags = kSpreadKeeps;
             i->add(syntax::clone(*inv));
             k->kids.insert(k->kids.begin(), std::move(i));
           }
@@ -713,6 +732,11 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     std::set<std::string> used, written, names;
   };
   std::vector<Facts> own;             // of each item in `items`
+  std::set<std::string> ghosts;       // spec functions and lemmas
+  for (const Node *n : items)
+    if (cat(" ", n->flags, " ").find(" spec ") != std::string::npos ||
+        cat(" ", n->flags, " ").find(" lemma ") != std::string::npos)
+      ghosts.insert(n->text);
   std::map<std::string, Facts> facts; // by name, of all its overloads
   auto factsOf = [&](const Node &n) {
     Facts f;
@@ -819,6 +843,40 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
           changed |= merge(own[i], g->second, bound[i]);
       changed |= merge(facts[items[i]->text], own[i]);
     }
+  }
+  // A function that takes a step of a state that threads share does nothing
+  // else with it, so its steps are one change that others see at once.
+  auto shared = [&](const std::string &s) {
+    return rw.states.at(s)->type->flags == syntax::kSharedFlag;
+  };
+  for (Node *n : items) {
+    if (!importedFrom(*n).empty() || n->kids[3]->kind == NodeKind::None)
+      continue;
+    std::string steps;
+    syntax::preorder(*n->kids[3], [&](const Node &k) {
+      if (k.kind == NodeKind::Assign && k.flags != syntax::kGivenFlag)
+        if (const Node *t = assignedPlace(k);
+            t && rw.names(t->text) && shared(t->text))
+          steps = t->text;
+      return steps.empty();
+    });
+    if (steps.empty())
+      continue;
+    syntax::preorder(*n->kids[3], [&](const Node &k) {
+      if (k.kind != NodeKind::Name)
+        return true;
+      auto g = facts.find(k.text);
+      if (g == facts.end() || !g->second.used.contains(steps) ||
+          ghosts.contains(k.text))
+        return true;
+      errors.emplace_back(
+          k.loc,
+          cat("'", behindWrapper(n->text), "' takes a step of '", steps,
+              "', which threads share, and calls '", behindWrapper(k.text),
+              "', which uses it too: others may change it between the "
+              "two, so take the step in a function of its own"));
+      return true;
+    });
   }
   for (const StateDecl &d : out.states) {
     if (!facts.count(kInitPrefix + d.name))
@@ -2225,21 +2283,25 @@ static bool namesOne(const Node &n,
 }
 
 void addLoopInvariant(Node &n, const Node &pred,
-                      const std::function<bool(const std::string &)> &calls) {
+                      const std::function<bool(const std::string &)> &calls,
+                      bool spreads) {
   // A lambda is a function of its own, with the invariants of what it
   // reaches.
   if (n.kind == NodeKind::Quote || n.kind == NodeKind::Lambda)
     return;
-  if ((n.kind == NodeKind::For || n.kind == NodeKind::While) &&
+  const bool spread = spreads && n.kind == NodeKind::Spread;
+  if ((spread || n.kind == NodeKind::For || n.kind == NodeKind::While) &&
       (!calls || namesOne(n, calls)))
     for (NodePtr &k : n.kids)
       if (k->kind == NodeKind::LoopAnnots) {
         NodePtr i = makeNode(NodeKind::Invariant, pred.loc);
+        if (spread)
+          i->flags = kSpreadKeeps;
         i->add(syntax::clone(pred));
         k->kids.insert(k->kids.begin(), std::move(i));
       }
   for (NodePtr &k : n.kids)
-    addLoopInvariant(*k, pred, calls);
+    addLoopInvariant(*k, pred, calls, spreads);
 }
 
 void eraseLoopFrames(Node &n, const std::set<std::string> &states) {
