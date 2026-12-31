@@ -33,8 +33,8 @@ shared=${23}
 # A loop's invariant that calls a function has a name for what the call gives,
 # and its goals have the call: not when the fact that says what the name is
 # says something else, as that it is itself. The goal on entry asks for the invariant where an
-# element is in its type's range: not when the contract does not say that any
-# is. It is no less so when the file says that it comes from the call, as h was
+# element is in its type's range: not when neither the contract nor the buffer's
+# type says that any is. It is no less so when the file says that it comes from the call, as h was
 # there before that. But what the call gives is no value that the loop changes, so
 # the invariant does not stand when no fact says what that is.
 core=$tmp/told.core
@@ -71,7 +71,9 @@ f=$fns
 while f=$((f - 1)) && [ "$(word $((9 + fns + f)))" != 7 ]; do :; done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((axiom + $(word $((9 + 5 * fns + f))) - 2)) "$(word $((axiom + base)))"
-expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "6 more are a loop's invariant"
+LC_ALL=C sed 's/slice<!pia.int<0, 255>/slice<!pia.int<0, 256>/g' "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "4 more are a loop's invariant"
 
 # After a `while` loop its condition is false, by what the file says the loop
 # does: not when that is on another path, when a constant it reads in an
@@ -203,17 +205,20 @@ expect 0 "$tmp/worse.core" "3 more say what a goal of the same operation"
 
 # A goal on entry may ask for an invariant under several such ranges, one within
 # the other or one for each element that a quantifier reads, or under the lower
-# half of one: not where the type says another range, or nothing does.
+# half of one: not where the type of the buffer and of what a load
+# of it gives says another range, or nothing does. With only the types to say it, one
+# counts that has no quantifier, and without them it leans on two facts that count as
+# taken on the compiler's word.
 core=$tmp/eased.core
 "$piac" --verify --no-lint --core-file="$core" "$eased" >/dev/null ||
   fail "piac, on eased"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "0 more are a loop's invariant"
-expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
-LC_ALL=C sed 's/slice<!pia.int<0, 4294967295>/slice<!pia.int<0, 4294967296>/g' "$tmp/bad.core" >"$tmp/worse.core"
-expect 0 "$tmp/worse.core" "0 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "4 more are taken on the compiler's word"
+LC_ALL=C sed 's/pia.int<0, 4294967295>/pia.int<0, 4294967296>/g' "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "8 more are taken on the compiler's word"
 
 # Where an invariant has one quantifier in another, its goals have conditions
 # between the two that only say such a range: not where nothing says it.

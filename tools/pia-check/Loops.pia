@@ -36,7 +36,9 @@
    ask for less there where that is so only on the iteration's path (`weaker`).
    With one quantifier in another its goals may also have conditions that only
    say that elements of buffers are in their types' ranges, which always holds,
-   so the fact may leave them out wherever they are (`looser`).
+   so the fact may leave them out wherever they are (`looser`). Of a buffer that
+   was written before the loop, Pia.Check.Raised says which conditions of the
+   goals hold where the loop is, as it reads the goals without them.
 
    tests/lean/CallFacts.lean proves the rule (`loop_sound`, `leave_sound`,
    `told_sound`, `opened_sound`, `looser_sound`), and that it needs `unsaid` (`unsaid_needed`).

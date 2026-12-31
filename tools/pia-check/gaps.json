@@ -284,10 +284,9 @@
   "tests/verify/law_conclusion_trigger.pia": {},
   "tests/verify/lease_moved_out.pia": {},
   "tests/verify/lent_bytes.pia": {
-   "goals": 9,
+   "goals": 8,
    "promises": 2,
-   "contracts": 3,
-   "facts": 4
+   "contracts": 2
   },
   "tests/verify/lent_given.pia": {
    "goals": 7,
@@ -410,7 +409,7 @@
   },
   "tests/verify/record_eq_buffers.pia": {},
   "tests/verify/record_held_writes.pia": {
-   "goals": 2,
+   "goals": 1,
    "promises": 1
   },
   "tests/verify/record_literal_overloads.pia": {},

@@ -68,6 +68,7 @@ grids=${62}
 named=${63}
 sided=${64}
 anywhere=${65}
+begun=${66}
 
 asks() {
   said "$1" "$line"
@@ -1225,5 +1226,23 @@ if turn; then
     [ "$(asks "$tmp/bad.core")" = 8 ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with other slots, not 8"
   done
+fi
+
+# The goal on entry of a loop asks for its invariant where an element of the buffer
+# is in its type's range, of whatever was written before the loop: that holds there
+# anyway, so the goal asks what the invariant says, and the facts of the loop may
+# leave it out. No such thing is said of a range that is not the type's. The solver
+# has two facts of the address.
+if turn; then
+  core=$tmp/begun.core
+  "$piac" --verify --no-lint --core-file="$core" "$begun" >/dev/null ||
+    fail "piac, on begun"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "16 more are a loop's invariant"
+  expect 0 "$core" "2 more are taken on the compiler's word"
+  LC_ALL=C sed "s/bv<255>/bv<254>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "5 more ask for something that no rule here says yet"
+  expect 0 "$tmp/bad.core" "14 more are a loop's invariant"
+  expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
 fi
 echo PASS

@@ -1509,11 +1509,13 @@ sh_test(
         "$(rootpath testdata/named.pia)",
         "$(rootpath testdata/sided.pia)",
         "$(rootpath testdata/anywhere.pia)",
+        "$(rootpath testdata/begun.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/always.pia",
         "testdata/anywhere.pia",
+        "testdata/begun.pia",
         "testdata/called.pia",
         "testdata/distances.pia",
         "testdata/ended.pia",
