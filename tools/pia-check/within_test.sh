@@ -25,15 +25,6 @@ uses=$((detail + 8 * ops))
 types=$((uses + $(word 7)))
 strings=$((types + 4 * $(word 8)))
 text=$((8 + 4 * (strings + $(word 0))))
-# string <text>: which of the file's strings it is, whole.
-string() {
-  words "$strings" "$(word 0)" >"$tmp/ends"
-  tail -c +$((text + 1)) "$core" | LC_ALL=C awk -v want="$1" -v ends="$tmp/ends" '
-    { all = all (NR > 1 ? "\n" : "") $0 }
-    END { while ((getline end < ends) > 0) {
-        if (substr(all, from + 1, end - from) == want) { print n + 0; exit }
-        from = end; n++ } }'
-}
 empty=$(string '')
 bytes=$(string '!pia.slice<!pia.int<0, 255>>')
 wide=$(string '!pia.slice<!pia.int<0, 18446744073709551615>>')

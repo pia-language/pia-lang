@@ -282,9 +282,7 @@
   "tests/verify/loan_branches.pia": {},
   "tests/verify/loan_fields.pia": {},
   "tests/verify/local_arrays.pia": {},
-  "tests/verify/locked_state.pia": {
-   "facts": 3
-  },
+  "tests/verify/locked_state.pia": {},
   "tests/verify/loop_array_lengths.pia": {},
   "tests/verify/loop_slots_carried.pia": {
    "goals": 4,
@@ -325,9 +323,7 @@
   },
   "tests/verify/parallel.pia": {},
   "tests/verify/pattern_params.pia": {},
-  "tests/verify/per_thread.pia": {
-   "facts": 1
-  },
+  "tests/verify/per_thread.pia": {},
   "tests/verify/pipelines.pia": {},
   "tests/verify/pool.pia": {
    "goals": 8,
@@ -461,9 +457,7 @@
   },
   "tests/verify/stack_frame.pia": {},
   "tests/verify/stack_generics.pia": {},
-  "tests/verify/state_constant.pia": {
-   "facts": 1
-  },
+  "tests/verify/state_constant.pia": {},
   "tests/verify/state_logical.pia": {
    "goals": 3,
    "contracts": 1
@@ -471,16 +465,12 @@
   "tests/verify/state_named.pia": {},
   "tests/verify/state_overloads.pia": {
    "goals": 1,
-   "promises": 1,
-   "facts": 1
+   "promises": 1
   },
-  "tests/verify/state_region.pia": {
-   "facts": 2
-  },
+  "tests/verify/state_region.pia": {},
   "tests/verify/state_slice_lengths.pia": {},
   "tests/verify/state_theory_invariant.pia": {
-   "goals": 1,
-   "facts": 3
+   "goals": 1
   },
   "tests/verify/states_together.pia": {
    "goals": 6,
@@ -490,15 +480,9 @@
    "facts": 7
   },
   "tests/verify/statics_concepts.pia": {},
-  "tests/verify/statics_deduced.pia": {
-   "facts": 2
-  },
-  "tests/verify/statics_lambda.pia": {
-   "facts": 1
-  },
-  "tests/verify/statics_overloads.pia": {
-   "facts": 2
-  },
+  "tests/verify/statics_deduced.pia": {},
+  "tests/verify/statics_lambda.pia": {},
+  "tests/verify/statics_overloads.pia": {},
   "tests/verify/step_guards_axiom.pia": {
    "contracts": 1
   },

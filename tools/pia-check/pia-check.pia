@@ -62,6 +62,7 @@ import Pia.Check.Gone.Gone as GN
 import Pia.Check.States.States as St
 import Pia.Check.Lends.Lends as LD
 import Pia.Check.Within.Within as WI
+import Pia.Check.Lasting.Lasting as LA
 
 (** What is asked of a file besides the check: nothing, that a rule answers
     for each fact, or that the goals are tried with the solver here. *)
@@ -99,6 +100,7 @@ says "say_entry" " more say what the function's own contract asks of its callers
 says "say_elements" " more say of an element of a buffer what each value stored there is, or of a view which elements it has"
 says "say_laws" " more are axioms, stated once"
 says "say_rounds" " more are a loop's invariant, what its variable is after it, or what an abort gives"
+says "say_lasting" " more are the invariant of a module's state, which holds at the start and after each use"
 says "say_after" " more follow from the facts before them, as the solver here proves"
 says "say_assumed" " more are what an assume in the program says, which nothing proves"
 says "say_ranged" " more follow from the range that the type of a number, a length or an element has, or say where a buffer is"
@@ -245,15 +247,16 @@ let is_assumed (c : R.core) (l : R.logic) (f : usize) (x : usize) : bool
 
 (* How many of the facts that goals assume are marked in `good`, in `plain`
    and not in `good`, only in `again`, only in `entry`, only in
-   `parts`, only in `laws`, only in `loops`, only in
+   `parts`, only in `laws`, only in `lasting`, only in `loops`, only in
    `follows`, in none but what the program says with `assume`, and the rest. *)
-let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8]) (entry : [u8]) (parts : [u8]) (laws : [u8]) (loops : [u8]) (ranged : [u8]) (follows : [u8]) : (n : usize, m : usize, p : usize, q : usize, e : usize, r : usize, i : usize, g : usize, d : usize, a : usize, rest : usize)
+let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8]) (entry : [u8]) (parts : [u8]) (laws : [u8]) (lasting : [u8]) (loops : [u8]) (ranged : [u8]) (follows : [u8]) : (n : usize, m : usize, p : usize, q : usize, e : usize, r : usize, t : usize, i : usize, g : usize, d : usize, a : usize, rest : usize)
 = let n : mutable usize = 0 in
   let m : mutable usize = 0 in
   let p : mutable usize = 0 in
   let q : mutable usize = 0 in
   let e : mutable usize = 0 in
   let r : mutable usize = 0 in
+  let t : mutable usize = 0 in
   let i : mutable usize = 0 in
   let g : mutable usize = 0 in
   let d : mutable usize = 0 in
@@ -269,6 +272,7 @@ let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8])
         else if x < len again && again.[x] <> 0 then p <- p +| 1
         else if x < len entry && entry.[x] <> 0 then q <- q +| 1
         else if x < len parts && parts.[x] <> 0 then e <- e +| 1
+        else if x < len lasting && lasting.[x] <> 0 then t <- t +| 1
         else if x < len loops && loops.[x] <> 0 then i <- i +| 1
         else if x < len ranged && ranged.[x] <> 0 then g <- g +| 1
         else if x < len follows && follows.[x] <> 0 then d <- d +| 1
@@ -276,7 +280,7 @@ let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8])
         else rest <- rest +| 1
       done
   done;
-  (n, m, p, q, e, r, i, g, d, a, rest)
+  (n, m, p, q, e, r, t, i, g, d, a, rest)
 
 (* Marks in `to` each fact that is marked in one of the others. *)
 let gather (a : [u8]) (b : [u8]) (c : [u8]) (d : [u8]) (e : [u8]) (to : inout mutable [u8]) : unit
@@ -500,7 +504,7 @@ let use_solver (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
    buffer give, how many are axioms, how many are a loop's invariant, how
    many the program says with `assume`, and how many no rule here answers for, which it gives back. With `named`, it names
    the functions that have those. *)
-let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (ranged : [u8]) (named : bool) : result usize unit
+let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (lasting : [u8]) (ranged : [u8]) (named : bool) : result usize unit
   requires 44 + 4 * R.size n <= len b && len words = R.size n && R.shaped c
   ensures len at = old (len at)
 = let ops = len c.oname in
@@ -643,10 +647,11 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
             V.check c l w'' phases { place = placed } rounds;
             gather plain' own laws' parts' ranged wordless;
+            for x in 0 .. len rounds do (if x < len lasting && lasting.[x] <> 0 then rounds.[x] <- 1 else ()) done;
             match use_solver s o c l false said wordless proved rounds follows with
             | Err -> Err
             | Ok ->
-            let calls, plain, again, entry, parts, laws, loops, kinds, after, assumed, rest = tally c l said plain' proved own parts' laws' rounds ranged follows in
+            let calls, plain, again, entry, parts, laws, lasts, loops, kinds, after, assumed, rest = tally c l said plain' proved own parts' laws' lasting rounds ranged follows in
             put_number o calls;
             say_calls o;
             put_number o plain;
@@ -659,6 +664,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             say_elements o;
             put_number o laws;
             say_laws o;
+            (if lasts > 0 then (put_number o lasts; say_lasting o) else ());
             put_number o loops;
             say_rounds o;
             put_number o kinds;
@@ -1042,6 +1048,28 @@ let tell_within (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       (if free > 0 then (put_number o free; say_unvouched o) else ());
       Ok (left +| free))
 
+(* Marks in `lasting` the facts that are the invariant of a module's state. *)
+let find_lasting (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (lasting : inout mutable [u8]) : result unit unit
+  requires len lasting = len l.before
+  ensures len lasting = old (len lasting)
+= let values = len k.said in
+  let names = len c.class in
+  let terms = len l.top in
+  if values > 0x4000_0000 || names > 0xffff_ffff || terms > 0xffff_ffff || size_of u32 <> 4 then Err
+  else (
+    match G.map s (4 * values + 4 * names + 4 * terms + 4) with
+    | Err _ -> Err
+    | Ok m ->
+      let a = 4 * values in
+      let e = a + 4 * names in
+      let by : mutable [u32] = cast m.[0 .. a] in
+      let group : mutable [u32] = cast m.[a .. e] in
+      let need : mutable [u32] = cast m.[e .. e + 4 * terms] in
+      LD.fill c k by;
+      LA.find c k l by group need;
+      LA.check c k l by group lasting;
+      Ok)
+
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
    rule here answers for all of it, or when it is Kept, for all that calls may
    keep, were lent or have to lend, and for all views of memory. When it is Solve, tries the goals too. *)
@@ -1059,6 +1087,10 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       | Err _ -> (say_memory o; 2)
       | Ok m ->
       let ranged : mutable [u8] = m.[0 .. len l.term] in
+      match G.map s (len l.before + 1) with
+      | Err _ -> (say_memory o; 2)
+      | Ok m' ->
+      let lasting : mutable [u8] = m'.[0 .. len l.before] in
       match tell_code s o c (R.code_of n w) l ranged with
       | Err -> (say_memory o; 2)
       | Ok ->
@@ -1077,7 +1109,10 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       match tell_within s o b n w c (match mode with | Kept -> true | _ -> false) with
       | Err -> (say_memory o; 2)
       | Ok beyond ->
-      match tell_facts s o b n w c l at ranged strict with
+      match find_lasting s c (R.code_of n w) l lasting with
+      | Err -> (say_memory o; 2)
+      | Ok ->
+      match tell_facts s o b n w c l at lasting ranged strict with
       | Err -> (say_memory o; 2)
       | Ok rest ->
         match mode with
