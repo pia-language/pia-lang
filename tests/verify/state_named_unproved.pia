@@ -1,0 +1,47 @@
+(* What states with a name do not let through (ADR 0144, section 3).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec sent : (c : chan) -> chan
+  let axiom none () ensures waiting empty = 0
+  let axiom more (c : chan) ensures waiting (sent c) = waiting c + 1
+end
+let model m : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec sent (c : chan) : chan = c + 1
+end
+let line (id : int) : mutable Chan.chan = Chan.empty
+let left (id : int) : mutable int
+  invariant left id >= 0
+= 0
+
+let wrong (spec k : int) (spec j : int) : unit @changes(line k)
+= line j <- Chan.empty
+let through (spec k : int) (spec j : int) : unit @changes(line k)
+= wrong j k
+let alias (spec j : int) (spec k : int) : unit
+  ensures line j = old (line j)
+= line k <- Chan.sent (line k)
+let below (spec k : int) : unit = left k <- left k - 1
+let again (spec k : int) : unit
+  ensures old (unused k) ==> unused k
+= line k <- Chan.empty
+let fresh (spec k : int) : unit
+  ensures unused k
+= ()
+
+(*
+// CHECK: :23:62: failed: 'line' of any other name is as it was, as '@changes' does not name it
+// CHECK: :23:62: failed: no other name of 'line' is used, as '@changes' does not name it
+// CHECK: :25:64: failed: 'line' of any other name is as it was
+// CHECK: :28:3: failed: the postcondition holds
+// CHECK: :20:3: failed: 'below' keeps the invariant of 'left'
+// CHECK: :32:3: failed: the postcondition holds
+// CHECK: :35:3: failed: the postcondition holds
+// CHECK: 8 failed, 0 skipped
+*)

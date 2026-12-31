@@ -1,0 +1,52 @@
+(* A concept whose requirement changes the state of one name, which it says
+   with a spec function of its own (ADR 0144, section 3): generic code knows
+   that any other is as it was, and an instance that does less, or changes
+   another name's, is found out where it is used.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec sent : (c : chan) -> chan
+  let axiom none () ensures waiting empty = 0
+  let axiom more (c : chan) ensures waiting (sent c) = waiting c + 1
+end
+let model m : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec sent (c : chan) : chan = c + 1
+end
+let line (id : int) : mutable Chan.chan = Chan.empty
+let tx = type { at : u64; spec id : int }
+let rx = type { at : u32; spec id : int }
+let meta Sender (t : type) : concept = sig
+  let spec name : (s : t) -> int
+  let push : (s : borrowed t) -> unit @changes(line (name s))
+    ensures line (name s) = Chan.sent (old (line (name s)))
+end
+let spec name (s : tx) : int = s.id
+let spec name (s : rx) : int = s.id
+let push (s : borrowed tx) : unit @changes(line s.id)
+  ensures line s.id = Chan.sent (old (line s.id))
+= line s.id <- Chan.sent (line s.id)
+let push (s : borrowed rx) : unit @changes(line (s.id + 1))
+= line (s.id + 1) <- Chan.empty
+let twice (t : type where Sender t) (s : borrowed t) (spec other : int) : unit @changes(line (name s))
+  requires other <> name s
+  ensures line other = old (line other)
+= push s; push s
+let go (s : borrowed tx) (spec other : int) : unit
+  requires other <> s.id
+  ensures line other = old (line other)
+= twice s other
+let bad (s : borrowed rx) (spec other : int) : unit
+= twice s other
+
+(*
+// CHECK-NOT: failed:
+// CHECK: :45:3: failed: the precondition of 'twice<rx>' holds
+// CHECK: :27:5: failed: the postcondition holds
+// CHECK: 2 failed, 0 skipped
+*)

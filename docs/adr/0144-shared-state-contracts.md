@@ -274,6 +274,18 @@ Sizes compare the steps with each other; they are not durations. Each step bring
 - For a theory's state the answer needs an axiom that says when two values are the same, such as that a queue with a count of 0 is `none`.
 - It is a warning only. piac does not leave the call out by itself.
 
+### As built: step 3
+
+- **One state, one map.** `let line (id : int) : mutable Chan.chan` is one state whose value is a map from every integer to a `Chan.chan` (`src/syntax/NamedStates.cpp`, type `!pia.names<T>`). `line k` reads it, `line k <- v` stores into it, and the first value is the same for every name. The solver has these three as `select`, `store` and a constant array. So the rules of step 2 for states, frames, invariants and interfaces hold for it as they stand. It takes no memory and leaves no code.
+- **`unused`.** A second state beside it, which programs cannot name, says of each name whether it was assigned. `unused k` holds where it says no. Where a module has several states with names, it holds of a name that none of them has used.
+- **`@changes(line t.id)`** becomes an `ensures` that the map is the old one with only the value of `t.id` another. That needs no quantifier, which is what keeps these proofs quick. The same is said of the names used, and that `t.id` is not unused again.
+- **A function that takes a handle asks `unused t.id = false`.** The example above leaves this out, and `make` could then not be proved to give new names: a call of `send` with a handle that somebody wrote down would use a name that `make` has yet to give. `make` ensures it and every function keeps it, so callers write nothing.
+- **`make` picks the name** from a state of its own, `next`, whose invariant says that all from there on are unused. A `u64` could run out, so a name is an `int`.
+- **An invariant** of such a state is one for each name, `invariant left id >= 0`.
+- **A concept's requirement** may change the state of one name, `@changes(line (name s))`, where `name` is a spec function that the concept asks for.
+- **`pia-check`** knows the three operations as it knows an array's (classes 246 to 248 in `tools/pia-check/CoreFile.pia`), and a `forall` over `int`, whose variable has no range (`any_int` in `tools/pia-check/Asked.pia`). `Contract.lean` proves that the mark says neither more nor less than that every other name is as it was (`names_frames`), that no name becomes unused again (`used_stays`), that a new name is apart from every used one (`fresh_apart`), and why a name needs an unbounded type (`int_needed`).
+- **Not yet:** the REPL, whose states are integers and `bool`s for now, does not take one.
+
 ## Alternatives
 
 - **A `writes steps` clause** instead of the mark. It reads like `requires`, but piac already writes `@changes` in interfaces, and ADR 0141 already makes a mark written by hand a promise (Dean, 2026-12-28).

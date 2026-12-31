@@ -1,0 +1,63 @@
+(* Queues that each have a state of their own (ADR 0144, section 3): `line k`
+   is what the queue named k holds, and `make` gives a name that no queue had. *)
+module Named.Queue : Queues
+
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+
+let sender = type { at : u64; spec id : int }
+let receiver = type { at : u64; spec id : int }
+let ends = type { tx : sender; rx : receiver }
+
+interface Queues = sig
+  let theory Chan
+  let sender = type { at : u64; spec id : int }
+  let receiver = type { at : u64; spec id : int }
+  let ends = type { tx : sender; rx : receiver }
+
+  let line (id : int) : fixed Chan.chan
+
+  let make : () -> ends @changes(line result.tx.id)
+    ensures result.tx.id = result.rx.id && old (unused result.tx.id)
+    ensures unused result.tx.id = false
+    ensures Chan.waiting (line result.rx.id) = 0
+  let push : (t : borrowed sender) -> (x : u32) -> unit @changes(line t.id)
+    requires unused t.id = false
+    ensures line t.id = Chan.send (old (line t.id))
+  let pop : (r : borrowed receiver) -> u32 @changes(line r.id)
+    requires unused r.id = false && Chan.waiting (line r.id) > 0
+    ensures line r.id = Chan.recv (old (line r.id))
+end
+
+let line (id : int) : mutable Chan.chan = Chan.empty
+
+\ Every name from `next` on is unused, so `make` never gives one twice.
+let next : mutable int
+  invariant forall (k : int). k >= next ==> unused k
+= 0
+
+let make () : ends @changes(line result.tx.id, next)
+= line next <- Chan.empty;
+  next <- next + 1;
+  { tx = { at = 0; id = next - 1 }; rx = { at = 0; id = next - 1 } }
+let push (t : borrowed sender) (x : u32) : unit @changes(line t.id)
+= line t.id <- Chan.send (line t.id)
+let pop (r : borrowed receiver) : u32 @changes(line r.id)
+= line r.id <- Chan.recv (line r.id); 0

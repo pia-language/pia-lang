@@ -10,6 +10,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "support/Cat.h"
 #include "syntax/Embeds.h"
+#include "syntax/NamedStates.h"
 #include "syntax/RecTypes.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
@@ -139,7 +140,8 @@ bool isBuiltinTypeName(std::string_view name) {
 
 mlir::Type specOnlyPart(mlir::Type t) {
   if (!t) return {};
-  if (mlir::isa<UnboundedIntType, RealType, SortType>(t)) return t;
+  if (mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(t))
+    return t;
   if (auto a = mlir::dyn_cast<ArrayType>(t))
     return specOnlyPart(a.getElementType());
   if (auto s = mlir::dyn_cast<SliceType>(t))
@@ -260,6 +262,8 @@ std::string typeName(mlir::Type t) {
   if (mlir::isa<UnboundedIntType>(t)) return "int";
   if (mlir::isa<RealType>(t)) return "real";
   if (auto so = mlir::dyn_cast<SortType>(t)) return so.getName().str();
+  if (auto n = mlir::dyn_cast<NamesType>(t))
+    return cat("one ", typeName(n.getValueType()), " for each name");
   if (auto r = mlir::dyn_cast<RecType>(t)) return r.getName().str();
   if (auto s = spellShape(t))
     return *s;
@@ -513,6 +517,20 @@ mlir::Type TypeResolver::resolve(const Node &type) {
       }
       for (auto it = typeScopes_.rbegin(); it != typeScopes_.rend(); ++it)
         if (auto p = it->find(type.text); p != it->end()) return p->second;
+      // `let line (id : int) : mutable Chan.chan` (ADR 0144, section 3).
+      if (type.text == syntax::kNamesType && type.kids.size() == 1) {
+        mlir::Type v = resolve(*type.kids[0]);
+        if (v && type.flags != "used" &&
+            !mlir::isa<UnboundedIntType, RealType, SortType>(v)) {
+          diags_.error(type.kids[0]->loc,
+                       cat("a state with a name holds what no code reads, such "
+                           "as a value of a theory's sort, and '",
+                           typeName(v),
+                           "' has bytes: a table of those is a container"));
+          return {};
+        }
+        return v ? NamesType::get(&ctx_, v) : mlir::Type();
+      }
       if (mlir::Type t = builtin(type.text)) return t;
       if (mlir::Type t = named(type.text)) return t;
       // `@level(2)`: a type that only tells the levels of locks apart.

@@ -1,0 +1,75 @@
+(* States with a name of their own (ADR 0144, section 3): `line k` is what
+   the channel named k holds, for each integer k. A function that changes one
+   says which, in its mark, and every other is as it was. `unused k` holds
+   until something is assigned to a state of that name.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec sent : (c : chan) -> chan
+  let axiom none () ensures waiting empty = 0
+  let axiom more (c : chan) ensures waiting (sent c) = waiting c + 1
+end
+let model m : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec sent (c : chan) : chan = c + 1
+end
+let line (id : int) : mutable Chan.chan = Chan.empty
+
+let send (spec k : int) : unit @changes(line k)
+  ensures line k = Chan.sent (old (line k)) && unused k = false
+= line k <- Chan.sent (line k)
+
+\ What a send to one says of another, with nothing to say so in send.
+let both (spec j : int) (spec k : int) : unit
+  requires j <> k
+  ensures line j = Chan.sent (old (line j)) && line k = Chan.sent (old (line k))
+= send j; send k
+let apart (spec j : int) (spec k : int) : unit @changes(line j)
+  requires j <> k
+  ensures line k = old (line k)
+= send j; send j
+
+let many (n : u32) (spec k : int) (spec j : int) : unit @changes(line k)
+  requires j <> k
+  ensures line j = old (line j)
+  ensures Chan.waiting (line k) = Chan.waiting (old (line k)) + n
+= for i in 0 .. n
+    invariant Chan.waiting (line k) = Chan.waiting (old (line k)) + i
+  do send k done
+
+\ A name is used from the first assignment on, which send says, and stays so,
+\ which every function promises.
+let first (spec k : int) : unit
+  requires unused k
+  ensures unused k = false
+= send k
+let still (spec j : int) (spec k : int) : unit
+  requires unused j = false
+  ensures unused j = false && unused k = false
+= send k
+let kept (spec j : int) (spec k : int) : unit
+  requires unused j = false
+  ensures unused j = false
+= apart k (k + 1)
+
+\ Two states with names, and an invariant for each name of one of them.
+let left (id : int) : mutable int
+  invariant left id >= 0
+= 3
+let take (spec k : int) : unit @changes(left k)
+  requires left k > 0
+  ensures left k = old (left k) - 1
+= left k <- left k - 1
+let next (spec k : int) : unit @changes(line (k + 1))
+= line (k + 1) <- Chan.empty
+let move (spec j : int) (spec k : int) (spec o : int) : unit @changes(left j, left k)
+  requires o <> j && o <> k && j <> k && left j > 0
+  ensures left o = old (left o) && left j + left k = old (left j + left k)
+= left j <- left j - 1; left k <- left k + 1

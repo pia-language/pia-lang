@@ -295,7 +295,8 @@ let spec opened (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @op
   (breadth c l b x = 68 && top c l b m = 133 || breadth c l b x = 132 && top c l b m = 134)
 
 let spec reckoned (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
-= if q <> 120 then of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y || real_two c l b w (if q = 121 then 216 else if q = 122 then 217 else 215) x y
+= if q = 246 then of_two c l b w 37 x y
+  else if q <> 120 then of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y || real_two c l b w (if q = 121 then 216 else if q = 122 then 217 else 215) x y
   else if d = 87 then of_two c l b w 27 x y
   else if d = 88 then of_one c l b w 19 (arg_of l (b.term + w) 0) && of_two c l b (arg_of l (b.term + w) 0) 27 x y
   else d >= 89 && d <= 92 && (of_two c l b w (if d = 89 then 128 else if d = 90 then 129 else if d = 91 then 130 else 131) x y || real_two c l b w (d + 129) x y)
@@ -341,7 +342,8 @@ let is_reckoned (c : core) (l : logic) (b : base) (q : u8) (d : u8) (w : u32) (x
   ensures result = reckoned c l b q d w x y
 with reckoned
 = let tb : usize = b.term in
-  if q <> 120 then is_of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y || is_real_two c l b w (if q = 121 then 216 else if q = 122 then 217 else 215) x y
+  if q = 246 then is_of_two c l b w 37 x y
+  else if q <> 120 then is_of_two c l b w (if q = 121 then 125 else if q = 122 then 126 else 127) x y || is_real_two c l b w (if q = 121 then 216 else if q = 122 then 217 else 215) x y
   else if d = 87 then is_of_two c l b w 27 x y
   else if d = 88 then (
     let z = nth_arg l (tb + w) 0 in

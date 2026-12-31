@@ -508,7 +508,8 @@ private:
   // in a buffer nested in an element. A buffer whose elements are wholly
   // spec-only cannot be, since its length is in code.
   static bool isSpecScalar(Type t) {
-    return mlir::isa_and_nonnull<UnboundedIntType, RealType, SortType>(t);
+    return mlir::isa_and_nonnull<UnboundedIntType, RealType, SortType,
+                                 NamesType>(t);
   }
   static bool hasCodeLeaf(Type t);
   static Type specInElement(Type e);
@@ -1579,6 +1580,7 @@ private:
   R genFinite(const Node &n, const Node &arg);
 
   R genToReal(const Node &n, const Node &arg);
+  R genNames(const Node &n, Type expected);
 
   std::optional<std::vector<std::string>> revealed(const Node &n);
 

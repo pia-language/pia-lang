@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "syntax/Lexer.h"
+#include "syntax/NamedStates.h"
 #include "syntax/Parser.h"
 #include "syntax/Print.h"
 
@@ -1511,6 +1512,12 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
   std::vector<std::string> walkers;
   std::map<std::string, std::set<std::string>> constrained;
   std::map<std::string, std::set<std::string>> operators;
+  // A definition that states no contract has its entry's, which may name a
+  // state that its text does not.
+  std::map<const Node *, const Node *> entries;
+  Diagnostics ignored;
+  for (const InheritedContract &h : inheritedContracts(resolved, ignored))
+    entries[resolved.kids[h.item].get()] = h.entry;
   for (const Node *item : defs) {
     std::string &w = why[keyOf(*item)];
     if (seek == Seek::Impure && hasWord(item->flags, "impure"))
@@ -1579,6 +1586,8 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
       continue;
     std::set<std::string> &used = uses[keyOf(*item)];
     namesIn(*item, used);
+    if (auto e = entries.find(item); e != entries.end())
+      namesIn(*e->second->kids[2], used);
     // A static, `node.count`, is a field of a name until it is resolved.
     preorder(*item, [&](const Node &n) {
       if (n.kind == N::Field)
@@ -3948,6 +3957,8 @@ bool statesContract(const Node &item) {
   return false;
 }
 
+} // namespace
+
 // The parameter domains of a sig entry's arrow type, outermost first.
 std::vector<const Node *> domainsOf(const Node &val) {
   std::vector<const Node *> out;
@@ -3956,6 +3967,8 @@ std::vector<const Node *> domainsOf(const Node &val) {
     out.push_back(cur->kids[0].get());
   return out;
 }
+
+namespace {
 
 // Whether a definition's parameters have the types an entry's domains
 // name, as written. Only overloads need this: a name defined once is
@@ -4396,6 +4409,7 @@ static void takeEntryClauses(Node &program, Diagnostics &diags) {
 }
 
 void inheritInterfaceContracts(Node &program, Diagnostics &diags) {
+  takeNamedStates(program, diags);
   takeFieldFrames(program, diags);
   takeEntryClauses(program, diags);
 }

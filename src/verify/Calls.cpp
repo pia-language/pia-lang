@@ -812,7 +812,7 @@ bool Encoder::hasSpecDecl(mlir::func::FuncOp f) {
 // record unused sorts or datatypes in the query.
 bool Encoder::canEncodeType(Type t) {
   if (mlir::isa<IntType, mlir::IndexType, UnboundedIntType, RealType, SortType,
-                RecType, mlir::FloatType, mlir::FunctionType>(t) ||
+                NamesType, RecType, mlir::FloatType, mlir::FunctionType>(t) ||
       t.isInteger(1))
     return true;
   if (auto r = mlir::dyn_cast<RecordType>(t))
@@ -1092,7 +1092,7 @@ bool Encoder::definesValue(mlir::func::FuncOp f) {
   if (!scalar(f.getFunctionType().getResult(0))) {
     // A spec-only result, such as an allocator's `held m : Alloc.heap`
     // (ADR 0041), read from a record whose other fields may be buffers.
-    if (!mlir::isa<UnboundedIntType, RealType, SortType>(
+    if (!mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(
             f.getFunctionType().getResult(0)))
       return false;
     return projectsValue(f);
@@ -1119,8 +1119,8 @@ bool Encoder::definesFields(mlir::func::FuncOp f) {
 // `held (m : bump) : Alloc.heap = m.h` does.
 bool Encoder::projectsValue(mlir::func::FuncOp f) {
   for (Type t : f.getFunctionType().getInputs())
-    if (!mlir::isa<IntType, UnboundedIntType, RealType, SortType, ArrayType,
-                   SliceType>(t) &&
+    if (!mlir::isa<IntType, UnboundedIntType, RealType, SortType, NamesType,
+                   ArrayType, SliceType>(t) &&
         !t.isInteger(1))
       return false;
   bool ok = true;

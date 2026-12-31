@@ -1,5 +1,6 @@
 // Gen's methods for calls and what their arguments may share.
 #include "irgen/Gen.h"
+#include "syntax/NamedStates.h"
 
 #include <format>
 
@@ -439,6 +440,9 @@ R Gen::genApply(const Node &n, Type expected) {
         return fail(n, "'abort' takes '()'");
       return genAbort(n, expected);
     }
+    if (fn.text == syntax::kNamesAt || fn.text == syntax::kNamesPut ||
+        fn.text == syntax::kNamesFill)
+      return genNames(n, expected);
     if (fn.text == "bnot") {
       if (argc != 1)
         return fail(n, "'bnot' takes one argument");

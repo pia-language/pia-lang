@@ -3568,10 +3568,15 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           unsigned wwidth = encodingWidth(module, wf, &symbols);
           if (wgoals.empty())
             buildQuery(module, scan, wf, wwidth, -1, wgoals);
+          // A call may ask several goals of one kind at one place, such as
+          // two preconditions, so its copy's are told apart by their order.
+          auto alike = [&](const Goal &o) {
+            return o.kind == g.kind && !o.skipped && o.probeArm == g.probeArm &&
+                   o.op->getLoc() == g.op->getLoc();
+          };
+          auto before = std::count_if(goals.begin(), goals.begin() + i, alike);
           for (size_t k = 0; k < wgoals.size(); ++k)
-            if (wgoals[k].kind == g.kind && !wgoals[k].skipped &&
-                wgoals[k].probeArm == g.probeArm &&
-                wgoals[k].op->getLoc() == g.op->getLoc()) {
+            if (alike(wgoals[k]) && before-- == 0) {
               p.witnessFn = wf;
               p.witnessGoal = static_cast<int>(k);
               p.witnessWidth = wwidth;

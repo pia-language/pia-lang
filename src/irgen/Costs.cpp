@@ -425,7 +425,7 @@ Value Gen::stackConstant(Location l, const std::string &symbol) {
 bool Gen::cannotSuspend(Type t, unsigned depth) {
   if (!t || isUnit(t) ||
       mlir::isa<IntType, mlir::IntegerType, mlir::FloatType, mlir::IndexType,
-                AtomicType, UnboundedIntType, RealType, SortType>(t))
+                AtomicType, UnboundedIntType, RealType, SortType, NamesType>(t))
     return true;
   if (depth > 16)
     return false;

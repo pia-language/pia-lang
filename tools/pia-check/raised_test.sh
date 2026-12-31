@@ -65,6 +65,7 @@ dearer=${59}
 aimed=${60}
 parts=${61}
 grids=${62}
+named=${63}
 
 asks() {
   said "$1" "$line"
@@ -1155,5 +1156,20 @@ if turn; then
     LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "${change##* } more are taken on the compiler's word"
   done
+fi
+
+# What is assigned to the state of one name is what that one's is, another's is as
+# it was, and a claim of every name's is one of every integer, whose variable has no
+# range. One counts no more when an operation or an array is another, or the
+# variable's type is not known to have every integer.
+if turn; then
+  core=$tmp/named.core
+  "$piac" --verify --no-lint --core-file="$core" "$named" >/dev/null ||
+    fail "piac, on named"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 31 ] || fail "$(asks "$core") goals of states with names ask what the code says, not 31"
+  renamed "pia.names.at 23" "pia.names.put 24" "pia.names.fill 30" "smt.array.select 22" \
+    "smt.array.store 24" "smt.array.broadcast 30" "!pia.integer 29"
+  code 31 74 10 244
 fi
 echo PASS

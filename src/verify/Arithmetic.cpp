@@ -1080,6 +1080,25 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
                            mlir::isa<RealType>(c.getLhs().getType())));
     return true;
   }
+  if (mlir::isa<NamesAtOp>(op)) {
+    Type e = sortOf(op->getResult(0).getType());
+    if (!e)
+      return false;
+    out.push_back(create<mlir::smt::ArraySelectOp>(e, in[0], in[1]));
+    return true;
+  }
+  if (mlir::isa<NamesPutOp>(op)) {
+    out.push_back(
+        create<mlir::smt::ArrayStoreOp>(in[0].getType(), in[0], in[1], in[2]));
+    return true;
+  }
+  if (mlir::isa<NamesFillOp>(op)) {
+    Type t = sortOf(op->getResult(0).getType());
+    if (!t)
+      return false;
+    out.push_back(create<mlir::smt::ArrayBroadcastOp>(t, in[0]));
+    return true;
+  }
   if (auto c = mlir::dyn_cast<ExactConvertOp>(op)) {
     if (auto ft = mlir::dyn_cast<mlir::FloatType>(c.getInput().getType())) {
       out.push_back(floatToReal(in[0], ft.getWidth()));

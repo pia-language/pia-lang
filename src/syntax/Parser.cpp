@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -11,6 +13,7 @@
 #include "syntax/Comments.h"
 #include "syntax/Embeds.h"
 #include "syntax/Lexer.h"
+#include "syntax/NamedStates.h"
 #include "syntax/Tolerance.h"
 
 namespace pia::syntax {
@@ -619,6 +622,7 @@ class Parser {
     n->add(retAnnot());
     Node *contracts = n->add(makeNode(N::Contracts, loc()));
     while (atContract()) contracts->add(contract());
+    const bool named = allowItem && !allowIn && flags.empty() && nameState(*n);
     bindResultNames(*n->kids[1], *contracts);
     bindParamPieces(patterns, *contracts);
     // `with f, g`: reveal opaque spec functions in the body (ADR 0063).
@@ -674,6 +678,13 @@ class Parser {
     body = withHandle(std::move(body));
     for (auto it = patterns.rbegin(); it != patterns.rend(); ++it)
       body = takeApart(it->first, std::move(it->second), std::move(body));
+    // Every name's state starts as the one value.
+    if (named) {
+      auto fill = makeNode(N::Apply, body->loc);
+      fill->add(makeNode(N::Name, body->loc, kNamesFill));
+      fill->add(std::move(body));
+      body = std::move(fill);
+    }
     n->add(std::move(body));
 
     if (allowIn && accept(K::In)) {
@@ -987,6 +998,12 @@ class Parser {
            kind(3) == K::Colon;
   }
 
+  // `(id : int) : fixed`, after the name of an interface's entry.
+  bool atNamedState() const {
+    return at(K::LParen) && kind(1) == K::Ident && kind(2) == K::Colon &&
+           kind(3) == K::Ident && kind(4) == K::RParen && kind(5) == K::Colon;
+  }
+
   bool atSpecParam() const {
     return at(K::LParen) && kind(1) == K::Ident && tok(1).text == "spec" &&
            (kind(2) == K::Ident || kind(2) == K::SpliceIdent) &&
@@ -1229,6 +1246,25 @@ class Parser {
           // `let byte = u8`: another name for a type (ADR 0064).
           t->add(aliasValue(type()));
         n.add(std::move(t));
+      } else if (!isConcept && !meta && !spec && !lemma && !rec &&
+                 atNamedState()) {
+        // `let line (id : int) : fixed t`.
+        NodePtr ps = params();
+        take(); // :
+        auto v = makeNode(N::SigVal, start, name);
+        v->add(annot());
+        v->add(attrs());
+        Node *cs = v->add(makeNode(N::Contracts, loc()));
+        while (atContract())
+          cs->add(contract());
+        if (!namesStates(*ps, *v->kids[0], "fixed"))
+          diags_.error(ps->loc, cat("'", name,
+                                    "' is listed as a state with a name, "
+                                    "'let ",
+                                    name, " (id : int) : fixed t'"));
+        else
+          holdNames(*ps, *v->kids[0], *cs);
+        n.add(std::move(v));
       } else if (!meta && !spec && !lemma && at(K::LParen)) {
         // `let log_map (r : region) = btree u16 u8 r`: a type alias or
         // generic type written as a function is (#1265), shown as the
@@ -1259,6 +1295,64 @@ class Parser {
       }
     }
     take();
+  }
+
+  // `let line (id : int) : mutable t`, or `: fixed t` in an interface: a state
+  // for each name (ADR 0144, section 3). It becomes one state that holds what
+  // each name's does, whose invariant is of every name.
+  static bool namesStates(const Node &params, const Node &annot,
+                          std::string_view word) {
+    if (params.kids.size() != 1 || params.kids[0]->kind != N::Param ||
+        params.kids[0]->kids.empty() || annot.kind != N::Annot ||
+        annot.kids[0]->text != word || !annot.kids[0]->kids.empty())
+      return false;
+    const Node &p = *params.kids[0]->kids[0];
+    return p.kids[0]->text.empty() && p.kids[1]->kind == N::TypeName &&
+           p.kids[1]->text == "int" && p.kids[1]->kids.empty();
+  }
+
+  static void holdNames(Node &params, Node &annot, Node &contracts) {
+    for (NodePtr &c : contracts.kids)
+      if (c->kind == N::Invariant) {
+        auto all = makeNode(N::Quantifier, c->loc, "forall");
+        auto b = all->add(
+            makeNode(N::Binder, params.kids[0]->loc, params.kids[0]->text));
+        b->add(std::move(params.kids[0]->kids[0]->kids[1]));
+        all->add(std::move(c->kids[0]));
+        c->kids[0] = std::move(all);
+        break;
+      }
+    params.kids.clear();
+    annot.kids[1] = namesType(std::move(annot.kids[1]));
+  }
+
+  // As holdNames, for a definition, if it is a state with a name.
+  bool nameState(Node &n) {
+    if (n.kids[1]->kind != N::RetAnnot ||
+        n.kids[1]->kids[0]->kind != N::Annot ||
+        n.kids[1]->kids[0]->kids[0]->text != "mutable")
+      return false;
+    // `let node.count (t : type) : mutable u32` is a static of a type.
+    if (n.text.find('.') != std::string::npos)
+      return false;
+    if (!namesStates(*n.kids[0], *n.kids[1]->kids[0], "mutable")) {
+      // One of a number that ends, or of more than one.
+      static const std::set<std::string, std::less<>> numbers{
+          "int", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64"};
+      for (const NodePtr &p : n.kids[0]->kids)
+        if (p->kind == N::Param && !p->kids.empty() &&
+            p->kids[0]->kids.size() > 1 &&
+            p->kids[0]->kids[1]->kind == N::TypeName &&
+            numbers.contains(p->kids[0]->kids[1]->text)) {
+          diags_.error(p->loc, "the name of a state is one 'int', as in "
+                               "'let line (id : int) : mutable t', which "
+                               "never runs out of names");
+          break;
+        }
+      return false;
+    }
+    holdNames(*n.kids[0], *n.kids[1]->kids[0], *n.kids[2]);
+    return true;
   }
 
   NodePtr adapterItem() {
@@ -2351,9 +2445,11 @@ class Parser {
         case N::Name: case N::Field: case N::Index: case N::Splice:
           break;
         // `box.cache t <- v`: a static of a generic type (ADR 0120).
+        // `line k <- v`: a state with a name (ADR 0144).
         case N::Apply:
-          if (e->kids[0]->kind == N::Field &&
-              e->kids[0]->kids[0]->kind == N::Name)
+          if ((e->kids[0]->kind == N::Field &&
+               e->kids[0]->kids[0]->kind == N::Name) ||
+              (e->kids[0]->kind == N::Name && e->kids.size() == 2))
             break;
           [[fallthrough]];
         default:

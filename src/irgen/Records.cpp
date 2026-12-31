@@ -439,7 +439,7 @@ Value Gen::sameValue(Location l, Value a, Value b, Type t, bool frame) {
     eq->setAttr("pia.in_contract", b_.getUnitAttr());
     return eq;
   }
-  if (mlir::isa<UnboundedIntType, RealType, SortType>(t))
+  if (mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(t))
     return create<ExactCmpOp>(l, b_.getI1Type(),
                               CmpPredicateAttr::get(&ctx_, CmpPredicate::eq), a,
                               b);

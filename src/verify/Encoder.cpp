@@ -1291,6 +1291,11 @@ Type Encoder::sortOf(Type t) {
     sorts_.insert(name);
     return mlir::smt::SortType::get(ctx_, name);
   }
+  // The states with a name of their own (ADR 0144): one value per integer.
+  if (auto n = mlir::dyn_cast<NamesType>(t)) {
+    Type e = sortOf(n.getValueType());
+    return e ? mlir::smt::ArrayType::get(ctx_, intType(), e) : Type();
+  }
   // A type parameter in a generic's proof (ADR 0043) is a record with no
   // fields, which ScalarizeRecords leaves there: an uninterpreted sort.
   if (auto r = mlir::dyn_cast<RecordType>(t))
