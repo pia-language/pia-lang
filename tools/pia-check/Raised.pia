@@ -57,7 +57,7 @@ import Pia.Check.Alike.Alike { has_two, does_pass, does_return }
 import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
 import Pia.Check.Reached.Reached { branch, count_of, strides, ranges, goes_on, turn, is_branch, is_turn }
 import Pia.Check.Parts.Parts { dwindles, does_dwindle }
-import Pia.Check.Asked.Asked { place, at_call, shrinks, settled, does_shrink, outweighs, does_outweigh, is_settled, wants, says, does_say, tells, does_tell, does_want, note_calls, keeps, lowers, does_keep, does_lower, slotted, is_slotted, note_held }
+import Pia.Check.Asked.Asked { place, at_call, shrinks, settled, does_shrink, outweighs, does_outweigh, is_settled, wants, says, does_say, tells, does_tell, does_want, note_calls, keeps, lowers, does_keep, eased, how_eased, does_lower, slotted, is_slotted, note_held }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Written.Written { day_of, the_day }
 import Pia.Check.Runs.Runs { many, the_many }
@@ -137,6 +137,8 @@ interface Raised = sig
       more there are, with a word for each value, name, operation and function
       to work in. `fine` has the terms that are always true, and the ten after
       it, and `kinds`, are for finding them.
+      `spare` gets for each goal of an invariant how many conditions stand before
+      its claim that hold there anyway.
       `ranged` marks with 1 each fact that is so because of the range that each
       element of an array is in, with 3 one that says what a slice has of its
       buffer (Pia.Check.Cuts), and with 2 one that says what the elements are of
@@ -154,7 +156,7 @@ interface Raised = sig
       other where that is taken for so (Pia.Check.Alike), and how many are not known
       to, and then how many `requires` of functions proved another way, or with
       two contracts, every contract asks for, and how many more there are. `sure` is for a mark on each function whose lengths are right. *)
-  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (sure : inout mutable [u8]) -> (same : inout mutable [u32]) -> (owed : inout mutable [u8]) -> (own' : inout mutable [u32]) -> (held' : inout mutable [u32]) -> (size' : inout mutable [u8]) -> (long' : inout mutable [u8]) -> (said' : inout mutable [u32]) -> (far' : inout mutable [u32]) -> (proved : inout mutable [u8]) -> (high : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (sure : inout mutable [u8]) -> (same : inout mutable [u32]) -> (owed : inout mutable [u8]) -> (own' : inout mutable [u32]) -> (held' : inout mutable [u32]) -> (size' : inout mutable [u8]) -> (long' : inout mutable [u8]) -> (said' : inout mutable [u32]) -> (far' : inout mutable [u32]) -> (proved : inout mutable [u8]) -> (high : inout mutable [u32]) -> (spare : inout mutable [u8]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
     requires len subst <= 0xffff_ffff
 end
 
@@ -537,6 +539,21 @@ with ranged_right
     if x < len ranged && ranged.[x] = 0 && does_hold c l z f x then ranged.[x] <- 1 else ()
   done
 
+(* u of the conditions before what goal g of operation i claims hold there
+   anyway, and the goal asks what the invariant says. *)
+let spec spared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (u : u8) : bool @opaque
+= let from = start c.oend (b.op + i) in
+  from <= g && u = eased c k l n f b i (g > from) (arg_of l (b.term + arg_of l (b.term + (get l.asks g -| 1)) 1) 0)
+
+let mark_spare (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (spare : inout mutable [u8]) : unit
+  ensures len spare = old (len spare)
+  ensures forall (h in 0 .. len spare). spare.[h] = old spare.[h] || h = g && spared c k l n f b i g spare.[h]
+with spared
+= let tb : usize = b.term in
+  let from : usize = from_row c.oend (from_row c.fend f + i) in
+  if g >= len spare || row c.kind g <> 2 || g < from || from_row c.fend f <> b.op then ()
+  else spare.[g] <- how_eased c k l n f b i (g > from) (nth_arg l (tb + nth_arg l (tb + (row l.asks g -| 1)) 1) 0)
+
 (* How many calls pass and get back slices that are as long as each other where
    that is taken for so, and how many are not known to. `sure` marks the functions
    whose lengths are right. *)
@@ -758,7 +775,7 @@ let note_buffers (c : core) (l : logic) (own : [u32]) (held : [u32]) (f : usize)
     if x < len ranged && ranged.[x] = 0 && n < max u32 && row own name >= least && (row held name <> 0 || meaning c.class l.top (tb + row l.term x) = 27) then ranged.[x] <- 2 else ()
   done
 
-let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (high : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (high : inout mutable [u32]) (spare : inout mutable [u8]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let borne : mutable usize = 0 in
@@ -824,7 +841,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       for i in 0 .. ops do
         for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do
           if row c.status g <> 0 then ()
-          else if good && right && is_met c k l n m f b i g then some <- some +| 1
+          else if good && right && is_met c k l n m f b i g then (some <- some +| 1; mark_spare c k l n f b i g spare)
           else if good && right && try_inside c k l size long by own one two since held still z.fine m at inner from whose f b i g then some <- some +| 1
           else left <- left +| 1
         done

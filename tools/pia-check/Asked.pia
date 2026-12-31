@@ -420,7 +420,15 @@ interface Asked = sig
   let is_settled : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> bool
     ensures result = settled c k l n b o w
   let does_keep : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (later : bool) -> (z : u32) -> bool
-    ensures result ==> keeps c k l n f b i later z
+    ensures result = keeps c k l n f b i later z
+  (** How many conditions `bared` takes off term t. *)
+  let spec layers : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (lo : usize) -> (hi : usize) -> (t : u32) -> (d : u8) -> u8
+  (** How many conditions stand before what term z claims that hold there
+      anyway, as that an element is in its type's range: those that `keeps` reads
+      z without. *)
+  let spec eased : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (later : bool) -> (z : u32) -> u8
+  let how_eased : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (later : bool) -> (z : u32) -> u8
+    ensures result = eased c k l n f b i later z
   let does_lower : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (z : u32) -> bool
     ensures result ==> lowers c k l n f b i z
   let does_want : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (j : usize) -> (w : u32) -> bool
@@ -1072,6 +1080,18 @@ let spec keeps (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : ba
   has_place c k n f b j (at_loop c k n f b j later) &&
   image c k l n f b (at_loop c k n f b j later) (operand k (b.op + i) 0)
     (bared c k l n f b (at_loop c k n f b j later) (b.op + j) (b.op + i) z 40) 0 0 40 = 250
+
+(* How many conditions `bared` takes off term t. *)
+let rec spec layers (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (t : u32) (d : u8) : u8 @opaque
+  decreases d
+= let x = arg_of l (b.term + t) 0 in
+  let y = arg_of l (b.term + t) 1 in
+  if d > 0 && of_two c l b t 20 x y && all_sure c k l n g b s lo hi x 40 then 1 +| layers c k l n g b s lo hi y (d - 1) else 0
+
+let spec eased (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (later : bool) (z : u32) : u8 @opaque
+= let p = get c.parent (b.op + i) in
+  let j : u32 = if p = 0 then 0 else p - 1 in
+  if keeps c k l n f b i later z then layers c k l n f b (at_loop c k n f b j later) (b.op + j) (b.op + i) z 40 else 0
 
 (* Term z says that the marked value v is not below 0, and that some term is less
    than it. *)
@@ -2153,6 +2173,26 @@ with keeps
     does_have_place c k n f b (p - 1) s &&
     find_image c k l n f b s (the_operand k o 0) (the_bared c k l n f b s (ob + (p - 1)) o z 40) 0 0 40 = 250)
 
+let rec the_layers (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (t : u32) (d : u8) : u8
+  ensures result = layers c k l n g b s lo hi t d
+  decreases d
+with layers
+= if d = 0 then 0
+  else (
+    let tb : usize = b.term in
+    let x = nth_arg l (tb + t) 0 in
+    let y = nth_arg l (tb + t) 1 in
+    if is_of_two c l b t 20 x y && is_all_sure c k l n g b s lo hi x 40 then 1 +| the_layers c k l n g b s lo hi y (d - 1) else 0)
+
+let how_eased (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (later : bool) (z : u32) : u8
+with eased
+= if does_keep c k l n f b i later z = false then 0
+  else (
+    let ob : usize = b.op in
+    let p = row c.parent (ob + i) in
+    let j : u32 = if p = 0 then 0 else p - 1 in
+    the_layers c k l n f b (the_place c k n f b j later) (ob + j) (ob + i) z 40)
+
 let does_fall (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) (z : u32) : bool
   ensures result = falls c k l n b v z
 with falls
@@ -2359,6 +2399,25 @@ let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) 
       note_image c k l by one two since own held still g b s (the_operand k p 1) (the_two c k l b p w) 0 0 (d - 1) least)
     else ())
 
+(* The same for what is left of w once the ranges piac puts before it, "if these
+   elements are in their type's range then", are taken off: they have no part in
+   what makes v. An implication that the code makes stays, and is walked at each
+   depth, since which of them is its own is not known here. *)
+let rec note_under (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (makes : bool) (d : u32) (least : u64) : unit
+  ensures len own = old (len own) && len held = old (len held)
+  decreases d
+= let at : usize = b.term + w in
+  let more = d > 0 && meaning c.class l.top at = 20 in
+  (if more && makes = false then () else note_image c k l by one two since own held still g b s v w 0 0 40 least);
+  if more then note_under c k l by one two since own held still g b s v (nth_arg l at 1) makes (d - 1) least else ()
+
+(* Says whether an implication makes value v of function g. *)
+let is_implied (c : core) (k : code) (by : [u32]) (g : usize) (b : base) (v : u32) : bool
+= let vb : usize = b.value in
+  let i = row by (vb + v) in
+  let ob : usize = from_row c.fend g in
+  i <> 0 && meaning c.class c.oname (ob + (i - 1)) = 20
+
 (* The same for z, what goal g of operation i claims. *)
 let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
   ensures len own = old (len own) && len held = old (len held)
@@ -2384,12 +2443,13 @@ let note_claim (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32
     give_beside c k l by one two since f b s own held still o (the_operand k o 1) (nth_arg l (tb + nth_arg l (tb + w) 0) 0) least)
   else if kind = 1 || kind = 4 || meaning c.class c.oname o = 6 then (
     let s : place = { op = o; loop = o; low = 0xffff_ffff; first = 0xffff_ffff; count = 0; skip = 0; past = 0; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-    if the_operands k o = 0 then () else note_image c k l by one two since own held still f b s (the_operand k o 0) z 0 0 40 least)
+    if the_operands k o = 0 then () else (let v = the_operand k o 0 in note_under c k l by one two since own held still f b s v z (is_implied c k by f b v) 40 least))
   else if u = 0 || kind <> 2 && kind <> 3 then ()
   else (
     let s = the_place c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (u - 1) (kind = 3 || g > from) in
     let w = if kind = 3 then nth_arg l (tb + nth_arg l (tb + z) 1) 0 else z in
-    note_image c k l by one two since own held still f b s (the_operand k o 0) w 0 0 40 least)
+    let v = the_operand k o 0 in
+    note_under c k l by one two since own held still f b s v w (is_implied c k by f b v) 40 least)
 
 let rec note_parts (c : core) (k : code) (l : logic) (f : usize) (b : base) (i : u32) (g : usize) (t : u32) (d : u32) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
   ensures len own = old (len own) && len held = old (len held)

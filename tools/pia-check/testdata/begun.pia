@@ -1,0 +1,49 @@
+(* Loops whose invariant is about a buffer that was written before the loop, for
+   raised_test.sh. *)
+module Begun @trusted
+
+let clear (at : u64) (n : usize{1..}) : unit
+  requires unsafe lent at n
+= let v : mutable [u8] = unsafe view at 1 in v.[0] <- 0
+
+(* What the store before the loop left. *)
+let once (b : inout mutable [u8]) (n : usize) (x : u8) : unit
+  requires len b = 16
+= b.[9] <- x;
+  for i in 0 .. n invariant b.[9] = x do b.[3] <- 0 done
+
+(* What one of two paths left. *)
+let either (b : inout mutable [u8]) (n : usize) (c : bool) : u8
+  requires len b = 16
+  ensures result = 1
+= b.[9] <- 1;
+  (if c then b.[4] <- 7 else ());
+  for i in 0 .. n invariant b.[9] = 1 do b.[3] <- 0 done;
+  b.[9]
+
+(* What a loop with no invariant left, but for one element. *)
+let after (b : inout mutable [u8]) (n : usize) (x : u8) : u8
+  requires len b = 16
+  ensures result = x
+= for i in 0 .. n do b.[3] <- 0 done;
+  b.[9] <- x;
+  for i in 0 .. n invariant b.[9] = x do b.[5] <- 0 done;
+  b.[9]
+
+(* The invariant's own condition is not one that holds anyway. *)
+let when (b : inout mutable [u8]) (n : usize) (c : bool) : unit
+  requires len b = 16
+= (if c then b.[9] <- 1 else ());
+  for i in 0 .. n invariant c ==> b.[9] = 1 do b.[3] <- 0 done
+
+(* A call that is lent the first half may have written it on one path, and no
+   contract says what it left there. The range that the goal on entry says an
+   element is in is that of the buffer's type. *)
+let given (b : inout mutable [u8]) (n : usize) (c : bool) : u8
+  requires len b = 16
+  ensures result = 1
+= b.[9] <- 1;
+  let p = unsafe pointer b in
+  (if c then clear p 8 else ());
+  for i in 0 .. n invariant b.[9] = 1 do b.[3] <- 0 done;
+  b.[9]
