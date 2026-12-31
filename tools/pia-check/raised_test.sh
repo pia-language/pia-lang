@@ -382,7 +382,7 @@ if turn; then
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of these kinds ask what the code says, not 17"
   renamed "pia.abort 15" "pia.empty 16" "pia.clz 16" "smt.ite 14" "smt.array.store 15" "pia_contract.obligation 16"
-  code 17 34 7 171
+  code 17 32 7 171
 fi
 
 # The same of what a quantifier says first of a call that asks for its variable

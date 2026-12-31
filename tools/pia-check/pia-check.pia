@@ -698,10 +698,15 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             (if named then say_leftovers o b n words c l said wordless proved rounds follows else ());
             Ok rest))
 
+(* How many words a table has that is read by a term, or by a value: a file may
+   have more of either. *)
+let widest (k : R.code) (l : R.logic) : usize
+= if len l.top >= len k.types then len l.top else len k.types
+
 (* How many rows of the contracts say what a function gives, or 0 where there is
    no room to count them. *)
 let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (first : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (owed : [u8]) : (usize, usize)
-= let terms = len l.top in
+= let terms = widest k l in
   let fns = len c.fname in
   if terms > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then (0, 0)
   else (
@@ -718,7 +723,7 @@ let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) 
    gives, how many are what a function proved another way promises, and how many are
    not known to be, where there is room. *)
 let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (at : [u32]) (owed : [u8]) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (rows : [u32]) (new : inout mutable [u32]) : (usize, usize, usize)
-= let terms = len l.top in
+= let terms = widest k l in
   let fns = len c.fname in
   let names = len c.class in
   if terms > 0xffff_ffff || fns > 0xffff_ffff || names > 0xffff_ffff || size_of u32 <> 4 then (0, 0, 0)
@@ -767,7 +772,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         let h = j + 4 * names in
         let pure : mutable [u32] = cast m2.[h .. h + 4 * fns] in
         let still : mutable [u32] = cast m2.[h + 4 * fns .. h + 4 * fns + a] in
-        let ts = len l.top in
+        let ts = widest k l in
         let room = 0x400_0000usize in
         if ts > 0x4000_0000 || len l.axiom > 0x4000_0000 then Err
         else (

@@ -16,14 +16,16 @@
    elements of a buffer have beside their contents: which of its slots are full,
    or how long the slices are that it holds. Pia.Check.Given holds
    each call to the same. A goal may have a name for what the row says in full,
-   where a fact of the goal says that the name is that (Pia.Check.Named). What a
+   where a fact of the goal says that the name is that (Pia.Check.Named). An
+   element that the row has only where that is in the range of its type is the
+   element itself, as each is (`clamped`). What a
    goal claims of each element of a buffer it may claim only of one in the range
    of its type, which each is (Pia.Check.Contents). And where the row names a
    function that this one passes its parameters on to, the goal may have what the
    call of it gave.
 
    tests/lean/CallFacts.lean proves the rule (`borne_sound`, `follows_sound`,
-   `echoed_sound`). *)
+   `echoed_sound`, `clamped_sound`). *)
 module Pia.Check.Promises : Promises
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -77,6 +79,15 @@ interface Promises = sig
   (** Term t of contract m is that function's name, applied to the parameters,
       and `pair` has for it the term of what the call gave. *)
   let spec echoed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (m : usize) -> (t : u32) -> bool
+  (** Term u of contract m says that term e, an element of what value v has, is no
+      less, or no greater, than its type lets it be. *)
+  let spec side_here : (c : core) -> (k : code) -> (l : logic) -> (m : usize) -> (u : u32) -> (e : u32) -> (v : u32) -> bool
+  (** It says so for a value of the contract. *)
+  let spec in_kind : (c : core) -> (k : code) -> (l : logic) -> (m : usize) -> (u : u32) -> (e : u32) -> bool
+  (** Term t of contract m is an element of a buffer where that is in the range of
+      its type, which it is, and something else where not: `pair` has for it the
+      term of f that the element has. *)
+  let spec clamped : (c : core) -> (k : code) -> (l : logic) -> (h : table) -> (m : usize) -> (t : u32) -> bool
   (** Row m is a contract of function f, each of its terms so carried and
       each of its values what f has there. *)
   let spec bridged : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (h : table) -> (f : usize) -> (b : base) -> (m : usize) -> bool
@@ -184,11 +195,29 @@ let spec echoed (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : u
   lists c k l z t 0 (get k.takes f) 1 &&
   buffer c k (b.value + x) = false && (known n b x && term_at k b x = u - 1 || owned c l n b (u - 1) (of_value b x))
 
+let spec side_here (c : core) (k : code) (l : logic) (m : usize) (u : u32) (e : u32) (v : u32) : bool @opaque
+= let z : base = { op = 0; term = start l.tend m; value = start k.vend m } in
+  let y : usize = start k.vend m in
+  let said = get k.said (y + v) in
+  v < get k.takes m && said <> 0 && arg_of l (start l.tend m + e) 0 = said - 1 && side_of c l z (get k.types (y + v)) u e
+
+let spec in_kind (c : core) (k : code) (l : logic) (m : usize) (u : u32) (e : u32) : bool @opaque
+= exists (v in 0u32 .. 0xffff_ffffu32). side_here c k l m u e v
+
+let spec clamped (c : core) (k : code) (l : logic) (h : table) (m : usize) (t : u32) : bool @opaque
+= let kb : usize = start l.tend m in
+  let z : base = { op = 0; term = start l.tend m; value = start k.vend m } in
+  let a = arg_of l (kb + t) 0 in
+  let e = arg_of l (kb + t) 1 in
+  top c l z t = 36 && takes l (kb + t) 3 && top c l z a = 18 && takes l (kb + a) 2 && top c l z e = 37 && takes l (kb + e) 2 &&
+  get h.pair (kb + t) = get h.pair (kb + e) && get l.sort (kb + t) = get l.sort (kb + e) &&
+  in_kind c k l m (arg_of l (kb + a) 0) e && in_kind c k l m (arg_of l (kb + a) 1) e
+
 let spec bridged (c : core) (k : code) (l : logic) (n : notes) (h : table) (f : usize) (b : base) (m : usize) : bool @opaque
 = m < len c.fname && get c.how m = 7 && get c.why m = get c.fname f && get c.fend f <> 0 && b.term = start l.tend f &&
   same_count k f (get c.fend f - 1) m &&
   (forall (v in 0 .. get k.takes m). agrees c k l n h f b (get c.fend f - 1) m v) &&
-  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==> carried c k l h b m (start l.tend m) (get l.tend f) t || echoed c k l n h f b m t)
+  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==> carried c k l h b m (start l.tend m) (get l.tend f) t || echoed c k l n h f b m t || clamped c k l h m t)
 
 let spec side_at (c : core) (k : code) (l : logic) (h : table) (b : base) (m : usize) (u : u32) (i : u32) (v : u32) : bool @opaque
 = let tb : usize = b.term in
@@ -338,6 +367,44 @@ with echoed
     else if does_list c k l z t (row k.takes f) 1 = false || is_buffer c k (vb + x) then false
     else is_known n b x && the_term k b x = u - 1 || is_owned c l n b (u - 1) (the_value b x))
 
+let is_side_here (c : core) (k : code) (l : logic) (m : usize) (u : u32) (e : u32) (v : u32) : bool
+  ensures result ==> side_here c k l m u e v
+with side_here
+= let z : base = { op = 0; term = from_row l.tend m; value = from_row k.vend m } in
+  let y : usize = from_row k.vend m in
+  let kb : usize = from_row l.tend m in
+  let said = row k.said (y + v) in
+  v < row k.takes m && said <> 0 && nth_arg l (kb + e) 0 = said - 1 && is_side_of c l z (row k.types (y + v)) u e
+
+let lemma kind_there (c : core) (k : code) (l : logic) (m : usize) (u : u32) (e : u32) (v : u32) : unit
+  requires v < 0xffff_ffff && side_here c k l m u e v
+  ensures in_kind c k l m u e
+with in_kind
+= ()
+
+let is_in_kind (c : core) (k : code) (l : logic) (m : usize) (u : u32) (e : u32) : bool
+  ensures result ==> in_kind c k l m u e
+= let found : mutable bool = false in
+  for v in 0 .. row k.takes m
+    invariant found ==> in_kind c k l m u e
+  do
+    if found || v = max u32 || is_side_here c k l m u e v = false then ()
+    else (kind_there c k l m u e v; found <- true)
+  done;
+  found
+
+let is_clamped (c : core) (k : code) (l : logic) (h : table) (m : usize) (t : u32) : bool
+  ensures result ==> clamped c k l h m t
+with clamped
+= let kb : usize = from_row l.tend m in
+  let z : base = { op = 0; term = from_row l.tend m; value = from_row k.vend m } in
+  let a = nth_arg l (kb + t) 0 in
+  let e = nth_arg l (kb + t) 1 in
+  if the_top c l z t <> 36 || is_takes l (kb + t) 3 = false || the_top c l z a <> 18 || is_takes l (kb + a) 2 = false then false
+  else if the_top c l z e <> 37 || is_takes l (kb + e) 2 = false then false
+  else if row h.pair (kb + t) <> row h.pair (kb + e) || row l.sort (kb + t) <> row l.sort (kb + e) then false
+  else is_in_kind c k l m (nth_arg l (kb + a) 0) e && is_in_kind c k l m (nth_arg l (kb + a) 1) e
+
 let is_same_count (k : code) (f : usize) (o : usize) (m : usize) : bool
   ensures result = same_count k f o m
 with same_count
@@ -369,8 +436,8 @@ with bridged
     else (
       let ok : mutable bool = true in
       for t in 0 .. ke - kb
-        invariant ok ==> (forall (s in 0 .. t). carried c k l h b m kb te s || echoed c k l n h f b m s)
-      do ok <- ok && (is_carried c k l h b m kb te t || is_echoed c k l n h f b m t) done;
+        invariant ok ==> (forall (s in 0 .. t). carried c k l h b m kb te s || echoed c k l n h f b m s || clamped c k l h m s)
+      do ok <- ok && (is_carried c k l h b m kb te t || is_echoed c k l n h f b m t || is_clamped c k l h m t) done;
       ok))
 
 (* The claim that goal g asks for, where it asks for its opposite. *)
@@ -571,6 +638,9 @@ let rec trace (c : core) (l : logic) (slot : [u32]) (pair : inout mutable [u32])
       if z <> 0 && n <> 0 && trace c l slot pair new kb tb xb e (z - 1) y (n - 1) then true
       \ A name for what f calls gives, where f has the thing itself.
       else if row slot p <> 0 && row pair p = 0 && u < max u32 && row l.sort p = row l.sort q then (put pair p (u + 1); true)
+      \ An element that the contract has in the range of its type.
+      else if meaning c.class l.top p = 36 && n <> 0 && u < max u32 && row pair p = 0 then (
+        if trace c l slot pair new kb tb xb (nth_arg l p 1) u y (n - 1) then (put pair p (u + 1); true) else false)
       else false)
     else if n = 0 || is_binds_none (meaning c.class l.top p) = false then false
     else if is_takes l p 1 && is_takes l q 1 then trace c l slot pair new kb tb xb (nth_arg l p 0) (nth_arg l q 0) y (n - 1)
@@ -708,7 +778,8 @@ let settle (c : core) (k : code) (l : logic) (n : notes) (pair : inout mutable [
       invariant len pair = old (len pair)
     do
       if is_carried c k l { pair = pair; slot = slot; same = same; calls = calls } b m kb te t then ()
-      else if is_echoed c k l n { pair = pair; slot = slot; same = same; calls = calls } f b m t then () else put pair (at + t) 0
+      else if is_echoed c k l n { pair = pair; slot = slot; same = same; calls = calls } f b m t then ()
+      else if is_clamped c k l { pair = pair; slot = slot; same = same; calls = calls } m t then () else put pair (at + t) 0
     done;
     m <- m + 1
   done

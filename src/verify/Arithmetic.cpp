@@ -98,7 +98,9 @@ Value Encoder::shiftedInWidth(Operation *op, llvm::ArrayRef<Value> in,
   Value inside;
   if (!fromZero)
     inside = cmp(P::sge, in[1], bv(0));
-  if (!below) {
+  // One end is said with the other, so that pia-check, which reads the term
+  // and works out no ranges, has the most that the amount can be.
+  if (!below || (!fromZero && !right)) {
     Value under = cmp(P::sle, in[1], bv(static_cast<int64_t>(most)));
     inside = inside ? andOf(inside, under) : under;
   }

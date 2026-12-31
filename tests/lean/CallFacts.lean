@@ -76,8 +76,9 @@ the call's own terms put for the contract's constants. This file proves:
    back for the constants that stand for that, so `Meets` holds.
    `follows_sound`: a goal may ask first, under a quantifier too, for what is
    always so of an element of a buffer. `echoed_sound`: the contract may name
-   what a function gives that this one passes its parameters on to, and
-   `code_sound` (tools/pia-check/Returns.pia): what the code gives has no goal.
+   what a function gives that this one passes its parameters on to.
+   `clamped_sound`: it may have an element only where that is in its type's
+   range. `code_sound` (tools/pia-check/Returns.pia): what the code gives has no goal.
    `given_sound`
    (tools/pia-check/Given.pia): and it holds of the caller's values, where the
    two sides have what the core file says that each constant is, one side at
@@ -1178,6 +1179,21 @@ theorem echoed_sound (S : Sem U) {eq : Op} {plain : Op → Prop} {facts : Asg U 
     (hz : ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z) : Borne S eq plain facts s q :=
   ⟨known ++ names, z, fun a hf t ht => (List.mem_append.1 ht).elim (hk a hf t) (hn a hf t), h,
     fun a _ hka => hz a fun t ht => hka t (List.mem_append.2 (.inl ht))⟩
+
+/-- `clamped` in Promises.pia: a contract may have an element of a buffer only
+where that is in the range of its type, and something else where not. Each is in
+it, which `hc` says, so the goal may have the element itself. -/
+theorem clamped_sound (S : Sem U) {eq ite : Op} {plain : Op → Prop} {facts : Asg U → Prop} {s : Nat → Term}
+    {known names : List Term} {q z : Term} (hk : ∀ a, facts a → ∀ t ∈ known, Holds S a t)
+    (alike : ∀ g h e, g e = h e → S.yes (S.op eq [g, h] e))
+    (pick : ∀ c g h e, S.yes (c e) → S.op ite [c, g, h] e = g e)
+    (hc : ∀ t ∈ names, ∃ c x o, t = .app eq [.app ite [c, x, o], x] ∧ ∀ a, facts a → ∀ e, S.yes (eval S a c e))
+    (h : Renamed eq plain (known ++ names) (put s q) z)
+    (hz : ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z) : Borne S eq plain facts s q := by
+  refine echoed_sound S hk (fun a hf t ht => ?_) h hz
+  obtain ⟨c, x, o, rfl, hc⟩ := hc t ht
+  simp only [Holds, eval, evals]
+  exact alike _ _ _ (pick _ _ _ _ (hc a hf _))
 
 /-- `given_back` in Returns.pia, of an `ensures`: a clause that says no more than
 what the function's code gives (`given_back` in Raised.lean) needs no goal. -/

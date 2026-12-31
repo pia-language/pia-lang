@@ -1,0 +1,17 @@
+(* Promises that name an element of a buffer as a whole number, for
+   loops_test.sh: a contract has it only where that is in the range of its type,
+   and the goal that proves the promise has the element itself. *)
+let rec spec total (xs : [u8]) (n : usize) : int
+  requires n <= len xs
+  decreases n
+= if n = 0 then 0 else total xs (n - 1) + xs.[n - 1]
+
+let lemma last (xs : [u8]) (n : usize) : unit
+  requires n > 0 && n <= len xs
+  ensures total xs n = total xs (n - 1) + xs.[n - 1]
+= ()
+
+let lemma pair (xs : [u8]) : unit
+  requires len xs = 2
+  ensures total xs 2 = total xs 1 + xs.[1]
+= last xs 2
