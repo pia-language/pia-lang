@@ -1,0 +1,17 @@
+(* Bytes that are lent, for loops_test.sh: a contract that asks for a sum of
+   them means the sum itself, and a view on one side of an `if` starts where any
+   other does. *)
+module LentSums @trusted
+
+(* The sum is an address, so its parts do not run past the greatest one. *)
+let last (t : type) (at : u64) : u8
+  requires unsafe lent at (32 + size_of t)
+= let b : [u8] = unsafe view at 32 in
+  b.[31]
+
+(* What the view starts at is said where the address is not 0. *)
+let maybe (at : u64) : u64
+= if at = 0 then 0
+  else (assume unsafe lent at 8 && at % 8 = 0;
+        let w : [u64] = unsafe view at 1 in
+        w.[0])

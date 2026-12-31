@@ -81,7 +81,7 @@
    "promises": 6,
    "calls": 3,
    "contracts": 4,
-   "facts": 25,
+   "facts": 17,
    "instances": 1
   },
   "tests/verify/arena.pia": {
@@ -338,7 +338,7 @@
   },
   "tests/verify/lent_sizes.pia": {
    "goals": 5,
-   "facts": 26
+   "facts": 13
   },
   "tests/verify/linear_loop_reassign.pia": {},
   "tests/verify/linear_overwrite.pia": {},

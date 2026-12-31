@@ -13,7 +13,8 @@ it, over bit vectors, is that address. `starts_right` is the constant that stand
 for where a buffer starts, as the first address of a part of it says, and
 `owner_needed` that one constant is no two buffers' at once. `fits_right`,
 `straight_right`, `topped_right` and `begun_right` are the facts that no goal
-claims; `sort_needed` is one in a sort that has no room for it.
+claims, and `summed_right` that a sum of bytes that a contract asks for is an
+address, where `sum_needed` is one that is not; `sort_needed` is one in a sort that has no room for it.
 -/
 namespace Pia.Starts
 
@@ -140,6 +141,26 @@ theorem straight_right {w : Nat} {n r o : BitVec w} {b : Buffer} (h : Lies b) (h
 /-- `begun`: a view starts at the address that it was asked for at. -/
 theorem begun_right {w : Nat} {s a : BitVec w} {b : Buffer} (hs : s.toInt = b.at_) (ha : a.toInt = b.at_) : s = a :=
   BitVec.eq_of_toInt_eq (hs.trans ha.symm)
+
+/-- `summed`: a contract asks for the sum of two numbers of bytes, so many are
+lent, and neither is more than the greatest address less the other. -/
+theorem summed_right {w y z : Nat} {a s m : BitVec w} {b : Buffer} (h : Lies b) (hb : b.size = 1)
+    (hn : b.long = y + z) (ha : a.toInt = y) (hs : s.toInt = z) (hm : m.toInt = ((2 ^ 64 - 1 : Nat) : Int)) (hw : 80 ≤ w) :
+    BitVec.sle a (m + -s) = true := by
+  have big : (2 : Nat) ^ 64 - 1 < 2 ^ 79 := by decide
+  have h1 := h.1
+  rw [hb, Nat.mul_one] at h1
+  have g : (m + -s).toInt = ((2 ^ 64 - 1 : Nat) : Int) - z := by
+    rw [← BitVec.sub_eq_add_neg, BitVec.toInt_sub, hm, hs]
+    exact kept (by omega) hw
+  rw [BitVec.sle, ha, g]
+  exact decide_eq_true (by omega)
+
+/-- What a sum leaves past the greatest number is lent as well, so the rule needs
+the sum itself. -/
+theorem sum_needed : ∃ (y z : Nat) (b : Buffer), Lies b ∧ b.size = 1 ∧ b.long = (y + z) % 2 ^ 64 ∧
+    ¬ y ≤ 2 ^ 64 - 1 - z :=
+  ⟨2, 2 ^ 64 - 1, ⟨0, 1, 1⟩, by unfold Lies; decide, rfl, by decide, by decide⟩
 
 /-- In a sort of 64 bits the greatest address is below 0, so not even the first
 is no more than it. -/

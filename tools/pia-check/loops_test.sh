@@ -24,6 +24,7 @@ views=${15}
 counted=${16}
 starts=${17}
 assumed=${18}
+lent_sums=${19}
 
 # A loop's invariant that calls a function has a name for what the call gives,
 # and its goals have the call: not when the fact that says what the name is
@@ -356,6 +357,21 @@ for change in "slice<!pia.int<0, 65535>/slice<!pia.int<0, 65536> 1 9" \
 ${change##* } more ask for something that no rule here says yet"
   expect 0 "$tmp/bad.core" "
 $left more are taken on the compiler's word"
+done
+
+# A contract that asks to be lent a sum of bytes means the sum itself, so it is
+# an address: not when the view is not what a contract asks for, or the fact is
+# of another number. What starts on one side of an `if` is said under it.
+core=$tmp/lent_sums.core
+"$piac" --verify --no-lint --core-file="$core" "$lent_sums" >/dev/null ||
+  fail "piac, on lent_sums"
+expect 0 "$core" "2 more are taken on the compiler's word"
+# The solver here proves the other two from the facts before them.
+for change in "pia.asked/pia.askxd 3" "smt.bv.neg/smt.bv.nex 4" "bv<32>/bv<33> 4" \
+  "smt.implies/smt.implxes 10" "pia.to_index/pia.to_indxx 5"; do
+  LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "
+${change##* } more are taken on the compiler's word"
 done
 
 # What an `assume` in the program says is counted apart from the compiler's
