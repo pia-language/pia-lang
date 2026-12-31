@@ -736,16 +736,16 @@ theorem lodged_right {slots x y i j : Nat} {s : Bufs Nat} {len : Nat} {w : Nat �
   have : j = i := by omega
   rw [load, alike, had, this]
 
-/-- The array that constant data's term is: the numbers listed, each put at its
-place in turn, over zeros. -/
-def listed (xs : List Int) : Nat → Nat → Int
-  | 0 => fun _ => 0
-  | k + 1 => fun j => if j = k then xs.getD k 0 else listed xs k j
+/-- The array that constant data's term is, or that of an array that a definition
+works out: the values listed, each put at its place in turn, over `b`. -/
+def listed {V : Type} (b : V) (xs : List V) : Nat → Nat → V
+  | 0 => fun _ => b
+  | k + 1 => fun j => if j = k then xs.getD k b else listed b xs k j
 
-/-- `lists` and `cleared` in Listed.pia: after as many as there are, each place
-has the number that the list has there. -/
-theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs xs.length j = xs.getD j 0 := by
-  have : ∀ k, j < k → listed xs k j = xs.getD j 0 := by
+/-- `lists` in Listed.pia and `built` in Built.pia: after as many as there are,
+each place has the value that the list has there. -/
+theorem listed_right {V : Type} (b : V) (xs : List V) {j : Nat} (h : j < xs.length) : listed b xs xs.length j = xs.getD j b := by
+  have : ∀ k, j < k → listed b xs k j = xs.getD j b := by
     intro k
     induction k with
     | zero => intro h; omega
@@ -756,15 +756,34 @@ theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs x
       · simp only [listed, ite_eq_right e]; exact ih (by omega)
   exact this _ h
 
+/-- `based` in Listed.pia: where `b` is a value of the elements' type, 0 or the
+first of them, each place has one, past the last too. A fact that puts every element
+of a buffer in its type's range does not ask whether the index is below its length. -/
+theorem based_right {V : Type} {good : V → Prop} {b : V} {xs : List V} (first : good b) (all : ∀ x ∈ xs, good x) (k j : Nat) :
+    good (listed b xs k j) := by
+  induction k with
+  | zero => exact first
+  | succ k ih =>
+    by_cases e : j = k
+    · simp only [listed, ite_eq_left e]
+      by_cases h : k < xs.length
+      · rw [List.getD, List.getElem?_eq_getElem h]; exact all _ (List.getElem_mem h)
+      · rw [List.getD, List.getElem?_eq_none (by omega)]; exact first
+    · simp only [listed, ite_eq_right e]; exact ih
+
+/-- #2477: over 0, one of a type that has no 0 breaks that fact. -/
+theorem based_needed : ∃ (xs : List Int) (j : Nat), (∀ x ∈ xs, 1 ≤ x) ∧ ¬1 ≤ listed 0 xs xs.length j :=
+  ⟨[1, 2], 2, by decide, by decide⟩
+
 /-- `fetched` in Values.pia, of constant data: a load of it, whose term may count the index from a
 start of 0 (`at_place`), gives the number that the list has there. -/
-theorem filed_right (xs : List Int) {i j : Nat} (h : j < xs.length) (at_place : i = j ∨ i = 0 + j) :
-    listed xs xs.length i = xs.getD j 0 := by
+theorem filed_right (b : Int) (xs : List Int) {i j : Nat} (h : j < xs.length) (at_place : i = j ∨ i = 0 + j) :
+    listed b xs xs.length i = xs.getD j b := by
   have e : i = j := by omega
-  rw [e, listed_right xs h]
+  rw [e, listed_right b xs h]
 
 /-- A slice that starts further on has other numbers at the same places. -/
-theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed xs xs.length j :=
+theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed 0 xs xs.length j :=
   ⟨[1, 2], 1, 0, by decide, by decide⟩
 
 /-- `has_later` in Given.pia: what a buffer has later is what it had before

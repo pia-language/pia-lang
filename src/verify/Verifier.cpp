@@ -2374,6 +2374,15 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     meant.insert(key);
   std::vector<std::pair<std::string, unsigned>> work(meant.begin(),
                                                      meant.end());
+  auto plainCallees = [&](mlir::func::FuncOp fn) {
+    std::vector<std::string> out;
+    fn.walk([&](mlir::func::CallOp c) {
+      auto callee = symbols.lookup<mlir::func::FuncOp>(c.getCallee());
+      if (callee && !callee->hasAttr(PiaDialect::getSpecAttrName()))
+        out.push_back(c.getCallee().str());
+    });
+    return out;
+  };
   while (!work.empty()) {
     auto [name, width] = std::move(work.back());
     work.pop_back();
@@ -2386,6 +2395,12 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
   // A function's own goals assume its contract.
   for (const auto &[name, width] : terms.widths)
     called.emplace(name, width);
+  // And a definition has the bodies of functions that are no specification,
+  // which their contracts say.
+  for (const auto &[name, width] : meant)
+    if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
+      for (std::string &callee : plainCallees(fn))
+        called.emplace(std::move(callee), width);
   std::set<std::pair<std::string, unsigned>> stated = meant;
   stated.insert(called.begin(), called.end());
   for (const auto &key : stated) {
@@ -2429,11 +2444,14 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     if (!meant.contains(key))
       continue;
     // What a row states holds where all that it asks for does. A call made in
-    // a way that asks for something else has a row of its own.
+    // a way that asks for something else has a row of its own. So has each way
+    // that gives another term, of a function whose definition has the body of
+    // one that it calls: that call is then one term in each row.
     const auto meaning = core::Settled::Meaning;
-    auto asks = [](const core::Function &f) {
-      return llvm::count_if(f.terms.facts(), [](const core::Fact &fact) {
-        return fact.axiom == "requires";
+    const bool unfolds = !plainCallees(fn).empty();
+    auto asks = [&](const core::Function &f) {
+      return llvm::count_if(f.terms.facts(), [&](const core::Fact &fact) {
+        return unfolds || fact.axiom == "requires";
       });
     };
     Encoder::CalledAs same, other;

@@ -976,6 +976,20 @@ void Encoder::runMeaning(const CalledAs &calls, const CalledAs &of,
         with.loose.insert(entry.getArgument(i));
     }
     state(with);
+    // Such a guard is dropped where the argument is known to be in its type.
+    // A row of its own has to say so: of any numbers it could be false.
+    if (known || how.find('l') != std::string::npos)
+      continue;
+    for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+      mlir::BlockArgument a = entry.getArgument(i);
+      if (how[i] == 'c')
+        continue;
+      if (auto it = mlir::dyn_cast<IntType>(a.getType()))
+        stateMeaning(inRange(args.values.lookup(a), it), Value());
+      else if (Value len = args.lengths.lookup(a);
+               len && mlir::isa<SliceType>(a.getType()))
+        stateMeaning(inRange(len, indexRange()), Value());
+    }
   }
 }
 

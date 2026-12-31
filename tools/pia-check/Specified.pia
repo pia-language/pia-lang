@@ -587,10 +587,8 @@ with founded
       if g < len c.fname then claim c k l g b m by one two since own held still size else ();
       let lo : usize = from_row k.vend g in
       let hi : usize = if row k.vend g <= len inner then row k.vend g else 0 in
-      for t in lo .. hi do put inner t 0 done;
       let q = row k.takes g in
       let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-      note c k l at size long by own one two since held still inner from whose g b (row l.tend m) start';
       note_names c k l g b kinds;
       \ First the rows that say something where all that m asks for is so, then those
       \ that say it of any call.
@@ -601,6 +599,8 @@ with founded
         if any && has_more c k l g b m = false then ()
         else (
           (if len subst <= 0xffff_ffff then note_row c l kinds m any fine shut last rule clause off subst reach low first new used else ());
+          for t in lo .. hi do put inner t 0 done;
+          note c k l at size long by own one two since held still fine inner from whose g b (row l.tend m) start';
           let how' : table = { rule = rule; clause = clause; off = off; subst = subst } in
           let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } in
           let z : terms = { fine = fine; how = how'; reach = reach; low = low; held = w; last = last } in

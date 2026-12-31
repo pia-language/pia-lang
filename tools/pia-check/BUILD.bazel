@@ -351,6 +351,7 @@ pia_library(
         ":names",
         ":parts",
         ":reached",
+        ":spelt",
         ":terms",
     ],
 )
@@ -450,6 +451,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":asked",
+        ":built",
         ":core_file",
         ":forms",
         ":given",
@@ -468,6 +470,19 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "built",
+    src = "Built.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":listed",
         ":terms",
     ],
 )
@@ -529,6 +544,7 @@ pia_library(
     deps = [
         ":core_file",
         ":forms",
+        ":spelt",
         ":terms",
     ],
 )
@@ -547,6 +563,17 @@ pia_library(
 )
 
 pia_library(
+    name = "spelt",
+    src = "Spelt.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "typed",
     src = "Typed.pia",
     target_compatible_with = PIA_TARGETS,
@@ -554,6 +581,7 @@ pia_library(
         ":core_file",
         ":forms",
         ":literals",
+        ":spelt",
         ":terms",
         ":values",
     ],
@@ -1510,12 +1538,14 @@ sh_test(
         "$(rootpath testdata/sided.pia)",
         "$(rootpath testdata/anywhere.pia)",
         "$(rootpath testdata/begun.pia)",
+        "$(rootpath testdata/computed.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/always.pia",
         "testdata/anywhere.pia",
         "testdata/begun.pia",
+        "testdata/computed.pia",
         "testdata/called.pia",
         "testdata/distances.pia",
         "testdata/ended.pia",

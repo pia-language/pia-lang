@@ -23,6 +23,20 @@ Value Encoder::zeroOf(Type sort) {
   return bv(0);
 }
 
+// What an array literal of elements of type t holds past its last one: 0 where
+// t has it, else `first`, the first element. Facts put each element of a buffer
+// in its type's range, and do not ask whether the index is below the length, so
+// 0 in an array of `int{1..4}` would contradict them (#2477).
+Value Encoder::fillOf(Type t, Value first) {
+  Type in = t;
+  while (auto a = mlir::dyn_cast<ArrayType>(in))
+    in = a.getElementType();
+  auto it = mlir::dyn_cast<IntType>(in);
+  if (it && (it.getLo().isStrictlyPositive() || it.getHi().isNegative()))
+    return first ? first : declare(sortOf(t), "", false);
+  return zeroOf(sortOf(t));
+}
+
 // Element lengths with every element empty.
 Value Encoder::emptyLengths() {
   return create<mlir::smt::ArrayBroadcastOp>(

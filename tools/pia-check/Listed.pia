@@ -2,14 +2,16 @@
 
    `pia.const_array` gives an array of the numbers its attribute lists, in
    read-only data, so it has them in every state. piac's term for it puts them,
-   the first at 0, in an array of zeros. The core file has the attribute as
-   text, "values=[109 : i128, 97 : i128]", after `label="its name" ` where it has
-   one, and the rule reads the two side by side. A slice that starts at 0 has the
-   same array. *)
+   the first at 0, in an array of zeros, or of that first number where the type of
+   its elements has no 0, as what is past the last has to be of the type too. The
+   core file has the attribute as text, "values=[109 : i128, 97 : i128]", after
+   `label="its name" ` where it has one, and the rule reads the two side by side. A
+   slice that starts at 0 has the same array. *)
 module Pia.Check.Listed : Listed
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
+import Pia.Check.Spelt.Spelt { lacking, is_lacking }
 import Pia.Check.Forms.Forms { near, base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top, zero, is_zero, exactly, is_exactly, down, the_down, wide_as, the_width, same_number, is_same_number }
 
 interface Listed = sig
@@ -25,6 +27,14 @@ interface Listed = sig
   let spec cleared : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> bool
   let is_cleared : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> bool
     ensures result = cleared c l b w
+  (** Under the stores that term w is, no more than d, there is what a buffer of
+      the type s has past its last element: zeros, or what the first of them puts
+      where the type has no 0. *)
+  let spec based : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (w : u32) -> (d : u8) -> bool
+  let is_based : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (w : u32) -> (d : u8) -> bool
+    ensures result = based c l b s w d
+  let the_tall : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (d : u8) -> u8
+    ensures result = tall c l b w d
   (** How many bytes there are at p before a quote, up to d. *)
   let spec named : (t : [u8]) -> (p : near) -> (d : u8) -> u8
   (** The text at p closes a name and opens a list. *)
@@ -99,6 +109,24 @@ with cleared
 = let tb : usize = b.term in
   the_top c l b w = 39 && is_takes l (tb + w) 1 && is_zero c l b (nth_arg l (tb + w) 0)
 
+let spec based (c : core) (l : logic) (b : base) (s : usize) (w : u32) (d : u8) : bool @opaque
+= let e = down l b w d in
+  if lacking c l s then
+    (let u = down l b w (if d = 0 then 0 else d - 1) in
+     d <> 0 && top c l b u = 38 && takes l (b.term + u) 3 && top c l b e = 39 && takes l (b.term + e) 1 &&
+     arg_of l (b.term + e) 0 = arg_of l (b.term + u) 2)
+  else cleared c l b e
+
+let is_based (c : core) (l : logic) (b : base) (s : usize) (w : u32) (d : u8) : bool
+  ensures result = based c l b s w d
+with based
+= let tb : usize = b.term in
+  let e = the_down l b w d in
+  if is_lacking c l s then
+    (let u = the_down l b w (if d = 0 then 0 else d - 1) in
+     d <> 0 && the_top c l b u = 38 && is_takes l (tb + u) 3 && the_top c l b e = 39 && is_takes l (tb + e) 1 && nth_arg l (tb + e) 0 = nth_arg l (tb + u) 2)
+  else is_cleared c l b e
+
 let rec spec named (t : [u8]) (p : near) (d : u8) : u8 @opaque
   ensures result <= d
   decreases d
@@ -118,7 +146,7 @@ let spec listed (c : core) (k : code) (l : logic) (n : notes) (b : base) (given 
   let o : usize = b.op + (if i = 0 then 0 else i - 1) in
   i <> 0 && means c.class c.oname o = 108 && first c k l o <> 0 && get k.gives o = 1 &&
   v = (if i = 1 then given else get k.made (if o = 0 then 0 else o - 1)) &&
-  lists c l b w (tall c l b w 250) 0 (first c k l o) && cleared c l b (down l b w (tall c l b w 250))
+  lists c l b w (tall c l b w 250) 0 (first c k l o) && based c l b (get k.types (b.value + v)) w (tall c l b w 250)
 
 let rec the_named (t : [u8]) (p : near) (d : u8) : u8
   ensures result = named t p d
@@ -155,7 +183,7 @@ with listed
   else (
     let m = the_tall c l b w 250 in
     let p = the_first c k l o in
-    p <> 0 && does_list c l b w m 0 p && is_cleared c l b (the_down l b w m))
+    p <> 0 && does_list c l b w m 0 p && is_based c l b (row k.types (vb + v)) w m)
 
 let spec constant (c : core) (k : code) (l : logic) (n : notes) (b : base) (given : u32) (x : u32) (w : u32) : bool @opaque
 = let i = get n.by (b.value + x) in

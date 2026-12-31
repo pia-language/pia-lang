@@ -42,6 +42,7 @@ import Pia.Check.Written.Written { give_then, the_slots }
 import Pia.Check.States.States { check_calm, check_timed, check_hushed }
 import Pia.Check.Given.Given { wants, the_wants }
 import Pia.Check.Typed.Typed { between, is_between, of_numbers, is_of_numbers }
+import Pia.Check.Built.Built { built, is_built }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, names_it, does_name, buffer, is_buffer, the_operands }
 
@@ -83,7 +84,7 @@ interface Returns = sig
   (** Term i is the name of result r of g, and term j is what g's code gives. *)
   let spec called : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (g : usize) -> (b : base) -> (o : usize) -> (r : u32) -> (i : u32) -> (j : u32) -> bool
   let is_called : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (g : usize) -> (b : base) -> (o : usize) -> (r : u32) -> (i : u32) -> (j : u32) -> bool
-    ensures result = called c k l n same g b o r i j
+    ensures result ==> called c k l n same g b o r i j
   (** The constant at term w is the one at the term that x is 1 more than. *)
   let spec one_with : (l : logic) -> (b : base) -> (x : u32) -> (w : u32) -> bool
   (** Where the notes have the constant at term w for what a parameter of g holds,
@@ -168,13 +169,13 @@ with required
 
 let spec constant_so (c : core) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
-  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q >= 246 && q <= 248 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
+  q >= 1 && q <= 7 || q = 238 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q >= 246 && q <= 248 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
 
 let is_constant_so (c : core) (o : usize) : bool
   ensures result = constant_so c o
 with constant_so
 = let q = meaning c.class c.oname o in
-  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q >= 246 && q <= 248 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
+  q >= 1 && q <= 7 || q = 238 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q >= 246 && q <= 248 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
 
 let spec constant_there (c : core) (calls : [u32]) (same : [u32]) (o : usize) : bool @opaque
 = let h : usize = if get calls o = 0 then 0 else get calls o - 1 in
@@ -348,12 +349,12 @@ with either
   does_return c k l n g b o r i (nth_arg l (tb + j) 1) && is_named c k l g b r (nth_arg l (tb + j) 2)
 
 let spec called (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (g : usize) (b : base) (o : usize) (r : u32) (i : u32) (j : u32) : bool @opaque
-= get same g <> 0 && named c k l g b r i && made_of c k l n g b (operand k o r) j
+= get same g <> 0 && named c k l g b r i && (made_of c k l n g b (operand k o r) j || built c k l n g b (operand k o r) j)
 
 let is_called (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (g : usize) (b : base) (o : usize) (r : u32) (i : u32) (j : u32) : bool
-  ensures result = called c k l n same g b o r i j
+  ensures result ==> called c k l n same g b o r i j
 with called
-= row same g <> 0 && is_named c k l g b r i && is_made_of c k l n g b (the_operand k o r) j
+= row same g <> 0 && is_named c k l g b r i && (is_made_of c k l n g b (the_operand k o r) j || is_built c k l n g b (the_operand k o r) j)
 
 let spec tells (c : core) (l : logic) (x : usize) : bool @opaque
 = means c.class l.axiom x = 24 || means c.class l.axiom x = 16
@@ -606,7 +607,7 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
         for t in lo .. hi do put inner t 0 done;
         let q = row k.takes g in
         let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-        note c k l at size long by own one two since held still inner from whose g b (row l.tend m) start';
+        note c k l at size long by own one two since held still [] inner from whose g b (row l.tend m) start';
         for x in from_row l.xend m .. row l.xend m do
           let due = meaning c.class l.axiom x = 16 in
           if row c.how m = 7 && (meaning c.class l.axiom x = 24 || due && mark owed x <> 0) && (is_named_back c k l same g b m x || is_named_only c k l same g b m x || is_name_ranged c k l same g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m x)

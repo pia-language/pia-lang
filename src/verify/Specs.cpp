@@ -412,7 +412,7 @@ std::string Encoder::coreArgs(mlir::Block &entry, const Demand &args) {
   return out;
 }
 
-// For runMeaning: `fact`, where `pre` holds.
+// For runMeaning: `fact`, if any, where `pre` holds.
 void Encoder::stateMeaning(Value pre, Value fact) {
   auto mark = [&](Value p, llvm::StringRef what) {
     if (isTrue(p))
@@ -429,7 +429,8 @@ void Encoder::stateMeaning(Value pre, Value fact) {
     else
       mark(p, "requires");
   }
-  mark(fact, pre ? "ensures" : "always");
+  if (fact)
+    mark(fact, pre ? "ensures" : "always");
 }
 
 Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
