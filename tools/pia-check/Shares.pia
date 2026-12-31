@@ -41,6 +41,12 @@ interface Shares = sig
       has the loop's number is not that one: the first iteration's body starts in
       it. *)
   let spec next_to : (c : core) -> (k : code) -> (b : base) -> (g : usize) -> (h : usize) -> bool
+  let the_past : (c : core) -> (b : base) -> (g : usize) -> usize
+    ensures result = past c b g (g +| 1)
+  let is_next_to : (c : core) -> (k : code) -> (b : base) -> (g : usize) -> (h : usize) -> bool
+    ensures result = next_to c k b g h
+  let up : (a : usize) -> (z : usize) -> usize
+    ensures result >= a
   (** What a tile is made of, by the terms of the operands of the operation o:
       its kind, by the word that says which there are, the iteration's number,
       and the base, the size or what is added to a cell. *)
@@ -49,6 +55,8 @@ interface Shares = sig
   (** Operation o is in the loop g, forgets what the others did to the buffer u
       and says which cells iteration i owns, by terms that are right. *)
   let spec tells_tile : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (g : usize) -> (o : usize) -> (u : u32) -> bool
+  let does_tell_tile : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (g : usize) -> (o : usize) -> (u : u32) -> bool
+    ensures result = tells_tile c k n b g o u
   (** The condition z on the index r says that cell r is in that tile. *)
   let spec in_tile : (c : core) -> (l : logic) -> (b : base) -> (xb : u32) -> (y : u32) -> (t : parts) -> (z : u32) -> (r : u32) -> bool
   (** The condition z on the index r holds when cell r is in the tile of some

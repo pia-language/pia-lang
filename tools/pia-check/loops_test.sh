@@ -354,7 +354,7 @@ expect 0 "$tmp/bad.core" "4 more say of an element of a buffer"
 core=$tmp/shared.core
 "$piac" --verify --no-lint --core-file="$core" "$shared" >/dev/null ||
   fail "piac, on shared"
-expect 0 "$core" "12 more say of an element of a buffer"
+expect 0 "$core" "24 more say of an element of a buffer"
 expect 0 "$core" "0 more are taken on the compiler's word"
 args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
 for range in "70 80" "132 140" "323 333" "535 545" "704 714" "785 793"; do
@@ -363,17 +363,39 @@ for range in "70 80" "132 140" "323 333" "535 545" "704 714" "785 793"; do
     cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
     put "$tmp/bad.core" $((args + i)) 0
     said "$tmp/bad.core" " more say of an element of a buffer"
-    [ "$n" -lt 12 ] || fail "what a loop leaves, with word $i another: $n"
+    [ "$n" -lt 24 ] || fail "what a loop leaves, with word $i another: $n"
     i=$((i + 1))
   done
 done
 # Nor when the loop is not one whose iterations each have a tile, or what the
 # operation in it names is not the tile.
-for change in "pia.spread/pia.sprexd 6" "1, 1, 0, 0, 0, 0/1, 1, 0, 0, 0, 1 10" \
-  "1, 1, 0, 0, 1, 0/1, 1, 0, 1, 0, 0 10" "1, 1, 0, 1, 0, 0/1, 1, 0, 0, 1, 0 11"; do
+for change in "pia.spread/pia.sprexd 10" "1, 1, 0, 0, 0, 0/1, 1, 0, 0, 0, 1 18" \
+  "1, 1, 0, 0, 1, 0/1, 1, 0, 1, 0, 0 19" "1, 1, 0, 1, 0, 0/1, 1, 0, 0, 1, 0 23"; do
   LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
 ${change##* } more say of an element of a buffer"
+done
+# What the loop ensures of each iteration holds of all after it: not when a word
+# of the range, of a buffer or of an index in the fact is another. Words 1064
+# and 1340 are the truth, which the 0 put there is too.
+for range in "1013 1018" "1022 1023" "1063 1071" "1335 1349"; do
+  i=${range% *}
+  while [ "$i" -le "${range#* }" ]; do
+    if [ "$i" -ne 1064 ] && [ "$i" -ne 1340 ]; then
+      cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+      put "$tmp/bad.core" $((args + i)) 0
+      said "$tmp/bad.core" " more say of an element of a buffer"
+      [ "$n" -lt 24 ] || fail "what a loop ensures, with word $i another: $n"
+    fi
+    i=$((i + 1))
+  done
+done
+# Nor when what ends the body is no assert, or no end, or the loop takes only
+# every other number.
+for change in "pia_contract.assert/pia_contract.assorm" "scf.yield/scf.yierd" "value=1 : index/value=2 : index"; do
+  LC_ALL=C sed "s/$change/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "
+22 more say of an element of a buffer"
 done
 
 # After a loop from 0 its variable is its end: not when no fact before says

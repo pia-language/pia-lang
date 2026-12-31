@@ -49,6 +49,7 @@ import Pia.Check.Starts.Starts { mark_laid }
 import Pia.Check.Views.Views { read_view }
 import Pia.Check.Cuts.Cuts { mark_cuts }
 import Pia.Check.Shares.Shares { give_shares, mark_shares }
+import Pia.Check.Agreed.Agreed { mark_agreed }
 import Pia.Check.Values.Values { sized, the_size, the_value, stands, steady, base_of, find, check }
 import Pia.Check.Alike.Alike { has_two, does_pass, does_return }
 import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
@@ -731,7 +732,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = [] } in
       let good = sound && check c k l n f b in
       (if good then mark_laid c k l n f b ranged else ());
-      (if good && right then (mark_cuts c k l n f b ranged; mark_shares c k l n f b ranged) else ());
+      (if good && right then (mark_cuts c k l n f b ranged; mark_shares c k l n f b ranged; mark_agreed c k l n f b ranged) else ());
       note_buffers c l own held f (the_value b 0) ranged;
       put sure f (if good && right then 1 else 0);
       for i in 0 .. ops do

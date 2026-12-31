@@ -607,6 +607,23 @@ pia_library(
 )
 
 pia_library(
+    name = "agreed",
+    src = "Agreed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":given",
+        ":names",
+        ":shares",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
     name = "access",
     src = "Access.pia",
     target_compatible_with = PIA_TARGETS,
@@ -717,6 +734,7 @@ pia_library(
     deps = [
         ":alike",
         ":always",
+        ":agreed",
         ":asked",
         ":calls",
         ":contents",

@@ -10,6 +10,13 @@ i as they were, so what i finds there is what it left, or what was there before
 the loop when it has written nothing yet. `rest_left` is that the cells that no
 iteration owns are after the loop as they were before it.
 
+`agreed` (tools/pia-check/Agreed.pia) is about what the loop's own `ensures`
+says. It is asked at the end of an iteration, once what the others did is
+forgotten, so it holds of every memory that has in the cells of iteration i what
+i left there. After the last write of i the memory is one of those, and so it is
+after the loop: what is written in between is by the others. `needs_last` is why
+the assert has to come after the iteration's last write.
+
 `in_some` says of each kind of tile that a cell of one is in the range that the
 fact after the loop is about, so that a cell outside the range is in none.
 `needs_range` is why that range has to be all of the loop's.
@@ -107,6 +114,38 @@ theorem rest_left {t : Tile} {lo hi : Int} {m : Memory} {ws : List Write}
   after_same (fun w h e => by
     subst e
     exact hr (in_some (hb w h).1 (hb w h).2 (hw w h))) m
+
+/-- What iteration i showed of every memory that agrees with its own on its
+cells holds after the loop: ws is what was written up to the assert, and vs what
+was from there on, none of it by i. -/
+theorem agreed {t : Tile} {i : Int} {m : Memory} {ws vs : List Write} {P : Memory → Prop}
+    (hp : ∀ m' : Memory, (∀ r, t.has i r → m' r = after m ws r) → P m')
+    (ho : ∀ w ∈ vs, w.by' ≠ i) (hw : ∀ w ∈ vs, t.has w.by' w.cell) :
+    P (after m (ws ++ vs)) := by
+  refine hp _ (fun r hr => ?_)
+  have h : after m (ws ++ vs) = after (after m ws) vs := by simp [after, List.foldl_append]
+  rw [h]
+  exact own_kept ho hw r hr
+
+/-- So when each iteration of the loop showed it at some point after its last
+write, it holds of all of them. -/
+theorem agreed_all {t : Tile} {lo hi : Int} {m : Memory} {us : List Write}
+    {P : Int → Memory → Prop} (hw : ∀ w ∈ us, t.has w.by' w.cell)
+    (hp : ∀ i, lo ≤ i → i < hi → ∃ ws vs, us = ws ++ vs ∧ (∀ w ∈ vs, w.by' ≠ i) ∧
+      ∀ m' : Memory, (∀ r, t.has i r → m' r = after m ws r) → P i m') :
+    ∀ i, lo ≤ i ∧ i < hi → P i (after m us) := by
+  intro i h
+  obtain ⟨ws, vs, e, ho, hm⟩ := hp i h.1 h.2
+  subst e
+  exact agreed hm ho (fun w h => hw w (List.mem_append_right ws h))
+
+/-- With a write of the iteration's own after the assert, the fact is wrong. -/
+theorem needs_last : ∃ (m : Memory) (ws vs : List Write) (P : Memory → Prop),
+    (∀ m' : Memory, (∀ r, Tile.cell.has 0 r → m' r = after m ws r) → P m') ∧
+    (∀ w ∈ vs, Tile.cell.has w.by' w.cell) ∧ ¬ P (after m (ws ++ vs)) :=
+  ⟨fun _ => 0, [⟨0, 0, 1⟩], [⟨0, 0, 2⟩], fun m => m 0 = 1,
+    fun m' h => by show m' 0 = 1; rw [h 0 rfl]; simp [after, write], by simp [Tile.has],
+    by simp [after, write]⟩
 
 /-- With a range that leaves the last iteration out, the fact is wrong. -/
 theorem needs_range : ∃ (m : Memory) (ws : List Write),

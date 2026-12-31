@@ -494,9 +494,7 @@
   "tests/verify/spread_fields.pia": {},
   "tests/verify/spread_foreign.pia": {},
   "tests/verify/spread_serial.pia": {},
-  "tests/verify/spread_tiles.pia": {
-   "facts": 2
-  },
+  "tests/verify/spread_tiles.pia": {},
   "tests/verify/stack_frame.pia": {},
   "tests/verify/stack_generics.pia": {},
   "tests/verify/state_constant.pia": {},
