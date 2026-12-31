@@ -28,7 +28,8 @@
      of what the loop's condition has.
 
    `long` marks the lengths of buffers: one that is such a constant, one that has
-   the name of an earlier slice of the same record (Pia.Check.Alike), the number
+   the name of an earlier slice of the same record (Pia.Check.Alike), what a call
+   hands back as it was passed (Pia.Check.Written), the number
    in a fixed array's type, a slice's end less its start, 0 for an empty one, how
    many atomic cells a module's state has, what a `while` loop hands its body,
    what an `if` picks between those its branches yield, or what a buffer of slices
@@ -53,7 +54,7 @@ import Pia.Check.Parts.Parts { columns, the_columns, does_wrap, gauged, head, is
 import Pia.Check.Capped.Capped { adds_up, does_add_up }
 import Pia.Check.Alike.Alike { beside, is_beside, reaches, does_reach }
 import Pia.Check.Starts.Starts { placed, is_placed, viewed, is_viewed }
-import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
+import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then, given_back, is_given_back, back_at, the_lent, maker }
 
 interface Values = sig
   (** The bits that hold each number of n digits: 10 ^ 3 is less than 2 ^ 10. *)
@@ -245,6 +246,9 @@ interface Values = sig
   (** Value v, which the `while` loop at operation i gives its body, has the
       length of what the loop's condition hands on for it. *)
   let spec lengthy : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (i : u32) -> (v : u32) -> bool
+  (** Value v is a slice that the call at operation i gives back as it was passed
+      (`given_back` of Pia.Check.Written), and as long as that. *)
+  let spec as_lent : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
   (** Value v has the term and the size of the marked value x. *)
   let spec same_as : (k : code) -> (n : notes) -> (b : base) -> (v : u32) -> (x : u32) -> bool
   (** Value v is one that the condition of the loop at operation i hands on. *)
@@ -600,6 +604,11 @@ let spec lengthy (c : core) (k : code) (n : notes) (b : base) (i : u32) (v : u32
   means c.class c.oname (b.op + i) = 102 && y <> 0 && tests c k b i (y - 1) && handed k b i (y - 1) v <> 0 &&
   same_long k n b v (operand k (b.op + y - 1) (handed k b i (y - 1) v))
 
+let spec as_lent (c : core) (k : code) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool @opaque
+= let y = day_of k f b in
+  let x = operand k (maker n b v) (back_at c k n b y v) in
+  given_back c k n b y v (get n.since (b.op + i +| 1)) && x < v && same_long k n b v x
+
 let spec joint (c : core) (k : code) (l : logic) (n : notes) (b : base) (v : u32) (x : u32) (y : u32) (z : u32) : bool @opaque
 = known n b x && measurable n b y && measurable n b z &&
   (chosen c l b (long_at k b v) (term_at k b x) (long_at k b y) (long_at k b z) ||
@@ -843,7 +852,7 @@ let spec drawn (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usi
 let spec spans (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = measurable n b v = false ||
   (get k.long (b.value + v) <> 0 && int b.term + long_at k b v < get l.tend f &&
-   (counted c k l n b v || beside c k l n f b v || viewed c k n f b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v || either c k l n f b (get n.by (b.value + v) - 1) v || former c k n f b (get n.by (b.value + v) - 1) v || outright c k l f b (get n.by (b.value + v) - 1) v || lodged c k l n f b (get n.by (b.value + v) - 1) v || dealt c k l n f b (get n.by (b.value + v) - 1) v)))
+   (counted c k l n b v || beside c k l n f b v || viewed c k n f b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v || as_lent c k n f b (get n.by (b.value + v) - 1) v || either c k l n f b (get n.by (b.value + v) - 1) v || former c k n f b (get n.by (b.value + v) - 1) v || outright c k l f b (get n.by (b.value + v) - 1) v || lodged c k l n f b (get n.by (b.value + v) - 1) v || dealt c k l n f b (get n.by (b.value + v) - 1) v)))
 
 let spec stands (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = known n b v = false ||
@@ -1334,6 +1343,14 @@ with lengthy
     let a = the_handed k b i (y - 1) v in
     a <> 0 && is_same_long k n b v (the_operand k (ob + (y - 1)) a))
 
+let is_as_lent (c : core) (k : code) (n : notes) (f : usize) (b : base) (i : u32) (v : u32) : bool
+  ensures result = as_lent c k n f b i v
+with as_lent
+= let y = the_day k f b in
+  let x = the_lent c k n b y v in
+  let ob : usize = b.op in
+  is_given_back c k n b y v (row n.since (ob + i + 1)) && x < v && is_same_long k n b v x
+
 let is_fetched (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool
   ensures result = fetched c k l n f b o v
 with fetched
@@ -1732,7 +1749,7 @@ with spans
     else if is_counted c k l n b v then true
     else if is_beside c k l n f b v then true
     else if is_viewed c k n f b v then true
-    else i <> 0 && (is_cut c k l n f b (i - 1) v || is_lengthy c k n b (i - 1) v || is_either c k l n f b (i - 1) v || is_former c k n f b (i - 1) v || is_outright c k l f b (i - 1) v || is_lodged c k l n f b (i - 1) v || is_dealt c k l n f b (i - 1) v))
+    else i <> 0 && (is_cut c k l n f b (i - 1) v || is_lengthy c k n b (i - 1) v || is_as_lent c k n f b (i - 1) v || is_either c k l n f b (i - 1) v || is_former c k n f b (i - 1) v || is_outright c k l f b (i - 1) v || is_lodged c k l n f b (i - 1) v || is_dealt c k l n f b (i - 1) v))
 
 let does_stand (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool
   requires f < len c.fname
@@ -1927,6 +1944,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
     else if meaning c.class c.oname o = 143 || meaning c.class c.oname o = 207 then (if is_outright c k l f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o = 115 then (
       if is_former c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
+    else if meaning c.class c.oname o = 8 then (if is_as_lent c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o = 211 then (if is_dealt c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o = 224 then (if is_viewed c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b v then put long at 1 else ())
     else if meaning c.class c.oname o <> 106 then ()

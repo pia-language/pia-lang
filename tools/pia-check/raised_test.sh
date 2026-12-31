@@ -72,6 +72,7 @@ begun=${66}
 computed=${67}
 matched=${68}
 fronts=${69}
+regained=${70}
 
 asks() {
   said "$1" "$line"
@@ -557,7 +558,7 @@ if turn; then
   line=" calls assume a contract of what they pass and what they get back"
   expect 0 "$core" "0 more are not known to"
   [ "$(asks "$core")" = 2 ] || fail "$(asks "$core") calls assume a contract of what they are given back, not 2"
-  code 2 7 12 10
+  code 2 6 12 10
 fi
 
 # The three calls assume a contract of what they pass and what they get back: a
@@ -1308,5 +1309,18 @@ if turn; then
   [ "$(asks "$core")" = 4 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 4"
   renamed "pia.slice 0" "smt.array.store 3"
   code 4 23 5 31
+fi
+# A slice that a call hands back as it was given it has what the operand has
+# after the call, and one that an `if` picks what its branch yields.
+if turn; then
+  core=$tmp/regained.core
+  "$piac" --verify --no-lint --core-file="$core" "$regained" >/dev/null ||
+    fail "piac, on regained"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  line=" calls assume a contract of what they pass and what they get back"
+  expect 0 "$core" "0 more are not known to"
+  [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 6"
+  renamed "func.return 2" "scf.yield 4" "scf.if 4" "smt.ite 4"
+  code 6 14 17 21
 fi
 echo PASS
