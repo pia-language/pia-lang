@@ -15,8 +15,9 @@
    Another goal of the function loses nothing by them: they are so of any run
    and itself. tests/lean/Runs.lean proves both (`repeated_sound`,
    `told_sound`), and that a constant may not stand for two (`name_needed`).
-   Which constants the two runs share, since no secret decides them, is piac's
-   word. *)
+   A constant that both runs share stands for itself, and one that has a name
+   for the second run may not (`lone`). That no secret decides those without one
+   is piac's word. *)
 module Pia.Check.Runs : Runs
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -30,11 +31,24 @@ interface Runs = sig
   let spec other : (class : [u8]) -> (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> bool
   (** They are of one sort, by one operator with n operands. *)
   let spec same_way : (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+  (** How many terms function f has. *)
+  let spec many : (l : logic) -> (f : usize) -> u32
+  let the_many : (l : logic) -> (f : usize) -> u32
+    ensures result = many l f
+  (** How many operands term t has, counted from the start of the file. *)
+  let spec arity : (l : logic) -> (t : usize) -> u32
+  (** Term t is no constant that has another for the second run, among the m
+      terms from tb on. *)
+  let spec lone : (class : [u8]) -> (l : logic) -> (tb : u32) -> (m : u32) -> (t : u32) -> bool
+  (** Nor is any in the first i operands of t, which are no more than n deep. *)
+  let spec shared : (class : [u8]) -> (l : logic) -> (tb : u32) -> (m : u32) -> (t : u32) -> (n : u32) -> (i : u32) -> bool
   (** Term q says of the second run what p does of the first, no more than n
       deep. *)
-  let spec copied : (class : [u8]) -> (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+  let spec copied : (class : [u8]) -> (l : logic) -> (tb : u32) -> (m : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+  let is_copied : (class : [u8]) -> (l : logic) -> (tb : u32) -> (m : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+    ensures result ==> copied class l tb m p q n
   (** So does it of one of the facts that end at y. *)
-  let spec repeated : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (q : u32) -> (y : u32) -> bool
+  let spec repeated : (class : [u8]) -> (l : logic) -> (tb : u32) -> (m : u32) -> (xb : u32) -> (q : u32) -> (y : u32) -> bool
   (** The value that word i of the operands names has the term p in f. *)
   let spec has_said : (k : code) -> (f : usize) -> (i : usize) -> (p : u32) -> bool
   (** Operation o of f is a `tells` clause that names what term p says. *)
@@ -81,6 +95,28 @@ with other
   meaning class l.top (tb' + q) = 233 && is_takes l (tb' + p) 0 && is_takes l (tb' + q) 0 && row l.sort (tb' + p) = row l.sort (tb' + q) &&
   is_name_again l (row l.top (tb' + p)) (row l.top (tb' + q))
 
+(* The name b is not the one that a has after `again `. *)
+let is_not_again (l : logic) (a : u32) (b : u32) : bool
+  ensures result ==> name_again l a b = false
+with name_again
+= let p : usize = from_row l.nend a in
+  let q : usize = from_row l.nend b in
+  let n : usize = row l.nend a -| from_row l.nend a in
+  let e : usize = row l.nend b in
+  if e <> q + 6 + n then true
+  else (
+    let differs : mutable bool = false in
+    for i in 0 .. n
+      invariant differs ==> (exists (j in 0 .. n). flag l.names (q + 6 + j) <> flag l.names (p + j))
+    do if differs = false && mark l.names (q + 6 + i) <> mark l.names (p + i) then differs <- true else () done;
+    differs)
+
+let is_not_other (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) : bool
+  ensures result ==> other class l tb p q = false
+with other
+= let tb' : usize = tb in
+  is_takes l (tb' + q) 0 = false || is_not_again l (row l.top (tb' + p)) (row l.top (tb' + q))
+
 let spec same_way (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
 = get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q) && takes l (tb + p) n && takes l (tb + q) n
 
@@ -90,44 +126,98 @@ with same_way
 = let tb' : usize = tb in
   row l.top (tb' + p) = row l.top (tb' + q) && row l.sort (tb' + p) = row l.sort (tb' + q) && is_takes l (tb' + p) n && is_takes l (tb' + q) n
 
-let rec spec copied (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
-  decreases n
-= p = q || other class l tb p q ||
-  n <> 0 && copied class l tb (arg_of l (tb + p) 0) (arg_of l (tb + q) 0) (n - 1) &&
-  (same_way l tb p q 1 ||
-   copied class l tb (arg_of l (tb + p) 1) (arg_of l (tb + q) 1) (n - 1) &&
-   (same_way l tb p q 2 ||
-    same_way l tb p q 3 && copied class l tb (arg_of l (tb + p) 2) (arg_of l (tb + q) 2) (n - 1)))
+let spec many (l : logic) (f : usize) : u32
+= let lo = start l.tend f in
+  if lo <= get l.tend f then get l.tend f - lo else 0
 
-let rec is_copied (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) : bool
-  ensures result ==> copied class l tb p q n
+let the_many (l : logic) (f : usize) : u32
+  ensures result = many l f
+= let hi = row l.tend f in
+  let lo = from_row l.tend f in
+  if lo <= hi then hi - lo else 0
+
+let spec arity (l : logic) (t : usize) : u32
+= let lo = start l.aend t in
+  if lo <= get l.aend t then get l.aend t - lo else 0
+
+let the_arity (l : logic) (t : usize) : u32
+  ensures result = arity l t
+= let hi = row l.aend t in
+  let lo = from_row l.aend t in
+  if lo <= hi then hi - lo else 0
+
+let spec lone (class : [u8]) (l : logic) (tb : u32) (m : u32) (t : u32) : bool @opaque
+= forall (u : u32). u < m ==> other class l tb t u = false
+
+let is_lone (class : [u8]) (l : logic) (tb : u32) (m : u32) (t : u32) : bool
+  ensures result ==> lone class l tb m t
+with lone, other
+= let tb' : usize = tb in
+  if is_takes l (tb' + t) 0 = false then true
+  else (
+    let ok : mutable bool = true in
+    for u in 0 .. m
+      invariant ok ==> (forall (v : u32). v < u ==> other class l tb t v = false)
+    do if ok && meaning class l.top (tb' + u) = 233 && is_not_other class l tb t u = false then ok <- false else () done;
+    ok)
+
+let rec spec shared (class : [u8]) (l : logic) (tb : u32) (m : u32) (t : u32) (n : u32) (i : u32) : bool @opaque
+  decreases 0x1_0000_0000 * int n + i
+= i = 0 ||
+  n > 0 && lone class l tb m (arg_of l (tb + t) (i - 1)) &&
+  shared class l tb m (arg_of l (tb + t) (i - 1)) (n - 1) (arity l (tb + arg_of l (tb + t) (i - 1))) &&
+  shared class l tb m t n (i - 1)
+
+let rec is_shared (class : [u8]) (l : logic) (tb : u32) (m : u32) (t : u32) (n : u32) (i : u32) : bool
+  ensures result ==> shared class l tb m t n i
+  decreases 0x1_0000_0000 * int n + i
+with shared
+= let tb' : usize = tb in
+  if i = 0 then true
+  else if n = 0 then false
+  else (
+    let a = nth_arg l (tb' + t) (i - 1) in
+    is_lone class l tb m a && is_shared class l tb m a (n - 1) (the_arity l (tb' + a)) && is_shared class l tb m t n (i - 1))
+
+let rec spec copied (class : [u8]) (l : logic) (tb : u32) (m : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
+  decreases n
+= p = q && lone class l tb m p && shared class l tb m p 16 (arity l (tb + p)) || other class l tb p q ||
+  n <> 0 && copied class l tb m (arg_of l (tb + p) 0) (arg_of l (tb + q) 0) (n - 1) &&
+  (same_way l tb p q 1 ||
+   copied class l tb m (arg_of l (tb + p) 1) (arg_of l (tb + q) 1) (n - 1) &&
+   (same_way l tb p q 2 ||
+    same_way l tb p q 3 && copied class l tb m (arg_of l (tb + p) 2) (arg_of l (tb + q) 2) (n - 1)))
+
+let rec is_copied (class : [u8]) (l : logic) (tb : u32) (m : u32) (p : u32) (q : u32) (n : u32) : bool
+  ensures result ==> copied class l tb m p q n
   decreases n
 with copied
 = let tb' : usize = tb in
-  if p = q || is_other class l tb p q then true
+  if p = q then is_lone class l tb m p && is_shared class l tb m p 16 (the_arity l (tb' + p))
+  else if is_other class l tb p q then true
   else if n = 0 || row l.top (tb' + p) <> row l.top (tb' + q) then false
-  else if is_copied class l tb (nth_arg l (tb' + p) 0) (nth_arg l (tb' + q) 0) (n - 1) = false then false
+  else if is_copied class l tb m (nth_arg l (tb' + p) 0) (nth_arg l (tb' + q) 0) (n - 1) = false then false
   else if is_same_way l tb p q 1 then true
-  else if is_copied class l tb (nth_arg l (tb' + p) 1) (nth_arg l (tb' + q) 1) (n - 1) = false then false
+  else if is_copied class l tb m (nth_arg l (tb' + p) 1) (nth_arg l (tb' + q) 1) (n - 1) = false then false
   else if is_same_way l tb p q 2 then true
-  else is_same_way l tb p q 3 && is_copied class l tb (nth_arg l (tb' + p) 2) (nth_arg l (tb' + q) 2) (n - 1)
+  else is_same_way l tb p q 3 && is_copied class l tb m (nth_arg l (tb' + p) 2) (nth_arg l (tb' + q) 2) (n - 1)
 
-let rec spec repeated (class : [u8]) (l : logic) (tb : u32) (xb : u32) (q : u32) (y : u32) : bool @opaque
+let rec spec repeated (class : [u8]) (l : logic) (tb : u32) (m : u32) (xb : u32) (q : u32) (y : u32) : bool @opaque
   decreases y
 = y <> 0 &&
-  (get l.term (xb + y - 1) <> q && copied class l tb (get l.term (xb + y - 1)) q 16 ||
-   get l.before (xb + y - 1) < y && repeated class l tb xb q (get l.before (xb + y - 1)))
+  (get l.term (xb + y - 1) <> q && copied class l tb m (get l.term (xb + y - 1)) q 16 ||
+   get l.before (xb + y - 1) < y && repeated class l tb m xb q (get l.before (xb + y - 1)))
 
-let is_repeated (class : [u8]) (l : logic) (tb : u32) (xb : u32) (q : u32) (last : u32) : bool
-  ensures result ==> repeated class l tb xb q last
+let is_repeated (class : [u8]) (l : logic) (tb : u32) (m : u32) (xb : u32) (q : u32) (last : u32) : bool
+  ensures result ==> repeated class l tb m xb q last
 with repeated
 = let y : mutable u32 = last in
   let going : mutable bool = true in
   let found : mutable bool = false in
   let base : usize = xb in
   while going
-    invariant going ==> (repeated class l tb xb q y ==> repeated class l tb xb q last)
-    invariant found ==> repeated class l tb xb q last
+    invariant going ==> (repeated class l tb m xb q y ==> repeated class l tb m xb q last)
+    invariant found ==> repeated class l tb m xb q last
     decreases y + (if going then 1 else 0)
   do
     if y = 0 then going <- false
@@ -135,7 +225,7 @@ with repeated
       let x = base + y - 1 in
       let b = row l.before x in
       let p = row l.term x in
-      if p <> q && is_copied class l tb p q 16 then (found <- true; going <- false)
+      if p <> q && is_copied class l tb m p q 16 then (found <- true; going <- false)
       else if b < y then y <- b
       else going <- false)
   done;
@@ -168,7 +258,7 @@ with names_it
 let spec told (c : core) (k : code) (l : logic) (f : usize) (q : u32) : bool @opaque
 = means c.class l.top (start l.tend f + q) = 27 && takes l (start l.tend f + q) 2 &&
   arg_of l (start l.tend f + q) 0 <> arg_of l (start l.tend f + q) 1 &&
-  copied c.class l (start l.tend f) (arg_of l (start l.tend f + q) 0) (arg_of l (start l.tend f + q) 1) 16 &&
+  copied c.class l (start l.tend f) (many l f) (arg_of l (start l.tend f + q) 0) (arg_of l (start l.tend f + q) 1) 16 &&
   (exists (o in start c.fend f .. get c.fend f). names_it c k f o (arg_of l (start l.tend f + q) 0))
 
 let is_told (c : core) (k : code) (l : logic) (f : usize) (q : u32) : bool
@@ -179,7 +269,7 @@ with told
   let t = tb' + q in
   let a = nth_arg l t 0 in
   let b = nth_arg l t 1 in
-  if meaning c.class l.top t <> 27 || is_takes l t 2 = false || a = b || is_copied c.class l tb a b 16 = false then false
+  if meaning c.class l.top t <> 27 || is_takes l t 2 = false || a = b || is_copied c.class l tb (the_many l f) a b 16 = false then false
   else (
     let found : mutable bool = false in
     for o in from_row c.fend f .. row c.fend f
@@ -189,12 +279,13 @@ with told
 
 let spec of_runs (c : core) (k : code) (l : logic) (f : usize) (x : usize) : bool @opaque
 = start l.xend f <= x && x < get l.xend f &&
-  (repeated c.class l (start l.tend f) (start l.xend f) (get l.term x) (get l.before x) || told c k l f (get l.term x))
+  (repeated c.class l (start l.tend f) (many l f) (start l.xend f) (get l.term x) (get l.before x) || told c k l f (get l.term x))
 
 let mark_runs (c : core) (k : code) (l : logic) (f : usize) (good : inout mutable [u8]) : unit
 with of_runs
 = let tb = from_row l.tend f in
   let xb = from_row l.xend f in
+  let m = the_many l f in
   \ Only a function with a goal about two runs has such constants.
   let has : mutable bool = false in
   for t in from_row l.tend f .. row l.tend f do (if meaning c.class l.top t = 233 then has <- true else ()) done;
@@ -205,6 +296,6 @@ with of_runs
       invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || of_runs c k l f y
     do
       if x >= len good || good.[x] <> 0 then ()
-      else if is_repeated c.class l tb xb (row l.term x) (row l.before x) || is_told c k l f (row l.term x) then good.[x] <- 1
+      else if is_repeated c.class l tb m xb (row l.term x) (row l.before x) || is_told c k l f (row l.term x) then good.[x] <- 1
       else ()
     done

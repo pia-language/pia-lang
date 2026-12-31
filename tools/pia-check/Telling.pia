@@ -1,0 +1,219 @@
+(* Pia.Check.Telling: what the goal of a `tells` clause asks (ADR 0122,
+   amendment 1, and ADR 0104, section 2).
+
+   Where a function calls one that tells something of a secret, or returns what
+   its clause makes public, it has a goal about two runs: that what is told
+   there is the same in both. piac asks for a contradiction from two runs that
+   both reach the operation and are told something else.
+
+   - The goal says that the first run reaches it, that the second does, and
+     that some value differs. Each part of what it says of the second is one of
+     what it says of the first, as it is or with the second run's own constants
+     (`echoed`; `copied`, Pia.Check.Runs). Pia.Check.Raised looks at what it says
+     of the first.
+   - Of a yes or no the goal may ask only for a first run that says yes and a
+     second that says no (`turned`): two runs that differ are such a pair one
+     way round.
+   - Each value that a `tells` clause of the function called names has to be one
+     of those that may differ (`all_apart`): here such a value is a parameter,
+     so what the call passes for it. One that the function computes is counted
+     as no rule's. For a return it is each value returned.
+
+   tests/lean/Runs.lean proves the rule (`asks_sound`, `turned_sound`), and
+   that a value left out may be told (`all_needed`). Which constants the two runs share is piac's
+   word, but for one that has a name for the second run. That a call of a function that tells something has such a goal is what
+   Pia.Check.Coverage asks. *)
+module Pia.Check.Telling : Telling
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, means, start, arg_of, row, meaning, from_row, nth_arg }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, of_two, of_one, is_known, the_term, the_operand, does_have, is_of_two, is_of_one }
+import Pia.Check.Runs.Runs { copied, is_copied }
+
+interface Telling = sig
+  (** Term z, one of the m of the function, says that operand a of operation o is the same in both runs. *)
+  let spec alike : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (m : u32) -> (o : usize) -> (a : u32) -> (z : u32) -> bool
+  (** Terms u and w say that it is so in the first run and in the second. *)
+  let spec turned : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (m : u32) -> (o : usize) -> (a : u32) -> (u : u32) -> (w : u32) -> bool
+  (** Term t is true where it is not, or where it is so in the first run and not
+      in the second, for one part of an `or`, no more than d
+      deep. *)
+  let spec apart : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (m : u32) -> (o : usize) -> (a : u32) -> (t : u32) -> (d : u32) -> bool
+  (** Operation q of function p is a `tells` clause only of parameters of p,
+      and term t is true where what operation o passes for one differs. *)
+  let spec clause_apart : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (m : u32) -> (p : usize) -> (o : usize) -> (q : usize) -> (t : u32) -> bool
+  (** So it is for each clause of p. *)
+  let spec all_apart : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (m : u32) -> (p : usize) -> (o : usize) -> (t : u32) -> bool
+  (** Term t is true where a value that operation o returns differs. *)
+  let spec given_apart : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (m : u32) -> (o : usize) -> (t : u32) -> bool
+  (** Term y is a part of the `and` x, or says of the second run what one does
+      of the first, no more than d deep. *)
+  let spec echo : (c : core) -> (l : logic) -> (b : base) -> (m : u32) -> (x : u32) -> (y : u32) -> (d : u32) -> bool
+  (** So is each part of the `and` y. *)
+  let spec echoed : (c : core) -> (l : logic) -> (b : base) -> (m : u32) -> (x : u32) -> (y : u32) -> (d : u32) -> bool
+  (** What term t says of the first run: that it reaches the operation. *)
+  let spec reach_of : (l : logic) -> (b : base) -> (t : u32) -> u32
+  (** Term t asks for two runs that reach operation o, where `reach_of` says so
+      of the first, and are told something else there. *)
+  let spec asks_both : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (m : u32) -> (o : usize) -> (t : u32) -> bool
+  let does_ask_both : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (m : u32) -> (o : usize) -> (t : u32) -> bool
+    ensures result ==> asks_both c k l n b m o t
+  let the_reach : (l : logic) -> (b : base) -> (t : u32) -> u32
+    ensures result = reach_of l b t
+end
+
+let spec alike (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (a : u32) (z : u32) : bool @opaque
+= let u = arg_of l (b.term + z) 0 in
+  let w = arg_of l (b.term + z) 1 in
+  of_two c l b z 27 u w && u <> w && known n b (operand k o a) && u = term_at k b (operand k o a) && copied c.class l b.term m u w 16
+
+let is_alike (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (a : u32) (z : u32) : bool
+  ensures result ==> alike c k l n b m o a z
+with alike
+= let tb : usize = b.term in
+  let u = nth_arg l (tb + z) 0 in
+  let w = nth_arg l (tb + z) 1 in
+  let v = the_operand k o a in
+  is_of_two c l b z 27 u w && u <> w && is_known n b v && u = the_term k b v && is_copied c.class l b.term m u w 16
+
+let spec turned (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (a : u32) (u : u32) (w : u32) : bool @opaque
+= u <> w && known n b (operand k o a) && u = term_at k b (operand k o a) && copied c.class l b.term m u w 16
+
+let is_turned (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (a : u32) (u : u32) (w : u32) : bool
+  ensures result ==> turned c k l n b m o a u w
+with turned
+= let v = the_operand k o a in
+  u <> w && is_known n b v && u = the_term k b v && is_copied c.class l b.term m u w 16
+
+let rec spec apart (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (a : u32) (t : u32) (d : u32) : bool @opaque
+  decreases d
+= let x = arg_of l (b.term + t) 0 in
+  let y = arg_of l (b.term + t) 1 in
+  of_one c l b t 19 x && alike c k l n b m o a x ||
+  of_two c l b t 18 x y && of_one c l b y 19 (arg_of l (b.term + y) 0) && turned c k l n b m o a x (arg_of l (b.term + y) 0) ||
+  d > 0 && of_two c l b t 55 x y && (apart c k l n b m o a x (d - 1) || apart c k l n b m o a y (d - 1))
+
+let rec is_apart (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (a : u32) (t : u32) (d : u32) : bool
+  ensures result ==> apart c k l n b m o a t d
+  decreases d
+with apart
+= let tb : usize = b.term in
+  let x = nth_arg l (tb + t) 0 in
+  let y = nth_arg l (tb + t) 1 in
+  if is_of_one c l b t 19 x then is_alike c k l n b m o a x
+  else if is_of_two c l b t 18 x y then (
+    let w = nth_arg l (tb + y) 0 in
+    is_of_one c l b y 19 w && is_turned c k l n b m o a x w)
+  else d > 0 && is_of_two c l b t 55 x y && (is_apart c k l n b m o a x (d - 1) || is_apart c k l n b m o a y (d - 1))
+
+let spec clause_apart (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (p : usize) (o : usize) (q : usize) (t : u32) : bool @opaque
+= means c.class c.oname q = 234 ==>
+  (forall (j in start k.uend q .. get k.uend q). get k.uses j < get k.takes p && apart c k l n b m o (get k.uses j) t 64)
+
+let is_clause_apart (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (p : usize) (o : usize) (q : usize) (t : u32) : bool
+  ensures result ==> clause_apart c k l n b m p o q t
+with clause_apart
+= if meaning c.class c.oname q <> 234 then true
+  else (
+    let ok : mutable bool = true in
+    for j in from_row k.uend q .. row k.uend q
+      invariant ok ==> (forall (i in start k.uend q .. j). get k.uses i < get k.takes p && apart c k l n b m o (get k.uses i) t 64)
+    do
+      let a = row k.uses j in
+      if ok && (a >= row k.takes p || is_apart c k l n b m o a t 64 = false) then ok <- false else ()
+    done;
+    ok)
+
+let spec all_apart (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (p : usize) (o : usize) (t : u32) : bool @opaque
+= forall (q in start c.fend p .. get c.fend p). clause_apart c k l n b m p o q t
+
+let are_all_apart (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (p : usize) (o : usize) (t : u32) : bool
+  ensures result ==> all_apart c k l n b m p o t
+with all_apart
+= let ok : mutable bool = true in
+  for q in from_row c.fend p .. row c.fend p
+    invariant ok ==> (forall (i in start c.fend p .. q). clause_apart c k l n b m p o i t)
+  do if ok && is_clause_apart c k l n b m p o q t = false then ok <- false else () done;
+  ok
+
+let spec given_apart (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (t : u32) : bool @opaque
+= forall (a : u32). a < get k.uend o - start k.uend o ==> apart c k l n b m o a t 64
+
+let is_given_apart (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (t : u32) : bool
+  ensures result ==> given_apart c k l n b m o t
+with given_apart
+= let count : u32 = row k.uend o -| (if o = 0 then 0 else row k.uend (o - 1)) in
+  let ok : mutable bool = true in
+  for a in 0 .. count
+    invariant ok ==> (forall (i : u32). i < a ==> apart c k l n b m o i t 64)
+  do if ok && is_apart c k l n b m o a t 64 = false then ok <- false else () done;
+  ok
+
+let rec spec echo (c : core) (l : logic) (b : base) (m : u32) (x : u32) (y : u32) (d : u32) : bool @opaque
+  decreases d
+= let u = arg_of l (b.term + x) 0 in
+  let w = arg_of l (b.term + x) 1 in
+  x = y || copied c.class l b.term m x y 16 ||
+  d > 0 && of_two c l b x 18 u w && (echo c l b m u y (d - 1) || echo c l b m w y (d - 1))
+
+let rec is_echo (c : core) (l : logic) (b : base) (m : u32) (x : u32) (y : u32) (d : u32) : bool
+  ensures result ==> echo c l b m x y d
+  decreases d
+with echo
+= let tb : usize = b.term in
+  let u = nth_arg l (tb + x) 0 in
+  let w = nth_arg l (tb + x) 1 in
+  if x = y || is_copied c.class l b.term m x y 16 then true
+  else d > 0 && is_of_two c l b x 18 u w && (is_echo c l b m u y (d - 1) || is_echo c l b m w y (d - 1))
+
+let rec spec echoed (c : core) (l : logic) (b : base) (m : u32) (x : u32) (y : u32) (d : u32) : bool @opaque
+  decreases d
+= let u = arg_of l (b.term + y) 0 in
+  let w = arg_of l (b.term + y) 1 in
+  echo c l b m x y 64 ||
+  d > 0 && of_two c l b y 18 u w && echoed c l b m x u (d - 1) && echoed c l b m x w (d - 1)
+
+let rec is_echoed (c : core) (l : logic) (b : base) (m : u32) (x : u32) (y : u32) (d : u32) : bool
+  ensures result ==> echoed c l b m x y d
+  decreases d
+with echoed
+= let tb : usize = b.term in
+  let u = nth_arg l (tb + y) 0 in
+  let w = nth_arg l (tb + y) 1 in
+  if is_echo c l b m x y 64 then true
+  else d > 0 && is_of_two c l b y 18 u w && is_echoed c l b m x u (d - 1) && is_echoed c l b m x w (d - 1)
+
+let spec reach_of (l : logic) (b : base) (t : u32) : u32
+= arg_of l (b.term + arg_of l (b.term + t) 0) 0
+
+let the_reach (l : logic) (b : base) (t : u32) : u32
+= let tb : usize = b.term in
+  nth_arg l (tb + nth_arg l (tb + t) 0) 0
+
+let spec asks_both (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (t : u32) : bool @opaque
+= let both = arg_of l (b.term + t) 0 in
+  let differ = arg_of l (b.term + t) 1 in
+  let p : usize = if get n.one o = 0 then 0 else get n.one o - 1 in
+  of_two c l b t 18 both differ &&
+  of_two c l b both 18 (reach_of l b t) (arg_of l (b.term + both) 1) &&
+  echoed c l b m (reach_of l b t) (arg_of l (b.term + both) 1) 64 &&
+  (means c.class c.oname o = 203 && given_apart c k l n b m o differ ||
+   means c.class c.oname o = 8 && get n.one o <> 0 && get c.fname p = get c.callee o && has k o (get k.takes p) && all_apart c k l n b m p o differ)
+
+let does_ask_both (c : core) (k : code) (l : logic) (n : notes) (b : base) (m : u32) (o : usize) (t : u32) : bool
+with asks_both
+= let tb : usize = b.term in
+  let both = nth_arg l (tb + t) 0 in
+  let differ = nth_arg l (tb + t) 1 in
+  let x = nth_arg l (tb + both) 0 in
+  let y = nth_arg l (tb + both) 1 in
+  if is_of_two c l b t 18 both differ = false || is_of_two c l b both 18 x y = false || is_echoed c l b m x y 64 = false then false
+  else (
+    let q = meaning c.class c.oname o in
+    if q = 203 then is_given_apart c k l n b m o differ
+    else (
+      let y' = row n.one o in
+      if q <> 8 || y' = 0 then false
+      else (
+        let p : usize = y' - 1 in
+        row c.fname p = row c.callee o && does_have k o (row k.takes p) && are_all_apart c k l n b m p o differ)))

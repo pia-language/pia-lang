@@ -60,6 +60,7 @@ tells=$(string pia_contract.tells)
 is "another constant" "$(each "$top" "$terms" "$again" "$other")" " shown over passed either"
 # What says that both are told the same is not a `tells` clause.
 is "no clause" "$(each "$named" "$ops" "$tells" "$(string func.return)")" " shown over passed either either"
-# A goal about two runs is taken for one that a call asks for.
-is "another kind" "$(each "$kind" "$goals" 14 0)" " - - - either -"
+# A goal about two runs is taken for one that a call asks for: calls then have
+# none about two runs, and the file is refused.
+is "another kind" "$(each "$kind" "$goals" 14 0)" " - - - - -"
 echo PASS

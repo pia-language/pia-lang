@@ -1,7 +1,7 @@
 # What the tests of pia-check on core files share, read by check_test.sh,
 # facts_test.sh, loops_test.sh,
 # counting_test.sh, gone_test.sh, lasting_test.sh, lends_test.sh, held_test.sh,
-# marks_test.sh, owned_test.sh, runs_test.sh, copies_test.sh, solve_test.sh, guarded_test.sh, raised_test.sh,
+# marks_test.sh, owned_test.sh, runs_test.sh, telling_test.sh, copies_test.sh, solve_test.sh, guarded_test.sh, raised_test.sh,
 # within_test.sh and yielded_test.sh once they have set `check`, the checker, and `core`, the file whose words they
 # read. They are tests apart as the many small programs that they start are slow
 # to start on macOS (#2157).
