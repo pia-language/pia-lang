@@ -530,11 +530,6 @@
   "tests/verify/target_items.pia": {},
   "tests/verify/target_queries.pia": {},
   "tests/verify/target_theory.pia": {},
-  "tests/verify/tells.pia": {
-   "goals": 20,
-   "contracts": 3,
-   "instances": 3
-  },
   "tests/verify/theory_check_budget.pia": {},
   "tests/verify/theory_record_triggers.pia": {
    "contracts": 2
@@ -815,6 +810,7 @@
   "tests/verify/tactics.pia",
   "tests/verify/target.pia",
   "tests/verify/target_contracts.pia",
+  "tests/verify/tells.pia",
   "tests/verify/theory_buffers.pia",
   "tests/verify/theory_closure.pia",
   "tests/verify/theory_false_goal.pia",

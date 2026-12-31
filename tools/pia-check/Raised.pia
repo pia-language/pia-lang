@@ -22,7 +22,9 @@
    - that of a load or a store, that the index is within the buffer's length,
      and that of a slice, that its bounds are, in order;
    - that of a store that moves an element out, that its slot is full, and of
-     one that fills a slot, that it is empty.
+     one that fills a slot, that it is empty;
+   - that of a call that tells something, or a return that makes something
+     public, that it is the same in two runs (Pia.Check.Telling).
 
    piac asks for a contradiction from what holds there and the claim's
    negation. A goal is met when each part of what it asks is true, the
@@ -58,6 +60,8 @@ import Pia.Check.Parts.Parts { dwindles, does_dwindle }
 import Pia.Check.Asked.Asked { place, at_call, shrinks, settled, does_shrink, outweighs, does_outweigh, is_settled, wants, says, does_say, tells, does_tell, does_want, note_calls, keeps, lowers, does_keep, does_lower, slotted, is_slotted, note_held }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Written.Written { day_of, the_day }
+import Pia.Check.Runs.Runs { many, the_many }
+import Pia.Check.Telling.Telling { asks_both, reach_of, does_ask_both, the_reach }
 import Pia.Check.Needed.Needed { needed, is_needed }
 import Pia.Check.Always.Always { terms, whole, is_whole, ready, note_fine, note_row, note_facts, holds, does_hold, after, is_after }
 import Pia.Check.Ladder.Ladder { check_ordered, note_heights }
@@ -283,7 +287,9 @@ let spec fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z 
 
 let spec met (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
 = steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
-  get c.status g = 0 && get l.asks g <> 0 && after l (start l.xend f) (get m.said.last f) (get l.facts g) && only c k l n f b i (point c n b i g) g (get l.asks g - 1) false 64
+  get c.status g = 0 && get l.asks g <> 0 && after l (start l.xend f) (get m.said.last f) (get l.facts g) &&
+  (get c.kind g <> 14 && only c k l n f b i (point c n b i g) g (get l.asks g - 1) false 64 ||
+   get c.kind g = 14 && asks_both c k l n b (many l f) (b.op + i) (get l.asks g - 1) && only c k l n f b i i g (reach_of l b (get l.asks g - 1)) false 64)
 
 let rec is_around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool
   ensures result ==> around c k l n f b i t
@@ -466,7 +472,9 @@ with met
   let o = ob + i in
   let t = row l.asks g in
   if t = 0 || row c.status g <> 0 || g < from_row c.oend o || g >= row c.oend o then false
-  else is_after l (from_row l.xend f) (row m.said.last f) (row l.facts g) && is_only c k l n f b i (the_point c n b i g) g (t - 1) false 64
+  else if is_after l (from_row l.xend f) (row m.said.last f) (row l.facts g) = false then false
+  else if row c.kind g = 14 then does_ask_both c k l n b (the_many l f) o (t - 1) && is_only c k l n f b i i g (the_reach l b (t - 1)) false 64
+  else is_only c k l n f b i (the_point c n b i g) g (t - 1) false 64
 
 let spec met_inside (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (from : [u32]) (whose : [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
 = let o : usize = b.op + i in
