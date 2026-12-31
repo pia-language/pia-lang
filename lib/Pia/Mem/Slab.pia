@@ -174,6 +174,11 @@ interface Slabs = sig
   let lemma bits_live : (h : Pia.Mem.Blocks.Blocks.heap) -> (s : u64) -> (c : u64) -> (w : u64) -> unit
     requires s < 8388608 && c < 7
     ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (take_bits h s c w) x = (Pia.Mem.Blocks.Blocks.live h x || (span x = s && cl x = c && has w (blk x)))
+  (** Every block of mask w of span s, of class c, given back: what `give_word` does to the heap. *)
+  let spec give_bits : (h : Pia.Mem.Blocks.Blocks.heap) -> (s : u64) -> (c : u64) -> (w : u64) -> Pia.Mem.Blocks.Blocks.heap
+  let lemma bits_dead : (h : Pia.Mem.Blocks.Blocks.heap) -> (s : u64) -> (c : u64) -> (w : u64) -> unit
+    requires s < 8388608 && c < 7
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (give_bits h s c w) x = (Pia.Mem.Blocks.Blocks.live h x && (span x = s && cl x = c && has w (blk x)) = false)
   (** A mask within class c has no block past the class's last. *)
   let lemma in_class : (b : u64) -> (c : u8) -> unit
     requires c < 7 && (b & ~(full c)) = 0
@@ -203,6 +208,10 @@ interface Slabs = sig
   let lemma low_off : (w : u64) -> unit
     requires w <> 0
     ensures forall (j : u32). has (w & (w - 1)) j = (has w j && j <> ctz w)
+  (** A mask with bit j set has j and what it had. *)
+  let lemma or_bit : (b : u64) -> (j : u32) -> unit
+    requires j < 64
+    ensures forall (k : u32). has (b | (1u64 << j)) k = (has b k || k = j)
   let lemma none_has : (u : unit) -> unit
     ensures forall (j : u32). has 0 j = false
   let clear_all : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> (s : usize) -> unit
@@ -298,6 +307,37 @@ interface Slabs = sig
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.used = old p.used
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) (b.i & m)
+    costs calls <= 1
+    costs iterations <= 0
+  (** Span s of q, of class c with free mask b, after the blocks of mask w come back: p takes what q took but those. *)
+  let lemma word_given : (t : type) -> (r : region) -> (p : slab t r) -> (q : slab t r) -> (s : usize) -> (c : u8) -> (b : u64) -> (w : u64) -> unit
+    requires c < 7 && s < q.used && p.used = q.used && len p.cls = len q.cls && len p.bits = len q.bits && q.used <= len q.bits && q.used <= len q.cls
+    requires q.cls.[s] = c && q.bits.[s] = b && (b & w) = 0 && ((b | w) & ~(full c)) = 0
+    requires (p.cls.[s] = c && p.bits.[s] = (b | w)) || (p.cls.[s] = 7 && (b | w) = full c)
+    requires forall (y in 0 .. q.used). y = s || (p.cls.[y] = q.cls.[y] && p.bits.[y] = q.bits.[y])
+    ensures forall (x : u64). taken p x = (taken q x && (span x = s && cl x = c && has w (blk x)) = false)
+  (** Agreement survives giving back every block of mask w of span s at once. *)
+  let lemma gave_word : (t : type) -> (r : region) -> (p : slab t r) -> (q : slab t r) -> (s : u64) -> (c : u64) -> (w : u64) -> unit
+    requires agree q && s < 8388608 && c < 7 && p.heap = give_bits q.heap s c w
+    requires forall (x : u64). taken p x = (taken q x && (span x = s && cl x = c && has w (blk x)) = false)
+    ensures agree p
+  (** The lowest bit of w within class c and not free in b, and the rest of w too: then all of w. *)
+  let lemma one_bit : (b : u64) -> (c : u64) -> (w : u64) -> (j : u64) -> unit
+    requires w <> 0 && j = ctz w && c < 7 && j < (64 >> c) && ((b >> j) & 1) = 0
+    requires ((w & (w - 1)) & ~(full c)) = 0 && (b & (w & (w - 1))) = 0
+    ensures (w & ~(full c)) = 0 && (b & w) = 0
+  (** Blocks of mask w of span s, of class c, all lent: the span is in use with class c, w is within the class, and none of its bits is free. *)
+  let lemma word_live : (t : type) -> (r : region) -> (p : slab t r) -> (s : u64) -> (c : u64) -> (w : u64) -> unit
+    requires ok p && s < 8388608 && c < 7
+    requires forall (x : u64). (span x = s && cl x = c && has w (blk x)) ==> Pia.Mem.Blocks.Blocks.live p.heap x
+    ensures w = 0 || (s < p.used && p.cls.[s] = c)
+    ensures (w & ~(full c)) = 0 && (p.bits.[s] & w) = 0
+  (** Gives back at once the blocks of mask w of span s, which are all lent: the other side of `pick_word`. A span that is then whole goes idle, as in `give`. *)
+  let give_word : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (s : usize) -> (w : u64) -> unit
+    requires ok p && s < p.used && p.cls.[s] < 7 && w <> 0 && (w & ~(full p.cls.[s])) = 0 && (p.bits.[s] & w) = 0
+    ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
+    ensures p.used = old p.used
+    ensures p.heap = give_bits (old p.heap) s (old p.cls.[s]) w
     costs calls <= 1
     costs iterations <= 0
   let lemma empty : (t : type) -> (r : region) -> (p : slab t r) -> unit
@@ -692,6 +732,18 @@ let lemma bits_live (h : Pia.Mem.Blocks.Blocks.heap) (s : u64) (c : u64) (w : u6
 = if w = 0 then ()
   else bits_live (Pia.Mem.Blocks.Blocks.take h ((s << 9) | ((ctz w) << 3) | c)) s c (w & (w - 1))
 
+let rec spec give_bits (h : Pia.Mem.Blocks.Blocks.heap) (s : u64) (c : u64) (w : u64) : Pia.Mem.Blocks.Blocks.heap
+  requires s < 8388608 && c < 7
+  decreases w
+= if w = 0 then h
+  else give_bits (Pia.Mem.Blocks.Blocks.give h ((s << 9) | ((ctz w) << 3) | c)) s c (w & (w - 1))
+
+let lemma bits_dead (h : Pia.Mem.Blocks.Blocks.heap) (s : u64) (c : u64) (w : u64) : unit
+  decreases w
+  with span, blk, cl, has
+= if w = 0 then ()
+  else bits_dead (Pia.Mem.Blocks.Blocks.give h ((s << 9) | ((ctz w) << 3) | c)) s c (w & (w - 1))
+
 let lemma in_class (b : u64) (c : u8) : unit
   with has
 = ()
@@ -709,6 +761,10 @@ let lemma low_has (w : u64) : unit
 = ()
 
 let lemma low_off (w : u64) : unit
+  with has
+= ()
+
+let lemma or_bit (b : u64) (j : u32) : unit
   with has
 = ()
 
@@ -904,6 +960,72 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
        (refill p s nb;
         assert (forall (x : u64). taken p x = (x <> i && taken (old p) x));
         gave p (old p) i))
+
+(* The lowest bit of w, block j of a span of class c that is lent, with
+   the rest of w already within the class and lent. *)
+let lemma one_bit (b : u64) (c : u64) (w : u64) (j : u64) : unit @solver(smt)
+= ()
+
+let lemma word_live (t : type) (r : region) (p : slab t r) (s : u64) (c : u64) (w : u64) : unit
+  decreases w
+  with taken, has
+= if w = 0 then ()
+  else
+    (let j : u64 = ctz w in
+     let x : u64 = (s << 9) | (j << 3) | c in
+     low_has w;
+     unpack x s j c;
+     agreeing p x;
+     low_off w;
+     word_live p s c (w & (w - 1));
+     one_bit p.bits.[s] c w j)
+
+let lemma word_given (t : type) (r : region) (p : slab t r) (q : slab t r) (s : usize) (c : u8) (b : u64) (w : u64) : unit
+  with taken, has
+= ()
+
+let lemma gave_word (t : type) (r : region) (p : slab t r) (q : slab t r) (s : u64) (c : u64) (w : u64) : unit
+  with agree
+= bits_dead q.heap s c w
+
+let give_word (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usize) (w : u64) : unit
+= span_ok p s;
+  let c : int{0..6} = p.cls.[s] in
+  let b0 : u64 = p.bits.[s] in
+  let nb : u64 = (b0 | w) in
+  let s8 : u64 = s in
+  let c8 : u64 = c in
+  p.heap <- give_bits p.heap s8 c8 w;
+  (with listed, placed_in, masks in assert (core p));
+  full_bits p.cls.[s];
+  let cc : u8 = c in
+  let whole : u64 = 18446744073709551615u64 >> (64u8 - (64u8 >> cc)) in
+  (if nb = whole && p.idle < p.n then
+     (if b0 = 0 then vacate p s
+      else
+        (let k0 = p.pos.[s] in
+         let t0 = p.tops.[c] in
+         let f = (t0 - 1) * 8 + c in
+         let a = p.lst.[f] in
+         p.lst.[k0] <- a;
+         p.pos.[a] <- k0;
+         p.lst.[f] <- s;
+         p.pos.[s] <- f;
+         p.tops.[c] <- t0 - 1;
+         p.bits.[s] <- 0;
+         (* As in give_masked: s swaps places with the last span of its
+            list that has a free block, and then goes idle. *)
+         assert p.lst.[f] = s && p.pos.[s] = f;
+         assert k0 = f || (p.lst.[k0] = a && p.pos.[a] = k0);
+         assert (f & 7) = c && (f >> 3) = t0 - 1;
+         assert (forall (y in 0 .. p.used). p.lst.[p.pos.[y]] = y);
+         (with listed in assert (listed p));
+         (with placed_in in assert (placed_in p));
+         (with masks in assert (masks p));
+         vacate p s))
+   else refill p s nb);
+  word_given p (old p) s cc b0 w;
+  gave_word p (old p) s8 c8 w
 
 let give (t : type) (r : region) (@keeps p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) : unit
 = let i : u64 = b.i in
