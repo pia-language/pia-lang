@@ -27,3 +27,18 @@ let sizes (xs : inout mutable [u32]) (n : usize) (k : usize) : u32
   requires 0 < k && k <= 1000 && n <= 1000 && n * k < len xs && xs.[n * k] <= 9
 = spread i in 0 .. n do xs.[k * i] <- 1; xs.[k * i] <- xs.[k * i] + 1 done;
   xs.[n * k] + 1
+
+(* What the loop ensures of each iteration holds of them all after it: of the
+   cell that an iteration writes, beside what it read, and of one in a tile. *)
+let each (xs : inout mutable [u32]) (ys : [u32]) (n : usize) : u32
+  requires 5 < n && n <= len xs && n <= len ys && ys.[5] <= 9
+= spread i in 0 .. n ensures xs.[i] = ys.[i] do
+    let y = ys.[i] in
+    xs.[i] <- y
+  done;
+  xs.[5] + 1
+
+let first (xs : inout mutable [u32]) (n : usize) (k : usize) : u32
+  requires 0 < k && k <= 1000 && 5 < n && n <= 1000 && n * k <= len xs
+= spread i in 0 .. n ensures xs.[k * i] = 7 do xs.[k * i] <- 7 done;
+  xs.[0] + 1
