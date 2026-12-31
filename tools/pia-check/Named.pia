@@ -31,6 +31,8 @@ interface Named = sig
   let is_renamed : (class : [u8]) -> (l : logic) -> (pair : [u32]) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (q : u32) -> (y : u32) -> (n : u32) -> bool
     ensures result ==> renamed class l pair kb tb xb p q y n
     decreases n
+  let is_named_as : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (q : u32) -> (z : u32) -> (y : u32) -> bool
+    ensures result ==> named_as class l tb xb q z y
   let is_binds_none : (k : u8) -> bool
     ensures result = binds_none k
   (** What the last of the facts that end at y to say so says that q is, 1 more

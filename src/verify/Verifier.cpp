@@ -2243,6 +2243,9 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
           o.keepsToWrite = keeps[1];
         }
       }
+      // Whose result the state starts as.
+      if (auto starts = op->getAttrOfType<mlir::StringAttr>("pia.starts"))
+        o.callee = starts.str();
       for (size_t i : outcomesOf.lookup(op))
         o.goals.push_back({static_cast<uint32_t>(outcomes[i].kind),
                            static_cast<uint32_t>(outcomes[i].status),

@@ -619,6 +619,20 @@ pia_library(
 )
 
 pia_library(
+    name = "lasting",
+    src = "Lasting.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":held",
+        ":lends",
+        ":named",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "within",
     src = "Within.pia",
     target_compatible_with = PIA_TARGETS,
@@ -853,6 +867,7 @@ pia_binary(
         ":inlined",
         ":instances",
         ":kernels",
+        ":lasting",
         ":laws",
         ":laying",
         ":lends",

@@ -1955,6 +1955,9 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
     op->setAttr("pia.locked", b_.getUnitAttr());
   if (decl.perThread)
     op->setAttr("pia.per_thread", b_.getStringAttr(decl.name));
+  if (decl.entryInvariant)
+    op->setAttr("pia.starts",
+              b_.getStringAttr(cat(sema::kInitPrefix, decl.name)));
   BindingPtr b = bind(decl.name, op.getResult(), t, true);
   b->modifiers = "borrowed inout mutable";
   b->writable = true;
@@ -2757,6 +2760,10 @@ bool Gen::bindInstances(const Node &item,
                               b_.getArrayAttr(init));
     if (f->perThread)
       op->setAttr("pia.per_thread", b_.getStringAttr(key));
+    if (f->invariant)
+      op->setAttr("pia.starts", b_.getStringAttr(cat("definition of ",
+                                                   sema::kInitPrefix,
+                                                   inst.family)));
     BindingPtr b = bind(key, op.getResult(), t, true);
     b->modifiers = "borrowed inout mutable";
     b->writable = true;
