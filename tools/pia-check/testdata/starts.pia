@@ -1,4 +1,4 @@
-(* Where buffers start, for check_test.sh: a goal about an address asks for
+(* Where buffers start, for loops_test.sh: a goal about an address asks for
    where the buffer or a part of it is, and what no goal claims is so of any
    memory. *)
 module Starts @trusted

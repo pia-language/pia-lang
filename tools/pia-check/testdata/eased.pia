@@ -1,5 +1,5 @@
 (* Loops whose invariants piac asks for on entry under several ranges, each of
-   which every element of a buffer is in, for check_test.sh. *)
+   which every element of a buffer is in, for loops_test.sh. *)
 
 (* It reads an element of each of two buffers, so there are two ranges. *)
 let calm (xs : inout mutable [u32]) (ys : inout mutable [u32]) (n : usize) : unit

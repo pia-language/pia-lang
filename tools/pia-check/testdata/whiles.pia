@@ -1,5 +1,5 @@
 (* A `while` loop whose condition reads an element and calls a function, for
-   check_test.sh. After the loop its condition is false of what the loop
+   loops_test.sh. After the loop its condition is false of what the loop
    leaves, where a goal names what the call gives by the call. *)
 let near (a : u8) (b : u8) : bool
   ensures result = (a / 2 = b / 2)

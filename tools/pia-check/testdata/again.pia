@@ -1,5 +1,5 @@
 (* What the goals of a function know of a buffer's elements, for
-   check_test.sh: `seen` reads one that is not its parameter but what a call
+   loops_test.sh: `seen` reads one that is not its parameter but what a call
    gave it, whose elements are in their type's range too, and `sum` reads an
    element of two fields, where piac says twice that the index is within
    bounds, having proved it once. *)

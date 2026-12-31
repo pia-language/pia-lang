@@ -1,4 +1,4 @@
-(* What a division of numbers that may be negative gives, for check_test.sh:
+(* What a division of numbers that may be negative gives, for facts_test.sh:
    nothing here is left to the compiler's word. *)
 let over (a : i8) (b : i8) : i16
   requires b <> 0

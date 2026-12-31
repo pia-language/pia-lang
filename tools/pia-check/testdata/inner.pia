@@ -1,4 +1,4 @@
-(* What check_test.sh checks the facts of: a function in a specification that
+(* What facts_test.sh checks the facts of: a function in a specification that
    has a quantifier of its own, which a formula calls for every value of
    another quantifier's variable. *)
 let spec under (xs : [u8]) (n : usize) (b : usize) : bool

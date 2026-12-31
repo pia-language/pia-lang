@@ -1,5 +1,5 @@
 (* What a function in a specification means of a number that is worked out,
-   for check_test.sh: what it promises holds of a `u8`, and that a mask, a shift,
+   for facts_test.sh: what it promises holds of a `u8`, and that a mask, a shift,
    a quotient, a remainder or a sum is one follows from what it is worked out
    from, not from any fact that says so. *)
 let spec low (v : u8) : bool
