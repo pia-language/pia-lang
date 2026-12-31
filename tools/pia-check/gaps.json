@@ -4,7 +4,6 @@
    "instances": 3
   },
   "lib/Pia/Core/Algo/Heap.pia": {
-   "meanings": 3,
    "instances": 15
   },
   "lib/Pia/Core/Algo/Merge.pia": {
@@ -21,26 +20,22 @@
   "lib/Pia/Core/Algo/Permutation.pia": {},
   "lib/Pia/Core/Algo/Remove.pia": {},
   "lib/Pia/Core/Algo/Search.pia": {
-   "meanings": 1,
    "instances": 3
   },
   "lib/Pia/Core/Algo/Set.pia": {
-   "meanings": 2,
    "instances": 9
   },
   "lib/Pia/Core/Algo/SetSymmetric.pia": {
-   "meanings": 1,
    "instances": 9
   },
   "lib/Pia/Core/Algo/SetUnion.pia": {
-   "meanings": 1,
    "instances": 9
   },
   "lib/Pia/Core/Algo/Sort.pia": {},
   "lib/Pia/Core/Ascii.pia": {},
   "lib/Pia/Core/Bit.pia": {},
   "lib/Pia/Core/Charconv.pia": {
-   "meanings": 2
+   "meanings": 1
   },
   "lib/Pia/Core/Digits.pia": {},
   "lib/Pia/Core/Hash.pia": {},
@@ -59,7 +54,6 @@
    "meanings": 1
   },
   "lib/Pia/Math/Cost.pia": {
-   "meanings": 3,
    "instances": 6
   },
   "lib/Pia/Math/Log.pia": {},
@@ -156,7 +150,7 @@
    "instances": 1
   },
   "tests/verify/const_array_views.pia": {
-   "meanings": 2
+   "meanings": 1
   },
   "tests/verify/constraint_deduction.pia": {},
   "tests/verify/consts.pia": {},
@@ -410,16 +404,13 @@
    "facts": 1
   },
   "tests/verify/quantified_slots.pia": {},
-  "tests/verify/range_adaptors.pia": {
-   "meanings": 1
-  },
+  "tests/verify/range_adaptors.pia": {},
   "tests/verify/range_arith.pia": {},
   "tests/verify/range_bounds.pia": {
    "facts": 1
   },
   "tests/verify/range_move.pia": {},
   "tests/verify/range_views.pia": {
-   "meanings": 1,
    "instances": 3
   },
   "tests/verify/raw_strings.pia": {},
@@ -477,8 +468,7 @@
   "tests/verify/shift_width.pia": {},
   "tests/verify/short_circuit_writes.pia": {},
   "tests/verify/size_classes.pia": {
-   "calls": 1,
-   "meanings": 1
+   "calls": 1
   },
   "tests/verify/slice_aggregates.pia": {
    "goals": 1
@@ -584,8 +574,7 @@
   "tests/verify/type_match.pia": {},
   "tests/verify/uncalled_instances.pia": {},
   "tests/verify/unguarded_budget.pia": {
-   "calls": 5,
-   "meanings": 1
+   "calls": 5
   },
   "tests/verify/unit_params.pia": {
    "instances": 2
@@ -618,13 +607,9 @@
    "instances": 1
   },
   "tests/verify/verify_only_generic.pia": {},
-  "tests/verify/view_results.pia": {
-   "meanings": 1
-  },
+  "tests/verify/view_results.pia": {},
   "tests/verify/wait_overloads.pia": {},
-  "tests/verify/walks.pia": {
-   "meanings": 1
-  },
+  "tests/verify/walks.pia": {},
   "tests/verify/where_region_arg.pia": {
    "contracts": 1,
    "instances": 1
