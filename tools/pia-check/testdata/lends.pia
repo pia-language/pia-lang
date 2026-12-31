@@ -28,3 +28,10 @@ let on (at : u64) : unit
 let as_many (at : u64) (n : int{1..9}) : unit
   requires unsafe lent at 100 && at % 8 = 0
 = some n at
+
+(* The bytes of a buffer of words, whose other words are as they were. *)
+let word (b : inout mutable [u64]) (i : int{1..2}) : u64
+  requires len b = 4 && b.[0] = 1
+  ensures result = 1
+= one (unsafe pointer b + i * 8) 3;
+  b.[0]

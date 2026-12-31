@@ -284,10 +284,10 @@
   "tests/verify/law_conclusion_trigger.pia": {},
   "tests/verify/lease_moved_out.pia": {},
   "tests/verify/lent_bytes.pia": {
-   "goals": 10,
+   "goals": 9,
    "promises": 2,
    "contracts": 3,
-   "facts": 9
+   "facts": 4
   },
   "tests/verify/lent_given.pia": {
    "goals": 7,

@@ -1690,7 +1690,7 @@ private:
                  llvm::ArrayRef<Value> operands, std::vector<Lent> &out);
 
   bool takeBack(const std::vector<const Node *> &args,
-                llvm::ArrayRef<Lent> lents, llvm::StringRef callee);
+                llvm::ArrayRef<Lent> lents, const sema::FuncSig &sig);
 
   Value bytesOf(Location l, const Place &at);
 
