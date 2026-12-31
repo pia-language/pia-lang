@@ -21,7 +21,7 @@
 // CHECK: handover_errors.pia:[[#]]:14: error: 'glass' is lent to 'it', so it cannot be moved
 // CHECK-NOT: error:
 *)
-import Pia.Sync.Handover.Handovers { slot, desk, board, gap, draw, take, put, start_read, look, end_read }
+import Pia.Sync.Handover.Handovers { slot, desk, board, gap, number, draw, take, put, stay_to_read, start_read, look, end_read }
 
 let count = type { n : u32 }
 
@@ -42,7 +42,9 @@ let leaves (d : borrowed desk count) : unit
 
 (* The data is read after others may write it. *)
 let late (b : borrowed board count) : u32
-= let glass = start_read b (draw b) in
+= let k : mutable number = draw b in
+  stay_to_read b k;
+  let glass = start_read b k in
   let it = look b glass in
   end_read b glass;
   it.[0].n

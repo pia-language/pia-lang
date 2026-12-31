@@ -1420,6 +1420,8 @@ qualifiedImports(const Node &program, const ImportNames &names,
     if (next && next->kind == K::Dot) {
       if (auto a = aliases.find(name); a != aliases.end())
         out[t.loc.offset] = a->second;
+      else if (auto u = unqualified.find(name); u != unqualified.end())
+        out[t.loc.offset] = u->second; // A theory's `T.f`, or a state's `s.f`.
       continue;
     }
     if (next && next->kind == K::Colon)
@@ -1444,6 +1446,10 @@ void qualifyNames(Node &n, const ImportNames &names) {
       if (d.size() > alias.size() && d.compare(0, alias.size(), alias) == 0 &&
           d[alias.size()] == '.')
         return module + d.substr(alias.size());
+    const size_t dot = std::min(d.find('.'), d.size());
+    if (auto u = names.unqualified.find(d.substr(0, dot));
+        u != names.unqualified.end())
+      return u->second + d.substr(dot);
     return d;
   };
   preorder(n, [&](Node &m) {

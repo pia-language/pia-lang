@@ -1,12 +1,14 @@
 (* A lock that serves threads in the order they came, built from a desk with
    nothing trusted in it: three threads each add one under it. *)
 import Pia.Sys.Thread.Threads { spawn, join }
-import Pia.Sync.Handover.Handovers { desk, desk_of, draw, take_turn, end_turn, close_desk }
+import Pia.Sync.Handover.Handovers { desk, desk_of, number, draw, stay, take_turn, end_turn, close_desk }
 
 let count = type { n : u32 }
 
 let add_one (d : borrowed desk count) : unit
-= let (pen, c) = take_turn d (draw d) in
+= let k : mutable number = draw d in
+  stay d k;
+  let (pen, c) = take_turn d k in
   end_turn d pen { n = c.n +| 1 }
 
 let program (d : borrowed desk count) : unit
@@ -25,6 +27,8 @@ let no_count_lost () : bool @anyorder
   | Err _ -> true
   | Ok d ->
     program d;
-    let (pen, c) = take_turn d (draw d) in
+    let k : mutable number = draw d in
+    stay d k;
+    let (pen, c) = take_turn d k in
     close_desk d pen;
     c.n = 3

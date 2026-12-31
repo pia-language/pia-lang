@@ -1507,11 +1507,13 @@ back.pia:7:5: error: this runs under the lock of level 2 that 'Pia.Sync.Spin.loc
 <!-- example: line.pia -->
 <!-- flags: --iface-path=. -->
 ```ocaml
-import Pia.Sync.Handover.Handovers { desk, desk_of, draw, take_turn, end_turn, close_desk }
+import Pia.Sync.Handover.Handovers { desk, desk_of, number, draw, stay, take_turn, end_turn, close_desk }
 
 (* Runs f on the data, once every thread that came before has had it. *)
 let in_turn (t : type) (d : borrowed desk t) (f : (it : inout mutable t) -> unit) : unit
-= let (pen, x) = take_turn d (draw d) in
+= let mine : mutable number = draw d in
+  stay d mine;
+  let (pen, x) = take_turn d mine in
   let it : mutable t = x in
   f it;
   end_turn d pen it
@@ -1525,37 +1527,42 @@ let visits (n : usize) : u64
     spread i in 0 .. n do
       in_turn d (let (c : inout mutable count) : unit => c.n <- c.n +| 1)
     done;
-    let (pen, c) = take_turn d (draw d) in
+    let last : mutable number = draw d in
+    stay d last;
+    let (pen, c) = take_turn d last in
     close_desk d pen;
     c.n
 ```
 
-- **`draw` gives a number**, and `take_turn` waits until it is called. It gives the data, and with it a `pen`, the right to give the data back and call the next number.
+- **`draw` gives a number**, and `stay` waits until it is called. `take_turn` then gives the data, and with it a `pen`, the right to give the data back and call the next number.
+- **Only a number that was called may take the data.** `take_turn` requires `mine.up`, which `stay` promises, and so does `called` where it is true. So `take_turn` never waits, and code that leaves out `stay` is a failed goal, not a thread that is held. Only whoever has the number can take its turn, so `up` stays true, whatever other threads do meanwhile.
 - **Numbers and pens are `@linear`, and only a desk makes one.** So a thread cannot leave without giving the data back, give it back twice, or do so at another desk. Each of these is an error:
 
 <!-- example: leaves.pia -->
 <!-- expect: fail -->
 <!-- flags: --iface-path=. -->
 ```ocaml
-import Pia.Sync.Handover.Handovers { desk, draw, take_turn }
+import Pia.Sync.Handover.Handovers { desk, number, draw, stay, take_turn }
 
 let count = type { n : u64 }
 
 let peek (d : borrowed desk count) : u64
-= let (pen, c) = take_turn d (draw d) in
+= let mine : mutable number = draw d in
+  stay d mine;
+  let (pen, c) = take_turn d mine in
   c.n
 ```
 
 ```console
 $ piac --verify --iface-path=. leaves.pia
-leaves.pia:6:8: error: 'pen' has the @linear type Pia.Sync.Handover.pen, so it must be consumed on every path out of its scope, by passing it as 'moved' or returning it; nothing consumes it
-  = let (pen, c) = take_turn d (draw d) in
+leaves.pia:8:8: error: 'pen' has the @linear type Pia.Sync.Handover.pen, so it must be consumed on every path out of its scope, by passing it as 'moved' or returning it; nothing consumes it
+    let (pen, c) = take_turn d mine in
          ^
 ```
 
 - **A `slot` is the same without numbers**: `take` gives its data to whichever thread comes first, with a `gap`, which `put` fills again. `Pia.Sync.Spin` keeps its data in one.
-- **A `board` is a desk that many may read at once.** `start_read` gives a `glass`, through which `look` lends the data until `end_read` takes the glass back. `start_write` gives the data and a pen, once all earlier numbers are done. `Pia.Sync`'s `rwlock` keeps its data on one.
-- **To wait without holding the thread**, ask `called`, or `may_read` and `may_write`, and `wait pause` between. That is how the locks of `Pia.Sync` wait.
+- **A `board` is a desk that many may read at once.** `stay_to_read` waits until a number may read, and `start_read` then gives a `glass`, through which `look` lends the data until `end_read` takes the glass back. `stay_to_write` waits until all earlier numbers are done, and `start_write` then gives the data and a pen. `Pia.Sync`'s `rwlock` keeps its data on one.
+- **To wait without holding the thread**, ask `called`, or `may_read` and `may_write`, and `wait pause` between. That is how the locks of `Pia.Sync` wait, and since they then take the data with a number that was called, a task that waits for a lock is proved not to hold its thread.
 - **The proof is for any number of threads.** [`Handover.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Handover.lean) proves that one thread at a time has the data, or several that only read it, that each knows of every earlier write to it, and that while a thread waits for its number, another can go on. It counts with loads that see old values, as the memory model allows.
 - **The steps are read from the code.** [`Slot.lean`](../tests/lean/Slot.lean), [`Desk.lean`](../tests/lean/Desk.lean) and [`Board.lean`](../tests/lean/Board.lean) start from what the memory model says of a run. They prove that no two threads race for the data, however many there are, if each call takes the steps that they list for its function. Those are then compared with the steps of the compiled functions, which `piac --every-order --calls` writes down as it runs a small program in every order.
 - **What is still trusted** is that a call does with other numbers what it does with those of the small programs.

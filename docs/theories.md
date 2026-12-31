@@ -1259,6 +1259,7 @@ shared.pia:59:3: failed: this still holds after the step 'recv', which another t
 203 proved, 1 failed, 0 skipped
 ```
 
+- **First ask whether a state is needed.** A fact that only the holder of one handle can change is simpler as a spec field of the handle, which needs no mark and which no loop or call forgets. `up` of a `number` in [`Pia.Sync.Handover`](library.md#writing-a-lock) says that its turn has come. Use a state for what two handles say of one thing.
 - **`let side receiver = recv`** in the theory lists the steps that one holder may take, several with commas. `let side sender @many = send` may have any number of holders. A theory with sides is one whose states threads share, and a module has one state of it, [with names](#a-state-with-a-name-of-its-own).
 - **`@side(Chan.receiver id)`** marks the type of a value that holds the side, of the state that its field `id` names. The type is `@linear` and `@sealed`, so nobody copies one or makes one up. A side for one holder is made once for each name, by the function that is the first to use the name, and only one task at a time can use it. One that is `@many` can be made again from another, and a `spread` can share it.
 - **`fresh line`** is a name that no state has had, for the function that makes the handles: `let spec i : int = fresh line in ...`. There always is one. That the names of handles were given is asked for and promised without being written, in loops too.

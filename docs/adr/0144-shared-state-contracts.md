@@ -309,7 +309,16 @@ Sizes compare the steps with each other; they are not durations. Each step bring
 - **Marks that are worked out.** A private function that takes a side over, or calls one that does, has the mark without writing it (`Sides::inferred`), and so does each call of an importer's (`Gen::sidesTaken`). A definition whose interface has the mark takes it from there.
 - **The names of handles stay given** across every call, also one that runs other tasks (`Gen::shareStatics`), and in a loop. A lambda is made where the names of the handles it captures were given, and is called where those it is passed were, which are goals there, and it knows so when it runs (`captureSides`, `passSides`, `lambdaSides` in `src/irgen/Moves.cpp`). `given_stays` in `Contract.lean` proves that both are so whatever ran, wherever the handles are kept, and `given_needed` that it takes the goal at each literal. `pia-check` takes piac's word that a fact is one of these, and counts it: a core file does not say which types are handles.
 - **`assume` has the goals too.** A function that takes no step, but assumes something of a shared state, now has to promise what stands. `ready` is one.
-- **`Handover`** comes in a pull request of its own.
+
+### As built: step 6, Handover
+
+`Pia.Sync.Handover` has no listed state. What it had left to say is that taking the data does not wait, and only the thread with a number can change whether that is so. The number says it itself: `number` has the spec fields `up` and `up_to_read`, `called`, `stay` and their like set them, and `take_turn`, `start_read` and `start_write` require them. So waiting is a function of its own, and `Pia.Sync` proves that a task that waits for a lock does not hold its thread.
+
+- **A listed state was built first, and proved.** Each number had a state by its name, with one side. But `lock` draws a number, so `lock` changes that state, and each function that uses a mutex had to say `@changes(Pia.Sync.Handover.turn_of)`. A spec field needs no mark, and a loop or a call that runs other tasks does not forget it.
+- **When a state is worth listing.** A fact that only the holder of one handle can change belongs in the handle. A state is for what two handles say of one thing, as a channel's two ends do.
+- **The rights to give back** (`gap`, `pen`, `glass`) stay as they are: `@linear` values that only this module makes, so nothing about them needs a contract beyond which cell they are for.
+- **Slots** have no such fact. Whoever asks first has the data, so nobody can know that `take` will not wait.
+- **The Lean proofs did not change.** `stay` only loads, which `Desk.lean` and `Board.lean` allow any call to do, and `take_turn` still reads the turn once, with `acquire`, before it reads the data.
 
 ## Alternatives
 

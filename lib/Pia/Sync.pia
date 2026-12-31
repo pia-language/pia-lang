@@ -4,10 +4,11 @@
    whenever nobody has the lock, so the function may assume it and has to
    leave it so.
 
-   Waiting stops the task, not its thread. The function under the lock cannot
-   wait, so whoever has a lock gives it back soon. No task can wait for one
-   lock while it has another, so no two tasks wait for each other; `lock2`
-   takes two, always in the same order.
+   Waiting stops the task, not its thread: a lock takes its data only with a
+   number that was called. The function under the lock cannot wait, so whoever
+   has a lock gives it back soon. No task can wait for one lock while it has
+   another, so no two tasks wait for each other; `lock2` takes two, always in
+   the same order.
 
    Tasks are served in the order they came: each draws a number, and the lock
    says whose turn it is.
@@ -16,7 +17,7 @@
    Pia.Sync.Handover, and who takes it from there has to give it back, since the
    right to do so is `@linear`. *)
 module Pia.Sync : Locks
-import Pia.Sync.Handover.Handovers { desk, desk_of, board, board_of, number, draw, called, take_turn, end_turn, close_desk, may_read, may_write, start_read, look, end_read, start_write, end_write, close_board }
+import Pia.Sync.Handover.Handovers { desk, desk_of, board, board_of, number, draw, called, stay, take_turn, end_turn, close_desk, may_read, may_write, stay_to_read, stay_to_write, start_read, look, end_read, start_write, end_write, close_board }
 import Pia.Task.Tasks { pause }
 
 interface Locks = sig
@@ -25,15 +26,15 @@ interface Locks = sig
   (** A lock on a `t`, which many tasks may read at once and one may write. *)
   let rwlock = let (t : type) => type { data : board t } @linear @sealed
   (** Waits until a number is called. *)
-  let reach : (t : type) -> (d : borrowed desk t) -> (k : borrowed number) -> unit @suspends
+  let reach : (t : type) -> (d : borrowed desk t) -> (k : inout mutable number) -> unit @suspends
     requires k.id = d.id
-    ensures true
-  let reach_read : (t : type) -> (b : borrowed board t) -> (k : borrowed number) -> unit @suspends
+    ensures k.id = old k.id && k.up
+  let reach_read : (t : type) -> (b : borrowed board t) -> (k : inout mutable number) -> unit @suspends
     requires k.id = b.id
-    ensures true
-  let reach_write : (t : type) -> (b : borrowed board t) -> (k : borrowed number) -> unit @suspends
+    ensures k.id = old k.id && k.up_to_read
+  let reach_write : (t : type) -> (b : borrowed board t) -> (k : inout mutable number) -> unit @suspends
     requires k.id = b.id
-    ensures true
+    ensures k.id = old k.id && k.up
   (** A lock on `x`, or `x` again when there is no memory. *)
   let mutex_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (mutex t) t
   (** Runs `f` on the data, once no other task has the lock. *)
@@ -45,7 +46,7 @@ interface Locks = sig
     ensures true
   (** The end of `lock2`: both numbers are called. *)
   let both : (t : type) -> (u : type) -> (r : type) -> (a : borrowed mutex t) -> (b : borrowed mutex u) -> (one : moved number) -> (two : moved number) -> (f : (x : inout mutable t) -> (y : inout mutable u) -> r) -> r
-    requires one.id = a.data.id && two.id = b.data.id
+    requires one.id = a.data.id && two.id = b.data.id && one.up && two.up
   (** The data, once no task can reach the lock any more. *)
   let into_inner : (t : type) -> (m : moved mutex t) -> borrowed(program) t
   (** A lock on `x` for many readers, or `x` again when there is no memory. *)
@@ -63,39 +64,51 @@ let mutex = let (t : type) => type { data : desk t } @linear @sealed
 let rwlock = let (t : type) => type { data : board t } @linear @sealed
 
 (* The count only shows the prover an end: it is more turns than a machine can
-   take. *)
-let reach (t : type) (d : borrowed desk t) (k : borrowed number) : unit @suspends
+   take. After them all, the thread would wait for the number itself. *)
+let reach (t : type) (d : borrowed desk t) (k : inout mutable number) : unit @suspends
   requires k.id = d.id
-  ensures true
+  ensures k.id = old k.id && k.up
 = let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
-  while left > 0 && called d k = false
+  let up : mutable bool = called d k in
+  while left > 0 && up = false
+    invariant k.id = old k.id && (up ==> k.up)
     decreases left
   do
     left <- left - 1;
-    wait pause
-  done
+    wait pause;
+    up <- called d k
+  done;
+  if up = false then stay d k
 
-let reach_read (t : type) (b : borrowed board t) (k : borrowed number) : unit @suspends
+let reach_read (t : type) (b : borrowed board t) (k : inout mutable number) : unit @suspends
   requires k.id = b.id
-  ensures true
+  ensures k.id = old k.id && k.up_to_read
 = let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
-  while left > 0 && may_read b k = false
+  let up : mutable bool = may_read b k in
+  while left > 0 && up = false
+    invariant k.id = old k.id && (up ==> k.up_to_read)
     decreases left
   do
     left <- left - 1;
-    wait pause
-  done
+    wait pause;
+    up <- may_read b k
+  done;
+  if up = false then stay_to_read b k
 
-let reach_write (t : type) (b : borrowed board t) (k : borrowed number) : unit @suspends
+let reach_write (t : type) (b : borrowed board t) (k : inout mutable number) : unit @suspends
   requires k.id = b.id
-  ensures true
+  ensures k.id = old k.id && k.up
 = let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
-  while left > 0 && may_write b k = false
+  let up : mutable bool = may_write b k in
+  while left > 0 && up = false
+    invariant k.id = old k.id && (up ==> k.up)
     decreases left
   do
     left <- left - 1;
-    wait pause
-  done
+    wait pause;
+    up <- may_write b k
+  done;
+  if up = false then stay_to_write b k
 
 let mutex_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (mutex t) t
 = match desk_of<t> x with
@@ -104,7 +117,7 @@ let mutex_of (t : type where Sendable t) (x : borrowed(program) moved t) : borro
 
 let lock (t : type where Sendable t) (r : type) (m : borrowed mutex t) (f : (it : inout mutable t) -> r) : r @suspends
   ensures true
-= let mine = draw m.data in
+= let mine : mutable number = draw m.data in
   wait (reach m.data mine);
   let (pen, x) = take_turn m.data mine in
   let it : mutable t = x in
@@ -126,21 +139,23 @@ let lock2 (t : type where Sendable t) (u : type where Sendable u) (r : type) (a 
   requires a.data.at <> b.data.at
   ensures true
 = if a.data.at < b.data.at then (
-    let one = draw a.data in
+    let one : mutable number = draw a.data in
     wait (reach a.data one);
-    let two = draw b.data in
+    let two : mutable number = draw b.data in
     wait (reach b.data two);
     both<t, u, r> a b one two f)
   else (
-    let two = draw b.data in
+    let two : mutable number = draw b.data in
     wait (reach b.data two);
-    let one = draw a.data in
+    let one : mutable number = draw a.data in
     wait (reach a.data one);
     both<t, u, r> a b one two f)
 
 let into_inner (t : type) (m : moved mutex t) : borrowed(program) t
 = let { data } = m in
-  let (pen, x) = take_turn data (draw data) in
+  let last : mutable number = draw data in
+  stay data last;
+  let (pen, x) = take_turn data last in
   close_desk data pen;
   x
 
@@ -151,7 +166,7 @@ let rwlock_of (t : type where Sendable t && Shareable t) (x : borrowed(program) 
 
 let read (t : type where Sendable t && Shareable t) (r : type) (l : borrowed rwlock t) (f : (it : borrowed t) -> r) : r @suspends
   ensures true
-= let mine = draw l.data in
+= let mine : mutable number = draw l.data in
   wait (reach_read l.data mine);
   let glass = start_read l.data mine in
   let it = look l.data glass in
@@ -161,7 +176,7 @@ let read (t : type where Sendable t && Shareable t) (r : type) (l : borrowed rwl
 
 let write (t : type where Sendable t && Shareable t) (r : type) (l : borrowed rwlock t) (f : (it : inout mutable t) -> r) : r @suspends
   ensures true
-= let mine = draw l.data in
+= let mine : mutable number = draw l.data in
   wait (reach_write l.data mine);
   let (pen, x) = start_write l.data mine in
   let it : mutable t = x in
@@ -171,6 +186,8 @@ let write (t : type where Sendable t && Shareable t) (r : type) (l : borrowed rw
 
 let into_inner (t : type) (l : moved rwlock t) : borrowed(program) t
 = let { data } = l in
-  let (pen, x) = start_write data (draw data) in
+  let last : mutable number = draw data in
+  stay_to_write data last;
+  let (pen, x) = start_write data last in
   close_board data pen;
   x

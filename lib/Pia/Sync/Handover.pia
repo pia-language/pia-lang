@@ -8,6 +8,10 @@
    value of no bytes, the right to give it back, so a thread that has the data
    cannot forget to, do it twice, or do it where it did not take it.
 
+   At a desk or a board, only a number that was called may take the data, so
+   taking it never waits. To wait is a step of its own: `stay` does with its
+   thread, and a task asks `called` and lets others run between.
+
    This is the only trusted part of a lock built here. Each function is one
    atomic step beside one read or write of the data, and Handover.lean in
    tests/lean proves, for any number of threads, that such steps keep these:
@@ -29,8 +33,8 @@ interface Handovers = sig
   let gap = type { spec at : u64 } @linear @sealed @sendable
   (** A `t` that threads take in the order of their numbers. *)
   let desk = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number; spec id : u64 } @linear @sealed @sendable @shareable
-  (** A place in the line at the desk `id`, which nobody else has. *)
-  let number = type { spec id : u64; n : u64 } @linear @sealed @sendable
+  (** A place in the line at the desk or board `id`, which nobody else has. `up` says that it was called, `up_to_read` that it was called to read. Only `called` and its like say so, and only who holds the number takes its turn, so it stays so. *)
+  let number = type { spec id : u64; n : u64; spec up : bool; spec up_to_read : bool } @linear @sealed @sendable
   (** The right to give back what the desk or board `id` holds, and call the next number. *)
   let pen = type { spec id : u64; n : u64 } @linear @sealed @sendable
   (** A `t` that threads read at once, or one writes, in the order of their numbers. *)
@@ -56,11 +60,16 @@ interface Handovers = sig
   let draw : (t : type) -> (d : borrowed desk t) -> number
     ensures result.id = d.id
   (** Whether it is this number's turn. *)
-  let called : (t : type) -> (d : borrowed desk t) -> (k : borrowed number) -> bool
+  let called : (t : type) -> (d : borrowed desk t) -> (k : inout mutable number) -> bool
     requires k.id = d.id
-  (** Takes the data, once it is this number's turn. *)
+    ensures k.id = old k.id && (result ==> k.up)
+  (** Waits until it is this number's turn, and holds the thread meanwhile. *)
+  let stay : (t : type) -> (d : borrowed desk t) -> (k : inout mutable number) -> unit
+    requires k.id = d.id
+    ensures k.id = old k.id && k.up
+  (** Takes the data. The number was called, so this never waits. *)
   let take_turn : (t : type) -> (d : borrowed desk t) -> (k : moved number) -> borrowed(program) (pen, t)
-    requires k.id = d.id
+    requires k.id = d.id && k.up
     ensures result.0.id = d.id
   (** Puts it back, and calls the next number. *)
   let end_turn : (t : type) -> (d : borrowed desk t) -> (p : moved pen) -> (x : borrowed(program) moved t) -> unit
@@ -75,14 +84,24 @@ interface Handovers = sig
   let draw : (t : type) -> (b : borrowed board t) -> number
     ensures result.id = b.id
   (** Whether this number may read. *)
-  let may_read : (t : type) -> (b : borrowed board t) -> (k : borrowed number) -> bool
+  let may_read : (t : type) -> (b : borrowed board t) -> (k : inout mutable number) -> bool
     requires k.id = b.id
+    ensures k.id = old k.id && (result ==> k.up_to_read)
   (** Whether this number may write. *)
-  let may_write : (t : type) -> (b : borrowed board t) -> (k : borrowed number) -> bool
+  let may_write : (t : type) -> (b : borrowed board t) -> (k : inout mutable number) -> bool
     requires k.id = b.id
-  (** Starts to read, once this number may, and lets the next one read too. *)
+    ensures k.id = old k.id && (result ==> k.up)
+  (** Waits until this number may read, and holds the thread meanwhile. *)
+  let stay_to_read : (t : type) -> (b : borrowed board t) -> (k : inout mutable number) -> unit
+    requires k.id = b.id
+    ensures k.id = old k.id && k.up_to_read
+  (** Waits until this number may write, and holds the thread meanwhile. *)
+  let stay_to_write : (t : type) -> (b : borrowed board t) -> (k : inout mutable number) -> unit
+    requires k.id = b.id
+    ensures k.id = old k.id && k.up
+  (** Starts to read, and lets the next one read too. The number was called to, so this never waits. *)
   let start_read : (t : type) -> (b : borrowed board t) -> (k : moved number) -> glass
-    requires k.id = b.id
+    requires k.id = b.id && k.up_to_read
     ensures result.id = b.id
   (** The data, as long as the glass is not given back. *)
   let look : (t : type) -> (b : borrowed board t) -> (g : borrowed glass) -> borrowed(g) [t]
@@ -91,9 +110,9 @@ interface Handovers = sig
   (** Ends reading. *)
   let end_read : (t : type) -> (b : borrowed board t) -> (g : moved glass) -> unit
     requires g.id = b.id
-  (** Takes the data, once all earlier numbers are done. *)
+  (** Takes the data. The number was called to write, so this never waits. *)
   let start_write : (t : type) -> (b : borrowed board t) -> (k : moved number) -> borrowed(program) (pen, t)
-    requires k.id = b.id
+    requires k.id = b.id && k.up
     ensures result.0.id = b.id
   (** Puts it back, and calls the next number. *)
   let end_write : (t : type) -> (b : borrowed board t) -> (p : moved pen) -> (x : borrowed(program) moved t) -> unit
@@ -123,6 +142,9 @@ interface Handovers = sig
   let await : (at : u64) -> (which : usize) -> (n : u64) -> unit
     requires unsafe lent at 24 && at % 8 = 0
     requires which = 1 || which = 2
+  let arrive : (at : u64) -> (which : usize) -> unit
+    requires unsafe lent at 24 && at % 8 = 0
+    requires which = 1 || which = 2
   let pass : (at : u64) -> (which : usize) -> unit
     requires unsafe lent at 24 && at % 8 = 0
     requires which = 1 || which = 2
@@ -134,7 +156,7 @@ let cell = let (t : type) => type { word : [u64; 4]; it : t } @linear @sealed
 let slot = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
 let gap = type { spec at : u64 } @linear @sealed @sendable
 let desk = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number; spec id : u64 } @linear @sealed @sendable @shareable
-let number = type { spec id : u64; n : u64 } @linear @sealed @sendable
+let number = type { spec id : u64; n : u64; spec up : bool; spec up_to_read : bool } @linear @sealed @sendable
 let pen = type { spec id : u64; n : u64 } @linear @sealed @sendable
 let board = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number; spec id : u64 } @linear @sealed @sendable @shareable
 let glass = type { spec id : u64 } @linear @sealed @sendable
@@ -170,6 +192,13 @@ let next (at : u64) : u64
 
 let turn (at : u64) (which : usize) : u64
 = let w : [atomic u64] = unsafe view at 3 in atomic_load relaxed w.[which]
+
+(* Reads the turn of a number that was called. It is still that number's, and
+   what was done to the data before it was called has been done now. *)
+let arrive (at : u64) (which : usize) : unit
+= let w : [atomic u64] = unsafe view at 3 in
+  let _ = atomic_load acquire w.[which] in
+  ()
 
 let await (at : u64) (which : usize) (n : u64) : unit
 = let w : [atomic u64] = unsafe view at 3 in
@@ -252,18 +281,24 @@ let desk_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrow
 let draw (t : type) (d : borrowed desk t) : number
 = let at = d.at in
   assume unsafe lent at (32 + size_of t) && at % 16 = 0;
-  { id = d.id; n = next at }
+  { id = d.id; n = next at; up = false; up_to_read = false }
 
-let called (t : type) (d : borrowed desk t) (k : borrowed number) : bool
+let called (t : type) (d : borrowed desk t) (k : inout mutable number) : bool
 = let at = d.at in
   assume unsafe lent at (32 + size_of t) && at % 16 = 0;
-  turn at 1 = k.n
+  if turn at 1 = k.n then (k.up <- true; true) else false
+
+let stay (t : type) (d : borrowed desk t) (k : inout mutable number) : unit
+= let at = d.at in
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
+  await at 1 k.n;
+  k.up <- true
 
 let take_turn (t : type) (d : borrowed desk t) (k : moved number) : borrowed(program) (pen, t)
 = let { n; _ } = k in
   let at = d.at in
   assume unsafe lent at (32 + size_of t) && at % 16 = 0;
-  await at 1 n;
+  arrive at 1;
   ({ id = d.id; n = n }, enter<t> at)
 
 let end_turn (t : type) (d : borrowed desk t) (p : moved pen) (x : borrowed(program) moved t) : unit
@@ -289,23 +324,35 @@ let board_of (t : type where Sendable t && Shareable t) (x : borrowed(program) m
 let draw (t : type) (b : borrowed board t) : number
 = let at = b.at in
   assume unsafe lent at (32 + size_of t) && at % 16 = 0;
-  { id = b.id; n = next at }
+  { id = b.id; n = next at; up = false; up_to_read = false }
 
-let may_read (t : type) (b : borrowed board t) (k : borrowed number) : bool
+let may_read (t : type) (b : borrowed board t) (k : inout mutable number) : bool
 = let at = b.at in
   assume unsafe lent at (32 + size_of t) && at % 16 = 0;
-  turn at 2 = k.n
+  if turn at 2 = k.n then (k.up_to_read <- true; true) else false
 
-let may_write (t : type) (b : borrowed board t) (k : borrowed number) : bool @allow(metaprogram_candidate)
+let may_write (t : type) (b : borrowed board t) (k : inout mutable number) : bool @allow(metaprogram_candidate)
 = let at = b.at in
   assume unsafe lent at (32 + size_of t) && at % 16 = 0;
-  turn at 1 = k.n
+  if turn at 1 = k.n then (k.up <- true; true) else false
+
+let stay_to_read (t : type) (b : borrowed board t) (k : inout mutable number) : unit
+= let at = b.at in
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
+  await at 2 k.n;
+  k.up_to_read <- true
+
+let stay_to_write (t : type) (b : borrowed board t) (k : inout mutable number) : unit @allow(metaprogram_candidate)
+= let at = b.at in
+  assume unsafe lent at (32 + size_of t) && at % 16 = 0;
+  await at 1 k.n;
+  k.up <- true
 
 let start_read (t : type) (b : borrowed board t) (k : moved number) : glass
 = let { n; _ } = k in
   let at = b.at in
   assume unsafe lent at (32 + size_of t) && at % 16 = 0;
-  await at 2 n;
+  arrive at 2;
   pass at 2;
   { id = b.id }
 
@@ -324,7 +371,7 @@ let start_write (t : type) (b : borrowed board t) (k : moved number) : borrowed(
 = let { n; _ } = k in
   let at = b.at in
   assume unsafe lent at (32 + size_of t) && at % 16 = 0;
-  await at 1 n;
+  arrive at 1;
   ({ id = b.id; n = n }, enter<t> at)
 
 let end_write (t : type) (b : borrowed board t) (p : moved pen) (x : borrowed(program) moved t) : unit
