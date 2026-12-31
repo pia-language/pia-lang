@@ -1372,9 +1372,18 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(r.getType()));
     if (!sort)
       return false;
-    Type es = sort.getRangeType();
-    Value zero = zeroOf(es);
-    arrays[r.getResult()] = create<mlir::smt::ArrayBroadcastOp>(sort, zero);
+    // A literal of a type with no zero, whose elements are all stored before
+    // anything reads one, says nothing of any other (#2477): zeros would
+    // contradict the type.
+    Type element = r.getType().getElementType();
+    while (auto a = mlir::dyn_cast<ArrayType>(element))
+      element = a.getElementType();
+    auto it = mlir::dyn_cast<IntType>(element);
+    if (it && (it.getLo().isStrictlyPositive() || it.getHi().isNegative()))
+      arrays[r.getResult()] = declare(sort, "", false);
+    else
+      arrays[r.getResult()] = create<mlir::smt::ArrayBroadcastOp>(
+          sort, zeroOf(sort.getRangeType()));
     lengths[r.getResult()] = bv(static_cast<int64_t>(r.getType().getLength()));
     // Its elements are zero, so each slice in them is empty: without
     // lengths, a store into it would forget the slice it stores.
@@ -1384,15 +1393,14 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     return true;
   }
   // A specification's computed array (ADR 0088, section 5): its
-  // elements stored into an array of zeros.
+  // elements stored into an array of one value of their type.
   if (auto a = mlir::dyn_cast<ArrayOfOp>(op)) {
     auto sort =
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(a.getType()));
     if (!sort)
       return false;
-    Type es = sort.getRangeType();
-    Value zero = zeroOf(es);
-    Value arr = create<mlir::smt::ArrayBroadcastOp>(sort, zero);
+    Value arr = create<mlir::smt::ArrayBroadcastOp>(
+        sort, fillOf(a.getType().getElementType()));
     for (size_t i = 0; i < a.getElements().size(); ++i) {
       if (i >= in.size() || !in[i])
         return false;
@@ -1413,7 +1421,8 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(k.getType()));
     if (!sort)
       return false;
-    Value arr = create<mlir::smt::ArrayBroadcastOp>(sort, bv(0));
+    Value arr = create<mlir::smt::ArrayBroadcastOp>(
+        sort, fillOf(k.getType().getElementType()));
     for (auto [i, v] : llvm::enumerate(k.getValues()))
       arr = create<mlir::smt::ArrayStoreOp>(
           sort, arr, bv(static_cast<int64_t>(i)),

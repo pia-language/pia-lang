@@ -23,6 +23,22 @@ Value Encoder::zeroOf(Type sort) {
   return bv(0);
 }
 
+// A value of type t, 0 where it has that. An array holds one past its last
+// element: facts put each element of a buffer in its type's range, and do not
+// ask whether the index is below the length, so 0 in an array of `int{1..4}`
+// would contradict them (#2477).
+Value Encoder::fillOf(Type t) {
+  if (auto it = mlir::dyn_cast<IntType>(t)) {
+    APInt lo = it.getLo(), hi = it.getHi();
+    return bv(lo.isStrictlyPositive() ? lo : hi.isNegative() ? hi : APInt(lo.getBitWidth(), 0));
+  }
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    if (auto sort = mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(a)))
+      return create<mlir::smt::ArrayBroadcastOp>(sort,
+                                                 fillOf(a.getElementType()));
+  return zeroOf(sortOf(t));
+}
+
 // Element lengths with every element empty.
 Value Encoder::emptyLengths() {
   return create<mlir::smt::ArrayBroadcastOp>(

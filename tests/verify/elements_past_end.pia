@@ -1,0 +1,58 @@
+(* A contract or an `assert` may read an array past its end, where it holds
+   some value of its element type. What is under a literal, or under a local
+   array that one fills, used to be zeros, and 0 is no `int{1..4}`: the two
+   facts together proved anything, `false` too (#2477). Each assertion here
+   whose function is named `..._wrong` says so of an element past the end, and
+   fails. The others hold of any element.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let spec ones () : [int{1..4}; 1] = [1]
+let spec pairs (n : usize) : [int{1..4}; 2] = [2 for k < 2]
+let table : [int{1..4}; 2] = [1; 2]
+let cell = type { a : int{1..4}; b : u8 }
+
+let lemma spec_wrong (j : usize) : unit
+  requires j = 1
+= assert (ones ()).[j] = 0
+let lemma comprehension_wrong (n : usize) (j : usize) : unit
+  requires j = 7
+= assert (pairs n).[j] = 0
+let constant_wrong (j : usize) : unit
+  requires j = 2
+= assert table.[j] = 0
+let literal_wrong (j : usize) : unit
+  requires j = 1
+= let a : [int{1..4}; 1] = [1] in
+  assert a.[j] = 0
+let filled_wrong (j : usize) : unit
+  requires j = 1
+= let a : mutable [int{-4..-1}; 1] = [-1] in
+  a.[0] <- -2;
+  assert a.[j] = 0
+let record_wrong (j : usize) : unit
+  requires j = 1
+= let a : [cell; 1] = [{ a = 1; b = 2 }] in
+  assert a.[j].a = 0
+let nested_wrong (j : usize) : unit
+  requires j = 1
+= let a : [[int{-4..-2}; 1]; 1] = [[-3]] in
+  assert a.[j].[0] = 0
+
+let any_right (n : usize) (j : usize) : unit
+= let a : mutable [int{1..4}; 1] = [1] in
+  a.[0] <- 2;
+  assert (pairs n).[j] >= 1;
+  assert table.[j] <= 4;
+  assert a.[j] >= 1
+
+(*
+// CHECK: elements_past_end.pia:17:3: failed: the assertion holds
+// CHECK: elements_past_end.pia:20:3: failed: the assertion holds
+// CHECK: elements_past_end.pia:23:3: failed: the assertion holds
+// CHECK: elements_past_end.pia:27:3: failed: the assertion holds
+// CHECK: elements_past_end.pia:32:3: failed: the assertion holds
+// CHECK: elements_past_end.pia:36:3: failed: the assertion holds
+// CHECK: elements_past_end.pia:40:3: failed: the assertion holds
+// CHECK: 9 proved, 7 failed, 0 skipped
+*)
