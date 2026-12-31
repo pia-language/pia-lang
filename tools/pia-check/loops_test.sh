@@ -25,6 +25,7 @@ counted=${16}
 starts=${17}
 assumed=${18}
 lent_sums=${19}
+exacts=${20}
 
 # A loop's invariant that calls a function has a name for what the call gives,
 # and its goals have the call: not when the fact that says what the name is
@@ -372,6 +373,31 @@ for change in "pia.asked/pia.askxd 3" "smt.bv.neg/smt.bv.nex 4" "bv<32>/bv<33> 4
   LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
 ${change##* } more are taken on the compiler's word"
+done
+
+# A real division asks that its divisor is not 0 and is one of the numbers of a
+# contract, a number of 20 digits is as long as its first two say, and a
+# function's place in the file does not hide what its code gives: none of it
+# holds of another operation or number.
+core=$tmp/exacts.core
+"$piac" --verify --no-lint --core-file="$core" "$exacts" >/dev/null ||
+  fail "piac, on exacts"
+asks=" more ask for something that no rule here says yet"
+says=" more say something else, such as what a result is of what a call is given"
+# left <file>: how many goals and how many of a contract's facts are not known.
+left() {
+  said "$1" "$asks"
+  m=$n
+  said "$1" "$says"
+  echo "$m,$n"
+}
+[ "$(left "$core")" = 0,0 ] || fail "$(left "$core") of exacts are not known"
+for change in "pia.exact.div,pia.exact.mul 3,0" "const /,const * 1,0" \
+  "13787848793156543929,63787848793156543929 0,1" "pia.shr,pia.shx 3,1" \
+  "pia.clz,pia.ctz 7,2"; do
+  LC_ALL=C sed "s,${change% *},g" "$core" >"$tmp/bad.core"
+  [ "$(left "$tmp/bad.core")" = "${change##* }" ] ||
+    fail "$(left "$tmp/bad.core") of exacts are not known with ${change% *}"
 done
 
 # What an `assume` in the program says is counted apart from the compiler's

@@ -480,6 +480,15 @@ theorem ended_right {w a b c s e : Nat} {x y : BitVec w} {m n hi : Int} (hx : Ri
   rw [h1] at h ⊢
   rw [h4]; exact ⟨h.1, top⟩
 
+/-- `number_size` in Values.pia goes by a number's digits: one of 20 that starts
+with 10 to 17 is below 2 to the 64, so its size is 65. -/
+theorem long_size {d m : Nat} (h0 : d ≤ 17) (h1 : m < (d + 1) * 10 ^ 18) : m < 2 ^ 64 := by
+  have h : (d + 1) * 10 ^ 18 ≤ 18 * 10 ^ 18 := Nat.mul_le_mul_right _ (by omega)
+  omega
+
+/-- One that starts with 18 may be longer. -/
+theorem long_needed : ∃ m : Nat, m < (18 + 1) * 10 ^ 18 ∧ ¬m < 2 ^ 64 := ⟨2 ^ 64, by decide, by decide⟩
+
 /-- The count has to be the type's own: a `u8` that goes round at 128 gives
 another number. -/
 theorem count_needed : (200 : Int).emod (2 ^ 8) ≠ (200 : Int).emod (2 ^ 7) := by decide
@@ -511,6 +520,13 @@ theorem opened_right {w a : Nat} {x z : BitVec w} {m : Int} (hx : Right x m a) (
   · simp only [hc, decide_false, Bool.false_eq_true, ite_false]
     rw [ht] at hc ⊢
     split at hc <;> split <;> omega
+
+/-- `is_nought` in Forms.pia: a real division asks that its divisor is not 0, and a
+divisor made from a whole number is 0 just when the machine's term for that is. -/
+theorem nought_right {w a : Nat} {x z : BitVec w} {m : Int} (hx : Right x m a) (hz : z.toInt = 0) :
+    ((m : Rat) = 0) ↔ x = z := by
+  rw [Rat.intCast_eq_zero_iff, ← hx.1, ← hz]
+  exact ⟨BitVec.eq_of_toInt_eq, fun h => h ▸ rfl⟩
 
 /-- Without the sign it is another number. -/
 theorem sign_needed : ∃ x : BitVec 68, x.toInt = -1 ∧ (x.toNat : Int) ≠ -1 := ⟨-1, by decide, by decide⟩

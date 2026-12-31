@@ -1305,6 +1305,7 @@ sh_test(
         "$(rootpath testdata/starts.pia)",
         "$(rootpath testdata/assumed.pia)",
         "$(rootpath testdata/lent_sums.pia)",
+        "$(rootpath testdata/exacts.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1315,6 +1316,7 @@ sh_test(
         "testdata/carried.pia",
         "testdata/counted.pia",
         "testdata/eased.pia",
+        "testdata/exacts.pia",
         "testdata/held.pia",
         "testdata/lent_sums.pia",
         "testdata/made.pia",
