@@ -2,7 +2,7 @@
    or through an alias, with their module's path, since its importers do
    not have that module's imports (#977), also right after a quantifier's
    dot (#1327), and in a contract that an exported definition takes from
-   the interface (#1818). An importer calls `peek` unqualified through its
+   the interface (#1818). So does a member of an imported theory (#2462). An importer calls `peek` unqualified through its
    argument's type.
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: piac --emit=interface -o %t %S/Inputs/qualify_box.pia
@@ -13,13 +13,18 @@
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
 import Demo.Qualify.Box.Boxes { box2 }
-import Demo.Qualify.Plain.Plains { get, twice, all_peek }
+import Demo.Qualify.Plain.Plains { get, twice, all_peek, marked }
 import Demo.Qualify.Alias.Aliases { fetch, same_as }
 
 let same (b : box2 u8) : unit
   requires get b = 1u8
   ensures fetch b = 1u8 && twice b = (1u8, 1u8)
 = ()
+
+let theory_kept (n : u32) : u32
+  requires Demo.Qualify.Box.Marks.fine n
+  ensures Demo.Qualify.Box.Marks.fine result
+= marked n
 
 let peeks (bs : [box2 u8]) : bool = all_peek bs
 
@@ -38,6 +43,7 @@ let both (a : box2 u8) (b : box2 u8) : unit
 
 (*
 // PLAIN: let spec get : (k : type) -> (b : Demo.Qualify.Box.box2 k) -> k
+// PLAIN: let marked : (n : u32) -> u32 requires Demo.Qualify.Box.Marks.fine n ensures Demo.Qualify.Box.Marks.fine result
 // PLAIN: let spec twice (k : type) (b : Demo.Qualify.Box.box2 k) : (k, k)
 // PLAIN-NEXT: = (Demo.Qualify.Box.peek b, get b)
 // PLAIN: ensures forall (i in 0 .. len bs). Demo.Qualify.Box.peek bs.[i] = Demo.Qualify.Box.peek bs.[i]
