@@ -6,8 +6,9 @@
    holds of what the buffer has there, as long as the name is for one buffer in
    one state. Here a state ends at each operation that may write any buffer:
    all but those that are known to read only, and calls of functions that are
-   known to be pure, or that have no code here and may write none of their
-   operands. A loop ends one too, as what its body writes is there
+   known to be pure, or that are proved elsewhere and may write none of their
+   operands. What the file has of one that is proved elsewhere may be only its
+   contract, which reads whatever its code does, so it is not looked at. A loop ends one too, as what its body writes is there
    before the next iteration. So does the end of a branch or a loop's body that
    ended one, as what comes after need not come after that.
 
@@ -19,6 +20,13 @@
    that function may still write another. That no other parameter shares it is
    what a call's goals ask, for those that may be written. Which operands a
    call may write is piac's word, from the types of the parameters.
+
+   A module's state is a buffer too, which the wrapper that other modules call
+   gets with `pia.state` and passes on (ADR 0144). Where that says
+   `pia.unchanged`, the interface lists the state and the function's entry does
+   not name it in `@changes`, so importers take it to be as it was after a
+   call. It is, when no operation of the wrapper may write it, by the same rule
+   as for a parameter (`leaves`). Which wrappers say so is piac's word.
 
    A function is known to be pure when each of its operations reads only, a loop
    too, or calls one that is. That goes round where functions call each other,
@@ -34,7 +42,8 @@ interface States = sig
       for a function that is known to write nothing. *)
   let spec harmless : (c : core) -> (calls : [u32]) -> (pure : [u32]) -> (o : usize) -> bool
   (** Operation o calls a function that has no code here, such as a concept's
-      requirement, and that may write nothing of what it is given. *)
+      requirement or an imported one, and that may write nothing of what it is
+      given. *)
   let spec gentle : (c : core) -> (k : code) -> (calls : [u32]) -> (o : usize) -> bool
   (** Operation o writes no buffer. *)
   let spec reads : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (o : usize) -> bool
@@ -71,6 +80,9 @@ interface States = sig
   let spec quiet : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> (f : usize) -> (at : usize) -> bool
   let spec quiet_in : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> (f : usize) -> bool
   let spec hushed : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> bool
+  (** Operation o of function f gets a module's state, says that the function
+      leaves it as it was, and no operation of f may write it. *)
+  let spec leaves : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> (f : usize) -> (o : usize) -> bool
   (** Works `calls`, `pure` and `since` out, with a word for each name to work
       in. What it finds is for `check_calm` and `check_timed` to judge. *)
   let note_states : (c : core) -> (k : code) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (at : inout mutable [u32]) -> unit
@@ -83,6 +95,11 @@ interface States = sig
     ensures result ==> calm c k calls pure
   let check_timed : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (since : [u32]) -> bool
     ensures result ==> timed c k calls pure since
+  (** Operation o says that its function leaves a state as it was. *)
+  let promises : (c : core) -> (k : code) -> (o : usize) -> bool
+    ensures result = (means c.class c.oname o = 201 && means c.class k.detail o = 245)
+  let does_leave : (c : core) -> (k : code) -> (calls : [u32]) -> (pure : [u32]) -> (still : [u32]) -> (f : usize) -> (o : usize) -> bool
+    ensures result ==> leaves c k calls pure still f o
 end
 
 let spec harmless (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool @opaque
@@ -92,7 +109,7 @@ let spec harmless (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool @
 let spec gentle (c : core) (k : code) (calls : [u32]) (o : usize) : bool @opaque
 = let g : usize = if get calls o = 0 then 0 else get calls o - 1 in
   get calls o <> 0 && g < len c.fname && get c.fname g = get c.callee o && get c.how g < 7 &&
-  start c.fend g = get c.fend g && o < len k.writes && get k.writes o = 0
+  (start c.fend g = get c.fend g || get c.how g = 4) && o < len k.writes && get k.writes o = 0
 
 let spec reads (c : core) (k : code) (calls : [u32]) (pure : [u32]) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
@@ -103,7 +120,7 @@ let spec loops (c : core) (o : usize) : bool = means c.class c.oname o = 101 || 
 
 let spec innocent (c : core) (k : code) (calls : [u32]) (pure : [u32]) (g : usize) : bool @opaque
 = get pure g = 0 ||
-  get c.how g < 7 && start c.fend g < get c.fend g && (forall (o in start c.fend g .. get c.fend g). reads c k calls pure o || loops c o)
+  get c.how g < 7 && get c.how g <> 4 && start c.fend g < get c.fend g && (forall (o in start c.fend g .. get c.fend g). reads c k calls pure o || loops c o)
 
 let spec calm (c : core) (k : code) (calls : [u32]) (pure : [u32]) : bool @opaque
 = forall (g in 0 .. len c.fname). innocent c k calls pure g
@@ -135,7 +152,7 @@ let spec spared (c : core) (k : code) (still : [u32]) (g : usize) (lo : usize) (
 let spec spares (c : core) (k : code) (calls : [u32]) (still : [u32]) (o : usize) (v : u32) : bool @opaque
 = let g : usize = if get calls o = 0 then 0 else get calls o - 1 in
   means c.class c.oname o = 8 && get calls o <> 0 && g < len c.fname && get c.fname g = get c.callee o &&
-  get c.how g < 7 && start c.fend g < get c.fend g &&
+  get c.how g < 7 && get c.how g <> 4 && start c.fend g < get c.fend g &&
   (forall (u in start k.uend o .. get k.uend o). spared c k still g (start k.uend o) u v)
 
 let spec lets (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (o : usize) (v : u32) : bool @opaque
@@ -156,6 +173,11 @@ let spec quiet_in (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : 
 let spec hushed (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) : bool @opaque
 = forall (f in 0 .. len c.fname). quiet_in c k calls pure still f
 
+let spec leaves (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (o : usize) : bool @opaque
+= means c.class c.oname o = 201 && means c.class k.detail o = 245 && o >= start c.fend f && o < get c.fend f &&
+  get k.made o >= 1 && get k.made o - 1 = (if o = start c.fend f then get k.takes f else start k.made o) &&
+  (forall (p in start c.fend f .. get c.fend f). lets c k calls pure still f p (get k.made o - 1))
+
 let is_harmless (c : core) (calls : [u32]) (pure : [u32]) (o : usize) : bool
   ensures result = harmless c calls pure o
 with harmless
@@ -172,7 +194,7 @@ with gentle
   if g' = 0 || o >= len k.writes then false
   else (
     let g : usize = g' - 1 in
-    g < len c.fname && row c.fname g = row c.callee o && row c.how g < 7 && from_row c.fend g = row c.fend g && k.writes.[o] = 0)
+    g < len c.fname && row c.fname g = row c.callee o && row c.how g < 7 && (from_row c.fend g = row c.fend g || row c.how g = 4) && k.writes.[o] = 0)
 
 let does_read (c : core) (k : code) (calls : [u32]) (pure : [u32]) (o : usize) : bool
   ensures result = reads c k calls pure o
@@ -204,7 +226,7 @@ with innocent
   else (
     let lo : usize = from_row c.fend g in
     let hi : usize = row c.fend g in
-    row c.how g < 7 && lo < hi && all_read c k calls pure lo hi)
+    row c.how g < 7 && row c.how g <> 4 && lo < hi && all_read c k calls pure lo hi)
 
 let check_calm (c : core) (k : code) (calls : [u32]) (pure : [u32]) : bool
 with calm
@@ -255,7 +277,7 @@ let note_states (c : core) (k : code) (since : inout mutable [u32]) (calls : ino
 = for f in 0 .. len c.fname do
     if row c.how f < 7 && f < 0xffff_ffff then (
       put at (row c.fname f) (f + 1);
-      put pure f (if from_row c.fend f < row c.fend f then 1 else 0))
+      put pure f (if row c.how f <> 4 && from_row c.fend f < row c.fend f then 1 else 0))
     else ()
   done;
   for o in 0 .. len c.oname do
@@ -326,7 +348,7 @@ with spares
   if at = 0 || meaning c.class c.oname o <> 8 then false
   else (
     let g : usize = at - 1 in
-    if g >= len c.fname || row c.fname g <> row c.callee o || row c.how g >= 7 || from_row c.fend g >= row c.fend g then false
+    if g >= len c.fname || row c.fname g <> row c.callee o || row c.how g >= 7 || row c.how g = 4 || from_row c.fend g >= row c.fend g then false
     else (
       let lo : usize = from_row k.uend o in
       let hi : usize = row k.uend o in
@@ -427,3 +449,14 @@ let note_still (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : ino
     done
   done;
   if more then (for v in 0 .. len still do put still v 0 done) else ()
+
+let promises (c : core) (k : code) (o : usize) : bool
+= meaning c.class c.oname o = 201 && meaning c.class k.detail o = 245
+
+let does_leave (c : core) (k : code) (calls : [u32]) (pure : [u32]) (still : [u32]) (f : usize) (o : usize) : bool
+with leaves
+= let lo : usize = from_row c.fend f in
+  let made = row k.made o in
+  if promises c k o = false || o < lo || o >= row c.fend f || made = 0 then false
+  else if made - 1 <> (if o = lo then row k.takes f else from_row k.made o) then false
+  else all_let c k calls pure still f (made - 1)

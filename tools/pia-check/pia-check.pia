@@ -6,7 +6,8 @@
    fact that no rule answers for is tried with Pia.Check.Solver, from the facts
    before it. It says too how many goals ask what Pia.Check.Raised has the code
    meet. With --require-facts the status is 1 too when a goal assumes a
-   fact that is still left, and each function with one is named. With
+   fact that is still left, or a function that importers take to leave a state
+   as it was may change it, and each such function is named. With
    --require-kept it is 1 when a call may keep memory that Pia.Check.Held does
    not show to be nobody else's where that matters, something may use the
    bytes that a call was lent and kept, for all that Pia.Check.Gone shows, a
@@ -58,6 +59,7 @@ import Pia.Check.Specified.Specified as Spec
 import Pia.Check.Always.Always
 import Pia.Check.Held.Held as HD
 import Pia.Check.Gone.Gone as GN
+import Pia.Check.States.States as St
 import Pia.Check.Lends.Lends as LD
 import Pia.Check.Within.Within as WI
 
@@ -123,6 +125,9 @@ says "say_shared" " more may be, for all that the rules here show"
 says "say_gone" " calls keep memory that nothing uses after them"
 says "say_late" ": something may use memory after a call that keeps it"
 says "say_used" " more may be followed by a use of what they keep, for all that the rules here show"
+says "say_leaves" " promises that a call leaves a state as it was hold by the code"
+says "say_breaks" " more promises of that are taken on the word of the compiler"
+says "say_whose" ": importers take it to leave a state as it was, and it may change it"
 says "say_lends" " times a call lends the bytes that the function asks for"
 says "say_lacks" ": the bytes that a call has to lend are not known to be"
 says "say_unlent" " more may lend too few, for all that the rules here show"
@@ -934,6 +939,53 @@ let tell_gone (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (
         (if left > 0 then (put_number o left; say_used o) else ());
         Ok left)
 
+(* Says of how many of the states that an interface lists the rules show that a
+   function which importers take to leave one as it was does so, and gives of
+   how many they do not. With `names` it names the functions of those. *)
+let tell_marks (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (names : bool) : result usize unit
+  requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+= let k = R.code_of n w in
+  let values = len k.said in
+  let ops = len c.oname in
+  let fns = len c.fname in
+  let symbols = len c.class in
+  let any : mutable bool = false in
+  for i in 0 .. ops do if St.promises c k i then any <- true else () done;
+  if any = false then Ok 0
+  else if values > 0x4000_0000 || ops > 0x4000_0000 || fns > 0x4000_0000 || symbols > 0x4000_0000 || size_of u32 <> 4 then Err
+  else (
+    let e = 8 * ops in
+    let a = e + 4 * fns in
+    let t = a + 4 * symbols in
+    match G.map s (t + 4 * values + 1) with
+    | Err _ -> Err
+    | Ok m ->
+      let since : mutable [u32] = cast m.[0 .. 4 * ops] in
+      let calls : mutable [u32] = cast m.[4 * ops .. e] in
+      let pure : mutable [u32] = cast m.[e .. a] in
+      let at : mutable [u32] = cast m.[a .. t] in
+      let still : mutable [u32] = cast m.[t .. t + 4 * values] in
+      St.note_states c k since calls pure at;
+      St.note_still c k calls pure still;
+      let right = St.check_calm c k calls pure && St.check_hushed c k calls pure still in
+      let some : mutable usize = 0 in
+      let left : mutable usize = 0 in
+      for f in 0 .. fns do
+        let lo : usize = if f = 0 then 0 else c.fend.[f - 1] in
+        let hi : usize = c.fend.[f] in
+        for i in lo .. (if hi < lo then lo else hi) do
+          if i >= ops || St.promises c k i = false then ()
+          else if right && St.does_leave c k calls pure still f i then some <- some +| 1
+          else (
+            left <- left +| 1;
+            if names then (put o (name b n w c.fname.[f]); say_whose o) else ())
+        done
+      done;
+      put_number o some;
+      say_leaves o;
+      (if left > 0 then (put_number o left; say_breaks o) else ());
+      Ok left)
+
 (* Says how often a call lends the bytes that the function asks for, by the
    rules, and gives how often they do not show it. With `names` it names the
    functions that make those calls. *)
@@ -1016,6 +1068,9 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       match tell_gone s o b n w c (match mode with | Kept -> true | _ -> false) with
       | Err -> (say_memory o; 2)
       | Ok used ->
+      match tell_marks s o b n w c strict with
+      | Err -> (say_memory o; 2)
+      | Ok broken ->
       match tell_lends s o b n w c (match mode with | Kept -> true | _ -> false) with
       | Err -> (say_memory o; 2)
       | Ok unlent ->
@@ -1026,7 +1081,7 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       | Err -> (say_memory o; 2)
       | Ok rest ->
         match mode with
-        | Strict -> if rest > 0 then 1 else 0
+        | Strict -> if rest > 0 || broken > 0 then 1 else 0
         | Kept -> if shared > 0 || used > 0 || unlent > 0 || beyond > 0 then 1 else 0
         | Solve -> (
           match G.map s 1 with

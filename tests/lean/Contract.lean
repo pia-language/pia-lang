@@ -573,7 +573,8 @@ call of a function that is not marked to leave it as it was (ADR 0144,
 section 2). As `state_sound`, with those frames, `Q` being the functions with
 no `@changes` of the state: it is sound when no body of `Q` sets the state or
 calls a function outside `Q`, which is what piac checks of a promise and how
-it works a mark out. No goal has to state the frames. -/
+it works a mark out, and what pia-check checks of each unmarked function that a
+module exports (`leaves` in tools/pia-check/States.pia). No goal has to state the frames. -/
 theorem listed_sound {V : Type} (view : S → V) (Q : Fn → Prop) (I : S → Prop)
     (P : Fn → Code S) (D : Fn → Contract S) (inside : Fn → Prop)
     (hq : ∀ f, Q f → Still view Q (P f))
