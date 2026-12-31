@@ -1,0 +1,90 @@
+(* A state that threads share (ADR 0144, section 4): the theory says who may
+   take each step, a handle says of which state its holder may take one, and a
+   clause that others could make untrue is refused.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let side sender @many = send
+  let side receiver = recv
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+let sender = type { at : u64; spec id : int } @linear @sealed @side(Chan.sender id)
+let receiver = type { at : u64; spec id : int } @linear @sealed @side(Chan.receiver id)
+let ends = type { tx : sender; rx : receiver }
+let line (id : int) : mutable Chan.chan
+  invariant Chan.waiting (line id) >= 0
+= Chan.empty
+
+let make () : ends @changes(line result.tx.id)
+  ensures result.tx.id = result.rx.id && old (unused result.tx.id)
+= let spec i : int = fresh line in
+  line i <- Chan.empty;
+  { tx = { at = 0; id = i }; rx = { at = 0; id = i } }
+let push (t : borrowed sender) (x : u32) : unit @changes(line t.id)
+= line t.id <- Chan.send (line t.id)
+let pop (r : borrowed receiver) : u32 @changes(line r.id)
+  requires Chan.waiting (line r.id) > 0
+= line r.id <- Chan.recv (line r.id); 0
+let ready (r : borrowed receiver) : bool
+  ensures result ==> Chan.waiting (line r.id) > 0
+= false
+let shut (t : moved sender) : unit @changes(line t.id)
+= let { at; _ } = t in ()
+let close (r : moved receiver) : unit @changes(line r.id)
+= let { at; _ } = r in ()
+let again (t : borrowed sender) : sender
+  ensures result.id = t.id
+= { at = 0; id = t.id }
+
+let once () : u32
+= let e = make () in
+  let { tx; rx } = e in
+  push tx 1;
+  let v = if ready rx then pop rx else 0 in
+  close rx; shut tx; v
+
+\ A queue apart is another name.
+let apart () : unit
+= let a = make () in
+  let b = make () in
+  assert a.tx.id <> b.tx.id;
+  close a.rx; shut a.tx; close b.rx; shut b.tx
+
+let drain (r : borrowed receiver) (n : usize) : unit @changes(line r.id)
+= for i in 0 .. n do let _ = if ready r then pop r else 0 in () done
+
+\ Any number of tasks may send.
+let fan (t : borrowed sender) (n : usize) : unit @changes(line t.id)
+= push t 0;
+  spread i in 0 .. n do push t 1 done;
+  push t 2
+
+\ One step on each path.
+let either (t : borrowed sender) (b : bool) : unit @changes(line t.id)
+= if b then line t.id <- Chan.send (line t.id) else ()
+
+(*
+// CHECK: proved: the name was unused, as no side of 'Chan' may make this change
+// CHECK: proved: no other value holds this side of the name, as it was unused before
+// CHECK: proved: the function holds the side 'sender' of this name, which may take the step 'send'
+// CHECK: proved: this still holds after the step 'send', which another thread may take
+// CHECK: proved: this still holds after another thread gives a new name to 'line'
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)

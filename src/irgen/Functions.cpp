@@ -1,6 +1,7 @@
 // Gen's methods for function definitions; imports, axioms, attributes and
 // predicates.
 #include "irgen/Gen.h"
+#include "syntax/NamedStates.h"
 
 namespace pia::irgen {
 
@@ -121,7 +122,8 @@ void Gen::genFunction(const std::string &name) {
   // one task's too.
   llvm::SmallVector<mlir::Attribute> tasks;
   for (const sema::Param &p : sig.params)
-    if (p.isStatic && !perThread(p.name) && !lockedState(p.name))
+    if (p.isStatic && !perThread(p.name) && !lockedState(p.name) &&
+        !sidedState(p.name))
       tasks.push_back(b_.getStringAttr(p.name));
   if (!tasks.empty())
     fn->setAttr("pia.task_statics", b_.getArrayAttr(tasks));
@@ -3420,7 +3422,10 @@ R Gen::genLetIn(const Node &n, Type expected) {
     bool savedOk = spentOk_;
     contract_ = true;
     spentOk_ = true;
+    freshOk_ = valueNode.kind == NodeKind::Apply &&
+               valueNode.kids[0]->text == syntax::kNamesFresh;
     v = genExpr(valueNode, declared);
+    freshOk_ = false;
     spentOk_ = savedOk;
     contract_ = false;
   } else {

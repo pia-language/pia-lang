@@ -35,7 +35,8 @@ the call's own terms put for the contract's constants. This file proves:
    one that says which two numbers it is between, and what type the value of an
    `abort` has (tools/pia-check/Exits.pia). `lent_sound`
    (tools/pia-check/Views.pia): so can one that says what each element of a
-   new buffer is, as of a view of another.
+   new buffer is, as of a view of another. `picked_sound`: and one that says
+   that a new name is none of those used.
 7. `entry_sound` (tools/pia-check/Entry.pia): what the goals of a function
    prove, from what its own contract asks for and nothing else, holds at each
    call that meets that. `renamed_sound` (tools/pia-check/Named.pia): and
@@ -480,6 +481,14 @@ structure Buffers (S : Sem U) (sel eq all : Op) (I : U → Prop) : Prop where
 def Lent (sel eq all : Op) (k v : Nat) (p t : Term) : Term :=
   .app all [.var v, .app .imp [p, .app eq [.app sel [.con k, .var v], t]]]
 
+/-- `picked`: k is none of the names that t has as used. -/
+def Picked (no sel : Op) (k : Nat) (t : Term) : Term := .app no [.app sel [t, .con k]]
+
+/-- Some name is not used in u, which `used` has as an array of bools: only
+finitely many ever are, and `int_needed` in Contract.lean says that one is left. -/
+def Unused (S : Sem U) (no sel : Op) (used : U) : Prop :=
+  ∃ n, ∀ g h e, g e = used → h e = n → S.yes (S.op no [fun e => S.op sel [g, h] e] e)
+
 /-- The facts of a function as its operations add them: `follow` adds what
 every set of values that meets the facts so far meets, as a proved goal does,
 and `call` everything one call promises. -/
@@ -504,6 +513,10 @@ inductive Chain (S : Sem U) : (Asg U → Prop) → (Asg U → Prop) → Prop whe
       Chain S F G → Buffers S sel eq all I → Free (· = k) t →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
       Chain S F (fun a => G a ∧ Holds S a (Lent sel eq all k v p t))
+  | picked {F G : Asg U → Prop} {k : Nat} {t : Term} {no sel : Op} :
+      Chain S F G → Free (· = k) t → (∀ a, G a → Unused S no sel (eval S a t (fun _ => default))) →
+      (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
+      Chain S F (fun a => G a ∧ Holds S a (Picked no sel k t))
 
 /-- `lent` (tools/pia-check/Views.pia): a buffer that no fact before reads can
 have the elements that a term says, at each index, when that does not read the
@@ -527,6 +540,20 @@ theorem lent_sound (S : Sem U) {sel eq all : Op} {I : U → Prop} (hS : Buffers 
   rw [hu _ _ (e0.at v x) (by simp [b]) (by simpa [hv] using hx),
     eval_free S (N := (· = k)) (a := b) (b := a) hba t ht]
   simp only [hv]; rfl
+
+/-- `picked` (tools/pia-check/Views.pia): a name that no fact before reads can be
+one that is not used, where the names used do not read it either. -/
+theorem picked_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {t : Term} {no sel : Op}
+    (ht : Free (· = k) t) (hu : ∀ a, G a → Unused S no sel (eval S a t (fun _ => default)))
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧ Holds S b (Picked no sel k t) := by
+  classical
+  obtain ⟨n, hn⟩ := hu a ha
+  let b : Asg U := fun c => if c = k then n else a c
+  have hba : ∀ c, c ≠ k → b c = a c := fun c hc => by simp [b, hc]
+  refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, ?_⟩
+  simp only [Holds, Picked, eval, evals]
+  exact hn _ _ _ (congrFun (eval_free S (N := (· = k)) (a := b) (b := a) hba t ht) _) (by simp [b])
 
 /-- `named`: a name that no fact before it reads can have the value of a term
 that does not read it either. -/
@@ -589,6 +616,10 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
   | lent _ hS ht hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
       obtain ⟨b, _, hG, hk⟩ := lent_sound S hS ht hb a ha
+      exact ⟨b, hG, hk⟩
+  | picked _ ht hu hb ih =>
+      intro hF; obtain ⟨a, ha⟩ := ih hF
+      obtain ⟨b, _, hG, hk⟩ := picked_sound S ht hu hb a ha
       exact ⟨b, hG, hk⟩
 
 /-- `lent`, where the term reads the buffer it is said of: no buffer of one

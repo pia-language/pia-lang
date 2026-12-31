@@ -842,6 +842,12 @@ LogicalResult NamesPutOp::verify() {
   return holds(*this, getNames().getType(), getValue().getType());
 }
 
+LogicalResult NamesFreshOp::verify() {
+  if (getUsed().getType().getValueType().isInteger(1))
+    return success();
+  return emitOpError("reads which names were used");
+}
+
 LogicalResult NamesFillOp::verify() {
   return holds(*this, getResult().getType(), getValue().getType());
 }

@@ -29,6 +29,7 @@ R Gen::genWhile(const Node &n) {
         // The condition starts a round: it sees what the body stores too.
         enterLoop(l, n);
         R c;
+        keepSides();
         if (keepSealed(vars) && genLoopAnnots(annots))
           c = genExpr(cond, boolType());
         if (c && !isBool(c->type)) {

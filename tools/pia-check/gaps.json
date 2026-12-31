@@ -468,6 +468,11 @@
    "promises": 1
   },
   "tests/verify/state_region.pia": {},
+  "tests/verify/state_sides.pia": {
+   "contracts": 2,
+   "goals": 8,
+   "promises": 5
+  },
   "tests/verify/state_slice_lengths.pia": {},
   "tests/verify/state_theory_invariant.pia": {
    "goals": 1
@@ -756,6 +761,7 @@
   "tests/verify/state_named_concept.pia",
   "tests/verify/state_named_unproved.pia",
   "tests/verify/state_operators.pia",
+  "tests/verify/state_sides_unproved.pia",
   "tests/verify/state_theory_invariant_errors.pia",
   "tests/verify/states_share_unproved.pia",
   "tests/verify/states_together_errors.pia",

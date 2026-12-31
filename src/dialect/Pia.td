@@ -1513,6 +1513,20 @@ def Pia_NamesFillOp : Pia_Op<"names.fill", [Pure]> {
   let hasVerifier = 1;
 }
 
+def Pia_NamesFreshOp : Pia_Op<"names.fresh", [Pure]> {
+  let summary = "a name that no state has used";
+  let description = [{
+    `fresh line` (ADR 0144, section 4), read from the state that says which
+    names of `line` were used. There is always one, as a name is an integer
+    and a program has used finitely many. Which one it is depends on the
+    names used alone.
+  }];
+  let arguments = (ins Pia_NamesType:$used);
+  let results = (outs Pia_UnboundedIntType:$result);
+  let assemblyFormat = "$used attr-dict `:` type($used)";
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Atomics (ADR 0052)
 //===----------------------------------------------------------------------===//

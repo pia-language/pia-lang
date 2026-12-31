@@ -2374,6 +2374,7 @@ R Gen::genFor(const Node &n) {
     bind(pattern.text, i, t, false);
     debugName(i, pattern.text, t);
     debugIndex(mlir::cast<mlir::BlockArgument>(forOp.getInductionVar()), i);
+    keepSides();
     bool ok = keepSealed(vars) && genLoopAnnots(annots);
     if (ok)
       countIteration(l);
