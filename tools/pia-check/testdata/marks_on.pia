@@ -1,0 +1,13 @@
+(* A module between, which passes on the state that another one lists: what it
+   says of it rests on what the interface of Marks.Tank says of `peek`. *)
+module Marks.Gauge : Gauges
+
+import Marks.Tank.Tanks as T
+
+interface Gauges = sig
+  let read : () -> u32 ensures result = T.level
+  let refill : () -> unit @changes(T.level)
+end
+
+let read () : u32 = T.peek ()
+let refill () : unit = T.fill 100

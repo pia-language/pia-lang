@@ -22,7 +22,7 @@ let main () : i32 = two (); clear (); bump (); 0
 
 (*
 // CHECK-NOT: error
-// CHECK: module_state_quotes.pia:8:41: failed: the postcondition holds
+// CHECK: module_state_quotes.pia:8:41: failed: 'spoil' keeps the invariant of 'count'
 // CHECK-NOT: failed:
 // CHECK: 1 failed, 0 skipped
 *)

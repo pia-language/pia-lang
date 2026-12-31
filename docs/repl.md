@@ -194,7 +194,7 @@ bump : () -> unit  (* 5 proved *)
 - : unit = ()
 - : unit = ()
 - : u8 = 2
-[1]:2:19: failed: the postcondition holds
+[1]:2:19: failed: 'tick' keeps the invariant of 'count'
 [6]: error: 1 obligation failed; nothing was committed
 count : mutable u16 = 20  (redefined, migrated from mutable u8)  (* 3 proved *)
 - : u16 = 20
@@ -342,7 +342,7 @@ Here is Claude using the server from Claude Code to work through the examples on
 >>> execute {"code": "tick ()"}
 <<< - : unit = ()
 >>> execute {"code": "let tick' () : unit = count <- count + 1"}
-<<< (isError) [7]:2:19: failed: the postcondition holds
+<<< (isError) [7]:2:19: failed: 'tick'' keeps the invariant of 'count'
 [10]: error: 1 obligation failed; nothing was committed
 >>> execute {"code": ":redef let count : mutable u16 invariant count <= 1000 = old count * 10"}
 <<< count : mutable u16 = 10  (redefined, migrated from mutable u8)  (* 3 proved *)

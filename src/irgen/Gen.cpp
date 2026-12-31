@@ -2581,6 +2581,9 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
       contracts.kids.insert(contracts.kids.begin(), std::move(r));
       syntax::NodePtr e = syntax::makeNode(NodeKind::Ensures, p->loc);
       e->flags = sema::kStateClauseFlag;
+      if (std::string_view fn = sema::behindWrapper(orig.text);
+          !fn.starts_with("__pia_"))
+        e->text = cat("'", fn, "' keeps the invariant of '", inst.family, "'");
       e->add(syntax::clone(*p));
       contracts.add(std::move(e));
       if (copy->kids.size() > 3)

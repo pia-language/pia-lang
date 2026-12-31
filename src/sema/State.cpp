@@ -271,6 +271,9 @@ struct Rewriter {
         before.push_back(std::move(r));
         NodePtr e = makeNode(NodeKind::Ensures, d.invariant->loc);
         e->flags = kStateClauseFlag;
+        if (std::string_view name = behindWrapper(item.text);
+            body && !name.starts_with("__pia_"))
+          e->text = cat("'", name, "' keeps the invariant of '", s, "'");
         e->add(std::move(inv));
         after.push_back(std::move(e));
       }
@@ -449,6 +452,7 @@ NodePtr initFunction(Node &k, StateDecl &d, const std::vector<Node *> &extra,
   if (d.invariant && d.others.empty()) {
     NodePtr e = makeNode(NodeKind::Ensures, d.invariant->loc);
     e->flags = kStateClauseFlag;
+    e->text = cat("the first value of '", d.name, "' meets its invariant");
     NodePtr inv = syntax::clone(*d.invariant);
     toResult(*inv, d.name);
     e->add(std::move(inv));
@@ -1545,6 +1549,7 @@ rewriteStatics(Node &program, const std::set<std::string> &declared,
         if (k->kind == NodeKind::LetItem && k->text == kInitPrefix + name) {
           NodePtr e = makeNode(NodeKind::Ensures, f.invariant->loc);
           e->flags = kStateClauseFlag;
+          e->text = cat("the first value of '", name, "' meets its invariant");
           NodePtr inv = syntax::clone(*f.invariant);
           resultFor(inv, name);
           e->add(std::move(inv));

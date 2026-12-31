@@ -69,6 +69,6 @@ let main () : i32 =
 
 (*
 // CHECK-NOT: error
-// CHECK: failed: the postcondition holds
+// CHECK: failed: 'spill' keeps the invariant of 'box.tally'
 // CHECK: proved, 1 failed, 0 skipped
 *)

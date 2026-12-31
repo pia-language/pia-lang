@@ -33,5 +33,5 @@ let next (x : u32) : u32
 // CHECK-NOT: failed
 // CHECK: proved, 0 failed, 0 skipped
 // LLVM: StateConstant$one{{.*}} global i32 41
-// BAD: failed: the postcondition holds
+// BAD: failed: the first value of 'one' meets its invariant
 *)
