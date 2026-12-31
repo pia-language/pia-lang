@@ -25,11 +25,12 @@
    one element (`mirrors`). A name in the fact is what a fact before it says.
 
    tests/lean/Lasting.lean proves the rule (`lasting_sound`), and that both
-   parts are needed. Three things are piac's word: that no code opens a
-   state while a call that was passed it runs, but in the ways that
-   tests/lean/Contract.lean has; that the program starts with what the function
-   named gives; and that the lock of a state that several threads use is held
-   from where it is opened to the end. *)
+   parts are needed. These are piac's word: that no code opens a state while a
+   call that was passed it runs, but in the ways that tests/lean/Contract.lean
+   has; that no call is passed one state twice; that the program starts with
+   what the function named gives; that the lock of a state that several threads
+   use is held from where it is opened to the end; and that another module which
+   opens the state of a generic type's instance relies on the same invariant. *)
 module Pia.Check.Lasting : Lasting
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
