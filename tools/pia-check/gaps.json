@@ -78,7 +78,7 @@
    "instances": 1
   },
   "tests/verify/box.pia": {
-   "goals": 4,
+   "goals": 1,
    "promises": 1,
    "calls": 5,
    "instances": 1
@@ -183,8 +183,6 @@
    "asks": 1
   },
   "tests/verify/generic_meets_concept.pia": {
-   "goals": 1,
-   "promises": 1,
    "instances": 2
   },
   "tests/verify/generic_partial_instance.pia": {},
@@ -202,8 +200,7 @@
   },
   "tests/verify/goals_model_copy.pia": {
    "goals": 4,
-   "promises": 1,
-   "calls": 1
+   "promises": 1
   },
   "tests/verify/guarded_spec_fallback.pia": {},
   "tests/verify/handlers.pia": {},
@@ -225,9 +222,9 @@
   },
   "tests/verify/inout_arguments.pia": {},
   "tests/verify/inout_payload.pia": {
-   "goals": 3,
+   "goals": 2,
    "promises": 1,
-   "calls": 4
+   "calls": 1
   },
   "tests/verify/int_blast_axioms.pia": {},
   "tests/verify/int_conversions.pia": {
@@ -299,7 +296,7 @@
   "tests/verify/locked_state.pia": {},
   "tests/verify/loop_array_lengths.pia": {},
   "tests/verify/loop_slots_carried.pia": {
-   "goals": 2,
+   "goals": 1,
    "contracts": 1,
    "asks": 2
   },
@@ -337,14 +334,10 @@
   },
   "tests/verify/per_thread.pia": {},
   "tests/verify/pipelines.pia": {},
-  "tests/verify/pool.pia": {
-   "goals": 8,
-   "promises": 6,
-   "calls": 3
-  },
+  "tests/verify/pool.pia": {},
   "tests/verify/pool_alloc.pia": {
-   "goals": 2,
-   "calls": 2
+   "goals": 1,
+   "calls": 1
   },
   "tests/verify/precondition_overloads.pia": {},
   "tests/verify/primes.pia": {},
@@ -422,12 +415,8 @@
   "tests/verify/shared_read_guards.pia": {},
   "tests/verify/shift_width.pia": {},
   "tests/verify/short_circuit_writes.pia": {},
-  "tests/verify/size_classes.pia": {
-   "calls": 1
-  },
-  "tests/verify/slice_aggregates.pia": {
-   "goals": 1
-  },
+  "tests/verify/size_classes.pia": {},
+  "tests/verify/slice_aggregates.pia": {},
   "tests/verify/slice_lengths.pia": {
    "goals": 1,
    "promises": 2,
@@ -533,15 +522,15 @@
    "instances": 1
   },
   "tests/verify/vec_bump.pia": {
-   "goals": 5,
-   "promises": 6,
-   "calls": 3,
+   "goals": 3,
+   "promises": 2,
+   "calls": 1,
    "contracts": 1
   },
   "tests/verify/vec_generic.pia": {
-   "goals": 5,
-   "promises": 4,
-   "calls": 3,
+   "goals": 3,
+   "promises": 2,
+   "calls": 1,
    "instances": 2
   },
   "tests/verify/vec_region.pia": {

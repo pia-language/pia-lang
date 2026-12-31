@@ -709,10 +709,20 @@ theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (w
   intro h
   exact apart v (writes v h) rfl
 
-/-- `meets`, and `branched` in Given.pia: after an `if`, a buffer has what the branch taken left there. -/
+/-- `meets` in Written.pia: after an `if`, a buffer has what the branch taken left there. -/
 theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat → V} (one : s v = x) (two : t v = y)
     (after : u = if c then s else t) : u v = if c then x else y := by
   cases c <;> simp_all
+
+/-- `picked` in Written.pia: what an `if` gives is what the branch taken yields, `x`
+or `y`, and has what that has where the branch ends, in `s` or `t`. -/
+theorem picked_right {V : Type} {c : Bool} {s t u : Bufs V} {v x y : Nat} {a b : Nat → V} (one : s x = a) (two : t y = b)
+    (gives : u v = if c then s x else t y) : u v = if c then a else b := by
+  rw [gives, one, two]
+
+/-- What the branches yield is needed: what one buffer has there may be something else. -/
+theorem picked_needed : ∃ (s : Bufs Nat), s 0 ≠ s 1 :=
+  ⟨fun v _ => v, fun h => by simpa using congrFun h 0⟩
 
 /-- `born` in Written.pia: a region is new and all zeros, which
 `smt.array.broadcast` gives; and `copied`: a `pia.copy` leaves in one array what
