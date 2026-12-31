@@ -126,6 +126,10 @@ interface Asked = sig
   let spec beside : (k : code) -> (s : place) -> place
   (** Term w is the array of that for buffer v at operation p. *)
   let spec beside_there : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
+  (** How many terms a call has for buffer v at operation p, where w is what comes
+      after its contents and its length: that of what else its elements have is one
+      of them. *)
+  let spec handed_as : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (w : u32) -> int{2..3}
   (** Term w says that the slot is empty at a place of the first operand of
       operation p. *)
   let spec vacant : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (w : u32) -> bool
@@ -721,6 +725,9 @@ let spec length_there (c : core) (k : code) (l : logic) (n : notes) (g : usize) 
 let spec handed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) (z : u32) : bool @opaque
 = held_there c k l n g b s p v w && length_there c k l n g b s v z
 
+let spec handed_as (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : int{2..3} @opaque
+= if beside_there c k l n g b s p v w then 3 else 2
+
 let spec fetched (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : bool @opaque
 = has k p 2 && of_two c l b w 37 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) &&
   held_there c k l n g b s p (operand k p 0) (arg_of l (b.term + w) 0)
@@ -1000,7 +1007,7 @@ let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
      else if a >= operands k p then ended c k l g b v w e
      else if buffer c k ((home c k l g).value + operand k p a) then
        (if handed c k l n g b s p (operand k p a) (arg_of l (b.term + w) (e +| 1)) (arg_of l (b.term + w) (e +| 2))
-        then image c k l n g b s v w (a + 1) (e +| 2) (d - 1) else 0)
+        then image c k l n g b s v w (a + 1) (e +| handed_as c k l n g b s p (operand k p a) (arg_of l (b.term + w) (e +| 3))) (d - 1) else 0)
      else if image c k l n g b s (operand k p a) (arg_of l (b.term + w) (e +| 1)) 0 0 (d - 1) = 0 &&
              (clear c l n b (arg_of l (b.term + w) (e +| 1)) = arg_of l (b.term + w) (e +| 1) ||
               image c k l n g b s (operand k p a) (clear c l n b (arg_of l (b.term + w) (e +| 1))) 0 0 (d - 1) = 0) then 0
@@ -1997,6 +2004,11 @@ with within
 = let w' : u64 = w in
   row n.inner (at + v) = w' + 1
 
+let how_handed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : int{2..3}
+  ensures result = handed_as c k l n g b s p v w
+with handed_as
+= if is_beside_there c k l n g b s p v w then 3 else 2
+
 let rec find_image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) : u8
   ensures result = image c k l n g b s v w a e d
   decreases d
@@ -2025,7 +2037,7 @@ with image
              let z = nth_arg l (tb + w) (e +| 1) in
              if is_buffer c k (vb + y) then
                (if is_handed c k l n g b s p y z (nth_arg l (tb + w) (e +| 2))
-                then find_image c k l n g b s v w (a + 1) (e +| 2) (d - 1) else 0)
+                then find_image c k l n g b s v w (a + 1) (e +| how_handed c k l n g b s p y (nth_arg l (tb + w) (e +| 3))) (d - 1) else 0)
              else if find_image c k l n g b s y z 0 0 (d - 1) = 0 &&
                      (let z' = the_clear c l n b z in z' = z || find_image c k l n g b s y z' 0 0 (d - 1) = 0) then 0
              else find_image c k l n g b s v w (a + 1) (e +| 1) (d - 1))))
@@ -2309,7 +2321,9 @@ let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) 
         let z = nth_arg l (tb + w) (e +| 1) in
         if is_buffer c k (vb + y) then (
           give_old c k l by one two since g b s own held still p y z least;
-          note_image c k l by one two since own held still g b s v w (a + 1) (e +| 2) (d - 1) least)
+          let n : notes = { size = []; long = []; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
+          let more = how_handed c k l n g b s p y (nth_arg l (tb + w) (e +| 3)) in
+          note_image c k l by one two since own held still g b s v w (a + 1) (e +| more) (d - 1) least)
         else (
           note_image c k l by one two since own held still g b s y z 0 0 (d - 1) least;
           note_image c k l by one two since own held still g b s v w (a + 1) (e +| 1) (d - 1) least)))

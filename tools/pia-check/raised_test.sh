@@ -67,6 +67,7 @@ parts=${61}
 grids=${62}
 named=${63}
 sided=${64}
+anywhere=${65}
 
 asks() {
   said "$1" "$line"
@@ -976,6 +977,17 @@ if turn; then
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $now for $was, not $3"
   done
+  # Each row says `ensures`. It may say `always` of `above`, but not of `climb`, whose
+  # result has a range and which calls itself, or of `even`, which calls itself too.
+  facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 3 * $(word 6)))
+  for at in "61 6" "75 5" "83 5"; do
+    set -- $at
+    [ "$(word $((facts + $1)))" = 37 ] || fail "loose's row is somewhere else now"
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((facts + $1)) 13
+    [ "$(asks "$tmp/bad.core")" = "$2" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives where row $1 says it of any call, not $2"
+  done
 fi
 
 # What each `ensures` of a function in a specification claims is what the row with
@@ -1184,5 +1196,34 @@ if turn; then
   [ "$(asks "$core")" = 53 ] || fail "$(asks "$core") goals of a state that threads share ask what the code says, not 53"
   LC_ALL=C sed "s/pia.names.fresh/xxx.names.fresh/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+fi
+
+# A definition may be said of any arguments beside the row that asks for some, and
+# only where its own `requires` holds. Both stop counting when they say something
+# else. A row that reads which slots of a buffer were moved out of has to read that
+# buffer's, and so does a call that passes them on.
+if turn; then
+  core=$tmp/anywhere.core
+  "$piac" --verify --no-lint --core-file="$core" "$anywhere" >/dev/null ||
+    fail "piac, on anywhere"
+  line=" facts of what a function in a specification means are what its code gives"
+  expect 0 "$core" "0 more are not known to be"
+  [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") facts of anywhere are what the code gives, not 9"
+  for change in "spec.fits spec.fitz 7" "spec.inner spec.innes 6" "spec.ordered spec.orderef 7" \
+    "spec.gone_at spec.gone_au 7" "bv<77> bv<76> 8" "bv<1> bv<2> 6" "smt.implies smt.impliet 5"; do
+    set -- $change
+    LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
+    [ "$(asks "$tmp/bad.core")" = "$3" ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
+  done
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for at in "911 15 14" "919 14 13" "919 14 15"; do
+    set -- $at
+    [ "$(word $((args + $1)))" = "$2" ] || fail "anywhere's slots are somewhere else now"
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + $1)) "$3"
+    [ "$(asks "$tmp/bad.core")" = 8 ] ||
+      fail "$(asks "$tmp/bad.core") facts are what the code gives with other slots, not 8"
+  done
 fi
 echo PASS

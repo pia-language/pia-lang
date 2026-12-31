@@ -646,7 +646,7 @@ let note_rows (c : core) (l : logic) (f : usize) (at : u32) (fine : inout mutabl
     invariant len subst = old (len subst) && used <= len subst
     decreases len c.fname - m
   do
-    note_row c l [] m fine shut last rule clause off subst reach low first new used;
+    note_row c l [] m false fine shut last rule clause off subst reach low first new used;
     m <- m + 1
   done
 
