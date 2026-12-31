@@ -1,8 +1,9 @@
 # What the tests of pia-check on core files share, read by check_test.sh,
-# counting_test.sh, gone_test.sh, lends_test.sh, held_test.sh, marks_test.sh,
-# solve_test.sh, guarded_test.sh and raised_test.sh once they have set `check`,
-# the checker, and `core`, the file whose words they read. They are nine tests as
-# the many small programs that they start are slow to start on macOS (#2157).
+# counting_test.sh, gone_test.sh, lasting_test.sh, lends_test.sh, held_test.sh,
+# marks_test.sh, solve_test.sh, guarded_test.sh, raised_test.sh and within_test.sh
+# once they have set `check`, the checker, and `core`, the file whose words they
+# read. They are tests apart as the many small programs that they start are slow
+# to start on macOS (#2157).
 # shellcheck shell=sh
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 
@@ -54,4 +55,14 @@ put() {
   printf "$(printf '\\%03o' $(($3 >> 24 & 255)) $(($3 >> 16 & 255)) \
     $(($3 >> 8 & 255)) $(($3 & 255)))" |
     dd of="$1" bs=1 seek=$((8 + 4 * $2)) conv=notrunc 2>/dev/null
+}
+# string <text>: which of the file's strings it is, whole. `strings` is the word
+# that their ends start at and `text` the byte that they do.
+string() {
+  words "$strings" "$(word 0)" >"$tmp/ends"
+  tail -c +$((text + 1)) "$core" | LC_ALL=C awk -v want="$1" -v ends="$tmp/ends" '
+    { all = all (NR > 1 ? "\n" : "") $0 }
+    END { while ((getline end < ends) > 0) {
+        if (substr(all, from + 1, end - from) == want) { print n + 0; exit }
+        from = end; n++ } }'
 }

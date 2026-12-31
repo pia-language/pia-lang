@@ -665,6 +665,8 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
                         rw.getStringAttr(op.getSymbol() + "$" + llvm::Twine(i)),
                         rw.getArrayAttr({v}));
       markThreadLeaf(op->getAttrDictionary(), i, *field);
+      if (auto starts = op->getAttr("pia.starts"))
+        field->setAttr("pia.starts", starts);
       fields.push_back(field);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;

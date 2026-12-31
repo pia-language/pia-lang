@@ -619,6 +619,20 @@ pia_library(
 )
 
 pia_library(
+    name = "lasting",
+    src = "Lasting.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":held",
+        ":lends",
+        ":named",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "within",
     src = "Within.pia",
     target_compatible_with = PIA_TARGETS,
@@ -853,6 +867,7 @@ pia_binary(
         ":inlined",
         ":instances",
         ":kernels",
+        ":lasting",
         ":laws",
         ":laying",
         ":lends",
@@ -1462,6 +1477,25 @@ sh_test(
     data = [
         "core_files.sh",
         "testdata/lends.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "lasting_test",
+    size = "small",
+    srcs = ["lasting_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/opened.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/opened.pia",
         ":pia-check",
         "//tools/piac",
     ],
