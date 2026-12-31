@@ -715,7 +715,7 @@ private:
   bool forgettingFaces_ = false;
 
   Value zeroOf(Type sort);
-  Value fillOf(Type t);
+  Value fillOf(Type t, Value first);
 
   Value emptyLengths();
 

@@ -26,9 +26,7 @@
   "lib/Pia/Core/Algo/Sort.pia": {},
   "lib/Pia/Core/Ascii.pia": {},
   "lib/Pia/Core/Bit.pia": {},
-  "lib/Pia/Core/Charconv.pia": {
-   "meanings": 1
-  },
+  "lib/Pia/Core/Charconv.pia": {},
   "lib/Pia/Core/Digits.pia": {},
   "lib/Pia/Core/Hash.pia": {},
   "lib/Pia/Core/Int.pia": {},
@@ -38,9 +36,7 @@
   },
   "lib/Pia/Core/Ratio.pia": {},
   "lib/Pia/Core/Result.pia": {},
-  "lib/Pia/Core/Utf8.pia": {
-   "meanings": 1
-  },
+  "lib/Pia/Core/Utf8.pia": {},
   "lib/Pia/Math/Cost.pia": {},
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
@@ -60,8 +56,7 @@
   },
   "tests/verify/array_for.pia": {
    "goals": 2,
-   "promises": 1,
-   "meanings": 2
+   "promises": 1
   },
   "tests/verify/array_results.pia": {},
   "tests/verify/assumes.pia": {},
@@ -71,9 +66,7 @@
   "tests/verify/bits.pia": {
    "contracts": 1
   },
-  "tests/verify/blanket_param.pia": {
-   "contracts": 1
-  },
+  "tests/verify/blanket_param.pia": {},
   "tests/verify/body_after_ensures.pia": {},
   "tests/verify/borrow_interface.pia": {},
   "tests/verify/borrow_keeps.pia": {},
@@ -261,11 +254,10 @@
    "instances": 2
   },
   "tests/verify/lambda_generic_forms.pia": {
-   "contracts": 2,
    "instances": 2
   },
   "tests/verify/lambda_in_generic.pia": {
-   "contracts": 8,
+   "contracts": 6,
    "facts": 2,
    "instances": 1
   },
@@ -278,7 +270,6 @@
    "instances": 3
   },
   "tests/verify/lambda_results.pia": {
-   "contracts": 2,
    "instances": 2
   },
   "tests/verify/law_conclusion_trigger.pia": {},
@@ -323,7 +314,7 @@
   "tests/verify/model_scaled_index.pia": {
    "goals": 2,
    "promises": 1,
-   "meanings": 2
+   "meanings": 1
   },
   "tests/verify/module_state_region.pia": {},
   "tests/verify/mutable_locals.pia": {
@@ -335,9 +326,7 @@
    "goals": 1,
    "facts": 2
   },
-  "tests/verify/nullary_requirement.pia": {
-   "contracts": 1
-  },
+  "tests/verify/nullary_requirement.pia": {},
   "tests/verify/opaque_nested.pia": {
    "facts": 1
   },
@@ -347,7 +336,6 @@
   "tests/verify/overload_arity.pia": {},
   "tests/verify/overloads.pia": {},
   "tests/verify/own_apply.pia": {
-   "contracts": 3,
    "facts": 1,
    "instances": 1
   },
@@ -438,7 +426,7 @@
    "goals": 4,
    "promises": 4,
    "contracts": 1,
-   "asks": 11
+   "asks": 12
   },
   "tests/verify/sediment_transport.pia": {},
   "tests/verify/shapes.pia": {
@@ -556,7 +544,7 @@
   "tests/verify/value_params.pia": {},
   "tests/verify/vec_allocator.pia": {
    "goals": 6,
-   "promises": 5,
+   "promises": 6,
    "instances": 1
   },
   "tests/verify/vec_bump.pia": {
@@ -581,7 +569,6 @@
   "tests/verify/wait_overloads.pia": {},
   "tests/verify/walks.pia": {},
   "tests/verify/where_region_arg.pia": {
-   "contracts": 1,
    "instances": 1
   },
   "tests/verify/where_type_args.pia": {},
@@ -646,6 +633,7 @@
   "tests/verify/derive_drop.pia",
   "tests/verify/element_invariants.pia",
   "tests/verify/element_views.pia",
+  "tests/verify/elements_past_end.pia",
   "tests/verify/fast_types.pia",
   "tests/verify/ffi.pia",
   "tests/verify/ffi_inout.pia",

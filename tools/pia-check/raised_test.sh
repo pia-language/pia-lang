@@ -69,6 +69,7 @@ named=${63}
 sided=${64}
 anywhere=${65}
 begun=${66}
+computed=${67}
 
 asks() {
   said "$1" "$line"
@@ -955,6 +956,34 @@ if turn; then
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
   renamed "pia.load 4" "meaning fall 5"
+fi
+
+# A definition may work out an array: each element is stored at its place, over 0
+# or, where the type of the elements has no 0, over the first one. A table of such
+# a type is its elements over the first one too. So it matters which types have a
+# 0, and an operation that no rule knows makes no array.
+if turn; then
+  core=$tmp/computed.core
+  "$piac" --verify --no-lint --core-file="$core" "$computed" >/dev/null ||
+    fail "piac, on computed"
+  line=" goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more are not known to be"
+  goals="$(asks "$core")"
+  line=" facts of what a function in a specification means are what its code gives"
+  [ "$goals $(asks "$core")" = "15 3" ] ||
+    fail "$goals $(asks "$core") goals and facts of computed are what the code gives, not 15 3"
+  for change in "bv<301/bv<302 12 2" "bv<601/bv<602 10 2" "bv<888/bv<777 15 2" \
+    "bv<43/bv<41 14 3" "bv<47/bv<46 14 3" "int<601, 1300/int<000, 1300 13 2" \
+    "int<41, 49/int<00, 49 14 3" "int<0, 65535/int<1, 65535 13 1" \
+    "pia.array_of/pia.array_if 15 0"; do
+    want=${change#"${change% * *}" }
+    LC_ALL=C sed "s/${change% * *}/g" "$core" >"$tmp/bad.core"
+    line=" goals ask what the rules here say of the code"
+    goals="$(asks "$tmp/bad.core")"
+    line=" facts of what a function in a specification means are what its code gives"
+    [ "$goals $(asks "$tmp/bad.core")" = "$want" ] ||
+      fail "$goals $(asks "$tmp/bad.core") goals and facts are what the code gives after ${change% * *}, not $want"
+  done
 fi
 
 # A definition that cannot reach itself through its calls, of a `bool` or an `int`,

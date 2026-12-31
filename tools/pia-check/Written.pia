@@ -23,8 +23,8 @@
      body follows; or it ends the first branch of an `if`, and w is what v had
      before the `if`, where the second starts; or
    - that operation is a `pia.copy` to v, and w is what the array it copies had
-     before it; or it is the `pia.region` that makes v, and w is an array of
-     zeros; or
+     before it; or it is the `pia.region` that makes v, whose elements may be 0,
+     and w is an array of zeros; or
    - v is constant data, and w is what that lists (Pia.Check.Listed); or
    - v is a slice that the code took out of a value of a recursive type, and w is
      what that value has for it (Pia.Check.Parts): piac lets no function write
@@ -52,6 +52,7 @@ import Pia.Check.Forms.Forms { of_two, is_of_two, base, notes, known, is_known, 
 import Pia.Check.Names.Names { at_place, is_at_place, contents, does_end_it, ends_it, give_held, is_contents, is_measurable, is_owned, little, long_at, measurable, owned, take_name, the_little, the_long }
 import Pia.Check.Parts.Parts { part_held, is_part_held }
 import Pia.Check.Reached.Reached { open_at, is_open_at }
+import Pia.Check.Spelt.Spelt { lacking, is_lacking }
 import Pia.Check.Listed.Listed { cleared, is_cleared, constant, is_constant }
 
 interface Written = sig
@@ -398,7 +399,7 @@ let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (
   rowed c k l n b y v s w && under s (operand k (maker n b v) 0) v && has_then c k l n b y (operand k (maker n b v) 0) s (arg_of l (b.term + w) 0) ||
   given_back c k n b y v s && under s (operand k (maker n b v) (back_at c k n b y v)) v && has_then c k l n b y (operand k (maker n b v) (back_at c k n b y v)) s w ||
   s <> 0 && (if copied c k y v p then sooner s' s (operand k p 0) v && has_then c k l n b y (operand k p 0) s' w
-             else if born c k n b y v p then cleared c l b w
+             else if born c k n b y v p then lacking c l (get k.types (b.value + v)) = false && cleared c l b w
              else if puts c k l n b y v p w || fills c k l n b y v p w then sooner s' s v v && has_then c k l n b y v s' (arg_of l (b.term + w) 0)
              else if same_since c k n b y v p then sooner z s v v && has_then c k l n b y v z w
              else meets c k l n b p w && sooner i s v v && sooner s' s v v &&
@@ -696,7 +697,7 @@ with has_then
     let p : usize = ob + (s - 1) in
     let s' = row n.since p in
     if is_copied c k y v p then is_sooner s' s (the_operand k p 0) v && is_has_then c k l n b y (the_operand k p 0) s' w
-    else if is_born c k n b y v p then is_cleared c l b w
+    else if is_born c k n b y v p then is_lacking c l (row k.types (b.value + v)) = false && is_cleared c l b w
     else if does_put c k l n b y v p w || does_fill c k l n b y v p w then is_sooner s' s v v && is_has_then c k l n b y v s' (nth_arg l at 0)
     else if is_same_since c k n b y v p then (
       let z = row n.since (the_back c k b p) in
@@ -724,7 +725,7 @@ let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : 
     if is_under s x v then give_then c k l b y by one two since own held still x s w least else ())
   else if s <> 0 && is_copied c k y v p then (
     if is_sooner s' s (the_operand k p 0) v then give_then c k l b y by one two since own held still (the_operand k p 0) s' w least else ())
-  else if s <> 0 && is_born c k n b y v p then ()
+  else if s <> 0 && is_born c k n b y v p then (if q = 22 then give_told c l b y own held still v s w least else ())
   else if s <> 0 && q = 38 && meaning c.class c.oname p = 105 && the_operand k p 1 = v && (y.slots = 0 || is_element_kept c k b p = false) then (
     if is_sooner s' s v v then give_then c k l b y by one two since own held still v s' (nth_arg l at 0) least else ())
   else if s <> 0 && is_same_since c k n b y v p then (

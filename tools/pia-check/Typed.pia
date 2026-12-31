@@ -23,13 +23,10 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes }
 import Pia.Check.Literals.Literals { under_at, is_under_at }
 import Pia.Check.Forms.Forms { near, base, top, the_top, of_two, is_of_two, exactly, is_exactly, wide_as, the_width, same_number, is_same_number, breadth, the_breadth }
+import Pia.Check.Spelt.Spelt { numbers_at, are_numbers_at, slices_at, are_slices_at, inner, the_inner, deeper, the_deeper }
 import Pia.Check.Values.Values { base_of, number_size, the_number_size }
 
 interface Typed = sig
-  (** The text at p starts the name of a type of numbers, `!pia.int<`. *)
-  let spec numbers_at : (t : [u8]) -> (p : near) -> bool
-  (** It starts the name of a type of slices, `!pia.slice<`. *)
-  let spec slices_at : (t : [u8]) -> (p : near) -> bool
   (** Term z says that w is at least x and at most y. *)
   let spec between : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   let is_between : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
@@ -39,13 +36,6 @@ interface Typed = sig
   let spec bounds : (c : core) -> (l : logic) -> (b : base) -> (p : near) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
   (** They are those of an index. *)
   let spec whole : (c : core) -> (l : logic) -> (b : base) -> (x : u32) -> (w : u32) -> (y : u32) -> bool
-  (** Where the type of the elements starts in the name of a buffer's type s. *)
-  let spec inner : (c : core) -> (l : logic) -> (s : usize) -> near
-  (** An array is spelt at p. *)
-  let spec arrays_at : (t : [u8]) -> (p : near) -> bool
-  (** Where the type of what is d deep in it starts, in the type that is spelt at
-      p, or a place too far on for a type to be. *)
-  let spec deeper : (t : [u8]) -> (p : near) -> (d : u32) -> near
   (** Term u says that term z is no less than the least number of the type that
       is spelt at p, or than 0 where that is no less, or no more than its most,
       or than a greater number, and has room for it. *)
@@ -99,39 +89,6 @@ interface Typed = sig
   let tally_types : (c : core) -> (k : code) -> (l : logic) -> (usize, usize)
 end
 
-let spec numbers_at (t : [u8]) (p : near) : bool @opaque
-= flag t p = 33 && flag t (p + 1) = 112 && flag t (p + 2) = 105 && flag t (p + 3) = 97 && flag t (p + 4) = 46 &&
-  flag t (p + 5) = 105 && flag t (p + 6) = 110 && flag t (p + 7) = 116 && flag t (p + 8) = 60
-
-let are_numbers_at (t : [u8]) (p : near) : bool
-  ensures result = numbers_at t p
-with numbers_at
-= let i : usize = p in
-  mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
-  mark t (i + 5) = 105 && mark t (i + 6) = 110 && mark t (i + 7) = 116 && mark t (i + 8) = 60
-
-let spec slices_at (t : [u8]) (p : near) : bool @opaque
-= flag t p = 33 && flag t (p + 1) = 112 && flag t (p + 2) = 105 && flag t (p + 3) = 97 && flag t (p + 4) = 46 &&
-  flag t (p + 5) = 115 && flag t (p + 6) = 108 && flag t (p + 7) = 105 && flag t (p + 8) = 99 && flag t (p + 9) = 101 && flag t (p + 10) = 60
-
-let are_slices_at (t : [u8]) (p : near) : bool
-  ensures result = slices_at t p
-with slices_at
-= let i : usize = p in
-  mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
-  mark t (i + 5) = 115 && mark t (i + 6) = 108 && mark t (i + 7) = 105 && mark t (i + 8) = 99 && mark t (i + 9) = 101 && mark t (i + 10) = 60
-
-let spec arrays_at (t : [u8]) (p : near) : bool @opaque
-= flag t p = 33 && flag t (p + 1) = 112 && flag t (p + 2) = 105 && flag t (p + 3) = 97 && flag t (p + 4) = 46 &&
-  flag t (p + 5) = 97 && flag t (p + 6) = 114 && flag t (p + 7) = 114 && flag t (p + 8) = 97 && flag t (p + 9) = 121 && flag t (p + 10) = 60
-
-let are_arrays_at (t : [u8]) (p : near) : bool
-  ensures result = arrays_at t p
-with arrays_at
-= let i : usize = p in
-  mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
-  mark t (i + 5) = 97 && mark t (i + 6) = 114 && mark t (i + 7) = 114 && mark t (i + 8) = 97 && mark t (i + 9) = 121 && mark t (i + 10) = 60
-
 let spec between (c : core) (l : logic) (b : base) (z : u32) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let i = arg_of l (b.term + z) 0 in
   let j = arg_of l (b.term + z) 1 in
@@ -173,16 +130,6 @@ let is_whole (c : core) (l : logic) (b : base) (x : u32) (w : u32) (y : u32) : b
   ensures result = whole c l b x w y
 with whole
 = is_exactly c l b x 0 && is_exactly c l b y (max u64) && the_breadth c l b w >= 65
-
-let spec inner (c : core) (l : logic) (s : usize) : near @opaque
-= let p : near = start l.nend s + 11 in
-  if flag c.class s = 107 then p + wide_as l.names p + 3 else p
-
-let the_inner (c : core) (l : logic) (s : usize) : near
-  ensures result = inner c l s
-with inner
-= let p : near = from_row l.nend s + 11 in
-  if s < len c.class && c.class.[s] = 107 then p + the_width l.names p + 3 else p
 
 let spec of_elements (c : core) (l : logic) (b : base) (s : usize) (x : u32) (w : u32) (y : u32) : bool @opaque
 = let p = inner c l s in
@@ -239,22 +186,6 @@ with side_of
 = let p = the_inner c l s in
   let q = the_kind (mark c.class s) in
   (q = 107 || q = 109) && p <= 0x1_0000_0ff0 && are_numbers_at l.names p && is_one_side c l b (p + 9) u z
-
-let rec spec deeper (t : [u8]) (p : near) (d : u32) : near @opaque
-  decreases d
-= if d = 0 || p > 0x1_0000_0f00 then p
-  else if slices_at t p then deeper t (p + 11) (d - 1)
-  else if arrays_at t p then deeper t (p + 11 + wide_as t (p + 11) + 3) (d - 1)
-  else 0x1_0000_1000
-
-let rec the_deeper (t : [u8]) (p : near) (d : u32) : near
-  ensures result = deeper t p d
-  decreases d
-with deeper
-= if d = 0 || p > 0x1_0000_0f00 then p
-  else if are_slices_at t p then the_deeper t (p + 11) (d - 1)
-  else if are_arrays_at t p then the_deeper t (p + 11 + the_width t (p + 11) + 3) (d - 1)
-  else 0x1_0000_1000
 
 let spec side_in (c : core) (l : logic) (b : base) (s : usize) (u : u32) (z : u32) (d : u32) : bool @opaque
 = let p = deeper l.names (inner c l s) d in

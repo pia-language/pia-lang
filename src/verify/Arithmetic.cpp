@@ -1399,17 +1399,22 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(a.getType()));
     if (!sort)
       return false;
-    Value arr = create<mlir::smt::ArrayBroadcastOp>(
-        sort, fillOf(a.getType().getElementType()));
+    Value arr;
     for (size_t i = 0; i < a.getElements().size(); ++i) {
       if (i >= in.size() || !in[i])
         return false;
       Value e = a.getElements()[i], v = in[i];
       if (auto it = mlir::dyn_cast<IntType>(e.getType()))
         v = heldTo(v, e, it);
+      if (!arr)
+        arr = create<mlir::smt::ArrayBroadcastOp>(
+            sort, fillOf(a.getType().getElementType(), v));
       arr = create<mlir::smt::ArrayStoreOp>(sort, arr,
                                             bv(static_cast<int64_t>(i)), v);
     }
+    if (!arr)
+      arr = create<mlir::smt::ArrayBroadcastOp>(
+          sort, fillOf(a.getType().getElementType(), Value()));
     arrays[a.getResult()] = arr;
     lengths[a.getResult()] = bv(static_cast<int64_t>(a.getType().getLength()));
     out.push_back(bv(0)); // a placeholder: buffers are not terms
@@ -1421,8 +1426,11 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(k.getType()));
     if (!sort)
       return false;
+    Value first;
+    if (!k.getValues().empty())
+      first = bv(mlir::cast<mlir::IntegerAttr>(k.getValues()[0]).getValue());
     Value arr = create<mlir::smt::ArrayBroadcastOp>(
-        sort, fillOf(k.getType().getElementType()));
+        sort, fillOf(k.getType().getElementType(), first));
     for (auto [i, v] : llvm::enumerate(k.getValues()))
       arr = create<mlir::smt::ArrayStoreOp>(
           sort, arr, bv(static_cast<int64_t>(i)),

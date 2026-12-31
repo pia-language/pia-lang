@@ -23,19 +23,17 @@ Value Encoder::zeroOf(Type sort) {
   return bv(0);
 }
 
-// A value of type t, 0 where it has that. An array holds one past its last
-// element: facts put each element of a buffer in its type's range, and do not
-// ask whether the index is below the length, so 0 in an array of `int{1..4}`
-// would contradict them (#2477).
-Value Encoder::fillOf(Type t) {
-  if (auto it = mlir::dyn_cast<IntType>(t)) {
-    APInt lo = it.getLo(), hi = it.getHi();
-    return bv(lo.isStrictlyPositive() ? lo : hi.isNegative() ? hi : APInt(lo.getBitWidth(), 0));
-  }
-  if (auto a = mlir::dyn_cast<ArrayType>(t))
-    if (auto sort = mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(a)))
-      return create<mlir::smt::ArrayBroadcastOp>(sort,
-                                                 fillOf(a.getElementType()));
+// What an array literal of elements of type t holds past its last one: 0 where
+// t has it, else `first`, the first element. Facts put each element of a buffer
+// in its type's range, and do not ask whether the index is below the length, so
+// 0 in an array of `int{1..4}` would contradict them (#2477).
+Value Encoder::fillOf(Type t, Value first) {
+  Type in = t;
+  while (auto a = mlir::dyn_cast<ArrayType>(in))
+    in = a.getElementType();
+  auto it = mlir::dyn_cast<IntType>(in);
+  if (it && (it.getLo().isStrictlyPositive() || it.getHi().isNegative()))
+    return first ? first : declare(sortOf(t), "", false);
   return zeroOf(sortOf(t));
 }
 
