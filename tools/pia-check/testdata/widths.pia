@@ -1,0 +1,38 @@
+(* Preconditions of functions whose contracts are said at two widths, with calls of
+   functions in a specification, and of one with a loop that writes a buffer
+   (raised_test.sh). *)
+
+let spec held (o : [u16]) (q : usize) : u16
+  requires q < len o
+= o.[q]
+
+let look (o : [u16]) (b : usize) : unit
+  requires forall (i in 0 .. len o). held o i <= 9
+= ()
+
+let twice (o : [u16]) (a : usize) (b : usize) : unit
+  requires a <= 1000 && b < 100 && a * b < 5
+  requires forall (i in 0 .. len o). held o i <= 9
+= if a * b * a * b < 100 then look o b; if b < 7 then look o b else ()
+
+let wipe (o : inout mutable [u16]) (b : usize) : unit
+  requires len o > 2 && b < len o
+  requires forall (i in 0 .. len o). o.[i] <= 9
+  ensures forall (j in 0 .. b). o.[j] = 0
+= for i in 0 .. b
+    invariant forall (j in 0 .. i). o.[j] = 0
+  do o.[i] <- 0 done
+
+let wipes (o : inout mutable [u16]) (a : usize) (b : usize) : unit
+  requires len o > 2 && a <= 1000 && b < 100 && a * b < 5 && b < len o
+  requires forall (i in 0 .. len o). o.[i] <= 9
+= if a * b * a * b < 100 then wipe o b else ()
+
+let looks (o : [u16]) (b : usize) : unit
+  requires forall (i in 0 .. len o). held o i <= 9
+= look o b
+
+let wiped (o : inout mutable [u16]) (b : usize) : unit
+  requires len o > 2 && b < len o
+  requires forall (i in 0 .. len o). o.[i] <= 9
+= wipe o b

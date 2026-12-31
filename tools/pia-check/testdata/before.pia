@@ -1,0 +1,14 @@
+(* Calls that `old` is of, whose goals have what the function called gives
+   (raised_test.sh). *)
+
+let cell = type { n : usize; m : usize }
+
+let first (c : cell) : usize
+  ensures result = c.n
+= c.n
+
+let bump (c : inout mutable cell) (by : usize) : unit
+  requires c.n < 100 && by < 100
+  ensures c.n = old (first c) + by
+  ensures first c = old (first c) + by
+= c.n <- c.n + by

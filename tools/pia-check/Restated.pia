@@ -27,7 +27,9 @@
 
    The values and terms of the function have other tables for this: `size` and
    `long` say which values the contract has a term for, and `said` and `far`
-   which. All others are read from the operations that give them.
+   which. All others are read from the operations that give them. A constant of
+   the contract that stands for none of them says nothing of the function's goals,
+   which may have the same name for something else (`note`).
 
    tests/lean/Raised.lean proves it (`restated_sound`, `sworn_sound`, and `vowed_right` for a
    function in a specification). *)
@@ -397,4 +399,10 @@ let note (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (b
     else (
       let n : notes = { size = size; long = long; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
       give_what c k l n b' day own held (the_own_value k f o y) (the_own_state k n f o y) (u - 1) least 8)
+  done;
+  \ A constant that stands for none of those is any value to who reads the row,
+  \ also where the function's own goals use its name for one of theirs.
+  for t in kb .. row l.tend m do
+    let name = row l.top t in
+    if row slot t = 0 && t - kb < 0xffff_ffff && name < len own && row own name >= least && is_bare c l m (t - kb) then own.[name] <- 0 else ()
   done

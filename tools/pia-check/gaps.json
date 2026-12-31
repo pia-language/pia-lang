@@ -144,7 +144,6 @@
   },
   "tests/verify/cost_sums.pia": {},
   "tests/verify/cost_total.pia": {
-   "asks": 1,
    "instances": 1
   },
   "tests/verify/cost_weights.pia": {
@@ -377,9 +376,9 @@
   "tests/verify/sediment.pia": {},
   "tests/verify/sediment_order.pia": {
    "goals": 4,
-   "promises": 4,
+   "promises": 1,
    "contracts": 1,
-   "asks": 12
+   "asks": 1
   },
   "tests/verify/sediment_transport.pia": {},
   "tests/verify/shapes.pia": {
@@ -488,7 +487,7 @@
   "tests/verify/vacuity.pia": {},
   "tests/verify/value_params.pia": {},
   "tests/verify/vec_allocator.pia": {
-   "goals": 6,
+   "goals": 4,
    "promises": 6,
    "instances": 1
   },
