@@ -1512,6 +1512,12 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
   std::vector<std::string> walkers;
   std::map<std::string, std::set<std::string>> constrained;
   std::map<std::string, std::set<std::string>> operators;
+  // A definition that states no contract has its entry's, which may name a
+  // state that its text does not.
+  std::map<const Node *, const Node *> entries;
+  Diagnostics ignored;
+  for (const InheritedContract &h : inheritedContracts(resolved, ignored))
+    entries[resolved.kids[h.item].get()] = h.entry;
   for (const Node *item : defs) {
     std::string &w = why[keyOf(*item)];
     if (seek == Seek::Impure && hasWord(item->flags, "impure"))
@@ -1580,6 +1586,8 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
       continue;
     std::set<std::string> &used = uses[keyOf(*item)];
     namesIn(*item, used);
+    if (auto e = entries.find(item); e != entries.end())
+      namesIn(*e->second->kids[2], used);
     // A static, `node.count`, is a field of a name until it is resolved.
     preorder(*item, [&](const Node &n) {
       if (n.kind == N::Field)
