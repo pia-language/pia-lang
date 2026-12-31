@@ -7,6 +7,7 @@ set -eu
 piac=$2
 check=$3
 given=$4
+parts=$5
 
 # shown <file>: how many are shown, and how many are not.
 shown() {
@@ -72,4 +73,10 @@ for old in $(words "$keeps" "$ops"); do
 done
 [ "$less" = 8 ] || fail "$less calls keep something, not 8"
 [ -n "${lent:-}" ] || fail "a call that keeps to write is as one that keeps to read"
+
+# After a record, it is the memory that a call may keep, not one of its fields.
+"$piac" --verify --no-lint --core-file="$tmp/parts.core" "$parts" >/dev/null ||
+  fail "piac, on parts"
+[ "$(shown "$tmp/parts.core")" = "0 1" ] ||
+  fail "$(shown "$tmp/parts.core") kept operands are shown and not after a record, not 0 1"
 echo PASS

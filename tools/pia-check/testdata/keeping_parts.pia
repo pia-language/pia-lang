@@ -1,0 +1,23 @@
+(* A call that may keep memory after a record, whose fields come before it as
+   operands of their own (#2454): the core file has to name the memory, for
+   Pia.Check.Held to look for who else holds it. *)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let pair = type { a : u8; b : u8 }
+let box = let (t : type) => type { v : t }
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let box.own (t : type) : mutable view program = { m = [] }
+
+(* The record before `x` is split into its fields. *)
+let keep (p : pair) (x : borrowed(program) mutable [u8]) : u8 =
+  (box.own u8).m <- x;
+  p.a
+
+let several (p : pair) : unit =
+  for i in 0 .. 3 do
+    let a : mutable = calloc 4 1 in
+    let _ = keep p a in ()
+  done

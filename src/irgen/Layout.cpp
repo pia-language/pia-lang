@@ -187,8 +187,9 @@ uint64_t Gen::recordAlign(Type t) {
       continue;
     // A fixed array is aligned as its element is.
     uint64_t bytes =
-        mlir::isa<SliceType>(f)    ? 8
-        : mlir::isa<RecordType>(f) ? recordAlign(f)
+        mlir::isa<SliceType>(f)            ? 8
+        : mlir::isa<RecordType>(f)         ? recordAlign(f)
+        : mlir::isa<mlir::FunctionType>(f) ? 8
         : mlir::isa<ArrayType>(f)
             ? scalarBytes(mlir::cast<ArrayType>(f).getElementType())
             : scalarBytes(f);
