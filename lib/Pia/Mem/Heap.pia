@@ -1721,6 +1721,60 @@ let lemma sorted_gave (r : region) (h : local r) (g : local r) (x : u64) : unit
   with sorted
 = ()
 
+(* Tier 0 took back every block of mask w of span s at once. *)
+let lemma sorted_unword (r : region) (h : local r) (g : local r) (s : u64) (c : u64) (w : u64) : unit
+  requires sorted g && s < 8388608 && c < 7
+  requires h.heap = Pia.Mem.Slab.give_bits g.heap s c w && h.small.p.heap = Pia.Mem.Slab.give_bits g.small.p.heap s c w && h.large.p.heap = g.large.p.heap
+  ensures sorted h
+  with sorted
+= Pia.Mem.Slab.bits_dead g.heap s c w;
+  Pia.Mem.Slab.bits_dead g.small.p.heap s c w;
+  Pia.Mem.Slab.spans_are ()
+
+(* The blocks of the word are live in the heap and in tier 0, and on no list. *)
+let lemma word_held (r : region) (h : local r) : unit
+  requires sorted h && placed h.heap h.list h.cw h.cs && one_span h.cs
+  ensures forall (x : u64). (Pia.Mem.Slab.span x = (h.cs >> 9) && Pia.Mem.Slab.cl x = (h.cs & 7) && Pia.Mem.Slab.has h.cw (Pia.Mem.Slab.blk x))
+            ==> (Pia.Mem.Blocks.Blocks.live h.heap x && Pia.Mem.Blocks.Blocks.live h.small.p.heap x && Pia.Mem.Blocks.Listed.has h.list x = false)
+  with sorted, placed
+= let s32 : u32 = h.cs >> 9 in
+  let c32 : u32 = h.cs & 7 in
+  Pia.Mem.Slab.unpack h.cs s32 0 c32;
+  Pia.Mem.Slab.spans_are ()
+
+(* The word, given back to its tier, leaves the list as it was. *)
+let lemma placed_unword (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (w : u64) (cs : u64) (a : u64) : unit
+  requires placed b l w cs && one_span cs
+  ensures placed (Pia.Mem.Slab.give_bits b (cs >> 9) (cs & 7) w) l 0 a
+  ensures forall (x : u64). (Pia.Mem.Blocks.Blocks.live b x && in_word w cs x = false) ==> Pia.Mem.Blocks.Blocks.live (Pia.Mem.Slab.give_bits b (cs >> 9) (cs & 7) w) x
+  with placed
+= let s32 : u32 = cs >> 9 in
+  let c32 : u32 = cs & 7 in
+  Pia.Mem.Slab.unpack cs s32 0 c32;
+  Pia.Mem.Slab.bits_dead b (cs >> 9) (cs & 7) w;
+  Pia.Mem.Slab.none_has ()
+
+(* An empty word is empty whatever span it names. *)
+let lemma placed_empty (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (a : u64) (cs : u64) : unit
+  requires placed b l 0 a
+  ensures placed b l 0 cs
+  with placed
+= Pia.Mem.Slab.none_has ()
+
+(* A lent block of the word's span and class joins the word. *)
+let lemma placed_add (b : Pia.Mem.Blocks.Blocks.heap) (l : Pia.Mem.Blocks.Listed.list) (w : u64) (cs : u64) (x : u64) : unit
+  requires placed b l w cs && one_span cs && x < 4294967296 && (x & 4294966791) = cs
+  requires Pia.Mem.Blocks.Blocks.live b x && Pia.Mem.Blocks.Listed.has l x = false
+  ensures placed b l (w | (1u64 << ((x >> 3) & 63))) cs && in_word (w | (1u64 << ((x >> 3) & 63))) cs x
+  with placed
+= let s32 : u32 = cs >> 9 in
+  let c32 : u32 = cs & 7 in
+  let j32 : u32 = (x >> 3) & 63 in
+  Pia.Mem.Slab.unpack cs s32 0 c32;
+  Pia.Mem.Slab.unpack x s32 j32 c32;
+  Pia.Mem.Slab.or_bit w j32;
+  Pia.Mem.Slab.pieces x
+
 (* What is not live in tier 0 is not in the heap, for the blocks of a span. *)
 let lemma sorted_new (r : region) (h : local r) (s : u64) (c : u64) (w : u64) : unit
   requires sorted h && s < 8388608
@@ -2482,6 +2536,7 @@ let hand_back (d : borrowed(program) inout mutable made) (q : borrowed [atomic u
        if h.me = from then
          (assume lent h x;
           if h.held < 256 then ((match b with | { slot; _ } -> ()); keep_one h at x)
+          else if (x >> 32) = 0 then ((match b with | { slot; _ } -> ()); into_word h x)
           else (match b with | { slot; _ } -> regain h { slot = slot; i = x; owner = h.id }))
        else ((match b with | { slot; _ } -> ()); post q at from x))
 
@@ -2501,36 +2556,71 @@ let bytes_of (t : type) (b : moved Pia.Mem.Pool.lease t program) : Pia.Mem.Pool.
   match b with
   | { slot; i; _ } -> let s : [u8] = cast slot in { slot = s; i = i; owner = o }
 
-(* Gives back block i, which the heap keeps for itself. *)
-let give_one (h : inout mutable local program) (i : u64) : unit
-  requires ok h && i < 4294967296 && lent h i
-  ensures ok h && h.id = old h.id && h.me = old h.me && h.cw = old h.cw
-= sorted_at h i;
-  let b = Pia.Mem.Tiers.again h.small 0 i h.id in
-  sorted_kept h (old h);
-  regain h b
-
 (* Gives back every block of the word the heap keeps, so that its span can
    go idle and its run back to the pool. *)
 let flush_word (h : inout mutable local program) : unit
   requires ok h
   ensures ok h && h.id = old h.id && h.me = old h.me
-= while h.cw <> 0
-    invariant ok h && h.id = old h.id && h.me = old h.me
-    decreases h.cw
-  do
-    give_next h
-  done
+= word_back h
 
-(* Gives back the first block of the word. *)
-let give_next (h : inout mutable local program) : unit
-  requires ok h && h.cw <> 0
-  ensures ok h && h.id = old h.id && h.me = old h.me && h.cw < old h.cw
-= let i : u64 = (h.cs | (ctz h.cw << 3)) in
-  placed_cut h.heap h.list h.cw h.cs i;
-  h.cw <- h.cw & (h.cw - 1);
-  sorted_kept h (old h);
-  give_one h i
+(* The word goes back to tier 0 in one step: its blocks were all lent by
+   the tier, as one word of its books (#1300). *)
+let word_back (h : inout mutable local program) : unit
+  requires ok h
+  ensures ok h && h.id = old h.id && h.me = old h.me && h.cw = 0 && h.list = old h.list && h.mail = old h.mail && h.held = old h.held
+  ensures forall (x : u64). lent (old h) x ==> lent h x
+  costs calls <= 7
+  costs iterations <= 0
+= if h.cw = 0 then ()
+  else
+    (let s : u64 = h.cs >> 9 in
+     let c : u64 = h.cs & 7 in
+     let w : u64 = h.cw in
+     word_held h;
+     placed_unword h.heap h.list w h.cs h.cs;
+     Pia.Mem.Tiers.give_word h.small s c w;
+     h.heap <- Pia.Mem.Slab.give_bits h.heap s c w;
+     h.cw <- 0;
+     sorted_unword h (old h) s c w;
+     Pia.Mem.Slab.none_has ())
+
+(* Block x, lent by tier 0 and given back by the heap's own thread once its
+   mail holds 256, joins the word when it is of the word's span and class;
+   else the word goes back to the tier, and x starts a new one. A program
+   that drops many objects drops them about in the order it made them, so
+   a word goes back for every 64 blocks or so, and not one at a time. *)
+let into_word (h : inout mutable local program) (x : u64) : unit
+  requires ok h && x < 4294967296 && lent h x
+  ensures ok h && h.id = old h.id && h.me = old h.me
+  costs calls <= 10
+  costs iterations <= 0
+= let cs : u64 = x & 4294966791 in
+  let j : u64 = (x >> 3) & 63 in
+  sorted_at h x;
+  Pia.Mem.Slab.parts h.small.p x;
+  if h.cw <> 0 && h.cs = cs then
+    (placed_add h.heap h.list h.cw h.cs x;
+     h.cw <- h.cw | (1u64 << j);
+     sorted_kept h (old h))
+  else
+    (word_back h;
+     start_word h x)
+
+(* x starts the word, which is empty. *)
+let start_word (h : inout mutable local program) (x : u64) : unit
+  requires ok h && h.cw = 0 && x < 4294967296 && lent h x
+  ensures ok h && h.id = old h.id && h.me = old h.me
+  costs calls <= 0
+  costs iterations <= 0
+= let cs : u64 = x & 4294966791 in
+  let j : u64 = (x >> 3) & 63 in
+  sorted_at h x;
+  Pia.Mem.Slab.parts h.small.p x;
+  placed_empty h.heap h.list h.cs cs;
+  placed_add h.heap h.list 0 cs x;
+  h.cs <- cs;
+  h.cw <- 1u64 << j;
+  sorted_kept h (old h)
 
 let trim_tiers (@keeps h : inout mutable local program) : unit
   requires ok h
