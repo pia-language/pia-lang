@@ -1,0 +1,19 @@
+(* Instances of generics at records and at sizes that are known, for
+   copies_test.sh. The generic's proof has one value for what is a record here,
+   and asks for a size that is a number here, so piac writes each of these a
+   second time as the proof has it. *)
+let pair = type { a : u8; b : u32 }
+
+let choose (t : type) (x : t) (y : t) (first : bool) : t = if first then x else y
+
+let put (t : type) (xs : inout mutable [t]) (i : usize) (x : t) : unit
+  requires i < len xs
+= xs.[i] <- x
+
+let room (t : type) (b : [u8]) : usize
+  ensures result <= len b
+= if size_of t > 4096 then 0 else len b / size_of t
+
+let use (ps : inout mutable [pair]) (p : pair) (q : pair) (b : [u8]) : usize
+= let r = choose p q (p.a < q.a) in
+  if len ps = 0 then room<u32> b else (put ps 0 r; room<pair> b)

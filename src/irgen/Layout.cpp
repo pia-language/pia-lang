@@ -371,9 +371,14 @@ R Gen::genSizeOf(const Node &n, Type expected) {
                        "float and bool types, and at each instance of a type "
                        "parameter"));
   noBytes_ |= bytes == 0 && !contract_ && !ghost_;
+  // An instance has it as its generic's proof does, for its caller to convert.
+  const bool known = ofInstance(t);
   auto lit = syntax::makeNode(NodeKind::IntLit, n.loc, std::to_string(bytes));
-  return genInstead(n, std::move(lit),
-                    expected ? expected : Type(types_.usize()));
+  R v = genInstead(n, std::move(lit),
+                   expected && !known ? expected : Type(types_.usize()));
+  if (v && v->type == types_.usize())
+    saySize(v->value, t);
+  return v;
 }
 
 // When `have`, a slice's length, is that of `x.[0 .. k * s]`, with `s`
@@ -398,6 +403,10 @@ std::pair<Value, Value> Gen::countedBytes(Value have, Value size) {
     return {};
   auto sizeCall = size.getDefiningOp<mlir::func::CallOp>();
   auto sameSize = [&](Value v) {
+    if (auto k = v.getDefiningOp<ConstantOp>();
+        k && k->hasAttr("pia.size_says"))
+      return k->getAttr("pia.size_says") ==
+             size.getDefiningOp()->getAttr("pia.size_says");
     auto c = v.getDefiningOp<mlir::func::CallOp>();
     return c && sizeCall && c.getCallee() == sizeCall.getCallee();
   };
@@ -456,12 +465,14 @@ bool Gen::fillsOver(const Node &n, const Node &arg, Value bytes) {
 // the other, as the file for the checker has it: the detail of a constant, or
 // the name of what stands for a type's unknown size.
 void Gen::sayEach(mlir::Operation *view, Value ratio) {
-  if (auto k = ratio.getDefiningOp<ConstantOp>())
+  if (auto k = ratio.getDefiningOp<ConstantOp>()) {
+    if (mlir::Attribute of = k->getAttr("pia.size_says"))
+      view->setAttr("pia.each_says", of);
     view->setAttr(
         "pia.each",
         b_.getStringAttr(cat("value=", llvm::toString(k.getValue(), 10, true),
                              " : i", k.getValue().getBitWidth())));
-  else if (auto call = ratio.getDefiningOp<mlir::func::CallOp>())
+  } else if (auto call = ratio.getDefiningOp<mlir::func::CallOp>())
     view->setAttr("pia.each", b_.getStringAttr(call.getCallee()));
 }
 
@@ -578,38 +589,43 @@ R Gen::genCast(const Node &n, Type expected) {
   Value have = create<FromIndexOp>(
       l, usize, create<LenOp>(l, b_.getIndexType(), b->value));
   std::string what = typeName(sl.getElementType());
+  const std::string each = abstractTo ? cat("size_of ", what) : cat(size);
   // Sizes are powers of two, so one divides the other: k old elements
   // make a new one, or one old element makes k new ones.
   Value count, ratio;
-  if (abstractTo || abstractFrom) {
-    Value s =
-        standInSize(l, abstractTo ? sl.getElementType() : bs.getElementType());
+  // An instance counts as its generic's proof does.
+  const bool byBytes =
+      (from == 1) != (size == 1) &&
+      ofInstance(from == 1 ? sl.getElementType() : bs.getElementType());
+  if (abstractTo || abstractFrom || byBytes) {
+    const bool wider = byBytes ? from == 1 : abstractTo;
+    Type sized = wider ? sl.getElementType() : bs.getElementType();
+    Value s = byBytes ? saySize(counterConst(l, wider ? size : from), sized)
+                      : standInSize(l, sized);
     ratio = s;
     // Bytes counted out as k elements, `b.[0 .. k * size_of t]` with an
     // exact product, are k elements: the whole-number goal is that the
     // bytes are the product, and the count is k, so the proof never
     // divides by the unknown size (#1573).
     auto [product, k] =
-        abstractTo ? countedBytes(have, s) : std::pair<Value, Value>{};
+        wider ? countedBytes(have, s) : std::pair<Value, Value>{};
     if (k) {
       if (!contract_ && !ghost_) {
         auto whole = create<contract::AssertOp>(
             l, cmp(l, CmpPredicate::eq, have, product));
-        whole->setAttr(
-            "pia.claim",
-            b_.getStringAttr(cat("the slice is a whole number of '", what,
-                                 "' (size_of ", what, " bytes each)")));
+        whole->setAttr("pia.claim", b_.getStringAttr(cat(
+                                        "the slice is a whole number of '",
+                                        what, "' (", each, " bytes each)")));
       }
       count = k;
-    } else if (abstractTo) {
+    } else if (wider) {
       if (!contract_ && !ghost_) {
         auto whole = create<contract::AssertOp>(
             l, cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, s, mode),
                    counterConst(l, 0)));
-        whole->setAttr(
-            "pia.claim",
-            b_.getStringAttr(cat("the slice is a whole number of '", what,
-                                 "' (size_of ", what, " bytes each)")));
+        whole->setAttr("pia.claim", b_.getStringAttr(cat(
+                                        "the slice is a whole number of '",
+                                        what, "' (", each, " bytes each)")));
       }
       count = create<DivOp>(l, usize, have, s, mode);
     } else {
@@ -626,6 +642,8 @@ R Gen::genCast(const Node &n, Type expected) {
     }
   } else if (from <= size) {
     Value k = ratio = counterConst(l, size / from);
+    if (size == 1 && ofInstance(sl.getElementType()))
+      saySize(k, sl.getElementType());
     if (!contract_ && !ghost_) {
       auto whole = create<contract::AssertOp>(
           l, cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, k, mode),

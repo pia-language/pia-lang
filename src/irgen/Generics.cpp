@@ -407,10 +407,53 @@ Value Gen::standInEq(Location l, Value a, Value b, Type t) {
 // has none, such as unit, is no instance of that proof: a function that asks
 // for the size of one is marked `pia.no_bytes`, and proved on its own (#2447).
 Value Gen::standInSize(Location l, Type t) {
+  mlir::Operation *before = lastMade();
   Value s = sizeSymbol(l, t);
   if (!contract_ && !ghost_)
     derivedAssume(l, cmp(l, CmpPredicate::ge, s, counterConst(l, 1)));
+  markSizeFacts(s.getDefiningOp(), before);
   return s;
+}
+
+// Notes that `v`, a number in an instance, is the bytes of a `t`, for which
+// the generic's proof has a call of `pia.size_of` (verify::wholeInstances).
+Value Gen::saySize(Value v, Type t) {
+  if (auto c = v.getDefiningOp<ConstantOp>(); c && inInstance_ && !checking_)
+    c->setAttr("pia.size_says", b_.getStringAttr(typeName(t)));
+  return v;
+}
+
+// Whether `t` is or holds a type that this instance has for a type parameter,
+// so that the generic's proof knows no size of it.
+bool Gen::ofInstance(Type t) {
+  if (checking_ || !t)
+    return false;
+  return t
+      .walk([&](Type e) {
+        return llvm::is_contained(instanceTypes_, e)
+                   ? mlir::WalkResult::interrupt()
+                   : mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// The operation made last in the block that is being written, or null.
+mlir::Operation *Gen::lastMade() {
+  mlir::Block *block = b_.getInsertionBlock();
+  if (block->empty())
+    return nullptr;
+  auto at = b_.getInsertionPoint();
+  return at == block->begin() ? nullptr : &*std::prev(at);
+}
+
+// Marks what was made after `before`, but for `size`, a type's size, as what
+// the proof is told of that size.
+void Gen::markSizeFacts(mlir::Operation *size, mlir::Operation *before) {
+  mlir::Block *block = b_.getInsertionBlock();
+  auto at = before ? std::next(before->getIterator()) : block->begin();
+  for (; at != b_.getInsertionPoint(); ++at)
+    if (&*at != size)
+      at->setAttr("pia.size_fact", b_.getUnitAttr());
 }
 
 // That constant, with nothing said about it.
