@@ -1138,12 +1138,12 @@ Value Gen::elementSize(Location l, Type t) {
     noBytes_ |= bytes == 0 && !contract_ && !ghost_;
     return saySize(counterConst(l, bytes), t);
   }
-  mlir::Operation *before = lastMade();
-  Value s = standInSize(l, t);
   auto rec = mlir::dyn_cast<RecordType>(t);
   uint64_t least = elementBytes(t);
   if (!rec || standIns_.contains(t) || least <= 1 || contract_ || ghost_)
-    return s;
+    return standInSize(l, t);
+  mlir::Operation *before = lastMade();
+  Value s = sizeSymbol(l, t);
   // A field that is a record with a size of its own is counted by it. One of a
   // type parameter's may take no bytes at all.
   Value sum;
@@ -1169,10 +1169,10 @@ Value Gen::elementSize(Location l, Type t) {
   Value all = counterConst(l, least);
   if (sum)
     all = exactWrap(create<AddOp>(l, types_.usize(), sum, all, wrap));
-  derivedAssume(l, cmp(l, CmpPredicate::ge, s, all));
   // With its type parameters' fields, which `least` leaves out, that is all
   // there is: a buffer of records is one buffer per field, with no padding.
   if (!exact) {
+    derivedAssume(l, cmp(l, CmpPredicate::ge, s, all));
     markSizeFacts(s.getDefiningOp(), before);
     return s;
   }
