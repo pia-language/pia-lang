@@ -2413,7 +2413,7 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
           if (!x->region && !x->arena && !x->selfLent && !x->kept)
             forgetBorrowers(loc(n), x, Type());
     }
-  if (out && !takeBack(args, lents, sig.source()))
+  if (out && !takeBack(args, lents, sig))
     return std::nullopt;
   // A call given atomic cells may store to them, however it borrows them.
   if (!contract_ && !ghost_)

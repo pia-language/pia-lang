@@ -16,6 +16,11 @@
    else it has is a number, or only read, or is a parameter or an array of the
    function's own that is another buffer, or a slice of one (`spared`).
 
+   A call that is given an address may write the bytes there that it asks for
+   (ADR 0148), and an operation after it says that they are not known any more.
+   Pia.Check.Lends holds piac to have one, of the bytes that the call was lent.
+   What the buffer has after it is what it had, but for them (`rest_known`).
+
    tests/lean/Cuts.lean proves both over buffers that a call may write a part
    of. *)
 module Pia.Check.Cuts : Cuts
@@ -25,7 +30,8 @@ import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, zero, is_known, is_zero, the_term, the_operand, does_have, the_top, is_of_two }
 import Pia.Check.Names.Names { less_by, is_less_by }
 import Pia.Check.Starts.Starts { sole, is_sole }
-import Pia.Check.Written.Written { days, day_of, the_day, fresh, is_fresh, apart, is_apart, unwritten, is_unwritten, plain, is_plain }
+import Pia.Check.Written.Written { days, day_of, the_day, fresh, is_fresh, apart, is_apart, unwritten, is_unwritten, plain, is_plain, give_then }
+import Pia.Check.Values.Values { the_value }
 import Pia.Check.Given.Given { has_what, does_have_what, state_for, the_state_for, wants, the_wants }
 
 interface Cuts = sig
@@ -53,9 +59,17 @@ interface Cuts = sig
   (** The call o may write nothing else of u, and term t says that what u has
       after it is what it had, outside v. *)
   let spec rest_kept : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
+  (** The operation o says that the slice v of u is not known any more, and
+      term t that what u has after it is what it had, outside v. *)
+  let spec rest_known : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
   (** Operand a of the operation that fact x of function f is from is a slice,
       and the fact says one of these of it. *)
   let spec cut_so : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : usize) -> (a : u32) -> bool
+  (** Has the constants in such facts of what a call was lent be what the buffer
+      has before and after it, if their names are nobody's yet, as no goal need
+      read them. *)
+  let give_cuts : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> unit
+    ensures len own = old (len own) && len held = old (len held)
   (** Marks with 3 in `good`, beside those marked there, such facts of
       function f. *)
   let mark_cuts : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (good : inout mutable [u8]) -> unit
@@ -192,12 +206,35 @@ with rest_kept
     do a <- a + 1 done;
     a >= hi)
 
+let spec rest_known (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool @opaque
+= let y = day_of k f b in
+  let u = operand k p 0 in
+  means c.class c.oname o = 200 && (means c.class k.detail o = 237 || means c.class k.detail o = 225) &&
+  has k o 2 && operand k o 0 = v && operand k o 1 = v &&
+  (exists (z : u32) (r : u32) (q : u32) (m : u32).
+    copies c l b t z r q m (max u32) && bounds c l b z r (term_at k b (operand k p 1)) (term_at k b (operand k p 2)) true &&
+    has_what c k l n b y u (state_for c k n.since b o 2) q 8 && has_what c k l n b y u (state_for c k n.since b o 0) m 8)
+
+let is_rest_known (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool
+  ensures result ==> rest_known c k l n f b o p v t
+with rest_known
+= if meaning c.class c.oname o <> 200 || meaning c.class k.detail o <> 237 && meaning c.class k.detail o <> 225 ||
+     does_have k o 2 = false || the_operand k o 0 <> v || the_operand k o 1 <> v then false
+  else (
+    let y = the_day k f b in
+    let u = the_operand k p 0 in
+    let e = take_apart l b t in
+    does_copy c l b t e.z e.r e.q e.m (max u32) &&
+    does_bound c l b e.z e.r (the_term k b (the_operand k p 1)) (the_term k b (the_operand k p 2)) true &&
+    does_have_what c k l n b y u (the_state_for c k n.since b o 2) e.q 8 && does_have_what c k l n b y u (the_state_for c k n.since b o 0) e.m 8)
+
 let spec cut_so (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) (a : u32) : bool @opaque
 = let o : usize = b.op + (get l.from x -| 1) in
   let v = operand k o a in
   let p : usize = b.op + (get n.by (b.value + v) -| 1) in
   start l.xend f <= x && x < get l.xend f && get l.from x <> 0 && o < get c.fend f && a < wants k o && p < o && cut c k n f b p v &&
-  (shared c k l n f b o p v (get l.term x) || rest_kept c k l n f b o p v (get l.term x))
+  (shared c k l n f b o p v (get l.term x) || rest_kept c k l n f b o p v (get l.term x) ||
+   rest_known c k l n f b o p v (get l.term x))
 
 let is_cut_so (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) (a : u32) : bool
   ensures result ==> cut_so c k l n f b x a
@@ -209,7 +246,30 @@ with cut_so
   let v = the_operand k o a in
   let p = ob + (row n.by (vb + v) -| 1) in
   from_row l.xend f <= x && x < row l.xend f && i <> 0 && o < row c.fend f && a < the_wants k o && p < o && is_cut c k n f b p v &&
-  (is_shared c k l n f b o p v (row l.term x) || is_rest_kept c k l n f b o p v (row l.term x))
+  (is_shared c k l n f b o p v (row l.term x) || is_rest_kept c k l n f b o p v (row l.term x) ||
+   is_rest_known c k l n f b o p v (row l.term x))
+
+let give_cuts (c : core) (k : code) (l : logic) (f : usize) (b : base) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+= let ob : usize = b.op in
+  let vb : usize = b.value in
+  let y = the_day k f b in
+  let least = the_value b 0 in
+  for x in from_row l.xend f .. row l.xend f
+    invariant len own = old (len own) && len held = old (len held)
+  do
+    let i = row l.from x in
+    let o = ob + (i -| 1) in
+    if i = 0 || o >= row c.fend f || the_top c l b (row l.term x) <> 45 then ()
+    else if meaning c.class c.oname o <> 200 || meaning c.class k.detail o <> 237 && meaning c.class k.detail o <> 225 then ()
+    else (
+      let j = row by (vb + the_operand k o 0) in
+      let u = the_operand k (ob + (j -| 1)) 0 in
+      let e = take_apart l b (row l.term x) in
+      if j = 0 then ()
+      else (
+        give_then c k l b y by one two since own held still u (the_state_for c k since b o (the_wants k o)) e.q least;
+        give_then c k l b y by one two since own held still u (the_state_for c k since b o 0) e.m least))
+  done
 
 (* Whether one of the operands of the operation is such a slice. *)
 let find_cut (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) : bool

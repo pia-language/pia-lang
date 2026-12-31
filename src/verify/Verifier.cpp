@@ -2077,9 +2077,12 @@ static std::string detailOf(Operation *op) {
     for (llvm::StringRef mark : {"pia.fills", "pia.moved_out"})
       if (op->hasAttr(mark))
         return mark.str();
-  // The bytes that a call kept, which nothing may use after it.
-  if (mlir::isa<contract::HavocOthersOp>(op) && op->hasAttr("pia.gone"))
-    return "pia.gone";
+  // The bytes that a call was lent by their address, which it may have
+  // written, and those that it kept, which nothing may use after it.
+  if (mlir::isa<contract::HavocOthersOp>(op))
+    for (llvm::StringRef mark : {"pia.gone", "pia.range"})
+      if (op->hasAttr(mark))
+        return mark.str();
   // Its iterations run at the same time (ADR 0060).
   if (mlir::isa<mlir::scf::ForOp>(op) && op->hasAttr("pia.spread"))
     return "pia.spread";

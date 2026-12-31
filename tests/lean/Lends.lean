@@ -13,6 +13,11 @@ which the rules want `overflow=0`, and a clause has it by its meaning.
 `exact_needed` and `bytes_needed` are two conditions that it does not do without:
 that a sum of the caller does not wrap, and that the elements of the buffer are
 bytes.
+
+The call may write those bytes. `forgotten_right` is that forgetting them, or the
+wider elements that `wide_right` says have them, right after it leaves nothing
+known that the call may have changed. `forget_needed` is what is wrong without,
+and `up_needed` why the last element is found by rounding up.
 -/
 namespace Pia.Lends
 
@@ -155,5 +160,34 @@ theorem exact_needed : ∃ lo n : Nat, ¬ ∀ x, Takes 0 1 lo ((lo + n) % 2 ^ 8)
 from 8 on. -/
 theorem bytes_needed : ¬ ∀ x, Takes 0 8 8 16 x ↔ 8 ≤ x ∧ x < 16 :=
   fun h => by have := (h 8).2 (by omega); unfold Takes at this; omega
+
+/-- `wide`: the elements of z bytes each from lo / z to (hi + (z - 1)) / z have
+every byte from lo to hi. -/
+theorem wide_right {z : Nat} (hz : 0 < z) (start lo hi x : Nat) (h : Takes start 1 lo hi x) :
+    Takes start z (lo / z) ((hi + (z - 1)) / z) x := by
+  unfold Takes at *
+  have h1 : lo / z * z ≤ lo := Nat.div_mul_le_self lo z
+  have h2 := Nat.div_add_mod (hi + (z - 1)) z
+  have h3 := Nat.mod_lt (hi + (z - 1)) hz
+  rw [Nat.mul_comm] at h2
+  omega
+
+/-- `forgets`: `known` is what is taken to be so of the memory before the call,
+of each address, and the call writes only what it was lent. What is still taken
+to be so after the bytes in `gone` are forgotten is so of the memory then. -/
+theorem forgotten_right {before after : Nat → Nat} {known : Nat → Nat → Prop} {lent gone : Nat → Prop}
+    (had : ∀ x, known x (before x)) (writes : ∀ x, ¬ lent x → after x = before x)
+    (all : ∀ x, lent x → gone x) (x : Nat) (h : ¬ gone x) : known x (after x) := by
+  rw [writes x (fun l => h (all x l))]
+  exact had x
+
+/-- Without that, what was so before the call may not be after it. -/
+theorem forget_needed : ∃ (before after : Nat → Nat) (known : Nat → Nat → Prop) (lent : Nat → Prop),
+    (∀ x, known x (before x)) ∧ (∀ x, ¬ lent x → after x = before x) ∧ ¬ known 0 (after 0) :=
+  ⟨fun _ => 0, fun _ => 1, fun _ v => v = 0, fun _ => True, fun _ => rfl, fun _ h => absurd trivial h, by decide⟩
+
+/-- The bytes 0 to 12 are in two elements of eight bytes, not in 12 / 8. -/
+theorem up_needed : ¬ ∀ x, Takes 0 1 0 12 x → Takes 0 8 0 (12 / 8) x :=
+  fun h => by have := h 9 (by unfold Takes; omega); unfold Takes at this; omega
 
 end Pia.Lends

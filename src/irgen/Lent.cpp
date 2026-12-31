@@ -444,12 +444,26 @@ bool Gen::lendBytes(const Node &n, const sema::FuncSig &sig,
 // After the call, the bytes are the caller's again, and what it knew of them is
 // not known any more.
 bool Gen::takeBack(const std::vector<const Node *> &args,
-                   llvm::ArrayRef<Lent> lents, llvm::StringRef callee) {
+                   llvm::ArrayRef<Lent> lents, const sema::FuncSig &sig) {
+  llvm::StringRef callee = sig.source();
+  // A call that reaches module state reads it again after it. The bytes are
+  // forgotten before that, so that nothing is read in between (pia-check,
+  // Pia.Check.Lends).
+  mlir::Operation *call = nullptr;
+  if (mlir::Block *block = b_.getInsertionBlock())
+    for (auto it = b_.getInsertionPoint(); !call && it != block->begin();)
+      if (auto c = mlir::dyn_cast<mlir::func::CallOp>(&*--it);
+          c && c.getCallee() == sig.name)
+        call = c;
   auto forget = [&](const Node &at, Value buffer, bool range,
                     const std::vector<BindingPtr> &lenders, bool gone = false) {
     Location l = loc(at);
+    auto here = b_.saveInsertionPoint();
+    if (range && call)
+      b_.setInsertionPointAfter(call);
     auto h = create<contract::HavocOthersOp>(l, buffer, buffer, Value(),
                                              Value(), Value(), Value());
+    b_.restoreInsertionPoint(here);
     h->setAttr("pia.lent", b_.getUnitAttr());
     if (range)
       h->setAttr("pia.range", b_.getUnitAttr());
