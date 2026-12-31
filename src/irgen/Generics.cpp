@@ -401,9 +401,9 @@ Value Gen::standInEq(Location l, Value a, Value b, Type t) {
 // `size_of t` for a type that is or holds a stand-in, in a proof over
 // sorts: a call of `pia.size_of<t>`, a constant of t's theory that the
 // verifier leaves unknown, so what is proved holds for every size an
-// instance can have (#1513). Every type a buffer can hold takes at least
-// a byte (elementBytes is 0 only for types `size_of` rejects), a fact of
-// the compiler.
+// instance can have (#1513). It is taken to be at least a byte. A type that
+// has none, such as unit, is no instance of that proof: a function that asks
+// for the size of one is marked `pia.no_bytes`, and proved on its own (#2447).
 Value Gen::standInSize(Location l, Type t) {
   Value s = sizeSymbol(l, t);
   if (!contract_ && !ghost_)

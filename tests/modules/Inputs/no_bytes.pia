@@ -1,0 +1,15 @@
+(* Generics that take the size of a type parameter, for
+   exported_no_bytes.pia: `through` asks for none itself. *)
+module Demo.Bytes : Bytes
+interface Bytes = sig
+  let least : (t : type) -> (x : t) -> usize
+    ensures result >= 1
+  let through : (t : type) -> (x : t) -> usize
+    ensures result >= 1
+end
+
+let least (t : type) (x : t) : usize
+= size_of t
+
+let through (t : type) (x : t) : usize
+= least x

@@ -720,6 +720,7 @@
   "tests/verify/region_views.pia",
   "tests/verify/repeated_results.pia",
   "tests/verify/returned_fields.pia",
+  "tests/verify/size_zero.pia",
   "tests/verify/slice_buffer_lengths.pia",
   "tests/verify/slice_buffers.pia",
   "tests/verify/slice_equal_ends.pia",

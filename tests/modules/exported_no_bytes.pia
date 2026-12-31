@@ -1,0 +1,20 @@
+(* An importer takes a generic's proof from its module, but not at a type
+   that takes no bytes, which that proof leaves out (#2447). Then it proves
+   the instance itself, here one that `through` calls.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --verify %S/Inputs/no_bytes.pia
+// RUN: piac --emit=interface -o %t %S/Inputs/no_bytes.pia
+// RUN: not piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Bytes.Bytes
+
+let some () : usize = Demo.Bytes.least 1u16
+
+let none () : usize = Demo.Bytes.through ()
+
+(*
+// CHECK-DAG: 'Demo.Bytes.least<u16>' is an instance of the generic proof of 'Demo.Bytes.least' [generic]
+// CHECK-DAG: 'Demo.Bytes.through<unit>' is an instance of the generic proof of 'Demo.Bytes.through' [generic]
+// CHECK-DAG: failed: the postcondition holds
+// CHECK: 1 failed
+*)

@@ -1525,6 +1525,10 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   if (slotMoves(inst, true) > slotMoves(proof, true) ||
       slotMoves(inst, false) > slotMoves(proof, false))
     return false;
+  // The proof takes each size that it does not know to be at least a byte. A
+  // size that the instance finds to be 0 is none of those (#2447).
+  if (inst->hasAttr("pia.no_bytes"))
+    return false;
   // Nor did a stand-in's assignment ask whether the value it writes over
   // holds a @linear one, as an instance's does (#1940).
   auto overwrites = [](mlir::func::FuncOp f) {

@@ -64,6 +64,19 @@ void Gen::genFunction(const std::string &name) {
   if (hasFlag(item, "box_trusted"))
     trusted_ = true;
   llvm::SaveAndRestore<const Node *> itemNow(itemNow_, &item);
+  // A proof over a type's unknown size takes it to be at least a byte, so it
+  // says nothing of a function that found one to be 0 (dischargedByGeneric).
+  struct BytesScope {
+    Gen &g;
+    const std::string &name;
+    bool saved;
+    ~BytesScope() {
+      if (g.noBytes_)
+        if (auto f = g.module_.lookupSymbol<mlir::func::FuncOp>(name))
+          f->setAttr("pia.no_bytes", g.b_.getUnitAttr());
+      g.noBytes_ = saved;
+    }
+  } bytesScope{*this, name, std::exchange(noBytes_, false)};
   Location l = loc(item);
   // An instance's body sees its type parameters as their arguments.
   struct TypeScope {

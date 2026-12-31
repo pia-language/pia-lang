@@ -369,6 +369,7 @@ R Gen::genSizeOf(const Node &n, Type expected) {
                        "' is known only for integer, "
                        "float and bool types, and at each instance of a type "
                        "parameter"));
+  noBytes_ |= bytes == 0 && !contract_ && !ghost_;
   auto lit = syntax::makeNode(NodeKind::IntLit, n.loc, std::to_string(bytes));
   return genInstead(n, std::move(lit),
                     expected ? expected : Type(types_.usize()));
