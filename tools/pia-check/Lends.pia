@@ -66,6 +66,17 @@ interface Lends = sig
   let spec lent : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (q : part) -> (p : part) -> (g : usize) -> (x : usize) -> (o : usize) -> bool
   (** Some operation of p is. *)
   let spec is_met : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (q : part) -> (p : part) -> (g : usize) -> (x : usize) -> bool
+  (** The same, computed. *)
+  let the_maker : (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> usize
+    ensures result = maker k by p v
+  let the_bare : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (n : u8) -> u32
+    ensures result = bare c k by p v n
+  let is_one : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (w : u32) -> bool
+    ensures result = one c k by p v w
+  let does_sum : (c : core) -> (k : code) -> (o : usize) -> (q : u8) -> (strict : bool) -> bool
+    ensures result = sums c k o q strict
+  let is_none : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> bool
+    ensures result = none c l k by p v
   (** Which operation made each value of the file, for as many as there is room
       for. *)
   let fill : (c : core) -> (k : code) -> (by : inout mutable [u32]) -> unit
@@ -76,6 +87,8 @@ interface Lends = sig
       lent what they ask for, and how many the rules do not show it of. A call
       of a function that the file does not have is one of these. *)
   let count : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (f : usize) -> (usize, usize)
+  (** What function f has. *)
+  let part_at : (c : core) -> (k : code) -> (f : usize) -> part
 end
 
 let spec maker (k : code) (by : [u32]) (p : part) (v : u32) : usize @opaque

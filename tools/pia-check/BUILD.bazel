@@ -619,6 +619,20 @@ pia_library(
 )
 
 pia_library(
+    name = "within",
+    src = "Within.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":held",
+        ":lends",
+        ":starts",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
@@ -866,6 +880,7 @@ pia_binary(
         ":typed",
         ":values",
         ":views",
+        ":within",
         ":written",
     ],
 )
@@ -1445,6 +1460,25 @@ sh_test(
     data = [
         "core_files.sh",
         "testdata/lends.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "within_test",
+    size = "small",
+    srcs = ["within_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/casts.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/casts.pia",
         ":pia-check",
         "//tools/piac",
     ],

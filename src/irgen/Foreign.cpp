@@ -1187,8 +1187,8 @@ Value Gen::bytesOfRecords(Location l, const Place &at) {
   auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
   Value have = create<FromIndexOp>(
       l, usize, create<LenOp>(l, b_.getIndexType(), at.buffer));
-  Value count =
-      exactWrap(create<MulOp>(l, usize, have, elementSize(l, held), wrap));
+  Value each = elementSize(l, held);
+  Value count = exactWrap(create<MulOp>(l, usize, have, each, wrap));
   auto start = create<AddressOp>(l, b_.getIndexType(), at.buffer);
   start->setAttr("pia.vouched", b_.getUnitAttr());
   Type byte = types_.builtin("u8");
@@ -1197,6 +1197,7 @@ Value Gen::bytesOfRecords(Location l, const Place &at) {
                              toIndex(l, count));
   for (const char *mark : {"pia.within", "pia.aligned", "pia.vouched"})
     view->setAttr(mark, b_.getUnitAttr());
+  sayEach(view, each);
   // It starts where the buffer does.
   auto first = create<AddressOp>(l, b_.getIndexType(), view.getResult());
   first->setAttr("pia.bytes", b_.getI64IntegerAttr(1));
@@ -1216,14 +1217,15 @@ Value Gen::bytesOf(Location l, const Place &at) {
   auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
   Value have = create<FromIndexOp>(
       l, usize, create<LenOp>(l, b_.getIndexType(), at.buffer));
-  Value count = exactWrap(
-      create<MulOp>(l, usize, have, counterConst(l, elementBytes(held)), wrap));
+  Value each = counterConst(l, elementBytes(held));
+  Value count = exactWrap(create<MulOp>(l, usize, have, each, wrap));
   Value start = create<FromIndexOp>(
       l, usize, create<AddressOp>(l, b_.getIndexType(), at.buffer));
   auto view =
       create<ViewOp>(l, SliceType::get(&ctx_, byte), start, toIndex(l, count));
   for (const char *mark : {"pia.within", "pia.aligned"})
     view->setAttr(mark, b_.getUnitAttr());
+  sayEach(view, each);
   return view.getResult();
 }
 
@@ -1317,6 +1319,8 @@ R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
   auto view = create<ViewOp>(l, sl, start, len);
   view->setAttr("pia.within", b_.getUnitAttr());
   view->setAttr("pia.unsafe", b_.getUnitAttr());
+  if (from == 1)
+    sayEach(view, bytes);
   // Nothing checks that what the bytes hold is a value of the elements on
   // either side, so the trust report lists it (#2401).
   if (!anyPattern(elem) || !anyPattern(held))
@@ -1387,6 +1391,9 @@ R Gen::genView(const Node &n, Type expected) {
         (itemNow_ && syntax::allowsLint(*itemNow_, "unsafe_hazard")))
       op->setAttr("pia.accepted", b_.getUnitAttr());
   }
+  // Elements that take no bytes, or none of them: nothing is there.
+  if (erased || asked == 0)
+    op->setAttr("pia.no_bytes", b_.getUnitAttr());
   if (!mlir::isa<IntType>(sl.getElementType()))
     op->setAttr("pia.raw", b_.getUnitAttr());
   writable_.insert(&n);

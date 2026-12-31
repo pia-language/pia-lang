@@ -2071,13 +2071,23 @@ static std::string detailOf(Operation *op) {
   if (mlir::isa<StateOp>(op) && op->hasAttr("pia.unchanged"))
     return "pia.unchanged";
   // The bytes that a call lends to a contract that asks for them, and what a
-  // view of memory rests on: a contract, an `assume`, or nothing said.
+  // view of memory rests on: a contract, an `assume`, or nothing said; or the
+  // contract of the C function that returned it, or an `unsafe pointer` to
+  // records whose fields a cast laid side by side, or no bytes are there.
   if (mlir::isa<SliceOp>(op) && op->hasAttr("pia.lends"))
     return "pia.lends";
-  if (mlir::isa<ViewOp>(op))
-    for (llvm::StringRef mark : {"pia.asked", "pia.lent", "pia.asks"})
+  if (mlir::isa<ViewOp>(op)) {
+    for (llvm::StringRef mark : {"pia.asked", "pia.lent", "pia.asks",
+                                 "pia.may_fail", "pia.no_bytes", "pia.vouched"})
       if (op->hasAttr(mark))
         return mark.str();
+    // How many elements of its buffer make one of a view, or the other way
+    // round, and which views are of the other fields of a record.
+    if (auto each = op->getAttrOfType<mlir::StringAttr>("pia.each"))
+      return each.str();
+    if (op->hasAttr("pia.part"))
+      return "pia.part";
+  }
   return out;
 }
 

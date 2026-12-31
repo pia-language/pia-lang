@@ -1710,6 +1710,7 @@ private:
 
   std::pair<uint64_t, uint64_t> placeNeeds(Type elem);
   R viewWithin(const Node &n, SliceType sl, const Place &at, Value len);
+  void sayEach(mlir::Operation *view, Value ratio);
 
   static Value storageBuffer(Value v);
 

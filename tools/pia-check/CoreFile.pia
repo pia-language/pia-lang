@@ -281,7 +281,7 @@ classes [
   [ 11; "main" ];
   [ 12; "pia.generic_imported" ];
   [ 145; "declaration" ]; [ 154; "pia.meets" ]; [ 146; "pia.fills" ]; [ 147; "pia.moved_out" ];
-  [ 231; "pia.unchanged" ];
+  [ 245; "pia.unchanged" ];
   [ 13; "pia.import" ];
   [ 155; "pia.repeats" ];
   [ 13; "pia.extern" ];
@@ -380,7 +380,9 @@ classes [
   [ 200; "pia.loan" ]; [ 200; "pia.share" ]; [ 200; "pia.debug_local" ];
   [ 200; "pia_contract.havoc_others" ]; [ 200; "pia_contract.placed" ];
   [ 200; "pia_contract.writable" ]; [ 201; "pia.state" ]; [ 204; "loop_bound=unit" ];
-  [ 207; "pia.cells" ]; [ 225; "pia.gone" ]; [ 226; "pia.asked" ]; [ 227; "pia.lends" ] ]
+  [ 207; "pia.cells" ]; [ 225; "pia.gone" ]; [ 226; "pia.asked" ]; [ 227; "pia.lends" ];
+  [ 228; "pia.part" ]; [ 231; "pia.lent" ]; [ 231; "pia.may_fail" ]; [ 231; "pia.no_bytes" ];
+  [ 231; "pia.vouched" ]; [ 232; "pia.asks" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
