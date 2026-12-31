@@ -127,9 +127,7 @@
    "promises": 2,
    "facts": 1
   },
-  "tests/verify/cells_state.pia": {
-   "facts": 1
-  },
+  "tests/verify/cells_state.pia": {},
   "tests/verify/concept_drop.pia": {},
   "tests/verify/concept_includes.pia": {},
   "tests/verify/concept_moved_params.pia": {
@@ -494,15 +492,10 @@
   "tests/verify/spec_slice_ranges.pia": {},
   "tests/verify/spec_slot_states.pia": {},
   "tests/verify/spread_fields.pia": {},
-  "tests/verify/spread_foreign.pia": {
-   "facts": 1
-  },
-  "tests/verify/spread_serial.pia": {
-   "facts": 1
-  },
+  "tests/verify/spread_foreign.pia": {},
+  "tests/verify/spread_serial.pia": {},
   "tests/verify/spread_tiles.pia": {
-   "contracts": 1,
-   "facts": 12
+   "facts": 2
   },
   "tests/verify/stack_frame.pia": {},
   "tests/verify/stack_generics.pia": {},
