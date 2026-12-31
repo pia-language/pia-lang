@@ -51,6 +51,8 @@ the call's own terms put for the contract's constants. This file proves:
    so it does where the invariant has a name for what a call in it returned.
    `opened_sound`: and where a goal says it of each value of a variable, on a
    condition that asks for less.
+   `looser_sound`: and where the goals ask for less under conditions that
+   always hold, one quantifier within another.
    `needless_sound`: a goal that asks for something under conditions that
    the facts give proves it without them, and `eased_sound`
    (tools/pia-check/Calls.pia): so it does under a quantifier.
@@ -1558,6 +1560,24 @@ theorem told_sound (S : Sem U) {eq : Op} {plain : Op → Prop}
   refine renamed_sound S same here m (fun t ht => ?_) h ((holds_on S m _ _).1 hx (by simpa using hp))
   obtain ⟨p, hpp, hf⟩ := hk t ht
   exact (holds_on S m _ _).1 hf (by simpa using hpp hp)
+
+/-- `looser` (tools/pia-check/Loops.pia): so it does where the goals say more
+than that, `p`, under conditions that `always` says are so whatever the
+quantifiers' variables are, wherever `Follows` has them. `slack`
+(tools/pia-check/Elements.pia) is such a condition: it only says that elements
+of buffers are in the ranges of their types. `loosened` (tools/pia-check/Calls.pia)
+is the same of a fact that says what a goal asked for, by `follows_eval`. -/
+theorem looser_sound (S : Sem U) {up : Op → Prop} {always : Term → Prop} {eq : Op} {plain : Op → Prop}
+    (weaker : ∀ f, up f → ∀ r g h e, (∀ e', S.yes (g e') → S.yes (h e')) → S.yes (S.op f [r, g] e) → S.yes (S.op f [r, h] e))
+    (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
+    {x : Inv} {known : List Term} {p q : Term} (h : Renamed eq plain known p q) (hf : Follows up always p x.says)
+    {m : Asg U} (hm : ∀ c, always c → ∀ e, S.yes (eval S m c e)) (hx : Holds S m x.fact)
+    (hk : ∀ t ∈ known, ∃ p, (Holds S m x.path → Holds S m p) ∧ Holds S m (on [p] t)) :
+    Holds S m (on [x.path] q) := by
+  refine told_sound S same here (x := { x with says := p }) h ?_ hk
+  refine (holds_on S m p _).2 fun hp => ?_
+  exact follows_eval S weaker m hm hf _ ((holds_on S m x.says _).1 hx hp)
 
 /-! ### What is at most what -/
 

@@ -10,6 +10,10 @@
    made of holds nothing else. Meaning.pia asks the same of an element that a
    function in a specification is given.
 
+   A condition that says no more than such ranges, by the contracts alone, holds
+   whatever a quantifier's variables are. `loosen` marks the terms that have one
+   (`slack`), and Loops.pia and Calls.pia read what a goal asks for without it.
+
    tests/lean/CallFacts.lean proves the rule (`filled_sound`), and
    `led_sound` that what a path says of where a loop starts and ends holds of
    the loop's variable. *)
@@ -86,6 +90,16 @@ interface Elements = sig
   let frees : (c : core) -> (l : logic) -> (p : work) -> (at : inout mutable [u32]) -> (free : inout mutable [u8]) -> unit
     ensures len at = old (len at) && len free = old (len free)
     ensures forall (g in 0 .. len free). free.[g] <> 0 ==> free_ok c l p g free.[g]
+  (** The term t, of function f, whose contract is row k, is an implication
+      whose condition is always so: such an element is in its range by what the
+      contracts say, whatever a quantifier binds. *)
+  let spec slack : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (t : usize) -> bool
+  (** So it is, of the function that it is a term of. *)
+  let spec loose_ok : (c : core) -> (l : logic) -> (p : work) -> (t : usize) -> bool
+  (** Marks in `loose` such terms. *)
+  let loosen : (c : core) -> (l : logic) -> (p : work) -> (at : inout mutable [u32]) -> (loose : inout mutable [u8]) -> unit
+    ensures len at = old (len at) && len loose = old (len loose)
+    ensures forall (t in 0 .. len loose). loose.[t] <> 0 ==> loose_ok c l p t
   (** Marks in `good` the facts that the rule answers for. `at` has a word for
       each name, to work in. *)
   let check : (c : core) -> (l : logic) -> (p : work) -> (at : inout mutable [u32]) -> (good : inout mutable [u8]) -> unit
@@ -207,7 +221,7 @@ let spec claim_of (l : logic) (tb : u32) (a : u32) : u32 @opaque
 let rec spec all_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (t : u32) (y : u32) (n : u32) : bool @opaque
   decreases n
 = n = 0 ||
-  means c.class l.top (tb + t) = 20 && takes l (tb + t) 2 && all_loaded c l p f k tb xb deep (arg_of l (tb + t) 0) y 6 &&
+  means c.class l.top (tb + t) = 20 && takes l (tb + t) 2 && all_loaded c l p f k tb xb deep (arg_of l (tb + t) 0) y 32 &&
   all_free c l p f k tb xb deep (arg_of l (tb + t) 1) y (n - 1)
 
 let spec needless (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) (n : u32) : bool @opaque
@@ -222,6 +236,14 @@ let spec needless (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o :
 let spec free_ok (c : core) (l : logic) (p : work) (g : usize) (n : u32) : bool @opaque
 = exists (f in 0 .. len c.fname) (k in 0 .. len c.fname) (o in 0 .. len c.oname).
     kept c l p f && get c.how k = 7 && get c.why k = get c.fname f && needless c l p f k o g n
+
+let spec slack (c : core) (l : logic) (p : work) (f : usize) (k : usize) (t : usize) : bool @opaque
+= start l.tend f <= t && t < get l.tend f && means c.class l.top t = 20 && takes l t 2 &&
+  all_loaded c l p f k (start l.tend f) (start l.xend f) true (arg_of l t 0) 0 32
+
+let spec loose_ok (c : core) (l : logic) (p : work) (t : usize) : bool @opaque
+= exists (f in 0 .. len c.fname) (k in 0 .. len c.fname).
+    kept c l p f && get c.how k = 7 && get c.why k = get c.fname f && slack c l p f k t
 
 let is_same (l : logic) (kb : u32) (t : u32) (tb : u32) (z : u32) : bool
   ensures result = same l kb t tb z
@@ -417,7 +439,7 @@ let rec count_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb
   ensures result <= n && all_free c l p f k tb xb deep t y result
   decreases n
 with all_free
-= if n = 0 || is_of c l tb t 20 2 = false || are_loaded c l p f k tb xb deep (the_arg l tb t 0) y 6 = false then 0
+= if n = 0 || is_of c l tb t 20 2 = false || are_loaded c l p f k tb xb deep (the_arg l tb t 0) y 32 = false then 0
   else count_free c l p f k tb xb deep (the_arg l tb t 1) y (n - 1) + 1
 
 (* How many. *)
@@ -469,6 +491,40 @@ let frees (c : core) (l : logic) (p : work) (at : inout mutable [u32]) (free : i
             if n <> 0 then (goes_free c l p f (k - 1) o g n; free.[g] <- n) else ())
           else ()
         done
+      done
+  done
+
+let is_slack (c : core) (l : logic) (p : work) (f : usize) (k : usize) (t : usize) : bool
+  ensures result ==> slack c l p f k t
+with slack
+= let tb = from_row l.tend f in
+  if t < tb || t >= row l.tend f || meaning c.class l.top t <> 20 || is_takes l t 2 = false then false
+  else are_loaded c l p f k tb (from_row l.xend f) true (nth_arg l t 0) 0 32
+
+let lemma goes_loose (c : core) (l : logic) (p : work) (f : usize) (k : usize) (t : usize) : unit
+  requires f < len c.fname && k < len c.fname && get c.how k = 7 && get c.why k = get c.fname f
+  requires kept c l p f && slack c l p f k t
+  ensures loose_ok c l p t
+with loose_ok
+= ()
+
+let loosen (c : core) (l : logic) (p : work) (at : inout mutable [u32]) (loose : inout mutable [u8]) : unit
+= for t in 0 .. len loose
+    invariant len loose = old (len loose) && (forall (u in 0 .. t). loose.[u] = 0)
+  do loose.[t] <- 0 done;
+  index c at;
+  for f in 0 .. len c.fname
+    invariant len at = old (len at) && len loose = old (len loose)
+    invariant forall (t in 0 .. len loose). loose.[t] <> 0 ==> loose_ok c l p t
+  do
+    let k : usize = row at (row c.fname f) in
+    if k = 0 || k > len c.fname || row c.how f >= 7 || row c.how (k - 1) <> 7 || row c.why (k - 1) <> row c.fname f || fn_ok c l p f = false then ()
+    else
+      for t in from_row l.tend f .. row l.tend f
+        invariant len loose = old (len loose)
+        invariant forall (u in 0 .. len loose). loose.[u] <> 0 ==> loose_ok c l p u
+      do
+        if t < len loose && is_slack c l p f (k - 1) t then (goes_loose c l p f (k - 1) t; loose.[t] <- 1) else ()
       done
   done
 

@@ -33,7 +33,7 @@ interface Calls = sig
       without, as Pia.Check.Elements finds. For a name: `kinds`, 1 more than the
       type of the buffer whose contents it stands for, or 0, as
       Pia.Check.Contents finds. *)
-  let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; clear : [u8]; whose : [u32]; plain : [u8]; free : [u8]; kinds : [u32] }
+  let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; clear : [u8]; whose : [u32]; plain : [u8]; free : [u8]; loose : [u8]; kinds : [u32] }
   (** What a term is applied to, `arg`, is shut if the term is, `s` not 0,
       clear if it is, `r` not 0, and made of nothing later than h. *)
   let spec arg_kept : (w : work) -> (s : u8) -> (r : u8) -> (h : u32) -> (arg : usize) -> bool
@@ -72,6 +72,18 @@ interface Calls = sig
   let spec frees : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
   let does_free : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
     ensures result = frees class l tb a t
+  (** The term z says q but for conditions that `loose` marks, wherever they
+      are: on z itself, or on what an implication, an `or` or a quantifier has
+      last, no more than n deep. *)
+  let spec loosened : (class : [u8]) -> (l : logic) -> (loose : [u8]) -> (tb : u32) -> (z : u32) -> (q : u32) -> (n : u32) -> bool
+  (** The term a asks for the opposite of what t says on its path, but for
+      those. *)
+  let spec looses : (class : [u8]) -> (l : logic) -> (loose : [u8]) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
+  (** Goal g was proved and asks for t, perhaps under a condition it holds
+      without. *)
+  let spec earns : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (g : usize) -> (t : u32) -> bool
+  let does_earn : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (g : usize) -> (t : u32) -> bool
+    ensures result ==> earns c l w tb g t
   (** One of the goals lo to hi was proved and asks for t, which is clear,
       perhaps under a condition it holds without. *)
   let spec earned : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (lo : u32) -> (hi : usize) -> (t : u32) -> bool
@@ -194,10 +206,30 @@ let spec frees (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool 
   (means class l.top (tb + q) = 21 && eased class l tb z t ||
    means class l.top (tb + t) = 20 && takes l (tb + t) 2 && arg_of l (tb + t) 0 = q && eased class l tb z (arg_of l (tb + t) 1))
 
+let rec spec loosened (class : [u8]) (l : logic) (loose : [u8]) (tb : u32) (z : u32) (q : u32) (n : u32) : bool @opaque
+  decreases n
+= z = q ||
+  n <> 0 && takes l (tb + z) 2 &&
+  (flag loose (tb + z) <> 0 && loosened class l loose tb (arg_of l (tb + z) 1) q (n - 1) ||
+   (means class l.top (tb + z) = 20 || means class l.top (tb + z) = 55 || means class l.top (tb + z) = 45) &&
+   get l.top (tb + z) = get l.top (tb + q) && get l.sort (tb + z) = get l.sort (tb + q) && takes l (tb + q) 2 &&
+   arg_of l (tb + z) 0 = arg_of l (tb + q) 0 && loosened class l loose tb (arg_of l (tb + z) 1) (arg_of l (tb + q) 1) (n - 1))
+
+let spec looses (class : [u8]) (l : logic) (loose : [u8]) (tb : u32) (a : u32) (t : u32) : bool @opaque
+= let q = arg_of l (tb + a) 0 in
+  let z = arg_of l (tb + arg_of l (tb + a) 1) 0 in
+  means class l.top (tb + a) = 18 && takes l (tb + a) 2 &&
+  means class l.top (tb + arg_of l (tb + a) 1) = 19 && takes l (tb + arg_of l (tb + a) 1) 1 &&
+  (means class l.top (tb + q) = 21 && loosened class l loose tb z t 16 ||
+   means class l.top (tb + t) = 20 && takes l (tb + t) 2 && arg_of l (tb + t) 0 = q && loosened class l loose tb z (arg_of l (tb + t) 1) 16)
+
+let spec earns (c : core) (l : logic) (w : work) (tb : u32) (g : usize) (t : u32) : bool @opaque
+= let a = get l.asks g in
+  get c.status g = 0 && a <> 0 &&
+  (refutes c.class l tb (a - 1) t || flag w.free g <> 0 && frees c.class l tb (a - 1) t || looses c.class l w.loose tb (a - 1) t)
+
 let spec earned (c : core) (l : logic) (w : work) (tb : u32) (lo : u32) (hi : usize) (t : u32) : bool @opaque
-= flag w.clear (tb + t) <> 0 && exists (g in lo .. hi).
-    get c.status g = 0 && get l.asks g <> 0 &&
-    (refutes c.class l tb (get l.asks g - 1) t || flag w.free g <> 0 && frees c.class l tb (get l.asks g - 1) t)
+= flag w.clear (tb + t) <> 0 && exists (g in lo .. hi). earns c l w tb g t
 
 let rec spec held (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (o : usize) (i : u32) (t : u32) (u : u32) (u' : u32) (d : u32) (y : u32) : bool @opaque
   decreases y
@@ -375,22 +407,51 @@ with frees
     if meaning class l.top (base + q) = 21 && is_eased class l tb z t then true
     else meaning class l.top s = 20 && is_takes l s 2 && nth_arg l s 0 = q && is_eased class l tb z (nth_arg l s 1))
 
+let rec is_loosened (class : [u8]) (l : logic) (loose : [u8]) (tb : u32) (z : u32) (q : u32) (n : u32) : bool
+  ensures result ==> loosened class l loose tb z q n
+  decreases n
+with loosened
+= let base : usize = tb in
+  let v = base + z in
+  let v' = base + q in
+  if z = q then true
+  else if n = 0 || is_takes l v 2 = false then false
+  else if mark loose v <> 0 && is_loosened class l loose tb (nth_arg l v 1) q (n - 1) then true
+  else (
+    let what = meaning class l.top v in
+    if what <> 20 && what <> 55 && what <> 45 then false
+    else
+      row l.top v = row l.top v' && row l.sort v = row l.sort v' && is_takes l v' 2 && nth_arg l v 0 = nth_arg l v' 0 &&
+      is_loosened class l loose tb (nth_arg l v 1) (nth_arg l v' 1) (n - 1))
+
+let does_loose (class : [u8]) (l : logic) (loose : [u8]) (tb : u32) (a : u32) (t : u32) : bool
+  ensures result ==> looses class l loose tb a t
+with looses
+= let base : usize = tb in
+  let v = base + a in
+  let n = base + nth_arg l v 1 in
+  if meaning class l.top v <> 18 || is_takes l v 2 = false || meaning class l.top n <> 19 || is_takes l n 1 = false then false
+  else (
+    let q = nth_arg l v 0 in
+    let z = nth_arg l n 0 in
+    let s = base + t in
+    if meaning class l.top (base + q) = 21 && is_loosened class l loose tb z t 16 then true
+    else meaning class l.top s = 20 && is_takes l s 2 && nth_arg l s 0 = q && is_loosened class l loose tb z (nth_arg l s 1) 16)
+
+let does_earn (c : core) (l : logic) (w : work) (tb : u32) (g : usize) (t : u32) : bool
+with earns
+= let a = row l.asks g in
+  if row c.status g <> 0 || a = 0 then false
+  else is_refuted c.class l tb (a - 1) t || (mark w.free g <> 0 && does_free c.class l tb (a - 1) t) || does_loose c.class l w.loose tb (a - 1) t
+
 let is_earned (c : core) (l : logic) (w : work) (tb : u32) (lo : u32) (hi : u32) (t : u32) : bool
   ensures result ==> earned c l w tb lo hi t
 with earned
 = let base : usize = tb in
   let ok : mutable bool = false in
   for g in lo .. hi
-    invariant ok ==> (exists (h in lo .. hi).
-      get c.status h = 0 && get l.asks h <> 0 &&
-      (refutes c.class l tb (get l.asks h - 1) t || flag w.free h <> 0 && frees c.class l tb (get l.asks h - 1) t))
-  do
-    if ok then ()
-    else (
-      let a = row l.asks g in
-      if row c.status g = 0 && a <> 0 &&
-         (is_refuted c.class l tb (a - 1) t || (mark w.free g <> 0 && does_free c.class l tb (a - 1) t)) then ok <- true else ())
-  done;
+    invariant ok ==> (exists (h in lo .. hi). earns c l w tb h t)
+  do if ok then () else if does_earn c l w tb g t then ok <- true else () done;
   ok && mark w.clear (base + t) <> 0
 
 (* Whether one of the facts that end at y is what `held` asks for. *)
@@ -713,6 +774,15 @@ let read_high (c : core) (l : logic) (born : [u32]) (high : inout mutable [u32])
     put high t h
   done
 
+(* The term t says that what a function in a specification gives is one thing
+   or another by a condition: how such a function is defined, which holds of
+   any call of it, and not what a contract that calls it asks for. *)
+let is_defined (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool
+= let base : usize = tb in
+  let v = base + t in
+  meaning class l.top v = 27 && is_takes l v 2 && meaning class l.top (base + nth_arg l v 0) = 41 &&
+  meaning class l.top (base + nth_arg l v 1) = 36
+
 (* Reads fact x as a clause of contract k: as itself, or as what it says
    under one, two or three conditions. Of the clauses it fits, the one that puts
    a term for the fewest constants; with `sure`, only where no other does, or
@@ -736,7 +806,7 @@ let read_as (c : core) (l : logic) (made : [u32]) (subst : inout mutable [u32]) 
         invariant len subst = old (len subst) && len new = old (len new)
       do
         let what = meaning c.class l.axiom e in
-        if what <> 15 && what <> 16 && what <> 24 then ()
+        if (what <> 15 || (d <> 0 && is_defined c.class l tb u)) && what <> 16 && what <> 24 then ()
         else (
           let n = suits c l false made subst new off kb tb (row l.term e) u in
           if n = 0 then ()
@@ -766,7 +836,7 @@ let is_like (c : core) (l : logic) (made : [u32]) (subst : [u32]) (new : inout m
         invariant len new = old (len new)
       do
         let what = meaning c.class l.axiom e in
-        if found || (what <> 15 && what <> 16 && what <> 24) then ()
+        if found || ((what <> 15 || (d <> 0 && is_defined c.class l tb u)) && what <> 16 && what <> 24) then ()
         else found <- suits c l false made subst new off (from_row l.tend k) tb (row l.term e) u <> 0
       done;
       let g = base + u in

@@ -529,7 +529,7 @@ with founded
       note_names c k l g b kinds;
       (if len subst <= 0xffff_ffff then note_row c l kinds m fine shut last rule clause off subst reach low first new used else ());
       let how' : table = { rule = rule; clause = clause; off = off; subst = subst } in
-      let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
+      let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } in
       let z : terms = { fine = fine; how = how'; reach = reach; low = low; held = w; last = last } in
       let firm = right && is_whole c l z m && is_grounded c l high z g m && are_ranged c k l z g b m in
       for x in from_row l.xend m .. row l.xend m do

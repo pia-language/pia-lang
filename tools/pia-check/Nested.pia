@@ -579,7 +579,7 @@ let check (c : core) (l : logic) (w : work) (m : table) (reach : inout mutable [
 
 (* `in_kind`, with nothing but `kinds` to go by. *)
 let may_be_kind (c : core) (l : logic) (kinds : [u32]) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (r : u32) (v : u32) : bool
-= let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
+= let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } in
   is_in_kind c l w subst off kb tb r v
 
 (* Looks for what stands for the `requires` e, or for each that it joins, but
@@ -596,7 +596,7 @@ let rec find_owed (c : core) (l : logic) (kinds : [u32]) (subst : inout mutable 
   else if u.far <> 0 && part_as c l subst new off kb tb e (u.far - 1) 64 then true
   else if part_of_fact c l subst new off kb tb xb e last then true
   else if may_be_kind c l kinds subst off kb tb e (nth_arg l (base + e) 0) || may_be_kind c l kinds subst off kb tb e (nth_arg l (base + e) 1) then true
-  else if is_sized_so c l { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; kinds = kinds } true subst off kb tb xb u last e then true
+  else if is_sized_so c l { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } true subst off kb tb xb u last e then true
   else if n = 0 || meaning c.class l.top (base + e) <> 18 || is_takes l (base + e) 2 = false then false
   else if find_owed c l kinds subst new off kb tb xb u last (nth_arg l (base + e) 0) (n - 1) then
     find_owed c l kinds subst new off kb tb xb u last (nth_arg l (base + e) 1) (n - 1)

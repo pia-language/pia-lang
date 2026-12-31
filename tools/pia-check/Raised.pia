@@ -702,8 +702,8 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       note_facts c l kinds f rule clause off subst first' new' used;
       note_rows c l f (if first = 0 then first_meant c f else first) fine shut last rule clause off subst reach low first' new' used;
       let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
-      let bare' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = [] } in
-      let w' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
+      let bare' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = [] } in
+      let w' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } in
       let z : terms = { fine = fine; how = how; reach = reach; low = low; held = w'; last = last } in
       let sound = is_fair c k l own held z f b in
       mark_facts c k l own held z f b ranged;
