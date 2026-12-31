@@ -1,4 +1,4 @@
-(* An `assume` in the program, for check_test.sh: what it says has no proof,
+(* An `assume` in the program, for loops_test.sh: what it says has no proof,
    and the report counts it as the program's own word. *)
 @trusted
 module Assumed

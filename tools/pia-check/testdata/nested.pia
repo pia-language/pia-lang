@@ -1,4 +1,4 @@
-(* What check_test.sh checks the facts of: functions in a specification that
+(* What facts_test.sh checks the facts of: functions in a specification that
    a formula calls for every value of a quantifier's variable. *)
 let spec low (x : usize) : bool
   requires x <= 77

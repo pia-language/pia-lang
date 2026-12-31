@@ -1,5 +1,5 @@
 (* What the goals of a function know of a value of a recursive type, for
-   check_test.sh: `leftmost` calls itself on a value in a buffer that its
+   loops_test.sh: `leftmost` calls itself on a value in a buffer that its
    parameter holds, and `count` and `inner` call each other on one that a
    value holds on its own, which is there only when one of its two
    constructors made it. `one` builds a value. *)
