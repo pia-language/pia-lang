@@ -974,6 +974,30 @@ theorem restated_sound {code : Nat → Step} {there : Nat → Prop} {actual : Na
     (claimed : env v = .truth true) (h : Says code there actual v w) : w.read r = .truth true :=
   (image_sound ran args h).trans claimed
 
+/-- `sworn` in Restated.pia: a row w of a contract, which each call proves, says
+value v of the function's code, the operand of a `requires`. So v is true each time
+that the function runs, and what another function proved of the same code from its
+own `requires` holds of this one. -/
+theorem sworn_sound {code : Nat → Step} {there : Nat → Prop} {actual : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (args : ∀ p, there p → (actual p).read r = env p) {v : Nat} {w : Term}
+    (asked : w.read r = .truth true) (h : Says code there actual v w) : env v = .truth true :=
+  (image_sound ran args h).symm.trans asked
+
+/-- `claimed` in Raised.pia: and a fact x of the function's goals that says v too, with
+the goals' own terms for its parameters, is so. -/
+theorem claimed_sound {code : Nat → Step} {there there' : Nat → Prop} {actual actual' : Nat → Term} {env : Nat → Val}
+    {r r' : Nat → Val} (ran : Ran code env) (args : ∀ p, there p → (actual p).read r = env p)
+    (args' : ∀ p, there' p → (actual' p).read r' = env p) {v : Nat} {w x : Term}
+    (asked : w.read r = .truth true) (h : Says code there actual v w) (h' : Says code there' actual' v x) :
+    x.read r' = .truth true :=
+  (image_sound ran args' h').trans (sworn_sound ran args asked h)
+
+/-- `sworn`: a contract that asks for less. A call meets it, and what the function
+needs is not so. -/
+theorem sworn_needed : ∃ (need ask : Nat → Prop) (says : Nat → Prop), (∀ x, need x → ask x) ∧
+    (∀ x, need x → says x) ∧ ∃ x, ask x ∧ ¬ says x :=
+  ⟨fun x => x ≤ 1, fun _ => True, fun x => x ≤ 1, fun _ _ => trivial, fun _ h => h, 2, trivial, by omega⟩
+
 /-- `only` in Restated.pia: the contract has one constant for two values, which `args`
 rules out where the values differ. -/
 theorem only_one_needed : ∃ (env r : Nat → Val) (actual : Nat → Term),

@@ -4,7 +4,7 @@
    says no more than one of its postconditions, with the call's own terms
    for the constants, is what the function called promises, when on the same
    path the goals of its preconditions, with the same terms, were proved from
-   the facts before the call, and when no such fact reads what the call
+   the facts before the call, or the path itself has them as conditions, and when no such fact reads what the call
    makes. What a contract says `always`, such as the range of a
    result, needs no precondition. tests/lean/CallFacts.lean proves that rule.
 
@@ -93,8 +93,11 @@ interface Calls = sig
   let spec held : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (o : usize) -> (i : u32) -> (t : u32) -> (u : u32) -> (u' : u32) -> (d : u32) -> (y : u32) -> bool
   (** Operation o's place in the function whose first is lo, from 1. *)
   let spec place : (o : usize) -> (lo : u32) -> u32
+  (** One of the first d conditions of the term t is q, or joins it to more. *)
+  let spec on_condition : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (q : u32) -> (d : u32) -> bool
   (** If clause r of the contract that operation o is held to is a
-      precondition, it is held before the fact that follows y. *)
+      precondition, it is held before the fact that follows y, or is one of the
+      conditions that the fact has itself. *)
   let spec clause_kept : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (o : usize) -> (t : u32) -> (u : u32) -> (d : u32) -> (y : u32) -> (r : usize) -> bool
   (** If clause r of a contract whose terms start at kb says that a call
       makes a constant, `whose` has a clause for it. *)
@@ -243,11 +246,18 @@ let rec spec held (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (o : u
 let spec place (o : usize) (lo : u32) : u32 @opaque
 = if lo <= o && o - lo < 0xffff_ffff then o - lo + 1 else 0
 
+let rec spec on_condition (class : [u8]) (l : logic) (tb : u32) (t : u32) (q : u32) (d : u32) : bool @opaque
+  decreases d
+= let p = arg_of l (tb + t) 0 in
+  d <> 0 && means class l.top (tb + t) = 20 && takes l (tb + t) 2 &&
+  (p = q || means class l.top (tb + p) = 18 && takes l (tb + p) 2 && (arg_of l (tb + p) 0 = q || arg_of l (tb + p) 1 = q) ||
+   on_condition class l tb (arg_of l (tb + t) 1) q (d - 1))
+
 let spec clause_kept (c : core) (l : logic) (w : work) (f : usize) (o : usize) (t : u32) (u : u32) (d : u32) (y : u32) (r : usize) : bool @opaque
 = let k = means c.class l.axiom r in
   let z = get w.subst (get w.off o + get l.term r) in
   let i = place o (start c.fend f) in
-  k <> 15 || z <> 0 && i <> 0 && held c l w (start l.tend f) (start l.xend f) o i t u (z - 1) d y
+  k <> 15 || z <> 0 && (on_condition c.class l (start l.tend f) t (z - 1) d || i <> 0 && held c l w (start l.tend f) (start l.xend f) o i t u (z - 1) d y)
 
 let spec noted (class : [u8]) (l : logic) (w : work) (kb : u32) (r : usize) : bool @opaque
 = means class l.axiom r <> 17 || get w.whose (kb + get l.term r) <> 0
@@ -487,6 +497,20 @@ let place_of (o : usize) (lo : u32) : u32
 with place
 = if lo <= o && o - lo < 0xffff_ffff then o - lo + 1 else 0
 
+let rec is_on_condition (class : [u8]) (l : logic) (tb : u32) (t : u32) (q : u32) (d : u32) : bool
+  ensures result = on_condition class l tb t q d
+  decreases d
+with on_condition
+= let base : usize = tb in
+  let a = base + t in
+  if d = 0 || meaning class l.top a <> 20 || is_takes l a 2 = false then false
+  else (
+    let p = nth_arg l a 0 in
+    let b = base + p in
+    if p = q then true
+    else if meaning class l.top b = 18 && is_takes l b 2 && (nth_arg l b 0 = q || nth_arg l b 1 = q) then true
+    else is_on_condition class l tb (nth_arg l a 1) q (d - 1))
+
 let clause_ok (c : core) (l : logic) (w : work) (f : usize) (o : usize) (t : u32) (u : u32) (d : u32) (y : u32) (r : usize) : bool
   ensures result ==> clause_kept c l w f o t u d y r
 with clause_kept
@@ -499,7 +523,8 @@ with clause_kept
     if z = 0 then false
     else (
       let i = place_of o (from_row c.fend f) in
-      i <> 0 && is_held c l w (from_row l.tend f) (from_row l.xend f) o i t u (z - 1) d y))
+      if is_on_condition c.class l (from_row l.tend f) t (z - 1) d then true
+      else i <> 0 && is_held c l w (from_row l.tend f) (from_row l.xend f) o i t u (z - 1) d y))
 
 let is_noted (class : [u8]) (l : logic) (w : work) (kb : u32) (r : usize) : bool
   ensures result = noted class l w kb r

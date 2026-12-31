@@ -12,6 +12,9 @@
    that, by Pia.Check.Raised, and was proved, so the operand is true each time
    that the function returns, and the row with it, however many bits either has.
 
+   A `requires` goes the other way: where a row says what its operand is, each call
+   proves that before the function runs, so the operand is true there (`sworn`).
+
    The same goes for what a function in a specification means, whose row has a name
    for what the function returns, not a constant: `spec.f` of the parameters. That
    is what it returns where it gives the same each time and may be called with
@@ -26,7 +29,7 @@
    `long` say which values the contract has a term for, and `said` and `far`
    which. All others are read from the operations that give them.
 
-   tests/lean/Raised.lean proves it (`restated_sound`, and `vowed_right` for a
+   tests/lean/Raised.lean proves it (`restated_sound`, `sworn_sound`, and `vowed_right` for a
    function in a specification). *)
 module Pia.Check.Restated : Restated
 
@@ -89,6 +92,12 @@ interface Restated = sig
   let is_restated : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (x : usize) -> (p : usize) -> bool
     requires ready c k l n w f b m
     ensures result ==> restated c k l n w f b m x p
+  (** Row e of contract m, one of its `requires`, says what operation p of f does,
+      a `requires` that is in no other operation. *)
+  let spec sworn : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (e : usize) -> (p : usize) -> bool
+  let is_sworn : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> (e : usize) -> (p : usize) -> bool
+    requires ready c k l n w f b m
+    ensures result ==> sworn c k l n w f b m e p
   (** Term t of row m is `true`, what an `ensures` of f says whose goal `proved`
       marks, or an `and` of two that are, which piac makes of what a function in a
       specification promises. *)
@@ -309,6 +318,17 @@ with restated
 = from_row l.xend m <= x && x < row l.xend m && meaning c.class l.axiom x = 16 &&
   from_row c.fend f <= p && p < row c.fend f && meaning c.class c.oname p = 2 && row c.parent p = 0 &&
   says_it c k l n w f b m p (row l.term x)
+
+let spec sworn (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (e : usize) (p : usize) : bool @opaque
+= ready c k l n w f b m && start l.xend m <= e && e < get l.xend m && means c.class l.axiom e = 15 &&
+  start c.fend f <= p && p < get c.fend f && means c.class c.oname p = 1 && get c.parent p = 0 &&
+  says_as c k l n w f b m p (get l.term e)
+
+let is_sworn (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (e : usize) (p : usize) : bool
+with sworn
+= from_row l.xend m <= e && e < row l.xend m && meaning c.class l.axiom e = 15 &&
+  from_row c.fend f <= p && p < row c.fend f && meaning c.class c.oname p = 1 && row c.parent p = 0 &&
+  says_it c k l n w f b m p (row l.term e)
 
 let spec one_says (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (proved : [u8]) (t : u32) (p : usize) : bool @opaque
 = flag proved p <> 0 && means c.class c.oname p = 2 && get c.parent p = 0 && says_as c k l n w f b m p t

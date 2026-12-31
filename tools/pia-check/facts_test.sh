@@ -356,23 +356,29 @@ expect 0 "$core" "21 more say what the function's own contract asks of its calle
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
 term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
-# renamed <how> <n>: gives the nth row from the last of the last function of
-# that kind, which is of `both`, the term of the row before it.
+# renamed <how> <n> [<m>]: gives the nth row from the last of the last function of
+# that kind, which is of `both`, the term of the row before it. Then m facts, or 20,
+# say what the function's own contract asks.
 renamed() {
   f=$fns
   while f=$((f - 1)) && [ "$(word $((9 + fns + f)))" != "$1" ]; do :; done
   x=$(($(word $((9 + 5 * fns + f))) - $2))
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + x)) "$(word $((term + x - 1)))"
-  expect 0 "$tmp/bad.core" "20 more say what the function's own contract asks of its callers"
+  expect 0 "$tmp/bad.core" "${3:-20} more say what the function's own contract asks of its callers"
 }
 renamed 7 6
-renamed 0 14
+# The `requires` that has the name says so as well, but not when the file says
+# that the fact with it comes from the operation before.
+renamed 0 14 21
+cp "$tmp/bad.core" "$tmp/worse.core"
+put "$tmp/worse.core" $((term + $(word 6) + x + 8)) 13
+expect 0 "$tmp/worse.core" "20 more say what the function's own contract asks of its callers"
 # --require-facts refuses a file with a fact that no rule answers for, and
 # names the function; it takes the good one, and the wrong flag not at all.
 out=$("$check" --require-facts "$core") || fail "--require-facts, on names: $out"
 status=0
-out=$("$check" --require-facts "$tmp/bad.core") || status=$?
+out=$("$check" --require-facts "$tmp/worse.core") || status=$?
 [ "$status" = 1 ] || fail "--require-facts: status $status, not 1: $out"
 case $out in
 *"both: "*": a goal assumes a fact on the compiler's word"*) ;;

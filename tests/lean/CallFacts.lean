@@ -12,6 +12,9 @@ the call's own terms put for the contract's constants. This file proves:
    facts still hold and so does everything the call promises: each promise on
    the path its preconditions were proved on, and what the contract says
    `always`, such as a result's range, on any.
+   `on_condition_sound`: a precondition may be one of that path's own
+   conditions. `there_before`: a promise that reads nothing the call makes was
+   so before it.
 4. `chain_sound`: so a run of facts, each step a call's or one that follows
    from those before it, has values that meet it all, and a goal that it
    contradicts is a point that no values reach.
@@ -346,6 +349,26 @@ theorem promise_sound (S : Sem U) {K : Contract} {s : Nat → Term} {N : Nat →
     intro hps
     exact (himage q).2 (hpost (fun r hr =>
       (himage r).1 ((holds_on S b _ ps).1 (h.pre r hr b hbb) hps)) q h.post)
+
+/-- `on_condition` in Calls.pia: a precondition that is one of the promise's own
+conditions, or that one of them joins to more, is held on their path whatever was
+proved before, which is what `Promise.pre` asks. -/
+theorem on_condition_sound (S : Sem U) (a : Asg U) {ps : List Term} {p q : Term} (hp : p ∈ ps)
+    (h : Holds S a p → Holds S a q) : Holds S a (on ps q) :=
+  (holds_on S a _ _).2 fun hs => h (hs p hp)
+
+/-- What a call says of a constant that was there before it: it holds of the
+value that had already (`promise_sound` changes none but what the call makes),
+so a loop may change that constant (`quiet` in Loops.pia). -/
+theorem there_before (S : Sem U) {K : Contract} {s : Nat → Term} {N : Nat → Prop}
+    {before : Asg U → Prop} (hm : Meets S K) (hf : Fits K s N)
+    (hb : ∀ a b, (∀ c, ¬ N c → a c = b c) → before a → before b)
+    (a : Asg U) (ha : before a) {ps : List Term} {q : Term} (h : Promise S K s before ps q)
+    (hq : Free N (on ps (put s q))) : Holds S a (on ps (put s q)) := by
+  obtain ⟨b, hba, _, _, hp⟩ := promise_sound S hm hf hb a ha
+  have := hp ps q h
+  unfold Holds at *
+  rwa [eval_free S hba _ hq] at this
 
 /-- What the comparisons and sums in piac's facts on a loop's variable mean.
 `lt` may be any relation: the rule reads it only as one condition and its

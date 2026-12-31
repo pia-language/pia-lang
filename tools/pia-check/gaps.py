@@ -7,7 +7,7 @@ compares what it leaves open with tools/pia-check/gaps.json:
     python3 tools/pia-check/gaps.py --piac bazel-bin/tools/piac/piac \\
         --check bazel-bin/tools/pia-check/pia-check
 
-Seven counts are kept for a file, each the number on a line of pia-check's
+Ten counts are kept for a file, each the number on a line of pia-check's
 report (docs/verifier.md, "The contract checker"), and a count of 0 is left
 out:
 
@@ -18,9 +18,13 @@ out:
 * lengths: calls not known to pass, or to get back, slices of one length where
   that is taken for so
 * contracts: what calls rely on that the types and the code do not say
+* asks: preconditions of functions proved another way, or read at two widths,
+  that a contract of theirs is not known to ask of a call
 * meanings: what a function in a specification is taken to mean that its code
   is not known to give
 * facts: facts that goals assume on the compiler's word
+* instances: instances not known to run the code that was proved
+* spreads: what a parallel loop reads or writes that may be another iteration's
 
 A count above the list's is a new gap, and so is a listed file that piac no
 longer proves or pia-check refuses. Files that the list does not have are
@@ -58,6 +62,7 @@ LINES = {
     "calls": "more are not known to",
     "lengths": "more may not, for all that the rules here show",
     "contracts": "more say something else, such as what a result is of what a call is given",
+    "asks": "more may ask for less",
     "meanings": "more are not known to be",
     "facts": "more are taken on the compiler's word",
     "instances": "more instances are taken to, on the compiler's word",

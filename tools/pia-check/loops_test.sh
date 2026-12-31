@@ -34,7 +34,9 @@ shared=${23}
 # and its goals have the call: not when the fact that says what the name is
 # says something else, as that it is itself. The goal on entry asks for the invariant where an
 # element is in its type's range: not when the contract does not say that any
-# is. Nor does the invariant in the loop stand when a call says what it is of.
+# is. It is no less so when the file says that it comes from the call, as h was
+# there before that. But what the call gives is no value that the loop changes, so
+# the invariant does not stand when no fact says what that is.
 core=$tmp/told.core
 "$piac" --verify --no-lint --core-file="$core" "$told" >/dev/null ||
   fail "piac, on told"
@@ -61,6 +63,9 @@ put "$tmp/bad.core" "$is" "$(word $((is - 1)))"
 expect 0 "$tmp/bad.core" "5 more are a loop's invariant"
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((from + x)) 10
+expect 0 "$tmp/bad.core" "6 more are a loop's invariant"
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((term + x - 1)) "$(word $((term + x - 5)))"
 expect 0 "$tmp/bad.core" "5 more are a loop's invariant"
 f=$fns
 while f=$((f - 1)) && [ "$(word $((9 + fns + f)))" != 7 ]; do :; done

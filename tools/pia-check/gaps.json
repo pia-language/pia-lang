@@ -44,6 +44,7 @@
    "instances": 1
   },
   "lib/Pia/Core/Order.pia": {
+   "asks": 8,
    "instances": 58
   },
   "lib/Pia/Core/Ratio.pia": {},
@@ -63,6 +64,7 @@
    "promises": 6,
    "calls": 3,
    "contracts": 4,
+   "asks": 2,
    "facts": 17,
    "instances": 1
   },
@@ -159,7 +161,6 @@
   },
   "tests/verify/cost_at_call.pia": {},
   "tests/verify/cost_cap.pia": {
-   "facts": 1,
    "instances": 7
   },
   "tests/verify/cost_contract_branches.pia": {},
@@ -179,6 +180,7 @@
   },
   "tests/verify/cost_sums.pia": {},
   "tests/verify/cost_total.pia": {
+   "asks": 1,
    "instances": 1
   },
   "tests/verify/cost_weights.pia": {
@@ -208,7 +210,9 @@
   "tests/verify/generic_concrete_call.pia": {},
   "tests/verify/generic_inherited_contract.pia": {},
   "tests/verify/generic_lemma_calls.pia": {},
-  "tests/verify/generic_linear_slots.pia": {},
+  "tests/verify/generic_linear_slots.pia": {
+   "asks": 1
+  },
   "tests/verify/generic_meets_concept.pia": {
    "goals": 1,
    "promises": 1,
@@ -334,7 +338,8 @@
   "tests/verify/loop_array_lengths.pia": {},
   "tests/verify/loop_slots_carried.pia": {
    "goals": 2,
-   "contracts": 1
+   "contracts": 1,
+   "asks": 2
   },
   "tests/verify/main_unit_init.pia": {},
   "tests/verify/memory_independent_cost.pia": {},
@@ -455,7 +460,8 @@
   "tests/verify/sediment_order.pia": {
    "goals": 4,
    "promises": 4,
-   "contracts": 1
+   "contracts": 1,
+   "asks": 11
   },
   "tests/verify/sediment_transport.pia": {},
   "tests/verify/shapes.pia": {
@@ -478,6 +484,7 @@
   "tests/verify/slice_slots_generic.pia": {
    "goals": 1,
    "calls": 3,
+   "asks": 2,
    "facts": 2,
    "instances": 1
   },
@@ -500,7 +507,8 @@
   "tests/verify/state_constant.pia": {},
   "tests/verify/state_logical.pia": {
    "goals": 3,
-   "contracts": 1
+   "contracts": 1,
+   "asks": 1
   },
   "tests/verify/state_named.pia": {},
   "tests/verify/state_overloads.pia": {
@@ -512,6 +520,7 @@
    "goals": 8,
    "promises": 5,
    "contracts": 2,
+   "asks": 1,
    "spreads": 24
   },
   "tests/verify/state_slice_lengths.pia": {},
@@ -523,6 +532,7 @@
    "promises": 2,
    "calls": 2,
    "contracts": 1,
+   "asks": 1,
    "facts": 7
   },
   "tests/verify/statics_concepts.pia": {
@@ -534,7 +544,8 @@
   "tests/verify/statics_lambda.pia": {},
   "tests/verify/statics_overloads.pia": {},
   "tests/verify/step_guards_axiom.pia": {
-   "contracts": 1
+   "contracts": 1,
+   "asks": 1
   },
   "tests/verify/string_literals.pia": {},
   "tests/verify/string_patterns.pia": {},
@@ -544,7 +555,6 @@
   "tests/verify/tells.pia": {
    "goals": 20,
    "contracts": 3,
-   "facts": 8,
    "instances": 3
   },
   "tests/verify/theory_check_budget.pia": {},
