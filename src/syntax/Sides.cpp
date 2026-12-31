@@ -927,9 +927,10 @@ void Sides::sayOfNames(const Node &type, const NodePtr &at,
   }
   SourceLoc where = at->loc;
   const std::string payload = cat("__pia_payload", depth);
-  for (auto &[ctor, carried] : carries)
+  for (const auto &one : carries) {
+    const std::string &ctor = one.first;
     sayOfNames(
-        *carried, name(where, payload), of,
+        *one.second, name(where, payload), of,
         [&](NodePtr p) {
           say(node(
               N::Match, where, "", clone(*at),
@@ -940,6 +941,7 @@ void Sides::sayOfNames(const Node &type, const NodePtr &at,
                    boolean(where, true))));
         },
         depth + 1);
+  }
 }
 
 void Sides::addClauses(Node &contracts, const std::vector<const Node *> &params,

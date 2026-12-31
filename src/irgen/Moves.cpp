@@ -833,8 +833,10 @@ void Gen::sidesIn(Type t, llvm::SmallVectorImpl<const Side *> &out,
   const unsigned deepest = 8;
   if (sides_.empty() || !t || depth > deepest)
     return;
-  if (Type e = elementType(t))
-    return sidesIn(e, out, depth + 1);
+  if (Type e = elementType(t)) {
+    sidesIn(e, out, depth + 1);
+    return;
+  }
   if (const Side *s = sideOf(t)) {
     out.push_back(s);
     return;
@@ -1098,8 +1100,10 @@ void Gen::eachSide(Value v, Type t, std::set<std::string> &said, unsigned depth,
         arr ? mlir::dyn_cast<NamesType>(arr.getElementType()) : NamesType();
     if (!said.insert(path).second)
       return;
-    if (!names)
-      return each(*side, Value());
+    if (!names) {
+      each(*side, Value());
+      return;
+    }
     Value zero = create<mlir::arith::ConstantIndexOp>(l, 0);
     Value all = create<LoadOp>(l, names, used->value, zero);
     each(*side, create<NamesAtOp>(l, names.getValueType(), all,

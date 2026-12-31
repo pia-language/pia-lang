@@ -2728,13 +2728,14 @@ bool Gen::shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
   };
   auto writes = fp->writes.find(sig.name);
   for (const auto &[key, inst] : mine->second) {
-    const bool takes = its != fp->footprint.end() && its->second.count(key);
+    const bool takes = its != fp->footprint.end() && its->second.contains(key);
     const bool used = llvm::StringRef(key).ends_with(syntax::kUsedSuffix);
     if (takes && (!silent || !used || writes == fp->writes.end() ||
                   !writes->second.contains(key)))
       continue;
     if (!takes && !any &&
-        (changed == fp->changes.end() || !changed->second.count(inst.family)))
+        (changed == fp->changes.end() ||
+         !changed->second.contains(inst.family)))
       continue;
     BindingPtr b = lookup(key);
     const sema::StaticFamily *f = staticFamily(inst.family);
