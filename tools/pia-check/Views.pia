@@ -14,11 +14,15 @@
    what that holds is for the code to say, not for whoever picks a constant.
    `stands` has 2 for a fact about such a one.
 
+   A fact may also give a number a name for the goals to use, as where the cells
+   of an iteration start (ADR 0060). That is met by the constant that has it,
+   and again the constant may not be one that goals take for a value.
+
    In the same way `fresh line` (ADR 0144) gives the goals after it a new name
    and says that it is not one of those used. Only finitely many are, so one
    that is not can be picked, whatever is true.
 
-   tests/lean/CallFacts.lean proves the rules (`lent_sound`, `picked_sound`). *)
+   tests/lean/CallFacts.lean proves the rules (`lent_sound`, `called_sound`, `picked_sound`). *)
 module Pia.Check.Views : Views
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -27,9 +31,9 @@ import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
 import Pia.Check.Carried.Carried { unread, is_unread }
 
 interface Views = sig
-  (** The term t says what each element of the constant k is, where a condition
-      on its index holds, by a term that reads no constant that `born` has at i
-      or later. *)
+  (** The term t says what the constant k is, or what each element of it is,
+      where a condition on its index holds, by a term that reads no constant
+      that `born` has at i or later. *)
   let spec dealt : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (t : u32) -> (k : u32) -> (i : u32) -> bool
   (** Fact x of function f says so of a constant that no fact before it reads,
       as `w` has it, and no call makes, as `v` has it. *)
@@ -48,8 +52,8 @@ interface Views = sig
   let read_view : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> u32
   (** Gives each such constant its place in `born`, 1 more than the first fact
       that says so of it, and each term in `high` the greatest place of what it
-      reads. *)
-  let find : (c : core) -> (l : logic) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> unit
+      reads. One that `made` has a place for already gets none. *)
+  let find : (c : core) -> (l : logic) -> (made : [u32]) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> unit
     ensures len born = old (len born) && len high = old (len high)
   (** Marks in `good`, beside those marked there, such facts. *)
   let views : (c : core) -> (k : code) -> (l : logic) -> (v : work) -> (w : work) -> (stands : [u8]) -> (good : inout mutable [u8]) -> unit
@@ -63,11 +67,13 @@ let spec dealt (class : [u8]) (l : logic) (w : work) (tb : u32) (t : u32) (k : u
   let p = arg_of l (tb + t) 1 in
   let q = arg_of l (tb + p) 1 in
   let s = arg_of l (tb + q) 0 in
-  means class l.top (tb + t) = 45 && takes l (tb + t) 2 && means class l.top (tb + b) = 23 &&
-  means class l.top (tb + p) = 20 && takes l (tb + p) 2 &&
-  means class l.top (tb + q) = 27 && takes l (tb + q) 2 &&
-  means class l.top (tb + s) = 37 && takes l (tb + s) 2 && arg_of l (tb + s) 0 = k && arg_of l (tb + s) 1 = b &&
-  get w.high (tb + arg_of l (tb + q) 1) < i
+  if means class l.top (tb + t) = 27 then takes l (tb + t) 2 && b = k && get w.high (tb + p) < i
+  else
+    means class l.top (tb + t) = 45 && takes l (tb + t) 2 && means class l.top (tb + b) = 23 &&
+    means class l.top (tb + p) = 20 && takes l (tb + p) 2 &&
+    means class l.top (tb + q) = 27 && takes l (tb + q) 2 &&
+    means class l.top (tb + s) = 37 && takes l (tb + s) 2 && arg_of l (tb + s) 0 = k && arg_of l (tb + s) 1 = b &&
+    get w.high (tb + arg_of l (tb + q) 1) < i
 
 let spec lent (c : core) (l : logic) (v : work) (w : work) (f : usize) (x : usize) (k : u32) : bool @opaque
 = let tb = start l.tend f in
@@ -103,7 +109,7 @@ let spec view_ok (c : core) (k : code) (l : logic) (v : work) (w : work) (stands
 = exists (f in 0 .. len c.fname) (n in 0 .. 0xffff_ffff).
     start l.xend f <= x && x < get l.xend f && kept c l v f && kept c l w f && (flag stands x <> 2 && lent c l v w f x n || picked c k l v w f x n)
 
-(* The constant whose elements t may give, or that it may say is not among some
+(* The constant that t may give, or whose elements it may, or that it may say is not among some
    names, or 0xffff_ffff. *)
 let read_view (class : [u8]) (l : logic) (tb : u32) (t : u32) : u32
 = let base : usize = tb in
@@ -116,12 +122,15 @@ let read_view (class : [u8]) (l : logic) (tb : u32) (t : u32) : u32
     else (
       let n = nth_arg l u 1 in
       if meaning class l.top (base + n) = 22 && meaning class l.sort (base + n) = 249 then n else max u32))
+  else if meaning class l.top (base + t) = 27 then (
+    let k = nth_arg l (base + t) 0 in
+    if meaning class l.top (base + k) = 22 then k else max u32)
   else if meaning class l.top (base + t) <> 45 || meaning class l.top p <> 20 || meaning class l.top q <> 27 || meaning class l.top s <> 37 then max u32
   else (
     let k = nth_arg l s 0 in
     if meaning class l.top (base + k) = 22 then k else max u32)
 
-let find (c : core) (l : logic) (born : inout mutable [u32]) (high : inout mutable [u32]) : unit
+let find (c : core) (l : logic) (made : [u32]) (born : inout mutable [u32]) (high : inout mutable [u32]) : unit
 = for t in 0 .. len born
     invariant len born = old (len born)
   do born.[t] <- 0 done;
@@ -133,7 +142,7 @@ let find (c : core) (l : logic) (born : inout mutable [u32]) (high : inout mutab
       invariant len born = old (len born)
     do
       let k = read_view c.class l (from_row l.tend f) (row l.term x) in
-      if k < max u32 && row born (tb + k) = 0 && x < max u32 then put born (tb + k) (x + 1) else ()
+      if k < max u32 && row made (tb + k) = 0 && row born (tb + k) = 0 && x < max u32 then put born (tb + k) (x + 1) else ()
     done;
     for t in tb .. row l.tend f
       invariant len high = old (len high)
@@ -154,11 +163,13 @@ with dealt
   let p = base + nth_arg l a 1 in
   let q = base + nth_arg l p 1 in
   let s = base + nth_arg l q 0 in
-  meaning class l.top a = 45 && is_takes l a 2 && meaning class l.top (base + b) = 23 &&
-  meaning class l.top p = 20 && is_takes l p 2 &&
-  meaning class l.top q = 27 && is_takes l q 2 &&
-  meaning class l.top s = 37 && is_takes l s 2 && nth_arg l s 0 = k && nth_arg l s 1 = b &&
-  row w.high (base + nth_arg l q 1) < i
+  if meaning class l.top a = 27 then is_takes l a 2 && b = k && row w.high p < i
+  else
+    meaning class l.top a = 45 && is_takes l a 2 && meaning class l.top (base + b) = 23 &&
+    meaning class l.top p = 20 && is_takes l p 2 &&
+    meaning class l.top q = 27 && is_takes l q 2 &&
+    meaning class l.top s = 37 && is_takes l s 2 && nth_arg l s 0 = k && nth_arg l s 1 = b &&
+    row w.high (base + nth_arg l q 1) < i
 
 let is_lent (c : core) (l : logic) (v : work) (w : work) (f : usize) (x : usize) (k : u32) : bool
   ensures result ==> lent c l v w f x k

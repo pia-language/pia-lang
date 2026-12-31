@@ -592,6 +592,21 @@ pia_library(
 )
 
 pia_library(
+    name = "shares",
+    src = "Shares.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":cuts",
+        ":forms",
+        ":given",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
     name = "access",
     src = "Access.pia",
     target_compatible_with = PIA_TARGETS,
@@ -719,6 +734,7 @@ pia_library(
         ":reached",
         ":restated",
         ":returns",
+        ":shares",
         ":starts",
         ":states",
         ":terms",
@@ -1339,6 +1355,7 @@ sh_test(
         "$(rootpath testdata/exacts.pia)",
         "$(rootpath testdata/clamped.pia)",
         "$(rootpath testdata/left.pia)",
+        "$(rootpath testdata/shared.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1355,6 +1372,7 @@ sh_test(
         "testdata/left.pia",
         "testdata/lent_sums.pia",
         "testdata/made.pia",
+        "testdata/shared.pia",
         "testdata/slices.pia",
         "testdata/starts.pia",
         "testdata/told.pia",

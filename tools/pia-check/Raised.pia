@@ -48,6 +48,7 @@ import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, o
 import Pia.Check.Starts.Starts { mark_laid }
 import Pia.Check.Views.Views { read_view }
 import Pia.Check.Cuts.Cuts { mark_cuts }
+import Pia.Check.Shares.Shares { give_shares, mark_shares }
 import Pia.Check.Values.Values { sized, the_size, the_value, stands, steady, base_of, find, check }
 import Pia.Check.Alike.Alike { has_two, does_pass, does_return }
 import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
@@ -660,8 +661,8 @@ let order (c : core) (calls : [u32]) (high : inout mutable [u32]) (seen : inout 
 = note_heights c calls high seen queue;
   if check_ordered c calls high then () else for g in 0 .. len high do put high g 0 done
 
-(* Marks with 2 each fact of f that says what the elements are of a constant
-   which goals here take for what a buffer holds. *)
+(* Marks with 2 each fact of f that says what a constant is, or its elements
+   are, which goals here take for a value or for what a buffer holds. *)
 let note_buffers (c : core) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (least : u64) (ranged : inout mutable [u8]) : unit
   ensures len ranged = old (len ranged)
 = let tb : u32 = from_row l.tend f in
@@ -670,7 +671,7 @@ let note_buffers (c : core) (l : logic) (own : [u32]) (held : [u32]) (f : usize)
   do
     let n = read_view c.class l tb (row l.term x) in
     let name : usize = row l.top (tb + n) in
-    if x < len ranged && ranged.[x] = 0 && n < max u32 && row own name >= least && row held name <> 0 then ranged.[x] <- 2 else ()
+    if x < len ranged && ranged.[x] = 0 && n < max u32 && row own name >= least && (row held name <> 0 || meaning c.class l.top (tb + row l.term x) = 27) then ranged.[x] <- 2 else ()
   done
 
 let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (high : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
@@ -712,6 +713,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
         done
       done;
       give_arrays c k l w f b size by one two since still own held;
+      give_shares c k l f b by one two since still own held;
       let first = row at (row c.fname f) in
       (if first = 0 || row c.how f <> 0 then ()
        else P.find c k l f b (first - 1) size by one two since still same calls own held pair slot new);
@@ -729,7 +731,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = [] } in
       let good = sound && check c k l n f b in
       (if good then mark_laid c k l n f b ranged else ());
-      (if good && right then mark_cuts c k l n f b ranged else ());
+      (if good && right then (mark_cuts c k l n f b ranged; mark_shares c k l n f b ranged) else ());
       note_buffers c l own held f (the_value b 0) ranged;
       put sure f (if good && right then 1 else 0);
       for i in 0 .. ops do

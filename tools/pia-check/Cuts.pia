@@ -39,6 +39,11 @@ interface Cuts = sig
   (** Term t says that at each index r where z holds, the array q has what the
       array m has at r, or, where lo is a term, so many places on. *)
   let spec copies : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (z : u32) -> (r : u32) -> (q : u32) -> (m : u32) -> (lo : u32) -> bool
+  let does_copy : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (z : u32) -> (r : u32) -> (q : u32) -> (m : u32) -> (lo : u32) -> bool
+    ensures result = copies c l b t z r q m lo
+  (** The parts of such a term, which are for `does_copy` to judge. *)
+  let pieces = type { z : u32; r : u32; q : u32; m : u32 }
+  let take_apart : (l : logic) -> (b : base) -> (t : u32) -> pieces
   (** Fact x, of the operation o, says that q, which v has where o starts or
       after it, is so cut from what u has then. *)
   let spec shared : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
@@ -96,9 +101,6 @@ let spec copies (c : core) (l : logic) (b : base) (t : u32) (z : u32) (r : u32) 
   of_two c l b e 27 (arg_of l (b.term + e) 0) y && of_two c l b (arg_of l (b.term + e) 0) 37 q r &&
   of_two c l b y 37 m (arg_of l (b.term + y) 1) &&
   (if lo = max u32 then arg_of l (b.term + y) 1 = r else of_two c l b (arg_of l (b.term + y) 1) 42 lo r)
-
-(* The parts of such a term, which are for `does_copy` to judge. *)
-let pieces = type { z : u32; r : u32; q : u32; m : u32 }
 
 let take_apart (l : logic) (b : base) (t : u32) : pieces
 = let tb : usize = b.term in

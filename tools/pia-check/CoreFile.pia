@@ -387,7 +387,13 @@ classes [
   [ 207; "pia.cells" ]; [ 225; "pia.gone" ]; [ 226; "pia.asked" ]; [ 227; "pia.lends" ];
   [ 228; "pia.part" ]; [ 231; "pia.lent" ]; [ 231; "pia.may_fail" ]; [ 231; "pia.no_bytes" ];
   [ 231; "pia.vouched" ]; [ 232; "pia.asks" ];
-  [ 234; "pia_contract.tells" ] ]
+  [ 234; "pia_contract.tells" ];
+  [ 160; "operandSegmentSizes=array<i32: 1, 1, 0, 0, 0, 0>" ];
+  [ 161; "operandSegmentSizes=array<i32: 1, 1, 1, 0, 0, 0>" ];
+  [ 162; "operandSegmentSizes=array<i32: 1, 1, 0, 1, 0, 0>" ];
+  [ 163; "operandSegmentSizes=array<i32: 1, 1, 0, 0, 1, 0>" ];
+  [ 164; "operandSegmentSizes=array<i32: 1, 1, 0, 0, 0, 1>" ];
+  [ 165; "operandSegmentSizes=array<i32: 1, 1, 0, 1, 1, 0>" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in

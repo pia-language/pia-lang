@@ -1,0 +1,29 @@
+(* What the cells of a buffer hold inside a parallel loop, where the iterations
+   run at the same time, and after it, for loops_test.sh: one of each kind of
+   tile. An iteration finds in its own cells what it left there, and those that
+   no iteration owns are after the loop as they were before it. *)
+module Shared
+
+(* Cell i, from the loop's start on. *)
+let cells (xs : inout mutable [u32]) (n : usize) : u32
+  requires n < 100 && n < len xs && xs.[n] <= 9
+= spread i in 0 .. n do xs.[i] <- 1; xs.[i] <- xs.[i] + 1 done;
+  xs.[n] + 1
+
+(* Cell i less what the loop starts at. *)
+let base (xs : inout mutable [u32]) (lo : usize) (hi : usize) : u32
+  requires lo <= hi && hi - lo < len xs && xs.[len xs - 1] <= 9
+= spread i in lo .. hi do xs.[i - lo] <- 1 done;
+  xs.[len xs - 1] + 1
+
+(* Cell i and something more. *)
+let lead (xs : inout mutable [u32]) (b : usize) (n : usize) : u32
+  requires 0 < b && b <= 1000 && n <= 1000 && b + n <= len xs && xs.[0] <= 9
+= spread i in 0 .. n do xs.[b + i] <- 1 done;
+  xs.[0] + 1
+
+(* So many cells for each. *)
+let sizes (xs : inout mutable [u32]) (n : usize) (k : usize) : u32
+  requires 0 < k && k <= 1000 && n <= 1000 && n * k < len xs && xs.[n * k] <= 9
+= spread i in 0 .. n do xs.[k * i] <- 1; xs.[k * i] <- xs.[k * i] + 1 done;
+  xs.[n * k] + 1

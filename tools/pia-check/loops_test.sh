@@ -28,6 +28,7 @@ lent_sums=${19}
 exacts=${20}
 clamped=${21}
 left=${22}
+shared=${23}
 
 # A loop's invariant that calls a function has a name for what the call gives,
 # and its goals have the call: not when the fact that says what the name is
@@ -328,22 +329,52 @@ expect 0 "$tmp/bad.core" "2 more say of an element of a buffer"
 core=$tmp/left.core
 "$piac" --verify --no-lint --core-file="$core" "$left" >/dev/null ||
   fail "piac, on left"
-expect 0 "$core" "3 more say of an element of a buffer"
-expect 0 "$core" "2 more are taken on the compiler's word"
+expect 0 "$core" "5 more say of an element of a buffer"
+expect 0 "$core" "0 more are taken on the compiler's word"
 args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
 i=231
 while [ "$i" -le 257 ]; do
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((args + i)) 1
   got=$("$check" "$tmp/bad.core" | sed -n "s/ more say of an element.*//p")
-  [ "$got" -lt 3 ] || fail "what a call leaves, with word $i another: $got"
+  [ "$got" -lt 5 ] || fail "what a call leaves, with word $i another: $got"
   i=$((i + 1))
 done
 # What the slice has before the call no goal reads, so some buffer has that: not
 # when a fact before says something else of it.
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((args + $(word 5) + $(word 6) + 16)) 41
-expect 0 "$tmp/bad.core" "2 more say of an element of a buffer"
+expect 0 "$tmp/bad.core" "4 more say of an element of a buffer"
+
+# In a parallel loop an iteration finds in its own cells what it left there, and
+# those of no iteration are after the loop what they were: not when a word of
+# the tile, of the bounds or of either buffer in such a fact is another. The
+# words are those of one fact inside a loop and one after it for a cell of each
+# iteration and for so many, and of the one after it for the other two kinds.
+core=$tmp/shared.core
+"$piac" --verify --no-lint --core-file="$core" "$shared" >/dev/null ||
+  fail "piac, on shared"
+expect 0 "$core" "12 more say of an element of a buffer"
+expect 0 "$core" "0 more are taken on the compiler's word"
+args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+for range in "70 80" "132 140" "323 333" "535 545" "704 714" "785 793"; do
+  i=${range% *}
+  while [ "$i" -le "${range#* }" ]; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + i)) 0
+    said "$tmp/bad.core" " more say of an element of a buffer"
+    [ "$n" -lt 12 ] || fail "what a loop leaves, with word $i another: $n"
+    i=$((i + 1))
+  done
+done
+# Nor when the loop is not one whose iterations each have a tile, or what the
+# operation in it names is not the tile.
+for change in "pia.spread/pia.sprexd 6" "1, 1, 0, 0, 0, 0/1, 1, 0, 0, 0, 1 10" \
+  "1, 1, 0, 0, 1, 0/1, 1, 0, 1, 0, 0 10" "1, 1, 0, 1, 0, 0/1, 1, 0, 0, 1, 0 11"; do
+  LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "
+${change##* } more say of an element of a buffer"
+done
 
 # After a loop from 0 its variable is its end: not when no fact before says
 # what it is where the loop does not run, that it met its end, or that this is

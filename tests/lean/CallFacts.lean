@@ -36,7 +36,8 @@ the call's own terms put for the contract's constants. This file proves:
    `abort` has (tools/pia-check/Exits.pia). `lent_sound`
    (tools/pia-check/Views.pia): so can one that says what each element of a
    new buffer is, as of a view of another. `picked_sound`: and one that says
-   that a new name is none of those used.
+   that a new name is none of those used. `called_sound`: and one that is only
+   the equation of a new name and a term.
 7. `entry_sound` (tools/pia-check/Entry.pia): what the goals of a function
    prove, from what its own contract asks for and nothing else, holds at each
    call that meets that. `renamed_sound` (tools/pia-check/Named.pia): and
@@ -567,6 +568,16 @@ theorem name_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {e : Term} (he : F
   refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, ?_⟩
   rw [eval_free S (N := (· = k)) (a := b) (b := a) hba e he]
   simp [b]
+
+/-- `dealt` (tools/pia-check/Views.pia), of a fact that is an equation. -/
+theorem called_sound (S : Sem U) {eq : Op} (same : ∀ f g e, f e = g e → S.yes (S.op eq [f, g] e))
+    {G : Asg U → Prop} {k : Nat} {t : Term} (ht : Free (· = k) t)
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧ Holds S b (.app eq [.con k, t]) := by
+  obtain ⟨b, hba, hG, hk⟩ := name_sound S ht hb a ha
+  refine ⟨b, hba, hG, ?_⟩
+  simp only [Holds, eval, evals]
+  exact same _ _ _ hk
 
 /-- `ranged` (tools/pia-check/Literals.pia): k is no less than lo and no greater
 than hi, two numbers of which the first is no greater. So it is when it has the

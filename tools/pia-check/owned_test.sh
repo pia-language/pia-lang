@@ -13,7 +13,7 @@ core=$tmp/owned.core
   fail "piac, on owned"
 said="uses of memory in parallel loops are ones that no other iteration can be in the way of"
 expect 0 "$core" "coverage checked"
-expect 0 "$core" "11 $said"
+expect 0 "$core" "18 $said"
 "$check" --require-kept "$core" >/dev/null || fail "--require-kept refuses it"
 
 fns=$(word 1)
@@ -77,7 +77,7 @@ for v in $(words "$detail" "$ops"); do
   fi
   i=$((i + 1))
 done
-[ "$seen" = " 9 10 10 10 8 10 9" ] || fail "without the mark:$seen"
+[ "$seen" = " 15 16 16 16 14 16 15" ] || fail "without the mark:$seen"
 # A condition that is asked in another block.
 each "$region" "$ops" "$(string pia_contract.assert)" "$named" +
 [ "$seen" = " own after further several labelled lent within within" ] || fail "with conditions elsewhere:$seen"
@@ -92,4 +92,15 @@ each "$detail" "$ops" "$(string 'value=0 : index')" "$detail" "$(string 'value=1
 [ "$seen" = " lent" ] || fail "with 1 for 0:$seen"
 each "$detail" "$ops" "$(string 'value=1 : index')" "$detail" "$(string 'value=0 : index')"
 [ "$seen" = " - - - - - - - - lent -" ] || fail "with 0 for 1:$seen"
+# Before an iteration uses its cells, what others did to them is forgotten, and
+# the operation that does so names the same cells: not other values for them.
+for change in "0, 0, 0, 0/1, 1, 0, 0, 0, 1:own lent" "0, 0, 0, 1/1, 1, 0, 0, 0, 0:after" \
+  "0, 0, 1, 0/1, 1, 0, 1, 0, 0:several within" "0, 1, 0, 0/1, 1, 0, 0, 1, 0:further" \
+  "1, 0, 0, 0/1, 1, 0, 1, 0, 0:labelled"; do
+  LC_ALL=C sed "s/1, 1, ${change%:*}/g" "$core" >"$tmp/other.core"
+  out=$("$check" --require-kept "$tmp/other.core") && fail "--require-kept takes ${change%:*}"
+  seen=$(printf '%s\n' "$out" |
+    sed -n 's/: iterations of a parallel loop may use the same memory$//p' | tr '\n' ' ')
+  [ "$seen" = "${change#*:} " ] || fail "with ${change%:*}: $seen"
+done
 echo PASS

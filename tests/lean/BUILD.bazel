@@ -212,6 +212,13 @@ lean_check_test(
     src = "Cuts.lean",
 )
 
+# That the iterations of a parallel loop leave the cells that are another's, or
+# nobody's, as they were, by the rules of pia-check's Shares.pia (ADR 0122).
+lean_check_test(
+    name = "shares_test",
+    src = "Shares.lean",
+)
+
 # That a view of a buffer as another type stays in the buffer, by the rules of
 # pia-check's Within.pia (ADR 0148).
 lean_check_test(

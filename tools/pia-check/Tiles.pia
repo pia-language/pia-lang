@@ -94,6 +94,9 @@ interface Tiles = sig
   let spec alone : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (kinds : [u32]) -> (p : part) -> (e : loop) -> (t : tile) -> (o : usize) -> (v : u32) -> (y : u32) -> (whole : bool) -> (writes : bool) -> bool
   (** Operand x of operation o, which holds memory, is used so. *)
   let spec apart : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (kinds : [u32]) -> (p : part) -> (e : loop) -> (t : tile) -> (o : usize) -> (x : u32) -> bool
+  (** Operation o of the loop, which forgets what the other iterations did to a
+      buffer, says that iteration i owns that tile of it. *)
+  let spec declared : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (e : loop) -> (t : tile) -> (o : usize) -> bool
   (** How many uses of memory in the loops of function f are so by the rules,
       and of how many the rules do not show it. `kinds`, `bases` and `sizes`
       are to work in, with a place for each value. *)
@@ -253,6 +256,20 @@ let spec apart (c : core) (l : logic) (k : code) (by : [u32]) (kinds : [u32]) (p
   else if q = 105 then x = 1 && has k o 3 && alone c l k by kinds p e t o v (operand k o 2) false true
   else if q = 8 then alone c l k by kinds p e t o v 0 true (bit (get k.writes o) x)
   else q = 83 || q = 200 || q = 106 && x = 0
+
+(* The words say which of the values that make a tile the operation has: 160 for
+   none, 161 for the buffer that says whose a cell is, 162 for a base, 163 for
+   a size, 164 for what is added to a cell, and 165 for a base and a size. *)
+let spec declared (c : core) (k : code) (by : [u32]) (p : part) (e : loop) (t : tile) (o : usize) : bool @opaque
+= let q = means c.class k.detail o in
+  let x = operand k o 2 in
+  operand k o 0 < e.i && one c k by p (operand k o 1) e.i &&
+  (if t.kind = 1 then q = 160 && has k o 2
+   else if t.kind = 2 then q = 164 && has k o 3 && one c k by p x t.base
+   else if t.kind = 3 then q = 162 && has k o 3 && one c k by p x t.base
+   else if t.kind = 5 then q = 161 && has k o 3 && x = t.base
+   else if t.base = max u32 then t.kind = 4 && q = 163 && has k o 3 && one c k by p x t.size
+   else t.kind = 4 && q = 165 && has k o 4 && one c k by p x t.base && one c k by p (operand k o 3) t.size)
 
 (* The same, computed. *)
 let is_made (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (q : u8) (n : u32) : usize
@@ -458,6 +475,19 @@ with apart
   else if q = 8 then is_alone c l k by kinds p e t o v 0 true (is_bit (row k.writes o) x)
   else q = 83 || q = 200 || q = 106 && x = 0
 
+let is_declared (c : core) (k : code) (by : [u32]) (p : part) (e : loop) (t : tile) (o : usize) : bool
+  ensures result = declared c k by p e t o
+with declared
+= let q = meaning c.class k.detail o in
+  let x = the_operand k o 2 in
+  the_operand k o 0 < e.i && is_one c k by p (the_operand k o 1) e.i &&
+  (if t.kind = 1 then q = 160 && does_have k o 2
+   else if t.kind = 2 then q = 164 && does_have k o 3 && is_one c k by p x t.base
+   else if t.kind = 3 then q = 162 && does_have k o 3 && is_one c k by p x t.base
+   else if t.kind = 5 then q = 161 && does_have k o 3 && x = t.base
+   else if t.base = max u32 then t.kind = 4 && q = 163 && does_have k o 3 && is_one c k by p x t.size
+   else t.kind = 4 && q = 165 && does_have k o 4 && is_one c k by p x t.base && is_one c k by p (the_operand k o 3) t.size)
+
 (* What nothing trusts but for the count: the tile that a condition seems to be
    of. *)
 let rec guess (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (n : u8) : tile
@@ -533,7 +563,9 @@ let count (c : core) (l : logic) (k : code) (by : [u32]) (kinds : inout mutable 
                 let v = the_operand k o x in
                 let r : usize = p.vb +| the_root c k by p e v 8 in
                 let q = meaning c.class c.oname o in
-                if q = 82 || q = 83 || q = 200 || q = 106 && x = 0 then ()
+                if q = 200 && x = 0 && turn = 1 && row c.parent o = g -| p.lo +| 1 && does_hold c k p (the_operand k o 1) = false then (
+                  if is_declared c k by p e (tile_at kinds bases sizes r) o then some <- some +| 1 else left <- left +| 1)
+                else if q = 82 || q = 83 || q = 200 || q = 106 && x = 0 then ()
                 else if turn = 0 then
                   for a in g .. up_from g o do
                     if row kinds r <> 0 || is_placed c k a o = false then ()
