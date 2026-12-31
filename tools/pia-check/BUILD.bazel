@@ -1327,11 +1327,13 @@ sh_test(
         "$(rootpath testdata/elements.pia)",
         "$(rootpath testdata/sizes.pia)",
         "$(rootpath testdata/names.pia)",
+        "$(rootpath testdata/chosen.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/calls.pia",
         "testdata/cells.pia",
+        "testdata/chosen.pia",
         "testdata/division.pia",
         "testdata/elements.pia",
         "testdata/inner.pia",

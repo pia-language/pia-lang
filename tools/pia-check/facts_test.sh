@@ -19,6 +19,7 @@ ranges=${10}
 elements=${11}
 sizes=${12}
 names=${13}
+chosen=${14}
 
 # What a function in a specification means: `sum` has a range, six clauses
 # with what it asks for, a postcondition and a definition. A fact is counted
@@ -387,5 +388,23 @@ esac
 status=0
 "$check" --require-fact "$core" >/dev/null || status=$?
 [ "$status" = 2 ] || fail "a flag it does not know: status $status, not 2"
+
+# A contract that reads an element as a whole number has it where it is in its
+# type's range: the goals of the body have the element alone, by the fact that
+# says that it is, and not when that says something else.
+core=$tmp/chosen.core
+"$piac" --verify --no-lint --core-file="$core" "$chosen" >/dev/null ||
+  fail "piac, on chosen"
+expect 0 "$core" "10 more say what the function's own contract asks of its callers"
+expect 0 "$core" "0 more are taken on the compiler's word"
+fns=$(word 1)
+term=$((9 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+f=$fns
+while f=$((f - 1)) && [ "$(word $((9 + fns + f)))" != 0 ]; do :; done
+x=$((term + $(word $((9 + 5 * fns + f - 1))) + 3))
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" "$x" "$(word $((x + 1)))"
+expect 0 "$tmp/bad.core" "9 more say what the function's own contract asks of its callers"
+expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 
 echo PASS

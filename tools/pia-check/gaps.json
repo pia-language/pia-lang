@@ -533,7 +533,7 @@
    "calls": 2,
    "contracts": 1,
    "asks": 1,
-   "facts": 7
+   "facts": 1
   },
   "tests/verify/statics_concepts.pia": {
    "instances": 1

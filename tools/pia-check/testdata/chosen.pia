@@ -1,0 +1,18 @@
+(* A contract that reads a number of a buffer as a whole number, for
+   facts_test.sh: it has that where the element is in its type's range and 0
+   elsewhere, and the goals of the body, which know that it is, have the
+   element alone. *)
+let spec much (n : int) : bool @opaque
+= n > 3
+
+let first (xs : [u8]) : u8
+  requires len xs > 0
+  requires much (int xs.[0])
+  ensures much (int result)
+= xs.[0]
+
+let both (xs : [u8]) (n : int{0..9}) : u8
+  requires len xs > 1
+  requires int xs.[0] + int xs.[1] > n
+  ensures int result <= int xs.[0] + int xs.[1]
+= xs.[1]
