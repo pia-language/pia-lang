@@ -68,4 +68,16 @@ is "another call" "$(each "$callee" "$step" "$count")" " step"
 # The fields of the record are taken for each other.
 is "low for high" "$(each "$detail" "$high" "$low")" " spread_of+widen spread_of+widen"
 is "high for low" "$(each "$detail" "$low" "$high")" " spread_of+widen spread_of+widen"
+# A call that is passed a state under two names may leave anything in it by the
+# one that its contract says nothing of.
+widen=$(string __pia_stateful_widen)
+at=0
+for v in $(words "$callee" "$ops"); do
+  [ "$v" = "$widen" ] && break
+  at=$((at + 1))
+done
+first=$((uses + $(word $((detail + 4 * ops + at - 1)))))
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" "$first" "$(word $((first + 1)))"
+is "one state twice" "$(broken "$tmp/bad.core")" "spread_of+widen"
 echo PASS

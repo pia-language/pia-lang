@@ -10,7 +10,7 @@
      state starts as, and that promises the same of its result (`starts`).
    - It holds after each use. Whichever function of the module opens the state
      only reads it, or passes it to calls whose contracts promise the same of
-     what they leave (`steady`).
+     what they leave, under one name each (`steady`).
 
    An invariant may speak of several states, or of the fields of one, which are
    states of their own here. Then each call that takes one of them has to
@@ -27,8 +27,7 @@
    tests/lean/Lasting.lean proves the rule (`lasting_sound`), and that both
    parts are needed. These are piac's word: that no code opens a state while a
    call that was passed it runs, but in the ways that tests/lean/Contract.lean
-   has; that no call is passed one state twice; that the program starts with
-   what the function named gives; that the lock of a state that several threads
+   has; that the program starts with what the function named gives; that the lock of a state that several threads
    use is held from where it is opened to the end; and that another module which
    opens the state of a generic type's instance relies on the same invariant. *)
 module Pia.Check.Lasting : Lasting
@@ -94,6 +93,11 @@ interface Lasting = sig
   (** Operation o is passed a state of the group. *)
   let spec uses : (c : core) -> (k : code) -> (by : [u32]) -> (group : [u32]) -> (g : usize) -> (o : usize) -> (id : u32) -> bool
   let spec leaves_it : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (f : usize) -> (g : usize) -> (o : usize) -> (id : u32) -> (x : usize) -> bool
+  (** Operands i and j of operation o are one state; none before j is what j
+      is; and no two are one. *)
+  let spec twice : (c : core) -> (k : code) -> (by : [u32]) -> (g : usize) -> (o : usize) -> (i : u32) -> (j : u32) -> bool
+  let spec alone : (c : core) -> (k : code) -> (by : [u32]) -> (g : usize) -> (o : usize) -> (j : u32) -> bool
+  let spec apart : (c : core) -> (k : code) -> (by : [u32]) -> (g : usize) -> (o : usize) -> bool
   let spec quiet : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (f : usize) -> (g : usize) -> (o : usize) -> (id : u32) -> (x : usize) -> bool
   let spec steady_in : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (f : usize) -> (g : usize) -> (id : u32) -> (x : usize) -> bool
   let spec steady : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (f : usize) -> (id : u32) -> (x : usize) -> bool
@@ -479,11 +483,43 @@ with leaves_it
   done;
   found
 
+let spec twice (c : core) (k : code) (by : [u32]) (g : usize) (o : usize) (i : u32) (j : u32) : bool @opaque
+= one_state k (opener c k by g (operand k o i)) (opener c k by g (operand k o j))
+
+let is_twice (c : core) (k : code) (by : [u32]) (g : usize) (o : usize) (i : u32) (j : u32) : bool
+  ensures result = twice c k by g o i j
+with twice
+= is_one_state k (the_opener c k by g (the_operand k o i)) (the_opener c k by g (the_operand k o j))
+
+let spec alone (c : core) (k : code) (by : [u32]) (g : usize) (o : usize) (j : u32) : bool @opaque
+= forall (i in 0 .. j). twice c k by g o i j = false
+
+let is_alone (c : core) (k : code) (by : [u32]) (g : usize) (o : usize) (j : u32) : bool
+  ensures result ==> alone c k by g o j
+with alone
+= let ok : mutable bool = true in
+  for i in 0 .. j
+    invariant ok ==> (forall (a in 0 .. i). twice c k by g o a j = false)
+  do ok <- ok && is_twice c k by g o i j = false done;
+  ok
+
+let spec apart (c : core) (k : code) (by : [u32]) (g : usize) (o : usize) : bool @opaque
+= forall (j in 0 .. wants k o). alone c k by g o j
+
+let are_apart (c : core) (k : code) (by : [u32]) (g : usize) (o : usize) : bool
+  ensures result ==> apart c k by g o
+with apart
+= let ok : mutable bool = true in
+  for j in 0 .. the_wants k o
+    invariant ok ==> (forall (b in 0 .. j). alone c k by g o b)
+  do ok <- ok && is_alone c k by g o j done;
+  ok
+
 let spec quiet (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (f : usize) (g : usize) (o : usize) (id : u32) (x : usize) : bool @opaque
 = (means c.class c.oname o = 201 ==> opener c k by g (before_it k (span c k g) o) = o + 1) &&
   (uses c k by group g o id ==>
      means c.class c.oname o = 104 ||
-     means c.class c.oname o = 8 && leaves_it c k l by group f g o id x)
+     means c.class c.oname o = 8 && apart c k by g o && leaves_it c k l by group f g o id x)
 
 let is_quiet (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (f : usize) (g : usize) (o : usize) (id : u32) (x : usize) : bool
   ensures result ==> quiet c k l by group f g o id x
@@ -492,7 +528,7 @@ with quiet
   if q = 201 && the_opener c k by g (was_before k (the_span c k g) o) <> o +| 1 then false
   else if does_use c k by group g o id = false then true
   else if q = 104 then true
-  else q = 8 && does_leave_it c k l by group f g o id x
+  else q = 8 && are_apart c k by g o && does_leave_it c k l by group f g o id x
 
 let spec steady_in (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (f : usize) (g : usize) (id : u32) (x : usize) : bool @opaque
 = forall (o in start c.fend g .. get c.fend g). quiet c k l by group f g o id x
