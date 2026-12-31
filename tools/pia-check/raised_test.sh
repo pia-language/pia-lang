@@ -71,6 +71,7 @@ anywhere=${65}
 begun=${66}
 computed=${67}
 matched=${68}
+fronts=${69}
 
 asks() {
   said "$1" "$line"
@@ -1294,5 +1295,18 @@ if turn; then
   expect 0 "$tmp/bad.core" "5 more ask for something that no rule here says yet"
   expect 0 "$tmp/bad.core" "14 more are a loop's invariant"
   expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
+fi
+
+# A slice that starts where its buffer does has what the buffer has, before a
+# write and after it, and one that starts later is something else.
+if turn; then
+  core=$tmp/fronts.core
+  "$piac" --verify --no-lint --core-file="$core" "$fronts" >/dev/null ||
+    fail "piac, on fronts"
+  line=" calls assume a contract of what they pass and what they get back"
+  expect 0 "$core" "0 more are not known to"
+  [ "$(asks "$core")" = 4 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 4"
+  renamed "pia.slice 0" "smt.array.store 3"
+  code 4 23 5 31
 fi
 echo PASS

@@ -727,6 +727,18 @@ which is w. -/
 theorem back_right {V : Type} {t : Bufs V} {param : Nat → V} {v x : Nat} {w : Nat → V} (operand : param = t x) (gives : t v = param)
     (has : t x = w) : t v = w := by rw [gives, operand, has]
 
+/-- `from_start` in Written.pia: a slice is a view of its buffer's memory, so its
+element `i` is the buffer's element `lo + i` in every state, whichever of the two
+a write went through. One that starts at 0 has what the buffer has then. -/
+theorem front_right {V : Type} {t : Bufs V} {v x lo : Nat} {w : Nat → V} (view : ∀ i, t v i = t x (lo + i)) (start : lo = 0)
+    (has : t x = w) : t v = w := by
+  funext i
+  rw [view, start, Nat.zero_add, has]
+
+/-- A slice that starts later has something else. -/
+theorem front_needed : ∃ (t : Bufs Nat), (∀ i, t 0 i = t 1 (1 + i)) ∧ t 0 ≠ t 1 :=
+  ⟨fun v i => if v = 0 then 1 + i else i, fun i => by simp, fun h => by simpa using congrFun h 0⟩
+
 /-- What the array copied has after the copy may be something else. -/
 theorem copy_before_needed : ∃ (s t u : Bufs Nat), t 0 = s 1 ∧ u 0 = t 0 ∧ u 0 ≠ u 1 :=
   ⟨fun _ _ => 0, fun _ _ => 0, fun v _ => v, rfl, rfl, fun h => by simpa using congrFun h 0⟩

@@ -50,8 +50,7 @@
    "instances": 1
   },
   "tests/verify/arena.pia": {
-   "goals": 3,
-   "promises": 1,
+   "goals": 1,
    "contracts": 4
   },
   "tests/verify/array_for.pia": {
@@ -282,9 +281,7 @@
    "contracts": 1
   },
   "tests/verify/lent_numbers.pia": {},
-  "tests/verify/lent_record.pia": {
-   "calls": 1
-  },
+  "tests/verify/lent_record.pia": {},
   "tests/verify/lent_sizes.pia": {
    "goals": 5,
    "facts": 13
@@ -314,7 +311,6 @@
   },
   "tests/verify/module_state_region.pia": {},
   "tests/verify/mutable_locals.pia": {
-   "calls": 1,
    "facts": 1
   },
   "tests/verify/mutual_recursion.pia": {},
@@ -390,10 +386,7 @@
    "facts": 1
   },
   "tests/verify/record_eq_buffers.pia": {},
-  "tests/verify/record_held_writes.pia": {
-   "goals": 1,
-   "promises": 1
-  },
+  "tests/verify/record_held_writes.pia": {},
   "tests/verify/record_literal_overloads.pia": {},
   "tests/verify/record_payloads.pia": {},
   "tests/verify/record_rows.pia": {
@@ -525,9 +518,7 @@
   "tests/verify/type_functions.pia": {},
   "tests/verify/type_match.pia": {},
   "tests/verify/uncalled_instances.pia": {},
-  "tests/verify/unguarded_budget.pia": {
-   "calls": 5
-  },
+  "tests/verify/unguarded_budget.pia": {},
   "tests/verify/unit_params.pia": {
    "instances": 2
   },
