@@ -247,6 +247,9 @@ struct InheritedContract {
 std::vector<InheritedContract> inheritedContracts(const Node &program,
                                                   Diagnostics &diags);
 
+// The annotations of the parameters of `entry`, a function's.
+std::vector<const Node *> domainsOf(const Node &entry);
+
 // Gives each function that an interface of this file lists, and whose
 // definition states no contract, that interface's contract, with its
 // parameters renamed to the definition's (ADR 0077). The definition is then

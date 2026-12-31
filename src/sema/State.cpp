@@ -4,6 +4,7 @@
 #include "syntax/Embeds.h"
 #include "syntax/Init.h"
 #include "syntax/Interfaces.h"
+#include "syntax/NamedStates.h"
 #include "syntax/Parser.h"
 
 #include "support/Cat.h"
@@ -260,6 +261,17 @@ struct Rewriter {
     if (body)
       refs(item.kids[3]);
     std::vector<NodePtr> before, after;
+    // What `@changes(line k)` promises of the other names, a loop keeps.
+    if (body)
+      for (const NodePtr &c : contracts.kids)
+        if (c->flags == syntax::kLoopClause)
+          for (const std::string &s : states)
+            if (std::set<std::string> in, w, o;
+                scan(*c, in, w, o), in.contains(s))
+              addLoopInvariant(*item.kids[3], *c->kids[0],
+                               [&](const std::string &name) {
+                                 return name == s || takes(name, s);
+                               });
     for (const std::string &s : states) {
       const StateDecl &d = *this->states.at(s);
       if (d.invariant) {

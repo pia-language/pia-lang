@@ -85,8 +85,8 @@ ArrayType lineRow(RecordType r) {
 bool onlySpec(RecordType r) {
   return llvm::all_of(llvm::enumerate(r.getFieldTypes()), [&](auto f) {
     if (r.isSpecField(f.index()) ||
-        mlir::isa<mlir::NoneType, UnboundedIntType, RealType, SortType>(
-            f.value()))
+        mlir::isa<mlir::NoneType, UnboundedIntType, RealType, SortType,
+                  NamesType>(f.value()))
       return true;
     auto inner = asRecord(f.value());
     return inner && onlySpec(inner);
@@ -280,7 +280,8 @@ Type elementOf(Type buffer) {
 // A spec-only field's buffer (ADR 0041) is erased by codegen, so the
 // length every field's buffer shares is read from the first field in code.
 bool specOnlyLeaf(Type buffer) {
-  return mlir::isa<UnboundedIntType, RealType, SortType>(elementOf(buffer));
+  return mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(
+      elementOf(buffer));
 }
 unsigned lengthCarrier(mlir::ValueRange buffers) {
   for (auto [i, b] : llvm::enumerate(buffers))

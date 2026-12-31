@@ -72,7 +72,8 @@ uint64_t Gen::recordBytes(Type t, bool raw) {
   for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
     // A spec field (ADR 0058), or a spec-only one such as a lease's
     // owner, takes no bytes.
-    if (rt.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
+    if (rt.isSpecField(i) ||
+        mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f))
       continue;
     if (auto s = mlir::dyn_cast<SliceType>(f)) {
       uint64_t b = sliceBytes(s.getElementType());
@@ -132,7 +133,8 @@ uint64_t Gen::sliceBytes(Type e) {
     return 16;
   uint64_t total = 0;
   for (auto [i, f] : llvm::enumerate(er.getFieldTypes())) {
-    if (er.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
+    if (er.isSpecField(i) ||
+        mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f))
       continue;
     if (auto inner = mlir::dyn_cast<RecordType>(f)) {
       if (transforms::holdsNoCode(inner))
@@ -180,7 +182,8 @@ uint64_t Gen::recordAlign(Type t) {
   uint64_t a = 1;
   auto rt = mlir::cast<RecordType>(t);
   for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
-    if (rt.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
+    if (rt.isSpecField(i) ||
+        mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f))
       continue;
     // A fixed array is aligned as its element is.
     uint64_t bytes =
@@ -214,7 +217,7 @@ std::optional<Gen::RecLayout> Gen::recLayout(RecType rec) {
     uint64_t size = 0;
     uint64_t align = 0;
     int64_t fill = 0;
-    if (mlir::isa<UnboundedIntType, RealType, SortType>(f)) {
+    if (mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f)) {
       align = 1; // Spec-only: no bytes.
     } else if (f == types_.boolType()) {
       size = align = 1;

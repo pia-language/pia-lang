@@ -378,7 +378,7 @@ Operation *topOp(mlir::Region &region, Operation *op) {
 // Whether only proofs read a value of type `t`, such as an `int`, which is
 // nothing in code.
 bool proofOnly(Type t) {
-  return mlir::isa<UnboundedIntType, RealType, SortType>(t);
+  return mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(t);
 }
 
 // Whether `v` is cheaper to compute again than to keep: a constant, or a

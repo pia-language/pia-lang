@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "syntax/Lexer.h"
+#include "syntax/NamedStates.h"
 #include "syntax/Parser.h"
 #include "syntax/Print.h"
 
@@ -3948,6 +3949,8 @@ bool statesContract(const Node &item) {
   return false;
 }
 
+} // namespace
+
 // The parameter domains of a sig entry's arrow type, outermost first.
 std::vector<const Node *> domainsOf(const Node &val) {
   std::vector<const Node *> out;
@@ -3956,6 +3959,8 @@ std::vector<const Node *> domainsOf(const Node &val) {
     out.push_back(cur->kids[0].get());
   return out;
 }
+
+namespace {
 
 // Whether a definition's parameters have the types an entry's domains
 // name, as written. Only overloads need this: a name defined once is
@@ -4396,6 +4401,7 @@ static void takeEntryClauses(Node &program, Diagnostics &diags) {
 }
 
 void inheritInterfaceContracts(Node &program, Diagnostics &diags) {
+  takeNamedStates(program, diags);
   takeFieldFrames(program, diags);
   takeEntryClauses(program, diags);
 }

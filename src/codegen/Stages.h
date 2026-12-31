@@ -39,7 +39,7 @@ inline Range rangeOf(IntType t) {
 
 // int, real and a theory's sort: values only the verifier computes with.
 inline bool isSpecOnly(mlir::Type t) {
-  return mlir::isa<UnboundedIntType, RealType, SortType>(t);
+  return mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(t);
 }
 
 // A fact `resolveFacts` kept (ADR 0098): codegen may tell LLVM what it

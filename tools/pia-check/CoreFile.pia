@@ -282,6 +282,7 @@ classes [
   [ 12; "pia.generic_imported" ];
   [ 145; "declaration" ]; [ 154; "pia.meets" ]; [ 146; "pia.fills" ]; [ 147; "pia.moved_out" ];
   [ 245; "pia.unchanged" ];
+  [ 246; "pia.names.at" ]; [ 247; "pia.names.put" ]; [ 248; "pia.names.fill" ];
   [ 13; "pia.import" ];
   [ 155; "pia.repeats" ];
   [ 13; "pia.extern" ];
@@ -369,7 +370,7 @@ classes [
   [ 215; "const *" ]; [ 216; "const +" ]; [ 217; "const -" ];
   [ 218; "const <" ]; [ 219; "const <=" ]; [ 220; "const >" ]; [ 221; "const >=" ];
   [ 222; "const to_real" ];
-  [ 137; "i1" ]; [ 158; "!pia.integer" ];
+  [ 137; "i1" ]; [ 158; "!pia.integer" ]; [ 249; "!smt.int" ];
   [ 151; "pia.region" ]; [ 152; "pia.copy" ]; [ 149; "pia.array_of" ];
   [ 156; "pia.to_bits" ]; [ 157; "smt.bv.concat" ]; [ 149; "pia.from_bits" ];
   [ 210; "pia.rec_tag" ]; [ 211; "pia.rec_payload" ];

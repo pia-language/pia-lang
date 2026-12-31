@@ -1,0 +1,31 @@
+(* What a state with a name may be, and how its name is written (ADR 0144,
+   section 3).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec sent : (c : chan) -> chan
+  let axiom none () ensures waiting empty = 0
+  let axiom more (c : chan) ensures waiting (sent c) = waiting c + 1
+end
+let model m : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec sent (c : chan) : chan = c + 1
+end
+let line (id : int) : mutable Chan.chan = Chan.empty
+let spec g (x : int) : int = x
+
+let bare () : unit ensures line = old line = ()
+let called (spec k : int) : unit = line (g k) <- Chan.empty
+let spec unused (k : int) : bool = k > 3
+
+(*
+// CHECK: :22:28: error: 'line' is one state for each name, so say whose, as in 'line k'
+// CHECK: :22:39: error: 'line' is one state for each name, so say whose, as in 'line k'
+// CHECK: :23:42: error: the name whose state is assigned is a variable, a field or a sum of them; bind this to one first
+// CHECK: :24:1: error: 'unused k' says that a state of the name k was not assigned, where a program has states with names, so give this one another name
+*)

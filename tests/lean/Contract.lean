@@ -638,6 +638,94 @@ theorem mark_needed : ∃ (P : Fn → Code Int) (D : Fn → Contract Int) (Q : F
   · refine ⟨?_, fun _ _ h => absurd h h0⟩
     by_cases h1 : f = 1 <;> simp [h0, h1, goals, Holds, Contract.still]
 
+/-! ### States with a name of their own
+
+ADR 0144, section 3: `let line (id : int) : mutable t` is one state of type
+`!pia.names<t>`, a value for each integer. The verifier holds it as an SMT
+array: `pia.names.at` is `select`, `pia.names.put` is `store` and
+`pia.names.fill` is the constant array. The rules of Pia.Check.Values and
+Pia.Check.Asked for the three (classes 246 to 248) read them so. -/
+
+/-- What every name's state holds. -/
+abbrev Names (V : Type) := Int → V
+
+/-- `line k <- v`. -/
+def Names.put {V : Type} (s : Names V) (k : Int) (v : V) : Names V := fun j => if j = k then v else s j
+
+/-- `line k` after `line k <- v` is v, and any other name's is as it was. -/
+theorem names_put {V : Type} (s : Names V) (k j : Int) (v : V) :
+    (s.put k v) j = if j = k then v else s j := rfl
+
+/-- What piac makes of `@changes(line k)`, that the states are the old ones
+with that of k as it is now, says that every other name's is as it was. -/
+theorem names_frame {V : Type} (s t : Names V) (k : Int) :
+    t = s.put k (t k) ↔ ∀ j, j ≠ k → t j = s j := by
+  constructor
+  · intro h j hj
+    rw [h]
+    exact if_neg hj
+  · intro h
+    funext j
+    by_cases hj : j = k
+    · subst hj; exact (if_pos rfl).symm
+    · exact (h j hj).trans (if_neg hj).symm
+
+/-- The same of a mark that lists several names, in any order, and twice or
+not. -/
+theorem names_frames {V : Type} (t : Names V) : ∀ (ks : List Int) (s : Names V),
+    t = ks.foldl (fun u k => u.put k (t k)) s ↔ ∀ j, j ∉ ks → t j = s j := by
+  intro ks
+  induction ks with
+  | nil => intro s; exact ⟨fun h j _ => congrFun h j, fun h => funext fun j => h j (by simp)⟩
+  | cons k ks ih =>
+    intro s
+    refine (ih (s.put k (t k))).trans ⟨fun h j hj => ?_, fun h j hj => ?_⟩
+    · have hk : j ≠ k := fun e => hj (e ▸ List.mem_cons_self)
+      exact (h j fun m => hj (List.mem_cons_of_mem _ m)).trans (if_neg hk)
+    · by_cases hk : j = k
+      · subst hk; exact (if_pos rfl).symm
+      · exact (h j (by simp [hk, hj])).trans (if_neg hk).symm
+
+/-- Assigning the state of a name marks it as used, and does nothing else to
+the marks, so whatever a function assigns, no name is unused again. -/
+theorem used_stays : ∀ (ks : List Int) (used : Names Bool) (j : Int),
+    used j = true → (ks.foldl (fun u k => u.put k true) used) j = true := by
+  intro ks
+  induction ks with
+  | nil => intro _ _ h; exact h
+  | cons k ks ih =>
+    intro used j h
+    refine ih _ j ?_
+    show (if j = k then true else used j) = true
+    split
+    · rfl
+    · exact h
+
+/-- A name that is made while the ones before it are used is none of them, so
+what is done to its state leaves theirs alone. -/
+theorem fresh_apart {V : Type} (used : Names Bool) (s t : Names V) (a b : Int)
+    (ha : used a = true) (hb : used b = false) (only : t = s.put b (t b)) : a ≠ b ∧ t a = s a := by
+  have hab : a ≠ b := fun e => by rw [e, hb] at ha; exact absurd ha (by decide)
+  exact ⟨hab, (names_frame s t b).1 only a hab⟩
+
+/-- A name of a type that ends would not do: with as many names used as there
+are, none is left for the next. -/
+theorem int_needed : (∃ used : Bool → Bool, ∀ k, used k = true) ∧
+    ∀ used : List Int, ∃ k, k ∉ used := by
+  refine ⟨⟨fun _ => true, fun _ => rfl⟩, fun used => ?_⟩
+  have high : ∀ (l : List Int), ∃ m, ∀ k ∈ l, k < m := by
+    intro l
+    induction l with
+    | nil => exact ⟨0, by simp⟩
+    | cons x l ih =>
+      obtain ⟨m, h⟩ := ih
+      refine ⟨max m (x + 1), fun k hk => ?_⟩
+      rcases List.mem_cons.1 hk with e | e
+      · subst e; omega
+      · have := h k e; omega
+  obtain ⟨m, h⟩ := high used
+  exact ⟨m, fun hm => absurd (h m hm) (by omega)⟩
+
 #print axioms program_sound
 #print axioms entry_needed
 #print axioms settled_sound
@@ -647,4 +735,8 @@ theorem mark_needed : ∃ (P : Fn → Code Int) (D : Fn → Contract Int) (Q : F
 #print axioms reentry_needed
 #print axioms listed_sound
 #print axioms mark_needed
+#print axioms names_frames
+#print axioms used_stays
+#print axioms fresh_apart
+#print axioms int_needed
 end Pia.Contract

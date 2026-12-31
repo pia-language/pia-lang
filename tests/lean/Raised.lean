@@ -824,7 +824,8 @@ the goal has, make the rest true of every value that is inside, as the second
 part of an `and` may take the first as given (`whole` in Always.pia, by
 `built_sound` in CallFacts.lean), the quantifier says neither less nor more
 without it, so a goal may have it on either side of an `implies`. Of a
-stand-in, which has all the values of its sort, `inside` is true. -/
+stand-in, and of an `int` whose sort is that of the integers, which have all the
+values of their sort, `inside` is true. -/
 theorem guard_right {D : Type} {known : Prop} {inside always body : D → Prop}
     (sure : known → ∀ d, inside d → always d) (h : known) :
     ((∀ d, inside d ∧ always d → body d) ↔ ∀ d, inside d → body d) ∧
@@ -837,7 +838,8 @@ theorem first_right {known always claim : Prop} (sure : known → always) (h : k
   ⟨fun k => k (sure h), fun k _ => k⟩
 
 /-- A `forall` may not leave out its variable's range, though it then says more:
-what assumes it says less. So only a stand-in's has none (`stand_in`). -/
+what assumes it says less. So only a stand-in's and an `int`'s have none
+(`stand_in`, `any_int`). -/
 theorem stand_needed : ∃ (inside body : Nat → Prop) (claim : Prop),
     ((∀ d, body d) → claim) ∧ ¬((∀ d, inside d → body d) → claim) :=
   ⟨fun d => d < 1, fun d => d < 1, False, fun h => absurd (h 1) (by decide), fun h => h fun _ i => i⟩

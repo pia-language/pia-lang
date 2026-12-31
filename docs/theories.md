@@ -1089,9 +1089,95 @@ let twice () : u32
 - **A module in between** says nothing by hand. If its function calls `put`, piac records in its interface that it may change `Undo.steps`, and its contracts may name that state, as `marked` does in [listed_between.pia](../tests/modules/Inputs/listed_between.pia).
 - **A call that changes nothing is a warning.** Where a postcondition says what a state is, as `ensures Stack.count steps = 0` of a `clear`, and piac proves that the state is that already, the lint `redundant_call` says to leave the call out ([idioms](idioms.md#the-lints)).
 - **A concept's requirement** can carry `@changes(steps)` too, and its contract can name the state, so generic code knows what each call does to it ([concepts](tour.md#concepts)).
-- **Not yet:** a state cannot be tied to one of several queues or files by a name of its own, and a listed state is one that a single task uses.
+- **Not yet:** a listed state is one that a single task uses.
 
 The examples are [state_listed.pia](../tests/modules/state_listed.pia), [state_listed_through.pia](../tests/modules/state_listed_through.pia), with a module in between and code that comes back, and the mistakes in [state_changes_errors.pia](../tests/irgen/state_changes_errors.pia) and [state_listed_unproved.pia](../tests/modules/state_listed_unproved.pia).
+
+## A state with a name of its own
+
+A module that hands out queues or files has a state for each one, and no value can hold it: a sender and a receiver would each have a copy. So the module declares one state for each name, and a handle carries the name ([ADR 0144](adr/0144-shared-state-contracts.md), section 3):
+
+<!-- example: queues.pia -->
+<!-- expect: fail -->
+```ocaml
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+
+let sender = type { at : u64; spec id : int }
+let receiver = type { at : u64; spec id : int }
+let ends = type { tx : sender; rx : receiver }
+
+let line (id : int) : mutable Chan.chan = Chan.empty
+let next : mutable int
+  invariant forall (k : int). k >= next ==> unused k
+= 0
+
+let make () : ends @changes(line result.tx.id, next)
+  ensures result.tx.id = result.rx.id && old (unused result.tx.id)
+  ensures unused result.tx.id = false
+  ensures Chan.waiting (line result.rx.id) = 0
+= line next <- Chan.empty;
+  next <- next + 1;
+  { tx = { at = 0; id = next - 1 }; rx = { at = 0; id = next - 1 } }
+
+let push (t : borrowed sender) (x : u32) : unit @changes(line t.id)
+  requires unused t.id = false
+  ensures line t.id = Chan.send (old (line t.id))
+= line t.id <- Chan.send (line t.id)
+
+let pop (r : borrowed receiver) : u32 @changes(line r.id)
+  requires unused r.id = false && Chan.waiting (line r.id) > 0
+  ensures line r.id = Chan.recv (old (line r.id))
+= line r.id <- Chan.recv (line r.id); 0
+
+let relay () : u32
+= let a = make () in
+  let b = make () in
+  push a.tx 1;
+  push b.tx 2;
+  pop a.rx
+
+let crossed () : u32
+= let a = make () in
+  let b = make () in
+  push a.tx 1;
+  pop b.rx
+```
+
+`relay` proves: a send to `b` leaves `a` with what it had. `crossed` sends to one queue and takes from the other, which is empty, and fails:
+
+```
+queues.pia:59:3: failed: the precondition of 'pop' holds [the solver gave up: smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)]
+...
+62 proved, 1 failed, 0 skipped
+```
+
+- **`line k` is the state of the name `k`**, in contracts, invariants and spec state, for any `int`. `line k <- v` changes it. The names never run out, as an `int` has no greatest value.
+- **`@changes(line t.id)`** says that the state of every other name is as it was. The mark may name several, `@changes(line a, line b)`, and one that the call gives, `line result.id`.
+- **`unused k`** holds until a state of the name `k` is assigned. No function makes a name unused again, which a function with a mark promises by itself. `make` keeps the least name that no queue has had in a state of its own, whose invariant says that all from there on are unused.
+- **A function that takes a handle asks that its name is used**, `requires unused t.id = false`. Otherwise someone could write a handle down with a name that `make` has yet to give. `make` ensures it, and it stays so, so the callers have nothing to do.
+- **It has no bytes**, so its type must have none either: a theory's sort or `int`. A table with bytes is a container.
+- **An interface lists it** as `let line (id : int) : fixed Chan.chan`, and a [concept's requirement](tour.md#concepts) may change it, `@changes(line (name s))`.
+- **Not yet:** a cell of the [REPL](repl.md#state) cannot declare one.
+
+The examples are [state_named.pia](../tests/verify/state_named.pia), [state_named_concept.pia](../tests/verify/state_named_concept.pia) and [state_named_unproved.pia](../tests/verify/state_named_unproved.pia), and across modules [named_queue.pia](../tests/modules/Inputs/named_queue.pia), [state_named.pia](../tests/modules/state_named.pia) and [state_named_unproved.pia](../tests/modules/state_named_unproved.pia).
 
 ## Theories over types
 
