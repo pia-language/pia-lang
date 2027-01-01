@@ -15,7 +15,8 @@
      The values that it works on are then numbers, which are no part of a
      buffer, or other parameters, which have no element in common with v where
      either is written: a call has a goal for that; or arrays that a
-     `pia.region` of the function made, as v may be too, each a new one. A call
+     `pia.region` of the function made, as v may be too, each a new one; or an
+     array in a record that another parameter holds (`lodged`). A call
      that may write none of its operands leaves every buffer, one that is no
      parameter too; or
    - that operation ends an `if`, a loop or a quantifier in which nothing has
@@ -84,8 +85,11 @@ interface Written = sig
   let spec fresh : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
   let is_fresh : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
     ensures result = fresh c k n b y v
-  (** Value x, counted in its function, is a number or a truth value, or a
-      parameter or such an array that is not v. *)
+  (** Value x, counted in its function, is an array that the code loaded from
+      another parameter than v. *)
+  let spec lodged : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
+  (** Value x is a number or a truth value, or a parameter or such an array that
+      is not v. *)
   let spec apart : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
   let is_apart : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
     ensures result = apart c k n b y v x
@@ -260,9 +264,18 @@ let spec fresh (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32)
   let o = maker n b v in
   i <> 0 && means c.class c.oname o = 151 && get k.gives o = 1 && v = (if i = 1 then y.given else get k.made (if o = 0 then 0 else o - 1))
 
+(* Value x is an array that the code loaded from another parameter than v, which
+   holds the elements of the array itself: a store to them writes that parameter,
+   or a copy, and no part of v. *)
+let spec lodged (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool @opaque
+= let i = get n.by (b.value + x) in
+  let m = maker n b x in
+  i <> 0 && means c.class c.oname m = 104 && get k.gives m = 1 && x = (if i = 1 then y.given else get k.made (if m = 0 then 0 else m - 1)) &&
+  means c.class k.types (b.value + x) = 107 && (has k m 2 || has k m 3) && operand k m 0 < y.given && operand k m 0 <> v
+
 let spec apart (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool @opaque
 = let q = means c.class k.types (b.value + x) in
-  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || fresh c k n b y x)
+  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || fresh c k n b y x || lodged c k n b y v x)
 
 (* Value x is a number or a truth, through which nothing is written. *)
 let spec plain (c : core) (k : code) (b : base) (x : u32) : bool @opaque
@@ -486,12 +499,24 @@ with fresh, maker
   if i = 0 || meaning c.class c.oname o <> 151 || row k.gives o <> 1 then false
   else v = (if i = 1 then y.given else row k.made (if o = 0 then 0 else o - 1))
 
+let is_lodged (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool
+  ensures result = lodged c k n b y v x
+with lodged, maker
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + x) in
+  let m = ob + (if i = 0 then 0 else i - 1) in
+  if i = 0 || meaning c.class c.oname m <> 104 || row k.gives m <> 1 then false
+  else (
+    x = (if i = 1 then y.given else row k.made (if m = 0 then 0 else m - 1)) && meaning c.class k.types (vb + x) = 107 &&
+    (does_have k m 2 || does_have k m 3) && the_operand k m 0 < y.given && the_operand k m 0 <> v)
+
 let is_apart (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool
   ensures result = apart c k n b y v x
 with apart
 = let vb : usize = b.value in
   let q = meaning c.class k.types (vb + x) in
-  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || is_fresh c k n b y x)
+  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || is_fresh c k n b y x || is_lodged c k n b y v x)
 
 let is_plain (c : core) (k : code) (b : base) (x : u32) : bool
   ensures result = plain c k b x

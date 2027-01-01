@@ -73,6 +73,11 @@ computed=${67}
 matched=${68}
 fronts=${69}
 regained=${70}
+before=${71}
+widths=${72}
+stateful=${73}
+measured=${74}
+sworn=${75}
 
 asks() {
   said "$1" "$line"
@@ -510,7 +515,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") promises of each element are what a goal claims, not 5"
   renamed "smt.bv.cmp 1" "smt.array.select 1" "smt.ite 3" "smt.implies 1"
-  code 5 13 9 13
+  code 5 12 8 13
 fi
 
 # The same where there is no goal to look at, as the claim is what the code says,
@@ -622,8 +627,8 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") promises are of what slots hold, not 10"
   renamed "pia.fills 9" "pia.moved_out 8" "smt.array.store 7"
-  wanted 10 "$terms" "$(word 8)" 42
-  wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 34
+  wanted 10 "$terms" "$(word 8)" 38
+  wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 29
 
   # And its goals: of a store, that the slot is full or empty, and of what the code
   # says of slots, of the lengths of those slices and of their elements.
@@ -1246,7 +1251,7 @@ if turn; then
   "$piac" --verify --no-lint --core-file="$core" "$sided" >/dev/null ||
     fail "piac, on sided"
   expect 0 "$core" "0 more are taken on the compiler's word"
-  [ "$(asks "$core")" = 53 ] || fail "$(asks "$core") goals of a state that threads share ask what the code says, not 53"
+  [ "$(asks "$core")" = 58 ] || fail "$(asks "$core") goals of a state that threads share ask what the code says, not 58"
   LC_ALL=C sed "s/pia.names.fresh/xxx.names.fresh/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 fi
@@ -1322,5 +1327,65 @@ if turn; then
   [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 6"
   renamed "func.return 2" "scf.yield 4" "scf.if 4" "smt.ite 4"
   code 6 14 17 21
+fi
+# What `old` is of is read as it was when the function was called, also where a
+# goal has what the function that is called in it gives, not a name for that.
+if turn; then
+  core=$tmp/before.core
+  "$piac" --verify --no-lint --core-file="$core" "$before" >/dev/null ||
+    fail "piac, on before"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 4 ] || fail "$(asks "$core") goals ask what the code says, not 4"
+  renamed "pia_contract.old 2" "func.call 2" "pia.add 1"
+  code 4 6 0 19
+fi
+# Contracts that are said at two widths ask for what the functions need: where a
+# quantifier calls a function of a specification, whose definition holds of the
+# parameters' types, and where the row and the function's loop have one name for
+# different things. They do not where the row asks for less, or where it leans on
+# a range that is not the type's.
+if turn; then
+  core=$tmp/widths.core
+  "$piac" --verify --no-lint --core-file="$core" "$widths" >/dev/null ||
+    fail "piac, on widths"
+  expect 0 "$core" "3 preconditions of functions proved another way"
+  expect 0 "$core" "0 more may ask for less"
+  LC_ALL=C sed "s/bv<9>/bv<8>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "2 more may ask for less"
+  LC_ALL=C sed "s/bv<18446744073709551615>/bv<18446744073709551614>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "3 more may ask for less"
+fi
+# A store to an array in a record that one parameter holds leaves every other
+# parameter, and a state that has names gives a fresh one as it gives a number.
+if turn; then
+  core=$tmp/stateful.core
+  "$piac" --verify --no-lint --core-file="$core" "$stateful" >/dev/null ||
+    fail "piac, on stateful"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  [ "$(asks "$core")" = 47 ] || fail "$(asks "$core") goals ask what the code says, not 47"
+  renamed "pia.names.fresh 42" "pia.names.at 18" "pia.names.put 28"
+fi
+# What a function gives by its own code is so though that code assumes something
+# on the way, as it does of the size of a type.
+if turn; then
+  core=$tmp/measured.core
+  "$piac" --verify --no-lint --core-file="$core" "$measured" >/dev/null ||
+    fail "piac, on measured"
+  expect 0 "$core" "12 more are what a function gives by its own code"
+  expect 0 "$core" "0 more say something else, such as what a result is"
+  LC_ALL=C sed "s/pia_contract.assume/pia_contract.assuma/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "4 more say something else, such as what a result is"
+fi
+# What the goals of a function assume of its parameters is what its code asks of
+# a call: not where the contract and the facts ask for more than the code does.
+if turn; then
+  core=$tmp/sworn.core
+  "$piac" --verify --no-lint --core-file="$core" "$sworn" >/dev/null ||
+    fail "piac, on sworn"
+  expect 0 "$core" "2 preconditions that goals may assume are what the code asks"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  LC_ALL=C sed "s/bv<900>/bv<500>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
 fi
 echo PASS

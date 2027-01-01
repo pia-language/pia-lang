@@ -20,8 +20,9 @@
    for one of a quantifier of the clause's own, which would catch it: those all
    come after `low`, and nothing put for a constant reads one that does.
 
-   A row that defines a function may say such things first too. There the facts
-   are what the row asks for and the range of what the function gives, and each
+   A row that defines a function may say such things first too, and so may one of
+   a contract. There the facts are what the row asks for and the range of what the
+   function gives, or of any value that the contract is of, and each
    clause has to be of a function lower than the one defined. That one never
    calls it, so what it promises was not shown from the definition: two that each
    lean on the other would say nothing. *)
@@ -185,7 +186,7 @@ with beneath
 
 let spec grounded (c : core) (l : logic) (high : [u32]) (z : terms) (g : usize) (m : usize) : bool @opaque
 = (forall (t in start l.tend m .. get l.tend m). beneath c high z.how.rule g t) &&
-  (forall (x in start l.xend m .. start l.xend m + get z.last m). x < get l.xend m && (means c.class l.axiom x = 15 || means c.class l.axiom x = 24))
+  (forall (x in start l.xend m .. start l.xend m + get z.last m). x < get l.xend m && (means c.class l.axiom x = 15 || means c.class l.axiom x = 24 || means c.class l.axiom x = 28))
 
 let is_grounded (c : core) (l : logic) (high : [u32]) (z : terms) (g : usize) (m : usize) : bool
 with grounded
@@ -197,8 +198,8 @@ with grounded
   let xb : usize = from_row l.xend m in
   for x in xb .. xb + row z.last m
     invariant on ==> (forall (i in start l.tend m .. get l.tend m). beneath c high z.how.rule g i)
-    invariant on ==> (forall (i in start l.xend m .. x). i < get l.xend m && (means c.class l.axiom i = 15 || means c.class l.axiom i = 24))
-  do (if on && x < row l.xend m && (meaning c.class l.axiom x = 15 || meaning c.class l.axiom x = 24) then () else on <- false) done;
+    invariant on ==> (forall (i in start l.xend m .. x). i < get l.xend m && (means c.class l.axiom i = 15 || means c.class l.axiom i = 24 || means c.class l.axiom i = 28))
+  do (if on && x < row l.xend m && (meaning c.class l.axiom x = 15 || meaning c.class l.axiom x = 24 || meaning c.class l.axiom x = 28) then () else on <- false) done;
   on
 
 let does_stand (c : core) (l : logic) (z : terms) (f : usize) (t : usize) : bool
@@ -384,7 +385,7 @@ let note_row (c : core) (l : logic) (kinds : [u32]) (m : usize) (bare : bool) (f
   let y : mutable u32 = 0 in
   for x in xb .. row l.xend m do
     let i : usize = x - xb in
-    if bare = false && i = y && y < 0xffff_ffff && (meaning c.class l.axiom x = 15 || i = 0 && meaning c.class l.axiom x = 24) then y <- y + 1 else ()
+    if bare = false && i = y && y < 0xffff_ffff && (meaning c.class l.axiom x = 15 || i = 0 && meaning c.class l.axiom x = 24 || row c.how m = 7 && meaning c.class l.axiom x = 28) then y <- y + 1 else ()
   done;
   note_under c l kinds m y fine shut last rule clause off subst reach low at new used
 

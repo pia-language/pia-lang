@@ -20,6 +20,8 @@ out:
 * contracts: what calls rely on that the types and the code do not say
 * asks: preconditions of functions proved another way, or read at two widths,
   that a contract of theirs is not known to ask of a call
+* entries: preconditions in a contract, which the goals of its function may
+  assume, that no `requires` in its code is known to ask of a call
 * meanings: what a function in a specification is taken to mean that its code
   is not known to give
 * facts: facts that goals assume on the compiler's word
@@ -63,6 +65,7 @@ LINES = {
     "lengths": "more may not, for all that the rules here show",
     "contracts": "more say something else, such as what a result is of what a call is given",
     "asks": "more may ask for less",
+    "entries": "more may be more than a call is asked for",
     "meanings": "more are not known to be",
     "facts": "more are taken on the compiler's word",
     "instances": "more instances are taken to, on the compiler's word",

@@ -124,6 +124,8 @@ says "say_alike" " calls pass, and get back, slices of one length where that is 
 says "say_unlike" " more may not, for all that the rules here show"
 says "say_asked" " preconditions of functions proved another way are what a call is asked for"
 says "say_unasked" " more may ask for less"
+says "say_bidden" " preconditions that goals may assume are what the code asks of a call"
+says "say_unbidden" " more may be more than a call is asked for"
 says "say_typed" " more that calls rely on are what the types of a contract say"
 says "say_back" " more are what a function gives by its own code"
 says "say_aimed" " more are what gives a value of the target that the function is for"
@@ -840,7 +842,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           | Ok m6 ->
           let high : mutable [u32] = cast m6.[0 .. 4 * fns] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high spare w in
+          let some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks, bidden, beyond = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high spare w in
           let typed, untyped = Kinds.tally_types c k l in
           let back, more = tally_back s c k l calls pure first size long by own one two since held still owed in
           put_number o some;
@@ -866,6 +868,10 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           say_asked o;
           put_number o lacks;
           say_unasked o;
+          put_number o bidden;
+          say_bidden o;
+          put_number o beyond;
+          say_unbidden o;
           put_number o (typed +| seen);
           say_typed o;
           put_number o back;
