@@ -86,6 +86,8 @@ stacked=${80}
 recalled=${81}
 hollow=${82}
 deep=${83}
+factors=${84}
+sliced=${85}
 
 asks() {
   said "$1" "$line"
@@ -298,16 +300,16 @@ fi
 
 # The same of what a buffer has after a write: what was stored, the choice of
 # what two branches left, and what it had where a branch, a loop or a call has
-# only to do with another. No rule says what a view of it leaves there.
+# only to do with another. A write through a slice of it is one of the buffer's own.
 if turn; then
   core=$tmp/written.core
   "$piac" --verify --no-lint --core-file="$core" "$written" >/dev/null ||
     fail "piac, on written"
-  expect 0 "$core" "1 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of writes ask what the code says, not 16"
-  renamed "smt.array.store 13" "pia.store 3" "smt.ite 15" "scf.if 11" "scf.for 14" \
-    "scf.yield 14" "func.call 15"
-  code 16 38 7 87
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of writes ask what the code says, not 17"
+  renamed "smt.array.store 13" "pia.store 3" "smt.ite 16" "scf.if 12" "scf.for 15" \
+    "scf.yield 15" "func.call 16"
+  code 17 40 7 95
 fi
 
 # The same of how many bits of a number are 1, and how many are 0 before the
@@ -1540,5 +1542,32 @@ if turn; then
   expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
   line=" preconditions that goals may assume are what the code asks of a call"
   code 3 4 7 73
+fi
+
+# A product of numbers so near 0 that it cannot wrap, which a goal reads as a whole
+# number factor by factor, also where one factor is a product itself.
+if turn; then
+  core=$tmp/factors.core
+  "$piac" --verify --no-lint --core-file="$core" "$factors" >/dev/null ||
+    fail "piac, on factors"
+  expect 0 "$core" "5 goals ask what the rules here say of the code"
+  expect 0 "$core" "2 promises that calls rely on are what a goal of the function called claims"
+  line=" goals ask what the rules here say of the code"
+  code 5 11 0 28
+fi
+
+# Elements read and written through slices that a function makes itself: a goal asks
+# for the buffer's own element, so much further on. With another offset in the goals
+# they are of another element, and those that read one do not count.
+if turn; then
+  core=$tmp/sliced.core
+  "$piac" --verify --no-lint --core-file="$core" "$sliced" >/dev/null ||
+    fail "piac, on sliced"
+  expect 0 "$core" "30 goals ask what the rules here say of the code"
+  expect 0 "$core" "4 promises that calls rely on are what a goal of the function called claims"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "24 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 30 60 14 142
 fi
 echo PASS

@@ -41,8 +41,8 @@
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
   "tests/verify/address_views.pia": {
-   "goals": 17,
-   "promises": 6,
+   "goals": 16,
+   "promises": 5,
    "calls": 3,
    "contracts": 4,
    "entries": 2,
@@ -101,8 +101,7 @@
   },
   "tests/verify/cast_writes.pia": {
    "goals": 3,
-   "promises": 2,
-   "facts": 1
+   "promises": 2
   },
   "tests/verify/cells_state.pia": {},
   "tests/verify/concept_drop.pia": {},
@@ -214,10 +213,7 @@
    "promises": 1
   },
   "tests/verify/int_blast_axioms.pia": {},
-  "tests/verify/int_conversions.pia": {
-   "goals": 2,
-   "promises": 2
-  },
+  "tests/verify/int_conversions.pia": {},
   "tests/verify/int_measures.pia": {},
   "tests/verify/intervals.pia": {},
   "tests/verify/invariant_call_frame.pia": {},
@@ -356,8 +352,7 @@
   },
   "tests/verify/record_slice_many_fields.pia": {},
   "tests/verify/record_views_in_elements.pia": {
-   "goals": 1,
-   "entries": 3
+   "entries": 2
   },
   "tests/verify/records.pia": {},
   "tests/verify/reference_model.pia": {},

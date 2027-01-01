@@ -1578,6 +1578,8 @@ sh_test(
         "$(rootpath testdata/recalled.pia)",
         "$(rootpath testdata/hollow.pia)",
         "$(rootpath testdata/deep.pia)",
+        "$(rootpath testdata/factors.pia)",
+        "$(rootpath testdata/sliced.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1589,6 +1591,8 @@ sh_test(
         "testdata/recalled.pia",
         "testdata/hollow.pia",
         "testdata/deep.pia",
+        "testdata/factors.pia",
+        "testdata/sliced.pia",
         "testdata/regained.pia",
         "testdata/before.pia",
         "testdata/widths.pia",
