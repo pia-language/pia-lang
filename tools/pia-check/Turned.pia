@@ -1,0 +1,422 @@
+(* Pia.Check.Turned: what a loop starts a constant with, and what a round of it
+   leaves, as the code has both (ADR 0122, amendment 1).
+
+   Pia.Check.Loops proves an invariant by induction, from what the constants of
+   the loop are at first and after a round. A goal reads such a constant for a
+   value of the code, or for what a buffer has in one of its states, as
+   Pia.Check.Raised finds out. So the two values have to be those that the code
+   gives to that, or the invariant would be one of something else: of two
+   counts that one loop carries, say, the fact could speak of the wrong one.
+
+   A constant may be nobody's, as no goal reads it for anything in the code.
+   Then there is a world where it is what those two values make it, and that is
+   enough. One that is of something which no loop changes, or for which no rule
+   here finds the loop, is not to be turned.
+
+   tests/lean/CallFacts.lean proves that Loops.pia needs this (`turned_needed`). *)
+module Pia.Check.Turned : Turned
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { arg_of, nth_arg, from_row, get, means, takes, is_takes, row, meaning }
+import Pia.Check.Asked.Asked { tells, does_tell }
+import Pia.Check.Forms.Forms { base, notes, known, is_known, term_at, the_term, operand, the_operand, top, the_top }
+import Pia.Check.Values.Values { of_value, of_length, the_value, the_length }
+import Pia.Check.Names.Names { ends_it, does_end_it, tests, does_test, owned, is_owned }
+import Pia.Check.Given.Given { has_what, does_have_what, long_is, is_long }
+import Pia.Check.Shares.Shares { past, the_past }
+import Pia.Check.Written.Written { day_of, the_day, slots_of, the_slots, give_then }
+
+interface Turned = sig
+  (** Name t of function f is no value's, no length's and no buffer's. *)
+  let spec idle : (l : logic) -> (n : notes) -> (b : base) -> (t : usize) -> bool
+  (** What the name t stands for: 0 for a value, 1 for a length, 2 for what a
+      buffer holds, 3 for which of its slots are empty, 4 for none of these;
+      which value or buffer that is; and in what state. *)
+  let role = type { kind : u8; v : u32; s : u32 }
+  let spec role_of : (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (t : usize) -> role
+  (** How many values function f has before its operation o, and the operation
+      that the note v of an operation names. *)
+  let spec before : (k : code) -> (f : usize) -> (b : base) -> (o : usize) -> u32
+  let spec at_note : (b : base) -> (v : u32) -> usize
+  (** What value x, one that the loop at operation o changes, starts as, or if
+      `on`, what a round leaves, which the operation y ends; and max u32 for
+      any other. What a `while` loop gives its body, and what it leaves, are
+      what the operation z that ends its condition hands on. *)
+  let spec turned_from : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (o : usize) -> (y : usize) -> (z : usize) -> (x : u32) -> (on : bool) -> u32
+  (** Operation y ends a round of the loop o, and z the condition of a `while`. *)
+  let spec rounded : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (o : usize) -> (y : usize) -> (z : usize) -> bool
+  (** Term w is what value x has where operation q starts: itself for `kind` of
+      0, its length for 1, and for 2 and 3 what it holds in state s and which of
+      its slots are empty. *)
+  let spec plays : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (q : usize) -> (kind : u8) -> (s : u32) -> (x : u32) -> (w : u32) -> bool
+  (** State s is that of a round of the loop o, or the one after the loop, which
+      is that of a last round where its condition, which z ends, writes nothing. *)
+  let spec in_turn : (c : core) -> (n : notes) -> (b : base) -> (o : usize) -> (z : usize) -> (s : u32) -> bool
+  (** Name t, whose role is p, is what its buffer holds in a round of the loop
+      o or after it: in the state of p, or as nothing wrote since in that of
+      either. *)
+  let spec turns : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (p : role) -> (o : usize) -> (z : usize) -> (t : u32) -> bool
+  (** Term w is what the name t, whose role is p, starts as in the loop o, or if
+      `on`, what a round leaves. *)
+  let spec had : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (p : role) -> (o : usize) -> (y : usize) -> (z : usize) -> (t : u32) -> (on : bool) -> (w : u32) -> bool
+  (** So it is of the term e - 1, where e is not 0. *)
+  let spec noted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (p : role) -> (o : usize) -> (y : usize) -> (z : usize) -> (t : u32) -> (on : bool) -> (e : u32) -> bool
+  (** The entries of `home`, `from` and `to` for the name t are right: max u32
+      in `home` for a name that is nobody's, 0 for one that no loop is known to
+      change, and else 1 more than that loop, counted in the function; and 1
+      more than the terms, or 0, with room for two that a round leaves. *)
+  let spec homely : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (t : usize) -> (h : u32) -> (a : u32) -> (e : u32) -> (e' : u32) -> bool
+  let spec filed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (home : [u32]) -> (from : [u32]) -> (to : [u32]) -> (to' : [u32]) -> (t : u32) -> bool
+  let give_rows : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (size : [u8]) -> (long : [u8]) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> unit
+    ensures len own = old (len own) && len held = old (len held)
+  let give_turns : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (home : inout mutable [u32]) -> (from : inout mutable [u32]) -> (to : inout mutable [u32]) -> (to' : inout mutable [u32]) -> unit
+    ensures len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to')
+    ensures forall (t in 0 .. 0xffff_ffff). b.term + t < get l.tend f ==> filed c k l n f b home from to to' t
+end
+
+let spec idle (l : logic) (n : notes) (b : base) (t : usize) : bool @opaque
+= get n.own (get l.top t) < of_value b 0
+
+let spec role_of (k : code) (l : logic) (n : notes) (f : usize) (b : base) (t : usize) : role @opaque
+= let whose : u64 = get n.own (get l.top t) in
+  let h : u64 = get n.held (get l.top t) in
+  let dawn : u64 = (day_of k f b).dawn in
+  let least : u64 = of_value b 0 in
+  let values : u64 = len k.types in
+  if whose < least then { kind = 4; v = 0; s = 0 }
+  else if whose < dawn then (
+    let d : u64 = whose - least in
+    let v : u32 = (if d / 2 > 0xffff_ffff then max u32 else d / 2) in
+    \ The name of a length that no buffer has is for a value where a loop ends.
+    { kind = if d % 2 = 0 || get k.long (b.value + v) = 0 then 0 else 1; v = v; s = 0 })
+  else (
+    let d : u64 = whose - dawn in
+    if d % 2 <> 0 || d / 2 > 0xffff_ffff || h = 0 then { kind = 4; v = 0; s = 0 }
+    else if h > values then { kind = 3; v = (h - values) -| 1; s = d / 2 }
+    else { kind = 2; v = h - 1; s = d / 2 })
+
+let spec rounded (c : core) (k : code) (n : notes) (b : base) (o : usize) (y : usize) (z : usize) : bool @opaque
+= b.op <= o && o - b.op < 0xffff_ffff && b.op <= y && y - b.op < 0xffff_ffff &&
+  (if means c.class c.oname o = 101 then ends_it c k b (o - b.op) (y - b.op) 0
+   else means c.class c.oname o = 102 && b.op <= z && z - b.op < 0xffff_ffff && ends_it c k b (o - b.op) (y - b.op) 1 && tests c k b (o - b.op) (z - b.op))
+
+(* How many values function f has before its operation o. *)
+let spec before (k : code) (f : usize) (b : base) (o : usize) : u32
+= if o <= b.op then get k.takes f else get k.made (o - 1)
+
+let spec turned_from (c : core) (k : code) (f : usize) (b : base) (o : usize) (y : usize) (z : usize) (x : u32) (on : bool) : u32 @opaque
+= let lo = before k f b o in
+  let many = get k.gives o in
+  let first = lo +| many in
+  if x < lo || x >= get k.made o then max u32
+  else if means c.class c.oname o = 101 then (
+    if x < first then operand k (if on then y else o) ((x - lo) +| (if on then 0 else 3))
+    else if x = first then max u32
+    else operand k (if on then y else o) ((x - first - 1) +| (if on then 0 else 3)))
+  else (
+    \ How many values the condition starts with, and which of them it hands on.
+    let has : u32 = (get k.made o -| first) -| many in
+    let u = (if x < first then operand k z ((x - lo) +| 1) else if x - first < has then x else operand k z ((x - first - has) +| 1)) in
+    if u < first || u - first >= has then max u32 else operand k (if on then y else o) (u - first))
+
+let spec plays (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (q : usize) (kind : u8) (s : u32) (x : u32) (w : u32) : bool @opaque
+= if kind = 0 then known n b x && term_at k b x = w || owned c l n b w (of_value b x) || tells c k l n f b q x w
+  else if kind = 1 then long_is k n b x w || owned c l n b w (of_length b x)
+  else if kind = 2 then has_what c k l n b (day_of k f b) x s w 8
+  else kind = 3 && has_what c k l n b (slots_of k (day_of k f b)) x s w 8
+
+let spec in_turn (c : core) (n : notes) (b : base) (o : usize) (z : usize) (s : u32) : bool @opaque
+= int s = int o - b.op + 1 ||
+  s = get n.since (past c b o (o +| 1)) && (means c.class c.oname o = 101 || int (get n.since z) = int o - b.op + 1 || get n.since z = get n.since o)
+
+let spec turns (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : role) (o : usize) (z : usize) (t : u32) : bool @opaque
+= let s = (if o < b.op || o - b.op >= 0xffff_ffff then 0 else o - b.op + 1) in
+  let s' = get n.since (past c b o (o +| 1)) in
+  in_turn c n b o z p.s ||
+  in_turn c n b o z s && plays c k l n f b o p.kind s p.v t ||
+  in_turn c n b o z s' && plays c k l n f b o p.kind s' p.v t
+
+let spec had (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : role) (o : usize) (y : usize) (z : usize) (t : u32) (on : bool) (w : u32) : bool @opaque
+= let x = turned_from c k f b o y z p.v on in
+  let q = (if on then y else o) in
+  if p.kind = 0 && means c.class c.oname o = 101 && p.v = before k f b o +| get k.gives o then
+    (if on then top c l b w = 42 && takes l (b.term + w) 2 && arg_of l (b.term + w) 0 = t && plays c k l n f b o 0 0 (operand k o 2) (arg_of l (b.term + w) 1)
+     else plays c k l n f b o 0 0 (operand k o 0) w)
+  else if p.kind < 2 then x <> max u32 && plays c k l n f b q p.kind 0 x w
+  else
+    (x <> max u32 || turns c k l n f b p o z t && p.v < before k f b o) &&
+    plays c k l n f b q p.kind (if turns c k l n f b p o z t then get n.since q else p.s) (if x = max u32 then p.v else x) w
+
+(* The operation that the note v of an operation names. *)
+let spec at_note (b : base) (v : u32) : usize = b.op + (v -| 1)
+
+let spec noted (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : role) (o : usize) (y : usize) (z : usize) (t : u32) (on : bool) (e : u32) : bool @opaque
+= e = 0 || had c k l n f b p o y z t on (e - 1)
+
+let spec homely (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (t : usize) (h : u32) (a : u32) (e : u32) (e' : u32) : bool @opaque
+= let o : usize = b.op + (h -| 1) in
+  let y = at_note b (get n.two o) in
+  let z = at_note b (get n.one o) in
+  let p = role_of k l n f b t in
+  h = 0 || h = max u32 && idle l n b t ||
+  rounded c k n b o y z && int t - b.term < 0xffff_ffff && b.term <= t &&
+  noted c k l n f b p o y z (t - b.term) false a &&
+  noted c k l n f b p o y z (t - b.term) true e &&
+  noted c k l n f b p o y z (t - b.term) true e'
+
+let is_idle (l : logic) (n : notes) (b : base) (t : usize) : bool
+  ensures result = idle l n b t
+with idle
+= row n.own (row l.top t) < the_value b 0
+
+let the_role (k : code) (l : logic) (n : notes) (f : usize) (b : base) (t : usize) : role
+  ensures result = role_of k l n f b t
+with role_of
+= let whose : u64 = row n.own (row l.top t) in
+  let h : u64 = row n.held (row l.top t) in
+  let dawn : u64 = (the_day k f b).dawn in
+  let least : u64 = the_value b 0 in
+  let values : u64 = len k.types in
+  let vb : usize = b.value in
+  if whose < least then { kind = 4; v = 0; s = 0 }
+  else if whose < dawn then (
+    let d : u64 = whose - least in
+    let v : u32 = (if d / 2 > 0xffff_ffff then max u32 else d / 2) in
+    { kind = if d % 2 = 0 || row k.long (vb + v) = 0 then 0 else 1; v = v; s = 0 })
+  else (
+    let d : u64 = whose - dawn in
+    if d % 2 <> 0 || d / 2 > 0xffff_ffff || h = 0 then { kind = 4; v = 0; s = 0 }
+    else if h > values then { kind = 3; v = (h - values) -| 1; s = d / 2 }
+    else { kind = 2; v = h - 1; s = d / 2 })
+
+let is_rounded (c : core) (k : code) (n : notes) (b : base) (o : usize) (y : usize) (z : usize) : bool
+  ensures result = rounded c k n b o y z
+with rounded
+= let ob : usize = b.op in
+  let q = meaning c.class c.oname o in
+  if o < ob || o - ob >= 0xffff_ffff || y < ob || y - ob >= 0xffff_ffff then false
+  else if q = 101 then does_end_it c k b (o - ob) (y - ob) 0
+  else if q <> 102 || z < ob || z - ob >= 0xffff_ffff then false
+  else does_end_it c k b (o - ob) (y - ob) 1 && does_test c k b (o - ob) (z - ob)
+
+let the_before (k : code) (f : usize) (b : base) (o : usize) : u32
+  ensures result = before k f b o
+= let ob : usize = b.op in
+  if o <= ob then row k.takes f else row k.made (o - 1)
+
+let the_turned (c : core) (k : code) (f : usize) (b : base) (o : usize) (y : usize) (z : usize) (x : u32) (on : bool) : u32
+  ensures result = turned_from c k f b o y z x on
+with turned_from
+= let lo = the_before k f b o in
+  let many = row k.gives o in
+  let first = lo +| many in
+  let made = row k.made o in
+  if x < lo || x >= made then max u32
+  else if meaning c.class c.oname o = 101 then (
+    if x < first then the_operand k (if on then y else o) ((x - lo) +| (if on then 0 else 3))
+    else if x = first then max u32
+    else the_operand k (if on then y else o) ((x - first - 1) +| (if on then 0 else 3)))
+  else (
+    let has' : u32 = (made -| first) -| many in
+    let u = (if x < first then the_operand k z ((x - lo) +| 1) else if x - first < has' then x else the_operand k z ((x - first - has') +| 1)) in
+    if u < first || u - first >= has' then max u32 else the_operand k (if on then y else o) (u - first))
+
+let does_play (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (q : usize) (kind : u8) (s : u32) (x : u32) (w : u32) : bool
+  ensures result = plays c k l n f b q kind s x w
+with plays
+= if kind = 0 then is_known n b x && the_term k b x = w || is_owned c l n b w (the_value b x) || does_tell c k l n f b q x w
+  else if kind = 1 then is_long k n b x w || is_owned c l n b w (the_length b x)
+  else if kind = 2 then does_have_what c k l n b (the_day k f b) x s w 8
+  else kind = 3 && does_have_what c k l n b (the_slots k (the_day k f b)) x s w 8
+
+let is_in_turn (c : core) (n : notes) (b : base) (o : usize) (z : usize) (s : u32) : bool
+  ensures result = in_turn c n b o z s
+with in_turn
+= let ob : u64 = b.op in
+  let s' : u64 = s in
+  let o' : u64 = (if o > 0xffff_ffff_ffff then 0xffff_ffff_ffff else o) in
+  let w : u64 = row n.since z in
+  s' + ob = o' + 1 ||
+  s = row n.since (the_past c b o) && (meaning c.class c.oname o = 101 || w + ob = o' + 1 || row n.since z = row n.since o)
+
+let is_turning (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : role) (o : usize) (z : usize) (t : u32) : bool
+  ensures result = turns c k l n f b p o z t
+with turns
+= let ob : usize = b.op in
+  let s : u32 = (if o < ob || o - ob >= 0xffff_ffff then 0 else o - ob + 1) in
+  let s' = row n.since (the_past c b o) in
+  is_in_turn c n b o z p.s ||
+  is_in_turn c n b o z s && does_play c k l n f b o p.kind s p.v t ||
+  is_in_turn c n b o z s' && does_play c k l n f b o p.kind s' p.v t
+
+let was_had (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : role) (o : usize) (y : usize) (z : usize) (t : u32) (on : bool) (w : u32) : bool
+  ensures result = had c k l n f b p o y z t on w
+with had
+= let tb : usize = b.term in
+  let x = the_turned c k f b o y z p.v on in
+  let q = (if on then y else o) in
+  if p.kind = 0 && meaning c.class c.oname o = 101 && p.v = the_before k f b o +| row k.gives o then
+    (if on then the_top c l b w = 42 && is_takes l (tb + w) 2 && nth_arg l (tb + w) 0 = t && does_play c k l n f b o 0 0 (the_operand k o 2) (nth_arg l (tb + w) 1)
+     else does_play c k l n f b o 0 0 (the_operand k o 0) w)
+  else if p.kind < 2 then x <> max u32 && does_play c k l n f b q p.kind 0 x w
+  else (
+    let so = is_turning c k l n f b p o z t in
+    (x <> max u32 || so && p.v < the_before k f b o) &&
+    does_play c k l n f b q p.kind (if so then row n.since q else p.s) (if x = max u32 then p.v else x) w)
+
+(* Where the term of loop o lists the name t, for a round or for after it: 1 more
+   than the first of the four terms there, or 0. *)
+let listed_in (c : core) (l : logic) (b : base) (o : usize) (t : u32) : u32
+= let e = row l.loop o in
+  let tb : usize = b.term in
+  let q : usize = tb + (e -| 1) in
+  let k = meaning c.class l.top q in
+  if e = 0 || (k <> 50 && k <> 52) then 0
+  else (
+    let hi = row l.aend q in
+    let lo = from_row l.aend q in
+    let at : mutable u32 = 0 in
+    for r in lo +| 4 .. hi step 4 do
+      if row l.arg r = t || row l.arg (r +| 3) = t then at <- r +| 1 else ()
+    done;
+    at)
+
+(* The loop, 1 more than its place in the function, that changes what the name t
+   stands for, or 0: for `homely` to judge. That is the one whose term lists it,
+   or where none does, the one that makes its value or has its state. *)
+let home_of (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : role) (t : u32) : u32
+= let ob : usize = b.op in
+  let found : mutable u32 = 0 in
+  let named : mutable u32 = 0 in
+  for o in ob .. row c.fend f do
+    let q = meaning c.class c.oname o in
+    if p.kind = 4 || o - ob >= 0xffff_fffe || (q <> 101 && q <> 102) then ()
+    else (
+      let i : u32 = o - ob in
+      (if the_before k f b o <= p.v && p.v < row k.made o then found <- i + 1 else ());
+      (if p.kind >= 2 && named = 0 && (p.s = i + 1 || row n.since (the_past c b o) = p.s && row n.since o <> p.s) then found <- i + 1 else ());
+      if listed_in c l b o t <> 0 then named <- i + 1 else ())
+  done;
+  if found <> 0 && p.kind < 2 then found else if named <> 0 then named else found
+
+(* Terms, 1 more than each, that the name t starts as and that a round leaves: for
+   the latter the last there is too, as what a round does not change has two. The
+   term of the loop says which to try first. *)
+let find_had (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : role) (o : usize) (y : usize) (z : usize) (t : u32) (hi : u32) : (u32, u32, u32)
+  ensures noted c k l n f b p o y z t false result.0
+  ensures noted c k l n f b p o y z t true result.1
+  ensures noted c k l n f b p o y z t true result.2
+with noted
+= let tb : usize = b.term in
+  let at : usize = listed_in c l b o t in
+  let w0 = row l.arg at in
+  let w1 = row l.arg (at +| 1) in
+  let a : mutable u32 = (if at <> 0 && w0 < hi && was_had c k l n f b p o y z t false w0 then w0 + 1 else 0) in
+  let e : mutable u32 = 0 in
+  let e' : mutable u32 = (if at <> 0 && w1 < hi && was_had c k l n f b p o y z t true w1 then w1 + 1 else 0) in
+  for w in 0 .. hi
+    invariant noted c k l n f b p o y z t false a
+    invariant noted c k l n f b p o y z t true e
+    invariant noted c k l n f b p o y z t true e'
+  do
+    if row l.sort (tb + w) <> row l.sort (tb + t) then ()
+    else (
+      (if a = 0 && was_had c k l n f b p o y z t false w then a <- w + 1 else ());
+      if was_had c k l n f b p o y z t true w then (e <- w + 1; if e' = 0 then e' <- w + 1 else ()) else ())
+  done;
+  (a, e, e')
+
+let note_home (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (t : u32) (hi : u32) : (u32, u32, u32, u32)
+  ensures homely c k l n f b (b.term + t) result.0 result.1 result.2 result.3
+with homely
+= let tb : usize = b.term in
+  let ob : usize = b.op in
+  if is_idle l n b (tb + t) then (max u32, 0, 0, 0)
+  else (
+    let p = the_role k l n f b (tb + t) in
+    let h = home_of c k l n f b p t in
+    let o = ob + (h -| 1) in
+    let y = ob + (row n.two o -| 1) in
+    let z = ob + (row n.one o -| 1) in
+    if h = 0 || t = max u32 || is_rounded c k n b o y z = false then (0, 0, 0, 0)
+    else (
+      let a, e, e' = find_had c k l n f b p o y z t hi in
+      (h, a, e, e')))
+
+(* The entry t of function f is right in the four tables. *)
+let spec filed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : [u32]) (from : [u32]) (to : [u32]) (to' : [u32]) (t : u32) : bool @opaque
+= let tb : usize = b.term in
+  let at : usize = tb + t in
+  at < len home && at < len from && at < len to && at < len to' && means c.class l.top at = 22 ==>
+  homely c k l n f b at home.[at] from.[at] to.[at] to'.[at]
+
+let file (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : inout mutable [u32]) (from : inout mutable [u32]) (to : inout mutable [u32]) (to' : inout mutable [u32]) (t : u32) (hi : u32) : unit
+  requires t < hi
+  ensures len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to')
+  ensures filed c k l n f b home from to to' t
+  ensures forall (u in 0 .. t). old (filed c k l n f b home from to to' u) ==> filed c k l n f b home from to to' u
+with filed
+= let tb : usize = b.term in
+  let at : usize = tb + t in
+  if meaning c.class l.top at <> 22 || at >= len home || at >= len from || at >= len to || at >= len to' then ()
+  else (
+    let h, a, e, e' = note_home c k l n f b t hi in
+    home.[at] <- h;
+    from.[at] <- a;
+    to.[at] <- e;
+    to'.[at] <- e')
+
+(* Names what the loops of function f have that no goal reads: of the four terms
+   that a loop has for a buffer, in a round, before the loop, after a round and
+   after the loop, one that a goal reads says what the others are. *)
+let give_rows (c : core) (k : code) (l : logic) (f : usize) (b : base) (size : [u8]) (long : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+= let tb : usize = b.term in
+  let ob : usize = b.op in
+  let least = the_value b 0 in
+  for q in tb .. row l.tend f
+    invariant len own = old (len own) && len held = old (len held)
+  do
+    let e = meaning c.class l.top q in
+    if e <> 50 && e <> 52 then ()
+    else (
+      let hi = row l.aend q in
+      for r in from_row l.aend q +| 4 .. hi step 4
+        invariant len own = old (len own) && len held = old (len held)
+      do
+        let here = row l.arg r in
+        let then' = row l.arg (r +| 3) in
+        let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
+        let p' = the_role k l n f b (tb + here) in
+        let t = (if p'.kind = 2 || p'.kind = 3 then here else then') in
+        let p = (if p'.kind = 2 || p'.kind = 3 then p' else the_role k l n f b (tb + then')) in
+        if p.kind < 2 || p.kind > 3 || row own (row l.top (tb + t)) < least || hi - r < 4 then ()
+        else (
+          let h = home_of c k l n f b p t in
+          let o = ob + (h -| 1) in
+          let y = ob + (row two o -| 1) in
+          let z = ob + (row one o -| 1) in
+          if h = 0 || is_rounded c k n b o y z = false then ()
+          else (
+            let d = (if p.kind = 2 then the_day k f b else the_slots k (the_day k f b)) in
+            let lo = the_before k f b o in
+            let x = the_turned c k f b o y z p.v false in
+            let x' = the_turned c k f b o y z p.v true in
+            (if p.v < lo then (
+              give_then c k l b d by one two since own held still p.v h here least;
+              give_then c k l b d by one two since own held still p.v (row since (the_past c b o)) then' least)
+             else ());
+            (if x < max u32 || p.v < lo then give_then c k l b d by one two since own held still (if x = max u32 then p.v else x) (row since o) (row l.arg (r +| 1)) least else ());
+            if x' < max u32 || p.v < lo then give_then c k l b d by one two since own held still (if x' = max u32 then p.v else x') (row since y) (row l.arg (r +| 2)) least else ()))
+      done)
+  done
+
+let give_turns (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : inout mutable [u32]) (from : inout mutable [u32]) (to : inout mutable [u32]) (to' : inout mutable [u32]) : unit
+= let tb = b.term in
+  let te = row l.tend f in
+  if te < tb then ()
+  else (
+    let hi : u32 = te - tb in
+    for t in 0 .. hi
+      invariant len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to')
+      invariant forall (u in 0 .. t). filed c k l n f b home from to to' u
+    do file c k l n f b home from to to' t hi done)
