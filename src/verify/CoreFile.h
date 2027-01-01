@@ -124,7 +124,8 @@ struct Op {
   std::vector<Goal> goals = {};
   // Its attributes, "predicate=0 : i64", or what a store does to its slot,
   // "pia.fills" or "pia.moved_out", or "pia.unchanged" of a listed state that
-  // importers take the function to leave as it was.
+  // importers take the function to leave as it was. A float constant gives its
+  // bits, as a signed number: "bits=1065353216 : i32".
   std::string detail = {};
   std::uint32_t region = 0; // which of its parent's regions it is in
   // What it works on, by the numbers of Function::values.

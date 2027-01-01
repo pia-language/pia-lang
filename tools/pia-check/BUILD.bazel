@@ -168,6 +168,17 @@ pia_library(
 )
 
 pia_library(
+    name = "floats",
+    src = "Floats.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "fitted",
     src = "Fitted.pia",
     target_compatible_with = PIA_TARGETS,
@@ -340,6 +351,7 @@ pia_library(
         ":alike",
         ":capped",
         ":core_file",
+        ":floats",
         ":forms",
         ":names",
         ":parts",
@@ -419,6 +431,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":floats",
         ":forms",
         ":listed",
         ":names",
@@ -1647,6 +1660,7 @@ sh_test(
         "$(rootpath testdata/by_steps.pia)",
         "$(rootpath testdata/signed_index.pia)",
         "$(rootpath testdata/squares.pia)",
+        "$(rootpath testdata/floats.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1674,6 +1688,7 @@ sh_test(
         "testdata/by_steps.pia",
         "testdata/signed_index.pia",
         "testdata/squares.pia",
+        "testdata/floats.pia",
         "testdata/either_cut.pia",
         "testdata/relaid.pia",
         "testdata/regained.pia",
