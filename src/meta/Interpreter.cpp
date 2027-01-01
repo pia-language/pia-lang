@@ -1055,7 +1055,17 @@ const Node *Interpreter::findTypeItem(const ValuePtr &t) {
   return nullptr;
 }
 
-ValuePtr Interpreter::rangeOf(const ValuePtr &t) {
+ValuePtr Interpreter::rangeOf(const ValuePtr &named) {
+  // A name given to a type, `let small = int{0..9}`, has that type's bounds,
+  // through any chain of names. A distinct type's bounds are its own to give
+  // (ADR 0064), so only an alias is followed. `seen` stops at a name that an
+  // erroneous program defines as itself.
+  ValuePtr t = named;
+  std::set<const Node *> seen;
+  for (const Node *item = findTypeItem(t);
+       item && item->kids[3]->flags == "alias" && seen.insert(item).second;
+       item = findTypeItem(t))
+    t = syntaxValue(clone(*item->kids[3]->kids[0]));
   auto bounds = [&](MetaInt lo, MetaInt hi) {
     return listValue({intValue(lo), intValue(hi)});
   };

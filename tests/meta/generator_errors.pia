@@ -31,6 +31,14 @@ let meta bounds (f : syntax) : list = map (let (t) => `( let e : u8 = $(nth (ran
 *)
 bounds flag
 
+(* A distinct type's bounds are its own to give, so only a name for a range
+   has the range's (#2507).
+// CHECK: generator_errors.pia:[[@LINE+4]]:1: error: the metaprogram 'bounds' failed: 'range_of' needs an integer type with bounds
+*)
+let digit = type int{0..9}
+let next (d : digit) : digit = d
+bounds next
+
 (* CHECK: generator_errors.pia:[[@LINE+3]]:1: error: the metaprogram 'ctors' failed: 'constructors' needs a variant type
 *)
 let meta ctors (t : syntax) : list = map (let (c) => `( let $c : u8 = 0 )) (constructors t)

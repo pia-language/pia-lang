@@ -18,6 +18,12 @@ let dec (d : int{-2..2}) : int{-3..1}
   ensures result = d - 1
 = d - 1
 
+(* A parameter's type under a name, and a name of that name, has the
+   type's bounds (#2507). *)
+let small = int{0..9}
+let tiny = small
+let widen (x : tiny) : u8 = x
+
 let meta conj (xs : list) : syntax = fold (let (a) (h) => `( $a && $h )) `( true ) xs
 
 (* One case: the parameters bound to the case's values with their own
@@ -53,6 +59,7 @@ let meta cases (f : syntax) : list =
 
 cases clamp
 cases dec
+cases widen
 
 (* Constructors of a variant, here an error set: one item per constructor. *)
 let parse_error = type | Empty | TooLong | NotDigit of u8
@@ -143,6 +150,11 @@ reflect Ord
    AST:      (Neg
    AST-NEXT:   (IntLit "2")
    AST:  (LetItem "dec_cases"
+   AST:  (LetItem "widen_case_1"
+   AST:      (IntLit "0")
+   AST:  (LetItem "widen_case_2"
+   AST:      (IntLit "9")
+   AST:  (LetItem "widen_cases"
    AST:  (LetItem "seen_Empty"
    AST:  (LetItem "seen_TooLong"
    AST:  (LetItem "seen_NotDigit"

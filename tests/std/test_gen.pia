@@ -39,11 +39,21 @@ let mix (a : u8) (b : u8) (c : u8) (d : u8) (e : u8) : u8
   ensures result <= a
 = a / 2
 
+(* A name for a type has its type's values (#2507): `tiny` is int{0..9}
+   through `small`, and `flag` is bool. *)
+let small = int{0..9}
+let tiny = small
+let flag = bool
+let pick (x : small) (y : tiny) (f : flag) : small
+  ensures result = (if f then x else y)
+= if f then x else y
+
 G.cases clamp
 G.cases dec
 G.cases below
 G.cases max_c
 G.cases mix
+G.cases pick
 
 (* CHECK-NOT: : failed:
    CHECK: proved: case 1: some result can meet the ensures of 'clamp'
@@ -51,12 +61,14 @@ G.cases mix
    CHECK: proved: case 5: 'dec' meets its ensures
    CHECK: proved: case 16: some result can meet the ensures of 'max_c'
    CHECK-NOT: 'max_c' meets its ensures
+   CHECK: proved: case 32: 'pick' meets its ensures
    CHECK-NOT: : failed:
-   CHECK: 196 proved, 0 failed, 0 skipped
+   CHECK: 261 proved, 0 failed, 0 skipped
 
    28 of clamp's 64 rows meet lo <= hi. below's n is 0, 1, 254 or 255
    from u8, and 9, 10 and 11 from its requires; only 0, 1 and 9 meet it,
    so it has 6 cases. mix has 16 rows, which cover every pair.
+   pick has 32: four values for each name of int{0..9}, by two for bool.
    AST: (LetItem "clamp_spec_1" [lemma]
    AST: (Attribute "case"
    AST-NEXT: (Name "spec"
