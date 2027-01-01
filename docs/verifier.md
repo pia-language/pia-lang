@@ -247,7 +247,9 @@ A formula may call such a function for every value of a quantifier's variable, a
 - the fact is on the path of the goal on entry, or on one that goes on from it;
 - none of these constants is what a call gives, and no fact that a call gives says what one of them is, unless the constant was there before the call, as where the call hands back what it was passed.
 
-An invariant may call a function, as `h = mix xs i` does. The fact then has a name for what the call gives, and the goals have the call itself, `mix` of the first value of `i` or of the next. So a name that the loop's goals do not read stands for what an earlier fact, on the same path, says that it is.
+An invariant may call a function, as `h = mix xs i` does. The fact then has a name for what the call gives, and the goals have the call itself, `mix` of the first value of `i` or of the next. So a name that the loop's goals do not read stands for what an earlier fact, on the same path, says that it is. That may have another such name, as where one call is passed what another gives, and the facts before it say what that one is.
+
+A plain function may be called there too, as in `invariant total <= limit x`. The goals then have what the code of `limit` makes of `x`, and `pia-check` reads the call in the state that the goal is about, which is the one that the loop starts in or that an iteration leaves (`all_beside` in [Inlined.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Inlined.pia)).
 
 An invariant such as `forall (v : u8). times ys v i = times xs v i` calls one for each `v`. Its goals say first what the calls mean, for `i` as the iteration leaves it, and where that holds only on the iteration's path they say the path too. The fact says it with no path. So the fact may have a stronger condition than the goal: each part of the goal's is one of the fact's, or says the same as one where more is so (`weaker` in [Loops.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Loops.pia)).
 

@@ -114,6 +114,7 @@ vector_push=${108}
 given_slice=${109}
 called_under=${110}
 below_zero=${111}
+called_in_loop=${112}
 
 asks() {
   said "$1" "$line"
@@ -2089,6 +2090,34 @@ bv<-20>/bv<-21>/3/1
 bv<-100>/bv<-101>/3/3
 bv.srem/bv.srex/0/3
 scf.for/scf.fox/16/14
+END
+fi
+
+# An invariant that calls a plain function outside every quantifier: each goal
+# has what the code of that function makes of the values that the loop starts
+# with, or that an iteration leaves, and the fact has a name for what the call
+# gives, which may be passed to another. None of it is known once the callee's
+# code or a number in it is another, or the call or the loop is none.
+if turn; then
+  core=$tmp/called_in_loop.core
+  "$piac" --verify --no-lint --core-file="$core" "$called_in_loop" >/dev/null ||
+    fail "piac, on called_in_loop"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "10 more are a loop's invariant"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n m; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+bv<2>/bv<3>/4/1
+value=2 : i128/value=3 : i128/4/1
+bv<9>/bv<8>/2/0
+pia.div/pia.rem/1/0
+pia.cmp/pia.cmq/12/1
+func.call/func.calm/10/18
+scf.while/scf.whilx/4/2
+scf.for/scf.fox/12/11
 END
 fi
 echo PASS

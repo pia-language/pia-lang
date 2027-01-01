@@ -26,7 +26,8 @@
    An invariant that calls a function of a specification has a constant for
    what the call gives, and its goals have the call. No loop changes such a
    constant: it has the number after its loop's, an odd one, and stands for
-   what the call's own fact says it is (`told`). In turn no call may say what a
+   what the call's own fact says it is (`told`), which may have another such
+   constant, that an earlier fact says. In turn no call may say what a
    constant is that a loop does change, and none that a call makes is one that
    a loop changes (`unsaid`), as the goals prove nothing of a value that a call
    gives. What a call says of a constant that was there
@@ -106,15 +107,14 @@ interface Loops = sig
   let spec apart : (c : core) -> (l : logic) -> (phase : [u32]) -> (lo : u32) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (i : u32) -> (y : u32) -> bool
   (** The condition v is q, or is q and more, up to d times. *)
   let spec on_path : (class : [u8]) -> (l : logic) -> (tb : u32) -> (v : u32) -> (q : u32) -> (d : u32) -> bool
-  (** The term d says what the constant t is, and that becomes u. *)
-  let spec names_it : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (p : u32) -> (d : u32) -> (t : u32) -> (u : u32) -> bool
-  (** The fact d says so, at once or, if h, on a path that the one the fact v
-      is on goes on from. *)
-  let spec names : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (d : u32) -> (t : u32) -> (u : u32) -> bool
-  (** So does one of the facts that end at y. *)
-  let spec said : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (t : u32) -> (u : u32) -> (y : u32) -> bool
+  (** The term d says that the constant t is some term. *)
+  let spec names_it : (class : [u8]) -> (l : logic) -> (tb : u32) -> (d : u32) -> (t : u32) -> bool
+  (** One more than the term that the fact d says the constant t is, at once or,
+      if h, on a path that the one the fact v is on goes on from, or 0. *)
+  let spec names : (class : [u8]) -> (l : logic) -> (tb : u32) -> (h : bool) -> (v : u32) -> (d : u32) -> (t : u32) -> u32
   (** The term t becomes u, once each constant in it that the loop does not
-      change is what the facts that end at y say, no more than n deep. *)
+      change is what one of the facts that end at y says, which may have such
+      constants too, that the facts before it say, no more than n deep. *)
   let spec told : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (t : u32) -> (u : u32) -> (y : u32) -> (n : u32) -> bool
   (** What goal g asks for, but for the conditions that `free` says hold. *)
   let spec wanted : (class : [u8]) -> (l : logic) -> (free : [u8]) -> (tb : u32) -> (g : usize) -> u32
@@ -289,26 +289,23 @@ let rec spec on_path (class : [u8]) (l : logic) (tb : u32) (v : u32) (q : u32) (
   d <> 0 && means class l.top (tb + v) = 18 && takes l (tb + v) 2 &&
   on_path class l tb (arg_of l (tb + v) 0) q (d - 1)
 
-let spec names_it (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (d : u32) (t : u32) (u : u32) : bool @opaque
-= means class l.top (tb + d) = 27 && takes l (tb + d) 2 && arg_of l (tb + d) 0 = t &&
-  get phase (tb + arg_of l (tb + d) 1) <= p && becomes phase to tb p (arg_of l (tb + d) 1) u
+let spec names_it (class : [u8]) (l : logic) (tb : u32) (d : u32) (t : u32) : bool @opaque
+= means class l.top (tb + d) = 27 && takes l (tb + d) 2 && arg_of l (tb + d) 0 = t && arg_of l (tb + d) 1 < max u32
 
-let spec names (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (h : bool) (v : u32) (d : u32) (t : u32) (u : u32) : bool @opaque
-= means class l.top (tb + d) = 20 && takes l (tb + d) 2 &&
-  (means class l.top (tb + arg_of l (tb + d) 0) = 21 || h && on_path class l tb (arg_of l (tb + v) 0) (arg_of l (tb + d) 0) 32) &&
-  names_it class l phase to tb p (arg_of l (tb + d) 1) t u ||
-  names_it class l phase to tb p d t u
-
-let rec spec said (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) : bool @opaque
-  decreases y
-= y <> 0 &&
-  (names class l phase to tb p h v (get l.term (xb + y - 1)) t u ||
-   get l.before (xb + y - 1) < y && said class l phase to tb xb p h v t u (get l.before (xb + y - 1)))
+let spec names (class : [u8]) (l : logic) (tb : u32) (h : bool) (v : u32) (d : u32) (t : u32) : u32 @opaque
+= if names_it class l tb d t then arg_of l (tb + d) 1 +| 1
+  else if means class l.top (tb + d) = 20 && takes l (tb + d) 2 && names_it class l tb (arg_of l (tb + d) 1) t &&
+    (means class l.top (tb + arg_of l (tb + d) 0) = 21 || h && on_path class l tb (arg_of l (tb + v) 0) (arg_of l (tb + d) 0) 32)
+  then arg_of l (tb + arg_of l (tb + d) 1) 1 +| 1
+  else 0
 
 let rec spec told (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : bool @opaque
-  decreases n
+  decreases int y * 16 + int n + 1
 = get phase (tb + t) <= p && becomes phase to tb p t u ||
-  said class l phase to tb xb p h v t u y ||
+  y <> 0 && get l.before (xb + y - 1) < y &&
+  (let z = names class l tb h v (get l.term (xb + y - 1)) t in
+   z <> 0 && told class l phase to tb xb p h v (z - 1) u (get l.before (xb + y - 1)) 4 ||
+   told class l phase to tb xb p h v t u (get l.before (xb + y - 1)) 0) ||
   n <> 0 && same_top class l tb tb t u &&
   (takes l (tb + t) 1 && takes l (tb + u) 1 &&
    told class l phase to tb xb p h v (arg_of l (tb + t) 0) (arg_of l (tb + u) 0) y (n - 1) ||
@@ -615,75 +612,100 @@ let is_same_top (class : [u8]) (l : logic) (tb : u32) (t : u32) (u : u32) : bool
   ensures result ==> same_top class l tb tb t u
 = has_same_top class l tb tb t u
 
-let does_name_it (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (d : u32) (t : u32) (u : u32) : bool
-  ensures result = names_it class l phase to tb p d t u
+let does_name_it (class : [u8]) (l : logic) (tb : u32) (d : u32) (t : u32) : bool
+  ensures result = names_it class l tb d t
 with names_it
 = let base : usize = tb in
   let a = base + d in
-  if meaning class l.top a <> 27 || is_takes l a 2 = false then false
-  else (
-    let z = nth_arg l a 1 in
-    nth_arg l a 0 = t && row phase (base + z) <= p && does_become phase to tb p z u)
+  meaning class l.top a = 27 && is_takes l a 2 && nth_arg l a 0 = t && nth_arg l a 1 < max u32
 
-let does_name (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (h : bool) (v : u32) (d : u32) (t : u32) (u : u32) : bool
-  ensures result = names class l phase to tb p h v d t u
+let the_names (class : [u8]) (l : logic) (tb : u32) (h : bool) (v : u32) (d : u32) (t : u32) : u32
+  ensures result = names class l tb h v d t
 with names
 = let base : usize = tb in
   let a = base + d in
-  if does_name_it class l phase to tb p d t u then true
-  else if meaning class l.top a <> 20 || is_takes l a 2 = false then false
-  else if does_name_it class l phase to tb p (nth_arg l a 1) t u = false then false
+  if does_name_it class l tb d t then nth_arg l a 1 +| 1
+  else if meaning class l.top a <> 20 || is_takes l a 2 = false then 0
+  else if does_name_it class l tb (nth_arg l a 1) t = false then 0
   else (
     let q = nth_arg l a 0 in
-    meaning class l.top (base + q) = 21 || (h && is_on_path class l tb (nth_arg l (base + v) 0) q 32))
+    if meaning class l.top (base + q) = 21 || (h && is_on_path class l tb (nth_arg l (base + v) 0) q 32) then nth_arg l (base + nth_arg l a 1) 1 +| 1 else 0)
 
-let is_said (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (last : u32) : bool
-  ensures result ==> said class l phase to tb xb p h v t u last
-with said
-= let y : mutable u32 = last in
-  let going : mutable bool = true in
-  let found : mutable bool = false in
-  let base : usize = xb in
-  while going
-    invariant going ==> (said class l phase to tb xb p h v t u y ==> said class l phase to tb xb p h v t u last)
-    invariant found ==> said class l phase to tb xb p h v t u last
-    decreases y + (if going then 1 else 0)
-  do
-    if y = 0 then going <- false
-    else (
-      let x = base + y - 1 in
-      let b = row l.before x in
-      if does_name class l phase to tb p h v (row l.term x) t u then (found <- true; going <- false)
-      else if b < y then y <- b
-      else going <- false)
-  done;
-  found
+(* One lemma for each way that `told` holds, so that what walks the terms needs
+   not see all of them at once. *)
+let lemma told_now (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : unit
+  requires get phase (tb + t) <= p && becomes phase to tb p t u
+  ensures told class l phase to tb xb p h v t u y n
+with told
+= ()
+
+let lemma told_named (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) : unit
+  requires y <> 0 && get l.before (xb + y - 1) < y
+  requires names class l tb h v (get l.term (xb + y - 1)) t <> 0
+  requires told class l phase to tb xb p h v (names class l tb h v (get l.term (xb + y - 1)) t - 1) u (get l.before (xb + y - 1)) 4
+  ensures told class l phase to tb xb p h v t u y 0
+with told
+= ()
+
+let lemma told_before (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) : unit
+  requires y <> 0 && get l.before (xb + y - 1) < y
+  requires told class l phase to tb xb p h v t u (get l.before (xb + y - 1)) 0
+  ensures told class l phase to tb xb p h v t u y 0
+with told
+= ()
+
+let lemma told_any (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : unit
+  requires told class l phase to tb xb p h v t u y 0
+  ensures told class l phase to tb xb p h v t u y n
+with told
+= ()
+
+let lemma told_parts (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) (k : int{1..3}) : unit
+  requires n <> 0 && same_top class l tb tb t u && takes l (tb + t) k && takes l (tb + u) k
+  requires told class l phase to tb xb p h v (arg_of l (tb + t) 0) (arg_of l (tb + u) 0) y (n - 1)
+  requires k >= 2 ==> told class l phase to tb xb p h v (arg_of l (tb + t) 1) (arg_of l (tb + u) 1) y (n - 1)
+  requires k = 3 ==> told class l phase to tb xb p h v (arg_of l (tb + t) 2) (arg_of l (tb + u) 2) y (n - 1)
+  ensures told class l phase to tb xb p h v t u y n
+with told
+= ()
 
 let does_become_now (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) (u : u32) : bool
   ensures result = (get phase (tb + t) <= p && becomes phase to tb p t u)
 = let base : usize = tb in
   row phase (base + t) <= p && does_become phase to tb p t u
 
+(* Of a constant alone: a fact that ends at y says what it is. *)
+let rec is_said (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) : bool
+  ensures result ==> told class l phase to tb xb p h v t u y 0
+  decreases int y * 16
+= if y = 0 then false
+  else (
+    let base : usize = xb in
+    let x = base + y - 1 in
+    let b = row l.before x in
+    if b >= y then false
+    else (
+      let z = the_names class l tb h v (row l.term x) t in
+      if z <> 0 && is_told class l phase to tb xb p h v (z - 1) u b 4 then (told_named class l phase to tb xb p h v t u y; true)
+      else if is_said class l phase to tb xb p h v t u b then (told_before class l phase to tb xb p h v t u y; true)
+      else false))
+
 let rec is_told (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : bool
   ensures result ==> told class l phase to tb xb p h v t u y n
-  decreases n
-with told
+  decreases int y * 16 + int n + 1
 = let base : usize = tb in
   let a = base + t in
   let b = base + u in
-  if does_become_now phase to tb p t u then true
+  if does_become_now phase to tb p t u then (told_now class l phase to tb xb p h v t u y n; true)
   else if row phase a <= p then false
-  else if meaning class l.top a = 22 then is_said class l phase to tb xb p h v t u y
+  else if meaning class l.top a = 22 then (if is_said class l phase to tb xb p h v t u y then (told_any class l phase to tb xb p h v t u y n; true) else false)
   else if n = 0 || is_same_top class l tb t u = false then false
-  else if is_takes l a 1 && is_takes l b 1 then is_told class l phase to tb xb p h v (nth_arg l a 0) (nth_arg l b 0) y (n - 1)
-  else if is_takes l a 2 && is_takes l b 2 then
-    is_told class l phase to tb xb p h v (nth_arg l a 0) (nth_arg l b 0) y (n - 1) &&
-    is_told class l phase to tb xb p h v (nth_arg l a 1) (nth_arg l b 1) y (n - 1)
-  else if is_takes l a 3 && is_takes l b 3 then
-    is_told class l phase to tb xb p h v (nth_arg l a 0) (nth_arg l b 0) y (n - 1) &&
-    is_told class l phase to tb xb p h v (nth_arg l a 1) (nth_arg l b 1) y (n - 1) &&
-    is_told class l phase to tb xb p h v (nth_arg l a 2) (nth_arg l b 2) y (n - 1)
-  else false
+  else (
+    let k : int{0..3} = if is_takes l a 1 && is_takes l b 1 then 1 else if is_takes l a 2 && is_takes l b 2 then 2 else if is_takes l a 3 && is_takes l b 3 then 3 else 0 in
+    if k <> 0 && is_told class l phase to tb xb p h v (nth_arg l a 0) (nth_arg l b 0) y (n - 1) &&
+      (k < 2 || is_told class l phase to tb xb p h v (nth_arg l a 1) (nth_arg l b 1) y (n - 1)) &&
+      (k < 3 || is_told class l phase to tb xb p h v (nth_arg l a 2) (nth_arg l b 2) y (n - 1))
+    then (told_parts class l phase to tb xb p h v t u y n k; true) else false)
 
 let rec is_among (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (h : bool) (v : u32) (t : u32) (u : u32) (y : u32) (n : u32) : bool
   ensures result ==> among class l phase to tb xb p h v t u y n
@@ -1092,20 +1114,27 @@ let loop_of (c : core) (has : [u8]) (lo : u32) (j : u32) : u32
     if what = 2 then row c.parent o else if what = 1 then j else 0)
 
 (* What the last of the facts that end at y to say so says that the term t is,
-   1 more than the term, or 0. *)
-let meaning_of (class : [u8]) (l : logic) (tb : u32) (xb : u32) (t : u32) (last : u32) : u32
+   1 more than the term, or 0. One that has the operator of the term u comes
+   before the rest: a fact may say what a call gives, and another which call it
+   is. *)
+let meaning_of (class : [u8]) (l : logic) (tb : u32) (xb : u32) (t : u32) (u : u32) (last : u32) : u32
 = let y : mutable u32 = last in
   let got : mutable u32 = 0 in
+  let best : mutable bool = false in
   let base : usize = xb in
   let base' : usize = tb in
-  while got = 0 && y <> 0
+  while best = false && y <> 0
     decreases y
   do
     let x = base + y - 1 in
     let b = row l.before x in
     let v = base' + row l.term x in
     let a = (if meaning class l.top v = 20 then base' + nth_arg l v 1 else v) in
-    (if meaning class l.top a = 27 && nth_arg l a 0 = t then got <- nth_arg l a 1 +| 1 else ());
+    (if meaning class l.top a = 27 && nth_arg l a 0 = t then (
+       let e = nth_arg l a 1 in
+       best <- row l.top (base' + e) = row l.top (base' + u);
+       if best || got = 0 then got <- e +| 1 else ())
+     else ());
     y <- (if b < y then b else 0)
   done;
   got
@@ -1269,7 +1298,7 @@ let take (c : core) (l : logic) (phase : [u32]) (to : inout mutable [u32]) (new 
       else if row phase at <> p && meaning c.class l.top at = 22 then (
         \ A term that comes after this one is looked at next, and what comes
         \ before it again.
-        let e = meaning_of c.class l tb xb k y in
+        let e = meaning_of c.class l tb xb k (z - 1) y in
         if e = 0 then ok <- false
         else (
           (if e > high then (

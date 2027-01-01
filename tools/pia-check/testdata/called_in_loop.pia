@@ -1,0 +1,54 @@
+(* What tools/pia-check makes of a loop's invariant that calls a plain function
+   outside every quantifier. *)
+
+let limit (a : u32) : usize = 2
+
+let wide (a : usize) : usize = a
+
+let half (a : usize) : usize = a / 2
+
+let at_most (a : usize) (b : usize) : bool = a <= b
+
+let spec first (n : usize) (w : usize) : usize @opaque = n
+
+(* What it is passed is not the loop's. *)
+let steady (n : usize) (x : u32) : usize
+= let c : mutable usize = 0 in
+  for i in 0 .. n
+    invariant c <= limit x
+  do (if c < 2 then c <- c + 1 else ()) done;
+  c
+
+(* Here it is the loop's variable, so each goal has it for another number. *)
+let moving (n : usize) : usize
+= let c : mutable usize = 0 in
+  for i in 0 .. n
+    invariant c <= wide i && half c <= half i
+  do c <- c + 1 done;
+  c
+
+(* What a `while` carries, with a call of a call. *)
+let falling (n : usize) : usize
+= let c : mutable usize = n in
+  while c > 0
+    invariant at_most (wide c) n
+    decreases c
+  do c <- c - 1 done;
+  c
+
+(* One call under a quantifier and one beside it. *)
+let both (xs : [usize]) : usize
+  requires forall (k in 0 .. len xs). wide xs.[k] <= 9
+= let c : mutable usize = 0 in
+  for i in 0 .. len xs
+    invariant c <= wide i && (forall (k in 0 .. i). wide xs.[k] <= 9)
+  do c <- c + 1 done;
+  c
+
+(* A spec function of what it gives, which its definition also says. *)
+let named (n : usize) : usize
+= let c : mutable usize = 0 in
+  for i in 0 .. n
+    invariant first c (wide i) = first i (wide i)
+  do c <- c + 1 done;
+  c

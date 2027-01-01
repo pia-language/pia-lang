@@ -142,7 +142,6 @@
    "instances": 1
   },
   "tests/verify/cost_weights.pia": {
-   "facts": 2,
    "instances": 1
   },
   "tests/verify/defer.pia": {},
