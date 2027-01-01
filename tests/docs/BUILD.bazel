@@ -60,6 +60,7 @@ py_test(
 BOOK = [
     "//docs:book/hello.md",
     "//docs:book/integers.md",
+    "//docs:book/loops.md",
     "//docs:book/promises.md",
     "//docs:book/tank.md",
 ]
