@@ -41,5 +41,6 @@ The book is being written, and chapters appear here as they are finished. [What 
 
 - [Saying what you mean](lemmas.md): specifications with names, lemmas, proof by induction, and a day on which no water is lost
 - [When proofs get slow](fast.md): finding the goal that takes the time, and asking a smaller question
+- [What a tank is](theory.md): theories, the axioms you may use, and the model that keeps them honest
 
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

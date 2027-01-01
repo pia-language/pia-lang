@@ -18,6 +18,7 @@ exports_files([
     "book/states.md",
     "book/promises.md",
     "book/tank.md",
+    "book/theory.md",
     "book/together.md",
     "cases/ariane-5.pia.md",
     "cases/binary-search.pia.md",
