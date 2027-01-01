@@ -89,6 +89,7 @@ deep=${83}
 factors=${84}
 sliced=${85}
 handed_on=${86}
+relaid=${87}
 
 asks() {
   said "$1" "$line"
@@ -1586,5 +1587,19 @@ if turn; then
   expect 0 "$tmp/bad.core" "12 more are taken on the compiler's word"
   line=" goals ask what the rules here say of the code"
   code 27 54 11 181
+fi
+
+# An element replaced by another slice is that slice when it is read: not with another
+# index in the goals, which is then of an element that nothing here stored.
+if turn; then
+  core=$tmp/relaid.core
+  "$piac" --verify --no-lint --core-file="$core" "$relaid" >/dev/null ||
+    fail "piac, on relaid"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  LC_ALL=C sed "s/#smt.bv<1>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "16 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 18 27 14 67
 fi
 echo PASS
