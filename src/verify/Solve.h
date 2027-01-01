@@ -162,7 +162,8 @@ struct Verdict {
   // since the solver gave up with them (#1539).
   bool withoutAxioms = false;
   // A counterexample's values, one for each of the answer's symbols. A
-  // float is its bits, as a decimal number, when the model gives them.
+  // float is its bits, as a decimal number, when the model gives them, and
+  // empty when no float fits what the model says of it (#2548).
   std::vector<std::string> values;
 };
 
@@ -219,6 +220,12 @@ struct SolverCost {
     return {rlimit - o.rlimit, clauses - o.clauses};
   }
 };
+// modelValues of the model `solver` has just found, with each float the bits
+// of the real value the model gives it. One with no such bits found is empty.
+// Adds what it asks Z3 to `spent`.
+std::vector<std::string>
+counterexampleValues(z3::solver &solver, const std::vector<Symbol> &symbols,
+                     unsigned width, const Options &options, SolverCost &spent);
 SolverCost solverCost(z3::solver &solver);
 unsigned long long rlimitCount(z3::solver &solver);
 

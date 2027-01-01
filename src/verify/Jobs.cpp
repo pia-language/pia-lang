@@ -258,14 +258,21 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
   // counted, not listed.
   size_t k = 0;
   std::vector<ModelValue> lead;
-  std::string which;
+  std::string which, lost;
   static const std::vector<Decl> none;
   for (const auto *list :
        {&answer.decls, &answer.witnesses, led ? &answer.leads : &none})
     for (const Decl &d : *list) {
       if (k >= v.values.size())
         break;
-      std::string value = displayValue(d, v.values[k++]);
+      const std::string &given = v.values[k++];
+      // A float that no model gives the real value it was read as (#2548).
+      if (given.empty()) {
+        if (std::string name = shownName(d.display); !name.empty())
+          lost += cat(lost.empty() ? "'" : ", '", name, "'");
+        continue;
+      }
+      std::string value = displayValue(d, given);
       if (d.lead && d.display.empty())
         which = value;
       else if (d.folded)
@@ -273,6 +280,12 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
       else if (std::string name = shownName(d.display); !name.empty())
         (d.lead ? lead : out.counterexample).push_back({name, value});
     }
+  if (!lost.empty()) {
+    std::string says =
+        cat("the counterexample leaves out ", lost,
+            ", since no float was found for the real value it gives 'to_real'");
+    out.hint = out.hint.empty() ? says : cat(out.hint, "; ", says);
+  }
   // Which iterations race, and on what (#76).
   size_t other = 0;
   const Race &race = job.query.race;

@@ -939,12 +939,14 @@ static Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
     if (h.result == z3::unknown)
       h.reason = solver.reason_unknown();
     if (h.result == z3::sat) {
-      z3::model m = solver.get_model();
-      std::vector<std::string> values =
-          solve::modelValues(ctx, m, q.symbols, width);
+      solve::SolverCost spent;
+      std::vector<std::string> values = solve::counterexampleValues(
+          solver, q.symbols, width, solveOptions(options), spent);
+      out.cost += spent.rlimit;
       for (size_t i = 0; i < q.decls.size() && i < values.size(); ++i)
-        h.values.push_back(
-            {q.decls[i].display, displayValue(q.decls[i], values[i])});
+        if (!values[i].empty())
+          h.values.push_back(
+              {q.decls[i].display, displayValue(q.decls[i], values[i])});
     }
   } catch (const z3::exception &e) {
     h.result = z3::unknown;
@@ -1167,8 +1169,10 @@ void checkRefutable(mlir::ModuleOp module, const ModuleScan &scan,
       if (r == z3::sat) {
         z3::model m = solver.get_model();
         out.model = model;
-        std::vector<std::string> values =
-            solve::modelValues(ctx, m, q.symbols, w);
+        solve::SolverCost spent;
+        std::vector<std::string> values = solve::counterexampleValues(
+            solver, q.symbols, w, solveOptions(options), spent);
+        out.cost += spent.rlimit;
         std::string shown;
         auto show = [&](const std::string &name, const std::string &value) {
           // A value of an abstract sort has no name but the solver's.
