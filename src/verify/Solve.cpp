@@ -1338,8 +1338,8 @@ constexpr unsigned kTrueFloatsRlimit = 5000000;
 
 // Whether an assertion applies `f`.
 static bool applies(const z3::expr_vector &assertions, const z3::func_decl &f) {
-  for (unsigned i = 0; i < assertions.size(); ++i)
-    if (llvm::is_contained(symbolsOf(assertions[i]), f.id()))
+  for (const z3::expr &a : assertions)
+    if (llvm::is_contained(symbolsOf(a), f.id()))
       return true;
   return false;
 }
@@ -1437,8 +1437,8 @@ counterexampleValues(z3::solver &solver, const std::vector<Symbol> &symbols,
       for (const z3::expr_vector *list :
            std::initializer_list<const z3::expr_vector *>{&assertions, &found,
                                                           &more})
-        for (unsigned i = 0; i < list->size(); ++i)
-          s.add((*list)[i]);
+        for (const z3::expr &e : *list)
+          s.add(e);
       SolverCost before = solverCost(s);
       z3::check_result r = s.check();
       SolverCost cost = solverCost(s) - before;
