@@ -1,0 +1,31 @@
+(* Invariants that shift by what the loop counts. The rest of the invariant says that
+   the shift is in range, so the fact does not ask, and the goal after a round does. *)
+
+let varint (xs : [u8]) : u32
+= let v : mutable u32 = 0 in
+  let i : mutable usize = 0 in
+  let more : mutable bool = true in
+  while more && i < len xs && i < 4
+    invariant i <= len xs && i <= 4
+    invariant v < 1 << (7 * i)
+    decreases 4 - i
+  do
+    let x : u32 = xs.[i] in
+    v <- (v | ((x & 127) << (7 * i)));
+    more <- x >= 128;
+    i <- i + 1
+  done;
+  v
+
+let bits (x : u32) : u8
+  ensures result <= 32
+= let n : mutable u8 = 0 in
+  let y : mutable u32 = x in
+  while y > 0 && n < 32
+    invariant n <= 32 && y <= max u32 >> n
+    decreases 32 - n
+  do
+    y <- y >> 1;
+    n <- n + 1
+  done;
+  n
