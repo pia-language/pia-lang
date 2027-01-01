@@ -1,0 +1,36 @@
+(* For raised_test.sh: a function asks something of each element of what it is
+   given, and gets a slice. The goal asks that only where the element is a `u8`,
+   and what is assumed after the call leaves that out: it is always so, by the
+   slice's type. The second slice is in a record. *)
+let third (xs : [u8]) : u8
+  requires len xs > 2 && (forall (i in 0 .. len xs). xs.[i] < 9)
+  ensures result < 9
+= xs.[2]
+
+let of_rest (ys : [u8]) : u8
+  requires len ys > 4 && (forall (i in 0 .. len ys). ys.[i] < 9)
+  ensures result < 9
+= third ys.[1 ..]
+
+let held = type { xs : [u8]; n : usize }
+
+let nth (a : held) : u8
+  requires a.n < len a.xs && (forall (i in 0 .. len a.xs). a.xs.[i] < 9)
+  ensures result < 9
+= a.xs.[a.n]
+
+let of_record (ys : [u8]) : u8
+  requires len ys > 4 && (forall (i in 0 .. len ys). ys.[i] < 9)
+  ensures result < 9
+= nth { xs = ys.[1 ..]; n = 2 }
+
+(* How long the slices are that a slice of slices holds goes with them. *)
+let first (xss : [[u8]]) : u8
+  requires len xss > 0 && len xss.[0] > 2 && xss.[0].[2] < 5
+  ensures result < 5
+= xss.[0].[2]
+
+let second (xss : [[u8]]) : u8
+  requires len xss > 2 && len xss.[1] > 3 && xss.[1].[2] < 5
+  ensures result < 5
+= first xss.[1 ..]

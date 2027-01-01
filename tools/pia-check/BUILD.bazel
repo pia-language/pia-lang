@@ -1606,6 +1606,7 @@ sh_test(
         "$(rootpath testdata/chained.pia)",
         "$(rootpath testdata/joined.pia)",
         "$(rootpath testdata/turned.pia)",
+        "$(rootpath testdata/each_of_slice.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1625,6 +1626,7 @@ sh_test(
         "testdata/chained.pia",
         "testdata/joined.pia",
         "testdata/turned.pia",
+        "testdata/each_of_slice.pia",
         "testdata/either_cut.pia",
         "testdata/relaid.pia",
         "testdata/regained.pia",
