@@ -45,8 +45,7 @@
    "promises": 6,
    "calls": 3,
    "contracts": 4,
-   "asks": 1,
-   "entries": 15,
+   "entries": 2,
    "facts": 17,
    "instances": 1
   },
@@ -173,10 +172,7 @@
   "tests/verify/generic_concrete_call.pia": {},
   "tests/verify/generic_inherited_contract.pia": {},
   "tests/verify/generic_lemma_calls.pia": {},
-  "tests/verify/generic_linear_slots.pia": {
-   "asks": 1,
-   "entries": 2
-  },
+  "tests/verify/generic_linear_slots.pia": {},
   "tests/verify/generic_meets_concept.pia": {
    "instances": 2
   },
@@ -251,8 +247,7 @@
   "tests/verify/lent_bytes.pia": {
    "goals": 8,
    "promises": 2,
-   "contracts": 2,
-   "entries": 1
+   "contracts": 2
   },
   "tests/verify/lent_given.pia": {
    "goals": 7,
@@ -268,9 +263,7 @@
   "tests/verify/linear_loop_reassign.pia": {},
   "tests/verify/linear_overwrite.pia": {},
   "tests/verify/linear_slots.pia": {},
-  "tests/verify/linear_slots_errors.pia": {
-   "entries": 1
-  },
+  "tests/verify/linear_slots_errors.pia": {},
   "tests/verify/literal_type.pia": {
    "goals": 1,
    "entries": 1
@@ -284,7 +277,7 @@
    "goals": 1,
    "contracts": 1,
    "asks": 2,
-   "entries": 4
+   "entries": 2
   },
   "tests/verify/main_unit_init.pia": {},
   "tests/verify/memory_independent_cost.pia": {},
@@ -338,9 +331,7 @@
    "entries": 9,
    "facts": 1
   },
-  "tests/verify/quantified_slots.pia": {
-   "entries": 2
-  },
+  "tests/verify/quantified_slots.pia": {},
   "tests/verify/range_adaptors.pia": {},
   "tests/verify/range_arith.pia": {},
   "tests/verify/range_bounds.pia": {
@@ -396,10 +387,7 @@
    "entries": 2
   },
   "tests/verify/sediment_transport.pia": {},
-  "tests/verify/shapes.pia": {
-   "goals": 2,
-   "entries": 6
-  },
+  "tests/verify/shapes.pia": {},
   "tests/verify/shared_read_guards.pia": {},
   "tests/verify/shift_width.pia": {},
   "tests/verify/short_circuit_writes.pia": {},
@@ -428,9 +416,7 @@
   "tests/verify/spec_short_circuit.pia": {},
   "tests/verify/spec_short_circuit_generic.pia": {},
   "tests/verify/spec_slice_ranges.pia": {},
-  "tests/verify/spec_slot_states.pia": {
-   "entries": 2
-  },
+  "tests/verify/spec_slot_states.pia": {},
   "tests/verify/spread_fields.pia": {},
   "tests/verify/spread_foreign.pia": {},
   "tests/verify/spread_serial.pia": {},
@@ -463,7 +449,6 @@
    "goals": 3,
    "contracts": 1,
    "asks": 1,
-   "entries": 6,
    "facts": 1
   },
   "tests/verify/statics_concepts.pia": {

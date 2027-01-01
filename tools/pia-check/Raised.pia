@@ -57,7 +57,7 @@ import Pia.Check.Alike.Alike { has_two, does_pass, does_return }
 import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
 import Pia.Check.Reached.Reached { branch, count_of, strides, ranges, goes_on, turn, is_branch, is_turn }
 import Pia.Check.Parts.Parts { dwindles, does_dwindle }
-import Pia.Check.Asked.Asked { place, at_call, at_home, on_entry, shrinks, settled, does_shrink, outweighs, does_outweigh, is_settled, wants, says, does_say, tells, does_tell, does_want, note_calls, keeps, lowers, does_keep, eased, how_eased, does_lower, slotted, is_slotted, note_held }
+import Pia.Check.Asked.Asked { place, at_call, at_home, on_entry, shrinks, settled, does_shrink, outweighs, does_outweigh, is_settled, note_said, wants, says, does_say, tells, does_tell, does_want, note_calls, keeps, lowers, does_keep, eased, how_eased, in_type, is_in_type, does_lower, slotted, is_slotted, note_held }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
 import Pia.Check.Written.Written { day_of, the_day }
 import Pia.Check.Runs.Runs { many, the_many }
@@ -91,8 +91,6 @@ interface Raised = sig
   (** Term t says that a branch around operation i of the function is taken, or
      a loop's iteration reached. *)
   let spec around : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> bool
-  (** Term z says that term w is a number of the type named s. *)
-  let spec in_type : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (w : u32) -> (s : usize) -> bool
   (** Term z says that operand a of operation o is at least 0 and less than the
       length of its operand x. *)
   let spec inside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (x : u32) -> (a : u32) -> (z : u32) -> bool
@@ -167,18 +165,6 @@ let rec spec around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b
 = let p = get c.parent (b.op + i) in
   needed c k l n f b i t ||
   p <> 0 && p <= i && (branch c k l n b (p - 1) i t || turn c k l n f b (p - 1) i t || around c k l n f b (p - 1) t)
-
-let spec in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool @opaque
-= let x = arg_of l (b.term + z) 0 in
-  let y = arg_of l (b.term + z) 1 in
-  let lo = arg_of l (b.term + x) 0 in
-  let hi = arg_of l (b.term + y) 1 in
-  let p : near = start l.nend s + 9 in
-  s < len c.class && c.class.[s] >= 96 && c.class.[s] <= 100 &&
-  of_two c l b z 18 x y && of_two c l b x 30 lo w && of_two c l b y 30 w hi &&
-  top c l b lo = 29 && top c l b hi = 29 &&
-  same_number l.names p 44 (start l.nend (get l.top (b.term + lo)) + 30) 62 &&
-  same_number l.names (p + wide_as l.names p + 2) 62 (start l.nend (get l.top (b.term + hi)) + 30) 62
 
 let spec the_same (k : code) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool @opaque
 = known n b (operand k o a) && z = term_at k b (operand k o a)
@@ -303,24 +289,6 @@ with around
   let p = row c.parent (ob + i) in
   if p <> 0 && p <= i && (is_branch c k l n b (p - 1) i t || is_turn c k l n f b (p - 1) i t || is_around c k l n f b (p - 1) t) then true
   else is_needed c k l n f b i t
-
-let is_in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool
-  ensures result = in_type c l b z w s
-with in_type
-= if s >= len c.class then false
-  else if c.class.[s] < 96 || c.class.[s] > 100 then false
-  else (
-    let tb : usize = b.term in
-    let x = nth_arg l (tb + z) 0 in
-    let y = nth_arg l (tb + z) 1 in
-    let lo = nth_arg l (tb + x) 0 in
-    let hi = nth_arg l (tb + y) 1 in
-    let p : int{0..0x1_0000_0008} = from_row l.nend s + 9 in
-    let q : near = from_row l.nend (row l.top (tb + lo)) + 30 in
-    let r : near = from_row l.nend (row l.top (tb + hi)) + 30 in
-    is_of_two c l b z 18 x y && is_of_two c l b x 30 lo w && is_of_two c l b y 30 w hi &&
-    the_top c l b lo = 29 && the_top c l b hi = 29 &&
-    is_same_number l.names p 44 q 62 && is_same_number l.names (p + the_width l.names p + 2) 62 r 62)
 
 let is_the_same (k : code) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool
   ensures result = the_same k n b o a z
@@ -665,6 +633,7 @@ let is_owed (c : core) (f : usize) (first : usize) : bool
 (* Takes out of `owed` what row m of function f says that an `ensures` does. *)
 let find_said (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (proved : [u8]) (owed : inout mutable [u8]) (mark' : u8) (some : inout mutable usize) : unit
   requires W.ready c k l n w f b m
+  requires len w.mine = 0
 = for x in from_row l.xend m .. row l.xend m do
     if row c.how m = 8 then (
       if mark owed x = 0 && meaning c.class l.axiom x = 16 && W.is_upheld c k l n w f b m proved (row l.term x) 40 then put owed x mark' else ())
@@ -693,13 +662,13 @@ let restate (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : us
     (if left = false then ()
      else (
        W.note c k l f b m by one two since still own held size long said far slot;
-       let w : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = z; high = high; no = [] } in
+       let w : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = z; high = high; no = []; mine = []; theirs = [] } in
        let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
        if W.is_ready c k l n w f b m then find_said c k l n w f b m proved owed mark' some
        else (
          \ Its words may be so with nothing said of its terms.
          let none : table = { rule = []; clause = []; off = []; subst = [] } in
-         let w' : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = { fine = []; how = none; reach = []; low = []; held = z.held; last = [] }; high = []; no = [] } in
+         let w' : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = { fine = []; how = none; reach = []; low = []; held = z.held; last = [] }; high = []; no = []; mine = []; theirs = [] } in
          if W.is_ready c k l n w' f b m then find_said c k l n w' f b m proved owed mark' some else ())));
     m <- m + 1
   done;
@@ -773,6 +742,27 @@ let count_bidden (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f 
   done;
   some
 
+(* Names the other constants in what contract m asks for after the operands of
+   the `requires` of f, which piac writes in the same order. *)
+let note_asked (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (said : [u32]) (far : [u32]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+  ensures len own = old (len own) && len held = old (len held)
+= let k' : mutable code = k in
+  k'.said <- said;
+  k'.long <- far;
+  let e : mutable usize = from_row l.xend m in
+  let to = row l.xend m in
+  for p in from_row c.fend f .. row c.fend f
+    invariant len own = old (len own) && len held = old (len held)
+  do
+    if meaning c.class c.oname p <> 1 || row c.parent p <> 0 then ()
+    else (
+      while e < to && meaning c.class l.axiom e <> 15 decreases to -| e do e <- e + 1 done;
+      if e >= to then ()
+      else (
+        note_said c k' l by one two since own held still f { op = b.op; term = from_row l.tend m; value = b.value } p (row l.term e) (the_value b 0);
+        e <- e + 1))
+  done
+
 (* How many `requires` of function f every contract of f, the first of which is
    row `first`, asks of its callers, and how many more there are; and how many
    rows of those contracts say what one of f's `requires` does, and how many
@@ -802,7 +792,16 @@ let mark_required (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
       decreases len c.fname - m
     do
       W.note c k l f b m by one two since still own held size long said far slot;
-      let w : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = z; high = high; no = [] } in
+      \ A name that the contract has for nothing it is given, such as which
+      \ slots are empty or where a buffer starts, is for what the goals say.
+      for t in from_row l.tend m .. row l.tend m do
+        let name = row l.top t in
+        if row slot t = 0 && meaning c.class l.top t = 22 then (put own name (row n.own name); put held name (row n.held name)) else ()
+      done;
+      note_asked c k l f b m said far by one two since still own held;
+      let w : mutable W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = z; high = high; no = []; mine = []; theirs = [] } in
+      w.mine <- n.own;
+      w.theirs <- n.held;
       let n' : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
       (if W.is_ready c k l n' w f b m then (
          note_inner c k l n' w f b m at inner from whose;
