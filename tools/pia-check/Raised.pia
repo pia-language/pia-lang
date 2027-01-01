@@ -728,14 +728,27 @@ let list_required (c : core) (f : usize) (kept : inout mutable [u8]) : usize
   done;
   some
 
-(* Leaves in `kept` the `requires` that a row of contract m says too. *)
-let keep_sworn (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (kept : inout mutable [u8]) : unit
+(* Notes what the calls of function f give over the terms of its contract m. *)
+let note_inner (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) : unit
+  ensures len inner = old (len inner)
+= let q = row k.takes f in
+  let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
+  let k' : mutable code = k in
+  k'.said <- w.said;
+  k'.long <- w.far;
+  for t in from_row k.vend f .. row k.vend f invariant len inner = old (len inner) do put inner t 0 done;
+  note c k' l at w.size w.long n.by n.own n.one n.two n.since n.held n.still w.said_so.fine inner from whose f { op = b.op; term = from_row l.tend m; value = b.value } (row l.tend m) s
+
+(* Leaves in `kept` the `requires` that a row of contract m says too, with what
+   `inner` has for the calls where `some` is so. *)
+let keep_sworn (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (some : bool) (inner : [u32]) (from : [u32]) (whose : [u32]) (kept : inout mutable [u8]) : unit
   requires W.ready c k l n w f b m
+  requires some ==> W.inlined c k l n w inner from whose f b m
 = for p in from_row c.fend f .. row c.fend f do
     if mark kept p = 0 then ()
     else (
       let found : mutable bool = false in
-      for e in from_row l.xend m .. row l.xend m do (if found then () else found <- W.is_sworn c k l n w f b m e p) done;
+      for e in from_row l.xend m .. row l.xend m do (if found then () else found <- W.is_sworn c k l n w f b m e p || some && W.is_sworn_with c k l n w inner f b m e p) done;
       put kept p (if found then 1 else 0))
   done
 
@@ -747,14 +760,15 @@ let count_rows (c : core) (l : logic) (m : usize) : usize
   some
 
 (* How many of those say what a `requires` of f does, which each call proves. *)
-let count_bidden (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) : usize
+let count_bidden (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (with_calls : bool) (inner : [u32]) (from : [u32]) (whose : [u32]) : usize
   requires W.ready c k l n w f b m
+  requires with_calls ==> W.inlined c k l n w inner from whose f b m
 = let some : mutable usize = 0 in
   for e in from_row l.xend m .. row l.xend m do
     if meaning c.class l.axiom e <> 15 then ()
     else (
       let found : mutable bool = false in
-      for p in from_row c.fend f .. row c.fend f do (if found then () else found <- W.is_sworn c k l n w f b m e p) done;
+      for p in from_row c.fend f .. row c.fend f do (if found then () else found <- W.is_sworn c k l n w f b m e p || with_calls && W.is_sworn_with c k l n w inner f b m e p) done;
       if found then some <- some +| 1 else ())
   done;
   some
@@ -763,7 +777,7 @@ let count_bidden (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f 
    row `first`, asks of its callers, and how many more there are; and how many
    rows of those contracts say what one of f's `requires` does, and how many
    more there are. Marks with 4 each fact that comes from one of the first. *)
-let mark_required (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (first : usize) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (slot : inout mutable [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (kept : inout mutable [u8]) (z : terms) (high : [u32]) (sure : bool) (ranged : inout mutable [u8]) : (some : usize, lack : usize, bidden : usize, beyond : usize)
+let mark_required (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (first : usize) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (slot : inout mutable [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (kept : inout mutable [u8]) (z : terms) (high : [u32]) (sure : bool) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (ranged : inout mutable [u8]) : (some : usize, lack : usize, bidden : usize, beyond : usize)
   ensures len ranged = old (len ranged)
   ensures forall (x in 0 .. len ranged). ranged.[x] <> 0 ==> old ranged.[x] <> 0 || (exists (p in 0 .. len c.oname). claimed c k l n f b p x)
 = let all = list_required c f kept in
@@ -791,8 +805,12 @@ let mark_required (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
       let w : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = z; high = high; no = [] } in
       let n' : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
       (if W.is_ready c k l n' w f b m then (
-         keep_sworn c k l n' w f b m kept;
-         bidden <- bidden +| count_bidden c k l n' w f b m)
+         note_inner c k l n' w f b m at inner from whose;
+         let hi = row k.vend f in
+         let calls : [u32] = if hi <= len inner then inner.[0 .. hi] else inner in
+         let is = W.is_inlined c k l n' w calls from whose f b m in
+         keep_sworn c k l n' w f b m is calls from whose kept;
+         bidden <- bidden +| count_bidden c k l n' w f b m is calls from whose)
        else for p in from_row c.fend f .. row c.fend f do put kept p 0 done);
       m <- m + 1
     done;
@@ -864,6 +882,10 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
   for x in 0 .. len owed do put owed x 0 done;
   order c calls high inner from;
   ready c l shut reach low first';
+  \ `restate` changes these only for the values of the function in hand, so the
+  \ contracts of those it calls keep theirs.
+  for v in 0 .. len said' do put said' v (row k.said v) done;
+  for v in 0 .. len far' do put far' v (row k.long v) done;
   let used : mutable usize = 0 in
   for f in 0 .. len c.fname
     invariant len subst <= 0xffff_ffff && used <= len subst
@@ -948,7 +970,7 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
           due <- 1)));
       let again = restate c k l f b (if home = 0 then 0 else home - 1) by one two since still own held own' held' slot size' long' said' far' proved { fine = fine; how = how; reach = reach; low = low; held = bare'; last = last } high owed due in
       \ Last, as it writes over what the promises were matched with.
-      let asked, unasked, held'', over = if first = 0 then (0usize, 0usize, 0usize, 0usize) else mark_required c k l n f b (first - 1) by one two since still own' held' slot size' long' said' far' proved { fine = fine; how = how; reach = reach; low = low; held = bare'; last = last } high (good && right) ranged in
+      let asked, unasked, held'', over = if first = 0 then (0usize, 0usize, 0usize, 0usize) else mark_required c k l n f b (first - 1) by one two since still own' held' slot size' long' said' far' proved { fine = fine; how = how; reach = reach; low = low; held = bare'; last = last } high (good && right) at inner from whose ranged in
       \ The goals of f take the one contract's word for what it asks, not the code's.
       bidden <- bidden +| held'';
       beyond <- beyond +| over;

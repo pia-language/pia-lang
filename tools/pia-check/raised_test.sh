@@ -1383,9 +1383,17 @@ if turn; then
   core=$tmp/sworn.core
   "$piac" --verify --no-lint --core-file="$core" "$sworn" >/dev/null ||
     fail "piac, on sworn"
-  expect 0 "$core" "2 preconditions that goals may assume are what the code asks"
+  expect 0 "$core" "6 preconditions that goals may assume are what the code asks"
   expect 0 "$core" "0 more may be more than a call is asked for"
-  LC_ALL=C sed "s/bv<900>/bv<500>/g" "$core" >"$tmp/bad.core"
-  expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
+  for change in "900 500 1" "20 90 1" "10 90 2"; do
+    rest=${change#* }
+    LC_ALL=C sed "s/bv<${change%% *}>/bv<${rest% *}>/g" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${rest#* } more may be more than a call is asked for"
+  done
+  # One that calls a function is as good as what is known of that one: here a
+  # contract that says 600 where the code says 700.
+  expect 0 "$core" "5 more are what a function gives by its own code"
+  LC_ALL=C sed "s/bv<700>/bv<600>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "4 more are what a function gives by its own code"
 fi
 echo PASS

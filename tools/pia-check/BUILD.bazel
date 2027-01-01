@@ -816,6 +816,7 @@ pia_library(
         ":core_file",
         ":forms",
         ":given",
+        ":inlined",
         ":names",
         ":promises",
         ":returns",

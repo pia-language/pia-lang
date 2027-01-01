@@ -9,3 +9,28 @@ let next (x : u32) : u32
 let calls (y : u32) : u32
   requires y < 50
 = next y
+
+(* One may call a function, which counts for what its own code gives. *)
+let small (x : u32) : bool = x < 700
+
+let third (x : u32) : u32
+  requires small x
+= x / 3
+
+(* The buffers that a slice of records is have one length. *)
+let cell = type { n : u32; m : u8 }
+
+let head (xs : [cell]) : u32
+  requires len xs > 0 && xs.[0].n > 20
+= xs.[0].n
+
+(* One that is lent, and not given back, has one name before and after. *)
+let view = type { at : [u32] }
+
+let first (v : borrowed inout mutable view) : unit
+  requires len v.at > 10
+= v.at.[0] <- 1
+
+let lent (xs : borrowed mutable [u32]) : unit
+  requires len xs > 10
+= let v : mutable view = { at = xs } in first v
