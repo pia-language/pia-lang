@@ -86,6 +86,7 @@ nav:
       - What a type has to promise: book/concepts.md
       - Functions as values: book/functions.md
       - Memory that grows: book/memory.md
+      - State that lasts: book/state.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md

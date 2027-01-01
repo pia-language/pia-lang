@@ -72,6 +72,7 @@ BOOK = [
     "//docs:book/modules.md",
     "//docs:book/owners.md",
     "//docs:book/promises.md",
+    "//docs:book/state.md",
     "//docs:book/states.md",
     "//docs:book/tank.md",
 ]

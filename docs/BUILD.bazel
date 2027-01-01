@@ -10,6 +10,7 @@ exports_files([
     "book/memory.md",
     "book/modules.md",
     "book/owners.md",
+    "book/state.md",
     "book/states.md",
     "book/promises.md",
     "book/tank.md",
