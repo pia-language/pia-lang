@@ -92,6 +92,9 @@ handed_on=${86}
 relaid=${87}
 either_cut=${88}
 asked_of_part=${89}
+cut_when_called=${90}
+chained=${91}
+joined=${92}
 
 asks() {
   said "$1" "$line"
@@ -511,7 +514,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   expect 0 "$core" "0 more are of one that is proved another way"
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
-  code 9 28 19 54
+  code 9 27 18 54
   facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
   # A clause that the code of its `ensures` says needs none of the goal's terms.
   wanted 9 $((facts + $(word 6))) "$(word 6)" 9
@@ -896,7 +899,7 @@ if turn; then
   expect 0 "$core" "1 more may not, for all that the rules here show"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") goals of slices of records ask what the code says, not 10"
   renamed "pia.slice 1" "func.call 5" "func.return 10"
-  code 10 29 11 55
+  code 10 29 10 55
   line=" calls pass, and get back, slices of one length"
   [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls pass slices of one length, not 3"
   renamed "pia.slice 0" "func.return 1"
@@ -1634,5 +1637,50 @@ if turn; then
   expect 0 "$tmp/bad.core" "3 more may be more than a call is asked for"
   line=" preconditions that goals may assume are what the code asks of a call"
   code 4 4 14 74
+fi
+
+# A call is asked for what the callee's `requires` says of a slice that the callee
+# makes: of its elements and its length, and not with another end or index.
+if turn; then
+  core=$tmp/cut_when_called.core
+  "$piac" --verify --no-lint --core-file="$core" "$cut_when_called" >/dev/null ||
+    fail "piac, on cut_when_called"
+  expect 0 "$core" "13 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "4 more ask for something that no rule here says yet"
+  LC_ALL=C sed "s/#smt.bv<3>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "3 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 13 14 7 96
+fi
+
+# What an `if` in an arm of another gives is one of its slices, whichever it is:
+# not where a slice starts elsewhere.
+if turn; then
+  core=$tmp/chained.core
+  "$piac" --verify --no-lint --core-file="$core" "$chained" >/dev/null ||
+    fail "piac, on chained"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<4>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "4 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 7 22 11 50
+fi
+
+# A claim about each element may stand beside another, in a `requires` or on a
+# condition of a loop's invariant. Changing what its terms are applied to takes it
+# away, but where that says no more than before.
+if turn; then
+  core=$tmp/joined.core
+  "$piac" --verify --no-lint --core-file="$core" "$joined" >/dev/null ||
+    fail "piac, on joined"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  line=" goals ask what the rules here say of the code"
+  code 8 22 3 92
+  line=" more are taken on the compiler's word"
+  wanted 0 $((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4))) "$(word 5)" 304
 fi
 echo PASS
