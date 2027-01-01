@@ -100,6 +100,7 @@ each_of_slice=${94}
 unread=${95}
 like_shaped=${96}
 typed_sums=${97}
+by_round=${98}
 
 asks() {
   said "$1" "$line"
@@ -1776,5 +1777,24 @@ if turn; then
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((args + 155)) 15
   expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
+fi
+
+# Of any index 100 less it may be below 0, and the product of two may not fit: a
+# loop's variable has the type that its first operation shows that it fits. Of 0 less
+# the variable it may be below 0 all the same, and a fact that this operation may
+# assume does not rest on what it shows.
+if turn; then
+  core=$tmp/by_round.core
+  "$piac" --verify --no-lint --core-file="$core" "$by_round" >/dev/null ||
+    fail "piac, on by_round"
+  expect 0 "$core" "10 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + 101)) 2
+  expect 0 "$tmp/bad.core" "4 more are taken on the compiler's word"
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + $(word 5) + 2 * $(word 6) + 15)) 7
+  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 fi
 echo PASS
