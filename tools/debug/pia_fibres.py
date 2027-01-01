@@ -47,8 +47,10 @@ STATES = {0: "suspended", 1: "ended", 2: "cancelled"}
 # slabs, by the bytes of a unit of each. A global holds each field of a static:
 # 12 for a slab, of which the first is its bytes, an address and a length, and
 # two say how many spans of 64 units it has and how many were ever used.
-POOL = "__pia_state_Pia$Mem$Spans$runs.pool$", (16384,)
-FAR = "__pia_state_Pia$Mem$Heap$local.far$", (8, 512, 32768, 2097152)
+# Each with the field its first slab starts at: the far heap's record has
+# its word of free blocks and the word's span and class first (#1300).
+POOL = "__pia_state_Pia$Mem$Spans$runs.pool$", (16384,), 1
+FAR = "__pia_state_Pia$Mem$Heap$local.far$", (8, 512, 32768, 2097152), 3
 SLAB, SPANS, USED = 12, 7, 8
 # In a slab, also where the free blocks of each span are, a bit for each, and
 # the span's class: its blocks are 1 << class units. Class 7 has none.
@@ -126,7 +128,7 @@ def slabs(target):
     """The slabs in use that the types share, each as its bytes, how many of
     its spans were ever used, where their free blocks and their classes are,
     and the bytes of a unit."""
-    for name, units in (POOL, FAR):
+    for name, units, start in (POOL, FAR):
         def field(which):
             # LLVM names a field's global anew when it splits one.
             at = target.symbol(name + which) or \
@@ -146,7 +148,7 @@ def slabs(target):
         if made != b"\1":
             continue
         for t, unit in enumerate(units):
-            first = 1 + t * SLAB
+            first = start + t * SLAB
             base, size, free, classes, spans, used = (
                 words(target, field("%d%s" % (first + n, part)), 1)[0]
                 for n, part in ((0, "$a"), (0, "$l"), (FREE, "$a"),
