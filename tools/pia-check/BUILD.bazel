@@ -246,6 +246,8 @@ pia_library(
         ":core_file",
         ":literals",
         ":loops",
+        ":ranges",
+        ":sizes",
         ":terms",
     ],
 )
@@ -1642,6 +1644,7 @@ sh_test(
         "$(rootpath testdata/like_shaped.pia)",
         "$(rootpath testdata/typed_sums.pia)",
         "$(rootpath testdata/by_round.pia)",
+        "$(rootpath testdata/by_steps.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1666,6 +1669,7 @@ sh_test(
         "testdata/like_shaped.pia",
         "testdata/typed_sums.pia",
         "testdata/by_round.pia",
+        "testdata/by_steps.pia",
         "testdata/either_cut.pia",
         "testdata/relaid.pia",
         "testdata/regained.pia",

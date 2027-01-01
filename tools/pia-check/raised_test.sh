@@ -101,6 +101,7 @@ unread=${95}
 like_shaped=${96}
 typed_sums=${97}
 by_round=${98}
+by_steps=${99}
 
 asks() {
   said "$1" "$line"
@@ -1796,5 +1797,22 @@ if turn; then
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((args + $(word 5) + 2 * $(word 6) + 15)) 7
   expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+fi
+
+# After a loop that goes in steps its variable is no less than the end and less than
+# a step past it. It is not always less than one past it, and that it is a whole
+# number of other steps from the start is not so either.
+if turn; then
+  core=$tmp/by_steps.core
+  "$piac" --verify --no-lint --core-file="$core" "$by_steps" >/dev/null ||
+    fail "piac, on by_steps"
+  expect 0 "$core" "18 more are a loop's invariant"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for at in "97 26" "103 32"; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + ${at% *})) "${at#* }"
+    expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+  done
 fi
 echo PASS
