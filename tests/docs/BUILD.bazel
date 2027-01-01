@@ -61,9 +61,11 @@ py_test(
 # purpose included, and the reports it shows.
 BOOK = [
     "//docs:book/concepts.md",
+    "//docs:book/cost.md",
     "//docs:book/daylog.md",
     "//docs:book/errors.md",
     "//docs:book/fast.md",
+    "//docs:book/floats.md",
     "//docs:book/foreign.md",
     "//docs:book/functions.md",
     "//docs:book/generics.md",
@@ -71,6 +73,7 @@ BOOK = [
     "//docs:book/integers.md",
     "//docs:book/lemmas.md",
     "//docs:book/loops.md",
+    "//docs:book/meets.md",
     "//docs:book/memory.md",
     "//docs:book/mixed.md",
     "//docs:book/modules.md",
