@@ -79,6 +79,7 @@ stateful=${73}
 measured=${74}
 sworn=${75}
 unnamed=${76}
+doubly=${77}
 
 asks() {
   said "$1" "$line"
@@ -1412,5 +1413,25 @@ if turn; then
     LC_ALL=C sed "$change" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
   done
+fi
+# And one that reads a buffer where a function of the variables of two or three
+# quantifiers, one inside another, says: what that function gives holds of them
+# because each has the range that its own quantifier gives it.
+if turn; then
+  core=$tmp/doubly.core
+  "$piac" --verify --no-lint --core-file="$core" "$doubly" >/dev/null ||
+    fail "piac, on doubly"
+  expect 0 "$core" "4 preconditions that goals may assume are what the code asks"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  for change in "1 s/bv<7>/bv<6>/g" "1 s/bv<77>/bv<66>/g" \
+    "2 s/bv<65535>/bv<65536>/g" "2 s/bv<255>/bv<256>/g" \
+    "2 s/bv<65535>/bv<65534>/g" "2 s/<0, 65535>/<0, 65536>/g" \
+    "2 s/<0, 255>/<0, 256>/g"; do
+    LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${change%% *} more may be more than a call is asked for"
+  done
+  # What it gives is its own code's, though.
+  LC_ALL=C sed "s/bv<5>/bv<4>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "5 facts of what a function in a specification means"
 fi
 echo PASS

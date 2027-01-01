@@ -1,0 +1,21 @@
+(* Preconditions that read a buffer where a function of two quantified
+   variables says, one from each of two quantifiers (raised_test.sh). *)
+
+let spec place (i : usize) (j : usize) : usize @opaque
+  ensures result < 5
+= if i < j then 4 else 0
+
+let spec spot (i : u16) (j : u8) (k : u8) : usize @opaque
+  ensures result < 11
+= if i < j && j < k then 10 else 0
+
+let low (c : [u32]) (n : usize) : u32
+  requires n < 100 && len c > 0
+  requires forall (i in 0 .. n) (j in 0 .. n). c.[place i j] < 7
+= c.[0]
+
+(* Three deep, each variable of its own type. *)
+let deep (c : [u32]) (m : u16) (n : u8) : u32
+  requires len c > 0
+  requires forall (i in 0 .. m) (j in 0 .. n) (k in 0 .. n). c.[spot i j k] < 77
+= c.[0]
