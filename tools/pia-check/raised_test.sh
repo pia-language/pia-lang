@@ -1537,7 +1537,8 @@ fi
 # the name of another function for the value, the contract is no longer what is asked.
 if turn; then
   core=$tmp/deep.core
-  "$piac" --verify --no-lint --core-file="$core" "$deep" >/dev/null ||
+  # The function is proved only for its own target, whatever this machine is.
+  "$piac" --verify --no-lint --target=x86_64-unknown-linux-gnu --core-file="$core" "$deep" >/dev/null ||
     fail "piac, on deep"
   expect 0 "$core" "13 goals ask what the rules here say of the code"
   expect 0 "$core" "4 preconditions that goals may assume are what the code asks of a call"
