@@ -267,9 +267,7 @@
   "tests/verify/module_state_region.pia": {},
   "tests/verify/mutable_locals.pia": {},
   "tests/verify/mutual_recursion.pia": {},
-  "tests/verify/negative_bounds.pia": {
-   "facts": 2
-  },
+  "tests/verify/negative_bounds.pia": {},
   "tests/verify/nullary_requirement.pia": {},
   "tests/verify/opaque_nested.pia": {
    "facts": 1
