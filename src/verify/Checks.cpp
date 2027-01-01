@@ -12,10 +12,12 @@
 #include <thread>
 #include <utility>
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SMT/IR/SMTDialect.h"
 #include "mlir/Dialect/SMT/IR/SMTOps.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Matchers.h"
 #include "pia-solve/Signature.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
@@ -582,9 +584,9 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
   std::vector<const Proof *> work;
   std::set<std::pair<std::string, int64_t>> asked;
   for (auto &[key, prs] : trusted) {
-    bool fact = llvm::any_of(prs, [&](const Proof *pr) {
-      return narrowsFact(outcomes[pr->outcome].kind);
-    });
+    bool fact = options.narrowAll || llvm::any_of(prs, [&](const Proof *pr) {
+                  return narrowsFact(outcomes[pr->outcome].kind);
+                });
     if (!fact)
       continue;
     asked.insert(key);
@@ -966,6 +968,72 @@ static Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
     options.proofMemory->store(key, std::move(e));
   }
   return h;
+}
+
+std::vector<Wrong> checkExterns(mlir::ModuleOp module, const Options &options,
+                                Stats &st) {
+  std::vector<Wrong> wrong;
+  auto claims = [](mlir::func::FuncOp f) {
+    return llvm::any_of(
+        f.getBody().getOps<contract::EnsuresOp>(), [](contract::EnsuresOp e) {
+          return !mlir::matchPattern(e.getPredicate(), mlir::m_One());
+        });
+  };
+  std::vector<mlir::func::FuncOp> externs;
+  for (auto f : module.getOps<mlir::func::FuncOp>())
+    if (!f.isExternal() && f->hasAttr("pia.extern") &&
+        !f->hasAttr("pia.model") && claims(f))
+      externs.push_back(f);
+  if (externs.empty())
+    return wrong;
+  // In a copy, each stub assumes what it promises, as its callers do, and
+  // then has a goal to ask for: its hypotheses are its contract and types.
+  mlir::OwningOpRef<mlir::ModuleOp> copy(module.clone());
+  mlir::SymbolTable symbols(*copy);
+  std::vector<mlir::func::FuncOp> stubs;
+  for (mlir::func::FuncOp f : externs) {
+    auto stub = symbols.lookup<mlir::func::FuncOp>(f.getSymName());
+    stub->removeAttr("pia.extern");
+    for (auto e : llvm::make_early_inc_range(
+             stub.getBody().getOps<contract::EnsuresOp>())) {
+      mlir::OpBuilder b(e);
+      contract::AssumeOp::create(b, e.getLoc(), e.getPredicate());
+      e.erase();
+    }
+    mlir::OpBuilder b(stub.getBody().back().getTerminator());
+    auto no =
+        mlir::arith::ConstantOp::create(b, f.getLoc(), b.getBoolAttr(false));
+    contract::ObligationOp::create(b, f.getLoc(),
+                                   contract::ObligationKind::assert_, no);
+    stubs.push_back(stub);
+  }
+  const ModuleScan scan(*copy);
+  for (auto [f, stub] : llvm::zip(externs, stubs)) {
+    unsigned width = encodingWidth(*copy, stub, &symbols);
+    std::vector<Goal> goals;
+    buildQuery(*copy, scan, stub, width, -1, goals);
+    if (goals.empty())
+      continue;
+    Outcome out;
+    ++st.vacuityChecks;
+    Hypotheses h = askHypotheses(*copy, scan, stub, width, goals.size() - 1,
+                                 /*allAxioms=*/false, options, st, out);
+    st.vacuityCost += out.cost;
+    if (h.result == z3::unknown)
+      ++st.vacuityUnknown;
+    if (h.result != z3::unsat)
+      continue;
+    ++st.vacuous;
+    out.status = Status::Failed;
+    out.kind = contract::ObligationKind::ensures;
+    out.where = formatLoc(f.getLoc());
+    out.function = f.getSymName().str();
+    out.claim = cat("the contract of the extern '", out.function, "' can hold");
+    out.method = "what it requires, ensures and says in its types contradict "
+                 "each other, so a call of it proves anything";
+    wrong.push_back({f, std::move(out)});
+  }
+  return wrong;
 }
 
 void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,

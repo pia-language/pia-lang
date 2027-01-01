@@ -46,7 +46,7 @@ let lemma through (x : Good.s) : unit ensures Good.f x < 11 = uses_f x
 // CHECK: trust_checks.pia:17:3: trusted: the axiom 'Good.g_small', since the theory 'Good' has no model
 // CHECK-NEXT: used by no proved goal
 // CHECK: 5 trusted items
-// CHECK: 2 of 3 proved goals rest on a trusted axiom; the other 1 are fully proved
+// CHECK: 2 of 3 proved goals rest on a trusted item; the other 1 are fully proved
 // CHECK: trust_checks.pia:26:3: failed: the axioms of the theory 'Bad' are consistent [they contradict each other: Bad.one, Bad.zero]
 *)
 

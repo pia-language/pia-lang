@@ -92,7 +92,7 @@ let lemma sum_plus_one (m : int) : unit
 // TRUST-NEXT: sums.pia:{{[0-9]+}}:{{[0-9]+}}: lean: 'origin_within', proved by the Lean theorem 'Proofs.origin_within'
 // TRUST-NEXT: used by no proved goal
 // TRUST-NEXT: 3 lemmas proved in Lean, which rest on Lean's kernel and on piac's translation of the statement into Lean
-// TRUST-NEXT: 0 of {{[0-9]+}} proved goals rest on a trusted axiom
+// TRUST-NEXT: 0 of {{[0-9]+}} proved goals rest on a trusted item
 // TRUST-NEXT: {{[1-9][0-9]*}} of {{[0-9]+}} proved goals use a lemma proved in Lean
 // TRUST: module (program)
 // TRUST: proved lean sum_nonneg [[SUM]] by Proofs.sum_nonneg (leanprover/lean4:v4.36.0; axioms

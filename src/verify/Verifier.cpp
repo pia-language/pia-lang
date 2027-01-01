@@ -1944,7 +1944,8 @@ std::string manifestOptions(const Options &options,
                             const solve::Options &solving) {
   return cat(solve::optionsText(solving), "probe-arms ",
              unsigned(options.probeArms), "\nnarrow-trust ",
-             unsigned(options.narrowTrust), "\npresburger ",
+             unsigned(options.narrowTrust),
+             options.narrowAll ? "\nnarrow-all" : "", "\npresburger ",
              unsigned(options.presburger), "\n");
 }
 
@@ -3635,7 +3636,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         // on --jobs threads (encodePending). Only what needs this walk's
         // shared state is found here: the goal in the witness copy.
         PendingJob p{jobs.size(), fn, i, width};
-        p.trackPremises = options.narrowTrust && narrowsFact(g.kind);
+        p.trackPremises =
+            options.narrowTrust && (options.narrowAll || narrowsFact(g.kind));
         p.guardedSpec = g.guarded && fn->hasAttr(PiaDialect::getSpecAttrName());
         p.guards = encodeGuarded && g.guarded;
         if (auto w = witnessOf.find(fn.getSymName().str());
@@ -3801,7 +3803,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                                             coreTermsOf, scan, metBy))))
       st.coreUnwritten = true;
   }
-  if (options.checkVacuity) checkVacuity(module, proofs, outcomes, opOf, options, st);
+  if (options.checkVacuity) {
+    checkVacuity(module, proofs, outcomes, opOf, options, st);
+    for (Wrong &w : checkExterns(module, options, st)) {
+      opOf.push_back(w.op);
+      outcomes.push_back(std::move(w.outcome));
+    }
+  }
   // `--emit=goals` writes goals, not code: the build that compiles the
   // module asks the probes (ADR 0115).
   bool compiling = options.goalsDir.empty() || options.assumeEncoded;
@@ -3972,11 +3980,13 @@ static llvm::SetVector<mlir::StringRef> functionsUsed(mlir::func::FuncOp f) {
 
 // The trusted items each proved outcome may rest on (classifyTrust), and, in
 // `values`, those behind the ranges of the values each function is given by
-// what it calls.
+// what it calls. An item that only stands for the proofs of some functions of
+// the module is listed with them in `through`.
 std::vector<std::set<std::string>>
 trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
            const std::set<std::string> &trustedFunctions,
-           std::map<std::string, std::set<std::string>> *values) {
+           std::map<std::string, std::set<std::string>> *values,
+           std::map<std::string, std::set<std::string>> *through) {
   // Looked up for every premise of every outcome, round after round: a
   // module's lookupSymbol scans all its functions each time.
   mlir::SymbolTable symbols(module);
@@ -4057,6 +4067,12 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
     });
     return found;
   };
+  // The item `item`, which stands for the proof of `function`.
+  auto proofOf = [&](std::string item, const std::string &function) {
+    if (through)
+      (*through)[item].insert(function);
+    return item;
+  };
   // What the contract of `callee` rests on, if that is a trusted item.
   auto contractItem = [&](const std::string &callee) -> std::string {
     auto f = symbols.lookup<mlir::func::FuncOp>(callee);
@@ -4067,7 +4083,8 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
         (f && f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
       return cat("the lowering of '", callee, "'");
     if (trusted.contains(callee))
-      return cat("the contract of '", shownCallee(callee), "'");
+      return proofOf(cat("the contract of '", shownCallee(callee), "'"),
+                     callee);
     // An import whose interface marks it trusted in its own module.
     if (f && f->hasAttr("pia.trusted_contract"))
       return cat("the contract of '", callee, "', trusted in its module");
@@ -4139,13 +4156,15 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
           std::string generic = inst.getValue().str();
           for (const std::string &g : proofsOf[generic])
             if (trusted.count(g))
-              out.insert(cat("the generic proof of '", generic, "'"));
+              out.insert(
+                  proofOf(cat("the generic proof of '", generic, "'"), g));
           auto args = f->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
           for (const std::string &c : conceptsOf[generic]) {
             for (size_t j : checksOf[c])
               if (!items[j].empty() && atTypes(outcomes[j].function, args))
-                out.insert(
-                    cat("the use check of '", outcomes[j].function, "'"));
+                out.insert(proofOf(
+                    cat("the use check of '", outcomes[j].function, "'"),
+                    outcomes[j].function));
             for (mlir::func::FuncOp u : certifiedOf[c])
               if (atTypes(u.getSymName().str(), args) && certifiedTrusted(u))
                 out.insert(cat("the use check of '", u.getSymName().str(),
@@ -4333,6 +4352,36 @@ void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
   for (const auto &[f, from] : trustedInputs(module, symbols, values))
     if (auto fn = symbols.lookup<mlir::func::FuncOp>(f); fn && !from.empty())
       mark(fn, "pia.trusted_inputs", from);
+}
+
+std::vector<std::set<std::string>>
+trustSources(mlir::ModuleOp module, const std::vector<Outcome> &outcomes) {
+  std::map<std::string, std::set<std::string>> values, through;
+  std::vector<std::set<std::string>> items =
+      trustItems(module, outcomes, {}, &values, &through);
+  // Each function's items, those of all its proofs and of its values.
+  std::map<std::string, std::set<std::string>> of = std::move(values);
+  for (size_t i = 0; i < outcomes.size(); ++i)
+    of[outcomes[i].function].insert(items[i].begin(), items[i].end());
+  for (std::set<std::string> &from : items) {
+    std::set<std::string> sources, seen;
+    std::vector<std::string> todo(from.begin(), from.end());
+    while (!todo.empty()) {
+      std::string item = std::move(todo.back());
+      todo.pop_back();
+      if (!seen.insert(item).second)
+        continue;
+      auto t = through.find(item);
+      if (t == through.end()) {
+        sources.insert(std::move(item));
+        continue;
+      }
+      for (const std::string &f : t->second)
+        todo.insert(todo.end(), of[f].begin(), of[f].end());
+    }
+    from = std::move(sources);
+  }
+  return items;
 }
 
 std::set<std::string> trustBehind(mlir::ModuleOp module,

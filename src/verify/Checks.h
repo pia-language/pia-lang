@@ -78,11 +78,13 @@ struct Proof {
 
 // The trusted items each proved outcome may rest on (classifyTrust), and, in
 // `values`, those behind the ranges of the values each function is given by
-// what it calls.
+// what it calls. An item that only stands for the proofs of some functions of
+// the module, such as "the contract of 'f'", is listed with them in `through`.
 std::vector<std::set<std::string>>
 trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
            const std::set<std::string> &trustedFunctions,
-           std::map<std::string, std::set<std::string>> *values = nullptr);
+           std::map<std::string, std::set<std::string>> *values = nullptr,
+           std::map<std::string, std::set<std::string>> *through = nullptr);
 
 // The goals a fact rests on by itself (narrowTrust).
 bool narrowsFact(contract::ObligationKind k);
@@ -91,6 +93,11 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
                  const std::map<Operation *, std::vector<Operation *>> &goalOps,
                  std::vector<Outcome> &outcomes, const Options &options,
                  Stats &st);
+
+// The externs whose contracts nothing can meet, such as `ensures result < 0 &&
+// result > 0`, each as a failed outcome: a call of one proves anything (#2531).
+std::vector<Wrong> checkExterns(mlir::ModuleOp module, const Options &options,
+                                Stats &st);
 
 void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
                   std::vector<Outcome> &outcomes,

@@ -1,0 +1,46 @@
+(* A goal whose proof used the contract of a foreign function rests on a
+   trusted item (#2531): `--trust-report --why` counts it as such and lists it
+   under the extern, whether the contract is an `ensures` or a range in the
+   type, and through any number of calls. A goal that is only given the
+   contract, and never uses it, is fully proved.
+// RUN: piac --verify --no-lint --trust-report --why %s | FileCheck %s
+*)
+
+let level () : i32
+  ensures result <= 100
+= extern "level"
+
+let sensor () : int{0..100}
+  ensures true
+= extern "sensor"
+
+let unused () : i32
+  ensures result <= 7
+= extern "unused"
+
+let twice () : i32
+  ensures result <= 100
+= level ()
+
+let further () : i32
+  ensures result <= 200
+= twice ()
+
+(* Intervals prove this `+` from the type of what C returns. *)
+let more () : i32 = sensor () + 1
+
+(* `level` is called, but this `*` needs only `x`. *)
+let alone (x : u8) : u32
+= let _ = level () in
+  x * 2
+
+(* Expected report.
+// CHECK: trust_externs.pia:9:1: trusted: the contract of the foreign function 'level' (C symbol 'level')
+// CHECK-NEXT: used by: {{.*}}trust_externs.pia:22:3, {{.*}}trust_externs.pia:26:3{{$}}
+// CHECK-NEXT: trust_externs.pia:13:1: trusted: the contract of the foreign function 'sensor' (C symbol 'sensor')
+// CHECK-NEXT: used by: {{.*}}trust_externs.pia:30:31{{$}}
+// CHECK-NEXT: trust_externs.pia:17:1: trusted: the contract of the foreign function 'unused' (C symbol 'unused')
+// CHECK-NEXT: used by no proved goal
+// CHECK-NEXT: 3 trusted items
+// CHECK: 3 of 4 proved goals rest on a trusted item; the other 1 are fully proved
+*)
