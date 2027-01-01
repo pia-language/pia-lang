@@ -36,4 +36,8 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [Several things at once](together.md): loops on every processor, tasks that wait, channels, and a tank behind a lock
 - [Calling C, and what you trust](foreign.md): a driver written in C, how little to believe of it, and how to ask what a proof rests on
 
+**Part 4: Proving more**
+
+- [Saying what you mean](lemmas.md): specifications with names, lemmas, proof by induction, and a day on which no water is lost
+
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

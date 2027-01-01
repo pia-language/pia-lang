@@ -7,6 +7,7 @@ exports_files([
     "book/generics.md",
     "book/hello.md",
     "book/integers.md",
+    "book/lemmas.md",
     "book/loops.md",
     "book/memory.md",
     "book/modules.md",
