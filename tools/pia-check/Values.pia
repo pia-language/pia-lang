@@ -38,7 +38,8 @@
 
    A term counts in 68 or 132 bits, and the code in whole numbers, so a mark
    also has how great the number may be: `size` is 1 more than a count of bits
-   that hold it, and a sum, a difference, a product or a shift to the left is
+   that hold it, those of its type at most where its own goal says that it is in
+   that, as the one that makes a loop's variable a number does, and a sum, a difference, a product or a shift to the left is
    marked only when its term has room for it, which for a shift takes a literal
    that says how far (#2086). In a contract nothing else says so, as no goal there
    keeps a result in its type (#2078).
@@ -553,7 +554,7 @@ let spec made_so (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
   else if q = 67 || q = 68 then spells c k l b o w && s = number_size l (start l.nend (get k.detail o) + 6)
   else if q = 79 || q = 80 then
     has k o 1 && known n b x && (if q = 79 then means c.class k.detail o = 84 else bare k l o || means c.class k.detail o = 204) &&
-    w = term_at k b x && s = flag n.size (b.value + x)
+    w = term_at k b x && (s = flag n.size (b.value + x) || start c.oend o < get c.oend o && s = sized c l (get k.types (b.value + v)))
   else
     has k o 2 && known n b x && known n b y &&
     (worked c l b q (means c.class k.detail o) w (term_at k b x) (term_at k b y) ||
@@ -1091,7 +1092,8 @@ with made_so
     let i = mark n.size (vb + x) in
     if i = 0 then false
     else if q = 79 || q = 80 then
-      does_have k o 1 && (if q = 79 then d = 84 else is_bare k l o || d = 204) && w = the_term k b x && s = i
+      does_have k o 1 && (if q = 79 then d = 84 else is_bare k l o || d = 204) && w = the_term k b x &&
+      (s = i || from_row c.oend o < row c.oend o && s = the_size c l (row k.types (vb + v)))
     else (
       let y = the_operand k o 1 in
       let j = mark n.size (vb + y) in
@@ -1849,7 +1851,10 @@ let size_made (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usiz
   else if is_fenced c k o then the_size c l (row k.types (vb + v))
   else if q = 67 || q = 68 then
     (if meaning c.class k.detail o = 95 then the_number_size l (from_row l.nend (row k.detail o) + 6) else 250)
-  else if q = 79 || q = 80 || q = 115 then mark n.size (vb + x)
+  else if q = 79 || q = 80 || q = 115 then (
+    let i = mark n.size (vb + x) in
+    let t = the_size c l (row k.types (vb + v)) in
+    if q <> 115 && i <> 0 && t < i && from_row c.oend o < row c.oend o then t else i)
   else if (q < 69 || q > 78) && (q < 110 || q > 114) then 0
   else (
     let y = the_operand k o 1 in

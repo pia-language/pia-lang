@@ -103,6 +103,7 @@ typed_sums=${97}
 by_round=${98}
 by_steps=${99}
 signed_index=${100}
+squares=${101}
 
 asks() {
   said "$1" "$line"
@@ -1789,7 +1790,7 @@ if turn; then
   core=$tmp/by_round.core
   "$piac" --verify --no-lint --core-file="$core" "$by_round" >/dev/null ||
     fail "piac, on by_round"
-  expect 0 "$core" "10 goals ask what the rules here say of the code"
+  expect 0 "$core" "13 goals ask what the rules here say of the code"
   expect 0 "$core" "0 more are taken on the compiler's word"
   args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
@@ -1831,5 +1832,19 @@ if turn; then
     put "$tmp/bad.core" $((args + ${at% *})) "${at#* }"
     expect 0 "$tmp/bad.core" "2 more ask for something that no rule here says yet"
   done
+fi
+
+# A product has room for a loop's variable twice by its type, which the loop's first
+# goal shows, and for a number made narrower. What it is a product of counts.
+if turn; then
+  core=$tmp/squares.core
+  "$piac" --verify --no-lint --core-file="$core" "$squares" >/dev/null ||
+    fail "piac, on squares"
+  expect 0 "$core" "9 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + 10)) 1
+  expect 0 "$tmp/bad.core" "2 more ask for something that no rule here says yet"
 fi
 echo PASS
