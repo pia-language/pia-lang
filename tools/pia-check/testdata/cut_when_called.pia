@@ -1,0 +1,37 @@
+(* A call of a function that cuts up what it is given in its own `requires`, for
+   raised_test.sh: the slice is one that the callee makes, of an argument whose
+   elements and length are known where the call is. *)
+module Cut_when_called
+
+let spec sorted (xs : [u8]) : bool
+= forall (i in 0 .. len xs) (j in 0 .. len xs). i <= j ==> xs.[i] <= xs.[j]
+
+let rest (xs : [u8]) (n : usize) : u8
+  requires n <= len xs && len xs.[n ..] > 1
+  ensures result = xs.[n]
+= xs.[n]
+
+let after_two (ys : [u8]) : u8
+  requires len ys > 8
+  ensures result = ys.[5]
+= rest ys.[2 ..] 3
+
+let first (xs : [u8]) (n : usize) : u8
+  requires n <= len xs && n > 2 && sorted xs.[0 .. n]
+  ensures result <= xs.[1]
+= xs.[0]
+
+let in_order (ys : [u8]) (n : usize) : u8
+  requires n <= len ys && n > 4 && sorted ys.[0 .. n]
+  ensures result <= ys.[1]
+= first ys n
+
+let fourth (xs : [u8]) : u8
+  requires len xs > 4 && xs.[1 ..].[2] < 7
+  ensures result < 7
+= xs.[3]
+
+let small (ys : [u8]) : u8
+  requires len ys > 8 && ys.[3] < 7
+  ensures result < 7
+= fourth ys

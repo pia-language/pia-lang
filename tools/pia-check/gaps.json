@@ -255,9 +255,7 @@
   "tests/verify/linear_overwrite.pia": {},
   "tests/verify/linear_slots.pia": {},
   "tests/verify/linear_slots_errors.pia": {},
-  "tests/verify/literal_type.pia": {
-   "goals": 1
-  },
+  "tests/verify/literal_type.pia": {},
   "tests/verify/loan_branches.pia": {},
   "tests/verify/loan_fields.pia": {},
   "tests/verify/local_arrays.pia": {},
