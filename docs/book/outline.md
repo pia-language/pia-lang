@@ -2,21 +2,7 @@
 
 These are the chapters of [the Pia book](index.md) that aren't written yet, with what each will teach. A change to Pia that opens up a new way to use it adds a line here, under the chapter it belongs to, until that chapter is written. After that it changes the chapter itself.
 
-## Part 3: Building bigger things
-
-**What a call may keep.** What a call may keep of what it was lent (`@stores`), and `writable x`, proved when something lent has come back.
-
-## Part 4: Proving more
-
-**A state for everyone.** A state for each tank of several, by its name (`let level (id : int) : mutable int`, `unused`), a level that the pump's thread and the tap's share, each with a side of its own (`let side`, `@side`, `fresh`), and a concept whose requirements say what state they change (`@changes`).
-
-**Keeping a secret.** `secret t`, `select` and `reveal`, a `tells` clause that says what the program may show of the key and the proof that it shows no more, and the check that the compiled code's time tells nobody the controller's key.
-
 ## Part 5: Making the language yours
-
-**Programs that write programs.** `let meta`, quotes, splices and hygiene.
-
-**Operators and derives.** Operators of your own, and `@derive`.
 
 **Writing theories and proofs with code.** State machines from a table, and tactics. Tests that walk over C code and compare it with a theory (`G.walk`), and the evidence they leave in the trust report.
 
