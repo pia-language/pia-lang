@@ -166,6 +166,10 @@ def Pia_IntType : Pia_Type<"Int", "int"> {
     bool isSigned() const;
     /// Whether `value` (any width) lies in [lo, hi].
     bool contains(const ::llvm::APInt &value) const;
+    /// Whether every value its storage holds, signed or unsigned as its
+    /// bounds are, is in [lo, hi], so that no C function can give one that
+    /// is not.
+    bool fillsStorage() const;
   }];
 }
 

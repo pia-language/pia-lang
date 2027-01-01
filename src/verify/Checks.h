@@ -76,10 +76,13 @@ struct Proof {
   std::shared_ptr<const Query> tracked = nullptr;
 };
 
-// The trusted items each proved outcome may rest on (classifyTrust).
+// The trusted items each proved outcome may rest on (classifyTrust), and, in
+// `values`, those behind the ranges of the values each function is given by
+// what it calls.
 std::vector<std::set<std::string>>
 trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
-           const std::set<std::string> &trustedFunctions);
+           const std::set<std::string> &trustedFunctions,
+           std::map<std::string, std::set<std::string>> *values = nullptr);
 
 // The goals a fact rests on by itself (narrowTrust).
 bool narrowsFact(contract::ObligationKind k);

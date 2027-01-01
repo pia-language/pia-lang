@@ -340,6 +340,11 @@ bool IntType::contains(const APInt &value) const {
   return widen(getLo()).sle(v) && v.sle(widen(getHi()));
 }
 
+bool IntType::fillsStorage() const {
+  // As many values as the storage has: `hi - lo` is all ones in its width.
+  return (widen(getHi()) - widen(getLo())).isMask(getStorageWidth());
+}
+
 unsigned IntType::getStorageWidth() const {
   APInt lo = widen(getLo()), hi = widen(getHi());
   for (unsigned bits : {8u, 16u, 32u, 64u}) {
