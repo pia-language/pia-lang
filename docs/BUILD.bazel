@@ -1,6 +1,7 @@
 exports_files([
     "book/daylog.md",
     "book/errors.md",
+    "book/generics.md",
     "book/hello.md",
     "book/integers.md",
     "book/loops.md",
