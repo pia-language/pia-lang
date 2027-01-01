@@ -82,9 +82,7 @@
    "promises": 1,
    "calls": 2
   },
-  "tests/verify/box_error_payload.pia": {
-   "facts": 2
-  },
+  "tests/verify/box_error_payload.pia": {},
   "tests/verify/bump.pia": {},
   "tests/verify/by_lean.pia": {},
   "tests/verify/callee_exact.pia": {},
@@ -493,6 +491,7 @@
   "tests/verify/box_concept.pia",
   "tests/verify/box_effects.pia",
   "tests/verify/box_errors.pia",
+  "tests/verify/box_stored.pia",
   "tests/verify/box_two_concepts.pia",
   "tests/verify/call_result_views.pia",
   "tests/verify/call_slice_result.pia",

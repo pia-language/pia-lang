@@ -2883,10 +2883,7 @@ private:
     create<contract::AssumeOp>(l, p)->setAttr("pia.derived", b_.getUnitAttr());
   }
 
-  bool boxFull(const Node &at, Value v, Type t, bool assume,
-               const std::string &claim);
-
-  R stored(const Node &at, R r);
+  bool boxFull(const Node &at, Value v, Type t, const std::string &claim);
 
   bool fullForGeneric(const Node &arg, const TV &v, const sema::FuncSig &sig,
                       size_t i);

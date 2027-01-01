@@ -1349,7 +1349,7 @@ R Gen::genField(const Node &n, Type expected) {
     else
       consumeField(n, ft);
   }
-  return stored(n, TV{v, ft});
+  return TV{v, ft};
 }
 
 // A write to part of an element of the buffer `xs`, as `xs.[k].[i] <- v`,
