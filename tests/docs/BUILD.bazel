@@ -1,4 +1,6 @@
 load("@rules_python//python:defs.bzl", "py_test")
+load("//tools/piac:pia.bzl", "pia_library_folder")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 # Every Pia example in the README and the user documentation, run through
 # piac and compared with the output the page shows (see the script's
@@ -66,12 +68,24 @@ BOOK = [
     "//docs:book/hello.md",
     "//docs:book/integers.md",
     "//docs:book/loops.md",
+    "//docs:book/memory.md",
     "//docs:book/modules.md",
     "//docs:book/owners.md",
     "//docs:book/promises.md",
     "//docs:book/states.md",
     "//docs:book/tank.md",
 ]
+
+# The library modules the book's examples import, as a toolchain has them.
+pia_library_folder(
+    name = "book_library",
+    testonly = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:vec",
+    ],
+)
 
 py_test(
     name = "book_test",
@@ -81,12 +95,16 @@ py_test(
         "$(rootpath //tools/piac)",
         "--pia",
         "$(rootpath //tools/pia)",
+        "--library",
+        "$(rootpath :book_library)",
     ] + ["$(rootpath %s)" % d for d in BOOK],
     data = BOOK + [
+        ":book_library",
         "//tools/pia",
         "//tools/piac",
     ],
     main = "doc_examples_test.py",
+    target_compatible_with = PIA_TARGETS,
 )
 
 # The case studies (docs/cases): famous bugs recreated in Pia, each failing
