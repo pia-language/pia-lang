@@ -921,6 +921,80 @@ theorem number_sound (S : Sem U) {Kind : Nat → (U → Prop) → Prop} {p : U �
     ∀ a e, Naming Kind a → S.yes (eval S a z e) :=
   fun a e ha => asks a e (by simpa only [eval] using ha _ _ hk)
 
+theorem deep_wider (S : Sem U) {sel : Op} {p q : U → Prop} (e : Env U) (h : ∀ x, p x → q x) :
+    ∀ d u, Deep S sel p e d u → Deep S sel q e d u
+  | 0, _, hu => h _ hu
+  | d + 1, _, hu => fun g i hg => deep_wider S e h d _ (hu g i hg)
+
+/-- `ends` in Spans.pia: each number d deep in t is in the range that is worked
+out for it, such as 0 to 100. That of a name is by its type, as in `OfKind`, of one
+of two both of theirs are in, and of an operator what it gives of any numbers in the
+ranges of its operands (`Gives`), or for a less b, which is a and the negation
+of b joined, `Takes`. -/
+inductive Spanned (S : Sem U) (sel sto all ite plus minus : Op) {R : Type} (In : R → U → Prop)
+    (Kind : Nat → Nat → (U → Prop) → Prop) (Gives : Op → R → R → R → Prop) (Takes : R → R → R → Prop) :
+    Nat → Term → R → Prop where
+  | name {d k r} : Kind d k (In r) → Spanned S sel sto all ite plus minus In Kind Gives Takes d (.con k) r
+  | value {t r} : (∀ a e, In r (eval S a t e)) → Spanned S sel sto all ite plus minus In Kind Gives Takes 0 t r
+  | wider {d t r q} : Spanned S sel sto all ite plus minus In Kind Gives Takes d t r → (∀ x, In r x → In q x) →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d t q
+  | pick {d c x y r} : Spanned S sel sto all ite plus minus In Kind Gives Takes d x r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d y r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d (.app ite [c, x, y]) r
+  | part {d x i r} : Spanned S sel sto all ite plus minus In Kind Gives Takes (d + 1) x r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d (.app sel [x, i]) r
+  | put {d x i v r} : Spanned S sel sto all ite plus minus In Kind Gives Takes (d + 1) x r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes d v r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes (d + 1) (.app sto [x, i, v]) r
+  | same {d v r} : Spanned S sel sto all ite plus minus In Kind Gives Takes d v r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes (d + 1) (.app all [v]) r
+  | two {f x y i j r} : Spanned S sel sto all ite plus minus In Kind Gives Takes 0 x i →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes 0 y j → Gives f i j r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes 0 (.app f [x, y]) r
+  | less {x y i j r} : Spanned S sel sto all ite plus minus In Kind Gives Takes 0 x i →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes 0 y j → Takes i j r →
+      Spanned S sel sto all ite plus minus In Kind Gives Takes 0 (.app plus [x, .app minus [y]]) r
+
+/-- `spanned` in Spans.pia: what a row asks of such a number is so, if it is so of
+each in the range, whatever variables the number reads and on any path. This too
+is a `typed` of `Owed`. What the operators give is in Spans.lean. -/
+theorem spans_sound (S : Sem U) {sel sto all ite plus minus : Op} {R : Type} {In : R → U → Prop}
+    {Kind : Nat → Nat → (U → Prop) → Prop} {Gives : Op → R → R → R → Prop} {Takes : R → R → R → Prop}
+    (choose : ∀ c g h e, S.op ite [c, g, h] e = g e ∨ S.op ite [c, g, h] e = h e)
+    (stored : ∀ x i v g h e, g e = S.op sto [x, i, v] e → S.op sel [g, h] e = v e ∨ S.op sel [g, h] e = S.op sel [x, h] e)
+    (spread : ∀ v g h e, g e = S.op all [v] e → S.op sel [g, h] e = v e)
+    (gives : ∀ f g h i j r e, Gives f i j r → In i (g e) → In j (h e) → In r (S.op f [g, h] e))
+    (takes : ∀ g h i j r e, Takes i j r → In i (g e) → In j (h e) → In r (S.op plus [g, S.op minus [h]] e))
+    {t z : Term} {r : R} (hk : Spanned S sel sto all ite plus minus In Kind Gives Takes 0 t r)
+    (asks : ∀ a e, In r (eval S a t e) → S.yes (eval S a z e)) :
+    ∀ a e, Holding S sel Kind a → S.yes (eval S a z e) := by
+  intro a e ha
+  have any : ∀ d t r, Spanned S sel sto all ite plus minus In Kind Gives Takes d t r → Deep S sel (In r) e d (eval S a t e) := by
+    intro d t r hk
+    induction hk with
+    | name hn => simpa only [eval] using ha _ _ _ hn e
+    | value hv => exact hv a e
+    | wider _ hq hx => exact deep_wider S e hq _ _ hx
+    | @pick d c x y r _ _ hx hy =>
+        simp only [eval, evals]
+        rcases choose (eval S a c) (eval S a x) (eval S a y) e with he | he
+        · rw [he]; exact hx
+        · rw [he]; exact hy
+    | part _ hx => simp only [eval, evals]; exact hx _ _ rfl
+    | @put d x i v r _ _ hx hv =>
+        intro g h hg
+        simp only [eval, evals] at hg
+        rcases stored _ _ _ g h e hg with he | he
+        · rw [he]; exact hv
+        · rw [he]; exact hx _ _ rfl
+    | same _ hv =>
+        intro g h hg
+        simp only [eval, evals] at hg
+        rw [spread _ g h e hg]; exact hv
+    | two _ _ hg hx hy => simp only [eval, evals]; exact gives _ _ _ _ _ _ e hg hx hy
+    | less _ _ hg hx hy => simp only [eval, evals]; exact takes _ _ _ _ _ e hg hx hy
+  exact asks a e (any _ _ _ hk)
+
 /-- `owed`: z is a part of a condition, or of a fact before where it reads no
 variable, or a bound that those facts and the conditions `qs`, which read no
 variable either, give a number (`sized_sound`), or right

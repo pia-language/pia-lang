@@ -93,6 +93,7 @@ pia_library(
         ":meaning",
         ":ranges",
         ":sizes",
+        ":spans",
         ":terms",
         ":typed",
     ],
@@ -162,6 +163,19 @@ pia_library(
         ":core_file",
         ":literals",
         ":ranges",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "spans",
+    src = "Spans.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":sizes",
+        ":spelt",
         ":terms",
     ],
 )
@@ -1611,6 +1625,7 @@ sh_test(
         "$(rootpath testdata/each_of_slice.pia)",
         "$(rootpath testdata/unread.pia)",
         "$(rootpath testdata/like_shaped.pia)",
+        "$(rootpath testdata/typed_sums.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1633,6 +1648,7 @@ sh_test(
         "testdata/each_of_slice.pia",
         "testdata/unread.pia",
         "testdata/like_shaped.pia",
+        "testdata/typed_sums.pia",
         "testdata/either_cut.pia",
         "testdata/relaid.pia",
         "testdata/regained.pia",

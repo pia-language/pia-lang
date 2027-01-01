@@ -335,12 +335,25 @@ core=$tmp/sizes.core
 expect 0 "$core" "29 more say nothing, name a value"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "3 0 2" "177 256 2" "12 16 2"; do
+for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "12 16 2"; do
   left=${change##* } change=${change% *}
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
 $left more are taken on the compiler's word"
 done
+# Where the types of what it is made of say enough, no fact need: both have to be
+# other ones.
+both() {
+  LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "
+0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/<$3>/<$4>/g" "$tmp/bad.core" >"$tmp/worse.core"
+  expect 0 "$tmp/worse.core" "
+2 more are taken on the compiler's word"
+}
+both 200 201 "0, 200" "0, 201"
+both 3 0 "3, 36" "0, 36"
+both 177 999 "0, 177" "0, 999"
 for change in "33 -1" "44 -1"; do
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "1 more follow from the range that the type"
