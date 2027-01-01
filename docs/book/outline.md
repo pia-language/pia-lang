@@ -4,8 +4,6 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 2: The language and its promises
 
-**Modules and packages.** Interfaces, `coal`, tests and certificates.
-
 **Project: a day in the log.** A program that reads a file of readings and reports the highest.
 
 ## Part 3: Building bigger things

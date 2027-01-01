@@ -62,6 +62,7 @@ BOOK = [
     "//docs:book/hello.md",
     "//docs:book/integers.md",
     "//docs:book/loops.md",
+    "//docs:book/modules.md",
     "//docs:book/owners.md",
     "//docs:book/promises.md",
     "//docs:book/states.md",
