@@ -20,7 +20,9 @@
    A name that the contract has for nothing that f is given or gives, such as
    which slots are empty or where a buffer starts, is for what the goals of f
    have it for (`loose`), and no name is for one value there and for another in
-   the contract (`tied`).
+   the contract (`tied`). Only a name for which slots are empty may be: a contract
+   counts its names on from its parameters, so the goals can have that one for
+   something else. What the row says is compared with the code, not with a goal.
 
    The same goes for what a function in a specification means, whose row has a name
    for what the function returns, not a constant: `spec.f` of the parameters. That
@@ -49,6 +51,7 @@ import Pia.Check.Values.Values { sized, the_size, of_value, the_value, of_length
 import Pia.Check.Names.Names { take_name }
 import Pia.Check.Written.Written { day_of, the_day }
 import Pia.Check.Asked.Asked { at_entry, place, made_of, is_made_of, buffer, is_buffer, says, does_say }
+import Pia.Check.Alike.Alike { one_name, is_one_name }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted }
 import Pia.Check.Given.Given { wants, the_wants, own_value, own_state, the_own_value, the_own_state, has_what, does_have_what, give_what }
 import Pia.Check.Promises.Promises { same_count, is_same_count }
@@ -80,6 +83,9 @@ interface Restated = sig
   (** How row m has value v of f, its own y, as term t: by a constant for it alone,
       or by the name of a result. *)
   let spec stands : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (m : usize) -> (v : u32) -> (y : u32) -> (t : u32) -> bool
+  (** `whose` is for the length of a parameter of f before v, which every call
+      gives a slice as long as it gives v: they are fields of one slice of records. *)
+  let spec paired : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (m : usize) -> (v : u32) -> (whose : u64) -> bool
   (** Value v of f, whose last operation is o, has the terms that value y of
       contract m has, if it has any. *)
   let spec fills : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (f : usize) -> (b : base) -> (o : usize) -> (m : usize) -> (v : u32) -> (y : u32) -> bool
@@ -94,7 +100,7 @@ interface Restated = sig
   let spec rests : (c : core) -> (k : code) -> (l : logic) -> (w : words) -> (f : usize) -> (b : base) -> (m : usize) -> bool
   (** The goals of f have the name that term t of contract m is for the same
       value as the contract, or for none (`mine`, `theirs`: their notes). *)
-  let spec tied : (c : core) -> (l : logic) -> (n : notes) -> (w : words) -> (b : base) -> (m : usize) -> (t : u32) -> bool
+  let spec tied : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (w : words) -> (b : base) -> (m : usize) -> (t : u32) -> bool
   (** Term t of contract m is for nothing that f is given or gives, such as
       which slots are empty or where a buffer starts, so a name of it is for
       what the goals of f have it for. *)
@@ -198,6 +204,26 @@ let does_stand (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : ba
 with stands
 = if row c.how m = 8 && y >= row k.takes f then is_by_name c k l f m y t else is_only c l n m t (the_value b v)
 
+(* `whose` is for the length of a parameter of f before v, which every call gives
+   a slice as long as it gives v: the two are fields of one slice of records. The
+   goals of f or its contract m name them so, and Pia.Check.Raised counts the calls
+   that do not bear out either. *)
+let spec paired (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (v : u32) (whose : u64) : bool @opaque
+= let far = (whose -| of_length b 0) / 2 in
+  let u : u32 = if far < v then far else 0 in
+  far < v && v < get k.takes f && whose = of_length b u &&
+  (one_name c k l { op = b.op; term = start l.tend f; value = b.value } u v ||
+   v < get k.takes m && one_name c k l { op = b.op; term = start l.tend m; value = start k.vend m } u v)
+
+let is_paired (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (v : u32) (whose : u64) : bool
+  ensures result = paired c k l f b m v whose
+with paired
+= let far = (whose -| the_length b 0) / 2 in
+  let u : u32 = if far < v then far else 0 in
+  far < v && v < row k.takes f && whose = the_length b u &&
+  (is_one_name c k l { op = b.op; term = from_row l.tend f; value = b.value } u v ||
+   v < row k.takes m && is_one_name c k l { op = b.op; term = from_row l.tend m; value = from_row k.vend m } u v)
+
 let spec fills (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) (y : u32) : bool @opaque
 = let to : usize = b.value + v in
   let from : usize = start k.vend m + y in
@@ -207,7 +233,8 @@ let spec fills (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : us
   (flag w.size to = 0 ||
    said <> 0 && buffer c k from = false && stands c k l n f b m v y (if said = 0 then 0 else said - 1) && flag w.size to = sized c l (get k.types from)) &&
   (flag w.long to = 0 ||
-   long <> 0 && (only c l n m (if long = 0 then 0 else long - 1) (of_length b v) || counted c k l n { op = 0; term = start l.tend m; value = start k.vend m } y))
+   long <> 0 && (only c l n m (if long = 0 then 0 else long - 1) (of_length b v) ||
+    bare c l m (if long = 0 then 0 else long - 1) && paired c k l f b m v (get n.own (get l.top (start l.tend m + (if long = 0 then 0 else long - 1)))) || counted c k l n { op = 0; term = start l.tend m; value = start k.vend m } y))
 
 let spec filled (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (o : usize) (m : usize) (v : u32) : bool @opaque
 = flag w.size (b.value + v) = 0 && flag w.long (b.value + v) = 0 || (exists (y in 0u32 .. 0xffff_ffffu32). fills c k l n w f b o m v y)
@@ -225,20 +252,23 @@ let spec placed (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : u
   bare c l m t = false || whose < of_value b 0 || y <> 0 && lies c k l n w f b o m t (if y = 0 then 0 else y - 1) whose
 
 \ The goals of f have the name for that value too, or for none, and where the
-\ contract has a name for no parameter or result, it is for what the goals say.
-let spec tied (c : core) (l : logic) (n : notes) (w : words) (b : base) (m : usize) (t : u32) : bool @opaque
+\ contract has a name for no parameter or result, it is for what the goals say,
+\ or it is for which slots of a buffer are empty, whatever the goals have it for.
+let spec tied (c : core) (k : code) (l : logic) (n : notes) (w : words) (b : base) (m : usize) (t : u32) : bool @opaque
 = let name : usize = get l.top (start l.tend m + t) in
   let z = get w.mine name in
-  bare c l m t = false || z < of_value b 0 || z = get n.own name && (get w.slot (start l.tend m + t) <> 0 || get w.theirs name = get n.held name)
+  bare c l m t = false || z < of_value b 0 || z = get n.own name && (get w.slot (start l.tend m + t) <> 0 || get w.theirs name = get n.held name) ||
+  get w.slot (start l.tend m + t) = 0 && get n.held name > len k.types
 
-let is_tied (c : core) (l : logic) (n : notes) (w : words) (b : base) (m : usize) (t : u32) : bool
-  ensures result = tied c l n w b m t
+let is_tied (c : core) (k : code) (l : logic) (n : notes) (w : words) (b : base) (m : usize) (t : u32) : bool
+  ensures result = tied c k l n w b m t
 with tied
 = let at : usize = from_row l.tend m in
   let name : usize = row l.top (at + t) in
   let z = row w.mine name in
   if is_bare c l m t = false || z < the_value b 0 then true
-  else z = row n.own name && (row w.slot (at + t) <> 0 || row w.theirs name = row n.held name)
+  else z = row n.own name && (row w.slot (at + t) <> 0 || row w.theirs name = row n.held name) ||
+    row w.slot (at + t) = 0 && row n.held name > len k.types
 
 (* A name that the contract has for no parameter or result, where that is what
    the goals of f have it for (`mine`). *)
@@ -257,7 +287,7 @@ let spec ready (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : us
 = rests c k l w f b m && len w.no = 0 && m < len c.fname && get c.why m = get c.fname f && get c.fend f <> 0 && (get c.how m = 7 && same_count k f (get c.fend f - 1) m || meant c k f (get c.fend f - 1) m) &&
   b.value = start k.vend f && b.op = start c.fend f &&
   (forall (v in 0 .. 0xffff_ffff). b.value + v < get k.vend f ==> filled c k l n w f b (get c.fend f - 1) m v) &&
-  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==> tied c l n w b m t && (loose l w m t || placed c k l n w f b (get c.fend f - 1) m t))
+  (forall (t in 0 .. 0xffff_ffff). start l.tend m + t < get l.tend m ==> tied c k l n w b m t && (loose l w m t || placed c k l n w f b (get c.fend f - 1) m t))
 
 let spec restated (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (x : usize) (p : usize) : bool @opaque
 = ready c k l n w f b m && len w.mine = 0 && start l.xend m <= x && x < get l.xend m && means c.class l.axiom x = 16 &&
@@ -279,7 +309,8 @@ with fills
       said <> 0 && is_buffer c k from = false && does_stand c k l n f b m v y (if said = 0 then 0 else said - 1) && mark w.size to = the_size c l (row k.types from) in
     one &&
     (mark w.long to = 0 ||
-     long <> 0 && (is_only c l n m (if long = 0 then 0 else long - 1) (the_length b v) || is_counted c k l n { op = 0; term = from_row l.tend m; value = from_row k.vend m } y)))
+     long <> 0 && (is_only c l n m (if long = 0 then 0 else long - 1) (the_length b v) ||
+      is_bare c l m (if long = 0 then 0 else long - 1) && is_paired c k l f b m v (row n.own (row l.top (from_row l.tend m + (if long = 0 then 0 else long - 1)))) || is_counted c k l n { op = 0; term = from_row l.tend m; value = from_row k.vend m } y)))
 
 (* Which value of the contract that is: a parameter, or a result. *)
 
@@ -362,9 +393,9 @@ with ready
         invariant ok ==> (forall (u in 0 .. v). filled c k l n w f b o m u)
       do ok <- ok && is_filled c k l n w f b o m v done;
       for t in 0 .. ke -| kb
-        invariant ok ==> (forall (u in 0 .. t). tied c l n w b m u && (loose l w m u || placed c k l n w f b o m u))
+        invariant ok ==> (forall (u in 0 .. t). tied c k l n w b m u && (loose l w m u || placed c k l n w f b o m u))
         invariant ok ==> (forall (v in 0 .. 0xffff_ffff). vb + v < get k.vend f ==> filled c k l n w f b o m v)
-      do ok <- ok && is_tied c l n w b m t && (is_loose l w m t || is_placed c k l n w f b o m t) done;
+      do ok <- ok && is_tied c k l n w b m t && (is_loose l w m t || is_placed c k l n w f b o m t) done;
       ok))
 
 let is_restated (c : core) (k : code) (l : logic) (n : notes) (w : words) (f : usize) (b : base) (m : usize) (x : usize) (p : usize) : bool
@@ -474,7 +505,8 @@ let note (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (b
          put size to (the_size c l (row k.types from));
          let _ = take_name c l own (kb + (u - 1)) (the_value b x) least in ())
        else ());
-      if z <> 0 && y < 0xffff_ffff && (row slot (kb + (z - 1)) = y + 1 || is_bare c l m (z - 1) = false) then (put long to 1; let _ = take_name c l own (kb + (z - 1)) (the_length b x) least in ()) else ())
+      if z <> 0 && y < 0xffff_ffff && (row slot (kb + (z - 1)) = y + 1 || is_bare c l m (z - 1) = false) then (put long to 1; let _ = take_name c l own (kb + (z - 1)) (the_length b x) least in ())
+      else if z <> 0 && is_bare c l m (z - 1) && is_paired c k l f b m x (row own (row l.top (kb + (z - 1)))) then put long to 1 else ())
   done;
   let day = the_day k f b in
   let b' : base = { op = b.op; term = from_row l.tend m; value = b.value } in

@@ -53,7 +53,8 @@ import Pia.Check.Cuts.Cuts { mark_cuts, give_cuts }
 import Pia.Check.Shares.Shares { give_shares, mark_shares }
 import Pia.Check.Agreed.Agreed { mark_agreed }
 import Pia.Check.Values.Values { sized, the_size, the_value, stands, steady, base_of, find, check }
-import Pia.Check.Alike.Alike { has_two, does_pass, does_return }
+import Pia.Check.Copies.Copies as Copies
+import Pia.Check.Alike.Alike { is_one_name, has_two, does_pass, does_return }
 import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
 import Pia.Check.Reached.Reached { branch, count_of, strides, ranges, goes_on, turn, is_branch, is_turn }
 import Pia.Check.Parts.Parts { dwindles, does_dwindle }
@@ -557,10 +558,52 @@ with spared
   if g >= len spare || row c.kind g <> 2 || g < from || from_row c.fend f <> b.op then ()
   else spare.[g] <- how_eased c k l n f b i (g > from) (nth_arg l (tb + nth_arg l (tb + (row l.asks g -| 1)) 1) 0)
 
+(* The contracts of function f, the first of which is row first - 1, each have
+   one name for the lengths of its parameters x and y. *)
+let are_named (c : core) (k : code) (l : logic) (f : usize) (first : u32) (x : u32) (y : u32) : bool
+= let good : mutable bool = first <> 0 && x < row k.takes f && y < row k.takes f in
+  let m : mutable usize = if first = 0 then len c.fname else first - 1 in
+  while good && m < len c.fname && row c.how m = 7 && row c.why m = row c.fname f
+    decreases len c.fname - m
+  do
+    good <- is_one_name c k l { op = from_row c.fend f; term = from_row l.tend m; value = from_row k.vend m } x y;
+    m <- m + 1
+  done;
+  good
+
+(* Whether a contract of function g, the first of which is row first - 1, takes
+   two parameters for as long as each other, and whether the call o of f passes
+   slices that are so wherever one does: by what the goals of f say of them, if its
+   lengths are right (`right`), or because they are parameters of f that its own
+   contracts, the first of which is row mine - 1, take for that. *)
+let bears_out (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (g : usize) (first : u32) (mine : u32) (right : bool) : (bool, bool)
+= let some : mutable bool = false in
+  let good : mutable bool = true in
+  let m : mutable usize = if first = 0 then len c.fname else first - 1 in
+  while m < len c.fname && row c.how m = 7 && row c.why m = row c.fname g
+    decreases len c.fname - m
+  do
+    let h : base = { op = from_row c.fend g; term = from_row l.tend m; value = from_row k.vend m } in
+    (if has_two c k l h 0 (row k.takes g) = false then ()
+     else (
+       some <- true;
+       if right && does_pass c k l n f b o g h then ()
+       else if does_have k o (row k.takes g) = false then good <- false
+       else
+       for v in 0 .. row k.takes g do
+         for u in 0 .. v do
+           if is_one_name c k l h u v = false || are_named c k l f mine (the_operand k o u) (the_operand k o v) then () else good <- false
+         done
+       done));
+    m <- m + 1
+  done;
+  (some, good)
+
 (* How many calls pass and get back slices that are as long as each other where
    that is taken for so, and how many are not known to. `sure` marks the functions
-   whose lengths are right. *)
-let tally_alike (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (sure : [u8]) : (usize, usize)
+   whose lengths are right. A function that is proved another way has no goal that
+   names its lengths, but its contracts do, the first of which `at` has. *)
+let tally_alike (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (sure : [u8]) (at : [u32]) : (usize, usize)
 = let alike : mutable usize = 0 in
   let unlike : mutable usize = 0 in
   for f in 0 .. len c.fname do
@@ -576,10 +619,12 @@ let tally_alike (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (b
           let r = if o = from_row c.fend f then row k.takes f else row k.made (o - 1) in
           let taken = has_two c k l h 0 (row k.takes g) in
           let given = has_two c k l b r (row k.gives o) in
-          if taken = false && given = false then ()
+          \ What piac writes beside an instance takes a slice of records for one slice.
+          let named, passed = bears_out c k l n f b o g (if Copies.is_whole l (row c.fname f) then 0 else row at (row c.fname g)) (row at (row c.fname f)) (mark sure f <> 0) in
+          if taken = false && given = false && named = false then ()
           else (
             let e = row c.fend g in
-            if mark sure f <> 0 && (taken = false || does_pass c k l n f b o g h) && (given = false || e > from_row c.fend g && mark sure g <> 0 && does_return c k l n b o r (e - 1) g h)
+            if passed && (taken = false && given = false || mark sure f <> 0) && (taken = false || does_pass c k l n f b o g h) && (given = false || e > from_row c.fend g && mark sure g <> 0 && does_return c k l n b o r (e - 1) g h)
             then alike <- alike +| 1 else unlike <- unlike +| 1))
       done)
   done;
@@ -793,12 +838,18 @@ let mark_required (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
     do
       W.note c k l f b m by one two since still own held size long said far slot;
       \ A name that the contract has for nothing it is given, such as which
-      \ slots are empty or where a buffer starts, is for what the goals say.
+      \ slots are empty or where a buffer starts, is for what its `requires`
+      \ say, and else for what the goals say, which may use that name for
+      \ something else.
       for t in from_row l.tend m .. row l.tend m do
         let name = row l.top t in
-        if row slot t = 0 && meaning c.class l.top t = 22 then (put own name (row n.own name); put held name (row n.held name)) else ()
+        if row slot t = 0 && meaning c.class l.top t = 22 then (put own name 0; put held name 0) else ()
       done;
       note_asked c k l f b m said far by one two since still own held;
+      for t in from_row l.tend m .. row l.tend m do
+        let name = row l.top t in
+        if row slot t = 0 && meaning c.class l.top t = 22 && row own name = 0 then (put own name (row n.own name); put held name (row n.held name)) else ()
+      done;
       let w : mutable W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = z; high = high; no = []; mine = []; theirs = [] } in
       w.mine <- n.own;
       w.theirs <- n.held;
@@ -978,5 +1029,5 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
   done;
   \ Whoever looks for clauses next finds it as it was.
   for i in 0 .. used do put subst i 0 done;
-  let alike, unlike = tally_alike c k l size long by own one two since held still sure in
+  let alike, unlike = tally_alike c k l size long by own one two since held still sure at in
   (some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks, bidden, beyond)

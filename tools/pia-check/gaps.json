@@ -271,12 +271,7 @@
   "tests/verify/local_arrays.pia": {},
   "tests/verify/locked_state.pia": {},
   "tests/verify/loop_array_lengths.pia": {},
-  "tests/verify/loop_slots_carried.pia": {
-   "goals": 1,
-   "contracts": 1,
-   "asks": 2,
-   "entries": 2
-  },
+  "tests/verify/loop_slots_carried.pia": {},
   "tests/verify/main_unit_init.pia": {},
   "tests/verify/memory_independent_cost.pia": {},
   "tests/verify/model_scaled_index.pia": {
@@ -387,15 +382,9 @@
   "tests/verify/slice_lengths.pia": {
    "goals": 1,
    "promises": 2,
-   "lengths": 1,
-   "entries": 1
+   "lengths": 1
   },
   "tests/verify/slice_slots_generic.pia": {
-   "goals": 1,
-   "calls": 3,
-   "asks": 1,
-   "entries": 3,
-   "facts": 2,
    "instances": 1
   },
   "tests/verify/slot_field_drop.pia": {},

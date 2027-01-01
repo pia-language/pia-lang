@@ -14,6 +14,10 @@
      (`passes`). Where the caller takes two results of the call for that, the
      function called returns two that are (`returns`).
 
+   A contract that names the lengths of two parameters alike takes them for that
+   too, also where the function has no goal, and Pia.Check.Raised asks the same of
+   the calls of its function.
+
    The second is counted, and what is not known to be so is one of the gaps.
 
    And a slice's start and its length add up to where it ends, which is a number
@@ -31,6 +35,8 @@ interface Alike = sig
   (** Values u and v of the function at b are slices, and their lengths have one
       name. *)
   let spec one_name : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (u : u32) -> (v : u32) -> bool
+  let is_one_name : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (u : u32) -> (v : u32) -> bool
+    ensures result = one_name c k l b u v
   (** The value whose length the name of v's belongs to. *)
   let spec leader : (l : logic) -> (n : notes) -> (k : code) -> (b : base) -> (v : u32) -> u64
   (** Value v is a parameter of function f, or a result of a call, and its length

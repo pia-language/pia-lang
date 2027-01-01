@@ -798,6 +798,7 @@ pia_library(
         ":asked",
         ":calls",
         ":contents",
+        ":copies",
         ":core_file",
         ":cuts",
         ":forms",
@@ -829,6 +830,7 @@ pia_library(
     src = "Restated.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":alike",
         ":always",
         ":asked",
         ":core_file",
@@ -1573,6 +1575,7 @@ sh_test(
         "$(rootpath testdata/earlier.pia)",
         "$(rootpath testdata/stacked.pia)",
         "$(rootpath testdata/recalled.pia)",
+        "$(rootpath testdata/hollow.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1582,6 +1585,7 @@ sh_test(
         "testdata/computed.pia",
         "testdata/fronts.pia",
         "testdata/recalled.pia",
+        "testdata/hollow.pia",
         "testdata/regained.pia",
         "testdata/before.pia",
         "testdata/widths.pia",

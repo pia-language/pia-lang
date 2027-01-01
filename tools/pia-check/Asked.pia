@@ -2708,6 +2708,17 @@ let give_beside (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) (tw
   if i <> 0 && does_give c k l g (i - 1) v && is_before c s o then give_there c k l one two since by b (the_beside k (the_entry k g b s)) own held still (the_operand k o 0) w least
   else give_there c k l one two since by b (the_beside k (its_own k since g b s p)) own held still v w least
 
+(* Term t, which applies what p calls, has more arguments after e than what the
+   operands of p from a on have and how long they are: so one of them has
+   something beside its elements, and the notes try the first. *)
+let has_to_spare (c : core) (k : code) (l : logic) (p : usize) (vb : usize) (t : usize) (a : u32) (e : u32) : bool
+= let hi : u64 = row l.aend t in
+  let need : mutable u64 = e + 1 in
+  for j in a .. the_operands k p do
+    need <- need +| (if is_buffer c k (vb +| the_operand k p j) then 2 else 1)
+  done;
+  hi > from_row l.aend t +| need
+
 (* The same walk as `find_image`. *)
 let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (g : usize) (b : base) (s : place) (v : u32) (w : u32) (a : u32) (e : u32) (d : u32) (least : u64) : unit
   ensures len own = old (len own) && len held = old (len held)
@@ -2729,6 +2740,7 @@ let rec note_image (c : core) (k : code) (l : logic) (by : [u32]) (one : [u32]) 
         let z = nth_arg l (tb + w) (e +| 1) in
         if is_buffer c k (vb + y) then (
           give_old c k l by one two since g b s own held still p y z least;
+          (if has_to_spare c k l p vb (tb + w) a e then give_beside c k l by one two since g b s own held still p y (nth_arg l (tb + w) (e +| 3)) least else ());
           let n : notes = { size = []; long = []; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
           let more = how_handed c k l n g b s p y (nth_arg l (tb + w) (e +| 3)) in
           note_image c k l by one two since own held still g b s v w (a + 1) (e +| more) (d - 1) least)
