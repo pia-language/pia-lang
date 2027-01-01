@@ -80,6 +80,8 @@ interface Written = sig
   let spec state_at : (y : days) -> (s : u32) -> u64
   (** The operation that the notes say gives value v. *)
   let spec maker : (n : notes) -> (b : base) -> (v : u32) -> usize
+  let the_maker : (n : notes) -> (b : base) -> (v : u32) -> usize
+    ensures result = maker n b v
   (** Value v is an array of the function's own that a `pia.region` makes, which
       has no element in common with any other value but what is cut from it. *)
   let spec fresh : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
@@ -176,6 +178,8 @@ interface Written = sig
   (** Value v is what a call, after which the state is s, gives, and the function
       called ends with the return of a parameter: `back_at` says which. *)
   let spec first_made : (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> u32
+  let the_first_made : (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> u32
+    ensures result = first_made k n b y v
   let spec called : (n : notes) -> (b : base) -> (v : u32) -> usize
   let spec back_at : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> u32
   (** Operation o has an operand a, and may have more after it. *)
@@ -208,6 +212,8 @@ interface Written = sig
   (** Term w is what v has in the state numbered s. *)
   (** Value v is a number whatever the memory holds: a literal, or a parameter. *)
   let spec unmoved : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
+  let is_unmoved : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
+    ensures result = unmoved c k n b y v
   (** Value v is `old` of an element of a buffer that the function was called
       with, buffer `entry_of`, and term w reads an array at that element. *)
   let spec entry_of : (k : code) -> (n : notes) -> (b : base) -> (v : u32) -> u32

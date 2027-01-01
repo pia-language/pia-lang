@@ -54,7 +54,8 @@ import Pia.Check.Parts.Parts { columns, the_columns, does_wrap, gauged, head, is
 import Pia.Check.Capped.Capped { adds_up, does_add_up }
 import Pia.Check.Alike.Alike { beside, is_beside, reaches, does_reach }
 import Pia.Check.Starts.Starts { placed, is_placed, viewed, is_viewed }
-import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then, given_back, is_given_back, back_at, the_lent, maker, entry_of, the_entry, entered, has_entered }
+import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then, given_back, is_given_back, back_at, the_lent, maker, the_maker, entry_of, the_entry, entered, has_entered }
+import Pia.Check.Recalled.Recalled { give_recalled, is_recalled, recalled }
 
 interface Values = sig
   (** The bits that hold each number of n digits: 10 ^ 3 is less than 2 ^ 10. *)
@@ -644,8 +645,9 @@ let spec as_given (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : 
    buffer had there when it was called, state 0, whatever it has now. *)
 let spec as_entered (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
 = let w = term_at k b v in
-  means c.class c.oname o = 115 && entered c k l n b (day_of k f b) v w &&
-  has_then c k l n b (day_of k f b) (entry_of k n b v) 0 (arg_of l (b.term + w) 0) &&
+  means c.class c.oname o = 115 &&
+  (entered c k l n b (day_of k f b) v w && has_then c k l n b (day_of k f b) (entry_of k n b v) 0 (arg_of l (b.term + w) 0) ||
+   recalled c k l n b (day_of k f b) v w) &&
   flag n.size (b.value + v) = sized c l (get k.types (b.value + v))
 
 let spec stops (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool @opaque
@@ -1399,8 +1401,9 @@ let is_as_entered (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
 with as_entered
 = let vb : usize = b.value in
   let w = the_term k b v in
-  meaning c.class c.oname o = 115 && has_entered c k l n b (the_day k f b) v w &&
-  is_has_then c k l n b (the_day k f b) (the_entry k n b v) 0 (nth_arg l (b.term + w) 0) &&
+  meaning c.class c.oname o = 115 &&
+  (has_entered c k l n b (the_day k f b) v w && is_has_then c k l n b (the_day k f b) (the_entry k n b v) 0 (nth_arg l (b.term + w) 0) ||
+   is_recalled c k l n b (the_day k f b) v w) &&
   mark n.size (vb + v) = the_size c l (row k.types (vb + v))
 
 let does_stop (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool
@@ -1993,6 +1996,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
     (if some <> 1 || q <> 104 then ()
      else give_then c k l b (the_day k f b) by one two since own held still (the_operand k o 0) (row since o) (nth_arg l (tb + the_term k b v) 0) least);
     (if some <> 1 || q <> 115 || the_operand k o 0 < row k.takes f then ()
+     else if the_top c l b (the_term k b v) = 41 then give_recalled c k l b (the_day k f b) by one two since own held still (the_maker { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b (the_operand k o 0)) (the_term k b v) least
      else give_then c k l b (the_day k f b) by one two since own held still (the_entry k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b v) 0 (nth_arg l (tb + the_term k b v) 0) least);
     \ Where a part of a buffer starts names where the buffer does.
     (if q = 223 && the_top c l b (the_term k b v) = 42 && take_name c l own (tb + nth_arg l (tb + the_term k b v) 0) (the_value b v) least then () else ());

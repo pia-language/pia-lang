@@ -68,6 +68,7 @@ import Pia.Check.Parts.Parts { applied, drops, does_drop, gauged, head, is_appli
 import Pia.Check.Typed.Typed { side_of, is_side_of }
 import Pia.Check.Listed.Listed { listed, is_listed }
 import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
+import Pia.Check.Recalled.Recalled { names_it, does_name, same_bytes, is_same_bytes }
 
 interface Asked = sig
   (** Where the operations and the values of function g start. *)
@@ -327,17 +328,6 @@ interface Asked = sig
   (** The m bytes at q are what it writes for the n at p, whose spaces it leaves
       out. *)
   let spec same_name : (t : [u8]) -> (p : u32) -> (q : u32) -> (n : u32) -> (m : u32) -> bool
-  (** The n bytes at p and at q are the same. *)
-  let spec same_bytes : (t : [u8]) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
-  let is_same_bytes : (t : [u8]) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
-    ensures result = same_bytes t p q n
-  (** The m bytes at p are what follows a function's name for its result r:
-      nothing for the first, and `!r` for the others. *)
-  let spec numbered : (t : [u8]) -> (p : near) -> (m : u64) -> (r : u32) -> bool
-  (** Name h is what a query calls result r of the function named u. *)
-  let spec names_it : (l : logic) -> (h : u32) -> (u : u32) -> (r : u32) -> bool
-  let does_name : (l : logic) -> (h : u32) -> (u : u32) -> (r : u32) -> bool
-    ensures result = names_it l h u r
   (** The value that is number `at` in the file is a buffer. *)
   let spec buffer : (c : core) -> (k : code) -> (at : usize) -> bool
   let is_buffer : (c : core) -> (k : code) -> (at : usize) -> bool
@@ -649,26 +639,6 @@ let rec spec same_name (t : [u8]) (p : u32) (q : u32) (n : u32) (m : u32) : bool
 = if n = 0 then m = 0
   else if flag t (p + n - 1) = 32 then same_name t p q (n - 1) m
   else m <> 0 && flag t (q + m - 1) = written (flag t (p + n - 1)) && same_name t p q (n - 1) (m - 1)
-
-let rec spec same_bytes (t : [u8]) (p : u32) (q : u32) (n : u32) : bool @opaque
-  decreases n
-= n = 0 || flag t (p + n - 1) = flag t (q + n - 1) && same_bytes t p q (n - 1)
-
-let spec numbered (t : [u8]) (p : near) (m : u64) (r : u32) : bool @opaque
-= if r = 0 then m = 0 else m >= 2 && m <= 60 && flag t p = 33 && spelt t (p +| 1) (if m >= 2 && m <= 60 then m - 1 else 0) r
-
-(* "const " and the name, with "spec." before it unless a theory has it. *)
-let spec names_it (l : logic) (h : u32) (u : u32) (r : u32) : bool @opaque
-= let p = start l.nend u in
-  let q = start l.nend h in
-  let to : u32 = if flag l.names (q + 6) = 115 && flag l.names (q + 7) = 112 && flag l.names (q + 8) = 101 &&
-                    flag l.names (q + 9) = 99 && flag l.names (q + 10) = 46 then 11 else 6 in
-  let n = if get l.nend u < p then 0 else get l.nend u - p in
-  let end' : u64 = q + to + n in
-  p <= get l.nend u && q < 0xffff_fff0 && get l.nend h >= end' &&
-  flag l.names q = 99 && flag l.names (q + 1) = 111 && flag l.names (q + 2) = 110 && flag l.names (q + 3) = 115 &&
-  flag l.names (q + 4) = 116 && flag l.names (q + 5) = 32 && same_bytes l.names p (q +| to) n &&
-  numbered l.names (if end' <= 0x1_0000_0000 then end' else 0) (if get l.nend h >= end' then get l.nend h - end' else 0) r
 
 let spec buffer (c : core) (k : code) (at : usize) : bool
 = means c.class k.types at = 107 || means c.class k.types at = 109 || means c.class k.types at = 202
@@ -1502,45 +1472,6 @@ with same_name
     else j <- j - 1
   done;
   on && j = 0
-
-let is_same_bytes (t : [u8]) (p : u32) (q : u32) (n : u32) : bool
-  ensures result = same_bytes t p q n
-with same_bytes
-= let from : usize = p in
-  let to : usize = q in
-  let i : mutable u32 = n in
-  let on : mutable bool = true in
-  while on && i > 0
-    invariant (on && same_bytes t p q i) = same_bytes t p q n
-    decreases i
-  do
-    if mark t (from + i - 1) <> mark t (to + i - 1) then on <- false else ();
-    i <- i - 1
-  done;
-  on
-
-let is_numbered (t : [u8]) (p : near) (m : u64) (r : u32) : bool
-  ensures result = numbered t p m r
-with numbered
-= if r = 0 then m = 0 else if m < 2 || m > 60 then false else mark t p = 33 && is_spelt t (p +| 1) (m - 1) r
-
-let does_name (l : logic) (h : u32) (u : u32) (r : u32) : bool
-with names_it
-= let p = from_row l.nend u in
-  let q = from_row l.nend h in
-  let hi = row l.nend u in
-  let hi' : u64 = row l.nend h in
-  let at : usize = q in
-  if p > hi || q >= 0xffff_fff0 then false
-  else (
-    let n = hi - p in
-    let to : u32 = if mark l.names (at + 6) = 115 && mark l.names (at + 7) = 112 && mark l.names (at + 8) = 101 &&
-                      mark l.names (at + 9) = 99 && mark l.names (at + 10) = 46 then 11 else 6 in
-    let end' : u64 = at + to + n in
-    if hi' < end' then false else (
-    let m = hi' - end' in
-    mark l.names at = 99 && mark l.names (at + 1) = 111 && mark l.names (at + 2) = 110 && mark l.names (at + 3) = 115 &&
-    mark l.names (at + 4) = 116 && mark l.names (at + 5) = 32 && is_same_bytes l.names p (q +| to) n && is_numbered l.names end' m r))
 
 let is_buffer (c : core) (k : code) (at : usize) : bool
   ensures result = buffer c k at

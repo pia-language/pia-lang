@@ -312,6 +312,7 @@ pia_library(
         ":forms",
         ":names",
         ":parts",
+        ":recalled",
         ":starts",
         ":terms",
         ":written",
@@ -325,6 +326,19 @@ pia_library(
     deps = [
         ":core_file",
         ":terms",
+    ],
+)
+
+pia_library(
+    name = "recalled",
+    src = "Recalled.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":names",
+        ":terms",
+        ":written",
     ],
 )
 
@@ -378,6 +392,7 @@ pia_library(
         ":listed",
         ":names",
         ":parts",
+        ":recalled",
         ":terms",
         ":typed",
         ":values",
@@ -411,6 +426,7 @@ pia_library(
         ":given",
         ":named",
         ":names",
+        ":recalled",
         ":returns",
         ":terms",
         ":typed",
@@ -457,6 +473,7 @@ pia_library(
         ":forms",
         ":given",
         ":inlined",
+        ":recalled",
         ":states",
         ":terms",
         ":typed",
@@ -558,6 +575,7 @@ pia_library(
         ":asked",
         ":core_file",
         ":forms",
+        ":recalled",
         ":terms",
         ":values",
     ],
@@ -1554,6 +1572,7 @@ sh_test(
         "$(rootpath testdata/elsewhere.pia)",
         "$(rootpath testdata/earlier.pia)",
         "$(rootpath testdata/stacked.pia)",
+        "$(rootpath testdata/recalled.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1562,6 +1581,7 @@ sh_test(
         "testdata/begun.pia",
         "testdata/computed.pia",
         "testdata/fronts.pia",
+        "testdata/recalled.pia",
         "testdata/regained.pia",
         "testdata/before.pia",
         "testdata/widths.pia",
