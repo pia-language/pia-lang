@@ -1915,7 +1915,7 @@ let pick (op : u8) (y : u8) : u8 requires y < 100 ensures result >= y =
 
 The parentheses make `mutable` the reference's, not its parameter's.
 
-A record field of an arrow type holds a reference too, so a buffer of such records is a table of functions. The field's contracts follow its arrow, and a function stored in the field, in a record literal or with `<-`, is proved against them there. A call through the field, `t.[op].f y`, is an indirect call that sees only the arrow's contract. A field can also take the same field of another record of its type, which was proved when it was stored:
+A record field of an arrow type holds a reference too, so a buffer of such records is a table of functions. The field's contracts follow its arrow, and a function stored in the field, in a record literal or with `<-`, is proved against them there. A call through the field, `t.[op].f y`, is an indirect call that sees only the arrow's contract. `zeros` cannot make such a table, since no function is zero; fill it from a literal, or make it of `option op` below, which starts as `None` (`tests/verify/zero_functions.pia`). A field can also take the same field of another record of its type, which was proved when it was stored:
 
 ```ocaml
 let succ (x : u8) : u8 requires x < 255 ensures result = x + 1 = (x + 1)

@@ -2280,6 +2280,34 @@ bool Gen::keepsFacts(Location l, Value v, Type t, llvm::StringRef where,
   return true;
 }
 
+// Whether a zero `t` holds a function, which would be a null reference. A zero
+// variant is its first constructor, so a function in another one is not there.
+bool Gen::zeroCalls(Type t) {
+  if (mlir::isa<mlir::FunctionType>(t))
+    return true;
+  if (auto arr = mlir::dyn_cast<ArrayType>(t))
+    return arr.getLength() != 0 && zeroCalls(arr.getElementType());
+  auto record = mlir::dyn_cast<RecordType>(t);
+  if (mlir::isa<RecType>(t) || (record && types_.isVariant(record))) {
+    const sema::Ctor *c = types_.ctorsOf(t).front();
+    return c->payload && zeroCalls(c->payload);
+  }
+  return record && llvm::any_of(record.getFieldTypes(),
+                                [&](Type ft) { return zeroCalls(ft); });
+}
+
+// A false goal where a zero `t` holds a function: a call through it is proved
+// from its arrow's contract, which null does not meet (#2568).
+void Gen::keepsZeroCalls(Location l, Type t) {
+  if (contract_ || ghost_ || !zeroCalls(t))
+    return;
+  auto a = create<contract::AssertOp>(l, boolConst(l, false));
+  a->setAttr("pia.type_default", b_.getUnitAttr());
+  a->setAttr("pia.claim",
+             b_.getStringAttr(cat("zero is a value of '", typeName(t),
+                                  "', which holds a function")));
+}
+
 // The same for what a zero `t` holds, also when its slices are empty: an
 // integer is in its type's range (#2316), and a recursive value, its type's
 // first constructor with a zero payload, meets what the payload says (#2315).

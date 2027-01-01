@@ -714,6 +714,7 @@
   "tests/verify/where_kept.pia",
   "tests/verify/while_effect_condition.pia",
   "tests/verify/writable_unproved.pia",
-  "tests/verify/write_parts.pia"
+  "tests/verify/write_parts.pia",
+  "tests/verify/zero_functions.pia"
  ]
 }

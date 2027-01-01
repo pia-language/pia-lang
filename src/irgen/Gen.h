@@ -1104,6 +1104,10 @@ private:
                  bool spec);
   bool keepsFacts(Location l, Value v, Type t, llvm::StringRef where, Keep how);
   bool keepsZeros(Location l, Type t);
+
+  bool zeroCalls(Type t);
+
+  void keepsZeroCalls(Location l, Type t);
   bool keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves);
   bool quantifyRecursive(Type t);
   bool fieldRefined(RecordType rec, unsigned i,

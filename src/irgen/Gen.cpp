@@ -1689,6 +1689,7 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
       }
       if (!keepsZeros(l, elem))
         return std::nullopt;
+      keepsZeroCalls(l, elem);
     }
     return TV{storage, arr};
   }
