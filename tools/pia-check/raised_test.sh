@@ -95,6 +95,7 @@ asked_of_part=${89}
 cut_when_called=${90}
 chained=${91}
 joined=${92}
+turned=${93}
 
 asks() {
   said "$1" "$line"
@@ -1681,6 +1682,23 @@ if turn; then
   line=" goals ask what the rules here say of the code"
   code 8 22 3 92
   line=" more are taken on the compiler's word"
-  wanted 0 $((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4))) "$(word 5)" 304
+  wanted 0 $((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4))) "$(word 5)" 310
+fi
+
+# What an invariant says of one variable of a loop is not so of the other: not
+# even where all its goals are proved, of the one that it was for.
+if turn; then
+  core=$tmp/turned.core
+  "$piac" --verify --no-lint --core-file="$core" "$turned" >/dev/null ||
+    fail "piac, on turned"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  some=$((args + 77))
+  more=$((args + 88))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" "$some" "$(word "$more")"
+  expect 0 "$tmp/bad.core" "7 goals ask what the rules here say of the code"
+  # The other fact of the two is one that follows from it.
+  expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
 fi
 echo PASS

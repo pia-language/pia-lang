@@ -241,8 +241,10 @@ least 1475739525896764129270 1
 
 # No goal asks that a loop keeps a number in its type's range. The facts of its
 # goals say it of what the loop starts with and of what an iteration leaves:
-# not when the first's range is the wider, or the literal is not in it. Then the
-# number's type still says it, since all that the loop hands on has that type.
+# not when the first's range is the wider. Then the number's type still says it,
+# since all that the loop hands on has that type. The literal may be another
+# only if it is so in the code too: a goal that says an iteration leaves what the
+# code does not is no goal of this loop.
 core=$tmp/ranges.core
 "$piac" --verify --core-file="$core" "$ranges" >"$tmp/report" ||
   fail "piac, on ranges"
@@ -253,14 +255,21 @@ kept() {
   expect 0 "$tmp/bad.core" "$3 more follow from the range that the type"
   expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 }
-kept 17 18 0
+LC_ALL=C sed "s/value=17/value=18/" "$core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "3 more are taken on the compiler's word"
+for n in 18 -7; do
+  LC_ALL=C sed "s/<17>/<$n>/g" "$core" >"$tmp/worse.core"
+  expect 0 "$tmp/worse.core" "3 more are taken on the compiler's word"
+done
+LC_ALL=C sed "s/<17>/<18>/g; s/value=17/value=18/" "$core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "7 more are a loop's invariant"
+expect 0 "$tmp/worse.core" "0 more are taken on the compiler's word"
 kept 4294967290 4294967299 2
-kept 17 -7 2
 
 # It does not when the code has a constant that its type has no room for, or
 # when one of the 14 values that the loop and the `if` in it hand on has another
 # type than the rest: the other 15 values can have any.
-LC_ALL=C sed "s/value=17/value=-7/" "$tmp/bad.core" >"$tmp/worse.core"
+LC_ALL=C sed "s/<17>/<-7>/g; s/value=17/value=-7/" "$core" >"$tmp/worse.core"
 expect 0 "$tmp/worse.core" "2 more are taken on the compiler's word"
 core=$tmp/bad.core
 types=$((9 + 9 * $(word 1) + 15 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + $(word 7)))
@@ -272,7 +281,7 @@ for old in $(words "$types" "$(word 8)"); do
   cp "$core" "$tmp/worse.core"
   put "$tmp/worse.core" $((types + i)) "$([ "$old" = "$wide" ] && echo "$bit" || echo "$wide")"
   expect 0 "$tmp/worse.core" "more are taken on the compiler's word"
-  ! echo "$out" | grep -q "^2 more are taken" || lost=$((lost + 1))
+  echo "$out" | grep -q "^0 more are taken" || lost=$((lost + 1))
   i=$((i + 1))
 done
 [ "$lost of $i" = "14 of 29" ] || fail "$lost of $i values have to keep their type, not 14 of 29"
@@ -342,9 +351,10 @@ done
 # One that is no better known still fits, where the other of the two does.
 LC_ALL=C sed "s/<15>/<-1>/g" "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
-# And the two sums and what is shifted left may wrap in a sort that has no bits to spare.
+# And the two sums and what is shifted left may wrap in a sort that has no bits to
+# spare, and so may what the loop adds: its two facts are not of what it counts.
 LC_ALL=C sed 's/!smt.bv<68>/!smt.bv<64>/g' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "7 more are taken on the compiler's word"
 
 # What a function assumes of its own contract has names for what the calls in
 # it return: not when the contract asks for something else, and not when the

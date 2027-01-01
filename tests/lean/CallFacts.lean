@@ -100,9 +100,10 @@ the call's own terms put for the contract's constants. This file proves:
    `kept_needed` and `lead_needed` of an invariant that no goal proved after an
    iteration, that reads a constant whose changes the rule does not see, or
    that was proved on entry on another path, `unsaid_needed` of a constant
-   that a call gives a value and the loop is taken to, and `still_needed` of
-   one that an iteration made and the loop is taken to leave as it is, and
-   `own_needed` of a contract that has another term for a parameter.
+   that a call gives a value and the loop is taken to, `still_needed` of
+   one that an iteration made and the loop is taken to leave as it is,
+   `turned_needed` of one whose first value and value after a round are those
+   of another loop, and `own_needed` of a contract that has another term for a parameter.
 
 What it takes as given: that a contract's terms say what its source does, that
 the callee's goals prove them (`Meets`, which `borne_sound` gives for the
@@ -2309,6 +2310,25 @@ theorem unsaid_needed : ∃ (L : Loop) (x : Inv) (k : Nat) (e : Term), L.Fits �
   · intro a; simp [Holds, from_one, some_, put, puts, eval, evals, num]
   · simp [zero, eval, evals, num]
   · simp [Holds, Inv.fact, on, some_, eval, evals, num]
+
+/-- The goals of an invariant for a loop that leaves the constant as it is say
+nothing of a loop that makes it 0: the values that a constant starts as and that
+a round leaves have to be those of what it stands for. -/
+theorem turned_needed : ∃ (L L' : Loop) (x : Inv), L.Fits ∧ L'.Fits ∧
+    (∀ c, L.changes c ↔ L'.changes c) ∧
+    (∀ a, Holds num a (put L.first x.says)) ∧
+    (∀ m, Holds num m x.fact → Holds num m (put L.next x.says)) ∧
+    ∃ a b, Reached num L' (fun _ => False) (fun _ => True) a b ∧ ¬ Holds num b x.fact := by
+  refine ⟨from_one (.con 0), from_one (zero (.app .tru [])),
+    ⟨.app .tru [], some_ (.con 0), .app .tru []⟩, ?_, ?_, fun _ => Iff.rfl, ?_, ?_,
+    fun _ => 0, _, .round .start ⟨fun _ _ => rfl, trivial⟩, ?_⟩
+  · constructor <;> intro c <;> by_cases h : c = 0 <;> simp [from_one, h, Closed, Closeds]
+  · constructor <;> intro c <;> by_cases h : c = 0 <;>
+      simp [from_one, h, zero, Closed, Closeds]
+  · intro a; simp [Holds, from_one, some_, put, puts, eval, evals, num]
+  · intro m h
+    simpa [Holds, Inv.fact, on, from_one, some_, put, puts, eval, evals, num] using h
+  · simp [Holds, Inv.fact, on, from_one, some_, zero, at_, eval, evals, num]
 
 /-- A constant that the iteration made, taken for one that the loop leaves as
 it is: the test was not so of what it was there, and is of what it is. -/

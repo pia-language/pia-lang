@@ -56,7 +56,23 @@ import Pia.Check.Sizes.Sizes { tamed, is_tamed }
 import Pia.Check.Named.Named { same_top, has_same_top }
 
 interface Loops = sig
-  let phases = type { phase : [u32]; first : [u32]; next : [u32] }
+  let phases = type { phase : [u32]; first : [u32]; next : [u32]; home : [u32]; from : [u32]; to : [u32]; to' : [u32]; round : [u32] }
+  (** The constant t is nobody's, by Pia.Check.Turned, or it is of what the loop
+      `home` has for it changes, which starts it as a and leaves it as e, each 1
+      more than a term, or 0 where that is not asked. *)
+  let spec fits : (s : phases) -> (t : usize) -> (a : u32) -> (e : u32) -> bool
+  let does_fit : (s : phases) -> (t : usize) -> (a : u32) -> (e : u32) -> bool
+    ensures result = fits s t a e
+  (** The constant t is nobody's, or is of what loop i changes. *)
+  let spec lives : (s : phases) -> (t : usize) -> (i : u32) -> bool
+  let does_live : (s : phases) -> (t : usize) -> (i : u32) -> bool
+    ensures result = lives s t i
+  (** Where a constant of a loop has such words they are right of it, and
+      `round` has the loop for each term that reads one of its phase, or max u32
+      for more than one. *)
+  let spec set : (s : phases) -> (t : usize) -> bool
+  let spec with_it : (s : phases) -> (z : usize) -> (t : usize) -> bool
+  let spec homed : (class : [u8]) -> (l : logic) -> (s : phases) -> (tb : u32) -> (t : u32) -> bool
   (** With what `to` says for the constants of phase p, the term t is u: t
       itself when it is of another phase. *)
   let spec becomes : (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (p : u32) -> (t : u32) -> (u : u32) -> bool
@@ -156,6 +172,10 @@ interface Loops = sig
   let find : (c : core) -> (l : logic) -> (high : [u32]) -> (whose : [u32]) -> (free : [u8]) -> (loose : [u8]) -> (phase : inout mutable [u32]) -> (one : inout mutable [u32]) -> (next : inout mutable [u32]) -> (new : inout mutable [u32]) -> (has : inout mutable [u8]) -> (turn : inout mutable [u32]) -> unit
     ensures len phase = old (len phase) && len one = old (len one) && len next = old (len next)
     ensures len new = old (len new) && len has = old (len has) && len turn = old (len turn)
+  (** Takes from the tables that `find` made what the code does not bear out, and
+      works out `round`. This too is for `check` to judge. *)
+  let prune : (c : core) -> (l : logic) -> (phase : [u32]) -> (one : inout mutable [u32]) -> (next : inout mutable [u32]) -> (home : [u32]) -> (from : [u32]) -> (to : [u32]) -> (to' : [u32]) -> (round : inout mutable [u32]) -> unit
+    ensures len one = old (len one) && len next = old (len next) && len round = old (len round)
   (** Marks in `good` the facts that are a loop's invariant. *)
   let check : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (good : inout mutable [u8]) -> unit
     requires len good = len l.before
@@ -189,9 +209,53 @@ let spec shifted (class : [u8]) (l : logic) (w : work) (phase : [u32]) (to : [u3
 let spec phased (l : logic) (phase : [u32]) (tb : u32) (t : u32) : bool @opaque
 = forall (a in start l.aend (tb + t) .. get l.aend (tb + t)). get phase (tb + get l.arg a) <= get phase (tb + t)
 
+let spec fits (s : phases) (t : usize) (a : u32) (e : u32) : bool @opaque
+= let h = get s.home t in
+  h = max u32 || h <> 0 && (a = 0 || get s.from t = a) && (e = 0 || get s.to t = e || get s.to' t = e)
+
+let does_fit (s : phases) (t : usize) (a : u32) (e : u32) : bool
+with fits
+= let h = row s.home t in
+  h = max u32 || h <> 0 && (a = 0 || row s.from t = a) && (e = 0 || row s.to t = e || row s.to' t = e)
+
+let spec lives (s : phases) (t : usize) (i : u32) : bool @opaque
+= get s.home t = max u32 || get s.home t = i
+
+let does_live (s : phases) (t : usize) (i : u32) : bool
+with lives
+= let h = row s.home t in h = max u32 || h = i
+
+(* The words of the constant t are right, if it has any. *)
+let spec set (s : phases) (t : usize) : bool @opaque
+= get s.phase t % 2 <> 0 || get s.first t = 0 && get s.next t = 0 ||
+  fits s t (get s.first t) (get s.next t) && (get s.round t = 0 && get s.home t = max u32 || get s.round t = get s.home t)
+
+let is_set (s : phases) (t : usize) : bool
+  ensures result = set s t
+with set
+= let a = row s.first t in
+  let e = row s.next t in
+  let r = row s.round t in
+  let h = row s.home t in
+  row s.phase t % 2 <> 0 || (a = 0 && e = 0) || (does_fit s t a e && ((r = 0 && h = max u32) || r = h))
+
+(* What the term t reads of its phase's loop, its argument z does too. *)
+let spec with_it (s : phases) (z : usize) (t : usize) : bool @opaque
+= get s.phase z / 2 < get s.phase t / 2 || get s.round z = 0 || get s.round t = max u32 || get s.round z = get s.round t
+
+let is_with_it (s : phases) (z : usize) (t : usize) : bool
+  ensures result = with_it s z t
+with with_it
+= row s.phase z / 2 < row s.phase t / 2 || row s.round z = 0 || row s.round t = max u32 || row s.round z = row s.round t
+
+let spec homed (class : [u8]) (l : logic) (s : phases) (tb : u32) (t : u32) : bool @opaque
+= (means class l.top (tb + t) = 22 ==> set s (tb + t)) &&
+  (forall (a in start l.aend (tb + t) .. get l.aend (tb + t)).
+     with_it s (tb + get l.arg a) (tb + t))
+
 let spec sound (c : core) (l : logic) (w : work) (s : phases) (f : usize) : bool @opaque
 = forall (t in 0 .. 0xffff_ffff). start l.tend f + t < get l.tend f ==>
-    phased l s.phase (start l.tend f) t &&
+    phased l s.phase (start l.tend f) t && homed c.class l s (start l.tend f) t &&
     shifted c.class l w s.phase s.first true (start l.tend f) (get l.tend f) t &&
     shifted c.class l w s.phase s.next false (start l.tend f) (get l.tend f) t
 
@@ -332,6 +396,7 @@ let spec holds_round (c : core) (l : logic) (w : work) (s : phases) (f : usize) 
   let p = get s.phase (tb + t) / 2 * 2 in
   let g : usize = start c.oend o in
   lo <= o && o < get c.fend f && means c.class c.oname o = 3 && inside c lo i (get l.from x) &&
+  (get s.round (tb + t) = 0 || get s.round (tb + t) = i && i < max u32) &&
   p <> 0 && flag w.clear (tb + get l.term x) <> 0 &&
   apart c l s.phase lo tb xb p i (get l.before x) &&
   g < get c.oend o && shown c l w.free w.loose s.phase s.first tb xb p h (get l.term x) t (get l.before x) g && leads c.class l h tb (get l.term x) g &&
@@ -369,6 +434,7 @@ let spec stays_in (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x 
   let p = get s.phase (tb + t) in
   let g : usize = start c.oend o in
   lo <= o && o < get c.fend f && means c.class c.oname o = 3 && inside c lo i (get l.from x) &&
+  (get s.round (tb + t) = 0 || get s.round (tb + t) = i && i < max u32) &&
   p <> 0 && p % 2 = 0 && flag w.clear (tb + t) <> 0 &&
   apart c l s.phase lo tb xb p i (get l.before x) &&
   g < get c.oend o &&
@@ -435,6 +501,22 @@ with phased
   do ok <- ok && row phase (base + row l.arg a) <= p done;
   ok
 
+let is_homed (class : [u8]) (l : logic) (s : phases) (tb : u32) (t : u32) : bool
+  ensures result ==> homed class l s tb t
+with homed
+= let base : usize = tb in
+  let at = base + t in
+  if meaning class l.top at = 22 && is_set s at = false then false
+  else (
+    let ok : mutable bool = true in
+    for x in from_row l.aend at .. row l.aend at
+      invariant ok ==> (forall (y in start l.aend at .. x). with_it s (tb + get l.arg y) (tb + t))
+    do
+      let z : usize = base + row l.arg x in
+      ok <- ok && is_with_it s z at
+    done;
+    ok)
+
 let is_sound (c : core) (l : logic) (w : work) (s : phases) (f : usize) : bool
   ensures result ==> sound c l w s f
 with sound
@@ -445,9 +527,9 @@ with sound
     let ok : mutable bool = true in
     for t in 0 .. te - tb
       invariant ok ==> (forall (u in 0 .. t).
-        phased l s.phase tb u && shifted c.class l w s.phase s.first true tb te u && shifted c.class l w s.phase s.next false tb te u)
+        phased l s.phase tb u && homed c.class l s tb u && shifted c.class l w s.phase s.first true tb te u && shifted c.class l w s.phase s.next false tb te u)
     do
-      ok <- ok && is_phased l s.phase tb t && is_shifted c.class l w s.phase s.first true tb te t &&
+      ok <- ok && is_phased l s.phase tb t && is_homed c.class l s tb t && is_shifted c.class l w s.phase s.first true tb te t &&
             is_shifted c.class l w s.phase s.next false tb te t
     done;
     ok)
@@ -752,6 +834,7 @@ with holds_round
   let g : usize = from_row c.oend o in
   let y = row l.before x in
   if lo <= o && o < row c.fend f && meaning c.class c.oname o = 3 && is_inside c lo i (row l.from x) &&
+     (row s.round (base + t) = 0 || (row s.round (base + t) = i && i < max u32)) &&
      p <> 0 && mark w.clear (base + v) <> 0 && g < row c.oend o
   then (
     if is_shown c l w.free w.loose s.phase s.first tb xb p h v t y g && does_lead c.class l h tb v g then
@@ -832,6 +915,7 @@ with stays_in
   let g : usize = from_row c.oend o in
   let y = row l.before x in
   if lo <= o && o < row c.fend f && meaning c.class c.oname o = 3 && is_inside c lo i (row l.from x) &&
+     (row s.round (base + t) = 0 || (row s.round (base + t) = i && i < max u32)) &&
      p <> 0 && p % 2 = 0 && mark w.clear (base + t) <> 0 && g < row c.oend o
   then (
     if is_in_range c.class l s.phase s.first tb xb p { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } t (row l.facts g) 2 then
@@ -1306,4 +1390,36 @@ let find (c : core) (l : logic) (high : [u32]) (whose : [u32]) (free : [u8]) (lo
             done)
         done
       done)
+  done
+
+let prune (c : core) (l : logic) (phase : [u32]) (one : inout mutable [u32]) (next : inout mutable [u32]) (home : [u32]) (from : [u32]) (to : [u32]) (to' : [u32]) (round : inout mutable [u32]) : unit
+= for f in 0 .. len c.fname
+    invariant len one = old (len one) && len next = old (len next) && len round = old (len round)
+  do
+    let tb = from_row l.tend f in
+    for t in tb .. row l.tend f
+      invariant len one = old (len one) && len next = old (len next) && len round = old (len round)
+    do
+      let p = row phase t in
+      if meaning c.class l.top t = 22 then (
+        let a = row one t in
+        let e = row next t in
+        let h = row home t in
+        if p % 2 <> 0 || (a = 0 && e = 0) then put round t 0
+        else if h = max u32 || (h <> 0 && (a = 0 || row from t = a) && (e = 0 || row to t = e || row to' t = e)) then put round t (if h = max u32 then 0 else h)
+        else (put one t 0; put next t 0; put round t 0))
+      else (
+        let r : mutable u32 = 0 in
+        for x in from_row l.aend t .. row l.aend t do
+          let z : usize = tb + row l.arg x in
+          let r' = row round z in
+          if r' = 0 || row phase z / 2 < p / 2 || r = r' then () else if r = 0 then r <- r' else r <- max u32
+        done;
+        put round t r;
+        let a = row one t in
+        let e = row next t in
+        let tb' : usize = tb in
+        (if a <> 0 && is_remade l phase one tb p t (tb' + (a - 1)) = false then put one t 0 else ());
+        if e <> 0 && is_remade l phase next tb p t (tb' + (e - 1)) = false then put next t 0 else ())
+    done
   done

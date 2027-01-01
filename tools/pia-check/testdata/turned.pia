@@ -1,0 +1,17 @@
+(* Two switches that a loop carries, which start alike and go off at two times.
+   The invariant says of each until when it is on, and so is not so of the one
+   when it names the other. *)
+let first_of (xs : [u8; 5]) (ys : [u8; 9]) (n : u32) : u8
+= let some : mutable bool = true in
+  let more : mutable bool = true in
+  let s : mutable u8 = 0 in
+  for i in 0 .. n
+    invariant some = true ==> i < 5
+    invariant more = true ==> i < 9
+  do
+    (if some then s <- xs.[i] else ());
+    (if more then s <- ys.[i] else ());
+    (if i >= 4 then some <- false else ());
+    if i >= 8 then more <- false else ()
+  done;
+  s
