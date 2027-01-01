@@ -390,8 +390,9 @@ status=0
 [ "$status" = 2 ] || fail "a flag it does not know: status $status, not 2"
 
 # A contract that reads an element as a whole number has it where it is in its
-# type's range: the goals of the body have the element alone, by the fact that
-# says that it is, and not when that says something else.
+# type's range: the goals of the body have the element alone, as an element is in
+# that range by its type, whether a fact says so or not, but
+# not when the range is another.
 core=$tmp/chosen.core
 "$piac" --verify --no-lint --core-file="$core" "$chosen" >/dev/null ||
   fail "piac, on chosen"
@@ -404,7 +405,9 @@ while f=$((f - 1)) && [ "$(word $((9 + fns + f)))" != 0 ]; do :; done
 x=$((term + $(word $((9 + 5 * fns + f - 1))) + 3))
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" "$x" "$(word $((x + 1)))"
-expect 0 "$tmp/bad.core" "9 more say what the function's own contract asks of its callers"
-expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "10 more say what the function's own contract asks of its callers"
+expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
+LC_ALL=C sed "s/bv<255>/bv<254>/g" "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "2 more may be more than a call is asked for"
 
 echo PASS

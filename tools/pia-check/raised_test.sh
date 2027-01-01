@@ -78,6 +78,7 @@ widths=${72}
 stateful=${73}
 measured=${74}
 sworn=${75}
+unnamed=${76}
 
 asks() {
   said "$1" "$line"
@@ -1395,5 +1396,21 @@ if turn; then
   expect 0 "$core" "5 more are what a function gives by its own code"
   LC_ALL=C sed "s/bv<700>/bv<600>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "4 more are what a function gives by its own code"
+fi
+# One may speak of a number of any size, of a slot that no goal reads, of where
+# a buffer starts and of how many elements an array has: each is the code's own too.
+if turn; then
+  core=$tmp/unnamed.core
+  "$piac" --verify --no-lint --core-file="$core" "$unnamed" >/dev/null ||
+    fail "piac, on unnamed"
+  expect 0 "$core" "7 preconditions that goals may assume are what the code asks"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  for change in "s/int.constant value=77 /int.constant value=66 /g" \
+    "s/bv<33>/bv<32>/g" "s/bv<44>/bv<45>/g" "s/bv<16>/bv<32>/g" \
+    "s/bv<8>/bv<4>/g" "s/bv<3>/bv<2>/g" "s/array<3 x/array<2 x/g" \
+    "s/bv<5>/bv<7>/g"; do
+    LC_ALL=C sed "$change" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
+  done
 fi
 echo PASS
