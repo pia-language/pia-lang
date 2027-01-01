@@ -1,0 +1,27 @@
+(* A module that only receives a box over a concept owns it, as the module
+   that made it does, since the box may hold a block from the heap
+   (#2526): at the end of its scope the box is dropped, through its
+   descriptor, which gives the block back.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface --no-lint -o %t %S/Inputs/box_maker.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=llvm --no-lint -O0 --iface-path=%t %s -o - | FileCheck --check-prefix=LLVM %s
+*)
+module Demo.Reader : Reader
+import Demo.Maker.Maker { box, Sensor }
+
+interface Reader = sig
+  let read : () -> u32
+end
+
+let read () : u32
+= match Demo.Maker.build 3 with
+  | Ok b -> level b
+  | Err _ -> 0
+
+(*
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+// LLVM-LABEL: define {{.*}}read"(
+// LLVM: call void @drop(
+*)
