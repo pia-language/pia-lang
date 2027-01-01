@@ -8,7 +8,7 @@ Every program here has been through `piac`, and every report you see is what `pi
 
 ## Chapters
 
-The book is being written, and chapters appear here as they are finished. [What is coming](outline.md) lists the rest.
+The book grows with Pia. [What is coming](outline.md) lists what will be added next.
 
 **Part 1: Getting started**
 
@@ -53,5 +53,16 @@ The book is being written, and chapters appear here as they are finished. [What 
 
 - [Programs that write programs](metas.md): quotes, tables of functions, and numbers worked out beforehand
 - [Code that reads your types](derives.md): derives and operators of your own
+- [Proofs that write themselves](tactics.md): a table of states, proofs by a program, and C that goes for a walk
+- [A language for rules](rules.md): rules that fit on a card, and no way to overflow the tank with them
+- [From Pia to the machine](machine.md): what becomes of a program, what the contracts cost, and your own way down
+- [Project: the whole controller](controller.md): everything so far in one package, and one statement about all of it
+- [Port and prove](port.md): a C function that has run for years, what's wrong with it, and putting it back
+
+**To look things up**
+
+- [Reading a goal report](report.md): what each line means, and what to do about it
+- [The words of Pia](words.md): every word and the chapter that explains it
+- [Coming from another language](coming.md): what will surprise you if you know C++, Rust or OCaml
 
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.
