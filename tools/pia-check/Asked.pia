@@ -60,7 +60,7 @@
 module Pia.Check.Asked : Asked
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
-import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
+import Pia.Check.Terms.Terms { former, latter, the_former, the_latter, get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
 import Pia.Check.Forms.Forms { spelt, is_spelt, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number, breadth, chosen, is_chosen, the_breadth, reckoned, is_reckoned, is_opened, is_whole, opened, whole }
 import Pia.Check.Values.Values { of_value, of_length, the_length, inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, most, is_most, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, padded, is_padded, shift_in, the_shift_in, reach, the_reach, the_value, number_size, spells, bare, worked, joined, holds_it, base_of, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
 import Pia.Check.Names.Names { does_end_it, does_test, ends_it, is_measurable, is_owned, long_at, made_by, measurable, owned, tests, the_long }
@@ -245,12 +245,17 @@ interface Asked = sig
       its type has it; and so of one of its first 8. *)
   let spec bounds_in : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (a : u32) -> (u : u32) -> bool
   let spec bounds_any : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (u : u32) -> bool
+  (** Term u says that the variable of a quantifier around the place s is no
+      less than its type's least number, or no more than its greatest. *)
+  let spec around : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (s : place) -> (u : u32) -> bool
   (** Term u says that of a term that operation p gives, of its type, or of an
       element of a buffer that it is given; that one of those from lo to hi
       does; and that each part of term u says so. *)
   let spec bounds_one : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (u : u32) -> bool
   let spec sure : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (lo : usize) -> (hi : usize) -> (u : u32) -> bool
   let spec all_sure : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (lo : usize) -> (hi : usize) -> (u : u32) -> (d : u32) -> bool
+  (** The terms that v names, where it names any, say so. *)
+  let spec also : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (lo : usize) -> (hi : usize) -> (v : u32) -> bool
   (** Term t, or what it says when things that are always so are, where it says
       that first: that what an operation from lo to hi reads or calls gives is a
       number of its type, and what a call promises. *)
@@ -995,13 +1000,21 @@ let spec bounds_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b
 let spec sure (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (u : u32) : bool @opaque
 = exists (p in lo .. hi). bounds_one c k l n g b s p u
 
+let spec around (c : core) (k : code) (l : logic) (g : usize) (b : base) (s : place) (u : u32) : bool @opaque
+= s.bound <> 0 && bounded c l b (typed_at k g (s.bound - 1)) u s.var ||
+  s.outer <> 0 && bounded c l b (typed_at k g (s.outer - 1)) u s.far ||
+  s.third <> 0 && bounded c l b (typed_at k g (s.third - 1)) u s.last
+
 let rec spec all_sure (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (u : u32) (d : u32) : bool @opaque
   decreases d
 = let x = arg_of l (b.term + u) 0 in
   let y = arg_of l (b.term + u) 1 in
-  top c l b u = 21 || flag n.fine (b.term + u) = 1 || of_two c l b u 27 x x ||
-  (if of_two c l b u 18 x y then d > 0 && all_sure c k l n g b s lo hi x (d - 1) && (flag n.fine (b.term + u) = 2 || all_sure c k l n g b s lo hi y (d - 1))
-   else sure c k l n g b s lo hi u)
+  top c l b u = 21 || get n.fine (b.term + u) = 1 || of_two c l b u 27 x x ||
+  (if of_two c l b u 18 x y then d > 0 && all_sure c k l n g b s lo hi x (d - 1) && (get n.fine (b.term + u) = 2 || get n.fine (b.term + u) > 2 && (former (get n.fine (b.term + u) - 2) = 0 || all_sure c k l n g b s lo hi (former (get n.fine (b.term + u) - 2) - 1) (d - 1)) && (latter (get n.fine (b.term + u) - 2) = 0 || all_sure c k l n g b s lo hi (latter (get n.fine (b.term + u) - 2) - 1) (d - 1)) || all_sure c k l n g b s lo hi y (d - 1))
+   else around c k l g b s u || sure c k l n g b s lo hi u)
+
+let spec also (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (v : u32) : bool @opaque
+= (former v = 0 || all_sure c k l n g b s lo hi (former v - 1) 40) && (latter v = 0 || all_sure c k l n g b s lo hi (latter v - 1) 40)
 
 (* `!pia.record<"t'">` and `!smt.sort<"generic.t_">`. *)
 let spec stand_in (l : logic) (t : usize) (b : base) (x : u32) : bool @opaque
@@ -1030,7 +1043,7 @@ let rec spec guards (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b
   let z = arg_of l (b.term + u) 1 in
   ranged c l b t x (eased c l b u) ||
   (stand_in l t b x || any_int c l t b x) && all_sure c k l n g b s p (closes n (home c k l g) p) u 40 ||
-  d > 0 && of_two c l b u 18 y z && (flag n.fine (b.term + u) = 2 || all_sure c k l n g b s p (closes n (home c k l g) p) z 40) && guards c k l n g b s p t x y (d - 1)
+  d > 0 && of_two c l b u 18 y z && (get n.fine (b.term + u) = 2 || get n.fine (b.term + u) > 2 && also c k l n g b s p (closes n (home c k l g) p) (get n.fine (b.term + u) - 2) || all_sure c k l n g b s p (closes n (home c k l g) p) z 40) && guards c k l n g b s p t x y (d - 1)
 
 let rec spec bared (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (t : u32) (d : u32) : u32 @opaque
   decreases d
@@ -1042,7 +1055,7 @@ let spec freed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : ba
 = bared c k l n g b s p (closes n (home c k l g) p) t 40
 
 let spec clear (c : core) (l : logic) (n : notes) (b : base) (z : u32) : u32 @opaque
-= if top c l b z = 36 && takes l (b.term + z) 3 && flag n.fine (b.term + arg_of l (b.term + z) 0) = 1 then arg_of l (b.term + z) 1 else z
+= if top c l b z = 36 && takes l (b.term + z) 3 && get n.fine (b.term + arg_of l (b.term + z) 0) = 1 then arg_of l (b.term + z) 1 else z
 
 let spec in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool @opaque
 = let x = arg_of l (b.term + z) 0 in
@@ -2023,6 +2036,14 @@ with sure
   do p <- p + 1 done;
   p < hi
 
+let is_around (c : core) (k : code) (l : logic) (g : usize) (b : base) (s : place) (u : u32) : bool
+  ensures result = around c k l g b s u
+with around, typed_at
+= let vb : usize = from_row k.vend g in
+  s.bound <> 0 && is_bounded c l b (row k.types (vb + (s.bound - 1))) u s.var ||
+  s.outer <> 0 && is_bounded c l b (row k.types (vb + (s.outer - 1))) u s.far ||
+  s.third <> 0 && is_bounded c l b (row k.types (vb + (s.third - 1))) u s.last
+
 let rec is_all_sure (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (u : u32) (d : u32) : bool
   ensures result = all_sure c k l n g b s lo hi u d
   decreases d
@@ -2030,10 +2051,15 @@ with all_sure
 = let tb : usize = b.term in
   let x = nth_arg l (tb + u) 0 in
   let y = nth_arg l (tb + u) 1 in
-  if the_top c l b u = 21 || mark n.fine (tb + u) = 1 || is_of_two c l b u 27 x x then true
+  if the_top c l b u = 21 || row n.fine (tb + u) = 1 || is_of_two c l b u 27 x x then true
   else if is_of_two c l b u 18 x y then
-    (if d = 0 then false else is_all_sure c k l n g b s lo hi x (d - 1) && (mark n.fine (tb + u) = 2 || is_all_sure c k l n g b s lo hi y (d - 1)))
-  else is_sure c k l n g b s lo hi u
+    (if d = 0 then false else is_all_sure c k l n g b s lo hi x (d - 1) && (row n.fine (tb + u) = 2 || row n.fine (tb + u) > 2 && (the_former (row n.fine (tb + u) - 2) = 0 || is_all_sure c k l n g b s lo hi (the_former (row n.fine (tb + u) - 2) - 1) (d - 1)) && (the_latter (row n.fine (tb + u) - 2) = 0 || is_all_sure c k l n g b s lo hi (the_latter (row n.fine (tb + u) - 2) - 1) (d - 1)) || is_all_sure c k l n g b s lo hi y (d - 1)))
+  else is_around c k l g b s u || is_sure c k l n g b s lo hi u
+
+let is_also (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (lo : usize) (hi : usize) (v : u32) : bool
+  ensures result = also c k l n g b s lo hi v
+with also
+= (the_former v = 0 || is_all_sure c k l n g b s lo hi (the_former v - 1) 40) && (the_latter v = 0 || is_all_sure c k l n g b s lo hi (the_latter v - 1) 40)
 
 let does_stand_in (l : logic) (t : usize) (b : base) (x : u32) : bool
   ensures result = stand_in l t b x
@@ -2075,7 +2101,7 @@ with guards
   if is_ranged c l b t x (the_eased c l b u) then true
   else if (does_stand_in l t b x || is_any_int c l t b x) && is_all_sure c k l n g b s p hi u 40 then true
   else if d = 0 || is_of_two c l b u 18 y z = false then false
-  else (mark n.fine (tb + u) = 2 || is_all_sure c k l n g b s p hi z 40) && does_guard c k l n g b s p t x y (d - 1)
+  else (row n.fine (tb + u) = 2 || row n.fine (tb + u) > 2 && is_also c k l n g b s p hi (row n.fine (tb + u) - 2) || is_all_sure c k l n g b s p hi z 40) && does_guard c k l n g b s p t x y (d - 1)
 
 let is_within (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (x : u32) (t : usize) (u : u32) : bool
   ensures result = within c k l n g b s p v x t u
@@ -2161,7 +2187,7 @@ let the_clear (c : core) (l : logic) (n : notes) (b : base) (z : u32) : u32
   ensures result = clear c l n b z
 with clear
 = let tb : usize = b.term in
-  if the_top c l b z = 36 && is_takes l (tb + z) 3 && mark n.fine (tb + nth_arg l (tb + z) 0) = 1 then nth_arg l (tb + z) 1 else z
+  if the_top c l b z = 36 && is_takes l (tb + z) 3 && row n.fine (tb + nth_arg l (tb + z) 0) = 1 then nth_arg l (tb + z) 1 else z
 
 let is_in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool
   ensures result = in_type c l b z w s

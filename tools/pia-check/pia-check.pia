@@ -735,7 +735,7 @@ let tally_back (r : region) (s : borrowed inout mutable G.space r) (c : R.core) 
 (* How many facts of what functions in a specification mean are what their code
    gives, how many are what a function proved another way promises, and how many are
    not known to be, where there is room. *)
-let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (at : [u32]) (owed : [u8]) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (rows : [u32]) (new : inout mutable [u32]) : (usize, usize, usize)
+let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (calls : [u32]) (pure : [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : [u32]) (held : inout mutable [u32]) (still : [u32]) (at : [u32]) (owed : [u8]) (fine : inout mutable [u32]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (rows : [u32]) (new : inout mutable [u32]) : (usize, usize, usize)
 = let terms = widest k l in
   let fns = len c.fname in
   let names = len c.class in
@@ -789,7 +789,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         let room = 0x400_0000usize in
         if ts > 0x4000_0000 || len l.axiom > 0x4000_0000 then Err
         else (
-        match G.map s (26 * ts + 8 * names + 4 * fns + 4 * room + 1) with
+        match G.map s (29 * ts + 8 * names + 4 * fns + 4 * room + 1) with
         | Err _ -> Err
         | Ok m3 ->
           let t4 = 4 * ts in
@@ -808,8 +808,8 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let x = q + 4 * fns in
           let kinds : mutable [u32] = cast m3.[x .. x + 4 * names] in
           let y = x + 4 * names in
-          let fine : mutable [u8] = m3.[y .. y + ts] in
-          let shut : mutable [u8] = m3.[y + ts .. y + 2 * ts] in
+          let fine : mutable [u32] = cast m3.[y .. y + t4] in
+          let shut : mutable [u8] = m3.[y + t4 .. y + t4 + ts] in
           match G.map s (6 * t4 + 4 * names + 4 * fns + len l.axiom + 1) with
           | Err _ -> Err
           | Ok m4 ->

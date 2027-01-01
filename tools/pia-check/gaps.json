@@ -327,8 +327,8 @@
    "goals": 1
   },
   "tests/verify/quantified_defs.pia": {
-   "goals": 4,
-   "entries": 9,
+   "goals": 1,
+   "entries": 4,
    "facts": 1
   },
   "tests/verify/quantified_slots.pia": {},
@@ -380,11 +380,7 @@
   "tests/verify/repeated_call_ranges.pia": {},
   "tests/verify/sediment.pia": {},
   "tests/verify/sediment_order.pia": {
-   "goals": 4,
-   "promises": 1,
-   "contracts": 1,
-   "asks": 1,
-   "entries": 2
+   "contracts": 1
   },
   "tests/verify/sediment_transport.pia": {},
   "tests/verify/shapes.pia": {},

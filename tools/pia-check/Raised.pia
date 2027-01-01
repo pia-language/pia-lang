@@ -81,7 +81,7 @@ interface Raised = sig
   let grounds = type { calls : [u32]; pure : [u32]; said : terms }
   (** Each term that `fine` marks of function f is always true, where what an
       array has in it is as the types in `kinds` say, and those are right. *)
-  let spec fair : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (held : [u32]) -> (z : terms) -> (fine : [u8]) -> (f : usize) -> (b : base) -> bool
+  let spec fair : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (held : [u32]) -> (z : terms) -> (fine : [u32]) -> (f : usize) -> (b : base) -> bool
   (** z is the term of operand a of operation o. *)
   let spec the_same : (k : code) -> (n : notes) -> (b : base) -> (o : usize) -> (a : u32) -> (z : u32) -> bool
   (** Term z says that operand a of operation o is not 0. *)
@@ -156,7 +156,7 @@ interface Raised = sig
       two contracts, every contract asks for, and how many more there are, and last
       how many preconditions of contracts are what a `requires` of the function
       says, and how many more there are. `sure` is for a mark on each function whose lengths are right. *)
-  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (sure : inout mutable [u8]) -> (same : inout mutable [u32]) -> (owed : inout mutable [u8]) -> (own' : inout mutable [u32]) -> (held' : inout mutable [u32]) -> (size' : inout mutable [u8]) -> (long' : inout mutable [u8]) -> (said' : inout mutable [u32]) -> (far' : inout mutable [u32]) -> (proved : inout mutable [u8]) -> (high : inout mutable [u32]) -> (spare : inout mutable [u8]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u32]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (sure : inout mutable [u8]) -> (same : inout mutable [u32]) -> (owed : inout mutable [u8]) -> (own' : inout mutable [u32]) -> (held' : inout mutable [u32]) -> (size' : inout mutable [u8]) -> (long' : inout mutable [u8]) -> (said' : inout mutable [u32]) -> (far' : inout mutable [u32]) -> (proved : inout mutable [u8]) -> (high : inout mutable [u32]) -> (spare : inout mutable [u8]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
     requires len subst <= 0xffff_ffff
 end
 
@@ -272,7 +272,7 @@ let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
     d > 0 && of_one c l b t 19 x && only c k l n f b i h g x true (d - 1) ||
     d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x false (d - 1) && only c k l n f b i h g y false (d - 1)
 
-let spec fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (fine : [u8]) (f : usize) (b : base) : bool @opaque
+let spec fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (fine : [u32]) (f : usize) (b : base) : bool @opaque
 = whole c l z fine f && Seen.kinds_right c k l own held f b z.held.kinds
 
 let spec met (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
@@ -470,7 +470,7 @@ with met_inside
 
 (* Notes what the calls give that the function which operation i calls makes, and
    tries goal g with that. *)
-let try_inside (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u8]) (m : grounds) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
+let try_inside (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u32]) (m : grounds) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
   requires f < len c.fname
   requires calm c k m.calls m.pure && timed c k m.calls m.pure since && hushed c k m.calls m.pure still && fair c k l own held m.said fine f b
 = let ob : usize = b.op in
@@ -505,7 +505,7 @@ with met_before, on_entry
 
 (* Notes what the calls of function f give where they are read as it was called,
    and tries goal g with that. *)
-let try_before (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u8]) (m : grounds) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
+let try_before (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u32]) (m : grounds) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
   requires f < len c.fname
   requires calm c k m.calls m.pure && timed c k m.calls m.pure since && hushed c k m.calls m.pure still && fair c k l own held m.said fine f b
 = let ob : usize = b.op in
@@ -829,7 +829,7 @@ let mark_required (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
 
 (* Looks for what makes the marks of each row of function f so, the first of which
    is at - 1. *)
-let note_rows (c : core) (l : logic) (f : usize) (at : u32) (fine : inout mutable [u8]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (first : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
+let note_rows (c : core) (l : logic) (f : usize) (at : u32) (fine : inout mutable [u32]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (first : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
   requires len subst <= 0xffff_ffff && used <= len subst
   ensures len subst = old (len subst) && used <= len subst
 = let m : mutable usize = if at = 0 then len c.fname else at - 1 in
@@ -859,7 +859,7 @@ let note_buffers (c : core) (l : logic) (own : [u32]) (held : [u32]) (f : usize)
     if x < len ranged && ranged.[x] = 0 && n < max u32 && row own name >= least && (row held name <> 0 || meaning c.class l.top (tb + row l.term x) = 27) then ranged.[x] <- 2 else ()
   done
 
-let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (high : inout mutable [u32]) (spare : inout mutable [u8]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u32]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (high : inout mutable [u32]) (spare : inout mutable [u8]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let borne : mutable usize = 0 in

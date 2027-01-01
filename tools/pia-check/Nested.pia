@@ -98,6 +98,9 @@ interface Nested = sig
   let spec given : (class : [u8]) -> (l : logic) -> (tb : u32) -> (u : conditions) -> (t : u32) -> bool
   (** The conditions but for those that read the variable v, or a later one. *)
   let spec past_var : (reach : [u32]) -> (tb : u32) -> (v : u32) -> (u : conditions) -> conditions
+  (** The conditions of what g implies under those of u. One that is `true`
+      says nothing, so it takes no place. *)
+  let spec beneath : (c : core) -> (l : logic) -> (tb : u32) -> (u : conditions) -> (g : u32) -> conditions
   (** The term t is given, or told, or what the types say, or made of what is, no
       more than n deep.
       `top` is what `reach` says of the last quantifier's variable. *)
@@ -274,6 +277,9 @@ let spec past_var (reach : [u32]) (tb : u32) (v : u32) (u : conditions) : condit
     next = if u.next <> 0 && get reach (tb + (u.next - 1)) <= v then u.next else 0;
     far = if u.far <> 0 && get reach (tb + (u.far - 1)) <= v then u.far else 0 }
 
+let spec beneath (c : core) (l : logic) (tb : u32) (u : conditions) (g : u32) : conditions @opaque
+= if means c.class l.top (tb + g) = 21 then u else { near = g +| 1; next = u.near; far = u.next }
+
 let rec spec sure (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (reach : [u32]) (top : u32) (u : conditions) (y : u32) (t : u32) (n : u32) : bool @opaque
   decreases n
 = given c.class l tb u t || told c l w m tb te xb reach top u y t || in_types c l w tb t (arg_of l (tb + t) 0) || in_types c l w tb t (arg_of l (tb + t) 1) ||
@@ -281,7 +287,7 @@ let rec spec sure (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te :
   (means c.class l.top (tb + t) = 18 &&
    sure c l w m tb te xb reach top u y (arg_of l (tb + t) 0) (n - 1) && sure c l w m tb te xb reach top u y (arg_of l (tb + t) 1) (n - 1) ||
    means c.class l.top (tb + t) = 20 && arg_of l (tb + t) 0 < 0xffff_ffff &&
-   sure c l w m tb te xb reach top { near = arg_of l (tb + t) 0 + 1; next = u.near; far = u.next } y (arg_of l (tb + t) 1) (n - 1) ||
+   sure c l w m tb te xb reach top (beneath c l tb u (arg_of l (tb + t) 0)) y (arg_of l (tb + t) 1) (n - 1) ||
    means c.class l.top (tb + t) = 45 && means c.class l.top (tb + arg_of l (tb + t) 0) = 23 && arg_of l (tb + t) 0 < 0xffff_ffff &&
    sure c l w m tb te xb reach (arg_of l (tb + t) 0 + 1) (past_var reach tb (arg_of l (tb + t) 0) u) y (arg_of l (tb + t) 1) (n - 1))
 
@@ -473,6 +479,12 @@ with past_var
     next = if u.next <> 0 && row reach (base + u.next - 1) <= v then u.next else 0;
     far = if u.far <> 0 && row reach (base + u.far - 1) <= v then u.far else 0 }
 
+let the_beneath (c : core) (l : logic) (tb : u32) (u : conditions) (g : u32) : conditions
+  ensures result = beneath c l tb u g
+with beneath
+= let base : usize = tb in
+  if meaning c.class l.top (base + g) = 21 then u else { near = g +| 1; next = u.near; far = u.next }
+
 let rec is_sure (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (reach : [u32]) (top : u32) (u : conditions) (y : u32) (t : u32) (n : u32) : bool
   ensures result ==> sure c l w m tb te xb reach top u y t n
   decreases n
@@ -488,7 +500,7 @@ with sure
     let g = nth_arg l a 0 in
     let h = nth_arg l a 1 in
     if k = 18 then is_sure c l w m tb te xb reach top u y g (n - 1) && is_sure c l w m tb te xb reach top u y h (n - 1)
-    else if k = 20 && g < max u32 then is_sure c l w m tb te xb reach top { near = g + 1; next = u.near; far = u.next } y h (n - 1)
+    else if k = 20 && g < max u32 then is_sure c l w m tb te xb reach top (the_beneath c l tb u g) y h (n - 1)
     else if k = 45 && g < max u32 && meaning c.class l.top (base + g) = 23 then is_sure c l w m tb te xb reach (g + 1) (leave reach tb g u) y h (n - 1)
     else false)
 
@@ -704,7 +716,7 @@ let rec visit (c : core) (l : logic) (kinds : [u32]) (rule : inout mutable [u32]
     if k' = 18 then (
       visit c l kinds rule clause off subst at new used tb xb u last g (n - 1) wide;
       visit c l kinds rule clause off subst at new used tb xb u last h (n - 1) wide)
-    else if k' = 20 && g < max u32 then visit c l kinds rule clause off subst at new used tb xb { near = g + 1; next = u.near; far = u.next } last h (n - 1) wide
+    else if k' = 20 && g < max u32 then visit c l kinds rule clause off subst at new used tb xb (the_beneath c l tb u g) last h (n - 1) wide
     else if k' = 45 then visit c l kinds rule clause off subst at new used tb xb u last h (n - 1) wide
     else ())
 
