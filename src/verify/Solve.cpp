@@ -632,6 +632,22 @@ bool multipliesVariables(const std::string &script) {
   return false;
 }
 
+// Whether the model of `solver`'s last sat makes every assertion true. The
+// SMT core's int-blasting can give one that does not (#2537), and such a
+// sat says nothing about the goal.
+static bool modelHolds(z3::solver &solver) {
+  try {
+    z3::model m = solver.get_model();
+    z3::expr_vector asserted = solver.assertions();
+    for (unsigned i = 0; i < asserted.size(); ++i)
+      if (!m.eval(asserted[i], /*model_completion=*/true).is_true())
+        return false;
+    return true;
+  } catch (const z3::exception &) {
+    return false;
+  }
+}
+
 // Whether `script` is eligible for Z3's int-blasting solver (ADR 0066).
 // Quantified queries leave int-blasting incomplete and stall on quantified
 // definitions, so only quantifier-free nonlinear queries take this path,
@@ -1660,10 +1676,40 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
         ip.set("smt.mbqi", false);
       }
       blast.set(ip);
-      blast.from_string(shiftsAsProducts(*job.script).c_str());
+      std::string shifted = shiftsAsProducts(*job.script);
+      blast.from_string(shifted.c_str());
       SolverCost before = solverCost(blast);
       z3::check_result r = blast.check();
       SolverCost spent = charge(solverCost(blast) - before);
+      // The SMT core's int-blasting can answer sat with a model that breaks
+      // the query: a u32 sum beside an `int` spec function over a buffer
+      // gave one at once for a true loop invariant, and the bit-blaster
+      // below then spent the whole budget (#2537). Such a sat is no
+      // counterexample, so the SAT core int-blasts it once more, which
+      // proved that goal in milliseconds. A sat whose model holds stays, so
+      // other goals cost what they did.
+      if (r == z3::sat && !modelHolds(blast)) {
+        z3::params sat(ictx);
+        sat.set("euf", true);
+        sat.set("bv.solver", 2u);
+        z3::solver again = (z3::tactic(ictx, "ackermannize_bv") &
+                            z3::with(z3::tactic(ictx, "sat"), sat))
+                               .mk_solver();
+        z3::params limits(ictx);
+        limits.set("timeout", options.timeoutMs);
+        limits.set("rlimit",
+                   static_cast<unsigned>(
+                       options.rlimit ? std::min<unsigned long long>(
+                                            options.rlimit, kIntBlastRlimit)
+                                      : kIntBlastRlimit));
+        again.set(limits);
+        again.from_string(shifted.c_str());
+        SolverCost from = solverCost(again);
+        r = again.check();
+        SolverCost more = charge(solverCost(again) - from);
+        spent.rlimit += more.rlimit;
+        spent.clauses += more.clauses;
+      }
       if (r == z3::unsat) {
         js.intBlasted = true;
         out.proved = true;

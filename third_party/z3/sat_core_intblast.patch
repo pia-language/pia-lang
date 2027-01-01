@@ -1,0 +1,60 @@
+diff --git a/src/sat/tactic/goal2sat.cpp b/src/sat/tactic/goal2sat.cpp
+--- a/src/sat/tactic/goal2sat.cpp
++++ b/src/sat/tactic/goal2sat.cpp
+@@ -75,6 +75,8 @@
+     bool                        m_default_external;
+     bool                        m_euf = false;
+     bool                        m_top_level = false;
++    // pia-lang: the SMT core's `bv.solver`, for the euf solver this makes.
++    unsigned                    m_bv_solver = UINT_MAX;
+     
+     imp(ast_manager & _m, params_ref const & p, sat::solver_core & s, atom2bool_var & map, dep2asm_map& dep2asm, bool default_external):
+         m(_m),
+@@ -94,6 +96,7 @@
+         m_ite_extra  = p.get_bool("ite_extra", true);
+         m_max_memory = megabytes_to_bytes(p.get_uint("max_memory", UINT_MAX));
+         m_euf = sp.euf() || sp.smt();
++        m_bv_solver = p.get_uint("bv.solver", UINT_MAX);
+     }
+ 
+     [[noreturn]] void throw_op_not_handled(std::string const& s) {
+@@ -646,7 +649,12 @@
+         sat::extension* ext = m_solver.get_extension();
+         euf::solver* euf = nullptr;
+         if (!ext) {
+-            euf = alloc(euf::solver, m, *this);
++            // pia-lang: a caller's `bv.solver` reaches the euf solver, so
++            // the SAT core can int-blast (2) without a global parameter.
++            params_ref ep;
++            if (m_bv_solver != UINT_MAX)
++                ep.set_uint("bv.solver", m_bv_solver);
++            euf = alloc(euf::solver, m, *this, ep);
+             m_solver.set_extension(euf);
+ #if 0
+             std::function<solver*(void)> mk_solver = [&]() {
+@@ -1036,6 +1044,7 @@
+ void goal2sat::collect_param_descrs(param_descrs & r) {
+     insert_max_memory(r);
+     r.insert("ite_extra", CPK_BOOL, "(default: true) add redundant clauses (that improve unit propagation) when encoding if-then-else formulas");
++    r.insert("bv.solver", CPK_UINT, "(default: the smt module's) bit-vector solver of the euf solver: 0 bit-blasting, 1 polysat, 2 int-blasting");
+ }
+ 
+ void goal2sat::init(ast_manager& m, params_ref const & p, sat::solver_core & t, atom2bool_var & map, dep2asm_map& dep2asm, bool default_external) {
+diff --git a/src/sat/smt/euf_model.cpp b/src/sat/smt/euf_model.cpp
+--- a/src/sat/smt/euf_model.cpp
++++ b/src/sat/smt/euf_model.cpp
+@@ -367,10 +367,12 @@
+                 continue;
+             CTRACE(euf, first, display_validation_failure(tout, mdl, n););
+             CTRACE(euf, first, display(tout));
+-            IF_VERBOSE(0, display_validation_failure(verbose_stream(), mdl, n););
++            IF_VERBOSE(10, display_validation_failure(verbose_stream(), mdl, n););
+             (void)first;
+             first = false;
+-            exit(1);
++            // pia-lang: a library must not end the process. A model that
++            // breaks the query is an error of this solve, for the caller.
++            throw default_exception("euf: the model does not satisfy the query");
+         }        
+     }
+ 
