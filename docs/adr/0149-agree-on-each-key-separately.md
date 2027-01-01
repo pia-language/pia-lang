@@ -2,7 +2,7 @@
 
 Date: 2026-12-30
 
-Status: Proposed. Section 1 records Dean's answer on the decision dashboard (2026-12-30): Paxos for each key, instead of one Raft log for everything. The other sections are proposals. Three prototypes run in QEMU; nothing is in the library, and nothing will be built before this is accepted.
+Status: Accepted (Dean, 2027-01-01), section 4 included. Section 1 records Dean's answer on the decision dashboard (2026-12-30): Paxos for each key, instead of one Raft log for everything. Three prototypes run in QEMU; nothing is in the library yet
 
 Builds on [ADR 0102](0102-theories-and-models-are-checked-not-trusted.md) (code that refines a theory), [ADR 0129](0129-a-catalogue-of-reusable-theories.md) (the catalogue of theories), [ADR 0142](0142-profiles-say-what-a-build-has.md) (what a target offers) and [ADR 0146](0146-a-storage-engine-that-runs-pushed-code.md) (the storage engine).
 
@@ -114,13 +114,13 @@ Agreement is proved, and progress is not. Two writers may keep outbidding each o
 
 ## Steps
 
-Each is its own issue, opened when this is accepted. Sizes are relative.
+Sizes are relative.
 
-1. **The theory** of section 2, for any quorums, values and number of changes, with its models. Size M.
-2. **A node's part, over any transport**: promise, vote, propose and learn, proved to refine the theory. This includes the loop that receives and sends messages, which the prototypes do not prove. Keys have a time limit, and forgetting is proved from the clock's bound. Size L.
-3. **Lists of voters** and healing. Size M.
-4. **Kept keys**: copied to new voters, with votes in memory or in a file. The file waits for the device theory of ADR 0146 ([#2383](https://github.com/pia-language/pia-lang/issues/2383)). Size L.
-5. **The log**: tickets, the theorem that the same log gives the same state, and snapshots. Size L.
+1. **The theory** of section 2, for any quorums, values and number of changes, with its models. Size M ([#2490](https://github.com/pia-language/pia-lang/issues/2490)).
+2. **A node's part, over any transport**: promise, vote, propose and learn, proved to refine the theory. This includes the loop that receives and sends messages, which the prototypes do not prove. Keys have a time limit, and forgetting is proved from the clock's bound. Size L ([#2491](https://github.com/pia-language/pia-lang/issues/2491)).
+3. **Lists of voters** and healing. Size M ([#2492](https://github.com/pia-language/pia-lang/issues/2492)).
+4. **Kept keys**: copied to new voters, with votes in memory or in a file. The file waits for the device theory of ADR 0146 ([#2383](https://github.com/pia-language/pia-lang/issues/2383)). Size L ([#2493](https://github.com/pia-language/pia-lang/issues/2493)).
+5. **The log**: tickets, the theorem that the same log gives the same state, and snapshots. Size L ([#2494](https://github.com/pia-language/pia-lang/issues/2494)).
 
 Steps 1 and 2 need no networking library. They can be tested with threads and a transport that loses messages on purpose.
 
