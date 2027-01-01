@@ -3,6 +3,7 @@ exports_files([
     "book/hello.md",
     "book/integers.md",
     "book/loops.md",
+    "book/modules.md",
     "book/owners.md",
     "book/states.md",
     "book/promises.md",
