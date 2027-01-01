@@ -52,7 +52,7 @@ let io_error = type | Closed | Cxx of box Exception
 
 let fail (nf : borrowed mutable [not_found]) (ov : borrowed mutable [overflow]) (x : u8) : result u8 (io_error | oom)
   requires len nf = 1 && len ov = 1
-  ensures (match result with | Ok v -> v = x | Err _ -> true)
+  ensures (match result with | Ok v -> v = x | Err e -> match e with | Cxx b -> full b | _ -> true)
 = let mn : mutable bump not_found = { mem = nf } in
   let mo : mutable bump overflow = { mem = ov } in
   if x = 0 then Err Closed
@@ -63,7 +63,7 @@ let fail (nf : borrowed mutable [not_found]) (ov : borrowed mutable [overflow]) 
 (* `?` passes the open case on like any other error. *)
 let twice (nf : borrowed mutable [not_found]) (ov : borrowed mutable [overflow]) (x : u8) : result u8 (io_error | oom)
   requires len nf = 1 && len ov = 1
-  ensures (match result with | Ok v -> v = x | Err _ -> true)
+  ensures (match result with | Ok v -> v = x | Err e -> match e with | Cxx b -> full b | _ -> true)
 = let v = fail nf ov x? in
   Ok v
 
@@ -92,7 +92,7 @@ let severity (nf : borrowed mutable [not_found]) (ov : borrowed mutable [overflo
    `code e > 0` and `clamp e 9 <= 9` come from Exception alone.
 // CHECK: box_error_payload.pia:59:64: proved: the precondition of 'widen(box<not_found>)' holds [presburger]
 // CHECK: box_error_payload.pia:60:68: proved: the precondition of 'widen(box<overflow>)' holds [presburger]
-// CHECK: box_error_payload.pia:55:3: proved: the postcondition holds [presburger]
+// CHECK: box_error_payload.pia:55:3: proved: the postcondition holds [smt]
 // CHECK: box_error_payload.pia:74:3: proved: the postcondition holds [smt]
 // CHECK: box_error_payload.pia:88:15: proved: the precondition of 'clamp(box_Exception, u8)' holds [presburger]
 // CHECK: box_error_payload.pia:83:3: proved: the postcondition holds [smt]

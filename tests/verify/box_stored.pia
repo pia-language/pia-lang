@@ -1,0 +1,101 @@
+(* A box over a concept that is read from a record's field, a tuple or a
+   variant's payload is in no known state (#2566), as one read from a
+   slice is: `zeros`, a cast of bytes and a parameter in any state all
+   give boxes that hold nothing. So a contract says that a stored box is
+   full, a caller proves it, and a call through one that nothing speaks
+   of is a failed goal.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32
+end
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let held = type { b : box Shape }
+let found = type | Missing | Found of box Shape
+let holder = let (t : type) => type { v : t }
+
+(* A contract names the box by its field, or in a match. *)
+let field (h : held) : u32
+  requires full h.b
+= area h.b
+
+let payload (f : found) : u32
+  requires (match f with | Found b -> full b | Missing -> true)
+= match f with | Missing -> 0 | Found b -> area b
+
+(* What a function stores is known where it stores it, and its contract
+   hands that on. *)
+let pack (b : box Shape) : found
+  requires full b
+  ensures (match result with | Found c -> full c | Missing -> true)
+= Found b
+
+let through (b : box Shape) (c : box Shape) : u32
+  requires full b && full c
+= let h : mutable held = { b = b } in
+  h.b <- c;
+  if field h > 0 then payload (pack b) else 0
+
+(* Or the code asks. *)
+let asked (h : held) : u32 = if is_full h.b then area h.b else 0
+
+(* Each of these may call through a box that holds nothing. *)
+let empties () : u32 =
+  let xs : mutable [held; 2] = zeros in
+  area xs.[0].b
+
+let views (bytes : inout mutable [u8]) : u32
+  requires len bytes = 128
+= let xs : mutable [box Shape] = cast bytes in
+  if len xs = 0 then 0 else (
+    let h : held = { b = xs.[0] } in
+    area h.b)
+
+let unsaid (f : found) : u32 =
+  match f with | Missing -> 0 | Found b -> area b
+
+let assigned (h : inout mutable held) (c : box Shape) : u32
+  requires unknown c && full h.b
+= h.b <- c;
+  area h.b
+
+let paired (c : box Shape) : u32
+  requires unknown c
+= let t = (c, 1u8) in
+  area t.0
+
+let swap_in (b : inout mutable box Shape) (c : box Shape) : unit
+  requires unknown b && unknown c
+  ensures unknown b
+= b <- c
+
+let lent (h : inout mutable held) (c : box Shape) : u32
+  requires unknown c && full h.b
+= swap_in h.b c;
+  area h.b
+
+let first (t : type) (xs : [t]) : holder t
+  requires len xs > 0
+= { v = xs.[0] }
+
+let generic (xs : [box Shape]) : u32
+  requires len xs = 1 && unknown xs.[0]
+= let h = first xs in
+  area h.v
+
+(* Expected report.
+// CHECK: box_stored.pia:22:3: proved: the precondition of 'area' holds
+// CHECK: box_stored.pia:26:44: proved: the precondition of 'area' holds
+// CHECK: box_stored.pia:39:23: proved: the precondition of 'payload' holds
+// CHECK: box_stored.pia:42:50: proved: the precondition of 'area' holds
+// CHECK: box_stored.pia:47:3: failed: the precondition of 'area' holds
+// CHECK: box_stored.pia:54:5: failed: the precondition of 'area' holds
+// CHECK: box_stored.pia:57:44: failed: the precondition of 'area' holds
+// CHECK: box_stored.pia:62:3: failed: the precondition of 'area' holds
+// CHECK: box_stored.pia:67:3: failed: the precondition of 'area' holds
+// CHECK: box_stored.pia:77:3: failed: the precondition of 'area' holds
+// CHECK: box_stored.pia:86:3: failed: the precondition of 'area' holds
+// CHECK: 20 proved, 7 failed, 0 skipped
+*)

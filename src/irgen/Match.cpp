@@ -1360,7 +1360,7 @@ R Gen::genMatchBuiltin(const Node &n) {
         derivedAssume(l, allOf(l, facts));
     }
     passPayloadLenders(n, *b);
-    return stored(n, TV{p->getResult(0), c->payload});
+    return TV{p->getResult(0), c->payload};
   }
   auto rt = mlir::cast<RecordType>(b->type);
   if (n.kids[0]->text == "#is") {
@@ -1374,7 +1374,7 @@ R Gen::genMatchBuiltin(const Node &n) {
   }
   Value v = create<FieldOp>(l, c->payload, b->value, b_.getStringAttr(c->name));
   passPayloadLenders(n, *b);
-  return stored(n, TV{v, c->payload});
+  return TV{v, c->payload};
 }
 
 // Marks `c`, a test of a variant's tag (`#is`, which `match`, `?` and

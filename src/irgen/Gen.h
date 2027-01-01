@@ -1104,6 +1104,10 @@ private:
                  bool spec);
   bool keepsFacts(Location l, Value v, Type t, llvm::StringRef where, Keep how);
   bool keepsZeros(Location l, Type t);
+
+  bool zeroCalls(Type t);
+
+  void keepsZeroCalls(Location l, Type t);
   bool keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves);
   bool quantifyRecursive(Type t);
   bool fieldRefined(RecordType rec, unsigned i,
@@ -2883,10 +2887,7 @@ private:
     create<contract::AssumeOp>(l, p)->setAttr("pia.derived", b_.getUnitAttr());
   }
 
-  bool boxFull(const Node &at, Value v, Type t, bool assume,
-               const std::string &claim);
-
-  R stored(const Node &at, R r);
+  bool boxFull(const Node &at, Value v, Type t, const std::string &claim);
 
   bool fullForGeneric(const Node &arg, const TV &v, const sema::FuncSig &sig,
                       size_t i);

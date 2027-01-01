@@ -258,11 +258,12 @@ bool Gen::moveArgument(const Node &arg, Type t, const sema::FuncSig &sig,
   return true;
 }
 
-// `full v` for a box over a concept (ADR 0046, a box's state), assumed
-// or asserted with the claim `claim`; nothing for any other value, or in
-// a contract.
-bool Gen::boxFull(const Node &at, Value v, Type t, bool assume,
-                  const std::string &claim) {
+// Asserts `full v` for a box over a concept (ADR 0046, a box's state), with
+// the claim `claim`; nothing for any other value, or in a contract. It is
+// never assumed, wherever the box is read from: an element, a field and a
+// payload can each hold a box that nothing filled, as `zeros`, a cast of
+// bytes and a parameter in any state give one (#2566).
+bool Gen::boxFull(const Node &at, Value v, Type t, const std::string &claim) {
   auto rt = mlir::dyn_cast<RecordType>(t);
   if (contract_ || ghost_ || !rt || !isConceptBox(rt.getName().str()))
     return true;
@@ -280,26 +281,9 @@ bool Gen::boxFull(const Node &at, Value v, Type t, bool assume,
   scopes_.pop_back();
   if (!p)
     return false;
-  Location l = loc(at);
-  if (assume) {
-    derivedAssume(l, p->value);
-    return true;
-  }
-  auto a = create<contract::AssertOp>(l, p->value);
+  auto a = create<contract::AssertOp>(loc(at), p->value);
   a->setAttr("pia.claim", b_.getStringAttr(claim));
   return true;
-}
-
-// A box read from a field or a payload is full until the amendment's
-// step 3 states them: only a local or a `moved` parameter can be left
-// empty, and the move checker keeps a box so left from being stored
-// anywhere, so no empty box is there. A slice's boxes are each their own
-// (Dean, 2026-11-28): their states are stated in contracts, element by
-// element, and never assumed.
-R Gen::stored(const Node &at, R r) {
-  if (r && !boxFull(at, r->value, r->type, /*assume=*/true, ""))
-    return std::nullopt;
-  return r;
 }
 
 // A box passed to a generic function as a value of its type parameter
@@ -316,7 +300,7 @@ bool Gen::fullForGeneric(const Node &arg, const TV &v, const sema::FuncSig &sig,
   const Node &type = *ps[i]->kids[0]->kids[1];
   if (type.kind != NodeKind::TypeName || !sig.typeArgs.count(type.text))
     return true;
-  return boxFull(arg, v.value, v.type, /*assume=*/false,
+  return boxFull(arg, v.value, v.type,
                  cat("the box passed as '", type.text, "' to '", sig.source(),
                      "' is full"));
 }
