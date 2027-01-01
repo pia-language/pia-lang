@@ -809,12 +809,17 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
         break;
     }
   }
-  for (const auto &[to, of] :
-       {std::pair(values, &enc.env()), std::pair(lengths, &enc.lengths())})
+  auto note = [&](auto *to, const auto &of) {
     if (to)
-      for (const auto &[v, said] : *of)
+      for (const auto &[v, said] : of)
         if (auto it = made.find(said); it != made.end())
           to->emplace_back(v, it->second);
+  };
+  const bool inLoops = loops && !enc.loops().empty();
+  if (!inLoops) {
+    note(values, enc.env());
+    note(lengths, enc.lengths());
+  }
   for (Value v : enc.made())
     if (v && v.getDefiningOp<mlir::smt::DeclareFunOp>())
       out.facts = terms.fact({out.facts, term(v), 0, "new"}) + 1;
@@ -852,6 +857,12 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
         said.again = upTo.at(l.again);
       loops->emplace_back(l.loop, said);
     }
+  // A loop may be all that reads a term, such as that of what an iteration
+  // stores.
+  if (inLoops) {
+    note(values, enc.env());
+    note(lengths, enc.lengths());
+  }
   return out;
 }
 
@@ -861,6 +872,19 @@ llvm::DenseMap<Operation *, uint32_t> coreIndex(mlir::func::FuncOp fn) {
   fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
     if (op != fn)
       out.try_emplace(op, out.size());
+  });
+  return out;
+}
+
+// The values of a function. An encoder also reads those of the contracts of
+// what the function calls, whose terms are not that function's.
+llvm::DenseSet<Value> valuesOf(mlir::func::FuncOp fn) {
+  llvm::DenseSet<Value> out;
+  fn.walk([&](Operation *op) {
+    out.insert(op->result_begin(), op->result_end());
+    for (mlir::Region &r : op->getRegions())
+      for (mlir::Block &b : r)
+        out.insert(b.args_begin(), b.args_end());
   });
   return out;
 }
@@ -946,9 +970,18 @@ void addLoops(mlir::ModuleOp module, const ModuleScan &scan,
     enc.run();
     enc.constantsFirst();
     llvm::SmallVector<std::pair<Operation *, core::Loop>> loops;
-    coreTerms(terms.functions[fn], block, enc, coreIndex(fn), &loops);
+    llvm::SmallVector<std::pair<Value, uint32_t>> values, lengths;
+    coreTerms(terms.functions[fn], block, enc, coreIndex(fn), &loops,
+              /*markedOnly=*/false, &values, &lengths);
     for (const auto &[loop, said] : loops)
       terms.loops.try_emplace(loop, SIZE_MAX, said);
+    const llvm::DenseSet<Value> own = valuesOf(fn);
+    for (const auto &[v, said] : values)
+      if (own.contains(v))
+        terms.values.try_emplace(v, SIZE_MAX, said);
+    for (const auto &[v, said] : lengths)
+      if (own.contains(v))
+        terms.lengths.try_emplace(v, SIZE_MAX, said);
   });
 }
 
@@ -1023,9 +1056,12 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
     coreFile->goals[{outcome, allAxioms}] =
         coreTerms(coreFile->functions[fn], *block, enc, indexOf, &loops,
                   /*markedOnly=*/false, &values, &lengths);
+    const llvm::DenseSet<Value> own = valuesOf(fn);
     for (const auto &[from, to] : {std::pair(&values, &coreFile->values),
                                    std::pair(&lengths, &coreFile->lengths)})
       for (const auto &[v, said] : *from) {
+        if (!own.contains(v))
+          continue;
         auto [at, fresh] = to->try_emplace(v, outcome, said);
         if (!fresh && outcome < at->second.first)
           at->second = {outcome, said};
@@ -2087,10 +2123,15 @@ static std::string detailOf(Operation *op) {
         return mark.str();
   // The bytes that a call was lent by their address, which it may have
   // written, and those that it kept, which nothing may use after it.
-  if (mlir::isa<contract::HavocOthersOp>(op))
+  if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op)) {
     for (llvm::StringRef mark : {"pia.gone", "pia.range"})
       if (op->hasAttr(mark))
         return mark.str();
+    // A write before it went through a slice that may view this buffer. It is
+    // for the proof alone, and does nothing when the program runs.
+    if (h.getOwner() && op->hasAttr("pia.lent") && !op->hasAttr("pia.written"))
+      return "pia.lent";
+  }
   // Its iterations run at the same time (ADR 0060).
   if (mlir::isa<mlir::scf::ForOp>(op) && op->hasAttr("pia.spread"))
     return "pia.spread";

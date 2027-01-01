@@ -107,6 +107,11 @@ squares=${101}
 floats=${102}
 floated=${103}
 dividends=${104}
+shift_kept=${105}
+inner_while=${106}
+sieve=${107}
+vector_push=${108}
+given_slice=${109}
 
 asks() {
   said "$1" "$line"
@@ -544,7 +549,8 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") promises of each element are what a goal claims, not 5"
   renamed "smt.bv.cmp 1" "smt.array.select 1" "smt.ite 3" "smt.implies 1"
-  code 5 12 8 14
+  # What the loop leaves in `low` is known from the loop too, so its term is not needed.
+  code 5 11 8 14
 fi
 
 # The same where there is no goal to look at, as the claim is what the code says,
@@ -1918,6 +1924,106 @@ if turn; then
     expect 0 "$tmp/bad.core" "$n more are taken on the compiler's word"
   done <<'END'
 bv<31>/bv<-5> 4
+END
+fi
+# What a loop keeps about a shift by its count, which a goal says with the question
+# whether the shift is in range and the fact without: the rest of the facts answer it.
+if turn; then
+  core=$tmp/shift_kept.core
+  "$piac" --verify --no-lint --core-file="$core" "$shift_kept" >/dev/null ||
+    fail "piac, on shift_kept"
+  expect 0 "$core" "19 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+bv<1>/bv<2> 5 2
+bv<7>/bv<9> 6 1
+pred=3/pred=2 7 3
+smt.bv.mul/smt.bv.mux 6 1
+END
+fi
+# The count of a `while` in the round of a `for`, which no goal reads after it, is in
+# the range that the inner loop keeps it in.
+if turn; then
+  core=$tmp/inner_while.core
+  "$piac" --verify --no-lint --core-file="$core" "$inner_while" >/dev/null ||
+    fail "piac, on inner_while"
+  expect 0 "$core" "15 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pred=1/pred=0 15 5
+scf.for/scf.fox 15 5
+bv<3>/bv<4> 2 0
+scf.while/scf.whilf 15 9
+END
+fi
+# What a loop stores that no goal reads, as no goal comes after it, and an invariant
+# that joins a bound and a claim of each element.
+if turn; then
+  core=$tmp/sieve.core
+  "$piac" --verify --no-lint --core-file="$core" "$sieve" >/dev/null ||
+    fail "piac, on sieve"
+  expect 0 "$core" "15 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pia.store/pia.stora 4 3
+scf.while/scf.whilf 6 5
+bv<2>/bv<3> 6 3
+smt.forall/smt.foralm 3 3
+END
+fi
+# What the code writes through a slice that a call lent, which the callee's own slice
+# may view: the proof forgets what that one holds, and not what was written.
+if turn; then
+  core=$tmp/vector_push.core
+  "$piac" --verify --no-lint --core-file="$core" "$vector_push" >/dev/null ||
+    fail "piac, on vector_push"
+  expect 0 "$core" "14 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pia.lent/pia.lenu 1 1
+pia.store/pia.stora 4 1
+bv<2>/bv<3> 2 0
+bv<1000000>/bv<2000000> 8 0
+END
+fi
+# A slice that a call gives back has no part of a buffer that the call was not lent, and
+# neither has a part of that slice: what is written through it leaves that buffer.
+if turn; then
+  core=$tmp/given_slice.core
+  "$piac" --verify --no-lint --core-file="$core" "$given_slice" >/dev/null ||
+    fail "piac, on given_slice"
+  expect 0 "$core" "26 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pia.store/pia.stora 10 1
+func.call/func.calm 5 4
+bv<1>/bv<2> 13 0
+pia.lent/pia.lenu 1 1
 END
 fi
 echo PASS

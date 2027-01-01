@@ -12,7 +12,9 @@
    Then there is a world where it is what those two values make it, and that is
    enough. But what the variable of a `for` loop is after it has no name in the
    code either, and has one value: for that the loop's two ends are noted too
-   (`passed`), for Pia.Check.Exits. One that is of something which no loop changes, or for which no rule
+   (`passed`), for Pia.Check.Exits. And the number that a `while` loop leaves, where
+   no goal reads it, is what it gives for that of a round (`give_past`), so that the
+   range it was kept in is known of it. One that is of something which no loop changes, or for which no rule
    here finds the loop, is not to be turned.
 
    tests/lean/CallFacts.lean proves that Loops.pia needs this (`turned_needed`). *)
@@ -431,6 +433,39 @@ with filed
     to'.[at] <- e;
     till.[at] <- g)
 
+(* What loop o, whose condition is at z, gives for the value v of a round, or v. *)
+let given_for (c : core) (k : code) (f : usize) (b : base) (o : usize) (z : usize) (v : u32) : u32
+= let lo = the_before k f b o in
+  let many = row k.gives o in
+  let first = lo +| many in
+  let made = row k.made o in
+  if v < first || v >= made then v
+  else if meaning c.class c.oname o = 101 then (if v = first || v - first > many then v else lo +| (v - first - 1))
+  else (
+    let has' : u32 = (made -| first) -| many in
+    if v - first >= has' then lo +| (v - first - has')
+    else (
+      let found : mutable u32 = v in
+      for j in 0 .. many do (if the_operand k z (j +| 1) = v then found <- lo +| j else ()) done;
+      found))
+
+(* Has the name of then' be that of what the loop gives for the value that the
+   name here has in a round, where a loop's row has the two and no goal reads it. *)
+let give_past (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (least : u64) (here : u32) (then' : u32) : u32
+= let tb : usize = b.term in
+  let ob : usize = b.op in
+  let p = the_role k l n f b (tb + here) in
+  if p.kind <> 0 || meaning c.class l.top (tb + then') <> 22 || row n.own (row l.top (tb + then')) >= least then 0
+  else (
+    let h = home_of c k l n f b p here in
+    let o = ob + (h -| 1) in
+    let y = ob + (row n.two o -| 1) in
+    let z = ob + (row n.one o -| 1) in
+    if h = 0 || is_rounded c k n b o y z = false then 0
+    else (
+      let v = given_for c k f b o z p.v in
+      if v = p.v || least > 0x7fff_ffff || v > 0x3fff_ffff then 0 else least + 2 * v))
+
 (* Names what the loops of function f have that no goal reads: of the four terms
    that a loop has for a buffer, in a round, before the loop, after a round and
    after the loop, one that a goal reads says what the others are. *)
@@ -452,6 +487,9 @@ let give_rows (c : core) (k : code) (l : logic) (f : usize) (b : base) (size : [
         let then' = row l.arg (r +| 3) in
         let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
         let p' = the_role k l n f b (tb + here) in
+        let past' = (if p'.kind = 0 && hi - r >= 4 then give_past c k l n f b least here then' else 0) in
+        let name : usize = row l.top (tb + then') in
+        (if past' <> 0 && name < len own then own.[name] <- past' else ());
         let t = (if p'.kind = 2 || p'.kind = 3 then here else then') in
         let p = (if p'.kind = 2 || p'.kind = 3 then p' else the_role k l n f b (tb + then')) in
         if p.kind < 2 || p.kind > 3 || row own (row l.top (tb + t)) < least || hi - r < 4 then ()

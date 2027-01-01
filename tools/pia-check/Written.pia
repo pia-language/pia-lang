@@ -16,9 +16,11 @@
      buffer, or other parameters, which have no element in common with v where
      either is written: a call has a goal for that; or arrays that a
      `pia.region` of the function made, as v may be too, each a new one; or an
-     array in a record that another parameter holds (`lodged`). A call
+     array in a record that another parameter holds (`lodged`); or slices that a
+     call gave, or that were cut, from what has no part of v (`flows`). A call
      that may write none of its operands leaves every buffer, one that is no
-     parameter too; or
+     parameter too. Nor does an operation with which the proof only forgets what
+     a buffer holds (`forgets`); or
    - that operation ends an `if`, a loop or a quantifier in which nothing has
      to do with v, and w is what v had before it; or it is such a loop, whose
      body follows; or it ends the first branch of an `if`, and w is what v had
@@ -48,7 +50,8 @@
 
    tests/lean/Raised.lean proves the rule (`put_right`, `kept_since`,
    `apart_right`, `chosen_right`, `copied_right`, `back_right`, `front_right`,
-   `picked_right`, `fills_right`, `element_kept`). *)
+   `picked_right`, `fills_right`, `element_kept`, `flows_right`,
+   `forgets_right`). *)
 module Pia.Check.Written : Written
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -90,8 +93,17 @@ interface Written = sig
   (** Value x, counted in its function, is an array that the code loaded from
       another parameter than v. *)
   let spec lodged : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
+  (** Value x is what a call gave or a slice of something, and comes from no value
+      that could have a part of v (`flows`), with one such step between or none
+      (`sprung`): each that the operation was given is a number, or a parameter
+      other than v, and holds no slices, or nothing has been written yet, so v
+      cannot be in it (`off`). *)
+  let spec off : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (o : usize) -> (u : u32) -> bool
+  let spec given_by : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> bool
+  let spec sprung : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
+  let spec flows : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
   (** Value x is a number or a truth value, or a parameter or such an array that
-      is not v. *)
+      is not v, or comes from none that could have a part of v. *)
   let spec apart : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
   let is_apart : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
     ensures result = apart c k n b y v x
@@ -111,6 +123,9 @@ interface Written = sig
   let spec plain : (c : core) -> (k : code) -> (b : base) -> (x : u32) -> bool
   let is_plain : (c : core) -> (k : code) -> (b : base) -> (x : u32) -> bool
     ensures result = plain c k b x
+  (** Operation p only says that the proof no longer knows what a buffer holds,
+      as a store or a call before it wrote memory that the buffer may view. *)
+  let spec forgets : (c : core) -> (k : code) -> (p : usize) -> bool
   (** Operation p writes nothing that is a part of v. *)
   let spec leaves : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
   let does_leave : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
@@ -331,14 +346,38 @@ let spec lodged (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32
   i <> 0 && means c.class c.oname m = 104 && get k.gives m = 1 && x = (if i = 1 then y.given else get k.made (if m = 0 then 0 else m - 1)) &&
   means c.class k.types (b.value + x) = 107 && (has k m 2 || has k m 3) && operand k m 0 < y.given && operand k m 0 <> v
 
-let spec apart (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool @opaque
-= let q = means c.class k.types (b.value + x) in
-  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || fresh c k n b y x || lodged c k n b y v x)
-
 (* Value x is a number or a truth, through which nothing is written. *)
 let spec plain (c : core) (k : code) (b : base) (x : u32) : bool @opaque
 = let q = means c.class k.types (b.value + x) in
   q = 94 || q >= 96 && q <= 100 || q = 137
+
+(* A slice that a function gives back to be written views what it was lent, or
+   memory that nobody else has: piac refuses one of a module's own state. Where v
+   was not lent, and could not be in what was, no part of it is v's. *)
+let spec off (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (o : usize) (u : u32) : bool @opaque
+= u <> v && u < y.given && (means c.class k.types (b.value + u) = 202 || get n.since o = 0)
+
+let spec given_by (c : core) (k : code) (n : notes) (b : base) (y : days) (x : u32) : bool @opaque
+= let i = get n.by (b.value + x) in
+  let o = maker n b x in
+  let from = if i = 1 then y.given else get k.made (if o = 0 then 0 else o - 1) in
+  i <> 0 && (means c.class c.oname o = 8 || means c.class c.oname o = 106) && x >= from && x - from < get k.gives o
+
+let spec sprung (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool @opaque
+= let o = maker n b x in
+  x <> v && given_by c k n b y x &&
+  (forall (u in start k.uend o .. get k.uend o). plain c k b (get k.uses u) || off c k n b y v o (get k.uses u))
+
+let spec flows (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool @opaque
+= let o = maker n b x in
+  x <> v && given_by c k n b y x &&
+  (forall (u in start k.uend o .. get k.uend o).
+    plain c k b (get k.uses u) || off c k n b y v o (get k.uses u) ||
+    means c.class k.types (b.value + get k.uses u) = 202 && sprung c k n b y v (get k.uses u))
+
+let spec apart (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool @opaque
+= let q = means c.class k.types (b.value + x) in
+  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || fresh c k n b y x || lodged c k n b y v x || flows c k n b y v x)
 
 let spec element_kept (c : core) (k : code) (b : base) (p : usize) : bool @opaque
 = let d = means c.class k.detail p in
@@ -349,8 +388,14 @@ let spec unwritten (c : core) (k : code) (b : base) (y : days) (p : usize) (a : 
 = let q = means c.class c.oname p in
   q = 105 && (a <> 1 || y.slots <> 0 && element_kept c k b p) || q = 152 && a <> 1 || q = 8 && a < 31 && p < len k.writes && (get k.writes p >> a) & 1 = 0
 
+(* A store or a call before p wrote memory that a buffer may view, and p only
+   says that the proof does not know what that buffer holds now: it does nothing
+   when the program runs. *)
+let spec forgets (c : core) (k : code) (p : usize) : bool @opaque
+= means c.class c.oname p = 200 && means c.class k.detail p = 231
+
 let spec leaves (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
-= forall (u in start k.uend p .. get k.uend p). unwritten c k b y p (u - start k.uend p) || plain c k b (get k.uses u) || (v < y.given || fresh c k n b y v) && apart c k n b y v (get k.uses u)
+= forgets c k p || forall (u in start k.uend p .. get k.uend p). unwritten c k b y p (u - start k.uend p) || plain c k b (get k.uses u) || (v < y.given || fresh c k n b y v) && apart c k n b y v (get k.uses u)
 
 let spec stays (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (j : usize) : bool @opaque
 = leaves c k n b y v j || int (get n.since (j +| 1)) + b.op <> int j + 1
@@ -699,19 +744,71 @@ with lodged, maker
     x = (if i = 1 then y.given else row k.made (if m = 0 then 0 else m - 1)) && meaning c.class k.types (vb + x) = 107 &&
     (does_have k m 2 || does_have k m 3) && the_operand k m 0 < y.given && the_operand k m 0 <> v)
 
-let is_apart (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool
-  ensures result = apart c k n b y v x
-with apart
-= let vb : usize = b.value in
-  let q = meaning c.class k.types (vb + x) in
-  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || is_fresh c k n b y x || is_lodged c k n b y v x)
-
 let is_plain (c : core) (k : code) (b : base) (x : u32) : bool
   ensures result = plain c k b x
 with plain
 = let vb : usize = b.value in
   let q = meaning c.class k.types (vb + x) in
   q = 94 || q >= 96 && q <= 100 || q = 137
+
+let is_off (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (o : usize) (u : u32) : bool
+  ensures result = off c k n b y v o u
+with off
+= let vb : usize = b.value in
+  u <> v && u < y.given && (meaning c.class k.types (vb + u) = 202 || row n.since o = 0)
+
+let is_given_by (c : core) (k : code) (n : notes) (b : base) (y : days) (x : u32) : bool
+  ensures result = given_by c k n b y x
+with given_by, maker
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + x) in
+  let o = ob + (if i = 0 then 0 else i - 1) in
+  if i = 0 || meaning c.class c.oname o <> 8 && meaning c.class c.oname o <> 106 then false
+  else (
+    let from = if i = 1 then y.given else row k.made (if o = 0 then 0 else o - 1) in
+    x >= from && x - from < row k.gives o)
+
+let is_sprung (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool
+  ensures result = sprung c k n b y v x
+with sprung
+= if x = v || is_given_by c k n b y x = false then false
+  else (
+    let o = the_maker n b x in
+    let hi : usize = row k.uend o in
+    let u : mutable usize = from_row k.uend o in
+    while u < hi && (is_plain c k b (row k.uses u) || is_off c k n b y v o (row k.uses u))
+      invariant start k.uend o <= u && (u <= hi || u = start k.uend o)
+      invariant forall (j in start k.uend o .. u). plain c k b (get k.uses j) || off c k n b y v o (get k.uses j)
+      decreases (if u < hi then hi - u else 0)
+    do u <- u + 1 done;
+    u >= hi)
+
+let does_flow (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool
+  ensures result = flows c k n b y v x
+with flows
+= if x = v || is_given_by c k n b y x = false then false
+  else (
+    let vb : usize = b.value in
+    let o = the_maker n b x in
+    let hi : usize = row k.uend o in
+    let u : mutable usize = from_row k.uend o in
+    while u < hi && (is_plain c k b (row k.uses u) || is_off c k n b y v o (row k.uses u) ||
+                     meaning c.class k.types (vb + row k.uses u) = 202 && is_sprung c k n b y v (row k.uses u))
+      invariant start k.uend o <= u && (u <= hi || u = start k.uend o)
+      invariant forall (j in start k.uend o .. u).
+        plain c k b (get k.uses j) || off c k n b y v o (get k.uses j) ||
+        means c.class k.types (b.value + get k.uses j) = 202 && sprung c k n b y v (get k.uses j)
+      decreases (if u < hi then hi - u else 0)
+    do u <- u + 1 done;
+    u >= hi)
+
+let is_apart (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (x : u32) : bool
+  ensures result = apart c k n b y v x
+with apart
+= let vb : usize = b.value in
+  let q = meaning c.class k.types (vb + x) in
+  x <> v && (x < y.given || q = 94 || q >= 96 && q <= 100 || q = 137 || is_fresh c k n b y x || is_lodged c k n b y v x || does_flow c k n b y v x)
 
 let is_element_kept (c : core) (k : code) (b : base) (p : usize) : bool
   ensures result = element_kept c k b p
@@ -730,6 +827,11 @@ with unwritten
   else if q <> 8 || a >= 31 || p >= len k.writes then false
   else (k.writes.[p] >> a) & 1 = 0
 
+let does_forget (c : core) (k : code) (p : usize) : bool
+  ensures result = forgets c k p
+with forgets
+= meaning c.class c.oname p = 200 && meaning c.class k.detail p = 231
+
 let does_leave (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool
   ensures result = leaves c k n b y v p
 with leaves
@@ -742,7 +844,7 @@ with leaves
     invariant forall (j in start k.uend p .. u). unwritten c k b y p (j - start k.uend p) || plain c k b (get k.uses j) || (v < y.given || fresh c k n b y v) && apart c k n b y v (get k.uses j)
     decreases (if u < hi then hi - u else 0)
   do u <- u + 1 done;
-  u >= hi
+  u >= hi || does_forget c k p
 
 let does_stay (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (j : int{0..0xffff_ffff_ffff}) : bool
   ensures result = stays c k n b y v j

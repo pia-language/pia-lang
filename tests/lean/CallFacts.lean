@@ -61,6 +61,8 @@ the call's own terms put for the contract's constants. This file proves:
    condition that asks for less.
    `looser_sound`: and where the goals ask for less under conditions that
    always hold, one quantifier within another.
+   `guarded_sound`: and where the goals ask first whether a shift is in range,
+   which their facts say.
    `needless_sound`: a goal that asks for something under conditions that
    the facts give proves it without them, and `eased_sound`
    (tools/pia-check/Calls.pia): so it does under a quantifier.
@@ -1886,6 +1888,48 @@ theorem looser_sound (S : Sem U) {up : Op → Prop} {always : Term → Prop} {eq
   refine told_sound S same choose here (x := { x with says := p }) h ?_ hk
   refine (holds_on S m p _).2 fun hp => ?_
   exact follows_eval S weaker m hm hf _ ((holds_on S m x.says _).1 hx hp)
+
+/-- `guarded` (tools/pia-check/Loops.pia): t is u but that a side of a
+comparison, one of `cmp`, may be what a choice of u is where a condition holds
+that the goal's facts say does: piac asks in a goal whether a shift is in range,
+and not in the invariant, where the rest of the invariant says that it is. -/
+inductive Eased (pick : Op) (sure : Term → Prop) : Term → Term → Prop
+  | same (t) : Eased pick sure t t
+  | out {d t z} : sure d → Eased pick sure t (.app pick [d, t, z])
+  | less {d c t z} : sure d → Eased pick sure (.app pick [c, t, z]) (.app pick [.app .both [d, c], t, z])
+
+inductive Guarded (cmp : Op → Prop) (pick : Op) (sure : Term → Prop) : Term → Term → Prop
+  | same (t) : Guarded cmp pick sure t t
+  | both {p q p' q'} : Guarded cmp pick sure p p' → Guarded cmp pick sure q q' →
+      Guarded cmp pick sure (.app .both [p, q]) (.app .both [p', q'])
+  | sides {f p q p' q'} : cmp f → Eased pick sure p p' → Eased pick sure q q' →
+      Guarded cmp pick sure (.app f [p, q]) (.app f [p', q'])
+
+/-- So a goal that claims u of what an iteration leaves, t, gives t of it, which is
+what `loop_sound` asks for. -/
+theorem guarded_sound (S : Sem U) {cmp : Op → Prop} {pick : Op} {sure : Term → Prop}
+    (yes : ∀ c x y e, S.yes (c e) → S.op pick [c, x, y] e = x e)
+    (cond : ∀ c d x y e, (S.yes (c e) ↔ S.yes (d e)) → S.op pick [c, x, y] e = S.op pick [d, x, y] e)
+    (here : ∀ f, cmp f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
+    {m : Asg U} (hs : ∀ d, sure d → ∀ e, S.yes (eval S m d e)) {t u : Term} (h : Guarded cmp pick sure t u) :
+    Holds S m u → Holds S m t := by
+  have side : ∀ {t u}, Eased pick sure t u → ∀ e, eval S m t e = eval S m u e := by
+    intro t u h e
+    cases h with
+    | same => rfl
+    | out hd => simp only [eval, evals]; exact (yes _ _ _ e (hs _ hd e)).symm
+    | less hd =>
+        simp only [eval, evals]
+        exact cond _ _ _ _ e ⟨fun h => (S.both _ _ e).2 ⟨hs _ hd e, h⟩, fun h => ((S.both _ _ e).1 h).2⟩
+  induction h with
+  | same => exact id
+  | both _ _ ih ih' =>
+      simp only [Holds, eval, evals, S.both]
+      exact fun h => ⟨ih h.1, ih' h.2⟩
+  | @sides f p q p' q' hf hp hq =>
+      simp only [Holds, eval, evals]
+      rw [here f hf [eval S m p, eval S m q] [eval S m p', eval S m q'] _ (by simp [side hp, side hq])]
+      exact id
 
 /-! ### What is at most what -/
 
