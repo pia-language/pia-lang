@@ -245,7 +245,7 @@ let spec claims (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
     (known n b v && in_type c l b z (term_at k b v) (get k.types (b.value + v)) ||
      settled c k l n b o (between l b z) && in_type c l b z (between l b z) (get k.types (b.value + v)))
   else if get c.kind g = 5 then
-    q = 104 && has k o 2 && inside c k l n b o 0 1 z || q = 105 && has k o 3 && inside c k l n b o 1 2 z ||
+    q = 104 && (has k o 2 || has k o 3) && inside c k l n b o 0 1 z || q = 105 && has k o 3 && inside c k l n b o 1 2 z ||
     q = 106 && has k o 3 && ordered c k l n b o z
   else if get c.kind g = 12 then slotted c k l n f b o z
   else if get c.kind g = 11 then (q = 113 || q = 114) && short c k l n b o z
@@ -401,7 +401,7 @@ with claims
     let w = nth_arg l (tb + nth_arg l (tb + z) 0) 1 in
     row k.gives o = 1 && is_in_type c l b z w (row k.types (vb + v)) && (is_known n b v && the_term k b v = w || is_settled c k l n b o w))
   else if kind = 5 then (
-    if q = 104 then does_have k o 2 && is_inside c k l n b o 0 1 z
+    if q = 104 then (does_have k o 2 || does_have k o 3) && is_inside c k l n b o 0 1 z
     else if q = 105 then does_have k o 3 && is_inside c k l n b o 1 2 z
     else q = 106 && does_have k o 3 && is_ordered c k l n b o z)
   else if kind = 12 then is_slotted c k l n f b o z

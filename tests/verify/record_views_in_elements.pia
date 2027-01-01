@@ -21,6 +21,13 @@ let all_zero (xs : [line]) : u16
   ensures result = 0
 = xs.[5].at.[2].y
 
+(* What a contract reads is not checked as code is, whichever field it is, and
+   what stands before it guards it (#2510). *)
+let guarded (xs : [[pt]]) : u16
+  requires 0 < len xs && 2 < len xs.[0] && xs.[0].[2].y = 7
+  ensures 0 < len xs && xs.[0].[2].y = 7 ==> result = 7
+= xs.[0].[2].y
+
 let replaced (xs : borrowed(v) inout mutable [line]) (v : [pt]) : u16
   requires len xs > 1 && len v = 3
   ensures len xs = old (len xs)

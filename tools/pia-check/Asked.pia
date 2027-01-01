@@ -830,7 +830,7 @@ let rec spec row_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b
   decreases v
 = let m = giver c k l n g v in
   let q = means c.class k.types ((home c k l g).value + v) in
-  is_giver c k l n g v && means c.class c.oname m = 104 && has k m 2 && (q = 107 || q = 109 || q = 202) &&
+  is_giver c k l n g v && means c.class c.oname m = 104 && (has k m 2 || has k m 3) && (q = 107 || q = 109 || q = 202) &&
   of_two c l b w 37 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) &&
   index_as c k l n g b t (operand k m 1) (arg_of l (b.term + w) 1) &&
   (holds c k l n b t (operand k m 0) (arg_of l (b.term + w) 0) ||
@@ -1789,7 +1789,7 @@ with row_of
     let at : usize = b.term + w in
     let m = the_giver c k l n g v in
     let q = meaning c.class k.types (vb + v) in
-    meaning c.class c.oname m = 104 && does_have k m 2 && (q = 107 || q = 109 || q = 202) &&
+    meaning c.class c.oname m = 104 && (does_have k m 2 || does_have k m 3) && (q = 107 || q = 109 || q = 202) &&
     is_of_two c l b w 37 (nth_arg l at 0) (nth_arg l at 1) &&
     is_index_as c k l n g b t (the_operand k m 1) (nth_arg l at 1) &&
     (does_hold c k l n b t (the_operand k m 0) (nth_arg l at 0) ||

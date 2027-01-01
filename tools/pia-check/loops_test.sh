@@ -350,11 +350,12 @@ while [ "$i" -le 257 ]; do
   [ "$got" -lt 5 ] || fail "what a call leaves, with word $i another: $got"
   i=$((i + 1))
 done
-# What the slice has before the call no goal reads, so some buffer has that: not
-# when a fact before says something else of it.
+# What the slice has before the call is so by the code too, though a fact before says
+# something else of it: that one is then what nothing here shows.
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((args + $(word 5) + $(word 6) + 16)) 41
-expect 0 "$tmp/bad.core" "4 more say of an element of a buffer"
+expect 0 "$tmp/bad.core" "5 more say of an element of a buffer"
+expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 
 # In a parallel loop an iteration finds in its own cells what it left there, and
 # those of no iteration are after the loop what they were: not when a word of

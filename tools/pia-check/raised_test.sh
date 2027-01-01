@@ -88,6 +88,7 @@ hollow=${82}
 deep=${83}
 factors=${84}
 sliced=${85}
+handed_on=${86}
 
 asks() {
   said "$1" "$line"
@@ -798,9 +799,9 @@ if turn; then
   "$piac" --verify --no-lint --core-file="$core" "$rows" >/dev/null ||
     fail "piac, on rows"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of rows ask what the code says, not 17"
-  renamed "pia.load 1" "pia.len 10"
-  code 17 42 10 78
+  [ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of rows ask what the code says, not 16"
+  renamed "pia.load 1" "pia.len 9"
+  code 16 40 10 76
 fi
 
 # A module's atomic cells are as many as its state's type says, and what `old`
@@ -1535,13 +1536,13 @@ if turn; then
   core=$tmp/deep.core
   "$piac" --verify --no-lint --core-file="$core" "$deep" >/dev/null ||
     fail "piac, on deep"
-  expect 0 "$core" "10 goals ask what the rules here say of the code"
-  expect 0 "$core" "3 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "13 goals ask what the rules here say of the code"
+  expect 0 "$core" "4 preconditions that goals may assume are what the code asks of a call"
   expect 0 "$core" "0 more may be more than a call is asked for"
   LC_ALL=C sed "s/const Target.page_size/const Target.page_sizf/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
   line=" preconditions that goals may assume are what the code asks of a call"
-  code 3 4 7 73
+  code 4 4 11 95
 fi
 
 # A product of numbers so near 0 that it cannot wrap, which a goal reads as a whole
@@ -1569,5 +1570,21 @@ if turn; then
   expect 0 "$tmp/bad.core" "24 more ask for something that no rule here says yet"
   line=" goals ask what the rules here say of the code"
   code 30 60 14 142
+fi
+
+# What a slice that is given to a call, and the buffer it is cut from, have before and
+# after it: every such fact is shown, also where a record's fields give four slices with
+# the same ends. Where the facts are of a slice with other ends, they are not.
+if turn; then
+  core=$tmp/handed_on.core
+  "$piac" --verify --no-lint --core-file="$core" "$handed_on" >/dev/null ||
+    fail "piac, on handed_on"
+  expect 0 "$core" "27 goals ask what the rules here say of the code"
+  expect 0 "$core" "19 more say of an element of a buffer what each value stored there is, or of a view which elements it has"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/#smt.bv<4>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "12 more are taken on the compiler's word"
+  line=" goals ask what the rules here say of the code"
+  code 27 54 11 181
 fi
 echo PASS

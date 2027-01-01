@@ -249,17 +249,92 @@ with cut_so
   (is_shared c k l n f b o p v (row l.term x) || is_rest_kept c k l n f b o p v (row l.term x) ||
    is_rest_known c k l n f b o p v (row l.term x))
 
+(* Whether the array that the term w names is not noted yet, or is noted as what
+   the buffer v holds. *)
+let may_hold (l : logic) (b : base) (own : [u32]) (held : [u32]) (w : u32) (v : u32) (least : u64) : bool
+= let name : usize = row l.top (b.term + w) in
+  row own name < least || v < 0xffff_ffff && row held name = v + 1
+
+(* Whether every operand of the call o but v leaves the buffer u alone. *)
+let are_spared (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : usize) (u : u32) (v : u32) : bool
+= let w = the_wants k o in
+  let i : mutable u32 = 0 in
+  while i < w && is_spared c k n f b o u v i
+    invariant i <= w
+    decreases w - i
+  do i <- i + 1 done;
+  i >= w
+
+(* Notes what the slice that is operand a of the call o, and the buffer it is cut
+   from, have by the fact e, if that is of this slice. The slice of a buffer of
+   records is one per field, all with the same bounds: `taken` operands have
+   theirs already. Of the slice's own elements piac says so before the call, and
+   again after it has named what the call leaves in the buffer. Gives how many
+   operands have theirs now, or an error if the fact is not of this one. *)
+let give_cut (c : core) (k : code) (l : logic) (f : usize) (b : base) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (o : usize) (a : int{0..63}) (e : pieces) (taken : int{0..64}) : result int{0..64} unit
+  ensures len own = old (len own) && len held = old (len held)
+= let v = the_operand k o a in
+  let j = row by (from_row k.vend f + v) in
+  let p : usize = b.op + (j -| 1) in
+  if j = 0 || meaning c.class c.oname p <> 106 || does_have k p 3 = false then Err
+  else (
+    let y = the_day k f b in
+    let least = the_value b 0 in
+    let u = the_operand k p 0 in
+    let lo = the_term k b (the_operand k p 1) in
+    let hi = the_term k b (the_operand k p 2) in
+    let from = the_state_for c k since b o 0 in
+    let to = the_state_for c k since b o (the_wants k o) in
+    let on : u64 = to in
+    if may_hold l b own held e.m u least = false then Err
+    else if does_bound c l b e.z e.r lo hi true then (
+      let n : notes = { size = []; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
+      \ Where the call is given the buffer another way too, the rest is not kept.
+      if may_hold l b own held e.q u least = false || are_spared c k n f b o u v = false then Err
+      else (
+        give_then c k l b y by one two since own held still u to e.q least;
+        give_then c k l b y by one two since own held still u from e.m least;
+        Ok taken))
+    else if does_bound c l b e.z e.r lo hi false = false || may_hold l b own held e.q v least = false then Err
+    else (
+      let whose : u64 = row own (row l.top (b.term + e.m)) in
+      if whose >= least && whose = y.dawn +| 2 * on && from <> to then (
+        give_then c k l b y by one two since own held still v to e.q least;
+        Ok taken)
+      else if a < taken then Err
+      else (
+        give_then c k l b y by one two since own held still v from e.q least;
+        give_then c k l b y by one two since own held still u from e.m least;
+        Ok (a + 1))))
+
 let give_cuts (c : core) (k : code) (l : logic) (f : usize) (b : base) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
 = let ob : usize = b.op in
   let vb : usize = b.value in
   let y = the_day k f b in
   let least = the_value b 0 in
+  \ The last call that facts were of, and how many of its operands have theirs.
+  let call : mutable usize = max usize in
+  let taken : mutable int{0..64} = 0 in
   for x in from_row l.xend f .. row l.xend f
     invariant len own = old (len own) && len held = old (len held)
   do
     let i = row l.from x in
     let o = ob + (i -| 1) in
     if i = 0 || o >= row c.fend f || the_top c l b (row l.term x) <> 45 then ()
+    else if meaning c.class c.oname o = 8 then (
+      let e = take_apart l b (row l.term x) in
+      let hi : int{0..64} = if the_wants k o < 64 then the_wants k o else 64 in
+      let told : mutable bool = false in
+      (if call = o then () else (call <- o; taken <- 0));
+      for a in 0 .. hi
+        invariant len own = old (len own) && len held = old (len held)
+      do
+        if told then ()
+        else (
+          match give_cut c k l f b by one two since still own held o a e taken with
+          | Ok m -> taken <- m; told <- true
+          | Err -> ())
+      done)
     else if meaning c.class c.oname o <> 200 || meaning c.class k.detail o <> 237 && meaning c.class k.detail o <> 225 then ()
     else (
       let j = row by (vb + the_operand k o 0) in

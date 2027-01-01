@@ -275,9 +275,7 @@
    "promises": 1
   },
   "tests/verify/module_state_region.pia": {},
-  "tests/verify/mutable_locals.pia": {
-   "facts": 1
-  },
+  "tests/verify/mutable_locals.pia": {},
   "tests/verify/mutual_recursion.pia": {},
   "tests/verify/negative_bounds.pia": {
    "facts": 2
@@ -340,19 +338,15 @@
   },
   "tests/verify/rec_size.pia": {},
   "tests/verify/rec_types.pia": {},
-  "tests/verify/record_buffers.pia": {
-   "facts": 1
-  },
+  "tests/verify/record_buffers.pia": {},
   "tests/verify/record_eq_buffers.pia": {},
   "tests/verify/record_held_writes.pia": {},
   "tests/verify/record_literal_overloads.pia": {},
   "tests/verify/record_payloads.pia": {},
-  "tests/verify/record_rows.pia": {
-   "facts": 1
-  },
+  "tests/verify/record_rows.pia": {},
   "tests/verify/record_slice_many_fields.pia": {},
   "tests/verify/record_views_in_elements.pia": {
-   "entries": 2
+   "entries": 1
   },
   "tests/verify/records.pia": {},
   "tests/verify/reference_model.pia": {},
