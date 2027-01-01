@@ -22,5 +22,6 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [A day of readings](loops.md): slices, loops, and what stays true while a loop runs
 - [States that cannot exist](states.md): records, variants, `match`, and rules between a record's fields
 - [Who owns a value](owners.md): lending, giving away, and a valve that must be closed
+- [When things go wrong](errors.md): results, passing an error on, and cleaning up on every way out
 
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

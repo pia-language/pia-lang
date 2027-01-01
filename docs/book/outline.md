@@ -4,8 +4,6 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 2: The language and its promises
 
-**When things go wrong.** `result`, `?`, handlers and `defer`. A sensor that can fail. `?` in a `main`, whose error ends the program with a line that names it.
-
 **Modules and packages.** Interfaces, `coal`, tests and certificates.
 
 **Project: a day in the log.** A program that reads a file of readings and reports the highest.

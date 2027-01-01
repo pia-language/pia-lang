@@ -79,6 +79,7 @@ nav:
       - A day of readings: book/loops.md
       - States that cannot exist: book/states.md
       - Who owns a value: book/owners.md
+      - When things go wrong: book/errors.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md

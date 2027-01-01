@@ -1,4 +1,5 @@
 exports_files([
+    "book/errors.md",
     "book/hello.md",
     "book/integers.md",
     "book/loops.md",
