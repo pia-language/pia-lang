@@ -1,0 +1,51 @@
+(* A counterexample over a float and its `to_real` value is a float that the
+   function's own `requires` allows (#2548). A query knows `to_real x` only by
+   facts about it, such as its order, so its model could give `x` bits of any
+   size and say that their real value is 55.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+
+(* Every float from 50 to 60 refutes this, and no other.
+// CHECK: float_counterexample.pia:[[@LINE+5]]:{{[0-9]+}}: failed: the postcondition holds
+// CHECK-NEXT: counterexample: x = {{5[0-9]\.[0-9]+|60\.0$}}
+*)
+let below (x : f64) : bool
+  requires x ~= 0.0 within 60.0
+  ensures result
+= x < 50.0
+
+(* The same of an f32, and below 0.
+// CHECK: float_counterexample.pia:[[@LINE+5]]:{{[0-9]+}}: failed: the postcondition holds
+// CHECK-NEXT: counterexample: x = {{-(5[0-9]\.[0-9]+|60\.0)$}}
+*)
+let above (x : f32) : bool
+  requires x ~= 0.0 within 60.0
+  ensures result
+= x > -50.0
+
+(* Two floats and their product, which is rounded.
+// CHECK: float_counterexample.pia:[[@LINE+5]]:{{[0-9]+}}: failed: the postcondition holds
+// CHECK-NEXT: counterexample: flow = {{-?[0-9]{1,2}\.[0-9]+(e-[0-9]+)?}}, secs = {{-?[0-9]{1,2}\.[0-9]+(e-[0-9]+)?$}}
+*)
+let filled (flow : f64) (secs : f64) : f64
+  requires flow ~= 0.0 within 50.0 && secs ~= 0.0 within 60.0
+  ensures to_real result = to_real flow * to_real secs
+= flow * secs
+
+(* No float is a third, so there is none to show, and the report says so.
+// CHECK: float_counterexample.pia:[[@LINE+6]]:{{[0-9]+}}: failed: the postcondition holds
+// CHECK-NOT: counterexample: x =
+// CHECK: the counterexample leaves out 'x', since no float was found
+*)
+let third (x : f64) : bool
+  requires finite x && to_real x * 3.0 = 1.0
+  ensures result
+= x < 0.0
+
+(* The true goal still proves.
+// CHECK: float_counterexample.pia:[[@LINE+4]]:{{[0-9]+}}: proved: the postcondition holds
+*)
+let within_bound (x : f64) : bool
+  requires x ~= 0.0 within 60.0
+  ensures result
+= x < 70.0
