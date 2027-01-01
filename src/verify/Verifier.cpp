@@ -876,8 +876,8 @@ llvm::DenseMap<Operation *, uint32_t> coreIndex(mlir::func::FuncOp fn) {
   return out;
 }
 
-// The values of a function. An encoder also reads those of the contracts of what
-// the function calls, whose terms are not that function's.
+// The values of a function. An encoder also reads those of the contracts of
+// what the function calls, whose terms are not that function's.
 llvm::DenseSet<Value> valuesOf(mlir::func::FuncOp fn) {
   llvm::DenseSet<Value> out;
   fn.walk([&](Operation *op) {

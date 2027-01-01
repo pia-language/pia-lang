@@ -41,10 +41,10 @@
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
   "tests/verify/address_views.pia": {
-   "goals": 16,
-   "promises": 5,
+   "goals": 15,
+   "promises": 4,
    "calls": 3,
-   "contracts": 4,
+   "contracts": 3,
    "entries": 2,
    "facts": 17,
    "instances": 1
@@ -80,15 +80,12 @@
   "tests/verify/box.pia": {
    "goals": 1,
    "promises": 1,
-   "calls": 5
+   "calls": 2
   },
   "tests/verify/box_error_payload.pia": {
    "facts": 2
   },
-  "tests/verify/bump.pia": {
-   "goals": 1,
-   "contracts": 2
-  },
+  "tests/verify/bump.pia": {},
   "tests/verify/by_lean.pia": {},
   "tests/verify/callee_exact.pia": {},
   "tests/verify/cast_aligned.pia": {},
@@ -208,6 +205,7 @@
    "promises": 1
   },
   "tests/verify/int_blast_axioms.pia": {},
+  "tests/verify/int_blast_sat_core.pia": {},
   "tests/verify/int_conversions.pia": {},
   "tests/verify/int_measures.pia": {},
   "tests/verify/intervals.pia": {},
@@ -428,6 +426,7 @@
   "tests/verify/total_metaprograms.pia": {},
   "tests/verify/trivial_model.pia": {},
   "tests/verify/trust_checks.pia": {},
+  "tests/verify/trust_externs.pia": {},
   "tests/verify/tuples.pia": {},
   "tests/verify/type_alias_params.pia": {},
   "tests/verify/type_aliases.pia": {},
@@ -443,17 +442,14 @@
    "instances": 2
   },
   "tests/verify/vacuity.pia": {},
+  "tests/verify/vacuity_externs.pia": {},
   "tests/verify/value_params.pia": {},
   "tests/verify/vec_allocator.pia": {
-   "goals": 4,
-   "promises": 6,
+   "promises": 3,
    "instances": 1
   },
   "tests/verify/vec_bump.pia": {
-   "goals": 3,
-   "promises": 2,
-   "calls": 1,
-   "facts": 2
+   "calls": 1
   },
   "tests/verify/vec_generic.pia": {
    "goals": 3,
@@ -462,8 +458,8 @@
    "facts": 2
   },
   "tests/verify/vec_region.pia": {
-   "goals": 4,
-   "promises": 3
+   "goals": 3,
+   "promises": 2
   },
   "tests/verify/verify_only_generic.pia": {},
   "tests/verify/view_results.pia": {},
@@ -538,6 +534,7 @@
   "tests/verify/fast_types.pia",
   "tests/verify/ffi.pia",
   "tests/verify/ffi_inout.pia",
+  "tests/verify/float_counterexample.pia",
   "tests/verify/float_reals.pia",
   "tests/verify/floats.pia",
   "tests/verify/fn_arrow_types.pia",
