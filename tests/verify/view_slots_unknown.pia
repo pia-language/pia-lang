@@ -36,6 +36,32 @@ let guess (at : u64) : token
 = let w : mutable [token] = unsafe view at 1 in
   w.[0]
 
+(* The value in a full slot meets the `where` of its type, as it did when it was
+   stored: saying that a slot is full says so too.
+// CHECK: view_slots_unknown.pia:[[@LINE+7]]:3: proved: the element is in its slot
+// CHECK: view_slots_unknown.pia:[[@LINE+2]]:41: proved: the postcondition holds
+*)
+let ticket = type { no : u64 } where no <= 9 @linear
+let take_one (at : u64) : ticket
+= let w : mutable [ticket] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let in_turn (t : type) (at : u64) : t
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let first (at : u64) : ticket = in_turn<ticket> at
+
+(* One that is only looked at is not taken, and nothing says it is there.
+// CHECK: view_slots_unknown.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let look (at : u64) : u64
+  ensures result <= 9
+= let w : mutable [ticket] = unsafe view at 1 in
+  w.[0].no
+
 (* A type parameter's too: its size is all that is known of it.
 // CHECK: view_slots_unknown.pia:[[@LINE+6]]:3: not proved generically
 *)

@@ -888,6 +888,26 @@ void Gen::noteMoveOutOwner(const Node &n, Value buf, Value idx, Value v,
   auto store = create<StoreOp>(loc(n), v, buf, idx);
   store->setAttr("pia.moved_out", b_.getUnitAttr());
   movedOut_[&n] = store;
+  trustView(loc(n), buf, v, elem, store);
+}
+
+// What is in a full slot is a value of the element's type, so the one moved
+// out meets its `where`. An `unsafe view`'s slots are full only where the
+// program says so, which is its word that a value is there (#2572). The goal
+// of `store`, that the slot is full, comes first, and the fact goes with it.
+void Gen::trustView(Location l, Value buf, Value v, Type elem,
+                    mlir::Operation *store) {
+  auto view = buf.getDefiningOp<ViewOp>();
+  if (!view || !view->hasAttr("pia.unsafe") || !holdsRefined(elem))
+    return;
+  llvm::SmallVector<Value> facts;
+  if (!typeFacts(v, elem, facts) || facts.empty())
+    return;
+  // One that holds slices is there while one of them is not empty.
+  Value all = allOf(l, facts);
+  if (Value held = slotHeld(l, v))
+    all = implies(l, held, all);
+  viewFacts_[store] = derivedAssume(l, all);
 }
 
 // `xs.[i]` read as a value moves the element out when it owns slices,
@@ -907,6 +927,7 @@ void Gen::noteMoveOut(const Node &n, Value buf, Value idx, Value v, Type elem) {
   auto store = create<StoreOp>(l, emptied(l, v, elem), buf, idx);
   store->setAttr("pia.moved_out", b_.getUnitAttr());
   movedOut_[&n] = store;
+  trustView(l, buf, v, elem, store);
 }
 
 // `v` with every slice it holds, directly or in a field, empty.
@@ -965,6 +986,10 @@ void Gen::keepElement(const Node &n) {
   slotTaken(*n.kids[0], n, false);
   mlir::Operation *store = m->second;
   movedOut_.erase(m);
+  if (auto f = viewFacts_.find(store); f != viewFacts_.end()) {
+    f->second->erase();
+    viewFacts_.erase(f);
+  }
   // The store, then each record, field read, view and constant made
   // only for it, once nothing else uses it.
   llvm::SmallVector<mlir::Operation *> work{store};
