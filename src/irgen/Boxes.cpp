@@ -261,23 +261,30 @@ std::string boxCosts(const std::vector<const Node *> &cs, Text &text,
 
 // The allocator `make` boxes through (ADR 0046, the 2026-11-30
 // amendment), as the program names it: `heap` and `oom` defined here, or
-// Pia.Mem.Alloc's when the program imports it. Empty when it has neither,
-// and then there is no `make`.
+// Pia.Mem.Alloc's when the program imports it and calls `make`. Empty when
+// it has neither, and then there is no `make`.
 struct LeaseNames {
   std::string heap, oom;
 };
 
 LeaseNames leaseNames(const Node &program) {
-  bool heap = false, oom = false;
+  // An import is resolved by now: its definitions are in the program by
+  // their full names (#2521).
+  const LeaseNames library{"Pia.Mem.Alloc.heap", "Pia.Mem.Alloc.oom"};
+  bool heap = false, oom = false, imported = false, makes = false;
   for (const NodePtr &item : program.kids) {
-    if (item->kind == NodeKind::Import &&
-        item->text.rfind("Pia.Mem.Alloc", 0) == 0)
-      return {"Pia.Mem.Alloc.heap", "Pia.Mem.Alloc.oom"};
     heap |= item->text == "heap";
     oom |= item->text == "oom";
+    imported |= item->text == library.heap;
+    makes |= mentionsName(*item, "make");
   }
   if (heap && oom)
     return {"heap", "oom"};
+  // A box that `make` may put in a block owns it, so it is not copied. A
+  // program that imports the allocators for something else keeps boxes it
+  // may copy.
+  if (imported && makes)
+    return library;
   return {};
 }
 
