@@ -231,6 +231,8 @@ interface Written = sig
   let spec yielded : (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (second : bool) -> u32
   let the_yielded : (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (second : bool) -> u32
     ensures result = yielded k n b y v second
+  (** The same, or the buffer that it is the start of. *)
+  let spec handed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (second : bool) -> u32
   (** Term w is what v has in the state numbered s. *)
   (** Value v is a number whatever the memory holds: a literal, or a parameter. *)
   let spec unmoved : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
@@ -638,6 +640,11 @@ let spec laid_in (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u3
 = let m = maker n b v in
   laid c k n b y (operand k m 0) (get n.since m) (term_at k b (operand k m 1))
 
+(* What an arm of that `if` gives, or the buffer that it is the start of. *)
+let spec handed (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (second : bool) : u32 @opaque
+= let x = yielded k n b y v second in
+  if from_start c k l n b y x then operand k (maker n b x) 0 else x
+
 let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool @opaque
   decreases rank s v
 = let p : usize = b.op + (if s = 0 then 0 else s - 1) in
@@ -650,9 +657,11 @@ let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (
   given_back c k n b y v s && under s (operand k (maker n b v) (back_at c k n b y v)) v && has_then c k l n b y (operand k (maker n b v) (back_at c k n b y v)) s w ||
   y.slots = 0 && entered c k l n b y v w && nearer 0 s (entry_of k n b v) v && has_then c k l n b y (entry_of k n b v) 0 (arg_of l (b.term + w) 0) ||
   from_start c k l n b y v && under s (operand k (maker n b v) 0) v && has_then c k l n b y (operand k (maker n b v) 0) s w ||
-  picked c k l n b y v s w && nearer (get n.since (arm n b v false)) s (yielded k n b y v false) v && nearer (get n.since (arm n b v true)) s (yielded k n b y v true) v &&
-    has_then c k l n b y (yielded k n b y v false) (get n.since (arm n b v false)) (arg_of l (b.term + w) 1) &&
-    has_then c k l n b y (yielded k n b y v true) (get n.since (arm n b v true)) (arg_of l (b.term + w) 2) ||
+  picked c k l n b y v s w &&
+    (told c l n b y (handed c k l n b y v false) (get n.since (arm n b v false)) (arg_of l (b.term + w) 1) ||
+     nearer (get n.since (arm n b v false)) s (handed c k l n b y v false) v && has_then c k l n b y (handed c k l n b y v false) (get n.since (arm n b v false)) (arg_of l (b.term + w) 1)) &&
+    (told c l n b y (handed c k l n b y v true) (get n.since (arm n b v true)) (arg_of l (b.term + w) 2) ||
+     nearer (get n.since (arm n b v true)) s (handed c k l n b y v true) v && has_then c k l n b y (handed c k l n b y v true) (get n.since (arm n b v true)) (arg_of l (b.term + w) 2)) ||
   s <> 0 && (if copied c k y v p then sooner s' s (operand k p 0) v && has_then c k l n b y (operand k p 0) s' w
              else if born c k n b y v p then lacking c l (get k.types (b.value + v)) = false && cleared_all c l b w 7
              else if puts_row c k l n b y v p w then sooner (row_since c k n b y p) s v v && has_then c k l n b y v (row_since c k n b y p) (arg_of l (b.term + w) 0) &&
@@ -1165,6 +1174,12 @@ with laid_in
 = let m = the_maker n b v in
   the_laid c k n b y (the_operand k m 0) (row n.since m) (the_term k b (the_operand k m 1))
 
+let the_handed (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (second : bool) : u32
+  ensures result = handed c k l n b y v second
+with handed
+= let x = the_yielded k n b y v second in
+  if is_from_start c k l n b y x then the_operand k (the_maker n b x) 0 else x
+
 let rec is_has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool
   decreases rank s v
 with has_then
@@ -1176,10 +1191,11 @@ with has_then
   else if is_given_back c k n b y v s && is_under s (the_lent c k n b y v) v && is_has_then c k l n b y (the_lent c k n b y v) s w then true
   else if y.slots = 0 && has_entered c k l n b y v w && is_nearer 0 s (the_entry k n b v) v && is_has_then c k l n b y (the_entry k n b v) 0 (nth_arg l (tb + w) 0) then true
   else if is_from_start c k l n b y v && is_under s x v && is_has_then c k l n b y x s w then true
-  else if is_picked c k l n b y v s w && is_nearer (row n.since (the_arm n b v false)) s (the_yielded k n b y v false) v &&
-          is_nearer (row n.since (the_arm n b v true)) s (the_yielded k n b y v true) v &&
-          is_has_then c k l n b y (the_yielded k n b y v false) (row n.since (the_arm n b v false)) (nth_arg l (tb + w) 1) &&
-          is_has_then c k l n b y (the_yielded k n b y v true) (row n.since (the_arm n b v true)) (nth_arg l (tb + w) 2) then true
+  else if is_picked c k l n b y v s w &&
+          (is_told c l n b y (the_handed c k l n b y v false) (row n.since (the_arm n b v false)) (nth_arg l (tb + w) 1) ||
+           is_nearer (row n.since (the_arm n b v false)) s (the_handed c k l n b y v false) v && is_has_then c k l n b y (the_handed c k l n b y v false) (row n.since (the_arm n b v false)) (nth_arg l (tb + w) 1)) &&
+          (is_told c l n b y (the_handed c k l n b y v true) (row n.since (the_arm n b v true)) (nth_arg l (tb + w) 2) ||
+           is_nearer (row n.since (the_arm n b v true)) s (the_handed c k l n b y v true) v && is_has_then c k l n b y (the_handed c k l n b y v true) (row n.since (the_arm n b v true)) (nth_arg l (tb + w) 2)) then true
   else if s = 0 then false
   else (
     let ob : usize = b.op in
@@ -1200,6 +1216,17 @@ with has_then
     else (
       let i = row n.since (the_first_end c n b p) in
       is_sooner i s v v && is_sooner s' s v v && is_has_then c k l n b y v i (nth_arg l at 1) && is_has_then c k l n b y v s' (nth_arg l at 2)))
+
+(* What an arm of an `if` gives, or the buffer that it is the start of. *)
+let find_handed (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (second : bool) : u32
+= let x = the_yielded k n b y v second in
+  let m = the_maker n b x in
+  if row n.by (b.value + x) <> 0 && meaning c.class c.oname m = 106 && is_zero c l b (the_term k b (the_operand k m 1)) then the_operand k m 0 else x
+
+(* What an arm of an `if` gives may be numbered after what the `if` does, so the walk
+   does not go on there: then only a name is noted. *)
+let give_plain (c : core) (l : logic) (b : base) (y : days) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (s : u32) (w : u32) (least : u64) : unit
+= if the_top c l b w = 22 then give_told c l b y own held still v s w least else ()
 
 let takes_rows (q : u8) : bool = q = 107 || q = 109 || q = 202
 
@@ -1230,9 +1257,11 @@ let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : 
     if is_under s x v then give_then c k l b y by one two since own held still x s w least else ())
   else if q = 36 && is_forked c k n b y v s then (
     let i = row since (the_arm n b v false) in
+    let u = find_handed c k l n b y v false in
+    let u' = find_handed c k l n b y v true in
     let j = row since (the_arm n b v true) in
-    (if is_nearer i s (the_yielded k n b y v false) v then give_then c k l b y by one two since own held still (the_yielded k n b y v false) i (nth_arg l at 1) least else ());
-    if is_nearer j s (the_yielded k n b y v true) v then give_then c k l b y by one two since own held still (the_yielded k n b y v true) j (nth_arg l at 2) least else ())
+    (if is_nearer i s u v then give_then c k l b y by one two since own held still u i (nth_arg l at 1) least else give_plain c l b y own held still u i (nth_arg l at 1) least);
+    if is_nearer j s u' v then give_then c k l b y by one two since own held still u' j (nth_arg l at 2) least else give_plain c l b y own held still u' j (nth_arg l at 2) least)
   else if s <> 0 && is_copied c k y v p then (
     if is_sooner s' s (the_operand k p 0) v then give_then c k l b y by one two since own held still (the_operand k p 0) s' w least else ())
   else if s <> 0 && is_born c k n b y v p then (if q = 22 then give_told c l b y own held still v s w least else ())

@@ -204,10 +204,7 @@
   "tests/verify/hidden_loans.pia": {},
   "tests/verify/hof_overload.pia": {},
   "tests/verify/hof_threaded.pia": {},
-  "tests/verify/inherited_quantified_contract.pia": {
-   "goals": 1,
-   "promises": 1
-  },
+  "tests/verify/inherited_quantified_contract.pia": {},
   "tests/verify/inout_arguments.pia": {},
   "tests/verify/inout_payload.pia": {
    "promises": 1
