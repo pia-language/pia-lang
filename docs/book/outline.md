@@ -2,13 +2,7 @@
 
 These are the chapters of [the Pia book](index.md) that aren't written yet, with what each will teach. A change to Pia that opens up a new way to use it adds a line here, under the chapter it belongs to, until that chapter is written. After that it changes the chapter itself.
 
-## Part 1: Getting started
-
-**Hello, Pia.** Installing the tools, `coal new` and `coal run`, trying things in the REPL, and what "proved" means. The first program is `import Pia.Io.Console.Console { print }` and `let main () = print "Hello, world!\n"`: a string literal is bytes that the verifier knows, and `print` returns its error, so a write that fails is never lost ([tour](../tour.md#string-literals)).
-
 ## Part 2: The language and its promises
-
-**Contracts between functions.** What a caller may rely on, whose fault a failure is, and when a caller in the same module can see more than the contract says.
 
 **Loops and invariants.** Arrays and slices, loop invariants, `decreases` and `old`. The tank gets through a day of readings.
 
