@@ -92,6 +92,7 @@ nav:
       - Calling C, and what you trust: book/foreign.md
       - Saying what you mean: book/lemmas.md
       - When proofs get slow: book/fast.md
+      - What a tank is: book/theory.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
