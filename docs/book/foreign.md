@@ -264,5 +264,3 @@ A test that passes isn't a proof. It tried some values, on this machine, with th
 2. The driver has a function `void sensor_name(size_t n, uint8_t *into)`, which writes the sensor's name and a zero byte, and needs room for at least 16 bytes. Declare it. What goes in `requires`?
 3. Give an `extern` that returns an `i32` the contract `ensures result < 0 && result > 0`. What can you prove in a function that calls it? Why does nobody complain?
 4. Take `drain` and replace the `assume` with a `requires`. Then write a function that calls it only when it may, and returns the old level otherwise.
-
-That is the end of the third part. You can now build programs of any shape, and you know which parts of them rest on proof and which on trust. From here on we go back to the proofs themselves, and to what you can do when Pia needs more help than an invariant.

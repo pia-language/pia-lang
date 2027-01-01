@@ -36,6 +36,7 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [State that lasts](state.md): a level that the module keeps, an invariant for it, and what other modules may say about it
 - [Several things at once](together.md): loops on every processor, tasks that wait, channels, and a tank behind a lock
 - [Calling C, and what you trust](foreign.md): a driver written in C, how little to believe of it, and how to ask what a proof rests on
+- [What a call may keep](keeps.md): lending to something that isn't finished when it returns
 
 **Part 4: Proving more**
 
@@ -43,7 +44,14 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [When proofs get slow](fast.md): finding the goal that takes the time, and asking a smaller question
 - [What a tank is](theory.md): theories, the axioms you may use, and the model that keeps them honest
 - [Code that meets a theory](meets.md): tying a type and its functions to what the theory says
+- [More than one tank](many.md): a state for each name, and promises that hold while others are at work
 - [Nearly equal](floats.md): floats, how far off they are, and sums that stay close
 - [In time](cost.md): a promise about how often the slow thing happens, and how much stack it takes
+- [Keeping a secret](secrets.md): what a program gives away, by its answers and by its timing
+
+**Part 5: Making the language yours**
+
+- [Programs that write programs](metas.md): quotes, tables of functions, and numbers worked out beforehand
+- [Code that reads your types](derives.md): derives and operators of your own
 
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

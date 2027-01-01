@@ -90,12 +90,17 @@ nav:
       - State that lasts: book/state.md
       - Several things at once: book/together.md
       - Calling C, and what you trust: book/foreign.md
+      - What a call may keep: book/keeps.md
       - Saying what you mean: book/lemmas.md
       - When proofs get slow: book/fast.md
       - What a tank is: book/theory.md
       - Code that meets a theory: book/meets.md
+      - More than one tank: book/many.md
       - Nearly equal: book/floats.md
       - In time: book/cost.md
+      - Keeping a secret: book/secrets.md
+      - Programs that write programs: book/metas.md
+      - Code that reads your types: book/derives.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
