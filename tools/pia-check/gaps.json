@@ -275,9 +275,7 @@
    "promises": 1
   },
   "tests/verify/module_state_region.pia": {},
-  "tests/verify/mutable_locals.pia": {
-   "facts": 1
-  },
+  "tests/verify/mutable_locals.pia": {},
   "tests/verify/mutual_recursion.pia": {},
   "tests/verify/negative_bounds.pia": {
    "facts": 2
@@ -340,9 +338,7 @@
   },
   "tests/verify/rec_size.pia": {},
   "tests/verify/rec_types.pia": {},
-  "tests/verify/record_buffers.pia": {
-   "facts": 1
-  },
+  "tests/verify/record_buffers.pia": {},
   "tests/verify/record_eq_buffers.pia": {},
   "tests/verify/record_held_writes.pia": {},
   "tests/verify/record_literal_overloads.pia": {},

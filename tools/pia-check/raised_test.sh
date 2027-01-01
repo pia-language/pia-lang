@@ -88,6 +88,7 @@ hollow=${82}
 deep=${83}
 factors=${84}
 sliced=${85}
+handed_on=${86}
 
 asks() {
   said "$1" "$line"
@@ -1569,5 +1570,21 @@ if turn; then
   expect 0 "$tmp/bad.core" "24 more ask for something that no rule here says yet"
   line=" goals ask what the rules here say of the code"
   code 30 60 14 142
+fi
+
+# What a slice that is given to a call, and the buffer it is cut from, have before and
+# after it: every such fact is shown, also where a record's fields give four slices with
+# the same ends. Where the facts are of a slice with other ends, they are not.
+if turn; then
+  core=$tmp/handed_on.core
+  "$piac" --verify --no-lint --core-file="$core" "$handed_on" >/dev/null ||
+    fail "piac, on handed_on"
+  expect 0 "$core" "27 goals ask what the rules here say of the code"
+  expect 0 "$core" "19 more say of an element of a buffer what each value stored there is, or of a view which elements it has"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/#smt.bv<4>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "12 more are taken on the compiler's word"
+  line=" goals ask what the rules here say of the code"
+  code 27 54 11 181
 fi
 echo PASS
