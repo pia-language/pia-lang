@@ -1,0 +1,15 @@
+(* A dividend that is a product or a sum of products, too great for a number of 64
+   bits: what the facts of a division say holds where it is no less than 0. *)
+
+let power (b : u64) (e : u8) (m : u64) : u64
+  requires m > 0 && m <= 4294967296
+= let r : mutable u64 = 1 % m in
+  let x : u64 = b % m in
+  for i in 0 .. e invariant r < m do r <- r * x % m done;
+  r
+
+let last (xs : [u32]) (m : u64) : u64
+  requires m > 0 && m <= 65536
+= let h : mutable u64 = 0 in
+  for i in 0 .. len xs invariant h < m do h <- (h * 31 + xs.[i]) % m done;
+  h

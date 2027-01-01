@@ -1031,7 +1031,7 @@ let spec under_real (c : core) (l : logic) (b : base) (w : u32) : u32 @opaque
   else arg_of l (b.term + arg_of l (b.term + (if top c l b x = 36 then arg_of l (b.term + x) 2 else x)) 0) 1
 
 let spec turner (c : core) (p : usize) : bool
-= means c.class c.oname p >= 178 && means c.class c.oname p <= 182
+= means c.class c.oname p >= 178 && means c.class c.oname p <= 183
 
 let spec recast (c : core) (k : code) (l : logic) (g : usize) (b : base) (p : usize) (v : u32) (w : u32) : bool @opaque
 = let q = means c.class c.oname p in
@@ -2349,7 +2349,7 @@ with on_one
   else if q = 150 then is_vacant c k l n g b s p w
   else if q = 83 then is_lent c k l n g b s p w
   else if q = 102 then does_leave c k l n g s p
-  else if q >= 178 && q <= 182 then is_recast c k l g b p v w
+  else if q >= 178 && q <= 183 then is_recast c k l g b p v w
   else if q >= 138 && q <= 140 then does_have k p 1 && does_tally c k l g b p w
   else if q = 156 then (
     let tb : usize = b.term in
@@ -2397,7 +2397,7 @@ with next_term
   let tb : usize = b.term in
   if q = 9 || q = 10 then the_freed c k l n g b s p (nth_arg l (tb + nth_arg l (tb + w) 1) 1) else if q = 104 then the_seat c k l n g b s p (nth_arg l (tb + w) 1) else if q = 83 then nth_arg l (tb + w) 1
   else if q = 150 then the_seat c k l n g b s p (nth_arg l (tb + nth_arg l (tb + w) 0) 1)
-  else if q >= 178 && q <= 182 then the_turned_from l b q w
+  else if q >= 178 && q <= 183 then the_turned_from l b q w
   else if q >= 138 && q <= 140 then the_tally l b q (the_counted c k l g p) w
   else if q = 156 || q = 210 || q = 211 then nth_arg l (tb + w) 1
   else if q = 248 then nth_arg l (tb + w) 0
@@ -2409,7 +2409,7 @@ with of_one_on
 = let q = meaning c.class c.oname p in
   if i = 0 then 0 else if q = 9 || q = 10 then 250 else if q = 104 then the_typed c k l g v
   else if q = 156 || q = 210 || q = 211 then the_typed c k l g v
-  else if q >= 178 && q <= 182 then (if q = 180 then the_typed c k l g v else 250)
+  else if q >= 178 && q <= 183 then (if q = 180 then the_typed c k l g v else 250)
   else if q >= 138 && q <= 140 then (if q <> 140 || i <= the_counted c k l g p +| 1 then the_typed c k l g v else 0)
   else if q = 119 then (if i <= 68 || is_of_float c k l g p then 250 else 0) else if q = 150 then 250 else if q = 83 then 65 else i
 

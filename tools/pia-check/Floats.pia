@@ -65,8 +65,10 @@ interface Floats = sig
   (** Term w is the float x cut to a whole number where that is in the type named
       at s, and otherwise the least number of it. *)
   let spec cuts : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (s : usize) -> bool
+  (** Term w is the lowest bits of x, as many as the float type named at s has. *)
+  let spec lowest : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (s : usize) -> bool
   (** Term w is what the operation of class q gives of x alone: its negation,
-      the float nearest to it, or, where it is turned into an integer, one of
+      the float that it is the bits of, the one nearest to it, or, where it is turned into an integer, one of
       the type named at s. *)
   let spec turns : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (s : usize) -> bool
   let does_turn : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (s : usize) -> bool
@@ -268,13 +270,13 @@ with reckons
 = nth_arg l (b.term + w) 1 = x && nth_arg l (b.term + w) 2 = y && (is_reckoned_by c l b false q w || is_reckoned_by c l b true q w)
 
 let spec turned_from (l : logic) (b : base) (q : u8) (w : u32) : u32 @opaque
-= if q = 178 then arg_of l (b.term + w) 0
+= if q = 178 || q = 183 then arg_of l (b.term + w) 0
   else if q = 180 then arg_of l (b.term + arg_of l (b.term + w) 1) 1
   else arg_of l (b.term + w) 1
 
 let the_turned_from (l : logic) (b : base) (q : u8) (w : u32) : u32
 with turned_from
-= if q = 178 then nth_arg l (b.term + w) 0
+= if q = 178 || q = 183 then nth_arg l (b.term + w) 0
   else if q = 180 then nth_arg l (b.term + nth_arg l (b.term + w) 1) 1
   else nth_arg l (b.term + w) 1
 
@@ -302,9 +304,19 @@ with cuts
   let e = nth_arg l (b.term + nth_arg l (b.term + z) 0) 0 in
   is_chosen c l b w z r e && is_in_type c l b z r s && (is_as_wide l b false x && does_call c l b r 2 "f32.trunc" || is_as_wide l b true x && does_call c l b r 2 "f64.trunc")
 
+let spec lowest (c : core) (l : logic) (b : base) (w : u32) (x : u32) (s : usize) : bool @opaque
+= of_one c l b w 184 x && (as_wide l b false w && reads l.names (start l.nend s) "f32" || as_wide l b true w && reads l.names (start l.nend s) "f64")
+
+let is_lowest (c : core) (l : logic) (b : base) (w : u32) (x : u32) (s : usize) : bool
+  ensures result = lowest c l b w x s
+with lowest
+= let p = from_row l.nend s in
+  is_of_one c l b w 184 x && (is_as_wide l b false w && does_read l.names p "f32" || is_as_wide l b true w && does_read l.names p "f64")
+
 let spec turns (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (s : usize) : bool @opaque
 = turned_from l b q w = x &&
   (if q = 178 then negates c l b w x
+   else if q = 183 then lowest c l b w x s
    else if q = 179 then as_wide l b false w && calls c l b w 2 "f32.of_int" || as_wide l b true w && calls c l b w 2 "f64.of_int"
    else if q = 180 then cuts c l b w x s
    else if q = 181 then as_wide l b true w && calls c l b w 2 "f64.of_f32"
@@ -314,6 +326,7 @@ let does_turn (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (s 
 with turns
 = the_turned_from l b q w = x &&
   (if q = 178 then does_negate c l b w x
+   else if q = 183 then is_lowest c l b w x s
    else if q = 179 then is_as_wide l b false w && does_call c l b w 2 "f32.of_int" || is_as_wide l b true w && does_call c l b w 2 "f64.of_int"
    else if q = 180 then does_cut c l b w x s
    else if q = 181 then is_as_wide l b true w && does_call c l b w 2 "f64.of_f32"

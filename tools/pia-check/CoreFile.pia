@@ -385,7 +385,7 @@ classes [
   [ 171; "fastmath=#arith.fastmath<none> predicate=13 : i64" ];
   [ 137; "i1" ]; [ 158; "!pia.integer" ]; [ 249; "!smt.int" ];
   [ 151; "pia.region" ]; [ 152; "pia.copy" ]; [ 238; "pia.array_of" ];
-  [ 156; "pia.to_bits" ]; [ 157; "smt.bv.concat" ]; [ 149; "pia.from_bits" ];
+  [ 156; "pia.to_bits" ]; [ 157; "smt.bv.concat" ]; [ 183; "pia.from_bits" ]; [ 184; "smt.bv.extract lowBit=0 : i32" ];
   [ 210; "pia.rec_tag" ]; [ 211; "pia.rec_payload" ];
   [ 212; "pia.rec_measure" ]; [ 213; "pia.rec_make" ];
   [ 141; "const pia.shl.outside" ]; [ 142; "const pia.shr.outside" ];
