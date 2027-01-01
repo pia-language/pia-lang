@@ -81,6 +81,7 @@ sworn=${75}
 unnamed=${76}
 doubly=${77}
 elsewhere=${78}
+earlier=${79}
 
 asks() {
   said "$1" "$line"
@@ -518,7 +519,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") promises of each element are what a goal claims, not 5"
   renamed "smt.bv.cmp 1" "smt.array.select 1" "smt.ite 3" "smt.implies 1"
-  code 5 12 8 13
+  code 5 12 8 14
 fi
 
 # The same where there is no goal to look at, as the claim is what the code says,
@@ -1328,7 +1329,7 @@ if turn; then
   line=" calls assume a contract of what they pass and what they get back"
   expect 0 "$core" "0 more are not known to"
   [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 6"
-  renamed "func.return 2" "scf.yield 4" "scf.if 4" "smt.ite 4"
+  renamed "func.return 2" "scf.yield 3" "scf.if 3" "smt.ite 4"
   code 6 14 17 21
 fi
 # What `old` is of is read as it was when the function was called, also where a
@@ -1448,6 +1449,23 @@ if turn; then
     "s/bv<18446744073709551615>/bv<18446744073709551614>/g"; do
     LC_ALL=C sed "$change" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "3 more ask for something that no rule here says yet"
+  done
+fi
+# `old` of an element is what the buffer had when the function was called; an `if`
+# that calls a function which writes nothing leaves a buffer as it was; and in a
+# loop, 300 * i has the bits it needs an iteration on.
+if turn; then
+  core=$tmp/earlier.core
+  "$piac" --verify --no-lint --core-file="$core" "$earlier" >/dev/null ||
+    fail "piac, on earlier"
+  expect 0 "$core" "20 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  for change in "2 s/bv<300>/bv<301>/g" "2 s/bv<2>/bv<3>/g" \
+    "1 s/bv<3>/bv<2>/g" "1 s/value=3 /value=2 /g" "2 s/value=300 /value=301 /g" \
+    "5 s/pia_contract.old/pia_contract.odd/g"; do
+    LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
   done
 fi
 echo PASS

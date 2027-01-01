@@ -61,7 +61,7 @@ module Pia.Check.Asked : Asked
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { former, latter, the_former, the_latter, get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
-import Pia.Check.Forms.Forms { spelt, is_spelt, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number, breadth, chosen, is_chosen, the_breadth, reckoned, is_reckoned, is_opened, is_whole, opened, whole }
+import Pia.Check.Forms.Forms { spelt, is_spelt, exactly, is_exactly, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number, breadth, chosen, is_chosen, the_breadth, reckoned, is_reckoned, is_opened, is_whole, opened, whole }
 import Pia.Check.Values.Values { of_value, of_length, the_length, inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, most, is_most, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, padded, is_padded, shift_in, the_shift_in, reach, the_reach, the_value, number_size, spells, bare, worked, joined, holds_it, base_of, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
 import Pia.Check.Names.Names { does_end_it, does_test, ends_it, is_measurable, is_owned, long_at, made_by, measurable, owned, tests, the_long }
 import Pia.Check.Parts.Parts { applied, drops, does_drop, gauged, head, is_applied, is_gauged, the_head, tag_of, is_tag_of, part_of, is_part_of, long_of, is_long_of, held_of, is_held_of }
@@ -288,6 +288,10 @@ interface Asked = sig
   (** An operand or value v itself stands for v there, and which. *)
   let spec comes : (s : place) -> (v : u32) -> bool
   let spec source : (k : code) -> (s : place) -> (v : u32) -> u32
+  (** The size of the variable of the loop of s a step on, where z is what two
+      numbers of any sizes ask for: in the loop its variable is below the end,
+      so one more is no less than the start and no more than the end. *)
+  let spec after_step : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (s : place) -> (z : u8) -> u8
   (** The size of the variable v of a loop a step on, where w is its term, and
       else 0. *)
   let spec stepped : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (s : place) -> (v : u32) -> (w : u32) -> u8
@@ -565,12 +569,20 @@ let spec source (k : code) (s : place) (v : u32) : u32 @opaque
   else if v < s.first then operand k s.loop 0
   else operand k s.op ((v - s.first) +| s.skip)
 
+let spec after_step (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (z : u8) : u8 @opaque
+= let lo = operand k s.loop 0 in
+  let hi = operand k s.loop 1 in
+  let i = flag n.size (b.value + lo) in
+  let j = flag n.size (b.value + hi) in
+  let m = if i < j then j else i in
+  if means c.class c.oname s.loop = 101 && known n b lo && known n b hi && exactly c l b (term_at k b (operand k s.loop 2)) 1 && m < z then m else z
+
 let spec stepped (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : u8 @opaque
 = let y = operand k s.loop 2 in
   let i = flag n.size (b.value + v) in
   let j = flag n.size (b.value + y) in
   if known n b v && known n b y && of_two c l b w 42 (term_at k b v) (term_at k b y) && holds_it 74 (needs 74 i j) i j (breadth c l b w)
-  then needs 74 i j else 0
+  then after_step c k l n b s (needs 74 i j) else 0
 
 let spec given (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : u8 @opaque
 = if gone s && v >= s.low then parting c k l n b s v w
@@ -1325,6 +1337,17 @@ with source
   else if v < s.first then the_operand k s.loop 0
   else the_operand k s.op ((v - s.first) +| s.skip)
 
+let the_after_step (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (z : u8) : u8
+  ensures result = after_step c k l n b s z
+with after_step
+= let vb : usize = b.value in
+  let lo = the_operand k s.loop 0 in
+  let hi = the_operand k s.loop 1 in
+  let i = mark n.size (vb + lo) in
+  let j = mark n.size (vb + hi) in
+  let m = if i < j then j else i in
+  if meaning c.class c.oname s.loop = 101 && is_known n b lo && is_known n b hi && is_exactly c l b (the_term k b (the_operand k s.loop 2)) 1 && m < z then m else z
+
 let is_stepped (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : u8
   ensures result = stepped c k l n b s v w
 with stepped
@@ -1334,7 +1357,7 @@ with stepped
   let j = mark n.size (vb + y) in
   let z : u8 = (if i < j then j else i) +| 1 in
   if is_known n b v && is_known n b y && is_of_two c l b w 42 (the_term k b v) (the_term k b y) && does_hold_it 74 z i j (the_breadth c l b w)
-  then z else 0
+  then the_after_step c k l n b s z else 0
 
 let is_parting (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : u8
   ensures result = parting c k l n b s v w
