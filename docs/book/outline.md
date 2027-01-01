@@ -10,8 +10,6 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 4: Proving more
 
-**Keeping proofs fast.** Opaque functions, lints and the cost report.
-
 **Theories.** Sorts, axioms and models. What a tank is, apart from any code. A step with a guard: water is drawn only from a tank that holds some, said once and proved wherever a step draws. A state for each tank of several, by its name (`let level (id : int) : mutable int`, `unused`), a level that the pump's thread and the tap's share, each with a side of its own (`let side`, `@side`, `fresh`), and a concept whose requirements say what state they change (`@changes`).
 
 **Code that meets a theory.** `@refines` and `@implements`.
