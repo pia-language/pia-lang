@@ -13,7 +13,9 @@ lit_tests(
         "Inputs/*.pia",
         "Inputs/*.pia.md",
         "Inputs/advisories/*.toml",
-    ]),
+    ]) + [
+        "//lib/Pia/Mem:Alloc.pia",
+    ],
     tools = [
         "//tools/pia-cert",
         "//tools/piac",

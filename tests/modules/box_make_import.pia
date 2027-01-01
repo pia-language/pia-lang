@@ -1,0 +1,54 @@
+(* `make Heap v` boxes over a concept through Pia.Mem.Alloc's heap when the
+   program imports it, as it does through a `heap` and `oom` of its own
+   (#2521), whether the heap is named in full or not. A box it makes owns
+   its block, which is given back when the box is dropped. A program that
+   imports the allocators and makes no box this way may still copy a box.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=llvm --no-lint -O0 --iface-path=%t %s -o - | FileCheck --check-prefix=LLVM %s
+// RUN: piac --verify --no-lint --iface-path=%t %S/Inputs/box_copy_alloc.pia | FileCheck %s
+*)
+module Demo.Sense : Sense
+import Pia.Mem.Alloc.Allocators
+
+interface Sense = sig
+  let run : (n : u8) -> u32
+end
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Sensor (t : type) : concept = sig
+  let level : (s : t) -> u32
+end
+
+let pressure = type { millibar : u8 }
+let level (s : pressure) : u32 = s.millibar * 10
+
+(* 136 bytes: more than a box's line holds on either target. *)
+let logged = type { millibar : u8; a : u64; b : u64; c : u64; d : u64; e : u64; f : u64; g : u64; h : u64; i : u64; j : u64; k : u64; l : u64; m : u64; n : u64; o : u64; p : u64 }
+let level (s : logged) : u32 = s.millibar
+
+let connect (s : moved pressure) : u32
+= match make Heap s with
+  | Ok b -> (let x : box Sensor = b in level x)
+  | Err _ -> 0
+
+let keep (s : moved logged) : result (box Sensor) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok b -> full b | Err _ -> true)
+= make Pia.Mem.Alloc.Heap s
+
+let run (n : u8) : u32
+= let s : logged = { millibar = n; a = 0; b = 0; c = 0; d = 0; e = 0; f = 0; g = 0; h = 0; i = 0; j = 0; k = 0; l = 0; m = 0; n = 0; o = 0; p = 0 } in
+  let p : pressure = { millibar = n } in
+  let near = connect p in
+  match keep s with
+  | Ok b -> if level b > near then 1 else 0
+  | Err _ -> 2
+
+(*
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+// LLVM-DAG: call ptr @"pia$l$heap$give"(ptr null, i64 136, i64 8)
+// LLVM-DAG: call void @free(
+*)
