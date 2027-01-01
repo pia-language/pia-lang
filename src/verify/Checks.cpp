@@ -168,6 +168,21 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
 // worth having, so `unknown` within the budget leaves the arm as it is.
 constexpr unsigned kProbeBudget = 20'000;
 
+// Whether a probe's query rests only on what the module proves: no
+// `assume`, no theory axiom, and no contract of an extern, of an import
+// its module takes on trust or of a lowering not proved (#685, #807).
+static bool restsOnProofs(mlir::ModuleOp module, const Query &q) {
+  if (q.smtlib.empty() || !q.reached || !q.assumes.empty() || !q.axioms.empty())
+    return false;
+  for (const std::string &c : q.contracts) {
+    auto f = module.lookupSymbol<mlir::func::FuncOp>(c);
+    if (!f || f->hasAttr("pia.extern") || f->hasAttr("pia.trusted_contract") ||
+        (f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
+      return false;
+  }
+  return true;
+}
+
 void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
                const Options &options, Stats &st) {
   if (probes.empty())
@@ -178,21 +193,16 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
     bool asked = false;
     bool dead = false;
     unsigned long long cost = 0;
+    std::vector<std::string> contracts; // those its query assumed
   };
   std::vector<Result> results(probes.size());
   auto probe = [&](const Probe &pr, Result &res) {
     std::vector<Goal> unused;
     Query q = buildQuery(module, scan, pr.fn, pr.width,
                          static_cast<int>(pr.goal), unused);
-    if (q.smtlib.empty() || !q.reached || !q.assumes.empty() ||
-        !q.axioms.empty())
+    if (!restsOnProofs(module, q))
       return;
-    for (const std::string &c : q.contracts) {
-      auto f = module.lookupSymbol<mlir::func::FuncOp>(c);
-      if (!f || f->hasAttr("pia.extern") ||
-          (f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
-        return;
-    }
+    res.contracts = q.contracts;
     res.asked = true;
     z3::context ctx;
     z3::params p(ctx);
@@ -230,6 +240,7 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
   };
   runWorkers(threads, options.onCallingThread, worker);
   llvm::DenseMap<Operation *, llvm::SmallVector<int64_t, 2>> dead;
+  llvm::DenseMap<Operation *, llvm::SetVector<mlir::Attribute>> on;
   for (size_t k = 0; k < probes.size(); ++k) {
     const Result &res = results[k];
     st.probes += res.asked;
@@ -238,25 +249,18 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
       continue;
     ++st.deadArms;
     dead[probes[k].op].push_back(probes[k].arm);
+    for (const std::string &c : res.contracts)
+      on[probes[k].op].insert(mlir::StringAttr::get(module.getContext(), c));
   }
+  // The contracts of this module among them may yet turn out to rest on a
+  // trusted item (classifyTrust).
+  for (auto &[op, contracts] : on)
+    op->setAttr(
+        "pia.dead_arms_on",
+        mlir::ArrayAttr::get(module.getContext(), contracts.getArrayRef()));
   for (auto &[op, arms] : dead)
     op->setAttr("pia.dead_arms",
                 mlir::DenseI64ArrayAttr::get(module.getContext(), arms));
-}
-
-// Whether a probe's query rests only on what the module proves: no
-// `assume`, no theory axiom, and no contract of an extern or of a lowering
-// not proved (#685, #807).
-static bool restsOnProofs(mlir::ModuleOp module, const Query &q) {
-  if (q.smtlib.empty() || !q.reached || !q.assumes.empty() || !q.axioms.empty())
-    return false;
-  for (const std::string &c : q.contracts) {
-    auto f = module.lookupSymbol<mlir::func::FuncOp>(c);
-    if (!f || f->hasAttr("pia.extern") ||
-        (f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
-      return false;
-  }
-  return true;
 }
 
 void onThreads(mlir::ModuleOp module, const Options &options, size_t n,

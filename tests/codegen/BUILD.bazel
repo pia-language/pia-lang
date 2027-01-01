@@ -558,6 +558,26 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# extern_ranges_run.pia, checks of what C returned, with C that breaks its
+# contracts (#2532).
+genrule(
+    name = "extern_ranges_obj",
+    srcs = ["extern_ranges_run.pia"],
+    outs = ["extern_ranges_run.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "extern_ranges_run_test",
+    srcs = [
+        "extern_ranges_test.c",
+        ":extern_ranges_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # serial_run.pia and serial_other_run.pia, `@serial` foreign functions (#80):
 # two modules whose calls of C functions that are not thread-safe hold one lock.
 genrule(

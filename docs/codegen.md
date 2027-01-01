@@ -278,6 +278,18 @@ let percent (x : u32) : int{0..100} = if x > 100 then 100 else x
 
 `percent` returns `range(i8 0, 101) i8`. An argument's range rests on the goals at its calls in the module, as a `requires` does, and C makes the same promise. A result's and a load's rest on every goal of the function, any of which may be the one that keeps the value in range, so a function with an accepted goal gets neither; each is listed in `pia.resolved_facts`, as `range` or `load_range` (`tests/codegen/ranges.pia`).
 
+What C returns has the range its `extern` says only if the C keeps its word, whether an `ensures` says it or the result's type, `int{0..1000}`. So each such range is a trusted fact ([ADR 0098](adr/0098-optimising-from-proved-facts.md)), and so is every fact that rests on the value wherever it goes in the module: in the function that called C, in one that it returns the value or passes it to, and in one that reads it back from module state. A default build gives LLVM none of them, so a program's own check of what C returned stays in the program (#2532):
+
+```ocaml
+let sensor () : i32
+  ensures result <= 1000
+= extern "sensor"
+
+let broken () : bool = sensor () > 1000
+```
+
+Here `broken` is proved to be false, and still returns true when the C returns 5000. With `--optimise-from=trusted` it is compiled to `false`. An exported function takes what another module or C passes it on that caller's word, as with any `requires`, so a check that must see what C did belongs in the module that calls the C (`tests/codegen/extern_ranges_run.pia`).
+
 ### Buffers C passes
 
 A C caller passes a buffer as long as its type fixes, `[T; n]`, or as long as a `requires` such as `len xs >= 256` asks for at least, so the data pointer of each C entry point is `dereferenceable` for that many bytes (#679), which in LLVM also says it is not null. LLVM may then load from it before it knows the value is needed: a loop that reads `ys.[i]` only when `xs.[i] > 0` vectorises with plain loads instead of masked ones. A buffer whose length nothing bounds may be empty, and C may pass `NULL` for it, so it gets neither. The `requires` bound rests on the goals at the function's calls in the module, as an assume from it does, and is listed in `pia.resolved_facts` as `dereferenceable` (`tests/codegen/dereferenceable.pia`). Inside Pia a buffer is a view with an offset, so the attribute is on the C entry point, and reaches the function's body when LLVM inlines it there. Element addresses were already `inbounds nuw`, from MLIR's lowering of `memref`, since the verifier proved every index.

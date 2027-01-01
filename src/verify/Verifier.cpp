@@ -3920,10 +3920,63 @@ bool isTrustedAxiom(Operation *fn) {
          !fn->hasAttr("pia.modelled") && !fn->hasAttr("pia.generic_proof");
 }
 
-// The trusted items each proved outcome may rest on (classifyTrust).
+// Whether a value of type `t` holds an integer of a type narrower than its
+// storage, such as `int{0..1000}` in an `i16`: a promise that whoever made
+// the value may have broken.
+static bool holdsRange(Type t) {
+  return t
+      .walk([](IntType i) {
+        return i.fillsStorage() ? mlir::WalkResult::advance()
+                                : mlir::WalkResult::interrupt();
+      })
+      .wasInterrupted();
+}
+
+// Whether a call of `f` gives its caller values whose types promise a
+// range: results, which an `inout` scalar is one of, or the elements of a
+// buffer `f` may write.
+static bool givesRanges(mlir::func::FuncOp f) {
+  if (llvm::any_of(f.getResultTypes(), holdsRange))
+    return true;
+  for (unsigned i = 0; i < f.getNumArguments(); ++i)
+    if (auto m = f.getArgAttrOfType<mlir::StringAttr>(i, "pia.modifiers"))
+      if ((m.getValue().contains("out") || m.getValue().contains("mutable")) &&
+          mlir::isa<ArrayType, SliceType>(f.getArgumentTypes()[i]) &&
+          holdsRange(f.getArgumentTypes()[i]))
+        return true;
+  return false;
+}
+
+// Whether `f` is code that runs and is compiled here: not an extern's stub,
+// an import, or what only proofs read.
+static bool runsHere(mlir::func::FuncOp f) {
+  return !f.isExternal() && !f->hasAttr("pia.extern") &&
+         !f->hasAttr(PiaDialect::getImportAttrName()) &&
+         !f->hasAttr(PiaDialect::getSpecAttrName()) &&
+         !f->hasAttr(PiaDialect::getLemmaAttrName()) &&
+         !f->hasAttr(PiaDialect::getAxiomAttrName()) &&
+         !f->hasAttr("pia.generic_proof");
+}
+
+// The functions `f` calls or names, each once, in order.
+static llvm::SetVector<mlir::StringRef> functionsUsed(mlir::func::FuncOp f) {
+  llvm::SetVector<mlir::StringRef> out;
+  f.walk([&](Operation *op) {
+    if (auto c = mlir::dyn_cast<mlir::func::CallOp>(op))
+      out.insert(c.getCallee());
+    else if (auto c = mlir::dyn_cast<mlir::func::ConstantOp>(op))
+      out.insert(c.getValue());
+  });
+  return out;
+}
+
+// The trusted items each proved outcome may rest on (classifyTrust), and, in
+// `values`, those behind the ranges of the values each function is given by
+// what it calls.
 std::vector<std::set<std::string>>
 trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
-           const std::set<std::string> &trustedFunctions) {
+           const std::set<std::string> &trustedFunctions,
+           std::map<std::string, std::set<std::string>> *values) {
   // Looked up for every premise of every outcome, round after round: a
   // module's lookupSymbol scans all its functions each time.
   mlir::SymbolTable symbols(module);
@@ -4004,8 +4057,47 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
     });
     return found;
   };
+  // What the contract of `callee` rests on, if that is a trusted item.
+  auto contractItem = [&](const std::string &callee) -> std::string {
+    auto f = symbols.lookup<mlir::func::FuncOp>(callee);
+    if (f && f->hasAttr("pia.extern"))
+      return cat("the contract of the extern '", callee, "'");
+    // A lowering not proved to refine its body (ADR 0065, section 3).
+    if (trustedFunctions.count(callee) ||
+        (f && f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
+      return cat("the lowering of '", callee, "'");
+    if (trusted.count(callee))
+      return cat("the contract of '", shownCallee(callee), "'");
+    // An import whose interface marks it trusted in its own module.
+    if (f && f->hasAttr("pia.trusted_contract"))
+      return cat("the contract of '", callee, "', trusted in its module");
+    return "";
+  };
+  // The type of a value is part of the contract of the function that gave
+  // it: every proof in the caller, by intervals too, takes `int{0..1000}`
+  // from C at its word, and no query names that as a premise (#2532). So
+  // each goal of a function rests on the contract of every function that
+  // gives it such a value, and so does what the function gives its own
+  // callers, whether or not it raised a goal.
+  std::map<std::string, std::vector<std::string>> givenBy;
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    if (f.isExternal() || f->hasAttr("pia.extern") ||
+        f->hasAttr(PiaDialect::getImportAttrName()))
+      continue;
+    for (llvm::StringRef name : functionsUsed(f)) {
+      auto callee = symbols.lookup<mlir::func::FuncOp>(name);
+      if (callee && !callee->hasAttr(PiaDialect::getSpecAttrName()) &&
+          !callee->hasAttr(PiaDialect::getLemmaAttrName()) &&
+          !callee->hasAttr(PiaDialect::getAxiomAttrName()) &&
+          givesRanges(callee))
+        givenBy[f.getSymName().str()].push_back(name.str());
+    }
+  }
+  std::map<std::string, std::set<std::string>> given;
   auto itemsOf = [&](const Outcome &o) {
     std::set<std::string> out;
+    if (auto g = given.find(o.function); g != given.end())
+      out = g->second;
     if (!o.narrowed)
       for (const std::string &a : o.axioms)
         if (trustedAxiom(a))
@@ -4035,21 +4127,8 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
       }
       if (!r.consume_front("contract "))
         continue;
-      std::string callee = r.str();
-      auto f = symbols.lookup<mlir::func::FuncOp>(callee);
-      if (f && f->hasAttr("pia.extern"))
-        out.insert(cat("the contract of the extern '", callee, "'"));
-      // A lowering not proved to refine its body (ADR 0065, section 3).
-      else if (trustedFunctions.count(callee) ||
-               (f && f->hasAttr("pia.lower") &&
-                !f->hasAttr("pia.lower_proved")))
-        out.insert(cat("the lowering of '", callee, "'"));
-      else if (trusted.count(callee))
-        out.insert(cat("the contract of '", callee, "'"));
-      // An import whose interface marks it trusted in its own module.
-      else if (f && f->hasAttr("pia.trusted_contract"))
-        out.insert(
-            cat("the contract of '", callee, "', trusted in its module"));
+      if (std::string item = contractItem(r.str()); !item.empty())
+        out.insert(std::move(item));
     }
     // An instance discharged by a generic's proof is as good as that proof,
     // and as the use checks that proved its laws and requirement contracts
@@ -4078,6 +4157,13 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
   // Items only grow, so this ends.
   for (bool changed = true; changed;) {
     changed = false;
+    for (const auto &[f, callees] : givenBy)
+      for (const std::string &callee : callees)
+        if (std::string item = contractItem(callee);
+            !item.empty() && given[f].insert(std::move(item)).second) {
+          trusted.insert(f);
+          changed = true;
+        }
     for (size_t i = 0; i < outcomes.size(); ++i) {
       if (outcomes[i].status != Status::Proved)
         continue;
@@ -4090,15 +4176,105 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
         changed = true;
     }
   }
+  if (values)
+    *values = std::move(given);
   return items;
+}
+
+// What reaches each function from outside it that may rest on a trusted item:
+// an argument some call in the module passes, and the module state that
+// another function wrote. A proof takes both at the word of the function's
+// `requires` and types, which are as good as the calls' goals and the values'
+// sources (#2532). A call from another module is that module's promise, as a C
+// caller's is (docs/codegen.md, "Assumes"). `values` is trustItems's, and each
+// goal's op has its `pia.trusted`.
+static std::map<std::string, std::set<std::string>>
+trustedInputs(mlir::ModuleOp module, const mlir::SymbolTable &symbols,
+              const std::map<std::string, std::set<std::string>> &values) {
+  std::map<std::string, std::set<std::string>> in, states;
+  struct Use {
+    std::string callee;
+    std::set<std::string> items; // those of the call's `requires` goals
+    bool requires_ = false;      // the call raised a goal
+    bool ranges = false;         // it passes a value whose type has a range
+    bool gives = false;          // it gives back such a value
+  };
+  struct Code {
+    std::string name;
+    std::vector<Use> uses;
+    std::vector<std::string> states; // those that hold such values
+  };
+  std::vector<Code> code;
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    if (!runsHere(f))
+      continue;
+    Code c{f.getSymName().str(), {}, {}};
+    f.walk([&](Operation *op) {
+      llvm::StringRef name;
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+        name = call.getCallee();
+      else if (auto ref = mlir::dyn_cast<mlir::func::ConstantOp>(op))
+        name = ref.getValue();
+      else
+        return;
+      auto callee = symbols.lookup<mlir::func::FuncOp>(name);
+      if (!callee || !runsHere(callee))
+        return;
+      Use u{name.str(), {}, op->hasAttr("pia.goal")};
+      if (auto t = op->getAttrOfType<mlir::ArrayAttr>("pia.trusted"))
+        for (auto a : t.getAsRange<mlir::StringAttr>())
+          u.items.insert(a.str());
+      u.ranges = llvm::any_of(callee.getArgumentTypes(), holdsRange);
+      u.gives = givesRanges(callee);
+      if (u.requires_ || u.ranges || u.gives)
+        c.uses.push_back(std::move(u));
+    });
+    if (auto names = f->getAttrOfType<mlir::ArrayAttr>("pia.statics")) {
+      bool any = false;
+      for (unsigned i = 0; i < f.getNumArguments(); ++i)
+        any |= f.getArgAttr(i, "pia.static") &&
+               holdsRange(f.getArgumentTypes()[i]);
+      if (any)
+        for (auto n : names.getAsRange<mlir::StringAttr>())
+          c.states.push_back(n.str());
+    }
+    code.push_back(std::move(c));
+  }
+  auto add = [](std::set<std::string> &to, const std::set<std::string> &from) {
+    size_t before = to.size();
+    to.insert(from.begin(), from.end());
+    return to.size() != before;
+  };
+  // Items only grow, so this ends.
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (const Code &c : code) {
+      for (const Use &u : c.uses) {
+        changed |= u.gives && add(in[c.name], in[u.callee]);
+        changed |= add(in[u.callee], u.items);
+        if (u.requires_ || u.ranges)
+          changed |= add(in[u.callee], in[c.name]);
+        if (auto v = values.find(c.name); u.ranges && v != values.end())
+          changed |= add(in[u.callee], v->second);
+      }
+      for (const std::string &s : c.states) {
+        if (auto v = values.find(c.name); v != values.end())
+          changed |= add(states[s], v->second);
+        changed |= add(states[s], in[c.name]);
+        changed |= add(in[c.name], states[s]);
+      }
+    }
+  }
+  return in;
 }
 
 void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
                    const std::set<std::string> &trustedFunctions) {
   mlir::MLIRContext *ctx = module.getContext();
   mlir::SymbolTable symbols(module);
+  std::map<std::string, std::set<std::string>> values;
   std::vector<std::set<std::string>> items =
-      trustItems(module, outcomes, trustedFunctions);
+      trustItems(module, outcomes, trustedFunctions, &values);
   // Each goal op, and each function with a trusted goal about it as a
   // whole, lists the trusted items its proofs may rest on.
   std::map<std::string, llvm::DenseMap<int64_t, Operation *>> ops;
@@ -4117,21 +4293,46 @@ void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
       });
     return byGoal.lookup(o.goal);
   };
-  for (size_t i = 0; i < outcomes.size(); ++i) {
-    if (items[i].empty())
-      continue;
-    Operation *op = opFor(outcomes[i]);
-    if (!op)
-      continue;
-    std::set<std::string> all = items[i];
-    if (auto old = op->getAttrOfType<mlir::ArrayAttr>("pia.trusted"))
+  auto mark = [&](Operation *op, llvm::StringRef attr,
+                  std::set<std::string> all) {
+    if (auto old = op->getAttrOfType<mlir::ArrayAttr>(attr))
       for (mlir::Attribute a : old)
         all.insert(mlir::cast<mlir::StringAttr>(a).str());
     llvm::SmallVector<mlir::Attribute> list;
     for (const std::string &t : all)
       list.push_back(mlir::StringAttr::get(ctx, t));
-    op->setAttr("pia.trusted", mlir::ArrayAttr::get(ctx, list));
-  }
+    op->setAttr(attr, mlir::ArrayAttr::get(ctx, list));
+  };
+  for (size_t i = 0; i < outcomes.size(); ++i)
+    if (!items[i].empty())
+      if (Operation *op = opFor(outcomes[i]))
+        mark(op, "pia.trusted", items[i]);
+  for (const auto &[f, from] : values)
+    if (auto fn = symbols.lookup<mlir::func::FuncOp>(f); fn && !from.empty())
+      mark(fn, "pia.trusted", from);
+  // An arm's probe is no outcome: it rests on the contracts it assumed.
+  std::set<std::string> trusted;
+  for (size_t i = 0; i < outcomes.size(); ++i)
+    if (!items[i].empty())
+      trusted.insert(outcomes[i].function);
+  for (const auto &[f, from] : values)
+    if (!from.empty())
+      trusted.insert(f);
+  module.walk([&](Operation *op) {
+    auto on = op->getAttrOfType<mlir::ArrayAttr>("pia.dead_arms_on");
+    if (!on)
+      return;
+    op->removeAttr("pia.dead_arms_on");
+    std::set<std::string> from;
+    for (auto c : on.getAsRange<mlir::StringAttr>())
+      if (trusted.count(c.str()))
+        from.insert(cat("the contract of '", shownCallee(c.getValue()), "'"));
+    if (!from.empty())
+      mark(op, "pia.trusted", from);
+  });
+  for (const auto &[f, from] : trustedInputs(module, symbols, values))
+    if (auto fn = symbols.lookup<mlir::func::FuncOp>(f); fn && !from.empty())
+      mark(fn, "pia.trusted_inputs", from);
 }
 
 std::set<std::string> trustBehind(mlir::ModuleOp module,
@@ -4145,7 +4346,10 @@ std::set<std::string> trustBehind(mlir::ModuleOp module,
       out.insert(
           cat("the contract of '", function, "', trusted in its module"));
   }
-  std::vector<std::set<std::string>> items = trustItems(module, outcomes, {});
+  std::map<std::string, std::set<std::string>> values;
+  std::vector<std::set<std::string>> items =
+      trustItems(module, outcomes, {}, &values);
+  out.insert(values[function].begin(), values[function].end());
   for (size_t i = 0; i < outcomes.size(); ++i)
     if (outcomes[i].function == function)
       out.insert(items[i].begin(), items[i].end());
