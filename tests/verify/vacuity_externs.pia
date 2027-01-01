@@ -1,0 +1,42 @@
+(* `--check-vacuity` also asks whether the contract of each foreign function
+   can hold (#2531). One that contradicts itself proves anything its callers
+   say, and nothing else would show it. Without the flag those goals are
+   simply proved.
+// RUN: not piac --verify --no-lint --check-vacuity --verify-stats %s 2>&1 | FileCheck %s
+// RUN: piac --verify --no-lint %s | FileCheck %s --check-prefix=PLAIN
+*)
+
+let level () : i32
+  ensures result < 0 && result > 0
+= extern "level"
+
+(* The type is part of the contract. *)
+let narrow () : int{0..10}
+  ensures result > 20
+= extern "narrow"
+
+(* This one can hold, for some `x`. *)
+let sane (x : i32) (y : out mutable i32) : int{0..10}
+  requires x > 3
+  ensures result < x && y = old x
+= extern "sane"
+
+(* It claims nothing, so there is nothing to ask. *)
+let plain () : i32
+  ensures true
+= extern "plain"
+
+let wrong (x : u8) : u8
+  ensures result = 7
+= let _ = level () in
+  x
+
+(* Expected report.
+// CHECK: verify-stats-vacuity: checks=3 vacuous=2 unknown=0 cost={{[0-9]+}}
+// CHECK: vacuity_externs.pia:30:3: proved: the postcondition holds
+// CHECK: vacuity_externs.pia:9:1: failed: the contract of the extern 'level' can hold [what it requires, ensures and says in its types contradict each other, so a call of it proves anything]
+// CHECK: vacuity_externs.pia:14:1: failed: the contract of the extern 'narrow' can hold
+// CHECK-NOT: 'sane'
+// CHECK: 1 proved, 2 failed, 0 skipped
+// PLAIN: 1 proved, 0 failed, 0 skipped
+*)
