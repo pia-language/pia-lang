@@ -2,10 +2,6 @@
 
 These are the chapters of [the Pia book](index.md) that aren't written yet, with what each will teach. A change to Pia that opens up a new way to use it adds a line here, under the chapter it belongs to, until that chapter is written. After that it changes the chapter itself.
 
-## Part 2: The language and its promises
-
-**Project: a day in the log.** A program that reads a file of readings and reports the highest.
-
 ## Part 3: Building bigger things
 
 **Generic code, proved once.** Type parameters and distinct types, so that litres and seconds can't be mixed. A `literal` parameter, made for each text it is given: an alarm whose words are all in the program, joined with `++` while compiling.
