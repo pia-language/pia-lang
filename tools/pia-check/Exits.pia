@@ -10,7 +10,7 @@
    in a sort of 68 or more (`room`). Where hi may be less than 0, piac says
    that the variable is less than hi + 1, which no number is when hi is the
    greatest there is: so the facts before have to say that hi is no greater than
-   a lesser one (`capped`). For both to be met at once the
+   a lesser one, or hi is a number below 0 as `-3` is (`capped`). For both to be met at once the
    constant has to be new: nothing before reads it but the other of the two.
    An invariant after the loop may read it too, and is proved of what the table
    of Pia.Check.Loops starts it with and has it be after a round. So these have
@@ -31,9 +31,9 @@ module Pia.Check.Exits : Exits
 
 import Pia.Check.CoreFile.Reader { core, logic }
 import Pia.Check.Terms.Terms { wide, is_wide, get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
-import Pia.Check.Literals.Literals { place, number, ranged, is_ranged }
+import Pia.Check.Literals.Literals { place, number, ranged, is_ranged, run, whole, the_run, is_whole }
 import Pia.Check.Ranges.Ranges { way }
-import Pia.Check.Sizes.Sizes { sized, value, top_by, the_size, the_value, the_top_by }
+import Pia.Check.Sizes.Sizes { sized, value, top_by, the_size, the_value, the_top_by, digits, read }
 import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
 import Pia.Check.Loops.Loops { phases, fits, does_fit, lives, does_live }
 import Pia.Check.Carried.Carried { unread, is_unread }
@@ -65,8 +65,10 @@ interface Exits = sig
       number greater than 0, and the facts that end at y say that lo and hi
       have no sign and are not too great for a step more to fit. *)
   let spec no_way : way
+  (** The term hi is a number with a minus before it. *)
+  let spec minus : (class : [u8]) -> (l : logic) -> (t : usize) -> bool
   (** The facts that end at y say that hi is no greater than a number that the
-      greatest of its sort, of 68 bits or more, is over. *)
+      greatest of its sort, of 68 bits or more, is over, or it is below 0. *)
   let spec capped : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (hi : u32) -> (y : u32) -> bool
   let spec room : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (lo : u32) -> (hi : u32) -> (d : u32) -> (y : u32) -> bool
   (** So does each fact that ends at y, or it reads no constant that `born`
@@ -162,9 +164,20 @@ let rec spec leaves (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (l
 
 let spec no_way : way = { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 }
 
+let spec minus (class : [u8]) (l : logic) (t : usize) : bool @opaque
+= let p = number l (get l.top t) in
+  means class l.top t = 29 && flag l.names p = 45 && whole l.names (p + 1) && (digits l.names (p + 1) (run l.names (p + 1) 0) 0 0).ok
+
+let is_minus (class : [u8]) (l : logic) (t : usize) : bool
+  ensures result = minus class l t
+with minus
+= let p : place = from_row l.nend (row l.top t) + 30 in
+  let q : place = p + 1 in
+  meaning class l.top t = 29 && mark l.names p = 45 && is_whole l.names q && (read l.names q (the_run l.names q) 0 0).ok
+
 let spec capped (class : [u8]) (l : logic) (tb : u32) (xb : u32) (hi : u32) (y : u32) : bool @opaque
 = let a = top_by class l tb xb no_way hi y in
-  a.ok && a.big < 7 && wide (means class l.sort (tb + hi))
+  (a.ok && a.big < 7 || minus class l (tb + hi)) && wide (means class l.sort (tb + hi))
 
 let spec room (class : [u8]) (l : logic) (tb : u32) (xb : u32) (lo : u32) (hi : u32) (d : u32) (y : u32) : bool @opaque
 = d = max u32 || digit class l (tb + d) 1 || (
@@ -331,7 +344,7 @@ with capped
 = let base : usize = tb in
   let w : way = { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } in
   let a = the_top_by class l tb xb w hi y in
-  a.ok && a.big < 7 && is_wide (meaning class l.sort (base + hi))
+  (a.ok && a.big < 7 || is_minus class l (base + hi)) && is_wide (meaning class l.sort (base + hi))
 
 let has_room (class : [u8]) (l : logic) (tb : u32) (xb : u32) (lo : u32) (hi : u32) (d : u32) (y : u32) : bool
   ensures result = room class l tb xb lo hi d y

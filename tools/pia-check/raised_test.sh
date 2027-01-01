@@ -2069,20 +2069,21 @@ fi
 
 # A loop whose bounds may be less than 0: what piac says of its variable after
 # it can be met where the end is no greater than a number that is not the
-# greatest there is, which the end's type says here. It is not known with
+# greatest there is, which the end's type says here, or the end is a number with
+# a minus before it. It is not known with
 # another number there, of a start other than the loop's, or of a loop that is
 # no loop.
 if turn; then
   core=$tmp/below_zero.core
   "$piac" --verify --no-lint --core-file="$core" "$below_zero" >/dev/null ||
     fail "piac, on below_zero"
-  expect 0 "$core" "20 goals ask what the rules here say of the code"
-  expect 0 "$core" "20 more are a loop's invariant"
+  expect 0 "$core" "24 goals ask what the rules here say of the code"
+  expect 0 "$core" "26 more are a loop's invariant"
   expect 0 "$core" "0 more are taken on the compiler's word"
   as_other "smt.bv.constant value=#smt.bv<2147483647> : !smt.bv<68>" \
     "smt.bv.constant value=#smt.bv<-147573952589676412927> : !smt.bv<68>"
-  expect 0 "$tmp/bad.core" "17 more are a loop's invariant"
-  expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
+  expect 0 "$tmp/bad.core" "21 more are a loop's invariant"
+  expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
   while IFS=/ read -r from to n m; do
     swapped "$from" "$to"
     expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
@@ -2090,8 +2091,9 @@ if turn; then
   done <<'END'
 bv<-20>/bv<-21>/3/1
 bv<-100>/bv<-101>/3/3
-bv.srem/bv.srex/0/3
-scf.for/scf.fox/16/14
+bv<-3>/bv<-z>/2/2
+bv.srem/bv.srex/0/4
+scf.for/scf.fox/19/18
 END
 fi
 
