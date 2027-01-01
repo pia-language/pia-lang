@@ -4,8 +4,6 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 3: Building bigger things
 
-**Sensors of different kinds.** A `box Sensor`, for a list of sensors whose kind is known only when the program runs. It waits for [issue 2521](https://github.com/pia-language/pia-lang/issues/2521).
-
 **What a call may keep.** What a call may keep of what it was lent (`@stores`), and `writable x`, proved when something lent has come back.
 
 ## Part 4: Proving more

@@ -32,6 +32,7 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [What a type has to promise](concepts.md): concepts, the laws that come with them, and a controller for any kind of sensor
 - [Functions as values](functions.md): lambdas, what they capture, and a filling policy that can't flood the street
 - [Memory that grows](memory.md): a log that gets longer, tanks found by number, and giving memory back
+- [Sensors of different kinds](mixed.md): a list whose kinds are known only when the program runs, and when a variant will do
 - [State that lasts](state.md): a level that the module keeps, an invariant for it, and what other modules may say about it
 - [Several things at once](together.md): loops on every processor, tasks that wait, channels, and a tank behind a lock
 - [Calling C, and what you trust](foreign.md): a driver written in C, how little to believe of it, and how to ask what a proof rests on
