@@ -1895,8 +1895,7 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
   // a few milliseconds (#2561). Exact, so unsat is a proof; anything else
   // is decided below. In a context of its own, with a small budget.
   if (last != &witness && first == &full && job.strategy.empty() &&
-      options.intBlast &&
-      job.script->find("(lambda") == std::string::npos &&
+      options.intBlast && job.script->find("(lambda") == std::string::npos &&
       readsNeighbours(*job.script))
     try {
       z3::context qctx;
