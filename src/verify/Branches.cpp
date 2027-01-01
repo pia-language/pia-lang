@@ -17,6 +17,37 @@ void Encoder::probeArm(mlir::scf::IfOp ifOp, int arm) {
        boolConst(false), false, {}, arm);
 }
 
+// The questions about the address of an `unsafe view` that no buffer and no
+// contract gives (ADR 0148): that it is 0, that it is not a multiple of what
+// the elements need, or that the elements end past the last address. Each is
+// proved exactly when the view is wrong on every run that gets there.
+void Encoder::probePlace(ViewOp view, Value at, Value count) {
+  auto asks = view->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.asks");
+  if (!asks || !at || !count)
+    return;
+  uint64_t size = asks[0], align = asks[1];
+  using P = mlir::smt::BVCmpPredicate;
+  Value some = cmp(P::sgt, count, bv(0));
+  Value null = eq(at, bv(0));
+  Value uneven = align > 1 ? notOf(eq(bvBin("and", at, bv(align - 1)), bv(0)))
+                           : boolConst(false);
+  Value wrong = orOf(null, uneven);
+  // The first element ends past the last address, or all of them do where
+  // their number is a literal.
+  APInt end = APInt::getOneBitSet(130, 64);
+  APInt bytes = APInt(130, asks[2] < 0 ? 1 : asks[2]) * APInt(130, size);
+  if (width_ > 64 && !bytes.isZero() && bytes.ule(end))
+    wrong = orOf(wrong, cmp(P::sgt, at, bv(end - bytes)));
+  auto ask = [&](Value claim, int which) {
+    goal(ObligationKind::assert_, view, "the address is wrong", claim, false,
+         {}, which);
+  };
+  ask(andOf(some, wrong), kHazard);
+  ask(boolConst(false), kUnreached);
+  ask(null, kNull);
+  ask(uneven, kUnaligned);
+}
+
 // Whether a branch yields, as another result than `i`, a buffer kept in
 // `root`.
 bool Encoder::yieldedTwice(mlir::scf::YieldOp y, unsigned i, Value root) {
@@ -31,7 +62,7 @@ bool Encoder::stepIf(mlir::scf::IfOp ifOp) {
   Value c = term(ifOp.getCondition());
   if (!c) {
     for (Value r : ifOp.getResults())
-      if (auto v = havoc(r.getType()))
+      if (auto v = havocFor(r))
         env_[r] = *v;
     return true;
   }
@@ -243,7 +274,7 @@ bool Encoder::stepIf(mlir::scf::IfOp ifOp) {
     Value e = i < elseYields.size() ? elseYields[i] : Value();
     if (t && e)
       env_[ifOp.getResult(i)] = ite(c, t, e);
-    else if (auto v = havoc(ifOp.getResult(i).getType()))
+    else if (auto v = havocFor(ifOp.getResult(i)))
       env_[ifOp.getResult(i)] = *v;
   }
   return true;
@@ -874,12 +905,48 @@ Value Encoder::sharedLength(Value b, mlir::ValueRange group,
 // field buffers of a slice of records have one length: `shares`, an
 // attribute of the loop, names for each of `group` the one whose length it
 // has (#2001).
+// Whether `v`, an argument or a result of a loop, is the same in two runs of
+// the function that are told the same (Gen::markPublic). A while's condition
+// may pass on another value than it was given, so what it carries is meant.
+bool Encoder::isCarriedPublic(Value v) {
+  Operation *loop;
+  unsigned k;
+  if (auto a = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+    loop = a.getOwner()->getParentOp();
+    k = a.getArgNumber();
+    if (auto l = mlir::dyn_cast<mlir::scf::ForOp>(loop))
+      k -= l.getNumInductionVars();
+    else if (auto w = mlir::dyn_cast<mlir::scf::WhileOp>(loop);
+             !w || a.getOwner() != w.getBeforeBody())
+      return false;
+  } else {
+    loop = v.getDefiningOp();
+    k = mlir::cast<mlir::OpResult>(v).getResultNumber();
+    if (!mlir::isa<mlir::scf::ForOp>(loop))
+      return false;
+  }
+  auto marks =
+      loop->getAttrOfType<mlir::DenseBoolArrayAttr>("pia.public_carried");
+  return marks && k < marks.size() && marks[k];
+}
+
+// A value of a loop's that is any its type allows, for an arbitrary
+// iteration or after the last.
+std::optional<Value> Encoder::carriedAny(Value v) {
+  std::optional<Value> any = havocFor(v);
+  if (any && isCarriedPublic(v))
+    bothRuns_.insert(*any);
+  return any;
+}
+
 void Encoder::freshBuffer(Value b, mlir::ValueRange group,
                           mlir::Attribute shares) {
   Type sort = sortOf(b.getType());
   if (!sort)
     return;
   arrays_[b] = declare(sort, "", false);
+  if (isCarriedPublic(b))
+    bothRuns_.insert(arrays_[b]);
   if (auto a = mlir::dyn_cast<ArrayType>(b.getType())) {
     lengths_[b] = bv(APInt(64, a.getLength()));
   } else if (Value of = sharedLength(b, group, shares)) {
@@ -888,6 +955,7 @@ void Encoder::freshBuffer(Value b, mlir::ValueRange group,
     Value len = declare(bvType(), "", false);
     assertTerm(inRange(len, indexRange()));
     lengths_[b] = len;
+    bothRuns_.insert(len);
   }
   if (holdsSlices(b.getType()))
     innerLengths_[b] =
@@ -984,6 +1052,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   for (auto inv : invariants) {
     Demand d = at(lb, inits, forOp.getInitArgs());
     Value plain;
+    llvm::SaveAndRestore<Edge> edge(edge_, Edge::Entry);
     Value t = demandInvariant(inv.getPredicate(), d, plain);
     assumeAs_ = plain;
     goal(ObligationKind::invariant, inv, "the loop invariant holds on entry", t,
@@ -1011,6 +1080,9 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
     firsts = carriedTerms(inits, forOp.getInitArgs(), written);
   }
   Value i = declare(bvType(), "", false);
+  // Two runs that are told the same take the same turns: that a secret
+  // bounds no loop is what the check of the object says.
+  bothRuns_.insert(i);
   if (forOp->hasAttr("pia.spread") && target_ >= 0)
     spreadStart_[i] = i.getDefiningOp();
   Value iteration = andOf(declare(boolType(), "", false),
@@ -1022,7 +1094,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   ++statementGuards_;
   env_[forOp.getInductionVar()] = i;
   for (Value arg : forOp.getRegionIterArgs())
-    if (auto v = havoc(arg.getType()))
+    if (auto v = carriedAny(arg))
       env_[arg] = *v;
   mlir::Attribute carried = forOp->getAttr("pia.carried_lengths");
   for (Value arg : forOp.getRegionIterArgs())
@@ -1110,10 +1182,12 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
     for (auto inv : invariants) {
       Demand d = at(next, yields, body.getTerminator()->getOperands());
       afterIteration_ = true;
+      edge_ = Edge::After;
       goal(ObligationKind::invariant, inv,
            "the loop invariant holds after each iteration",
            demandPredicate(inv.getPredicate(), d), false);
       afterIteration_ = false;
+      edge_ = Edge::None;
       if (done_)
         break;
     }
@@ -1141,7 +1215,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   for (Value r : forOp.getResults()) {
     if (isBuffer(r))
       freshBuffer(r, forOp.getResults(), carried);
-    auto v = havoc(r.getType());
+    auto v = carriedAny(r);
     if (v)
       env_[r] = *v;
     results.push_back(v ? *v : Value());
@@ -1153,6 +1227,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
     loops_.push_back(std::move(says));
   }
   Value exit = declare(bvType(), "", false);
+  bothRuns_.insert(exit);
   Value ran = cmp(P::slt, lb, ub);
   assume(implies(notOf(ran), eq(exit, lb)));
   // `exit - ub < st` wraps when `ub` is negative and `exit` large, which
@@ -1187,6 +1262,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
       assume(implies(ran, eq(exit, ub)));
   }
   for (auto inv : invariants) {
+    llvm::SaveAndRestore<Edge> edge(edge_, Edge::Exit);
     Demand d = at(exit, results, forOp.getResults());
     if (Value p = demand(inv.getPredicate(), d))
       assumeInvariant(inv, p);
@@ -1305,6 +1381,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   for (auto inv : invariants) {
     Demand d = at(inits, w.getInits());
     Value plain;
+    llvm::SaveAndRestore<Edge> edge(edge_, Edge::Entry);
     Value t = demandInvariant(inv.getPredicate(), d, plain);
     assumeAs_ = plain;
     goal(ObligationKind::invariant, inv, "the loop invariant holds on entry", t,
@@ -1331,7 +1408,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   pc_.push_back(iteration);
   ++statementGuards_;
   for (Value arg : before.getArguments())
-    if (auto v = havoc(arg.getType()))
+    if (auto v = carriedAny(arg))
       env_[arg] = *v;
   mlir::Attribute carried = w->getAttr("pia.carried_lengths");
   for (Value arg : before.getArguments())
@@ -1366,7 +1443,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
       Value v = k + 1 < passed.size() ? passed[k + 1] : Value();
       if (v)
         env_[arg] = v;
-      else if (auto h = havoc(arg.getType()))
+      else if (auto h = havocFor(arg))
         env_[arg] = *h;
     }
     llvm::SmallVector<Value> yields;
@@ -1380,10 +1457,12 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
       for (auto inv : invariants) {
         Demand d = at(yields, yielded);
         afterIteration_ = true;
+        edge_ = Edge::After;
         goal(ObligationKind::invariant, inv,
              "the loop invariant holds after each iteration",
              demandPredicate(inv.getPredicate(), d), false);
         afterIteration_ = false;
+        edge_ = Edge::None;
         if (done_)
           break;
       }
@@ -1415,7 +1494,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   for (Value arg : before.getArguments()) {
     if (isBuffer(arg))
       freshBuffer(arg, before.getArguments(), carried);
-    auto v = havoc(arg.getType());
+    auto v = carriedAny(arg);
     finals.push_back(v ? *v : Value());
   }
   if (trackSteps_) {
@@ -1456,9 +1535,11 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
     if (!exit.empty() && exit[0])
       assume(notOf(exit[0]));
   } else {
-    for (auto inv : invariants)
+    for (auto inv : invariants) {
+      llvm::SaveAndRestore<Edge> edge(edge_, Edge::Exit);
       if (Value p = demand(inv.getPredicate(), d))
         assumeInvariant(inv, p);
+    }
     if (Value c = demand(cond.getCondition(), d))
       assume(notOf(c));
   }
@@ -1478,7 +1559,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
     Value t = k + 1 < exit.size() ? exit[k + 1] : demand(v, d);
     if (t)
       env_[r] = t;
-    else if (auto h = havoc(r.getType()))
+    else if (auto h = havocFor(r))
       env_[r] = *h;
   }
   noteCarried(w.getResults(), w.getInits(), w);

@@ -1,0 +1,65 @@
+(* A function that piac can prove only at its instances is proved nowhere
+   when nothing calls it, so the report says so (#2288): one with a value
+   parameter, `n` in `row n r`, since a type such as `block 4` needs a
+   known n, and one that takes a function whose calls no proof at the
+   definition covers. Before, `past_end` passed with no word of it.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let row = let (n : usize) (r : region) => type {
+  data : borrowed(r) [u8]
+} where len data = n
+
+let block = let (t : type) (n : usize) => type { cells : [t; n] }
+
+(* Nothing calls it, and it reads past the end for every n. *)
+let past_end (r : region) (v : row n r) : u8 = v.data.[n]
+
+(* Called, so its instance is proved. *)
+let first (r : region) (v : row n r) : u8
+  requires n > 0
+= v.data.[0]
+
+let head_of_eight (r : region) (v : row 8 r) : u8 = first v
+
+(* Beside a type parameter, and called by one that nothing calls. *)
+let cell (t : type) (b : block t n) (i : usize) : t = b.cells.[i]
+
+let same_cell (t : type) (b : block t n) (i : usize) : t = cell b i
+
+(* So is a function of functions. *)
+let applied (f : u8 -> u8) (b : block u8 n) (x : u8) : u8 = f x
+
+let twice (b : block u8 4) (x : u8) : u8 = applied (let (y) => y) b x
+
+let never (f : u8 -> u8) (b : block u8 n) : u8 = f b.cells.[n]
+
+(* A function that may write what it captured is left to the calls too,
+   and so is one whose type says what it costs. *)
+let last_to (xs : [u8]) (f : inout u8 -> unit) : unit = f xs.[len xs]
+
+(* Called, so its body is proved there, and it needs no note. *)
+let first_to (xs : [u8]) (f : inout u8 -> unit) : unit
+  requires len xs > 0
+= f xs.[0]
+
+let copy_first (xs : [u8]) : u8
+  requires len xs > 0
+= let x : mutable = 0u8 in
+  first_to xs (let [inout x] (y : u8) => x <- y);
+  x
+
+let spec all_of (p : u8 -> bool) (b : [u8]) : bool = p b.[len b]
+
+(*
+// CHECK-DAG: uncalled_instances.pia:{{[0-9]+}}:{{[0-9]+}}: not proved generically: 'past_end' is proved at each instance, since only an instance knows its value parameter 'n', and nothing here calls it [generic]
+// CHECK-DAG: not proved generically: 'first' is proved at each instance, since only an instance knows its value parameter 'n' [generic]
+// CHECK-DAG: not proved generically: 'cell' is proved at each instance, since only an instance knows its value parameter 'n', and nothing here calls it [generic]
+// CHECK-DAG: not proved generically: 'same_cell' is proved at each instance, since only an instance knows its value parameter 'n', and nothing here calls it [generic]
+// CHECK-DAG: not proved generically: 'applied' is proved at each instance, since only an instance knows its value parameter 'n' [generic]
+// CHECK-DAG: not proved generically: 'never' is proved at each instance, since only an instance knows its value parameter 'n', and nothing here calls it [generic]
+// CHECK-DAG: not proved generically: 'last_to' is proved at each instance, since 'f' may write what it captured, and nothing here calls it [generic]
+// CHECK-DAG: not proved generically: 'all_of' is proved at each instance, since a spec function that takes a function is unfolded at what it is given, and nothing here calls it [generic]
+// CHECK-NOT: 'first_to' is proved at each
+// CHECK: 5 proved, 0 failed, 0 skipped
+*)

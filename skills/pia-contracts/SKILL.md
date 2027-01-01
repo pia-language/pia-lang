@@ -13,6 +13,7 @@ The verifier proves each function on its own, from its own contracts and the *co
 | `ensures p` | postcondition; `result` is the returned value |
 | `old e` | in an `ensures`, `e` as it was on entry |
 | `moved s.[i]` | the element in slot `i` of a buffer of `@linear` elements (or ones with a drop) was moved out; a value read needs it false, a store needs it true. A generic that says it is proved once for every instance. A `cast` view, and a fresh lease from an allocator's `take`, start with every slot moved |
+| `tells e` | what the function lets out of a `@secret` value, after the other clauses and with the body's `=` on its own line; without it, nothing. `tells [e for i < n]` is a buffer, element by element (`docs/hardware-attacks.md`) |
 | `forall (i in lo..hi). p`, `exists (i in lo..hi). p` | bounded quantifiers |
 | `assert p`, `assume p` | proved here; assumed here without proof (avoid `assume`; it needs a `@trusted` file) |
 | `invariant p` | on a loop: holds on entry and after every iteration |
@@ -33,8 +34,12 @@ Write the body with no contracts, run it (`piac --verify`, or a REPL cell), and 
 | | | otherwise guard the access with an `if` |
 | any goal about a buffer after a call of `f` | `f` takes it `mutable` and is in another module, or writes it | say in `f`'s contract what it leaves: `ensures xs = old xs` if it writes nothing |
 | `the precondition of 'f' holds` | | prove it at the call: a guard, a `requires` on this function, or an `ensures` on whatever produced the argument |
+| `'f' tells no more than this function's 'tells'`, `what 'f' tells is the same whatever the secrets are` | the counterexample's two runs tell what nobody should learn | reveal less: compute the answer from the secrets, then reveal that alone |
+| | the function may say so | add it to `tells` |
+| | the value is the one the clause names, but came from a loop or a call | say what it is in the loop's invariant or the callee's `ensures`: each run knows only those |
 | `the postcondition holds` | the claim is wrong | weaken the `ensures` |
 | | the claim is right but not derivable | the body lost information: add a loop invariant, or an `ensures` on a callee |
+| `'f' keeps the invariant of 's'` | `f` changes the state `s`, or another that its invariant names, and does not set the rest to match | change them together, or ask for what is missing with a `requires` |
 | `the loop terminates` / `the recursion terminates` (skipped) | | add `decreases` |
 | `case k: some result can meet the ensures of 'f'`, with `hint: specification failure` | a case that `Pia.Test.Gen`'s `cases f` wrote (ADR 0056) | the contract is wrong, not the code: no value of the result type satisfies it at the counterexample's inputs (`ensures result = a + b` on a `u8` result at 255, 255). Correct the `ensures`, widen the result type, or add a `requires` that rules the inputs out |
 | `case k: 'f' meets its ensures` | | the call breaks `f`'s contract at the counterexample's inputs: fix `f` |

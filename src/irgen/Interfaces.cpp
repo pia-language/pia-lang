@@ -493,6 +493,14 @@ void Gen::checkInterface(const Node &header, const Node &iface,
       if (!sigs_.count(r.text) || types_.resolve(type) != Type(c->second.type))
         continue;
     }
+    if (syntax::listsState(r)) {
+      checkListedState(r, unmet);
+      continue;
+    }
+    if (r.kids[1]->kind == NodeKind::Attrs)
+      for (const NodePtr &a : r.kids[1]->kids)
+        if (a->kind == NodeKind::Attribute && a->text == "changes")
+          checkChanges(*a, /*entry=*/true);
     if (auto e = embeds_.find(r.text); e != embeds_.end()) {
       if (!syntax::findSigEmbedAttr(r)) {
         diags_.error(r.loc,
@@ -626,6 +634,67 @@ void Gen::checkInterface(const Node &header, const Node &iface,
   }
 }
 
+// An interface entry `let s : fixed t` lists a state of the module (ADR 0144,
+// section 2).
+void Gen::checkListedState(const Node &entry, const std::string &unmet) {
+  const sema::ModuleState *ms = options_.moduleState;
+  auto found = ms ? ms->states.find(entry.text) : decltype(ms->states.end())();
+  if (!ms || found == ms->states.end() || found->second->foreign) {
+    diags_.error(entry.loc, cat(unmet, "no state '", entry.text,
+                                "'; the module defines one as 'let ",
+                                entry.text, " : mutable t = e'"));
+    return;
+  }
+  const sema::StateDecl &d = *found->second;
+  if (d.locked || d.perThread) {
+    diags_.error(entry.loc,
+                 cat("'", entry.text, "' is ",
+                     (d.locked ? "@locked, so another thread may change it "
+                                 "between any two calls"
+                               : "@per_thread, so it is not one state"),
+                     ", and an interface cannot list it"));
+    return;
+  }
+  Type own = stateType(d);
+  Type said = types_.resolve(*entry.kids[0]->kids[1]);
+  if (own && said && mlir::cast<ArrayType>(own).getElementType() != said)
+    diags_.error(entry.loc,
+                 cat(unmet, "'", entry.text, "' has type ",
+                     typeName(mlir::cast<ArrayType>(own).getElementType())));
+}
+
+// Whether what `@changes(...)` names are states: of this module or of one it
+// imports, and in an interface's `entry` those that an interface lists.
+bool Gen::checkChanges(const Node &mark, bool entry) {
+  const sema::ModuleState *ms = options_.moduleState;
+  for (const syntax::NodePtr &a : mark.kids) {
+    if (a->kind == NodeKind::StringLit)
+      continue;
+    const sema::StateDecl *d = nullptr;
+    if (ms && a->kind == NodeKind::Name)
+      if (auto s = ms->states.find(a->text); s != ms->states.end())
+        d = s->second;
+    if (d && (!entry || d->listed || d->foreign))
+      continue;
+    // What another module's entry says of a third one's, which this program
+    // may not import.
+    if (!d && a->kind == NodeKind::Name && a->text.contains('.'))
+      continue;
+    std::string name = a->kind == NodeKind::Name ? a->text : "this";
+    diags_.error(a->loc,
+                 d ? cat("'", name,
+                         "' is a state that no interface lists, so importers "
+                         "do not know it: add 'let ",
+                         name, " : fixed ...', or leave it out of '@changes'")
+                   : cat("'@changes' names states, and parts of 'inout' "
+                         "parameters as 'd.depth', and ",
+                         (name == "this" ? name : cat("'", name, "'")),
+                         " is not one"));
+    return false;
+  }
+  return true;
+}
+
 // A generic is exported with its definition, and importers instantiate
 // the definition with its own contract, but the interface's contract
 // must still follow from it: otherwise the interface promises what the
@@ -661,11 +730,23 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
                                 const sema::FuncSig &generic) {
   const Node &def = *generic.item;
   syntax::SourceLoc at = req.loc;
+  // The states that the entry names. The definition, a wrapper that binds the
+  // states it uses, names each as the value in its buffer.
+  std::set<std::string> states;
+  auto entry = syntax::clone(*req.kids[2]);
+  if (const sema::ModuleState *ms = options_.moduleState) {
+    syntax::preorder(*entry, [&](const Node &n) {
+      if (n.kind == NodeKind::Name && ms->states.contains(n.text))
+        states.insert(n.text);
+      return true;
+    });
+    for (const std::string &s : states)
+      sema::stateToValue(entry, s);
+  }
   // The definition's own contract is what importers get with its body,
   // so an interface that states it exactly has nothing to prove; nor
   // has one whose contract the definition took (ADR 0077, #1197).
-  if (def.kids[2]->flags == "inherited" ||
-      sameContract(*def.kids[2], *req.kids[2]))
+  if (def.kids[2]->flags == "inherited" || sameContract(*def.kids[2], *entry))
     return;
   auto unproved = [&](const std::string &why) {
     diags_.error(at, cat("the interface's contract of '", req.text,
@@ -688,9 +769,18 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
   for (const syntax::NodePtr &p : def.kids[0]->kids)
     if (p->kind == NodeKind::Param && !sema::isTypeParam(*p))
       call->add(syntax::makeNode(NodeKind::Name, at, p->text));
-  bool costs = llvm::any_of(req.kids[2]->kids, [](const NodePtr &c) {
-    return c->kind == NodeKind::Costs;
-  });
+  bool costs = llvm::any_of(req.kids[2]->kids,
+                            [](const NodePtr &c) {
+                              return c->kind == NodeKind::Costs ||
+                                     c->kind == NodeKind::Tells;
+                            }) ||
+               !lentClauses(&req).empty() || shownByCall(def);
+  // Only the function's own call changes a state between the entry's
+  // preconditions and its postconditions, so the check is the wrapper with the
+  // entry's contract.
+  const std::string enters = "state_entry:";
+  const bool wraps = def.flags.find(enters) != std::string::npos;
+  costs = costs || wraps || !states.empty();
   bool lemma =
       !costs && !writesParam(*req.kids[0]->kids[1]) && !generatorOf(def);
   auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
@@ -707,8 +797,21 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
   } else {
     item->add(syntax::clone(*def.kids[1]));
   }
+  if (wraps || !states.empty()) {
+    size_t flag = def.flags.find(enters);
+    std::string bound =
+        wraps ? def.flags.substr(flag, def.flags.find(' ', flag) - flag)
+              : enters;
+    llvm::SmallVector<llvm::StringRef> have;
+    llvm::StringRef(bound).substr(enters.size()).split(have, ',', -1, false);
+    std::string more;
+    for (const std::string &s : states)
+      if (!llvm::is_contained(have, s))
+        more += cat(have.empty() && more.empty() ? "" : ",", s);
+    item->flags = bound + more;
+  }
   auto contracts = syntax::makeNode(NodeKind::Contracts, at);
-  for (const syntax::NodePtr &c : req.kids[2]->kids) {
+  for (const syntax::NodePtr &c : entry->kids) {
     NodePtr copy = syntax::clone(*c);
     renameNames(*copy, {},
                 lemma && c->kind == NodeKind::Ensures ? call.get() : nullptr);
@@ -717,8 +820,9 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
   item->add(std::move(contracts));
   // A call proves the definition's preconditions where it is made; the
   // lemma, which has none, asserts them instead.
-  NodePtr body =
-      lemma ? syntax::makeNode(NodeKind::Unit, at) : syntax::clone(*call);
+  NodePtr body = lemma   ? syntax::makeNode(NodeKind::Unit, at)
+                 : wraps ? syntax::clone(*def.kids[3])
+                         : syntax::clone(*call);
   if (lemma)
     for (size_t i = def.kids[2]->kids.size(); i-- > 0;) {
       const Node &c = *def.kids[2]->kids[i];
@@ -764,8 +868,9 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
   }
 }
 
-// Whether a signature's type takes a type parameter, `(t : type) -> ...`, or
-// a literal, which its function is made for as a generic is for a type.
+// Whether a signature's type takes a type parameter, `(t : type) -> ...`, a
+// value parameter, `(v : row n) -> ...`, or a literal, which its function is
+// made for as a generic is for a type.
 bool Gen::isGenericSig(const Node &type) {
   for (const Node *cur = &type; cur->kind == NodeKind::ArrowType;
        cur = cur->kids[1].get())
@@ -773,7 +878,7 @@ bool Gen::isGenericSig(const Node &type) {
         (cur->kids[0]->kids[1]->kind == NodeKind::TypeKind ||
          sema::isLiteral(*cur->kids[0]->kids[1], types_)))
       return true;
-  return false;
+  return sema::takesValueParams(type, types_);
 }
 
 // An importer reads only the interface, so its entry says who suspends. What

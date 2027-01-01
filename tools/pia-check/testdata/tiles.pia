@@ -1,0 +1,8 @@
+(* A parallel loop whose iterations each write a slice of their own, for
+   raised_test.sh. piac asks whether where the slice ends, its start and its
+   length together, is within the tile that the iteration owns. *)
+let fill (xs : out mutable [u32]) : unit = for i in 0 .. len xs do xs.[i] <- 7 done
+
+let tiles (dst : out mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len dst = 4 * n
+= spread i in 0 .. n do fill dst.[4 * i .. 4 * i + 4] done

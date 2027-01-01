@@ -4,7 +4,6 @@
 @trusted
 
 import Pia.Sys.Thread.Threads { spawn, join }
-import Pia.Task.Queue.Queues { address }
 
 let put (at : u64) (x : u64) : unit
 = let word : mutable [u64] = unsafe view at 1 in word.[0] <- x
@@ -22,4 +21,4 @@ let program (at : u64) : bool
 
 let reads_old_or_new () : bool @anyorder
 = let words : mutable [u64; 1] = zeros in
-  program (address (cast words.[..]))
+  program (unsafe pointer words)

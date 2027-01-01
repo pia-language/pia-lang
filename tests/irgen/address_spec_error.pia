@@ -1,0 +1,9 @@
+(* A spec function is a function of what its buffers hold, and `unsafe pointer`
+   is not (ADR 0147).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+module AddressSpecError @trusted
+
+(* CHECK: address_spec_error.pia:[[@LINE+2]]:{{[0-9]+}}: error: a spec function is given what a buffer holds and not where it is, so it cannot take an 'unsafe pointer'; write it in the contract itself
+*)
+let spec placed (b : [u8]) : bool = unsafe pointer b % 8 = 0

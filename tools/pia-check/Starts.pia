@@ -1,0 +1,496 @@
+(* Pia.Check.Starts: where buffers are in memory (ADR 0122, amendment 1, and
+   ADR 0148).
+
+   `unsafe pointer b` gives the address of a buffer's first element, and a goal
+   about an `unsafe view` rests on what is known of it. Some of that no goal
+   claims, since it is so of the memory of any machine that Pia compiles for:
+
+   - all of a buffer lies in the address space, so that its start is no
+     more than the greatest address (`topped`), and no more than that when the
+     bytes of its elements are added (`fits`);
+   - a buffer of numbers starts at a multiple of the bytes that one takes, unless
+     it is empty (`straight`); and
+   - a view starts at the address that it was asked for at (`begun`), and has the
+     length that it was asked for with (`viewed`).
+
+   Where the address is asked for on one side of an `if`, the fact says so only
+   of the runs that go there (`beneath`), which is no more than the rule gives.
+
+   A contract may ask for a sum of bytes, as `unsafe lent at (32 + size_of t)`,
+   and means the sum itself, not what is left of it past the greatest number.
+   Pia.Check.Lends holds a call to that, and bytes that are lent are in the
+   address space, so the sum is no more than the greatest address (`summed`).
+
+   For those the term of an address has to be right. piac has one constant for
+   where each buffer starts that is no part of another, and a part of it starts so
+   many elements on (`inside`). The constant belongs to the first address that is
+   asked for of the buffer or of a part of it (`starts`), and that says what it
+   stands for: the address itself where that is its term, and else where the
+   buffer that has the part starts.
+
+   tests/lean/Starts.lean proves the rules over a memory of such buffers. *)
+module Pia.Check.Starts : Starts
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, row, mark, meaning, from_row, nth_arg }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, of_two, near, wide_as, spelt, is_spelt, exactly, zero, is_known, is_zero, the_term, the_operand, does_have, is_of_two, of_one, is_of_one, the_width, is_exactly, breadth, the_breadth }
+import Pia.Check.Names.Names { is_measurable, is_owned, long_at, made_by, measurable, owned, the_long }
+
+interface Starts = sig
+  (** The operation that makes value v, or one that is not there. *)
+  let spec maker : (n : notes) -> (b : base) -> (v : u32) -> usize
+  (** The bytes that a number takes in a buffer of the type that row at has: 0
+      for a buffer of anything else, or of numbers that are not known here. *)
+  let spec bytes : (c : core) -> (k : code) -> (l : logic) -> (at : usize) -> u8
+  let the_bytes : (c : core) -> (k : code) -> (l : logic) -> (at : usize) -> u8
+    ensures result = bytes c k l at
+  (** Operation o, which makes v alone, is of class q and has m operands. *)
+  let spec sole : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (o : usize) -> (q : u8) -> (m : u32) -> (v : u32) -> bool
+  let is_sole : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (o : usize) -> (q : u8) -> (m : u32) -> (v : u32) -> bool
+    ensures result = sole c k f b o q m v
+  (** The buffer x is a part of y, from an index on whose term is right. *)
+  let spec part_of : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (y : u32) -> bool
+  (** The buffer that x is a part of. *)
+  let spec whole : (k : code) -> (n : notes) -> (b : base) -> (x : u32) -> u32
+  (** The buffer that x is a part of, or a part of a part, looking d of them up:
+      whether it is, is for the rules to judge. *)
+  let spec root : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (x : u32) -> (d : u8) -> u32
+  (** The buffer x is part of a part of r, at most d deep, and term t is the sum
+      of how many elements on each starts. *)
+  let spec sunk : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (r : u32) -> (t : u32) -> (d : u8) -> bool
+  (** Term t is that and no more elements after it, where the first of x is. *)
+  let spec inside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (r : u32) -> (t : u32) -> bool
+  (** Term w is the start of x when p is that of r. *)
+  let spec on_from : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : u32) -> (r : u32) -> (p : u32) -> (w : u32) -> bool
+  (** Whose the name of a function's first value is, as Pia.Check.Values has it,
+      and the value whose name is that of constant p. *)
+  let spec first_name : (b : base) -> u64
+  let spec holder : (l : logic) -> (n : notes) -> (b : base) -> (p : u32) -> u32
+  (** The constant p is where r starts. *)
+  let spec starts : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (r : u32) -> (p : u32) -> bool
+  (** The rule for value v, the address that operation o gives. *)
+  let spec placed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+  let is_placed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+    ensures result = placed c k l n f b o v
+  (** The address that value v is worked out from, by its first operands, or the
+      second of an `or`: which value that is, is for the rules to judge. *)
+  let spec source : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (v : u32) -> (d : u8) -> u32
+  let spec rest : (k : code) -> (n : notes) -> (b : base) -> (u : u32) -> u32
+  (** Term w says that the n elements from the address s, of z bytes each, end at
+      an address. *)
+  let spec fits : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (s : u32) -> (n : u32) -> (z : u8) -> bool
+  (** It says that there are none, or that the rest r of the address of value a
+      is 0 when that is divided by z. *)
+  let spec straight : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (w : u32) -> (a : u32) -> (r : u32) -> (s : u32) -> (z : u8) -> bool
+  (** It says that the view x starts where it was asked for. *)
+  let spec begun : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (w : u32) -> (x : u32) -> (s : u32) -> bool
+  (** It says that the address s is no more than the greatest. *)
+  let spec topped : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (s : u32) -> bool
+  (** The buffer v is a view, and its length is what was asked for. *)
+  let spec viewed : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (v : u32) -> bool
+  let is_viewed : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (v : u32) -> bool
+    ensures result = viewed c k n f b v
+  (** What term w says, or, for `g ==> p`, what it says where g holds. *)
+  let spec beneath : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> u32
+  (** Term w says that value y with value z is no more than the greatest
+      address: `y <= greatest - z`. *)
+  let spec leaves : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (w : u32) -> (y : u32) -> (z : u32) -> bool
+  (** The operation that sums up the bytes a contract asks for, where operation
+      o takes that sum and the next the view of them. *)
+  let spec adder : (k : code) -> (n : notes) -> (b : base) -> (o : usize) -> usize
+  (** Operation o does, for function f's contract. *)
+  let spec asks_sum : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> bool
+  (** Fact x of function f says of such a sum that it is an address, right before
+      it is asked for. *)
+  let spec summed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : usize) -> bool
+  (** Fact x of function f is one of these, of an address that is asked for
+      before it in the same block. *)
+  let spec laid : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (x : usize) -> bool
+  (** Marks in `good`, beside those marked there, such facts of function f. *)
+  let mark_laid : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (good : inout mutable [u8]) -> unit
+    ensures len good = old (len good)
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || laid c k l n f b x || summed c k l n f b x
+end
+
+let spec maker (n : notes) (b : base) (v : u32) : usize
+= if get n.by (b.value + v) = 0 then max u32 + b.op else b.op + (get n.by (b.value + v) - 1)
+
+let the_maker (n : notes) (b : base) (v : u32) : usize
+  ensures result = maker n b v
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + v) in
+  if i = 0 then ob + max u32 else ob + (i - 1)
+
+let spec bytes (c : core) (k : code) (l : logic) (at : usize) : u8 @opaque
+= let p : near = start l.nend (get k.types at) + 20 in
+  let q = p + 3 in
+  let w = wide_as l.names q in
+  if means c.class k.types at <> 202 || flag l.names p <> 48 || flag l.names (p + 1) <> 44 || flag l.names (q + w) <> 62 || w = 0 then 0
+  else if w <= 2 || spelt l.names q w 0xff then 1
+  else if spelt l.names q w 0xffff then 2
+  else if spelt l.names q w 0xffff_ffff then 4
+  else if spelt l.names q w (max u64) then 8
+  else 0
+
+let the_bytes (c : core) (k : code) (l : logic) (at : usize) : u8
+  ensures result = bytes c k l at
+with bytes
+= let p : near = from_row l.nend (row k.types at) + 20 in
+  let q = p + 3 in
+  let w = the_width l.names q in
+  if meaning c.class k.types at <> 202 || mark l.names p <> 48 || mark l.names (p + 1) <> 44 || mark l.names (q + w) <> 62 || w = 0 then 0
+  else if w <= 2 || is_spelt l.names q w 0xff then 1
+  else if is_spelt l.names q w 0xffff then 2
+  else if is_spelt l.names q w 0xffff_ffff then 4
+  else if is_spelt l.names q w (max u64) then 8
+  else 0
+
+let spec sole (c : core) (k : code) (f : usize) (b : base) (o : usize) (q : u8) (m : u32) (v : u32) : bool @opaque
+= b.op <= o && o - b.op < 0xffff_ffff && o < get c.fend f && means c.class c.oname o = q && has k o m && get k.gives o = 1 &&
+  v = made_by k f b (if o - b.op > 0xffff_ffff then 0 else o - b.op)
+
+let is_sole (c : core) (k : code) (f : usize) (b : base) (o : usize) (q : u8) (m : u32) (v : u32) : bool
+  ensures result = sole c k f b o q m v
+with sole
+= let ob : usize = b.op in
+  ob <= o && o - ob < 0xffff_ffff && o < row c.fend f && meaning c.class c.oname o = q && does_have k o m && row k.gives o = 1 &&
+  v = (if o = ob then row k.takes f else row k.made (o - 1))
+
+let spec part_of (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool @opaque
+= let o = maker n b x in
+  sole c k f b o 106 3 x && operand k o 0 = y && known n b (operand k o 1) && flag n.size (b.value + operand k o 1) <= 65
+
+let is_part_of (c : core) (k : code) (n : notes) (f : usize) (b : base) (x : u32) (y : u32) : bool
+  ensures result = part_of c k n f b x y
+with part_of
+= let vb : usize = b.value in
+  let o = the_maker n b x in
+  is_sole c k f b o 106 3 x && the_operand k o 0 = y && is_known n b (the_operand k o 1) && mark n.size (vb + the_operand k o 1) <= 65
+
+let spec whole (k : code) (n : notes) (b : base) (x : u32) : u32 = operand k (maker n b x) 0
+
+let rec spec root (c : core) (k : code) (n : notes) (b : base) (x : u32) (d : u8) : u32 @opaque
+  decreases d
+= if d = 0 || means c.class c.oname (maker n b x) <> 106 then x else root c k n b (whole k n b x) (d - 1)
+
+let rec the_root (c : core) (k : code) (n : notes) (b : base) (x : u32) (d : u8) : u32
+  ensures result = root c k n b x d
+  decreases d
+with root
+= let o = the_maker n b x in
+  if d = 0 || meaning c.class c.oname o <> 106 then x else the_root c k n b (the_operand k o 0) (d - 1)
+
+let rec spec sunk (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (r : u32) (t : u32) (d : u8) : bool @opaque
+  decreases d
+= let y = whole k n b x in
+  let i = term_at k b (operand k (maker n b x) 1) in
+  let u = arg_of l (b.term + t) 0 in
+  d <> 0 && part_of c k n f b x y && (y = r && t = i || of_two c l b t 42 u i && sunk c k l n f b y r u (d - 1))
+
+let rec is_sunk (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (r : u32) (t : u32) (d : u8) : bool
+  ensures result = sunk c k l n f b x r t d
+  decreases d
+with sunk
+= let tb : usize = b.term in
+  let o = the_maker n b x in
+  let y = the_operand k o 0 in
+  let i = the_term k b (the_operand k o 1) in
+  let u = nth_arg l (tb + t) 0 in
+  if d = 0 || is_part_of c k n f b x y = false then false
+  else if y = r && t = i then true
+  else is_of_two c l b t 42 u i && is_sunk c k l n f b y r u (d - 1)
+
+let spec inside (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (r : u32) (t : u32) : bool @opaque
+= let u = arg_of l (b.term + t) 0 in
+  let z = arg_of l (b.term + t) 1 in
+  of_two c l b t 42 u z && zero c l b z && sunk c k l n f b x r u 9
+
+let is_inside (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (r : u32) (t : u32) : bool
+  ensures result = inside c k l n f b x r t
+with inside
+= let tb : usize = b.term in
+  let u = nth_arg l (tb + t) 0 in
+  let z = nth_arg l (tb + t) 1 in
+  is_of_two c l b t 42 u z && is_zero c l b z && is_sunk c k l n f b x r u 9
+
+let spec on_from (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (r : u32) (p : u32) (w : u32) : bool @opaque
+= let m = arg_of l (b.term + w) 1 in
+  let t = arg_of l (b.term + m) 0 in
+  let z = bytes c k l (b.value + x) in
+  z <> 0 && breadth c l b w >= 80 && of_two c l b w 42 p m &&
+  (if z = 1 then inside c k l n f b x r m
+   else of_two c l b m 58 t (arg_of l (b.term + m) 1) && exactly c l b (arg_of l (b.term + m) 1) z && inside c k l n f b x r t)
+
+let is_on_from (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : u32) (r : u32) (p : u32) (w : u32) : bool
+  ensures result = on_from c k l n f b x r p w
+with on_from
+= let tb : usize = b.term in
+  let vb : usize = b.value in
+  let m = nth_arg l (tb + w) 1 in
+  let t = nth_arg l (tb + m) 0 in
+  let e = nth_arg l (tb + m) 1 in
+  let z = the_bytes c k l (vb + x) in
+  z <> 0 && the_breadth c l b w >= 80 && is_of_two c l b w 42 p m &&
+  (if z = 1 then is_inside c k l n f b x r m
+   else is_of_two c l b m 58 t e && is_exactly c l b e z && is_inside c k l n f b x r t)
+
+let spec first_name (b : base) : u64 = 2 * b.value + 2 * b.op + 1
+
+let spec holder (l : logic) (n : notes) (b : base) (p : u32) : u32
+= let h : u64 = get n.own (get l.top (b.term + p)) in
+  if h < first_name b then 0 else (h - first_name b) / 2
+
+let the_holder (l : logic) (n : notes) (b : base) (p : u32) : u32
+  ensures result = holder l n b p
+= let tb : usize = b.term in
+  let vb : u64 = b.value in
+  let ob : u64 = b.op in
+  let h : u64 = row n.own (row l.top (tb + p)) in
+  let s = 2 * vb + 2 * ob + 1 in
+  if h < s then 0 else (h - s) / 2
+
+let spec starts (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (r : u32) (p : u32) : bool @opaque
+= let a = holder l n b p in
+  let o = maker n b a in
+  let x = operand k o 0 in
+  owned c l n b p (first_name b + 2 * a) && sole c k f b o 223 1 a &&
+  (if term_at k b a = p then x = r else on_from c k l n f b x r p (term_at k b a))
+
+let does_start (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (r : u32) (p : u32) : bool
+  ensures result = starts c k l n f b r p
+with starts
+= let a = the_holder l n b p in
+  let vb : u64 = b.value in
+  let ob : u64 = b.op in
+  let a' : u64 = a in
+  let o = the_maker n b a in
+  let x = the_operand k o 0 in
+  let w = the_term k b a in
+  is_owned c l n b p (2 * vb + 2 * ob + 1 + 2 * a') && is_sole c k f b o 223 1 a &&
+  (if w = p then x = r else is_on_from c k l n f b x r p w)
+
+let spec placed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool @opaque
+= let x = operand k o 0 in
+  let r = root c k n b x 9 in
+  let w = term_at k b v in
+  let p = arg_of l (b.term + w) 0 in
+  sole c k f b o 223 1 v && flag n.size (b.value + v) = 65 &&
+  (starts c k l n f b x w || on_from c k l n f b x r p w && starts c k l n f b r p)
+
+let is_placed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (v : u32) : bool
+with placed
+= let tb : usize = b.term in
+  let vb : usize = b.value in
+  let x = the_operand k o 0 in
+  let r = the_root c k n b x 9 in
+  let w = the_term k b v in
+  let p = nth_arg l (tb + w) 0 in
+  is_sole c k f b o 223 1 v && mark n.size (vb + v) = 65 &&
+  (does_start c k l n f b x w || is_on_from c k l n f b x r p w && does_start c k l n f b r p)
+
+let rec spec source (c : core) (k : code) (n : notes) (b : base) (v : u32) (d : u8) : u32 @opaque
+  decreases d
+= let o = maker n b v in
+  let q = means c.class c.oname o in
+  if d = 0 || q = 223 then v else source c k n b (operand k o (if q = 73 then 1 else 0)) (d - 1)
+
+let rec the_source (c : core) (k : code) (n : notes) (b : base) (v : u32) (d : u8) : u32
+  ensures result = source c k n b v d
+  decreases d
+with source
+= let o = the_maker n b v in
+  let q = meaning c.class c.oname o in
+  if d = 0 || q = 223 then v else the_source c k n b (the_operand k o (if q = 73 then 1 else 0)) (d - 1)
+
+(* What the second operand of an `or` compares. *)
+let spec rest (k : code) (n : notes) (b : base) (u : u32) : u32
+= operand k (maker n b (operand k (maker n b u) 1)) 0
+
+let spec fits (c : core) (l : logic) (b : base) (w : u32) (s : u32) (n : u32) (z : u8) : bool @opaque
+= let e = arg_of l (b.term + w) 0 in
+  let m = arg_of l (b.term + e) 1 in
+  let y = arg_of l (b.term + m) 1 in
+  z <> 0 && of_two c l b w 30 e (arg_of l (b.term + w) 1) && exactly c l b (arg_of l (b.term + w) 1) (max u64) &&
+  of_two c l b e 42 s m && of_two c l b m 58 n y && exactly c l b y z && breadth c l b e >= 80
+
+let does_fit (c : core) (l : logic) (b : base) (w : u32) (s : u32) (n : u32) (z : u8) : bool
+  ensures result = fits c l b w s n z
+with fits
+= let tb : usize = b.term in
+  let e = nth_arg l (tb + w) 0 in
+  let t = nth_arg l (tb + w) 1 in
+  let m = nth_arg l (tb + e) 1 in
+  let y = nth_arg l (tb + m) 1 in
+  z <> 0 && is_of_two c l b w 30 e t && is_exactly c l b t (max u64) &&
+  is_of_two c l b e 42 s m && is_of_two c l b m 58 n y && is_exactly c l b y z && the_breadth c l b e >= 80
+
+let spec straight (c : core) (k : code) (l : logic) (n : notes) (b : base) (w : u32) (a : u32) (r : u32) (s : u32) (z : u8) : bool @opaque
+= let i = arg_of l (b.term + w) 0 in
+  let j = arg_of l (b.term + w) 1 in
+  let o = maker n b r in
+  z <> 0 && of_two c l b w 55 i j && of_two c l b i 27 s (arg_of l (b.term + i) 1) && zero c l b (arg_of l (b.term + i) 1) &&
+  of_two c l b j 27 (term_at k b r) (arg_of l (b.term + j) 1) && zero c l b (arg_of l (b.term + j) 1) &&
+  known n b r && means c.class c.oname o = 78 && has k o 2 && known n b (operand k o 0) && known n b (operand k o 1) &&
+  term_at k b (operand k o 0) = term_at k b a && exactly c l b (term_at k b (operand k o 1)) z
+
+let is_straight (c : core) (k : code) (l : logic) (n : notes) (b : base) (w : u32) (a : u32) (r : u32) (s : u32) (z : u8) : bool
+  ensures result = straight c k l n b w a r s z
+with straight
+= let tb : usize = b.term in
+  let i = nth_arg l (tb + w) 0 in
+  let j = nth_arg l (tb + w) 1 in
+  let i' = nth_arg l (tb + i) 1 in
+  let j' = nth_arg l (tb + j) 1 in
+  let o = the_maker n b r in
+  z <> 0 && is_of_two c l b w 55 i j && is_of_two c l b i 27 s i' && is_zero c l b i' &&
+  is_of_two c l b j 27 (the_term k b r) j' && is_zero c l b j' &&
+  is_known n b r && meaning c.class c.oname o = 78 && does_have k o 2 && is_known n b (the_operand k o 0) && is_known n b (the_operand k o 1) &&
+  the_term k b (the_operand k o 0) = the_term k b a && is_exactly c l b (the_term k b (the_operand k o 1)) z
+
+let spec begun (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (w : u32) (x : u32) (s : u32) : bool @opaque
+= let o = maker n b x in
+  sole c k f b o 224 2 x && known n b (operand k o 0) && of_two c l b w 27 s (term_at k b (operand k o 0))
+
+let is_begun (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (w : u32) (x : u32) (s : u32) : bool
+  ensures result = begun c k l n f b w x s
+with begun
+= let o = the_maker n b x in
+  is_sole c k f b o 224 2 x && is_known n b (the_operand k o 0) && is_of_two c l b w 27 s (the_term k b (the_operand k o 0))
+
+let spec topped (c : core) (l : logic) (b : base) (w : u32) (s : u32) : bool @opaque
+= let t = arg_of l (b.term + w) 1 in
+  of_two c l b w 30 s t && exactly c l b t (max u64) && breadth c l b s >= 80
+
+let is_topped (c : core) (l : logic) (b : base) (w : u32) (s : u32) : bool
+  ensures result = topped c l b w s
+with topped
+= let tb : usize = b.term in
+  let t = nth_arg l (tb + w) 1 in
+  is_of_two c l b w 30 s t && is_exactly c l b t (max u64) && the_breadth c l b s >= 80
+
+let spec viewed (c : core) (k : code) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
+= let o = maker n b v in
+  sole c k f b o 224 2 v && known n b (operand k o 1) && flag n.size (b.value + operand k o 1) <= 65 && long_at k b v = term_at k b (operand k o 1)
+
+let is_viewed (c : core) (k : code) (n : notes) (f : usize) (b : base) (v : u32) : bool
+with viewed
+= let vb : usize = b.value in
+  let o = the_maker n b v in
+  is_sole c k f b o 224 2 v && is_known n b (the_operand k o 1) && mark n.size (vb + the_operand k o 1) <= 65 && the_long k b v = the_term k b (the_operand k o 1)
+
+let spec beneath (c : core) (l : logic) (b : base) (w : u32) : u32 @opaque
+= if of_two c l b w 20 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) then arg_of l (b.term + w) 1 else w
+
+let is_beneath (c : core) (l : logic) (b : base) (w : u32) : u32
+  ensures result = beneath c l b w
+with beneath
+= let tb : usize = b.term in
+  let g = nth_arg l (tb + w) 0 in
+  let p = nth_arg l (tb + w) 1 in
+  if is_of_two c l b w 20 g p then p else w
+
+let spec leaves (c : core) (k : code) (l : logic) (b : base) (w : u32) (y : u32) (z : u32) : bool @opaque
+= let d = arg_of l (b.term + w) 1 in
+  let g = arg_of l (b.term + d) 0 in
+  let m = arg_of l (b.term + d) 1 in
+  of_two c l b w 30 (term_at k b y) d && of_two c l b d 42 g m && exactly c l b g (max u64) &&
+  of_one c l b m 43 (term_at k b z) && breadth c l b d >= 80
+
+let does_leave (c : core) (k : code) (l : logic) (b : base) (w : u32) (y : u32) (z : u32) : bool
+  ensures result = leaves c k l b w y z
+with leaves
+= let tb : usize = b.term in
+  let d = nth_arg l (tb + w) 1 in
+  let g = nth_arg l (tb + d) 0 in
+  let m = nth_arg l (tb + d) 1 in
+  is_of_two c l b w 30 (the_term k b y) d && is_of_two c l b d 42 g m && is_exactly c l b g (max u64) &&
+  is_of_one c l b m 43 (the_term k b z) && the_breadth c l b d >= 80
+
+let spec adder (k : code) (n : notes) (b : base) (o : usize) : usize = maker n b (operand k o 0)
+
+let spec asks_sum (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : usize) : bool @opaque
+= let i = operand k (o +| 1) 1 in
+  let v = operand k o 0 in
+  let a = adder k n b o in
+  o +| 1 < get c.fend f && sole c k f b o 80 1 i && means c.class c.oname (o +| 1) = 224 && has k (o +| 1) 2 && means c.class k.detail (o +| 1) = 226 &&
+  get c.parent o = get c.parent (o +| 1) && get k.region o = get k.region (o +| 1) &&
+  sole c k f b a 74 2 v && a < o && known n b (operand k a 0) && known n b (operand k a 1)
+
+let does_ask_sum (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : usize) : bool
+  requires o <= 0xffff_ffff_ffff
+  ensures result = asks_sum c k n f b o
+with asks_sum
+= let i = the_operand k (o + 1) 1 in
+  let v = the_operand k o 0 in
+  let a = the_maker n b v in
+  o + 1 < row c.fend f && is_sole c k f b o 80 1 i && meaning c.class c.oname (o + 1) = 224 && does_have k (o + 1) 2 && meaning c.class k.detail (o + 1) = 226 &&
+  row c.parent o = row c.parent (o + 1) && row k.region o = row k.region (o + 1) &&
+  is_sole c k f b a 74 2 v && a < o && is_known n b (the_operand k a 0) && is_known n b (the_operand k a 1)
+
+let spec summed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) : bool @opaque
+= let o : usize = b.op + get l.from x in
+  let a = adder k n b o in
+  start l.xend f <= x && x < get l.xend f && get l.from x <> 0 && asks_sum c k n f b o &&
+  get c.parent (o -| 1) = get c.parent o && get k.region (o -| 1) = get k.region o &&
+  leaves c k l b (beneath c l b (get l.term x)) (operand k a 0) (operand k a 1)
+
+let is_summed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) : bool
+  ensures result ==> summed c k l n f b x
+with summed
+= let ob : usize = b.op in
+  let i = row l.from x in
+  let o = ob + i in
+  if i = 0 || does_ask_sum c k n f b o = false then false
+  else (
+    let a = the_maker n b (the_operand k o 0) in
+    from_row l.xend f <= x && x < row l.xend f &&
+    row c.parent (o - 1) = row c.parent o && row k.region (o - 1) = row k.region o &&
+    does_leave c k l b (is_beneath c l b (row l.term x)) (the_operand k a 0) (the_operand k a 1))
+
+let spec laid (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) : bool @opaque
+= let i = get l.from x in
+  let o : usize = b.op + i in
+  let a = source c k n b (operand k (o -| 1) 0) 9 in
+  let r = rest k n b (operand k (o -| 1) 0) in
+  let p = maker n b a in
+  let y = operand k p 0 in
+  let w = beneath c l b (get l.term x) in
+  let s = term_at k b a in
+  let m = long_at k b y in
+  let z = bytes c k l (b.value + y) in
+  start l.xend f <= x && x < get l.xend f && i <> 0 && p + 1 < o && o <= get c.fend f &&
+  get c.parent p = get c.parent (o -| 1) && get k.region p = get k.region (o -| 1) &&
+  sole c k f b p 223 1 a && known n b a &&
+  (measurable n b y && (fits c l b w s m z || straight c k l n b w a r m z) || topped c l b w s || begun c k l n f b w y s)
+
+let is_laid (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) : bool
+  ensures result ==> laid c k l n f b x
+with laid
+= let ob : usize = b.op in
+  let vb : usize = b.value in
+  let i = row l.from x in
+  let o = ob + i in
+  if i = 0 || meaning c.class c.oname (o - 1) <> 54 then false
+  else (
+    let u = the_operand k (o - 1) 0 in
+    let a = the_source c k n b u 9 in
+    let r = the_operand k (the_maker n b (the_operand k (the_maker n b u) 1)) 0 in
+    let p = the_maker n b a in
+    let y = the_operand k p 0 in
+    let w = is_beneath c l b (row l.term x) in
+    let s = the_term k b a in
+    let m = the_long k b y in
+    let z = the_bytes c k l (vb + y) in
+    from_row l.xend f <= x && x < row l.xend f && p + 1 < o && o <= row c.fend f &&
+    row c.parent p = row c.parent (o - 1) && row k.region p = row k.region (o - 1) &&
+    is_sole c k f b p 223 1 a && is_known n b a &&
+    (is_measurable n b y && (does_fit c l b w s m z || is_straight c k l n b w a r m z) || is_topped c l b w s || is_begun c k l n f b w y s))
+
+let mark_laid (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (good : inout mutable [u8]) : unit
+= for x in from_row l.xend f .. row l.xend f
+    invariant len good = old (len good)
+    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || laid c k l n f b y || summed c k l n f b y
+  do
+    if x < len good && good.[x] = 0 && (is_laid c k l n f b x || is_summed c k l n f b x) then good.[x] <- 1 else ()
+  done

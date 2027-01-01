@@ -1,0 +1,498 @@
+(* Pia.Check.Parts: what a value of a recursive type is in goals (ADR 0122,
+   amendment 1).
+
+   piac makes such a type a datatype. `const rec.tree.tag` gives a value's tag,
+   and `const rec.tree.Node.3` what is third, from 0, of what `Node` was made
+   from: one column for a number, a truth value or another such value, and two
+   for a slice, its contents and then its length. The contents are a handle, of
+   which `const rec.buf0.at` gives the array. So the term of a tag or of a part
+   has to be that function of the value's term, with the names of the value's
+   type and of the constructor that the operation says, and with the number of
+   the columns before it. *)
+module Pia.Check.Parts : Parts
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, of_two, is_of_two, near, same_text, is_same_text, spelt, is_spelt, is_known, the_term, the_operand, does_have }
+
+interface Parts = sig
+  (** The text at p starts "const rec.". *)
+  let spec recursive : (t : [u8]) -> (p : near) -> bool
+  (** How long the name is in the text of the recursive type s, or 0. *)
+  let spec name_of : (c : core) -> (l : logic) -> (s : usize) -> int{0..65}
+  (** The name h is that of a function of the values of type s: it
+      starts with the name of that type. *)
+  let spec speaks_of : (c : core) -> (l : logic) -> (h : usize) -> (s : usize) -> bool
+  (** Term w is a function whose name starts that way, of x alone. *)
+  let spec applied : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
+  let is_applied : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
+    ensures result = applied c l b w x
+  (** How many columns a value of the type s takes, or far too many where no
+      rule here says. *)
+  let spec columns : (c : core) -> (l : logic) -> (s : usize) -> u32
+  (** Those of the values from lo to v. *)
+  let spec before : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (lo : u32) -> (v : u32) -> u32
+  (** What term w applies. *)
+  let spec head : (l : logic) -> (b : base) -> (w : u32) -> u32
+  (** Term w is the tag of something of type s. *)
+  let spec tag_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (w : u32) -> bool
+  let is_tag_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (w : u32) -> bool
+    ensures result = tag_of c l b s w
+  (** Term w is column j of something of type s, made by the constructor that
+      operation o says. *)
+  let spec column_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (w : u32) -> (j : u32) -> bool
+  (** Value v is one that operation o takes out of a value of type s, the first
+      of which is lo, and w is the term for it: for a slice the term for its
+      length, and that for what it has. *)
+  let spec part_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_part_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = part_of c k l b o s lo v w
+  let spec long_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_long_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = long_of c k l b o s lo v w
+  let spec held_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_held_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = held_of c k l b o s lo v w
+  (** Term w is the tag of what operation o is given. *)
+  let spec tagged : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> bool
+  let is_tagged : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> bool
+    ensures result = tagged c k l n b o w
+  (** The name h is that of the constructor that operation o says, of type s. *)
+  let spec named_so : (c : core) -> (k : code) -> (l : logic) -> (o : usize) -> (h : usize) -> (s : usize) -> bool
+  let is_named_so : (c : core) -> (k : code) -> (l : logic) -> (o : usize) -> (h : usize) -> (s : usize) -> bool
+    ensures result = named_so c k l o h s
+  let the_head : (l : logic) -> (b : base) -> (w : u32) -> u32
+    ensures result = head l b w
+  let the_columns : (c : core) -> (l : logic) -> (s : usize) -> u32
+    ensures result = columns c l s
+  (** Term w is the measure, such as its size, that operation o asks of a value. *)
+  let spec gauged : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> bool
+  let is_gauged : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> bool
+    ensures result = gauged c k l n b o w
+  (** Term w is how deep value v is, one of type s. *)
+  let spec deep : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (s : usize) -> (v : u32) -> (w : u32) -> bool
+  (** Function f states no measure for itself. *)
+  let spec unmeasured : (c : core) -> (f : usize) -> bool
+  (** Parameter m of f is its first of a recursive type. *)
+  let spec leads : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (m : u32) -> bool
+  (** Term z says that x is not below 0 and that y is less than it. *)
+  let spec drops : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (y : u32) -> bool
+  let does_drop : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (x : u32) -> (y : u32) -> bool
+    ensures result = drops c l b z x y
+  (** Operation o of function f, which states no measure, calls f again, and
+      term z says that the first argument of a recursive type is less deep than
+      the parameter is. *)
+  let spec dwindles : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (z : u32) -> bool
+  let does_dwindle : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (z : u32) -> bool
+    ensures result = dwindles c k l n f b o z
+  (** Term w is column j of what operation o takes apart. *)
+  let spec column : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> (j : u32) -> bool
+  (** Value v is one that operation o takes out, the first of which is lo, and w
+      is its term, or that of its length where it is a slice. *)
+  let spec part : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_part : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = part c k l n b o lo v w
+  let spec part_long : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_part_long : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = part_long c k l n b o lo v w
+  (** Term w is the array of the handle u. *)
+  let spec opens : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (u : u32) -> bool
+  (** Term w is the handle of the array u. *)
+  let spec wraps : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (u : u32) -> bool
+  let does_wrap : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (u : u32) -> bool
+    ensures result = wraps c l b w u
+  (** Value v is such a slice, and w is what it has. *)
+  let spec part_held : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_part_held : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = part_held c k l n b o lo v w
+end
+
+let spec recursive (t : [u8]) (p : near) : bool @opaque
+= flag t p = 99 && flag t (p + 1) = 111 && flag t (p + 2) = 110 && flag t (p + 3) = 115 && flag t (p + 4) = 116 &&
+  flag t (p + 5) = 32 && flag t (p + 6) = 114 && flag t (p + 7) = 101 && flag t (p + 8) = 99 && flag t (p + 9) = 46
+
+(* `!pia.rec<"` and `">` are around it. *)
+let spec name_of (c : core) (l : logic) (s : usize) : int{0..65} @opaque
+= let p = start l.nend s in
+  let e = get l.nend s in
+  if s >= len c.class || e < p then 0
+  else if c.class.[s] <> 208 || e - p < 13 || e - p > 76 then 0 else e - p - 12
+
+let spec speaks_of (c : core) (l : logic) (h : usize) (s : usize) : bool @opaque
+= let m = name_of c l s in
+  let q : near = start l.nend h in
+  let p : near = start l.nend s in
+  q <= 0xffff_ff00 && p <= 0xffff_ff00 && m <> 0 && recursive l.names q &&
+  same_text l.names (if p <= 0xffff_ff00 then p + 10 else 0) (if q <= 0xffff_ff00 then q + 10 else 0) m && flag l.names (q + 10 + m) = 46
+
+let spec applied (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
+= means c.class l.top (b.term + w) = 41 && takes l (b.term + w) 2 && arg_of l (b.term + w) 1 = x &&
+  means c.class l.top (b.term + arg_of l (b.term + w) 0) = 25
+
+let spec columns (c : core) (l : logic) (s : usize) : u32 @opaque
+= let p : near = start l.nend s in
+  let q = if s < len c.class then c.class.[s] else 0 in
+  if q = 94 || q >= 96 && q <= 100 || q = 137 || q = 208 then 1
+  else if q = 202 || q = 109 && flag l.names (p + 11) = 33 && flag l.names (p + 16) = 114 && flag l.names (p + 17) = 101 && flag l.names (p + 18) = 99 && flag l.names (p + 19) = 60 then 2
+  else 0xffff_ffff
+
+let rec spec before (c : core) (k : code) (l : logic) (b : base) (lo : u32) (v : u32) : u32 @opaque
+  decreases v
+= if v <= lo then 0 else before c k l b lo (v - 1) +| columns c l (get k.types (b.value + v - 1))
+
+let spec head (l : logic) (b : base) (w : u32) : u32 = get l.top (b.term + arg_of l (b.term + w) 0)
+
+let spec tag_of (c : core) (l : logic) (b : base) (s : usize) (w : u32) : bool @opaque
+= let e : u64 = start l.nend (head l b w) + 10 + name_of c l s in
+  applied c l b w (arg_of l (b.term + w) 1) && speaks_of c l (head l b w) s &&
+  get l.nend (head l b w) = e + 4 && flag l.names (e + 1) = 116 && flag l.names (e + 2) = 97 && flag l.names (e + 3) = 103
+
+let spec tagged (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool @opaque
+= has k o 1 && known n b (operand k o 0) && arg_of l (b.term + w) 1 = term_at k b (operand k o 0) &&
+  tag_of c l b (get k.types (b.value + operand k o 0)) w
+
+(* The measure is between `kind="` and `"`. *)
+let spec gauged (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool @opaque
+= let s = get k.types (b.value + operand k o 0) in
+  let e : near = start l.nend (head l b w) + 11 + name_of c l s in
+  let p = start l.nend (get k.detail o) in
+  let to = get l.nend (get k.detail o) in
+  let m : int{0..65} = if to < p then 0 else if to - p < 8 || to - p > 71 then 0 else to - p - 7 in
+  has k o 1 && known n b (operand k o 0) && applied c l b w (term_at k b (operand k o 0)) && speaks_of c l (head l b w) s &&
+  means c.class k.detail o = 214 && m <> 0 && e <= 0xffff_ffff && p <= 0xffff_ff00 &&
+  same_text l.names (if p <= 0xffff_ff00 then p + 6 else 0) e m && get l.nend (head l b w) = e + m
+
+let spec named_so (c : core) (k : code) (l : logic) (o : usize) (h : usize) (s : usize) : bool @opaque
+= let e : near = start l.nend h + 11 + name_of c l s in
+  let p = start l.nend (get k.detail o) in
+  let to = get l.nend (get k.detail o) in
+  let m : int{0..65} = if to < p then 0 else if to - p < 8 || to - p > 71 then 0 else to - p - 7 in
+  speaks_of c l h s && means c.class k.detail o = 209 && m <> 0 && e <= 0xffff_ffff && p <= 0xffff_ff00 &&
+  same_text l.names (if p <= 0xffff_ff00 then p + 6 else 0) e m && get l.nend h = e + m
+
+let spec wraps (c : core) (l : logic) (b : base) (w : u32) (u : u32) : bool @opaque
+= let p : near = start l.nend (head l b w) in
+  let e = get l.nend (head l b w) in
+  applied c l b w u && recursive l.names p && flag l.names (p + 10) = 98 && flag l.names (p + 11) = 117 && flag l.names (p + 12) = 102 &&
+  e > p + 16 && flag l.names (e - (if e < 3 then e else 3)) = 46 && flag l.names (e - (if e < 2 then e else 2)) = 111 && flag l.names (e - (if e < 1 then e else 1)) = 102
+
+let spec deep (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : usize) (v : u32) (w : u32) : bool @opaque
+= let e : u64 = start l.nend (head l b w) + 10 + name_of c l s in
+  known n b v && applied c l b w (term_at k b v) && speaks_of c l (head l b w) s && get l.nend (head l b w) = e + 6 &&
+  flag l.names (e + 1) = 100 && flag l.names (e + 2) = 101 && flag l.names (e + 3) = 112 && flag l.names (e + 4) = 116 && flag l.names (e + 5) = 104
+
+let spec unmeasured (c : core) (f : usize) : bool @opaque
+= forall (i in start c.fend f .. get c.fend f). means c.class c.oname i <> 4 || get c.parent i <> 0
+
+let spec leads (c : core) (k : code) (f : usize) (b : base) (m : u32) : bool @opaque
+= m < get k.takes f && means c.class k.types (b.value + m) = 208 && forall (j in 0 .. m). means c.class k.types (b.value + j) <> 208
+
+let spec drops (c : core) (l : logic) (b : base) (z : u32) (x : u32) (y : u32) : bool @opaque
+= let on = arg_of l (b.term + z) 0 in
+  let off = arg_of l (b.term + z) 1 in
+  of_two c l b z 18 on off && of_two c l b on 131 x (arg_of l (b.term + on) 1) && means c.class l.top (b.term + arg_of l (b.term + on) 1) = 136 &&
+  of_two c l b off 128 y x
+
+let spec dwindles (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool @opaque
+= let x = arg_of l (b.term + arg_of l (b.term + z) 0) 0 in
+  let y = arg_of l (b.term + arg_of l (b.term + z) 1) 0 in
+  means c.class c.oname o = 8 && f < len c.fname && get c.callee o = get c.fname f && has k o (get k.takes f) && unmeasured c f && drops c l b z x y &&
+  exists (m in 0 .. get k.takes f). leads c k f b m && deep c k l n b (get k.types (b.value + m)) m x && deep c k l n b (get k.types (b.value + m)) (operand k o m) y
+
+(* The constructor is between `ctor="` and `"`. *)
+let spec column_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (w : u32) (j : u32) : bool @opaque
+= let e : near = start l.nend (head l b w) + 11 + name_of c l s in
+  let p = start l.nend (get k.detail o) in
+  let to = get l.nend (get k.detail o) in
+  let z = get l.nend (head l b w) in
+  let m : int{0..65} = if to < p then 0 else if to - p < 8 || to - p > 71 then 0 else to - p - 7 in
+  applied c l b w (arg_of l (b.term + w) 1) && speaks_of c l (head l b w) s &&
+  means c.class k.detail o = 209 && m <> 0 && j < 1000 && e <= 0xffff_ffff && p <= 0xffff_ff00 &&
+  same_text l.names (if p <= 0xffff_ff00 then p + 6 else 0) e m && flag l.names (e + m) = 46 &&
+  z > e + m + 1 && z <= e + m + 5 &&
+  spelt l.names (if e <= 0xffff_ffff then e + m + 1 else 0) (if z > e + m + 1 && z <= e + m + 5 then z - (e + m + 1) else 0) j
+
+let spec column (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) (j : u32) : bool @opaque
+= has k o 1 && known n b (operand k o 0) && arg_of l (b.term + w) 1 = term_at k b (operand k o 0) &&
+  column_of c k l b o (get k.types (b.value + operand k o 0)) w j
+
+let spec part_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
+= means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 1 && column_of c k l b o s w (before c k l b lo v)
+
+let spec long_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
+= means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 2 && column_of c k l b o s w (before c k l b lo v +| 1)
+
+let spec part (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
+= means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 1 && column c k l n b o w (before c k l b lo v)
+
+let spec part_long (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
+= means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 2 && column c k l n b o w (before c k l b lo v +| 1)
+
+let spec opens (c : core) (l : logic) (b : base) (w : u32) (u : u32) : bool @opaque
+= let p : near = start l.nend (head l b w) in
+  let e = get l.nend (head l b w) in
+  applied c l b w u && recursive l.names p && flag l.names (p + 10) = 98 && flag l.names (p + 11) = 117 && flag l.names (p + 12) = 102 &&
+  e > p + 16 && flag l.names (e - (if e < 3 then e else 3)) = 46 && flag l.names (e - (if e < 2 then e else 2)) = 97 && flag l.names (e - (if e < 1 then e else 1)) = 116
+
+let spec held_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
+= means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 2 &&
+  opens c l b w (arg_of l (b.term + w) 1) && column_of c k l b o s (arg_of l (b.term + w) 1) (before c k l b lo v)
+
+let spec part_held (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
+= means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 2 &&
+  opens c l b w (arg_of l (b.term + w) 1) && column c k l n b o (arg_of l (b.term + w) 1) (before c k l b lo v)
+
+let is_recursive (t : [u8]) (p : near) : bool
+  ensures result = recursive t p
+with recursive
+= let i : usize = p in
+  mark t i = 99 && mark t (i + 1) = 111 && mark t (i + 2) = 110 && mark t (i + 3) = 115 && mark t (i + 4) = 116 &&
+  mark t (i + 5) = 32 && mark t (i + 6) = 114 && mark t (i + 7) = 101 && mark t (i + 8) = 99 && mark t (i + 9) = 46
+
+let the_name (c : core) (l : logic) (s : usize) : int{0..65}
+  ensures result = name_of c l s
+with name_of
+= let p = from_row l.nend s in
+  let e = row l.nend s in
+  if s >= len c.class || e < p then 0
+  else if c.class.[s] <> 208 || e - p < 13 || e - p > 76 then 0 else e - p - 12
+
+let does_speak (c : core) (l : logic) (h : usize) (s : usize) : bool
+  ensures result = speaks_of c l h s
+with speaks_of
+= let m = the_name c l s in
+  let q = from_row l.nend h in
+  let p = from_row l.nend s in
+  if q > 0xffff_ff00 || p > 0xffff_ff00 || m = 0 then false
+  else (
+    let i : usize = q in
+    mark l.names (i + 10 + m) = 46 && is_recursive l.names q && is_same_text l.names (p + 10) (q + 10) m)
+
+let is_applied (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
+  ensures result = applied c l b w x
+with applied
+= let tb : usize = b.term in
+  let t = tb + w in
+  meaning c.class l.top t = 41 && is_takes l t 2 && nth_arg l t 1 = x && meaning c.class l.top (tb + nth_arg l t 0) = 25
+
+let the_columns (c : core) (l : logic) (s : usize) : u32
+  ensures result = columns c l s
+with columns
+= let p : usize = from_row l.nend s in
+  let q = if s < len c.class then c.class.[s] else 0 in
+  if q = 94 || q >= 96 && q <= 100 || q = 137 || q = 208 then 1
+  else if q = 202 || q = 109 && mark l.names (p + 11) = 33 && mark l.names (p + 16) = 114 && mark l.names (p + 17) = 101 && mark l.names (p + 18) = 99 && mark l.names (p + 19) = 60 then 2
+  else 0xffff_ffff
+
+let rec the_before (c : core) (k : code) (l : logic) (b : base) (lo : u32) (v : u32) : u32
+  ensures result = before c k l b lo v
+  decreases v
+with before
+= if v <= lo then 0
+  else (
+    let vb : usize = b.value in
+    the_before c k l b lo (v - 1) +| the_columns c l (row k.types (vb + v - 1)))
+
+let the_head (l : logic) (b : base) (w : u32) : u32
+  ensures result = head l b w
+= let tb : usize = b.term in
+  row l.top (tb + nth_arg l (tb + w) 0)
+
+let is_tag_of (c : core) (l : logic) (b : base) (s : usize) (w : u32) : bool
+with tag_of
+= let tb : usize = b.term in
+  let h = the_head l b w in
+  let e : usize = from_row l.nend h + 10 + the_name c l s in
+  is_applied c l b w (nth_arg l (tb + w) 1) && does_speak c l h s &&
+  row l.nend h = e + 4 && mark l.names (e + 1) = 116 && mark l.names (e + 2) = 97 && mark l.names (e + 3) = 103
+
+let is_tagged (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool
+with tagged
+= let x = the_operand k o 0 in
+  let vb : usize = b.value in
+  let tb : usize = b.term in
+  does_have k o 1 && is_known n b x && nth_arg l (tb + w) 1 = the_term k b x && is_tag_of c l b (row k.types (vb + x)) w
+
+let is_gauged (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool
+with gauged
+= let x = the_operand k o 0 in
+  let vb : usize = b.value in
+  let s = row k.types (vb + x) in
+  let h = the_head l b w in
+  let e : u64 = from_row l.nend h + 11 + the_name c l s in
+  let d = row k.detail o in
+  let p = from_row l.nend d in
+  let to = row l.nend d in
+  if to < p || e > 0xffff_ffff || p > 0xffff_ff00 then false
+  else if to - p < 8 || to - p > 71 then false
+  else (
+    let m = to - p - 7 in
+    row l.nend h = e + m && meaning c.class k.detail o = 214 && does_have k o 1 && is_known n b x && is_applied c l b w (the_term k b x) &&
+    does_speak c l h s && is_same_text l.names (p + 6) e m)
+
+let is_named_so (c : core) (k : code) (l : logic) (o : usize) (h : usize) (s : usize) : bool
+with named_so
+= let e : u64 = from_row l.nend h + 11 + the_name c l s in
+  let d = row k.detail o in
+  let p = from_row l.nend d in
+  let to = row l.nend d in
+  if to < p || e > 0xffff_ffff || p > 0xffff_ff00 then false
+  else if to - p < 8 || to - p > 71 then false
+  else (
+    let m = to - p - 7 in
+    row l.nend h = e + m && meaning c.class k.detail o = 209 && does_speak c l h s && is_same_text l.names (p + 6) e m)
+
+let does_wrap (c : core) (l : logic) (b : base) (w : u32) (u : u32) : bool
+with wraps
+= let h = the_head l b w in
+  let p = from_row l.nend h in
+  let i : usize = p in
+  let e : usize = row l.nend h in
+  if e <= i + 16 then false
+  else is_applied c l b w u && is_recursive l.names p && mark l.names (i + 10) = 98 && mark l.names (i + 11) = 117 && mark l.names (i + 12) = 102 &&
+    mark l.names (e - 3) = 46 && mark l.names (e - 2) = 111 && mark l.names (e - 1) = 102
+
+let is_deep (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : usize) (v : u32) (w : u32) : bool
+  ensures result = deep c k l n b s v w
+with deep
+= let h = the_head l b w in
+  let e : usize = from_row l.nend h + 10 + the_name c l s in
+  is_known n b v && is_applied c l b w (the_term k b v) && does_speak c l h s && row l.nend h = e + 6 &&
+  mark l.names (e + 1) = 100 && mark l.names (e + 2) = 101 && mark l.names (e + 3) = 112 && mark l.names (e + 4) = 116 && mark l.names (e + 5) = 104
+
+let is_unmeasured (c : core) (f : usize) : bool
+  ensures result = unmeasured c f
+with unmeasured
+= let lo : usize = from_row c.fend f in
+  let hi : usize = row c.fend f in
+  let i : mutable usize = lo in
+  while i < hi && (meaning c.class c.oname i <> 4 || row c.parent i <> 0)
+    invariant lo <= i && (i <= hi || i = lo)
+    invariant forall (j in lo .. i). means c.class c.oname j <> 4 || get c.parent j <> 0
+    decreases (if i < hi then hi - i else 0)
+  do i <- i + 1 done;
+  i >= hi
+
+(* The first parameter of a recursive type, or as many as f has. *)
+let find_lead (c : core) (k : code) (f : usize) (b : base) : u32
+  ensures result <= get k.takes f
+  ensures if result < get k.takes f then leads c k f b result else forall (m in 0 .. get k.takes f). leads c k f b m = false
+with leads
+= let vb : usize = b.value in
+  let hi = row k.takes f in
+  let m : mutable u32 = 0 in
+  while m < hi && meaning c.class k.types (vb + m) <> 208
+    invariant m <= hi && forall (j in 0 .. m). means c.class k.types (vb + j) <> 208
+    decreases hi - m
+  do m <- m + 1 done;
+  m
+
+let lemma one_lead (c : core) (k : code) (f : usize) (b : base) (m : u32) : unit
+  requires leads c k f b m
+  ensures forall (j in 0 .. get k.takes f). leads c k f b j ==> j = m
+with leads
+= ()
+
+let does_drop (c : core) (l : logic) (b : base) (z : u32) (x : u32) (y : u32) : bool
+  ensures result = drops c l b z x y
+with drops
+= let tb : usize = b.term in
+  let on = nth_arg l (tb + z) 0 in
+  let off = nth_arg l (tb + z) 1 in
+  let nil = nth_arg l (tb + on) 1 in
+  is_of_two c l b z 18 on off && is_of_two c l b on 131 x nil && meaning c.class l.top (tb + nil) = 136 && is_of_two c l b off 128 y x
+
+let does_dwindle (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (z : u32) : bool
+with dwindles
+= let tb : usize = b.term in
+  let vb : usize = b.value in
+  let x = nth_arg l (tb + nth_arg l (tb + z) 0) 0 in
+  let y = nth_arg l (tb + nth_arg l (tb + z) 1) 0 in
+  if f >= len c.fname || meaning c.class c.oname o <> 8 then false
+  else if row c.callee o <> c.fname.[f] || does_have k o (row k.takes f) = false then false
+  else (
+    let m = find_lead c k f b in
+    if m >= row k.takes f then false
+    else (
+      one_lead c k f b m;
+      let s = row k.types (vb + m) in
+      does_drop c l b z x y && is_unmeasured c f && is_deep c k l n b s m x && is_deep c k l n b s (the_operand k o m) y))
+
+let is_column_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (w : u32) (j : u32) : bool
+  ensures result = column_of c k l b o s w j
+with column_of
+= let tb : usize = b.term in
+  let h = the_head l b w in
+  let e : u64 = from_row l.nend h + 11 + the_name c l s in
+  let d = row k.detail o in
+  let p = from_row l.nend d in
+  let to = row l.nend d in
+  let z : u64 = row l.nend h in
+  if to < p || e > 0xffff_ffff || p > 0xffff_ff00 || j >= 1000 then false
+  else if to - p < 8 || to - p > 71 then false
+  else (
+    let m = to - p - 7 in
+    if z <= e + m + 1 || z > e + m + 5 then false
+    else (
+      let i : usize = e + m in
+      meaning c.class k.detail o = 209 && is_applied c l b w (nth_arg l (tb + w) 1) && does_speak c l h s &&
+      mark l.names i = 46 && is_same_text l.names (p + 6) e m && is_spelt l.names (e + m + 1) (z - (e + m + 1)) j))
+
+let is_column (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) (j : u32) : bool
+  ensures result = column c k l n b o w j
+with column
+= let x = the_operand k o 0 in
+  let vb : usize = b.value in
+  let tb : usize = b.term in
+  does_have k o 1 && is_known n b x && nth_arg l (tb + w) 1 = the_term k b x && is_column_of c k l b o (row k.types (vb + x)) w j
+
+let is_part_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool
+with part_of
+= let vb : usize = b.value in
+  if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
+  else the_columns c l (row k.types (vb + v)) = 1 && is_column_of c k l b o s w (the_before c k l b lo v)
+
+let is_long_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool
+with long_of
+= let vb : usize = b.value in
+  if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
+  else the_columns c l (row k.types (vb + v)) = 2 && is_column_of c k l b o s w (the_before c k l b lo v +| 1)
+
+let is_part (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) (w : u32) : bool
+with part
+= let vb : usize = b.value in
+  if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
+  else the_columns c l (row k.types (vb + v)) = 1 && is_column c k l n b o w (the_before c k l b lo v)
+
+let is_part_long (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) (w : u32) : bool
+with part_long
+= let vb : usize = b.value in
+  if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
+  else the_columns c l (row k.types (vb + v)) = 2 && is_column c k l n b o w (the_before c k l b lo v +| 1)
+
+let does_open (c : core) (l : logic) (b : base) (w : u32) (u : u32) : bool
+  ensures result = opens c l b w u
+with opens
+= let h = the_head l b w in
+  let p = from_row l.nend h in
+  let i : usize = p in
+  let e : usize = row l.nend h in
+  if e <= i + 16 then false
+  else is_applied c l b w u && is_recursive l.names p && mark l.names (i + 10) = 98 && mark l.names (i + 11) = 117 && mark l.names (i + 12) = 102 &&
+    mark l.names (e - 3) = 46 && mark l.names (e - 2) = 97 && mark l.names (e - 1) = 116
+
+let is_part_held (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) (w : u32) : bool
+with part_held
+= let vb : usize = b.value in
+  let tb : usize = b.term in
+  let u = nth_arg l (tb + w) 1 in
+  if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
+  else the_columns c l (row k.types (vb + v)) = 2 && does_open c l b w u && is_column c k l n b o u (the_before c k l b lo v)
+
+let is_held_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool
+with held_of
+= let vb : usize = b.value in
+  let tb : usize = b.term in
+  let u = nth_arg l (tb + w) 1 in
+  if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
+  else the_columns c l (row k.types (vb + v)) = 2 && does_open c l b w u && is_column_of c k l b o s u (the_before c k l b lo v)

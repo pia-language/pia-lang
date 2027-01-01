@@ -1,0 +1,40 @@
+(* What the iterations of parallel loops use, for owned_test.sh: in each
+   function another way to say which cells of a buffer are an iteration's. *)
+let first (b : inout mutable [u32]) : unit
+  requires len b >= 1
+= b.[0] <- 7
+
+let own (xs : out mutable [u32]) (ys : [u32]) : unit
+  requires len ys >= 1
+= spread i in 0 .. len xs do xs.[i] <- ys.[0] done
+
+let after (xs : out mutable [u32]) (lo : usize) : unit
+  requires lo <= 1000 && len xs <= 1000
+= spread i in lo .. lo + len xs do xs.[i - lo] <- 1 done
+
+let further (xs : out mutable [u32]) (lo : usize) (n : usize) : unit
+  requires lo <= 1000 && n <= 1000 && lo + n <= len xs
+= spread i in 0 .. n do xs.[lo + i] <- 2 done
+
+let several (xs : out mutable [u32]) (n : usize) (k : usize) : unit
+  requires n <= 1000 && k <= 1000 && n * k <= len xs
+= spread i in 0 .. n do for j in 0 .. k do xs.[i * k + j] <- 3 done done
+
+let labelled (xs : out mutable [u32]) (at : [u32]) (n : u32) : unit
+  requires len xs = len at
+= spread i in 0 .. n @owns(xs, at) do
+    for c in 0 .. len xs do
+      if at.[c] = i then xs.[c] <- 4 else ()
+    done
+  done
+
+let lent (xs : inout mutable [u32]) : unit
+= spread i in 0 .. len xs do first xs.[i .. i + 1] done
+
+let within (xs : inout mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len xs = 8 * n
+= spread i in 0 .. n do
+    let row : mutable [u32] = xs.[8 * i .. 8 * i + 8] in
+    let half : mutable [u32] = row.[4 .. 8] in
+    row.[1] <- 5; half.[2] <- 6
+  done

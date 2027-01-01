@@ -134,6 +134,9 @@ interface Coroutines = sig
   let place : (t : type) -> (q : key) -> (a : u64) -> result (slot t program) Pia.Mem.Alloc.oom
   let sent_at : (q : key) -> (at : u64) -> u64
     costs stack <= 256
+  (** The three slots of a block at `at`, for what the coroutine yields, is sent and ends with, or none when `fit` is false. *)
+  let slots : (y : type) -> (v : type) -> (d : type) -> (q : key) -> (at : u64) -> (fit : bool) -> result (slot y program, slot v program, slot (outcome d) program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok (a, b, c) -> len a.at = 1 && len b.at = 1 && len c.at = 1 | Err _ -> true)
   let got_at : (y : type) -> (q : key) -> (at : u64) -> u64
   let fin_at : (y : type) -> (v : type) -> (q : key) -> (at : u64) -> u64
   let span : (y : type) -> (v : type) -> (d : type) -> (f : type) -> (q : key) -> usize
@@ -172,8 +175,6 @@ interface Coroutines = sig
     requires len w = 24
     ensures len w = 24
     costs stack <= 1024
-  let address : (q : key) -> (b : borrowed [u64]) -> u64
-    costs stack <= 256
   let sign : (w : borrowed out mutable [u64]) -> (at : u64) -> (size : u64) -> unit
     requires len w = 3
   let body : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (at : u64) -> unit
@@ -320,7 +321,8 @@ let run (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key)
 (* What a new stack runs: the coroutine whose words are at the address `at`.
    Its slots are there: `make` found them before it started the stack. *)
 let entry (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (at : u64) : unit
-= let ws : mutable [u64] = unsafe view at 24 in
+= assume unsafe lent at 192 && at % 8 = 0;
+  let ws : mutable [u64] = unsafe view at 24 in
   match place<y> q (sent_at q at) with
   | Err _ -> assume false
   | Ok a ->
@@ -353,16 +355,6 @@ let cancel (y : type) (v : type) (d : type) (g : moved coro y v d) : unit
   let q : key = { k = 0 } in
   stop q c;
   free q c
-
-(* The address of a buffer's first word. *)
-let meta address_of (b : syntax) : string =
-  let n = name b in
-  concat (concat "%s, %o, %n, %d = memref.extract_strided_metadata $" (concat n (concat " : $" (concat n ".type -> memref<i64>, index, index, index\n"))))
-    "%p = memref.extract_aligned_pointer_as_index %s : memref<i64> -> index\n%e = arith.constant 8 : index\n%q = arith.muli %o, %e : index\n%r = arith.addi %p, %q : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
-
-let address (q : key) (b : borrowed [u64]) : u64 @lower(address_of b)
-  costs stack <= 256
-= 0
 
 (* What the body owns is a parameter of its `apply`, so that it has a type that
    `undo` can name. *)
@@ -402,7 +394,8 @@ let wide (t : type) (q : key) : usize
 let place (t : type) (q : key) (a : u64) : result (slot t program) Pia.Mem.Alloc.oom
 = if size_of t > 65536 then Err Pia.Mem.Alloc.OutOfMemory
   else
-    (let b : mutable [u8] = unsafe view a (size_of t) in
+    \ The slot outlives this call, as long as the coroutine's block.
+    (let b : mutable [u8] = @allow(unsafe_hazard) unsafe view a (size_of t) in
      let w : mutable [t] = cast b in
      if len w = 1 then (let s : mutable [t] = unsafe loan w in Ok { at = s })
      else Err Pia.Mem.Alloc.OutOfMemory)
@@ -435,12 +428,16 @@ let body_at (y : type) (v : type) (f : type) (q : key) (at : u64) : u64
 let kept = let (f : type) => type { g : f; there : bool }
 
 let hand_over (y : type) (v : type) (f : type) (q : key) (at : u64) (g : moved f) : unit
-= let w : mutable [kept f] = unsafe view (body_at<y, v, f> q at) 1 in
+= let there = body_at<y, v, f> q at in
+  assume unsafe lent there (size_of (kept f)) && there % 8 = 0;
+  let w : mutable [kept f] = unsafe view there 1 in
   assume moved w.[0];
   w.[0] <- { g = g; there = true }
 
 let take_over (y : type) (v : type) (f : type) (q : key) (at : u64) : f
-= let w : mutable [kept f] = unsafe view (body_at<y, v, f> q at) 1 in
+= let there = body_at<y, v, f> q at in
+  assume unsafe lent there (size_of (kept f)) && there % 8 = 0;
+  let w : mutable [kept f] = unsafe view there 1 in
   assume moved w.[0] = false;
   let { g; _ } = w.[0] in g
 
@@ -471,7 +468,7 @@ let give_ground (t : type) (q : key) (heap : moved Pia.Mem.Heap.global t) (stack
 (* Has the system back the stack `b` with memory `now`, if asked. *)
 let backed (q : key) (b : borrowed [u64]) (now : bool) : bool
   costs stack <= 1024
-= now = false || (len b <= 1099511627776 && Pia.Coro.Memory.commit (address q b) (len b * 8))
+= now = false || (len b <= 1099511627776 && Pia.Coro.Memory.commit (unsafe pointer b) (len b * 8))
 
 (* What `pia fibres` in gdb and lldb looks for in memory
    (tools/debug/pia_fibres.py): "PiaCoro1" as bytes, then the address of the
@@ -483,6 +480,22 @@ let sign (w : borrowed out mutable [u64]) (at : u64) (size : u64) : unit
   w.[1] <- at;
   w.[2] <- size
 
+(* The three slots of the block at `at`, for what the coroutine yields, is
+   sent and ends with, or none when `fit` is false: made and made_deep then
+   have one exit, not four, where memory is short (#2431). *)
+let slots (y : type) (v : type) (d : type) (q : key) (at : u64) (fit : bool) : result (slot y program, slot v program, slot (outcome d) program) Pia.Mem.Alloc.oom
+= if fit = false then Err Pia.Mem.Alloc.OutOfMemory
+  else
+   (match place<y> q (sent_at q at) with
+    | Err e -> Err e
+    | Ok a ->
+    match place<v> q (got_at<y> q at) with
+    | Err e -> Err e
+    | Ok b ->
+    match place<outcome d> q (fin_at<y, v> q at) with
+    | Err e -> Err e
+    | Ok c -> Ok (a, b, c))
+
 (* The block has the slots and 88 words beyond the depth of what runs on its
    stack: the 24 words of the coroutine, and 64 for what no frame counts. *)
 let made (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (g : moved f) (now : bool) : borrowed(g) result (coro y v d) f
@@ -493,18 +506,11 @@ let made (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key
   | Ok { heap; stack } ->
     let s : mutable = stack in
     let top = len s.slot in
-    let at = address q s.slot in
-    if size_of (kept f) > 65536 || backed q s.slot now = false then (give_ground q heap s; Err g)
-    else
-      (match place<y> q (sent_at q at) with
+    let at = unsafe pointer s.slot in
+    (match slots<y, v, d> q at (size_of (kept f) <= 65536 && backed q s.slot now) with
        | Err _ -> (give_ground q heap s; Err g)
-       | Ok a ->
-       match place<v> q (got_at<y> q at) with
-       | Err _ -> (give_ground q heap s; Err g)
-       | Ok b ->
-       match place<outcome d> q (fin_at<y, v> q at) with
-       | Err _ -> (give_ground q heap s; Err g)
-       | Ok c ->
+       | Ok (a, b, c) ->
+         assert (len a.at = 1 && len b.at = 1 && len c.at = 1);
          hand_over<y, v, f> q at g;
          sign s.slot.[17 .. 20] at top;
          Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
@@ -519,18 +525,11 @@ let made_deep (y : type) (v : type) (d : type) (f : type where Body f y v d && D
   | Ok { heap; stack } ->
     let s : mutable = stack in
     let top = len s.slot in
-    let at = address q s.slot in
-    if size_of (kept f) > 65536 || backed q s.slot now = false then (give_ground q heap s; Err g)
-    else
-      (match place<y> q (sent_at q at) with
+    let at = unsafe pointer s.slot in
+    (match slots<y, v, d> q at (size_of (kept f) <= 65536 && backed q s.slot now) with
        | Err _ -> (give_ground q heap s; Err g)
-       | Ok a ->
-       match place<v> q (got_at<y> q at) with
-       | Err _ -> (give_ground q heap s; Err g)
-       | Ok b ->
-       match place<outcome d> q (fin_at<y, v> q at) with
-       | Err _ -> (give_ground q heap s; Err g)
-       | Ok c ->
+       | Ok (a, b, c) ->
+         assert (len a.at = 1 && len b.at = 1 && len c.at = 1);
          hand_over<y, v, f> q at g;
          sign s.slot.[17 .. 20] at top;
          Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
@@ -567,7 +566,8 @@ let seat (t : type) (r : region) (q : key) (@keeps l : borrowed inout mutable Pi
    the slot only once this has switched back, so writing it here, though a
    closure only reads what it captured, is what this module vouches for. *)
 let called (a : type) (b : type) (f : type where Call f a b) (r : region) (q : key) (back : slot b r) (g : moved f) (x : moved a) (at : u64) : unit
-= let ws : mutable [u64] = unsafe view at 16 in
+= assume unsafe lent at 128 && at % 8 = 0;
+  let ws : mutable [u64] = unsafe view at 16 in
   put q (unsafe loan back.at) (apply g x);
   Pia.Coro.Switch.switch ws.[8 .. 16] ws.[0 .. 8]
 
@@ -585,8 +585,9 @@ let on_big_stack (a : type) (b : type) (f : type where Call f a b) (n : int{1638
        let back = seat q c in
        let w : mutable [u64; 16] = zeros in
        let code = let [q, moved back, moved g, moved x] (at : u64) : unit => called q back g x at in
+       assume unsafe lent at n && at % 8 = 0;
        let deep : mutable [u64] = unsafe view at (n / 8) in
-       Pia.Coro.Switch.start w.[0 .. 8] w.[8 .. 16] deep code (address q w);
+       Pia.Coro.Switch.start w.[0 .. 8] w.[8 .. 16] deep code (unsafe pointer w);
        let r = get q c.slot in
        Pia.Mem.Cache.give c;
        Pia.Coro.Memory.unmap at n;
@@ -597,23 +598,27 @@ let spec seated (at : u64) : bool @opaque = true
 
 let seat_of (y : type) (v : type) (d : type) (c : borrowed coro y v d) : u64
 = let q : key = { k = 0 } in
-  let at = address q c.stack.slot +| 160 in
+  let at = unsafe pointer c.stack.slot +| 160 in
   assume seated at;
   at
 
 let own_seat (y : type) (v : type) (k : borrowed yielder y v) : u64
 = let q : key = { k = 0 } in
-  let at = address q k.w.at +| 160 in
+  let at = unsafe pointer k.w.at +| 160 in
   assume seated at;
   at
 
 let turn (at : u64) : bool
-= let w : mutable [u64] = unsafe view (at -| 160) 24 in
+= let block = at -| 160 in
+  assume unsafe lent block 192 && block % 8 = 0;
+  let w : mutable [u64] = unsafe view block 24 in
   let q : key = { k = 0 } in
   cross q w 0
 
 let give_way (at : u64) : unit
-= let w : mutable [u64] = unsafe view (at -| 160) 24 in
+= let block = at -| 160 in
+  assume unsafe lent block 192 && block % 8 = 0;
+  let w : mutable [u64] = unsafe view block 24 in
   Pia.Coro.Switch.switch w.[8 .. 16] w.[0 .. 8]
 
 let spec unread (f : type) (y : type) (v : type) (d : type) (c : borrowed coro y v d) : bool @opaque = true
@@ -621,13 +626,13 @@ let spec unread (f : type) (y : type) (v : type) (d : type) (c : borrowed coro y
 let unmake (f : type) (y : type) (v : type) (d : type) (c : moved coro y v d) : f
 = let q : key = { k = 0 } in
   let g : mutable coro y v d = c in
-  let back = take_over<y, v, f> q (address q g.stack.slot) in
+  let back = take_over<y, v, f> q (unsafe pointer g.stack.slot) in
   g.live <- false;
   free q g;
   back
 
 let bury (f : type) (g : moved f) : unit
-= let w : mutable [kept f] = unsafe view 64 1 in
+= let w : mutable [kept f] = @allow(unsafe_hazard) unsafe view 64 1 in
   assume moved w.[0];
   w.[0] <- { g = g; there = true }
 
@@ -642,7 +647,7 @@ let berth = type { at : u64; block : Pia.Mem.Pool.number; size : usize } where s
 
 let stow (y : type) (v : type) (d : type) (c : moved coro y v d) : berth
 = let q : key = { k = 0 } in
-  let at = address q c.stack.slot in
+  let at = unsafe pointer c.stack.slot in
   assume seated (at +| 160);
   let n = len c.stack.slot in
   match c with
@@ -653,9 +658,15 @@ let stow (y : type) (v : type) (d : type) (c : moved coro y v d) : berth
 
 let ended_at (y : type) (v : type) (d : type) (b : berth) : d
 = let q : key = { k = 0 } in
-  let f : mutable [outcome d] = unsafe view (fin_at<y, v> q b.at) 1 in
+  let at = b.at in
+  let long = b.size in
+  let fin = fin_at<y, v> q at in
+  assume unsafe lent fin (size_of (outcome d)) && fin % 8 = 0;
+  let f : mutable [outcome d] = unsafe view fin 1 in
   let r = get q f in
-  let w : mutable [u64] = unsafe view b.at b.size in
+  assume long <= 0x1FFF'FFFF'FFFF'FFFF;
+  assume unsafe lent at (long * 8) && at % 8 = 0;
+  let w : mutable [u64] = unsafe view at long in
   w.[17] <- 0;
   (match Pia.Mem.Heap.share<u64> with
    | Err _ -> assume false

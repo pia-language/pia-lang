@@ -1,9 +1,15 @@
 # What the tests of pia-check on core files share, read by check_test.sh,
-# solve_test.sh and raised_test.sh once they have set `check`, the checker, and
-# `core`, the file whose words they read. They are three tests as the many small
-# programs that they start are slow to start on macOS (#2157).
+# facts_test.sh, loops_test.sh,
+# counting_test.sh, gone_test.sh, lasting_test.sh, lends_test.sh, held_test.sh,
+# marks_test.sh, owned_test.sh, runs_test.sh, telling_test.sh, copies_test.sh, solve_test.sh, guarded_test.sh, raised_test.sh,
+# within_test.sh and yielded_test.sh once they have set `check`, the checker, and `core`, the file whose words they
+# read. They are tests apart as the many small programs that they start are slow
+# to start on macOS (#2157).
 # shellcheck shell=sh
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
+
+nl='
+'
 
 fail() {
   echo "FAIL: $1" >&2
@@ -15,6 +21,8 @@ fail() {
 judge() {
   status=0
   out=$("$check" "$1") || status=$?
+  # Most say 0 there, and need no other program.
+  case $out in *"$nl"0" more follow from the facts before them"*) return ;; esac
   out=$(printf '%s\n' "$out" | awk '
     / more follow from the facts before them/ { n = $1; next }
     / more are taken on the compiler/ { $1 += n }
@@ -28,8 +36,9 @@ expect() {
 }
 # word <n>: the file's nth big-endian word, after its first 8 bytes.
 word() {
-  od -An -v -tu1 -j $((8 + 4 * $1)) -N 4 "$core" |
-    awk 'NF { print (($1 * 256 + $2) * 256 + $3) * 256 + $4 }'
+  # shellcheck disable=SC2046
+  set -- $(od -An -v -tu1 -j $((8 + 4 * $1)) -N 4 "$core")
+  [ $# != 4 ] || echo $(((($1 * 256 + $2) * 256 + $3) * 256 + $4))
 }
 # words <first> <n>: that many words of the file from there on, read at once.
 words() {
@@ -40,8 +49,6 @@ words() {
 # says of the file, or to nothing. It starts no other program, as the loops
 # that try each word of a file call it over a thousand times, and starting one
 # is slow on macOS.
-nl='
-'
 said() {
   out=$("$check" "$1") || :
   n=
@@ -53,4 +60,14 @@ put() {
   printf "$(printf '\\%03o' $(($3 >> 24 & 255)) $(($3 >> 16 & 255)) \
     $(($3 >> 8 & 255)) $(($3 & 255)))" |
     dd of="$1" bs=1 seek=$((8 + 4 * $2)) conv=notrunc 2>/dev/null
+}
+# string <text>: which of the file's strings it is, whole. `strings` is the word
+# that their ends start at and `text` the byte that they do.
+string() {
+  words "$strings" "$(word 0)" >"$tmp/ends"
+  tail -c +$((text + 1)) "$core" | LC_ALL=C awk -v want="$1" -v ends="$tmp/ends" '
+    { all = all (NR > 1 ? "\n" : "") $0 }
+    END { while ((getline end < ends) > 0) {
+        if (substr(all, from + 1, end - from) == want) { print n + 0; exit }
+        from = end; n++ } }'
 }

@@ -7,6 +7,7 @@ steps. -/
 def opOf : String × List Nat × List Nat × List Act → Option Op
   | ("Pia.Sync.Handover.draw", [_], [n], _) => some (.draw n)
   | ("Pia.Sync.Handover.called", [_, _], _, _) => some .look
+  | ("Pia.Sync.Handover.stay", [_, _], _, _) => some .look
   | ("Pia.Sync.Handover.take_turn", [_, n], _, _) => some (.take n)
   | ("Pia.Sync.Handover.end_turn", [_, n], _, _) => some (.put n)
   | _ => none
@@ -19,7 +20,7 @@ theorem code_fits : (calls.all fun c =>
 
 /-- And there are some of each function. -/
 theorem each_called :
-    (["Pia.Sync.Handover.draw", "Pia.Sync.Handover.called",
+    (["Pia.Sync.Handover.draw", "Pia.Sync.Handover.called", "Pia.Sync.Handover.stay",
       "Pia.Sync.Handover.take_turn", "Pia.Sync.Handover.end_turn"].all fun f =>
       calls.any fun c => c.1 == f) = true := by decide
 

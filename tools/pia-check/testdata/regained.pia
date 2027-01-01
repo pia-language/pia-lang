@@ -1,0 +1,42 @@
+(* Slices that a call hands back beside other results, for raised_test.sh: what a call
+   gives of an operand as it is has that operand's elements after the call, and its
+   length. A record passed `inout` is handed back field by field. And slices that an `if`
+   picks: each has what the one yielded in the branch taken has. *)
+module Pia.Check.Testdata.Regained : Regained
+
+interface Regained = sig
+  let count : (o : [u32]) -> (n : u32) -> u8
+    ensures result <= 9
+  let first : (a : [u32]) -> (b : [u32]) -> (c : bool) -> u32
+    requires len a > 0 && len b > 0
+    ensures result = (if c then a.[0] else b.[0])
+end
+
+let tok = type { k : u32; vs : [u32] }
+
+let pair (t : [u32]) (n : u32) : (u32, [u32]) = (n, t)
+
+let mark (@keeps t : inout mutable tok) (x : u32) : unit
+  requires len t.vs > 0
+  ensures t.k = x && t.vs.[0] = 7
+= t.k <- x;
+  t.vs.[0] <- 7
+
+let spec key (t : tok) : u32 @opaque = if len t.vs > 0 then t.vs.[0] else t.k
+
+let spec long (n : usize) : bool @opaque = n > 1
+
+let count (o : [u32]) (n : u32) : u8
+= let k, v = pair o n in
+  assert long (len v) = long (len o);
+  if k = n then 1 else 2
+
+let put (@keeps o : inout mutable tok) (x : u32) (c : bool) : unit
+  requires len o.vs > 0
+  ensures c ==> o.vs.[0] = 7
+  ensures old (key o) = old (key o)
+= if c then mark o x else ()
+
+let first (a : [u32]) (b : [u32]) (c : bool) : u32
+= let v = if c then a else b in
+  v.[0]

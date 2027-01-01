@@ -2,7 +2,11 @@
    qualify_names.pia's other inputs import unqualified and by alias. *)
 module Demo.Qualify.Box : Boxes
 interface Boxes = sig
+  let theory Marks
   let box2 = let (k : type) => type { x : k }
   let spec peek : (k : type) -> (b : box2 k) -> k
+end
+let theory Marks = sig
+  let spec fine : (n : u32) -> bool
 end
 let spec peek (k : type) (b : box2 k) : k = b.x

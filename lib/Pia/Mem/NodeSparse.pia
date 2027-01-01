@@ -544,7 +544,10 @@ interface NodeSparses = sig
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z ==> Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures forall (z : k). Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z ==> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z
     ensures (match result with
-             | Ok e -> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = e.found && (if e.found then Pia.Mem.SparseHash.at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x else vacant m.t m.buckets m.len e.at x && Pia.Mem.Nodes.open_slot m.g)
+             | Ok e -> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = e.found
+             | Err _ -> true)
+    ensures (match result with
+             | Ok e -> if e.found then Pia.Mem.SparseHash.at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x else vacant m.t m.buckets m.len e.at x && Pia.Mem.Nodes.open_slot m.g
              | Err _ -> true)
     ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 3080 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 44) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 3080 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 44) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 3080 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 44) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)) 11))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nholes) 2) 2)) 1024)))) 1))))))
@@ -574,9 +577,13 @@ interface NodeSparses = sig
     ensures valid m
     ensures (match result with
              | Ok (e, inserted) -> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x && Pia.Mem.SparseHash.at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x && e.found && inserted = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) x = false)
-                       && (forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z))
-                       && (if inserted then m.len = old m.len + 1 && valued m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x y else m.len = old m.len)
-             | Err _ -> m.len = old m.len && (forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z))
+             | Err _ -> m.len = old m.len)
+    ensures (match result with
+             | Ok (_, _) -> forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z)
+             | Err _ -> forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z)
+    ensures (match result with
+             | Ok (_, inserted) -> if inserted then m.len = old m.len + 1 && valued m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x y else m.len = old m.len
+             | Err _ -> true)
     ensures (match result with | Ok (_, b) -> m.abs = (if b then Pia.Theory.Assoc.Assoc.put (old m.abs) x y else old m.abs) | Err _ -> m.abs = old m.abs)
     ensures agree (old m) ==> agree m && (match result with | Ok (_, b) -> b = (Pia.Theory.Assoc.Assoc.has (view (old m)) x = false) | Err _ -> true)
     costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 3080 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 44) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 3080 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 44) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 3080 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 44) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)) 11))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nholes) 2) 2)) 1024)))) 1))))))) 42)
@@ -729,7 +736,7 @@ let land (k : type where Pia.Core.Hash.Hash k) (r : region) (@keeps t : inout mu
   let vs : mutable = t.vl.slot in
   let bs : mutable = t.bl.slot in
   let ids : mutable = t.il.slot in
-  match Pia.Mem.SparseHash.lodge ks vs bs ids b t.sb.sp t.nl.slot p x y with
+  match Pia.Mem.SparseHash.lodge ks vs bs ids b t.sb.sp t.nl.slot.[0 .. 0] p x y with
   | Ok -> (n <- n + 1; Pia.Mem.SparseHash.put_pairs_intro t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) x y; Pia.Mem.SparseHash.put_before t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) ks0 vs0 bs0 ids0 x y; Ok ())
   | Err e -> (Pia.Mem.SparseHash.same_pairs_intro t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot); Pia.Mem.SparseHash.same_after t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) ks0 vs0 bs0 ids0; Err e)
 
@@ -753,7 +760,7 @@ let tcut (k : type where Pia.Core.Hash.Hash k) (r : region) (t : inout mutable P
         (assert ((old t.bl.slot).[g] <> 0);
          assert (Pia.Mem.SparseHash.free_of t.bl.slot t.il.slot t.il.slot.[g]);
          Pia.Mem.SparseHash.gave_owned t.bl.slot t.il.slot t.sb.sp.heap t.il.slot.[g];
-         Pia.Mem.SparseHash.unlend t.sb.sp t.nl.slot t.il.slot.[g])
+         Pia.Mem.SparseHash.unlend t.sb.sp t.nl.slot.[0 .. 0] t.il.slot.[g])
       else ());
      true)
   else
@@ -1220,6 +1227,11 @@ let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
          Err e)
       | Ok (k1, i1) ->
         let tn : mutable Pia.Mem.SparseHash.table k u32 r = Pia.Mem.SparseHash.assemble<k, u32> w u c k1 i1 p nb n in
+        assert len ot.bl.slot <= 1099511627776 && Pia.Mem.SparseHash.tally ot.bl.slot (len ot.bl.slot) * 4 <= nb * 3;
+        assert Pia.Mem.SparseHash.laid (len ot.kl.slot) ot.bl.slot ot.il.slot && Pia.Mem.SparseHash.distinct ot.kl.slot ot.bl.slot ot.il.slot && len ot.vl.slot = len ot.kl.slot && len ot.il.slot = len ot.bl.slot;
+        assert len tn.vl.slot = len tn.kl.slot && len tn.kl.slot = len tn.sb.sp.mem && Pia.Mem.Slab.ok tn.sb.sp && Pia.Mem.SparseHash.owned tn.bl.slot tn.il.slot tn.sb.sp.heap;
+        assert Pia.Mem.SparseHash.sound tn.kl.slot tn.bl.slot tn.il.slot nb && Pia.Mem.SparseHash.distinct tn.kl.slot tn.bl.slot tn.il.slot && (forall (h in 0 .. len tn.bl.slot). tn.bl.slot.[h] = 0);
+        assert Pia.Mem.SparseHash.tally tn.bl.slot (len tn.bl.slot) = 0 && (forall (z : k). Pia.Mem.SparseHash.keyed tn.kl.slot tn.bl.slot tn.il.slot z = false);
         let rr = Pia.Mem.SparseHash.refill_table ot tn nb in
         let ok : bool = (match rr with | Ok -> true | Err _ -> false) in
         if ok then
@@ -1513,6 +1525,7 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
      Pia.Mem.SparseHash.keyed_none m.t.kl.slot m.t.bl.slot m.t.il.slot x;
      shaped_close m.t m.g m.buckets m.len;
      put_spot m e x y;
+     assert (forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z));
      Ok ({ at = e.at; found = true }, true))
 
 (* Removes x's key and its entry; true when the map had one. The store

@@ -1,4 +1,4 @@
-(* Two loops with values that no invariant names, for check_test.sh, so no
+(* Two loops with values that no invariant names, for loops_test.sh, so no
    goal says what they start as or what an iteration leaves: that each is in
    its type's range is what the file's own account of the loop gives. The
    first loop has no goal after it. *)

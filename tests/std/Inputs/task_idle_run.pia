@@ -5,7 +5,7 @@
    for one thing: the words are only ever reached as atomic cells while threads
    run. *)
 module Run @trusted
-import Pia.Task.Queue.Queues { address, held }
+import Pia.Task.Queue.Queues { held }
 import Pia.Task.Deque.Deques { push, take, some, steal }
 import Pia.Task.Idle.Idlers { hunt, found, rest, rouse }
 import Pia.Task.Shared.Shareds as All
@@ -126,7 +126,7 @@ let main () : i32
   let w4 : mutable [u64; 2] = zeros in
   let links : mutable [u64; 128] = zeros in
   let bytes : [u8] = cast links.[..] in
-  let base = address bytes in
+  let base = unsafe pointer bytes in
   match open_bell with | Err _ -> 1 | Ok b0 ->
   match open_bell with | Err _ -> (close_bell b0; 1) | Ok b1 ->
   match open_bell with | Err _ -> (close_bell b0; close_bell b1; 1) | Ok b2 ->

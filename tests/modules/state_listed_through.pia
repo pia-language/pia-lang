@@ -1,0 +1,41 @@
+(* A listed state changed through a module between, a call that comes back,
+   and an exported generic (ADR 0144, section 2).
+// RUN: piac --verify %S/Inputs/listed_count.pia | FileCheck --check-prefix=ALL %s
+// RUN: piac --emit=interface -o %t %S/Inputs/listed_count.pia
+// RUN: piac --verify --iface-path=%t %S/Inputs/listed_between.pia | FileCheck --check-prefix=ALL %s
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/listed_between.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Listed.Between.Passes.piai
+// RUN: not piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Listed.Count.Counts as C
+import Listed.Between.Passes as B
+
+let bump2 () : unit = C.bump ()
+
+(* What each call promises. *)
+let promised () : u32
+  requires C.n = 3
+  ensures result = 0 && C.n = 0
+= assert B.seen () = 3; B.marked (); assert C.n >= 3; C.reset 7u8; C.now ()
+
+(* Where nothing is promised, the published invariant is what is left. *)
+let kept () : unit = C.twice bump2; assert C.n <= 100
+let lost () : unit
+  requires C.n = 3
+= C.twice bump2; assert C.n = 3
+let between () : unit
+  requires C.n = 3
+= B.both (); assert C.n = 3
+
+let main () : i32 = 0
+
+(*
+// ALL: {{[1-9][0-9]*}} proved, 0 failed, 0 skipped
+// PIAI: let both : () -> unit @one_task @changes("Listed.Count.n")
+// PIAI: let seen : () -> u32 @one_task ensures result = Listed.Count.n
+// PIAI: let marked : () -> unit @changes(Listed.Count.n) @one_task ensures
+// CHECK-NOT: failed
+// CHECK: :25:18: failed: the assertion holds
+// CHECK: :28:14: failed: the assertion holds
+// CHECK: 2 failed, 0 skipped
+*)

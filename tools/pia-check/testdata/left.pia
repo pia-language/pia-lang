@@ -1,0 +1,21 @@
+(* What a call on a part of a buffer, and a parallel loop, leave of the buffer
+   as it was, for loops_test.sh. The goals after each take a new constant for
+   what the buffer holds then, so that its elements are those from before is
+   for the code to say: that some buffer has them does not make it so. *)
+module Left
+
+let ones (xs : inout mutable [u32]) : unit
+  ensures forall (i in 0 .. len xs). xs.[i] = 1
+= for i in 0 .. len xs
+    invariant forall (j in 0 .. i). xs.[j] = 1
+  do xs.[i] <- 1 done
+
+let by_call (xs : inout mutable [u32]) : u32
+  requires len xs = 8 && xs.[7] <= 9
+= ones xs.[2 .. 6];
+  xs.[7] + 1
+
+let by_loop (xs : inout mutable [u32]) : u32
+  requires len xs = 8 && xs.[7] <= 9
+= spread i in 0 .. 4 do xs.[i] <- 1 done;
+  xs.[7] + 1

@@ -512,6 +512,9 @@ struct Param {
   // step 2): its value may hold loans from whatever the arguments for
   // that region's parameters borrow from.
   std::vector<std::string> regions;
+  // Whether it is `borrowed(r)`, and so in the region itself, where the
+  // elements of `(xs : [t r])` may only hold what is.
+  bool inRegion = false;
   // `(spec ref : inout [u8; 4096])`: spec state the caller and the callee
   // share (ADR 0058). Code passes it and writes it, and codegen erases it.
   bool spec = false;
@@ -612,6 +615,10 @@ struct FuncSig {
 // the type parameters in `sig.typeArgs` in scope. False after an error.
 bool resolveSignature(FuncSig &sig, TypeResolver &types,
                       syntax::Diagnostics &diags);
+
+// Whether an interface entry's type names a value parameter that is none of
+// its parameters, `n` in `(v : row n) -> u8` (#2289).
+bool takesValueParams(const syntax::Node &type, TypeResolver &types);
 
 // Whether a parameter is a type parameter: `(t : type)`.
 bool isTypeParam(const syntax::Node &param);

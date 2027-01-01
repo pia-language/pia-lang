@@ -45,19 +45,24 @@ interface Reader = sig
       parameters, then for each operation its results and the arguments of its
       regions. `types` has a name for the type of each, `said` is 1 more
       than the term, counted in the function, that its goals have for it, or 0
-      for none, `long` the same for its length, if it is a buffer, and a
-      function's part ends at `vend`. `speaks` is not 0 for a specification, whose
+      for none, `long` the same for its length, if it is a buffer, and `inner`,
+      which only a contract has, the same for the array of the lengths of the
+      slices it holds, or of which of its slots are full, 0 for one that was
+      moved out of. A function's part ends at `vend`. `speaks` is not 0 for a specification, whose
       `&&`, `||` and `==>` work both sides out. An operation's `detail` is its attributes, its `region`
       which of its parent's it is in, `gives` how many results it has, and
       `made` how many values its function has by then. Its operands, each the
       number of a value, are the part of `uses` that ends at `uend`. `writes`
       says which of them a call may write what they hold of: bit i for operand
-      i, and bit 31 for any from the 32nd on. *)
+      i, and bit 31 for any from the 32nd on. In the same way `keeps` says which
+      a call may keep after it returns, and `lends` which of those it may keep
+      to write. *)
   let code = type {
     takes : [u32]; vend : [u32]; speaks : [u32];
     detail : [u32]; region : [u32]; gives : [u32]; made : [u32]; uend : [u32]; writes : [u32];
+    keeps : [u32]; lends : [u32];
     uses : [u32];
-    types : [u32]; said : [u32]; long : [u32]
+    types : [u32]; said : [u32]; long : [u32]; inner : [u32]
   }
   (** Where row i's rows of the next table start. *)
   let spec first : (ends : [u32]) -> (i : usize) -> usize
@@ -159,8 +164,8 @@ interface Reader = sig
     requires len w = size n
     ensures len result.takes = n.fns && len result.vend = n.fns && len result.speaks = n.fns
     ensures len result.detail = n.ops && len result.region = n.ops && len result.gives = n.ops
-    ensures len result.made = n.ops && len result.uend = n.ops && len result.writes = n.ops
-    ensures len result.uses = n.uses && len result.types = n.values && len result.said = n.values && len result.long = n.values
+    ensures len result.made = n.ops && len result.uend = n.ops && len result.writes = n.ops && len result.keeps = n.ops && len result.lends = n.ops
+    ensures len result.uses = n.uses && len result.types = n.values && len result.said = n.values && len result.long = n.values && len result.inner = n.values
     ensures column result.takes w (code_at n) n.fns
     ensures column result.vend w (code_at n + n.fns) n.fns
     ensures column result.speaks w (code_at n + 2 * n.fns) n.fns
@@ -170,10 +175,13 @@ interface Reader = sig
     ensures column result.made w (code_at n + 3 * n.fns + 3 * n.ops) n.ops
     ensures column result.uend w (code_at n + 3 * n.fns + 4 * n.ops) n.ops
     ensures column result.writes w (code_at n + 3 * n.fns + 5 * n.ops) n.ops
-    ensures column result.uses w (code_at n + 3 * n.fns + 6 * n.ops) n.uses
-    ensures column result.types w (code_at n + 3 * n.fns + 6 * n.ops + n.uses) n.values
-    ensures column result.said w (code_at n + 3 * n.fns + 6 * n.ops + n.uses + n.values) n.values
-    ensures column result.long w (code_at n + 3 * n.fns + 6 * n.ops + n.uses + 2 * n.values) n.values
+    ensures column result.keeps w (code_at n + 3 * n.fns + 6 * n.ops) n.ops
+    ensures column result.lends w (code_at n + 3 * n.fns + 7 * n.ops) n.ops
+    ensures column result.uses w (code_at n + 3 * n.fns + 8 * n.ops) n.uses
+    ensures column result.types w (code_at n + 3 * n.fns + 8 * n.ops + n.uses) n.values
+    ensures column result.said w (code_at n + 3 * n.fns + 8 * n.ops + n.uses + n.values) n.values
+    ensures column result.long w (code_at n + 3 * n.fns + 8 * n.ops + n.uses + 2 * n.values) n.values
+    ensures column result.inner w (code_at n + 3 * n.fns + 8 * n.ops + n.uses + 3 * n.values) n.values
   (** Reads the words and the names' meanings of the file b. False when an
       index is out of range. *)
   let read : (b : [u8]) -> (n : counts) -> (w : inout mutable [u32]) -> (class : inout mutable [u8]) -> bool
@@ -193,9 +201,9 @@ interface Reader = sig
     requires len l.top <= 0xffff_ffff && len l.before <= 0xffff_ffff
     ensures result ==> logical l nf ng ns
   let in_code : (k : code) -> (fend : [u32]) -> (no : usize) -> (ns : usize) -> bool
-    requires len k.takes = len fend && len k.vend = len fend && len k.speaks = len fend && len k.writes = no && len fend <= 0xffff_ffff && no <= 0xffff_ffff
+    requires len k.takes = len fend && len k.vend = len fend && len k.speaks = len fend && len k.writes = no && len k.keeps = no && len k.lends = no && len fend <= 0xffff_ffff && no <= 0xffff_ffff
     requires len k.detail = no && len k.region = no && len k.gives = no && len k.made = no && len k.uend = no
-    requires rising fend no && len k.said = len k.types && len k.long = len k.types
+    requires rising fend no && len k.said = len k.types && len k.long = len k.types && len k.inner = len k.types
     ensures result ==> coded k fend no ns
 end
 
@@ -223,12 +231,26 @@ let does_start (a : [u8]) (b : [u8]) : bool
 with starts
 = len a >= len b && equal a.[0 .. len b] b
 
+(* It does, and ends with a name's last quote and `>`, as the type of a record
+   with no fields does: the text of any other record ends with a field's type. *)
+let spec bare (a : [u8]) (b : [u8]) : bool @opaque =
+  starts a b && len a >= 2 && a.[len a - 2] = 34 && a.[len a - 1] = 62
+
+let is_bare (a : [u8]) (b : [u8]) : bool
+  ensures result = bare a b
+with bare
+= does_start a b && len a >= 2 && a.[len a - 2] = 34 && a.[len a - 1] = 62
+
 (* Writes `class_of`, the number of the row whose text a name is or 0 for
    none, and `classify`, which computes it. A constant that piac numbered is
    22, a bound variable 23, a specification function or one with no body 25, a
-   constant of one goal's query 26, one that any index may be put for 31, a
+   constant of one goal's query 26, one that a second run has for one of the
+   first 233, the numbers that
+   constant data lists 144, or a name for them first 153, one that any index may be put for 31, a
    number 29, a whole number of a specification 124 (132 as the code has it), and
-   what names an `assume` of the program 53, whatever the number or name. The parameter is spliced in, as
+   what names an `assume` of the program 53, whatever the number or name, and the
+   type of a record with no fields 159, as a type that a generic proof knows
+   nothing of is. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
 let meta classes (rows : list) : list =
   let x = "name" in
@@ -236,15 +258,15 @@ let meta classes (rows : list) : list =
     let bs = bytes s in
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
-  let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 `( 0 ))))))))))))) in
-  let chain = let (test) (begins) => fold (let (rest) (row) =>
+  let numbered = let (test) (ends) =>
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "values=[" 144 (prefixed test "label=\"" 153 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "again " 233 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=\"" 132 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 (prefixed test "!pia.array<" 107 (prefixed test "!pia.slice<!pia.int<" 202 (prefixed test "!pia.slice<" 109 (prefixed test "smt.int.constant value=" 124 (prefixed test "!pia.sort<" 205 (prefixed test "count=" 206 (prefixed test "!pia.rec<" 208 (prefixed test "ctor=" 209 (prefixed test "kind=" 214 (prefixed test "pia.size_of<" 230 (prefixed ends "!pia.record<\"" 159 `( 0 )))))))))))))))))))))))) in
+  let chain = let (test) (begins) (ends) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
     let k = nth row 0 in
-    `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest )) (numbered begins) (reverse rows) in
-  [ `( let spec class_of ($x : [u8]) : u8 @opaque = $(chain "same" "starts") );
-    `( let classify ($x : [u8]) : u8 ensures $!result = class_of $x with class_of = $(chain "equal" "does_start") ) ]
+    `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest )) (numbered begins ends) (reverse rows) in
+  [ `( let spec class_of ($x : [u8]) : u8 @opaque = $(chain "same" "starts" "bare") );
+    `( let classify ($x : [u8]) : u8 ensures $!result = class_of $x with class_of = $(chain "equal" "does_start" "is_bare") ) ]
 
 classes [
   [ 1; "pia_contract.requires" ];
@@ -259,8 +281,12 @@ classes [
   [ 10; "pia_contract.exists" ];
   [ 11; "main" ];
   [ 12; "pia.generic_imported" ];
-  [ 13; "declaration" ];
+  [ 145; "declaration" ]; [ 154; "pia.meets" ]; [ 146; "pia.fills" ]; [ 147; "pia.moved_out" ];
+  [ 245; "pia.unchanged" ]; [ 251; "pia.spread" ];
+  [ 246; "pia.names.at" ]; [ 247; "pia.names.put" ]; [ 248; "pia.names.fill" ];
+  [ 250; "pia.names.fresh" ];
   [ 13; "pia.import" ];
+  [ 155; "pia.repeats" ];
   [ 13; "pia.extern" ];
   [ 13; "pia.proxy" ];
   [ 13; "pia.spec_from" ];
@@ -289,7 +315,7 @@ classes [
   [ 39; "smt.array.broadcast" ]; [ 40; "smt.bv.sdiv" ];
   [ 41; "smt.apply_func" ]; [ 55; "smt.or" ]; [ 58; "smt.bv.mul" ];
   [ 42; "smt.bv.add" ]; [ 43; "smt.bv.neg" ]; [ 44; "smt.bv.srem" ];
-  [ 41; "smt.bv.cmp pred=5 : i64" ];
+  [ 206; "smt.bv.cmp pred=5 : i64" ];
   [ 45; "smt.forall weight=0 : i32 binds=1 gives=1" ];
   [ 59; "smt.forall weight=0 : i32 binds=1 gives=1 binds=1 gives=1" ];
   [ 60; "smt.forall weight=0 : i32 binds=2 gives=1" ];
@@ -325,11 +351,11 @@ classes [
   [ 94; "index" ];
   [ 101; "scf.for" ]; [ 102; "scf.while" ]; [ 103; "scf.condition" ];
   [ 104; "pia.load" ]; [ 105; "pia.store" ]; [ 106; "pia.slice" ];
-  [ 108; "func.return" ]; [ 115; "pia_contract.old" ];
+  [ 203; "func.return" ]; [ 115; "pia_contract.old" ];
   [ 108; "pia_contract.reveal" ]; [ 116; "pia_contract.yield" ];
-  [ 117; "overflow=2 : i32" ];
+  [ 117; "overflow=2 : i32" ]; [ 148; "overflow=1 : i32" ];
   [ 108; "pia_contract.reads" ]; [ 108; "pia_contract.trigger" ];
-  [ 108; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 143; "pia.empty" ];
+  [ 150; "pia.moved" ]; [ 108; "pia.const_array" ]; [ 143; "pia.empty" ];
   [ 110; "pia.band" ]; [ 111; "pia.bor" ]; [ 112; "pia.bxor" ];
   [ 113; "pia.shl" ]; [ 114; "pia.shr" ];
   [ 138; "pia.clz" ];
@@ -337,14 +363,38 @@ classes [
   [ 118; "pia.exact.constant" ]; [ 119; "pia.exact.convert" ];
   [ 120; "pia.exact.cmp" ]; [ 121; "pia.exact.add" ];
   [ 122; "pia.exact.sub" ]; [ 123; "pia.exact.mul" ];
+  [ 235; "pia.exact.div" ]; [ 236; "const /" ];
   [ 125; "smt.int.add" ]; [ 126; "smt.int.sub" ]; [ 127; "smt.int.mul" ];
   [ 128; "smt.int.cmp pred=0 : i64" ]; [ 129; "smt.int.cmp pred=1 : i64" ];
   [ 130; "smt.int.cmp pred=2 : i64" ]; [ 131; "smt.int.cmp pred=3 : i64" ];
   [ 133; "smt.int.constant value=295147905179352825856 : i71" ];
   [ 134; "smt.int.constant value=5444517870735015415413993718908291383296 : i135" ];
-  [ 135; "const bv2int" ]; [ 136; "smt.int.constant value=0 : i65" ];
-  [ 137; "i1" ];
-  [ 141; "const pia.shl.outside" ]; [ 142; "const pia.shr.outside" ] ]
+  [ 135; "const bv2int" ]; [ 136; "smt.int.constant value=0 : i65" ]; [ 136; "smt.int.constant value=0 : i64" ];
+  [ 215; "const *" ]; [ 216; "const +" ]; [ 217; "const -" ];
+  [ 218; "const <" ]; [ 219; "const <=" ]; [ 220; "const >" ]; [ 221; "const >=" ];
+  [ 222; "const to_real" ]; [ 239; "const f32.to_real" ]; [ 239; "const f64.to_real" ]; [ 240; "f32" ]; [ 240; "f64" ];
+  [ 137; "i1" ]; [ 158; "!pia.integer" ]; [ 249; "!smt.int" ];
+  [ 151; "pia.region" ]; [ 152; "pia.copy" ]; [ 238; "pia.array_of" ];
+  [ 156; "pia.to_bits" ]; [ 157; "smt.bv.concat" ]; [ 149; "pia.from_bits" ];
+  [ 210; "pia.rec_tag" ]; [ 211; "pia.rec_payload" ];
+  [ 212; "pia.rec_measure" ]; [ 213; "pia.rec_make" ];
+  [ 141; "const pia.shl.outside" ]; [ 142; "const pia.shr.outside" ];
+  [ 200; "pia.field" ]; [ 200; "pia.record" ]; [ 224; "pia.view" ];
+  [ 223; "pia.address" ];
+  [ 200; "pia.loan" ]; [ 200; "pia.share" ]; [ 200; "pia.debug_local" ];
+  [ 200; "pia_contract.havoc_others" ]; [ 200; "pia_contract.placed" ];
+  [ 200; "pia_contract.writable" ]; [ 201; "pia.state" ]; [ 204; "loop_bound=unit" ];
+  [ 207; "pia.cells" ]; [ 225; "pia.gone" ]; [ 226; "pia.asked" ]; [ 227; "pia.lends" ];
+  [ 237; "pia.range" ];
+  [ 228; "pia.part" ]; [ 231; "pia.lent" ]; [ 231; "pia.may_fail" ]; [ 231; "pia.no_bytes" ];
+  [ 231; "pia.vouched" ]; [ 232; "pia.asks" ];
+  [ 234; "pia_contract.tells" ];
+  [ 160; "operandSegmentSizes=array<i32: 1, 1, 0, 0, 0, 0>" ];
+  [ 161; "operandSegmentSizes=array<i32: 1, 1, 1, 0, 0, 0>" ];
+  [ 162; "operandSegmentSizes=array<i32: 1, 1, 0, 1, 0, 0>" ];
+  [ 163; "operandSegmentSizes=array<i32: 1, 1, 0, 0, 1, 0>" ];
+  [ 164; "operandSegmentSizes=array<i32: 1, 1, 0, 0, 0, 1>" ];
+  [ 165; "operandSegmentSizes=array<i32: 1, 1, 0, 1, 1, 0>" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
@@ -397,7 +447,7 @@ let spec logical (l : logic) (nf : usize) (ng : usize) (ns : usize) : bool =
   len l.top <= 0xffff_ffff && len l.before <= 0xffff_ffff
 
 let spec rows (n : counts) : usize =
-  9 * n.fns + 13 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts + n.uses + 3 * n.values
+  9 * n.fns + 15 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts + n.uses + 4 * n.values
 
 let spec code_at (n : counts) : usize @opaque =
   6 * n.fns + 7 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts
@@ -405,7 +455,7 @@ let spec code_at (n : counts) : usize @opaque =
 let spec size (n : counts) : usize = rows n + n.names
 
 let start (b : [u8]) : result counts unit
-= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 14] in
+= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 18] in
   if len b < 44 then Err
   else if equal b.[0 .. 8] magic = false then Err
   else (
@@ -418,7 +468,7 @@ let start (b : [u8]) : result counts unit
     let facts : usize = read_word b 32 in
     let uses : usize = read_word b 36 in
     let values : usize = read_word b 40 in
-    if 44 + 4 * (9 * fns + 13 * ops + 5 * goals + 3 * terms + args + 4 * facts + uses + 3 * values + names) <= len b
+    if 44 + 4 * (9 * fns + 15 * ops + 5 * goals + 3 * terms + args + 4 * facts + uses + 4 * values + names) <= len b
     then Ok { names = names; fns = fns; ops = ops; goals = goals; terms = terms; args = args; facts = facts; uses = uses; values = values }
     else Err)
 
@@ -487,7 +537,7 @@ let logic_of (n : counts) (w : [u32]) (b : [u8]) : logic
   is_column w (x + n.facts) n.facts;
   is_column w (x + 2 * n.facts) n.facts;
   is_column w (x + 3 * n.facts) n.facts;
-  let z = x + 4 * n.facts + 3 * n.fns + 6 * n.ops + n.uses + 3 * n.values in
+  let z = x + 4 * n.facts + 3 * n.fns + 8 * n.ops + n.uses + 4 * n.values in
   is_column w z n.names;
   let y = 44 + 4 * (z + n.names) in
   is_the_rest b y;
@@ -512,11 +562,11 @@ let logic_of (n : counts) (w : [u32]) (b : [u8]) : logic
 
 (* The code, from word e on. *)
 let code_from (n : counts) (w : [u32]) (e : usize) : code
-  requires e <= len w && 3 * n.fns + 6 * n.ops + n.uses + 3 * n.values <= len w - e
+  requires e <= len w && 3 * n.fns + 8 * n.ops + n.uses + 4 * n.values <= len w - e
   ensures len result.takes = n.fns && len result.vend = n.fns && len result.speaks = n.fns
   ensures len result.detail = n.ops && len result.region = n.ops && len result.gives = n.ops
-  ensures len result.made = n.ops && len result.uend = n.ops && len result.writes = n.ops
-  ensures len result.uses = n.uses && len result.types = n.values && len result.said = n.values && len result.long = n.values
+  ensures len result.made = n.ops && len result.uend = n.ops && len result.writes = n.ops && len result.keeps = n.ops && len result.lends = n.ops
+  ensures len result.uses = n.uses && len result.types = n.values && len result.said = n.values && len result.long = n.values && len result.inner = n.values
   ensures column result.takes w e n.fns
   ensures column result.vend w (e + n.fns) n.fns
   ensures column result.speaks w (e + 2 * n.fns) n.fns
@@ -526,12 +576,15 @@ let code_from (n : counts) (w : [u32]) (e : usize) : code
   ensures column result.made w (e + 3 * n.fns + 3 * n.ops) n.ops
   ensures column result.uend w (e + 3 * n.fns + 4 * n.ops) n.ops
   ensures column result.writes w (e + 3 * n.fns + 5 * n.ops) n.ops
-  ensures column result.uses w (e + 3 * n.fns + 6 * n.ops) n.uses
-  ensures column result.types w (e + 3 * n.fns + 6 * n.ops + n.uses) n.values
-  ensures column result.said w (e + 3 * n.fns + 6 * n.ops + n.uses + n.values) n.values
-  ensures column result.long w (e + 3 * n.fns + 6 * n.ops + n.uses + 2 * n.values) n.values
+  ensures column result.keeps w (e + 3 * n.fns + 6 * n.ops) n.ops
+  ensures column result.lends w (e + 3 * n.fns + 7 * n.ops) n.ops
+  ensures column result.uses w (e + 3 * n.fns + 8 * n.ops) n.uses
+  ensures column result.types w (e + 3 * n.fns + 8 * n.ops + n.uses) n.values
+  ensures column result.said w (e + 3 * n.fns + 8 * n.ops + n.uses + n.values) n.values
+  ensures column result.long w (e + 3 * n.fns + 8 * n.ops + n.uses + 2 * n.values) n.values
+  ensures column result.inner w (e + 3 * n.fns + 8 * n.ops + n.uses + 3 * n.values) n.values
 = let o = e + 3 * n.fns in
-  let u = o + 6 * n.ops in
+  let u = o + 8 * n.ops in
   is_column w e n.fns;
   is_column w (e + n.fns) n.fns;
   is_column w (e + 2 * n.fns) n.fns;
@@ -541,10 +594,13 @@ let code_from (n : counts) (w : [u32]) (e : usize) : code
   is_column w (o + 3 * n.ops) n.ops;
   is_column w (o + 4 * n.ops) n.ops;
   is_column w (o + 5 * n.ops) n.ops;
+  is_column w (o + 6 * n.ops) n.ops;
+  is_column w (o + 7 * n.ops) n.ops;
   is_column w u n.uses;
   is_column w (u + n.uses) n.values;
   is_column w (u + n.uses + n.values) n.values;
   is_column w (u + n.uses + 2 * n.values) n.values;
+  is_column w (u + n.uses + 3 * n.values) n.values;
   { takes = w.[e .. e + n.fns];
     vend = w.[e + n.fns .. e + n.fns + n.fns];
     speaks = w.[e + 2 * n.fns .. e + 2 * n.fns + n.fns];
@@ -554,13 +610,16 @@ let code_from (n : counts) (w : [u32]) (e : usize) : code
     made = w.[o + 3 * n.ops .. o + 3 * n.ops + n.ops];
     uend = w.[o + 4 * n.ops .. o + 4 * n.ops + n.ops];
     writes = w.[o + 5 * n.ops .. o + 5 * n.ops + n.ops];
+    keeps = w.[o + 6 * n.ops .. o + 6 * n.ops + n.ops];
+    lends = w.[o + 7 * n.ops .. o + 7 * n.ops + n.ops];
     uses = w.[u .. u + n.uses];
     types = w.[u + n.uses .. u + n.uses + n.values];
     said = w.[u + n.uses + n.values .. u + n.uses + n.values + n.values];
-    long = w.[u + n.uses + 2 * n.values .. u + n.uses + 2 * n.values + n.values] }
+    long = w.[u + n.uses + 2 * n.values .. u + n.uses + 2 * n.values + n.values];
+    inner = w.[u + n.uses + 3 * n.values .. u + n.uses + 3 * n.values + n.values] }
 
 let start_of (n : counts) : usize
-  ensures result = code_at n && result + 3 * n.fns + 6 * n.ops + n.uses + 3 * n.values <= size n
+  ensures result = code_at n && result + 3 * n.fns + 8 * n.ops + n.uses + 4 * n.values <= size n
 with code_at
 = 6 * n.fns + 7 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts
 
@@ -611,7 +670,7 @@ let spec makes (k : code) (f : usize) (lo : usize) (hi : usize) : bool @opaque =
   first k.vend f <= k.vend.[f] && before_op k f lo hi = k.vend.[f] - first k.vend f
 
 let spec coded (k : code) (fend : [u32]) (no : usize) (ns : usize) : bool =
-  len k.takes = len fend && len k.vend = len fend && len k.speaks = len fend && len k.writes = no && len k.said = len k.types && len k.long = len k.types &&
+  len k.takes = len fend && len k.vend = len fend && len k.speaks = len fend && len k.writes = no && len k.keeps = no && len k.lends = no && len k.said = len k.types && len k.long = len k.types && len k.inner = len k.types &&
   len k.detail = no && len k.region = no && len k.gives = no && len k.made = no && len k.uend = no &&
   below k.detail ns && below k.types ns && rising k.vend (len k.types) && rising k.uend (len k.uses) &&
   rising fend no && (forall (f in 0 .. len fend). makes k f (first fend f) fend.[f])
@@ -668,7 +727,7 @@ let in_code (k : code) (fend : [u32]) (no : usize) (ns : usize) : bool
 let spec text (n : counts) : usize = 44 + 4 * size n
 
 let rows_of (n : counts) : usize @allow(duplicate_function, generic_candidate)
-= 9 * n.fns + 13 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts + n.uses + 3 * n.values
+= 9 * n.fns + 15 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts + n.uses + 4 * n.values
 
 (* What the name that is bytes lo to hi of `names` means, or 255 when it is
    not in them. *)

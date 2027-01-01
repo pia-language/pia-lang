@@ -1,0 +1,12 @@
+(* Goals about whole numbers of any size, which specifications count with. *)
+let spec twice (n : int) : int = 2 * n
+
+let lemma half (n : int) (x : u8) : unit
+  requires n >= 1 && int x <= n
+  ensures n + int x <= twice n && n * 1 > int x - 3 && n <> 0
+= ()
+
+let lemma use (x : i8) : unit
+  requires x > 0
+  ensures int x + int x > 1
+= half (int x) 1

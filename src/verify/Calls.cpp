@@ -1,6 +1,8 @@
 // Encoder's methods for calls and pure functions.
 #include "verify/Encoder.h"
 
+#include "verify/Varying.h"
+
 namespace pia::verify {
 
 // Whether a while loop's condition calls a function `demand` cannot
@@ -196,10 +198,19 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
             bvType(), b_.getStringAttr(cat("pia_sz", nextName_++)));
         assertTerm(inRange(v, it));
         env_[call.getResult(0)] = v;
+        bothRuns_.insert(v);
         assume(eq(v, app));
         return true;
       }
   bool hasBody = callee && !callee.isExternal();
+  // A theory's step has no body: its guard is in a lemma beside it.
+  auto stated = callee && !call->hasAttr("pia.guard_asked")
+                    ? guardOf(callee)
+                    : mlir::func::FuncOp();
+  if (!stated && hasBody)
+    stated = callee;
+  llvm::SaveAndRestore<Operation *> asked(askedOf_, call.getOperation());
+  noteHolders(call);
   // The views this call's arguments make are shared by its own
   // precondition and postcondition, and with contracts and spec
   // functions over the same slice (viewArray).
@@ -238,8 +249,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   Value preHolds, unproved;
   Demand pre;
   pre.call = true;
-  if (hasBody) {
-    mlir::Block &entry = callee.getBody().front();
+  const bool where = stated && asksWhere(stated);
+  if (stated) {
+    mlir::Block &entry = stated.getBody().front();
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value formal = entry.getArgument(i), actual = call.getOperand(i);
       if (mlir::isa<IntType, SliceType>(actual.getType()) &&
@@ -259,6 +271,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         pre.lengths[formal] = lengths_.lookup(actual);
         if (auto at = bytesAt(actual, views_); at.first)
           pre.alias[formal] = at;
+        if (where)
+          pre.place[formal] = startOf(actual, views_);
         if (holdsSlices(actual.getType())) {
           if (Value lens = calleeInner(actual))
             pre.inner[formal] = lens;
@@ -271,6 +285,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       }
     }
     for (auto r : entry.getOps<contract::RequiresOp>()) {
+      if (r->hasAttr("pia.of_rec") && recsKept(r.getPredicate(), call))
+        continue;
       // A precondition the verifier cannot encode is an unknown bool:
       // the goal fails, and assuming it later assumes nothing.
       Value p = demand(r.getPredicate(), pre);
@@ -315,6 +331,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         return false;
     }
   }
+  if (hasBody && !inContract && !call->hasAttr("pia.in_ghost") &&
+      !tellsNoMore(call, callee, pre))
+    return false;
   // Facts hold under the guard, or for a call that is code, where its
   // precondition does (byPre), which a call without one always does.
   Value factGuard = !hasBody ? guard : byPre ? preHolds : guard;
@@ -400,6 +419,14 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         return false;
     }
   }
+  // What a call gives as public is the same in two runs that are told the
+  // same: what the callee tells is, by the goal above.
+  auto open =
+      call->getAttrOfType<mlir::DenseBoolArrayAttr>("pia.public_results");
+  auto isPublic = [&](Value r) {
+    unsigned k = mlir::cast<mlir::OpResult>(r).getResultNumber();
+    return open && k < open.size() && open[k];
+  };
   for (Value r : call.getResults()) {
     // A buffer returned by value is a fresh array, with its length.
     if (mlir::isa<ArrayType, SliceType>(r.getType())) {
@@ -407,6 +434,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       if (!sort)
         continue;
       arrays_[r] = declare(sort, "", false);
+      if (isPublic(r))
+        bothRuns_.insert(arrays_[r]);
       // A buffer lent as `out` holds nothing yet.
       if (callee && callee->hasAttr("pia.out_result"))
         outFresh_.insert(r);
@@ -428,12 +457,16 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
         Value len = declare(bvType(), "", false);
         assertTerm(inRange(len, indexRange()));
         lengths_[r] = len;
+        bothRuns_.insert(len);
       }
       walkFacedView(call, r);
       continue;
     }
-    if (auto v = havoc(r.getType()))
+    if (auto v = havocFor(r)) {
       env_[r] = *v;
+      if (isPublic(r))
+        bothRuns_.insert(*v);
+    }
   }
   // A theory's abstract function is uninterpreted; a record result is
   // one function per field (#1393).
@@ -460,8 +493,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   // A spec function's result is its definition applied to the arguments,
   // and so is a pure function's, so a call in code and one in a contract
   // agree.
-  if (hasBody && (isSpecFunction(callee) || definesValue(callee) ||
-                  contractOnly(callee))) {
+  if (hasBody &&
+      (isSpecFunction(callee) || definesValue(callee) || contractOnly(callee) ||
+       (inContract && definesFields(callee) && ensurePureSpecFun(callee)))) {
     for (unsigned k = 0; k < call.getNumResults(); ++k) {
       Demand args = pre;
       Value app = specCall(callee, k, args);
@@ -480,7 +514,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       // own (#1843).
       if (app && r && app.getType() == r.getType()) {
         Value same = eq(r, app);
-        bool body = !isSpecFunction(callee) && definesValue(callee);
+        bool body = !isSpecFunction(callee) && !contractOnly(callee);
         if (body && !pre.computed.empty())
           assume(factGuard ? implies(factGuard, same) : same);
         else if (statementGuards_ == 0)
@@ -512,27 +546,10 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
     Value before = arrays_[root];
     Value off = views_.lookup(actual), len = lengths_.lookup(actual);
     keepAliases_ = !aliasOf_.empty() && !callStores(call, i);
-    if (actual != root && off && len) {
-      // Through a face, or into bytes that have faces, only what overlaps
-      // the bytes written is forgotten (ADR 0130).
-      Value bytes = root;
-      if (auto f = faces_.find(root); f != faces_.end()) {
-        bytes = f->second.bytes;
-        unsigned k = f->second.size;
-        if (k > 1)
-          len = bvBin("mul", len, bv(k));
-      }
-      bool faced = bytes != root || facesOfBytes_.count(root);
-      preciseWrite_ = faced;
-      setArray(root, writtenThrough(arrays_[root], off, len));
-      preciseWrite_ = false;
-      if (faced)
-        forgetOverlapRange(bytes, root, off, len);
-      if (innerLengths_.count(root))
-        innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
-    } else {
+    if (actual != root && off && len)
+      forgetRange(root, off, len);
+    else
       havocArray(root);
-    }
     keepAliases_ = false;
     // A spec function with a footprint keeps its value across the call
     // where the callee's ensures keep the footprint's cells.
@@ -590,7 +607,11 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
             lengths_[actual] = len;
           if (Value lens = post.inner.lookup(formal))
             innerLengths_[actual] = lens;
+          if (Value at = post.place.lookup(formal))
+            assume(eq(startOf(actual, views_), at));
         } else {
+          if (where)
+            post.place[formal] = startOf(actual, views_);
           post.arrays[formal] = arrays_.lookup(actual);
           post.lengths[formal] = lengths_.lookup(actual);
           if (Value lens = innerLengths_.lookup(actual))
@@ -635,6 +656,48 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   if (assumed && !llvm::is_contained(sentContracts_, callee.getSymName()))
     sentContracts_.push_back(callee.getSymName().str());
   return true;
+}
+
+// The goal that a call tells no more of this function's secrets than its own
+// `tells` clauses say (ADR 0104, section 2).
+bool Encoder::tellsNoMore(mlir::func::CallOp call, mlir::func::FuncOp callee,
+                          Demand &pre) {
+  std::vector<Told> told;
+  for (auto t : callee.getBody().front().getOps<contract::TellsOp>()) {
+    if (t->hasAttr("pia.each")) {
+      // `[e for i < n]`: a buffer whose elements are what the clause says.
+      Value all = t.getValues()[0];
+      Type sort = sortOf(all.getType());
+      Value count = demand(t.getValues()[1], pre);
+      if (!sort || !count) {
+        told.push_back({Value(), Value(), {}});
+        continue;
+      }
+      pre.arrays[all] = declare(sort, "", false);
+      pre.lengths[all] = count;
+      if (Value says = demand(t.getValues()[2], pre))
+        assume(says);
+      told.push_back({pre.arrays[all], count, {}});
+      continue;
+    }
+    for (Value v : t.getValues()) {
+      if (mlir::isa<ArrayType, SliceType>(v.getType()))
+        told.push_back({pre.arrays.lookup(v), pre.lengths.lookup(v), {}});
+      else
+        told.push_back({demand(v, pre), Value(), {}});
+    }
+  }
+  if (told.empty())
+    return true;
+  const std::string name = shownCallee(call.getCallee());
+  const bool says = !fn_.getBody().front().getOps<contract::TellsOp>().empty();
+  toldGoal(call,
+           says ? cat("'", name, "' tells no more than this function's 'tells'")
+                : cat("what '", name,
+                      "' tells is the same whatever the secrets are, as this "
+                      "function has no 'tells'"),
+           std::move(told));
+  return !done_;
 }
 
 // The operand a call result is the new value of, for a slice in an
@@ -749,7 +812,7 @@ bool Encoder::hasSpecDecl(mlir::func::FuncOp f) {
 // record unused sorts or datatypes in the query.
 bool Encoder::canEncodeType(Type t) {
   if (mlir::isa<IntType, mlir::IndexType, UnboundedIntType, RealType, SortType,
-                RecType, mlir::FloatType, mlir::FunctionType>(t) ||
+                NamesType, RecType, mlir::FloatType, mlir::FunctionType>(t) ||
       t.isInteger(1))
     return true;
   if (auto r = mlir::dyn_cast<RecordType>(t))
@@ -763,7 +826,8 @@ bool Encoder::canEncodeType(Type t) {
 
 // An ordinary function in this module that takes no mutable, atomic or
 // dynamic parameters, returns no buffers, and transitively performs no
-// atomic, foreign, unsafe, address or imported side-effecting operations is
+// atomic, foreign, unsafe, address or imported side-effecting operations, nor
+// calls code it cannot see through a reference or a box, is
 // deterministic: repeated calls on equal arguments return equal values
 // (#375).
 bool Encoder::isPureFunction(mlir::func::FuncOp f) {
@@ -812,9 +876,8 @@ bool Encoder::isPureFunction(mlir::func::FuncOp f) {
     cur.walk([&](Operation *op) {
       if (!ok)
         return;
-      if (isAtomicOp(op) ||
-          mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp, ArbitraryOp, AddressOp,
-                    AtAddressOp>(op)) {
+      if (mayVary(op) || mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp,
+                                   ArbitraryOp, AddressOp, AtAddressOp>(op)) {
         ok = false;
         return;
       }
@@ -943,8 +1006,7 @@ bool Encoder::ensurePureSpecFun(mlir::func::FuncOp callee) {
       Type ft = domain.empty()
                     ? sort
                     : mlir::smt::SMTFuncType::get(ctx_, domain, sort);
-      funs.push_back(create<mlir::smt::DeclareFunOp>(
-          ft, b_.getStringAttr(specSymbol(callee, funs.size()))));
+      funs.push_back(declareSpec(callee, funs.size(), ft));
     }
     if (funs.empty())
       return false;
@@ -1012,9 +1074,9 @@ void Encoder::bindPureCall(mlir::func::FuncOp callee, const Demand &args,
   emitPureCallEqs(callee, args, results, pc);
 }
 
-// An ordinary function whose body is a definition: one scalar result,
-// scalar parameters, and a body of arithmetic, comparisons and pure
-// `if`s, with no call, loop, buffer or abort. It always returns, with
+// An ordinary function whose body is a definition: a scalar result, or a
+// record of them, scalar parameters, and a body of arithmetic, comparisons and
+// pure `if`s, with no call, loop, buffer or abort. It always returns, with
 // exactly the value its body computes, so a call to it in a contract may
 // be unfolded like a spec function's (guarded, as one is, by its
 // precondition). This is what lets a generic's contract, such as
@@ -1030,7 +1092,7 @@ bool Encoder::definesValue(mlir::func::FuncOp f) {
   if (!scalar(f.getFunctionType().getResult(0))) {
     // A spec-only result, such as an allocator's `held m : Alloc.heap`
     // (ADR 0041), read from a record whose other fields may be buffers.
-    if (!mlir::isa<UnboundedIntType, RealType, SortType>(
+    if (!mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(
             f.getFunctionType().getResult(0)))
       return false;
     return projectsValue(f);
@@ -1042,20 +1104,30 @@ bool Encoder::definesValue(mlir::func::FuncOp f) {
   return pureScalar(f, definesValue_, &scan_.functions);
 }
 
+// The same for a function that returns a record of scalars, one result per
+// field (#2276). Only a contract's call of one is unfolded: code's is known by
+// the function's contract, and is the same application as the contract's.
+// Unfolded in code too, the default points of a JSON reader's dead branch took
+// its proof from two seconds to all the memory there was.
+bool Encoder::definesFields(mlir::func::FuncOp f) {
+  return f && f.getNumResults() > 1 && returnsScalars(f) && isPureFunction(f) &&
+         pureScalar(f, definesValue_, &scan_.functions);
+}
+
 // A function with a spec-only result whose body only computes on its
 // parameters, without a call, a loop, an abort or a memory access, as
 // `held (m : bump) : Alloc.heap = m.h` does.
 bool Encoder::projectsValue(mlir::func::FuncOp f) {
   for (Type t : f.getFunctionType().getInputs())
-    if (!mlir::isa<IntType, UnboundedIntType, RealType, SortType, ArrayType,
-                   SliceType>(t) &&
+    if (!mlir::isa<IntType, UnboundedIntType, RealType, SortType, NamesType,
+                   ArrayType, SliceType>(t) &&
         !t.isInteger(1))
       return false;
   bool ok = true;
   f.walk([&](Operation *op) {
     if (mlir::isa<mlir::func::CallOp, mlir::scf::ForOp, mlir::scf::WhileOp,
                   AbortOp, LoadOp, StoreOp>(op) ||
-        isAtomicOp(op))
+        mayVary(op))
       ok = false;
     for (Type t : op->getResultTypes())
       if (mlir::isa<ArrayType, SliceType>(t))

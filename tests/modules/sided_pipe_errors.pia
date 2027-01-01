@@ -1,0 +1,33 @@
+(* What it may not: keep what it knew of a pipe after a call that runs other
+   tasks or a lambda that may take a step, or after it gave the receiver away
+   (ADR 0144, section 4).
+// RUN: piac --emit=interface -o %t %S/Inputs/sided_pipe.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Sided.Pipe.Pipes { Flow, flow, named, push, pop, ready, wait, shut, close, close_with, sender, receiver, ends }
+
+let after_wait (r : borrowed receiver u32) : bool @changes(flow)
+= if ready r then (let _ = wait r (let () : unit => ()) in pop r) else false
+
+let each (f : () -> bool) : bool = f ()
+let after_lambda (r : borrowed receiver u32) : bool @changes(flow)
+= if ready r then (let _ = each (let [borrowed r] () : bool => pop r) in pop r) else false
+
+let gone (r : moved receiver u32) (id : int) : unit @changes(flow r.id)
+  requires id = r.id && Flow.waiting (flow r.id) > 0
+  ensures Flow.waiting (flow id) > 0
+= close r
+
+(* The lambda sends on another pipe than the one that this says may change. *)
+let elsewhere (s : borrowed sender u32) (r : moved receiver u32) : unit @changes(flow r.id)
+= close_with r (let [borrowed s] (x : u32) : unit => push s x)
+
+(*
+// CHECK: :10:60: failed: the precondition of 'Sided.Pipe.pop<u32>' holds
+// CHECK: :14:74: failed: the precondition of 'Sided.Pipe.pop<u32>' holds
+// CHECK: :18:3: failed: the postcondition holds
+// CHECK: :22:87: failed: 'Sided.Pipe.flow' of any other name is as it was, as '@changes' does not name it
+// CHECK: :22:87: failed: no other name of 'Sided.Pipe.flow' is used, as '@changes' does not name it
+// CHECK: :14:64: failed: the precondition of 'Sided.Pipe.pop<u32>' holds
+// CHECK: 6 failed, 0 skipped
+*)

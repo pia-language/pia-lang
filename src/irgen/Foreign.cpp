@@ -1,6 +1,8 @@
 // Gen's methods for lowerings, externs and boxes' operations.
 #include "irgen/Gen.h"
 
+#include "verify/Varying.h"
+
 namespace pia::irgen {
 
 // The `@lower` of `t`'s record type (ADR 0074, section 3), or null.
@@ -797,6 +799,32 @@ bool Gen::passesNoState(const Node &body, const BoxOp &box,
   return false;
 }
 
+// A proof takes a call through a box for a function of the box and the
+// arguments, whatever the box holds, so a box holds no object whose own
+// function may give two results for the same arguments (#2305).
+void Gen::checkPacked() {
+  if (packed_.empty())
+    return;
+  const llvm::DenseSet<mlir::Operation *> varying =
+      verify::varyingFunctions(module_);
+  std::set<std::string> said;
+  for (const Packed &p : packed_)
+    for (const auto &[thunk, requirement] : p.functions) {
+      auto f = module_.lookupSymbol<mlir::func::FuncOp>(thunk);
+      if (!f || !varying.contains(f) ||
+          !said.insert(cat(p.type, " ", thunk)).second)
+        continue;
+      diags_.error(p.at->loc,
+                   cat("a box holds a '", p.type, "', whose '", requirement,
+                       "' may give different results for the same arguments, "
+                       "since it reads an atomic or module state, or calls "
+                       "code that piac does not see; a proof takes a call "
+                       "through a box to give the same each time (ADR 0069), "
+                       "so do not box a '",
+                       p.type, "'"));
+    }
+}
+
 // The body of a box's own op (ADR 0046): one `pia.box_pack`,
 // `pia.box_call`, `pia.box_holds`, `pia.box_unpack`, `pia.box_empty` or
 // `pia.box_drop` of the parameters, which codegen lowers through the
@@ -825,6 +853,12 @@ R Gen::genBoxOp(const Node &body, const BoxOp &box, const sema::FuncSig &sig,
         return std::nullopt;
       thunks.push_back(b_.getStringAttr(t));
     }
+    if (!box.functions.empty())
+      packed_.push_back({&body,
+                         sig.params.empty() || !sig.params.back().type
+                             ? box.descriptor
+                             : typeName(sig.params.back().type),
+                         box.functions});
     mlir::StringAttr drop;
     if (!box.drop.empty()) {
       if (!passesNoState(body, box, box.drop, sig, "the drop"))
@@ -881,6 +915,8 @@ R Gen::genBoxOp(const Node &body, const BoxOp &box, const sema::FuncSig &sig,
     op = create<BoxCallOp>(loc(body), results, b_.getI64IntegerAttr(box.entry),
                            b_.getI64IntegerAttr(box.words), args)
              .getOperation();
+    if (box.function)
+      op->setAttr("pia.function", b_.getUnitAttr());
     if (!box.direct.empty())
       op->setAttr("pia.direct", b_.getStringAttr(box.direct));
     if (!inout.empty()) {
@@ -938,6 +974,12 @@ R Gen::genUnsafe(const Node &n, Type expected) {
   if (n.kids[1]->text == "loan" && n.kids[1]->flags.empty() &&
       !lookup("loan") && overloadSet("loan").empty())
     return genLoan(n, expected);
+  // The form, unless the file has a foreign function `lent` (callOwnLent).
+  if (n.kids[1]->text == "lent" && n.kids[1]->flags.empty())
+    return genLent(n);
+  if (n.kids[1]->text == "pointer" && n.kids[1]->flags.empty() &&
+      !lookup("pointer") && overloadSet("pointer").empty())
+    return genPointer(n);
   syntax::NodePtr call;
   if (n.kids.size() == 2) {
     call = syntax::clone(*n.kids[1]);
@@ -954,6 +996,344 @@ R Gen::genUnsafe(const Node &n, Type expected) {
   if (r)
     passLenders(n, *c);
   return r;
+}
+
+// What a view of `b`'s address is lent from: whose memory it is, and what a
+// write to it reaches. A local that only names a slice of another's memory is
+// not such, nor is one whose value was moved on.
+std::vector<BindingPtr> Gen::lentBy(const Node &b) {
+  std::vector<BindingPtr> out = storageOf(b);
+  llvm::erase_if(out, [&](const BindingPtr &x) {
+    return moved_.contains(x) ||
+           (!x->isParam && !x->region && !x->lenders.empty() &&
+            mlir::isa_and_nonnull<SliceType>(x->type));
+  });
+  return out;
+}
+
+// `unsafe pointer b`: the address of `b`'s first element, as a number
+// (ADR 0147). The number may go anywhere; an `unsafe view` of it in this
+// function is a view of `b`, and lent from what `b` is.
+R Gen::genPointer(const Node &n) {
+  if (n.kids.size() != 3)
+    return fail(n, "'unsafe pointer' takes one buffer, as in "
+                   "'unsafe pointer b'");
+  R buf = genExpr(*n.kids[2], Type());
+  if (!buf)
+    return buf;
+  if (!elementType(buf->type))
+    return fail(
+        n, cat("'unsafe pointer' takes a buffer, found ", typeName(buf->type)));
+  Location l = loc(n);
+  Value whole = buf->value;
+  if (auto a = mlir::dyn_cast<ArrayType>(buf->type))
+    whole = create<SliceOp>(l, SliceType::get(&ctx_, a.getElementType()), whole,
+                            toIndex(l, counterConst(l, 0)),
+                            toIndex(l, counterConst(l, a.getLength())));
+  Value at = startOf(l, whole);
+  // A number is aligned for its size, and a record for its widest field, which
+  // is laid first.
+  Type held = elementType(whole.getType());
+  const bool number = mlir::isa<IntType, mlir::FloatType>(held);
+  if ((number || mlir::isa<RecordType>(held)) && !standIns_.contains(held) &&
+      !contract_ && !ghost_)
+    if (uint64_t align = number ? elementBytes(held) : recordAlign(held);
+        align > 1 && align <= 8) {
+      Type usize = types_.usize();
+      auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+      Value low = create<RemOp>(l, usize, at, counterConst(l, align), wrap);
+      Value have = create<LenOp>(l, b_.getIndexType(), whole);
+      Value none = cmp(l, CmpPredicate::eq, create<FromIndexOp>(l, usize, have),
+                       counterConst(l, 0));
+      derivedAssume(
+          l, create<mlir::arith::OrIOp>(
+                 l, none, cmp(l, CmpPredicate::eq, low, counterConst(l, 0))));
+    }
+  addresses_[sameNumber(at)] = {whole,
+                                contract_ || ghost_ ? std::vector<BindingPtr>()
+                                                    : lentBy(*n.kids[2]),
+                                nullptr};
+  return TV{at, at.getType()};
+}
+
+// Where `buffer` starts, as the verifier counts it: `pia.bytes` is how far
+// apart its elements are, when that is known.
+Value Gen::startOf(Location l, Value buffer) {
+  auto at = create<AddressOp>(l, b_.getIndexType(), buffer);
+  at->setAttr("pia.bytes", b_.getI64IntegerAttr(
+                               elementBytes(elementType(buffer.getType()))));
+  Type usize = types_.usize();
+  Value start = create<FromIndexOp>(l, usize, at);
+  // All of it lies in the address space: a fact of memory, not of the program.
+  if (uint64_t size = elementBytes(elementType(buffer.getType()));
+      size != 0 && !contract_ && !ghost_) {
+    auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+    Value have = create<FromIndexOp>(
+        l, usize, create<LenOp>(l, b_.getIndexType(), buffer));
+    Value bytes =
+        exactWrap(create<MulOp>(l, usize, have, counterConst(l, size), wrap));
+    Value end = exactWrap(create<AddOp>(l, usize, start, bytes, wrap));
+    // `start` is bounded by itself too: the sum alone says nothing of a
+    // number so large that adding to it wraps in the solver's width.
+    Value top = counterConst(l, std::numeric_limits<uint64_t>::max());
+    derivedAssume(l, cmp(l, CmpPredicate::ge, start, counterConst(l, 0)));
+    derivedAssume(l, cmp(l, CmpPredicate::le, start, top));
+    derivedAssume(l, cmp(l, CmpPredicate::le, end, top));
+  }
+  return start;
+}
+
+// What `v` was before it was converted to types that hold it: an `if` that
+// chooses an address may have a wider type than one.
+Value Gen::sameNumber(Value v) {
+  while (auto to = v.getDefiningOp<ConvertOp>()) {
+    if (to.getOverflow() != OverflowMode::proof)
+      break;
+    v = to.getInput();
+  }
+  return v;
+}
+
+// Where in a buffer an address is, when it was made by `unsafe pointer` in
+// this function (ADR 0147), or its bytes are said to be lent (ADR 0148). Null
+// for any other number. What was said of it last counts, where it was said on
+// every way here.
+std::optional<Gen::Place> Gen::placeOf(Value v) {
+  const Value same = sameNumber(v);
+  if (auto it = addresses_.find(same); it != addresses_.end()) {
+    const Known &k = it->second;
+    return Place{v, k.buffer, {}, k.lenders, k.over};
+  }
+  auto step = [&](Value from, bool less, Value by) -> std::optional<Place> {
+    std::optional<Place> at = placeOf(from);
+    if (at)
+      at->steps.emplace_back(less, by);
+    return at;
+  };
+  if (auto add = same.getDefiningOp<AddOp>()) {
+    if (placeOf(add.getRhs()))
+      return step(add.getRhs(), false, add.getLhs());
+    return step(add.getLhs(), false, add.getRhs());
+  }
+  if (auto sub = same.getDefiningOp<SubOp>())
+    return step(sub.getLhs(), true, sub.getRhs());
+  return std::nullopt;
+}
+
+// Whether a buffer of `t` is one buffer per field, or may be at an instance.
+bool Gen::elementsAreFields(Type t) {
+  return mlir::isa<RecordType, RecType>(t) || sizeUnknown(t);
+}
+
+// Whether only an instance knows the bytes of `t`, in a proof over sorts.
+bool Gen::sizeUnknown(Type t) {
+  return checking_ && (standIns_.contains(t) || mentionsStandIn(t));
+}
+
+// The bytes an element of `t` takes, which for a type that holds a type
+// parameter's are at least those of its other fields.
+Value Gen::elementSize(Location l, Type t) {
+  if (!sizeUnknown(t)) {
+    uint64_t bytes = elementBytes(t);
+    noBytes_ |= bytes == 0 && !contract_ && !ghost_;
+    return saySize(counterConst(l, bytes), t);
+  }
+  auto rec = mlir::dyn_cast<RecordType>(t);
+  uint64_t least = elementBytes(t);
+  if (!rec || standIns_.contains(t) || least <= 1 || contract_ || ghost_)
+    return standInSize(l, t);
+  mlir::Operation *before = lastMade();
+  Value s = sizeSymbol(l, t);
+  // A field that is a record with a size of its own is counted by it. One of a
+  // type parameter's may take no bytes at all.
+  Value sum;
+  bool exact = true; // `least` and `sum` leave out type parameters' fields only
+  for (auto [i, f] : llvm::enumerate(rec.getFieldTypes())) {
+    uint64_t known = mlir::isa<RecordType>(f) && !rec.isSpecField(i) &&
+                             !standIns_.contains(f) && sizeUnknown(f)
+                         ? recordBytes(f)
+                         : 0;
+    if (known == 0) {
+      // A slice takes 16 bytes for each field of its elements, so of a type
+      // parameter's only an instance knows it.
+      exact &= rec.isSpecField(i) || standIns_.contains(f) || !sizeUnknown(f);
+      continue;
+    }
+    least -= known;
+    Value one = elementSize(l, f);
+    auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+    sum =
+        sum ? exactWrap(create<AddOp>(l, types_.usize(), sum, one, wrap)) : one;
+  }
+  auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+  Value all = counterConst(l, least);
+  if (sum)
+    all = exactWrap(create<AddOp>(l, types_.usize(), sum, all, wrap));
+  // With its type parameters' fields, which `least` leaves out, that is all
+  // there is: a buffer of records is one buffer per field, with no padding.
+  if (!exact) {
+    derivedAssume(l, cmp(l, CmpPredicate::ge, s, all));
+    markSizeFacts(s.getDefiningOp(), before);
+    return s;
+  }
+  Value whole = all;
+  for (auto [i, f] : llvm::enumerate(rec.getFieldTypes()))
+    if (!rec.isSpecField(i) && standIns_.contains(f))
+      whole = exactWrap(
+          create<AddOp>(l, types_.usize(), whole, sizeSymbol(l, f), wrap));
+  derivedAssume(l, cmp(l, CmpPredicate::eq, s, whole));
+  markSizeFacts(s.getDefiningOp(), before);
+  return s;
+}
+
+// A buffer of records as the bytes that a cast laid its fields in, one after
+// the other. That they lie so is vouched for by the `unsafe pointer`, where a
+// cast checks it when it runs (#2397), and is in the trust report.
+Value Gen::bytesOfRecords(Location l, const Place &at) {
+  Type usize = types_.usize(), held = elementType(at.buffer.getType());
+  auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+  Value have = create<FromIndexOp>(
+      l, usize, create<LenOp>(l, b_.getIndexType(), at.buffer));
+  Value each = elementSize(l, held);
+  Value count = exactWrap(create<MulOp>(l, usize, have, each, wrap));
+  auto start = create<AddressOp>(l, b_.getIndexType(), at.buffer);
+  start->setAttr("pia.vouched", b_.getUnitAttr());
+  Type byte = types_.builtin("u8");
+  auto view = create<ViewOp>(l, SliceType::get(&ctx_, byte),
+                             create<FromIndexOp>(l, usize, start).getResult(),
+                             toIndex(l, count));
+  for (const char *mark : {"pia.within", "pia.aligned", "pia.vouched"})
+    view->setAttr(mark, b_.getUnitAttr());
+  sayEach(view, each);
+  // It starts where the buffer does.
+  auto first = create<AddressOp>(l, b_.getIndexType(), view.getResult());
+  first->setAttr("pia.bytes", b_.getI64IntegerAttr(1));
+  derivedAssume(l, cmp(l, CmpPredicate::eq,
+                       create<FromIndexOp>(l, usize, first), at.call));
+  return view.getResult();
+}
+
+// The bytes of the buffer that an address is in.
+Value Gen::bytesOf(Location l, const Place &at) {
+  Type held = elementType(at.buffer.getType()), byte = types_.builtin("u8");
+  if (elementsAreFields(held))
+    return bytesOfRecords(l, at);
+  if (held == byte)
+    return at.buffer;
+  Type usize = types_.usize();
+  auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+  Value have = create<FromIndexOp>(
+      l, usize, create<LenOp>(l, b_.getIndexType(), at.buffer));
+  Value each = counterConst(l, elementBytes(held));
+  Value count = exactWrap(create<MulOp>(l, usize, have, each, wrap));
+  Value start = create<FromIndexOp>(
+      l, usize, create<AddressOp>(l, b_.getIndexType(), at.buffer));
+  auto view =
+      create<ViewOp>(l, SliceType::get(&ctx_, byte), start, toIndex(l, count));
+  for (const char *mark : {"pia.within", "pia.aligned"})
+    view->setAttr(mark, b_.getUnitAttr());
+  sayEach(view, each);
+  return view.getResult();
+}
+
+// Whether every pattern of its bits is a value of `t`.
+bool Gen::anyPattern(Type t) {
+  if (auto i = mlir::dyn_cast<IntType>(t)) {
+    unsigned bits = i.getStorageWidth();
+    if (bits % 8 != 0 || bits > 64)
+      return false;
+    llvm::APInt lo = i.isSigned() ? llvm::APInt::getSignedMinValue(bits)
+                                  : llvm::APInt::getMinValue(bits);
+    llvm::APInt hi = i.isSigned() ? llvm::APInt::getSignedMaxValue(bits)
+                                  : llvm::APInt::getMaxValue(bits);
+    return i.contains(i.isSigned() ? lo.sext(kWidth) : lo.zext(kWidth)) &&
+           i.contains(i.isSigned() ? hi.sext(kWidth) : hi.zext(kWidth));
+  }
+  return mlir::isa<mlir::FloatType>(t);
+}
+
+// The bytes of an element that a view reads as they are, 0 where only an
+// instance knows them, and what its address is a multiple of: a word at most,
+// which is the widest thing that memory holds.
+std::pair<uint64_t, uint64_t> Gen::placeNeeds(Type elem) {
+  if (sizeUnknown(elem))
+    return {0, 8};
+  uint64_t size = rawBytes(elem);
+  return {size, recordBytes(elem, /*raw=*/true) ? recordAlign(elem)
+                                                : std::min<uint64_t>(size, 8)};
+}
+
+// `unsafe view a n` where `a` is an address in a buffer the program has: a
+// view of those bytes, as a cast of `b.[k .. k + n * size]` is. That they are
+// the buffer's is the goal of that slice. The address has to be aligned for
+// the elements, which is a goal here and a test at run time in a cast.
+R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
+  Location l = loc(n);
+  Type usize = types_.usize(), elem = sl.getElementType();
+  Value buffer = at.buffer;
+  if (!stillLent(n, at))
+    return std::nullopt;
+  if (at.over)
+    return fail(n, "the bytes at this address were said to be lent as they "
+                   "are, beside the buffer it was taken from; view them in a "
+                   "function that 'requires unsafe lent' of it");
+  if (elementsAreFields(elementType(buffer.getType())))
+    buffer = bytesOfRecords(l, at);
+  Type held = elementType(buffer.getType());
+  uint64_t from = elementBytes(held);
+  const auto [size, align] = placeNeeds(elem);
+  const bool sized = !sizeUnknown(elem);
+  Value bytes =
+      sized ? saySize(counterConst(l, size), elem) : elementSize(l, elem);
+  auto mode = OverflowModeAttr::get(&ctx_, OverflowMode::proof);
+  Value lo = counterConst(l, 0);
+  for (auto [less, by] : at.steps)
+    lo = less ? create<SubOp>(l, usize, lo, by, mode).getResult()
+              : create<AddOp>(l, usize, lo, by, mode).getResult();
+  Value count = create<FromIndexOp>(l, usize, len);
+  Value hi = create<AddOp>(l, usize, lo,
+                           create<MulOp>(l, usize, count, bytes, mode), mode);
+  auto claim = [&](Value ok, const std::string &what) {
+    create<contract::AssertOp>(l, ok)->setAttr("pia.claim",
+                                               b_.getStringAttr(what));
+  };
+  if (from > 1) {
+    Value k = counterConst(l, from);
+    for (Value *end : {&lo, &hi}) {
+      claim(cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, *end, k, mode),
+                counterConst(l, 0)),
+            cat("the view is of whole elements of '", typeName(held), "'"));
+      *end = create<DivOp>(l, usize, *end, k, mode);
+    }
+  }
+  Value part = create<SliceOp>(l, SliceType::get(&ctx_, held), buffer,
+                               toIndex(l, lo), toIndex(l, hi));
+  writable_.insert(&n);
+  lent_[&n] = at.lenders;
+  // The same elements are the slice itself, which the verifier follows.
+  if (held == elem)
+    return TV{part, sl};
+  Value start = create<FromIndexOp>(
+      l, usize, create<AddressOp>(l, b_.getIndexType(), part));
+  if (align > from) {
+    auto first = create<AddressOp>(l, b_.getIndexType(), part);
+    first->setAttr("pia.bytes", b_.getI64IntegerAttr(from));
+    claim(cmp(l, CmpPredicate::eq,
+              create<RemOp>(l, usize, create<FromIndexOp>(l, usize, first),
+                            counterConst(l, align), mode),
+              counterConst(l, 0)),
+          cat("the address is aligned for '", typeName(elem), "'"));
+  }
+  auto view = create<ViewOp>(l, sl, start, len);
+  view->setAttr("pia.within", b_.getUnitAttr());
+  view->setAttr("pia.unsafe", b_.getUnitAttr());
+  if (from == 1)
+    sayEach(view, bytes);
+  // Nothing checks that what the bytes hold is a value of the elements on
+  // either side, so the trust report lists it (#2401).
+  if (!anyPattern(elem) || !anyPattern(held))
+    view->setAttr("pia.raw", b_.getUnitAttr());
+  return TV{view.getResult(), sl};
 }
 
 // `unsafe view addr n`: the n elements at the address addr, such as the
@@ -994,8 +1374,34 @@ R Gen::genView(const Node &n, Type expected) {
   auto len = genIndexValue(*n.kids[3]);
   if (!len)
     return std::nullopt;
+  if (!contract_ && !ghost_)
+    if (std::optional<Place> at = placeOf(addr->value))
+      return viewWithin(n, sl, *at, *len);
   auto op = create<ViewOp>(loc(n), sl, addr->value, *len);
   op->setAttr("pia.unsafe", b_.getUnitAttr());
+  // Nothing says what is at this address. The verifier asks whether it can
+  // be right at all, and the unsafe_hazard lint names it (ADR 0148).
+  // How many elements it asks for is a literal, or not known here (-1).
+  Value count = *len;
+  if (auto from = count.getDefiningOp<ToIndexOp>())
+    count = from.getInput();
+  auto literal = count.getDefiningOp<ConstantOp>();
+  const int64_t asked = literal ? literal.getValue().getLimitedValue(
+                                      std::numeric_limits<int64_t>::max())
+                                : -1;
+  if (!contract_ && !ghost_ && !erased && asked != 0) {
+    const auto [size, align] = placeNeeds(sl.getElementType());
+    op->setAttr("pia.asks",
+                b_.getDenseI64ArrayAttr({static_cast<int64_t>(size),
+                                         static_cast<int64_t>(size ? align : 1),
+                                         asked}));
+    if (n.flags == "unsafe_hazard" ||
+        (itemNow_ && syntax::allowsLint(*itemNow_, "unsafe_hazard")))
+      op->setAttr("pia.accepted", b_.getUnitAttr());
+  }
+  // Elements that take no bytes, or none of them: nothing is there.
+  if (erased || asked == 0)
+    op->setAttr("pia.no_bytes", b_.getUnitAttr());
   if (!mlir::isa<IntType>(sl.getElementType()))
     op->setAttr("pia.raw", b_.getUnitAttr());
   writable_.insert(&n);

@@ -361,6 +361,9 @@ BindingPtr Gen::endsEarly(const Lenders &from) {
     if (x->state || x->ofState ||
         (x->region && x->regionOf.empty() && x->name == "program"))
       continue;
+    // Bytes that this function may give away do not end with it (ADR 0148).
+    if (x->mayGive)
+      continue;
     if (!x->kept)
       return x;
     if (BindingPtr y = endsEarly(x->lenders))
@@ -529,6 +532,7 @@ BindingPtr Gen::arraysWithin(const BindingPtr &b) {
 // The same for each array that `n`, with the value `v`, may be.
 void Gen::arrayLenders(const Node &n, Value v, Lenders &out) {
   switch (n.kind) {
+  case NodeKind::Reading:
   case NodeKind::Sequence:
     arrayLenders(*n.kids.back(), v, out);
     return;
@@ -767,14 +771,17 @@ void Gen::noteLenders(const Node &n, const TV &r) {
         addLenders(l, {b});
     } else if (viewsStorage(r.type) && !ownsSlicesWithin(r.type)) {
       // A slice the element only shares borrows what the buffer's
-      // elements do.
+      // elements do. It does not point into the bytes that were lent at an
+      // address, so it may be used after they are given back (ADR 0148).
       l = lendersOf(*n.kids[0]);
+      llvm::erase_if(l, [](const BindingPtr &x) { return x->atAddress; });
     }
     break;
   case NodeKind::ListLit:
     for (const syntax::NodePtr &k : n.kids)
       addLenders(l, lendersOf(*k));
     break;
+  case NodeKind::Reading:
   case NodeKind::Sequence:
     l = lendersOf(*n.kids.back());
     w = writable(*n.kids.back());
@@ -1083,40 +1090,91 @@ std::string Gen::stillUsed(const BindingPtr &x, const Node &at,
   return cat("'", x->name, "' is used later, at ", where(*use));
 }
 
-void Gen::forgetBuffers(Location l, Value v, Type t, Type elem,
-                        llvm::ArrayRef<Value> except, Value by) {
+// The buffer written through, when it is a plain slice: a write through a
+// cast view's face, or into bytes that have faces, says itself which bytes it
+// wrote (ADR 0130). A store to atomic cells does not.
+Value Gen::plainSlice(Value by) {
+  auto t = by ? mlir::dyn_cast<SliceType>(by.getType()) : SliceType();
+  return t && mlir::isa<IntType, mlir::FloatType>(t.getElementType()) ? by
+                                                                      : Value();
+}
+
+bool Gen::forgetBuffers(Location l, Value v, Type t, Type elem,
+                        llvm::ArrayRef<Value> except, Value by,
+                        llvm::function_ref<bool(const StorageKey &)> known) {
   if (!v || !t)
-    return;
+    return false;
   if (auto st = mlir::dyn_cast<SliceType>(t)) {
     if (elem && st.getElementType() != elem)
-      return;
+      return false;
     StorageKey self = storageKey(v);
     if (llvm::any_of(except,
                      [&](Value e) { return e && storageKey(e) == self; }))
-      return;
-    // The buffer written through, when it is a plain slice: a write
-    // through a cast view's face, or into bytes that have faces, says
-    // itself which bytes it wrote (ADR 0130).
-    Value through;
-    if (by)
-      if (auto bt = mlir::dyn_cast<SliceType>(by.getType()))
-        if (mlir::isa<IntType, mlir::FloatType>(bt.getElementType()))
-          through = by;
-    auto h = create<contract::HavocOthersOp>(l, v, v, through, Value(), Value(),
-                                             Value());
+      return false;
+    if (known && known(self))
+      return true;
+    auto h = create<contract::HavocOthersOp>(l, v, v, plainSlice(by), Value(),
+                                             Value(), Value());
     h->setAttr("pia.lent", b_.getUnitAttr());
-    return;
+    return false;
   }
   auto rt = mlir::dyn_cast<RecordType>(t);
   if (!rt || !holdsSlice(rt))
-    return;
+    return false;
+  bool left = false;
   for (auto [j, name] : llvm::enumerate(rt.getFieldNames())) {
     Type ft = rt.getFieldTypes()[j];
     if (rt.isSpecField(j) || !holdsSlice(ft))
       continue;
-    forgetBuffers(l, create<FieldOp>(l, ft, v, name).getResult(), ft, elem,
-                  except, by);
+    auto f = create<FieldOp>(l, ft, v, name);
+    if (!forgetBuffers(l, f.getResult(), ft, elem, except, by, known))
+      continue;
+    left = true;
+    // Left in, an unused read would keep the record alive in the proof.
+    if (f->use_empty())
+      f->erase();
   }
+  return left;
+}
+
+// Whether the buffer `key`, which the record `x` holds, is one that another
+// binding names, so that what a write does to it is known without `x`
+// (#2370). `x` borrows from whatever lent any of its fields, so a write to
+// one of them would forget the rest: in `{ a = a; b = b }`, a write to `b`
+// says nothing of `a`. The binding's own loans say whether the write
+// reaches it, and forgetLoans follows those too. `written` are the bindings
+// the write started from: of what they name, only the buffer that `by`
+// writes is followed by the verifier.
+bool Gen::namedApart(const Binding &x, const StorageKey &key, Value by,
+                     const std::set<Binding *> &written,
+                     const std::set<Binding *> *rebound) {
+  // What `x` did not take from another value is its own to forget.
+  if (!x.value || storageKey(x.value).first == key.first)
+    return false;
+  // forgetBuffers says nothing of a fixed array, so one that borrows is not
+  // followed.
+  Type leaf = key.first.getType();
+  for (llvm::StringRef name : key.second)
+    leaf = mlir::cast<RecordType>(leaf)
+               .getFieldTypes()[*mlir::cast<RecordType>(leaf).fieldIndex(name)];
+  bool slice = mlir::isa<SliceType>(leaf);
+  bool direct = by && storageKey(by).first == key.first;
+  bool named = false;
+  for (const auto &scope : scopes_)
+    for (const auto &[name, y] : scope) {
+      if (!y || y.get() == &x || !y->value || !y->type || y->closure)
+        continue;
+      StorageKey its = storageKey(y->value);
+      if (its.first != key.first || its.second.size() > key.second.size() ||
+          !std::equal(its.second.begin(), its.second.end(), key.second.begin()))
+        continue;
+      if (moved_.contains(y) || (rebound && rebound->contains(y.get())) ||
+          (!direct && written.contains(y.get())) ||
+          (!slice && !y->lenders.empty()))
+        return false;
+      named = true;
+    }
+  return named;
 }
 
 // The storage of each slice `v`, of type `t`, holds: itself, or every
@@ -1685,6 +1743,7 @@ void Gen::forgetLoans(Location l, const BindingPtr &lender, Type elem,
     if (BindingPtr own = work[i].lender->selfLoan;
         own && seen.insert(own.get()).second)
       work.push_back({own, work[i].any, true});
+  const std::set<Binding *> written = seen;
   while (!work.empty()) {
     LoanWork from = work.back();
     work.pop_back();
@@ -1715,8 +1774,11 @@ void Gen::forgetLoans(Location l, const BindingPtr &lender, Type elem,
             mlir::isa<SliceType>(x->type) &&
             storageKey(x->value).first == storageKey(by).first)
           continue;
+        const Binding &holder = *x;
         forgetBuffers(l, x->value, x->type, from.any ? Type() : elem, except,
-                      by);
+                      by, [&](const StorageKey &key) {
+                        return namedApart(holder, key, by, written, rebound);
+                      });
       }
   }
 }
@@ -2234,6 +2296,13 @@ bool Gen::wroteThrough(const Node &at, const BindingPtr &b,
     // in the lender already.
     if (holdsEach(loc(at), *x, self))
       continue;
+    // A fixed array is written in place through its slices, which the
+    // verifier follows, but not through a `cast` of one or a slice that a
+    // call lent (#2393).
+    if (mlir::isa<ArrayType>(x->type) && llvm::none_of(self, [&](Value v) {
+          return v && bufferOf(v) == bufferOf(x->value);
+        }))
+      forgetArray(loc(at), x->value, by);
     // A plain slice may be viewed as another type (`cast`), so all of
     // it is forgotten, not only buffers of the written element type.
     forgetBuffers(loc(at), x->value, x->type,
@@ -2248,6 +2317,70 @@ bool Gen::wroteThrough(const Node &at, const BindingPtr &b,
         by);
   }
   return true;
+}
+
+// Whether a `t` is or holds atomic cells.
+bool Gen::holdsCells(Type t, unsigned depth) {
+  if (!t || depth > 8)
+    return false;
+  if (mlir::isa<AtomicType>(t))
+    return true;
+  if (Type e = elementType(t))
+    return holdsCells(e, depth + 1);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  return rt && llvm::any_of(rt.getFieldTypes(),
+                            [&](Type f) { return holdsCells(f, depth + 1); });
+}
+
+// `at`, one or more atomic cells in `buffer`, was stored to. Each load of a
+// cell is a fresh value, so only the plain buffers the cells were `cast` from
+// have to be forgotten (#2394). Cells may be stored to through a read-only
+// borrow, so this is no write that the borrow rules see (wroteThrough).
+void Gen::wroteCells(const Node &at, Value buffer) {
+  if (contract_ || ghost_)
+    return;
+  // What holds the cells as cells is not what they were cast from.
+  if (auto cell = buffer.getDefiningOp<AtomicAtOp>())
+    buffer = cell.getBuffer();
+  Value from = bufferOf(buffer);
+  bool cast =
+      from && (castSource(from) || from.getDefiningOp<mlir::func::CallOp>());
+  std::vector<BindingPtr> work = lendersOf(at);
+  BindingPtr root = rootOf(at);
+  if (root)
+    work.insert(work.end(), root->lenders.begin(), root->lenders.end());
+  std::set<Binding *> seen = {root.get()};
+  Location l = loc(at);
+  // Tasks may store to one cell beside each other, so a task that borrows it
+  // is no reason to refuse the store (forgetLoans).
+  llvm::SaveAndRestore<const Node *> noItem(itemNow_, nullptr);
+  while (!work.empty()) {
+    BindingPtr x = work.back();
+    work.pop_back();
+    if (!x || !seen.insert(x.get()).second)
+      continue;
+    if (x->region || x->arena || x->selfLent || x->kept) {
+      if (x->ofState)
+        forgetBorrowers(l, x, Type());
+      continue;
+    }
+    work.insert(work.end(), x->lenders.begin(), x->lenders.end());
+    if (!x->value || !x->type ||
+        !(mlir::isa<ArrayType>(x->type) || holdsSlice(x->type)) ||
+        (holdsCells(x->type) && !(cast && mlir::isa<RecordType>(x->type))))
+      continue;
+    if (mlir::isa<ArrayType>(x->type))
+      forgetArray(l, x->value, buffer);
+    forgetBuffers(l, x->value, x->type, Type(), {}, buffer);
+    forgetBorrowers(l, x, Type());
+  }
+}
+
+// Every element of the fixed array `array` is unknown now: `by` wrote it.
+void Gen::forgetArray(Location l, Value array, Value by) {
+  create<contract::HavocOthersOp>(l, array, array, plainSlice(by), Value(),
+                                  Value(), Value())
+      ->setAttr("pia.lent", b_.getUnitAttr());
 }
 
 // A call ran a lambda that writes what it captures, and left `closure`:
@@ -2363,6 +2496,8 @@ bool Gen::loanApart(const BindingPtr &b, const Node &at,
 bool Gen::notLent(const BindingPtr &b, const Node &at, const std::string &how) {
   if (contract_ || ghost_ || writingBack_)
     return true;
+  if (!notRead(b, at, how))
+    return false;
   for (const auto &[w, src] : walking_)
     if (w == b) {
       fail(at, cat("'", b->name, "' is lent to the walk at ", where(*src),

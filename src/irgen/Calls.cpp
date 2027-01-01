@@ -1,5 +1,6 @@
 // Gen's methods for calls and what their arguments may share.
 #include "irgen/Gen.h"
+#include "syntax/NamedStates.h"
 
 #include <format>
 
@@ -439,6 +440,9 @@ R Gen::genApply(const Node &n, Type expected) {
         return fail(n, "'abort' takes '()'");
       return genAbort(n, expected);
     }
+    if (fn.text == syntax::kNamesAt || fn.text == syntax::kNamesPut ||
+        fn.text == syntax::kNamesFill || fn.text == syntax::kNamesFresh)
+      return genNames(n, expected);
     if (fn.text == "bnot") {
       if (argc != 1)
         return fail(n, "'bnot' takes one argument");
@@ -525,6 +529,9 @@ R Gen::genApply(const Node &n, Type expected) {
                        "w : [u32] = cast b'");
       return genCast(n, expected);
     }
+    if ((fn.text == "writable" || fn.text == "readable") && !lookup(fn.text) &&
+        overloadSet(fn.text).empty())
+      return genWritable(n, fn.text == "readable");
     if (fn.text == "len") {
       if (argc != 1)
         return fail(n, "'len' takes one argument");
@@ -622,7 +629,11 @@ R Gen::genApply(const Node &n, Type expected) {
         first = boundCall_->getPrevNode();
         b_.setInsertionPoint(boundCall_);
       }
-      R v = genExpr(*n.kids[1], Type());
+      R v;
+      {
+        llvm::SaveAndRestore<bool> old(inOld_, true);
+        v = genExpr(*n.kids[1], Type());
+      }
       for (auto &[b, value] : saved)
         b->value = value;
       if (!v)
@@ -1302,7 +1313,8 @@ std::string Gen::mayBeWritten(const Passed &x) {
 bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
                                  const std::vector<const Node *> &args,
                                  llvm::ArrayRef<Value> operands,
-                                 llvm::ArrayRef<BorrowedWrite> lambdas) {
+                                 llvm::ArrayRef<BorrowedWrite> lambdas,
+                                 llvm::ArrayRef<Lent> lents) {
   if (args.size() != sig.params.size() || operands.size() != args.size())
     return true;
   std::vector<Passed> passed = passedBy(sig, args, operands, lambdas);
@@ -1312,10 +1324,14 @@ bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
       slotTaken(*p.node, *p.node, true);
   if (!contract_ && !ghost_ && !checkViewsApart(sig, args, passed))
     return false;
+  for (const Lent &x : lents)
+    passed.push_back({x.param, &sig.params[x.param], args[x.param], x.part,
+                      x.part.getType(), true, "", x.lenders});
   std::vector<std::optional<std::vector<BindingPtr>>> storage(passed.size());
   auto storageAt = [&](size_t i) -> const std::vector<BindingPtr> & {
     if (!storage[i])
-      storage[i] = storageOf(*passed[i].node);
+      storage[i] =
+          passed[i].lenders ? *passed[i].lenders : storageOf(*passed[i].node);
     return *storage[i];
   };
   for (size_t i = 0; i < passed.size(); ++i) {
@@ -1339,6 +1355,8 @@ bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
         continue;
       // Each pair once, when both may be written.
       if (j < i && y.written)
+        continue;
+      if (noElements(x.value) || noElements(y.value))
         continue;
       std::string what = argumentsFor(x, y, sig);
       Value bx = bufferOf(x.value), by = bufferOf(y.value);
@@ -1449,6 +1467,24 @@ bool Gen::lendsFresh(const sema::FuncSig &sig) {
           }));
 }
 
+// Whether `v` is a slice such as `m.mem.[0 .. 0]`, which holds no element, so
+// it shares none.
+bool Gen::noElements(Value v) {
+  while (Value from = castSource(v))
+    v = from;
+  auto s = v.getDefiningOp<SliceOp>();
+  if (!s)
+    return false;
+  auto constant = [](Value i) {
+    if (auto x = i.getDefiningOp<ToIndexOp>())
+      i = x->getOperand(0);
+    return i.getDefiningOp<ConstantOp>();
+  };
+  ConstantOp lo = constant(s.getLo()), hi = constant(s.getHi());
+  return lo && hi && lo.getValue() == hi.getValue() &&
+         !lo->hasAttr("pia.cost_of") && !hi->hasAttr("pia.cost_of");
+}
+
 // What a function returns as `borrowed(r) out` is memory that nothing else
 // holds: callers take two such results to be apart, and apart from what the
 // allocator lends next (#1967). So at each place the body returns, a slice it
@@ -1557,22 +1593,6 @@ bool Gen::checkFreshResult(const Node &n, const TV &result) {
       return k.first.getDefiningOp<EmptyOp>() != nullptr;
     });
     return keys;
-  };
-  // `m.mem.[0 .. 0]` holds no element, so it shares none.
-  auto noElements = [](Value v) {
-    while (Value from = castSource(v))
-      v = from;
-    auto s = v.getDefiningOp<SliceOp>();
-    if (!s)
-      return false;
-    auto constant = [](Value i) {
-      if (auto x = i.getDefiningOp<ToIndexOp>())
-        i = x->getOperand(0);
-      return i.getDefiningOp<ConstantOp>();
-    };
-    ConstantOp lo = constant(s.getLo()), hi = constant(s.getHi());
-    return lo && hi && lo.getValue() == hi.getValue() &&
-           !lo->hasAttr("pia.cost_of") && !hi->hasAttr("pia.cost_of");
   };
   llvm::SmallVector<Value> lent;
   leaves(result.value, result.type, lent, /*all=*/false);
@@ -1999,13 +2019,15 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                         sayProgram(x)));
     if (llvm::is_contained(param.regions, "program") && !param.spec &&
         !contract_ && !ghost_)
-      mayKeep(*args[i], c->value, param);
+      mayKeep(*args[i], c->value, sig, i);
     bool isOut = sema::hasModifier(param.modifiers, "out");
     bool isInout = !isOut && sema::hasModifier(param.modifiers, "inout");
     if ((isOut || (isInout && !param.keeps)) && !param.spec &&
         args[i]->kind == NodeKind::Name && args[i]->flags.empty())
       if (BindingPtr b = lookup(args[i]->text))
-        if (!notLent(
+        if (!notRead(b, *args[i],
+                     cat("passed to '", sig.name, "', which may write it,")) ||
+            !notLent(
                 b, *args[i],
                 isOut
                     ? cat("passed to '", param.name, "', which makes it anew,")
@@ -2175,6 +2197,9 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
     if (b && b->isMutable && !path.empty() &&
         !notLent(b, *root, "given a new field"))
       return std::nullopt;
+    if (b && !notRead(b, *root,
+                      cat("passed to '", sig.name, "', which may write it,")))
+      return std::nullopt;
     if (!b || !b->isMutable)
       return fail(
           a, cat("'", sig.params[i].name, "' of '", sig.name, "' is '",
@@ -2243,12 +2268,16 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                          "buffer you may write, an 'out' or 'inout' "
                          "parameter or a 'mutable' local"));
     }
+  std::vector<Lent> lents;
+  if (!lendBytes(n, sig, args, operands, lents))
+    return std::nullopt;
   if (!contract_ && !ghost_ &&
       !(sig.item &&
         (hasFlag(*sig.item, "spec") || hasFlag(*sig.item, "lemma"))) &&
       !checkDisjointArguments(n, sig, args, operands,
                               llvm::ArrayRef<BorrowedWrite>(borrowedWrites_)
-                                  .drop_front(writesBefore)))
+                                  .drop_front(writesBefore),
+                              lents))
     return std::nullopt;
   // In a definition check, a requirement's precondition is a goal at
   // each call, which its uninterpreted function cannot raise itself
@@ -2346,7 +2375,16 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
         root = root->kids[0].get();
       BindingPtr rb = root->kind == NodeKind::Name && root->flags.empty()
                           ? lookup(root->text)
-                          : nullptr;
+                          : bufferNamed(*args[i]);
+      // An argument with no name, such as `cast b` or `if c then a else b`,
+      // is lent from what its parts are (#2393).
+      bool unnamed =
+          !rb && root->kind != NodeKind::Name && root->kind != NodeKind::Index;
+      if (unnamed) {
+        rb = std::make_shared<Binding>();
+        rb->name = "the argument";
+        rb->lenders = storageOf(*args[i]);
+      }
       if (!rb || !lendsStorage(rb))
         continue;
       // The call may write only elements of the argument's slices'
@@ -2369,7 +2407,20 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       eraseDeadFields(fieldReads);
       if (!ok)
         return std::nullopt;
+      // Nor is it known which of a lender's plain loans it is.
+      if (unnamed)
+        for (const BindingPtr &x : Lenders(rb->lenders))
+          if (!x->region && !x->arena && !x->selfLent && !x->kept)
+            forgetBorrowers(loc(n), x, Type());
     }
+  if (out && !takeBack(args, lents, sig))
+    return std::nullopt;
+  // A call given atomic cells may store to them, however it borrows them.
+  if (!contract_ && !ghost_)
+    for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
+      if (const sema::Param &p = sig.params[i];
+          !p.spec && p.type && holdsCells(p.type))
+        wroteCells(*args[i], operands[i]);
   // And slices kept in elements, or read from one, that view what the
   // call wrote are stale (#1715).
   if (out && !contract_ && !ghost_)

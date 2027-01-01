@@ -28,27 +28,27 @@ let force () : unit = count <- count + 1
 let main () : i32 = (twice (); start (); if get () <= 100 then 0 else 1)
 
 (*
-// CHECK: module_state.pia:13:41: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:13:41: proved: the first value of 'count' meets its invariant [presburger]
 // CHECK: module_state.pia:16:25: proved: the index is within bounds [intervals]
 // CHECK: module_state.pia:16:51: proved: the index is within bounds [intervals]
 // CHECK: module_state.pia:16:57: proved: '+' does not overflow u32 [presburger]
 // CHECK: module_state.pia:16:42: proved: the index is within bounds [intervals]
-// CHECK: module_state.pia:13:41: proved: the postcondition holds [smt]
+// CHECK: module_state.pia:13:41: proved: 'bump' keeps the invariant of 'count' [smt]
 // CHECK: module_state.pia:18:23: proved: the index is within bounds [intervals]
 // CHECK: module_state.pia:22:3: proved: the index is within bounds [intervals]
 // CHECK: module_state.pia:21:3: proved: the postcondition holds [presburger]
-// CHECK: module_state.pia:13:41: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:13:41: proved: 'get' keeps the invariant of 'count' [presburger]
 // CHECK: module_state.pia:20:1: proved: the postcondition holds [presburger]
 // CHECK: module_state.pia:24:24: proved: the precondition of 'bump' holds [presburger]
 // CHECK: module_state.pia:24:33: proved: the precondition of 'bump' holds [presburger]
-// CHECK: module_state.pia:13:41: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:13:41: proved: 'twice' keeps the invariant of 'count' [presburger]
 // CHECK: module_state.pia:26:32: proved: the index is within bounds [intervals]
 // CHECK: module_state.pia:26:38: proved: '+' does not overflow u32 [presburger]
 // CHECK: module_state.pia:26:23: proved: the index is within bounds [intervals]
-// CHECK: module_state.pia:13:41: failed: the postcondition holds
+// CHECK: module_state.pia:13:41: failed: 'force' keeps the invariant of 'count'
 // CHECK: module_state.pia:28:22: proved: the precondition of 'twice' holds [presburger]
 // CHECK: module_state.pia:28:45: proved: the precondition of 'get' holds [presburger]
-// CHECK: module_state.pia:13:41: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:13:41: proved: 'main' keeps the invariant of 'count' [presburger]
 // CHECK: module_state.pia:28:22: proved: the precondition of 'main' holds [presburger]
 // CHECK: 21 proved, 1 failed, 0 skipped
 *)

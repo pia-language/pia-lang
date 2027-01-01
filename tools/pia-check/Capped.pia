@@ -1,0 +1,211 @@
+(* Pia.Check.Capped: a sum that a goal names instead of working it out (ADR 0122,
+   amendment 1).
+
+   What a function costs is added with `pia.add overflow=2`, which stops at the
+   most that its type has. Where a module knows `Pia.Math.Cost.sadd`, piac has
+   goals say `const spec.Pia.Math.Cost.sadd` of the two numbers. That name stands
+   for a function of the file, and the code of it has to be such a sum:
+
+     if a <= most - b then a + b else most
+
+   So the rule reads the name's function, whatever it is called. *)
+module Pia.Check.Capped : Capped
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, near, wide_as, the_width, same_text, is_same_text, same_number, is_same_number, is_known, the_term, the_operand, does_have, the_top }
+
+interface Capped = sig
+  (** Operation i of the function whose first is o is of class q, has as many
+      operands, and is in branch r of operation p, counted from 1, or in none. *)
+  let spec placed : (c : core) -> (k : code) -> (o : usize) -> (i : int{0..8}) -> (q : u8) -> (m : u32) -> (p : u32) -> (r : u32) -> bool
+  (** Operation o gives value v, of type t, and nothing else. *)
+  let spec yields : (k : code) -> (vb : usize) -> (o : usize) -> (v : int{0..7}) -> (t : u32) -> bool
+  (** Operation o is the largest number of type t. *)
+  let spec largest : (c : core) -> (k : code) -> (l : logic) -> (o : usize) -> (t : u32) -> bool
+  (** What the operations of the code are, what they give, and what of. *)
+  let spec shaped : (c : core) -> (k : code) -> (o : usize) -> bool
+  let spec valued : (k : code) -> (vb : usize) -> (o : usize) -> (t : u32) -> bool
+  let spec wired : (k : code) -> (o : usize) -> bool
+  (** Function g gives the sum of its two numbers of type t, or the most that t
+      has where the sum is more. *)
+  let spec caps : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (t : u32) -> bool
+  (** The name h is `const spec.` and the name of function g. *)
+  let spec titled : (c : core) -> (l : logic) -> (h : u32) -> (g : usize) -> bool
+  let spec stands : (c : core) -> (k : code) -> (l : logic) -> (h : u32) -> (t : u32) -> (g : usize) -> bool
+  (** One of the first m functions is such a sum, of the name h. *)
+  let spec some_stand : (c : core) -> (k : code) -> (l : logic) -> (h : u32) -> (t : u32) -> (m : usize) -> bool
+  (** Value v, what operation o gives, has the term that such a function makes of
+      the terms of the operands, all of one type. *)
+  let spec adds_up : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+  let does_add_up : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+    ensures result = adds_up c k l n b o v
+end
+
+let spec placed (c : core) (k : code) (o : usize) (i : int{0..8}) (q : u8) (m : u32) (p : u32) (r : u32) : bool @opaque
+= o < 0xffff_fff0 && means c.class c.oname (o + i) = q && has k (o + i) m && get c.parent (o + i) = p && (p = 0 || get k.region (o + i) = r)
+
+let spec yields (k : code) (vb : usize) (o : usize) (v : int{0..7}) (t : u32) : bool @opaque
+= vb < 0xffff_fff0 && get k.gives o = 1 && get k.made o = v + 1 && (v = 4 || get k.types (vb + v) = t)
+
+let spec largest (c : core) (k : code) (l : logic) (o : usize) (t : u32) : bool @opaque
+= let p : near = start l.nend t + 9 in
+  means c.class k.detail o = 95 && flag l.names p = 48 && flag l.names (p + 1) = 44 && flag l.names (p + 2) = 32 &&
+  same_number l.names (p + 3) 62 (start l.nend (get k.detail o) + 6) 32
+
+let spec shaped (c : core) (k : code) (o : usize) : bool @opaque
+= placed c k o 0 67 0 0 0 && placed c k o 1 75 2 0 0 && placed c k o 2 69 2 0 0 && placed c k o 3 81 1 0 0 &&
+  placed c k o 4 74 2 4 0 && placed c k o 5 82 1 4 0 && placed c k o 6 67 0 4 1 && placed c k o 7 82 1 4 1 && placed c k o 8 203 1 0 0
+
+let spec valued (k : code) (vb : usize) (o : usize) (t : u32) : bool @opaque
+= o < 0xffff_fff0 && vb < 0xffff_fff0 && get k.types vb = t && get k.types (vb + 1) = t &&
+  yields k vb o 2 t && yields k vb (o + 1) 3 t && yields k vb (o + 2) 4 t && yields k vb (o + 3) 5 t && yields k vb (o + 4) 6 t && yields k vb (o + 6) 7 t
+
+let spec wired (k : code) (o : usize) : bool @opaque
+= o < 0xffff_fff0 && operand k (o + 1) 0 = 2 && operand k (o + 1) 1 = 1 && operand k (o + 2) 0 = 0 && operand k (o + 2) 1 = 3 && operand k (o + 3) 0 = 4 &&
+  operand k (o + 4) 0 = 0 && operand k (o + 4) 1 = 1 && operand k (o + 5) 0 = 6 && operand k (o + 7) 0 = 7 && operand k (o + 8) 0 = 5
+
+let spec caps (c : core) (k : code) (l : logic) (g : usize) (t : u32) : bool @opaque
+= let o : usize = start c.fend g in
+  g < len c.fname && get c.how g < 7 && get k.takes g = 2 && get c.fend g = o + 9 && shaped c k o && valued k (start k.vend g) o t && wired k o &&
+  means c.class k.detail (o + 1) = 84 && means c.class k.detail (o + 2) = 90 && means c.class k.detail (o + 4) = 84 &&
+  largest c k l o t && largest c k l (o + 6) t
+
+let spec titled (c : core) (l : logic) (h : u32) (g : usize) : bool @opaque
+= let p : near = start l.nend h in
+  let q = start l.nend (get c.fname g) in
+  let to = get l.nend (get c.fname g) in
+  let m : int{0..65} = if to < q then 0 else if to - q > 65 then 0 else to - q in
+  m <> 0 && get l.nend h = p + 11 + m &&
+  flag l.names p = 99 && flag l.names (p + 1) = 111 && flag l.names (p + 2) = 110 && flag l.names (p + 3) = 115 && flag l.names (p + 4) = 116 && flag l.names (p + 5) = 32 &&
+  flag l.names (p + 6) = 115 && flag l.names (p + 7) = 112 && flag l.names (p + 8) = 101 && flag l.names (p + 9) = 99 && flag l.names (p + 10) = 46 &&
+  same_text l.names q (p + 11) m
+
+let spec stands (c : core) (k : code) (l : logic) (h : u32) (t : u32) (g : usize) : bool @opaque
+= titled c l h g && caps c k l g t
+
+let spec some_stand (c : core) (k : code) (l : logic) (h : u32) (t : u32) (m : usize) : bool @opaque
+= exists (g in 0 .. m). stands c k l h t g
+
+let spec adds_up (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool @opaque
+= let w = term_at k b v in
+  let x = operand k o 0 in
+  let y = operand k o 1 in
+  let t = get k.types (b.value + v) in
+  means c.class c.oname o = 74 && means c.class k.detail o = 117 && has k o 2 && known n b x && known n b y &&
+  get k.types (b.value + x) = t && get k.types (b.value + y) = t &&
+  top c l b w = 41 && takes l (b.term + w) 3 && arg_of l (b.term + w) 1 = term_at k b x && arg_of l (b.term + w) 2 = term_at k b y &&
+  top c l b (arg_of l (b.term + w) 0) = 25 && some_stand c k l (get l.top (b.term + arg_of l (b.term + w) 0)) t (len c.fname)
+
+let is_placed (c : core) (k : code) (o : usize) (i : int{0..8}) (q : u8) (m : u32) (p : u32) (r : u32) : bool
+  ensures result = placed c k o i q m p r
+with placed
+= if o >= 0xffff_fff0 then false
+  else meaning c.class c.oname (o + i) = q && does_have k (o + i) m && row c.parent (o + i) = p && (p = 0 || row k.region (o + i) = r)
+
+let does_yield (k : code) (vb : usize) (o : usize) (v : int{0..7}) (t : u32) : bool
+  ensures result = yields k vb o v t
+with yields
+= if vb >= 0xffff_fff0 then false
+  else row k.gives o = 1 && row k.made o = v + 1 && (v = 4 || row k.types (vb + v) = t)
+
+let is_largest (c : core) (k : code) (l : logic) (o : usize) (t : u32) : bool
+  ensures result = largest c k l o t
+with largest
+= let p : near = from_row l.nend t + 9 in
+  let q = from_row l.nend (row k.detail o) in
+  meaning c.class k.detail o = 95 && mark l.names p = 48 && mark l.names (p + 1) = 44 && mark l.names (p + 2) = 32 &&
+  is_same_number l.names (p + 3) 62 (q + 6) 32
+
+let is_shaped (c : core) (k : code) (o : usize) : bool
+  ensures result = shaped c k o
+with shaped
+= is_placed c k o 0 67 0 0 0 && is_placed c k o 1 75 2 0 0 && is_placed c k o 2 69 2 0 0 && is_placed c k o 3 81 1 0 0 &&
+  is_placed c k o 4 74 2 4 0 && is_placed c k o 5 82 1 4 0 && is_placed c k o 6 67 0 4 1 && is_placed c k o 7 82 1 4 1 && is_placed c k o 8 203 1 0 0
+
+let is_valued (k : code) (vb : usize) (o : usize) (t : u32) : bool
+  ensures result = valued k vb o t
+with valued
+= if o >= 0xffff_fff0 || vb >= 0xffff_fff0 then false
+  else row k.types vb = t && row k.types (vb + 1) = t &&
+    does_yield k vb o 2 t && does_yield k vb (o + 1) 3 t && does_yield k vb (o + 2) 4 t && does_yield k vb (o + 3) 5 t && does_yield k vb (o + 4) 6 t && does_yield k vb (o + 6) 7 t
+
+let is_wired (k : code) (o : usize) : bool
+  ensures result = wired k o
+with wired
+= if o >= 0xffff_fff0 then false
+  else the_operand k (o + 1) 0 = 2 && the_operand k (o + 1) 1 = 1 && the_operand k (o + 2) 0 = 0 && the_operand k (o + 2) 1 = 3 && the_operand k (o + 3) 0 = 4 &&
+    the_operand k (o + 4) 0 = 0 && the_operand k (o + 4) 1 = 1 && the_operand k (o + 5) 0 = 6 && the_operand k (o + 7) 0 = 7 && the_operand k (o + 8) 0 = 5
+
+let does_cap (c : core) (k : code) (l : logic) (g : usize) (t : u32) : bool
+  ensures result = caps c k l g t
+with caps
+= let from = from_row c.fend g in
+  let o : usize = from in
+  let to : usize = row c.fend g in
+  if g >= len c.fname then false
+  else row c.how g < 7 && row k.takes g = 2 && to = o + 9 && is_shaped c k o && is_valued k (from_row k.vend g) o t && is_wired k o &&
+    meaning c.class k.detail (o + 1) = 84 && meaning c.class k.detail (o + 2) = 90 && meaning c.class k.detail (o + 4) = 84 &&
+    is_largest c k l o t && is_largest c k l (o + 6) t
+
+let is_titled (c : core) (l : logic) (h : u32) (g : usize) : bool
+  ensures result = titled c l h g
+with titled
+= let i = row c.fname g in
+  let from = from_row l.nend h in
+  let q = from_row l.nend i in
+  let p : usize = from in
+  let to : usize = row l.nend i in
+  let end' : usize = row l.nend h in
+  let start' : usize = q in
+  if to <= start' then false
+  else if to - start' > 65 then false
+  else (
+    let m = to - start' in
+    end' = p + 11 + m &&
+    mark l.names p = 99 && mark l.names (p + 1) = 111 && mark l.names (p + 2) = 110 && mark l.names (p + 3) = 115 && mark l.names (p + 4) = 116 && mark l.names (p + 5) = 32 &&
+    mark l.names (p + 6) = 115 && mark l.names (p + 7) = 112 && mark l.names (p + 8) = 101 && mark l.names (p + 9) = 99 && mark l.names (p + 10) = 46 &&
+    is_same_text l.names q (from + 11) m)
+
+let does_stand (c : core) (k : code) (l : logic) (h : u32) (t : u32) (g : usize) : bool
+  ensures result = stands c k l h t g
+with stands
+= is_titled c l h g && does_cap c k l g t
+
+let lemma none_stand (c : core) (k : code) (l : logic) (h : u32) (t : u32) : unit
+  ensures some_stand c k l h t 0 = false
+with some_stand
+= ()
+
+let lemma next_stands (c : core) (k : code) (l : logic) (h : u32) (t : u32) (m : usize) : unit
+  requires m < max usize
+  ensures some_stand c k l h t (m + 1) = (some_stand c k l h t m || stands c k l h t m)
+with some_stand
+= ()
+
+let does_some_stand (c : core) (k : code) (l : logic) (h : u32) (t : u32) : bool
+  ensures result = some_stand c k l h t (len c.fname)
+= let found : mutable bool = false in
+  none_stand c k l h t;
+  for g in 0 .. len c.fname
+    invariant found = some_stand c k l h t g
+  do
+    found <- found || does_stand c k l h t g;
+    next_stands c k l h t g
+  done;
+  found
+
+let does_add_up (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) : bool
+with adds_up
+= let vb : usize = b.value in
+  let tb : usize = b.term in
+  if meaning c.class c.oname o <> 74 || meaning c.class k.detail o <> 117 || does_have k o 2 = false then false
+  else (
+    let w = the_term k b v in
+    let x = the_operand k o 0 in
+    let y = the_operand k o 1 in
+    let t = row k.types (vb + v) in
+    let h = nth_arg l (tb + w) 0 in
+    is_known n b x && is_known n b y && row k.types (vb + x) = t && row k.types (vb + y) = t &&
+    the_top c l b w = 41 && is_takes l (tb + w) 3 && nth_arg l (tb + w) 1 = the_term k b x && nth_arg l (tb + w) 2 = the_term k b y &&
+    the_top c l b h = 25 && does_some_stand c k l (row l.top (tb + h)) t)

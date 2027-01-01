@@ -1,0 +1,61 @@
+(* What breaks an invariant over several states (ADR 0144, section 2): a pop
+   that forgets one of them, a write in a function that names no other, and a
+   first value that does not meet it.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+let many = type { n : int where n >= 0 }
+let model counts : Stack = struct
+  let sort items = many
+  let spec none : many = { n = 0 }
+  let spec count (s : many) : int = s.n
+  let spec push (s : many) : many = { n = s.n + 1 }
+  let spec pop (s : many) : many = if s.n > 0 then { n = s.n - 1 } else s
+end
+let used : mutable usize = 0
+let steps : mutable Stack.items
+  invariant used <= 8 && Stack.count steps = used
+  = Stack.none
+
+let grow () : unit
+  requires used < 8
+  ensures steps = Stack.push (old steps)
+= used <- used + 1; steps <- Stack.push steps
+
+\ `steps` still has the element.
+let forgets () : unit
+  requires Stack.count steps > 0
+= used <- used - 1
+
+\ It names `used` alone, and its caller names neither.
+let hidden () : unit requires used < 7 = used <- used + 1
+
+\ The first values do not meet it.
+let low : mutable u32 = 9
+let high : mutable u32 invariant low <= high = 5
+
+\ A write of the state that the invariant is not written on.
+let lift () : unit = if low < 90 then low <- low + 1 else ()
+
+let main () : i32 = 0
+
+(*
+// CHECK: states_together_errors.pia:29:23: failed: 'forgets' keeps the invariant of 'steps'
+// CHECK: states_together_errors.pia:38:1: proved
+// CHECK: states_together_errors.pia:29:23: failed: 'hidden' keeps the invariant of 'steps'
+// CHECK: states_together_errors.pia:47:38: failed: 'lift' keeps the invariant of 'high'
+// CHECK: states_together_errors.pia:47:38: failed: the initial values meet the invariant of
+// CHECK: 4 failed, 0 skipped
+*)

@@ -1,0 +1,39 @@
+(* What goals take a function of a specification to mean where its row asks for
+   nothing: two definitions over `int`, one that calls the other, and a sum. One
+   that calls itself has to ask for its `requires`, though it gives a `bool`, and
+   one over a `usize` for its range too, and for both sides of an `&&`. *)
+let spec above (x : int) (y : int) : bool = x > y + 7777
+
+let spec apart (x : int) (y : int) : bool = above x y || above y x
+
+let spec twice (x : int) : int = x + x + 5555
+
+let rec spec even (n : int) : bool
+  requires n >= 0
+  decreases n
+= if n < 2 then n = 0 else even (n - 2)
+
+let lemma evens (n : int) : unit
+  requires n = 0
+  ensures even n
+= ()
+
+let lemma use (x : int) (y : int) : unit
+  requires apart x y && 0 <= x && x <= 100 && y = 0
+  ensures x <> y
+= ()
+
+let lemma use2 (x : int) : unit
+  requires x > 0 && x < 9
+  ensures twice x > 5555
+= ()
+
+let rec spec climb (n : usize) : usize
+  requires n <= 40 && n <> 77
+  decreases n
+= if n = 0 then 0 else (if climb (n - 1) <= 60 then climb (n - 1) + 3 else 63)
+
+let lemma climbs (n : usize) : unit
+  requires n = 0
+  ensures climb n = 0
+= ()

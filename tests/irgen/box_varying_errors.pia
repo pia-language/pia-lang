@@ -1,0 +1,38 @@
+(* A proof takes a call through a box for a function of the box and the
+   arguments, so a type whose own function may give two results for the same
+   arguments cannot be boxed (#2305). A requirement that writes an argument is
+   called on its contract, so any function meets it there.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32
+  let tally : (s : t) -> (n : inout mutable u32) -> unit
+end
+
+let ticks : atomic u32 = atomic_new 0
+let tick () : u32 = atomic_load relaxed ticks
+
+let still = type { id : u32 }
+let area (s : still) : u32 = s.id
+let tally (s : still) (n : inout mutable u32) : unit = n <- tick
+let moving = type { id : u32 }
+let area (s : moving) : u32 = if s.id = 0 then 0 else tick
+let tally (s : moving) (n : inout mutable u32) : unit = n <- s.id
+
+let same (b : box Shape) : bool requires full b ensures result = true
+= let x = area b in let y = area b in x = y
+
+let of_still (b : box still) : box Shape
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b
+(* CHECK-NOT: holds a 'still'
+// CHECK: box_varying_errors.pia:{{[0-9]+}}:{{[0-9]+}}: error: a box holds a 'moving', whose 'area' may give different results for the same arguments, since it reads an atomic or module state, or calls code that piac does not see; a proof takes a call through a box to give the same each time (ADR 0069), so do not box a 'moving'
+// CHECK-NOT: error:
+*)
+let of_moving (b : box moving) : box Shape
+  requires len b.slot = 1 && b.state = 1
+  ensures full result
+= widen b

@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -11,6 +13,7 @@
 #include "syntax/Comments.h"
 #include "syntax/Embeds.h"
 #include "syntax/Lexer.h"
+#include "syntax/NamedStates.h"
 #include "syntax/Tolerance.h"
 
 namespace pia::syntax {
@@ -168,20 +171,20 @@ class Parser {
   // Brackets reset the contract-clause rules: `(a = b = c)` is still an error.
   struct Bracket {
     Parser &p;
-    bool contract, ended, bitOr;
+    bool contract, ended, bitOr, reads;
     explicit Bracket(Parser &p)
-        : p(p),
-          contract(p.contractMode_),
-          ended(p.clauseEnded_),
-          bitOr(p.bitOr_) {
+        : p(p), contract(p.contractMode_), ended(p.clauseEnded_),
+          bitOr(p.bitOr_), reads(p.reads_) {
       p.contractMode_ = false;
       p.clauseEnded_ = false;
       p.bitOr_ = true;
+      p.reads_ = true;
     }
     ~Bracket() {
       p.contractMode_ = contract;
       p.clauseEnded_ = ended;
       p.bitOr_ = bitOr;
+      p.reads_ = reads;
     }
   };
 
@@ -409,7 +412,9 @@ class Parser {
         continue;
       }
       if (!at(K::Let)) fail("expected 'let' or 'end' in a theory");
-      if (kind(1) == K::Ident && tok(1).text == "sort" &&
+      if (atSide()) {
+        n->add(side());
+      } else if (kind(1) == K::Ident && tok(1).text == "sort" &&
                  (kind(2) == K::Ident || kind(2) == K::SpliceIdent)) {
         auto sort = makeNode(N::SortItem, loc());
         take();
@@ -569,8 +574,38 @@ class Parser {
     return let(/*allowItem=*/true, allowIn);
   }
 
+  // `let side sender @many = send, close`: who may take which steps of the
+  // state that a theory describes (ADR 0144, section 4).
+  bool atSide() const {
+    return kind(1) == K::Ident && tok(1).text == "side" && kind(2) == K::Ident;
+  }
+
+  NodePtr side() {
+    auto n = makeNode(N::SideItem, loc());
+    take();
+    take();
+    n->text = std::string(take().text);
+    if (at(K::Attr)) {
+      if (tok().text != "@many")
+        fail("a side takes no mark but '@many', for one that any number may "
+             "hold");
+      take();
+      n->flags = "many";
+    }
+    expect(K::Eq, "'=' and the steps of the side, as in 'let side sender = "
+                  "send'");
+    do {
+      if (!at(K::Ident))
+        fail("expected the name of a step of the theory");
+      n->add(makeNode(N::Name, loc(), std::string(take().text)));
+    } while (accept(K::Comma));
+    return n;
+  }
+
   // One member of a theory, as in theoryItem.
   NodePtr theoryMember() {
+    if (atSide())
+      return side();
     if (kind(1) == K::Ident && tok(1).text == "sort") {
       auto sort = makeNode(N::SortItem, loc());
       take();
@@ -619,6 +654,7 @@ class Parser {
     n->add(retAnnot());
     Node *contracts = n->add(makeNode(N::Contracts, loc()));
     while (atContract()) contracts->add(contract());
+    const bool named = allowItem && !allowIn && flags.empty() && nameState(*n);
     bindResultNames(*n->kids[1], *contracts);
     bindParamPieces(patterns, *contracts);
     // `with f, g`: reveal opaque spec functions in the body (ADR 0063).
@@ -674,6 +710,13 @@ class Parser {
     body = withHandle(std::move(body));
     for (auto it = patterns.rbegin(); it != patterns.rend(); ++it)
       body = takeApart(it->first, std::move(it->second), std::move(body));
+    // Every name's state starts as the one value.
+    if (named) {
+      auto fill = makeNode(N::Apply, body->loc);
+      fill->add(makeNode(N::Name, body->loc, kNamesFill));
+      fill->add(std::move(body));
+      body = std::move(fill);
+    }
     n->add(std::move(body));
 
     if (allowIn && accept(K::In)) {
@@ -987,6 +1030,12 @@ class Parser {
            kind(3) == K::Colon;
   }
 
+  // `(id : int) : fixed`, after the name of an interface's entry.
+  bool atNamedState() const {
+    return at(K::LParen) && kind(1) == K::Ident && kind(2) == K::Colon &&
+           kind(3) == K::Ident && kind(4) == K::RParen && kind(5) == K::Colon;
+  }
+
   bool atSpecParam() const {
     return at(K::LParen) && kind(1) == K::Ident && tok(1).text == "spec" &&
            (kind(2) == K::Ident || kind(2) == K::SpliceIdent) &&
@@ -1008,7 +1057,7 @@ class Parser {
   // `invariant` is a contract of a state (ADR 0031); loops read their own.
   bool atContract() const {
     return at(K::Requires) || at(K::Ensures) || at(K::Decreases) ||
-           at(K::Invariant) || at(K::Reads) || atCosts();
+           at(K::Invariant) || at(K::Reads) || atCosts() || atTells();
   }
 
   // `costs c <= e` (ADR 0062). `costs` is a keyword only here, before a
@@ -1016,6 +1065,15 @@ class Parser {
   bool atCosts() const {
     return at(K::Ident) && tok().text == "costs" && kind(1) == K::Ident &&
            kind(2) == K::Op && tok(2).text == "<=";
+  }
+
+  // `tells e` (ADR 0104). `tells` is a keyword only here, after a complete
+  // type or clause and before an expression, so it takes no name away from
+  // code either.
+  bool atTells() const {
+    return at(K::Ident) && tok().text == "tells" &&
+           (canStartAtom(kind(1)) || kind(1) == K::Forall ||
+            kind(1) == K::Exists || kind(1) == K::If);
   }
 
   NodePtr contract() {
@@ -1036,6 +1094,7 @@ class Parser {
           : at(K::Ensures)   ? N::Ensures
           : at(K::Invariant) ? N::Invariant
           : at(K::Reads)     ? N::Reads
+          : atTells()        ? N::Tells
                              : N::Decreases;
     auto c = makeNode(k, loc());
     take();
@@ -1219,6 +1278,25 @@ class Parser {
           // `let byte = u8`: another name for a type (ADR 0064).
           t->add(aliasValue(type()));
         n.add(std::move(t));
+      } else if (!isConcept && !meta && !spec && !lemma && !rec &&
+                 atNamedState()) {
+        // `let line (id : int) : fixed t`.
+        NodePtr ps = params();
+        take(); // :
+        auto v = makeNode(N::SigVal, start, name);
+        v->add(annot());
+        v->add(attrs());
+        Node *cs = v->add(makeNode(N::Contracts, loc()));
+        while (atContract())
+          cs->add(contract());
+        if (!namesStates(*ps, *v->kids[0], "fixed"))
+          diags_.error(ps->loc, cat("'", name,
+                                    "' is listed as a state with a name, "
+                                    "'let ",
+                                    name, " (id : int) : fixed t'"));
+        else
+          holdNames(*ps, *v->kids[0], *cs);
+        n.add(std::move(v));
       } else if (!meta && !spec && !lemma && at(K::LParen)) {
         // `let log_map (r : region) = btree u16 u8 r`: a type alias or
         // generic type written as a function is (#1265), shown as the
@@ -1249,6 +1327,64 @@ class Parser {
       }
     }
     take();
+  }
+
+  // `let line (id : int) : mutable t`, or `: fixed t` in an interface: a state
+  // for each name (ADR 0144, section 3). It becomes one state that holds what
+  // each name's does, whose invariant is of every name.
+  static bool namesStates(const Node &params, const Node &annot,
+                          std::string_view word) {
+    if (params.kids.size() != 1 || params.kids[0]->kind != N::Param ||
+        params.kids[0]->kids.empty() || annot.kind != N::Annot ||
+        annot.kids[0]->text != word || !annot.kids[0]->kids.empty())
+      return false;
+    const Node &p = *params.kids[0]->kids[0];
+    return p.kids[0]->text.empty() && p.kids[1]->kind == N::TypeName &&
+           p.kids[1]->text == "int" && p.kids[1]->kids.empty();
+  }
+
+  static void holdNames(Node &params, Node &annot, Node &contracts) {
+    for (NodePtr &c : contracts.kids)
+      if (c->kind == N::Invariant) {
+        auto all = makeNode(N::Quantifier, c->loc, "forall");
+        auto b = all->add(
+            makeNode(N::Binder, params.kids[0]->loc, params.kids[0]->text));
+        b->add(std::move(params.kids[0]->kids[0]->kids[1]));
+        all->add(std::move(c->kids[0]));
+        c->kids[0] = std::move(all);
+        break;
+      }
+    params.kids.clear();
+    annot.kids[1] = namesType(std::move(annot.kids[1]));
+  }
+
+  // As holdNames, for a definition, if it is a state with a name.
+  bool nameState(Node &n) {
+    if (n.kids[1]->kind != N::RetAnnot ||
+        n.kids[1]->kids[0]->kind != N::Annot ||
+        n.kids[1]->kids[0]->kids[0]->text != "mutable")
+      return false;
+    // `let node.count (t : type) : mutable u32` is a static of a type.
+    if (n.text.find('.') != std::string::npos)
+      return false;
+    if (!namesStates(*n.kids[0], *n.kids[1]->kids[0], "mutable")) {
+      // One of a number that ends, or of more than one.
+      static const std::set<std::string, std::less<>> numbers{
+          "int", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64"};
+      for (const NodePtr &p : n.kids[0]->kids)
+        if (p->kind == N::Param && !p->kids.empty() &&
+            p->kids[0]->kids.size() > 1 &&
+            p->kids[0]->kids[1]->kind == N::TypeName &&
+            numbers.contains(p->kids[0]->kids[1]->text)) {
+          diags_.error(p->loc, "the name of a state is one 'int', as in "
+                               "'let line (id : int) : mutable t', which "
+                               "never runs out of names");
+          break;
+        }
+      return false;
+    }
+    holdNames(*n.kids[0], *n.kids[1]->kids[0], *n.kids[2]);
+    return true;
   }
 
   NodePtr adapterItem() {
@@ -1534,7 +1670,8 @@ class Parser {
         if (!t)
           t = atom();
         args.push_back(std::move(t));
-      } else if ((canStartTypeAtom(kind()) && !at(K::Type) && !atCosts()) ||
+      } else if ((canStartTypeAtom(kind()) && !at(K::Type) && !atCosts() &&
+                  !atTells()) ||
                  atLevel()) {
         args.push_back(typeAtom());
       } else {
@@ -2179,6 +2316,27 @@ class Parser {
     return n;
   }
 
+  // Whether a `do` follows the name, or the field of one, after `read`.
+  bool readsBlock() {
+    unsigned at = 2;
+    while (kind(at) == K::Dot && kind(at + 1) == K::Ident)
+      at += 2;
+    return kind(at) == K::Do;
+  }
+
+  // `x`, or `x.f.g`.
+  NodePtr place() {
+    NodePtr p = makeNode(N::Name, loc(), text());
+    take();
+    while (accept(K::Dot)) {
+      auto field = makeNode(N::Field, p->loc, text());
+      take();
+      field->add(std::move(p));
+      p = std::move(field);
+    }
+    return p;
+  }
+
   NodePtr stmt() {
     SourceLoc start = loc();
     if (at(K::With))
@@ -2187,6 +2345,18 @@ class Parser {
       auto n = makeNode(N::Yield, start);
       take();
       n->add(binary(0));
+      return n;
+    }
+    // `read x do e done` (ADR 0141): `read` is a name everywhere else, also
+    // in `while read x do`, where no statement starts.
+    if (reads_ && at(K::Ident) && text() == "read" && kind(1) == K::Ident &&
+        readsBlock()) {
+      auto n = makeNode(N::Reading, start);
+      take();
+      n->add(place());
+      expect(K::Do, "'do'");
+      n->add(withHandle(seq()));
+      expect(K::Done, "'done'");
       return n;
     }
     switch (kind()) {
@@ -2264,7 +2434,9 @@ class Parser {
       case K::While: {
         take();
         auto n = makeNode(N::While, start);
+        bool reads = std::exchange(reads_, false);
         n->add(seq());
+        reads_ = reads;
         n->add(loopAnnots());
         expect(K::Do, "'do'");
         n->add(withHandle(seq()));
@@ -2305,9 +2477,11 @@ class Parser {
         case N::Name: case N::Field: case N::Index: case N::Splice:
           break;
         // `box.cache t <- v`: a static of a generic type (ADR 0120).
+        // `line k <- v`: a state with a name (ADR 0144).
         case N::Apply:
-          if (e->kids[0]->kind == N::Field &&
-              e->kids[0]->kids[0]->kind == N::Name)
+          if ((e->kids[0]->kind == N::Field &&
+               e->kids[0]->kids[0]->kind == N::Name) ||
+              (e->kids[0]->kind == N::Name && e->kids.size() == 2))
             break;
           [[fallthrough]];
         default:
@@ -2557,6 +2731,24 @@ class Parser {
       n->add(unary());
       return n;
     }
+    // `@allow(unsafe_hazard) unsafe view a n`: the author accepts that
+    // nothing says what is at `a` (ADR 0148). The mark is the view's own.
+    if (at(K::AttrOpen) && tok().text == "@allow(") {
+      take();
+      if (!at(K::Ident) || tok().text != "unsafe_hazard" ||
+          kind(1) != K::RParen)
+        fail("before an expression, '@allow' takes 'unsafe_hazard' alone; the "
+             "other lints are allowed for a whole function, after its return "
+             "type");
+      take();
+      take();
+      if (tok().text != "unsafe" || tok(1).text != "view")
+        fail("'@allow(unsafe_hazard)' marks one 'unsafe view', as in "
+             "'@allow(unsafe_hazard) unsafe view a n'");
+      NodePtr n = application();
+      n->flags = "unsafe_hazard";
+      return n;
+    }
     return application();
   }
 
@@ -2579,7 +2771,8 @@ class Parser {
     // A cost clause after a predicate ends it: `ensures result <= len xs`
     // then `costs iterations <= len xs`.
     auto argument = [&] {
-      return canStartAtom(kind()) && !(contractMode_ && atCosts()) &&
+      return canStartAtom(kind()) &&
+             !(contractMode_ && (atCosts() || atTells())) &&
              !(tolerance_ && at(K::Ident) && tok().text == "within");
     };
     if (argument()) {
@@ -3057,6 +3250,7 @@ class Parser {
   bool contractMode_ = false;  // parsing a requires/ensures predicate
   bool clauseEnded_ = false;   // the predicate has ended at a body `=`
   bool generator_ = false;     // in the body of a function returning `gen t`
+  bool reads_ = true;          // `read x do` is a block (stmt)
   bool bitOr_ = false;         // `|` is bitwise or here (binaryInfo)
   bool tolerance_ = false;     // `within` ends the real of a `~=`
   // The patterns of the parameters `params()` just read, by the names it
@@ -3067,6 +3261,35 @@ class Parser {
 }  // namespace
 
 namespace {
+
+// `unsafe lent x n` calls the file's own foreign function `lent` where it
+// declares one, as it did before the words were a contract (ADR 0148). The
+// name says so with a flag.
+void callOwnLent(Node &program) {
+  auto declares = [](const NodePtr &item) {
+    if (!item || item->kind != NodeKind::LetItem || item->text != "lent" ||
+        item->kids.size() < 4 || !item->kids[3])
+      return false;
+    const Node &body = *item->kids[3];
+    return body.kind == NodeKind::Apply && !body.kids.empty() &&
+           body.kids[0]->kind == NodeKind::Name &&
+           body.kids[0]->text == "extern";
+  };
+  if (std::none_of(program.kids.begin(), program.kids.end(), declares))
+    return;
+  std::vector<Node *> work{&program};
+  while (!work.empty()) {
+    Node &n = *work.back();
+    work.pop_back();
+    if (n.kind == NodeKind::Apply && n.kids.size() > 1 &&
+        n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == "unsafe" &&
+        n.kids[1]->kind == NodeKind::Name && n.kids[1]->text == "lent")
+      n.kids[1]->flags = "own";
+    for (const NodePtr &k : n.kids)
+      if (k)
+        work.push_back(k.get());
+  }
+}
 
 NodePtr parseWith(std::string_view source, Diagnostics &diags,
                   const OperatorTable &operators, bool literate,
@@ -3084,6 +3307,7 @@ NodePtr parseWith(std::string_view source, Diagnostics &diags,
   NodePtr tree = parser.program();
   attachComments(*tree, toks, comments, source);
   deriveTolerances(*tree, diags);
+  callOwnLent(*tree);
   return tree;
 }
 

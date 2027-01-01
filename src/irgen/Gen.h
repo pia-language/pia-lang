@@ -44,6 +44,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Verifier.h"
 #include "sema/Sema.h"
 #include "support/Cat.h"
@@ -99,6 +100,7 @@ struct Binding {
   bool isMutable = false;
   std::string modifiers; // a parameter's modifiers, empty for locals
   bool isParam = false;
+  bool isValueParam = false; // `n` in an instance for a `row 8 r`
   // For a read-only parameter that holds slices, which point into what
   // its caller lent: the loan a value read from it holds, so storing one
   // in an `inout` parameter needs `borrowed(w)` there (#1456). It stands
@@ -142,6 +144,10 @@ struct Binding {
   // An array with no name, such as a call's result, whose storage is in this
   // frame: a slice of it is lent from this (#1766).
   bool temporary = false;
+  // Whether it is the bytes that a contract lends at an address (takeLent).
+  bool atAddress = false;
+  // Such bytes that a call may keep (`ensures unsafe lent at n = false`).
+  bool mayGive = false;
   // A match's binder of a part of a value this function only borrows: it
   // borrows that part too, so its scope's end does not drop it (#1241).
   bool borrowedPart = false;
@@ -380,6 +386,10 @@ struct TypeTheoryReq {
 // reach (Gen::prepareStatics).
 inline constexpr const char *kHeldState = "held";
 
+// Makes the goals that each guarded step a contract applies is applied under
+// its guard, where no call that the verifier walks has one (Guards.cpp).
+void askGuards(mlir::ModuleOp module);
+
 class Gen {
 public:
   Gen(mlir::MLIRContext &ctx, std::string_view filename,
@@ -403,9 +413,32 @@ public:
            theoryInfo_.modelled.count("Target");
   }
   void setRegionInfo(RegionInfo info) { regionInfo_ = std::move(info); }
+  // The invariants of the module's states and statics with the names of
+  // theories' functions resolved, by `state s` and `family f` (#2415).
+  void setStateInvariants(
+      std::map<std::string, std::shared_ptr<syntax::Node>> resolved) {
+    stateInvariants_ = std::move(resolved);
+  }
   // Whether the file is marked `@trusted` (ADR 0023): only then may it use
   // `assume`.
   void setTrusted(bool trusted) { trusted_ = trusted; }
+
+  // A function's symbol, and which of its parameters.
+  using Argument = std::pair<std::string, unsigned>;
+  // Whether `run` met calls that may keep an argument, and that it could not
+  // tell yet, since their functions came later. Then what it made is not to
+  // be used, and a run that is given the answers makes it again.
+  bool leftKeptOpen() const { return !openKept_.empty(); }
+  // Whether a call keeps an argument, and where it does not, the marks of other
+  // modules' functions, worked out by piac, that say so.
+  struct Keeps {
+    bool kept = false;
+    std::set<Argument> by;
+  };
+  std::map<Argument, Keeps> settleKept();
+  void setKnownKept(std::map<Argument, Keeps> known) {
+    knownKept_ = std::move(known);
+  }
 
   mlir::OwningOpRef<mlir::ModuleOp> run(const Node &program);
 
@@ -456,8 +489,6 @@ private:
   Value argument(const TV &v, const Node &n);
 
   std::string typeName(Type t) { return sema::typeName(t); }
-  // The functions whose instance buffers are added (ensureStaticParams).
-  std::set<std::string> staticParamsAdded_;
   // Where each function's added static invariants are written, as
   // "file:first:last" lines, for an instance of a generic from a module
   // other than the static's, or its copy in another proof: the verifier
@@ -477,7 +508,8 @@ private:
   // in a buffer nested in an element. A buffer whose elements are wholly
   // spec-only cannot be, since its length is in code.
   static bool isSpecScalar(Type t) {
-    return mlir::isa_and_nonnull<UnboundedIntType, RealType, SortType>(t);
+    return mlir::isa_and_nonnull<UnboundedIntType, RealType, SortType,
+                                 NamesType>(t);
   }
   static bool hasCodeLeaf(Type t);
   static Type specInElement(Type e);
@@ -723,6 +755,9 @@ private:
 
   bool bindStates(const Node &item);
 
+  const Node &resolvedInvariant(const std::string &key,
+                                const Node &written) const;
+  bool noBytes(const std::string &name, Type t) const;
   bool bindState(const Node &item, const sema::StateDecl &decl, bool fresh);
 
   bool capturedHere(const std::string &name);
@@ -796,6 +831,9 @@ private:
   // generic type's static, whose buffer is the parameter `key`.
   bool perThread(const std::string &key) const;
   bool lockedState(const std::string &key) const;
+  // Whether tasks share the state, and each takes only the steps of a side that
+  // it holds (ADR 0144, section 4).
+  bool sidedState(const std::string &key) const;
 
   static bool hasStaticRef(const Node &n);
 
@@ -1061,12 +1099,25 @@ private:
   enum class Keep { slot, payload, made, madePayload };
   Value slotHeld(Location l, Value v);
   bool keepsType(Location l, Value v, Type t, llvm::StringRef where,
-                 Keep how = Keep::slot);
+                 Keep how = Keep::slot, bool spec = false);
+  bool keepsRecs(Location l, Value v, Type t, llvm::StringRef where, Keep how,
+                 bool spec);
+  bool keepsFacts(Location l, Value v, Type t, llvm::StringRef where, Keep how);
+  bool keepsZeros(Location l, Type t);
   bool keepsDefault(Location l, Type t, llvm::ArrayRef<int64_t> leaves);
+  bool quantifyRecursive(Type t);
+  bool fieldRefined(RecordType rec, unsigned i,
+                    llvm::function_ref<bool()> says);
+  bool refinesElements(Type t);
+  bool statesPayload(const std::string &name, Type payload);
+  static std::string whereOf(RecType rec, const sema::Ctor &c,
+                             bool own = false);
 
   bool keepSealed(llvm::ArrayRef<BindingPtr> vars);
   bool keepSealed(Value v, Type t);
 
+  bool genGuard(const Node &item, const sema::FuncSig &sig,
+                mlir::func::FuncOp fn);
   void genAxiom(const Node &item, const sema::FuncSig &sig);
 
   void genLeanLemma(const Node &item, const sema::FuncSig &sig);
@@ -1265,6 +1316,8 @@ private:
   Value placeholderReference(Location l, mlir::FunctionType ft);
 
   Value defaultValue(Location l, Type t);
+  Value makeRec(Location l, RecType rec, llvm::StringRef ctor,
+                mlir::ValueRange payload);
   Value fromLeaves(Location l, Type t, llvm::ArrayRef<int64_t> &leaves,
                    llvm::SmallVectorImpl<Value> *made = nullptr);
   llvm::SmallVector<int64_t> startingLeaves(Location l, Type t);
@@ -1530,6 +1583,7 @@ private:
   R genFinite(const Node &n, const Node &arg);
 
   R genToReal(const Node &n, const Node &arg);
+  R genNames(const Node &n, Type expected);
 
   std::optional<std::vector<std::string>> revealed(const Node &n);
 
@@ -1583,6 +1637,85 @@ private:
   static Value bufferOf(Value v);
 
   static Value castSource(Value v);
+  // An address's place in a buffer the program has (ADR 0147): the call that
+  // gave the address, the buffer, and what was added to it, or taken away.
+  struct Place {
+    Value call, buffer;
+    std::vector<std::pair<bool, Value>> steps;
+    // What it is borrowed from.
+    std::vector<BindingPtr> lenders;
+    // What it was known to be in when an `assume` said that its bytes are lent.
+    std::shared_ptr<Place> over;
+  };
+
+  // What an address is known to be the start of.
+  struct Known {
+    Value buffer;
+    std::vector<BindingPtr> lenders;
+    std::shared_ptr<Place> over;
+  };
+
+  // The bytes that a call lends for an `unsafe lent` of its callee (ADR 0148),
+  // the parameter that it is about, the elements of the buffer that they lie
+  // in, and what they are borrowed from.
+  struct Lent {
+    size_t param;
+    Value part, elements;
+    std::vector<BindingPtr> lenders;
+    std::shared_ptr<Place> over;
+    // Where the callee does not give them back: what they were lent from.
+    BindingPtr gone;
+  };
+
+  static std::vector<const Node *> lentClauses(const Node *item);
+  static std::vector<const Node *> givenClauses(const Node *item);
+  static bool givesAway(const Node *item, llvm::StringRef param);
+  static bool saysGivenAway(const Node &n);
+  bool stillLent(const Node &n, const Place &at);
+
+  bool checkLentForms(const Node &item, const sema::FuncSig &sig, bool noCode);
+
+  R genLent(const Node &n);
+
+  bool takeLent(const Node &clause, Value at, const std::optional<Place> &over,
+                bool mayGive, bool asked = false);
+
+  bool takeLentParams(const Node &item);
+  bool sayLentParams(const Node &item);
+
+  bool assumeLent(const Node &predicate);
+
+  bool lendBytes(const Node &n, const sema::FuncSig &sig,
+                 const std::vector<const Node *> &args,
+                 llvm::ArrayRef<Value> operands, std::vector<Lent> &out);
+
+  bool takeBack(const std::vector<const Node *> &args,
+                llvm::ArrayRef<Lent> lents, const sema::FuncSig &sig);
+
+  Value bytesOf(Location l, const Place &at);
+
+  static bool anyPattern(Type t);
+
+  R genPointer(const Node &n);
+
+  std::vector<BindingPtr> lentBy(const Node &b);
+
+  Value startOf(Location l, Value buffer);
+
+  static Value sameNumber(Value v);
+  std::optional<Place> placeOf(Value address);
+
+  bool elementsAreFields(Type t);
+
+  bool sizeUnknown(Type t);
+
+  Value elementSize(Location l, Type t);
+
+  Value bytesOfRecords(Location l, const Place &at);
+
+  std::pair<uint64_t, uint64_t> placeNeeds(Type elem);
+  R viewWithin(const Node &n, SliceType sl, const Place &at, Value len);
+  void sayEach(mlir::Operation *view, Value ratio);
 
   static Value storageBuffer(Value v);
 
@@ -1666,6 +1799,8 @@ private:
     bool written;
     // The variable's name, for a capture.
     std::string capture;
+    // What the bytes at an address are borrowed from (lendBytes).
+    std::optional<std::vector<BindingPtr>> lenders = std::nullopt;
   };
 
   std::vector<Passed> passedBy(const sema::FuncSig &sig,
@@ -1681,7 +1816,8 @@ private:
   bool checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
                               const std::vector<const Node *> &args,
                               llvm::ArrayRef<Value> operands,
-                              llvm::ArrayRef<BorrowedWrite> lambdas);
+                              llvm::ArrayRef<BorrowedWrite> lambdas,
+                              llvm::ArrayRef<Lent> lents);
 
   // The function whose body is generated, when what it returns is new memory
   // of a region (lendsFresh), and how many of its results were
@@ -1700,6 +1836,7 @@ private:
                          std::vector<StorageKey> &out, bool &chosen,
                          std::set<std::pair<void *, size_t>> &seen);
 
+  static bool noElements(Value v);
   bool lendsFresh(const sema::FuncSig &sig);
 
   bool checkFreshResult(const Node &n, const TV &result);
@@ -1758,9 +1895,29 @@ private:
 
   bool checkLeftRecords(const Node &n, const sema::FuncSig &sig);
 
-  void mayKeep(const Node &a, Value v, const sema::Param &p);
+  void mayKeep(const Node &a, Value v, const sema::FuncSig &sig, unsigned i);
 
   void whenGenerated(const Node &n, Value v, std::function<bool(Value)> check);
+
+  // What a function's body does with an argument: whether it keeps it itself,
+  // and what it gives it to (Stores.cpp).
+  struct Stored {
+    bool kept = false;
+    bool derived = false; // its module's piac says that it does not
+    std::set<Argument> through;
+  };
+  Stored storedBy(mlir::func::FuncOp fn, const sema::FuncSig &sig,
+                  unsigned param);
+  bool isStateParam(const sema::Param &p) const;
+  std::optional<Keeps> keeps(const Argument &at);
+  static Stored saidOf(const sema::FuncSig &sig, const sema::Param &p);
+  void relyOn(const std::set<Argument> &marks, const Node &at);
+  void checkStores(const Node &program);
+  std::map<Argument, Stored> stored_;
+  // What an earlier run of the program found, and what this one leaves to
+  // the next: a call may keep an argument or not, and code hangs on which.
+  std::map<Argument, Keeps> knownKept_;
+  std::set<Argument> openKept_;
 
   // What a call may have kept, marked where its argument was made (#2085).
   struct Kept {
@@ -1769,26 +1926,65 @@ private:
     std::string param;
     bool lent;    // to be written, as the parameter or its type says
     bool toWrite; // as the parameter's modifier does
+    Argument to;
+    bool open = false;     // whether the call keeps it is not known yet
+    std::set<Argument> by; // else it does not, as these marks say
   };
   std::vector<Kept> kept_;
   // Where the body returns a value, and the expression whose value it is.
   std::vector<std::pair<mlir::UnrealizedConversionCastOp, const Node *>>
       returned_;
 
+  // Where each `writable` or `readable` of the program's own functions stands.
+  llvm::DenseMap<mlir::Operation *, syntax::SourceLoc> asserting_;
+
+  // A `read` block (ADR 0141): `x`, whose value is that of `begin`, is only
+  // read from there to `end`, which is null while the block is generated.
+  struct Reading {
+    BindingPtr x;
+    const Node *node;
+    mlir::UnrealizedConversionCastOp begin, end;
+  };
+  std::vector<Reading> readings_;
+
   void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
-                bool toWrite);
+                bool toWrite, Argument to);
+
+  void noteMayKeep(mlir::func::CallOp call, const Kept &k);
 
   void noteReturned(const Node &n, Value v);
 
+  void noteAsserted(contract::WritableOp w, std::string name, bool needless,
+                    bool fresh);
+
   struct MemoryUses;
+  struct ReadUses;
+
+  bool checkReadings(const Node &body, mlir::func::FuncOp fn,
+                     const std::vector<Kept> &kept);
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
+
+  bool readPartApart(const Reading &r, mlir::Operation *op, unsigned i);
 
   bool keptPartApart(const Kept &k, mlir::Operation *call, mlir::Operation *op,
                      unsigned i);
 
   bool checkMemory(const Node &body, mlir::func::FuncOp fn,
-                   const sema::FuncSig &sig, Value result, bool apart);
+                   const sema::FuncSig &sig, Value result, bool apart,
+                   std::function<void()> &atEnd);
+
+  static bool asksIn(const sema::FuncSig &sig, NodeKind kind);
+
+  static bool asksInRequires(const sema::FuncSig &sig);
+
+  bool asksWho(mlir::func::FuncOp fn, const sema::FuncSig &sig);
+
+  R genWritable(const Node &n, bool readable);
+
+  R genReading(const Node &n, Type expected);
+
+  bool notRead(const BindingPtr &b, const Node &at, const std::string &how);
 
   struct Views;
 
@@ -2024,7 +2220,9 @@ private:
 
   std::vector<sema::FuncSig *> hofsCalleesFirst();
 
-  void proveOnce(const sema::FuncSig &hof);
+  std::string proveOnce(const sema::FuncSig &hof);
+
+  static std::string onlyInstanceKnows(const sema::FuncSig &generic);
 
   bool headClash(const Node &p, Type t, const std::vector<std::string> &tps);
 
@@ -2058,6 +2256,7 @@ private:
   std::vector<sema::FuncSig *> valuesOf(const Node &a);
 
   std::vector<sema::FuncSig *> overloadSet(const std::string &name);
+  std::vector<sema::FuncSig *> meetingSet(const std::string &name);
 
   static std::string fromModule(const Node &item);
 
@@ -2250,6 +2449,7 @@ private:
                                 const std::vector<std::string> &mods,
                                 Type result);
 
+  std::string changesBeyond(const sema::FuncSig &fn, const Node &req);
   void queueContractLemma(const Node &req, const std::string &key,
                           const std::vector<std::string> &names,
                           const sema::FuncSig &found,
@@ -2292,6 +2492,8 @@ private:
   void checkInterface(const Node &header, const Node &iface,
                       const std::set<std::string> &shown);
 
+  void checkListedState(const Node &entry, const std::string &unmet);
+  bool checkChanges(const Node &mark, bool entry);
   static bool sameContract(const Node &def, const Node &req);
 
   void checkGenericInterface(const Node &req, const std::string &key,
@@ -2350,6 +2552,11 @@ private:
   Value standInEq(Location l, Value a, Value b, Type t);
 
   Value standInSize(Location l, Type t);
+  Value saySize(Value v, Type t);
+  bool ofInstance(Type t);
+  mlir::Operation *lastMade();
+  void markSizeFacts(mlir::Operation *size, mlir::Operation *before);
+  Value sizeSymbol(Location l, Type t);
 
   void notParametric(const sema::FuncSig &generic, const std::string &why);
 
@@ -2359,11 +2566,13 @@ private:
 
   bool mentionsStandIn(Type t);
 
-  std::string unboundedCost(mlir::func::FuncOp f);
+  std::string unboundedCost(mlir::func::FuncOp f,
+                            const mlir::SymbolTable &symbols);
 
   std::string unboundedRequirement(const std::string &symbol,
                                    const std::string &counter,
-                                   std::set<std::string> &seen);
+                                   std::set<std::string> &seen,
+                                   const mlir::SymbolTable &symbols);
 
   void keepGenericProof(const sema::FuncSig &generic, const std::string &key,
                         const std::map<std::string, Type> &bound,
@@ -2584,6 +2793,10 @@ private:
   R genField(const Node &n, Type expected = Type());
 
   R genElementFieldAssign(const Node &n);
+  std::optional<R> genPartAssign(const Node &n);
+  bool storePart(Location l, Value buffer, llvm::ArrayRef<const Node *> steps,
+                 llvm::ArrayRef<Value> indices, Value v, bool spec);
+  Value fieldOf(Location l, Value r, llvm::StringRef name);
 
   std::vector<BindingPtr> lendersBack(const BindingPtr &b, const Node &v);
 
@@ -2724,10 +2937,33 @@ private:
 
   bool mayRead(RecordType rt, const Node &at);
 
-  R noSecretOp(const Node &n, const std::string &op, Type t);
+  bool markSecretRead(RecordType rt, const Node &at, mlir::Operation *read);
 
-  void markRelease(const Node &n, mlir::func::CallOp call,
-                   const std::string &callee);
+  bool isSecret(Type t);
+
+  bool isRelease(llvm::StringRef callee);
+
+  bool genTells(const Node &clause);
+  bool genTellsEach(const Node &clause);
+  // Whether only a call shows that the function `item` meets a contract: it
+  // states a `tells` clause, or asks to be lent bytes (ADR 0148).
+  static bool shownByCall(const Node &item) {
+    return !lentClauses(&item).empty() ||
+           llvm::any_of(item.kids[2]->kids, [](const syntax::NodePtr &c) {
+             return c->kind == NodeKind::Tells;
+           });
+  }
+  bool isPublic(Type t, unsigned depth = 0);
+  void markPublic(mlir::func::FuncOp f, llvm::function_ref<bool(Value)> held);
+
+  void checkSecrets(const Node &program);
+  // Whether a value of type `t` is or holds a secret, of any module.
+  bool isOrHoldsSecret(Type t);
+  bool keepsSecret(Type t, unsigned depth = 0);
+  // Marks each function that has a value of a `@secret` type.
+  void markSecretHolders();
+
+  R noSecretOp(const Node &n, const std::string &op, Type t);
 
   // --- `Sendable` and `Shareable` (#75) ----------------------------------
 
@@ -2755,8 +2991,41 @@ private:
   void checkMigrates(const Node &within, mlir::func::FuncOp f);
 
   const Sealed *sealedElsewhere(RecordType rt);
+  // Whether only some modules may make a `rt`.
+  bool isSealed(RecordType rt) const {
+    return sealed_.contains(
+        llvm::StringRef(rt.getName()).split('<').first.str());
+  }
 
   bool mayBuild(RecordType rt, const Node &at, llvm::StringRef what);
+
+  // --- `@side` (ADR 0144, section 4) --------------------------------------
+
+  // The record types whose values hold a side of a state with a name, by
+  // name: the state, the field that says of which name, and whether any number
+  // of values may hold the side of one name.
+  struct Side {
+    std::string state, field;
+    bool many = false;
+  };
+
+  void collectSides(const Node &program);
+  const Side *sideOf(Type t) const;
+  // Those that a `t` is, or holds.
+  void sidesIn(Type t, llvm::SmallVectorImpl<const Side *> &out,
+               unsigned depth = 0);
+  bool holdsSide(Type t);
+  std::set<std::string> sidesTaken(const sema::FuncSig &sig);
+  bool sideMade(RecordType rt, const Node &n, const Node &id);
+  void keepSides();
+  void eachSide(Value v, Type t, std::set<std::string> &said, unsigned depth,
+                llvm::function_ref<void(const Side &, Value)> each);
+  bool handSides(const Node &n, Value v, Type t, const std::string &how);
+  bool passSides(const Node &n, const sema::FuncSig &sig,
+                 llvm::ArrayRef<Value> operands);
+  bool captureSides(const Node &lam, const Captures &caps);
+  void lambdaSides(const sema::FuncSig &sig);
+  void checkSides(const Node &within, mlir::func::FuncOp f);
 
   bool ownsSlices(Type t, unsigned depth = 0);
 
@@ -2852,6 +3121,16 @@ private:
       "run at once";
   bool keepsAcross(const Node &n);
 
+  // The objects packed into boxes, for checkPacked: where, their type, and
+  // its functions as BoxOp has them.
+  struct Packed {
+    const Node *at;
+    std::string type;
+    std::vector<std::pair<std::string, std::string>> functions;
+  };
+  std::vector<Packed> packed_;
+  void checkPacked();
+
   // The boxed types passesNoState has reported.
   std::set<std::string> stateInBox_;
 
@@ -2871,6 +3150,7 @@ private:
   R genLoan(const Node &n, Type expected);
 
   static uint64_t plainBytes(Type t);
+  bool anyBytes(Type t);
 
   uint64_t elementBytes(Type t);
 
@@ -2913,6 +3193,7 @@ private:
 
   std::pair<Value, Value> countedBytes(Value have, Value size);
 
+  bool fillsOver(const Node &n, const Node &arg, Value bytes);
   R genCast(const Node &n, Type expected);
 
   // --- `drop` (#85) -----------------------------------------------------
@@ -3154,8 +3435,15 @@ private:
 
   std::string stillUsed(const BindingPtr &x, const Node &at, const Node *use);
 
-  void forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
-                     llvm::ArrayRef<Value> except = {}, Value by = Value());
+  // Leaves out a buffer that `known` holds of, and says whether there was one.
+  bool
+  forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
+                llvm::ArrayRef<Value> except = {}, Value by = Value(),
+                llvm::function_ref<bool(const StorageKey &)> known = nullptr);
+
+  bool namedApart(const Binding &x, const StorageKey &key, Value by,
+                  const std::set<Binding *> &written,
+                  const std::set<Binding *> *rebound);
 
   void sliceLeaves(Location l, Value v, Type t,
                    llvm::SmallVectorImpl<Value> &out,
@@ -3353,6 +3641,14 @@ private:
   lendersBehind(const std::vector<BindingPtr> &from);
 
   static bool lentByParams(const BindingPtr &l);
+
+  bool holdsCells(Type t, unsigned depth = 0);
+
+  void wroteCells(const Node &at, Value buffer);
+
+  static Value plainSlice(Value by);
+
+  void forgetArray(Location l, Value array, Value by);
 
   bool wroteThrough(const Node &at, const BindingPtr &b, Value buffer,
                     Type elem);
@@ -4162,11 +4458,35 @@ private:
   bool launchItem_ = false;
   // Generating an instance of a generic, whose type arguments are known.
   bool inInstance_ = false;
+  // Those types.
+  std::vector<Type> instanceTypes_;
   unsigned loopDepth_ = 0;
   // How many quantifiers enclose the expression being generated.
   unsigned quantifierDepth_ = 0;
+  // Whether what a type says of its value counts the elements of its slices
+  // (typeFacts), as the range of a quantifier does. In code each element was
+  // checked when it was stored (keepsType).
+  bool sliceFacts_ = false;
+  // Whether it counts what a recursive value's payload says: of none, of those
+  // that spec fields hold, or of all. Only code shows it of what it makes.
+  enum class Recs { none, spec, all };
+  Recs recs_ = Recs::spec;
+  Recs recsIn(RecordType rec, unsigned i) const;
+  // Whether it counts nothing else, and is within a recursive value.
+  bool onlyRecs_ = false, inRec_ = false;
+  // Whether the array being made is spec state (genLocalArray).
+  bool specArray_ = false;
+  // The recursive types that a quantifier or an axiom ranges over, and
+  // those that they hold (quantifyRecursive).
+  std::set<std::string> quantifiedRecs_;
   // What each expression generated so far is borrowed from (#70).
   std::map<const Node *, std::vector<BindingPtr>> lent_;
+  // What a number is known to be the address of (genPointer, takeLent). What
+  // an `assume` says of one in a branch or a loop's body holds only there, and
+  // is in a block that may not be in its region yet: such code runs under a
+  // copy (`Addresses here(addresses_, addresses_)`).
+  using Addresses = llvm::SaveAndRestore<llvm::DenseMap<Value, Known>>;
+  llvm::DenseMap<Value, Known> addresses_;
   // The arrays with no name that slices view (arrayLender).
   std::map<const Node *, BindingPtr> temporaries_;
   // The calls whose result may be a slice they were given, with no loan in
@@ -4247,6 +4567,10 @@ private:
   std::set<const void *> waits_;    // types marked `@waits` or `@migrates`
   std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
+  std::map<std::string, Side> sides_;    // types marked `@side`, by name
+  // The record literal that makes each side for one holder, by the function
+  // that it is in and the type.
+  std::map<std::pair<std::string, std::string>, std::string> sideSites_;
   std::map<std::string, Secret> secret_; // types marked `@secret`, by name
   // Types that say whether they may cross to another task, by name (#75).
   std::map<std::string, Crossing> crossing_;
@@ -4268,12 +4592,15 @@ private:
   // against their definitions once the generics are (#725).
   std::vector<std::tuple<const Node *, std::string, std::string>>
       genericInterfaceChecks_;
+  // The names given in each state, before the call that shareStatics is at.
+  std::map<std::string, Value> usedBefore_;
   // The generics, and higher-order functions' proofs (`f#proof`), that
   // this module's interfaces export: their proofs must hold here (#1338).
   std::set<std::string> exportedGenerics_;
   bool usesArenas_ = false; // the program has a `with_arena`
   std::vector<std::map<std::string, BindingPtr>> scopes_;
   bool contract_ = false;
+  bool inOld_ = false; // in the argument of `old`
   OverflowMode overflow_ = OverflowMode::proof;
   // Inside a mode written on an expression, `@overflow(wrap) e`, which a
   // contract keeps (arithMode).
@@ -4310,6 +4637,7 @@ private:
   const Node *length_ = nullptr;
   std::string solver_; // @solver(...) on it (ADR 0036)
   bool ghost_ = false; // generating a spec function or a lemma
+  bool freshOk_ = false; // at the value of a spec local, `fresh line`
   // While a spec write's place is generated, a spec field may be named
   // (ADR 0058); specFieldSeen_ says one was.
   bool specPlace_ = false;
@@ -4321,6 +4649,7 @@ private:
   // which the ops it makes from them point into.
   std::vector<syntax::NodePtr> generated_;
   RegionInfo regionInfo_; // fields that borrow from a region (ADR 0042)
+  std::map<std::string, std::shared_ptr<syntax::Node>> stateInvariants_;
   bool trusted_ = false;  // the file is marked @trusted (ADR 0023)
   std::deque<std::string> pendingInstances_; // generic instances to generate
   // Wrappers that function references call (ADR 0071): opaque to callers.
@@ -4361,6 +4690,20 @@ private:
   // Concepts by name, and whether each (concept, arguments) is met: the
   // reason when it is not (ADR 0034).
   std::map<std::string, const Node *> concepts_;
+  // concepts_'s requirement names, worked out again when concepts_ grows
+  // (requirementIndex): overloadSet asks for every name it is given, and
+  // scanning every concept each time was a fifth of an importer's irgen
+  // (#1803). Every requirement but an include, and for each function
+  // requirement the modules of the concepts that require it, in
+  // concepts_'s order.
+  struct RequirementIndex {
+    size_t built = 0;
+    bool any = false;
+    std::set<std::string> names;
+    std::map<std::string, std::vector<std::string>> modules;
+  };
+  RequirementIndex requirementIndex_;
+  const RequirementIndex &requirementIndex();
   std::map<std::string, std::optional<std::string>> met_;
   // What each generic promises of its type parameters, by its module and
   // constraints (promisesOf); the stand-in for each type parameter and the
@@ -4483,6 +4826,9 @@ private:
   // Whether the generic being checked takes the unknown size of a stand-in
   // (standInSize).
   bool sized_ = false;
+  // Whether the code being generated takes the size of a type that has none,
+  // such as unit (genSizeOf).
+  bool noBytes_ = false;
   // Module name from ModuleHeader (ADR 0088), for resolving canonical
   // generated theory names inside the defining module.
   std::string moduleName_;

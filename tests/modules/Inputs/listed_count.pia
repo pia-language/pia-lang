@@ -1,0 +1,21 @@
+(* A listed state that has bytes, `n`, whose value code reads through `now`
+   and no other way, with a call that comes back into the module and an
+   exported generic that changes it. For state_listed_through.pia. *)
+module Listed.Count : Counts
+
+interface Counts = sig
+  let n : fixed u32 invariant n <= 100
+  let bump : () -> unit @changes(n)
+    ensures n = (if old n < 100 then old n + 1 else 100)
+  let now : () -> u32 ensures result = n
+  let twice : (f : () -> unit) -> unit
+  let zero : () -> unit @changes(n) ensures n = 0
+  let reset : (t : type) -> (x : t) -> unit @changes(n) ensures n = 0
+end
+
+let n : mutable u32 invariant n <= 100 = 0
+let bump () : unit = if n < 100 then n <- n + 1 else ()
+let now () : u32 = n
+let twice (f : () -> unit) : unit = f (); f ()
+let zero () : unit = n <- 0
+let reset (t : type) (x : t) : unit = zero ()

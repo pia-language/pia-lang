@@ -241,7 +241,38 @@ Encoder::Path Encoder::pathOf(Value v) {
 // Replaces a root buffer's contents with unknown ones, and its elements'
 // lengths too when it holds slices.
 void Encoder::havocArray(Value root) {
-  setArray(root, declare(arrays_[root].getType(), "", false));
+  Value any = declare(arrays_[root].getType(), "", false);
+  // A public buffer has the same contents in two runs that are told the same
+  // (Gen::markPublic).
+  auto arg = mlir::dyn_cast<mlir::BlockArgument>(root);
+  auto made = root.getDefiningOp<RegionOp>();
+  if (arg && arg.getOwner() == &fn_.getBody().front()
+          ? fn_.getArgAttr(arg.getArgNumber(), "pia.public") != nullptr
+          : made && made->hasAttr("pia.public"))
+    bothRuns_.insert(any);
+  setArray(root, any);
+  if (innerLengths_.count(root))
+    innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
+}
+
+// Something wrote the `len` elements from `off` of `root`, and nothing beside
+// them.
+void Encoder::forgetRange(Value root, Value off, Value len) {
+  // Through a face, or into bytes that have faces, only what overlaps the
+  // bytes written is forgotten (ADR 0130).
+  Value bytes = root;
+  if (auto f = faces_.find(root); f != faces_.end()) {
+    bytes = f->second.bytes;
+    unsigned k = f->second.size;
+    if (k > 1)
+      len = bvBin("mul", len, bv(k));
+  }
+  bool faced = bytes != root || facesOfBytes_.count(root);
+  preciseWrite_ = faced;
+  setArray(root, writtenThrough(arrays_[root], off, len));
+  preciseWrite_ = false;
+  if (faced)
+    forgetOverlapRange(bytes, root, off, len);
   if (innerLengths_.count(root))
     innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
 }
@@ -272,7 +303,8 @@ Value Encoder::faceKey(Value view) {
   if (cur_)
     if (auto a = cur_->alias.find(bytes); a != cur_->alias.end())
       bytes = a->second.first;
-  if (bytes.getDefiningOp<ViewOp>())
+  // Bytes that a contract says are lent are a buffer like any other (ADR 0148).
+  if (auto of = bytes.getDefiningOp<ViewOp>(); of && !of->hasAttr("pia.lent"))
     return {};
   // Integers are wide bit-vectors in the solver, so sizes come from the
   // Pia types: bytes are 8-bit integers.
@@ -424,6 +456,54 @@ Value Encoder::alignOf(Value bytes) {
   if (!a)
     a = declare(bvType(), "", false);
   return a;
+}
+
+// Whether a contract or the body of `f` asks where a buffer starts.
+bool Encoder::asksWhere(mlir::func::FuncOp f) {
+  return f
+      .walk([](AddressOp a) {
+        return a->hasAttr("pia.bytes") ? mlir::WalkResult::interrupt()
+                                       : mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// The address of a buffer's first element. One of a callee is where the call's
+// own is (Demand::place), and an unknown number, new each time, where the call
+// does not say.
+Value Encoder::startOf(Value buffer, llvm::DenseMap<Value, Value> &views) {
+  Type t = buffer.getType();
+  Type e = mlir::isa<SliceType>(t) ? mlir::cast<SliceType>(t).getElementType()
+                                   : mlir::cast<ArrayType>(t).getElementType();
+  buffer = same(buffer);
+  if (cur_)
+    if (auto at = cur_->place.find(buffer); at != cur_->place.end())
+      return at->second;
+  Value root = rootBuf(buffer);
+  Value off = elementIndex(buffer, bv(0), views);
+  // Where a part of a buffer is that holds more than numbers is unknown.
+  uint64_t size = 0;
+  if (auto i = mlir::dyn_cast<IntType>(e))
+    size = llvm::PowerOf2Ceil(std::max(1u, (i.getStorageWidth() + 7) / 8));
+  else if (auto x = mlir::dyn_cast<mlir::FloatType>(e))
+    size = x.getWidth() / 8;
+  if (faceKey(buffer) || (buffer != root && (!off || size == 0)))
+    return declare(bvType(), "", false);
+  Value start;
+  if (cur_)
+    if (auto at = cur_->place.find(root); at != cur_->place.end())
+      start = at->second;
+  if (!start) {
+    mlir::Region *in = root.getParentRegion();
+    auto f = in->getParentOfType<mlir::func::FuncOp>();
+    start = f == fn_ ? alignOf(root) : declare(bvType(), "", false);
+    // An address is a `usize`, which its remainders rest on.
+    if (f == fn_ && quantifierDepth_ == 0 && placed_.insert(root).second)
+      assertTerm(inRange(start, indexRange()));
+  }
+  if (buffer == root)
+    return start;
+  return bvBin("add", start, size == 1 ? off : bvBin("mul", off, bv(size)));
 }
 
 // `at`, rounded down to an element of a face of `size`-byte elements.

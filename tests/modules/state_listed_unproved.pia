@@ -1,0 +1,36 @@
+(* What does not follow from the contracts of a module whose state its
+   interface lists (state_listed.pia).
+// RUN: piac --emit=interface -o %t %S/Inputs/undo_history.pia
+// RUN: not piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Undo.History as U
+
+(* Nobody said that there is one step to take back, let alone two. *)
+let none () : u32 = U.get ()
+let twice () : u32
+  requires U.Stack.count U.steps = 1
+= U.get (); U.get ()
+
+(* The marked call changed it. *)
+let stale () : unit
+  requires U.Stack.count U.steps = 2
+= U.put 1; assert U.Stack.count U.steps = 2
+
+(* A caller of this one learns nothing of the state it changes. *)
+let quiet () : unit
+  requires U.Stack.count U.steps = 2
+= U.put 1
+let after () : unit
+  requires U.Stack.count U.steps = 2
+= quiet (); assert U.Stack.count U.steps = 3
+
+let main () : i32 = 0
+
+(*
+// CHECK: :9:21: failed: the precondition of 'Undo.get' holds
+// CHECK: :12:3: proved: the precondition of 'Undo.get' holds
+// CHECK: :12:13: failed: the precondition of 'Undo.get' holds
+// CHECK: :17:12: failed: the assertion holds
+// CHECK: :25:13: failed: the assertion holds
+// CHECK: 4 failed, 0 skipped
+*)

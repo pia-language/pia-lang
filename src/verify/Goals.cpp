@@ -23,6 +23,20 @@ Value Encoder::zeroOf(Type sort) {
   return bv(0);
 }
 
+// What an array literal of elements of type t holds past its last one: 0 where
+// t has it, else `first`, the first element. Facts put each element of a buffer
+// in its type's range, and do not ask whether the index is below the length, so
+// 0 in an array of `int{1..4}` would contradict them (#2477).
+Value Encoder::fillOf(Type t, Value first) {
+  Type in = t;
+  while (auto a = mlir::dyn_cast<ArrayType>(in))
+    in = a.getElementType();
+  auto it = mlir::dyn_cast<IntType>(in);
+  if (it && (it.getLo().isStrictlyPositive() || it.getHi().isNegative()))
+    return first ? first : declare(sortOf(t), "", false);
+  return zeroOf(sortOf(t));
+}
+
 // Element lengths with every element empty.
 Value Encoder::emptyLengths() {
   return create<mlir::smt::ArrayBroadcastOp>(
@@ -425,6 +439,153 @@ Value Encoder::raceWitness(Operation *op, Value negated) {
   return race;
 }
 
+Encoder::Told Encoder::toldOf(Value v) {
+  if (mlir::isa<ArrayType, SliceType>(v.getType()))
+    return {calleeArray(v), lengths_.lookup(v), {}};
+  return {term(v), Value(), {}};
+}
+
+// The goal that `told` is the same in two runs of the function that have the
+// same public arguments and in which what it says it tells is the same
+// (ADR 0104, section 2).
+void Encoder::toldGoal(Operation *op, std::string claim,
+                       std::vector<Told> told) {
+  if (replay_)
+    return;
+  {
+    llvm::SaveAndRestore<const std::vector<Told> *> asks(asksTold_, &told);
+    goal(ObligationKind::told, op, std::move(claim), boolConst(true), false);
+  }
+  if (done_)
+    return;
+  for (Told &t : told) {
+    t.path.assign(pc_.begin(), pc_.end());
+    earlierTold_.push_back(std::move(t));
+  }
+}
+
+// Another run of the function up to here: a copy of all that the query says,
+// with constants of its own for what the two runs do not have in common
+// (bothRuns_), and its hypotheses asserted beside the first's. A constant
+// that they do have in common and that is not in the set only makes a goal
+// harder to prove.
+mlir::IRMapping Encoder::secondRun() {
+  mlir::IRMapping second;
+  llvm::SmallVector<Operation *> made;
+  for (auto o = solverBlock_->begin(); o != b_.getInsertionPoint(); ++o)
+    made.push_back(&*o);
+  llvm::StringMap<const Decl *> shown;
+  std::vector<Decl> own = decls_;
+  for (const Decl &d : own)
+    shown[d.exported] = &d;
+  for (Operation *o : made) {
+    if (auto d = mlir::dyn_cast<mlir::smt::DeclareFunOp>(o)) {
+      if (bothRuns_.contains(d.getResult()))
+        continue;
+      auto as = shown.find(d.getNamePrefix().value_or(""));
+      Value other = as == shown.end()
+                        ? declare(d.getType(), "", false)
+                        : declare(d.getType(),
+                                  cat(as->second->display, " in another run"));
+      second.map(d.getResult(), other);
+      firstRuns_[other] = d.getResult();
+      continue;
+    }
+    bool differs = false;
+    o->walk([&](Operation *in) {
+      for (Value v : in->getOperands())
+        differs = differs || second.contains(v);
+    });
+    if (!differs)
+      continue;
+    Operation *copy = b_.clone(*o, second);
+    // Each assertion of a premise has a name of its own.
+    for (llvm::StringRef label : {"pia.axiom", "pia.premise"})
+      if (auto n = copy->getAttrOfType<mlir::StringAttr>(label))
+        copy->setAttr(label,
+                      b_.getStringAttr(cat(n.getValue().str(), "#again")));
+  }
+  return second;
+}
+
+// That `t` is the same in both runs, or null when it is not known what it is.
+Value Encoder::sameTold(const Told &t, const mlir::IRMapping &second) {
+  if (!t.value)
+    return Value();
+  Value other = second.lookupOrDefault(t.value);
+  if (other == t.value)
+    return boolConst(true);
+  auto at = mlir::dyn_cast<mlir::smt::ArrayType>(t.value.getType());
+  if (!at || !t.length)
+    return eq(t.value, other);
+  using P = mlir::smt::BVCmpPredicate;
+  Value same = forallIndex([&](Value c) {
+    return implies(
+        andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, t.length)),
+        eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), t.value, c),
+           create<mlir::smt::ArraySelectOp>(at.getRangeType(), other, c)));
+  });
+  Value length = second.lookupOrDefault(t.length);
+  return length == t.length ? same : andOf(eq(t.length, length), same);
+}
+
+// What a counterexample to `asksTold_` meets: two runs that reach here, in
+// which all that the function tells and all it told before is the same, and
+// what it is about to tell is not.
+Value Encoder::toldNegated(Value path) {
+  if (b_.getInsertionBlock() != solverBlock_)
+    return path;
+  mlir::IRMapping second = secondRun();
+  auto pathOf = [&](llvm::ArrayRef<Value> conditions) {
+    Value both = boolConst(true);
+    for (Value c : conditions) {
+      both = andOf(both, c);
+      if (Value other = second.lookupOrDefault(c); other != c)
+        both = andOf(both, other);
+    }
+    return both;
+  };
+  for (const Told &t : ownTells_)
+    if (Value same = sameTold(t, second)) {
+      Operation *a = assertTerm(same);
+      if (trackSteps_ && t.by)
+        steps_[a] = t.by;
+    }
+  for (const Told &t : earlierTold_)
+    if (Value same = sameTold(t, second))
+      assertTerm(t.path.empty() ? same : implies(pathOf(t.path), same));
+  Value differs = boolConst(false);
+  for (const Told &t : *asksTold_) {
+    Value same = sameTold(t, second);
+    Value one = t.value, two = same ? second.lookupOrDefault(one) : Value();
+    // Nothing tells one run from the other, so of two answers that differ
+    // the first is `true`.
+    if (same && one != two && one.getType() == boolType() &&
+        asksTold_->size() == 1) {
+      differs = andOf(one, notOf(two));
+      one = boolConst(true);
+      two = boolConst(false);
+    } else {
+      differs = orOf(differs, same ? notOf(same) : boolConst(true));
+    }
+    // A counterexample shows what each run tells.
+    if (!same || t.length)
+      continue;
+    for (auto [value, as] : {std::pair(one, "what one run tells"),
+                             std::pair(two, "what another tells")}) {
+      Value w = declare(value.getType(), "", false);
+      witnesses_.push_back(
+          {mlir::cast<mlir::smt::DeclareFunOp>(w.getDefiningOp())
+               .getNamePrefix()
+               ->str(),
+           as, sortKind(value.getType())});
+      // A name for the counterexample alone, so no fact of the goal's.
+      assertTerm(eq(w, value))->setAttr("pia.shown", b_.getUnitAttr());
+    }
+  }
+  return andOf(andOf(path, pathOf(pc_)), differs);
+}
+
 // Registers goal number `counter_`. In the listing walk it records the
 // goal; in a query it asserts the negation at the target and assumes
 // the goal everywhere before it, and nothing after.
@@ -492,6 +653,13 @@ void Encoder::goal(ObligationKind kind, Operation *op, std::string claim,
   wantsParamDefs_ = !definedApps_.empty() && readsAny(term, definedApps_);
   Value path = pathCondition();
   leftUnshown_ = hasUnshown(term);
+  if (asksTold_) {
+    goalAssert_ = create<mlir::smt::AssertOp>(toldNegated(path));
+    done_ = true;
+    findUnrelated(op);
+    dropUnusedDefinitions();
+    return;
+  }
   Value asked = goalTerm(term);
   Value negated = andOf(path, notOf(asked));
   // The negated goal with its quantifiers' witnesses named (witnessed),
@@ -674,6 +842,10 @@ void Encoder::dropUnusedDefinitions() {
             do
               *end = (*end)->getPrevNode();
             while (*end && !mlir::isa<mlir::smt::AssertOp>(*end));
+      // Nor does anything erase it again, or take a later one for it.
+      llvm::erase(unrelated_, made);
+      origins_.erase(made);
+      steps_.erase(made);
       made->erase();
     }
   definitions_.clear();
@@ -785,7 +957,7 @@ bool Encoder::skipLoop(Operation *loop) {
       skipped(kind, op, claim, "the loop could not be encoded");
   });
   for (Value r : loop->getResults())
-    if (auto v = havoc(r.getType()))
+    if (auto v = havocFor(r))
       env_[r] = *v;
   for (Value buffer : writtenBuffers(loop))
     havocArray(buffer);
@@ -847,8 +1019,11 @@ Encoder::describe(Operation *op) {
     out.emplace_back(ObligationKind::inbounds, "the slice is within bounds");
   if (mlir::isa<AbortOp>(op))
     out.emplace_back(ObligationKind::assert_, "'abort' is never reached");
-  if (mlir::isa<contract::AssertOp>(op))
-    out.emplace_back(ObligationKind::assert_, "the assertion holds");
+  if (mlir::isa<contract::AssertOp>(op)) {
+    auto claim = op->getAttrOfType<mlir::StringAttr>("pia.claim");
+    out.emplace_back(ObligationKind::assert_,
+                     claim ? claim.getValue().str() : "the assertion holds");
+  }
   if (mlir::isa<contract::EnsuresOp>(op)) {
     auto claim = op->getAttrOfType<mlir::StringAttr>("pia.claim");
     out.emplace_back(ObligationKind::ensures, claim

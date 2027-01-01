@@ -1,0 +1,53 @@
+(* A cast may not let other bytes be written over elements of a type that has
+   not every bit pattern while something reads them as that type (#2277).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let digit = int{1..9}
+
+let through_bytes (xs : inout mutable [digit]) : u8
+  requires len xs = 1
+= let b : mutable [u8] = cast xs in
+  (if len b = 1 then b.[0] <- 0);
+  10 / xs.[0]
+
+(* Bytes over a slice would make one of any length. *)
+let named = type { s : [u8] }
+let forged (xs : inout mutable [named]) : unit
+= let b : mutable [u8] = cast xs in
+  for i in 0 .. len b do b.[i] <- 255 done
+
+(* The cast fills what it makes, over the digits. *)
+let filled (xs : inout mutable [digit]) : unit
+= let b : mutable [bool] = cast xs in ()
+
+let lease = let (t : type) (r : region) =>
+  type { slot : borrowed(r) mutable [t]; i : usize } @linear
+
+let second_name (r : region) (l : moved lease digit r) : u8
+  requires len l.slot = 4
+= match l with | { slot; i = _ } ->
+  let t : mutable = slot.[0 .. 2] in
+  let b : mutable [u8] = cast t in
+  (if len b = 2 then b.[0] <- 0);
+  10 / slot.[0]
+
+let clobber (r : region) (l : moved lease digit r) : unit
+= match l with | { slot; i = _ } ->
+  let b : mutable [u8] = cast slot in
+  if len b > 0 then b.[0] <- 0
+
+let taken_over (r : region) (l : moved lease digit r) : u8
+  requires len l.slot = 4
+= match l with | { slot; i } ->
+  let keep : mutable = slot in
+  clobber { slot = slot; i = i };
+  10 / keep.[0]
+
+(*
+// CHECK: cast_typed_errors.pia:11:22: error: cannot write to 'b': what it holds was borrowed read-only
+// CHECK: cast_typed_errors.pia:18:26: error: cannot write to 'b': what it holds was borrowed read-only
+// CHECK: cast_typed_errors.pia:22:33: error: a cast to [bool] fills the view with the type's default, which may not be a value of int{1..9}, and 'xs' can be read again after it
+// CHECK: cast_typed_errors.pia:31:26: error: this 'cast' lets code write what is not a value of int{1..9} over elements of that type, which can be read again after it
+// CHECK: cast_typed_errors.pia:44:3: error: this call takes over elements of int{1..9} and may write what is not a value of that type over them, but another name reads them after it
+*)

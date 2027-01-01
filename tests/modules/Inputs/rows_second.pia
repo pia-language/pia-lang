@@ -1,0 +1,9 @@
+(* Exports a function over another module's type with a value parameter, for
+   value_param_exports.pia (#2289). *)
+module Demo.Second : Second
+import Demo.Rows.Rows
+interface Second = sig
+  let second : (b : Demo.Rows.block n) -> u8
+    requires n > 1
+end
+let second (b : Demo.Rows.block n) : u8 = b.cells.[1]

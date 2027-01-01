@@ -1,0 +1,26 @@
+(* A `square` is a Shape and a Named, so a `widen` whose context expects no
+   type could make either box (ADR 0046, #2312).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32
+end
+let meta Named (t : type) : concept = sig
+  let id : (s : t) -> u32
+end
+
+let square = type { side : u8 }
+let area (s : square) : u32 = s.side
+let id (s : square) : u32 = s.side
+
+let shape (b : box Shape) : u32 requires full b = area b
+let named (b : box Named) : u32 requires full b = id b
+
+let unsaid (b : box square) : u32
+  requires len b.slot = 1 && b.state = 1
+(* CHECK: box_two_concepts_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this 'widen' could make a box_Named or box_Shape; say which, as in 'let b : box C = widen ...'
+*)
+= let c = widen b in
+  shape c

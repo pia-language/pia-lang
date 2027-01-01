@@ -1,4 +1,4 @@
-(* Calls that give and take buffers, for check_test.sh. The precondition of
+(* Calls that give and take buffers, for loops_test.sh. The precondition of
    `reach` is of every element of its order, and the goal for it asks so of
    elements in their type's range, which the facts after the call do not say. A
    call of `window` makes a length for the slice it hands back, before it is

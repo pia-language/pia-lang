@@ -1,0 +1,16 @@
+(* A definition whose interface says something of a state, and which does not
+   name the state itself (ADR 0144, section 2). It may give another result for
+   the same arguments, as the state may have changed, and the interface that
+   piac writes says so (`@one_task`).
+// RUN: piac --emit=interface -o %t %S/Inputs/state_entry_reads.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/State.Reads.Counts.piai
+// RUN: piac --verify --no-lint %S/Inputs/state_entry_reads.pia | FileCheck %s
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// PIAI: let ready : (n : u32) -> bool @one_task ensures
+// CHECK: 0 failed, 0 skipped
+*)
+import State.Reads.Counts { count, ready }
+
+let above () : bool
+  ensures result ==> count > 3
+= ready 3

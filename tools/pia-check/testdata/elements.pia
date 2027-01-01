@@ -1,4 +1,4 @@
-(* Buffers that a function writes and then reads, for check_test.sh: that what
+(* Buffers that a function writes and then reads, for facts_test.sh: that what
    it reads is in the type's range is what each value stored there says, and of
    a buffer that is a parameter, or that a call gave, also what the contract
    says. *)

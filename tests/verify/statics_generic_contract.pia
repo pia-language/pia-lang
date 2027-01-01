@@ -1,0 +1,30 @@
+(* A static that only a generic function's contract names, of its type
+   parameter's instance or of a fixed one (#2424).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let cell = let (t : type) => type { v : t }
+let cell.count (t : type) : mutable u32 = 0
+
+let own (t : type) (x : t) : unit requires cell.count t = 0 = ()
+let fixed_one (t : type) (x : t) : unit requires cell.count u8 = 0 = ()
+
+let main () : i32 =
+  cell.count u8 <- 0; own 3u8; fixed_one 3u16;
+  cell.count u8 <- 1;
+  (*
+// CHECK: [[@LINE+2]]:{{[0-9]+}}: failed: the precondition of 'own<u8>' holds
+  *)
+  own 3u8;
+  0
+
+let wrong () : unit =
+  cell.count u8 <- 1;
+  (*
+// CHECK: [[@LINE+2]]:{{[0-9]+}}: failed: the precondition of 'fixed_one<u16>' holds
+  *)
+  fixed_one 3u16
+
+(*
+// CHECK-NOT: error
+// CHECK: 2 failed, 0 skipped
+*)

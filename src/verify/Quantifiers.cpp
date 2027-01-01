@@ -3,6 +3,46 @@
 
 namespace pia::verify {
 
+// The buffer that an `if` of a contract or a spec function's body yields as
+// result `i`: the contents and the length of the taken branch's, which reads
+// and calls find, with a placeholder value. Null when either is unknown.
+Value Encoder::chosenBuffer(mlir::scf::IfOp ifOp, unsigned i, Value c,
+                            Demand &d) {
+  // Code's own `if` may have been written through since, as only the walk
+  // knows.
+  Value v = ifOp.getResult(i);
+  if (!ifOp->hasAttr("pia.in_contract"))
+    return d.arrays.count(v) ? bv(0) : Value();
+  Value from[] = {ifOp.thenYield().getOperand(i),
+                  ifOp.elseYield().getOperand(i)};
+  Value arr[2], len[2], inner[2];
+  for (int k : {0, 1}) {
+    std::tie(arr[k], len[k]) = bufferArg(from[k], d);
+    if (!arr[k] || !len[k])
+      return Value();
+    inner[k] = innerArg(from[k], d, len[k]);
+  }
+  if (arr[0].getType() != arr[1].getType())
+    return Value();
+  // The lengths of a buffer of slices' elements, or which slots of one of
+  // linear elements are full: of both branches or of neither.
+  if (bool(inner[0]) != bool(inner[1]) ||
+      (!inner[0] && holdsSlices(v.getType())))
+    return Value();
+  d.arrays[v] = ite(c, arr[0], arr[1]);
+  d.lengths[v] = ite(c, len[0], len[1]);
+  if (inner[0])
+    d.inner[v] = ite(c, inner[0], inner[1]);
+  // One whose length a contract computed may have one outside its type.
+  for (Value b : from) {
+    while (auto o = b.getDefiningOp<contract::OldOp>())
+      b = o.getValue();
+    if (b.getDefiningOp<SliceOp>() || d.computed.contains(b))
+      d.computed.insert(v);
+  }
+  return bv(0); // a placeholder: buffers are not terms
+}
+
 Value Encoder::demand(Value v, Demand &d) {
   struct Scope {
     Demand *&cur, *prev;
@@ -36,6 +76,9 @@ Value Encoder::demand(Value v, Demand &d) {
   Operation *op = v.getDefiningOp();
   if (!op)
     return d.envForBlockArgs ? env_.lookup(v) : Value();
+  // The state that a wrapper binds is what it held then, not one more.
+  if (mlir::isa<StateOp>(op))
+    return env_.lookup(v);
   Value result;
   if (auto old = mlir::dyn_cast<contract::OldOp>(op);
       old && d.oldArrays && mlir::isa<ArrayType, SliceType>(v.getType()) &&
@@ -83,6 +126,8 @@ Value Encoder::demand(Value v, Demand &d) {
       if (Value off = inner.views.lookup(in))
         d.views[v] = off;
     }
+  } else if (auto w = mlir::dyn_cast<contract::WritableOp>(op)) {
+    result = writableTerm(w, /*stepped=*/false, d.oldArrays.has_value());
   } else if (mlir::isa<contract::ForallOp, contract::ExistsOp>(op)) {
     result = quantifier(op, d);
   } else if (auto ifOp = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
@@ -92,10 +137,15 @@ Value Encoder::demand(Value v, Demand &d) {
     auto elseY = mlir::cast<mlir::scf::YieldOp>(
         ifOp.getElseRegion().front().getTerminator());
     unsigned i = mlir::cast<mlir::OpResult>(v).getResultNumber();
-    Value t = demand(thenY.getOperand(i), d);
-    Value e = demand(elseY.getOperand(i), d);
-    if (c && t && e)
-      result = ite(c, t, e);
+    if (mlir::isa<ArrayType, SliceType>(v.getType())) {
+      if (c)
+        result = chosenBuffer(ifOp, i, c, d);
+    } else {
+      Value t = demand(thenY.getOperand(i), d);
+      Value e = demand(elseY.getOperand(i), d);
+      if (c && t && e)
+        result = ite(c, t, e);
+    }
   } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
              call && calleeOf(call) &&
              calleeOf(call)->hasAttr("pia.generic_eq")) {
@@ -369,22 +419,31 @@ void Encoder::bindQuantified(Demand &d, mlir::Block &body,
     d.values[arg] = var;
     if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
       range = andOf(range, inRange(var, it));
+    if (auto rt = mlir::dyn_cast<RecType>(arg.getType());
+        rt && recQuantified(rt))
+      range = andOf(range, recOk(var, rt));
     auto at = mlir::dyn_cast<ArrayType>(arg.getType());
     if (at && mlir::isa<mlir::smt::ArrayType>(var.getType())) {
       d.arrays[arg] = var;
       d.lengths[arg] = bv(static_cast<int64_t>(at.getLength()));
       // Its elements are in range too, or the quantifier would be over
       // arrays that the type does not have (#2210).
-      if (auto it = mlir::dyn_cast<IntType>(at.getElementType()))
-        range = andOf(range, elementsInRange(var, at.getLength(), it));
+      if (mlir::isa<IntType, RecType>(at.getElementType()))
+        range = andOf(
+            range, elementsInRange(var, at.getLength(), at.getElementType()));
     }
   }
 }
 
-// Each of the first `length` elements of `array` is in `type`'s range.
-Value Encoder::elementsInRange(Value array, uint64_t length, IntType type) {
+// Each of the first `length` elements of `array` is a value of `type`, an
+// integer type or a recursive one.
+Value Encoder::elementsInRange(Value array, uint64_t length, Type type) {
+  auto rt = mlir::dyn_cast<RecType>(type);
+  if (rt && !recQuantified(rt))
+    return boolConst(true);
   auto holds = [&](Value at) {
-    return inRange(create<mlir::smt::ArraySelectOp>(bvType(), array, at), type);
+    Value x = create<mlir::smt::ArraySelectOp>(sortOf(type), array, at);
+    return rt ? recOk(x, rt) : inRange(x, mlir::cast<IntType>(type));
   };
   if (length <= 16) {
     Value all = boolConst(true);
@@ -653,6 +712,9 @@ void Encoder::assertAxiom(mlir::func::FuncOp axiom,
       for (mlir::BlockArgument arg : entry.getArguments()) {
         if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
           range = andOf(range, inRange(d.values.lookup(arg), it));
+        if (auto rt = mlir::dyn_cast<RecType>(arg.getType());
+            rt && recQuantified(rt))
+          range = andOf(range, recOk(d.values.lookup(arg), rt));
         if (mlir::isa<ArrayType, SliceType>(arg.getType()))
           range = andOf(range, inRange(d.lengths.lookup(arg), indexRange()));
       }

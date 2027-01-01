@@ -85,8 +85,8 @@ ArrayType lineRow(RecordType r) {
 bool onlySpec(RecordType r) {
   return llvm::all_of(llvm::enumerate(r.getFieldTypes()), [&](auto f) {
     if (r.isSpecField(f.index()) ||
-        mlir::isa<mlir::NoneType, UnboundedIntType, RealType, SortType>(
-            f.value()))
+        mlir::isa<mlir::NoneType, UnboundedIntType, RealType, SortType,
+                  NamesType>(f.value()))
       return true;
     auto inner = asRecord(f.value());
     return inner && onlySpec(inner);
@@ -280,7 +280,8 @@ Type elementOf(Type buffer) {
 // A spec-only field's buffer (ADR 0041) is erased by codegen, so the
 // length every field's buffer shares is read from the first field in code.
 bool specOnlyLeaf(Type buffer) {
-  return mlir::isa<UnboundedIntType, RealType, SortType>(elementOf(buffer));
+  return mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(
+      elementOf(buffer));
 }
 unsigned lengthCarrier(mlir::ValueRange buffers) {
   for (auto [i, b] : llvm::enumerate(buffers))
@@ -345,6 +346,8 @@ struct RecMakeLowering : mlir::OpConversionPattern<RecMakeOp> {
       mlir::ConversionPatternRewriter &rw) const override {
     auto made = make<RecMakeOp>(rw, op.getLoc(), op.getType(),
                                 op.getCtorAttr(), flatten(adaptor.getPayload()));
+    if (auto kept = op->getAttr("pia.kept"))
+      made->setAttr("pia.kept", kept);
     rw.replaceOp(op, made.getResult());
     return mlir::success();
   }
@@ -472,6 +475,12 @@ void shareBounds(mlir::ConversionPatternRewriter &rw, mlir::Operation *op) {
   op->setAttr(PiaDialect::getBoundsSharedAttrName(), rw.getUnitAttr());
 }
 
+// A load or store of a field's array is written in place as its record's is.
+void keepInPlace(mlir::Operation *record, mlir::Operation *field) {
+  if (mlir::Attribute mark = record->getAttr(PiaDialect::getInPlaceAttrName()))
+    field->setAttr(PiaDialect::getInPlaceAttrName(), mark);
+}
+
 // `xs[i]` on a buffer of records reads element i of each field's buffer.
 struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -516,6 +525,9 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
         load->setAttr("pia.shared", shared);
       if (mlir::Attribute owns = op->getAttr("pia.owns"))
         load->setAttr("pia.owns", owns);
+      // Only an array is written through; a scalar is read as any other.
+      if (mlir::isa<ArrayType>(load.getType()))
+        keepInPlace(op, load);
       fields.push_back(load);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
@@ -567,9 +579,11 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
       // the other fields, needs no write.
       // Not a move out of a linear element, whose mark the verifier reads
       // on the first store (#1227).
-      if (auto load = v.getDefiningOp<LoadOp>();
-          load && load.getBuffer() == b && load.getIndex() == index &&
-          !op->hasAttr("pia.moved_out"))
+      // Nor an array that was written through.
+      auto load = v.getDefiningOp<LoadOp>();
+      bool written = load && load->hasAttr(PiaDialect::getInPlaceAttrName());
+      if (load && load.getBuffer() == b && load.getIndex() == index &&
+          !written && !op->hasAttr("pia.moved_out"))
         continue;
       // The first store written carries the bounds goal, whichever field
       // it is.
@@ -578,6 +592,8 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
       for (llvm::StringRef mark : {"pia.moved_out", "pia.fills", "pia.yielded"})
         if (op->hasAttr(mark) && !(sharer && mark == "pia.fills"))
           store->setAttr(mark, op->getAttr(mark));
+      if (written)
+        keepInPlace(op, store);
       if (!first) shareBounds(rw, store);
       first = false;
     }
@@ -650,6 +666,8 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
                         rw.getStringAttr(op.getSymbol() + "$" + llvm::Twine(i)),
                         rw.getArrayAttr({v}));
       markThreadLeaf(op->getAttrDictionary(), i, *field);
+      if (auto starts = op->getAttr("pia.starts"))
+        field->setAttr("pia.starts", starts);
       fields.push_back(field);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
@@ -892,6 +910,14 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     for (unsigned j : castOrder(leafTypes, bytes)) {
       auto view = make<ViewOp>(rw, op.getLoc(), leafTypes[j], addr,
                                shared ? shared : len);
+      // The first field's view stands for them all: the elements of the record
+      // are in the buffer, and each other field is a part of them.
+      if (auto each = op->getAttr("pia.each"); each && !shared && bytes[j] != 0)
+        view->setAttr("pia.each", each);
+      else if (auto none = op->getAttr("pia.no_bytes"); none && !shared)
+        view->setAttr("pia.no_bytes", none);
+      else if (shared || bytes[j] == 0)
+        view->setAttr("pia.part", rw.getUnitAttr());
       if (bytes[j] == 0) {
         if (spec[j])
           view->setAttr(PiaDialect::getSpecStateAttrName(), rw.getUnitAttr());
@@ -919,6 +945,15 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       if (raw) {
         view->setAttr("pia.raw", rw.getUnitAttr());
         view->setAttr("pia.unsafe", rw.getUnitAttr());
+        // What is asked of the address is asked once.
+        if (auto asks = op->getAttr("pia.asks"); asks && !shared)
+          view->setAttr("pia.asks", asks);
+        if (auto accepted = op->getAttr("pia.accepted"))
+          view->setAttr("pia.accepted", accepted);
+        // One field's cells are not all of the source's bytes, so this is not
+        // `pia.within`; the trust report still tells whose memory it is.
+        if (op->hasAttr("pia.within"))
+          view->setAttr("pia.of_buffer", rw.getUnitAttr());
       } else {
         view->setAttr("pia.fill", rw.getIntegerAttr(i64, fill));
       }
@@ -935,7 +970,9 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
 };
 
 // The address of a buffer of records, cast back to bytes: its most
-// aligned field's, which a cast laid first.
+// aligned field's, which a cast laid first. The others go with it, since only
+// a cast laid them side by side: a part of a longer buffer and a local array
+// have them apart (#2397). `unsafe pointer` vouches for that itself.
 struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
@@ -946,17 +983,32 @@ struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
     mlir::ValueRange buffers = adaptor.getSlice();
     llvm::SmallVector<bool> spec;
     leafSpec(op.getSlice().getType(), false, spec);
-    unsigned first = 0;
-    uint64_t most = 0;
-    for (unsigned i = 0; i < buffers.size(); ++i)
-      if (uint64_t b = spec[i] ? 0 : castLeafAlign(buffers[i].getType());
-          b > most) {
-        most = b;
-        first = i;
+    llvm::SmallVector<Type> leafTypes;
+    llvm::SmallVector<uint64_t> bytes;
+    for (auto [i, b] : llvm::enumerate(buffers)) {
+      leafTypes.push_back(b.getType());
+      bytes.push_back(spec[i] ? 0 : castLeafBytes(b.getType()));
+    }
+    llvm::SmallVector<unsigned> order = castOrder(leafTypes, bytes);
+    llvm::SmallVector<Value> rest;
+    llvm::SmallVector<int64_t> offsets;
+    uint64_t offset = bytes[order.front()];
+    const bool vouched = op->hasAttr("pia.bytes") || op->hasAttr("pia.vouched");
+    if (!vouched)
+      for (unsigned j : llvm::ArrayRef(order).drop_front()) {
+        if (bytes[j] == 0)
+          continue;
+        rest.push_back(buffers[j]);
+        offsets.push_back(offset);
+        offset += bytes[j];
       }
-    rw.replaceOp(
-        op, make<AddressOp>(rw, op.getLoc(), rw.getIndexType(), buffers[first])
-                .getResult());
+    auto at = make<AddressOp>(rw, op.getLoc(), rw.getIndexType(),
+                              buffers[order.front()], rest);
+    if (op->hasAttr("pia.bytes"))
+      at->setAttr("pia.bytes", op->getAttr("pia.bytes"));
+    if (!vouched)
+      at->setAttr("pia.offsets", rw.getDenseI64ArrayAttr(offsets));
+    rw.replaceOp(op, at.getResult());
     return mlir::success();
   }
 };
@@ -1050,6 +1102,11 @@ struct TriggerLowering : mlir::OpConversionPattern<contract::TriggerOp> {
 // its attributes, so codegen sees the object's fields and the box's words.
 // An `abort ()` where a record is wanted is one of its fields' types, the
 // same way (#1744).
+constexpr llvm::StringLiteral kPublicResults = "pia.public_results";
+constexpr llvm::StringLiteral kPublicCarried = "pia.public_carried";
+constexpr llvm::StringLiteral kTold = "pia.told";
+constexpr llvm::StringLiteral kMayKeep = "pia.may_keep";
+
 template <typename Op> struct FlattenLowering : mlir::OpConversionPattern<Op> {
   using mlir::OpConversionPattern<Op>::OpConversionPattern;
   mlir::LogicalResult matchAndRewrite(
@@ -1069,6 +1126,29 @@ template <typename Op> struct FlattenLowering : mlir::OpConversionPattern<Op> {
     state.addTypes(types);
     state.addAttributes(op->getAttrs());
     mlir::Operation *flat = rw.create(state);
+    // Which results are public (ADR 0104): each of a record's fields is.
+    if (auto marks = op->template getAttrOfType<mlir::DenseBoolArrayAttr>(
+            kPublicResults)) {
+      llvm::SmallVector<bool> each;
+      for (auto [n, is] : llvm::zip(counts, marks.asArrayRef()))
+        each.append(n, is);
+      flat->setAttr(kPublicResults, rw.getDenseBoolArrayAttr(each));
+    }
+    // Which operands a call may keep (Gen::noteMayKeep): each of a record's
+    // fields is.
+    if (auto marks =
+            op->template getAttrOfType<mlir::DenseI32ArrayAttr>(kMayKeep)) {
+      llvm::SmallVector<uint32_t> bits(marks.size(), 0);
+      size_t at = 0;
+      for (auto [i, parts] : llvm::enumerate(adaptor.getOperands()))
+        for (size_t part = 0; part < parts.size(); ++part, ++at)
+          for (auto [to, from] : llvm::zip(bits, marks.asArrayRef()))
+            if (uint32_t(from) >> std::min<size_t>(i, 31) & 1)
+              to |= uint32_t(1) << std::min<size_t>(at, 31);
+      flat->setAttr(kMayKeep,
+                    rw.getDenseI32ArrayAttr(llvm::to_vector(llvm::map_range(
+                        bits, [](uint32_t b) { return int32_t(b); }))));
+    }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
     unsigned next = 0;
     for (unsigned n : counts) {
@@ -1286,15 +1366,20 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     mlir::Location loc;
   };
   std::vector<std::pair<mlir::func::FuncOp, std::vector<Named>>> params;
-  // For each function's loops, in order, what shares a length (#2001).
-  using LoopLengths =
-      std::pair<mlir::func::FuncOp,
-                std::vector<std::pair<mlir::Attribute, mlir::Attribute>>>;
+  // For each function's loops, in order, what shares a length (#2001), and
+  // which of what it carries is public (ADR 0104).
+  struct LoopMarks {
+    mlir::Attribute carried, results, open;
+  };
+  using LoopLengths = std::pair<mlir::func::FuncOp, std::vector<LoopMarks>>;
   std::vector<LoopLengths> loopLengths;
   // The results' leaves that are spec fields (ADR 0058), for every
   // function, declarations included.
   std::vector<std::pair<mlir::func::FuncOp, llvm::SmallVector<bool>>>
       specResults;
+  // The leaves of the results that a function makes public (ADR 0104).
+  std::vector<std::pair<mlir::func::FuncOp, llvm::SmallVector<bool>>>
+      toldResults;
   // The results that are an `option` of a reference, by their first
   // leaf, and the tag of the constructor with the reference (ADR 0071).
   std::vector<
@@ -1311,6 +1396,12 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
       leafSpec(t, false, rs);
     if (llvm::is_contained(rs, true))
       specResults.emplace_back(f, rs);
+    llvm::SmallVector<bool> told;
+    for (unsigned i = 0; i < f.getNumResults(); ++i)
+      told.append(leafCount(f.getResultTypes()[i]),
+                  f.getResultAttr(i, kTold) != nullptr);
+    if (llvm::is_contained(told, true))
+      toldResults.emplace_back(f, std::move(told));
     if (mlir::Attribute a = sharedLengths(f.getResultTypes()))
       f->setAttr("pia.result_lengths", a);
     llvm::SmallVector<std::pair<unsigned, mlir::Attribute>> marks;
@@ -1330,10 +1421,18 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     // attributes, so these go on after it.
     LoopLengths &loops =
         loopLengths.emplace_back(f, LoopLengths::second_type{});
-    eachLoop(f,
-             [&](mlir::Operation *, mlir::TypeRange in, mlir::TypeRange out) {
-               loops.second.emplace_back(sharedLengths(in), sharedLengths(out));
-             });
+    eachLoop(
+        f, [&](mlir::Operation *op, mlir::TypeRange in, mlir::TypeRange out) {
+          mlir::Attribute open;
+          if (auto marks =
+                  op->getAttrOfType<mlir::DenseBoolArrayAttr>(kPublicCarried)) {
+            llvm::SmallVector<bool> each;
+            for (auto [t, is] : llvm::zip(in, marks.asArrayRef()))
+              each.append(leafCount(t), is);
+            open = mlir::DenseBoolArrayAttr::get(ctx, each);
+          }
+          loops.second.push_back({sharedLengths(in), sharedLengths(out), open});
+        });
     if (f.isExternal())
       declArgs.emplace_back(f, llvm::SmallVector<Type>(f.getArgumentTypes()));
   }
@@ -1419,7 +1518,8 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
            FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
            FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
            FlattenLowering<BoxGiveOp>, FlattenLowering<GeneratorOp>,
-           FlattenLowering<DebugLocalOp>, FlattenLowering<ClosureEnvOp>,
+           FlattenLowering<DebugLocalOp>, FlattenLowering<MarkOp>,
+           FlattenLowering<contract::TellsOp>, FlattenLowering<ClosureEnvOp>,
            FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
            FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
            QuantifierLowering<contract::ExistsOp>>(types, ctx);
@@ -1442,11 +1542,13 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     size_t k = 0;
     eachLoop(loops.first,
              [&](mlir::Operation *op, mlir::TypeRange, mlir::TypeRange) {
-               const auto &lengths = loops.second[k++];
-               if (lengths.first)
-                 op->setAttr("pia.carried_lengths", lengths.first);
-               if (lengths.second)
-                 op->setAttr("pia.result_lengths", lengths.second);
+               const LoopMarks &marks = loops.second[k++];
+               if (marks.carried)
+                 op->setAttr("pia.carried_lengths", marks.carried);
+               if (marks.results)
+                 op->setAttr("pia.result_lengths", marks.results);
+               if (marks.open)
+                 op->setAttr(kPublicCarried, marks.open);
              });
   }
 
@@ -1580,6 +1682,14 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     for (auto &[i, m] : marks)
       f.setResultAttr(i, PiaDialect::getOneAddressAttrName(), m);
   }
+  for (auto &[f, rs] : toldResults)
+    for (auto [i, is] : llvm::enumerate(rs))
+      if (i < f.getNumResults()) {
+        if (is)
+          f.setResultAttr(i, kTold, mlir::UnitAttr::get(ctx));
+        else
+          f.removeResultAttr(i, mlir::StringAttr::get(ctx, kTold));
+      }
   for (auto &[f, rs] : specResults)
     for (auto [i, sp] : llvm::enumerate(rs))
       if (sp && i < f.getNumResults())

@@ -1,4 +1,4 @@
-(* Calls whose facts the callee's proof does not give, for check_test.sh:
+(* Calls whose facts the callee's proof does not give, for facts_test.sh:
    of a concept's requirement and a theory's function, which have no body, of
    a function that returns its parameter, and of one called twice, whose
    first call is told to be its value only at the second. `wide` is read at

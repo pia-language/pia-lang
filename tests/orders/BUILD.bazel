@@ -97,6 +97,7 @@ pia_calls(
     functions = [
         "Pia.Sync.Handover.draw",
         "Pia.Sync.Handover.called",
+        "Pia.Sync.Handover.stay",
         "Pia.Sync.Handover.take_turn",
         "Pia.Sync.Handover.end_turn",
     ],
@@ -142,6 +143,8 @@ pia_calls(
         "Pia.Sync.Handover.draw",
         "Pia.Sync.Handover.may_read",
         "Pia.Sync.Handover.may_write",
+        "Pia.Sync.Handover.stay_to_read",
+        "Pia.Sync.Handover.stay_to_write",
         "Pia.Sync.Handover.look",
         "Pia.Sync.Handover.start_read",
         "Pia.Sync.Handover.end_read",

@@ -1264,13 +1264,13 @@ let push_open (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
 (* Puts hole s on the holes stack, unless the stack is full. *)
 let push_hole (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (s : usize) : unit
   with books, lent_k, lent_v, lent_i
-= if g.nholes < len g.hls.slot then
-    (let q : u32 = s in
-     g.hls.slot.[g.nholes] <- q;
-     g.nholes <- g.nholes + 1;
-     shapes g;
-     model_kept (old g) g)
-  else ()
+= (if g.nholes < len g.hls.slot then
+     (let q : u32 = s in
+      g.hls.slot.[g.nholes] <- q;
+      g.nholes <- g.nholes + 1)
+   else ());
+  shapes g;
+  model_kept (old g) g
 
 (* Emptying segment j, every slot of which is free, keeps the model. *)
 let lemma model_vacated (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) (j : usize) : unit
@@ -1358,7 +1358,13 @@ let remove (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (
    full. *)
 let lemma installed (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) (j : usize) : unit
   with books
-= assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+= assert (forall (h in 0 .. len g.kd.slot). seg_ok g h);
+  assert (Pia.Mem.Blocks.Blocks.live (blocks g.kalloc) g.kd.i && Pia.Mem.Blocks.Blocks.live (blocks g.valloc) g.vd.i);
+  assert (g.kh ==> (Pia.Mem.Blocks.Blocks.live (blocks g.kalloc) g.kx && g.kx <> g.kd.i));
+  assert (g.vh ==> (Pia.Mem.Blocks.Blocks.live (blocks g.valloc) g.vx && g.vx <> g.vd.i));
+  assert (forall (h in 0 .. len g0.kd.slot). seg_ok g0 h);
+  assert (forall (h in 0 .. g.held). (h <> j && len g.kd.slot.[h].slot > 0) ==> (Pia.Mem.Blocks.Blocks.live (blocks g0.kalloc) g.kd.slot.[h].i && Pia.Mem.Blocks.Blocks.live (blocks g0.valloc) g.vd.slot.[h].i));
+  assert (forall (a in 0 .. g.held). forall (h in 0 .. g.held). (a <> h && len g.kd.slot.[a].slot > 0 && len g.kd.slot.[h].slot > 0) ==> (g.kd.slot.[a].i <> g.kd.slot.[h].i && g.vd.slot.[a].i <> g.vd.slot.[h].i))
 
 (* Takes a segment into hole j, every slot free; or OutOfMemory with
    nothing changed. The books' half of refill. *)
@@ -1436,7 +1442,8 @@ let copy_words (dst : borrowed inout mutable [u32]) (src : [u32]) (n : usize) : 
    the old books given back. *)
 let lemma widened (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) : unit
   with books
-= assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+= assert (forall (h in 0 .. len g0.kd.slot). seg_ok g0 h);
+  assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
 
 (* books holds again when only the allocators changed, each still ready,
    with the same owner and the same blocks live. *)
@@ -1928,7 +1935,7 @@ let lend_table3 (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k
     | Ok b ->
       match take g.valloc s with
       | Err e -> (give g.ialloc b; give g.kalloc a; assert (forall (h in 0 .. len g.kd.slot). seg_ok g h); Err e)
-      | Ok c -> (assert (forall (h in 0 .. len g.kd.slot). seg_ok g h); Ok (a, b, c))
+      | Ok c -> (assert (forall (h in 0 .. len g.kd.slot). seg_ok g h); assert (len a.slot = s && len b.slot = s && len c.slot = s); assert (lent_k g a.i a.owner); assert (lent_i g b.i b.owner); assert (lent_v g c.i c.owner); Ok (a, b, c))
 
 (* Gives back a table lend_table lent. *)
 let return_table (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (a : moved (Pia.Mem.Pool.lease k r)) (b : moved (Pia.Mem.Pool.lease u32 r)) : unit

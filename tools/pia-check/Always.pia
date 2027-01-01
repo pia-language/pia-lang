@@ -9,56 +9,120 @@
    the goal but those that all goals of the function have, such as the ranges of
    its parameters. A clause may ask that a variable of the quantifier's is in its
    type's range, which the condition before it says, so the second part of an
-   `and` may take the first as given.
+   `and` may take the first as given. Where a quantifier is inside others, it may
+   ask so of their variables too: then it is true wherever what the two around it
+   say first is (`amid`), and who reads the mark has to know that. It may ask that an element of an array is
+   in its type's range too, which the type that `kinds` has for the array says.
+   What reads no variable is true as well where it is itself a part of a fact,
+   as the range of a parameter is that a call is given again (`told_so`).
+   So may a clause of a fact that goals assume (`holds`), which Pia.Check.Nested
+   leaves, as it does not see the types.
 
    The terms that are put for a clause's constants may read any variable, but
    for one of a quantifier of the clause's own, which would catch it: those all
-   come after `low`, and nothing put for a constant reads one that does. *)
+   come after `low`, and nothing put for a constant reads one that does.
+
+   A row that defines a function may say such things first too, and so may one of
+   a contract. There the facts are what the row asks for and the range of what the
+   function gives, or of any value that the contract is of, and each
+   clause has to be of a function lower than the one defined. That one never
+   calls it, so what it promises was not shown from the definition: two that each
+   lean on the other would say nothing. *)
 module Pia.Check.Always : Always
 
 import Pia.Check.CoreFile.Reader { core, logic }
-import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
+import Pia.Check.Terms.Terms { former, latter, the_former, the_latter, get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Calls.Calls { work }
-import Pia.Check.Meaning.Meaning { table, rows_of }
+import Pia.Check.Meaning.Meaning { table, rows_of, known, is_known }
 import Pia.Check.Nested.Nested { conditions, all_bounded, sure, is_sure, are_bounded, measure, visit }
 
 interface Always = sig
   (** `fine` is not 0 for a term that is true wherever fact `last` of its
       function is, and those before it, but 2 for an `and` whose second part is
-      true there wherever its first is: `how` says by which clause of what a
+      true there wherever its first is, or 2 more than a number v where it is so
+      wherever the terms that v names are true too: `former v` is 1 more than
+      one, `latter v` 1 more than another, and 0 names none: `how` says by which clause of what a
       function means, `reach` which variables each term reads, and `low` which
       of them no clause has for its own. Of `held` only `shut` matters: it is
       not 0 for a term that reads no variable. *)
-  let terms = type { fine : [u8]; how : table; reach : [u32]; low : [u32]; held : work; last : [u32] }
+  let terms = type { fine : [u32]; how : table; reach : [u32]; low : [u32]; held : work; last : [u32] }
+  (** Term t, which reads no variable, is a part of one of the facts that end at
+      y, or joins with `and`, no more than n deep, two that are so. *)
+  let spec told_so : (class : [u8]) -> (l : logic) -> (shut : [u8]) -> (tb : u32) -> (xb : u32) -> (y : u32) -> (t : u32) -> (n : u32) -> bool
   (** Term t of function f is true whatever its variables are. *)
   let spec stands : (c : core) -> (l : logic) -> (z : terms) -> (f : usize) -> (t : usize) -> bool
   (** Term t joins two with `and`, and the second is true whatever its variables
       are, wherever the first is. *)
   let spec beside : (c : core) -> (l : logic) -> (z : terms) -> (f : usize) -> (t : usize) -> bool
+  (** The same wherever the terms that v names are true as well, such as the
+      ranges that the quantifiers around one give their variables. *)
+  let spec amid : (c : core) -> (l : logic) -> (z : terms) -> (f : usize) -> (t : usize) -> (v : u32) -> bool
   (** What `shut` marks of function f reads no variable. *)
   let spec shuts : (l : logic) -> (z : terms) -> (f : usize) -> bool
   (** Each term that `fine` marks of function f is as it says. *)
-  let spec whole : (c : core) -> (l : logic) -> (z : terms) -> (fine : [u8]) -> (f : usize) -> bool
+  let spec whole : (c : core) -> (l : logic) -> (z : terms) -> (fine : [u32]) -> (f : usize) -> bool
   (** Fact z is y, or one that y comes after, or none. *)
   let spec after : (l : logic) -> (xb : u32) -> (z : u32) -> (y : u32) -> bool
   let is_after : (l : logic) -> (xb : u32) -> (z : u32) -> (y : u32) -> bool
     ensures result ==> after l xb z y
-  (** So does each that it marks, of a function with goals of its own. *)
-  let spec always : (c : core) -> (l : logic) -> (z : terms) -> (fine : [u8]) -> bool
-  (** Looks for such terms among the conditions of quantifiers and of claims, with a word for
-      each name in `at`, for each function in `last` and for each term in
-      the others but `subst`, and leaves those
-      marked that are. *)
-  let find : (c : core) -> (l : logic) -> (fine : inout mutable [u8]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (at : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
-    requires len subst <= 0xffff_ffff
-  let check_always : (c : core) -> (l : logic) -> (z : terms) -> bool
-    ensures result ==> always c l z z.fine
+  (** Gets ready to look for such terms: `reach`, `low`, `shut`, and a word for
+      each name in `at`. *)
+  let ready : (c : core) -> (l : logic) -> (shut : inout mutable [u8]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (at : inout mutable [u32]) -> unit
+  (** Looks for them among the conditions of the quantifiers and claims of
+      function f, with a word for each function in `last` and for each term in
+      the others but `subst`, of which `used` is how much is, and marks those that
+      are. `kinds` has the types that Pia.Check.Contents notes. *)
+  let note_fine : (c : core) -> (l : logic) -> (kinds : [u32]) -> (f : usize) -> (fine : inout mutable [u32]) -> (shut : [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : [u32]) -> (low : [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> unit
+    requires len subst <= 0xffff_ffff && used <= len subst
+    ensures len subst = old (len subst) && used <= len subst
+  (** The clause that bears out term t, if one does, is of what a function lower
+      than g means, by the heights of Pia.Check.Ladder. *)
+  let spec beneath : (c : core) -> (high : [u32]) -> (rule : [u32]) -> (g : usize) -> (t : usize) -> bool
+  (** So it is of each term of row m, which says what function g means, and the
+      facts up to the last are what the row asks for, or say `always`, which
+      whoever asks has to know of some other way, as the types in `kinds`. *)
+  let spec grounded : (c : core) -> (l : logic) -> (high : [u32]) -> (z : terms) -> (g : usize) -> (m : usize) -> bool
+  let is_grounded : (c : core) -> (l : logic) -> (high : [u32]) -> (z : terms) -> (g : usize) -> (m : usize) -> bool
+    ensures result ==> grounded c l high z g m
+  (** Looks for them in row m of what a function means, as `note_fine` does, or
+      if `bare`, for those that are so whatever the row asks for. `subst` is 0 from `used` on. *)
+  let note_row : (c : core) -> (l : logic) -> (kinds : [u32]) -> (m : usize) -> (bare : bool) -> (fine : inout mutable [u32]) -> (shut : [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : [u32]) -> (low : [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> unit
+    requires len subst <= 0xffff_ffff && used <= len subst
+    ensures len subst = old (len subst) && used <= len subst
+  (** Fact x of function f is true wherever those before it are. *)
+  let spec holds : (c : core) -> (l : logic) -> (z : terms) -> (f : usize) -> (x : usize) -> bool
+  let does_hold : (c : core) -> (l : logic) -> (z : terms) -> (f : usize) -> (x : usize) -> bool
+    ensures result ==> holds c l z f x
+  (** Looks for what makes a fact of function f so that starts with a quantifier,
+      as `note_fine` does. *)
+  let note_facts : (c : core) -> (l : logic) -> (kinds : [u32]) -> (f : usize) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : [u32]) -> (new : inout mutable [u32]) -> (used : inout mutable usize) -> unit
+    requires len subst <= 0xffff_ffff && used <= len subst
+    ensures len subst = old (len subst) && used <= len subst
+  let is_whole : (c : core) -> (l : logic) -> (z : terms) -> (f : usize) -> bool
+    ensures result ==> whole c l z z.fine f
 end
+
+let rec spec told_so (class : [u8]) (l : logic) (shut : [u8]) (tb : u32) (xb : u32) (y : u32) (t : u32) (n : u32) : bool @opaque
+  decreases n
+= flag shut (tb + t) <> 0 && known class l tb xb t y ||
+  n <> 0 && means class l.top (tb + t) = 18 && takes l (tb + t) 2 &&
+  told_so class l shut tb xb y (arg_of l (tb + t) 0) (n - 1) && told_so class l shut tb xb y (arg_of l (tb + t) 1) (n - 1)
+
+let rec is_told_so (class : [u8]) (l : logic) (shut : [u8]) (tb : u32) (xb : u32) (y : u32) (t : u32) (n : u32) : bool
+  ensures result ==> told_so class l shut tb xb y t n
+  decreases n
+with told_so
+= let a : usize = tb + t in
+  if mark shut a <> 0 && is_known class l tb xb t y then true
+  else if n = 0 || meaning class l.top a <> 18 || is_takes l a 2 = false then false
+  else (
+    if is_told_so class l shut tb xb y (nth_arg l a 0) (n - 1) then is_told_so class l shut tb xb y (nth_arg l a 1) (n - 1) else false)
 
 let spec stands (c : core) (l : logic) (z : terms) (f : usize) (t : usize) : bool @opaque
 = let tb = start l.tend f in
   all_bounded c.class l z.reach f && tb <= t && t - tb <= 0xffff_ffff &&
-  sure c l z.held z.how tb (get l.tend f) (start l.xend f) z.reach (get z.low t) { near = 0; next = 0; far = 0 } (get z.last f) (t - tb) 64
+  (told_so c.class l z.held.shut tb (start l.xend f) (get z.last f) (t - tb) 8 ||
+   sure c l z.held z.how tb (get l.tend f) (start l.xend f) z.reach (get z.low t) { near = 0; next = 0; far = 0 } (get z.last f) (t - tb) 64)
 
 let spec beside (c : core) (l : logic) (z : terms) (f : usize) (t : usize) : bool @opaque
 = let tb = start l.tend f in
@@ -66,6 +130,13 @@ let spec beside (c : core) (l : logic) (z : terms) (f : usize) (t : usize) : boo
   let y = arg_of l t 1 in
   all_bounded c.class l z.reach f && means c.class l.top t = 18 && takes l t 2 && x < max u32 &&
   sure c l z.held z.how tb (get l.tend f) (start l.xend f) z.reach (get z.low (tb + y)) { near = x + 1; next = 0; far = 0 } (get z.last f) y 64
+
+let spec amid (c : core) (l : logic) (z : terms) (f : usize) (t : usize) (v : u32) : bool @opaque
+= let tb = start l.tend f in
+  let x = arg_of l t 0 in
+  let y = arg_of l t 1 in
+  all_bounded c.class l z.reach f && means c.class l.top t = 18 && takes l t 2 && x < max u32 &&
+  sure c l z.held z.how tb (get l.tend f) (start l.xend f) z.reach (get z.low (tb + y)) { near = x + 1; next = former v; far = latter v } (get z.last f) y 64
 
 let spec shuts (l : logic) (z : terms) (f : usize) : bool @opaque
 = forall (t in 0 .. len z.held.shut). start l.tend f <= t && t < get l.tend f && z.held.shut.[t] <> 0 ==> get z.reach t = 0
@@ -93,11 +164,57 @@ with after
   done;
   found
 
-let spec whole (c : core) (l : logic) (z : terms) (fine : [u8]) (f : usize) : bool @opaque
-= shuts l z f && (forall (t in 0 .. len fine). start l.tend f <= t && t < get l.tend f && fine.[t] <> 0 ==> (if fine.[t] = 2 then beside c l z f t else stands c l z f t))
+let spec whole (c : core) (l : logic) (z : terms) (fine : [u32]) (f : usize) : bool @opaque
+= shuts l z f && (forall (t in 0 .. len fine). start l.tend f <= t && t < get l.tend f && fine.[t] <> 0 ==> (if fine.[t] = 2 then beside c l z f t else if fine.[t] > 2 then amid c l z f t (fine.[t] - 2) else stands c l z f t))
 
-let spec always (c : core) (l : logic) (z : terms) (fine : [u8]) : bool @opaque
-= forall (f in 0 .. len c.fname). get c.how f < 7 ==> whole c l z fine f
+let spec holds (c : core) (l : logic) (z : terms) (f : usize) (x : usize) : bool @opaque
+= start l.xend f <= x && x < get l.xend f && all_bounded c.class l z.reach f && shuts l z f &&
+  sure c l z.held z.how (start l.tend f) (get l.tend f) (start l.xend f) z.reach 0 { near = 0; next = 0; far = 0 } (get l.before x) (get l.term x) 64
+
+let spec beneath (c : core) (high : [u32]) (rule : [u32]) (g : usize) (t : usize) : bool @opaque
+= let r : usize = if get rule t = 0 then 0 else get rule t - 1 in
+  get rule t = 0 ||
+  (exists (h in 0 .. len c.fname). get c.fname h = get c.why r && get c.how h <> 7 && get c.how h <> 8) &&
+  (forall (h in 0 .. len c.fname). get c.fname h = get c.why r && get c.how h <> 7 && get c.how h <> 8 ==> get high h < get high g)
+
+let is_beneath (c : core) (high : [u32]) (rule : [u32]) (g : usize) (t : usize) : bool
+  ensures result ==> beneath c high rule g t
+with beneath
+= if row rule t = 0 then true
+  else (
+    let r : usize = row rule t - 1 in
+    let name = row c.why r in
+    let top = row high g in
+    let on : mutable bool = true in
+    let some : mutable bool = false in
+    for h in 0 .. len c.fname
+      invariant some ==> (exists (i in 0 .. len c.fname). get c.fname i = get c.why r && get c.how i <> 7 && get c.how i <> 8)
+      invariant on ==> (forall (i in 0 .. h). get c.fname i = get c.why r && get c.how i <> 7 && get c.how i <> 8 ==> get high i < get high g)
+    do
+      if row c.fname h <> name || row c.how h = 7 || row c.how h = 8 then ()
+      else (
+        some <- true;
+        on <- on && row high h < top)
+    done;
+    some && on)
+
+let spec grounded (c : core) (l : logic) (high : [u32]) (z : terms) (g : usize) (m : usize) : bool @opaque
+= (forall (t in start l.tend m .. get l.tend m). beneath c high z.how.rule g t) &&
+  (forall (x in start l.xend m .. start l.xend m + get z.last m). x < get l.xend m && (means c.class l.axiom x = 15 || means c.class l.axiom x = 24 || means c.class l.axiom x = 28))
+
+let is_grounded (c : core) (l : logic) (high : [u32]) (z : terms) (g : usize) (m : usize) : bool
+with grounded
+= let on : mutable bool = true in
+  let tb : usize = from_row l.tend m in
+  for t in tb .. row l.tend m
+    invariant on ==> (forall (i in start l.tend m .. t). beneath c high z.how.rule g i)
+  do (if on && is_beneath c high z.how.rule g t then () else on <- false) done;
+  let xb : usize = from_row l.xend m in
+  for x in xb .. xb + row z.last m
+    invariant on ==> (forall (i in start l.tend m .. get l.tend m). beneath c high z.how.rule g i)
+    invariant on ==> (forall (i in start l.xend m .. x). i < get l.xend m && (means c.class l.axiom i = 15 || means c.class l.axiom i = 24 || means c.class l.axiom i = 28))
+  do (if on && x < row l.xend m && (meaning c.class l.axiom x = 15 || meaning c.class l.axiom x = 24 || meaning c.class l.axiom x = 28) then () else on <- false) done;
+  on
 
 let does_stand (c : core) (l : logic) (z : terms) (f : usize) (t : usize) : bool
   requires all_bounded c.class l z.reach f
@@ -106,6 +223,7 @@ with stands
 = let tb = from_row l.tend f in
   let base : usize = tb in
   if t < base || t - base > 0xffff_ffff then false
+  else if is_told_so c.class l z.held.shut tb (from_row l.xend f) (row z.last f) (t - base) 8 then true
   else is_sure c l z.held z.how tb (row l.tend f) (from_row l.xend f) z.reach (row z.low t) { near = 0; next = 0; far = 0 } (row z.last f) (t - base) 64
 
 let is_beside (c : core) (l : logic) (z : terms) (f : usize) (t : usize) : bool
@@ -120,6 +238,19 @@ with beside
     let y = nth_arg l t 1 in
     if x = max u32 then false
     else is_sure c l z.held z.how tb (row l.tend f) (from_row l.xend f) z.reach (row z.low (base + y)) { near = x + 1; next = 0; far = 0 } (row z.last f) y 64)
+
+let is_amid (c : core) (l : logic) (z : terms) (f : usize) (t : usize) (v : u32) : bool
+  requires all_bounded c.class l z.reach f
+  ensures result ==> amid c l z f t v
+with amid
+= let tb = from_row l.tend f in
+  let base : usize = tb in
+  if meaning c.class l.top t <> 18 || is_takes l t 2 = false then false
+  else (
+    let x = nth_arg l t 0 in
+    let y = nth_arg l t 1 in
+    if x = max u32 then false
+    else is_sure c l z.held z.how tb (row l.tend f) (from_row l.xend f) z.reach (row z.low (base + y)) { near = x + 1; next = the_former v; far = the_latter v } (row z.last f) y 64)
 
 let is_shut (l : logic) (z : terms) (f : usize) : bool
   ensures result ==> shuts l z f
@@ -139,17 +270,18 @@ with whole
   else (
     let ok : mutable bool = true in
     for t in lo .. row l.tend f
-      invariant ok ==> (forall (s in lo .. t). s < len z.fine && z.fine.[s] <> 0 ==> (if z.fine.[s] = 2 then beside c l z f s else stands c l z f s))
+      invariant ok ==> (forall (s in lo .. t). s < len z.fine && z.fine.[s] <> 0 ==> (if z.fine.[s] = 2 then beside c l z f s else if z.fine.[s] > 2 then amid c l z f s (z.fine.[s] - 2) else stands c l z f s))
     do
-      let m = mark z.fine t in
-      ok <- ok && (m = 0 || (if m = 2 then is_beside c l z f t else does_stand c l z f t))
+      let m = row z.fine t in
+      ok <- ok && (m = 0 || (if m = 2 then is_beside c l z f t else if m > 2 then is_amid c l z f t (m - 2) else does_stand c l z f t))
     done;
     ok)
 
 (* Marks the term u of the function whose terms are from tb to te, or each that
    it joins with `and`, when it is always true, and an `and` with 2 when only its
-   first part keeps it from being so. *)
-let rec mark_parts (c : core) (l : logic) (held : work) (fine : inout mutable [u8]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) (tb : u32) (te : u32) (xb : u32) (last : u32) (u : u32) (n : u32) : unit
+   first part keeps it from being so, or with 2 more than `outer` when it takes
+   the terms that one names too. *)
+let rec mark_parts (c : core) (l : logic) (held : work) (fine : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) (tb : u32) (te : u32) (xb : u32) (last : u32) (outer : u32) (u : u32) (n : u32) : unit
   requires len subst <= 0xffff_ffff && used <= len subst
   ensures len subst = old (len subst) && used <= len subst
   decreases n
@@ -158,33 +290,35 @@ let rec mark_parts (c : core) (l : logic) (held : work) (fine : inout mutable [u
   let q = meaning c.class l.top a in
   if a >= len fine || (q <> 18 && q <> 20 && q <> 30) || n = 0 || is_takes l a 2 = false then ()
   else (
-    let known : mutable bool = fine.[a] <> 0 in
-    (if known then ()
+    let fair : mutable bool = fine.[a] <> 0 || is_told_so c.class l held.shut tb xb last u 8 in
+    (if fair then (if fine.[a] = 0 then fine.[a] <- 1 else ())
      else (
-       visit c l rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } last u 64;
+       visit c l held.kinds rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } last u 64 false;
        let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
-       known <- is_sure c l held how tb te xb reach (row low a) { near = 0; next = 0; far = 0 } last u 64;
-       if known then fine.[a] <- 1 else ()));
-    if known || q <> 18 then ()
+       fair <- is_sure c l held how tb te xb reach (row low a) { near = 0; next = 0; far = 0 } last u 64;
+       (if fair || q = 18 then ()
+        else (
+          visit c l held.kinds rule clause off subst at new used tb xb { near = 0; next = 0; far = 0 } last u 64 true;
+          let more : table = { rule = rule; clause = clause; off = off; subst = subst } in
+          fair <- is_sure c l held more tb te xb reach (row low a) { near = 0; next = 0; far = 0 } last u 64));
+       if fair then fine.[a] <- 1 else ()));
+    if fair || q <> 18 then ()
     else (
-      mark_parts c l held fine rule clause off subst reach low at new used tb te xb last (nth_arg l a 0) (n - 1);
-      mark_parts c l held fine rule clause off subst reach low at new used tb te xb last (nth_arg l a 1) (n - 1);
+      mark_parts c l held fine rule clause off subst reach low at new used tb te xb last outer (nth_arg l a 0) (n - 1);
+      mark_parts c l held fine rule clause off subst reach low at new used tb te xb last outer (nth_arg l a 1) (n - 1);
       let x = nth_arg l a 0 in
       let y = nth_arg l a 1 in
       let y' = base + y in
-      if x = max u32 || mark fine y' <> 0 then ()
+      if x = max u32 || row fine y' <> 0 then ()
       else (
-        visit c l rule clause off subst at new used tb xb { near = x + 1; next = 0; far = 0 } last y 64;
+        visit c l held.kinds rule clause off subst at new used tb xb { near = x + 1; next = 0; far = 0 } last y 64 true;
         let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
-        if is_sure c l held how tb te xb reach (row low y') { near = x + 1; next = 0; far = 0 } last y 64 then fine.[a] <- 2 else ())))
-
-let check_always (c : core) (l : logic) (z : terms) : bool
-with always
-= let ok : mutable bool = true in
-  for f in 0 .. len c.fname
-    invariant ok ==> (forall (g in 0 .. f). get c.how g < 7 ==> whole c l z z.fine g)
-  do ok <- ok && (row c.how f >= 7 || is_whole c l z f) done;
-  ok
+        if is_sure c l held how tb te xb reach (row low y') { near = x + 1; next = 0; far = 0 } last y 64 then fine.[a] <- 2
+        else if outer = 0 || outer > 0xffff_0000 then ()
+        else (
+          visit c l held.kinds rule clause off subst at new used tb xb { near = x + 1; next = the_former outer; far = the_latter outer } last y 64 true;
+          let more : table = { rule = rule; clause = clause; off = off; subst = subst } in
+          if is_sure c l held more tb te xb reach (row low y') { near = x + 1; next = the_former outer; far = the_latter outer } last y 64 then fine.[a] <- outer + 2 else ()))))
 
 (* Works out `low`: the first of the variables that the quantifiers in each term
    bind. *)
@@ -235,37 +369,99 @@ let shared (c : core) (l : logic) (f : usize) : u32
   done;
   most
 
-let find (c : core) (l : logic) (fine : inout mutable [u8]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
+let ready (c : core) (l : logic) (shut : inout mutable [u8]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (at : inout mutable [u32]) : unit
 = measure c l reach;
   note_low c l low;
   note_shut reach shut;
-  rows_of c l at;
-  let used : mutable usize = 0 in
-  for f in 0 .. len c.fname
+  rows_of c l at
+
+(* Notes for the quantifier in the body y of another what that one says first,
+   and what the one around both does, which `outer` names first. *)
+let note_out (c : core) (l : logic) (fine : inout mutable [u32]) (tb : u32) (y : u32) (outer : u32) : unit
+= let base : usize = tb in
+  if is_takes l (base + y) 2 = false || (meaning c.class l.top (base + y) <> 20 && meaning c.class l.top (base + y) <> 18) then ()
+  else (
+    let g = nth_arg l (base + y) 0 in
+    let z : mutable = nth_arg l (base + y) 1 in
+    let left : mutable int{0..8} = 8 in
+    while left > 0 && is_takes l (base + z) 2 && (meaning c.class l.top (base + z) = 55 || meaning c.class l.top (base + z) = 20 || meaning c.class l.top (base + z) = 18)
+      decreases left
+    do
+      z <- nth_arg l (base + z) 1;
+      left <- left - 1
+    done;
+    let q = meaning c.class l.top (base + z) in
+    if (q = 45 || q = 62) && g < 65535 then put fine (base + z) (the_former outer % 65535 * 65536 + g + 1) else ())
+
+(* Marks what function f says first, where fact y' is the last it may take as given. *)
+let note_under (c : core) (l : logic) (kinds : [u32]) (f : usize) (y' : u32) (fine : inout mutable [u32]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
+  requires len subst <= 0xffff_ffff && used <= len subst
+  ensures len subst = old (len subst) && used <= len subst
+= if are_bounded c.class l reach f = false then ()
+  else (
+    let tb = from_row l.tend f in
+    put last f y';
+    let held : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } in
+    \ What the two quantifiers around each say first. A term comes after its
+    \ parts, so the last goes first.
+    let te = row l.tend f in
+    for i in tb .. te do
+      let t : usize = te - 1 - (i - tb) in
+      let q = meaning c.class l.top t in
+      if (q = 45 || q = 62) && is_takes l t 2 then note_out c l fine tb (nth_arg l t 1) (row fine t) else ()
+    done;
+    for t in tb .. row l.tend f
+      invariant len subst = old (len subst) && used <= len subst
+    do
+      let q = meaning c.class l.top t in
+      let around = (q = 45 || q = 62) && is_takes l t 2 in
+      let outer = if around then row fine t else 0 in
+      (if around then put fine t 0 else ());
+      if (q = 45 || q = 62) && is_takes l t 2 || q = 19 && is_takes l t 1 then (
+        let base : usize = tb in
+        let y : mutable = nth_arg l t (if q = 19 then 0 else 1) in
+        let left : mutable int{0..40} = 40 in
+        while left > 0 && is_takes l (base + y) 2 && meaning c.class l.top (base + y) = (if q = 62 then 18 else 20)
+          invariant len subst = old (len subst) && used <= len subst
+          decreases left
+        do
+          mark_parts c l held fine rule clause off subst reach low at new used tb (row l.tend f) (from_row l.xend f) y' outer (nth_arg l (base + y) 0) 64;
+          y <- nth_arg l (base + y) 1;
+          left <- if q = 62 then 0 else left - 1
+        done)
+      else if q = 36 && is_takes l t 3 then
+        mark_parts c l held fine rule clause off subst reach low at new used tb (row l.tend f) (from_row l.xend f) y' 0 (nth_arg l t 0) 1
+      else ()
+    done)
+
+let note_fine (c : core) (l : logic) (kinds : [u32]) (f : usize) (fine : inout mutable [u32]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
+= if row c.how f >= 7 then () else note_under c l kinds f (shared c l f) fine shut last rule clause off subst reach low at new used
+
+let note_row (c : core) (l : logic) (kinds : [u32]) (m : usize) (bare : bool) (fine : inout mutable [u32]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
+= let hi : usize = if row l.tend m <= len fine then row l.tend m else 0 in
+  for t in from_row l.tend m .. hi do
+    fine.[t] <- 0;
+    put rule t 0
+  done;
+  let xb : usize = from_row l.xend m in
+  let y : mutable u32 = 0 in
+  for x in xb .. row l.xend m do
+    let i : usize = x - xb in
+    if bare = false && i = y && y < 0xffff_ffff && (meaning c.class l.axiom x = 15 || i = 0 && meaning c.class l.axiom x = 24 || row c.how m = 7 && meaning c.class l.axiom x = 28) then y <- y + 1 else ()
+  done;
+  note_under c l kinds m y fine shut last rule clause off subst reach low at new used
+
+let does_hold (c : core) (l : logic) (z : terms) (f : usize) (x : usize) : bool
+with holds
+= if x < from_row l.xend f || x >= row l.xend f then false
+  else if is_sure c l z.held z.how (from_row l.tend f) (row l.tend f) (from_row l.xend f) z.reach 0 { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64 = false then false
+  else are_bounded c.class l z.reach f && is_shut l z f
+
+let note_facts (c : core) (l : logic) (kinds : [u32]) (f : usize) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
+= let tb = from_row l.tend f in
+  let base : usize = tb in
+  for x in from_row l.xend f .. row l.xend f
     invariant len subst = old (len subst) && used <= len subst
   do
-    if row c.how f >= 7 || are_bounded c.class l reach f = false then ()
-    else (
-      let tb = from_row l.tend f in
-      let y' = shared c l f in
-      put last f y';
-      let held : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = [] } in
-      for t in tb .. row l.tend f
-        invariant len subst = old (len subst) && used <= len subst
-      do
-        let q = meaning c.class l.top t in
-        if (q = 45 || q = 62) && is_takes l t 2 || q = 19 && is_takes l t 1 then (
-          let base : usize = tb in
-          let y : mutable = nth_arg l t (if q = 19 then 0 else 1) in
-          let left : mutable int{0..40} = 40 in
-          while left > 0 && is_takes l (base + y) 2 && meaning c.class l.top (base + y) = (if q = 62 then 18 else 20)
-            invariant len subst = old (len subst) && used <= len subst
-            decreases left
-          do
-            mark_parts c l held fine rule clause off subst reach low at new used tb (row l.tend f) (from_row l.xend f) y' (nth_arg l (base + y) 0) 64;
-            y <- nth_arg l (base + y) 1;
-            left <- if q = 62 then 0 else left - 1
-          done)
-        else ()
-      done)
+    visit c l kinds rule clause off subst at new used tb (from_row l.xend f) { near = 0; next = 0; far = 0 } (row l.before x) (row l.term x) 64 false
   done

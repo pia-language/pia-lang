@@ -36,8 +36,20 @@ struct InterfaceArtifact {
   // The text that is the interface, which its hash and witness name: the
   // text without its `@source` lines, since where a definition was written
   // is not part of what it means (#928), nor its `@imports` line, which
-  // only says where the names its definitions use come from (#1383).
+  // only says where the names its definitions use come from (#1383). Nor are
+  // the marks that piac worked out, `@derived(...)`, part of it: an object
+  // records those it was proved with one by one (ADR 0141).
   std::string identity() const;
+
+  // For each function with such a mark, whether a call may keep each argument
+  // that is not a plain number.
+  struct Derived {
+    std::string function; // `Image.Png.decode`
+    unsigned param = 0;   // its position, from 0
+    std::string name;
+    bool kept = false;
+  };
+  std::vector<Derived> derived() const;
 
   // `Image.Png.Codec.piai`
   std::string fileName() const { return module + "." + name + ".piai"; }
@@ -53,6 +65,9 @@ struct StaticEffects {
   // (Pia.Task.Crew). No code of the caller's module runs that way, so only
   // what belongs to the thread or a lock is touched.
   bool spreads = false;
+  // Whether it may keep the argument for each parameter that borrows from
+  // `program`, by position (storedArguments).
+  std::map<size_t, bool> keeps;
 };
 
 // The artifacts of the interfaces `program` declares, from the tokens of
@@ -103,6 +118,9 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved);
 // fewer. Such code may come back to the module and use its state (#1892).
 std::set<std::string> mayReenter(const Node &resolved);
 
+// Whether the function `item` says `@allow(name)`.
+bool allowsLint(const Node &item, std::string_view name);
+
 // Whether an operator on a type calls the function `item`: `eq_t` and the
 // other names an operator gives, taking a `t` (ADR 0064).
 bool isOperatorFunction(const Node &item);
@@ -117,6 +135,13 @@ bool isOperatorFunction(const Node &item);
 // function trusted that this leaves out, which piac checks when it compiles.
 // interfaceArtifacts marks each exported function listed here `@trusted`,
 // so importers know which callee `ensures` they may optimise from.
+// Marks `@generic` each entry of `program`'s interfaces whose only generic
+// parameters are value parameters, `n` in `(v : row n) -> u8` (#2289). It is
+// exported with its definition, as every generic is, but its own text does
+// not say it is one: that takes the type `row`, which another module may
+// define, so it is read from `resolved`, the program with its imports.
+void markValueGenerics(Node &program, const Node &resolved);
+
 std::map<std::string, std::string> trustedContracts(const Node &resolved);
 
 // The functions of `resolved` that may call a foreign function not declared
@@ -126,10 +151,11 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved);
 // spread may not call it (docs/concurrency.md, section 3).
 std::map<std::string, std::string> oneTaskFunctions(const Node &resolved);
 
-// The functions of `resolved` that may call any foreign function or use
-// module state, so that two calls with the same arguments may differ (ADR
-// 0069). interfaceArtifacts marks each exported one `@impure`, unless it is
-// `@one_task`, which says as much, so an importer's generator may not call it.
+// The functions of `resolved` that may call any foreign function, or use
+// module state or an atomic, so that two calls with the same arguments may
+// differ (ADR 0069). interfaceArtifacts marks each exported one `@impure`,
+// unless it is `@one_task`, which says as much, so an importer's generator may
+// not call it and its proofs do not take two calls to give the same.
 std::map<std::string, std::string> impureFunctions(const Node &resolved);
 
 // The functions of `resolved` that may call a foreign function declared
@@ -137,6 +163,22 @@ std::map<std::string, std::string> impureFunctions(const Node &resolved);
 // `@allow(blocking)`. interfaceArtifacts marks each exported one `@blocking`,
 // so an importer's function that waits may not call it.
 std::map<std::string, std::string> blockingFunctions(const Node &resolved);
+
+// Whether an interface entry lists a module state, `let s : fixed t` (ADR
+// 0144, section 2): others name it in contracts and never write it.
+bool listsState(const Node &entry);
+
+// The flag of the item that an importer has for such a state, `let M.s :
+// mutable t`, beside `import from:M`.
+inline constexpr const char *kForeignState = "foreign_state";
+
+// Whether the function `item` is the one that the interface entry `entry` of
+// its name lists. `overloaded` says whether others have its name.
+bool meetsEntry(const Node &item, const Node &entry, bool overloaded);
+
+// Gives `item`, which meets `entry`, the entry's contract in place of its own,
+// over its own parameters' names.
+void takeEntryContract(Node &item, const Node &entry);
 
 // Whether `item`, a definition, says `@allow(blocking)`.
 bool allowsBlocking(const Node &item);
@@ -201,9 +243,14 @@ struct InheritedContract {
 };
 
 // The definitions of `program` that state no contract and take one from an
-// interface of the file, reporting the ones that cannot take one.
+// interface of the file, reporting the ones that cannot take one. With
+// `listed`, every definition that an interface lists, whatever either states.
 std::vector<InheritedContract> inheritedContracts(const Node &program,
-                                                  Diagnostics &diags);
+                                                  Diagnostics &diags,
+                                                  bool listed = false);
+
+// The annotations of the parameters of `entry`, a function's.
+std::vector<const Node *> domainsOf(const Node &entry);
 
 // Gives each function that an interface of this file lists, and whose
 // definition states no contract, that interface's contract, with its
@@ -220,6 +267,10 @@ bool isReenters(const Node &n);
 // name are told apart by the types of their parameters (#2197).
 class Suspending {
 public:
+  Suspending() = default;
+  // The same for the entries of another mark, such as `@generic`.
+  explicit Suspending(std::string mark) : mark_(std::move(mark)) {}
+
   void add(const Node &iface);
   // Whether an entry of this name says `@suspends`.
   bool any(const std::string &name) const { return entries_.count(name) != 0; }
@@ -231,6 +282,7 @@ public:
   bool has(const Node &def) const;
 
 private:
+  std::string mark_ = "suspends";
   // The parameters' types of each entry that does, by name.
   std::map<std::string, std::set<std::string>> entries_;
   std::set<std::string> plain_;

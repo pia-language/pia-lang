@@ -64,6 +64,13 @@ def Pia_Dialect : Dialect {
       return ::llvm::StringLiteral("pia.bounds_shared");
     }
 
+    /// The unit attribute on a load of an element whose part is then written,
+    /// and on the store that puts the element back (#2410). Codegen writes
+    /// the part where it lies, and the store back is no code.
+    static constexpr ::llvm::StringLiteral getInPlaceAttrName() {
+      return ::llvm::StringLiteral("pia.in_place");
+    }
+
     /// The unit attribute on a function whose signature or body had a
     /// buffer of records before it was split into one buffer per field.
     /// The verifier slices its goals automatically (docs/verifier.md,
@@ -190,6 +197,18 @@ def Pia_SortType : Pia_Type<"Sort", "sort"> {
   let assemblyFormat = "`<` $name `>`";
 }
 
+def Pia_NamesType : Pia_Type<"Names", "names"> {
+  let summary = "one spec-only value for each name, a mathematical integer";
+  let description = [{
+    What a state with a name of its own holds (ADR 0144, section 3):
+    `let line (id : int) : mutable Chan.chan` is one state of type
+    `!pia.names<!pia.sort<"Chan.chan">>`. Spec-only: the verifier encodes it
+    as an SMT array from `Int`, and codegen never sees it.
+  }];
+  let parameters = (ins "::mlir::Type":$valueType);
+  let assemblyFormat = "`<` $valueType `>`";
+}
+
 def Pia_ArrayType : Pia_Type<"Array", "array"> {
   let summary = "a fixed-length array whose length the prover knows";
   let parameters = (ins "uint64_t":$length, "::mlir::Type":$elementType);
@@ -294,7 +313,7 @@ def Pia_Rec : Type<CPred<"::llvm::isa<::pia::RecType>($_self)">,
                     "Pia recursive value", "::pia::RecType">;
 def Pia_Exact : Type<CPred<"::llvm::isa<::pia::UnboundedIntType, ::pia::RealType>($_self)">,
                      "Pia spec-only int or real">;
-def Pia_Comparable : Type<CPred<"::llvm::isa<::pia::UnboundedIntType, ::pia::RealType, ::pia::SortType>($_self)">,
+def Pia_Comparable : Type<CPred<"::llvm::isa<::pia::UnboundedIntType, ::pia::RealType, ::pia::SortType, ::pia::NamesType>($_self)">,
                           "Pia spec-only int, real or sort value">;
 def Pia_IntOrExact : Type<CPred<"::llvm::isa<::pia::IntType, ::pia::UnboundedIntType, ::pia::RealType>($_self)">,
                           "Pia integer, int or real">;
@@ -798,10 +817,21 @@ def Pia_AddressOp : Pia_Op<"address", [Pure]> {
     Codegen only: an element of a buffer of slices is stored as its
     address and its length, each in a buffer of its own (ADR 0048,
     section 4). The address of an empty slice is not read again.
+
+    A buffer of records that a cast gives back as bytes is one buffer per
+    field, in `$slice` and `$rest`. They are those bytes only where `rest[i]`
+    starts `pia.offsets[i]` bytes per element after `$slice`, as a cast lays
+    them; elsewhere the address is 0, and the cast's view, marked
+    `pia.together`, is empty (#2397).
   }];
-  let arguments = (ins Pia_SliceType:$slice);
+  let arguments = (ins Pia_SliceType:$slice, Variadic<Pia_SliceType>:$rest);
   let results = (outs Index:$result);
-  let assemblyFormat = "$slice attr-dict `:` type($slice)";
+  let builders = [OpBuilder<(ins "mlir::Type":$result, "mlir::Value":$slice), [{
+    build($_builder, $_state, result, slice, mlir::ValueRange{});
+  }]>];
+  let assemblyFormat = [{
+    $slice (`then` $rest^)? attr-dict `:` type($slice) (`,` type($rest)^)?
+  }];
 }
 
 def Pia_AtAddressOp : Pia_Op<"at_address", [Pure]> {
@@ -993,6 +1023,36 @@ def Pia_DebugLocalOp : Pia_Op<"debug_local", [MemoryEffects<[MemWrite]>]> {
   }];
   let arguments = (ins Variadic<AnyType>:$values);
   let assemblyFormat = "($values^ `:` type($values))? attr-dict";
+}
+
+def Pia_MarkOp : Pia_Op<"mark", [MemoryEffects<[MemWrite]>]> {
+  let summary = "from here on these values are secret, or public";
+  let description = [{
+    IRGen makes one after each read of a `@secret` record's field in code, and
+    one before a function that `@secret(f)` names returns (ADR 0104,
+    src/irgen/Secrets.cpp). It has no result, so the verifier's view of the
+    values is as it was. Codegen puts a `pia.marked` in its place once the
+    proofs are erased.
+  }];
+  let arguments = (ins Variadic<AnyType>:$values, UnitAttr:$released);
+  let assemblyFormat = [{
+    (`released` $released^)? ($values^ `:` type($values))? attr-dict
+  }];
+}
+
+def Pia_MarkedOp : Pia_Op<"marked", [SameOperandsAndResultType]> {
+  let summary = "a value, which is secret, or public, from here on";
+  let description = [{
+    The value itself. No pass may see through it, or it would learn what the
+    value is: codegen makes a call of it that the optimiser knows nothing of
+    but that it reads and writes no memory (src/codegen/SecretCheck.h).
+  }];
+  let arguments = (ins AnyType:$input, UnitAttr:$released);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = [{
+    (`released` $released^)? $input attr-dict `:` type($input)
+  }];
+  let hasFolder = 0;
 }
 
 def Pia_BoxPackOp : Pia_Op<"box_pack", [Pure]> {
@@ -1235,6 +1295,12 @@ def Pia_DatatypeOp : Pia_Op<"datatype"> {
     one's payload type (`none` for a constructor without one). Payloads
     keep their record types after ScalarizeRecords, which flattens only
     the values: the verifier and codegen read the datatype from here.
+
+    A `pia.wheres` attribute marks one that a quantifier or an axiom ranges
+    over. For each constructor whose payload has slices of records with a
+    `where`, it names the spec function that says what the payload's records
+    say of it, those elements included, or is empty. `pia.owns` names one that
+    says it without those elements, for each payload with a `where`.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, StrArrayAttr:$ctors,
                        TypeArrayAttr:$payloads);
@@ -1256,6 +1322,8 @@ def Pia_RecMakeOp : Pia_Op<"rec_make", [Pure]> {
     `%t = pia.rec_make "Node"(%p : !pia.record<"tree_Node", ...>) : !pia.rec<"tree">`.
     A constructor without a payload takes no operands. After
     ScalarizeRecords a record payload is passed as its fields, in order.
+    `pia.kept` marks one that code makes, whose payload a goal shows to be of
+    its type; a contract may make any.
   }];
   let arguments = (ins StrAttr:$ctor, Variadic<AnyType>:$payload);
   let results = (outs Pia_Rec:$result);
@@ -1417,6 +1485,45 @@ def Pia_ExactConvertOp : Pia_Op<"exact.convert", [Pure]> {
   let arguments = (ins AnyTypeOf<[Pia_IntOrExact, AnyFloat]>:$input);
   let results = (outs Pia_Exact:$result);
   let assemblyFormat = "$input attr-dict `:` type($input) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+// The states with a name of their own (ADR 0144, section 3).
+def Pia_NamesAtOp : Pia_Op<"names.at", [Pure]> {
+  let summary = "what the state of one name holds";
+  let arguments = (ins Pia_NamesType:$names, Pia_UnboundedIntType:$name);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$names `[` $name `]` attr-dict `:` type($names) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+def Pia_NamesPutOp : Pia_Op<"names.put", [Pure, AllTypesMatch<["names", "result"]>]> {
+  let summary = "the states with one name's changed, and every other as it was";
+  let arguments = (ins Pia_NamesType:$names, Pia_UnboundedIntType:$name, AnyType:$value);
+  let results = (outs Pia_NamesType:$result);
+  let assemblyFormat = "$value `into` $names `[` $name `]` attr-dict `:` type($value) `,` type($names)";
+  let hasVerifier = 1;
+}
+
+def Pia_NamesFillOp : Pia_Op<"names.fill", [Pure]> {
+  let summary = "the states where every name holds one value, as at the start";
+  let arguments = (ins AnyType:$value);
+  let results = (outs Pia_NamesType:$result);
+  let assemblyFormat = "$value attr-dict `:` type($value) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+def Pia_NamesFreshOp : Pia_Op<"names.fresh", [Pure]> {
+  let summary = "a name that no state has used";
+  let description = [{
+    `fresh line` (ADR 0144, section 4), read from the state that says which
+    names of `line` were used. There is always one, as a name is an integer
+    and a program has used finitely many. Which one it is depends on the
+    names used alone.
+  }];
+  let arguments = (ins Pia_NamesType:$used);
+  let results = (outs Pia_UnboundedIntType:$result);
+  let assemblyFormat = "$used attr-dict `:` type($used)";
   let hasVerifier = 1;
 }
 

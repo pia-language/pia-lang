@@ -1,0 +1,36 @@
+(* Definitions that piac says of any arguments, not only of those that the function
+   may be called with: `fits` and `inner`, which `parts` gives differences to, and
+   `ordered`, which `use` gives a part of a buffer to, and which is then said only
+   where its own `requires` holds. `gone_at` reads which slots of a buffer were moved
+   out of, and `gone` passes that on. *)
+let spec fits (n : usize) (a : usize) (j : usize) : bool = a <= n && j < n - a
+
+let spec ordered (xs : [u8]) (n : usize) : bool
+  requires n <= len xs
+= forall (i in 1 .. n). xs.[i - 1] <= xs.[i]
+
+let spec inner (xs : [u8]) (n : usize) (m : usize) (j : usize) : bool
+= fits n m j && n <= len xs && ordered xs n
+
+let spec parts (xs : [u8]) (n : usize) (m : usize) : bool
+  requires n <= len xs && m <= n
+= forall (k in 0 .. m). inner xs (n - k) (m - k) (n - m - 1)
+
+let lemma use (xs : [u8]) (n : usize) (m : usize) : unit
+  requires n <= len xs && 0 < m && m < n && parts xs n m && ordered xs.[2 .. n] (n - 2)
+  ensures forall (i in 1 .. n). xs.[i - 1] <= xs.[i]
+= assert (inner xs (n - 0) (m - 0) (n - m - 1))
+
+let spec gone_at (t : type) (xs : [t]) (tags : [u8]) (hole : usize) : bool
+  requires len tags = len xs
+= forall (j in 0 .. len xs). (tags.[j] = 77 || j = hole) = moved xs.[j]
+
+let spec gone (t : type) (xs : [t]) (tags : [u8]) : bool
+  requires len tags = len xs
+= gone_at xs tags (len xs)
+
+let put (t : type) (xs : inout mutable [t]) (tags : [u8]) (i : usize) (x : moved t) : unit
+  requires len tags = len xs && i < len xs && tags.[i] = 77 && gone xs tags
+  ensures len xs = old (len xs)
+  ensures moved xs.[i] = false
+= xs.[i] <- x

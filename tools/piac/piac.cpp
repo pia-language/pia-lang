@@ -214,6 +214,7 @@
 #ifndef PIA_NO_MLIR
 #include "CaseFile.h"
 #include "Evidence.h"
+#include "Needless.h"
 #include "Refine.h"
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
@@ -245,6 +246,7 @@
 #include "transforms/ScalarizeRecords.h"
 #include "verify/GoalFile.h"
 #include "verify/RowSeeds.h"
+#include "verify/Varying.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/LLVMContext.h"
@@ -860,6 +862,97 @@ void warnCostly(const std::vector<pia::verify::Outcome> &outcomes,
   }
 }
 
+// The marks that piac worked out for functions of other modules, and that the
+// program is accepted by.
+using Relied =
+    std::map<std::pair<std::string, unsigned>, pia::irgen::Options::ReliedMark>;
+
+// The symbol by which an object that provides `function` says that a call of
+// it does not keep the argument at `param` (ADR 0141, section 4). One that was
+// accepted by it names the symbol, so that no link leaves it out.
+std::string markWitness(const std::string &function, unsigned param) {
+  size_t dot = function.rfind('.');
+  return pia::codegen::witnessSymbol(
+      dot == std::string::npos ? "" : function.substr(0, dot), "derived",
+      pia::cat(function.substr(dot + 1), " ", param, " lent"));
+}
+
+// Records in the object the marks of the interfaces it provides, which are in
+// no interface's hash, and those of others that it relies on.
+void recordMarks(pia::codegen::Options &cg,
+                 const std::vector<pia::syntax::InterfaceArtifact> &provided,
+                 const Relied &relied) {
+  std::string error;
+  auto cert = pia::cert::decode(cg.certificate, error);
+  if (!cert)
+    return;
+  std::map<std::pair<std::string, unsigned>, bool> kept;
+  for (const pia::syntax::InterfaceArtifact &a : provided)
+    for (const auto &d : a.derived()) {
+      cert->derived.push_back({d.function, d.param, d.name, d.kept});
+      kept[{d.function, d.param}] |= d.kept;
+    }
+  for (const auto &[at, isKept] : kept)
+    if (!isKept)
+      cg.providedWitnesses.push_back(markWitness(at.first, at.second));
+  for (const auto &[at, mark] : relied) {
+    cert->relies.push_back({at.first, at.second, mark.param, false});
+    cg.requiredWitnesses.push_back(markWitness(at.first, at.second));
+  }
+  cg.certificate = pia::cert::encode(*cert);
+}
+
+// The derived_mark lint (ADR 0141, section 4): code that is accepted only
+// because another module's function does not keep an argument, which piac
+// worked out and that module does not promise. It runs once the program's IR
+// is made, which finds what depends on what.
+void warnMarks(const Relied &relied, const pia::syntax::Node &tree,
+               const std::string &file, std::string_view source) {
+  for (const auto &[at, mark] : relied) {
+    // The function it is in may allow it.
+    const pia::syntax::Node *in = nullptr;
+    for (const pia::syntax::NodePtr &item : tree.kids)
+      if (item->kind == pia::syntax::NodeKind::LetItem &&
+          item->flags.find("import") == std::string::npos &&
+          item->loc.offset <= mark.at.offset &&
+          (!in || in->loc.offset <= item->loc.offset))
+        in = item.get();
+    if (in && pia::syntax::allowsLint(*in, "derived_mark"))
+      continue;
+    pia::syntax::Lint l;
+    l.name = "derived_mark";
+    l.loc = mark.at;
+    l.message = pia::cat(
+        "this is accepted only because a call of '", at.first,
+        "' does not keep '", mark.param,
+        "', which piac worked out from its body and its module does not "
+        "promise, so a change there may refuse this; to promise it, write "
+        "@stores after its type in the interface, with the arguments that it "
+        "may keep, as in @stores()");
+    pia::syntax::printLint(std::cerr, l, file, source);
+  }
+}
+
+// The same in the trust report, with the marks of the module's own exports.
+void reportMarks(const std::vector<pia::syntax::InterfaceArtifact> &own,
+                 const Relied &relied, const std::string &file) {
+  bool any = !relied.empty();
+  for (const pia::syntax::InterfaceArtifact &a : own)
+    any |= !a.derived().empty();
+  if (!any)
+    return;
+  std::cout << "derived marks, worked out by piac and not promised:\n";
+  for (const pia::syntax::InterfaceArtifact &a : own)
+    for (const auto &d : a.derived())
+      std::cout << "  '" << d.function << "' "
+                << (d.kept ? "may keep '" : "does not keep '") << d.name
+                << "'\n";
+  for (const auto &[at, mark] : relied)
+    std::cout << "  " << file << ":" << mark.at.line << ":" << mark.at.column
+              << ": relies on '" << at.first << "' not keeping '" << mark.param
+              << "'\n";
+}
+
 std::string obligations(size_t n) {
   return std::to_string(n) + (n == 1 ? " obligation" : " obligations");
 }
@@ -905,6 +998,158 @@ bool checkExportMarks(mlir::ModuleOp module) {
   return ok;
 }
 
+// Whether the function `symbol` may assign the state `key`, itself or through a
+// call, and not only through code that comes back.
+bool assigns(const pia::irgen::Options::StaticFootprints &footprints,
+             const std::string &symbol, const std::string &key) {
+  auto w = footprints.assigned.find(symbol);
+  return w != footprints.assigned.end() && w->second.contains(key);
+}
+
+// Holds each `@changes` to its promise (ADR 0144, section 2): a function that
+// has one changes no other state that an interface lists, and one that this
+// module exports with none changes no state that its interfaces list.
+bool checkChanges(const pia::syntax::Node &tree,
+                  const pia::irgen::Options::StaticFootprints &footprints,
+                  const pia::sema::ModuleState &state,
+                  pia::syntax::Diagnostics &diags) {
+  using pia::syntax::Node;
+  using pia::syntax::NodeKind;
+  struct Said {
+    bool entry = false, mark = false;
+    std::set<std::string> names;
+  };
+  std::map<std::string, Said> said;
+  auto note = [&](const Node &fn, const Node &attrs, bool entry) {
+    Said &s = said[std::string(pia::sema::behindWrapper(fn.text))];
+    s.entry |= entry;
+    for (const pia::syntax::NodePtr &a : attrs.kids)
+      if (a->kind == NodeKind::Attribute && a->text == "changes")
+        for (const pia::syntax::NodePtr &arg : a->kids) {
+          s.mark |= arg->kind == NodeKind::Name;
+          s.names.insert(arg->text);
+        }
+  };
+  // The functions as the program has them, to say where the change is.
+  std::multimap<std::string, const Node *> items;
+  for (const pia::syntax::NodePtr &item : tree.kids) {
+    if (item->kind == NodeKind::Interface)
+      for (const pia::syntax::NodePtr &k : item->kids)
+        if (k->kind == NodeKind::SigVal && k->flags.empty())
+          note(*k, *k->kids[1], true);
+    if (item->kind != NodeKind::LetItem || item->kids.size() < 4 ||
+        item->flags.find("from:") != std::string::npos)
+      continue;
+    if (item->kids[1]->kids.size() > 1)
+      note(*item, *item->kids[1]->kids[1], false);
+    if (item->flags.find("state_entry:") == std::string::npos)
+      items.emplace(item->text, item.get());
+  }
+  // `f`, or `f(u32)` for an overload, or `f<u32>` for a generic's instance.
+  auto baseOf = [](const std::string &symbol) {
+    return symbol.substr(0, symbol.find_first_of("(<#"));
+  };
+  // Where the body of `fn` changes `key`.
+  auto place = [&](const Node &fn, const std::string &key) {
+    const Node *at = nullptr;
+    std::string callee;
+    pia::syntax::preorder(*fn.kids[3], [&](const Node &n) {
+      if (at)
+        return false;
+      if (const Node *t = pia::sema::assignedPlace(n);
+          t && t->kind == NodeKind::Name && t->text == key) {
+        at = &n;
+        return false;
+      }
+      if (n.kind == NodeKind::Name)
+        for (const auto &[symbol, keys] : footprints.assigned)
+          if (keys.contains(key) && baseOf(symbol) == n.text) {
+            at = &n;
+            callee = pia::sema::behindWrapper(n.text);
+            break;
+          }
+      return true;
+    });
+    return std::pair(at, callee);
+  };
+  bool ok = true;
+  std::set<std::pair<std::string, std::string>> told;
+  for (const auto &[symbol, keys] : footprints.assigned) {
+    const std::string base = baseOf(symbol);
+    const std::string name(pia::sema::behindWrapper(base));
+    auto s = said.find(name);
+    if (s == said.end())
+      continue;
+    for (const std::string &key : keys) {
+      auto d = state.states.find(key);
+      if (d == state.states.end() || s->second.names.contains(key) ||
+          !(s->second.mark ? d->second->listed || d->second->foreign
+                           : s->second.entry && d->second->listed))
+        continue;
+      auto [first, last] = items.equal_range(base);
+      if (first == last || !told.emplace(name, key).second)
+        continue;
+      auto [at, callee] = place(*first->second, key);
+      for (auto it = first; !at && it != last; ++it)
+        std::tie(at, callee) = place(*it->second, key);
+      diags.error(
+          at ? at->loc : first->second->loc,
+          pia::cat(callee.empty()
+                       ? pia::cat("this changes '", key)
+                       : pia::cat("a call of '", callee, "' may change '", key),
+                   "', which an interface lists, and '", name,
+                   "' does not say so: add '", key, "' to the '@changes' ",
+                   (s->second.entry ? "of its interface entry"
+                                    : "after its result type")));
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+// Says in the module which listed states an importer takes each exported
+// function to leave as they were, for pia-check to hold the wrapper that gets
+// them to it: those that neither the entry's `@changes` nor the mark that piac
+// adds to it names (ADR 0144, section 2).
+void markUnchanged(const pia::syntax::Node &tree, mlir::ModuleOp module,
+                   const pia::sema::ModuleState &state,
+                   std::map<std::string, pia::syntax::StaticEffects> said) {
+  using pia::syntax::NodeKind;
+  std::set<std::string> entries;
+  for (const pia::syntax::NodePtr &item : tree.kids)
+    if (item->kind == NodeKind::Interface)
+      for (const pia::syntax::NodePtr &k : item->kids) {
+        if (k->kind != NodeKind::SigVal || !k->flags.empty())
+          continue;
+        entries.insert(k->text);
+        pia::syntax::StaticEffects &e = said[k->text];
+        for (const pia::syntax::NodePtr &a : k->kids[1]->kids) {
+          e.reenters |= pia::syntax::isReenters(*a);
+          if (a->text == "changes")
+            for (const pia::syntax::NodePtr &arg : a->kids)
+              e.changes.insert(arg->text);
+        }
+      }
+  module.walk([&](pia::StateOp op) {
+    // `f(u32)` for an overload, and a generic's proof is its definition's.
+    llvm::StringRef name = op->getParentOfType<mlir::func::FuncOp>().getName();
+    name.consume_front("definition of ");
+    name = name.substr(0, name.find_first_of("(<#"));
+    // `__pia_state_Logs$Book$lines`, or with no module, `__pia_state_lines`.
+    llvm::StringRef key = op.getSymbol();
+    key.consume_front("__pia_state_");
+    if (auto [module, own] = key.rsplit('$'); !own.empty())
+      key = own;
+    auto d = state.states.find(key.str());
+    if (d == state.states.end() || !(d->second->listed || d->second->foreign) ||
+        !entries.contains(name.str()))
+      return;
+    const pia::syntax::StaticEffects &e = said.at(name.str());
+    if (!e.reenters && !e.changes.contains(d->first))
+      op->setAttr("pia.unchanged", mlir::UnitAttr::get(op->getContext()));
+  });
+}
+
 // Refuses a module that exports a function which may do more to its
 // caller's statics than its interface says (#1840): importers' proofs keep
 // what they know of a static across a call by the marks, and
@@ -946,7 +1191,15 @@ bool checkStaticMarks(
         held != footprints.footprint.end())
       for (const auto &[key, instance] : held->second) {
         auto family = state.families.find(instance.family);
-        if (family == state.families.end() || family->second.params.empty())
+        if (family == state.families.end())
+          continue;
+        // A state that another module's interface lists (ADR 0144).
+        if (family->second.isState) {
+          if (state.states.at(key)->foreign && assigns(footprints, symbol, key))
+            e.changes.insert(key);
+          continue;
+        }
+        if (family->second.params.empty())
           continue;
         const bool writes =
             w != footprints.writes.end() && w->second.count(key);
@@ -992,7 +1245,10 @@ bool checkStaticMarks(
         listed.reenters |= pia::syntax::isReenters(*a);
         if (a->text == "changes")
           for (const pia::syntax::NodePtr &arg : a->kids)
-            listed.changes.insert(arg->text.substr(1, arg->text.size() - 2));
+            listed.changes.insert(
+                arg->kind == pia::syntax::NodeKind::StringLit
+                    ? arg->text.substr(1, arg->text.size() - 2)
+                    : arg->text);
         if (a->text == "reads")
           for (const pia::syntax::NodePtr &arg : a->kids)
             listed.reads.insert(arg->text.substr(1, arg->text.size() - 2));
@@ -1026,6 +1282,50 @@ bool checkStaticMarks(
                          (onlyReads ? "keep their new values from it"
                                     : "prove from their old values"),
                          "; write ", missing, " after its type"));
+    ok = false;
+  }
+  return ok;
+}
+
+// Refuses a module that exports a function which may give different results
+// for the same arguments where its interface does not say so: importers'
+// proofs take two calls to give the same (#2308), and syntax::impureFunctions
+// reads the source. It is written to say more than a function does, never
+// less, so this is a check of piac itself.
+bool checkImpureMarks(
+    const pia::syntax::Node &tree, mlir::ModuleOp module,
+    const std::map<std::string, std::string> &impure,
+    const std::map<std::string, std::string> &oneTask,
+    const std::map<std::string, pia::syntax::StaticEffects> &effects,
+    pia::syntax::Diagnostics &diags) {
+  std::map<std::string, const pia::syntax::Node *> entries;
+  for (const pia::syntax::NodePtr &item : tree.kids)
+    if (item->kind == pia::syntax::NodeKind::Interface)
+      for (const pia::syntax::NodePtr &k : item->kids) {
+        if (k->kind != pia::syntax::NodeKind::SigVal || !k->flags.empty() ||
+            impure.contains(k->text) || oneTask.contains(k->text))
+          continue;
+        auto e = effects.find(k->text);
+        bool reenters = e != effects.end() && e->second.reenters;
+        if (k->kids.size() > 1)
+          for (const pia::syntax::NodePtr &a : k->kids[1]->kids)
+            reenters |= pia::syntax::isReenters(*a);
+        if (!reenters)
+          entries[k->text] = k.get();
+      }
+  if (entries.empty())
+    return true;
+  bool ok = true;
+  for (mlir::Operation *op : pia::verify::varyingFunctions(module)) {
+    auto f = mlir::cast<mlir::func::FuncOp>(op);
+    auto entry = entries.find(f.getSymName().split('(').first.str());
+    if (entry == entries.end() || f.getNumResults() == 0)
+      continue;
+    diags.error(entry->second->loc,
+                pia::cat("'", entry->first,
+                         "' may give different results for the same arguments, "
+                         "and its interface does not say so (a piac bug: its "
+                         "interface should mark it @impure)"));
     ok = false;
   }
   return ok;
@@ -1431,13 +1731,51 @@ bool writeTested(const std::string &path, const pia::testmode::Evidence &e) {
   return true;
 }
 
+// Where `module`'s own code first has a value that is or holds a secret. Asked
+// before the proof, which takes records apart.
+std::optional<mlir::Location> firstSecret(mlir::ModuleOp module) {
+  auto names = module->getAttrOfType<mlir::ArrayAttr>("pia.secret_types");
+  if (!names)
+    return std::nullopt;
+  std::set<llvm::StringRef> secret;
+  for (auto n : names.getAsRange<mlir::StringAttr>())
+    secret.insert(n.getValue());
+  auto holds = [&](mlir::Type t) {
+    return t
+        .walk([&](pia::RecordType r) {
+          return secret.contains(r.getName().split('<').first)
+                     ? mlir::WalkResult::interrupt()
+                     : mlir::WalkResult::advance();
+        })
+        .wasInterrupted();
+  };
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    if (f.isExternal() || f->hasAttr(pia::PiaDialect::getImportAttrName()) ||
+        f->hasAttr("pia.spec"))
+      continue;
+    if (llvm::any_of(f.getArgumentTypes(), holds))
+      return f.getLoc();
+    std::optional<mlir::Location> at;
+    f.walk([&](mlir::Operation *op) {
+      if (!llvm::any_of(op->getResultTypes(), holds))
+        return mlir::WalkResult::advance();
+      at = op->getLoc();
+      return mlir::WalkResult::interrupt();
+    });
+    if (at)
+      return at;
+  }
+  return std::nullopt;
+}
+
 void printTrustReport(
     mlir::ModuleOp module, const pia::verify::Stats &stats,
     const std::vector<pia::verify::Outcome> &outcomes,
     const std::map<std::string, pia::verify::Options::LeanProof> &leanProofs,
     const std::vector<std::string> &allowUnproved, bool why, bool lower,
     bool trustedFacts, const std::optional<pia::cert::Tested> &tested,
-    std::ostream &os) {
+    const std::optional<mlir::Location> &secret,
+    const pia::codegen::Options &codegen, std::ostream &os) {
   // Each trusted theory's consistency check.
   std::map<std::string, const pia::verify::TheoryCheck *> checks;
   for (const pia::verify::TheoryCheck &c : stats.theories) {
@@ -1568,6 +1906,7 @@ void printTrustReport(
   };
   unsigned n = 0, assumes = 0;
   std::set<std::string> trustedAxioms;  // and `assume file:line:col`
+  std::set<std::string> told;
   // A lowering's MLIR is trusted to do what the proved body does (ADR
   // 0065, step 1). Its text is known once codegen has spliced in the core
   // types, so this compiles a copy of the module that far. With
@@ -1604,6 +1943,14 @@ void printTrustReport(
           "returned as zero; ADR 0068, section 7)\n";
     ++n;
   }
+  // What is done with a secret takes the same time on the CPUs that were
+  // measured, and nothing proves it of others (ADR 0104, section 1).
+  if (secret)
+    for (const std::string &what : pia::codegen::trustedTiming(codegen)) {
+      os << pia::verify::formatLoc(*secret) << ": trusted: " << what
+         << " (ADR 0104, section 1)\n";
+      ++n;
+    }
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
     // A function's copy in a theory's model trusts what the function does.
     if (f->hasAttr("pia.witness_of"))
@@ -1645,18 +1992,58 @@ void printTrustReport(
          << "of '" << c.getCallee().str() << "'\n";
       ++n;
     });
-    f.walk([&](mlir::func::CallOp c) {
-      if (!c->hasAttr("pia.releases"))
-        return;
-      os << pia::verify::formatLoc(c.getLoc()) << ": trusted: '"
-         << c->getAttrOfType<mlir::StringAttr>("pia.releases").getValue().str()
-         << "' makes a secret public\n";
-      ++n;
-    });
+    // What a function tells of a secret is proved to be no more than it says
+    // in its 'tells' (ADR 0104, section 2). That it may tell this is for
+    // people to judge. An instance says what its generic does, and what piac
+    // made says what is written elsewhere.
+    if (!f->hasAttr("pia.instance_of") && !f->hasAttr("pia.generic_imported") &&
+        !f->hasAttr("pia.stand_in_of") && !f.isExternal() &&
+        !f->hasAttr(pia::PiaDialect::getImportAttrName())) {
+      auto generic = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof");
+      std::string of = (generic ? generic.getValue() : f.getSymName()).str();
+      of = of.substr(0, of.find('('));
+      if (of.find_first_of("@'#[") == std::string::npos &&
+          f.getSymName().find("(box_") == llvm::StringRef::npos &&
+          !llvm::StringRef(of).starts_with("erased_"))
+        for (auto t : f.getBody().front().getOps<pia::contract::TellsOp>()) {
+          std::string line = pia::cat(
+              pia::verify::formatLoc(t.getLoc()), ": trusted: that '", of,
+              "' may tell '",
+              t->getAttrOfType<mlir::StringAttr>("pia.text").getValue().str(),
+              "'\n");
+          if (!told.insert(line).second)
+            continue;
+          os << line;
+          ++n;
+        }
+    }
+    std::set<std::string> views; // a view of records is one for each field
     f.walk([&](pia::ViewOp v) {
-      os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe view "
-         << "of foreign memory in '" << f.getSymName().str() << "'\n";
-      ++n;
+      // A cast, and an `unsafe view` of a buffer's own address, are proved
+      // to lie in that buffer (ADR 0147). What such a view holds is vouched
+      // for where its elements are more than numbers, or are shared cells.
+      const bool own = v->hasAttr("pia.within") ||
+                       v->hasAttr("pia.of_buffer") || v->hasAttr("pia.fill") ||
+                       v->hasAttr("pia.lent");
+      auto held = mlir::cast<pia::SliceType>(v.getType()).getElementType();
+      const bool cells = mlir::isa<pia::AtomicType>(held);
+      const bool fields = v->hasAttr("pia.vouched");
+      if (own && !v->hasAttr("pia.raw") && !cells && !fields)
+        return;
+      std::string line = pia::verify::formatLoc(v.getLoc());
+      line += !own ? pia::cat(": trusted: the unsafe view of foreign memory",
+                              v->hasAttr("pia.accepted") ? ", accepted," : "")
+              : fields ? ": trusted: that the fields of a buffer of records "
+                         "lie side by side"
+              : cells  ? ": trusted: the view of a buffer's bytes as atomic "
+                         "cells"
+                      : ": trusted: that a buffer's bytes hold what the unsafe "
+                        "view says";
+      line += " in '" + f.getSymName().str() + "'\n";
+      if (views.insert(line).second) {
+        os << line;
+        ++n;
+      }
     });
     f.walk([&](pia::LoanOp v) {
       os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe loan "
@@ -3532,13 +3919,17 @@ int main(int argc, char **argv) {
       std::vector<pia::syntax::InterfaceArtifact> copyImports;
       pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports,
                                   ifaceDepPaths);
+      // What checkImpureMarks holds the module to.
+      const bool compiles = mode == "--verify" || mode == "--emit=mlir";
+      if (emitInterface || codegen)
+        pia::syntax::markValueGenerics(*tree, *copy);
       if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
       if (emitInterface || codegen || mode == "--verify")
         staticEffects = pia::syntax::staticEffects(*copy);
-      if (emitInterface || codegen)
+      if (emitInterface || codegen || compiles)
         oneTaskExports = pia::syntax::oneTaskFunctions(*copy);
-      if (emitInterface || codegen)
+      if (emitInterface || codegen || compiles)
         impureExports = pia::syntax::impureFunctions(*copy);
       if (emitInterface || codegen)
         blockingExports = pia::syntax::blockingFunctions(*copy);
@@ -3640,7 +4031,7 @@ int main(int argc, char **argv) {
     // An object defines a witness for each interface its module provides
     // and references one for each it imports (docs/abi.md, Layer 1).
     std::vector<pia::syntax::InterfaceArtifact> provided, imported;
-    if (!diags.hasErrors() && codegen) {
+    if (!diags.hasErrors() && (codegen || trustReport)) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
@@ -3811,6 +4202,11 @@ int main(int argc, char **argv) {
       irgenOptions.debugPlaces = cg.debugInfo && cg.optLevel == 0;
       irgenOptions.debugSets = cg.debugInfo && cg.optLevel > 0;
       irgenOptions.moduleState = &moduleState;
+      irgenOptions.keeps = &staticEffects;
+      std::map<std::pair<std::string, unsigned>,
+               pia::irgen::Options::ReliedMark>
+          relied;
+      irgenOptions.relied = &relied;
       if (test.enabled) {
         irgenOptions.entryPoints = pia::testmode::callers(runCases);
         irgenOptions.exportMain = false;
@@ -3846,6 +4242,8 @@ int main(int argc, char **argv) {
                                    footprints);
         irgenOptions.footprints = &footprints;
       }
+      pia::piac::Asserted asserted;
+      irgenOptions.asserted = &asserted;
       {
         pia::piac::stats::Phase phase("irgen");
         module = pia::irgen::generate(*tree, file, ctx, diags, irgenOptions);
@@ -3853,9 +4251,28 @@ int main(int argc, char **argv) {
       if (module)
         pia::piac::stats::count("mlir_ops_irgen", countOps(*module));
       if (module && !diags.hasErrors() &&
+          !checkChanges(*tree, footprints, moduleState, diags))
+        module = nullptr;
+      if (module && !diags.hasErrors() &&
           !checkStaticMarks(*tree, *module, footprints, moduleState,
                             staticEffects, diags))
         module = nullptr;
+      if (module && !diags.hasErrors() &&
+          !checkImpureMarks(*tree, *module, impureExports, oneTaskExports,
+                            staticEffects, diags))
+        module = nullptr;
+      if (module && !diags.hasErrors() && !coreFile.empty())
+        markUnchanged(*tree, *module, moduleState, staticEffects);
+      if (module && !diags.hasErrors()) {
+        if (codegen)
+          recordMarks(cg, provided, relied);
+        if (lints.on("derived_mark"))
+          warnMarks(relied, *tree, file, source);
+        if (lints.on("unsafe_hazard"))
+          pia::piac::warnHazards(*module, file, source);
+        if (lints.on("needless_assert"))
+          pia::piac::warnNeedlessAsserts(asserted, *tree, file, source);
+      }
       for (const pia::syntax::Diagnostic &d : explanations)
         std::cerr << file << ":" << d.loc.line << ":" << d.loc.column
                   << ": note: " << d.message << "\n";
@@ -4022,6 +4439,7 @@ int main(int argc, char **argv) {
           o2.source = combined;
           o2.explainLine = 0;
           o2.explanations = nullptr;
+          o2.asserted = nullptr;
           m2 = pia::irgen::generate(*t2, file, ctx, d2, o2);
         }
         if (d2.hasErrors() || !m2) {
@@ -4104,6 +4522,8 @@ int main(int argc, char **argv) {
         if (mlir::failed(pia::codegen::checkLowerings(*module)))
           return 1;
         std::vector<pia::verify::Outcome> outcomes;
+        const std::optional<mlir::Location> secret =
+            trustReport ? firstSecret(*module) : std::nullopt;
         {
           pia::piac::stats::Phase phase("verify");
           outcomes = pia::verify::verifyModule(*module, options, &stats);
@@ -4125,7 +4545,9 @@ int main(int argc, char **argv) {
         if (trustReport)
           printTrustReport(*module, stats, outcomes, options.leanProofs,
                            allowUnproved, trustWhy, lower, cg.trustedFacts,
-                           tested, std::cout);
+                           tested, secret, cg, std::cout);
+        if (trustReport)
+          reportMarks(provided, relied, file);
         if (checkVacuity && stats.vacuityUnknown)
           std::cerr << "piac: note: --check-vacuity could not decide "
                     << stats.vacuityUnknown << " of " << stats.vacuityChecks
@@ -4159,6 +4581,13 @@ int main(int argc, char **argv) {
                      costlyClauses >= 0
                          ? static_cast<unsigned long long>(costlyClauses)
                          : kCostlyClauses);
+        if (lints.on("needless_loan"))
+          pia::piac::warnNeedlessLoans(*tree, file, source, ctx, irgenOptions,
+                                       options);
+        // A goal that failed is assumed by what follows it.
+        if (lints.on("redundant_call") && !failed && verifyOnly.empty())
+          pia::piac::warnRedundantCalls(*tree, *module, moduleState, file,
+                                        source, ctx, irgenOptions, options);
         if (mode == "--emit=mlir") module->print(llvm::outs());
         // A property the solver gave up on is still run (ADR 0101, section
         // 1). Its runs are evidence beside the goal, which stays unproved.

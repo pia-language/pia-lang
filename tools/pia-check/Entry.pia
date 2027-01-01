@@ -6,7 +6,8 @@
    parameters say. The core file states both once, in the contract, over
    constants that have the names they have in the function's goals. A fact is
    one of these when it is the same term, name for name, or has the name of
-   what a call returns where the contract calls it (Named.pia). What the type of a
+   what a call returns where the contract calls it, and a term alone where the
+   contract chooses it on a condition that a fact before says (Named.pia). What the type of a
    buffer says of its elements the contract states of the one at an index that
    it does not name, so there a fact may have any index that is no
    quantifier's variable.
@@ -17,7 +18,7 @@ module Pia.Check.Entry : Entry
 import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
 import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok }
 import Pia.Check.Cells.Cells { at_index, is_at_index, index_in }
-import Pia.Check.Named.Named { named_as, renamed, is_renamed, name_of, is_binds_none }
+import Pia.Check.Named.Named { named_as, renamed, is_renamed, name_like, is_binds_none }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, paired, all_paired, alike_made, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, put, unify }
 
 interface Entry = sig
@@ -188,6 +189,24 @@ let index (c : core) (at : inout mutable [u32]) : unit
     if row c.how f = 7 && row at s = 0 && f < 0xffff_ffff then put at s (f + 1) else ()
   done
 
+(* Pairs the terms of the contract's term e with those of one of the facts that
+   end at y, where one says it. *)
+let trace_known (c : core) (l : logic) (pair : inout mutable [u32]) (new : inout mutable [u32]) (kb : u32) (tb : u32) (xb : u32) (e : u32) (last : u32) : bool
+  ensures len pair = old (len pair) && len new = old (len new)
+= let y : mutable u32 = last in
+  let found : mutable bool = false in
+  let base : usize = xb in
+  while found = false && y <> 0
+    invariant len pair = old (len pair) && len new = old (len new)
+    decreases (if found then 0 else y + 1)
+  do
+    let x = base + y - 1 in
+    let b = row l.before x in
+    if unify c l true [] pair new kb kb tb e (row l.term x) then found <- true
+    else y <- (if b < y then b else 0)
+  done;
+  found
+
 (* Pairs the terms of the contract's term e with those of the function's u,
    and with those that names in u stand for by the facts that end at y. *)
 let rec trace (c : core) (l : logic) (pair : inout mutable [u32]) (new : inout mutable [u32]) (kb : u32) (tb : u32) (xb : u32) (e : u32) (u : u32) (y : u32) (n : u32) : bool
@@ -199,9 +218,15 @@ let rec trace (c : core) (l : logic) (pair : inout mutable [u32]) (new : inout m
   let b = q + u in
   if unify c l true [] pair new kb kb tb e u then true
   else (
-    let z = name_of c.class l tb xb u y in
+    let z = name_like c.class l tb xb a u y in
     if z <> 0 && unify c l true [] pair new kb kb tb e (z - 1) then true
-    else if n = 0 || is_binds_none (meaning c.class l.top a) = false || row l.top a <> row l.top b then false
+    else if n <> 0 && meaning c.class l.top a = 36 && meaning c.class l.top b <> 36 && is_takes l a 3 &&
+            trace_known c l pair new kb tb xb (nth_arg l a 0) y then
+      trace c l pair new kb tb xb (nth_arg l a 1) u y (n - 1)
+    else if n = 0 || is_binds_none (meaning c.class l.top a) = false then false
+    else if row l.top a <> row l.top b then (
+      \ What the name says may have names in it too.
+      if z <> 0 then trace c l pair new kb tb xb e (z - 1) y (n - 1) else false)
     else if is_takes l a 1 && is_takes l b 1 then trace c l pair new kb tb xb (nth_arg l a 0) (nth_arg l b 0) y (n - 1)
     else if is_takes l a 2 && is_takes l b 2 then (
       if trace c l pair new kb tb xb (nth_arg l a 0) (nth_arg l b 0) y (n - 1) then

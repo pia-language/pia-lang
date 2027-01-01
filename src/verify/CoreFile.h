@@ -31,6 +31,13 @@ enum class Settled : std::uint32_t {
                  // what a quotient and a remainder are, or, for `recursive`,
                  // what a value of a recursive type is
   Laws = 9,      // it is no function, but the axioms that queries assume
+  Met = 10,      // it is no function, but the functions that meet `why`, a
+                 // requirement of a concept, at the instances of the generics
+                 // whose proofs call it: one operation, `pia.meets`, for each,
+                 // right after `why`
+  Target = 11,   // it is no function, but the function that gives what `why`,
+                 // a constant of a theory, is on the target compiled for: one
+                 // operation, `pia.meets`, right after `why`
 };
 
 // A term of a query: an operator with its attributes, a declared constant
@@ -110,10 +117,15 @@ struct Op {
   // The operation it is nested in: 0 for none, or 1 more than its index in
   // the function.
   std::uint32_t parent = 0;
-  std::string callee; // the function a call names, or empty
+  // The function a call names, or the one that gives what a module's state with
+  // an invariant starts as, or empty.
+  std::string callee;
   Loop loop = {};     // for a loop that a goal comes after
   std::vector<Goal> goals = {};
-  std::string detail = {};  // its attributes, "predicate=0 : i64"
+  // Its attributes, "predicate=0 : i64", or what a store does to its slot,
+  // "pia.fills" or "pia.moved_out", or "pia.unchanged" of a listed state that
+  // importers take the function to leave as it was.
+  std::string detail = {};
   std::uint32_t region = 0; // which of its parent's regions it is in
   // What it works on, by the numbers of Function::values.
   std::vector<std::uint32_t> operands = {};
@@ -125,15 +137,22 @@ struct Op {
   // Of a call, which operands it may write what they hold of: bit i for
   // operand i, and bit 31 for any from the 32nd on.
   std::uint32_t writes = 0;
+  // Which operands it may keep after it returns, in the same way, and which of
+  // those it may keep to write (ADR 0141).
+  std::uint32_t keeps = 0;
+  std::uint32_t keepsToWrite = 0;
 };
 
 // A value of the code: its type, and 1 more than the term that goals have for
 // it, or 0 when none reads it or it is not one number or `bool`, and the same
-// for its length when it is a buffer.
+// for its length when it is a buffer. In a contract, `inner` is the same for
+// what its elements have beside their contents: the lengths of the slices it
+// holds, or which of its slots are full.
 struct Code {
   std::string type = {};
   std::uint32_t term = 0;
   std::uint32_t length = 0;
+  std::uint32_t inner = 0;
 };
 
 struct Function {
@@ -155,7 +174,9 @@ struct Function {
   // put for, or `new` for a constant that the call makes. A meaning has none
   // of the last three. A contract's values, all counted as parameters, are the
   // function's parameters, its results, and its parameters again as a call
-  // leaves them, with a buffer's contents for its term. For axioms, `axiom` is
+  // leaves them, with a buffer's contents for its term. A meaning's are the
+  // parameters and the results, whose term is the function's name of the
+  // parameters, where its code is in the file. For axioms, `axiom` is
   // the one that a clause states, and no term reads a constant but a function
   // of a specification.
   std::uint32_t contract = 0;

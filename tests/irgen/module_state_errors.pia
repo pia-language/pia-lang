@@ -1,28 +1,33 @@
-(* Module state that ADR 0120 does not build yet: a contract of a function
-   code outside the module calls may not name the module's state until
-   state can be exported (ADR 0039, section 7). A function that reaches a
-   state computed when the program starts is fine: the launch runs the
-   module's init before anything calls it (ADR 0033, init_errors.pia).
+(* A contract that an interface gives a function may name the module's states
+   that the interface lists, and no other, since importers could not read it
+   (ADR 0144, section 2). A definition's own contract may name any. A
+   function that reaches a state computed when the program starts is fine:
+   the launch runs the module's init before anything calls it (ADR 0033,
+   init_errors.pia).
 // RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
 module Levels : Peeking
 
 interface Peeking = sig
-  let peek : () -> u8
+  let shown : fixed u8 invariant shown <= level
+  let peek : () -> u8 ensures result = level
+  let own : () -> u8
   let total : () -> u32
 end
 
 let base () : u32 = 7
 let count : mutable u32 = base ()
 
-let level : mutable u8 invariant level <= 9 = 0
-let peek () : u8
-  ensures result = level
-= level
+let shown : mutable u8 = 0
+let level : mutable u8 invariant level <= 9 && shown <= level = 0
+let peek () : u8 = level
+let own () : u8 ensures result = level = level
 
 let total () : u32 = count
 
 (*
 // CHECK-NOT: 'total'
-// CHECK: module_state_errors.pia:20:3: error: the contract of 'peek', which code outside the module calls, names the module's state
+// CHECK-NOT: 'own'
+// CHECK-DAG: module_state_errors.pia:12:24: error: the invariant that the interface gives 'shown' names 'level', a state that no interface lists
+// CHECK-DAG: module_state_errors.pia:13:23: error: the contract of 'peek', which code outside the module calls, names the state 'level', which no interface lists: add 'let level : fixed ...' to the interface (ADR 0144)
 *)

@@ -4,7 +4,6 @@
 @trusted
 
 import Pia.Sys.Thread.Threads { spawn, join }
-import Pia.Task.Queue.Queues { address }
 import Pia.Task.Finish.Finishes { await, finish, over }
 
 (* What the task gave: 7, in a word that is not atomic. *)
@@ -31,4 +30,4 @@ let program (w : borrowed [atomic u64]) (at : u64) : bool
 let one_goes_on () : bool @anyorder
 = let word : mutable [u64; 1] = zeros in
   let data : mutable [u64; 1] = zeros in
-  program (cast word.[..]) (address (cast data.[..]))
+  program (cast word.[..]) (unsafe pointer data)

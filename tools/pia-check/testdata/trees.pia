@@ -1,0 +1,34 @@
+(* Values of a recursive type, for raised_test.sh: which constructor one is of,
+   its parts, what a part that is a slice holds and how long it is, calls that
+   must get smaller, and values that the code builds. *)
+let box = let (t : type) => type { slot : [t] }
+
+let rec tree = type
+  | Leaf
+  | Node of { left : box tree; key : u32; right : box tree }
+
+(* The one call must be of something in `t`. *)
+let rec leftmost (t : tree) : u32
+= match t with
+  | Leaf -> 0
+  | Node n -> if len n.left.slot = 1 then (match n.left.slot.[0] with | Leaf -> n.key | Node _ -> leftmost n.left.slot.[0]) else n.key
+
+(* This one's argument must have less of the measure that it states. *)
+let rec rightmost (t : tree) : u32
+  decreases size t
+= match t with
+  | Leaf -> 0
+  | Node n -> if len n.right.slot = 1 then rightmost n.right.slot.[0] else n.key
+
+(* What is matched is what the code built. *)
+let key_of (l : box tree) (k : u32) (r : box tree) : u32
+  ensures result = k
+= match Node { left = l; key = k; right = r } with
+  | Leaf -> 0
+  | Node n -> n.key
+
+let empty_key () : u32
+  ensures result = 0
+= match Leaf with
+  | Leaf -> 0
+  | Node n -> n.key

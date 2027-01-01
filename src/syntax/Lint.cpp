@@ -516,7 +516,7 @@ private:
 
   static bool isCallerClause(const Node &c) {
     return c.kind == N::Requires || c.kind == N::Ensures ||
-           c.kind == N::Costs || c.kind == N::Reads;
+           c.kind == N::Costs || c.kind == N::Reads || c.kind == N::Tells;
   }
 
   void walk(const Node &root) {
@@ -1354,7 +1354,12 @@ const std::vector<std::string_view> &lintNames() {
                                                       "needless_rec",
                                                       "repeated_contract",
                                                       "box_dispatch",
-                                                      "double_probe"};
+                                                      "double_probe",
+                                                      "derived_mark",
+                                                      "needless_assert",
+                                                      "needless_loan",
+                                                      "redundant_call",
+                                                      "unsafe_hazard"};
   return names;
 }
 

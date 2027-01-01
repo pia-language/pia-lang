@@ -1,0 +1,51 @@
+(* A `tells` clause in an interface (ADR 0104, section 2): the module proves
+   that its function tells no more, and an importer, which sees no body, is
+   held to what the entry says.
+// RUN: piac --verify %S/Inputs/telling.pia | FileCheck --check-prefix=MOD %s
+// RUN: not piac --verify %S/Inputs/telling_more.pia | FileCheck --check-prefix=MORE %s
+// RUN: piac --emit=interface -o %t %S/Inputs/telling.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Telling.Oracle.piai
+// RUN: not piac --verify --trust-report --iface-path=%t %s | FileCheck %s
+*)
+import Telling.Oracle
+
+let parity (k : Telling.key) : u32
+  tells k.raw & 1
+= Telling.odd k
+let sum (k : Telling.key) : u32
+  tells k.raw & 1
+= Telling.odd k + (Telling.shown k & 0)
+let silent (k : Telling.key) : u32 = Telling.odd k
+let walked (k : Telling.key) : u32
+  tells k.raw & 3
+= let t : mutable u32 = 0 in
+  for b in Telling.bytes k do t <- b done;
+  t
+let walked_more (k : Telling.key) : u32
+  tells k.raw & 1
+= let t : mutable u32 = 0 in
+  for b in Telling.bytes k do t <- b done;
+  t
+
+(*
+// MOD: telling.pia:22:27: proved: 'shown' tells no more than this function's 'tells'
+// MOD: telling.pia:25:13: proved: 'two' tells no more than this function's 'tells'
+// MOD: 0 failed, 0 skipped
+
+// MORE: telling_more.pia:16:27: failed: 'shown' tells no more than this function's 'tells'
+// MORE-NEXT: counterexample: {{.*}}what one run tells = {{[0-9]+}}, what another tells = {{[0-9]+}}
+// MORE: telling_more.pia:17:29: failed: what 'shown' tells is the same whatever the secrets are, as this function has no 'tells'
+// MORE: 2 failed, 0 skipped
+
+// PIAI: let odd : (k : key) -> u32 ensures result = k.raw & 1 tells k.raw & 1
+// PIAI: let bytes : (k : key) -> gen u32 tells k.raw & 3
+
+// CHECK: trusted: that 'parity' may tell 'k.raw & 1'
+// CHECK: trusted: that 'walked' may tell 'k.raw & 3'
+// CHECK: tells.pia:14:3: proved: 'Telling.odd' tells no more than this function's 'tells'
+// CHECK: tells.pia:17:20: failed: 'Telling.shown' tells no more than this function's 'tells'
+// CHECK: tells.pia:18:38: failed: what 'Telling.odd' tells is the same whatever the secrets are, as this function has no 'tells'
+// CHECK: tells.pia:22:12: proved: 'Telling.bytes' tells no more than this function's 'tells'
+// CHECK: tells.pia:27:12: failed: 'Telling.bytes' tells no more than this function's 'tells'
+// CHECK: 3 failed, 0 skipped
+*)

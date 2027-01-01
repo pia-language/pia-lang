@@ -1,0 +1,65 @@
+(* `read x do ... done`: inside, x is read, and not written or given away; after
+   it, x is what it was before (ADR 0141, section 2).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: piac --emit=obj --no-lint -o %t.o %s
+*)
+let sum (x : [u8]) : u8 = if len x > 0 then x.[0] else 0
+let fill (x : inout mutable [u8]) : unit = if len x > 0 then x.[0] <- 1 else ()
+
+let one (x : inout mutable [u8]) : u8 =
+  let t : mutable = 0u8 in
+  read x do t <- sum x done;
+  fill x;
+  t
+
+(* Other memory may be written, and the block may stand where a value does. *)
+let other (x : inout mutable [u8]) (y : inout mutable [u8]) : u8 =
+  let r = (read x do
+    fill y;
+    for i in 0 .. len y do y.[i] <- 2 done;
+    sum x
+  done) in
+  r
+
+(* A part of the buffer that x is a part of may be too, if it is shown to be
+   another one. *)
+let halves () : unit =
+  let a : mutable [u8; 4] = [1; 2; 3; 4] in
+  let l = a.[0 .. 2] in
+  (*
+// CHECK: read_block.pia:[[@LINE+2]]:13: proved: this does not overlap 'l', which is only read here
+  *)
+  read l do a.[3] <- 5 done;
+  a.[0] <- 2
+
+let shifted (x : inout mutable [u8]) : unit =
+  for i in 0 .. len x do
+    let v = x.[i .. i + 1] in
+    read v do (if i > 0 then x.[i - 1] <- v.[0] else ()) done;
+    x.[i] <- 0
+  done
+
+(* A state, a number, and a value with one owner. *)
+let st : mutable u8 = 0
+let state () : u8 =
+  let t : mutable = 0u8 in
+  read st do t <- st done;
+  st <- 1;
+  t
+
+let number (c : bool) : u8 =
+  let n : mutable = 1u8 in
+  read n do read n do () done done;
+  (if c then read n do () done else n <- 2);
+  n
+
+let token = type { b : [u8] } @linear
+let finish (v : moved token) : unit = let { b } = v in ()
+let owned (v : moved token) : usize =
+  let n = (read v do len v.b done) in
+  finish v;
+  n
+
+(*
+// CHECK: 0 failed
+*)

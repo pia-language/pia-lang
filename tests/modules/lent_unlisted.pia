@@ -1,0 +1,17 @@
+(* An interface has to say what its function asks to be lent (ADR 0148).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+@trusted
+module LentUnlisted : Lows
+
+interface Lows = sig
+  (** Clears a byte.
+   *)
+  (* CHECK: lent_unlisted.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'clear' has to be lent the bytes at 'at'
+  *)
+  let clear : (at : u64) -> unit
+end
+
+let clear (at : u64) : unit
+  requires unsafe lent at 8
+= ()

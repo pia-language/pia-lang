@@ -1,0 +1,27 @@
+(* A step's guard crosses module boundaries (ADR 0144, section 1): the
+   interface carries it, and an importer proves it wherever it takes the step.
+// RUN: piac --emit=interface -o %t %S/Inputs/guarded_stack.pia
+// RUN: piac --verify --no-lint %S/Inputs/guarded_stack.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Lib.Guarded.Stacks as S
+
+\ A call of the module's function asks only for what its contract says.
+let good (s : inout mutable S.stack) : unit
+  requires S.ok s && S.Stack.count s.items > 0
+  ensures S.Stack.count s.items >= 0
+= S.get s
+
+let shown (s : S.stack) : unit
+  requires S.Stack.count s.items > 0
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:26: proved: the precondition of '{{.*}}Stack.pop' holds
+= assert (S.Stack.count (S.Stack.pop s.items) >= 0)
+
+let forgets (s : S.stack) : unit
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:26: failed: the precondition of '{{.*}}Stack.pop' holds
+= assert (S.Stack.count (S.Stack.pop s.items) >= 0)
+
+let promises (s : S.stack) : unit
+  \ CHECK-DAG: step_guards.pia:[[@LINE+1]]:26: failed: the precondition of '{{.*}}Stack.pop' holds
+  ensures S.Stack.count (S.Stack.pop s.items) >= 0
+= ()

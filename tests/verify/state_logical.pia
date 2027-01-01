@@ -1,0 +1,57 @@
+(* A module state that only contracts read (ADR 0144, section 2): a value of a
+   theory's sort, or an `int`. It is proved as any state is, and the compiled
+   program holds nothing of it.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: piac --emit=llvm -O0 --no-lint %s 2>/dev/null | FileCheck --check-prefix=CODE %s
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+// CODE-NOT: __pia_state_steps
+// CODE-NOT: __pia_state_total
+// CODE: __pia_state_used
+// CODE-NOT: __pia_state_steps
+// CODE-NOT: __pia_state_total
+*)
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+let many = type { n : int where n >= 0 }
+let model counts : Stack = struct
+  let sort items = many
+  let spec none : many = { n = 0 }
+  let spec count (s : many) : int = s.n
+  let spec push (s : many) : many = { n = s.n + 1 }
+  let spec pop (s : many) : many = if s.n > 0 then { n = s.n - 1 } else s
+end
+let steps : mutable Stack.items = Stack.none
+let put () : unit
+  ensures steps = Stack.push (old steps)
+= steps <- Stack.push steps
+let take () : unit
+  requires Stack.count steps > 0
+  ensures steps = Stack.pop (old steps)
+= steps <- Stack.pop steps
+let look () : unit
+  requires Stack.count steps > 0
+  ensures steps = old steps
+= ()
+\ An `int` counts what no machine integer has to hold.
+let total : mutable int = 0
+let used : mutable u32 = 0
+let tick () : unit
+  requires used < 9
+  ensures total = old total + 1
+= used <- used + 1; total <- total + 1
+let quiet () : unit ensures total = old total = ()
+let count_up (n : u32) : unit = for i in 0 .. n do total <- total + 1 done
+
+let main () : i32 = put (); put (); take (); look (); take (); (if used < 9 then tick () else ()); 0

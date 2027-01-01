@@ -1,0 +1,34 @@
+(* Where buffers start, for loops_test.sh: a goal about an address asks for
+   where the buffer or a part of it is, and what no goal claims is so of any
+   memory. *)
+module Starts @trusted
+
+(* A part starts so many elements on, of one byte or of four. *)
+let apart (b : [u32]) (c : [u8]) : unit
+  requires len b = 8 && len c = 8
+= let at = unsafe pointer b in
+  let from = unsafe pointer b.[2 .. 8] in
+  assert (from = at + 8);
+  let at' = unsafe pointer c in
+  assert (at' + 3 = unsafe pointer c.[3 ..])
+
+(* So does a part of a part, also where nothing asks for the whole one's. *)
+let deep (b : [u16]) (i : usize) : u64
+  requires i < len b && len b < 100
+  ensures result = unsafe pointer b.[i ..] + 0
+= let p = b.[i ..] in
+  unsafe pointer p.[0 .. 1]
+
+(* It is no more than the greatest address, nor is its end, and it is on a
+   whole word, each time that is asked for. *)
+let edge (b : inout mutable [u64]) (i : usize) : u8
+  requires i < len b
+= let v : mutable [u8] = unsafe view (unsafe pointer b.[i .. i + 1]) 8 in
+  v.[0] <- 1;
+  v.[7]
+
+(* A view starts where it was asked for, and is as long. *)
+let near (at : u64) (n : int{1..100}) : u8
+  requires unsafe lent at n
+= let v : [u8] = unsafe view at n in
+  v.[n - 1]

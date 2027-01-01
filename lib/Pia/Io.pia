@@ -15,7 +15,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Sys.Fs.Fs { errno }
 import Pia.Sys.Net.Net { socket }
 import Pia.Sys.Poll.Poll { poller, event, open_poller, close_poller, attach, detach, changes, now }
-import Pia.Task.Queue.Queues { line, no_line, stand, stand_apart, call_from, myself, dismiss, no_more, held, address, watch, watching, unwatch, watcher }
+import Pia.Task.Queue.Queues { line, no_line, stand, stand_apart, call_from, myself, dismiss, no_more, held, watch, watching, unwatch, watcher }
 import Pia.Task.Tasks { pause }
 
 interface Ios = sig
@@ -164,13 +164,13 @@ let free (b : moved Pia.Mem.Pool.lease timer program) : unit
 
 (* What a cell at `at` keeps, taken out of it and put back. *)
 let out_of (t : type) (at : u64) : t
-  requires held at
+  requires unsafe lent at (size_of t) && at % 8 = 0
 = let w : mutable [t] = unsafe view at 1 in
   assume moved w.[0] = false;
   w.[0]
 
 let into (t : type) (at : u64) (x : moved t) : unit
-  requires held at
+  requires unsafe lent at (size_of t) && at % 8 = 0
 = let w : mutable [t] = unsafe view at 1 in
   assume moved w.[0];
   w.[0] <- x
@@ -179,13 +179,15 @@ let into (t : type) (at : u64) (x : moved t) : unit
 let fetch (at : u64) : room
   requires held at
   ensures result.count <= len result.due.slot && heaped result.due.slot result.count && 0 < len result.due.slot
-= let r : room = out_of at in
+= assume unsafe lent at (size_of room) && at % 8 = 0;
+  let r : room = out_of at in
   assume r.count <= len r.due.slot && heaped r.due.slot r.count && 0 < len r.due.slot;
   r
 
 let store (at : u64) (r : moved room) : unit
   requires held at && r.count <= len r.due.slot && heaped r.due.slot r.count && 0 < len r.due.slot
-= into at r
+= assume unsafe lent at (size_of room) && at % 8 = 0;
+  into at r
 
 (* Who waits at a socket, for something to read and for room to write. The
    system gives back its address with each change of the socket.
@@ -201,7 +203,8 @@ let gate = type { before : u64; after : u64; readers : line; writers : line; lim
 
 (* Lets everyone at the gate look again. *)
 let rouse (at : u64) : unit
-= let g : mutable [gate] = unsafe view at 1 in
+= assume unsafe lent at (size_of gate) && at % 8 = 0;
+  let g : mutable [gate] = unsafe view at 1 in
   let r : mutable line = g.[0].readers in
   let w : mutable line = g.[0].writers in
   dismiss r;
@@ -213,7 +216,8 @@ let rouse (at : u64) : unit
    to look again, or 0 for never. A timer that is not the one at `armed` was
    left behind by a limit that came sooner. *)
 let struck (at : u64) (due : u64) (t : u64) (spare : inout mutable u64) : u64
-= let g : mutable [gate] = unsafe view at 1 in
+= assume unsafe lent at (size_of gate) && at % 8 = 0;
+  let g : mutable [gate] = unsafe view at 1 in
   g.[0].timers <- g.[0].timers -| 1;
   if g.[0].closed then
     ((if g.[0].timers = 0 then
@@ -262,7 +266,9 @@ let ring (xs : inout mutable [timer]) (n : usize) (t : u64) (spare : inout mutab
 (* Lets those go on whom a change is news for. No change of a socket comes
    after its `detach`, which is before its gate goes. *)
 let tell (e : event) : unit
-= let g : mutable [gate] = unsafe view e.tag 1 in
+= let at = e.tag in
+  assume unsafe lent at (size_of gate) && at % 8 = 0;
+  let g : mutable [gate] = unsafe view at 1 in
   (if e.reads then
     (let r : mutable line = g.[0].readers in
      dismiss r;
@@ -287,7 +293,8 @@ let look (at : u64) (idle : bool) : bool
   some
 
 let drop_gate (at : u64) (block : Pia.Mem.Pool.number) : unit
-= let slot : mutable [gate] = unsafe view at 1 in
+= assume unsafe lent at (size_of gate) && at % 8 = 0;
+  let slot : mutable [gate] = unsafe view at 1 in
   Pia.Mem.Cache.give<gate> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
 
 (* Gives back the gates that no socket has: the spare ones, and those that had
@@ -300,16 +307,20 @@ let drop_gates (first : u64) (xs : [timer]) (n : usize) : unit
     decreases left
   do
     left <- left - 1;
-    (let g : [gate] = unsafe view at 1 in
+    (let one = at in
+     assume unsafe lent one (size_of gate) && one % 8 = 0;
+     let g : [gate] = unsafe view one 1 in
      let next = g.[0].limit in
-     drop_gate at g.[0].block;
+     drop_gate one g.[0].block;
      at <- next)
   done;
   for k in 0 .. n do
     if xs.[k].gate <> 0 then
-      (let g : mutable [gate] = unsafe view xs.[k].gate 1 in
+      (let one = xs.[k].gate in
+       assume unsafe lent one (size_of gate) && one % 8 = 0;
+       let g : mutable [gate] = unsafe view one 1 in
        g.[0].timers <- g.[0].timers -| 1;
-       if g.[0].timers = 0 then drop_gate xs.[k].gate g.[0].block)
+       if g.[0].timers = 0 then drop_gate one g.[0].block)
   done
 
 (* Room for what the queue asks, a `watcher`, in words since its function has no
@@ -319,6 +330,7 @@ let post = type { a : u64; b : u64; c : u64; d : u64 }
 (* Gives back what the loop holds. *)
 let shut (l : moved io) : unit
 = let { at; block; ear; ear_block } = l in
+  assume unsafe lent ear 32 && ear % 8 = 0;
   let from : mutable [post] = unsafe view ear 1 in
   Pia.Mem.Cache.give<post> { slot = from; i = ear_block; owner = Pia.Mem.Cache.home };
   assume held at;
@@ -326,6 +338,7 @@ let shut (l : moved io) : unit
   close_poller sys;
   drop_gates spare due.slot count;
   free due;
+  assume unsafe lent at (size_of room) && at % 8 = 0;
   let slot : mutable [room] = unsafe view at 1 in
   Pia.Mem.Cache.give<room> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
 
@@ -342,14 +355,12 @@ let open_io () : result io trouble
         match Pia.Mem.Cache.take<room> with
         | Err _ -> (close_poller p; free t; Pia.Mem.Cache.give<post> from; Err No_memory)
         | Ok { slot; i; _ } ->
-          let bytes : [u8] = cast slot in
-          let at = address bytes in
+          let at = unsafe pointer slot in
           assume held at && at > 0;
           none t.slot;
           store at { sys = p; waits = 0; spare = 0; due = t; count = 0 };
           let { slot = w; i = block; _ } = from in
-          let words : [u8] = cast w in
-          let ear = address words in
+          let ear = unsafe pointer w in
           assume held ear && ear > 0;
           let asks : mutable [watcher] = unsafe view ear 1 in
           asks.[0] <- { at = at; look = look };
@@ -440,7 +451,8 @@ let spare_gate (home : u64) : result (u64, Pia.Mem.Pool.number) trouble
 = let r : mutable room = fetch home in
   let at = r.spare in
   if at <> 0 then
-    (let g : [gate] = unsafe view at 1 in
+    (assume unsafe lent at (size_of gate) && at % 8 = 0;
+     let g : [gate] = unsafe view at 1 in
      r.spare <- g.[0].limit;
      store home r;
      Ok (at, g.[0].block))
@@ -449,27 +461,30 @@ let spare_gate (home : u64) : result (u64, Pia.Mem.Pool.number) trouble
      match Pia.Mem.Cache.take<gate> with
      | Err _ -> Err No_memory
      | Ok { slot; i; _ } ->
-       let bytes : [u8] = cast slot in
-       Ok (address bytes, i))
+       Ok (unsafe pointer slot, i))
 
 let new_gate (block : Pia.Mem.Pool.number) : gate
 = { before = 0; after = 0; readers = no_line; writers = no_line; limit = 0; armed = 0; timers = 0; block = block; stopped = false; closed = false }
 
 (* The gate at `at` is in no group from now on. *)
 let part (at : u64) : unit
-= let g : mutable [gate] = unsafe view at 1 in
+= assume unsafe lent at (size_of gate) && at % 8 = 0;
+  let g : mutable [gate] = unsafe view at 1 in
   let before = g.[0].before in
   let after = g.[0].after in
   g.[0].before <- 0;
   g.[0].after <- 0;
   (if before <> 0 then
-    (let b : mutable [gate] = unsafe view before 1 in b.[0].after <- after));
+    (assume unsafe lent before (size_of gate) && before % 8 = 0;
+     let b : mutable [gate] = unsafe view before 1 in b.[0].after <- after));
   if after <> 0 then
-    (let a : mutable [gate] = unsafe view after 1 in a.[0].before <- before)
+    (assume unsafe lent after (size_of gate) && after % 8 = 0;
+     let a : mutable [gate] = unsafe view after 1 in a.[0].before <- before)
 
 (* The gate at `at`, which nobody waits at, goes with its last timer. *)
 let leave (at : u64) (block : Pia.Mem.Pool.number) : unit
 = part at;
+  assume unsafe lent at (size_of gate) && at % 8 = 0;
   let g : mutable [gate] = unsafe view at 1 in
   if g.[0].timers = 0 then drop_gate at block else g.[0].closed <- true
 
@@ -482,6 +497,7 @@ let gated (s : borrowed socket) : result (u64, Pia.Mem.Pool.number) trouble
      match spare_gate home with
      | Err e -> Err e
      | Ok (at, block) ->
+       assume unsafe lent at (size_of gate) && at % 8 = 0;
        let g : mutable [gate] = unsafe view at 1 in
        g.[0] <- new_gate block;
        let r = fetch home in
@@ -504,7 +520,8 @@ let ungate (at : u64) (block : Pia.Mem.Pool.number) (sock : moved socket) : unit
 
 (* Has the running task woken when there is something to read, or to write. *)
 let stand_at (at : u64) (reads : bool) : unit
-= let g : mutable [gate] = unsafe view at 1 in
+= assume unsafe lent at (size_of gate) && at % 8 = 0;
+  let g : mutable [gate] = unsafe view at 1 in
   (if reads then
     (let r : mutable line = g.[0].readers in
      stand r;
@@ -516,7 +533,8 @@ let stand_at (at : u64) (reads : bool) : unit
   count_in
 
 let barred (at : u64) : u8
-= let g : [gate] = unsafe view at 1 in
+= assume unsafe lent at (size_of gate) && at % 8 = 0;
+  let g : [gate] = unsafe view at 1 in
   if g.[0].stopped then 2
   else if g.[0].limit = 0 || now < g.[0].limit then 0
   else 1
@@ -524,7 +542,8 @@ let barred (at : u64) : u8
 (* Nobody waits at the gate after `until`. It takes a timer only when it has
    none that is due by then. *)
 let limited (at : u64) (until : u64) : result unit trouble
-= let g : mutable [gate] = unsafe view at 1 in
+= assume unsafe lent at (size_of gate) && at % 8 = 0;
+  let g : mutable [gate] = unsafe view at 1 in
   if g.[0].armed > 0 && g.[0].armed <= until then (g.[0].limit <- until; Ok ())
   else
     (match take_timer { due = until; who = 0; gate = at } with
@@ -539,10 +558,12 @@ let limited (at : u64) (until : u64) : result unit trouble
    that this is for one thread only. *)
 let unlimited (at : u64) : unit
 = if watching <> 0 then
-    (let g : mutable [gate] = unsafe view at 1 in g.[0].limit <- 0)
+    (assume unsafe lent at (size_of gate) && at % 8 = 0;
+     let g : mutable [gate] = unsafe view at 1 in g.[0].limit <- 0)
 
 let halt (at : u64) : unit
-= let g : mutable [gate] = unsafe view at 1 in
+= assume unsafe lent at (size_of gate) && at % 8 = 0;
+  let g : mutable [gate] = unsafe view at 1 in
   g.[0].stopped <- true;
   rouse at
 
@@ -563,6 +584,7 @@ let gather (l : borrowed io) : result (borrowed(l) group) trouble
      match spare_gate home with
      | Err e -> Err e
      | Ok (at, block) ->
+       assume unsafe lent at (size_of gate) && at % 8 = 0;
        let g : mutable [gate] = unsafe view at 1 in
        g.[0] <- new_gate block;
        Ok { home = l; at = at; block = block })
@@ -570,12 +592,15 @@ let gather (l : borrowed io) : result (borrowed(l) group) trouble
 let join_group (among : u64) (at : u64) : unit
 = part at;
   if among <> 0 && among <> at then
-    (let g : mutable [gate] = unsafe view among 1 in
+    (assume unsafe lent among (size_of gate) && among % 8 = 0;
+     let g : mutable [gate] = unsafe view among 1 in
      let first = g.[0].after in
      let off = g.[0].stopped in
      g.[0].after <- at;
      (if first <> 0 then
-       (let f : mutable [gate] = unsafe view first 1 in f.[0].before <- at));
+       (assume unsafe lent first (size_of gate) && first % 8 = 0;
+        let f : mutable [gate] = unsafe view first 1 in f.[0].before <- at));
+     assume unsafe lent at (size_of gate) && at % 8 = 0;
      let s : mutable [gate] = unsafe view at 1 in
      s.[0].before <- among;
      s.[0].after <- first;
@@ -595,14 +620,20 @@ let stop (g : borrowed group) : unit
   do
     left <- left - 1;
     halt at;
-    (let s : [gate] = unsafe view at 1 in at <- s.[0].after)
+    (let one = at in
+     assume unsafe lent one (size_of gate) && one % 8 = 0;
+     let s : [gate] = unsafe view one 1 in at <- s.[0].after)
   done
 
 let stopped (g : borrowed group) : bool
-= watching <> 0 && (let s : [gate] = unsafe view g.at 1 in s.[0].stopped)
+= let at = g.at in
+  watching <> 0 &&
+    (assume unsafe lent at (size_of gate) && at % 8 = 0;
+     let s : [gate] = unsafe view at 1 in s.[0].stopped)
 
 let close (g : moved group) : unit
 = let { at; block; _ } = g in
+  assume unsafe lent at (size_of gate) && at % 8 = 0;
   let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
   let next : mutable u64 = (let s : [gate] = unsafe view at 1 in s.[0].after) in
   while next <> 0 && left > 0
@@ -622,7 +653,8 @@ let nap (among : u64) (ns : u64) : result (u64, Pia.Mem.Pool.number) trouble
      match spare_gate home with
      | Err e -> Err e
      | Ok (at, block) ->
-       (let g : mutable [gate] = unsafe view at 1 in g.[0] <- new_gate block);
+       (assume unsafe lent at (size_of gate) && at % 8 = 0;
+        let g : mutable [gate] = unsafe view at 1 in g.[0] <- new_gate block);
        match limited at (now +| ns +| 1) with
        | Err e -> (drop_gate at block; Err e)
        | Ok ->

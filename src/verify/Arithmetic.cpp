@@ -98,7 +98,9 @@ Value Encoder::shiftedInWidth(Operation *op, llvm::ArrayRef<Value> in,
   Value inside;
   if (!fromZero)
     inside = cmp(P::sge, in[1], bv(0));
-  if (!below) {
+  // One end is said with the other, so that pia-check, which reads the term
+  // and works out no ranges, has the most that the amount can be.
+  if (!below || (!fromZero && !right)) {
     Value under = cmp(P::sle, in[1], bv(static_cast<int64_t>(most)));
     inside = inside ? andOf(inside, under) : under;
   }
@@ -799,8 +801,23 @@ const Encoder::BoundView *Encoder::boundViewOf(Value arr) {
 
 // Element `at` of a slice that boundView made is an element of its buffer.
 // Past the slice's length nothing is read where it matters: that a read is
-// in bounds is a goal of the function that makes it.
+// in bounds is a goal of the function that makes it. One that an `if` chooses
+// is an element of the taken branch's buffer (chosenBuffer).
 void Encoder::throughBoundView(Value &arr, Value &at) {
+  if (boundViews_.empty())
+    return;
+  if (auto either = arr.getDefiningOp<mlir::smt::IteOp>()) {
+    Value c = either.getCond(),
+          arrs[] = {either.getThenValue(), either.getElseValue()},
+          ats[] = {at, at};
+    for (int k : {0, 1})
+      throughBoundView(arrs[k], ats[k]);
+    if (arrs[0] == either.getThenValue() && arrs[1] == either.getElseValue())
+      return;
+    arr = arrs[0] == arrs[1] ? arrs[0] : ite(c, arrs[0], arrs[1]);
+    at = ats[0] == ats[1] ? at : ite(c, ats[0], ats[1]);
+    return;
+  }
   const BoundView *view = boundViewOf(arr);
   if (!view)
     return;
@@ -832,14 +849,14 @@ Value Encoder::writtenThrough(Value root, Value off, Value len) {
 // elements and the length of `now`, with the rest of the storage
 // `buffer` views as it was.
 void Encoder::writtenByLambda(Value buffer, Value now) {
-  Value root = rootOf(buffer), from = rootOf(now);
+  Value root = rootOf(buffer), from = now ? rootOf(now) : Value();
   if (!arrays_.count(root))
     return;
   Value off = views_.lookup(buffer), len = lengths_.lookup(buffer);
-  Value arr = from == now ? arrays_.lookup(from) : Value();
+  Value arr = now && from == now ? arrays_.lookup(from) : Value();
   if (arr && arr.getType() != arrays_[root].getType())
     arr = Value();
-  if (Value held = lengths_.lookup(now); held && len)
+  if (Value held = now ? lengths_.lookup(now) : Value(); held && len)
     assume(eq(held, len));
   bool faced = faces_.count(root) || facesOfBytes_.count(root);
   if (faced || (buffer != root && !(off && len))) {
@@ -856,6 +873,10 @@ void Encoder::writtenByLambda(Value buffer, Value now) {
     return;
   }
   Value after = writtenThrough(arrays_[root], off, len);
+  // A cast that fills its view (#2296): only a goal that reads the bytes
+  // after it needs to know which of them stand.
+  if (!now)
+    definitions_.emplace_back(after, lastAssert_);
   if (arr) {
     using P = mlir::smt::BVCmpPredicate;
     Type elem = mlir::cast<mlir::smt::ArrayType>(arr.getType()).getRangeType();
@@ -1061,6 +1082,33 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
                            mlir::isa<RealType>(c.getLhs().getType())));
     return true;
   }
+  if (mlir::isa<NamesAtOp>(op)) {
+    Type e = sortOf(op->getResult(0).getType());
+    if (!e)
+      return false;
+    out.push_back(create<mlir::smt::ArraySelectOp>(e, in[0], in[1]));
+    return true;
+  }
+  // Some name is unused, as only finitely many are used.
+  if (mlir::isa<NamesFreshOp>(op)) {
+    Value name = declare(intType(), "", false);
+    Value used = create<mlir::smt::ArraySelectOp>(boolType(), in[0], name);
+    assume(create<mlir::smt::NotOp>(used));
+    out.push_back(name);
+    return true;
+  }
+  if (mlir::isa<NamesPutOp>(op)) {
+    out.push_back(
+        create<mlir::smt::ArrayStoreOp>(in[0].getType(), in[0], in[1], in[2]));
+    return true;
+  }
+  if (mlir::isa<NamesFillOp>(op)) {
+    Type t = sortOf(op->getResult(0).getType());
+    if (!t)
+      return false;
+    out.push_back(create<mlir::smt::ArrayBroadcastOp>(t, in[0]));
+    return true;
+  }
   if (auto c = mlir::dyn_cast<ExactConvertOp>(op)) {
     if (auto ft = mlir::dyn_cast<mlir::FloatType>(c.getInput().getType())) {
       out.push_back(floatToReal(in[0], ft.getWidth()));
@@ -1085,6 +1133,14 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
   if (mlir::isa<ToIndexOp, FromIndexOp>(op)) {
     out.push_back(in[0]);
     return true;
+  }
+  // Where a buffer starts, for a contract that says so and for what the
+  // library's `address` gives (ADR 0147). Other addresses are unknown.
+  if (auto a = mlir::dyn_cast<AddressOp>(op); a && a->hasAttr("pia.bytes")) {
+    Value at = startOf(a.getSlice(), views);
+    if (at)
+      out.push_back(at);
+    return at != Value();
   }
   // `moved xs.[i]` (#1227): the slot's state, which the walk makes when
   // it is first asked for.
@@ -1206,6 +1262,19 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         (!afterIteration_ || feedsCall(ld)))
       if (Value r = elementRange(ld, x, it))
         bodyLoadRanges_.push_back(r);
+    // An element that the buffer has is a value of its recursive type.
+    if (auto rt = mlir::dyn_cast<RecType>(ld.getType());
+        rt && bodyLoadBlock_ && b_.getInsertionBlock() == bodyLoadBlock_ &&
+        recQuantified(rt)) {
+      using P = mlir::smt::BVCmpPredicate;
+      Value fact = recFact(ld.getResult(), x);
+      Value len = lengths.lookup(ld.getBuffer());
+      if (auto o = ld.getBuffer().getDefiningOp<contract::OldOp>(); o && !len)
+        len = lengths_.lookup(o.getValue());
+      if (fact && len)
+        bodyLoadRanges_.push_back(implies(
+            andOf(cmp(P::sge, in[1], bv(0)), cmp(P::slt, in[1], len)), fact));
+    }
     out.push_back(x);
     return true;
   }
@@ -1262,6 +1331,8 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
       out.push_back(bv(0)); // a placeholder: buffers are not terms
       return true;
     }
+    if (&arrays == &arrays_)
+      probePlace(v, in[0], in[1]);
     arrays[v.getResult()] = declare(sort, "", false);
     lengths[v.getResult()] = in[1];
     // A foreign `@length(n)` result: `n` elements, or none when C failed.
@@ -1301,9 +1372,18 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(r.getType()));
     if (!sort)
       return false;
-    Type es = sort.getRangeType();
-    Value zero = zeroOf(es);
-    arrays[r.getResult()] = create<mlir::smt::ArrayBroadcastOp>(sort, zero);
+    // A literal of a type with no zero, whose elements are all stored before
+    // anything reads one, says nothing of any other (#2477): zeros would
+    // contradict the type.
+    Type element = r.getType().getElementType();
+    while (auto a = mlir::dyn_cast<ArrayType>(element))
+      element = a.getElementType();
+    auto it = mlir::dyn_cast<IntType>(element);
+    if (it && (it.getLo().isStrictlyPositive() || it.getHi().isNegative()))
+      arrays[r.getResult()] = declare(sort, "", false);
+    else
+      arrays[r.getResult()] = create<mlir::smt::ArrayBroadcastOp>(
+          sort, zeroOf(sort.getRangeType()));
     lengths[r.getResult()] = bv(static_cast<int64_t>(r.getType().getLength()));
     // Its elements are zero, so each slice in them is empty: without
     // lengths, a store into it would forget the slice it stores.
@@ -1313,24 +1393,28 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     return true;
   }
   // A specification's computed array (ADR 0088, section 5): its
-  // elements stored into an array of zeros.
+  // elements stored into an array of one value of their type.
   if (auto a = mlir::dyn_cast<ArrayOfOp>(op)) {
     auto sort =
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(a.getType()));
     if (!sort)
       return false;
-    Type es = sort.getRangeType();
-    Value zero = zeroOf(es);
-    Value arr = create<mlir::smt::ArrayBroadcastOp>(sort, zero);
+    Value arr;
     for (size_t i = 0; i < a.getElements().size(); ++i) {
       if (i >= in.size() || !in[i])
         return false;
       Value e = a.getElements()[i], v = in[i];
       if (auto it = mlir::dyn_cast<IntType>(e.getType()))
         v = heldTo(v, e, it);
+      if (!arr)
+        arr = create<mlir::smt::ArrayBroadcastOp>(
+            sort, fillOf(a.getType().getElementType(), v));
       arr = create<mlir::smt::ArrayStoreOp>(sort, arr,
                                             bv(static_cast<int64_t>(i)), v);
     }
+    if (!arr)
+      arr = create<mlir::smt::ArrayBroadcastOp>(
+          sort, fillOf(a.getType().getElementType(), Value()));
     arrays[a.getResult()] = arr;
     lengths[a.getResult()] = bv(static_cast<int64_t>(a.getType().getLength()));
     out.push_back(bv(0)); // a placeholder: buffers are not terms
@@ -1342,7 +1426,11 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(k.getType()));
     if (!sort)
       return false;
-    Value arr = create<mlir::smt::ArrayBroadcastOp>(sort, bv(0));
+    Value first;
+    if (!k.getValues().empty())
+      first = bv(mlir::cast<mlir::IntegerAttr>(k.getValues()[0]).getValue());
+    Value arr = create<mlir::smt::ArrayBroadcastOp>(
+        sort, fillOf(k.getType().getElementType(), first));
     for (auto [i, v] : llvm::enumerate(k.getValues()))
       arr = create<mlir::smt::ArrayStoreOp>(
           sort, arr, bv(static_cast<int64_t>(i)),

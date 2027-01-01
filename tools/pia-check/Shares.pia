@@ -1,0 +1,364 @@
+(* Pia.Check.Shares: what the cells of a buffer hold that a `spread` writes
+   (ADR 0060; ADR 0122, amendment 1).
+
+   The iterations run at the same time. In one of them the cells of the others
+   may have any value, and piac says so with an operation that forgets what the
+   others did to a buffer, `havoc_others`, and names the tile of this iteration.
+   A fact from it says that each cell of that tile holds what it held before the
+   operation, or, where the iteration has written nothing yet, before the loop
+   (`own_kept`). After the loop, the cells that are in the tile of no iteration
+   hold what they held before it (`rest_left`).
+
+   Goals take the constants of such facts for what the buffer holds, so that
+   some buffer has those elements does not bear them out. Here they are read
+   against the code: the constants are what the buffer has in those states, by
+   Pia.Check.Given, and the condition is that of the tile the operation names,
+   by the terms of its operands. That each use of the buffer in the loop keeps
+   to that tile is for Pia.Check.Tiles to show.
+
+   Where a tile's size is a number that the program has, the facts before give
+   the ends of the tile a name of their own (`is_worth`).
+
+   tests/lean/Shares.lean proves both. *)
+module Pia.Check.Shares : Shares
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, means, start, arg_of, row, meaning, from_row, nth_arg }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, is_known, the_term, the_operand, does_have, the_top, is_of_two, is_of_one }
+import Pia.Check.Written.Written { day_of, the_day, give_then, plain, is_plain }
+import Pia.Check.Given.Given { has_what, does_have_what, state_for, the_state_for, wants, the_wants }
+import Pia.Check.Values.Values { the_value }
+import Pia.Check.Cuts.Cuts { copies, does_copy, take_apart }
+
+interface Shares = sig
+  (** The term that t is, or that one of the n facts before y gives the constant
+      t as its value. *)
+  let spec worth : (c : core) -> (l : logic) -> (b : base) -> (xb : u32) -> (y : u32) -> (t : u32) -> (n : u8) -> u32
+  (** The first operation from h on that is not inside the operation g. *)
+  let spec past : (c : core) -> (b : base) -> (g : usize) -> (h : usize) -> usize
+  (** The operation h is the first one after the loop g, in the same block. So
+      the buffers are after the loop as they are where h starts. The state that
+      has the loop's number is not that one: the first iteration's body starts in
+      it. *)
+  let spec next_to : (c : core) -> (k : code) -> (b : base) -> (g : usize) -> (h : usize) -> bool
+  let the_past : (c : core) -> (b : base) -> (g : usize) -> usize
+    ensures result = past c b g (g +| 1)
+  let is_next_to : (c : core) -> (k : code) -> (b : base) -> (g : usize) -> (h : usize) -> bool
+    ensures result = next_to c k b g h
+  let up : (a : usize) -> (z : usize) -> usize
+    ensures result >= a
+  (** What a tile is made of, by the terms of the operands of the operation o:
+      its kind, by the word that says which there are, the iteration's number,
+      and the base, the size or what is added to a cell. *)
+  let parts = type { kind : u8; i : u32; x : u32 }
+  let spec parts_of : (c : core) -> (k : code) -> (b : base) -> (o : usize) -> parts
+  (** Operation o is in the loop g, forgets what the others did to the buffer u
+      and says which cells iteration i owns, by terms that are right. *)
+  let spec tells_tile : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (g : usize) -> (o : usize) -> (u : u32) -> bool
+  let does_tell_tile : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (g : usize) -> (o : usize) -> (u : u32) -> bool
+    ensures result = tells_tile c k n b g o u
+  (** The condition z on the index r says that cell r is in that tile. *)
+  let spec in_tile : (c : core) -> (l : logic) -> (b : base) -> (xb : u32) -> (y : u32) -> (t : parts) -> (z : u32) -> (r : u32) -> bool
+  (** The condition z on the index r holds when cell r is in the tile of some
+      iteration from the term lo up to hi. *)
+  let spec in_some : (c : core) -> (l : logic) -> (b : base) -> (t : parts) -> (z : u32) -> (r : u32) -> (lo : u32) -> (hi : u32) -> bool
+  (** Term t says at each index r where a condition that ends in z holds that
+      the arrays q and m have one element. *)
+  let spec same_where : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (z : u32) -> (r : u32) -> (q : u32) -> (m : u32) -> bool
+  (** Fact x of function f says that of the tile of operation o, of what the
+      buffer has after it and before it, or before the loop g. *)
+  let spec own_kept : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (g : usize) -> (x : usize) -> bool
+  (** Fact x of function f says that of the cells that no iteration of the loop
+      g owns, by the operation o in it. *)
+  let spec rest_left : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (x : usize) -> bool
+  (** Has the constants in such facts of function f be what they have to be, if
+      their names are nobody's yet: no goal need read what the buffer had
+      before. `own` and `held` are the notes. *)
+  let give_shares : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> unit
+    ensures len own = old (len own) && len held = old (len held)
+  (** Marks with 3 in `good`, beside those marked there, such facts of
+      function f. *)
+  let mark_shares : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (good : inout mutable [u8]) -> unit
+    ensures len good = old (len good)
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || (exists (o in 0 .. len c.oname). own_kept c k l n f b o x || rest_left c k l n f b o x)
+end
+
+let rec spec worth (c : core) (l : logic) (b : base) (xb : u32) (y : u32) (t : u32) (n : u8) : u32 @opaque
+  decreases n
+= let w = get l.term (xb + (y -| 1)) in
+  if n = 0 || y = 0 || top c l b t <> 22 then t
+  else if of_two c l b w 27 t (arg_of l (b.term + w) 1) then arg_of l (b.term + w) 1
+  else worth c l b xb (get l.before (xb + (y -| 1))) t (n - 1)
+
+let rec is_worth (c : core) (l : logic) (b : base) (xb : u32) (y : u32) (t : u32) (n : u8) : u32
+  ensures result = worth c l b xb y t n
+  decreases n
+with worth
+= if n = 0 || y = 0 || the_top c l b t <> 22 then t
+  else (
+    let xb' : usize = xb in
+    let tb : usize = b.term in
+    let w = row l.term (xb' + (y -| 1)) in
+    let v = nth_arg l (tb + w) 1 in
+    if is_of_two c l b w 27 t v then v
+    else is_worth c l b xb (row l.before (xb' + (y -| 1))) t (n - 1))
+
+let rec spec past (c : core) (b : base) (g : usize) (h : usize) : usize @opaque
+  decreases len c.parent -| h
+= if h < len c.parent && get c.parent h > g -| b.op then past c b g (h + 1) else h
+
+let the_past (c : core) (b : base) (g : usize) : usize
+  ensures result = past c b g (g +| 1)
+with past
+= let ob : usize = b.op in
+  let h : mutable usize = g +| 1 in
+  while h < len c.parent && row c.parent h > g -| ob
+    invariant past c b g h = past c b g (g +| 1)
+    decreases len c.parent -| h
+  do h <- h + 1 done;
+  h
+
+let spec next_to (c : core) (k : code) (b : base) (g : usize) (h : usize) : bool @opaque
+= h = past c b g (g +| 1) && h > g && h < len c.oname && get c.parent h = get c.parent g && get k.region h = get k.region g
+
+let is_next_to (c : core) (k : code) (b : base) (g : usize) (h : usize) : bool
+  ensures result = next_to c k b g h
+with next_to
+= h = the_past c b g && h > g && h < len c.oname && row c.parent h = row c.parent g && row k.region h = row k.region g
+
+let spec parts_of (c : core) (k : code) (b : base) (o : usize) : parts @opaque
+= { kind = means c.class k.detail o; i = term_at k b (operand k o 1); x = term_at k b (operand k o 2) }
+
+let the_parts (c : core) (k : code) (b : base) (o : usize) : parts
+  ensures result = parts_of c k b o
+with parts_of
+= { kind = meaning c.class k.detail o; i = the_term k b (the_operand k o 1); x = the_term k b (the_operand k o 2) }
+
+let spec tells_tile (c : core) (k : code) (n : notes) (b : base) (g : usize) (o : usize) (u : u32) : bool @opaque
+= let q = means c.class k.detail o in
+  b.op <= g && g < o && means c.class k.detail g = 251 && means c.class c.oname o = 200 && get c.parent o = g - b.op + 1 && operand k o 0 = u &&
+  known n b (operand k o 1) && plain c k b (operand k o 1) &&
+  (q = 160 && has k o 2 || 162 <= q && q <= 164 && has k o 3 && known n b (operand k o 2))
+
+let does_tell_tile (c : core) (k : code) (n : notes) (b : base) (g : usize) (o : usize) (u : u32) : bool
+  ensures result = tells_tile c k n b g o u
+with tells_tile
+= let q = meaning c.class k.detail o in
+  let ob : usize = b.op in
+  ob <= g && g < o && meaning c.class k.detail g = 251 && meaning c.class c.oname o = 200 && row c.parent o = g - ob + 1 && the_operand k o 0 = u &&
+  is_known n b (the_operand k o 1) && is_plain c k b (the_operand k o 1) &&
+  (q = 160 && does_have k o 2 || 162 <= q && q <= 164 && does_have k o 3 && is_known n b (the_operand k o 2))
+
+(* Of a tile with a base or a lead, piac says in the same way which cell it is:
+   those are for the facts after the loop alone here. *)
+let spec in_tile (c : core) (l : logic) (b : base) (xb : u32) (y : u32) (t : parts) (z : u32) (r : u32) : bool @opaque
+= let p = arg_of l (b.term + z) 0 in
+  let q = arg_of l (b.term + z) 1 in
+  let from = worth c l b xb y (arg_of l (b.term + p) 0) 8 in
+  let to = worth c l b xb y (arg_of l (b.term + q) 1) 8 in
+  if t.kind = 160 then of_two c l b z 27 r t.i
+  else
+    t.kind = 163 && of_two c l b z 18 p q && of_two c l b p 30 (arg_of l (b.term + p) 0) r && of_two c l b q 33 r (arg_of l (b.term + q) 1) &&
+    of_two c l b from 58 t.x t.i && of_two c l b to 42 (arg_of l (b.term + to) 0) t.x && of_two c l b (arg_of l (b.term + to) 0) 58 t.x t.i
+
+let is_in_tile (c : core) (l : logic) (b : base) (xb : u32) (y : u32) (t : parts) (z : u32) (r : u32) : bool
+  ensures result = in_tile c l b xb y t z r
+with in_tile
+= if t.kind = 160 then is_of_two c l b z 27 r t.i
+  else if t.kind <> 163 then false
+  else (
+    let tb : usize = b.term in
+    let p = nth_arg l (tb + z) 0 in
+    let q = nth_arg l (tb + z) 1 in
+    let lo = nth_arg l (tb + p) 0 in
+    let hi = nth_arg l (tb + q) 1 in
+    if is_of_two c l b z 18 p q && is_of_two c l b p 30 lo r && is_of_two c l b q 33 r hi then (
+      let to = is_worth c l b xb y hi 8 in
+      let s = nth_arg l (tb + to) 0 in
+      is_of_two c l b (is_worth c l b xb y lo 8) 58 t.x t.i && is_of_two c l b to 42 s t.x && is_of_two c l b s 58 t.x t.i)
+    else false)
+
+(* Cell r is of iteration r, r less the base, or r and what is added to it. All
+   the tiles of one size are from where the first starts to where the last ends. *)
+let spec in_some (c : core) (l : logic) (b : base) (t : parts) (z : u32) (r : u32) (lo : u32) (hi : u32) : bool @opaque
+= let p = arg_of l (b.term + z) 0 in
+  let q = arg_of l (b.term + z) 1 in
+  let v = arg_of l (b.term + p) 1 in
+  let from = arg_of l (b.term + p) 0 in
+  let to = arg_of l (b.term + q) 1 in
+  of_two c l b z 18 p q && of_two c l b p 30 from v && of_two c l b q 33 v to &&
+  (if t.kind = 163 then v = r && of_two c l b from 58 t.x lo && of_two c l b to 58 t.x hi
+   else
+     from = lo && to = hi &&
+     (if t.kind = 160 then v = r
+      else if t.kind = 162 then of_two c l b v 42 r (arg_of l (b.term + v) 1) && of_one c l b (arg_of l (b.term + v) 1) 43 t.x
+      else t.kind = 164 && of_two c l b v 42 r t.x))
+
+let is_in_some (c : core) (l : logic) (b : base) (t : parts) (z : u32) (r : u32) (lo : u32) (hi : u32) : bool
+  ensures result = in_some c l b t z r lo hi
+with in_some
+= let tb : usize = b.term in
+  let p = nth_arg l (tb + z) 0 in
+  let q = nth_arg l (tb + z) 1 in
+  let v = nth_arg l (tb + p) 1 in
+  let from = nth_arg l (tb + p) 0 in
+  let to = nth_arg l (tb + q) 1 in
+  is_of_two c l b z 18 p q && is_of_two c l b p 30 from v && is_of_two c l b q 33 v to &&
+  (if t.kind = 163 then v = r && is_of_two c l b from 58 t.x lo && is_of_two c l b to 58 t.x hi
+   else
+     from = lo && to = hi &&
+     (if t.kind = 160 then v = r
+      else if t.kind = 162 then (
+        let e = nth_arg l (tb + v) 1 in
+        is_of_two c l b v 42 r e && is_of_one c l b e 43 t.x)
+      else t.kind = 164 && is_of_two c l b v 42 r t.x))
+
+let spec same_where (c : core) (l : logic) (b : base) (t : u32) (z : u32) (r : u32) (q : u32) (m : u32) : bool @opaque
+= let a = if top c l b t = 20 then arg_of l (b.term + t) 1 else t in
+  exists (w : u32). copies c l b a w r q m (max u32) && of_two c l b w 18 (arg_of l (b.term + w) 0) z
+
+(* The parts of such a term. *)
+let split = type { z : u32; r : u32; q : u32; m : u32; right : bool }
+
+let is_same_where (c : core) (l : logic) (b : base) (t : u32) : split
+  ensures result.right ==> same_where c l b t result.z result.r result.q result.m
+with same_where
+= let tb : usize = b.term in
+  let a = if the_top c l b t = 20 then nth_arg l (tb + t) 1 else t in
+  let e = take_apart l b a in
+  let z = nth_arg l (tb + e.z) 1 in
+  { z = z; r = e.r; q = e.q; m = e.m; right = does_copy c l b a e.z e.r e.q e.m (max u32) && is_of_two c l b e.z 18 (nth_arg l (tb + e.z) 0) z }
+
+let spec own_kept (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (g : usize) (x : usize) : bool @opaque
+= let o : usize = b.op + (get l.from x -| 1) in
+  let u = operand k o 0 in
+  let y = day_of k f b in
+  let s = state_for c k n.since b o 0 in
+  start l.xend f <= x && x < get l.xend f && get l.from x <> 0 && o < get c.fend f && tells_tile c k n b g o u &&
+  (exists (z : u32) (r : u32) (q : u32) (m : u32).
+    same_where c l b (get l.term x) z r q m && in_tile c l b (start l.xend f) (get l.before x) (parts_of c k b o) z r &&
+    has_what c k l n b y u (state_for c k n.since b o (wants k o)) q 8 &&
+    (has_what c k l n b y u s m 8 || s = state_for c k n.since b (g +| 1) 0 && has_what c k l n b y u (state_for c k n.since b g 0) m 8))
+
+let is_own_kept (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (g : usize) (x : usize) : bool
+  ensures result ==> own_kept c k l n f b g x
+with own_kept
+= let ob : usize = b.op in
+  let i = row l.from x in
+  let o = ob + (i -| 1) in
+  let u = the_operand k o 0 in
+  if from_row l.xend f <= x && x < row l.xend f && i <> 0 && o < row c.fend f && does_tell_tile c k n b g o u then (
+    let e = is_same_where c l b (row l.term x) in
+    if e.right && is_in_tile c l b (from_row l.xend f) (row l.before x) (the_parts c k b o) e.z e.r then (
+      let y = the_day k f b in
+      let s = the_state_for c k n.since b o 0 in
+      does_have_what c k l n b y u (the_state_for c k n.since b o (the_wants k o)) e.q 8 &&
+      (does_have_what c k l n b y u s e.m 8 ||
+       s = the_state_for c k n.since b (g +| 1) 0 && does_have_what c k l n b y u (the_state_for c k n.since b g 0) e.m 8))
+    else false)
+  else false
+
+let up (a : usize) (z : usize) : usize
+  ensures result >= a
+= if z < a then a else z
+
+let spec rest_left (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (x : usize) : bool @opaque
+= let g : usize = b.op + (get l.from x -| 1) in
+  let u = operand k o 0 in
+  let y = day_of k f b in
+  start l.xend f <= x && x < get l.xend f && get l.from x <> 0 && o < get c.fend f && tells_tile c k n b g o u &&
+  known n b (operand k g 0) && known n b (operand k g 1) &&
+  next_to c k b g (past c b g (g +| 1)) &&
+  (exists (z : u32) (r : u32) (q : u32) (m : u32).
+    same_where c l b (get l.term x) z r q m && of_one c l b z 19 (arg_of l (b.term + z) 0) &&
+    in_some c l b (parts_of c k b o) (arg_of l (b.term + z) 0) r (term_at k b (operand k g 0)) (term_at k b (operand k g 1)) &&
+    has_what c k l n b y u (state_for c k n.since b (past c b g (g +| 1)) 0) q 8 && has_what c k l n b y u (state_for c k n.since b g 0) m 8)
+
+let is_rest_left (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (x : usize) : bool
+  ensures result ==> rest_left c k l n f b o x
+with rest_left
+= let ob : usize = b.op in
+  let tb : usize = b.term in
+  let i = row l.from x in
+  let g = ob + (i -| 1) in
+  let u = the_operand k o 0 in
+  if from_row l.xend f <= x && x < row l.xend f && i <> 0 && o < row c.fend f && does_tell_tile c k n b g o u &&
+     is_known n b (the_operand k g 0) && is_known n b (the_operand k g 1) then (
+    let e = is_same_where c l b (row l.term x) in
+    let z = nth_arg l (tb + e.z) 0 in
+    if e.right && is_of_one c l b e.z 19 z &&
+       is_in_some c l b (the_parts c k b o) z e.r (the_term k b (the_operand k g 0)) (the_term k b (the_operand k g 1)) then (
+      let y = the_day k f b in
+      let h = the_past c b g in
+      is_next_to c k b g h && does_have_what c k l n b y u (the_state_for c k n.since b h 0) e.q 8 &&
+      does_have_what c k l n b y u (the_state_for c k n.since b g 0) e.m 8)
+    else false)
+  else false
+
+let give_shares (c : core) (k : code) (l : logic) (f : usize) (b : base) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+= let ob : usize = b.op in
+  let tb : usize = b.term in
+  let y = the_day k f b in
+  let least = the_value b 0 in
+  for x in from_row l.xend f .. row l.xend f
+    invariant len own = old (len own) && len held = old (len held)
+  do
+    let i = row l.from x in
+    let o = ob + (i -| 1) in
+    let e = is_same_where c l b (row l.term x) in
+    if i = 0 || o >= row c.fend f || e.right = false then ()
+    else if meaning c.class c.oname o = 200 then (
+      let g = ob + (row c.parent o -| 1) in
+      let u = the_operand k o 0 in
+      let s = the_state_for c k since b o 0 in
+      if meaning c.class k.detail g <> 251 then ()
+      else (
+        give_then c k l b y by one two since own held still u (the_state_for c k since b o (the_wants k o)) e.q least;
+        give_then c k l b y by one two since own held still u (if s = the_state_for c k since b (g +| 1) 0 then the_state_for c k since b g 0 else s) e.m least))
+    else if meaning c.class k.detail o <> 251 then ()
+    else (
+      \ Which of the buffers the fact is about, the notes of the goals say.
+      let done' : mutable bool = false in
+      let next = the_past c b o in
+      for h in o .. up o (row c.fend f)
+        invariant len own = old (len own) && len held = old (len held)
+      do
+        if done' || meaning c.class c.oname h <> 200 || row c.parent h <> o - ob + 1 then ()
+        else (
+          let u = the_operand k h 0 in
+          let name : usize = row l.top (tb + e.q) in
+          let whose : u64 = row held name in
+          if row own name >= least && whose <> 0 && whose <> u + 1 then ()
+          else (
+            done' <- true;
+            give_then c k l b y by one two since own held still u (the_state_for c k since b next 0) e.q least;
+            give_then c k l b y by one two since own held still u (the_state_for c k since b o 0) e.m least))
+      done)
+  done
+
+(* Whether the operation is one for the others in such a loop, or such a loop
+   itself. *)
+let find_share (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (x : usize) : bool
+  ensures result ==> (exists (o in 0 .. len c.oname). own_kept c k l n f b o x || rest_left c k l n f b o x)
+= let ob : usize = b.op in
+  let i = row l.from x in
+  let o = ob + (i -| 1) in
+  if i = 0 || o >= len c.oname then false
+  else if meaning c.class c.oname o = 200 then (
+    let g = ob + (row c.parent o -| 1) in
+    g < len c.oname && is_own_kept c k l n f b g x)
+  else if meaning c.class k.detail o <> 251 then false
+  else (
+    let found : mutable bool = false in
+    for h in o .. (if o < row c.fend f && row c.fend f <= len c.oname then row c.fend f else o)
+      invariant found ==> (exists (u in 0 .. len c.oname). own_kept c k l n f b u x || rest_left c k l n f b u x)
+    do if found = false && meaning c.class c.oname h = 200 && is_rest_left c k l n f b h x then found <- true else () done;
+    found)
+
+let mark_shares (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (good : inout mutable [u8]) : unit
+= for x in from_row l.xend f .. row l.xend f
+    invariant len good = old (len good)
+    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || (exists (o in 0 .. len c.oname). own_kept c k l n f b o y || rest_left c k l n f b o y)
+  do
+    if x < len good && good.[x] = 0 && find_share c k l n f b x then good.[x] <- 3 else ()
+  done

@@ -131,6 +131,28 @@ std::string displayValue(const Decl &d, const std::string &value) {
   return sema::floatText(x);
 }
 
+// What a counterexample calls a value: its name in the program, or nothing for
+// one to leave out. The goals that a clause stands whatever another thread does
+// (src/syntax/Sides.cpp) are about values that no program names.
+static std::string shownName(const std::string &display) {
+  llvm::StringRef name(display);
+  if (name.ends_with("__pia_x") || name.ends_with("__pia_y"))
+    return ""; // the states of all names
+  if (name.consume_back("__pia_was"))
+    return cat("old ", name.str());
+  if (name.consume_front("__pia_a"))
+    return cat("what the step is given, ", name.str());
+  static const std::pair<const char *, const char *> known[] = {
+      {"__pia_e", "the name that changes"},
+      {"__pia_is", "its state before that step"},
+      {"__pia_v", "its first state"},
+      {"__pia_result", "result"}};
+  for (auto [from, to] : known)
+    if (name == from)
+      return to;
+  return display;
+}
+
 void solveJob(const Job &job, const solve::Options &options, Outcome &out,
               solve::Stats &stats, bool staged, const solve::Verdict *given) {
   solve::Verdict v;
@@ -248,8 +270,8 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
         which = value;
       else if (d.folded)
         ++out.folded;
-      else
-        (d.lead ? lead : out.counterexample).push_back({d.display, value});
+      else if (std::string name = shownName(d.display); !name.empty())
+        (d.lead ? lead : out.counterexample).push_back({name, value});
     }
   // Which iterations race, and on what (#76).
   size_t other = 0;

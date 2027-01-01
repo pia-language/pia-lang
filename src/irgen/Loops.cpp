@@ -29,6 +29,7 @@ R Gen::genIf(const Node &n, Type expected) {
     std::map<BindingPtr, Move> movedBefore = moved_;
     pushScope();
     R t = [&] {
+      Addresses here(addresses_, addresses_);
       DebugRegion region(debugRegion_, &thenNode);
       return genExpr(thenNode, expected);
     }();
@@ -43,6 +44,7 @@ R Gen::genIf(const Node &n, Type expected) {
     if (elseNode) {
       b_.setInsertionPointToEnd(elseBlock.get());
       pushScope();
+      Addresses here(addresses_, addresses_);
       DebugRegion region(debugRegion_, elseNode);
       R e = genExpr(*elseNode, expected ? expected : tv.type);
       popScope();
@@ -2372,6 +2374,7 @@ R Gen::genFor(const Node &n) {
     bind(pattern.text, i, t, false);
     debugName(i, pattern.text, t);
     debugIndex(mlir::cast<mlir::BlockArgument>(forOp.getInductionVar()), i);
+    keepSides();
     bool ok = keepSealed(vars) && genLoopAnnots(annots);
     if (ok)
       countIteration(l);
@@ -2379,6 +2382,7 @@ R Gen::genFor(const Node &n) {
       enterLoop(l, body);
     LoopScope inLoop(frames_);
     Deeper deeper(loopDepth_);
+    Addresses here(addresses_, addresses_);
     DebugRegion region(debugRegion_, &body);
     R r = ok ? genExpr(body, Type()) : std::nullopt;
     if (r && !checkLoopMoves())

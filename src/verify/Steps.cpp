@@ -120,8 +120,40 @@ bool Encoder::step(Operation *op) {
     return true;
   }
 
-  if (mlir::isa<mlir::func::ReturnOp>(op))
+  if (auto ret = mlir::dyn_cast<mlir::func::ReturnOp>(op)) {
+    // What a function that `@secret(f)` names gives is public.
+    std::vector<Told> given;
+    for (auto [i, v] : llvm::enumerate(ret.getOperands()))
+      if (fn_.getResultAttr(i, "pia.told"))
+        given.push_back(toldOf(v));
+    if (!given.empty())
+      toldGoal(op, "what it makes public is no more than its 'tells'",
+               std::move(given));
     return true;
+  }
+  if (auto a = mlir::dyn_cast<ArbitraryOp>(op);
+      a && mlir::isa<SliceType>(a.getType())) {
+    if (Type sort = sortOf(a.getType())) {
+      arrays_[a] = declare(sort, "", false);
+      lengths_[a] = declare(bvType(), "", false);
+      assertTerm(inRange(lengths_[a], indexRange()));
+    }
+    return true;
+  }
+  if (auto t = mlir::dyn_cast<contract::TellsOp>(op)) {
+    if (t->hasAttr("pia.each")) {
+      // Its elements are those of a buffer that nothing else names.
+      assume(term(t.getValues()[2]));
+      ownTells_.push_back(
+          {arrays_.lookup(t.getValues()[0]), term(t.getValues()[1]), {}, op});
+      return true;
+    }
+    for (Value v : t.getValues()) {
+      ownTells_.push_back(toldOf(v));
+      ownTells_.back().by = op;
+    }
+    return true;
+  }
 
   if (auto r = mlir::dyn_cast<contract::RequiresOp>(op)) {
     assume(term(r.getPredicate()));
@@ -144,6 +176,15 @@ bool Encoder::step(Operation *op) {
     as->setAttr("pia.axiom", b_.getStringAttr(label));
     return true;
   }
+  if (auto w = mlir::dyn_cast<contract::WritableOp>(op)) {
+    env_[w.getResult()] = writableTerm(w, /*stepped=*/true, false);
+    return true;
+  }
+  if (auto p = mlir::dyn_cast<contract::PlacedOp>(op)) {
+    Value here = pathCondition();
+    holders_[p.getEvent()] = {here, here};
+    return true;
+  }
   // Checked by running, never proved or assumed (ADR 0101, section 3).
   if (mlir::isa<contract::CheckOp, contract::ShowOp>(op))
     return true;
@@ -156,6 +197,8 @@ bool Encoder::step(Operation *op) {
     return true;
   }
   if (auto e = mlir::dyn_cast<contract::EnsuresOp>(op)) {
+    if (e->hasAttr("pia.of_rec") && recsKept(e.getPredicate()))
+      return true;
     // A lemma of a model check says which axiom it proves (ADR 0036).
     // And a function of a type that refines a theory, which of the
     // theory's it implements (ADR 0102, section 5).
@@ -200,7 +243,8 @@ bool Encoder::step(Operation *op) {
       h && h->hasAttr("pia.written")) {
     if (chosen_.contains(rootOf(h.getBuffer())))
       refuseChosenWrite(op);
-    writtenByLambda(h.getBuffer(), h.getIv());
+    writtenByLambda(h.getBuffer(),
+                    h->hasAttr("pia.filled") ? Value() : h.getIv());
     return true;
   }
   if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
@@ -211,6 +255,16 @@ bool Encoder::step(Operation *op) {
     // is kept, so its length stands, but every element is unknown (ADR
     // 0103, step 2).
     Value root = rootOf(h.getBuffer());
+    // The bytes that a call was lent by their address (ADR 0148).
+    if (h->hasAttr("pia.range") && arrays_.count(root)) {
+      Value off = views_.lookup(h.getBuffer()),
+            len = lengths_.lookup(h.getBuffer());
+      if (h.getBuffer() != root && off && len)
+        forgetRange(root, off, len);
+      else
+        havocArray(root);
+      return true;
+    }
     // What the slices in a buffer's elements view was written (#1715):
     // the slices stand, with their lengths, and their contents are
     // unknown. A field buffer that holds no slices is as it was.
@@ -306,12 +360,18 @@ bool Encoder::step(Operation *op) {
     return true;
   }
   if (auto a = mlir::dyn_cast<contract::AssertOp>(op)) {
+    if (a->hasAttr("pia.of_rec") && recsKept(a.getPredicate()))
+      return true;
     // A contract lemma's assertion says whose precondition it checks.
     auto claim = fn_->getAttrOfType<mlir::StringAttr>("pia.assert_claim");
     // A spread's ownership goal names its own claim (ADR 0060).
     if (auto own = a->getAttrOfType<mlir::StringAttr>("pia.claim"))
       claim = own;
     recordAccess(a);
+    // One that only asks holds of nothing after it: it is no part of the
+    // program, and a false one would prove those that follow.
+    llvm::SaveAndRestore<Value> asks(
+        assumeAs_, a->hasAttr("pia.asks") ? boolConst(true) : assumeAs_);
     goal(ObligationKind::assert_, op,
          claim ? claim.getValue().str() : "the assertion holds",
          term(a.getPredicate()), false);
@@ -655,9 +715,30 @@ bool Encoder::step(Operation *op) {
   if (semantics(op, operands, arrays_, lengths_, views_, results)) {
     for (auto [r, t] : llvm::zip(op->getResults(), results))
       env_[r] = t;
+    // An entry wrapper binds the module's states before anything runs, so
+    // what one holds then is what `old` of it means in the wrapper's contract
+    // (ADR 0144, section 2).
+    if (mlir::isa<StateOp>(op)) {
+      Value state = op->getResult(0);
+      entryArrays_[state] = arrays_.lookup(state);
+      if (Value lens = innerLengths_.lookup(state))
+        entryInner_[state] = lens;
+    }
     if (auto ld = mlir::dyn_cast<LoadOp>(op))
       if (auto it = mlir::dyn_cast<IntType>(ld.getType()))
         assertTerm(inRange(results[0], it));
+    // What code makes or reads is a value of its type, on its path alone:
+    // elsewhere it may hold what no goal checked (#1843).
+    if (mlir::isa<LoadOp, RecMakeOp>(op))
+      if (auto rt = mlir::dyn_cast<RecType>(op->getResult(0).getType());
+          rt && results[0] && recQuantified(rt)) {
+        // A contract may make any value, `Range { lo = 7; hi = 3 }`, also in
+        // a case that it rules out.
+        if (Value fact = recFact(op->getResult(0), results[0])) {
+          Value path = pathCondition();
+          assertTerm(path ? implies(path, fact) : fact);
+        }
+      }
     if (auto ld = mlir::dyn_cast<LoadOp>(op);
         ld && ld->hasAttr("pia.owns") && !boundsShared(op) &&
         !mlir::isa<SliceType>(ld.getType()))
@@ -731,7 +812,7 @@ bool Encoder::step(Operation *op) {
           }
   } else {
     for (Value r : op->getResults())
-      if (auto v = havoc(r.getType()))
+      if (auto v = havocFor(r))
         env_[r] = *v;
   }
   return true;

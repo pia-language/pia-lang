@@ -1,0 +1,78 @@
+(* An invariant that ties one state to others (ADR 0144, section 2): `steps`
+   is a value of a theory's sort, which has no bytes, and its invariant says
+   what the count and the elements in memory have to do with it. A function
+   that names one of them takes all that the invariant speaks of, may rely on
+   it, and must leave it true.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+let many = type { n : int where n >= 0 }
+let model counts : Stack = struct
+  let sort items = many
+  let spec none : many = { n = 0 }
+  let spec count (s : many) : int = s.n
+  let spec push (s : many) : many = { n = s.n + 1 }
+  let spec pop (s : many) : many = if s.n > 0 then { n = s.n - 1 } else s
+end
+let used : mutable usize = 0
+let ring = type { data : [u32; 8] }
+let r : mutable ring = { data = [0; 0; 0; 0; 0; 0; 0; 0] }
+let steps : mutable Stack.items
+  invariant used <= 8 && Stack.count steps = used
+  = Stack.none
+let put (x : u32) : unit
+  requires Stack.count steps < 8
+  ensures steps = Stack.push (old steps)
+= r.data.[used] <- x; used <- used + 1; steps <- Stack.push steps
+let get () : u32
+  requires Stack.count steps > 0
+  ensures steps = Stack.pop (old steps)
+= used <- used - 1; steps <- Stack.pop steps; r.data.[used]
+let last () : u32
+  requires Stack.count steps > 0
+  ensures steps = old steps
+= r.data.[used - 1]
+let room () : bool ensures result = (Stack.count steps < 8) = used < 8
+
+\ Two of them, with the invariant kept over both calls.
+let swap_last (x : u32) : u32
+  requires Stack.count steps > 0
+  ensures Stack.count steps = Stack.count (old steps)
+= let top = get () in put x; top
+
+let main () : i32 =
+  if room () then (put 1; let top = get () in 0)
+  else 1
+
+\ An overload, an operator, a drop and a generic function reach the states too,
+\ though no name in the function that uses them says so.
+let low : mutable u32 = 0
+let high : mutable u32 invariant low <= high && high < 100 = 0
+let v = type { x : u32 }
+let token = type { id : u8 }
+let drop (t : moved token) : unit = low <- 0
+let add_v (p : v) (q : v) : v ensures low = 0 = low <- 0; { x = p.x }
+let plus (p : v) (q : v) : v ensures low = 0 = p + q
+let reset (n : u8) : u8 ensures low = 0 = low <- 0; n
+let reset (n : u16) : u16 = n
+let narrow (n : u8) : u8 ensures low = 0 = reset n
+let wide (n : u16) : u16 ensures low = old low = reset n
+let same (t : type) (x : t) : t ensures low = 0 = low <- 0; x
+let instance (x : u32) : u32 ensures low = 0 = same x
+let scope () : unit = let t : token = { id = 1 } in ()
+let climb () : unit ensures low <= high =
+  if low < high then low <- low + 1 else ()

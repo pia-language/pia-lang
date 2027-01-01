@@ -128,6 +128,17 @@
 //
 //   stack 96 of 512 in blend
 //   stack frame 48 in walk
+//
+// Format 12 adds the marks that piac worked out (ADR 0141, section 4), which
+// are not in an interface's hash: for each argument that a call of an exported
+// function may keep in a module state or does not, `kept` or `lent`, its
+// position from 0 and its name; and each argument that this module was accepted
+// by another function's not keeping, which the link check looks for among the
+// `lent` ones of the object that provides the function:
+//
+//   derived Image.Pool.give 0 page kept
+//   derived Image.Pool.clear 0 page lent
+//   relies Image.Pool.clear 0 page
 
 #ifndef PIA_CERT_CERTIFICATE_H
 #define PIA_CERT_CERTIFICATE_H
@@ -142,7 +153,7 @@
 namespace pia::cert {
 
 // The newest format this code reads and writes.
-inline constexpr unsigned kFormat = 11;
+inline constexpr unsigned kFormat = 12;
 
 // The Pia ABI version (docs/abi.md, ADR 0073): the calling convention, the
 // canonical interface serialisation and what a certificate means. Bump it
@@ -230,6 +241,15 @@ struct StackUse {
   std::optional<uint64_t> limit; // the bytes its bound states
 };
 
+// Whether a call of a function may keep an argument, as piac worked it out
+// (format 12, ADR 0141).
+struct Derived {
+  std::string function;
+  unsigned param = 0;
+  std::string name;
+  bool kept = false;
+};
+
 // The module's init (format 6, ADR 0033): the modules whose inits must run
 // before it, and the error type its `@init` may fail with, empty for none.
 // From these lines alone the program's init order is computed.
@@ -257,6 +277,8 @@ struct Certificate {
   std::vector<TrustedFact> trustedFacts;
   std::vector<Unproved> unproved;
   std::vector<StackUse> stacks;
+  std::vector<Derived> derived; // of the functions it provides
+  std::vector<Derived> relies;  // of others, none of them kept
   std::optional<InitDeps> init; // none when the module has no init
   // Format 7 (ADR 0115, amendment 1): an object compiled before its SMT
   // goals were solved records the SHA-256 of the signed manifest that lists

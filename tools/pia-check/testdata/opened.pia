@@ -1,0 +1,24 @@
+(* What lasting_test.sh asks pia-check about: states whose invariant holds each
+   time that a function opens them, one of them a record whose invariant speaks
+   of two fields (ADR 0122). *)
+module Opened : Opened
+
+interface Opened = sig
+  let step : () -> u32 ensures result <= 9
+  let spread_of : () -> u32 ensures result <= 50
+  let widen : (by : int{0..5}) -> unit
+end
+
+let count : mutable u32 invariant count <= 9 = 3
+
+let step () : u32
+= if count < 9 then count <- count + 1 else ();
+  count
+
+let reach = type { low : u32; high : u32 }
+let span : mutable reach invariant span.low <= span.high && span.high <= 50 = { low = 1; high = 2 }
+
+let spread_of () : u32 = span.high - span.low
+
+let widen (by : int{0..5}) : unit
+= if span.high < 45 then span.high <- span.high + by else ()

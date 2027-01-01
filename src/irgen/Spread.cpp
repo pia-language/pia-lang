@@ -1130,7 +1130,8 @@ void Gen::checkOneTask(const Node &program) {
     // Module state reached without a parameter, as an exported function's
     // wrapper does.
     if (auto state = mlir::dyn_cast<StateOp>(op);
-        state && !op->hasAttr("pia.per_thread") && !op->hasAttr("pia.locked"))
+        state && !op->hasAttr("pia.per_thread") && !op->hasAttr("pia.locked") &&
+        !op->hasAttr("pia.sided"))
       return {state.getSymbol().str()};
     // A box over a concept dispatches to its object's function.
     if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
@@ -1892,7 +1893,10 @@ R Gen::genSpread(const Node &n) {
   const Node &pattern = *n.kids[0];
   const Node &iterable = *n.kids[1];
   const Node &attrs = *n.kids[2];
-  const Node &annots = *n.kids[3];
+  // What the program ensures, and what the compiler keeps for it.
+  Node annots, keeps;
+  for (const syntax::NodePtr &a : n.kids[3]->kids)
+    (a->flags == sema::kSpreadKeeps ? keeps : annots).add(syntax::clone(*a));
   const Node &body = *n.kids[4];
   if (spread_)
     return fail(n, spread_->footprint
@@ -2004,6 +2008,11 @@ R Gen::genSpread(const Node &n) {
     debugName(i, pattern.text, t);
     debugIndex(mlir::cast<mlir::BlockArgument>(forOp.getInductionVar()), i);
     sc.iv = i;
+    keepSides();
+    if (!genLoopAnnots(keeps)) {
+      popScope();
+      return std::nullopt;
+    }
     // The iteration starts with its own cells as they were before the
     // loop: no other iteration writes them (ADR 0060).
     for (const std::string &name : sc.written) {
@@ -2020,6 +2029,7 @@ R Gen::genSpread(const Node &n) {
     spread_ = std::move(sc);
     LoopScope inLoop(frames_);
     Deeper deeper(loopDepth_);
+    Addresses here(addresses_, addresses_);
     R r = genExpr(body, Type());
     if (r && !checkLoopMoves())
       r = std::nullopt;

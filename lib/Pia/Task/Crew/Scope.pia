@@ -16,7 +16,7 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Sync.Handover.Handovers { grab }
-import Pia.Task.Queue.Queues { address }
+import Pia.Task.Queue.Queues
 import Pia.Task.Crew.Line.Lines { door_at }
 import Pia.Task.Crew.Crews { hand, thread, spawn, join, Body, wait_at, open_door }
 
@@ -32,24 +32,23 @@ interface Scopes = sig
   (** Waits until every task of `s` has ended. *)
   let close : (k : borrowed inout mutable hand) -> (s : moved scope) -> unit @reenters
     costs stack <= 5120
-  (** What the functions above are made of. `held at` says that a scope's cell, or a ticket, is at `at`, which nothing outside this module proves. *)
-  let theory Cells
-  let spec held : (at : u64) -> bool
+  (** What the functions above are made of. Each is lent the words at the start of a scope's cell, at `home`, and a ticket, at `at` (ADR 0148). *)
   let cell = type { words : [u64; 16] } @linear @sealed
   let ticket = type { words : [u64; 2]; it : thread unit } @linear @sealed
   let member = let (f : type) => type { g : f; home : u64; ticket : u64 } @sealed @sendable
   let apply : (f : type where Body f unit) -> (b : moved member f) -> (k : borrowed inout mutable hand) -> unit
   let leave : (k : borrowed inout mutable hand) -> (home : u64) -> (at : u64) -> unit
-    requires held home && held at
+    requires unsafe lent home 40 && home % 8 = 0
+    requires unsafe lent at 16 && at % 8 = 0
     costs stack <= 3072
   let room_for_one : (k : borrowed inout mutable hand) -> (s : borrowed inout mutable scope) -> unit @reenters
     costs stack <= 5120
   let new_ticket : () -> u64
-    ensures result > 0 ==> held result
   let drop_ticket : (at : u64) -> unit
-    requires held at
+    requires unsafe lent at (size_of ticket) && at % 8 = 0
+    ensures unsafe lent at (size_of ticket) = false
   let fill : (at : u64) -> (h : moved thread unit) -> unit
-    requires held at
+    requires unsafe lent at (size_of ticket) && at % 8 = 0
     costs stack <= 256
 end
 
@@ -58,27 +57,22 @@ let cell = type { words : [u64; 16] } @linear @sealed
 let ticket = type { words : [u64; 2]; it : thread unit } @linear @sealed
 let member = let (f : type) => type { g : f; home : u64; ticket : u64 } @sealed @sendable
 
-let theory Cells = sig
-  let spec here : (at : u64) -> bool
-end
-let model anywhere : Cells = struct
-  let spec here (at : u64) : bool = true
-end
-
-let spec held (at : u64) : bool = Cells.here at
-
 (* A scope's words are the one that Pia.Sync.Handover takes, the first ticket of
    those that have ended and how many they are, the door where the holder waits,
    or zero, and how many more it waits for. *)
-let word (at : u64) (i : int{0..4}) : u64 = let w : [u64] = unsafe view (at +| i * 8) 1 in w.[0]
-let set (at : u64) (i : int{0..4}) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| i * 8) 1 in w.[0] <- x
+let word (at : u64) (i : int{0..4}) : u64
+  requires unsafe lent at (i * 8 + 8) && at % 8 = 0
+= let w : [u64] = unsafe view (at + i * 8) 1 in w.[0]
+let set (at : u64) (i : int{0..4}) (x : u64) : unit
+  requires unsafe lent at (i * 8 + 8) && at % 8 = 0
+= let w : mutable [u64] = unsafe view (at + i * 8) 1 in w.[0] <- x
 
 let make_bounded (most : u64{1..}) : result scope Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<cell> with
   | Err e -> Err e
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
+    assume unsafe lent at 40 && at % 8 = 0;
     for j in 0 .. 5 do set at j 0 done;
     Ok { at = at; block = i; live = 0; most = most }
 
@@ -86,18 +80,19 @@ let make () : result scope Pia.Mem.Alloc.oom = make_bounded (max u64)
 
 (* A ticket's words are the next one on the list and the cache's number for it.
    Then comes the task. *)
-let task_of (at : u64) : borrowed(program) mutable [thread unit]
-  ensures len result = 1
-= unsafe view (at +| 16) 1
+let task_of (at : u64) : thread unit
+  requires unsafe lent at (size_of ticket) && at % 8 = 0
+= let t : mutable [thread unit] = unsafe view (at + 16) 1 in
+  assume moved t.[0] = false;
+  t.[0]
 
 let new_ticket () : u64
 = match Pia.Mem.Cache.take<ticket> with
   | Err _ -> 0
   | Ok { slot; i; _ } ->
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
+    let at = unsafe pointer slot in
+    assume unsafe lent at 16 && at % 8 = 0;
     set at 1 i;
-    assume held at;
     at
 
 let drop_ticket (at : u64) : unit
@@ -108,14 +103,13 @@ let drop_ticket (at : u64) : unit
   Pia.Mem.Cache.give<ticket> { slot = slot; i = i; owner = Pia.Mem.Cache.home }
 
 let fill (at : u64) (h : moved thread unit) : unit
-= let t : mutable [thread unit] = task_of at in
+= let t : mutable [thread unit] = unsafe view (at + 16) 1 in
   assume moved t.[0];
   t.[0] <- h
 
 (* The last thing a task of the scope does. *)
 let leave (k : borrowed inout mutable hand) (home : u64) (at : u64) : unit
-= assume Pia.Sync.Handover.held home;
-  grab home;
+= grab home;
   set at 0 (word home 1);
   set home 1 at;
   set home 2 (word home 2 +| 1);
@@ -128,13 +122,14 @@ let leave (k : borrowed inout mutable hand) (home : u64) (at : u64) : unit
 let apply (f : type where Body f unit) (b : moved member f) (k : borrowed inout mutable hand) : unit
 = let { g; home; ticket = at } = b in
   apply g k;
-  assume held home && held at;
+  assume unsafe lent home 40 && home % 8 = 0;
+  assume unsafe lent at 16 && at % 8 = 0;
   leave k home at
 
 (* Until `n` tasks have ended that were not taken from the list yet. *)
 let wait_for (k : borrowed inout mutable hand) (home : u64) (n : u64) : unit @reenters
 = let place : mutable [u64; 2] = zeros in
-  assume Pia.Sync.Handover.held home;
+  assume unsafe lent home 40 && home % 8 = 0;
   grab home;
   let there = word home 2 in
   if there >= n then Pia.Sync.Handover.release home
@@ -148,7 +143,7 @@ let wait_for (k : borrowed inout mutable hand) (home : u64) (n : u64) : unit @re
 (* Joins those on the list, and is how many they were. The task of a ticket may
    still be on its way out. *)
 let reap (k : borrowed inout mutable hand) (home : u64) : u64 @reenters
-= assume Pia.Sync.Handover.held home;
+= assume unsafe lent home 40 && home % 8 = 0;
   grab home;
   let first = word home 1 in
   set home 1 0;
@@ -161,12 +156,11 @@ let reap (k : borrowed inout mutable hand) (home : u64) : u64 @reenters
     decreases left
   do
     left <- left - 1;
-    let after = word at 0 in
-    let t : mutable [thread unit] = task_of at in
-    assume moved t.[0] = false;
-    let h = t.[0] in
-    assume held at;
-    drop_ticket at;
+    let one = at in
+    assume unsafe lent one (size_of ticket) && one % 8 = 0;
+    let after = word one 0 in
+    let h = task_of one in
+    drop_ticket one;
     join k h;
     n <- n +| 1;
     at <- after
@@ -183,7 +177,8 @@ let start (f : type where Body f unit && Sendable f) (k : borrowed inout mutable
   let at = new_ticket in
   if at = 0 then Err g
   else
-    (let b : member f = { g = g; home = s.at; ticket = at } in
+    (assume unsafe lent at (size_of ticket) && at % 8 = 0;
+     let b : member f = { g = g; home = s.at; ticket = at } in
      match spawn k b with
      | Err back -> (drop_ticket at; let { g = again; _ } = back in Err again)
      | Ok h -> fill at h; s.live <- s.live +| 1; Ok ())
@@ -192,5 +187,6 @@ let close (k : borrowed inout mutable hand) (s : moved scope) : unit
 = let { at; block; live; _ } = s in
   wait_for k at live;
   let _ = reap k at in
+  assume unsafe lent at 128 && at % 8 = 0;
   let slot : mutable [cell] = unsafe view at 1 in
   Pia.Mem.Cache.give<cell> { slot = slot; i = block; owner = Pia.Mem.Cache.home }

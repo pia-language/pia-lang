@@ -198,8 +198,10 @@ void Gen::collectConcepts(const Node &program) {
         ok = false;
       }
     }
-    if (ok)
+    if (ok) {
       concepts_[name] = item.get();
+      requirementIndex_.any = false;
+    }
   }
   for (auto &[name, item] : concepts_)
     for (const syntax::NodePtr &r : item->kids[3]->kids)
@@ -628,10 +630,8 @@ void Gen::proveExportedConcepts(const std::vector<std::string> &concepts) {
       if (!unmet(cname, {t}))
         continue;
       // Unmet: what it queued for the requirements it did meet goes.
-      for (size_t i = queued; i < queuedLog_.size(); ++i) {
-        staticParamsAdded_.erase(queuedLog_[i]);
+      for (size_t i = queued; i < queuedLog_.size(); ++i)
         sigs_.erase(queuedLog_[i]);
-      }
       pendingInstances_.assign(before.begin(), before.end());
       queuedLog_.resize(queued);
     }
@@ -800,27 +800,39 @@ Gen::sigValUnmet(const Node &req, const std::string &key,
     spelled += cat(typeName(t), " -> ");
   spelled += typeName(result);
   const sema::FuncSig *found = nullptr;
+  const bool states = sema::speaksOfStates(*r);
+  const sema::FuncSig *stateful = nullptr; // one that it does not allow for
   // An adapter's own functions come first.
   std::vector<sema::FuncSig *> cands;
   if (via)
     if (auto f = via->fns.find(r->text); f != via->fns.end())
       for (const std::string &sym : f->second)
         cands.push_back(&sigs_.at(sym));
+  if (!strict)
+    for (sema::FuncSig *cand : meetingSet(r->text))
+      cands.push_back(cand);
+  // The entry wrapper of an exported function binds the states itself, so it
+  // meets a requirement that says nothing of states. An instance that calls it
+  // takes them from its caller, and is proved on its own (Generics.cpp).
   for (sema::FuncSig *cand : overloadSet(r->text))
-    cands.push_back(cand);
+    if ((strict || !states) && !llvm::is_contained(cands, cand))
+      cands.push_back(cand);
   for (sema::FuncSig *cand : cands) {
     if (found)
       break;
-    // Generic code and a box's table call a requirement with its own
-    // arguments, so a function that takes module state does not meet one.
     if (cand->isGeneric() || writtenParams(*cand) != ptypes.size() ||
-        cand->result != result || !sema::statesTaken(*cand->item).empty())
+        cand->result != result)
       continue;
     bool same = true;
     for (size_t i = 0; i < ptypes.size(); ++i)
       same = same && cand->params[i].type == ptypes[i] &&
              modesMeet(cand->params[i].modifiers, mods[i], ptypes[i]);
-    if (same)
+    // Generic code and a box's table call a requirement with its own
+    // arguments, so a function that takes module state meets one only where
+    // the requirement says that a call may change states.
+    if (same && !states && !sema::statesTaken(*cand->item).empty())
+      stateful = cand;
+    else if (same)
       found = cand;
   }
   // A generic function meets it at the type arguments its parameters
@@ -837,8 +849,20 @@ Gen::sigValUnmet(const Node &req, const std::string &key,
   // meets a concept's `drop` (genApply makes the call nothing).
   if (!found && !strict && dropsNothing(*r, ptypes, mods, result))
     return std::nullopt;
+  if (!found && stateful)
+    return cat("'", sema::behindWrapper(stateful->name), "' uses the state '",
+               sema::statesTaken(*stateful->item).front(),
+               "', and the requirement '", r->text,
+               "' does not say that a call may: add '@changes(...)' after its "
+               "result type, with the states that one may change");
   if (!found)
     return cat("no function '", spelled, "'");
+  // What an interface's entry promises, checkChanges in piac holds it to.
+  if (states && !strict)
+    if (std::string s = changesBeyond(*found, *r); !s.empty())
+      return cat("'", sema::behindWrapper(found->name), "' may change '", s,
+                 "', which an interface lists, and the requirement '", r->text,
+                 "' does not name it in a '@changes'");
   // A parameter the concept's requirements only read lends nothing to
   // its regions, so generic code lets its argument outlive what the
   // concept's values hold (Regions.cpp, conceptShapeOf). A function
@@ -864,7 +888,8 @@ Gen::sigValUnmet(const Node &req, const std::string &key,
   // lemma, a call outside a spread, could not be formed at all (ADR 0086).
   if (found->item->kids[2]->flags == "inherited")
     return std::nullopt;
-  if (!r->kids[2]->kids.empty() || (strict && ownRequires))
+  if (!r->kids[2]->kids.empty() || (strict && ownRequires) ||
+      shownByCall(*found->item))
     queueContractLemma(*r, key, names, *found, scope, via);
   return std::nullopt;
 }
@@ -1007,7 +1032,7 @@ Type Gen::requirementResult(const std::string &name,
       std::exchange(argModules_, recordModules(ptypes));
   Type found;
   int count = 0;
-  for (sema::FuncSig *cand : overloadSet(name)) {
+  for (sema::FuncSig *cand : meetingSet(name)) {
     if (!cand->isGeneric()) {
       if (writtenParams(*cand) != ptypes.size() || !cand->result)
         continue;
@@ -1091,6 +1116,30 @@ sema::FuncSig *Gen::genericMeeting(const sema::FuncSig &generic,
   return inst;
 }
 
+// The first state that an interface lists and `fn` may change, itself or
+// through a call, and that the `@changes` of the requirement it meets leaves
+// out (ADR 0144, section 2). Empty for none, and in the first run, which
+// is the one that finds what each function changes.
+std::string Gen::changesBeyond(const sema::FuncSig &fn, const Node &req) {
+  const Node *mark = sema::changesMark(req);
+  const Options::StaticFootprints *fp = options_.footprints;
+  if (!fp || !options_.moduleState)
+    return "";
+  auto changed = fp->assigned.find(fn.name);
+  if (changed == fp->assigned.end())
+    return "";
+  for (const std::string &key : changed->second) {
+    auto d = options_.moduleState->states.find(key);
+    if (d != options_.moduleState->states.end() &&
+        (d->second->listed || d->second->foreign) &&
+        !(mark && llvm::any_of(mark->kids, [&](const syntax::NodePtr &a) {
+            return llvm::StringRef(a->text).trim('"') == key;
+          })))
+      return key;
+  }
+  return "";
+}
+
 // A requirement's contract is honoured by the function that meets it
 // when the requirement's precondition implies the function's, and the
 // function's postcondition implies the requirement's. Both are proved by
@@ -1106,10 +1155,13 @@ void Gen::queueContractLemma(const Node &req, const std::string &key,
   // requirement's precondition, spends within it: the call adds the
   // function's own bound, so this is ADR 0062's refinement goal. Only
   // code has a cost, so the proof is a function, not a lemma.
-  bool costs =
-      req.kids.size() > 2 && req.kids[2]->kind == NodeKind::Contracts &&
-      llvm::any_of(req.kids[2]->kids,
-                   [](const NodePtr &c) { return c->kind == NodeKind::Costs; });
+  // What the function tells of a secret is shown by a call too (ADR 0104).
+  bool costs = llvm::any_of(req.kids[2]->kids,
+                            [](const NodePtr &c) {
+                              return c->kind == NodeKind::Costs ||
+                                     c->kind == NodeKind::Tells;
+                            }) ||
+               !lentClauses(&req).empty() || shownByCall(*found.item);
   // A postcondition that names `result` more than once, as a `forall`
   // over it does, must mean one call: the lemma's copies of the call
   // would each be a fresh value when the function is not pure (#1394).
@@ -1127,7 +1179,8 @@ void Gen::queueContractLemma(const Node &req, const std::string &key,
   // reaches, so its proof is a call that takes them. The run that finds who
   // reaches what must see that call too (#1969).
   const bool finds = options_.collect && hasFlag(*found.item, kSuspends);
-  if (writesParam(*req.kids[0]->kids[1]) || costs || results > 1 || finds ||
+  if (writesParam(*req.kids[0]->kids[1]) || costs ||
+      sema::speaksOfStates(req) || results > 1 || finds ||
       reachesStatics(found)) {
     queueContractCall(req, key, names, found, scope, via);
     return;
@@ -1137,7 +1190,11 @@ void Gen::queueContractLemma(const Node &req, const std::string &key,
   auto params = syntax::makeNode(NodeKind::Params, at);
   auto call = syntax::makeNode(NodeKind::Apply, at);
   call->flags = kAppliesObject;
-  call->add(syntax::makeNode(NodeKind::Name, at, req.text));
+  call->add(syntax::makeNode(
+      NodeKind::Name, at,
+      llvm::StringRef(found.name).starts_with(sema::kStatefulPrefix)
+          ? sema::kStatefulPrefix + req.text
+          : req.text));
   const Node *cur = req.kids[0]->kids[1].get();
   for (size_t i = 0; i < names.size(); ++i, cur = cur->kids[1].get()) {
     const std::string &mine = found.params[i].name;
@@ -1214,9 +1271,14 @@ void Gen::queueContractCall(const Node &req, const std::string &key,
     return;
   std::map<std::string, std::string> rename;
   auto params = syntax::makeNode(NodeKind::Params, at);
+  params->flags = req.kids[0]->flags; // the states its contract speaks of
   auto call = syntax::makeNode(NodeKind::Apply, at);
   call->flags = kAppliesObject;
-  call->add(syntax::makeNode(NodeKind::Name, at, req.text));
+  call->add(syntax::makeNode(
+      NodeKind::Name, at,
+      llvm::StringRef(found.name).starts_with(sema::kStatefulPrefix)
+          ? sema::kStatefulPrefix + req.text
+          : req.text));
   const Node *cur = req.kids[0]->kids[1].get();
   for (size_t i = 0; i < names.size(); ++i, cur = cur->kids[1].get()) {
     const std::string &mine = found.params[i].name;

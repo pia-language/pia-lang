@@ -1,0 +1,51 @@
+(* `ensures unsafe lent at n = false` (ADR 0148): a call that keeps the bytes it
+   was lent, as one that gives a block back does. It says something to the
+   caller, whose bytes they are no more, and is nothing for the function to
+   prove.
+// RUN: piac --verify --no-lint --trust-report %s | FileCheck %s
+CHECK-NOT: failed
+*)
+module LentGiven @trusted
+
+(* CHECK: trusted: the 'assume' in 'give'
+*)
+
+(** A block of a list: its first word is the number of the next one. *)
+let post (at : u64) (next : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false
+= let w : mutable [u64] = unsafe view at 1 in w.[0] <- next
+
+let lease = type { slot : [u8]; i : u32 } @linear
+
+(* The lease ends first, so nothing here can reach its bytes but `at`. *)
+let give (b : moved lease) (next : u64) : unit
+= let at = unsafe pointer b.slot in
+  assume unsafe lent at 8 && at % 8 = 0;
+  (match b with | { slot; _ } -> ());
+  post at next
+
+(* Handed on: the caller is told too, beside another promise. *)
+let on (at : u64) (next : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false && result = next
+= post at next; next
+
+(* One path gives them away, and the other still has them. *)
+let either (at : u64) (c : bool) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+  ensures unsafe lent at 8 = false
+  ensures c = false ==> result = 3
+= if c then (post at 0; 0)
+  else (let w : mutable [u64] = unsafe view at 1 in w.[0] <- 3; w.[0])
+
+(* Another address is not touched. *)
+let others (at : u64) (to : u64) : u64
+  requires unsafe lent at 8 && at % 8 = 0
+  requires unsafe lent to 8 && to % 8 = 0
+  ensures unsafe lent at 8 = false
+  ensures result = 4
+= let w : mutable [u64] = unsafe view to 1 in
+  w.[0] <- 4;
+  post at 0;
+  w.[0]

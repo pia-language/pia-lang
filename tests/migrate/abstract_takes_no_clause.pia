@@ -1,7 +1,7 @@
-(* Migration rule abstract-takes-no-clause (#2205): a `requires` or `ensures`
-   on a theory's abstract spec function was never checked, and is an error.
-   The rule reports each one. It has no rewrite, since only a person can say
-   which axioms and functions the clause belongs to.
+(* Migration rule abstract-takes-no-clause (#2205): an `ensures` on a
+   theory's abstract spec function was never checked, and is an error. The
+   rule reports each one. It has no rewrite, since only a person can say which
+   axiom the clause belongs in. A `requires` is the step's guard (ADR 0144).
 // RUN: cp %s %t.pia
 // RUN: piac migrate --check --from=0.2.0+1609 %t.pia | FileCheck %s
 *)
@@ -15,7 +15,7 @@ let theory T = sig
   let spec half (n : int) : int requires n >= 0 = n / 2
 end
 
-(* CHECK: {{.*}}:12:5: [abstract-takes-no-clause] the 'requires' of the abstract spec function 'pop' was never checked
+(* CHECK-NOT: abstract-takes-no-clause
    CHECK: {{.*}}:13:5: [abstract-takes-no-clause] the 'ensures' of the abstract spec function 'pop' was never checked
    CHECK-NOT: abstract-takes-no-clause
 *)

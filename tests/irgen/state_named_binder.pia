@@ -1,0 +1,12 @@
+(* The name of a state is an `int`: with a u64 the names would run out, and
+   `unused` could promise nothing (ADR 0144, section 3).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let seat (id : u64) : mutable int = 0
+let pair (x : int) (y : int) : mutable int = 0
+let main () : i32 = 0
+
+(*
+// CHECK: :5:11: error: the name of a state is one 'int', as in 'let line (id : int) : mutable t', which never runs out of names
+// CHECK: :6:11: error: the name of a state is one 'int'
+*)

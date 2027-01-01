@@ -13,13 +13,30 @@
    stated with `live`, `take` and `give`, so users prove from these axioms
    alone (Pia.Mem.Pool, Pia.Mem.Slab).
 
-   The model is in Lean (BlocksProofs.lean, ADR 0061): a heap is a set of
-   integers, `Int -> Bool`, so the theory has no bound on the number of
-   blocks, and nothing is trusted. *)
+   A block that was given back may be kept on a list for the next take of its
+   size, linked through its own first word, and stays live in the books. The
+   theory `Listed` is of such lists (#1300):
+
+   - The sort `list` is the blocks on one, each once, first to last.
+   - `push l b` puts b, which is not on l, at the front, `first l` is one
+     more than the block there and 0 where there is none, and `rest l` is l
+     without it.
+   - `linked v` is the list that the words in memory say from block v - 1 on,
+     of which only its first block is known here.
+
+   Which word links which block is not the theory's: an allocator keeps a
+   spec-only list, and says at the one place where it reads such a word that
+   it is `first (rest l)`.
+
+   The models are in Lean (BlocksProofs.lean, ADR 0061): a heap is a set of
+   integers, `Int -> Bool`, and a list one of integers in which none is twice,
+   so the theories have no bound on the number of blocks, and nothing is
+   trusted. *)
 module Pia.Mem.Blocks : Protocol
 
 interface Protocol = sig
   let theory Blocks
+  let theory Listed
 end
 
 let theory Blocks = sig
@@ -42,3 +59,32 @@ end
 \ A heap is the set of live blocks, with no bound on how many.
 let model sets : Blocks = by lean BlocksProofs.sets
   with heap = "Int → Bool", none = "fun _ => false", live = "fun h b => h b"
+
+let theory Listed = sig
+  let sort list
+  let spec none : list
+  let spec push : (l : list) -> (b : u64) -> list
+  let spec first : (l : list) -> int
+  let spec rest : (l : list) -> list
+  let spec has : (l : list) -> (b : u64) -> bool
+  let spec linked : (v : u64) -> list
+
+  \ The empty list has no block.
+  let axiom none_has (b : u64) ensures has none b = false
+  let axiom none_first ensures first none = 0
+  \ A block that is not on the list goes in front of those that are.
+  let axiom push_first (l : list) (b : u64) requires has l b = false ensures first (push l b) = b + 1
+  let axiom push_rest (l : list) (b : u64) requires has l b = false ensures rest (push l b) = l
+  let axiom push_has (l : list) (b : u64) (c : u64) ensures has (push l b) c = (c = b || has l c)
+  \ The list is its first block and the rest, which does not have it again.
+  let axiom rest_has (l : list) (b : u64) ensures has (rest l) b = (has l b && first l <> b + 1)
+  let axiom first_has (l : list) (b : u64) requires first l = b + 1 ensures has l b
+  let axiom ended (l : list) (b : u64) requires first l = 0 ensures has l b = false
+  let axiom linked_first (v : u64) ensures first (linked v) = v
+end
+
+\ A list has no block twice, and no bound on how many.
+let model once : Listed = by lean BlocksProofs.once
+  with list = "{l : List Int // l.Nodup ∧ ∀ b ∈ l, 0 ≤ b}",
+       first = "fun l => match l.1 with | [] => 0 | b :: _ => b + 1",
+       has = "fun l b => decide (b ∈ l.1)"

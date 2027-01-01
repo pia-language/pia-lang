@@ -1,5 +1,6 @@
 // Gen's methods for expressions, constants, names and arithmetic.
 #include "irgen/Gen.h"
+#include "syntax/NamedStates.h"
 
 namespace pia::irgen {
 
@@ -26,6 +27,10 @@ R Gen::genExpr(const Node &n, Type expected) {
   // A spec-only place in code, such as `p.heap <- Alloc.take p.heap s`
   // or a spec-only argument: its value is specification, as in a
   // contract, and codegen erases it (ADR 0041).
+  // `ensures unsafe lent at n = false` (ADR 0148) is true, and says something
+  // to a call.
+  if (contract_ && saysGivenAway(n))
+    return TV{boolConst(loc(n), true), boolType()};
   if (!contract_ && !ghost_ && isSpecScalar(expected)) {
     contract_ = true;
     R r = genExprOf(n, expected);
@@ -179,6 +184,8 @@ R Gen::genExprOf(const Node &n, Type expected) {
     return genCleanup(n, expected);
   case NodeKind::LetIn:
     return genLetIn(n, expected);
+  case NodeKind::Reading:
+    return genReading(n, expected);
   case NodeKind::Reveal:
     return genReveal(n, expected);
   case NodeKind::Assert:
@@ -188,21 +195,37 @@ R Gen::genExprOf(const Node &n, Type expected) {
     // An imported generic's body was checked when its own module,
     // marked @trusted, was compiled (Pia.Mem.Heap's `hold`).
     bool imported = !adlModule_.empty() && adlModule_ != moduleName_;
+    // One that piac made of what it proved elsewhere, such as an invariant
+    // that the initial values of several states meet together (ADR 0144).
+    if (n.kind == NodeKind::Assume && n.flags == sema::kDerivedFlag) {
+      R p = genPredicate(*n.kids[0]);
+      if (!p)
+        return p;
+      derivedAssume(loc(n), p->value);
+      return unit();
+    }
     if (n.kind == NodeKind::Assume && !trusted_ && !imported)
       return fail(n, "'assume' is only allowed in a file marked "
                      "'@trusted' (ADR 0023), since nothing checks it: "
                      "prove the fact with 'assert' or a lemma, make it "
                      "a 'requires' if callers can promise it, or mark "
                      "the file '@trusted' on a line of its own");
+    if (n.kind == NodeKind::Assume && !assumeLent(*n.kids[0]))
+      return std::nullopt;
     bool savedOk = spentOk_;
     spentOk_ = true;
     R p = genPredicate(*n.kids[0]);
     spentOk_ = savedOk;
     if (!p)
       return p;
-    if (n.kind == NodeKind::Assert)
-      create<contract::AssertOp>(loc(n), p->value);
-    else
+    if (n.kind == NodeKind::Assert) {
+      auto a = create<contract::AssertOp>(loc(n), p->value);
+      // One that piac made says what it is for (sema/State.cpp).
+      if (!n.text.empty())
+        a->setAttr("pia.claim", b_.getStringAttr(n.text));
+      if (n.flags == sema::kStateBefore)
+        a->setAttr("pia.asks", b_.getUnitAttr());
+    } else
       create<contract::AssumeOp>(loc(n), p->value);
     return unit();
   }
@@ -322,6 +345,11 @@ R Gen::genName(const Node &n, Type expected) {
         }
       consumeValue(b, n);
       TV v{b->value, b->type};
+      // A contract reads a constant of its own. A body that returns `n` would
+      // give `result` the same value, and `ensures result = n` would tell a
+      // caller that the result is itself.
+      if (contract_ && b->isValueParam)
+        v.value = b_.clone(*b->value.getDefiningOp())->getResult(0);
       // A ref, or a spot from `entry m k ?`, where its value is wanted,
       // such as in an `if` branch beside one, reads through (ADR 0103).
       if (expected && expected != b->type &&
@@ -695,7 +723,8 @@ R Gen::genBinary(const Node &n, const std::string &op, const Node &lhsNode,
     if (contract_ && a.type == c.type && (op == "=" || op == "<>") &&
         (mlir::isa<ArrayType>(a.type) || mlir::isa<SliceType>(a.type)))
       return genBufferEq(n, op, a, c);
-    if (mlir::isa<SortType>(a.type) || mlir::isa<SortType>(c.type)) {
+    if (mlir::isa<SortType, NamesType>(a.type) ||
+        mlir::isa<SortType, NamesType>(c.type)) {
       // A theory's sort has equality and nothing else (ADR 0036).
       if (a.type != c.type)
         return fail(n, cat("'", op, "' needs operands of one type, found ",
@@ -1403,6 +1432,50 @@ R Gen::genToReal(const Node &n, const Node &arg) {
                     "; an integer converts with 'real x'"));
   Type real = RealType::get(&ctx_);
   return TV{create<ExactConvertOp>(loc(n), real, v->value), real};
+}
+
+// What syntax::takeNamedStates makes of the uses of a state with a name of its
+// own (ADR 0144, section 3), of the value that holds every name's.
+R Gen::genNames(const Node &n, Type expected) {
+  const std::string &what = n.kids[0]->text;
+  auto operand = [&](size_t i, Type t) -> R {
+    R v = genExpr(*n.kids[i], t);
+    return v && t ? coerce(*v, t, *n.kids[i]) : v;
+  };
+  if (what == syntax::kNamesFill) {
+    auto names = mlir::dyn_cast_or_null<NamesType>(expected);
+    if (!names)
+      return fail(n, "a state with a name cannot start here");
+    R v = operand(1, names.getValueType());
+    if (!v)
+      return v;
+    return TV{create<NamesFillOp>(loc(n), names, v->value), names};
+  }
+  R held = operand(1, Type());
+  if (!held)
+    return held;
+  auto names = mlir::dyn_cast<NamesType>(held->type);
+  if (!names)
+    return fail(*n.kids[1], "this is not a state with a name");
+  if (what == syntax::kNamesFresh) {
+    if (!freshOk_)
+      return fail(n, "'fresh' picks a name for a spec local, as in 'let spec "
+                     "i : int = fresh line in ...'; a contract says "
+                     "'unused k' of one");
+    return TV{create<NamesFreshOp>(loc(n), held->value),
+              UnboundedIntType::get(&ctx_)};
+  }
+  R id = operand(2, UnboundedIntType::get(&ctx_));
+  if (!id)
+    return id;
+  Type value = names.getValueType();
+  if (what == syntax::kNamesAt)
+    return TV{create<NamesAtOp>(loc(n), value, held->value, id->value), value};
+  R v = operand(3, value);
+  if (!v)
+    return v;
+  return TV{create<NamesPutOp>(loc(n), names, held->value, id->value, v->value),
+            names};
 }
 
 // The spec functions a `with f, g` names (ADR 0063), as symbols, or

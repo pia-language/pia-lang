@@ -1,0 +1,12 @@
+(* Real numbers in a specification, whose sums, products and comparisons are
+   functions in the terms of a goal, and a function that calls itself with less
+   of a whole number that no type bounds, for raised_test.sh. *)
+let lemma grown (x : real) (y : real) : unit @solver(nlsat)
+  requires x > 1.0 && y >= 1.0
+  ensures x * y + 2.0 - x > 1.0 && y - 1.0 <> 0.0 - x && x < x + 1.0 && 1.0 <= x
+= ()
+
+let rec spec down (n : int) : int
+  requires n >= 0
+  decreases n
+= if n = 0 then 0 else down (n - 1)

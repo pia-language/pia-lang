@@ -5,6 +5,7 @@
 #include "codegen/Backedges.h"
 #include "codegen/Phases.h"
 #include "codegen/RowReads.h"
+#include "codegen/SecretCheck.h"
 #include "codegen/SliceBuffers.h"
 #include "codegen/StackCheck.h"
 #include "codegen/Stages.h"
@@ -1008,6 +1009,9 @@ Location withScopes(mlir::Operation *op, Location at) {
       mlir::DictionaryAttr::get(op->getContext(), carried));
 }
 
+Value sliceFromPtr(OpBuilder &rw, Location loc, mlir::MemRefType type, Value p,
+                   Value n);
+
 struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(
@@ -1020,6 +1024,9 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
     if (auto range = op->getAttrOfType<mlir::LLVM::ConstantRangeAttr>(kRange))
       at = mlir::FusedLoc::get(rw.getContext(), {at}, range);
     at = withScopes(op, at);
+    if (op->hasAttr(PiaDialect::getInPlaceAttrName()) &&
+        mlir::isa<ArrayType>(op.getType()))
+      return readInPlace(op, adaptor, rw);
     Value load = make<mlir::memref::LoadOp>(
         rw, at, adaptor.getBuffer(), mlir::ValueRange{adaptor.getIndex()});
     Type want = getTypeConverter()->convertType(op.getType());
@@ -1061,6 +1068,31 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
                  .getResult(0);
     }
     rw.replaceOp(op, load);
+    return mlir::success();
+  }
+
+  // The row where it lies in the buffer, which its part is written through
+  // (#2410): a view of its elements, with no copy.
+  LogicalResult readInPlace(LoadOp op, OpAdaptor adaptor,
+                            mlir::ConversionPatternRewriter &rw) const {
+    Location loc = op.getLoc();
+    auto want = mlir::dyn_cast_or_null<mlir::MemRefType>(
+        getTypeConverter()->convertType(op.getType()));
+    auto buffer = mlir::cast<mlir::MemRefType>(adaptor.getBuffer().getType());
+    if (!want ||
+        !mlir::isa<mlir::LLVM::LLVMStructType>(buffer.getElementType()))
+      return mlir::failure();
+    auto i64 = rw.getI64Type();
+    Value index =
+        make<mlir::arith::IndexCastOp>(rw, loc, i64, adaptor.getIndex());
+    Value row = make<mlir::LLVM::GEPOp>(
+        rw, loc, mlir::LLVM::LLVMPointerType::get(rw.getContext()),
+        buffer.getElementType(), arrayPointer(rw, loc, adaptor.getBuffer()),
+        mlir::ValueRange{index});
+    auto array = mlir::cast<ArrayType>(op.getType());
+    Value n = make<mlir::LLVM::ConstantOp>(
+        rw, loc, i64, rw.getI64IntegerAttr(array.getLength()));
+    rw.replaceOp(op, sliceFromPtr(rw, loc, want, row, n));
     return mlir::success();
   }
 };
@@ -1125,8 +1157,14 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
         getTypeConverter()->convertType(op.getType()));
     if (!type)
       return mlir::failure();
-    // An integer, or an index: half of a slice (splitSliceBuffers).
     Type elem = type.getElementType();
+    // A static has no arrays: its initial value is constants (constantLeaves).
+    if (mlir::isa<mlir::LLVM::LLVMStructType>(elem) && isZero(op.getInit()) &&
+        !op.getSymbol().starts_with(kStaticPrefix)) {
+      rw.replaceOp(op, arrayState(op, type, rw));
+      return mlir::success();
+    }
+    // An integer, or an index: half of a slice (splitSliceBuffers).
     unsigned width = 0;
     if (auto it = mlir::dyn_cast<mlir::IntegerType>(elem))
       width = it.getWidth();
@@ -1158,6 +1196,38 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
     }
     rw.replaceOpWithNewOp<mlir::memref::GetGlobalOp>(op, type, name);
     return mlir::success();
+  }
+
+  static bool isZero(mlir::ArrayAttr init) {
+    return llvm::all_of(
+        init.getAsRange<mlir::IntegerAttr>(),
+        [](mlir::IntegerAttr a) { return a.getValue().isZero(); });
+  }
+
+  // A state that holds an array, or the array field of one that holds a
+  // record (#2410): a global of zeros, which the launch gives its initial
+  // value.
+  static Value arrayState(StateOp op, mlir::MemRefType type,
+                          mlir::ConversionPatternRewriter &rw) {
+    Location loc = op.getLoc();
+    auto module = op->getParentOfType<mlir::ModuleOp>();
+    llvm::StringRef name = op.getSymbol();
+    if (!module.lookupSymbol<mlir::LLVM::GlobalOp>(name)) {
+      mlir::OpBuilder::InsertionGuard guard(rw);
+      rw.setInsertionPointToStart(module.getBody());
+      Type room = type.getElementType();
+      auto global = make<mlir::LLVM::GlobalOp>(
+          rw, loc, room, /*isConstant=*/false, mlir::LLVM::Linkage::Internal,
+          name, mlir::Attribute());
+      rw.createBlock(&global.getInitializerRegion());
+      Value zero = make<mlir::LLVM::ZeroOp>(rw, loc, room);
+      make<mlir::LLVM::ReturnOp>(rw, loc, zero);
+    }
+    Value at = make<mlir::LLVM::AddressOfOp>(
+        rw, loc, mlir::LLVM::LLVMPointerType::get(rw.getContext()), name);
+    Value one = make<mlir::LLVM::ConstantOp>(rw, loc, rw.getI64Type(),
+                                             rw.getI64IntegerAttr(1));
+    return sliceFromPtr(rw, loc, type, at, one);
   }
 };
 
@@ -2085,7 +2155,8 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
     llvm::ArrayRef<int64_t> offsets = layout.offsets;
     int64_t size = layout.size, align = layout.align;
     int64_t room = (words - kBoxObjectWord) * 8;
-    bool outline = size > room;
+    bool secret = op->hasAttr("pia.holds_secret");
+    bool outline = size > room || secret;
     if (outline && !block && !packUsed(op)) {
       make<mlir::LLVM::Trap>(rw, loc);
       Value zero =
@@ -2102,6 +2173,11 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
              << " bytes, more than the " << room
              << " a 'view e' box's line holds inline, and was not given a "
                 "block (ADR 0105, views as boxes)";
+    if (secret && !block)
+      return op.emitError()
+             << "this object holds a secret, which a box keeps in a block of "
+                "its own and overwrites when it ends; make the box through a "
+                "lease, as in 'make heap v' (ADR 0104)";
     if (outline && !block)
       return op.emitError()
              << "this object takes " << size << " bytes, more than the " << room
@@ -2125,6 +2201,8 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
       g->setAttr("pia.box_align", rw.getI64IntegerAttr(align));
       if (outline)
         g->setAttr("pia.box_outline", rw.getUnitAttr());
+      if (secret)
+        g->setAttr("pia.box_secret", rw.getUnitAttr());
     }
     Value slot = boxSlot(rw, loc, words);
     Value zero =
@@ -2206,7 +2284,8 @@ struct BoxGiveLowering : mlir::OpConversionPattern<BoxGiveOp> {
     auto words = op->getAttrOfType<mlir::IntegerAttr>("pia.words");
     if (!words)
       return op.emitError() << "a box's give does not know the box's size";
-    if (layout.size <= (words.getInt() - kBoxObjectWord) * 8) {
+    if (layout.size <= (words.getInt() - kBoxObjectWord) * 8 &&
+        !op->hasAttr("pia.holds_secret")) {
       rw.replaceOpWithNewOp<mlir::LLVM::ConstantOp>(op, i64,
                                                     rw.getI64IntegerAttr(1));
       return mlir::success();
@@ -2226,6 +2305,20 @@ struct BoxGiveLowering : mlir::OpConversionPattern<BoxGiveOp> {
     return mlir::success();
   }
 };
+
+// Writes zeros over `size` bytes at `at`, in stores that the optimiser may
+// not take for dead ones: a secret was there (ADR 0104, step 3).
+void eraseBytes(OpBuilder &b, Location loc, Value at, Value size) {
+  Value zero = make<mlir::LLVM::ConstantOp>(b, loc, b.getI8Type(),
+                                            b.getI8IntegerAttr(0));
+  make<mlir::LLVM::MemsetOp>(b, loc, at, zero, size, /*isVolatile=*/true);
+}
+
+void eraseBytes(OpBuilder &b, Location loc, Value at, int64_t size) {
+  eraseBytes(b, loc, at,
+             make<mlir::LLVM::ConstantOp>(b, loc, b.getI64Type(),
+                                          b.getI64IntegerAttr(size)));
+}
 
 // Gives an out-of-line object's block back through the lease the box's
 // words 1 and 2 hold, at `slot`: `take (allocator, block)` from its table.
@@ -2419,7 +2512,8 @@ struct BoxUnpackLowering : mlir::OpConversionPattern<BoxUnpackOp> {
              << "a box over a concept holds integers, floats, bools and "
                 "records of them for now";
     int64_t words = static_cast<int64_t>(box.size());
-    bool outline = layout.size > (words - kBoxObjectWord) * 8;
+    bool secret = op->hasAttr("pia.holds_secret");
+    bool outline = layout.size > (words - kBoxObjectWord) * 8 || secret;
     auto ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
     Value slot = boxSlot(rw, loc, words);
     for (int64_t w = 0; w < words; ++w)
@@ -2434,6 +2528,8 @@ struct BoxUnpackLowering : mlir::OpConversionPattern<BoxUnpackOp> {
     for (auto [t, off] : llvm::zip_equal(leaves, layout.offsets))
       out.push_back(
           make<mlir::LLVM::LoadOp>(rw, loc, t, bytesAfter(rw, loc, base, off)));
+    if (secret)
+      eraseBytes(rw, loc, base, layout.size);
     if (outline)
       giveBack(rw, loc, slot, base);
     rw.replaceOp(op, out);
@@ -2494,6 +2590,16 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       Value none = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
       len = make<mlir::arith::SelectOp>(rw, loc, failed, none, len);
     }
+    // A cast from records whose fields do not lie side by side (#2397).
+    if (op->hasAttr("pia.together")) {
+      Location loc = op.getLoc();
+      Value zero =
+          make<mlir::arith::ConstantOp>(rw, loc, rw.getI64IntegerAttr(0));
+      Value apart = make<mlir::arith::CmpIOp>(
+          rw, loc, mlir::arith::CmpIPredicate::eq, addr, zero);
+      Value none = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
+      len = make<mlir::arith::SelectOp>(rw, loc, apart, none, len);
+    }
     // A field of a buffer of records cast from bytes (ADR 0116, step 1):
     // it starts after the n elements of each larger field, offset bytes
     // per element.
@@ -2519,6 +2625,22 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       len = make<mlir::arith::SelectOp>(rw, loc, aligned, len, none);
     }
     Value view = sliceAt(rw, op.getLoc(), type, addr, len);
+    // The bytes of secrets, given back to an allocator: a store that the
+    // optimiser may not take for a dead one.
+    if (op->hasAttr("pia.erases")) {
+      Location loc = op.getLoc();
+      if (!type.getElementType().isIntOrFloat())
+        return op.emitOpError("a cast from secrets to what is not bytes");
+      Value size = make<mlir::LLVM::ConstantOp>(
+          rw, loc, rw.getI64Type(),
+          rw.getI64IntegerAttr((type.getElementTypeBitWidth() + 7) / 8));
+      Value n = make<mlir::LLVM::MulOp>(
+          rw, loc,
+          make<mlir::arith::IndexCastOp>(rw, loc, rw.getI64Type(), len), size);
+      Value at = make<mlir::LLVM::IntToPtrOp>(
+          rw, loc, mlir::LLVM::LLVMPointerType::get(rw.getContext()), addr);
+      eraseBytes(rw, loc, at, n);
+    }
     // `cast b` to bools or ranged integers: the bytes may hold any bit
     // pattern, so each element is set to the type's default first.
     if (auto fill = op->getAttrOfType<mlir::IntegerAttr>("pia.fill")) {
@@ -2671,7 +2793,30 @@ struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
     Value src = adaptor.getSlice();
     if (!mlir::isa<mlir::MemRefType>(src.getType()))
       return mlir::failure();
-    rw.replaceOp(op, firstAddress(rw, loc, src));
+    Value at = firstAddress(rw, loc, src);
+    // The fields of a buffer of records are its bytes where they lie side by
+    // side (#2397).
+    if (auto offsets =
+            op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.offsets");
+        offsets && !offsets.empty()) {
+      Value n = make<mlir::memref::DimOp>(rw, loc, src, 0);
+      Value together;
+      for (auto [i, field] : llvm::enumerate(adaptor.getRest())) {
+        Value per = make<mlir::arith::ConstantIndexOp>(rw, loc, offsets[i]);
+        Value want = make<mlir::arith::AddIOp>(
+            rw, loc, at, make<mlir::arith::MulIOp>(rw, loc, n, per));
+        Value here =
+            make<mlir::arith::CmpIOp>(rw, loc, mlir::arith::CmpIPredicate::eq,
+                                      firstAddress(rw, loc, field), want);
+        together =
+            together
+                ? make<mlir::arith::AndIOp>(rw, loc, together, here).getResult()
+                : here;
+      }
+      Value none = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
+      at = make<mlir::arith::SelectOp>(rw, loc, together, at, none);
+    }
+    rw.replaceOp(op, at);
     return mlir::success();
   }
 };
@@ -3295,11 +3440,68 @@ struct RecPayloadLowering : mlir::OpConversionPattern<RecPayloadOp> {
   }
 };
 
+// The last op, in the block of `row`, that reads the array `row` loads, or
+// null when something but a load or a `len` uses it: a row of a row is read
+// for as long as its own elements are.
+mlir::Operation *lastRead(LoadOp row) {
+  mlir::Operation *last = row;
+  llvm::SmallVector<mlir::Operation *> work(row->getUsers());
+  while (!work.empty()) {
+    mlir::Operation *use = work.pop_back_val();
+    if (!mlir::isa<LoadOp, LenOp>(use))
+      return nullptr;
+    if (mlir::isa<ArrayType>(use->getResult(0).getType()))
+      work.append(use->user_begin(), use->user_end());
+    mlir::Operation *at = row->getBlock()->findAncestorOpInBlock(*use);
+    if (!at)
+      return nullptr;
+    if (last->isBeforeInBlock(at))
+      last = at;
+  }
+  return last;
+}
+
+// Whether `op`, or an op in it, may write or free memory.
+bool mayChangeMemory(mlir::Operation *op) {
+  auto effects = mlir::getEffectsRecursively(op);
+  return !effects ||
+         llvm::any_of(
+             *effects, [](const mlir::MemoryEffects::EffectInstance &e) {
+               return mlir::isa<mlir::MemoryEffects::Write,
+                                mlir::MemoryEffects::Free>(e.getEffect());
+             });
+}
+
+// Marks each load of an array from a buffer of arrays whose elements are all
+// read before any memory changes: they are read where they lie, so that
+// `xs.[k].[i]` does not copy the row to read one of them (#2411).
+void readRowsInPlace(mlir::ModuleOp module) {
+  module.walk([](LoadOp row) {
+    if (!mlir::isa<ArrayType>(row.getType()))
+      return;
+    mlir::Operation *last = lastRead(row);
+    if (!last)
+      return;
+    for (mlir::Operation *op = row; op != last;) {
+      op = op->getNextNode();
+      if (mayChangeMemory(op))
+        return;
+    }
+    row->setAttr(PiaDialect::getInPlaceAttrName(),
+                 mlir::UnitAttr::get(row.getContext()));
+  });
+}
+
 struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(
       StoreOp op, OpAdaptor adaptor,
       mlir::ConversionPatternRewriter &rw) const override {
+    // Its part was written where it lies (readInPlace).
+    if (op->hasAttr(PiaDialect::getInPlaceAttrName())) {
+      rw.eraseOp(op);
+      return mlir::success();
+    }
     Value v = adaptor.getValue();
     // An array into a buffer of arrays: its row, read whole.
     auto buffer = mlir::cast<mlir::MemRefType>(adaptor.getBuffer().getType());
@@ -3738,11 +3940,13 @@ struct StateLockLowering : mlir::OpConversionPattern<StateLockOp> {
 };
 
 bool isContractStatement(mlir::Operation *op) {
-  return mlir::isa<
-      contract::RequiresOp, contract::EnsuresOp, contract::CheckOp,
-      contract::ShowOp, contract::InvariantOp, contract::DecreasesOp,
-      contract::AssertOp, contract::AssumeOp, contract::ObligationOp,
-      contract::HavocOthersOp, contract::ReadsOp, contract::RevealOp>(op);
+  return mlir::isa<contract::RequiresOp, contract::EnsuresOp, contract::CheckOp,
+                   contract::ShowOp, contract::InvariantOp,
+                   contract::DecreasesOp, contract::AssertOp,
+                   contract::AssumeOp, contract::ObligationOp,
+                   contract::HavocOthersOp, contract::ReadsOp,
+                   contract::RevealOp, contract::PlacedOp, contract::TellsOp>(
+      op);
 }
 
 // An op whose results are unused and that has no effect but reading.
@@ -4236,6 +4440,7 @@ void eraseContracts(mlir::ModuleOp module) {
   (void)transforms::splitGenerators(module);
   transforms::settlePerThread(module);
   markStackSources(module);
+  placeSecretMarks(module);
   fenceEscapingProducts(module);
 }
 
@@ -4411,7 +4616,11 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       entries.emplace_back("drop", drop.getValue());
     // An object out of line is at the address its box's inline storage
     // holds; dropping it also gives its block back through the lease.
+    // One that holds a secret is overwritten first, and its entries clear
+    // what they loaded, as any function that holds one does.
     bool outline = g->hasAttr("pia.box_outline");
+    bool secret = g->hasAttr("pia.box_secret");
+    int64_t size = g->getAttrOfType<mlir::IntegerAttr>("pia.box_size").getInt();
     if (outline && !g->hasAttr("pia.box_drop")) {
       b.setInsertionPointToEnd(module.getBody());
       auto entry =
@@ -4422,6 +4631,8 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       b.setInsertionPointToStart(body);
       Value at = body->getArgument(0);
       Value block = make<mlir::LLVM::LoadOp>(b, loc, ptr, at);
+      if (secret)
+        eraseBytes(b, loc, block, size);
       giveBack(b, loc, bytesAfter(b, loc, at, -kBoxObject), block);
       make<mlir::func::ReturnOp>(b, loc, mlir::ValueRange{});
       // The descriptor's drop entry is now this one (defineBoxDescriptors).
@@ -4489,6 +4700,8 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
           make<mlir::func::FuncOp>(b, loc, (g.getSymName() + "$" + k).str(),
                                    b.getFunctionType(inputs, own));
       entry.setPrivate();
+      if (secret)
+        entry->setAttr("pia.holds_secret", b.getUnitAttr());
       mlir::Block *body = entry.addEntryBlock();
       b.setInsertionPointToStart(body);
       Value at = body->getArgument(0);
@@ -4526,6 +4739,8 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       for (llvm::StringRef a : {"pia.stack_limit", "pia.stack_where"})
         if (mlir::Attribute bound = thunk->getAttr(a))
           entry->setAttr(a, bound);
+      if (outline && secret && k == "drop")
+        eraseBytes(b, loc, base, size);
       if (outline && k == "drop")
         giveBack(b, loc, bytesAfter(b, loc, at, -kBoxObject), base);
       mlir::ValueRange back = call.getResults();
@@ -4586,7 +4801,7 @@ void defineBoxDescriptors(mlir::ModuleOp module) {
     g.setLinkage(mlir::LLVM::Linkage::LinkonceODR);
     for (llvm::StringRef a :
          {"pia.box_thunks", "pia.box_leaves", "pia.box_offsets", "pia.box_size",
-          "pia.box_align", "pia.box_drop", "pia.box_outline"})
+          "pia.box_align", "pia.box_drop", "pia.box_outline", "pia.box_secret"})
       g->removeAttr(a);
   }
 }
@@ -4916,6 +5131,8 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   patterns.add<IntToFloatLowering, FloatToIntLowering,
                BitcastLowering<ToBitsOp>, BitcastLowering<FromBitsOp>>(types,
                                                                        ctx);
+  // A secret read in code (ADR 0104).
+  addMarkedPatterns(types, patterns);
   // A buffer shared for a call (ADR 0120).
   patterns.add<ShareLowering>(types, ctx);
   // Atomics (ADR 0052).
@@ -4928,6 +5145,7 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   mlir::populateReturnOpTypeConversionPattern(patterns, types);
   mlir::scf::populateSCFStructuralTypeConversionsAndLegality(types, patterns,
                                                              target);
+  readRowsInPlace(module);
   addHeapLease(module);
   if (mlir::failed(
           mlir::applyPartialConversion(module, target, std::move(patterns))))

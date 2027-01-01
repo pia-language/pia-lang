@@ -1,0 +1,24 @@
+(* Quantifiers that call a function at a sum, which piac writes over the sum
+   (raised_test.sh). *)
+
+let spec held (b : [u8]) (i : usize) : u8 @opaque
+= if i < len b then b.[i] else 0
+
+let lemma every (m : [u8]) (n : usize) (k : usize) : unit
+  requires n <= 5 && k < 9 && len m > 20
+  requires forall (i in 0 .. k). m.[n + i] = held m (n + i)
+  ensures forall (i in 0 .. k). m.[n + i] = held m (n + i)
+= ()
+
+let some (m : [u8]) (n : usize) (k : usize) : bool
+  requires n <= 5 && k < 9 && len m > 20
+  requires exists (i in 0 .. k). m.[n + i] = held m (n + i)
+  ensures result ==> exists (i in 0 .. k). m.[n + i] = held m (n + i)
+= true
+
+(* The sum may be with the variable of the quantifier around it. *)
+let lemma pairs (m : [u8]) (k : usize) : unit
+  requires k < 9 && len m > 20
+  requires forall (j in 0 .. k) (i in 0 .. k). m.[j + i] = held m (j + i)
+  ensures forall (j in 0 .. k) (i in 0 .. k). m.[j + i] = held m (j + i)
+= ()

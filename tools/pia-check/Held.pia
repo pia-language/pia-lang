@@ -1,0 +1,590 @@
+(* Pia.Check.Held: whether what a call may keep is shared with nobody
+   afterwards (ADR 0141, section 6). A call may keep an operand, as the core file
+   says, and a later call may then use it at any time. So what may be the same
+   memory is not written once another may hold it, nor read once another may
+   write it.
+
+   Two lists say which values of the function that may be. `from` marks those
+   that the operand may have come from, and `may` those that hold what one of
+   these does. The rule looks at one operation at a time: what it makes, or
+   writes, may hold what its operands do. The end of a region gives its operands
+   to what the operation around it makes. A plain number holds no memory, and a
+   plain buffer that a call writes no loan.
+
+   What an operation does to memory that one of its operands may be is then
+   read from the operation, with piac's word for what a call may write or keep,
+   and Pia.Check.Access checks that nobody else may hold it where it matters.
+   An operation that the rules do not know may keep all that it is given and
+   write it, and a caller may write what is returned to it.
+
+   Memory from a state is left out, as that state holds it from the start. So
+   are two values that are the same memory when the function starts, which is
+   what a call's goals ask of its arguments. *)
+module Pia.Check.Held : Held
+
+import Pia.Check.CoreFile.Reader { core, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from_row, put }
+import Pia.Check.Access.Access as A
+
+interface Held = sig
+  (** The operations and values of function f. *)
+  let part = type { lo : usize; hi : usize; vb : usize; takes : u32 }
+  (** What the rules below are written with. *)
+  let spec number : (q : u8) -> bool
+  let spec at_up : (c : core) -> (p : part) -> (o : usize) -> usize
+  let spec before_it : (k : code) -> (p : part) -> (o : usize) -> u32
+  let spec unmarked : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (v : u32) -> bool
+  let spec marked : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (v : u32) -> bool
+  let spec within : (from : [u8]) -> (may : [u8]) -> bool
+  let spec touches : (c : core) -> (k : code) -> (p : part) -> (may : [u8]) -> (x : usize) -> bool
+  let spec some_in : (c : core) -> (k : code) -> (p : part) -> (may : [u8]) -> (o : usize) -> (m : u32) -> bool
+  let spec other_in : (c : core) -> (k : code) -> (p : part) -> (o : usize) -> (x : usize) -> bool
+  let spec left_in : (c : core) -> (k : code) -> (p : part) -> (may : [u8]) -> (o : usize) -> bool
+  let spec none_at : (c : core) -> (k : code) -> (p : part) -> (may : [u8]) -> (o : usize) -> bool
+  let spec passes : (q : u8) -> bool
+  let spec part_of : (c : core) -> (k : code) -> (f : usize) -> part
+  (** Bit i of m, or the last for any from there on. *)
+  let spec bit : (m : u32) -> (i : usize) -> bool
+  (** Value v is no plain number. *)
+  let spec holds : (c : core) -> (k : code) -> (p : part) -> (v : u32) -> bool
+  (** Which of the lists' values operation o gives what it is given to. *)
+  let spec ends_part : (c : core) -> (o : usize) -> bool
+  let spec made_lo : (c : core) -> (k : code) -> (p : part) -> (o : usize) -> u32
+  let spec made_hi : (c : core) -> (k : code) -> (p : part) -> (o : usize) -> u32
+  let spec fills : (c : core) -> (k : code) -> (p : part) -> (o : usize) -> (x : usize) -> bool
+  (** Nothing that operation o is given, or gives to, is marked in m, or all
+      of it. *)
+  let spec none_given : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (o : usize) -> bool
+  let spec all_given : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (o : usize) -> bool
+  let spec none_got : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (o : usize) -> bool
+  let spec all_got : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (o : usize) -> bool
+  (** The rule for operation o. *)
+  let spec followed : (c : core) -> (k : code) -> (p : part) -> (from : [u8]) -> (may : [u8]) -> (o : usize) -> bool
+  (** What operation o does to memory that values in `may` may be. *)
+  let spec deed_of : (c : core) -> (k : code) -> (p : part) -> (may : [u8]) -> (o : usize) -> A.deed
+  (** The lists are right for operand x of the file, one of function f. *)
+  let spec traced : (c : core) -> (k : code) -> (p : part) -> (from : [u8]) -> (may : [u8]) -> (x : usize) -> bool
+  let spec told_so : (c : core) -> (k : code) -> (p : part) -> (may : [u8]) -> (arms : [u8]) -> (does : [A.deed]) -> bool
+  (** The same, computed. *)
+  let is_bit : (m : u32) -> (i : usize) -> bool
+    ensures result = bit m i
+  let does_hold : (c : core) -> (k : code) -> (p : part) -> (v : u32) -> bool
+    ensures result = holds c k p v
+  let up_of : (c : core) -> (p : part) -> (o : usize) -> usize
+    ensures result = at_up c p o
+  let was_before : (k : code) -> (p : part) -> (o : usize) -> u32
+    ensures result = before_it k p o
+  let up_from : (lo : usize) -> (hi : usize) -> usize
+    ensures result = (if hi < lo then lo else hi)
+  let gives_none : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (o : usize) -> bool
+    ensures result ==> none_given c k p m o
+  let gets_all : (c : core) -> (k : code) -> (p : part) -> (m : [u8]) -> (o : usize) -> bool
+    ensures result ==> all_got c k p m o
+  let is_within : (from : [u8]) -> (may : [u8]) -> bool
+    ensures result ==> within from may
+  (** Puts what operation o gives to in m, and says whether that is more. *)
+  let note_got : (c : core) -> (k : code) -> (p : part) -> (m : inout mutable [u8]) -> (o : usize) -> bool
+    ensures len m = old (len m)
+  (** Whether nobody else holds the memory where that matters, in a run that
+      starts with no other holder. *)
+  let is_clear : (up : [u32]) -> (places : [u32]) -> (arms : [u8]) -> (does : [A.deed]) -> (came : inout mutable [A.level]) -> (went : inout mutable [A.level]) -> (round : inout mutable [A.level]) -> (seen : inout mutable [u32]) -> (ended : inout mutable [u8]) -> bool
+    requires len up <= 0xffff_fffe
+    ensures result ==> A.checked { up = up; part = places; arms = arms; does = does } { came = came; went = went; round = round } 0
+  (** How many operands in function f that a call may keep nobody else may hold
+      where it matters, by the rules, and how many the rules do not show it of:
+      none where its own goals do not prove it. There is a row to work in for
+      each value of a function in `from` and `may`, for each operation in the
+      others, and one more in `seen`. *)
+  let count : (c : core) -> (k : code) -> (f : usize) -> (from : inout mutable [u8]) -> (may : inout mutable [u8]) -> (arms : inout mutable [u8]) -> (does : inout mutable [A.deed]) -> (came : inout mutable [A.level]) -> (went : inout mutable [A.level]) -> (round : inout mutable [A.level]) -> (seen : inout mutable [u32]) -> (ended : inout mutable [u8]) -> (usize, usize)
+end
+
+let spec part_of (c : core) (k : code) (f : usize) : part
+= { lo = start c.fend f; hi = get c.fend f; vb = start k.vend f; takes = get k.takes f }
+
+let spec bit (m : u32) (i : usize) : bool @opaque = (m >> (if i < 31 then i else 31)) & 1 = 1
+
+let spec number (q : u8) : bool @opaque = q = 94 || q >= 96 && q <= 100 || q = 137
+
+let spec holds (c : core) (k : code) (p : part) (v : u32) : bool @opaque
+= number (means c.class k.types (p.vb +| v)) = false
+
+let spec ends_part (c : core) (o : usize) : bool @opaque
+= let q = means c.class c.oname o in
+  get c.parent o <> 0 && (q = 82 || q = 103 || q = 116 || q = 0)
+
+let spec at_up (c : core) (p : part) (o : usize) : usize = p.lo +| (if get c.parent o = 0 then 0 else get c.parent o - 1)
+
+let spec before_it (k : code) (p : part) (o : usize) : u32 = if o <= p.lo then p.takes else get k.made (o - 1)
+
+let spec made_lo (c : core) (k : code) (p : part) (o : usize) : u32 @opaque
+= if ends_part c o then before_it k p (at_up c p o) else before_it k p o
+
+let spec made_hi (c : core) (k : code) (p : part) (o : usize) : u32 @opaque
+= if ends_part c o then get k.made (at_up c p o) else get k.made o
+
+let spec fills (c : core) (k : code) (p : part) (o : usize) (x : usize) : bool @opaque
+= let q = means c.class c.oname o in
+  let n = x -| start k.uend o in
+  let t = means c.class k.types (p.vb +| get k.uses x) in
+  q = 105 && n = 1 ||
+  q = 8 && t <> 202 && bit (get k.writes o) n ||
+  q = 0
+
+let spec unmarked (c : core) (k : code) (p : part) (m : [u8]) (v : u32) : bool @opaque
+= holds c k p v ==> flag m v = 0
+let spec marked (c : core) (k : code) (p : part) (m : [u8]) (v : u32) : bool @opaque
+= holds c k p v ==> flag m v <> 0
+
+let spec none_given (c : core) (k : code) (p : part) (m : [u8]) (o : usize) : bool @opaque
+= forall (x in start k.uend o .. get k.uend o). unmarked c k p m (get k.uses x)
+let spec all_given (c : core) (k : code) (p : part) (m : [u8]) (o : usize) : bool @opaque
+= forall (x in start k.uend o .. get k.uend o). marked c k p m (get k.uses x)
+
+let spec none_got (c : core) (k : code) (p : part) (m : [u8]) (o : usize) : bool @opaque
+= (forall (v in made_lo c k p o .. made_hi c k p o). unmarked c k p m v) &&
+  (forall (x in start k.uend o .. get k.uend o). fills c k p o x ==> unmarked c k p m (get k.uses x))
+let spec all_got (c : core) (k : code) (p : part) (m : [u8]) (o : usize) : bool @opaque
+= (forall (v in made_lo c k p o .. made_hi c k p o). marked c k p m v) &&
+  (forall (x in start k.uend o .. get k.uend o). fills c k p o x ==> marked c k p m (get k.uses x))
+
+let spec followed (c : core) (k : code) (p : part) (from : [u8]) (may : [u8]) (o : usize) : bool @opaque
+= (none_got c k p from o || all_given c k p from o && means c.class c.oname o <> 201) &&
+  (none_given c k p may o || all_got c k p may o)
+
+let is_bit (m : u32) (i : usize) : bool
+  ensures result = bit m i
+with bit
+= (m >> (if i < 31 then i else 31)) & 1 = 1
+
+let is_number (q : u8) : bool
+  ensures result = number q
+with number
+= q = 94 || q >= 96 && q <= 100 || q = 137
+
+let does_hold (c : core) (k : code) (p : part) (v : u32) : bool
+  ensures result = holds c k p v
+with holds
+= is_number (meaning c.class k.types (p.vb +| v)) = false
+
+let does_end (c : core) (o : usize) : bool
+  ensures result = ends_part c o
+with ends_part
+= let q = meaning c.class c.oname o in
+  row c.parent o <> 0 && (q = 82 || q = 103 || q = 116 || q = 0)
+
+let up_of (c : core) (p : part) (o : usize) : usize
+  ensures result = at_up c p o
+= let u = row c.parent o in p.lo +| (if u = 0 then 0 else u - 1)
+
+let was_before (k : code) (p : part) (o : usize) : u32
+  ensures result = before_it k p o
+= if o <= p.lo then p.takes else row k.made (o - 1)
+
+let low (c : core) (k : code) (p : part) (o : usize) : u32
+  ensures result = made_lo c k p o
+with made_lo
+= if does_end c o then was_before k p (up_of c p o) else was_before k p o
+
+let high (c : core) (k : code) (p : part) (o : usize) : u32
+  ensures result = made_hi c k p o
+with made_hi
+= if does_end c o then row k.made (up_of c p o) else row k.made o
+
+let does_fill (c : core) (k : code) (p : part) (o : usize) (x : usize) : bool
+  ensures result = fills c k p o x
+with fills
+= let q = meaning c.class c.oname o in
+  let n = x -| from_row k.uend o in
+  let t = meaning c.class k.types (p.vb +| row k.uses x) in
+  q = 105 && n = 1 ||
+  q = 8 && t <> 202 && is_bit (row k.writes o) n ||
+  q = 0
+
+let is_unmarked (c : core) (k : code) (p : part) (m : [u8]) (v : u32) : bool
+  ensures result = unmarked c k p m v
+with unmarked
+= does_hold c k p v = false || mark m v = 0
+
+let is_marked (c : core) (k : code) (p : part) (m : [u8]) (v : u32) : bool
+  ensures result = marked c k p m v
+with marked
+= does_hold c k p v = false || mark m v <> 0
+
+let up_from (lo : usize) (hi : usize) : usize
+  ensures result = (if hi < lo then lo else hi)
+= if hi < lo then lo else hi
+
+let gives_none (c : core) (k : code) (p : part) (m : [u8]) (o : usize) : bool
+  ensures result ==> none_given c k p m o
+with none_given
+= let ok : mutable bool = true in
+  let lo : usize = from_row k.uend o in
+  for x in lo .. up_from lo (row k.uend o)
+    invariant ok ==> (forall (y in lo .. x). unmarked c k p m (get k.uses y))
+  do ok <- ok && is_unmarked c k p m (row k.uses x) done;
+  ok
+
+let gives_all (c : core) (k : code) (p : part) (m : [u8]) (o : usize) : bool
+  ensures result ==> all_given c k p m o
+with all_given
+= let ok : mutable bool = true in
+  let lo : usize = from_row k.uend o in
+  for x in lo .. up_from lo (row k.uend o)
+    invariant ok ==> (forall (y in lo .. x). marked c k p m (get k.uses y))
+  do ok <- ok && is_marked c k p m (row k.uses x) done;
+  ok
+
+let gets_none (c : core) (k : code) (p : part) (m : [u8]) (o : usize) : bool
+  ensures result ==> none_got c k p m o
+with none_got
+= let ok : mutable bool = true in
+  let vl : u32 = low c k p o in
+  let vh : u32 = high c k p o in
+  for v in vl .. (if vh < vl then vl else vh)
+    invariant ok ==> (forall (w in vl .. v). unmarked c k p m w)
+  do ok <- ok && is_unmarked c k p m v done;
+  let lo : usize = from_row k.uend o in
+  for x in lo .. up_from lo (row k.uend o)
+    invariant ok ==> (forall (w in vl .. vh). unmarked c k p m w)
+    invariant ok ==> (forall (y in lo .. x). fills c k p o y ==> unmarked c k p m (get k.uses y))
+  do ok <- ok && (does_fill c k p o x = false || is_unmarked c k p m (row k.uses x)) done;
+  ok
+
+let gets_all (c : core) (k : code) (p : part) (m : [u8]) (o : usize) : bool
+  ensures result ==> all_got c k p m o
+with all_got
+= let ok : mutable bool = true in
+  let vl : u32 = low c k p o in
+  let vh : u32 = high c k p o in
+  for v in vl .. (if vh < vl then vl else vh)
+    invariant ok ==> (forall (w in vl .. v). marked c k p m w)
+  do ok <- ok && is_marked c k p m v done;
+  let lo : usize = from_row k.uend o in
+  for x in lo .. up_from lo (row k.uend o)
+    invariant ok ==> (forall (w in vl .. vh). marked c k p m w)
+    invariant ok ==> (forall (y in lo .. x). fills c k p o y ==> marked c k p m (get k.uses y))
+  do ok <- ok && (does_fill c k p o x = false || is_marked c k p m (row k.uses x)) done;
+  ok
+
+let is_followed (c : core) (k : code) (p : part) (from : [u8]) (may : [u8]) (o : usize) : bool
+  ensures result ==> followed c k p from may o
+with followed
+= (gets_none c k p from o || meaning c.class c.oname o <> 201 && gives_all c k p from o) &&
+  (gives_none c k p may o || gets_all c k p may o)
+
+let spec within (from : [u8]) (may : [u8]) : bool @opaque
+= forall (v in 0 .. len from). flag from v <> 0 ==> flag may v <> 0
+
+let spec traced (c : core) (k : code) (p : part) (from : [u8]) (may : [u8]) (x : usize) : bool @opaque
+= flag from (get k.uses x) <> 0 && within from may &&
+  (forall (o in p.lo .. p.hi). followed c k p from may o)
+
+let is_within (from : [u8]) (may : [u8]) : bool
+  ensures result ==> within from may
+with within
+= let ok : mutable bool = true in
+  for v in 0 .. len from
+    invariant ok ==> (forall (w in 0 .. v). flag from w <> 0 ==> flag may w <> 0)
+  do ok <- ok && (mark from v = 0 || mark may v <> 0) done;
+  ok
+
+let follows_all (c : core) (k : code) (p : part) (from : [u8]) (may : [u8]) (x : usize) : bool
+  ensures result ==> traced c k p from may x
+with traced
+= if mark from (row k.uses x) = 0 || is_within from may = false then false
+  else (
+    let ok : mutable bool = true in
+    for o in p.lo .. up_from p.lo p.hi
+      invariant ok ==> (forall (q in p.lo .. o). followed c k p from may q)
+    do ok <- ok && is_followed c k p from may o done;
+    ok)
+
+(* What an operation does. *)
+let spec touches (c : core) (k : code) (p : part) (may : [u8]) (x : usize) : bool @opaque
+= holds c k p (get k.uses x) && flag may (get k.uses x) <> 0
+
+(* Some operand of o that may be the memory is one that the bits m name. *)
+let spec some_in (c : core) (k : code) (p : part) (may : [u8]) (o : usize) (m : u32) : bool @opaque
+= exists (x in start k.uend o .. get k.uend o). touches c k p may x && bit m (x -| start k.uend o)
+
+(* Some operand of o but x may be left holding what another does. *)
+let spec other_in (c : core) (k : code) (p : part) (o : usize) (x : usize) : bool @opaque
+= exists (y in start k.uend o .. get k.uend o). y <> x && fills c k p o y && holds c k p (get k.uses y)
+
+(* The call o may leave it in another operand, where piac does not say how it
+   may keep it. *)
+let spec left_in (c : core) (k : code) (p : part) (may : [u8]) (o : usize) : bool @opaque
+= exists (x in start k.uend o .. get k.uend o).
+    touches c k p may x && bit (get k.keeps o) (x -| start k.uend o) = false && other_in c k p o x
+
+let spec none_at (c : core) (k : code) (p : part) (may : [u8]) (o : usize) : bool @opaque
+= forall (x in start k.uend o .. get k.uend o). touches c k p may x = false
+
+(* What only passes it on, or speaks of it in a contract. *)
+let spec passes (q : u8) : bool @opaque
+= q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q >= 101 && q <= 103 || q = 106 || q = 108 || q = 150 || q = 143 || q = 115 || q = 116 || q = 200 || q = 201 || q = 224
+
+let spec deed_of (c : core) (k : code) (p : part) (may : [u8]) (o : usize) : A.deed @opaque
+= let q = means c.class c.oname o in
+  if none_at c k p may o || passes q then 0
+  else if q = 8 then (
+    if some_in c k p may o (get k.lends o) || left_in c k p may o then 4
+    else if some_in c k p may o (get k.keeps o) then (if some_in c k p may o (get k.writes o) then 7 else 3)
+    else if some_in c k p may o (get k.writes o) then 2 else 1)
+  else if q = 105 then (if touches c k p may (start k.uend o) then 4 else 2)
+  else if q = 104 then 1
+  else if q = 0 then 4
+  else 2
+
+let spec told_so (c : core) (k : code) (p : part) (may : [u8]) (arms : [u8]) (does : [A.deed]) : bool @opaque
+= forall (i in 0 .. len does). i < len arms &&
+    does.[i] = deed_of c k p may (p.lo +| i) && arms.[i] = (if means c.class c.oname (p.lo +| i) = 81 then 1 else 0)
+
+let does_touch (c : core) (k : code) (p : part) (may : [u8]) (x : usize) : bool
+  ensures result = touches c k p may x
+with touches
+= does_hold c k p (row k.uses x) && mark may (row k.uses x) <> 0
+
+let is_some_in (c : core) (k : code) (p : part) (may : [u8]) (o : usize) (m : u32) : bool
+  ensures result = some_in c k p may o m
+with some_in
+= let found : mutable bool = false in
+  let lo : usize = from_row k.uend o in
+  for x in lo .. up_from lo (row k.uend o)
+    invariant found = (exists (y in lo .. x). touches c k p may y && bit m (y -| lo))
+  do found <- found || (does_touch c k p may x && is_bit m (x -| lo)) done;
+  found
+
+let is_other_in (c : core) (k : code) (p : part) (o : usize) (x : usize) : bool
+  ensures result = other_in c k p o x
+with other_in
+= let found : mutable bool = false in
+  let lo : usize = from_row k.uend o in
+  for y in lo .. up_from lo (row k.uend o)
+    invariant found = (exists (z in lo .. y). z <> x && fills c k p o z && holds c k p (get k.uses z))
+  do found <- found || (y <> x && does_fill c k p o y && does_hold c k p (row k.uses y)) done;
+  found
+
+let is_left_in (c : core) (k : code) (p : part) (may : [u8]) (o : usize) : bool
+  ensures result = left_in c k p may o
+with left_in
+= let found : mutable bool = false in
+  let lo : usize = from_row k.uend o in
+  for x in lo .. up_from lo (row k.uend o)
+    invariant found = (exists (y in lo .. x).
+      touches c k p may y && bit (get k.keeps o) (y -| lo) = false && other_in c k p o y)
+  do found <- found || (does_touch c k p may x && is_bit (row k.keeps o) (x -| lo) = false && is_other_in c k p o x) done;
+  found
+
+let is_none_at (c : core) (k : code) (p : part) (may : [u8]) (o : usize) : bool
+  ensures result = none_at c k p may o
+with none_at
+= let none : mutable bool = true in
+  let lo : usize = from_row k.uend o in
+  for x in lo .. up_from lo (row k.uend o)
+    invariant none = (forall (y in lo .. x). touches c k p may y = false)
+  do none <- none && does_touch c k p may x = false done;
+  none
+
+let does_pass (q : u8) : bool
+  ensures result = passes q
+with passes
+= q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q >= 101 && q <= 103 || q = 106 || q = 108 || q = 150 || q = 143 || q = 115 || q = 116 || q = 200 || q = 201 || q = 224
+
+let which (c : core) (k : code) (p : part) (may : [u8]) (o : usize) : A.deed
+  ensures result = deed_of c k p may o
+with deed_of
+= let q = meaning c.class c.oname o in
+  if is_none_at c k p may o || does_pass q then 0
+  else if q = 8 then (
+    if is_some_in c k p may o (row k.lends o) || is_left_in c k p may o then 4
+    else if is_some_in c k p may o (row k.keeps o) then (if is_some_in c k p may o (row k.writes o) then 7 else 3)
+    else if is_some_in c k p may o (row k.writes o) then 2 else 1)
+  else if q = 105 then (let s : usize = from_row k.uend o in if does_touch c k p may s then 4 else 2)
+  else if q = 104 then 1
+  else if q = 0 then 4
+  else 2
+
+let tells_all (c : core) (k : code) (p : part) (may : [u8]) (arms : inout mutable [u8]) (does : inout mutable [A.deed]) : bool
+  ensures len arms = old (len arms) && len does = old (len does)
+  ensures result ==> told_so c k p may arms does
+with told_so
+= if len arms <> len does then false
+  else (
+    for i in 0 .. len does
+      invariant len arms = old (len arms) && len does = old (len does) && len arms = len does
+      invariant forall (j in 0 .. i). does.[j] = deed_of c k p may (p.lo +| j) && arms.[j] = (if means c.class c.oname (p.lo +| j) = 81 then 1 else 0)
+    do
+      does.[i] <- which c k p may (p.lo +| i);
+      arms.[i] <- (if meaning c.class c.oname (p.lo +| i) = 81 then 1 else 0)
+    done;
+    true)
+
+(* The search, which nothing trusts: is_alone checks what it finds. *)
+let note (c : core) (k : code) (p : part) (m : inout mutable [u8]) (v : u32) : bool
+  ensures len m = old (len m)
+= if does_hold c k p v && v < len m && m.[v] = 0 then (m.[v] <- 1; true) else false
+
+let note_given (c : core) (k : code) (p : part) (m : inout mutable [u8]) (o : usize) : bool
+  ensures len m = old (len m)
+= let more : mutable bool = false in
+  let lo : usize = from_row k.uend o in
+  for x in lo .. up_from lo (row k.uend o)
+    invariant len m = old (len m)
+  do (if note c k p m (row k.uses x) then more <- true else ()) done;
+  more
+
+let note_got (c : core) (k : code) (p : part) (m : inout mutable [u8]) (o : usize) : bool
+  ensures len m = old (len m)
+= let more : mutable bool = false in
+  let vl : u32 = low c k p o in
+  let vh : u32 = high c k p o in
+  for v in vl .. (if vh < vl then vl else vh)
+    invariant len m = old (len m)
+  do (if note c k p m v then more <- true else ()) done;
+  let lo : usize = from_row k.uend o in
+  for x in lo .. up_from lo (row k.uend o)
+    invariant len m = old (len m)
+  do (if does_fill c k p o x && note c k p m (row k.uses x) then more <- true else ()) done;
+  more
+
+let trace (c : core) (k : code) (p : part) (from : inout mutable [u8]) (may : inout mutable [u8]) (x : usize) : unit
+  requires p.lo <= p.hi
+  ensures len from = old (len from) && len may = old (len may)
+= for v in 0 .. len from
+    invariant len from = old (len from)
+  do from.[v] <- 0 done;
+  put from (row k.uses x) 1;
+  let left : mutable u32 = 100 in
+  let more : mutable bool = true in
+  while more && left > 0
+    invariant len from = old (len from)
+    decreases left
+  do
+    more <- false;
+    left <- left - 1;
+    for i in 0 .. p.hi - p.lo
+      invariant len from = old (len from)
+    do
+      let o = p.hi - 1 - i in
+      if gets_none c k p from o then ()
+      else if note_given c k p from o then more <- true
+      else ()
+    done
+  done;
+  for v in 0 .. len may
+    invariant len may = old (len may)
+  do may.[v] <- mark from v done;
+  left <- 100;
+  more <- true;
+  while more && left > 0
+    invariant len may = old (len may)
+    decreases left
+  do
+    more <- false;
+    left <- left - 1;
+    for o in p.lo .. p.hi
+      invariant len may = old (len may)
+    do
+      if gives_none c k p may o then ()
+      else if note_got c k p may o then more <- true
+      else ()
+    done
+  done
+
+let raise (a : inout mutable [A.level]) (i : u32) (l : A.level) : bool
+  ensures len a = old (len a)
+= if i < len a && a.[i] < l then (a.[i] <- l; true) else false
+
+let at_level (a : [A.level]) (i : u32) : A.level = if i < len a then a.[i] else 0
+
+let next_level (d : A.deed) (l : A.level) : A.level
+= if (d = 3 || d = 7) && l = 0 then 1 else if d = 4 then 2 else l
+
+(* The operation i is the last in a region of u - 1. *)
+let shut (arms : [u8]) (went : inout mutable [A.level]) (round : inout mutable [A.level]) (i : u32) (u : u32) : bool
+  requires u > 0
+  ensures len went = old (len went) && len round = old (len round)
+= let l = at_level went i in
+  let more = raise went (u - 1) l in
+  if u - 1 < len arms && arms.[u - 1] = 1 then more
+  else raise round (u - 1) l || more
+
+let level_all (up : [u32]) (places : [u32]) (arms : [u8]) (does : [A.deed]) (came : inout mutable [A.level]) (went : inout mutable [A.level]) (round : inout mutable [A.level]) (seen : inout mutable [u32]) : unit
+  requires len up <= 0xffff_fffe
+  ensures len came = old (len came) && len went = old (len went) && len round = old (len round) && len seen = old (len seen)
+= let n : u32 = len up in
+  for i in 0 .. n
+    invariant len came = old (len came) && len went = old (len went) && len round = old (len round)
+  do put came i 0; put went i 0; put round i 0 done;
+  let left : mutable u32 = 100 in
+  let more : mutable bool = true in
+  while more && left > 0
+    invariant len came = old (len came) && len went = old (len went) && len round = old (len round) && len seen = old (len seen)
+    decreases left
+  do
+    more <- false;
+    left <- left - 1;
+    for u in 0 .. len seen
+      invariant len seen = old (len seen)
+    do seen.[u] <- 0 done;
+    for j in 0 .. n
+      invariant len came = old (len came) && len went = old (len went) && len round = old (len round) && len seen = old (len seen)
+    do
+      let u = row up j in
+      let was = row seen u in
+      (if was > 0 && row places (was - 1) = row places j then (
+         if raise came j (at_level went (was - 1)) then more <- true else ())
+       else if u > 0 then (
+         (if raise came j (at_level came (u - 1)) then more <- true else ());
+         (if (u - 1 >= len arms || arms.[u - 1] <> 1) && raise came j (at_level round (u - 1)) then more <- true else ());
+         if was > 0 && shut arms went round (was - 1) u then more <- true else ())
+       else ());
+      (if raise went j (next_level (mark does j) (at_level came j)) then more <- true else ());
+      put seen u (j + 1)
+    done;
+    for u in 1 .. n + 1
+      invariant len came = old (len came) && len went = old (len went) && len round = old (len round) && len seen = old (len seen)
+    do
+      let was = row seen u in
+      if was > 0 && shut arms went round (was - 1) u then more <- true else ()
+    done
+  done
+
+(* Whether nobody else holds the memory where that matters, in a run that
+   starts with no other holder. *)
+let is_clear (up : [u32]) (places : [u32]) (arms : [u8]) (does : [A.deed]) (came : inout mutable [A.level]) (went : inout mutable [A.level]) (round : inout mutable [A.level]) (seen : inout mutable [u32]) (ended : inout mutable [u8]) : bool
+  requires len up <= 0xffff_fffe
+  ensures result ==> A.checked { up = up; part = places; arms = arms; does = does } { came = came; went = went; round = round } 0
+= level_all up places arms does came went round seen;
+  A.clear { up = up; part = places; arms = arms; does = does } { came = came; went = went; round = round } 0 seen ended
+
+(* Whether operand x of the file, of an operation in p, is nobody else's where
+   that matters: `from`, `may`, `arms` and `does` are then right by the rules.
+   The operations of p are nested as `up` and `places` say. *)
+let is_alone (c : core) (k : code) (p : part) (x : usize) (up : [u32]) (places : [u32]) (from : inout mutable [u8]) (may : inout mutable [u8]) (arms : inout mutable [u8]) (does : inout mutable [A.deed]) (came : inout mutable [A.level]) (went : inout mutable [A.level]) (round : inout mutable [A.level]) (seen : inout mutable [u32]) (ended : inout mutable [u8]) : bool
+  requires p.lo <= p.hi && len up <= 0xffff_fffe
+  ensures result ==> traced c k p from may x && told_so c k p may arms does
+  ensures result ==> A.checked { up = up; part = places; arms = arms; does = does } { came = came; went = went; round = round } 0
+= trace c k p from may x;
+  follows_all c k p from may x && tells_all c k p may arms does && is_clear up places arms does came went round seen ended
+
+let count (c : core) (k : code) (f : usize) (from : inout mutable [u8]) (may : inout mutable [u8]) (arms : inout mutable [u8]) (does : inout mutable [A.deed]) (came : inout mutable [A.level]) (went : inout mutable [A.level]) (round : inout mutable [A.level]) (seen : inout mutable [u32]) (ended : inout mutable [u8]) : (usize, usize)
+= let some : mutable usize = 0 in
+  let left : mutable usize = 0 in
+  let p : part = { lo = from_row c.fend f; hi = row c.fend f; vb = from_row k.vend f; takes = row k.takes f } in
+  let n = p.hi -| p.lo in
+  let nv = row k.vend f -| p.vb in
+  if row c.how f <> 0 || n = 0 || n > 0xffff_fffe || p.hi > len c.parent || p.hi > len k.region then ()
+  else
+    for o in p.lo .. p.hi do
+      let keeps = row k.keeps o in
+      let lo : usize = from_row k.uend o in
+      for x in lo .. (if keeps = 0 then lo else up_from lo (row k.uend o)) do
+        if is_bit keeps (x - lo) = false || does_hold c k p (row k.uses x) = false then ()
+        else if meaning c.class c.oname o <> 8 || nv > len from || nv > len may || n > len arms || n > len does || n > len came || n > len went || n > len round || n >= len seen || n > len ended then left <- left +| 1
+        else (
+          if is_alone c k p x c.parent.[p.lo .. p.hi] k.region.[p.lo .. p.hi] from.[0 .. nv] may.[0 .. nv] arms.[0 .. n] does.[0 .. n] came.[0 .. n] went.[0 .. n] round.[0 .. n] seen.[0 .. n + 1] ended.[0 .. n] then some <- some +| 1 else left <- left +| 1)
+      done
+    done;
+  (some, left)

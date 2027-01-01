@@ -173,6 +173,9 @@ private:
       case N::Costs:
         out += cat(" costs ", c->text, " <= ", atom(e));
         break;
+      case N::Tells:
+        out += cat(" tells ", atom(e));
+        break;
       case N::Reads: // a keyword only first on its line (ADR 0060)
         out += cat("\n  reads ", atom(e));
         if (c->kids.size() > 1)
@@ -511,6 +514,8 @@ private:
       return cat("spread ", pattern(kid(e, 0)), " in ", atom(kid(e, 1)),
                  attrs(kid(e, 2)), contracts(kid(e, 3)), " do ",
                  atom(kid(e, 4)), " done");
+    case N::Reading:
+      return cat("read ", atom(kid(e, 0)), " do ", atom(kid(e, 1)), " done");
     case N::While:
       return cat("while ", atom(kid(e, 0)), contracts(kid(e, 1)), " do ",
                  atom(kid(e, 2)), " done");
@@ -579,7 +584,8 @@ private:
     }
     if (head.kind == N::Name && head.text == "cost of" && e.kids.size() == 2)
       return cat("cost of ", atom(*e.kids[1]));
-    std::string out = atom(head);
+    std::string out = cat(
+        e.flags == "unsafe_hazard" ? "@allow(unsafe_hazard) " : "", atom(head));
     for (size_t i = 1; i < e.kids.size(); ++i)
       out += cat(" ", atom(*e.kids[i]));
     return out;

@@ -1,5 +1,5 @@
 (* A loop that changes a number and says of it only what bounds it by another,
-   for check_test.sh: that the number is a `u32` is what no goal asks for. It
+   for facts_test.sh: that the number is a `u32` is what no goal asks for. It
    starts as one of a narrower type, and an iteration leaves one of two
    values, each a `u32` on the path that gives it: a difference there and a
    literal. *)

@@ -1,0 +1,86 @@
+(* A call that leaves every state it may change as it was: its postcondition
+   says what they are after it, and they are that already (ADR 0144). It is
+   asked where a call returns nothing and does nothing that piac cannot see.
+// RUN: piac --verify %s 2>&1 | FileCheck %s
+// RUN: piac --verify --no-lint=redundant_call %s 2>&1 | FileCheck %s --check-prefix=OFF
+// OFF-NOT: [redundant_call]
+*)
+module RedundantCall @trusted
+
+let puts (s : [u8]) : unit ensures true = extern "puts"
+
+let theory Queue @allow(trivial_model) = sig
+  let sort queue
+  let spec none : queue
+  let spec count : (q : queue) -> int
+  let axiom none_count ensures count none = 0
+  let axiom only_none (q : queue) requires count q = 0 ensures q = none
+end
+
+let line : mutable Queue.queue = Queue.none
+let sent : mutable u32 invariant sent <= 1000 = 0
+let open_ : mutable bool = false
+
+(* It succeeds on an empty queue too, so it has no guard. *)
+let drain () : unit ensures Queue.count line = 0 = line <- Queue.none
+
+let set (n : int{0 .. 1000}) : unit ensures sent = n = sent <- n
+
+let reset () : unit ensures sent = 0 && open_ = false
+= sent <- 0; open_ <- false
+
+let send () : unit
+  requires sent < 1000
+  ensures sent = old sent + 1
+= sent <- sent + 1
+
+let send_one () : unit = if sent < 1000 then send () else ()
+
+(* It says something each time, and nobody could tell from its contract. *)
+let say () : unit ensures sent = 0 = sent <- 0; puts "reset"
+
+(* It may have changed `open_`, which it does not say. *)
+let half () : unit ensures sent = 0 = sent <- 0; open_ <- false
+
+let twice () : unit =
+  drain ();
+  (*
+// CHECK: redundant_call.pia:[[@LINE+2]]:3: warning: this call of 'drain' changes nothing: 'line' is proved to be the same after it as before; leave it out [redundant_call]
+  *)
+  drain ()
+
+let known () : unit
+  requires Queue.count line = 0
+=
+  (*
+// CHECK: redundant_call.pia:[[@LINE+2]]:3: warning: this call of 'drain' changes nothing
+  *)
+  drain ()
+
+(* The second is not, and what follows does not take it to be. *)
+let several (n : int{0 .. 900}) : unit =
+  set n; set (n + 1);
+  (*
+// CHECK: redundant_call.pia:[[@LINE+2]]:3: warning: this call of 'set' changes nothing: 'sent'
+  *)
+  set (n + 1);
+  reset (); send (); reset ();
+  (*
+// CHECK: redundant_call.pia:[[@LINE+2]]:3: warning: this call of 'reset' changes nothing: 'sent' and 'open_' are proved to be the same after it as before; leave it out [redundant_call]
+  *)
+  reset ()
+
+(* In a loop only the first time round changes anything, so it stays. *)
+let looped (n : int{0 .. 10}) : unit =
+  for i in 0 .. n do reset () done
+
+let meant () : unit @allow(redundant_call) = drain (); drain (); send_one ()
+
+let main () : i32 =
+  twice (); drain (); known (); several 3; looped 3; meant ();
+  say (); say (); half (); half ();
+  0
+
+(*
+// CHECK-NOT: [redundant_call]
+*)

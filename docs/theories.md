@@ -698,6 +698,8 @@ alloc.pia:18:5: proved: the model 'bits' meets the axiom 'Alloc.apart' [smt]
 
 A running allocator follows the theory through spec-only state ([ADR 0041](adr/0041-allocator-semantics-as-a-theory.md)): a field of a spec-only type, such as `heap : Alloc.heap`, which the verifier sees and codegen erases, with no new keyword. [tests/verify/pool_alloc.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/pool_alloc.pia) is the pool with such a field. Its `take_slot` sets `p.heap <- Alloc.take p.heap s` and ensures `p.heap = Alloc.take (old p.heap) b.i` and `Alloc.live (old p.heap) b.i = false`; its `give_slot` requires `Alloc.live p.heap b.i`. The pool proves once, in the spec `ok`, that its arrays match the heap: a slot is live in the heap exactly when it sits at or above the free stack's top. Its users prove from `Alloc`'s axioms alone, as `reuse` there does. Each pool also has a spec-only `id`, and each block a spec-only `owner`: `give_slot` requires `b.owner = p.id`, so a block goes back only to the pool that handed it out, at no run-time cost (tests/verify/pool_owner_errors.pia shows the failure). Size classes compose pools: in [tests/verify/size_classes.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/size_classes.pia), `general` holds a 16-byte and a 64-byte pool, `alloc n` takes from the smallest class that holds `n` bytes, and `free` gives the block back to the pool of its class. Generic code reaches an allocator through the `Allocator` concept, whose requirements are stated with the theory: in [tests/verify/vec_allocator.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/vec_allocator.pia), `Allocator a t r` requires `held : a -> Alloc.heap` and an `alloc` that leaves the heap unchanged when it fails, and a vector that stores an allocator of any such type proves that a failed `push` leaves the allocator's heap alone. The library's freeing allocators follow the same plan with a theory of their own, [`Pia.Mem.Blocks`](library.md#memory), whose heap is modelled in Lean by a set of block numbers and so has no bound ([ADR 0100](adr/0100-freeing-allocators.md)).
 
+The same module's `Listed` is a theory of the list that a heap links through the first words of blocks it got back. The heap keeps a `list` beside its `heap`, sets it to `push` or `rest` of what it was with each write to such a word, and proves in one spec, `placed`, that every block on the list is live and in no other place. What a word in memory says is assumed where it is read, `first (rest l)`, and nowhere else, so a take that forgot to move the list on would not prove.
+
 ## The target
 
 `Target` is a theory built into the compiler ([ADR 0049](adr/0049-targets-are-theories.md)). It names the facts about the machine a proof may use: pointer width, byte order, the alignment allocations get, page size, cache line and the widest native vector. Each target Pia compiles for is a model of it. A program that names `Target` gets the theory, and the model of the target it is compiled for, with no import:
@@ -908,6 +910,370 @@ let lemma at_most (l : [u8]) (k : int{0..320}) (b : int{1..15}) : unit
 ```
 
 `count_step` takes `k1` beside `k`, rather than `k + 1`, because a trigger cannot hold arithmetic, and both are `int{0..320}`, the type the callers pass, since a conversion in the call would hide the term from the trigger. A buffer of buffers cannot be an axiom's parameter: the solver would need each element's length too. A query whose axioms quantify over buffers runs without Z3's model-based quantifier instantiation, which searches arrays for a long time before giving up, so a false goal fails at once, as "the solver gave up", with no counterexample ([theory_buffers.pia](../tests/verify/theory_buffers.pia)).
+
+## Steps with a guard
+
+Some functions of a theory only make sense for some values: a pop needs a stack that holds something. A `requires` on the abstract function says so once. It is the step's **guard**, and every contract, lemma and line of code that takes the step proves it there, in every module.
+
+<!-- example: guard.pia -->
+<!-- expect: fail -->
+```ocaml
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0
+
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+
+let many = type { n : int where n >= 0 }
+let model counts : Stack = struct
+  let sort items = many
+  let spec none : many = { n = 0 }
+  let spec count (s : many) : int = s.n
+  let spec push (s : many) : many = { n = s.n + 1 }
+  let spec pop (s : many) : many = if s.n > 0 then { n = s.n - 1 } else s
+end
+
+let stack = type { data : [u32; 64]; n : usize; items : Stack.items }
+let spec ok (s : stack) : bool = s.n <= 64 && Stack.count s.items = s.n
+
+let get (s : inout mutable stack) : u32
+  requires ok s && Stack.count s.items > 0
+  ensures ok s && s.items = Stack.pop (old s.items)
+= let i = s.n - 1 in
+  s.n <- i;
+  s.items <- Stack.pop s.items;
+  s.data.[i]
+
+let forgets (s : inout mutable stack) : unit
+  requires ok s
+= s.items <- Stack.pop s.items
+```
+
+`get` proves. `forgets` takes the step where nothing says that there is a value to pop, and fails:
+
+```
+guard.pia:38:14: failed: the precondition of 'Stack.pop' holds [the solver gave up: smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)]
+...
+24 proved, 1 failed, 0 skipped
+```
+
+- **In a contract**, a step stands only where the contract itself shows its guard: in the `requires`, in an `ensures` before it, or to the left of `&&` or `==>`. That the body checks first is not enough, since a caller reads only the contract. For a function that may find the stack empty, write `ensures result ==> Stack.count (old s.items) > 0` before `ensures result ==> s.items = Stack.pop (old s.items)`.
+- **In an axiom**, the guard must follow from the axiom's own `requires`, as in `pop_count`.
+- **The model** defines the step for every value. What it says where the guard fails is never used.
+- **A step that is always allowed has no guard.** Emptying a stack works on an empty one too, so a `clear` takes no `requires`.
+
+The guard works in a [theory over types](#theories-over-types) and across modules too, where the interface carries it ([step_guards.pia](../tests/verify/step_guards.pia), [step_guards_types.pia](../tests/verify/step_guards_types.pia), [tests/modules/step_guards.pia](../tests/modules/step_guards.pia)). How piac checks it is in [theories in the verifier](verifier.md#theories).
+
+## A state that is a theory's value
+
+A theory's value can stand in a module's state, and then contracts speak of the whole module as they speak of a record. `used` and `data` below are what the code keeps, `steps` is what they mean, and the invariant on `steps` says how the two agree ([ADR 0144](adr/0144-shared-state-contracts.md), section 2):
+
+<!-- example: undo.pia -->
+<!-- expect: fail -->
+```ocaml
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+let many = type { n : int where n >= 0 }
+let model counts : Stack = struct
+  let sort items = many
+  let spec none : many = { n = 0 }
+  let spec count (s : many) : int = s.n
+  let spec push (s : many) : many = { n = s.n + 1 }
+  let spec pop (s : many) : many = if s.n > 0 then { n = s.n - 1 } else s
+end
+
+let data : mutable [u32; 64] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0]
+let used : mutable usize = 0
+let steps : mutable Stack.items
+  invariant used <= 64 && Stack.count steps = used
+  = Stack.none
+
+let put (x : u32) : unit
+  requires Stack.count steps < 64
+  ensures steps = Stack.push (old steps)
+= data.[used] <- x;
+  used <- used + 1;
+  steps <- Stack.push steps
+
+let get () : u32
+  requires Stack.count steps > 0
+  ensures steps = Stack.pop (old steps)
+= used <- used - 1;
+  steps <- Stack.pop steps;
+  data.[used]
+
+let forgets () : u32
+  requires Stack.count steps > 0
+= used <- used - 1;
+  data.[used]
+
+let echo (x : u32) : u32
+  requires Stack.count steps < 64
+= put x; get ()
+```
+
+`put` and `get` prove, and `echo` may call `get` because `put` left a value there. `forgets` takes a value out and leaves `steps` as it was, so the invariant fails:
+
+```
+undo.pia:26:24: failed: the postcondition holds [the solver gave up: smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)]
+...
+57 proved, 1 failed, 0 skipped
+```
+
+- **It has no bytes.** A state of a theory's sort, or of another type that only contracts can use, such as `int`, is not in the compiled program, and neither are the assignments to it. Code that reads one to compute something is refused.
+- **An invariant may name other states of its module.** A function that uses one of them takes all that the invariant speaks of. It may rely on the invariant, and leaves it true, also where it names only `used`. So does a function that reaches them through a call, a drop or an operator.
+- **The first values** are proved to meet it together.
+- **Code that comes back**, through a function reference or a box, finds the invariant true, and after it only the invariant is known.
+- **Not yet:** a state that is `@locked` or `@per_thread`, and one that an earlier [REPL](repl.md#state) cell made, can stand only in an invariant of its own.
+
+The examples in [states_together.pia](../tests/verify/states_together.pia), [states_together_errors.pia](../tests/verify/states_together_errors.pia) and [state_logical.pia](../tests/verify/state_logical.pia) show each rule.
+
+## A state that an interface lists
+
+Other modules can speak of a module's state when an interface lists it as `fixed`. They name it in their contracts and never write it ([ADR 0144](adr/0144-shared-state-contracts.md), section 2). Here is the interface of the module above, with eight slots:
+
+<!-- untested: an interface alone; tests/modules/Inputs/undo_history.pia is the tested module -->
+```ocaml
+interface History = sig
+  let theory Stack
+  let steps : fixed Stack.items invariant Stack.count steps <= 8
+  let used_now : () -> usize ensures Stack.count steps = result
+  let put : (x : u32) -> unit @changes(steps)
+    requires Stack.count steps < 8
+    ensures steps = Stack.push (old steps)
+  let get : () -> u32 @changes(steps)
+    requires Stack.count steps > 0
+    ensures steps = Stack.pop (old steps)
+end
+```
+
+A module that imports it can then promise things about the stack, and piac proves that no `get` runs on an empty one:
+
+<!-- untested: needs the interface; tests/modules/state_listed.pia is the tested copy -->
+```ocaml
+import Undo.History as U
+
+let both (x : u32) : u32
+  requires U.Stack.count U.steps < 8
+= U.put x; let n = U.used_now () in U.get ()
+
+let twice () : u32
+  requires U.Stack.count U.steps = 1
+= U.get (); U.get ()    \ failed: the precondition of 'Undo.get' holds
+```
+
+- **`@changes(steps)` is a promise.** You write it by hand for each listed state that a function may change. A function that may change one and does not name it is an error, at the assignment or the call that changes it. So `both` knows that `used_now` left `steps` as it was.
+- **Only the module writes it.** An importer that assigns a listed state gets an error, and so does one whose code reads it: code calls a function, such as `used_now`, and its `ensures` says what the result has to do with the state. A state that has bytes, such as a counter, can be listed too, by the same rules.
+- **The `invariant` in the interface** is what importers know when they know nothing else, such as when `main` starts or after a call that may change the state and does not say how. It must follow from the module's own invariants, which stay private.
+- **The interface's contracts name listed states only**, since an importer could not read the others. The definition's own contract may name any.
+- **A module in between** says nothing by hand. If its function calls `put`, piac records in its interface that it may change `Undo.steps`, and its contracts may name that state, as `marked` does in [listed_between.pia](../tests/modules/Inputs/listed_between.pia).
+- **A call that changes nothing is a warning.** Where a postcondition says what a state is, as `ensures Stack.count steps = 0` of a `clear`, and piac proves that the state is that already, the lint `redundant_call` says to leave the call out ([idioms](idioms.md#the-lints)).
+- **A concept's requirement** can carry `@changes(steps)` too, and its contract can name the state, so generic code knows what each call does to it ([concepts](tour.md#concepts)).
+- **Not yet:** a listed state is one that a single task uses.
+
+The examples are [state_listed.pia](../tests/modules/state_listed.pia), [state_listed_through.pia](../tests/modules/state_listed_through.pia), with a module in between and code that comes back, and the mistakes in [state_changes_errors.pia](../tests/irgen/state_changes_errors.pia) and [state_listed_unproved.pia](../tests/modules/state_listed_unproved.pia).
+
+## A state with a name of its own
+
+A module that hands out queues or files has a state for each one, and no value can hold it: a sender and a receiver would each have a copy. So the module declares one state for each name, and a handle carries the name ([ADR 0144](adr/0144-shared-state-contracts.md), section 3):
+
+<!-- example: queues.pia -->
+<!-- expect: fail -->
+```ocaml
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+
+let sender = type { at : u64; spec id : int }
+let receiver = type { at : u64; spec id : int }
+let ends = type { tx : sender; rx : receiver }
+
+let line (id : int) : mutable Chan.chan = Chan.empty
+let next : mutable int
+  invariant forall (k : int). k >= next ==> unused k
+= 0
+
+let make () : ends @changes(line result.tx.id, next)
+  ensures result.tx.id = result.rx.id && old (unused result.tx.id)
+  ensures unused result.tx.id = false
+  ensures Chan.waiting (line result.rx.id) = 0
+= line next <- Chan.empty;
+  next <- next + 1;
+  { tx = { at = 0; id = next - 1 }; rx = { at = 0; id = next - 1 } }
+
+let push (t : borrowed sender) (x : u32) : unit @changes(line t.id)
+  requires unused t.id = false
+  ensures line t.id = Chan.send (old (line t.id))
+= line t.id <- Chan.send (line t.id)
+
+let pop (r : borrowed receiver) : u32 @changes(line r.id)
+  requires unused r.id = false && Chan.waiting (line r.id) > 0
+  ensures line r.id = Chan.recv (old (line r.id))
+= line r.id <- Chan.recv (line r.id); 0
+
+let relay () : u32
+= let a = make () in
+  let b = make () in
+  push a.tx 1;
+  push b.tx 2;
+  pop a.rx
+
+let crossed () : u32
+= let a = make () in
+  let b = make () in
+  push a.tx 1;
+  pop b.rx
+```
+
+`relay` proves: a send to `b` leaves `a` with what it had. `crossed` sends to one queue and takes from the other, which is empty, and fails:
+
+```
+queues.pia:59:3: failed: the precondition of 'pop' holds [the solver gave up: smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)]
+...
+62 proved, 1 failed, 0 skipped
+```
+
+- **`line k` is the state of the name `k`**, in contracts, invariants and spec state, for any `int`. `line k <- v` changes it. The names never run out, as an `int` has no greatest value.
+- **`@changes(line t.id)`** says that the state of every other name is as it was. The mark may name several, `@changes(line a, line b)`, and one that the call gives, `line result.id`.
+- **`unused k`** holds until a state of the name `k` is assigned. No function makes a name unused again, which a function with a mark promises by itself. `make` keeps the least name that no queue has had in a state of its own, whose invariant says that all from there on are unused.
+- **A function that takes a handle asks that its name is used**, `requires unused t.id = false`. Otherwise someone could write a handle down with a name that `make` has yet to give. `make` ensures it, and it stays so, so the callers have nothing to do.
+- **It has no bytes**, so its type must have none either: a theory's sort or `int`. A table with bytes is a container.
+- **An interface lists it** as `let line (id : int) : fixed Chan.chan`, and a [concept's requirement](tour.md#concepts) may change it, `@changes(line (name s))`.
+- **Not yet:** a cell of the [REPL](repl.md#state) cannot declare one.
+
+The examples are [state_named.pia](../tests/verify/state_named.pia), [state_named_concept.pia](../tests/verify/state_named_concept.pia) and [state_named_unproved.pia](../tests/verify/state_named_unproved.pia), and across modules [named_queue.pia](../tests/modules/Inputs/named_queue.pia), [state_named.pia](../tests/modules/state_named.pia) and [state_named_unproved.pia](../tests/modules/state_named_unproved.pia).
+
+## A state that threads share
+
+A queue's two ends are for two threads. Then what one of them knows can change while it looks away: a sender that has just sent cannot say that something is waiting, as the receiver may have taken it. So the theory says who may take each step, its **sides**, and piac asks of what each function promises that nobody else can make it untrue ([ADR 0144](adr/0144-shared-state-contracts.md), section 4):
+
+<!-- example: shared.pia -->
+<!-- expect: fail -->
+```ocaml
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let side sender @many = send
+  let side receiver = recv
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+
+let sender = type { at : u64; spec id : int }
+  @linear @sealed @side(Chan.sender id)
+let receiver = type { at : u64; spec id : int }
+  @linear @sealed @side(Chan.receiver id)
+let ends = type { tx : sender; rx : receiver }
+
+let line (id : int) : mutable Chan.chan
+  invariant Chan.waiting (line id) >= 0
+= Chan.empty
+
+let make () : ends @changes(line result.tx.id)
+  ensures result.tx.id = result.rx.id
+= let spec i : int = fresh line in
+  line i <- Chan.empty;
+  { tx = { at = 0; id = i }; rx = { at = 0; id = i } }
+
+let push (t : borrowed sender) (x : u32) : unit @changes(line t.id)
+= line t.id <- Chan.send (line t.id)
+
+let ready (r : borrowed receiver) : bool
+  ensures result ==> Chan.waiting (line r.id) > 0
+= false
+
+let pop (r : borrowed receiver) : u32 @changes(line r.id)
+  requires Chan.waiting (line r.id) > 0
+= line r.id <- Chan.recv (line r.id); 0
+
+let drain (r : borrowed receiver) (n : usize) : unit @changes(line r.id)
+= for i in 0 .. n do
+    if ready r then (let _ = pop r in ()) else ()
+  done
+
+let fan (t : borrowed sender) (n : usize) : unit @changes(line t.id)
+= spread i in 0 .. n do push t 1 done
+
+let push_one (t : borrowed sender) : unit @changes(line t.id)
+  ensures Chan.waiting (line t.id) > 0
+= line t.id <- Chan.send (line t.id)
+```
+
+`pop` may rely on what `ready` said, however long ago that was: others can only send, which leaves more waiting. `push_one` promises what the receiver can undo, and fails:
+
+```console
+$ piac --verify shared.pia
+...
+shared.pia:59:3: failed: this still holds after the step 'recv', which another thread may take
+  counterexample in the model 'counts': t.at = 0, t.id = 2, the name that changes = 2, its state before that step = 1
+...
+203 proved, 1 failed, 0 skipped
+```
+
+- **First ask whether a state is needed.** A fact that only the holder of one handle can change is simpler as a spec field of the handle, which needs no mark and which no loop or call forgets. `up` of a `number` in [`Pia.Sync.Handover`](library.md#writing-a-lock) says that its turn has come. Use a state for what two handles say of one thing.
+- **`let side receiver = recv`** in the theory lists the steps that one holder may take, several with commas. `let side sender @many = send` may have any number of holders. A theory with sides is one whose states threads share, and a module has one state of it, [with names](#a-state-with-a-name-of-its-own).
+- **`@side(Chan.receiver id)`** marks the type of a value that holds the side, of the state that its field `id` names. The type is `@linear` and `@sealed`, so nobody copies one or makes one up. A side for one holder is made once for each name, by the function that is the first to use the name, and only one task at a time can use it. One that is `@many` can be made again from another, and a `spread` can share it.
+- **`fresh line`** is a name that no state has had, for the function that makes the handles: `let spec i : int = fresh line in ...`. There always is one. That the names of handles were given is asked for and promised without being written, in loops too.
+- **What stands.** Each clause of a function that takes a step has a goal for every step that somebody else may take, with that step's guard assumed, and one for a new name. Somebody else is every other side, and the function's own unless it holds the only one. A clause that does not stand is an error that names the step.
+- **`old (line r.id)`** is the state just before the function's own step, not at the call. `ensures line r.id = Chan.recv (old (line r.id))` does not stand, since senders go on.
+- **One step for each call.** A function takes one step of a shared state on any path, and calls nothing else that uses it: between two steps others may take theirs. A loop or a `spread` calls a function that takes the step.
+- **Handing a side over.** After a function took a handle for good, `(r : moved receiver)`, nobody can say what its new holder does, so the state of that name may change. In a module that has the state, an exported function says so, `@changes(line r.id)`, in its interface or its definition. piac works it out for a private one, and for an importer's functions.
+- **A lambda may hold a side** that it borrows or takes over, and steps through it when it runs. What its caller knows of the state is forgotten where a call may run it, as after any call that may run other tasks. That the names of handles were given is never forgotten.
+- **An assumption** of a trusted function about a shared state is held to the same: what the function promises from it has to stand after the steps of others.
+- **An invariant** of a shared state is about one name, `invariant Chan.waiting (line id) >= 0`, and no other state's invariant speaks of it.
+- **What it does not show** is that the bytes do what the state says. In a real queue `ready` reads an atomic, and that what it reads has to do with `line r.id` is still an [`assume`](tour.md) with a reason, as in `Pia.Sync`.
+- **Not yet:** a concept's requirement cannot name a shared state, and a module state cannot keep a handle.
+
+That a thread which is proved as if it were alone breaks no guard among others, in any order of all their steps, is proved in Lean (`threads_sound` in [Contract.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Contract.lean)). The examples are [state_sides.pia](../tests/verify/state_sides.pia) and [state_sides_unproved.pia](../tests/verify/state_sides_unproved.pia), and across modules [sided_queue.pia](../tests/modules/Inputs/sided_queue.pia) and [state_sides.pia](../tests/modules/state_sides.pia), and for a generic module [sided_pipe.pia](../tests/modules/Inputs/sided_pipe.pia) and [its importer](../tests/modules/sided_pipe.pia). The library's channel between tasks, [`Pia.Task.Crew.Chan`](library.md), is stated this way.
 
 ## Theories over types
 

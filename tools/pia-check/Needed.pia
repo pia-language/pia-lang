@@ -5,10 +5,10 @@
    that work both of their sides out: `b >= 1 && a % b = 0` divides also where b
    is 0. What the right side is does not matter there, so piac lets its goals
    assume that the left one leaves the answer open. Here is the rule for when it
-   may: the operation's value has one reader in all of its function, and either
-   that is an `&&`, `||` or `==>` with it on the right, where the condition says
-   that the left one leaves it open, or what the reader makes matters under that
-   condition, by the same rule.
+   may: each reader of what the operation makes, in all of its function, is either
+   an `&&`, `||` or `==>` with it on the right, where the condition says that the
+   left one leaves it open, or an operation that makes something, which matters
+   under that condition by the same rule.
 
    Code that runs is not like that: it has no such operations that a goal hangs
    on, but a division that it works out for nothing still stops it. So the
@@ -18,7 +18,8 @@ module Pia.Check.Needed : Needed
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, means, start, arg_of, row, meaning, from_row }
-import Pia.Check.Values.Values { base, notes, known, term_at, operand, has, top, of_one, made_by, is_known, the_term, the_operand, does_have, the_top, is_of_one }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_one, is_known, the_term, the_operand, does_have, the_top, is_of_one }
+import Pia.Check.Names.Names { made_by }
 
 interface Needed = sig
   (** Use u is the only one of the function f that reads value v. *)
@@ -38,9 +39,14 @@ interface Needed = sig
   (** What operation i makes goes to a contract and nowhere else, in at most d
       steps. *)
   let spec stated : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (d : u32) -> bool
-  (** What operation i makes matters only where the term t is true, which at
-      most d steps show. *)
-  let spec needs : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> (d : u32) -> bool
+  (** Value v is one that operation i makes. *)
+  let spec makes : (k : code) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
+  (** Use u is operand a of operation r of function f. *)
+  let spec at_use : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (u : u32) -> (r : u32) -> (a : u32) -> bool
+  (** What use w reads matters there only where the term t is true, which at most
+      d steps show, or, where `made`, what operation w makes, which is something:
+      it matters only there to each use of it. *)
+  let spec matters : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (made : bool) -> (w : u32) -> (t : u32) -> (d : u32) -> bool
   (** The rule. *)
   let spec needed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> bool
   let is_needed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> bool
@@ -83,12 +89,23 @@ let rec spec stated (c : core) (k : code) (f : usize) (b : base) (i : u32) (d : 
 = let q = means c.class c.oname (b.op + i) in
   q >= 1 && q <= 5 || d > 0 && (exists (r in 0 .. max u32) (a in 0 .. 64). sole c k f b i r a && stated c k f b r (d - 1))
 
-let rec spec needs (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) (d : u32) : bool @opaque
+let spec makes (k : code) (f : usize) (b : base) (i : u32) (v : u32) : bool @opaque
+= made_by k f b i <= v && v < get k.made (b.op + i)
+
+let spec at_use (c : core) (k : code) (f : usize) (b : base) (u : u32) (r : u32) (a : u32) : bool @opaque
+= let o : usize = b.op + r in
+  b.op = start c.fend f && o < get c.fend f && u = start k.uend o +| a && u < get k.uend o
+
+let rec spec matters (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (made : bool) (w : u32) (t : u32) (d : u32) : bool @opaque
   decreases d
-= d > 0 && (exists (r in 0 .. max u32) (a in 0 .. 64). sole c k f b i r a && (a = 1 && open c k l n f b r t || needs c k l n f b r t (d - 1)))
+= d > 0 &&
+  (if made then
+     get k.gives (b.op + w) >= 1 &&
+     (forall (u in start k.uend (start c.fend f) .. start k.uend (get c.fend f)). makes k f b w (get k.uses u) ==> matters c k l n f b false u t (d - 1))
+   else exists (r in 0 .. max u32) (a in 0 .. 64). at_use c k f b w r a && (a = 1 && open c k l n f b r t || matters c k l n f b true r t (d - 1)))
 
 let spec needed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool @opaque
-= (get k.speaks f <> 0 || stated c k f b i 64) && needs c k l n f b i t 64
+= (get k.speaks f <> 0 || stated c k f b i 64) && matters c k l n f b true i t 128
 
 (* The one use of value v in function f, or 0xffff_ffff when it has none or
    more. *)
@@ -186,11 +203,18 @@ let lemma goes_on (c : core) (k : code) (f : usize) (b : base) (i : u32) (r : u3
 with stated
 = ()
 
-let lemma leaves (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (r : u32) (a : u32) (t : u32) (d : u32) : unit
-  requires d > 0 && r < max u32 && a < 64 && sole c k f b i r a
-  requires a = 1 && open c k l n f b r t || needs c k l n f b r t (d - 1)
-  ensures needs c k l n f b i t d
-with needs
+let lemma leaves (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (u : u32) (r : u32) (a : u32) (t : u32) (d : u32) : unit
+  requires d > 0 && r < max u32 && a < 64 && at_use c k f b u r a
+  requires a = 1 && open c k l n f b r t || matters c k l n f b true r t (d - 1)
+  ensures matters c k l n f b false u t d
+with matters
+= ()
+
+let lemma all_settle (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) (d : u32) : unit
+  requires d > 0 && get k.gives (b.op + i) >= 1
+  requires forall (u in start k.uend (start c.fend f) .. start k.uend (get c.fend f)). makes k f b i (get k.uses u) ==> matters c k l n f b false u t (d - 1)
+  ensures matters c k l n f b true i t d
+with matters
 = ()
 
 let lemma ends_there (c : core) (k : code) (f : usize) (b : base) (i : u32) (d : u32) : unit
@@ -210,17 +234,57 @@ let rec is_stated (c : core) (k : code) (f : usize) (b : base) (i : u32) (d : u3
     let some, r, a = the_reader c k f b i in
     if some && is_stated c k f b r (d - 1) then (goes_on c k f b i r a d; true) else false)
 
-let rec does_need (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) (d : u32) : bool
-  ensures result ==> needs c k l n f b i t d
+(* The operation that use u is an operand of, and which one, or no. *)
+let place_of (c : core) (k : code) (f : usize) (b : base) (u : u32) : (some : bool, r : u32, a : u32)
+  ensures some ==> r < max u32 && a < 64 && at_use c k f b u r a
+with at_use
+= let ob : usize = b.op in
+  let r = reader c k b f u in
+  let from = from_row k.uend (ob + r) in
+  if b.op <> from_row c.fend f || r = max u32 || ob + r >= row c.fend f || u < from || u >= row k.uend (ob + r) then (false, 0, 0)
+  else if u - from >= 64 then (false, 0, 0)
+  else (true, r, u - from)
+
+(* Whether use u reads what operation i makes. *)
+let is_read (k : code) (f : usize) (b : base) (i : u32) (from : u32) (to : u32) (u : u32) : bool
+  requires from = made_by k f b i && to = get k.made (b.op + i)
+  ensures result = makes k f b i (get k.uses u)
+with makes
+= let v = row k.uses u in from <= v && v < to
+
+(* `left` is how many more operations may be looked at: what they make can be
+   read over and over. *)
+let rec does_need (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) (d : u32) (left : inout mutable u32) : bool
+  ensures result ==> matters c k l n f b true i t d
+  decreases d
+= let ob : usize = b.op in
+  if d < 2 || left = 0 || row k.gives (ob + i) = 0 then false
+  else (
+    left <- left - 1;
+    let from = if i = 0 then row k.takes f else row k.made (ob + i - 1) in
+    let to = row k.made (ob + i) in
+    let lo = from_row k.uend (from_row c.fend f) in
+    let hi = from_row k.uend (row c.fend f) in
+    let good : mutable bool = true in
+    for u in lo .. hi
+      invariant good ==> (forall (x in lo .. u). makes k f b i (get k.uses x) ==> matters c k l n f b false x t (d - 1))
+    do
+      if good = false || is_read k f b i from to u = false || does_settle c k l n f b u t (d - 1) left then () else good <- false
+    done;
+    if good then (all_settle c k l n f b i t d; true) else false)
+
+let rec does_settle (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (u : u32) (t : u32) (d : u32) (left : inout mutable u32) : bool
+  ensures result ==> matters c k l n f b false u t d
   decreases d
 = if d = 0 then false
   else (
-    let some, r, a = the_reader c k f b i in
+    let some, r, a = place_of c k f b u in
     if some = false then false
-    else if a = 1 && is_open c k l n f b r t then (leaves c k l n f b i r a t d; true)
-    else if does_need c k l n f b r t (d - 1) then (leaves c k l n f b i r a t d; true)
+    else if a = 1 && is_open c k l n f b r t then (leaves c k l n f b u r a t d; true)
+    else if does_need c k l n f b r t (d - 1) left then (leaves c k l n f b u r a t d; true)
     else false)
 
 let is_needed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool
 with needed
-= does_need c k l n f b i t 64 && (row k.speaks f <> 0 || is_stated c k f b i 64)
+= let left : mutable u32 = 256 in
+  does_need c k l n f b i t 128 left && (row k.speaks f <> 0 || is_stated c k f b i 64)

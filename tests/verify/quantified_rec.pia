@@ -1,0 +1,191 @@
+(* A quantifier over a recursive type ranges over the values the type has
+   (#2221): the integers, lengths and records' `where`s of a payload, at any
+   depth, are part of the range. So a `forall` may use them, and an `exists`,
+   or a `forall` to the left of `==>`, cannot be met by a value that breaks
+   them. A theory's axiom over a recursive type speaks of no other values
+   either.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let box = let (t : type) => type { slot : [t]; owner : int }
+
+let span = type { lo : u8; hi : u8 } where lo <= hi
+
+let rec tree = type
+  | Leaf of u8
+  | Range of span
+  | Many of { all : [span] }
+  | Node of { left : box tree; key : u8 }
+
+(* What the type says is there to use, a level down as well. *)
+let holds () : unit
+  ensures forall (t : tree).
+            (match t with
+             | Leaf x -> x <= 255
+             | Range r -> r.lo <= r.hi
+             | Many m -> len m.all > 2 ==> m.all.[2].lo <= m.all.[2].hi
+             | Node n -> n.key <= 255)
+  ensures forall (t : tree).
+            (match t with
+             | Leaf x -> true
+             | Range r -> true
+             | Many m -> true
+             | Node n -> len n.left.slot = 1 ==>
+                 (match n.left.slot.[0] with
+                  | Leaf x -> x <= 255
+                  | Range r -> r.lo <= r.hi
+                  | Many m -> true
+                  | Node below -> true))
+  ensures forall (a : [tree; 2]).
+            (match a.[1] with
+             | Leaf x -> true | Range r -> r.lo <= r.hi
+             | Many m -> true | Node n -> true)
+  ensures exists (t : tree).
+            (match t with
+             | Leaf x -> x = 3 | Range r -> false
+             | Many m -> false | Node n -> false)
+  ensures exists (t : tree).
+            (match t with
+             | Leaf x -> false | Range r -> r.lo = 3 && r.hi = 9
+             | Many m -> false | Node n -> false)
+= ()
+
+(* No tree has a payload out of its range, or one that breaks its `where`. *)
+let no_leaf () : unit
+  ensures exists (t : tree).
+            (match t with
+             | Leaf x -> x > 255 | Range r -> false
+             | Many m -> false | Node n -> false)
+= ()
+
+let no_range () : unit
+  ensures exists (t : tree).
+            (match t with
+             | Leaf x -> false | Range r -> r.lo > r.hi
+             | Many m -> false | Node n -> false)
+= ()
+
+let no_element () : unit
+  ensures exists (t : tree).
+            (match t with
+             | Leaf x -> false | Range r -> false
+             | Many m -> len m.all > 2 && m.all.[2].lo > m.all.[2].hi
+             | Node n -> false)
+= ()
+
+(* A theory whose axiom is true of every tree, and of no `Leaf 256`. *)
+let theory Weigh = sig
+  let spec weight : (t : tree) -> u8
+  let axiom small (t : tree)
+    @trigger(weight t)
+    ensures (match t with
+             | Leaf x -> x <= 255 | Range r -> r.lo <= r.hi
+             | Many m -> true | Node n -> true)
+end
+
+let model weigh : Weigh = struct
+  let spec weight (t : tree) : u8
+  = match t with
+    | Leaf x -> x | Range r -> r.lo | Many m -> 0 | Node n -> n.key
+end
+
+let sound () : unit
+  requires Weigh.weight (Leaf 3) = 3
+  ensures 1 = 2
+= ()
+
+(* A `forall` that is assumed holds of each value a program makes or reads. *)
+let given (t : tree) : unit
+  requires forall (u : tree). Weigh.weight u > 4
+  ensures Weigh.weight t > 4
+= ()
+
+let made (r : span) (xs : [span]) : unit
+  requires forall (u : tree). Weigh.weight u > 4
+= (let t : tree = Range r in
+   let m : tree = Many { all = xs } in
+   assert (Weigh.weight t > 4);
+   assert (Weigh.weight m > 4))
+
+let read (xs : [tree]) (i : usize) : unit
+  requires i < len xs
+  requires forall (u : tree). Weigh.weight u > 4
+= (let t : tree = xs.[i] in assert (Weigh.weight t > 4))
+
+(* A contract may name any value, also one that breaks its `where`. That does
+   not make it a tree, so the `forall` says nothing of it. *)
+let spec w (t : tree) : u8 @opaque
+= match t with
+  | Leaf x -> x | Range r -> r.lo | Many m -> 0 | Node n -> n.key
+
+let spec crossed () : tree = Range { lo = 7; hi = 3 }
+
+let spec hidden () : tree @opaque = Range { lo = 7; hi = 3 }
+
+let from_spec () : unit
+  requires forall (t : tree). w t >= 0
+  requires w (crossed ()) >= 0
+  ensures 1 = 2
+= ()
+
+let from_opaque () : unit
+  requires forall (t : tree). w t >= 0
+  requires w (hidden ()) >= 0
+  ensures 1 = 2
+= ()
+
+let from_contract (a : u8) (b : u8) : unit
+  requires forall (t : tree). w t >= 0
+  requires w (Range { lo = a; hi = b }) >= 0
+  ensures a <= b
+= ()
+
+let lemma from_lemma (a : u8) (b : u8) : unit
+  requires forall (t : tree). w t >= 0
+  ensures a <= b
+= (let t = Range { lo = a; hi = b } in assert (w t >= 0))
+
+(* One that keeps it is a tree, and so is one over memory. *)
+let stated (xs : [span]) : unit
+  requires forall (t : tree). w t > 4
+  ensures w (Range { lo = 1; hi = 2 }) > 4
+  ensures w (Many { all = xs }) > 4
+= ()
+
+(* Elements that break the `where` fail where they are stored. *)
+let stored (xs : inout [span]) (a : u8) (b : u8) : unit
+  requires len xs = 1
+  requires forall (t : tree). w t >= 0
+= (xs.[0] <- { lo = a; hi = b };
+   let t : tree = Many { all = xs } in
+   assert (w t >= 0))
+
+(*
+// CHECK: quantified_rec.pia:22:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:28:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:39:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:43:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:47:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:55:3: failed: the postcondition holds
+// CHECK: quantified_rec.pia:62:3: failed: the postcondition holds
+// CHECK: quantified_rec.pia:69:3: failed: the postcondition holds
+// CHECK: quantified_rec.pia:94:3: failed: the postcondition holds
+// CHECK: quantified_rec.pia:100:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:107:4: proved: the assertion holds
+// CHECK: quantified_rec.pia:108:4: proved: the assertion holds
+// CHECK: quantified_rec.pia:113:29: proved: the assertion holds
+// CHECK: quantified_rec.pia:127:12: failed: the precondition of 'w' holds
+// CHECK: quantified_rec.pia:128:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:133:12: failed: the precondition of 'w' holds
+// CHECK: quantified_rec.pia:134:3: failed: the postcondition holds
+// CHECK: quantified_rec.pia:139:12: failed: the precondition of 'w' holds
+// CHECK: quantified_rec.pia:140:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:146:48: failed: the precondition of 'w' holds
+// CHECK: quantified_rec.pia:146:40: proved: the assertion holds
+// CHECK: quantified_rec.pia:145:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:151:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:152:3: proved: the postcondition holds
+// CHECK: quantified_rec.pia:159:4: failed: the element meets the 'where' of its type 'span'
+// CHECK: quantified_rec.pia:161:4: proved: the assertion holds
+// CHECK: 21 proved, 10 failed, 0 skipped
+*)

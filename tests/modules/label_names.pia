@@ -1,0 +1,34 @@
+(* A record label with the name of an imported function stays a label in the
+   interface artifact, in a literal, a pattern and a contract, and
+   the function's uses beside it are written with its module's path (#2362).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/label_names_base.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/label_names.pia
+// RUN: cat %t/Demo.Labels.Labels.piai | FileCheck --check-prefix=IFACE %s
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Labels.Labels { r, make, same, first, read }
+
+let made (y : u32) : unit
+  requires y > 3
+  ensures (make y).takes = y && (make y).gives
+  ensures first (make y) = y
+= ()
+
+let agree (a : r) (b : r) : unit
+  requires same a && same b
+  ensures a.takes = b.takes
+= ()
+
+let taken (a : r) : u32
+  ensures result = first a
+= read a
+
+(*
+// IFACE: ensures a = { takes = result; gives = a.gives }
+// IFACE: = { takes = y; gives = Demo.Labels.Base.takes y }
+// IFACE: = (Demo.Labels.Base.gives = a.takes)
+// IFACE: { takes = t; gives = _ } -> t
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)

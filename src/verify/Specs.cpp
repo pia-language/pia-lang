@@ -91,14 +91,7 @@ void Encoder::declareSpecFunction(mlir::func::FuncOp f) {
       break;
     Type ft =
         domain.empty() ? sort : mlir::smt::SMTFuncType::get(ctx_, domain, sort);
-    // A theory's functions keep their names, `Lip.lip`, so queries
-    // that combine theories never confuse them (ADR 0036).
-    if (!theoryOf(f).empty())
-      funs.push_back(create<mlir::smt::DeclareFunOp>(
-          ft, b_.getStringAttr(smtSymbol(f.getSymName()))));
-    else
-      funs.push_back(create<mlir::smt::DeclareFunOp>(
-          ft, b_.getStringAttr(specSymbol(f, funs.size()))));
+    funs.push_back(declareSpec(f, funs.size(), ft));
     funs.back().getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
   }
   if (ok && !funs.empty())
@@ -115,11 +108,8 @@ void Encoder::declareSpecFunction(mlir::func::FuncOp f) {
     Type ft = domain.empty()
                   ? bvType()
                   : mlir::smt::SMTFuncType::get(ctx_, domain, bvType());
-    std::string name =
-        theoryOf(f).empty() ? specSymbol(f, 0) : smtSymbol(f.getSymName());
     std::string suffix = f.getNumResults() == 1 ? "!len" : cat("!len", k);
-    Value lenFun = create<mlir::smt::DeclareFunOp>(
-        ft, b_.getStringAttr(cat(name, suffix)));
+    Value lenFun = declareSpec(f, 0, ft, suffix);
     lenFun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
     abstractLens_[{f.getOperation(), static_cast<unsigned>(k)}] = lenFun;
   }
@@ -145,9 +135,17 @@ void Encoder::define(Value fact) {
 // So is each slice's length a length, which `a.[0 .. k - 1]`'s is not
 // there.
 // Code's are in their types where its path runs.
-Value Encoder::argsInRange(mlir::Block &entry, Demand &args) {
+// With `exact`, for a definition that ends whatever its arguments are, one of a
+// recursive type may be any term.
+Value Encoder::argsInRange(mlir::Block &entry, Demand &args, bool exact) {
   Value ok = args.onPath.empty() ? boolConst(true) : args.path;
   for (mlir::BlockArgument a : entry.getArguments()) {
+    // What a value under a quantifier holds past a buffer's length, or a
+    // contract makes, is any term of the datatype.
+    if (auto rt = mlir::dyn_cast<RecType>(a.getType());
+        rt && !exact && recQuantified(rt) && !args.onPath.contains(a))
+      if (Value v = args.values.lookup(a))
+        ok = andOf(ok, recOk(v, rt));
     if (Value in = args.within.lookup(a))
       ok = andOf(ok, in);
     if (!args.computed.contains(a) || args.loose.contains(a) ||
@@ -363,11 +361,33 @@ void Encoder::stateValue(llvm::ArrayRef<Value> results, const Demand &pre) {
   llvm::SmallVector<Value> flat;
   if (!specified && !flatSpecArgs(fn_, pre, flat))
     return;
-  for (auto [k, r] : llvm::enumerate(results)) {
+  auto state = [&](Value p) {
+    assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr("always"));
+  };
+  // What the code gives for result k, or null where that depends on what a
+  // call may give, which has a new constant here and says nothing to a caller.
+  auto given = [&](unsigned k) {
     Demand args = pre;
-    Value app = specified ? specCall(fn_, k, args) : applySpecFun(fn_, k, flat);
+    const auto unknowns = unknowns_;
+    const auto names = nextName_;
+    Value app = specCall(fn_, k, args);
+    return unknowns_ == unknowns && nextName_ == names ? app : Value();
+  };
+  for (auto [k, r] : llvm::enumerate(results)) {
+    Value app = specified ? given(k) : applySpecFun(fn_, k, flat);
     if (app && r && app.getType() == r.getType())
-      assertTerm(eq(r, app))->setAttr("pia.axiom", b_.getStringAttr("always"));
+      state(eq(r, app));
+  }
+  // A call in a contract of one that returns a record says what its code gives
+  // for each field too, where one in code only names it (stepCall).
+  if (specified || !definesFields(fn_))
+    return;
+  for (auto [k, r] : llvm::enumerate(results)) {
+    if (Value app = given(k); app && r && app.getType() == r.getType())
+      state(eq(r, app));
+    if (auto it = mlir::dyn_cast<IntType>(fn_.getResultTypes()[k]))
+      if (Value named = applySpecFun(fn_, k, flat))
+        state(inRange(named, it));
   }
 }
 
@@ -392,7 +412,7 @@ std::string Encoder::coreArgs(mlir::Block &entry, const Demand &args) {
   return out;
 }
 
-// For runMeaning: `fact`, where `pre` holds.
+// For runMeaning: `fact`, if any, where `pre` holds.
 void Encoder::stateMeaning(Value pre, Value fact) {
   auto mark = [&](Value p, llvm::StringRef what) {
     if (isTrue(p))
@@ -409,7 +429,8 @@ void Encoder::stateMeaning(Value pre, Value fact) {
     else
       mark(p, "requires");
   }
-  mark(fact, pre ? "ensures" : "always");
+  if (fact)
+    mark(fact, pre ? "ensures" : "always");
 }
 
 Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
@@ -437,7 +458,11 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   // it has no recursion, so the body is a term, and a fact inside a
   // quantifier about it needs no definition, which an assumed `forall`
   // could not use (ADR 0044: a lambda's body at its caller).
-  if (!isSpecFunction(callee) && definesValue(callee)) {
+  bool fields = definesFields(callee);
+  bool unfolds = !isSpecFunction(callee) && (definesValue(callee) || fields) &&
+                 !mlir::isa<mlir::FloatType>(rt);
+  Value byBody;
+  if (unfolds) {
     unsigned before = unknowns_;
     Demand body;
     body.call = true;
@@ -450,6 +475,8 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
       if (k < ret.getNumOperands())
         def = demand(ret.getOperand(k), body);
     });
+    if (def && def.getType() != app.getType())
+      def = Value(); // a slice's placeholder, as below
     Value pre = boolConst(true);
     bool guarded = false;
     for (auto r : entry.getOps<contract::RequiresOp>()) {
@@ -461,7 +488,7 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
       guarded = true;
     }
     if (def && unknowns_ == before) {
-      if (!guarded)
+      if (!guarded && !fields)
         return def;
       if (auto it2 = mlir::dyn_cast<IntType>(rt)) {
         if (meaning)
@@ -469,7 +496,19 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
         else
           define(inRange(app, it2));
       }
-      return ite(pre, def, app);
+      byBody = guarded ? ite(pre, def, app) : def;
+      if (!fields)
+        return byBody;
+      // Code's calls, and what the postconditions say, which may be what no
+      // solver works out from the body, are of the function's applications:
+      // each is its field's value.
+      Value where = andOf(argsInRange(entry, args), pre);
+      if (meaning)
+        stateMeaning(where, eq(app, def));
+      else
+        define(implies(where, eq(app, def)));
+      if (entry.getOps<contract::EnsuresOp>().empty())
+        return byBody;
     }
   }
   // The body was proved to return a value of the result type, and to
@@ -533,6 +572,13 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
         facts = andOf(facts, p);
     });
     ensuresStack_.pop_back();
+    // It says nothing, at the cost of `rec.tree.ok` for each argument.
+    if (!meaning && entry.getOps<contract::EnsuresOp>().empty() &&
+        llvm::any_of(entry.getArguments(), [&](mlir::BlockArgument a) {
+          auto r = mlir::dyn_cast<RecType>(a.getType());
+          return r && recQuantified(r);
+        }))
+      ok = false;
     if (ok && unknowns_ == before && meaning) {
       stateMeaning(pre, facts);
     } else if (ok && unknowns_ == before) {
@@ -550,7 +596,7 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   // Only spec functions unfold their body past here; an imported or
   // ordinary pure function is known only by its contract (#375).
   if (!isSpecFunction(callee))
-    return app;
+    return byBody ? byBody : app;
   // An @opaque function's definition is a fact only where a `reveal`
   // asks for it (ADR 0063). A call met before the reveal gets it then.
   if (((callee->hasAttr("pia.opaque") && !meaning &&
@@ -614,6 +660,15 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
     if (auto larger = ret.getOperand(k).getDefiningOp<mlir::scf::IfOp>();
         larger && larger->hasAttr("pia.cost_max") &&
         larger.getNumResults() == 1) {
+      // A cost is no negative number, but what a spec makes of one may be
+      // (#2373).
+      auto ranged = mlir::dyn_cast<IntType>(ret.getOperand(k).getType());
+      bool negative = !ranged || ranged.isSigned();
+      auto atMost = [&](Value part, Value whole) {
+        if (!negative || mlir::isa<mlir::smt::IntType>(part.getType()))
+          return boundAtMost(part, whole);
+        return cmp(mlir::smt::BVCmpPredicate::sle, part, whole);
+      };
       Value fact;
       llvm::SmallVector<Value, 2> parts;
       for (mlir::Region *arm :
@@ -625,12 +680,19 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
           break;
         }
         parts.push_back(part);
-        Value le = boundAtMost(part, app);
+        Value le = atMost(part, app);
         fact = fact ? andOf(fact, le) : le;
       }
       // And at most their sum, when it does not wrap, so a concrete
       // instance, whose costs are known, still has a known bound.
-      if (fact && parts.size() == 2) {
+      // A sum with a negative number may be below both, so there the bound
+      // is at most one of them.
+      if (fact && parts.size() == 2 && negative) {
+        fact = andOf(fact, create<mlir::smt::OrOp>(boolType(),
+                                                   llvm::SmallVector<Value>{
+                                                       atMost(app, parts[0]),
+                                                       atMost(app, parts[1])}));
+      } else if (fact && parts.size() == 2) {
         Value sum;
         if (mlir::isa<mlir::smt::IntType>(parts[0].getType()))
           sum = create<mlir::smt::IntAddOp>(
@@ -649,7 +711,16 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
     if (def && mlir::isa<ArrayType>(rt))
       def = body.arrays.lookup(ret.getOperand(k));
   });
-  Value pre = argsInRange(entry, args);
+  // Nor is a slice what it stands for among the terms (semantics), and a call
+  // tells nobody what a slice result holds, so it has no definition (#2314).
+  if (def && def.getType() != app.getType())
+    def = Value();
+  bool ends = !measureOf(callee) && !callee->hasAttr("pia.recursive_group");
+  callee.walk([&](mlir::func::CallOp c) {
+    if (c.getCallee() == callee.getSymName())
+      ends = false;
+  });
+  Value pre = argsInRange(entry, args, /*exact=*/ends);
   for (auto r : entry.getOps<contract::RequiresOp>()) {
     // An invariant of an element read from a buffer holds: it does not
     // guard the definition (#1504).

@@ -1,0 +1,26 @@
+(* What an interface says of a state must be so (ADR 0144, section 2): the
+   state is the module's, with the type listed, and '@changes' names listed
+   ones.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+module Tank : Taps
+
+interface Taps = sig
+  let level : fixed u32
+  let depth : fixed u8
+  let width : fixed u32
+  let look : () -> u32 @changes(hidden)
+end
+
+let level : mutable u32 = 0
+let depth : mutable u32 = 0
+let hidden : mutable u32 = 0
+let look () : u32 = level
+
+let main () : i32 = 0
+
+(*
+// CHECK: state_listed_errors.pia:10:3: error: the module 'Tank' does not meet 'Taps': 'depth' has type u32
+// CHECK: state_listed_errors.pia:11:3: error: the module 'Tank' does not meet 'Taps': no state 'width'; the module defines one as 'let width : mutable t = e'
+// CHECK: state_listed_errors.pia:12:33: error: 'hidden' is a state that no interface lists, so importers do not know it: add 'let hidden : fixed ...', or leave it out of '@changes'
+*)

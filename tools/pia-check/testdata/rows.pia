@@ -1,0 +1,31 @@
+(* What pia-check reads of a buffer whose elements are slices or arrays: how long
+   the slice is that the code loads from it, and what that slice holds. *)
+
+let pt = type { x : u8; y : u16 }
+let line = type { at : [pt]; id : u32 }
+
+(* The index into a row is checked against its own length. *)
+let inner (xs : [[u8]]) : u8
+  requires len xs > 1 && len xs.[1] > 2
+  requires xs.[1].[2] = 7
+  ensures result = 7
+= let row = xs.[1] in row.[2]
+
+(* The fields of a record are slices of one length. *)
+let field (xs : [line]) : u16
+  requires len xs > 1 && len xs.[1].at > 1
+  ensures result = xs.[1].at.[1].y
+= xs.[1].at.[1].y
+
+(* A row of rows, each an array. *)
+let deep (xs : [[[u8; 2]; 3]]) : u8
+  requires len xs > 1 && xs.[1].[2].[0] = 5
+  ensures result = 5
+= xs.[1].[2].[0]
+
+let firsts (xs : [[u8]]) : usize
+= let n : mutable usize = 0 in
+  for i in 0 .. len xs invariant n <= i do
+    if len xs.[i] > 0 && xs.[i].[0] = 1 then n <- n + 1
+  done;
+  n

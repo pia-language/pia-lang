@@ -1,0 +1,59 @@
+(* A write to part of a buffer's element (#2410): an element of an array in a
+   buffer, of an array field of a record in one, and a field of a field. What
+   the write leaves is known, a record's `where` is asked of what was written,
+   and a copy taken before keeps what it had.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let pair = type { x : u32; v : [u32; 2] }
+let outer = type { p : pair; g : [[u32; 4]; 3]; n : u32 }
+let small = type { a : [u32; 3]; n : u32 } where a.[0] <= n
+
+let cell (xs : inout mutable [[u32; 4]]) (i : usize) (v : u32) : unit
+  requires len xs > 1 && i < 4
+  ensures xs.[0].[i] = v && xs.[1].[i] = old xs.[1].[i]
+= xs.[0].[i] <- v
+
+let deep (xs : inout mutable [outer]) (i : usize) (j : usize) (v : u32) : unit
+  requires len xs > 1 && i < 3 && j < 4
+  ensures xs.[1].g.[i].[j] = v && xs.[1].n = old xs.[1].n
+  ensures xs.[0].g.[i].[j] = old xs.[0].g.[i].[j]
+= xs.[1].g.[i].[j] <- v
+
+let field (xs : inout mutable [outer]) (v : u32) : unit
+  requires len xs > 0
+  ensures xs.[0].p.x = v && xs.[0].p.v.[1] = old xs.[0].p.v.[1]
+= xs.[0].p.x <- v
+
+let before (xs : inout mutable [pair]) (v : u32) : u32
+  requires len xs > 0
+  ensures result = old xs.[0].v.[1]
+= let was = xs.[0].v in xs.[0].v.[1] <- v; was.[1]
+
+let from_itself (xs : inout mutable [pair]) : unit
+  requires len xs > 0 && xs.[0].v.[0] < 9
+  ensures xs.[0].v.[1] = (old xs.[0].v.[0]) + 1
+= xs.[0].v.[1] <- xs.[0].v.[0] + 1
+
+\ States that hold an array, a record of one, and a record of records.
+let data : mutable [u32; 8] = [0; 0; 0; 0; 0; 0; 0; 0]
+let s : mutable small = { a = [0; 0; 0]; n = 5 }
+let put (i : usize) (v : u32) : unit
+  requires i < 8
+  ensures data.[i] = v
+  ensures i <> 3 ==> data.[3] = old data.[3]
+= data.[i] <- v
+let keeps (v : u32) : unit
+  ensures s.a.[2] = v && s.a.[1] = old s.a.[1] && s.n = old s.n
+= s.a.[2] <- v
+
+\ These three are wrong.
+let breaks (v : u32) : unit = s.a.[0] <- v
+let lies (v : u32) : unit ensures s.a.[1] = v = s.a.[2] <- v
+let past (i : usize) : unit = data.[i] <- 1
+
+(*
+// CHECK: write_parts.pia:50:31: failed: the element meets the 'where'
+// CHECK: write_parts.pia:51:27: failed: the postcondition holds
+// CHECK: write_parts.pia:52:31: failed: the index is within bounds
+// CHECK: 3 failed, 0 skipped
+*)

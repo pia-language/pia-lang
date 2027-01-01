@@ -1,0 +1,16 @@
+(* A module between, which has no state of its own: `both` says nothing of
+   Listed.Count's `n`, so its interface records that it may change it, and
+   `marked` and `seen` name it in their contracts. *)
+module Listed.Between : Passes
+
+import Listed.Count.Counts as C
+
+interface Passes = sig
+  let both : () -> unit
+  let seen : () -> u32 ensures result = C.n
+  let marked : () -> unit @changes(C.n) ensures C.n >= old C.n
+end
+
+let both () : unit = C.bump (); C.bump ()
+let seen () : u32 = C.now ()
+let marked () : unit = C.bump ()

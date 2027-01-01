@@ -1,0 +1,36 @@
+(* What goals take a function of a specification to mean, beside its code: a
+   definition with a number in it, one that is revealed by name, one that calls
+   itself, which holds only where it may be called, and one over a buffer that
+   asks for two things at once. *)
+let spec near (x : u32) (y : u32) : bool = x <= y && y - x >= 7777
+
+let spec far (x : u32) (y : u32) : bool @opaque = x <= y && y - x >= 5555
+
+let rec spec fall (n : int{0..90}) : int{0..180}
+  decreases n
+= if n = 0 then 0 else (if fall (n - 1) <= 178 then fall (n - 1) + 2 else 180)
+
+let spec head (xs : [u8]) (i : usize) : bool
+  requires i > 3 && i < len xs
+= xs.[i] < 201
+
+let lemma apart (x : u32) (y : u32) : unit
+  requires near x y && y <= 1000000
+  ensures x < y
+= ()
+
+let lemma opened (x : u32) (y : u32) : unit
+  requires far x y && y <= 1000000
+  ensures x < y
+  with far
+= ()
+
+let lemma first (n : int{0..90}) : unit
+  requires n = 0
+  ensures fall n = 0
+= ()
+
+let first_is (xs : [u8]) : bool
+  requires len xs > 5
+  ensures result ==> head xs 4
+= xs.[4] < 100

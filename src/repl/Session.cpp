@@ -1673,6 +1673,15 @@ struct Session::Impl {
       }
     std::set<std::string> stateNames;
     for (const StateDecl &d : su.states) {
+      // An imported module's (ADR 0144): that module holds its value, so no
+      // cell is given it.
+      if (d.foreign) {
+        for (auto u = su.uses.begin(); u != su.uses.end();) {
+          llvm::erase(u->second, d.name);
+          u = u->second.empty() ? su.uses.erase(u) : std::next(u);
+        }
+        continue;
+      }
       stateNames.insert(d.name);
       newItems.erase(d.name); // replaced by its initial value's function
     }

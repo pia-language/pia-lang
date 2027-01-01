@@ -36,6 +36,22 @@ std::vector<sema::FuncSig *> Gen::valuesOf(const Node &a) {
 
 std::vector<sema::FuncSig *> Gen::overloadSet(const std::string &name) {
   std::vector<sema::FuncSig *> out;
+  // A function entered from outside is renamed behind its wrapper, with
+  // the calls of its name. A call of the name may still mean another
+  // function: a requirement that a generic's constraints promise, or
+  // another module's. The wrapper is for callers with no state (#2423).
+  if (llvm::StringRef written = name;
+      written.consume_front(sema::kStatefulPrefix)) {
+    if (auto it = overloads_.find(name); it != overloads_.end())
+      for (const std::string &symbol : it->second)
+        if (auto s = sigs_.find(symbol); s != sigs_.end())
+          out.push_back(&s->second);
+    for (sema::FuncSig *sig : overloadSet(written.str()))
+      if (!(sig->item && isStateEntry(*sig->item)) &&
+          !llvm::is_contained(out, sig))
+        out.push_back(sig);
+    return out;
+  }
   // An instance made through an adapter calls the adapter's functions,
   // in place of any with the same parameter types.
   if (auto a = adapted_.find(name); a != adapted_.end())
@@ -131,23 +147,24 @@ std::vector<sema::FuncSig *> Gen::overloadSet(const std::string &name) {
     return false;
   };
   if (name.find('.') == std::string::npos)
-    for (auto &[cname, item] : concepts_) {
-      llvm::StringRef module = llvm::StringRef(cname).rsplit('.').first;
-      if (module == cname)
-        continue;
-      bool needed = false;
-      for (const syntax::NodePtr &r : item->kids[3]->kids)
-        needed |= r->kind == NodeKind::SigVal && r->text == name;
-      if (!needed)
-        continue;
-      if (auto m = overloads_.find(cat(module.str(), ".", name));
-          m != overloads_.end())
-        for (const std::string &symbol : m->second)
-          if (auto s = sigs_.find(symbol); s != sigs_.end())
-            if (!llvm::is_contained(out, &s->second) && !shadowed(s->second))
-              out.push_back(&s->second);
-    }
+    if (auto req = requirementIndex().modules.find(name);
+        req != requirementIndex().modules.end())
+      for (const std::string &module : req->second) {
+        if (auto m = overloads_.find(cat(module, ".", name));
+            m != overloads_.end())
+          for (const std::string &symbol : m->second)
+            if (auto s = sigs_.find(symbol); s != sigs_.end())
+              if (!llvm::is_contained(out, &s->second) && !shadowed(s->second))
+                out.push_back(&s->second);
+      }
   return out;
+}
+
+// The functions that may meet a requirement `name`: those behind their
+// wrappers, which say what states they take, in place of the wrappers.
+std::vector<sema::FuncSig *> Gen::meetingSet(const std::string &name) {
+  std::string behind = sema::kStatefulPrefix + name;
+  return overloadSet(overloads_.contains(behind) ? behind : name);
 }
 
 // The module an imported item came from: its `from:M` flag.
@@ -207,10 +224,11 @@ std::vector<std::string> Gen::recordModules(llvm::ArrayRef<Type> types) {
 // exact type over a conversion), or equal on all of them and not
 // generic while the other is. The unique candidate that beats every
 // other viable one is called.
-R Gen::genOverloadedCall(const Node &n, const std::string &name,
+R Gen::genOverloadedCall(const Node &n, const std::string &called,
                          const std::vector<sema::FuncSig *> &set,
                          const Node *targs,
                          const std::vector<const Node *> &args, Type expected) {
+  const std::string name(sema::behindWrapper(called)); // as written
   // A lemma's arguments are spec, `spent c` included, when every
   // candidate is a lemma, as they are once one is chosen.
   bool lemmas = llvm::all_of(set, [](const sema::FuncSig *s) {
@@ -229,7 +247,7 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
         R last = std::nullopt;
         for (const std::string &c : counters) {
           std::string saved = std::exchange(costCounter_, c);
-          last = genOverloadedCall(n, name, set, targs, args, expected);
+          last = genOverloadedCall(n, called, set, targs, args, expected);
           costCounter_ = saved;
           if (!last)
             return std::nullopt;
@@ -353,7 +371,7 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
   };
   for (sema::FuncSig *cand : set) {
     std::string label =
-        !cand->isGeneric() ? cat("'", cand->name, "'")
+        !cand->isGeneric() ? cat("'", sema::behindWrapper(cand->name), "'")
         : generics == 1
             ? cat("the generic '", name, "'")
             : cat("the generic '", name, "' at line ", cand->item->loc.line);
@@ -532,6 +550,19 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
     if (llvm::any_of(viable, fits))
       llvm::erase_if(viable, [&](const Candidate &c) { return !fits(c); });
   }
+  // So is `widen b` or `make h v` of a type the module boxes as two
+  // concepts: each concept has its own, and they differ only in the box they
+  // return (ADR 0046, #2312).
+  auto boxes = [&] {
+    return viable.size() > 1 && llvm::all_of(viable, [](const Candidate &c) {
+             return c.origin->item && hasFlag(*c.origin->item, "box_widen");
+           });
+  };
+  if (expected && boxes()) {
+    auto fits = [&](const Candidate &c) { return c.sig->result == expected; };
+    if (llvm::any_of(viable, fits))
+      llvm::erase_if(viable, [&](const Candidate &c) { return !fits(c); });
+  }
   auto beats = [&](const Candidate &a, const Candidate &b) {
     bool better = false;
     for (size_t i = 0; i < a.score.size(); ++i) {
@@ -594,6 +625,18 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
                        "most specific first");
       unmade(general);
       return genCall(n, general, args, &early);
+    }
+    if (boxes()) {
+      std::string made;
+      for (size_t i = 0; i < viable.size(); ++i) {
+        if (i)
+          made += i + 1 == viable.size() ? " or " : ", ";
+        made += typeName(viable[i].sig->result);
+      }
+      explain(nullptr, "they differ only in the box they make");
+      return fail(n,
+                  cat("this '", name, "' could make a ", made,
+                      "; say which, as in 'let b : box C = ", name, " ...'"));
     }
     std::string why = cat("the call of '", name, "' with ", argTypes(),
                           " is ambiguous between");

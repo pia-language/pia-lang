@@ -18,3 +18,11 @@ py_test(
     main = "imac_tests_test.py",
     size = "small",
 )
+
+py_test(
+    name = "gaps_test",
+    srcs = ["gaps_test.py"],
+    data = ["//tools/pia-check:gaps"],
+    main = "gaps_test.py",
+    size = "small",
+)

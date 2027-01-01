@@ -10,6 +10,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "support/Cat.h"
 #include "syntax/Embeds.h"
+#include "syntax/NamedStates.h"
 #include "syntax/RecTypes.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
@@ -139,7 +140,8 @@ bool isBuiltinTypeName(std::string_view name) {
 
 mlir::Type specOnlyPart(mlir::Type t) {
   if (!t) return {};
-  if (mlir::isa<UnboundedIntType, RealType, SortType>(t)) return t;
+  if (mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(t))
+    return t;
   if (auto a = mlir::dyn_cast<ArrayType>(t))
     return specOnlyPart(a.getElementType());
   if (auto s = mlir::dyn_cast<SliceType>(t))
@@ -260,6 +262,8 @@ std::string typeName(mlir::Type t) {
   if (mlir::isa<UnboundedIntType>(t)) return "int";
   if (mlir::isa<RealType>(t)) return "real";
   if (auto so = mlir::dyn_cast<SortType>(t)) return so.getName().str();
+  if (auto n = mlir::dyn_cast<NamesType>(t))
+    return cat("one ", typeName(n.getValueType()), " for each name");
   if (auto r = mlir::dyn_cast<RecType>(t)) return r.getName().str();
   if (auto s = spellShape(t))
     return *s;
@@ -513,6 +517,20 @@ mlir::Type TypeResolver::resolve(const Node &type) {
       }
       for (auto it = typeScopes_.rbegin(); it != typeScopes_.rend(); ++it)
         if (auto p = it->find(type.text); p != it->end()) return p->second;
+      // `let line (id : int) : mutable Chan.chan` (ADR 0144, section 3).
+      if (type.text == syntax::kNamesType && type.kids.size() == 1) {
+        mlir::Type v = resolve(*type.kids[0]);
+        if (v && type.flags != "used" &&
+            !mlir::isa<UnboundedIntType, RealType, SortType>(v)) {
+          diags_.error(type.kids[0]->loc,
+                       cat("a state with a name holds what no code reads, such "
+                           "as a value of a theory's sort, and '",
+                           typeName(v),
+                           "' has bytes: a table of those is a container"));
+          return {};
+        }
+        return v ? NamesType::get(&ctx_, v) : mlir::Type();
+      }
       if (mlir::Type t = builtin(type.text)) return t;
       if (mlir::Type t = named(type.text)) return t;
       // `@level(2)`: a type that only tells the levels of locks apart.
@@ -1361,7 +1379,7 @@ static mlir::Type buildType(const std::string &name, const Node &value,
              attr->text != "secret" && attr->text != "concurrent" &&
              attr->text != "sendable" && attr->text != "shareable" &&
              attr->text != "local" && attr->text != "migrates" &&
-             attr->text != "waits")
+             attr->text != "waits" && attr->text != "side")
       diags.error(attr->loc, cat("the attribute @", attr->text,
                                  " on a type is not supported yet"));
   }
@@ -2170,6 +2188,16 @@ static bool checkLiterals(const Node &item, const TypeResolver &types,
   return ok;
 }
 
+bool takesValueParams(const Node &type, TypeResolver &types) {
+  std::set<std::string> declared;
+  const Node *cur = &type;
+  for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get())
+    declared.insert(cur->kids[0]->text);
+  FuncSig sig;
+  valueParamsIn(type, types, declared, sig);
+  return !sig.valueParams.empty();
+}
+
 // "regions:r,s" (irgen/Regions.cpp) -> {r, s}.
 static std::vector<std::string> regionsOf(llvm::StringRef flags) {
   std::vector<std::string> out;
@@ -2302,6 +2330,7 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     // `(w : borrowed(r) [u8])` says a read-only parameter's slices are in
     // the region `r`, as a field's `borrowed(r)` does (#1469).
     if (const Node *l = findLender(annot); l && l->flags == "region") {
+      param.inRegion = true;
       if (findLentAnnot(annot) != &annot) {
         diags.error(l->loc,
                     cat("'borrowed(", l->text,
@@ -2769,6 +2798,14 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
             if (c->kind == NodeKind::Requires) return true;
           return false;
         };
+        // A type boxed as two concepts has a `make` for each, told apart by
+        // the box the call's context expects (ADR 0046, #2312).
+        auto boxes = [](const Node &it) {
+          return (" " + it.flags + " ").find(" box_widen ") !=
+                 std::string::npos;
+        };
+        if (boxes(item) && boxes(*other.item) && sig.result != other.result)
+          continue;
         if (same && !hasRequires(item) && !hasRequires(*other.item)) {
           error(item.loc, cat("'", name,
                               "' is already defined with these "

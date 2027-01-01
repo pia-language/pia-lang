@@ -62,5 +62,5 @@ let lowered () : unit @suspends = level <- 1; wait pause; assert level = 1
 // CHECK: :48:3: failed: the assertion holds
 // CHECK: :54:3: failed: the assertion holds
 // CHECK: :58:59: failed: the assertion holds
-// CHECK: 54 proved, 5 failed, 0 skipped
+// CHECK: 58 proved, 5 failed, 0 skipped
 *)

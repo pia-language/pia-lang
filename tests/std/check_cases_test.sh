@@ -44,7 +44,7 @@ report="$("$piac" --test --no-lint --cases="$made" "${paths[@]}" "$src")" &&
 [ "$(tail -1 <<<"$report")" = "wrote 5 rows to $made/check.cases.pia" ]
 diff "$rows" "$made/check.cases.pia"
 diff - <(sed -n '/ proved, /,$p' <<<"$report" | sed "s|^$src:[0-9:]* ||; /^wrote /d") <<'EXPECTED'
-165 proved, 0 failed, 0 skipped
+168 proved, 0 failed, 0 skipped
 passed: the property 'c_max' held in 100 runs [0 rows discarded, seed 1033677670765982926; its proof rests on the contract of the extern 'c_max']
 failed: the property 'c_middle' does not hold at a = 1, b = 255, result = 0 [run 4; 0 rows discarded, seed 3990723356135162644, 4 rows made from the solver's; made smaller in 71 replays]
   call: c_middle 1 255

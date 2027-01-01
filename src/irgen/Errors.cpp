@@ -18,6 +18,7 @@ R Gen::genWhile(const Node &n) {
       l, types, values(vars),
       [&](OpBuilder &ob, Location, mlir::ValueRange args) {
         OpBuilder::InsertionGuard guard(b_);
+        Addresses here(addresses_, addresses_);
         b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
         pushScope();
         // MLIR gives each argument its first value's location, and with it
@@ -28,6 +29,7 @@ R Gen::genWhile(const Node &n) {
         // The condition starts a round: it sees what the body stores too.
         enterLoop(l, n);
         R c;
+        keepSides();
         if (keepSealed(vars) && genLoopAnnots(annots))
           c = genExpr(cond, boolType());
         if (c && !isBool(c->type)) {
@@ -45,6 +47,7 @@ R Gen::genWhile(const Node &n) {
         if (!ok)
           return;
         OpBuilder::InsertionGuard guard(b_);
+        Addresses here(addresses_, addresses_);
         b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
         pushScope();
         setValues(vars, args);
@@ -324,6 +327,7 @@ const Node *Gen::hoistable(const Node &root) {
       }
       break;
     case NodeKind::While:
+    case NodeKind::Reading: // its exits stay inside
     case NodeKind::Handle:
     case NodeKind::Defer: // cleanup runs later, and cannot fail
     case NodeKind::Lambda:

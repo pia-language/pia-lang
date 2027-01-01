@@ -1,0 +1,17 @@
+(* Functions that tell more than their interface says
+   (tests/modules/tells.pia). *)
+module TellingMore : Oracle
+
+interface Oracle = sig
+  let key : type
+  let shown : (k : key) -> u32
+    tells k
+  let odd : (k : key) -> u32
+    tells k.raw & 1
+  let quiet : (k : key) -> u32
+end
+
+let key = type { raw : u32 } @secret(shown)
+let shown (k : key) : u32 = k.raw
+let odd (k : key) : u32 = shown k
+let quiet (k : key) : u32 = shown k & 0

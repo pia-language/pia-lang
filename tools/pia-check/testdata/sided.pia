@@ -1,0 +1,24 @@
+(* A state that threads share, for raised_test.sh: a name that is `fresh` is one
+   that no state has had, and what is said of one that is not used stands
+   whatever others do (ADR 0144, section 4). *)
+let theory Bell = sig
+  let sort bell
+  let spec quiet : bell
+  let spec ring : (b : bell) -> bell
+  let side ringer = ring
+end
+let model rings : Bell = struct
+  let sort bell = int
+  let spec quiet : bell = 0
+  let spec ring (b : bell) : bell = b + 1
+end
+let ringer = type { at : u64; spec id : int } @linear @sealed @side(Bell.ringer id)
+let bell (id : int) : mutable Bell.bell = Bell.quiet
+let make () : ringer @changes(bell result.id)
+  ensures old (unused result.id) && bell result.id = Bell.quiet
+= let spec i : int = fresh bell in
+  bell i <- Bell.quiet;
+  { at = 0; id = i }
+let toll (r : borrowed ringer) : unit @changes(bell r.id)
+  ensures bell r.id = Bell.ring (old (bell r.id))
+= bell r.id <- Bell.ring (bell r.id)

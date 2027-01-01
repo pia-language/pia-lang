@@ -7,6 +7,8 @@ def opOf : String × List Nat × List Nat × List Act → Option BoardOp
   | ("Pia.Sync.Handover.draw", [_], [n], _) => some (.draw n)
   | ("Pia.Sync.Handover.may_read", [_, _], _, _) => some .look
   | ("Pia.Sync.Handover.may_write", [_, _], _, _) => some .look
+  | ("Pia.Sync.Handover.stay_to_read", [_, _], _, _) => some .look
+  | ("Pia.Sync.Handover.stay_to_write", [_, _], _, _) => some .look
   | ("Pia.Sync.Handover.look", [_], _, _) => some .look
   | ("Pia.Sync.Handover.start_read", [_, n], _, _) => some (.startRead n)
   | ("Pia.Sync.Handover.end_read", [_], _, _) => some .endRead
@@ -23,6 +25,7 @@ theorem code_fits : (calls.all fun c =>
 /-- And there are some of each function. -/
 theorem each_called :
     (["Pia.Sync.Handover.draw", "Pia.Sync.Handover.may_read", "Pia.Sync.Handover.may_write",
+      "Pia.Sync.Handover.stay_to_read", "Pia.Sync.Handover.stay_to_write",
       "Pia.Sync.Handover.look", "Pia.Sync.Handover.start_read", "Pia.Sync.Handover.end_read",
       "Pia.Sync.Handover.start_write", "Pia.Sync.Handover.end_write"].all fun f =>
       calls.any fun c => c.1 == f) = true := by decide

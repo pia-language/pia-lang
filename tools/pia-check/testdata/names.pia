@@ -1,4 +1,4 @@
-(* Functions whose own contracts call functions, for check_test.sh. The goals
+(* Functions whose own contracts call functions, for facts_test.sh. The goals
    of a body give each such call's value a name, so what they assume of a
    precondition is not the contract's term but the same with those names. *)
 let spec half (x : u32) : u32 @opaque
@@ -17,6 +17,18 @@ let twin (x : u32) (y : u32) : u32
   requires alike x y
   ensures result = x
 = y
+
+\ What this promises does not name it, so the goals of a caller have that
+\ under no name but in the fact after it, and by the call.
+let spec ordered (x : u32) (y : u32) : bool
+  requires alike x y
+  ensures x <= y
+= true
+
+let least (x : u32) (y : u32) : u32
+  requires alike x y
+  ensures result <= y
+= assert (ordered x y); x
 
 let room (x : u32) (n : u32) : u32
   requires x <= 1000

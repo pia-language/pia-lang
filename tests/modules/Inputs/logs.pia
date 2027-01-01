@@ -1,0 +1,30 @@
+(* A log that other modules write to through a concept of its own, whose
+   requirement says that a call changes `lines` (ADR 0144, section 2).
+   changes_concept.pia imports it. *)
+module Logs.Book : Log
+
+interface Log = sig
+  let lines : fixed u64 invariant lines <= 1000
+  let errors : fixed u64
+  let meta Writes : concept
+  let line : (n : u32) -> unit @changes(lines)
+    requires lines < 1000
+    ensures lines = old lines + 1
+  let lines_now : () -> u64 ensures result = lines
+  let fault : () -> unit @changes(errors)
+  let both : (t : type where Writes t) -> (x : t) -> (y : t) -> unit @changes(lines)
+    requires lines < 900
+    ensures lines = old lines + 2
+end
+
+let lines : mutable u64 invariant lines <= 1000 = 0
+let errors : mutable u64 = 0
+let line (n : u32) : unit = lines <- lines + 1
+let lines_now () : u64 = lines
+let fault () : unit = if errors < 5 then errors <- errors + 1
+let both (t : type where Writes t) (x : t) (y : t) : unit = write x; write y
+let meta Writes (t : type) : concept = sig
+  let write : (x : t) -> unit @changes(lines)
+    requires lines < 1000
+    ensures lines = old lines + 1
+end

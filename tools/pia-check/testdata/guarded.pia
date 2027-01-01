@@ -1,0 +1,47 @@
+\ A theory's step with a guard (ADR 0144): each call of it has a goal that asks for the
+\ guard, and the core file states the guard as the step's own `requires`.
+let theory Stack = sig
+  let sort items
+  let spec none : items
+  let spec count : (s : items) -> int
+  let spec push : (s : items) -> items
+  let spec pop : (s : items) -> items
+    requires count s > 0
+  let axiom none_count ensures count none = 0
+  let axiom count_low (s : items) ensures count s >= 0
+  let axiom push_count (s : items) ensures count (push s) = count s + 1
+  let axiom pop_count (s : items) requires count s > 0
+    ensures count (pop s) = count s - 1
+end
+let many = type { n : int where n >= 0 }
+let model counts : Stack = struct
+  let sort items = many
+  let spec none : many = { n = 0 }
+  let spec count (s : many) : int = s.n
+  let spec push (s : many) : many = { n = s.n + 1 }
+  let spec pop (s : many) : many = if s.n > 0 then { n = s.n - 1 } else s
+end
+
+let twice (s : Stack.items) : unit
+  requires Stack.count s > 1
+= assert (Stack.count (Stack.pop (Stack.pop s)) = Stack.count s - 2)
+
+let lower (spec s : Stack.items) (n : u32) : unit
+  requires Stack.count s > n
+  ensures Stack.count (Stack.pop s) >= n
+= ()
+
+\ The guard of a step of what memory held when the function was called.
+let cell = type { n : u32; spec items : Stack.items }
+let take (s : inout mutable cell) : unit
+  requires Stack.count s.items > 0 && s.n > 0
+  ensures s.items = Stack.pop (old s.items)
+= s.n <- s.n - 1; s.items <- Stack.pop s.items
+let slots (xs : inout mutable [cell]) : unit
+  requires len xs > 0 && Stack.count xs.[0].items > 0
+  ensures xs.[0].items = Stack.pop (old xs.[0].items)
+= xs.[0] <- { n = 1; items = Stack.pop xs.[0].items }
+let through (xs : inout mutable [cell]) : unit
+  requires len xs > 0 && Stack.count xs.[0].items > 0
+  ensures Stack.count xs.[0].items = Stack.count (old xs.[0].items) - 1
+= slots xs

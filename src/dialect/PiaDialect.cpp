@@ -240,6 +240,14 @@ LogicalResult PiaDialect::verifyRegionArgAttribute(Operation *op, unsigned,
     return op->emitError() << "'pia.may_write' on argument " << argIndex
                            << " must be a unit or a list of leaves";
   }
+  // `{pia.public}`: two runs that are told the same have it in common (ADR
+  // 0104).
+  if (attr.getName() == "pia.public") {
+    if (isa<UnitAttr>(attr.getValue()))
+      return success();
+    return op->emitError() << "'pia.public' on argument " << argIndex
+                           << " must be a unit attribute";
+  }
   if (attr.getName() == "pia.lower_threaded") {
     if (isa<UnitAttr>(attr.getValue()))
       return success();
@@ -813,10 +821,35 @@ LogicalResult ExactConvertOp::verify() {
 }
 
 LogicalResult ExactCmpOp::verify() {
-  if (isa<SortType>(getLhs().getType()) &&
+  if (isa<SortType, NamesType>(getLhs().getType()) &&
       getPredicate() != CmpPredicate::eq && getPredicate() != CmpPredicate::ne)
     return emitOpError("compares values of a sort only for equality");
   return success();
+}
+
+// The operations on states with a name of their own (ADR 0144, section 3).
+static LogicalResult holds(Operation *op, NamesType names, Type value) {
+  if (names.getValueType() == value)
+    return success();
+  return op->emitOpError("has a value of type ") << value << " for " << names;
+}
+
+LogicalResult NamesAtOp::verify() {
+  return holds(*this, getNames().getType(), getResult().getType());
+}
+
+LogicalResult NamesPutOp::verify() {
+  return holds(*this, getNames().getType(), getValue().getType());
+}
+
+LogicalResult NamesFreshOp::verify() {
+  if (getUsed().getType().getValueType().isInteger(1))
+    return success();
+  return emitOpError("reads which names were used");
+}
+
+LogicalResult NamesFillOp::verify() {
+  return holds(*this, getResult().getType(), getValue().getType());
 }
 
 //===----------------------------------------------------------------------===//

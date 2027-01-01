@@ -1,0 +1,70 @@
+(* What a program leaves of a secret (ADR 0104, section 3), linked with
+   leak_erase.c, which keeps the address of a buffer of secrets and searches
+   it once its memory was given back, and searches the stack below it once
+   a function that worked on secrets has returned. It exits 0 when nothing was
+   left, and otherwise with the number of the first check that failed. *)
+import Pia.Leak.Leak { secret, hide, reveal, reveal_all, same, select, wrapping_add, rotate_left }
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+
+(* How many elements hold the key; the buffer is watched from now on. *)
+let watch (b : [u8]) (n : usize) : u32 = extern "leak_erase_watch"
+(* How many words of the buffers watched so far still hold it. *)
+let found () : u32 = extern "leak_erase_found"
+(* How many words of the stack below the caller hold it, or what `work`
+   makes of it. *)
+let below () : u32 = extern "leak_erase_below"
+let key () : u64 = extern "leak_erase_key"
+
+let mix (s : inout mutable [secret u64; 8]) (k : secret u64) : unit
+= for i in 0 .. 7 do
+    s.[i] <- wrapping_add (rotate_left s.[i + 1] 13) (s.[i] ^ k)
+  done
+
+(* Keeps the key in locals, over calls and in a buffer too large for
+   registers. It tells nothing of what it made: `x` is what `select` gives,
+   which the optimiser does not see. *)
+let work (n : int{0..511}) : bool
+= let k = hide (unsafe key ()) in
+  let s : mutable [secret u64; 8] = [k; k; k; k; k; k; k; k] in
+  mix s k;
+  let t : mutable [secret u64; 512] = zeros in
+  t.[0] <- s.[1];
+  for i in 1 .. 512 do t.[i] <- wrapping_add t.[i - 1] k done;
+  mix s t.[9];
+  let x = s.[0] ^ t.[n] in
+  reveal (same x (select (hide true) x (hide 0u64)))
+
+(* A block of the default heap, with the key in it a hundred times. *)
+let spec byte_of (k : u64) (i : usize) : u8 = (k >> (8 * (i & 7))) & 0xff
+let fill (b : inout mutable [secret u8]) (k : u64) : unit
+  ensures forall (i in 0 .. len b). b.[i].raw = byte_of k i
+= for i in 0 .. len b
+    invariant forall (j in 0 .. i). b.[j].raw = byte_of k j
+  do (let x : u8 = (k >> (8 * (i & 7))) & 0xff in b.[i] <- hide x) done
+
+let heap () : result u8 Pia.Mem.Alloc.oom
+= let g : mutable = Pia.Mem.Heap.share<secret u8>? in
+  match Pia.Mem.Heap.take g 800 with
+  | Err e -> (Pia.Mem.Heap.close g; Err e)
+  | Ok (moved got) ->
+    let b : mutable = got in
+    fill b.slot (unsafe key ());
+    let before = unsafe watch (reveal_all b.slot) (len b.slot) in
+    Pia.Mem.Heap.give g b;
+    let after = unsafe found () in
+    Pia.Mem.Heap.close g;
+    Ok (if before <> 100 then 2 else if after <> 0 then 3 else 0)
+
+let main () : u8
+= let kept = work 300 in
+  if unsafe below () <> 0 then 4
+  else if kept = false then 5
+  else (match heap () with | Ok n -> n | Err _ -> 6)

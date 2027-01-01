@@ -72,7 +72,8 @@ uint64_t Gen::recordBytes(Type t, bool raw) {
   for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
     // A spec field (ADR 0058), or a spec-only one such as a lease's
     // owner, takes no bytes.
-    if (rt.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
+    if (rt.isSpecField(i) ||
+        mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f))
       continue;
     if (auto s = mlir::dyn_cast<SliceType>(f)) {
       uint64_t b = sliceBytes(s.getElementType());
@@ -132,7 +133,8 @@ uint64_t Gen::sliceBytes(Type e) {
     return 16;
   uint64_t total = 0;
   for (auto [i, f] : llvm::enumerate(er.getFieldTypes())) {
-    if (er.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
+    if (er.isSpecField(i) ||
+        mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f))
       continue;
     if (auto inner = mlir::dyn_cast<RecordType>(f)) {
       if (transforms::holdsNoCode(inner))
@@ -180,12 +182,14 @@ uint64_t Gen::recordAlign(Type t) {
   uint64_t a = 1;
   auto rt = mlir::cast<RecordType>(t);
   for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
-    if (rt.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
+    if (rt.isSpecField(i) ||
+        mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f))
       continue;
     // A fixed array is aligned as its element is.
     uint64_t bytes =
-        mlir::isa<SliceType>(f)    ? 8
-        : mlir::isa<RecordType>(f) ? recordAlign(f)
+        mlir::isa<SliceType>(f)            ? 8
+        : mlir::isa<RecordType>(f)         ? recordAlign(f)
+        : mlir::isa<mlir::FunctionType>(f) ? 8
         : mlir::isa<ArrayType>(f)
             ? scalarBytes(mlir::cast<ArrayType>(f).getElementType())
             : scalarBytes(f);
@@ -214,7 +218,7 @@ std::optional<Gen::RecLayout> Gen::recLayout(RecType rec) {
     uint64_t size = 0;
     uint64_t align = 0;
     int64_t fill = 0;
-    if (mlir::isa<UnboundedIntType, RealType, SortType>(f)) {
+    if (mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f)) {
       align = 1; // Spec-only: no bytes.
     } else if (f == types_.boolType()) {
       size = align = 1;
@@ -366,9 +370,15 @@ R Gen::genSizeOf(const Node &n, Type expected) {
                        "' is known only for integer, "
                        "float and bool types, and at each instance of a type "
                        "parameter"));
+  noBytes_ |= bytes == 0 && !contract_ && !ghost_;
+  // An instance has it as its generic's proof does, for its caller to convert.
+  const bool known = ofInstance(t);
   auto lit = syntax::makeNode(NodeKind::IntLit, n.loc, std::to_string(bytes));
-  return genInstead(n, std::move(lit),
-                    expected ? expected : Type(types_.usize()));
+  R v = genInstead(n, std::move(lit),
+                   expected && !known ? expected : Type(types_.usize()));
+  if (v && v->type == types_.usize())
+    saySize(v->value, t);
+  return v;
 }
 
 // When `have`, a slice's length, is that of `x.[0 .. k * s]`, with `s`
@@ -393,6 +403,10 @@ std::pair<Value, Value> Gen::countedBytes(Value have, Value size) {
     return {};
   auto sizeCall = size.getDefiningOp<mlir::func::CallOp>();
   auto sameSize = [&](Value v) {
+    if (auto k = v.getDefiningOp<ConstantOp>();
+        k && k->hasAttr("pia.size_says"))
+      return k->getAttr("pia.size_says") ==
+             size.getDefiningOp()->getAttr("pia.size_says");
     auto c = v.getDefiningOp<mlir::func::CallOp>();
     return c && sizeCall && c.getCallee() == sizeCall.getCallee();
   };
@@ -401,6 +415,65 @@ std::pair<Value, Value> Gen::countedBytes(Value have, Value size) {
   if (sameSize(mul.getLhs()))
     return {product, mul.getRhs()};
   return {};
+}
+
+// Whether every bit pattern of an element of type `t` is a value of it, so
+// that code may write any bytes over one: whole integers, floats, and records
+// and fixed arrays of them that say no more of their fields. A type parameter
+// may be any type, so a proof over it takes none for granted.
+bool Gen::anyBytes(Type t) {
+  if (standIns_.contains(t))
+    return false;
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return anyBytes(a.getElementType());
+  if (auto cell = mlir::dyn_cast<AtomicType>(t))
+    return anyBytes(cell.getElementType());
+  if (auto rt = mlir::dyn_cast<RecordType>(t))
+    return !refined(t) && llvm::all_of(rt.getFieldTypes(),
+                                       [&](Type f) { return anyBytes(f); });
+  return plainBytes(t) != 0;
+}
+
+// A cast that fills its view writes over all of `bytes`, the value of `arg`:
+// what they are after it is not known, by any name (#2296). The view is made
+// right after this, and holds what it was filled with.
+bool Gen::fillsOver(const Node &n, const Node &arg, Value bytes) {
+  if (contract_ || ghost_)
+    return true;
+  Type elem = elementType(bytes.getType());
+  const Node *root = &arg;
+  while (!root->kids.empty() &&
+         (root->kind == NodeKind::Field || root->kind == NodeKind::Index))
+    root = root->kids[0].get();
+  BindingPtr b = root->kind == NodeKind::Name && root->flags.empty()
+                     ? lookup(root->text)
+                     : nullptr;
+  if (b) {
+    if (!notKept(b, arg) || !wroteThrough(arg, b, bytes, elem))
+      return false;
+    forgetBorrowers(loc(n), b, elem, {}, nullptr, false, bytes);
+    forgetViews(loc(n), {b}, elem, bytes);
+  }
+  auto h = create<contract::HavocOthersOp>(loc(n), bytes, bytes, Value(),
+                                           Value(), Value(), Value());
+  h->setAttr("pia.written", b_.getUnitAttr());
+  h->setAttr("pia.filled", b_.getUnitAttr());
+  return true;
+}
+
+// Says on a view of a buffer how many elements of the one make an element of
+// the other, as the file for the checker has it: the detail of a constant, or
+// the name of what stands for a type's unknown size.
+void Gen::sayEach(mlir::Operation *view, Value ratio) {
+  if (auto k = ratio.getDefiningOp<ConstantOp>()) {
+    if (mlir::Attribute of = k->getAttr("pia.size_says"))
+      view->setAttr("pia.each_says", of);
+    view->setAttr(
+        "pia.each",
+        b_.getStringAttr(cat("value=", llvm::toString(k.getValue(), 10, true),
+                             " : i", k.getValue().getBitWidth())));
+  } else if (auto call = ratio.getDefiningOp<mlir::func::CallOp>())
+    view->setAttr("pia.each", b_.getStringAttr(call.getCallee()));
 }
 
 // `cast b`: the elements of `b` seen as elements of another plain type,
@@ -516,37 +589,43 @@ R Gen::genCast(const Node &n, Type expected) {
   Value have = create<FromIndexOp>(
       l, usize, create<LenOp>(l, b_.getIndexType(), b->value));
   std::string what = typeName(sl.getElementType());
+  const std::string each = abstractTo ? cat("size_of ", what) : cat(size);
   // Sizes are powers of two, so one divides the other: k old elements
   // make a new one, or one old element makes k new ones.
-  Value count;
-  if (abstractTo || abstractFrom) {
-    Value s =
-        standInSize(l, abstractTo ? sl.getElementType() : bs.getElementType());
+  Value count, ratio;
+  // An instance counts as its generic's proof does.
+  const bool byBytes =
+      (from == 1) != (size == 1) &&
+      ofInstance(from == 1 ? sl.getElementType() : bs.getElementType());
+  if (abstractTo || abstractFrom || byBytes) {
+    const bool wider = byBytes ? from == 1 : abstractTo;
+    Type sized = wider ? sl.getElementType() : bs.getElementType();
+    Value s = byBytes ? saySize(counterConst(l, wider ? size : from), sized)
+                      : standInSize(l, sized);
+    ratio = s;
     // Bytes counted out as k elements, `b.[0 .. k * size_of t]` with an
     // exact product, are k elements: the whole-number goal is that the
     // bytes are the product, and the count is k, so the proof never
     // divides by the unknown size (#1573).
     auto [product, k] =
-        abstractTo ? countedBytes(have, s) : std::pair<Value, Value>{};
+        wider ? countedBytes(have, s) : std::pair<Value, Value>{};
     if (k) {
       if (!contract_ && !ghost_) {
         auto whole = create<contract::AssertOp>(
             l, cmp(l, CmpPredicate::eq, have, product));
-        whole->setAttr(
-            "pia.claim",
-            b_.getStringAttr(cat("the slice is a whole number of '", what,
-                                 "' (size_of ", what, " bytes each)")));
+        whole->setAttr("pia.claim", b_.getStringAttr(cat(
+                                        "the slice is a whole number of '",
+                                        what, "' (", each, " bytes each)")));
       }
       count = k;
-    } else if (abstractTo) {
+    } else if (wider) {
       if (!contract_ && !ghost_) {
         auto whole = create<contract::AssertOp>(
             l, cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, s, mode),
                    counterConst(l, 0)));
-        whole->setAttr(
-            "pia.claim",
-            b_.getStringAttr(cat("the slice is a whole number of '", what,
-                                 "' (size_of ", what, " bytes each)")));
+        whole->setAttr("pia.claim", b_.getStringAttr(cat(
+                                        "the slice is a whole number of '",
+                                        what, "' (", each, " bytes each)")));
       }
       count = create<DivOp>(l, usize, have, s, mode);
     } else {
@@ -562,7 +641,9 @@ R Gen::genCast(const Node &n, Type expected) {
       count = exactWrap(create<MulOp>(l, usize, have, s, wrap));
     }
   } else if (from <= size) {
-    Value k = counterConst(l, size / from);
+    Value k = ratio = counterConst(l, size / from);
+    if (size == 1 && ofInstance(sl.getElementType()))
+      saySize(k, sl.getElementType());
     if (!contract_ && !ghost_) {
       auto whole = create<contract::AssertOp>(
           l, cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, k, mode),
@@ -582,14 +663,19 @@ R Gen::genCast(const Node &n, Type expected) {
       derivedAssume(l, cmp(l, CmpPredicate::le, have,
                            counterConst(l, top.getZExtValue())));
     }
-    count = create<MulOp>(l, usize, have, counterConst(l, from / size), mode);
+    ratio = counterConst(l, from / size);
+    count = create<MulOp>(l, usize, have, ratio, mode);
   }
   Value at = create<FromIndexOp>(
       l, usize, create<AddressOp>(l, b_.getIndexType(), b->value));
-  auto op = create<ViewOp>(l, sl, at, toIndex(l, count));
+  Value cells = toIndex(l, count);
+  if (fill && !fillsOver(n, arg, b->value))
+    return std::nullopt;
+  auto op = create<ViewOp>(l, sl, at, cells);
   // The view covers its source's bytes and no others, so the overlap
   // checks may count it as a span of the source (castSource).
   op->setAttr("pia.within", b_.getUnitAttr());
+  sayEach(op, ratio);
   // A record's fields are laid out largest first, each aligned to its
   // own size, at most a word.
   op->setAttr("pia.align",
@@ -601,6 +687,10 @@ R Gen::genCast(const Node &n, Type expected) {
   // the view is never the empty one that misaligned bytes give.
   if (!abstractTo && !abstractFrom && !toRecord && !fromRecord && from >= size)
     op->setAttr("pia.aligned", b_.getUnitAttr());
+  // Records' fields are these bytes only where they lie side by side, which is
+  // checked when the cast runs (#2397).
+  if (fromRecord && mlir::isa<RecordType>(bs.getElementType()))
+    op->setAttr("pia.together", b_.getUnitAttr());
   if (fill) {
     op->setAttr("pia.fill", b_.getI64IntegerAttr(*fill));
     Type elem = sl.getElementType();
@@ -619,6 +709,11 @@ R Gen::genCast(const Node &n, Type expected) {
     if (!keepsDefault(l, elem, leaves))
       return std::nullopt;
   }
+  // Whoever gets the bytes of a buffer of secrets is an allocator, which
+  // lends them again as anything (ADR 0104, section 3).
+  if (!contract_ && !ghost_ && isOrHoldsSecret(bs.getElementType()) &&
+      !isOrHoldsSecret(sl.getElementType()))
+    op->setAttr("pia.erases", b_.getUnitAttr());
   // Each field of a recursive variant's first element, and the size
   // codegen must find its struct to have.
   if (recLay) {
@@ -626,6 +721,9 @@ R Gen::genCast(const Node &n, Type expected) {
     op->setAttr("pia.elem_bytes", b_.getI64IntegerAttr(recLay->bytes));
   }
   if (!contract_ && !ghost_) {
+    // While it is used, nothing may write over it by another name (Views).
+    if (!anyBytes(sl.getElementType()))
+      op->setAttr("pia.typed", b_.getUnitAttr());
     // A local that only holds a loan from a region, such as bytes from
     // an allocator, is moved into the view, which is then lent from the
     // region: the local cannot be used again, so the two never alias,
@@ -647,17 +745,33 @@ R Gen::genCast(const Node &n, Type expected) {
       moved_[own] =
           Move{arg.loc, "moved into a 'cast'", false, &arg, false, loopDepth_};
       lent_[&n] = own->lenders;
-      if (writable(arg))
+      if (writable(arg)) {
         writable_.insert(&n);
+        // The local is gone, but its memory may have another name (Views).
+        if (!anyBytes(bs.getElementType()))
+          op->setAttr("pia.over_typed", b_.getUnitAttr());
+      }
       return TV{op.getResult(), sl};
     }
+    // The slice is there again when the view is gone, and whoever reads it
+    // counts on its elements being values of their type, so nothing may be
+    // written over them as another type (#2277).
+    bool keeps = anyBytes(bs.getElementType());
+    if (fill && !keeps)
+      return fail(arg,
+                  cat("a cast to ", typeName(sl),
+                      " fills the view with the type's default, which may "
+                      "not be a value of ",
+                      typeName(bs.getElementType()), ", and '", termText(arg),
+                      "' can be read again after it; cast memory that "
+                      "nothing else reads, as an allocator does"));
     Lenders lenders = storageOf(arg);
     if (lenders.empty())
       return fail(arg, "'cast' lends its view from the slice, so it must "
                        "be a named value, whose scope the loan can end in; "
                        "bind it with 'let' first");
     lent_[&n] = std::move(lenders);
-    if (writable(arg))
+    if (keeps && writable(arg))
       writable_.insert(&n);
   }
   return TV{op.getResult(), sl};

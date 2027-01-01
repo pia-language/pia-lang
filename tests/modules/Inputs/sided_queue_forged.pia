@@ -1,0 +1,7 @@
+(* For state_sides_unproved.pia: a receiver that `make` did not give. *)
+import Sided.Queue.Queues { Chan, line, pop, receiver }
+
+let forged (r : borrowed receiver) : receiver
+  ensures result.id = r.id
+=
+  { at = 0; id = r.id }

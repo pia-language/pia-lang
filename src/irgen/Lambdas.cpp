@@ -198,9 +198,11 @@ void Gen::arrowContracts(const Arrow &arrow, NodeKind kind,
   if (!arrow.contracts)
     return;
   for (const NodePtr &c : arrow.contracts->kids) {
-    // Its cost bounds go with what it ensures.
+    // Its cost bounds go with what it ensures, and what it tells, which is
+    // read at entry, with what it requires.
     if (c->kind != kind &&
-        !(kind == NodeKind::Ensures && c->kind == NodeKind::Costs))
+        !(kind == NodeKind::Ensures && c->kind == NodeKind::Costs) &&
+        !(kind == NodeKind::Requires && c->kind == NodeKind::Tells))
       continue;
     NodePtr copy = syntax::clone(*c);
     if (at)
@@ -899,7 +901,7 @@ Gen::closureOf(const Node &lam, const Arrow *arrow,
                const std::vector<std::string> &typeParams,
                const std::string &what, const Captures &caps,
                const std::map<std::string, Type> *bound) {
-  if (!capturesApart(lam, caps))
+  if (!capturesApart(lam, caps) || !captureSides(lam, caps))
     return std::nullopt;
   static const std::map<std::string, Type> none;
   // One lambda in the source may capture different things in different
@@ -1053,7 +1055,9 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
   // An instance is called by its symbol, as any function is by its name.
   if (given && !overloads_.count(f.name))
     addOverload(f.name, f.name);
-  if (!reference && (!arrow.contracts || arrow.contracts->kids.empty()))
+  // An arrow that says nothing says that the function tells nothing.
+  if (!reference && !shownByCall(*f.item) &&
+      (!arrow.contracts || arrow.contracts->kids.empty()))
     return f.name;
   std::string symbol =
       cat(given ? "reference to " : "", f.name, "@", placeOf(name));
@@ -1176,7 +1180,8 @@ const sema::FuncSig *Gen::applyFor(Type t, size_t arity) {
 std::optional<std::string> Gen::objectApply(const Node &site,
                                             const sema::FuncSig &ap,
                                             const Arrow &arrow) {
-  if (!arrow.contracts || arrow.contracts->kids.empty())
+  if (!shownByCall(*ap.item) &&
+      (!arrow.contracts || arrow.contracts->kids.empty()))
     return "apply";
   std::string symbol = cat("apply@", placeOf(site));
   if (sigs_.count(symbol))
@@ -1308,14 +1313,19 @@ std::vector<sema::FuncSig *> Gen::hofsCalleesFirst() {
 // specialisation is then an instance of that proof: its argument was
 // checked against the arrow's contract where it was passed. An
 // effectful arrow, or one with a `requires`, is left to the
-// specialisations, since the generic proof cannot assume it yet.
-void Gen::proveOnce(const sema::FuncSig &hof) {
-  // One that takes a literal is made, and proved, for each it is given.
-  if (llvm::any_of(hof.valueParams, sema::isLiteralParam))
-    return;
+// specialisations, since the generic proof cannot assume it yet. Returns
+// why when it is left to them, and nothing when it was tried, which notes
+// its own reason if the proof is not kept.
+std::string Gen::proveOnce(const sema::FuncSig &hof) {
+  if (hasFlag(*hof.item, "import"))
+    return "";
   // A spec function has no goals of its own to share.
-  if (hasFlag(*hof.item, "spec") || hasFlag(*hof.item, "import"))
-    return;
+  if (hasFlag(*hof.item, "spec"))
+    return "a spec function that takes a function is unfolded at what it is "
+           "given";
+  // A value parameter has no stand-in (see checkDefinition).
+  if (!hof.valueParams.empty())
+    return onlyInstanceKnows(hof);
   syntax::SourceLoc at = hof.item->loc;
   std::vector<NodePtr> concepts;
   NodePtr proof = syntax::clone(*hof.item);
@@ -1329,11 +1339,13 @@ void Gen::proveOnce(const sema::FuncSig &hof) {
     }
     Arrow arrow = arrowOf(*q->kids[0]->kids[1]);
     if (effectfulArrow(arrow))
-      return;
+      return cat("'", q->text, "' may write what it captured");
     if (arrow.contracts)
       for (const NodePtr &c : arrow.contracts->kids)
         if (c->kind != NodeKind::Ensures && c->kind != NodeKind::Requires)
-          return;
+          return cat("the type of '", q->text, "' ",
+                     c->kind == NodeKind::Tells ? "says what it tells"
+                                                : "bounds what it costs");
     // Named after the function too: two proofs must not share the
     // instances made at their stand-ins.
     std::string tp = cat(hof.name, "#", q->text, "#type");
@@ -1407,8 +1419,9 @@ void Gen::proveOnce(const sema::FuncSig &hof) {
   proof->kids[0]->kids = std::move(params);
   for (NodePtr &c : concepts) {
     if (concepts_.count(c->text))
-      return;
+      return "";
     concepts_[c->text] = c.get();
+    requirementIndex_.any = false;
     synthesized_.push_back(std::move(c));
   }
   sema::FuncSig sig;
@@ -1443,6 +1456,7 @@ void Gen::proveOnce(const sema::FuncSig &hof) {
     notParametric_.push_back(std::move(*why));
   if (kept)
     hofProof_[hof.name] = symbol;
+  return "";
 }
 
 // Whether parameter `p` is written as a record type, or an instance of
@@ -1726,7 +1740,12 @@ size_t Gen::writtenParams(const sema::FuncSig &sig) {
 // An error for a function that uses module state given as a value:
 // whoever calls it would write the state without saying so.
 bool Gen::refuseStateValue(const Node &at, const sema::FuncSig &f) {
-  if (!f.item || sema::statesTaken(*f.item).empty())
+  // Another module's state is moved by that module's code, whoever calls it,
+  // and the entry of a reference binds it as it does a static.
+  if (!f.item ||
+      llvm::all_of(sema::statesTaken(*f.item), [&](const std::string &s) {
+        return options_.moduleState->states.at(s)->foreign;
+      }))
     return false;
   failStateValue(at, f);
   return true;

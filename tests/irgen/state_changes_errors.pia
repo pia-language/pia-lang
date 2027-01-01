@@ -1,0 +1,49 @@
+(* '@changes' is a promise of a listed state (ADR 0144, section 2): importers
+   rely on a function that does not name one to leave it, so each that may
+   change it is an error at the assignment or the call that does.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+module Tank : Taps
+
+interface Taps = sig
+  let level : fixed u32
+  let rain : fixed u32
+  let fill : () -> unit
+  let pour : (n : u32) -> unit @changes(rain)
+  let spill : () -> unit
+  let drain : () -> unit @changes(level)
+  let look : () -> u32
+  let any : (t : type) -> (x : t) -> unit
+end
+
+let level : mutable u32 = 0
+let rain : mutable u32 = 0
+let opened : mutable u32 = 0
+
+let fill () : unit = level <- 9
+
+let one () : unit = level <- 1
+let through () : unit = one ()
+let pour (n : u32) : unit = rain <- n; if n > 3 then through () else ()
+
+(* What the end of a value's scope changes counts as well. *)
+let cup = type { size : u32 } @linear
+let drop (c : moved cup) : unit = let { size = n } = c in level <- n
+let spill () : unit = let c : cup = { size = 3 } in ()
+
+(* These two keep their word: `opened` is not listed. *)
+let drain () : unit = level <- 0
+let look () : u32 = opened <- 1; level
+
+let any (t : type) (x : t) : unit = drain ()
+
+let main () : i32 = 0
+
+(*
+// CHECK-NOT: 'drain' does not
+// CHECK-NOT: 'look' does not
+// CHECK-DAG: state_changes_errors.pia:38:37: error: a call of 'drain' may change 'level', which an interface lists, and 'any' does not say so: add 'level' to the '@changes' of its interface entry
+// CHECK-DAG: state_changes_errors.pia:23:22: error: this changes 'level', which an interface lists, and 'fill' does not say so: add 'level' to the '@changes' of its interface entry
+// CHECK-DAG: state_changes_errors.pia:27:54: error: a call of 'through' may change 'level', which an interface lists, and 'pour' does not say so
+// CHECK-DAG: state_changes_errors.pia:32:1: error: this changes 'level', which an interface lists, and 'spill' does not say so
+*)

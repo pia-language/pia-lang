@@ -1,0 +1,57 @@
+(* Concepts whose requirements the proofs of generics take as functions, for
+   raised_test.sh. `half` meets one by its code. What meets the other reads a
+   cell that counts, so an instance that calls it is proved on its own; one that
+   is met by a function of a slice, whose loop only its name says, is not. And
+   what a proof passes on to another's, where a requirement meets one. *)
+let meta Sized (t : type) : concept = sig
+  let half : (x : t) -> u8
+end
+
+let meta Gives (t : type) : concept = sig
+  let give : (x : t) -> u8
+    ensures result <= 100
+end
+
+let ticks : atomic u8 = atomic_new 0
+let tick () : u8 = @wrap (atomic_add relaxed ticks 1)
+
+let half (x : u8) : u8 = x / 2
+let half (x : u16) : u8 = if x < 200 then @wrap x else 0
+
+let give (x : u8) : u8
+  ensures result <= 100
+= let v = tick in if v <= 100 then v else x % 100
+let give (x : [u8]) : u8
+  ensures result <= 100
+= let s : mutable u8 = 0 in
+  for i in 0 .. len x
+    invariant s <= 100
+  do s <- (if s < 90 then x.[i] / 32 + s else s) done;
+  s
+
+let twice (t : type where Sized t) (x : t) : u16
+  ensures result % 2 = 0
+= let a = half x in
+  let b = half x in
+  a + b
+
+let over (t : type where Sized t) (x : t) : u16
+  ensures result % 2 = 1
+= twice x + 1
+
+let sum (t : type where Gives t) (x : t) : u8
+  ensures result <= 200
+= let a = give x in
+  let b = give x in
+  a + b
+
+let all (xs : [u8]) (x : u8) (y : u16) : bool
+= let a = twice x in
+  let b = twice y in
+  let c = over x in
+  let d = over y in
+  let e = sum x in
+  let f = sum xs in
+  let g = half x in
+  let h = give xs in
+  a < b || c < d || e < f || g < h

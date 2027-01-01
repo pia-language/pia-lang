@@ -50,6 +50,19 @@ def Contract_ReadsOp : Contract_Op<"reads"> {
   let assemblyFormat = "$buffer `[` $lo `,` $hi `]` (`by` $owner^)? attr-dict `:` type($buffer) `,` type($lo) `,` type($hi) (`,` type($owner)^)?";
 }
 
+def Contract_TellsOp : Contract_Op<"tells"> {
+  let summary = "a value that a run of the function may tell of its secrets";
+  let description = [{
+    `tells e` on a function (ADR 0104, section 2). Two runs of the function
+    from the same public arguments, in which `e` is the same, make the same
+    values public. A call proves that the values its callee tells are the
+    same in two such runs of the caller. A record is its fields, and a buffer
+    is its elements at entry.
+  }];
+  let arguments = (ins Variadic<AnyType>:$values);
+  let assemblyFormat = "$values attr-dict `:` type($values)";
+}
+
 def Contract_EnsuresOp : Contract_Op<"ensures"> {
   let summary = "a postcondition the body must establish at every return";
   let arguments = (ins I1:$predicate);
@@ -155,7 +168,9 @@ def Contract_HavocOthersOp
     `size` is 1.
 
     With `pia.written`, a lambda wrote the slice `buffer` in place, and
-    `iv` is a slice that holds its elements after the call.
+    `iv` is a slice that holds its elements after the call. With `pia.filled`
+    too, the `cast` after it filled the memory of `buffer`, whose elements are
+    unknown, and `iv` is `buffer`.
 
     With `pia.lent`, something wrote memory that `buffer` may view, so its
     elements are unknown. With `pia.unless_apart` too, they are as they were
@@ -229,6 +244,34 @@ def Contract_YieldOp : Contract_Op<"yield", [Pure, Terminator,
   let assemblyFormat = "$predicate attr-dict";
 }
 
+// Who may hold a piece of memory (ADR 0141, section 2).
+
+def Contract_WritableOp : Contract_Op<"writable"> {
+  let summary = "whether nothing else may hold the memory of a value";
+  let description = [{
+    `writable x`, or `readable x` with `readable`, which allows others to hold
+    it to read. The walk over the function (Kept.cpp) finds what may have
+    given the memory to another holder, and leaves the numbers of these in
+    `pia.held`: calls, by `pia.keeps`, places where a state was given it
+    (`placed`), and the loops whose invariant says who holds it, by
+    `pia.event`. The verifier reads each as a boolean on its path. An op with
+    no `pia.held` is not known: neither true nor false. In a loop's invariant
+    `pia.entry` and `pia.after` say the same of its start and of a round's end.
+
+    `pia.param` names the parameter that it asks about, for a caller. The
+    value is dropped once IRGen is done.
+  }];
+  let arguments = (ins Variadic<AnyType>:$value, UnitAttr:$readable);
+  let results = (outs I1:$result);
+  let assemblyFormat = "(`readable` $readable^)? ($value^ `:` type($value))? attr-dict";
+}
+
+def Contract_PlacedOp : Contract_Op<"placed"> {
+  let summary = "the op before put memory in a module state";
+  let arguments = (ins I64Attr:$event);
+  let assemblyFormat = "$event attr-dict";
+}
+
 // Obligations: one op per proof goal, implicit or explicit, so the verifier
 // has a single kind of goal to discharge (docs/architecture.md, "Verifier").
 
@@ -247,6 +290,7 @@ def Contract_ObligationKind : I32EnumAttr<"ObligationKind", "where a proof goal 
       I32EnumAttrCase<"shift", 11>,     // a shift amount is below the width
       I32EnumAttrCase<"emptyslot", 12>, // an owning element written over owns nothing
       I32EnumAttrCase<"cleanup", 13>,   // an exit's cleanup loses no error
+      I32EnumAttrCase<"told", 14>,      // what a run makes public is in its `tells`
     ]> {
   let cppNamespace = "::pia::contract";
 }

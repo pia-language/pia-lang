@@ -13,7 +13,6 @@ import Pia.Io.Ios { trouble }
 import Pia.Io.Offload.Offloads { pool, offload }
 import Pia.Sys.Fs.Fs { errno }
 import Pia.Sys.Parts.FileParts { part, place, from, read_at, write_at }
-import Pia.Task.Queue.Queues { address }
 
 interface FileTasks = sig
   (** Writes all of buf to the first bytes of `m`, and gives `m` back. *)
@@ -57,6 +56,7 @@ let fill (fd : i32) (at : usize) (to : u64) (n : usize) : result usize errno
 = assume n <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - n;
   let ps : [place] = unsafe view 1 n in
   assume from ps fd at;
+  assume unsafe lent to n;
   let buf : mutable [u8] = unsafe view to n in
   read_at fd ps at buf
 
@@ -72,7 +72,7 @@ let read_part (p : borrowed pool) (m : moved part) (buf : out mutable [u8]) : (p
 = let fd = m.fd in
   let at = m.at in
   let size = len buf in
-  let to = address buf in
+  let to = unsafe pointer buf in
   let had = wait (offload p (let [fd, at, to, size] (n : u32) : result usize errno => (assume held fd at size; fill fd at to size))) in
   (m, match had with
     | Ok r ->

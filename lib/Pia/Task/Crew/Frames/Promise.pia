@@ -8,7 +8,7 @@
 module Pia.Task.Crew.Frames.Promise @trusted : Promises
 
 import Pia.Task.Crew.Crews { place_here, hand_here, put_away }
-import Pia.Task.Crew.Promise.Promises { promise, future, once, held, waits_for, empty, shown, finish }
+import Pia.Task.Crew.Promise.Promises { promise, future, once, waits_for, empty, shown, finish }
 import Pia.Task.Crew.Frames.Frames { stop_at, go_on }
 
 interface Promises = sig
@@ -32,7 +32,7 @@ let keep (t : type where Sendable t) (p : moved promise t) (x : borrowed(program
 
 let take (t : type where Sendable t) (f : moved future t) : borrowed(program) t @suspends
 = let { at; block; _ } = f in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   let door = place_here in
   (if waits_for at door then wait (stop_at door) else wait go_on);
   let x = empty<t> at in
@@ -41,7 +41,7 @@ let take (t : type where Sendable t) (f : moved future t) : borrowed(program) t 
 
 let read (t : type where Sendable t && Shareable t) (r : type) (w : borrowed future t) (g : (it : borrowed t) -> r) : r @suspends
 = let at = w.at in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   let door = place_here in
   (if waits_for at door then wait (stop_at door) else wait go_on);
   let it = shown<t> at in
@@ -55,7 +55,7 @@ let offer (t : type where Sendable t && Shareable t) (o : borrowed once t) (x : 
 
 let read (t : type where Sendable t && Shareable t) (r : type) (o : borrowed once t) (g : (it : borrowed t) -> r) : r @suspends
 = let at = o.at in
-  assume held at;
+  assume unsafe lent at (128 + size_of t) && at % 16 = 0;
   let door = place_here in
   (if waits_for at door then wait (stop_at door) else wait go_on);
   let it = shown<t> at in

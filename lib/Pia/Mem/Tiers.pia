@@ -67,6 +67,17 @@ interface Tiers = sig
              | Err _ -> t.p.heap = old t.p.heap)
     costs calls <= 21
     costs iterations <= 0
+  (** The free blocks of one span of tier 0 whose class c serves n units, taken at once: for each bit j of w, block (s << 9) | (j << 3) | c. *)
+  let picked = type { s : u64; c : u64; w : u64 }
+  let take_word : (r : region) -> (t : inout mutable tier r) -> (n : int{1..64}) -> result picked Pia.Mem.Alloc.oom
+    requires ok t 0
+    ensures ok t 0 && t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used <= old t.p.used + 1
+    ensures (match result with
+             | Ok q -> q.w <> 0 && q.s < 8388608 && q.c < 7 && q.c = Pia.Mem.Slab.class_for n && t.p.heap = Pia.Mem.Slab.take_bits (old t.p.heap) q.s q.c q.w
+                       && (forall (x : u64). (Pia.Mem.Slab.span x = q.s && Pia.Mem.Slab.cl x = q.c && Pia.Mem.Slab.has q.w (Pia.Mem.Slab.blk x)) ==> Pia.Mem.Blocks.Blocks.live (old t.p.heap) x = false)
+             | Err _ -> t.p.heap = old t.p.heap)
+    costs calls <= 21
+    costs iterations <= 0
   (** Takes block b.i & 4294967295 back. *)
   let give : (r : region) -> (@keeps t : inout mutable tier r) -> (k : int{0..1}) -> (b : moved Pia.Mem.Pool.lease u8 r) -> unit
     requires ok t k && Pia.Mem.Blocks.Blocks.live t.p.heap (b.i & 4294967295)
@@ -74,10 +85,18 @@ interface Tiers = sig
     ensures t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used = old t.p.used && t.p.heap = Pia.Mem.Blocks.Blocks.give (old t.p.heap) (b.i & 4294967295)
     costs calls <= 6
     costs iterations <= 0
-  (** Where live block i starts in the pool's memory, which has all of its bytes, eight at least. *)
+  (** Takes back at once the blocks of mask w of span s of tier 0, of class c, which are all lent: the other side of `take_word`. *)
+  let give_word : (r : region) -> (@keeps t : inout mutable tier r) -> (s : u64) -> (c : u64) -> (w : u64) -> unit
+    requires ok t 0 && s < 8388608 && c < 7 && w <> 0
+    requires forall (x : u64). (Pia.Mem.Slab.span x = s && Pia.Mem.Slab.cl x = c && Pia.Mem.Slab.has w (Pia.Mem.Slab.blk x)) ==> Pia.Mem.Blocks.Blocks.live t.p.heap x
+    ensures ok t 0
+    ensures t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used = old t.p.used && t.p.heap = Pia.Mem.Slab.give_bits (old t.p.heap) s c w
+    costs calls <= 6
+    costs iterations <= 0
+  (** Where live block i starts in the pool's memory, which has all of its bytes, eight at least. It starts on a word of it. *)
   let offset : (r : region) -> (t : tier r) -> (k : int{0..1}) -> (i : u64) -> usize
     requires ok t k && Pia.Mem.Blocks.Blocks.live t.p.heap i
-    ensures result = start t k i && result + bytes k i <= len t.p.mem && bytes k i >= 8
+    ensures result = start t k i && result + bytes k i <= len t.p.mem && bytes k i >= 8 && result % 8 = 0
     costs calls <= 0
     costs iterations <= 0
   (** Live block i lent once more, by o, for a caller that has its last lease back. The books say it is lent, before and after. *)
@@ -525,6 +544,42 @@ let again (r : region) (t : inout mutable tier r) (k : int{0..1}) (i : u64) (o :
   let b : mutable Pia.Mem.Pool.lease u8 = { slot = t.p.mem.[at .. at + e]; i = i; owner = o } in
   b
 
+(* The tier took every block of mask w of span s, whose run it has and is
+   not spare. *)
+let lemma housed_word (r : region) (t : tier r) (q : tier r) (s : u64) (c : u64) (w : u64) : unit
+  requires housed q 0 && s < 8388608 && c < 7 && t.p.heap = Pia.Mem.Slab.take_bits q.p.heap s c w && len t.map.at = len q.map.at && q.seen <= t.seen && t.seen <= len t.map.at
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h] || (q.map.at.[h] = 0 && t.map.at.[h] > 0)
+  requires run_of s 0 < t.seen && t.map.at.[run_of s 0] > 0
+  requires t.spare = (if q.spare = run_of s 0 + 1 then 0 else q.spare)
+  ensures housed t 0
+  with housed
+= Pia.Mem.Slab.bits_live q.p.heap s c w;
+  Pia.Mem.Slab.spans_are ()
+
+(* Every free block of the span at the top of class c's list. *)
+let cut_word (r : region) (t : inout mutable tier r) (c : int{0..6}) : picked
+  requires ok t 0 && t.p.tops.[c] > 0 && t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] < t.p.used
+  requires run_of t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] 0 < t.seen && t.map.at.[run_of t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] 0] > 0
+  ensures ok t 0 && t.p.n = old t.p.n && len t.p.mem = old (len t.p.mem) && t.p.used = old t.p.used
+  ensures result.w <> 0 && result.s < 8388608 && result.c = c && t.p.heap = Pia.Mem.Slab.take_bits (old t.p.heap) result.s result.c result.w
+  ensures forall (x : u64). (Pia.Mem.Slab.span x = result.s && Pia.Mem.Slab.cl x = result.c && Pia.Mem.Slab.has result.w (Pia.Mem.Slab.blk x)) ==> Pia.Mem.Blocks.Blocks.live (old t.p.heap) x = false
+  costs calls <= 2
+  costs iterations <= 0
+= let s : usize = t.p.lst.[(t.p.tops.[c] - 1) * 8 + c] in
+  let w = Pia.Mem.Slab.pick_word t.p c in
+  let s8 : u64 = s in
+  let c8 : u64 = c in
+  Pia.Mem.Slab.took_word t.p (old t.p) s8 c8 w;
+  let g : usize = s >> 5 in
+  (if t.spare = g + 1 then t.spare <- 0 else ());
+  backed_kept t (old t) 0;
+  housed_word t (old t) s8 c8 w;
+  { s = s8; c = c8; w = w }
+
+let take_word (r : region) (t : inout mutable tier r) (n : int{1..64}) : result picked Pia.Mem.Alloc.oom
+= let c = Pia.Mem.Slab.class_of n in
+  if room t 0 c then Ok (cut_word t c) else Err Pia.Mem.Alloc.OutOfMemory
+
 let take (r : region) (t : inout mutable tier r) (k : int{0..1}) (n : int{1..64}) (o : int) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
 = let c = Pia.Mem.Slab.class_of n in
   if room t k c then Ok (cut t k c o) else Err Pia.Mem.Alloc.OutOfMemory
@@ -650,6 +705,48 @@ let give (r : region) (@keeps t : inout mutable tier r) (k : int{0..1}) (b : mov
         sounds t k;
         assert (sound t k (Pia.Mem.Blocks.Blocks.give (old t.p.heap) i) (old t.p.n) (old t.p.used) (old (len t.p.mem)))));
   sound_is t k (Pia.Mem.Blocks.Blocks.give (old t.p.heap) i) (old t.p.n) (old t.p.used) (old (len t.p.mem))
+
+(* The blocks of a word of one span come back at once, and then, as in
+   give, the span may be idle, and its run with it. *)
+let give_word (r : region) (@keeps t : inout mutable tier r) (s : u64) (c : u64) (w : u64) : unit
+= let j : u64 = ctz w in
+  let i : u64 = ((s << 9) | (j << 3) | c) in
+  Pia.Mem.Slab.low_has w;
+  Pia.Mem.Slab.unpack i s j c;
+  in_house t 0 i;
+  Pia.Mem.Slab.within t.p i;
+  Pia.Mem.Slab.word_live t.p s c w;
+  let s9 : usize = s in
+  let g : usize = s9 >> 5 in
+  Pia.Mem.Slab.give_word t.p s9 w;
+  Pia.Mem.Slab.bits_dead (old t.p.heap) s c w;
+  shaped_kept t (old t) 0;
+  housed_kept t (old t) 0;
+  backed_kept t (old t) 0;
+  let busy = if t.p.cls.[s9] < 7 then true else (t.p |~ g) = false in
+  let was : usize = t.spare in
+  let x : u32 = if busy || was = 0 then 0 else t.map.at.[was - 1] in
+  if busy then
+    (sounds t 0;
+     assert (sound t 0 (Pia.Mem.Slab.give_bits (old t.p.heap) s c w) (old t.p.n) (old t.p.used) (old (len t.p.mem))))
+  else
+    (run_free t.p g;
+     t.spare <- g + 1;
+     shaped_kept t (old t) 0;
+     if x = 0 then
+       (housed_spare t (old t) 0 g;
+        backed_kept t (old t) 0;
+        sounds t 0;
+        assert (sound t 0 (Pia.Mem.Slab.give_bits (old t.p.heap) s c w) (old t.p.n) (old t.p.used) (old (len t.p.mem))))
+     else
+       (has_run (old t) 0 (was - 1);
+        t.map.at.[was - 1] <- 0;
+        Pia.Mem.Spans.give t.runs (x - 1) 0;
+        housed_spare t (old t) 0 g;
+        backed_off t (old t) 0 (was - 1);
+        sounds t 0;
+        assert (sound t 0 (Pia.Mem.Slab.give_bits (old t.p.heap) s c w) (old t.p.n) (old t.p.used) (old (len t.p.mem)))));
+  sound_is t 0 (Pia.Mem.Slab.give_bits (old t.p.heap) s c w) (old t.p.n) (old t.p.used) (old (len t.p.mem))
 
 (* The kept run goes back to the pool, and then the books of a tier that
    lends nothing. *)

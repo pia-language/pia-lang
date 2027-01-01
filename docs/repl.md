@@ -194,7 +194,7 @@ bump : () -> unit  (* 5 proved *)
 - : unit = ()
 - : unit = ()
 - : u8 = 2
-[1]:2:19: failed: the postcondition holds
+[1]:2:19: failed: 'tick' keeps the invariant of 'count'
 [6]: error: 1 obligation failed; nothing was committed
 count : mutable u16 = 20  (redefined, migrated from mutable u8)  (* 3 proved *)
 - : u16 = 20
@@ -222,6 +222,7 @@ pia repl --iface-path=build --module=build/pixels.o
 `--iface-path=DIR` says where `import M.I` finds `M.I.piai`, and each `--module=FILE` names an object file that `piac --emit=obj` or `pia_library` made. A session links the object behind an import, and the objects that one needs in turn, once, when a cell imports it. The checks are those of a [link](abi.md#layer-2-the-certificate-check): the object must provide the very interface the cells are proved against, by its certificate. Goals its module accepted unproved are listed. With `--no-run`, an import needs only the interface.
 
 - **State.** A module's state lasts until the session ends or `:reset`. Its init runs when it is linked, after the inits it needs, and its state is dropped at the end ([ADR 0033](adr/0033-module-initialisation-and-registries.md)).
+- **A state that an interface lists** ([theories](theories.md#a-state-that-an-interface-lists)) can stand in the contracts and asserts of cells, as `ensures C.n = 0`. The module holds its value.
 - **Statics.** A static of a type ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md)), such as the default heap that containers allocate from, has one instance per type in a session, shared by cells and modules. An instance at a type that `:redef` changes starts again. One that is `@per_thread` is one for each thread, in cells and modules alike; a session's own state cannot be. Modules may have `@locked` states and states made of atomic cells, and so may a session's own generic types have tables of cells; its other states cannot be either.
 - **An import is one entry of the environment.** `:env` lists it, and `:forget M.I` takes it out once nothing uses it. The session reads each interface once, so changing the file on disk changes nothing until `:reset`.
 - **Tasks.** A module's functions may keep state, and an interface does not say which do. So while a background task that uses imported modules or statics runs, other cells cannot run code that uses any.
@@ -341,7 +342,7 @@ Here is Claude using the server from Claude Code to work through the examples on
 >>> execute {"code": "tick ()"}
 <<< - : unit = ()
 >>> execute {"code": "let tick' () : unit = count <- count + 1"}
-<<< (isError) [7]:2:19: failed: the postcondition holds
+<<< (isError) [7]:2:19: failed: 'tick'' keeps the invariant of 'count'
 [10]: error: 1 obligation failed; nothing was committed
 >>> execute {"code": ":redef let count : mutable u16 invariant count <= 1000 = old count * 10"}
 <<< count : mutable u16 = 10  (redefined, migrated from mutable u8)  (* 3 proved *)

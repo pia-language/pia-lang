@@ -37,7 +37,7 @@ The strongest claim for a secret is noninterference over the observation trace: 
 
 `Pia.Leak` has that type rule today. `secret t` is a record marked `@secret`, whose field only `Pia.Leak`'s own code may read, so an `if` on a secret, an index by one and a division by one are type errors, and a comparison of two secrets gives a `secret bool`. Contracts do read it, so results are proved as usual:
 
-<!-- untested: needs Pia.Leak's interface artifact; tests/std/leak.pia proves these functions -->
+<!-- untested: needs Pia.Leak's interface artifact; tests/std/leak.pia and leak_tag.pia prove these functions -->
 ```ocaml
 import Pia.Leak.Leak { secret, hide_all, reveal, same_bytes, select, less }
 
@@ -48,20 +48,126 @@ let largest (a : secret u32) (b : secret u32) : secret u32
 let tag_ok (tag : [u8]) (want : [secret u8]) : bool
   requires len tag = 16 && len want = 16
   ensures result <==> forall (i in 0 .. 16). tag.[i] = want.[i].raw
+  tells forall (i in 0 .. 16). tag.[i] = want.[i].raw
 = reveal (same_bytes (hide_all tag) want)
 \ `while i < 16 && tag.[i] = want.[i]` is a type error
 ```
 
-Making a secret public again is the one place where a proof cannot help, because it is a policy: a MAC that verified may say so, a password check may not say where it failed. So `reveal` is a function in `Pia.Leak`, and the trust report lists every call of it with what it releases, like an `assume`, which keeps the relaxation explicit.
+Making a secret public again is a policy: a MAC that verified may say so, a password check may not say where it failed. So `reveal` is a function in `Pia.Leak`, the function that calls it [says what it may tell](#what-a-reveal-tells), and piac proves that it tells no more.
 
-The type rules hold of the Pia program, and LLVM sees something else. So the theory's observations are to be checked twice more, neither of which is built yet:
+The type rules hold of the Pia program, and LLVM sees something else. So the theory's observations are checked again, on the object and against a measured instruction set:
 
-1. **Each derived operation's lowering is proved to use only instructions in the target's data-independent set.** That set is part of the target's model in `Pia.Target`, and it is measured, not copied from a datasheet. The Arm DIT and Intel DOIT lists nominate candidates, and a timing battery runs each one on each core, over operand classes chosen to provoke variation, with the dudect method's statistical test. An instruction joins the set only if no class differs, at a confidence the model records. On arm64, `PSTATE.DIT` is set on entry to any function that touches a secret. A GoFetch-style test shows that on the M3, DIT also switches off the data memory-dependent prefetcher, so the model says so for that core and not for M1 and M2.
-2. **The object is checked after optimisation.** piac follows secret values from where they enter (parameters, loads from secret buffers) through the final machine code, and a secret that reaches a branch, an address or an instruction outside the set is a compile error, as a reordered atomic is under [ADR 0049](adr/0049-targets-are-theories.md). This is translation validation of the property, so a select that LLVM turned into a branch fails the build instead of shipping.
+1. **An instruction may have a secret for an operand only if it was measured.** The Arm DIT and Intel DOIT lists nominate candidates, and a [timing battery](https://github.com/pia-language/pia-lang/tree/main/tools/timing) runs each one, in each form that compiled code uses, over operands chosen to provoke a difference: zeros, ones, all bits set, single bits, small numbers and random words. It is dudect's method, with a statistical test between the classes and two controls that show the battery can see a difference of one addition and sees none where there is none. An instruction that some operand slowed, on any CPU measured, is refused, and so is one that nobody has measured, such as an addition of floats. On arm64 the measurement counts with data-independent timing on, so where the CPU has it (`--cpu=neoverse-v1`, or any Apple one) a function that touches a secret switches `PSTATE.DIT` on, unless its caller has, and back.
+2. **The object is checked after optimisation.** piac follows each secret through the final machine code, on x86-64 and arm64: from where code reads it, through registers, flags and stack slots. One that reaches a branch, an address, a division, a library routine or an instruction outside the measured set is a compile error. This is translation validation of the property, so a select that LLVM turned into a branch fails the build instead of shipping. It runs on every object piac makes, at every `-O` level, in `piac --link` after inlining across modules, and in the REPL.
 
-Erasure is a goal of the same kind, and is not built yet either. A `secret` buffer's drop overwrites it, and the store survives because the post-optimisation check looks for it, which is what `explicit_bzero` and `memset_s` try to guarantee by naming. Functions that hold secrets in registers clear them on return, as `-fzero-call-used-regs` does, and the check covers that too. MDS and its relatives leak what stays in the CPU's buffers, and erasure is the part of their mitigation that belongs to the program.
+The second is what holds a secret's own module to the rule, since the types let that module read the field:
+
+<!-- example: early.pia -->
+```ocaml
+module Early : Early
+
+interface Early = sig
+  let byte : type
+  let same_tag : (a : [byte; 16]) -> (b : [byte; 16]) -> byte
+end
+
+let byte = type { raw : u8 } @secret
+
+let same_tag (a : [byte; 16]) (b : [byte; 16]) : byte
+= let i : mutable usize = 0 in
+  while i < 16 && a.[i].raw = b.[i].raw
+    invariant i <= 16
+    decreases 16 - i
+  do i <- i + 1 done;
+  { raw = if i = 16 then 1 else 0 }
+```
+
+```console
+$ piac --emit=obj -g --target=aarch64-unknown-linux-gnu -o early.o early.pia
+piac: early.pia:12:3: the compiled code of 'Early.same_tag' branches on a secret (bcc), which its time would tell (ADR 0104)
+```
+
+What was read from a secret has a plain type in its module, so piac also follows it through that module's functions, and makes it an error to return it, store it where others read it, pass it to code of another module or to C, or keep it in a generator's frame. The functions that `@secret(...)` names are the exception. A `@trusted` module may still `cast` a secret buffer to a public one, as `reveal_all` does.
+
+A measurement is of the CPUs that were there, and a program may run on another. So `--trust-report` names them for every module that works on secrets:
+
+```text
+tag.pia:10:23: trusted: that no instruction's time shows a secret on the CPU this runs on, as on those measured: ... (ADR 0104, section 1)
+```
+
+Three limits are worth knowing. Finding no difference says only that one is smaller than the battery would have seen, which is under a tenth of a clock tick for each instruction and which the measurements record. The default arm64 CPU on Linux, `generic`, may not have data-independent timing, so nothing switches it on there, and the trust report says that too. And code for the GPU is not checked, so using a secret there is an error, as is LLVM bitcode for a ThinLTO link of a module that reads secrets, because another tool would make its machine code; `piac --link` checks what it makes.
+
+### What a reveal tells
+
+A function that makes something of a secret public says what, in a `tells` clause. piac proves that this is all it says, by comparing two runs of the function: whatever the secrets are in each, if the runs are given the same public values and agree on every `tells`, then they reveal the same. `tag_ok` above may tell whether the tags are equal. A version that finds the first byte that differs, without a branch, would pass every check of the machine code, and still help someone guess a tag byte by byte. Its clause catches it, and the counterexample shows what the two runs told:
+
+```text
+leak_tells.pia:24:3: failed: 'Pia.Leak.reveal<usize>' tells no more than this function's 'tells'
+  counterexample: len tag.raw = 16, len want.raw = 16, what one run tells = 2, what another tells = 1
+```
+
+Here is the same with a secret type of the file's own, whose way out is `open_key`:
+
+<!-- example: tells.pia -->
+<!-- expect: fail -->
+```ocaml
+let key = type { raw : u32 } @secret(open_key)
+
+let open_key (k : key) : u32
+  tells k
+= k.raw
+
+\ One bit of a key.
+let parity (k : key) : u32
+  tells k.raw & 1
+= open_key { raw = k.raw & 1 }
+
+let more (k : key) : u32
+  tells k.raw & 1
+= open_key k
+
+let silent (k : key) : u32 = parity k
+```
+
+```console
+$ piac --verify tells.pia
+tells.pia:3:1: proved: what it makes public is no more than its 'tells' [presburger]
+tells.pia:10:26: proved: '&' does not overflow u32 [intervals]
+tells.pia:10:3: proved: 'open_key' tells no more than this function's 'tells' [presburger]
+tells.pia:14:3: failed: 'open_key' tells no more than this function's 'tells'
+  counterexample: k.raw = 4294967294, k.raw in another run = 0, what one run tells = 4294967294, what another tells = 0
+tells.pia:16:30: failed: what 'parity' tells is the same whatever the secrets are, as this function has no 'tells'
+  counterexample: k.raw = 1, k.raw in another run = 0, what one run tells = 1, what another tells = 0
+3 proved, 2 failed, 0 skipped
+```
+
+The rules:
+
+- **No clause means nothing.** A function without `tells` may reveal only what is the same in both runs, such as `reveal (hide 5)` or what a call before it already made public. A `tells` on a caller covers its callees: each call is held to the caller's clauses, by what the callee's own say.
+- **A clause is any contract expression over the parameters**, read when the function starts. `tells k` is all of `k`, and a condition limits when: `tells (if ok then k.raw else 0)`. Several clauses add up.
+- **`tells [e for i < n]` is a whole buffer**, element by element. An encryption that publishes its ciphertext says `tells [m.[i].raw ^ stream.[i].raw for i < len m]`, and a buffer it forgot to encrypt is refused.
+- **Each way to call a function is covered**: a function value, a concept's requirement and a box say what they tell in their types, `(k : key) -> u32 tells k`, a generator and a task tell when they are made, and an interface shows the clause to importers.
+- **`--trust-report` lists each clause**, as `trusted: that 'parity' may tell 'k.raw & 1'`. The proof says the program tells no more than that, and whether that is acceptable stays a person's decision. It is the list to read in a review.
+
+The two runs know of a loop only its invariants, and of a call only its contract. So a value that a loop computed from secrets, and that its invariants do not describe, counts as different in each run, and the proof fails until an invariant or an `ensures` says what the value is. `tells` covers the values a program makes public. What its time tells is the check of the object's part, and neither covers [speculation](#speculation).
+
+Worked examples: [tests/std/leak_tells.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/leak_tells.pia) for `Pia.Leak`, [tests/verify/tells.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/tells.pia) for each kind of call, and [tests/modules/tells.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/tells.pia) for interfaces.
+
+### Erasure
+
+A secret should not outlive its use either, since a later bug may read old memory. A function that holds a secret leaves nothing of it, on x86-64 and arm64, with no call to make and none to forget:
+
+- **Registers and the stack.** Before it returns, it clears each register it used and its whole stack frame, spilled values included. The check of the object covers this too: a secret that a register or a stack slot still holds at a return is a compile error. So is one in a register over a call of code that does not clear what it saves, such as a C function.
+- **The heap.** A buffer of secrets that becomes plain bytes, as it does when `Pia.Mem.Heap` takes it back, is overwritten first, in writes that the optimiser may not drop. This is what `explicit_bzero` and `memset_s` are for, and here the type asks for it.
+- **Boxes.** A box over a concept keeps an object with a secret in a block of its own, even when it would fit in the box, and overwrites the block when the box is dropped or the object is taken out.
+
+Code that holds no secret pays nothing. [tests/std/Inputs/leak_erase_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/Inputs/leak_erase_run.pia) works on a key, then searches its own stack and the freed block for it.
+
+Some copies are outside this. A C function clears nothing of its own. Memory that a program holds on to, such as a slot of a `Pool` that was given back while the pool lives, keeps its bytes until the pool's memory goes back. A program that binds C functions on their first call can have registers saved on its stack by the loader, so link it with `-z now`. And MDS and its relatives leak what stays in the CPU's buffers, which erasure narrows and does not close.
 
 ## Speculation
+
+Nothing in this section is built yet, and that matters most to code that handles secrets. A function on `secret t` is checked for the time that its instructions take, not for what the CPU runs after a mispredicted branch, so where an attacker shares the machine or the process, Spectre v1 can still leak a secret from it. The protection for such code is planned for a later release ([#2378](https://github.com/pia-language/pia-lang/issues/2378)). What follows is the design.
 
 Spectre v1 is a proof problem that Pia is unusually placed to solve, because Pia knows why every index is in bounds. In C, `if (i < n) y = b[a[i] * 64]` is safe architecturally and leaks under speculation, because the branch may be mispredicted, `a[i]` read out of bounds, and the value transmitted through the address of `b`. Pia proves `i < n` before it emits the load, and the proof says where the fact came from.
 

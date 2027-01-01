@@ -237,6 +237,13 @@ std::vector<uint32_t> contractEnds(const std::vector<const Node *> &cs,
   return out;
 }
 
+// Whether the clause `c` goes where a call's clauses of kind `kind` do: what
+// it tells is read at entry, as what it requires is.
+bool isOf(const Node &c, NodeKind kind) {
+  return c.kind == kind ||
+         (kind == NodeKind::Requires && c.kind == NodeKind::Tells);
+}
+
 // What a requirement's bounds say of a call through a box: those on the
 // stack and the event counters. A bound on a function of the concept's
 // module counts nothing a box's caller names.
@@ -477,6 +484,10 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
                 "size known through a box";
       else
         q.result = typeText(*cur, &q.why);
+      if (std::vector<std::string> states = sema::statesTaken(*r);
+          q.why.empty() && !states.empty())
+        q.why = cat("it may use the state '", states.front(),
+                    "', and a call through a box's descriptor passes no state");
       if (q.why.empty() && receivers != 1)
         q.why = receivers == 0
                     ? "it takes no value of the concept's type to call it on"
@@ -554,7 +565,8 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
     std::string out;
     std::vector<uint32_t> ends = contractEnds(cs, text);
     for (size_t i = 0; i < cs.size(); ++i)
-      if (cs[i]->kind != NodeKind::Costs) // code's, not an axiom's
+      if (cs[i]->kind != NodeKind::Costs &&
+          cs[i]->kind != NodeKind::Tells) // code's, not an axiom's
         out += cat("\n  ", text.contract(*cs[i], ends[i], rename));
     return out;
   };
@@ -682,7 +694,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
                        const std::map<std::string, std::string> &rename) {
       std::string out;
       for (size_t i = 0; i < q.contracts.size(); ++i)
-        if (q.contracts[i]->kind == kind)
+        if (isOf(*q.contracts[i], kind))
           out += cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
       return out;
     };
@@ -722,6 +734,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
       op.entry = static_cast<int>(
           std::find(callable.begin(), callable.end(), &q) - callable.begin());
       op.words = words;
+      op.function = !q.effect;
       ops[call] = op;
       // Each type's thunk: the requirement called on a value of it, which
       // the descriptor's entry calls with the object it loads.
@@ -762,6 +775,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
         d.kind = BoxOp::Call;
         d.entry = ops[call].entry;
         d.words = words;
+        d.function = !q.effect;
         d.direct = cat("pia$t$", t, "$", m, "$", d.entry);
         ops[direct] = d;
         const std::string holds = cat(theory, ".holds_", id);
@@ -850,8 +864,11 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
       BoxOp op;
       op.kind = BoxOp::Pack;
       op.descriptor = cat("pia$t$", t, "$", m);
-      for (const Requirement *q : callable)
+      for (const Requirement *q : callable) {
         op.thunks.push_back(cat(theory, "_thunk_", q->name, "_", id));
+        if (!q->effect)
+          op.functions.emplace_back(op.thunks.back(), q->name);
+      }
       const bool dropped = drops.count(t) != 0;
       if (dropped) {
         // The descriptor's drop entry: it owns the object the box holds,
@@ -1002,7 +1019,7 @@ std::string erasedSource(const std::string &cname, const Node &conceptItem,
           std::string out;
           std::vector<uint32_t> ends = contractEnds(q.contracts, text);
           for (size_t i = 0; i < q.contracts.size(); ++i)
-            if (q.contracts[i]->kind == kind)
+            if (isOf(*q.contracts[i], kind))
               out +=
                   cat("\n  ", text.contract(*q.contracts[i], ends[i], inner));
           return out;
@@ -1430,7 +1447,7 @@ viewSource(const std::string &entry, const Node &conceptItem, Text &text,
     std::string out;
     std::vector<uint32_t> ends = contractEnds(q.contracts, text);
     for (size_t i = 0; i < q.contracts.size(); ++i)
-      if (q.contracts[i]->kind == kind)
+      if (isOf(*q.contracts[i], kind))
         out += cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
     return out;
   };
@@ -1562,6 +1579,7 @@ viewSource(const std::string &entry, const Node &conceptItem, Text &text,
       op.kind = BoxOp::Call;
       op.entry = entryNo;
       op.words = words;
+      op.function = !q.inout;
       ops[call] = op;
       for (const auto &[t, id] : *closed) {
         std::map<std::string, std::string> onValue;
@@ -1590,6 +1608,7 @@ viewSource(const std::string &entry, const Node &conceptItem, Text &text,
         d.kind = BoxOp::Call;
         d.entry = entryNo;
         d.words = words;
+        d.function = !q.inout;
         append(d.direct, "pia$t$", id, "$", m, "$", std::to_string(entryNo));
         ops[direct] = d;
         std::string holds;
@@ -1671,6 +1690,8 @@ viewSource(const std::string &entry, const Node &conceptItem, Text &text,
     for (const ViewReq *q : callable) {
       op.thunks.emplace_back();
       append(op.thunks.back(), theory, "_thunk_", q->name, "_", id);
+      if (!q->inout)
+        op.functions.emplace_back(op.thunks.back(), q->name);
     }
     // The box's model is the value's: each model function of the box is
     // the value's, and so is each one with code, in contracts.

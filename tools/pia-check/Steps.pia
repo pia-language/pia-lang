@@ -20,7 +20,7 @@ module Pia.Check.Steps : Steps
 import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Literals.Literals { ranged, is_ranged }
-import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok, refutes, is_refuted, frees, does_free }
+import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok, earns, does_earn }
 
 interface Steps = sig
   (** The constant that the term t would give a value. *)
@@ -98,9 +98,7 @@ let rec spec covered (l : logic) (w : work) (tb : u32) (xb : u32) (y : u32) (z :
 
 let spec asked (c : core) (l : logic) (w : work) (f : usize) (x : usize) (o : usize) : bool @opaque
 = exists (g in start c.oend o .. get c.oend o).
-    get c.status g = 0 && get l.asks g <> 0 &&
-    (refutes c.class l (start l.tend f) (get l.asks g - 1) (get l.term x) ||
-     flag w.free g <> 0 && frees c.class l (start l.tend f) (get l.asks g - 1) (get l.term x)) &&
+    earns c l w (start l.tend f) g (get l.term x) &&
     covered l w (start l.tend f) (start l.xend f) (get l.facts g) (get l.before x)
 
 let spec repeated (c : core) (l : logic) (w : work) (f : usize) (x : usize) : bool @opaque
@@ -210,17 +208,12 @@ with asked
   let ok : mutable bool = false in
   for g in from_row c.oend o .. row c.oend o
     invariant ok ==> (exists (h in start c.oend o .. get c.oend o).
-      get c.status h = 0 && get l.asks h <> 0 &&
-      (refutes c.class l (start l.tend f) (get l.asks h - 1) (get l.term x) ||
-       flag w.free h <> 0 && frees c.class l (start l.tend f) (get l.asks h - 1) (get l.term x)) &&
+      earns c l w (start l.tend f) h (get l.term x) &&
       covered l w (start l.tend f) (start l.xend f) (get l.facts h) (get l.before x))
   do
     if ok then ()
-    else (
-      let a = row l.asks g in
-      if row c.status g = 0 && a <> 0 && (is_refuted c.class l tb (a - 1) t || (mark w.free g <> 0 && does_free c.class l tb (a - 1) t)) &&
-         is_covered l w tb xb (row l.facts g) (row l.before x)
-      then ok <- true else ())
+    else if does_earn c l w tb g t && is_covered l w tb xb (row l.facts g) (row l.before x) then ok <- true
+    else ()
   done;
   ok
 

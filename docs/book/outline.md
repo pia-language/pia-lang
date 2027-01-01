@@ -8,7 +8,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **States that cannot exist.** Records, variants, `match` and `where`. A valve that can't be open on a full tank. `match` on bytes takes string literals, `| "open" -> ...`, for the commands that the tank is sent.
 
-**Who owns a value.** `borrowed`, `inout`, `moved`, `@linear` and drops. A valve that must be closed.
+**Who owns a value.** `borrowed`, `inout`, `moved`, `@linear` and drops, and `read x do ... done` for a stretch of code that only reads. A valve that must be closed.
 
 **When things go wrong.** `result`, `?`, handlers and `defer`. A sensor that can fail. `?` in a `main`, whose error ends the program with a line that names it.
 
@@ -26,7 +26,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Memory and containers.** Allocators, `vec`, hash maps and ordered maps. Many tanks, found by name.
 
-**State that lasts.** Module state and its invariant.
+**State that lasts.** Module state and its invariant, an invariant that ties the tank's level to its log, an interface that lists the level so that other modules can promise things about it (`fixed`, `@changes`, on a function or on what a concept requires), a state for each tank of several, by its name (`let level (id : int) : mutable int`, `unused`), one that the pump's thread and the tap's share, each with a side of its own (`let side`, `@side`, `fresh`), and what a call may keep of what it was lent (`@stores`). `writable x`, proved when something lent has come back.
 
 **Several things at once.** Tasks, channels and `spread`.
 
@@ -38,13 +38,15 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Keeping proofs fast.** Opaque functions, lints and the cost report.
 
-**Theories.** Sorts, axioms and models. What a tank is, apart from any code.
+**Theories.** Sorts, axioms and models. What a tank is, apart from any code. A step with a guard: water is drawn only from a tank that holds some, said once and proved wherever a step draws.
 
 **Code that meets a theory.** `@refines` and `@implements`.
 
 **Real numbers and floats.** Rounding and tolerance, for flow in litres a second.
 
 **Promises about cost.** `costs` and stack bounds, for a control step that ends in time.
+
+**Keeping a secret.** `secret t`, `select` and `reveal`, a `tells` clause that says what the program may show of the key and the proof that it shows no more, and the check that the compiled code's time tells nobody the controller's key.
 
 ## Part 5: Making the language yours
 

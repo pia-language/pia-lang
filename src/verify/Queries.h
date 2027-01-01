@@ -39,6 +39,12 @@ std::string formatLoc(mlir::Location loc);
 // A proof goal, found by walking a function in order. The same walk runs
 // once to list the goals and once per goal to build its query, so goals
 // are identified by their position.
+//
+// What is asked of an address that nothing vouches for (ADR 0148), as numbers
+// of a probe: whether a view there is wrong in any way, whether the view cannot
+// be reached, and which way it is wrong.
+enum Hazard : int { kHazard = 2, kUnreached, kNull, kUnaligned };
+
 struct Goal {
   ObligationKind kind;
   Operation *op;
@@ -48,7 +54,8 @@ struct Goal {
   bool byIntervals = false; // the operand types already prove it
   // A reachability probe (#685): which arm of the `scf.if` at `op` (0 for
   // then, 1 for else) the goal `false` stands at. Proving it shows the arm
-  // cannot run. It is never assumed, reported or counted.
+  // cannot run. It is never assumed, reported or counted. From kHazard on it
+  // is a question about the address of a view (probeHazards).
   int probeArm = -1;
   // In a spec function's body, under the guard of a `&&`, `||` or `==>`
   // (#973): if it fails, the function is asked again with the guards.

@@ -1,0 +1,17 @@
+(* What '@changes' may name of a parameter: a field of an 'inout' record.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+let at = type { x : u8; y : u8 }
+let tank = type { depth : u32; at : at }
+let field (d : inout mutable tank) : unit @changes(d.deep) = ()
+let within (d : inout mutable tank) : unit @changes(d.at.z) = ()
+let given (d : tank) : unit @changes(d.depth) = ()
+let number (n : inout mutable u32) : unit @changes(n.x) = ()
+let main () : i32 = 0
+
+(*
+// CHECK: :6:52: error: 'd' has no field 'deep'
+// CHECK: :7:53: error: 'd.at' has no field 'z'
+// CHECK: :8:38: error: 'd' is not 'inout', so a call cannot change a part of it
+// CHECK: :9:52: error: '@changes' names a part of 'n', whose type is not a record with fields known here
+*)

@@ -29,7 +29,7 @@ let main () : i32 =
 
 
 (*
-// CHECK: statics.pia:14:51: failed: the postcondition holds
+// CHECK: statics.pia:14:51: failed: 'spill' keeps the invariant of 'leaf.count'
 // CHECK: statics.pia:25:3: proved: the assertion holds
 // CHECK: statics.pia:27:3: proved: the assertion holds
 // CHECK: 21 proved, 1 failed, 0 skipped

@@ -1,4 +1,6 @@
 #include "codegen/StackCheck.h"
+#include "codegen/Erase.h"
+#include "codegen/SecretCheck.h"
 #include "codegen/Stages.h"
 
 #include <algorithm>
@@ -74,6 +76,19 @@ struct Frame {
 };
 
 using Frames = std::map<std::string, Frame>;
+
+// A function that switches arm64's data-independent timing on and calls its
+// own code (kDitBody) is one function to the source, so its frame is both.
+void joinSwitched(Frames &frames) {
+  for (auto &[name, f] : frames) {
+    auto body = frames.find(cat(name, kDitBody.str()));
+    if (body == frames.end() || !llvm::is_contained(f.calls, body->first))
+      continue;
+    const uint64_t own = std::max(f.size, kMinFrame);
+    f = body->second;
+    f.size = own + std::max(f.size, kMinFrame);
+  }
+}
 
 // Reads each function's frame once nothing changes it any more.
 class ReadFrames : public llvm::MachineFunctionPass {
@@ -357,7 +372,7 @@ bool besideArgs(const llvm::GlobalVariable &g) {
 class WriteDepths : public llvm::MachineFunctionPass {
 public:
   static char ID; // NOLINT(readability-identifier-naming)
-  WriteDepths(const Frames &frames, std::string &error)
+  WriteDepths(Frames &frames, std::string &error)
       : llvm::MachineFunctionPass(ID), frames_(frames), error_(error) {}
 
   llvm::StringRef getPassName() const override { return "Pia stack depths"; }
@@ -370,6 +385,7 @@ public:
   bool runOnMachineFunction(llvm::MachineFunction &) override { return false; }
 
   bool doFinalization(llvm::Module &m) override {
+    joinSwitched(frames_);
     Depths all(m, frames_), beside(m, frames_, /*beside=*/true);
     for (llvm::GlobalVariable &g : m.globals()) {
       if (!g.hasMetadata(kStackDepth))
@@ -453,13 +469,14 @@ public:
   }
 
 private:
-  const Frames &frames_;
+  Frames &frames_;
   std::string &error_;
 };
 
 char WriteDepths::ID = 0;
 
-bool check(const llvm::Module &m, const Frames &frames, std::string &error) {
+bool check(const llvm::Module &m, Frames &frames, std::string &error) {
+  joinSwitched(frames);
   Depths depths(m, frames);
   // One error per bound: an exported function and its C entry share one.
   llvm::StringSet<> wrong;
@@ -581,6 +598,8 @@ std::vector<StackMark> takeStackMarks(mlir::ModuleOp module) {
     m.function = f.getName().str();
     if (auto s = f->getAttrOfType<mlir::StringAttr>("pia.stack_source"))
       m.attrs.emplace_back(kSource.str(), s.getValue().str());
+    if (f->hasAttr("pia.holds_secret"))
+      m.attrs.emplace_back(kHoldsSecret.str(), "");
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_limit"))
       m.attrs.emplace_back(kLimit.str(), std::to_string(n.getInt()));
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_proved"))
@@ -600,10 +619,10 @@ std::vector<StackMark> takeStackMarks(mlir::ModuleOp module) {
     if (auto w = f->getAttrOfType<mlir::LocationAttr>("pia.stack_where"))
       m.attrs.emplace_back(kWhere.str(), place(w));
     for (llvm::StringRef a :
-         {"pia.stack_source", "pia.stack_limit", "pia.stack_extern",
-          "pia.stack_through", "pia.stack_bound", "pia.stack_where",
-          "pia.stack_proved", "pia.stack_frame", "pia.stack_frame_where",
-          "pia.stack_apart"})
+         {"pia.holds_secret", "pia.stack_source", "pia.stack_limit",
+          "pia.stack_extern", "pia.stack_through", "pia.stack_bound",
+          "pia.stack_where", "pia.stack_proved", "pia.stack_frame",
+          "pia.stack_frame_where", "pia.stack_apart"})
       f->removeAttr(a);
     if (!m.attrs.empty())
       marks.push_back(std::move(m));
@@ -738,10 +757,14 @@ static bool emit(llvm::Module &m, llvm::TargetMachine &tm,
     error = "the target cannot emit an object file";
     return false;
   }
+  // While the epilogue still follows all that the function does: the passes
+  // after this one mix the two.
+  config->insertPass(&llvm::PrologEpilogCodeInserterID, createErasePass(error));
   config->addMachinePasses();
   config->setInitialized();
   if (frames)
     pm.add(new ReadFrames(*frames));
+  pm.add(createSecretCheckPass(error));
   if (tm.addAsmPrinter(pm, os, nullptr,
                        assembly ? llvm::CodeGenFileType::AssemblyFile
                                 : llvm::CodeGenFileType::ObjectFile,
@@ -1053,6 +1076,17 @@ bool emitCheckingStacks(llvm::Module &m, llvm::TargetMachine &tm,
   llvm::raw_svector_ostream laidOut(object);
   if (!emit(m, tm, laidOut, assembly, &frames, error) ||
       !check(m, frames, error) || !error.empty())
+    return false;
+  os.write(object.data(), object.size());
+  return true;
+}
+
+bool emitCheckingSecrets(llvm::Module &m, llvm::TargetMachine &tm,
+                         llvm::raw_pwrite_stream &os, bool assembly,
+                         std::string &error) {
+  llvm::SmallVector<char, 0> object;
+  llvm::raw_svector_ostream made(object);
+  if (!emit(m, tm, made, assembly, nullptr, error) || !error.empty())
     return false;
   os.write(object.data(), object.size());
   return true;

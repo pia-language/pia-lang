@@ -1,0 +1,248 @@
+(* Pia.Check.Agreed: what a `spread` ensures of every iteration after it
+   (ADR 0060; ADR 0122, amendment 1).
+
+   The `ensures` of a `spread` is asked at the end of an iteration, once what the
+   others did is forgotten: it holds whatever they wrote. So it holds of what
+   the buffer has after the loop, since the cells of this iteration are then as
+   it left them, and those of the others are something that they wrote. That is
+   so of each iteration, so a fact after the loop may say it of all of them.
+
+   Such a fact is right (`agreed`) when it says, of each number from where the
+   loop starts to where it ends, what the last `assert` of the body asks, with
+
+   - that number for the iteration's;
+   - what the buffer has after the loop for what it has at the assert;
+   - each value from before the loop, and what one had where it starts, as it is.
+
+   A term with any other name, such as one for a value made in the loop, is not
+   one that it can be about. The loop is one that takes each number, and is in no
+   branch, so it is run. That the iterations keep to their tiles is for
+   Pia.Check.Tiles to show, and that the assert is a goal for Pia.Check.Raised.
+
+   tests/lean/Shares.lean proves it (`agreed`). *)
+module Pia.Check.Agreed : Agreed
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, means, start, arg_of, takes, is_takes, row, meaning, from_row, nth_arg }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, is_known, the_term, the_operand, does_have, the_top, is_of_two, is_of_one }
+import Pia.Check.Names.Names { owned, is_owned, little, the_little, made_by }
+import Pia.Check.Written.Written { days, day_of, the_day }
+import Pia.Check.Given.Given { has_what, does_have_what, state_for, the_state_for, wants, the_wants }
+import Pia.Check.Asked.Asked { tells, does_tell }
+import Pia.Check.Values.Values { of_value, the_value }
+import Pia.Check.Shares.Shares { past, the_past, next_to, is_next_to, tells_tile, does_tell_tile, up }
+
+interface Agreed = sig
+  (** What is one thing at the assert and another in the fact: the iteration's
+      number i and the fact's index r, and the states here and after of buffer
+      u. Of values, those before `first` are the same in both, and so is what
+      they had in state `start`, where the loop starts. *)
+  let mates = type { i : u32; r : u32; u : u32; here : u32; after : u32; start : u32; first : u32 }
+  (** Term w says after the loop what t does at the assert, where the variable p
+      of a quantifier in t is q in w. *)
+  let spec moves : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (m : mates) -> (t : u32) -> (w : u32) -> (p : u32) -> (q : u32) -> (d : u8) -> bool
+  (** The operation e is an assert at the end of the loop g's body, with no write
+      after it, and none since operation h forgot what the others did. *)
+  let spec closing : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (g : usize) -> (h : usize) -> (e : usize) -> bool
+  (** Term t says of each r from lo up to hi what w says. *)
+  let spec for_each : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (r : u32) -> (lo : u32) -> (hi : u32) -> (w : u32) -> bool
+  (** What differs so for the loop g, where operation h forgets what the others
+      did. *)
+  let spec mates_of : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (g : usize) -> (h : usize) -> (r : u32) -> mates
+  (** Fact x of function f says that of the loop g. *)
+  let spec agreed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (g : usize) -> (x : usize) -> bool
+  (** Marks with 3 in `good`, beside those marked there, such facts of
+      function f. *)
+  let mark_agreed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (good : inout mutable [u8]) -> unit
+    ensures len good = old (len good)
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || (exists (g in 0 .. len c.oname). agreed c k l n f b g x)
+end
+
+let rec spec moves (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (m : mates) (t : u32) (w : u32) (p : u32) (q : u32) (d : u8) : bool @opaque
+  decreases d
+= let s = top c l b t in
+  let x : usize = b.term + t in
+  let z : usize = b.term + w in
+  d <> 0 &&
+  (if t = m.i then w = m.r
+   else if s = 23 then p <> max u32 && t = p && w = q
+   else if s = 22 then
+     t = w && (exists (v : u32). v < m.first && (owned c l n b t (of_value b v) || has_what c k l n b y v m.start t 8)) ||
+     has_what c k l n b y m.u m.here t 8 && has_what c k l n b y m.u m.after w 8
+   else if s = 45 then
+     p = max u32 && get l.top x = get l.top z && takes l x 2 && takes l z 2 && top c l b (arg_of l x 0) = 23 && top c l b (arg_of l z 0) = 23 && arg_of l z 0 <> m.r &&
+     moves c k l n b y m (arg_of l x 1) (arg_of l z 1) (arg_of l x 0) (arg_of l z 0) (d - 1)
+   else
+     get l.top x = get l.top z &&
+     (takes l x 0 && takes l z 0 && (s = 21 || s = 29) ||
+      takes l x 1 && takes l z 1 && moves c k l n b y m (arg_of l x 0) (arg_of l z 0) p q (d - 1) ||
+      takes l x 2 && takes l z 2 && moves c k l n b y m (arg_of l x 0) (arg_of l z 0) p q (d - 1) && moves c k l n b y m (arg_of l x 1) (arg_of l z 1) p q (d - 1) ||
+      takes l x 3 && takes l z 3 && moves c k l n b y m (arg_of l x 0) (arg_of l z 0) p q (d - 1) && moves c k l n b y m (arg_of l x 1) (arg_of l z 1) p q (d - 1) &&
+      moves c k l n b y m (arg_of l x 2) (arg_of l z 2) p q (d - 1)))
+
+(* Whether term t is the name of a value before `first`, or of what one had in
+   state s, which its notes say. *)
+let is_before (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (t : u32) (first : u32) (s : u32) : bool
+  ensures result ==> (exists (v : u32). v < first && (owned c l n b t (of_value b v) || has_what c k l n b y v s t 8))
+= let tb : usize = b.term in
+  let whose : u64 = row n.own (row l.top (tb + t)) in
+  let v = (whose -| the_value b 0) / 2 in
+  let u = row n.held (row l.top (tb + t)) in
+  if u <> 0 && u - 1 < first && does_have_what c k l n b y (u - 1) s t 8 then true
+  else if v < first then (let v' : u32 = v in is_owned c l n b t (the_value b v')) else false
+
+let rec does_move (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (m : mates) (t : u32) (w : u32) (p : u32) (q : u32) (d : u8) : bool
+  ensures result ==> moves c k l n b y m t w p q d
+  decreases d
+with moves
+= if d = 0 then false
+  else if t = m.i then w = m.r
+  else (
+    let tb : usize = b.term in
+    let s = the_top c l b t in
+    let x = tb + t in
+    let z = tb + w in
+    if s = 23 then p <> max u32 && t = p && w = q
+    else if s = 22 then
+      t = w && is_before c k l n b y t m.first m.start ||
+      does_have_what c k l n b y m.u m.here t 8 && does_have_what c k l n b y m.u m.after w 8
+    else if row l.top x <> row l.top z then false
+    else if s = 45 then (
+      let i = nth_arg l x 0 in
+      let j = nth_arg l z 0 in
+      p = max u32 && is_takes l x 2 && is_takes l z 2 && the_top c l b i = 23 && the_top c l b j = 23 && j <> m.r &&
+      does_move c k l n b y m (nth_arg l x 1) (nth_arg l z 1) i j (d - 1))
+    else if is_takes l x 0 then is_takes l z 0 && (s = 21 || s = 29)
+    else if does_move c k l n b y m (nth_arg l x 0) (nth_arg l z 0) p q (d - 1) = false then false
+    else if is_takes l x 1 then is_takes l z 1
+    else if does_move c k l n b y m (nth_arg l x 1) (nth_arg l z 1) p q (d - 1) = false then false
+    else if is_takes l x 2 then is_takes l z 2
+    else is_takes l x 3 && is_takes l z 3 && does_move c k l n b y m (nth_arg l x 2) (nth_arg l z 2) p q (d - 1))
+
+let spec closing (c : core) (k : code) (l : logic) (n : notes) (b : base) (g : usize) (h : usize) (e : usize) : bool @opaque
+= let last = past c b g (g +| 1) -| 1 in
+  get c.parent g = 0 && next_to c k b g (past c b g (g +| 1)) && known n b (operand k g 0) && known n b (operand k g 1) && known n b (operand k g 2) &&
+  little c l b (term_at k b (operand k g 2)) = 1 &&
+  tells_tile c k n b g h (operand k h 0) && h < e && e < last &&
+  means c.class c.oname e = 5 && has k e 1 && get c.parent e = get c.parent h && get k.region e = get k.region h &&
+  means c.class c.oname last = 82 && get c.parent last = get c.parent h &&
+  get n.since e = state_for c k n.since b h (wants k h) && get n.since last = get n.since e
+
+let is_closing (c : core) (k : code) (l : logic) (n : notes) (b : base) (g : usize) (h : usize) (e : usize) : bool
+  ensures result ==> closing c k l n b g h e
+with closing
+= let next = the_past c b g in
+  let last = next -| 1 in
+  let inside = row c.parent h in
+  row c.parent g = 0 && is_next_to c k b g next && is_known n b (the_operand k g 0) && is_known n b (the_operand k g 1) && is_known n b (the_operand k g 2) &&
+  the_little c l b (the_term k b (the_operand k g 2)) = 1 &&
+  does_tell_tile c k n b g h (the_operand k h 0) && h < e && e < last &&
+  meaning c.class c.oname e = 5 && does_have k e 1 && row c.parent e = inside && row k.region e = row k.region h &&
+  meaning c.class c.oname last = 82 && row c.parent last = inside &&
+  row n.since e = the_state_for c k n.since b h (the_wants k h) && row n.since last = row n.since e
+
+let spec for_each (c : core) (l : logic) (b : base) (t : u32) (r : u32) (lo : u32) (hi : u32) (w : u32) : bool @opaque
+= let tb : usize = b.term in
+  let y = arg_of l (tb + t) 1 in
+  let v = if top c l b y = 20 then arg_of l (tb + y) 1 else y in
+  let no = arg_of l (tb + v) 0 in
+  let is = arg_of l (tb + no) 0 in
+  let z = arg_of l (tb + is) 0 in
+  let p = arg_of l (tb + z) 0 in
+  let q = arg_of l (tb + z) 1 in
+  top c l b t = 45 && takes l (tb + t) 2 && arg_of l (tb + t) 0 = r && top c l b r = 23 &&
+  (top c l b y <> 20 || takes l (tb + y) 2) &&
+  of_two c l b v 55 no w && of_one c l b no 19 is && of_two c l b is 27 z (arg_of l (tb + is) 1) && top c l b (arg_of l (tb + is) 1) = 21 &&
+  of_two c l b z 18 p q && of_two c l b p 30 lo r && of_two c l b q 33 r hi
+
+(* The parts of such a term. *)
+let every = type { r : u32; w : u32; right : bool }
+
+let is_for_each (c : core) (l : logic) (b : base) (t : u32) (lo : u32) (hi : u32) : every
+  ensures result.right ==> for_each c l b t result.r lo hi result.w
+with for_each
+= let tb : usize = b.term in
+  let r = nth_arg l (tb + t) 0 in
+  let y = nth_arg l (tb + t) 1 in
+  let v = if the_top c l b y = 20 then nth_arg l (tb + y) 1 else y in
+  let w = nth_arg l (tb + v) 1 in
+  let no = nth_arg l (tb + v) 0 in
+  let is = nth_arg l (tb + no) 0 in
+  let z = nth_arg l (tb + is) 0 in
+  let p = nth_arg l (tb + z) 0 in
+  let q = nth_arg l (tb + z) 1 in
+  { r = r; w = w;
+    right =
+      the_top c l b t = 45 && is_takes l (tb + t) 2 && the_top c l b r = 23 && (the_top c l b y <> 20 || is_takes l (tb + y) 2) &&
+      is_of_two c l b v 55 no w && is_of_one c l b no 19 is && is_of_two c l b is 27 z (nth_arg l (tb + is) 1) && the_top c l b (nth_arg l (tb + is) 1) = 21 &&
+      is_of_two c l b z 18 p q && is_of_two c l b p 30 lo r && is_of_two c l b q 33 r hi }
+
+let spec mates_of (c : core) (k : code) (n : notes) (f : usize) (b : base) (g : usize) (h : usize) (r : u32) : mates @opaque
+= { i = term_at k b (operand k h 1); r = r; u = operand k h 0; here = state_for c k n.since b h (wants k h);
+    after = state_for c k n.since b (past c b g (g +| 1)) 0; start = state_for c k n.since b g 0; first = made_by k f b (if g < b.op then 0 else if g - b.op > 0xffff_ffff then 0 else g - b.op) }
+
+let the_first (k : code) (f : usize) (b : base) (i : u32) : u32
+  ensures result = made_by k f b i
+= let ob : usize = b.op in
+  if i = 0 then row k.takes f else row k.made (ob + i - 1)
+
+let the_mates (c : core) (k : code) (n : notes) (f : usize) (b : base) (g : usize) (h : usize) (r : u32) : mates
+  ensures result = mates_of c k n f b g h r
+with mates_of
+= let ob : usize = b.op in
+  { i = the_term k b (the_operand k h 1); r = r; u = the_operand k h 0; here = the_state_for c k n.since b h (the_wants k h);
+    after = the_state_for c k n.since b (the_past c b g) 0; start = the_state_for c k n.since b g 0; first = the_first k f b (if g < ob then 0 else if g - ob > 0xffff_ffff then 0 else g - ob) }
+
+let spec agreed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (g : usize) (x : usize) : bool @opaque
+= let a : usize = b.op + (get l.from x -| 1) in
+  start l.xend f <= x && x < get l.xend f && get l.from x <> 0 && past c b g (g +| 1) <= a && a < get c.fend f &&
+  (exists (h : usize) (e : usize) (t : u32) (w : u32) (r : u32).
+    closing c k l n b g h e && tells c k l n f b e (operand k e 0) t &&
+    for_each c l b (get l.term x) r (term_at k b (operand k g 0)) (term_at k b (operand k g 1)) w &&
+    moves c k l n b (day_of k f b) (mates_of c k n f b g h r) t w (max u32) (max u32) 40)
+
+let is_agreed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (g : usize) (x : usize) (h : usize) (e : usize) (t : u32) : bool
+  ensures result ==> agreed c k l n f b g x
+with agreed
+= let ob : usize = b.op in
+  let i = row l.from x in
+  let a = ob + (i -| 1) in
+  if i = 0 || from_row l.xend f > x || x >= row l.xend f || the_past c b g > a || a >= row c.fend f || is_closing c k l n b g h e = false then false
+  else (
+    let s = is_for_each c l b (row l.term x) (the_term k b (the_operand k g 0)) (the_term k b (the_operand k g 1)) in
+    s.right && does_tell c k l n f b e (the_operand k e 0) t &&
+    does_move c k l n b (the_day k f b) (the_mates c k n f b g h s.r) t s.w (max u32) (max u32) 40)
+
+(* Tries fact x with the loop g, whose body ends with the assert that such a fact
+   repeats, and the goal of that for its term. *)
+let try_loop (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (g : usize) (x : usize) : bool
+  ensures result ==> agreed c k l n f b g x
+= let e = the_past c b g -| 2 in
+  let tb : usize = b.term in
+  let at = from_row c.oend e in
+  if e <= g || at >= row c.oend e then false
+  else (
+    let no = nth_arg l (tb + (row l.asks at -| 1)) 1 in
+    let t = nth_arg l (tb + no) 0 in
+    let found : mutable bool = false in
+    for h in g .. e
+      invariant found ==> agreed c k l n f b g x
+    do if found = false && meaning c.class c.oname h = 200 && row n.since (h +| 1) = row n.since e && is_agreed c k l n f b g x h e t then found <- true else () done;
+    found)
+
+let mark_agreed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (good : inout mutable [u8]) : unit
+= let ob : usize = b.op in
+  for x in from_row l.xend f .. row l.xend f
+    invariant len good = old (len good)
+    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || (exists (g in 0 .. len c.oname). agreed c k l n f b g y)
+  do
+    let i = row l.from x in
+    let a = ob + (i -| 1) in
+    if x >= len good || good.[x] <> 0 || i = 0 || a >= len c.oname || meaning c.class c.oname a <> 54 then ()
+    else (
+      let done' : mutable bool = false in
+      for g in ob .. up ob a
+        invariant done' ==> (exists (j in 0 .. len c.oname). agreed c k l n f b j x)
+      do if done' = false && g < len c.oname && meaning c.class k.detail g = 251 && try_loop c k l n f b g x then done' <- true else () done;
+      if done' then good.[x] <- 3 else ())
+  done

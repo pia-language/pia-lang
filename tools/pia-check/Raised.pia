@@ -20,33 +20,58 @@
    - that of a division, that the divisor is not 0, and of a `for` loop with a
      step, that it is not;
    - that of a load or a store, that the index is within the buffer's length,
-     and that of a slice, that its bounds are, in order.
+     and that of a slice, that its bounds are, in order;
+   - that of a store that moves an element out, that its slot is full, and of
+     one that fills a slot, that it is empty;
+   - that of a call that tells something, or a return that makes something
+     public, that it is the same in two runs (Pia.Check.Telling).
 
    piac asks for a contradiction from what holds there and the claim's
    negation. A goal is met when each part of what it asks is true, the
-   condition of a branch that the operation is in, what holds in an iteration of
+   condition of a branch that the operation is in, that an element of a buffer is
+   in its type's range (Pia.Check.Contents), what holds in an iteration of
    a loop that it is in, a condition outside which what the operation gives does
    not matter (Pia.Check.Needed), or that negation: with no other part, no world
    where the claim is false can be left out. What a quantifier says first may be
    more than the code does where it is always so (Pia.Check.Always). Which
    constant says that an iteration is reached is piac's word, but it is no
    value's name and no other loop's. The values are those that
-   Pia.Check.Values marked. A goal that is not met is not wrong: it
-   is counted as one that no rule here checks.
+   Pia.Check.Values marked. Where what a call asks for calls a function in turn,
+   the goal has that function's name, or what its code gives (`met_inside`, by
+   Pia.Check.Inlined). A goal that is not met is not wrong: it is counted as one
+   that no rule here checks.
 
    tests/lean/Raised.lean proves the rule. *)
 module Pia.Check.Raised : Raised
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
-import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
-import Pia.Check.Values.Values { sized, the_size, little, the_little, base, notes, known, term_at, measurable, long_at, owned, of_loop, tests, operand, has, top, of_two, of_one, near, wide_as, same_number, made_by, stands, steady, base_of, is_known, the_term, is_measurable, the_long, is_owned, the_loop, does_test, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, less_by, roomy, breadth, is_less_by, is_roomy, the_breadth, the_width, is_same_number, find, check }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg, put }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, of_one, near, wide_as, same_number, is_known, the_term, the_operand, does_have, zero, is_zero, nought, is_nought, the_top, is_of_two, is_of_one, the_width, is_same_number, breadth, the_breadth, spelt, is_spelt }
+import Pia.Check.Starts.Starts { mark_laid }
+import Pia.Check.Views.Views { read_view }
+import Pia.Check.Cuts.Cuts { mark_cuts, give_cuts }
+import Pia.Check.Shares.Shares { give_shares, mark_shares }
+import Pia.Check.Agreed.Agreed { mark_agreed }
+import Pia.Check.Values.Values { sized, the_size, the_value, stands, steady, base_of, find, check }
+import Pia.Check.Alike.Alike { has_two, does_pass, does_return }
+import Pia.Check.Names.Names { does_test, is_less_by, is_measurable, is_owned, is_roomy, less_by, little, long_at, made_by, measurable, of_loop, owned, roomy, tests, the_little, the_long, the_loop }
 import Pia.Check.Reached.Reached { branch, count_of, strides, ranges, goes_on, turn, is_branch, is_turn }
-import Pia.Check.Asked.Asked { shrinks, settled, does_shrink, is_settled, wants, says, does_say, does_want, note_calls, keeps, lowers, does_keep, does_lower, note_held }
+import Pia.Check.Parts.Parts { dwindles, does_dwindle }
+import Pia.Check.Asked.Asked { place, at_call, at_home, on_entry, shrinks, settled, does_shrink, outweighs, does_outweigh, is_settled, note_said, wants, says, does_say, tells, does_tell, does_want, note_calls, keeps, lowers, does_keep, eased, how_eased, in_type, is_in_type, does_lower, slotted, is_slotted, note_held }
+import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
+import Pia.Check.Written.Written { day_of, the_day }
+import Pia.Check.Runs.Runs { many, the_many }
+import Pia.Check.Telling.Telling { asks_both, reach_of, does_ask_both, the_reach }
 import Pia.Check.Needed.Needed { needed, is_needed }
-import Pia.Check.Always.Always { terms, always, check_always, after, is_after }
+import Pia.Check.Always.Always { terms, whole, is_whole, ready, note_fine, note_row, note_facts, holds, does_hold, after, is_after }
+import Pia.Check.Ladder.Ladder { check_ordered, note_heights }
+import Pia.Check.Meaning.Meaning { table }
+import Pia.Check.Returns.Returns { note_repeats, check_repeats }
 import Pia.Check.Promises.Promises as P
+import Pia.Check.Restated.Restated as W
 import Pia.Check.Calls.Calls { work }
 import Pia.Check.Given.Given { give_arrays, tally_calls }
+import Pia.Check.Contents.Contents as Seen
 import Pia.Check.States.States { calm, timed, hushed, note_states, note_still, check_calm, check_timed, check_hushed }
 
 interface Raised = sig
@@ -54,6 +79,9 @@ interface Raised = sig
       and the terms that are always true, with what Pia.Check.Always says of
       them. *)
   let grounds = type { calls : [u32]; pure : [u32]; said : terms }
+  (** Each term that `fine` marks of function f is always true, where what an
+      array has in it is as the types in `kinds` say, and those are right. *)
+  let spec fair : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (held : [u32]) -> (z : terms) -> (fine : [u32]) -> (f : usize) -> (b : base) -> bool
   (** z is the term of operand a of operation o. *)
   let spec the_same : (k : code) -> (n : notes) -> (b : base) -> (o : usize) -> (a : u32) -> (z : u32) -> bool
   (** Term z says that operand a of operation o is not 0. *)
@@ -63,8 +91,6 @@ interface Raised = sig
   (** Term t says that a branch around operation i of the function is taken, or
      a loop's iteration reached. *)
   let spec around : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (t : u32) -> bool
-  (** Term z says that term w is a number of the type named s. *)
-  let spec in_type : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (w : u32) -> (s : usize) -> bool
   (** Term z says that operand a of operation o is at least 0 and less than the
       length of its operand x. *)
   let spec inside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (x : u32) -> (a : u32) -> (z : u32) -> bool
@@ -75,11 +101,15 @@ interface Raised = sig
   let spec between : (l : logic) -> (b : base) -> (z : u32) -> u32
   (** The bits of a machine type of class q. *)
   let spec bits_of : (q : u8) -> u8
-  (** The bits that a machine has for the type named s: those of the least of its
-      own types that holds a range. *)
+  (** The least bits of a machine type that holds some number of d digits. *)
+  let spec bits_for : (d : int{0..65}) -> u8
+  let spec bits_past : (t : [u8]) -> (p : near) -> (n : int{0..65}) -> u8
+  (** The bits that a machine has for the type named s, or for a range no more
+      than those: what its ends need by how many digits they have. *)
   let spec bits_in : (c : core) -> (l : logic) -> (s : usize) -> u8
   (** Term z says that operand 1 of operation o, how far it shifts, is at least 0
-      and less than the bits of operand 0's type. *)
+      and less than a number that is no more than the bits of operand 0's
+      type. *)
   let spec short : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (z : u32) -> bool
   (** Term z is what the rules have goal g, of operation i of function f,
       claim. *)
@@ -88,25 +118,46 @@ interface Raised = sig
       invariant on entry, and the end of its body for one after an iteration
       and for a measure. *)
   let spec point : (c : core) -> (n : notes) -> (b : base) -> (i : u32) -> (g : usize) -> u32
-  (** Every part of term t is true, such a condition at operation h, or the
-      negation of what goal g of operation i claims, to a depth of d. *)
-  let spec only : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (h : u32) -> (g : usize) -> (t : u32) -> (d : u32) -> bool
+  (** Every part of term t, or with `no` of its negation, is true, such a
+      condition at operation h, or the negation of what goal g of operation i
+      claims, to a depth of d. *)
+  let spec only : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (h : u32) -> (g : usize) -> (t : u32) -> (no : bool) -> (d : u32) -> bool
   (** The rule. *)
   let spec met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : grounds) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
   let is_met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : grounds) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
-    requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && always c l m.said n.fine
+    requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b
     ensures result ==> met c k l n m f b i g
+  (** The same of a goal of a call, where the notes have for a term what a call
+      gives that the function called makes: its row in `from`, of the contract in
+      `whose`, says so of what is passed here (Pia.Check.Inlined). *)
+  let spec met_inside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (m : grounds) -> (from : [u32]) -> (whose : [u32]) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
   (** How many proved goals the rules find to ask what they say, and how many
       more there are, with a word for each value, name, operation and function
-      to work in. `z` has the terms that are always true.
+      to work in. `fine` has the terms that are always true, and the ten after
+      it, and `kinds`, are for finding them.
+      `spare` gets for each goal of an invariant how many conditions stand before
+      its claim that hold there anyway.
+      `ranged` marks with 1 each fact that is so because of the range that each
+      element of an array is in, with 3 one that says what a slice has of its
+      buffer (Pia.Check.Cuts), and with 2 one that says what the elements are of
+      a constant which goals take for what a buffer holds, and that no rule
+      there bears out, and with 4 one that says what a `requires` of the function
+      does, where each contract of the function asks for that.
       Then how many promises that calls rely on are what a goal of the function
       proved (Pia.Check.Promises), how many of a function with goals are not, and
       how many are of one that is proved another way. `at` has 1 more than the
       row of the first contract of each name, and `pair`, `slot` and `new` a word
       for each term to work in. The last two are how many calls assume a
       contract, by `w`, of what they pass and get back (Pia.Check.Given), and
-      how many are not known to. *)
-  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (z : terms) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize)
+      how many are not known to, and then how many rows of a contract say what a
+      type does, how many calls pass and get back slices that are as long as each
+      other where that is taken for so (Pia.Check.Alike), and how many are not known
+      to, and then how many `requires` of functions proved another way, or with
+      two contracts, every contract asks for, and how many more there are, and last
+      how many preconditions of contracts are what a `requires` of the function
+      says, and how many more there are. `sure` is for a mark on each function whose lengths are right. *)
+  let count : (c : core) -> (k : code) -> (l : logic) -> (size : inout mutable [u8]) -> (long : inout mutable [u8]) -> (by : inout mutable [u32]) -> (own : inout mutable [u32]) -> (one : inout mutable [u32]) -> (two : inout mutable [u32]) -> (since : inout mutable [u32]) -> (calls : inout mutable [u32]) -> (pure : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : inout mutable [u32]) -> (fine : inout mutable [u32]) -> (shut : inout mutable [u8]) -> (last : inout mutable [u32]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (reach : inout mutable [u32]) -> (low : inout mutable [u32]) -> (first' : inout mutable [u32]) -> (new' : inout mutable [u32]) -> (kinds : inout mutable [u32]) -> (ranged : inout mutable [u8]) -> (at : [u32]) -> (pair : inout mutable [u32]) -> (slot : inout mutable [u32]) -> (new : inout mutable [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (sure : inout mutable [u8]) -> (same : inout mutable [u32]) -> (owed : inout mutable [u8]) -> (own' : inout mutable [u32]) -> (held' : inout mutable [u32]) -> (size' : inout mutable [u8]) -> (long' : inout mutable [u8]) -> (said' : inout mutable [u32]) -> (far' : inout mutable [u32]) -> (proved : inout mutable [u8]) -> (high : inout mutable [u32]) -> (spare : inout mutable [u8]) -> (w : work) -> (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
+    requires len subst <= 0xffff_ffff
 end
 
 let rec spec around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool @opaque
@@ -115,25 +166,13 @@ let rec spec around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b
   needed c k l n f b i t ||
   p <> 0 && p <= i && (branch c k l n b (p - 1) i t || turn c k l n f b (p - 1) i t || around c k l n f b (p - 1) t)
 
-let spec in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool @opaque
-= let x = arg_of l (b.term + z) 0 in
-  let y = arg_of l (b.term + z) 1 in
-  let lo = arg_of l (b.term + x) 0 in
-  let hi = arg_of l (b.term + y) 1 in
-  let p : near = start l.nend s + 9 in
-  s < len c.class && c.class.[s] >= 96 && c.class.[s] <= 100 &&
-  of_two c l b z 18 x y && of_two c l b x 30 lo w && of_two c l b y 30 w hi &&
-  top c l b lo = 29 && top c l b hi = 29 &&
-  same_number l.names p 44 (start l.nend (get l.top (b.term + lo)) + 30) 62 &&
-  same_number l.names (p + wide_as l.names p + 2) 62 (start l.nend (get l.top (b.term + hi)) + 30) 62
-
 let spec the_same (k : code) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool @opaque
 = known n b (operand k o a) && z = term_at k b (operand k o a)
 
 let spec not_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool @opaque
 = let u = arg_of l (b.term + z) 0 in
   of_one c l b z 19 u && of_two c l b u 27 (arg_of l (b.term + u) 0) (arg_of l (b.term + u) 1) &&
-  the_same k n b o a (arg_of l (b.term + u) 0) && zero c l b (arg_of l (b.term + u) 1)
+  the_same k n b o a (arg_of l (b.term + u) 0) && nought c l b (arg_of l (b.term + u) 1)
 
 let spec stepped_on (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool @opaque
 = get k.uend o >= int (start k.uend o) + 3 && not_none c k l n b o 2 z
@@ -159,16 +198,27 @@ let spec ordered (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : u
 (* The term that z, a claim that a number is in a type, has between the bounds. *)
 let spec between (l : logic) (b : base) (z : u32) : u32 = arg_of l (b.term + arg_of l (b.term + z) 0) 1
 
-(* The bits of the machine type whose class is q, or 254. *)
+(* The bits of the machine type whose class is q, or 0. *)
 let spec bits_of (q : u8) : u8
-= if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else if q = 99 || q = 94 then 64 else 254
+= if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else if q = 99 || q = 94 then 64 else 0
+
+let spec bits_for (d : int{0..65}) : u8
+= if d <= 3 then 8 else if d <= 5 then 16 else if d <= 10 then 32 else 64
+
+(* A range that starts below 0 needs a bit more than its end at p, of n digits,
+   where that is the most that 8, 16 or 32 bits hold. *)
+let spec bits_past (t : [u8]) (p : near) (n : int{0..65}) : u8
+= if n = 3 && spelt t p 3 255 then 16 else if n = 5 && spelt t p 5 65535 then 32 else if n = 10 && spelt t p 10 4294967295 then 64 else 0
 
 let spec bits_in (c : core) (l : logic) (s : usize) : u8 @opaque
 = if (if s < len c.class then c.class.[s] else 0) <> 100 then bits_of ((if s < len c.class then c.class.[s] else 0))
   else (
-    let i = sized c l s in
-    let j : u8 = if flag l.names (start l.nend s + 9) = 45 then i else if i = 0 then 0 else i - 1 in
-    if j <= 8 then 8 else if j <= 16 then 16 else if j <= 32 then 32 else if j <= 64 then 64 else 254)
+    let p : near = start l.nend s + 9 in
+    let i = wide_as l.names p in
+    let j = wide_as l.names (p + i + 2) in
+    let d = if flag l.names p = 45 && i > 0 then i - 1 else i in
+    let e = if flag l.names p = 45 then bits_past l.names (p + i + 2) j else 0 in
+    if i = 0 || j = 0 then 0 else if e <> 0 then e else bits_for (if d < j then j else d))
 
 let spec short (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool @opaque
 = let lo = arg_of l (b.term + z) 0 in
@@ -177,7 +227,7 @@ let spec short (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usi
   has k o 2 && known n b (operand k o 1) && of_two c l b z 18 lo hi &&
   of_two c l b lo 35 u (arg_of l (b.term + lo) 1) && zero c l b (arg_of l (b.term + lo) 1) &&
   of_two c l b hi 33 u (arg_of l (b.term + hi) 1) &&
-  little c l b (arg_of l (b.term + hi) 1) = bits_in c l (get k.types (b.value + operand k o 0))
+  little c l b (arg_of l (b.term + hi) 1) <= bits_in c l (get k.types (b.value + operand k o 0))
 
 let spec claims (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) : bool @opaque
 = let o : usize = b.op + i in
@@ -185,7 +235,7 @@ let spec claims (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
   let v = made_by k f b i in
   if (q = 5 || q = 6) && get c.kind g <> 2 && get c.kind g <> 3 then get k.uend o > start k.uend o && (the_same k n b o 0 z || says c k l n f b o z)
   else if get c.kind g = 2 then g >= start c.oend o && g - start c.oend o < 2 && keeps c k l n f b i (g > start c.oend o) z
-  else if get c.kind g = 3 then (if q = 8 then shrinks c k l n f b o z else lowers c k l n f b i z)
+  else if get c.kind g = 3 then (if q = 8 then shrinks c k l n f b o z || dwindles c k l n f b o z || outweighs c k l n f b o z else lowers c k l n f b i z)
   else if get c.kind g = 0 then q = 8 && g >= start c.oend o && wants c k l n f b o (g - start c.oend o) z
   else if get c.kind g = 1 then q = 2 && has k o 1 && (the_same k n b o 0 z || says c k l n f b o z)
   else if get c.kind g = 4 then q = 7 && top c l b z = 56
@@ -196,8 +246,9 @@ let spec claims (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
   else if get c.kind g = 5 then
     q = 104 && has k o 2 && inside c k l n b o 0 1 z || q = 105 && has k o 3 && inside c k l n b o 1 2 z ||
     q = 106 && has k o 3 && ordered c k l n b o z
+  else if get c.kind g = 12 then slotted c k l n f b o z
   else if get c.kind g = 11 then (q = 113 || q = 114) && short c k l n b o z
-  else get c.kind g = 10 && (if q = 101 then stepped_on c k l n b o z else (q = 77 || q = 78) && has k o 2 && not_none c k l n b o 1 z)
+  else get c.kind g = 10 && (if q = 101 then stepped_on c k l n b o z else (q = 77 || q = 78 || q = 235) && has k o 2 && not_none c k l n b o 1 z)
 
 (* The operation of the function that a goal of its operation i is proved at:
    that of an invariant on entry at the loop, and that of one after an
@@ -211,19 +262,24 @@ let spec point (c : core) (n : notes) (b : base) (i : u32) (g : usize) : u32 @op
   else if get c.kind g = 2 && g = start c.oend o then j
   else if y = 0 then 0 else y - 1
 
-let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (d : u32) : bool @opaque
+let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (no : bool) (d : u32) : bool @opaque
   decreases d
 = let x = arg_of l (b.term + t) 0 in
   let y = arg_of l (b.term + t) 1 in
-  let p = arg_of l (b.term + x) 0 in
-  let z = arg_of l (b.term + x) 1 in
-  top c l b t = 21 || around c k l n f b h t || of_one c l b t 19 x && claims c k l n f b i g x ||
-  d > 0 && of_one c l b t 19 x && of_two c l b x 20 p z && only c k l n f b i h g p (d - 1) && claims c k l n f b i g z ||
-  d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x (d - 1) && only c k l n f b i h g y (d - 1)
+  if no then claims c k l n f b i g t ||
+    d > 0 && of_two c l b t 20 x y && only c k l n f b i h g x false (d - 1) && only c k l n f b i h g y true (d - 1)
+  else top c l b t = 21 || around c k l n f b h t || Seen.held_range c k l n f b b t ||
+    d > 0 && of_one c l b t 19 x && only c k l n f b i h g x true (d - 1) ||
+    d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x false (d - 1) && only c k l n f b i h g y false (d - 1)
+
+let spec fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (fine : [u32]) (f : usize) (b : base) : bool @opaque
+= whole c l z fine f && Seen.kinds_right c k l own held f b z.held.kinds
 
 let spec met (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
-= steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && always c l m.said n.fine && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
-  get c.status g = 0 && get l.asks g <> 0 && after l (start l.xend f) (get m.said.last f) (get l.facts g) && only c k l n f b i (point c n b i g) g (get l.asks g - 1) 64
+= steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
+  get c.status g = 0 && get l.asks g <> 0 && after l (start l.xend f) (get m.said.last f) (get l.facts g) &&
+  (get c.kind g <> 14 && only c k l n f b i (point c n b i g) g (get l.asks g - 1) false 64 ||
+   get c.kind g = 14 && asks_both c k l n b (many l f) (b.op + i) (get l.asks g - 1) && only c k l n f b i i g (reach_of l b (get l.asks g - 1)) false 64)
 
 let rec is_around (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (t : u32) : bool
   ensures result ==> around c k l n f b i t
@@ -233,24 +289,6 @@ with around
   let p = row c.parent (ob + i) in
   if p <> 0 && p <= i && (is_branch c k l n b (p - 1) i t || is_turn c k l n f b (p - 1) i t || is_around c k l n f b (p - 1) t) then true
   else is_needed c k l n f b i t
-
-let is_in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool
-  ensures result = in_type c l b z w s
-with in_type
-= if s >= len c.class then false
-  else if c.class.[s] < 96 || c.class.[s] > 100 then false
-  else (
-    let tb : usize = b.term in
-    let x = nth_arg l (tb + z) 0 in
-    let y = nth_arg l (tb + z) 1 in
-    let lo = nth_arg l (tb + x) 0 in
-    let hi = nth_arg l (tb + y) 1 in
-    let p : int{0..0x1_0000_0008} = from_row l.nend s + 9 in
-    let q : near = from_row l.nend (row l.top (tb + lo)) + 30 in
-    let r : near = from_row l.nend (row l.top (tb + hi)) + 30 in
-    is_of_two c l b z 18 x y && is_of_two c l b x 30 lo w && is_of_two c l b y 30 w hi &&
-    the_top c l b lo = 29 && the_top c l b hi = 29 &&
-    is_same_number l.names p 44 q 62 && is_same_number l.names (p + the_width l.names p + 2) 62 r 62)
 
 let is_the_same (k : code) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool
   ensures result = the_same k n b o a z
@@ -265,7 +303,7 @@ with not_none
   let u = nth_arg l (tb + z) 0 in
   let x = nth_arg l (tb + u) 0 in
   let y = nth_arg l (tb + u) 1 in
-  is_of_one c l b z 19 u && is_of_two c l b u 27 x y && is_the_same k n b o a x && is_zero c l b y
+  is_of_one c l b z 19 u && is_of_two c l b u 27 x y && is_the_same k n b o a x && is_nought c l b y
 
 let does_step_on (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool
   ensures result = stepped_on c k l n b o z
@@ -309,11 +347,19 @@ let the_bits (c : core) (l : logic) (s : usize) : u8
   ensures result = bits_in c l s
 with bits_in
 = let q : u8 = if s < len c.class then c.class.[s] else 0 in
-  if q <> 100 then (if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else if q = 99 || q = 94 then 64 else 254)
+  if q <> 100 then (if q = 96 then 8 else if q = 97 then 16 else if q = 98 then 32 else if q = 99 || q = 94 then 64 else 0)
   else (
-    let i = the_size c l s in
-    let j : u8 = if mark l.names (from_row l.nend s + 9) = 45 then i else if i = 0 then 0 else i - 1 in
-    if j <= 8 then 8 else if j <= 16 then 16 else if j <= 32 then 32 else if j <= 64 then 64 else 254)
+    let p : near = from_row l.nend s + 9 in
+    let i = the_width l.names p in
+    let j = the_width l.names (p + i + 2) in
+    let d : int{0..65} = if mark l.names p = 45 && i > 0 then i - 1 else i in
+    let e = if d < j then j else d in
+    let to : near = p + i + 2 in
+    if i = 0 || j = 0 then 0
+    else if mark l.names p = 45 && j = 3 && is_spelt l.names to 3 255 then 16
+    else if mark l.names p = 45 && j = 5 && is_spelt l.names to 5 65535 then 32
+    else if mark l.names p = 45 && j = 10 && is_spelt l.names to 10 4294967295 then 64
+    else if e <= 3 then 8 else if e <= 5 then 16 else if e <= 10 then 32 else 64)
 
 let is_short (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool
   ensures result = short c k l n b o z
@@ -328,7 +374,7 @@ with short
   let u = the_term k b v in
   let bits = the_bits c l (row k.types (vb + the_operand k o 0)) in
   does_have k o 2 && is_known n b v && is_of_two c l b z 18 lo hi && is_of_two c l b lo 35 u none && is_zero c l b none &&
-  is_of_two c l b hi 33 u most && the_little c l b most = bits
+  is_of_two c l b hi 33 u most && the_little c l b most <= bits
 
 let does_claim (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) : bool
   ensures result ==> claims c k l n f b i g z
@@ -343,7 +389,7 @@ with claims
   else if kind = 2 then (
     let from : usize = from_row c.oend o in
     g >= from && g - from < 2 && does_keep c k l n f b i (g > from) z)
-  else if kind = 3 then (if q = 8 then does_shrink c k l n f b o z else does_lower c k l n f b i z)
+  else if kind = 3 then (if q = 8 then does_shrink c k l n f b o z || does_dwindle c k l n f b o z || does_outweigh c k l n f b o z else does_lower c k l n f b i z)
   else if kind = 0 then (
     let from : usize = from_row c.oend o in
     q = 8 && g >= from && does_want c k l n f b o (g - from) z)
@@ -357,10 +403,11 @@ with claims
     if q = 104 then does_have k o 2 && is_inside c k l n b o 0 1 z
     else if q = 105 then does_have k o 3 && is_inside c k l n b o 1 2 z
     else q = 106 && does_have k o 3 && is_ordered c k l n b o z)
+  else if kind = 12 then is_slotted c k l n f b o z
   else if kind = 11 then (q = 113 || q = 114) && is_short c k l n b o z
   else if kind <> 10 then false
   else if q = 101 then does_step_on c k l n b o z
-  else (q = 77 || q = 78) && does_have k o 2 && is_not_none c k l n b o 1 z
+  else (q = 77 || q = 78 || q = 235) && does_have k o 2 && is_not_none c k l n b o 1 z
 
 let the_point (c : core) (n : notes) (b : base) (i : u32) (g : usize) : u32
   ensures result = point c n b i g
@@ -375,19 +422,20 @@ with point
   else if kind = 2 && g = from_row c.oend o then j
   else if y = 0 then 0 else y - 1
 
-let rec is_only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (d : u32) : bool
-  ensures result ==> only c k l n f b i h g t d
+let rec is_only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (no : bool) (d : u32) : bool
+  ensures result ==> only c k l n f b i h g t no d
   decreases d
 with only
 = let tb : usize = b.term in
   let x = nth_arg l (tb + t) 0 in
   let y = nth_arg l (tb + t) 1 in
-  let p = nth_arg l (tb + x) 0 in
-  let z = nth_arg l (tb + x) 1 in
-  if the_top c l b t = 21 then true
-  else if d > 0 && is_of_two c l b t 18 x y && is_only c k l n f b i h g x (d - 1) && is_only c k l n f b i h g y (d - 1) then true
-  else if is_of_one c l b t 19 x && does_claim c k l n f b i g x then true
-  else if d > 0 && is_of_one c l b t 19 x && is_of_two c l b x 20 p z && is_only c k l n f b i h g p (d - 1) && does_claim c k l n f b i g z then true
+  if no then (
+    if does_claim c k l n f b i g t then true
+    else d > 0 && is_of_two c l b t 20 x y && is_only c k l n f b i h g x false (d - 1) && is_only c k l n f b i h g y true (d - 1))
+  else if the_top c l b t = 21 then true
+  else if d > 0 && is_of_two c l b t 18 x y && is_only c k l n f b i h g x false (d - 1) && is_only c k l n f b i h g y false (d - 1) then true
+  else if d > 0 && is_of_one c l b t 19 x && is_only c k l n f b i h g x true (d - 1) then true
+  else if Seen.is_held_range c k l n f b b t then true
   else is_around c k l n f b h t
 
 let is_met (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (f : usize) (b : base) (i : u32) (g : usize) : bool
@@ -396,9 +444,422 @@ with met
   let o = ob + i in
   let t = row l.asks g in
   if t = 0 || row c.status g <> 0 || g < from_row c.oend o || g >= row c.oend o then false
-  else is_after l (from_row l.xend f) (row m.said.last f) (row l.facts g) && is_only c k l n f b i (the_point c n b i g) g (t - 1) 64
+  else if is_after l (from_row l.xend f) (row m.said.last f) (row l.facts g) = false then false
+  else if row c.kind g = 14 then does_ask_both c k l n b (the_many l f) o (t - 1) && is_only c k l n f b i i g (the_reach l b (t - 1)) false 64
+  else is_only c k l n f b i (the_point c n b i g) g (t - 1) false 64
 
-let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (z : terms) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize)
+let spec met_inside (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (from : [u32]) (whose : [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
+= let o : usize = b.op + i in
+  let p : usize = if get n.one o = 0 then 0 else get n.one o - 1 in
+  get c.kind g = 0 && get n.one o <> 0 && get c.fname p = get c.callee o &&
+  all_fitted c k l n p b (at_call k p o (get n.since o) (day_of k f b)) from whose && met c k l n m f b i g
+
+let is_met_inside (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (from : [u32]) (whose : [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
+  requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b
+  ensures result ==> met_inside c k l n m from whose f b i g
+with met_inside
+= let ob : usize = b.op in
+  let o = ob + i in
+  let y = row n.one o in
+  if row c.kind g <> 0 || y = 0 then false
+  else (
+    let p : usize = y - 1 in
+    let to = row k.takes p in
+    let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row n.since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
+    row c.fname p = row c.callee o && is_all_fitted c k l n p b s from whose && is_met c k l n m f b i g)
+
+(* Notes what the calls give that the function which operation i calls makes, and
+   tries goal g with that. *)
+let try_inside (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u32]) (m : grounds) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
+  requires f < len c.fname
+  requires calm c k m.calls m.pure && timed c k m.calls m.pure since && hushed c k m.calls m.pure still && fair c k l own held m.said fine f b
+= let ob : usize = b.op in
+  let o = ob + i in
+  let y = row one o in
+  let p : usize = if y = 0 then 0 else y - 1 in
+  let lo : usize = from_row k.vend p in
+  let hi = row k.vend p in
+  if row c.kind g <> 0 || y = 0 || hi > len inner || lo > hi then false
+  else (
+    let to = row k.takes p in
+    let s : place = { op = o; loop = o; low = 0; first = 0; count = to; skip = 0; past = to; turns = false; later = false; since = row since o; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
+    for t in lo .. hi do put inner t 0 done;
+    note c k l at size long by own one two since held still [] inner from whose p b (row l.tend f) s;
+    let n' : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = fine; inner = inner.[0 .. hi] } in
+    check c k l n' f b && is_met_inside c k l n' m from whose f b i g)
+
+(* Goal g of the claim of operation i holds, where the notes have what the calls
+   in `old` give when they are read as the function was called. *)
+let spec met_before (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (from : [u32]) (whose : [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
+= get c.kind g = 1 && all_fitted c k l n f b (on_entry k f b (at_home (b.op + i))) from whose && met c k l n m f b i g
+
+let is_met_before (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (from : [u32]) (whose : [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
+  requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b
+  ensures result ==> met_before c k l n m from whose f b i g
+with met_before, on_entry
+= let ob : usize = b.op in
+  let o = ob + i in
+  let to = row k.takes f in
+  let s : place = { op = o; loop = o; low = to; first = 0; count = 0; skip = 0; past = to; turns = false; later = false; since = 0; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
+  row c.kind g = 1 && is_all_fitted c k l n f b s from whose && is_met c k l n m f b i g
+
+(* Notes what the calls of function f give where they are read as it was called,
+   and tries goal g with that. *)
+let try_before (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u32]) (m : grounds) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (f : usize) (b : base) (i : u32) (g : usize) : bool
+  requires f < len c.fname
+  requires calm c k m.calls m.pure && timed c k m.calls m.pure since && hushed c k m.calls m.pure still && fair c k l own held m.said fine f b
+= let ob : usize = b.op in
+  let o = ob + i in
+  let lo : usize = from_row k.vend f in
+  let hi = row k.vend f in
+  if row c.kind g <> 1 || hi > len inner || lo > hi then false
+  else (
+    let to = row k.takes f in
+    let s : place = { op = o; loop = o; low = to; first = 0; count = 0; skip = 0; past = to; turns = false; later = false; since = 0; day = the_day k f b; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
+    for t in lo .. hi do put inner t 0 done;
+    note c k l at size long by own one two since held still [] inner from whose f b (row l.tend f) s;
+    let n' : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = fine; inner = inner.[0 .. hi] } in
+    check c k l n' f b && is_met_before c k l n' m from whose f b i g)
+
+let is_fair (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (f : usize) (b : base) : bool
+  requires Seen.kinds_right c k l own held f b z.held.kinds
+  ensures result ==> fair c k l own held z z.fine f b
+with fair
+= is_whole c l z f
+
+(* Fact x of function f is so, where what an array has in it is as the types in
+   `kinds` say, and those are right. *)
+let spec ranged_right (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (f : usize) (b : base) (x : usize) : bool @opaque
+= holds c l z f x && Seen.kinds_right c k l own held f b z.held.kinds
+
+let mark_facts (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (z : terms) (f : usize) (b : base) (ranged : inout mutable [u8]) : unit
+  requires Seen.kinds_right c k l own held f b z.held.kinds
+  ensures forall (x in 0 .. len ranged). ranged.[x] <> 0 ==> old ranged.[x] <> 0 || ranged_right c k l own held z f b x
+with ranged_right
+= for x in from_row l.xend f .. row l.xend f
+    invariant forall (y in 0 .. len ranged). ranged.[y] <> 0 ==> old ranged.[y] <> 0 || ranged_right c k l own held z f b y
+  do
+    if x < len ranged && ranged.[x] = 0 && does_hold c l z f x then ranged.[x] <- 1 else ()
+  done
+
+(* u of the conditions before what goal g of operation i claims hold there
+   anyway, and the goal asks what the invariant says. *)
+let spec spared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (u : u8) : bool @opaque
+= let from = start c.oend (b.op + i) in
+  from <= g && u = eased c k l n f b i (g > from) (arg_of l (b.term + arg_of l (b.term + (get l.asks g -| 1)) 1) 0)
+
+let mark_spare (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (spare : inout mutable [u8]) : unit
+  ensures len spare = old (len spare)
+  ensures forall (h in 0 .. len spare). spare.[h] = old spare.[h] || h = g && spared c k l n f b i g spare.[h]
+with spared
+= let tb : usize = b.term in
+  let from : usize = from_row c.oend (from_row c.fend f + i) in
+  if g >= len spare || row c.kind g <> 2 || g < from || from_row c.fend f <> b.op then ()
+  else spare.[g] <- how_eased c k l n f b i (g > from) (nth_arg l (tb + nth_arg l (tb + (row l.asks g -| 1)) 1) 0)
+
+(* How many calls pass and get back slices that are as long as each other where
+   that is taken for so, and how many are not known to. `sure` marks the functions
+   whose lengths are right. *)
+let tally_alike (c : core) (k : code) (l : logic) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (sure : [u8]) : (usize, usize)
+= let alike : mutable usize = 0 in
+  let unlike : mutable usize = 0 in
+  for f in 0 .. len c.fname do
+    if row c.how f >= 7 then ()
+    else (
+      let b = base_of c k l f in
+      let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
+      for o in from_row c.fend f .. row c.fend f do
+        if meaning c.class c.oname o <> 8 || row one o = 0 then ()
+        else (
+          let g : usize = row one o - 1 in
+          let h = base_of c k l g in
+          let r = if o = from_row c.fend f then row k.takes f else row k.made (o - 1) in
+          let taken = has_two c k l h 0 (row k.takes g) in
+          let given = has_two c k l b r (row k.gives o) in
+          if taken = false && given = false then ()
+          else (
+            let e = row c.fend g in
+            if mark sure f <> 0 && (taken = false || does_pass c k l n f b o g h) && (given = false || e > from_row c.fend g && mark sure g <> 0 && does_return c k l n b o r (e - 1) g h)
+            then alike <- alike +| 1 else unlike <- unlike +| 1))
+      done)
+  done;
+  (alike, unlike)
+
+(* Marks each `ensures` of function f whose goal asks what it claims, and was
+   proved. *)
+let note_proved (c : core) (k : code) (l : logic) (n : notes) (m : grounds) (f : usize) (b : base) (proved : inout mutable [u8]) : unit
+  requires steady c k l n f b && calm c k m.calls m.pure && timed c k m.calls m.pure n.since && hushed c k m.calls m.pure n.still && fair c k l n.own n.held m.said n.fine f b
+= let ob : usize = b.op in
+  let hi = row c.fend f in
+  for i in 0 .. (if hi > b.op then hi - b.op else 0) do
+    let yes : mutable bool = false in
+    (if meaning c.class c.oname (ob + i) <> 2 then ()
+     else
+       for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do
+         yes <- yes || row c.kind g = 1 && row c.status g = 0 && is_met c k l n m f b i g
+       done);
+    put proved (ob + i) (if yes then 1 else 0)
+  done
+
+(* Marks each `ensures` of function f, whose goals are another function's: those of
+   the generic that it is an instance or a copy of, or of another file's. *)
+let note_elsewhere (c : core) (f : usize) (proved : inout mutable [u8]) : unit
+= for p in from_row c.fend f .. row c.fend f do put proved p (if meaning c.class c.oname p = 2 then 1 else 0) done
+
+(* 1 more than the first row of what function f means, or 0 for none: no contract
+   comes before it where only a specification calls f. *)
+let first_meant (c : core) (f : usize) : u32
+= let at : mutable u32 = 0 in
+  for m in 0 .. len c.fname do
+    if at = 0 && row c.how m = 8 && row c.why m = row c.fname f && m < 0xffff_ffff then at <- m + 1 else ()
+  done;
+  at
+
+(* Function f, the first row of whose contracts is `first`, has an `ensures` and a
+   row of what it means, which may say what that does. *)
+let is_owed (c : core) (f : usize) (first : usize) : bool
+= let some : mutable bool = false in
+  for o in from_row c.fend f .. row c.fend f do if meaning c.class c.oname o = 2 then some <- true else () done;
+  let found : mutable bool = false in
+  let m : mutable usize = first in
+  while some && found = false && m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname f
+    decreases len c.fname - m
+  do
+    (if row c.how m = 8 then found <- true else ());
+    m <- m + 1
+  done;
+  found
+
+(* Takes out of `owed` what row m of function f says that an `ensures` does. *)
+let find_said (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (proved : [u8]) (owed : inout mutable [u8]) (mark' : u8) (some : inout mutable usize) : unit
+  requires W.ready c k l n w f b m
+  requires len w.mine = 0
+= for x in from_row l.xend m .. row l.xend m do
+    if row c.how m = 8 then (
+      if mark owed x = 0 && meaning c.class l.axiom x = 16 && W.is_upheld c k l n w f b m proved (row l.term x) 40 then put owed x mark' else ())
+    else
+    for p in from_row c.fend f .. row c.fend f do
+      if mark owed x = 0 || mark proved p = 0 || meaning c.class c.oname p <> 2 || W.is_restated c k l n w f b m x p = false then ()
+      else (put owed x 0; some <- some +| 1)
+    done
+  done
+
+(* How many rows of the contracts of function f, the first of which is m, are
+   what an `ensures` says whose goal `proved` marks, of those in `owed`, which it
+   takes out of there. A row of what f means goes the other way: it is marked `mark'`
+   once it is so. z has what makes the marks of those rows so. Where `mark'` is 0 there is nothing to look for. *)
+let restate (c : core) (k : code) (l : logic) (f : usize) (b : base) (first : usize) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own' : [u32]) (held' : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (slot : inout mutable [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (proved : [u8]) (z : terms) (high : [u32]) (owed : inout mutable [u8]) (mark' : u8) : usize
+= let some : mutable usize = 0 in
+  for s in 0 .. len own' do put own s (row own' s) done;
+  for s in 0 .. len held' do put held s (row held' s) done;
+  let m : mutable usize = first in
+  while mark' <> 0 && m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname f
+    decreases len c.fname - m
+  do
+    let left : mutable bool = false in
+    let due : u8 = if row c.how m = 7 then 1 else 0 in
+    for x in from_row l.xend m .. row l.xend m do left <- left || mark owed x = due && meaning c.class l.axiom x = 16 done;
+    (if left = false then ()
+     else (
+       W.note c k l f b m by one two since still own held size long said far slot;
+       let w : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = z; high = high; no = []; mine = []; theirs = [] } in
+       let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
+       if W.is_ready c k l n w f b m then find_said c k l n w f b m proved owed mark' some
+       else (
+         \ Its words may be so with nothing said of its terms.
+         let none : table = { rule = []; clause = []; off = []; subst = [] } in
+         let w' : W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = { fine = []; how = none; reach = []; low = []; held = z.held; last = [] }; high = []; no = []; mine = []; theirs = [] } in
+         if W.is_ready c k l n w' f b m then find_said c k l n w' f b m proved owed mark' some else ())));
+    m <- m + 1
+  done;
+  some
+
+(* Fact x of f, which comes from operation p, a `requires`, says what that does. *)
+let spec claimed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : usize) (x : usize) : bool @opaque
+= let i = get l.from x in
+  let ob : usize = b.op in
+  i > 0 && ob + (if i = 0 then 0 else i - 1) = p && means c.class c.oname p = 1 && tells c k l n f b p (operand k p 0) (get l.term x)
+
+let is_claimed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : usize) (x : usize) : bool
+  ensures result ==> claimed c k l n f b p x
+with claimed
+= let i = row l.from x in
+  let ob : usize = b.op in
+  i > 0 && ob + (i - 1) = p && meaning c.class c.oname p = 1 && does_tell c k l n f b p (the_operand k p 0) (row l.term x)
+
+(* Marks in `kept` each `requires` of function f, and says how many there are. *)
+let list_required (c : core) (f : usize) (kept : inout mutable [u8]) : usize
+= let some : mutable usize = 0 in
+  for p in from_row c.fend f .. row c.fend f do
+    let it = meaning c.class c.oname p = 1 in
+    put kept p (if it then 1 else 0);
+    if it then some <- some +| 1 else ()
+  done;
+  some
+
+(* Notes what the calls of function f give over the terms of its contract m. *)
+let note_inner (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) : unit
+  ensures len inner = old (len inner)
+= let q = row k.takes f in
+  let s : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
+  let k' : mutable code = k in
+  k'.said <- w.said;
+  k'.long <- w.far;
+  for t in from_row k.vend f .. row k.vend f invariant len inner = old (len inner) do put inner t 0 done;
+  note c k' l at w.size w.long n.by n.own n.one n.two n.since n.held n.still w.said_so.fine inner from whose f { op = b.op; term = from_row l.tend m; value = b.value } (row l.tend m) s
+
+(* Leaves in `kept` the `requires` that a row of contract m says too, with what
+   `inner` has for the calls where `some` is so. *)
+let keep_sworn (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (some : bool) (inner : [u32]) (from : [u32]) (whose : [u32]) (kept : inout mutable [u8]) : unit
+  requires W.ready c k l n w f b m
+  requires some ==> W.inlined c k l n w inner from whose f b m
+= for p in from_row c.fend f .. row c.fend f do
+    if mark kept p = 0 then ()
+    else (
+      let found : mutable bool = false in
+      for e in from_row l.xend m .. row l.xend m do (if found then () else found <- W.is_sworn c k l n w f b m e p || some && W.is_sworn_with c k l n w inner f b m e p) done;
+      put kept p (if found then 1 else 0))
+  done
+
+(* How many rows of contract m say what a caller has to have, which the goals of
+   function f may assume. *)
+let count_rows (c : core) (l : logic) (m : usize) : usize
+= let some : mutable usize = 0 in
+  for e in from_row l.xend m .. row l.xend m do (if meaning c.class l.axiom e = 15 then some <- some +| 1 else ()) done;
+  some
+
+(* How many of those say what a `requires` of f does, which each call proves. *)
+let count_bidden (c : core) (k : code) (l : logic) (n : notes) (w : W.words) (f : usize) (b : base) (m : usize) (with_calls : bool) (inner : [u32]) (from : [u32]) (whose : [u32]) : usize
+  requires W.ready c k l n w f b m
+  requires with_calls ==> W.inlined c k l n w inner from whose f b m
+= let some : mutable usize = 0 in
+  for e in from_row l.xend m .. row l.xend m do
+    if meaning c.class l.axiom e <> 15 then ()
+    else (
+      let found : mutable bool = false in
+      for p in from_row c.fend f .. row c.fend f do (if found then () else found <- W.is_sworn c k l n w f b m e p || with_calls && W.is_sworn_with c k l n w inner f b m e p) done;
+      if found then some <- some +| 1 else ())
+  done;
+  some
+
+(* Names the other constants in what contract m asks for after the operands of
+   the `requires` of f, which piac writes in the same order. *)
+let note_asked (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (said : [u32]) (far : [u32]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) : unit
+  ensures len own = old (len own) && len held = old (len held)
+= let k' : mutable code = k in
+  k'.said <- said;
+  k'.long <- far;
+  let e : mutable usize = from_row l.xend m in
+  let to = row l.xend m in
+  for p in from_row c.fend f .. row c.fend f
+    invariant len own = old (len own) && len held = old (len held)
+  do
+    if meaning c.class c.oname p <> 1 || row c.parent p <> 0 then ()
+    else (
+      while e < to && meaning c.class l.axiom e <> 15 decreases to -| e do e <- e + 1 done;
+      if e >= to then ()
+      else (
+        note_said c k' l by one two since own held still f { op = b.op; term = from_row l.tend m; value = b.value } p (row l.term e) (the_value b 0);
+        e <- e + 1))
+  done
+
+(* How many `requires` of function f every contract of f, the first of which is
+   row `first`, asks of its callers, and how many more there are; and how many
+   rows of those contracts say what one of f's `requires` does, and how many
+   more there are. Marks with 4 each fact that comes from one of the first. *)
+let mark_required (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (first : usize) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (slot : inout mutable [u32]) (size : inout mutable [u8]) (long : inout mutable [u8]) (said : inout mutable [u32]) (far : inout mutable [u32]) (kept : inout mutable [u8]) (z : terms) (high : [u32]) (sure : bool) (at : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (ranged : inout mutable [u8]) : (some : usize, lack : usize, bidden : usize, beyond : usize)
+  ensures len ranged = old (len ranged)
+  ensures forall (x in 0 .. len ranged). ranged.[x] <> 0 ==> old ranged.[x] <> 0 || (exists (p in 0 .. len c.oname). claimed c k l n f b p x)
+= let all = list_required c f kept in
+  let rows : mutable usize = 0 in
+  let it : mutable usize = first in
+  while it < len c.fname && row c.how it = 7 && row c.why it = row c.fname f
+    decreases len c.fname - it
+  do
+    rows <- rows +| count_rows c l it;
+    it <- it + 1
+  done;
+  if all = 0 && rows = 0 then (0, 0, 0, 0)
+  else if sure = false then (0, all, 0, rows)
+  else (
+    let bidden : mutable usize = 0 in
+    for s in 0 .. len own do put own s (row n.own s) done;
+    for s in 0 .. len held do put held s (row n.held s) done;
+    let m : mutable usize = first in
+    while m < len c.fname && row c.how m = 7 && row c.why m = row c.fname f
+      invariant len ranged = old (len ranged)
+      invariant forall (x in 0 .. len ranged). ranged.[x] = old ranged.[x]
+      decreases len c.fname - m
+    do
+      W.note c k l f b m by one two since still own held size long said far slot;
+      \ A name that the contract has for nothing it is given, such as which
+      \ slots are empty or where a buffer starts, is for what the goals say.
+      for t in from_row l.tend m .. row l.tend m do
+        let name = row l.top t in
+        if row slot t = 0 && meaning c.class l.top t = 22 then (put own name (row n.own name); put held name (row n.held name)) else ()
+      done;
+      note_asked c k l f b m said far by one two since still own held;
+      let w : mutable W.words = { size = size; long = long; said = said; far = far; slot = slot; said_so = z; high = high; no = []; mine = []; theirs = [] } in
+      w.mine <- n.own;
+      w.theirs <- n.held;
+      let n' : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } in
+      (if W.is_ready c k l n' w f b m then (
+         note_inner c k l n' w f b m at inner from whose;
+         let hi = row k.vend f in
+         let calls : [u32] = if hi <= len inner then inner.[0 .. hi] else inner in
+         let is = W.is_inlined c k l n' w calls from whose f b m in
+         keep_sworn c k l n' w f b m is calls from whose kept;
+         bidden <- bidden +| count_bidden c k l n' w f b m is calls from whose)
+       else for p in from_row c.fend f .. row c.fend f do put kept p 0 done);
+      m <- m + 1
+    done;
+    let ob : usize = b.op in
+    for x in from_row l.xend f .. row l.xend f
+      invariant len ranged = old (len ranged)
+      invariant forall (y in 0 .. len ranged). ranged.[y] <> 0 ==> old ranged.[y] <> 0 || (exists (p in 0 .. len c.oname). claimed c k l n f b p y)
+    do
+      let p = ob + (row l.from x -| 1) in
+      if x < len ranged && ranged.[x] <> 1 && p < len c.oname && mark kept p <> 0 && is_claimed c k l n f b p x then ranged.[x] <- 4 else ()
+    done;
+    let some : mutable usize = 0 in
+    for p in from_row c.fend f .. row c.fend f
+      invariant len ranged = old (len ranged)
+    do (if mark kept p <> 0 then some <- some +| 1 else ()) done;
+    (some, all -| some, bidden, rows -| bidden))
+
+(* Looks for what makes the marks of each row of function f so, the first of which
+   is at - 1. *)
+let note_rows (c : core) (l : logic) (f : usize) (at : u32) (fine : inout mutable [u32]) (shut : [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (first : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) : unit
+  requires len subst <= 0xffff_ffff && used <= len subst
+  ensures len subst = old (len subst) && used <= len subst
+= let m : mutable usize = if at = 0 then len c.fname else at - 1 in
+  while m < len c.fname && (row c.how m = 7 || row c.how m = 8) && row c.why m = row c.fname f
+    invariant len subst = old (len subst) && used <= len subst
+    decreases len c.fname - m
+  do
+    note_row c l [] m false fine shut last rule clause off subst reach low first new used;
+    m <- m + 1
+  done
+
+(* The heights of the functions, or none where a call goes up. *)
+let order (c : core) (calls : [u32]) (high : inout mutable [u32]) (seen : inout mutable [u32]) (queue : inout mutable [u32]) : unit
+= note_heights c calls high seen queue;
+  if check_ordered c calls high then () else for g in 0 .. len high do put high g 0 done
+
+(* Marks with 2 each fact of f that says what a constant is, or its elements
+   are, which goals here take for a value or for what a buffer holds. *)
+let note_buffers (c : core) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (least : u64) (ranged : inout mutable [u8]) : unit
+  ensures len ranged = old (len ranged)
+= let tb : u32 = from_row l.tend f in
+  for x in from_row l.xend f .. row l.xend f
+    invariant len ranged = old (len ranged)
+  do
+    let n = read_view c.class l tb (row l.term x) in
+    let name : usize = row l.top (tb + n) in
+    if x < len ranged && ranged.[x] = 0 && n < max u32 && row own name >= least && (row held name <> 0 || meaning c.class l.top (tb + row l.term x) = 27) then ranged.[x] <- 2 else ()
+  done
+
+let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u32]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (high : inout mutable [u32]) (spare : inout mutable [u8]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
   let borne : mutable usize = 0 in
@@ -406,11 +867,28 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
   let other : mutable usize = 0 in
   let told : mutable usize = 0 in
   let untold : mutable usize = 0 in
+  let seen : mutable usize = 0 in
+  let asks : mutable usize = 0 in
+  let lacks : mutable usize = 0 in
+  let bidden : mutable usize = 0 in
+  let beyond : mutable usize = 0 in
   note_states c k since calls pure own;
   note_calls c k l by own one two;
   note_still c k calls pure still;
-  let right = check_calm c k calls pure && check_timed c k calls pure since && check_hushed c k calls pure still && check_always c l z in
-  for f in 0 .. len c.fname do
+  let right = check_calm c k calls pure && check_timed c k calls pure since && check_hushed c k calls pure still in
+  note_repeats c k calls same;
+  (if check_repeats c k calls same then () else for g in 0 .. len same do put same g 0 done);
+  for x in 0 .. len owed do put owed x 0 done;
+  order c calls high inner from;
+  ready c l shut reach low first';
+  \ `restate` changes these only for the values of the function in hand, so the
+  \ contracts of those it calls keep theirs.
+  for v in 0 .. len said' do put said' v (row k.said v) done;
+  for v in 0 .. len far' do put far' v (row k.long v) done;
+  let used : mutable usize = 0 in
+  for f in 0 .. len c.fname
+    invariant len subst <= 0xffff_ffff && used <= len subst
+  do
     if row c.how f >= 7 then ()
     else (
       let b = base_of c k l f in
@@ -427,28 +905,78 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
           done
         done
       done;
-      give_arrays c k l w f b one two since still own held;
+      give_arrays c k l w f b size by one two since still own held;
+      give_shares c k l f b by one two since still own held;
+      give_cuts c k l f b by one two since still own held;
       let first = row at (row c.fname f) in
       (if first = 0 || row c.how f <> 0 then ()
-       else P.find c k l f b (first - 1) one two since still own held pair slot new);
+       else P.find c k l f b (first - 1) size by one two since still same calls own held pair slot new);
+      Seen.note_kinds c k l own held f b kinds;
+      note_fine c l kinds f fine shut last rule clause off subst reach low first' new' used;
+      note_facts c l kinds f rule clause off subst first' new' used;
+      note_rows c l f (if first = 0 then first_meant c f else first) fine shut last rule clause off subst reach low first' new' used;
+      let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
+      let bare' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = [] } in
+      let w' : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } in
+      let z : terms = { fine = fine; how = how; reach = reach; low = low; held = w'; last = last } in
+      let sound = is_fair c k l own held z f b in
+      mark_facts c k l own held z f b ranged;
       let m : grounds = { calls = calls; pure = pure; said = z } in
-      let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine } in
-      let good = check c k l n f b in
+      let n : notes = { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = z.fine; inner = [] } in
+      let good = sound && check c k l n f b in
+      (if good then mark_laid c k l n f b ranged else ());
+      (if good && right then (mark_cuts c k l n f b ranged; mark_shares c k l n f b ranged; mark_agreed c k l n f b ranged) else ());
+      note_buffers c l own held f (the_value b 0) ranged;
+      put sure f (if good && right then 1 else 0);
       for i in 0 .. ops do
         for g in from_row c.oend (ob + i) .. row c.oend (ob + i) do
           if row c.status g <> 0 then ()
-          else if good && right && is_met c k l n m f b i g then some <- some +| 1
+          else if good && right && is_met c k l n m f b i g then (some <- some +| 1; mark_spare c k l n f b i g spare)
+          else if good && right && try_inside c k l size long by own one two since held still z.fine m at inner from whose f b i g then some <- some +| 1
+          else if good && right && try_before c k l size long by own one two since held still z.fine m at inner from whose f b i g then some <- some +| 1
           else left <- left +| 1
         done
       done;
       let told', untold' = tally_calls c k l n w f b in
       (if good && right then (told <- told +| told'; untold <- untold +| untold') else untold <- untold +| told' +| untold');
-      if first = 0 then ()
-      else if row c.how f <> 0 then other <- other +| P.promised c l f (first - 1)
-      else if good && right then (
-        let here', not' = P.tally c k l n { pair = pair; slot = slot } f b (first - 1) in
+      (if first <> 0 && good && right then seen <- seen +| Seen.tally c k l n f b (first - 1) else ());
+      let home : u32 = if first <> 0 then first else first_meant c f in
+      \ How `restate` marks what it finds, or 0 for nothing to look for.
+      let due : mutable u8 = 0 in
+      let mine : mutable bool = false in
+      let lack : mutable usize = 0 in
+      (if home = 0 then ()
+      else if row c.how f <> 0 then (
+        (if first <> 0 then other <- other +| P.promised c l f (first - 1) else ());
+        if (row c.how f = 1 || row c.how f = 4 || row c.how f = 6) && good && right && is_owed c f (home - 1) then (
+          note_elsewhere c f proved;
+          due <- 2)
+        else ())
+      else if first = 0 then (
+        if good && right && is_owed c f (home - 1) then (
+          note_proved c k l n m f b proved;
+          due <- 1)
+        else ())
+      else (
+        P.settle c k l n pair slot same calls f b (first - 1);
+        let here', not' = P.tally c k l n { pair = pair; slot = slot; same = same; calls = calls } f b (first - 1) (good && right) owed in
         borne <- borne +| here';
-        bare <- bare +| not')
-      else bare <- bare +| P.promised c l f (first - 1))
+        lack <- not';
+        mine <- true;
+        if not' = 0 && is_owed c f (first - 1) = false || good = false || right = false then ()
+        else (
+          note_proved c k l n m f b proved;
+          due <- 1)));
+      let again = restate c k l f b (if home = 0 then 0 else home - 1) by one two since still own held own' held' slot size' long' said' far' proved { fine = fine; how = how; reach = reach; low = low; held = bare'; last = last } high owed due in
+      \ Last, as it writes over what the promises were matched with.
+      let asked, unasked, held'', over = if first = 0 then (0usize, 0usize, 0usize, 0usize) else mark_required c k l n f b (first - 1) by one two since still own' held' slot size' long' said' far' proved { fine = fine; how = how; reach = reach; low = low; held = bare'; last = last } high (good && right) at inner from whose ranged in
+      \ The goals of f take the one contract's word for what it asks, not the code's.
+      bidden <- bidden +| held'';
+      beyond <- beyond +| over;
+      (if row c.how f = 0 && (first = 0 || row c.how first <> 7 || row c.why first <> row c.fname f) then () else (asks <- asks +| asked; lacks <- lacks +| unasked));
+      (if mine then (borne <- borne +| again; bare <- bare +| (lack -| again)) else ()))
   done;
-  (some, left, borne, bare, other, told, untold)
+  \ Whoever looks for clauses next finds it as it was.
+  for i in 0 .. used do put subst i 0 done;
+  let alike, unlike = tally_alike c k l size long by own one two since held still sure in
+  (some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks, bidden, beyond)

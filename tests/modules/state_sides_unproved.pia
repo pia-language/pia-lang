@@ -1,0 +1,19 @@
+(* What it may not: receive from a queue that may be empty, say how many wait
+   after a send, or make an end of its own (ADR 0144, section 4).
+// RUN: piac --emit=interface -o %t %S/Inputs/sided_queue.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// RUN: not piac --verify --no-lint --iface-path=%t %S/Inputs/sided_queue_forged.pia 2>&1 | FileCheck --check-prefix=FORGED %s
+*)
+import Sided.Queue.Queues { Chan, line, push, pop, sender, receiver }
+
+let hasty (r : borrowed receiver) : u32 @changes(line r.id) = pop r
+let counted (t : borrowed sender) : unit @changes(line t.id)
+  ensures Chan.waiting (line t.id) > 0
+= push t 1
+
+(*
+// CHECK: :9:63: failed: the precondition of 'Sided.Queue.pop' holds
+// CHECK: :11:3: failed: the postcondition holds
+// CHECK: 2 failed, 0 skipped
+// FORGED: :7:3: error: Sided.Queue.receiver is sealed: only Sided.Queue can make one
+*)

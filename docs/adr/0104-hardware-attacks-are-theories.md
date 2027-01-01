@@ -35,13 +35,13 @@ The batteries are these:
 - **Prefetchers.** A GoFetch-style test shows whether DIT or DOIT stops the data memory-dependent prefetcher on each core.
 - **Predictors.** Branch-target and return-injection tests across contexts show whether the indirect and return predictors are isolated.
 
-A fact no battery has measured on a core is absent from that core's model, so code that needs it does not prove there.
+A fact no battery has measured on any core is in no model, so code that needs it does not compile. One that was measured on other cores of the architecture holds of the core a program runs on only as an assumption: piac builds the code, and the trust report lists the assumption and names the cores that were measured (Dean, 2026-12-30; before that, this section refused the code). Refusing would keep code that handles secrets from building for a Mac until one had been measured.
 
 ### 2. A secret is a distinct type, and constant time follows from what it derives
 
 `Pia.Leak` defines `secret t` as a distinct type over `t` that derives only the operations every target computes in data-independent time. Because a distinct type inherits nothing (ADR 0064), a secret cannot be a branch condition, an index or a divisor without a type error, and comparisons return `secret bool`. Branchless choice is `select`, an ordinary Pia function whose body is its specification and whose `@lower` gives the target's constant-time form, proved to refine it (ADR 0065). No keyword is added and no builtin.
 
-Making a secret public is `reveal`, which names what it releases and is listed in the trust report like an `assume`. Nothing else turns a secret into a public value.
+Making a secret public is `reveal`, whose caller says what it releases in a `tells` clause, proved by comparing two runs and listed in the trust report ([notes on step 4](#notes-on-what-a-reveal-tells-2026-12-30)). Nothing else turns a secret into a public value.
 
 The type rules give architectural constant time for the Pia program. Programs that need more than types allow, such as a branch on a secret whose two arms make the same observations, prove noninterference directly: two copies of the function run on equal public inputs, and their observation traces are proved equal (self-composition, as ct-verif does).
 
@@ -101,7 +101,9 @@ Each step is its own pull request and updates the public docs and the skill pack
 1. **Spectre v1 protection:** opt-in for sensitive workloads, through `@harden(spectre)` or `--harden=spectre`, and always on for code that touches a secret (2026-12-02). Dean first chose all code by default, and revised it after the cost measurements below, which showed up to 22% on the benchmarks when every load is hardened.
 2. **Sources of hardware facts:** measured facts only (2026-12-02). Vendor lists nominate candidates; batteries decide (section 1).
 3. **Rowhammer:** the fault model and integrity proofs first; the guard-row allocator later, on Linux only, after the freeing allocators land (2026-12-02).
-4. **Run-time refusals** (2026-12-02, on review): any check that can stop a program from running is explicit and opt-in, and what the program relies on is inspectable at compile time. No static initializer is injected, since that would be a bottleneck and a way to deny service (section 6).
+4. **CPUs nobody has measured** (2026-12-30): code that handles secrets builds for them, and what was measured elsewhere is listed as trusted (section 1).
+5. **Order of the steps** (2026-12-30): 0.3.0 ships steps 1 to 3 without Spectre protection for code that touches a secret. That comes in the next minor release after it ([#2378](https://github.com/pia-language/pia-lang/issues/2378)), and until then the docs say it is missing. Proofs that compare two runs (step 4) are built for what a function reveals ([#2379](https://github.com/pia-language/pia-lang/issues/2379)).
+6. **Run-time refusals** (2026-12-02, on review): any check that can stop a program from running is explicit and opt-in, and what the program relies on is inspectable at compile time. No static initializer is injected, since that would be a bottleneck and a way to deny service (section 6).
 
 ## Questions for Dean
 
@@ -142,6 +144,47 @@ Build time: clang's code generation took the same time with and without speculat
 - **The type names its ways out**, `@secret(reveal, reveal_all)`, and the trust report lists each call of one with the expression it releases. A module may define a secret type of its own the same way.
 - **Its operators are functions, not derives.** An operator on a record now finds the function of the type's module that is named for the operator and the type, such as `bxor_secret`, among its overloads. This works for every generic type.
 
-`select` masks, and its mask goes through `barrier`, an empty piece of assembly that LLVM cannot see into. That is a trusted `@lower`, as the ones of `reveal` are. A `cast` between public and secret elements needs a `@trusted` module, since one memory would be both. No secret can be passed to a C function.
+`select` masks, and its mask goes through `barrier`, an empty piece of assembly that LLVM cannot see into. That is a trusted `@lower`. A `cast` between public and secret elements needs a `@trusted` module, since one memory would be both. No secret can be passed to a C function.
 
 What compiled code does with a secret is not checked until step 3, so until then these are rules about the Pia program.
+
+## Notes from step 3 (2026-12-28)
+
+The check of the object is built for x86-64 and arm64, before the battery of step 2, because it needs no measurement to refuse a branch, an address or a division (#2242). `src/codegen/SecretCheck.h` says how it works. What differs from section 3:
+
+- **It reads LLVM's machine instructions just before they are printed, not the object through the MC layer.** Nothing changes the code after that, and there registers, stack slots and calls are still known for what they are. It is where stack bounds are checked too (ADR 0119).
+- **A secret is marked where code reads it, not where it enters.** Each read of a `@secret` field becomes a call that the optimiser cannot see into but can still vectorise, and that ends as an empty piece of assembly. So nothing has to be assumed of a parameter or of memory: a value that is only moved needs no mark, and whoever computes with one has read it.
+- **A secret's own module is followed as well.** What it reads has a plain type, so IRGen tracks it between the module's functions and refuses to let it leave as a public value.
+- **The instruction set is a list of what is refused** (divisions, square roots, `pdep` and `pext`) until step 2 measures what may be allowed. The docs say so.
+- **A ThinLTO link is refused** for a module that reads secrets, and so is a secret on the GPU, since piac does not make that machine code itself.
+
+## Notes from step 2 (2026-12-28)
+
+The timing battery is `tools/timing`, and `src/codegen/SecretCheck.cpp` allows a secret only what it measured (#2242). What differs from section 1:
+
+- **The set is of instructions, not of lowerings.** A lowering's MLIR says little about what LLVM picks, so the check asks of each machine instruction that reads a secret whether the battery ran it. An instruction is known by its mnemonic and the kind of registers it is on, and counts as the same when each form that was timed is.
+- **One table for each architecture, not one for each core.** `tools/timing/measured.json` has a run of each CPU. An instruction that differed on any of them is refused on all, and one that none ran is too. The trust report names the CPUs, since the one a program runs on may be another.
+- **A division joins no set though a CPU showed no difference.** Neither vendor nominates it, and other CPUs are known to differ.
+- **Data-independent timing goes on around a function's code, not in it.** The function that callers know switches it on and calls the code, since only a call keeps instructions from moving across the switch. The code calls that of others itself, and a caller that has it on already pays for reading the state alone. Stack bounds count both frames. A target whose CPU may lack it, such as `generic`, does not get it, and the trust report says so.
+- **The prefetcher, speculation and predictor batteries are not built.** They come with the theories that use them.
+
+## Notes on erasure (2026-12-28)
+
+The erasure half of section 3 is built for x86-64 and arm64 (#2242). `src/codegen/Erase.h` says how. What differs from the design:
+
+- **A function erases, not a drop.** A secret in a register, a spill or a local array has no drop to hang the store on, so a function whose code holds a secret clears every register it used and its whole frame before each return. IRGen says which functions those are from their types.
+- **The heap erases at the cast.** An allocator takes a buffer of any type back as bytes, so the cast from secrets to bytes overwrites them. No allocator has code for it, and one that a user writes gets it too. The functions that `@secret(...)` names publish a buffer by such a cast, so theirs keeps the bytes.
+- **A box puts a secret object out of line**, whatever its size. In the box's own words it would be copied by functions whose types do not say that they hold a secret.
+- **Clearing the frame runs right after the epilogues are made.** Later passes mix the epilogue with the last loads of the function, and clearing after them wiped a frame that a result was still to be read from.
+- **A secret kept in a register over a call** is refused when the callee does not clear what it saves. The code generator is told that such a callee keeps no registers, so the case does not come up in practice.
+
+## Notes on what a reveal tells (2026-12-30)
+
+Step 4 is built for the values a program makes public ([#2379](https://github.com/pia-language/pia-lang/issues/2379)). What differs from section 2:
+
+- **The two runs compare what is revealed, not every instruction.** The check of the object already holds each instruction, branch and address to be the same whatever the secrets are, and it does so on the code that runs. What it cannot see is whether a value made public on purpose says too much, so that is what the proof is about.
+- **A clause, `tells e`, on the function.** It is a contextual keyword, as `costs` is. Without one a function tells nothing, which is the strongest guarantee by default ([ADR 0004](0004-strongest-guarantee-by-default.md)). An overrun is a failed goal with both runs in its counterexample, and is accepted as any other is, with `--allow-unproved`.
+- **The second run is made of the first one's facts.** For each call that tells something, the goal takes a copy of the path to it with every value that depends on a secret renamed, assumes that the public values and the clauses agree, and proves that what the callee tells agrees. A loop is known by its invariants and a call by its contract in each copy, so a value neither describes is different in each.
+- **`tells [e for i < n]` is a buffer** told element by element, as a ciphertext is.
+- **The trust report lists the clauses, not the calls of `reveal`.** A call is now proved to say no more than the clause does, so what is left to trust is that the clause is acceptable.
+- **A branch on a secret whose arms make the same observations is still refused**, by the check of the object. No code has needed one.

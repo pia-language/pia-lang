@@ -45,6 +45,7 @@ namespace pia::syntax {
   X(Adapter)       /* text=name; concept type, item* */                      \
   X(Theory)        /* text=name; SortItem|LetItem* (ADR 0036) */            \
   X(SortItem)      /* text=name; abbreviated type? */                        \
+  X(SideItem)      /* text=name, flags=many; step Name* (ADR 0144) */        \
   X(Model)         /* text=name; TypeName theory, SortItem|LetItem*|ByLean */\
   X(FileAttr)      /* text=name: `@trusted` for the file; `@test` holds an item */ \
   X(Paths)         /* Path* */                                               \
@@ -55,12 +56,13 @@ namespace pia::syntax {
   X(ParamUnit)                                                               \
   X(ParamHole)                                                               \
   X(RetAnnot)      /* Annot?, Attrs */                                       \
-  X(Contracts)     /* Requires|Ensures|Decreases|Costs* */                   \
+  X(Contracts)     /* Requires|Ensures|Decreases|Costs|Tells* */             \
   X(Requires)      /* predicate */                                           \
   X(Ensures)       /* predicate */                                           \
   X(Reads)         /* footprint: `xs.[lo .. hi]` (ADR 0060) */               \
   X(Decreases)     /* measure */                                             \
   X(Costs)         /* text=counter; bound: `costs c <= e` (ADR 0062) */      \
+  X(Tells)         /* value: `tells e` (ADR 0104) */                         \
   X(Invariant)     /* predicate */                                           \
   X(Attrs)         /* Attribute* */                                          \
   X(Attribute)     /* text=name; args */                                     \
@@ -111,6 +113,7 @@ namespace pia::syntax {
   X(For)           /* pattern, iterable, step?, LoopAnnots, body */          \
   X(Spread)        /* pattern, iterable, Attrs, LoopAnnots, body */          \
   X(While)         /* cond, LoopAnnots, body */                              \
+  X(Reading)       /* Name, body: `read x do e done` (ADR 0141) */          \
   X(LoopAnnots)    /* Invariant|Decreases* */                                \
   X(Quantifier)    /* text=forall|exists; Binder+, body */                   \
   X(Binder)        /* text=name; type? (typed) */                            \

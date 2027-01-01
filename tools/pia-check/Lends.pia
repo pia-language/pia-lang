@@ -1,0 +1,485 @@
+(* Pia.Check.Lends: that a call lends the bytes that the function asks for
+   (ADR 0148).
+
+   A function that says `requires unsafe lent at n` uses the n bytes at the
+   address `at` as if it had been given a slice of them. The clause says nothing
+   that a solver could be asked, so no goal of a caller is about it. The core
+   file marks two things. In the function, after its `requires`, a view of the
+   n bytes at the parameter `at` stands for the clause. In a caller, just before
+   the call, a slice stands for the bytes that it lends. The rules here show
+   that the two are the same bytes:
+   - The slice starts where the address points that the call passes for `at`
+     (`begins`). The address is that of the slice's buffer, or the one that a
+     view was made at, and as far on as the slice's low end is.
+   - Its elements are bytes and it is n long (`alike`): its high end is its low end and a number that is
+     made of the call's operands as n is made of the parameters.
+   That the slice is in its buffer is a goal of the caller, as it is for any
+   slice, and whoever lent the buffer lent its parts.
+
+   The call may write the bytes, and nothing that it is given says so, as the
+   address is a number. So right after the call an operation has to say that what
+   they hold is not known any more (`forgets`). It names the same slice, or,
+   where the bytes are those of a buffer of wider numbers, the elements from the
+   one that has the first byte to the one that has the last (`wide`).
+   Pia.Check.Cuts has what the rest of the buffer holds after it.
+
+   Numbers are compared by how the code makes them, since an imported function
+   has no goals and so no terms. What the caller computes has to be exact, which
+   its goals say of `overflow=0`. A clause is exact by its meaning.
+
+   `by` says of each value of the file which operation made it: 1 more than its
+   number, or 0. It is only a hint, as `maker` looks at the operation that it
+   names. tests/lean/Lends.lean proves the rules. *)
+module Pia.Check.Lends : Lends
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from_row, put }
+import Pia.Check.Forms.Forms { operand, has, the_operand, does_have }
+import Pia.Check.Starts.Starts { bytes, the_bytes }
+import Pia.Check.Held.Held { part, before_it, was_before, up_from }
+
+interface Lends = sig
+  (** The function of a value, or of an operation, as the operations, the
+      values and the parameters that it has. *)
+  let spec maker : (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> usize
+  (** Operation o gives its operand in another width, as the same number. *)
+  let spec keeps : (c : core) -> (k : code) -> (o : usize) -> bool
+  (** Value v, or the one that it is another width of. *)
+  let spec bare : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (n : u8) -> u32
+  (** It is a constant, or how many bytes a type takes, and both are the same. *)
+  let spec steady : (c : core) -> (k : code) -> (o : usize) -> bool
+  let spec same_steady : (c : core) -> (k : code) -> (o : usize) -> (u : usize) -> bool
+  (** Two values of one function are one number. *)
+  let spec one : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (w : u32) -> bool
+  (** It is the sum (74) or the product (76) of two, exact by a goal where
+      `strict`. *)
+  let spec sums : (c : core) -> (k : code) -> (o : usize) -> (q : u8) -> (strict : bool) -> bool
+  (** Value w of function p is made of the operands of its operation g as value
+      v of function q is of q's parameters. *)
+  let spec alike : (c : core) -> (k : code) -> (by : [u32]) -> (q : part) -> (p : part) -> (g : usize) -> (v : u32) -> (w : u32) -> (n : u8) -> bool
+  (** Value v is the constant 0. *)
+  let spec none : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> bool
+  (** The buffer b starts at the address a. *)
+  let spec at_start : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (b : u32) -> (a : u32) -> bool
+  (** The number a is where element lo of the buffer b is, in bytes. *)
+  let spec begins : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (b : u32) -> (a : u32) -> (lo : u32) -> (n : u8) -> bool
+  (** The three parts of `lent`: how long the slice o is, where it starts, and
+      that it is one of bytes and stands before the call in the same block. *)
+  let spec long_as : (c : core) -> (k : code) -> (by : [u32]) -> (q : part) -> (p : part) -> (g : usize) -> (x : usize) -> (o : usize) -> bool
+  let spec starts_as : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (q : part) -> (p : part) -> (g : usize) -> (x : usize) -> (o : usize) -> bool
+  let spec placed : (c : core) -> (l : logic) -> (k : code) -> (p : part) -> (g : usize) -> (o : usize) -> bool
+  (** Value v is the constant z, of one digit. *)
+  let spec digit : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (z : u8) -> bool
+  (** Value v is w divided by z, or, where `up`, the least number with as many
+      times z as w or more. *)
+  let spec part_of : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (w : u32) -> (z : u8) -> (up : bool) -> bool
+  (** Slice u is of a buffer that slice o is of the bytes of, and has every
+      element that a byte of o is in. *)
+  let spec wide : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (o : usize) -> (u : usize) -> bool
+  (** Operation h, after the call g and others like h alone, says that what the
+      bytes of the slice o hold is not known. *)
+  let spec forgets : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (g : usize) -> (o : usize) -> (h : usize) -> bool
+  let spec forgotten : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (g : usize) -> (o : usize) -> bool
+  (** Operation o is the bytes that operation g, a call of function q, lends
+      for the view x of q, and they are forgotten after it. *)
+  let spec lent : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (q : part) -> (p : part) -> (g : usize) -> (x : usize) -> (o : usize) -> bool
+  (** Some operation of p is. *)
+  let spec is_met : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (q : part) -> (p : part) -> (g : usize) -> (x : usize) -> bool
+  (** The same, computed. *)
+  let the_maker : (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> usize
+    ensures result = maker k by p v
+  let the_bare : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (n : u8) -> u32
+    ensures result = bare c k by p v n
+  let is_steady : (c : core) -> (k : code) -> (o : usize) -> bool
+    ensures result = steady c k o
+  let is_one : (c : core) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> (w : u32) -> bool
+    ensures result = one c k by p v w
+  let does_sum : (c : core) -> (k : code) -> (o : usize) -> (q : u8) -> (strict : bool) -> bool
+    ensures result = sums c k o q strict
+  let is_none : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (p : part) -> (v : u32) -> bool
+    ensures result = none c l k by p v
+  (** Which operation made each value of the file, for as many as there is room
+      for. *)
+  let fill : (c : core) -> (k : code) -> (by : inout mutable [u32]) -> unit
+    ensures len by = old (len by)
+  (** Function f with that name, 1 more, or 0. *)
+  let called : (c : core) -> (name : u32) -> usize
+  (** How many clauses of the functions that function f calls are by the rules
+      lent what they ask for, and how many the rules do not show it of. A call
+      of a function that the file does not have is one of these. *)
+  let count : (c : core) -> (l : logic) -> (k : code) -> (by : [u32]) -> (f : usize) -> (usize, usize)
+  (** What function f has. *)
+  let part_at : (c : core) -> (k : code) -> (f : usize) -> part
+end
+
+let spec maker (k : code) (by : [u32]) (p : part) (v : u32) : usize @opaque
+= let o : usize = get by (p.vb +| v) in
+  if o > p.lo && o <= p.hi && before_it k p (o -| 1) <= v && v - before_it k p (o -| 1) < get k.gives (o -| 1) then o else 0
+
+(* Of one that changes the width, that the number is the same is a goal. *)
+let spec keeps (c : core) (k : code) (o : usize) : bool @opaque
+= let q = means c.class c.oname o in
+  (q = 80 || q = 79 && means c.class k.detail o = 84) && has k o 1
+
+let rec spec bare (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (n : u8) : u32 @opaque
+  decreases n
+= let o = maker k by p v in
+  if n = 0 || o = 0 || keeps c k (o -| 1) = false then v else bare c k by p (operand k (o -| 1) 0) (n - 1)
+
+(* A constant, or how many bytes a type takes. *)
+let spec steady (c : core) (k : code) (o : usize) : bool @opaque
+= let q = means c.class c.oname o in
+  has k o 0 && (q = 67 || q = 68 || q = 8 && means c.class c.callee o = 230)
+
+let spec same_steady (c : core) (k : code) (o : usize) (u : usize) : bool @opaque
+= steady c k o && steady c k u && get c.oname o = get c.oname u && get c.callee o = get c.callee u && get k.detail o = get k.detail u
+
+let spec one (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (w : u32) : bool @opaque
+= let a = bare c k by p v 8 in
+  let b = bare c k by p w 8 in
+  let o = maker k by p a in
+  let u = maker k by p b in
+  a = b ||
+  o <> 0 && u <> 0 &&
+  (same_steady c k (o -| 1) (u -| 1) ||
+   means c.class c.oname (o -| 1) = 223 && means c.class c.oname (u -| 1) = 223 && has k (o -| 1) 1 && has k (u -| 1) 1 &&
+   operand k (o -| 1) 0 = operand k (u -| 1) 0)
+
+(* A sum or a product, exact by a goal where `strict`. *)
+let spec sums (c : core) (k : code) (o : usize) (q : u8) (strict : bool) : bool @opaque
+= means c.class c.oname o = q && has k o 2 && (strict = false || means c.class k.detail o = 84)
+
+let rec spec alike (c : core) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (v : u32) (w : u32) (n : u8) : bool @opaque
+  decreases n
+= let a = bare c k by q v 8 in
+  let b = bare c k by p w 8 in
+  if a < q.takes then has k g q.takes && one c k by p (operand k g a) b
+  else (
+    let o = maker k by q a in
+    let u = maker k by p b in
+    n <> 0 && o <> 0 && u <> 0 &&
+    (same_steady c k (o -| 1) (u -| 1) ||
+     (sums c k (o -| 1) 74 false && sums c k (u -| 1) 74 true || sums c k (o -| 1) 76 false && sums c k (u -| 1) 76 true) &&
+     alike c k by q p g (operand k (o -| 1) 0) (operand k (u -| 1) 0) (n - 1) &&
+     alike c k by q p g (operand k (o -| 1) 1) (operand k (u -| 1) 1) (n - 1)))
+
+let spec none (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (v : u32) : bool @opaque
+= let o = maker k by p (bare c k by p v 8) in
+  let t : usize = start l.nend (get k.detail (o -| 1)) in
+  o <> 0 && has k (o -| 1) 0 && means c.class c.oname (o -| 1) = 67 && means c.class k.detail (o -| 1) = 95 &&
+  flag l.names (t +| 6) = 48 && flag l.names (t +| 7) = 32
+
+let spec at_start (c : core) (k : code) (by : [u32]) (p : part) (b : u32) (a : u32) : bool @opaque
+= let o = maker k by p (bare c k by p a 8) in
+  let u = maker k by p b in
+  o <> 0 && means c.class c.oname (o -| 1) = 223 && has k (o -| 1) 1 && operand k (o -| 1) 0 = b ||
+  u <> 0 && means c.class c.oname (u -| 1) = 224 && has k (u -| 1) 2 && one c k by p (operand k (u -| 1) 0) a
+
+let rec spec begins (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (b : u32) (a : u32) (lo : u32) (n : u8) : bool @opaque
+  decreases n
+= none c l k by p lo && at_start c k by p b a ||
+  (let o = maker k by p (bare c k by p a 8) in
+   let u = maker k by p (bare c k by p lo 8) in
+   n <> 0 && o <> 0 && u <> 0 && sums c k (o -| 1) 74 true && sums c k (u -| 1) 74 true &&
+   (one c k by p (operand k (o -| 1) 1) (operand k (u -| 1) 1) && begins c l k by p b (operand k (o -| 1) 0) (operand k (u -| 1) 0) (n - 1) ||
+    one c k by p (operand k (o -| 1) 0) (operand k (u -| 1) 1) && begins c l k by p b (operand k (o -| 1) 1) (operand k (u -| 1) 0) (n - 1)))
+
+let spec long_as (c : core) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (x : usize) (o : usize) : bool @opaque
+= let h = maker k by p (bare c k by p (operand k o 2) 8) in
+  h <> 0 && sums c k (h -| 1) 74 true && one c k by p (operand k (h -| 1) 0) (operand k o 1) &&
+  alike c k by q p g (operand k x 1) (operand k (h -| 1) 1) 16
+
+let spec starts_as (c : core) (l : logic) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (x : usize) (o : usize) : bool @opaque
+= let a = bare c k by q (operand k x 0) 8 in
+  a < q.takes && has k g q.takes && begins c l k by p (operand k o 0) (operand k g a) (operand k o 1) 16
+
+let spec digit (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (v : u32) (z : u8) : bool @opaque
+= let o = maker k by p (bare c k by p v 8) in
+  let t : usize = start l.nend (get k.detail (o -| 1)) in
+  z < 10 && o <> 0 && has k (o -| 1) 0 && means c.class c.oname (o -| 1) = 67 && means c.class k.detail (o -| 1) = 95 &&
+  flag l.names (t +| 6) = 48 +| z && flag l.names (t +| 7) = 32
+
+let spec part_of (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (v : u32) (w : u32) (z : u8) (up : bool) : bool @opaque
+= let o = maker k by p (bare c k by p v 8) in
+  let x = operand k (o -| 1) 0 in
+  let u = maker k by p (bare c k by p x 8) in
+  o <> 0 && means c.class c.oname (o -| 1) = 77 && has k (o -| 1) 2 && z > 0 && digit c l k by p (operand k (o -| 1) 1) z &&
+  (if up then u <> 0 && sums c k (u -| 1) 74 false && one c k by p (operand k (u -| 1) 0) w && digit c l k by p (operand k (u -| 1) 1) (z -| 1)
+   else one c k by p x w)
+
+let spec wide (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (o : usize) (u : usize) : bool @opaque
+= let b = operand k u 0 in
+  let z = bytes c k l (p.vb +| b) in
+  let y = maker k by p (operand k o 0) in
+  let a = maker k by p (bare c k by p (operand k (y -| 1) 0) 8) in
+  means c.class c.oname u = 106 && has k u 3 && has k o 3 && y <> 0 && means c.class c.oname (y -| 1) = 224 && has k (y -| 1) 2 &&
+  a <> 0 && means c.class c.oname (a -| 1) = 223 && has k (a -| 1) 1 && operand k (a -| 1) 0 = b &&
+  part_of c l k by p (operand k u 1) (operand k o 1) z false && part_of c l k by p (operand k u 2) (operand k o 2) z true
+
+let spec forgets (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (g : usize) (o : usize) (h : usize) : bool @opaque
+= let v = operand k h 0 in
+  let u = maker k by p v in
+  h < p.hi && (forall (w in g + 1 .. h + 1). means c.class c.oname w = 200 && get c.parent w = get c.parent g && get k.region w = get k.region g) &&
+  has k h 2 && operand k h 1 = v && (means c.class k.detail h = 237 || means c.class k.detail h = 225) &&
+  u <> 0 && (u -| 1 = o || wide c l k by p o (u -| 1))
+
+let spec forgotten (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (g : usize) (o : usize) : bool @opaque
+= g < 0xffff_0000 && (exists (h in g + 1 .. g + 9). forgets c l k by p g o h)
+
+(* It is a slice in the same block, which so runs before each run of the call,
+   and of a buffer of bytes, whose elements count as bytes. *)
+let spec placed (c : core) (l : logic) (k : code) (p : part) (g : usize) (o : usize) : bool @opaque
+= means c.class c.oname o = 106 && means c.class k.detail o = 227 && has k o 3 && bytes c k l (p.vb +| operand k o 0) = 1 &&
+  get c.parent o = get c.parent g && get k.region o = get k.region g
+
+let spec lent (c : core) (l : logic) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (x : usize) (o : usize) : bool @opaque
+= p.lo <= o && o < g && has k x 2 && placed c l k p g o && long_as c k by q p g x o && starts_as c l k by q p g x o && forgotten c l k by p g o
+
+let spec is_met (c : core) (l : logic) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (x : usize) : bool @opaque
+= exists (o in p.lo .. g). lent c l k by q p g x o
+
+(* The same, computed. *)
+let the_maker (k : code) (by : [u32]) (p : part) (v : u32) : usize
+  ensures result = maker k by p v
+with maker
+= let o : usize = row by (p.vb +| v) in
+  if o > p.lo && o <= p.hi then (
+    let a = was_before k p (o -| 1) in
+    if a <= v && v - a < row k.gives (o -| 1) then o else 0)
+  else 0
+
+let does_keep (c : core) (k : code) (o : usize) : bool
+  ensures result = keeps c k o
+with keeps
+= let q = meaning c.class c.oname o in
+  (q = 80 || q = 79 && meaning c.class k.detail o = 84) && does_have k o 1
+
+let rec the_bare (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (n : u8) : u32
+  ensures result = bare c k by p v n
+  decreases n
+with bare
+= let o = the_maker k by p v in
+  if n = 0 || o = 0 then v
+  else if does_keep c k (o -| 1) = false then v
+  else the_bare c k by p (the_operand k (o -| 1) 0) (n - 1)
+
+let is_steady (c : core) (k : code) (o : usize) : bool
+  ensures result = steady c k o
+with steady
+= let q = meaning c.class c.oname o in
+  does_have k o 0 && (q = 67 || q = 68 || q = 8 && meaning c.class c.callee o = 230)
+
+let is_same_steady (c : core) (k : code) (o : usize) (u : usize) : bool
+  ensures result = same_steady c k o u
+with same_steady
+= is_steady c k o && is_steady c k u && row c.oname o = row c.oname u && row c.callee o = row c.callee u && row k.detail o = row k.detail u
+
+let is_one (c : core) (k : code) (by : [u32]) (p : part) (v : u32) (w : u32) : bool
+  ensures result = one c k by p v w
+with one
+= let a = the_bare c k by p v 8 in
+  let b = the_bare c k by p w 8 in
+  if a = b then true
+  else (
+    let o = the_maker k by p a in
+    let u = the_maker k by p b in
+    if o = 0 || u = 0 then false
+    else is_same_steady c k (o -| 1) (u -| 1) ||
+      meaning c.class c.oname (o -| 1) = 223 && meaning c.class c.oname (u -| 1) = 223 && does_have k (o -| 1) 1 && does_have k (u -| 1) 1 &&
+      the_operand k (o -| 1) 0 = the_operand k (u -| 1) 0)
+
+let does_sum (c : core) (k : code) (o : usize) (q : u8) (strict : bool) : bool
+  ensures result = sums c k o q strict
+with sums
+= meaning c.class c.oname o = q && does_have k o 2 && (strict = false || meaning c.class k.detail o = 84)
+
+let rec is_alike (c : core) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (v : u32) (w : u32) (n : u8) : bool
+  ensures result = alike c k by q p g v w n
+  decreases n
+with alike
+= let a = the_bare c k by q v 8 in
+  let b = the_bare c k by p w 8 in
+  if a < q.takes then does_have k g q.takes && is_one c k by p (the_operand k g a) b
+  else (
+    let o = the_maker k by q a in
+    let u = the_maker k by p b in
+    if n = 0 || o = 0 || u = 0 then false
+    else if is_same_steady c k (o -| 1) (u -| 1) then true
+    else if (does_sum c k (o -| 1) 74 false && does_sum c k (u -| 1) 74 true || does_sum c k (o -| 1) 76 false && does_sum c k (u -| 1) 76 true) = false then false
+    else is_alike c k by q p g (the_operand k (o -| 1) 0) (the_operand k (u -| 1) 0) (n - 1) &&
+      is_alike c k by q p g (the_operand k (o -| 1) 1) (the_operand k (u -| 1) 1) (n - 1))
+
+let is_none (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (v : u32) : bool
+  ensures result = none c l k by p v
+with none
+= let o = the_maker k by p (the_bare c k by p v 8) in
+  let t : usize = from_row l.nend (row k.detail (o -| 1)) in
+  o <> 0 && does_have k (o -| 1) 0 && meaning c.class c.oname (o -| 1) = 67 && meaning c.class k.detail (o -| 1) = 95 &&
+  mark l.names (t +| 6) = 48 && mark l.names (t +| 7) = 32
+
+let is_at_start (c : core) (k : code) (by : [u32]) (p : part) (b : u32) (a : u32) : bool
+  ensures result = at_start c k by p b a
+with at_start
+= let o = the_maker k by p (the_bare c k by p a 8) in
+  let u = the_maker k by p b in
+  o <> 0 && meaning c.class c.oname (o -| 1) = 223 && does_have k (o -| 1) 1 && the_operand k (o -| 1) 0 = b ||
+  u <> 0 && meaning c.class c.oname (u -| 1) = 224 && does_have k (u -| 1) 2 && is_one c k by p (the_operand k (u -| 1) 0) a
+
+let rec does_begin (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (b : u32) (a : u32) (lo : u32) (n : u8) : bool
+  ensures result = begins c l k by p b a lo n
+  decreases n
+with begins
+= if is_none c l k by p lo && is_at_start c k by p b a then true
+  else (
+    let o = the_maker k by p (the_bare c k by p a 8) in
+    let u = the_maker k by p (the_bare c k by p lo 8) in
+    if n = 0 || o = 0 || u = 0 then false
+    else if (does_sum c k (o -| 1) 74 true && does_sum c k (u -| 1) 74 true) = false then false
+    else (
+      let by_it = the_operand k (u -| 1) 1 in
+      let so_far = the_operand k (u -| 1) 0 in
+      is_one c k by p (the_operand k (o -| 1) 1) by_it && does_begin c l k by p b (the_operand k (o -| 1) 0) so_far (n - 1) ||
+      is_one c k by p (the_operand k (o -| 1) 0) by_it && does_begin c l k by p b (the_operand k (o -| 1) 1) so_far (n - 1)))
+
+let is_long_as (c : core) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (x : usize) (o : usize) : bool
+  ensures result = long_as c k by q p g x o
+with long_as
+= let h = the_maker k by p (the_bare c k by p (the_operand k o 2) 8) in
+  h <> 0 && does_sum c k (h -| 1) 74 true && is_one c k by p (the_operand k (h -| 1) 0) (the_operand k o 1) &&
+  is_alike c k by q p g (the_operand k x 1) (the_operand k (h -| 1) 1) 16
+
+let does_start_as (c : core) (l : logic) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (x : usize) (o : usize) : bool
+  ensures result = starts_as c l k by q p g x o
+with starts_as
+= let a = the_bare c k by q (the_operand k x 0) 8 in
+  a < q.takes && does_have k g q.takes && does_begin c l k by p (the_operand k o 0) (the_operand k g a) (the_operand k o 1) 16
+
+let is_placed (c : core) (l : logic) (k : code) (p : part) (g : usize) (o : usize) : bool
+  ensures result = placed c l k p g o
+with placed
+= meaning c.class c.oname o = 106 && meaning c.class k.detail o = 227 && does_have k o 3 && the_bytes c k l (p.vb +| the_operand k o 0) = 1 &&
+  row c.parent o = row c.parent g && row k.region o = row k.region g
+
+let is_digit (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (v : u32) (z : u8) : bool
+  ensures result = digit c l k by p v z
+with digit
+= let o = the_maker k by p (the_bare c k by p v 8) in
+  let t : usize = from_row l.nend (row k.detail (o -| 1)) in
+  z < 10 && o <> 0 && does_have k (o -| 1) 0 && meaning c.class c.oname (o -| 1) = 67 && meaning c.class k.detail (o -| 1) = 95 &&
+  mark l.names (t +| 6) = 48 +| z && mark l.names (t +| 7) = 32
+
+let is_part_of (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (v : u32) (w : u32) (z : u8) (up : bool) : bool
+  ensures result = part_of c l k by p v w z up
+with part_of
+= let o = the_maker k by p (the_bare c k by p v 8) in
+  if o = 0 || z = 0 then false
+  else if meaning c.class c.oname (o -| 1) <> 77 || does_have k (o -| 1) 2 = false || is_digit c l k by p (the_operand k (o -| 1) 1) z = false then false
+  else (
+    let x = the_operand k (o -| 1) 0 in
+    if up then (
+      let u = the_maker k by p (the_bare c k by p x 8) in
+      u <> 0 && does_sum c k (u -| 1) 74 false && is_one c k by p (the_operand k (u -| 1) 0) w && is_digit c l k by p (the_operand k (u -| 1) 1) (z -| 1))
+    else is_one c k by p x w)
+
+let is_wide (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (o : usize) (u : usize) : bool
+  ensures result = wide c l k by p o u
+with wide
+= let b = the_operand k u 0 in
+  let y = the_maker k by p (the_operand k o 0) in
+  if meaning c.class c.oname u <> 106 || does_have k u 3 = false || does_have k o 3 = false || y = 0 then false
+  else if meaning c.class c.oname (y -| 1) <> 224 || does_have k (y -| 1) 2 = false then false
+  else (
+    let z = the_bytes c k l (p.vb +| b) in
+    let a = the_maker k by p (the_bare c k by p (the_operand k (y -| 1) 0) 8) in
+    a <> 0 && meaning c.class c.oname (a -| 1) = 223 && does_have k (a -| 1) 1 && the_operand k (a -| 1) 0 = b &&
+    is_part_of c l k by p (the_operand k u 1) (the_operand k o 1) z false && is_part_of c l k by p (the_operand k u 2) (the_operand k o 2) z true)
+
+let does_forget (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (g : usize) (o : usize) (h : usize) : bool
+  requires g < 0xffff_ffff && h < 0xffff_ffff
+  ensures result = forgets c l k by p g o h
+with forgets
+= if h >= p.hi then false
+  else (
+    let all : mutable bool = true in
+    for w in g + 1 .. h + 1
+      invariant all = (forall (j in g + 1 .. w). means c.class c.oname j = 200 && get c.parent j = get c.parent g && get k.region j = get k.region g)
+    do all <- all && meaning c.class c.oname w = 200 && row c.parent w = row c.parent g && row k.region w = row k.region g done;
+    if all = false || does_have k h 2 = false then false
+    else (
+      let v = the_operand k h 0 in
+      let u = the_maker k by p v in
+      the_operand k h 1 = v && (meaning c.class k.detail h = 237 || meaning c.class k.detail h = 225) &&
+      u <> 0 && (u -| 1 = o || is_wide c l k by p o (u -| 1))))
+
+let is_forgotten (c : core) (l : logic) (k : code) (by : [u32]) (p : part) (g : usize) (o : usize) : bool
+  ensures result = forgotten c l k by p g o
+with forgotten
+= if g >= 0xffff_0000 then false
+  else (
+    let found : mutable bool = false in
+    for h in g + 1 .. g + 9
+      invariant found = (exists (j in g + 1 .. h). forgets c l k by p g o j)
+    do found <- found || does_forget c l k by p g o h done;
+    found)
+
+let is_lent (c : core) (l : logic) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (x : usize) (o : usize) : bool
+  ensures result = lent c l k by q p g x o
+with lent
+= p.lo <= o && o < g && does_have k x 2 && is_placed c l k p g o && is_long_as c k by q p g x o && does_start_as c l k by q p g x o && is_forgotten c l k by p g o
+
+let does_meet (c : core) (l : logic) (k : code) (by : [u32]) (q : part) (p : part) (g : usize) (x : usize) : bool
+  ensures result = is_met c l k by q p g x
+with is_met
+= let found : mutable bool = false in
+  for o in p.lo .. up_from p.lo g
+    invariant found = (exists (u in p.lo .. o). lent c l k by q p g x u)
+  do found <- found || is_lent c l k by q p g x o done;
+  found
+
+(* What nothing trusts but for the count. *)
+let part_at (c : core) (k : code) (f : usize) : part
+= { lo = from_row c.fend f; hi = row c.fend f; vb = from_row k.vend f; takes = row k.takes f }
+
+let fill (c : core) (k : code) (by : inout mutable [u32]) : unit
+= for f in 0 .. len c.fname
+    invariant len by = old (len by)
+  do
+    let p = part_at c k f in
+    for o in p.lo .. up_from p.lo p.hi
+      invariant len by = old (len by)
+    do
+      let a : usize = was_before k p o in
+      let n : usize = row k.gives o in
+      for v in 0 .. n
+        invariant len by = old (len by)
+      do if o < 0xffff_ffff then put by (p.vb +| a +| v) (o + 1) else () done
+    done
+  done
+
+let called (c : core) (name : u32) : usize
+= let at : mutable usize = 0 in
+  for f in 0 .. len c.fname do
+    if at = 0 && row c.fname f = name && row c.how f < 7 then at <- f + 1 else ()
+  done;
+  at
+
+let count (c : core) (l : logic) (k : code) (by : [u32]) (f : usize) : (usize, usize)
+= let some : mutable usize = 0 in
+  let left : mutable usize = 0 in
+  let p = part_at c k f in
+  if row c.how f >= 7 then ()
+  else
+    for g in p.lo .. up_from p.lo p.hi do
+      if meaning c.class c.oname g <> 8 then ()
+      else (
+        let h = called c (row c.callee g) in
+        if h = 0 then (if meaning c.class c.callee g = 230 then () else left <- left +| 1)
+        else (
+          let q = part_at c k (h -| 1) in
+          for x in q.lo .. up_from q.lo q.hi do
+            if meaning c.class c.oname x <> 224 || meaning c.class k.detail x <> 226 then ()
+            else if does_meet c l k by q p g x then some <- some +| 1
+            else left <- left +| 1
+          done))
+    done;
+  (some, left)

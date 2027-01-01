@@ -1,0 +1,124 @@
+(* Pia.Check.Spelt: what the name of a type says of what it holds (ADR 0122,
+   amendment 1).
+
+   The core file has each value's type as piac spells it: `!pia.int<1, 4>`,
+   `!pia.array<2 x !pia.int<1, 4>>`, `!pia.slice<...>`. The rules here say where in
+   such a text the type of a buffer's elements starts, and whether that has no 0
+   (`lacking`): then an array that holds nothing yet, or what one has past its last
+   element, is not zeros. *)
+module Pia.Check.Spelt : Spelt
+
+import Pia.Check.CoreFile.Reader { core, logic }
+import Pia.Check.Terms.Terms { flag, start, mark, from_row }
+import Pia.Check.Forms.Forms { near, wide_as, the_width }
+
+interface Spelt = sig
+  (** The text at p starts the name of a type of numbers, `!pia.int<`. *)
+  let spec numbers_at : (t : [u8]) -> (p : near) -> bool
+  let are_numbers_at : (t : [u8]) -> (p : near) -> bool
+    ensures result = numbers_at t p
+  (** It starts the name of a type of slices, `!pia.slice<`. *)
+  let spec slices_at : (t : [u8]) -> (p : near) -> bool
+  let are_slices_at : (t : [u8]) -> (p : near) -> bool
+    ensures result = slices_at t p
+  (** An array is spelt at p. *)
+  let spec arrays_at : (t : [u8]) -> (p : near) -> bool
+  (** Where the type of the elements starts in the name of a buffer's type s. *)
+  let spec inner : (c : core) -> (l : logic) -> (s : usize) -> near
+  let the_inner : (c : core) -> (l : logic) -> (s : usize) -> near
+    ensures result = inner c l s
+  (** Where the type of what is d deep in it starts, in the type that is spelt at
+      p, or a place too far on for a type to be. *)
+  let spec deeper : (t : [u8]) -> (p : near) -> (d : u32) -> near
+  let the_deeper : (t : [u8]) -> (p : near) -> (d : u32) -> near
+    ensures result = deeper t p d
+  (** The type spelt at p, or that of the numbers in it where it is of arrays, no
+      more than d deep, has no 0: its least number starts with a digit that is
+      not 0, or its greatest with a minus. *)
+  let spec no_zero : (t : [u8]) -> (p : near) -> (d : u32) -> bool
+  (** That is so of the elements of a buffer of the type s. *)
+  let spec lacking : (c : core) -> (l : logic) -> (s : usize) -> bool
+  let is_lacking : (c : core) -> (l : logic) -> (s : usize) -> bool
+    ensures result = lacking c l s
+end
+
+let spec numbers_at (t : [u8]) (p : near) : bool @opaque
+= flag t p = 33 && flag t (p + 1) = 112 && flag t (p + 2) = 105 && flag t (p + 3) = 97 && flag t (p + 4) = 46 &&
+  flag t (p + 5) = 105 && flag t (p + 6) = 110 && flag t (p + 7) = 116 && flag t (p + 8) = 60
+
+let are_numbers_at (t : [u8]) (p : near) : bool
+  ensures result = numbers_at t p
+with numbers_at
+= let i : usize = p in
+  mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
+  mark t (i + 5) = 105 && mark t (i + 6) = 110 && mark t (i + 7) = 116 && mark t (i + 8) = 60
+
+let spec slices_at (t : [u8]) (p : near) : bool @opaque
+= flag t p = 33 && flag t (p + 1) = 112 && flag t (p + 2) = 105 && flag t (p + 3) = 97 && flag t (p + 4) = 46 &&
+  flag t (p + 5) = 115 && flag t (p + 6) = 108 && flag t (p + 7) = 105 && flag t (p + 8) = 99 && flag t (p + 9) = 101 && flag t (p + 10) = 60
+
+let are_slices_at (t : [u8]) (p : near) : bool
+  ensures result = slices_at t p
+with slices_at
+= let i : usize = p in
+  mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
+  mark t (i + 5) = 115 && mark t (i + 6) = 108 && mark t (i + 7) = 105 && mark t (i + 8) = 99 && mark t (i + 9) = 101 && mark t (i + 10) = 60
+
+let spec arrays_at (t : [u8]) (p : near) : bool @opaque
+= flag t p = 33 && flag t (p + 1) = 112 && flag t (p + 2) = 105 && flag t (p + 3) = 97 && flag t (p + 4) = 46 &&
+  flag t (p + 5) = 97 && flag t (p + 6) = 114 && flag t (p + 7) = 114 && flag t (p + 8) = 97 && flag t (p + 9) = 121 && flag t (p + 10) = 60
+
+let are_arrays_at (t : [u8]) (p : near) : bool
+  ensures result = arrays_at t p
+with arrays_at
+= let i : usize = p in
+  mark t i = 33 && mark t (i + 1) = 112 && mark t (i + 2) = 105 && mark t (i + 3) = 97 && mark t (i + 4) = 46 &&
+  mark t (i + 5) = 97 && mark t (i + 6) = 114 && mark t (i + 7) = 114 && mark t (i + 8) = 97 && mark t (i + 9) = 121 && mark t (i + 10) = 60
+
+let spec inner (c : core) (l : logic) (s : usize) : near @opaque
+= let p : near = start l.nend s + 11 in
+  if flag c.class s = 107 then p + wide_as l.names p + 3 else p
+
+let the_inner (c : core) (l : logic) (s : usize) : near
+  ensures result = inner c l s
+with inner
+= let p : near = from_row l.nend s + 11 in
+  if s < len c.class && c.class.[s] = 107 then p + the_width l.names p + 3 else p
+
+let rec spec deeper (t : [u8]) (p : near) (d : u32) : near @opaque
+  decreases d
+= if d = 0 || p > 0x1_0000_0f00 then p
+  else if slices_at t p then deeper t (p + 11) (d - 1)
+  else if arrays_at t p then deeper t (p + 11 + wide_as t (p + 11) + 3) (d - 1)
+  else 0x1_0000_1000
+
+let rec the_deeper (t : [u8]) (p : near) (d : u32) : near
+  ensures result = deeper t p d
+  decreases d
+with deeper
+= if d = 0 || p > 0x1_0000_0f00 then p
+  else if are_slices_at t p then the_deeper t (p + 11) (d - 1)
+  else if are_arrays_at t p then the_deeper t (p + 11 + the_width t (p + 11) + 3) (d - 1)
+  else 0x1_0000_1000
+
+let rec spec no_zero (t : [u8]) (p : near) (d : u32) : bool @opaque
+  decreases d
+= if d = 0 || p > 0x1_0000_0ff0 then false
+  else if numbers_at t p then flag t (p + 9) >= 49 && flag t (p + 9) <= 57 || flag t (p + 9 + wide_as t (p + 9) + 2) = 45
+  else arrays_at t p && no_zero t (deeper t p 1) (d - 1)
+
+let rec has_no_zero (t : [u8]) (p : near) (d : u32) : bool
+  ensures result = no_zero t p d
+  decreases d
+with no_zero
+= if d = 0 || p > 0x1_0000_0ff0 then false
+  else if are_numbers_at t p then mark t (p + 9) >= 49 && mark t (p + 9) <= 57 || mark t (p + 9 + the_width t (p + 9) + 2) = 45
+  else are_arrays_at t p && has_no_zero t (the_deeper t p 1) (d - 1)
+
+let spec lacking (c : core) (l : logic) (s : usize) : bool @opaque
+= no_zero l.names (inner c l s) 40
+
+let is_lacking (c : core) (l : logic) (s : usize) : bool
+  ensures result = lacking c l s
+with lacking
+= has_no_zero l.names (the_inner c l s) 40

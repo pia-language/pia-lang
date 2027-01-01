@@ -20,9 +20,12 @@ interface Sha256 = sig
   let shifts : (x : u32) -> (a : int{0..31}) -> (b : int{0..31}) -> (c : int{0..31}) -> u32
   (** 4.2.2: the constants of the rounds. *)
   let k : [u32; 64]
-  (** 5.1.1: the blocks of a message of n bytes, and byte i of it padded. *)
+  (** 5.1.1: the blocks of a message of n bytes, byte i of what closes it,
+      and byte i of it padded. *)
   let blocks : (n : int{0..1152921504606846975}) -> usize
     ensures n + 9 <= result * 64 && result * 64 <= n + 72
+  let closing : (n : usize) -> (i : usize) -> u8
+    requires n <= 1152921504606846975 && i < blocks n * 64
   let spec padded : (m : [u8]) -> (i : usize) -> u8
     requires len m <= 1152921504606846975 && i < blocks (len m) * 64
   (** 5.2.1: word t of block n. *)
@@ -91,12 +94,14 @@ let spec same (x : state) (y : state) : bool
 let blocks (n : int{0..1152921504606846975}) : usize
 = (n + 8) / 64 + 1
 
-let spec padded (m : [u8]) (i : usize) : u8
-= if i < len m then m.[i]
-  else if i = len m then 0x80
+let closing (n : usize) (i : usize) : u8
+= if i = n then 0x80
   else (
-    let left : usize = blocks (len m) * 64 - 1 - i in
-    if left < 8 then ((len m * 8) >> (left * 8)) & 255 else 0)
+    let left : usize = blocks n * 64 - 1 - i in
+    if left < 8 then ((n * 8) >> (left * 8)) & 255 else 0)
+
+let spec padded (m : [u8]) (i : usize) : u8
+= if i < len m then m.[i] else closing (len m) i
 
 (* Word t of block n, big-endian (section 5.2.1). *)
 let join (a : u8) (b : u8) (c : u8) (d : u8) : u32
@@ -188,11 +193,7 @@ let lemma chain_next (m : [u8]) (n : usize) : unit
 let pad (m : [u8]) (i : usize) : u8
   requires len m <= 1152921504606846975 && i < blocks (len m) * 64
   ensures result = padded m i
-= if i < len m then m.[i]
-  else if i = len m then 0x80
-  else (
-    let left : usize = blocks (len m) * 64 - 1 - i in
-    if left < 8 then ((len m * 8) >> (left * 8)) & 255 else 0)
+= if i < len m then m.[i] else closing (len m) i
 
 (* A block's word: read straight from the message when the block lies in it. *)
 let load (m : [u8]) (n : usize) (t : int{0..15}) : u32

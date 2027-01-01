@@ -1,0 +1,96 @@
+(* Pia.Check.Targets: what a constant of the target's theory is in a function that is
+   for one target only (ADR 0049; ADR 0122, amendment 1).
+
+   `Target.page_size` has no code. A function marked `@target(m)` is compiled for the
+   target whose model is m and no other, so its contract says that the constant is
+   what m's function gives, `spec.m.page_size`. The core file says which function that
+   is: after the constant's row comes one named `target`, with one operation that
+   names it. The rule holds each fact of a contract to that row (`given_by`), by the
+   two names.
+
+   A theory's constant is what gives it on the target that the module is compiled
+   for, so the fact is the constant's own definition. tests/lean/Raised.lean proves it
+   (`target_right`). *)
+module Pia.Check.Targets : Targets
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, means, start, arg_of, takes, row, meaning, from_row, nth_arg, is_takes }
+import Pia.Check.Forms.Forms { base, top, the_top, of_two, is_of_two }
+import Pia.Check.Values.Values { base_of }
+import Pia.Check.Asked.Asked { names_it, does_name }
+
+interface Targets = sig
+  (** Term w is a constant with the name that string s has. *)
+  let spec constant_of : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (s : u32) -> bool
+  (** The row after that of g says that one function alone gives g on the target. *)
+  let spec given_there : (c : core) -> (g : usize) -> bool
+  (** Term z says that the constant g is what that function gives. *)
+  let spec given_by : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (g : usize) -> bool
+  (** The rule for row e of a contract with the terms from b on. *)
+  let spec target_row : (c : core) -> (l : logic) -> (b : base) -> (e : usize) -> bool
+  let is_target_row : (c : core) -> (l : logic) -> (b : base) -> (e : usize) -> bool
+    ensures result ==> target_row c l b e
+  (** How many rows of the contracts say it. *)
+  let tally_targets : (c : core) -> (k : code) -> (l : logic) -> usize
+end
+
+let spec constant_of (c : core) (l : logic) (b : base) (w : u32) (s : u32) : bool @opaque
+= top c l b w = 25 && takes l (b.term + w) 0 && names_it l (get l.top (b.term + w)) s 0
+
+let is_constant_of (c : core) (l : logic) (b : base) (w : u32) (s : u32) : bool
+  ensures result = constant_of c l b w s
+with constant_of
+= let tb : usize = b.term in
+  the_top c l b w = 25 && is_takes l (tb + w) 0 && does_name l (row l.top (tb + w)) s 0
+
+let spec given_there (c : core) (g : usize) : bool @opaque
+= get c.how (g +| 1) = 11 && get c.why (g +| 1) = get c.fname g &&
+  int (start c.fend (g +| 1)) + 1 = int (get c.fend (g +| 1)) && means c.class c.oname (start c.fend (g +| 1)) = 154
+
+let is_given_there (c : core) (g : usize) : bool
+  ensures result = given_there c g
+with given_there
+= let lo : u64 = from_row c.fend (g +| 1) in
+  let hi : u64 = row c.fend (g +| 1) in
+  row c.how (g +| 1) = 11 && row c.why (g +| 1) = row c.fname g && lo + 1 = hi && meaning c.class c.oname (from_row c.fend (g +| 1)) = 154
+
+let spec given_by (c : core) (l : logic) (b : base) (z : u32) (g : usize) : bool @opaque
+= let i = arg_of l (b.term + z) 0 in
+  let j = arg_of l (b.term + z) 1 in
+  of_two c l b z 27 i j && given_there c g && constant_of c l b i (get c.fname g) &&
+  constant_of c l b j (get c.callee (start c.fend (g +| 1)))
+
+let is_given_by (c : core) (l : logic) (b : base) (z : u32) (g : usize) : bool
+  ensures result = given_by c l b z g
+with given_by
+= let tb : usize = b.term in
+  let i = nth_arg l (tb + z) 0 in
+  let j = nth_arg l (tb + z) 1 in
+  is_given_there c g && is_of_two c l b z 27 i j && is_constant_of c l b i (row c.fname g) &&
+  is_constant_of c l b j (row c.callee (from_row c.fend (g +| 1)))
+
+let spec target_row (c : core) (l : logic) (b : base) (e : usize) : bool @opaque
+= means c.class l.axiom e = 28 && (exists (g in 0 .. len c.fname). given_by c l b (get l.term e) g)
+
+let is_target_row (c : core) (l : logic) (b : base) (e : usize) : bool
+with target_row
+= let z = row l.term e in
+  if meaning c.class l.axiom e <> 28 || the_top c l b z <> 27 then false
+  else (
+    let found : mutable bool = false in
+    for g in 0 .. len c.fname
+      invariant found ==> (exists (h in 0 .. len c.fname). given_by c l b z h)
+    do (if found || is_given_by c l b z g = false then () else found <- true) done;
+    found)
+
+let tally_targets (c : core) (k : code) (l : logic) : usize
+= let some : mutable usize = 0 in
+  for m in 0 .. len c.fname do
+    if row c.how m <> 7 then ()
+    else (
+      let b = base_of c k l m in
+      for e in from_row l.xend m .. row l.xend m do
+        if is_target_row c l b e then some <- some +| 1 else ()
+      done)
+  done;
+  some
