@@ -97,6 +97,7 @@ chained=${91}
 joined=${92}
 turned=${93}
 each_of_slice=${94}
+unread=${95}
 
 asks() {
   said "$1" "$line"
@@ -516,7 +517,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   expect 0 "$core" "0 more are of one that is proved another way"
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") promises are what a goal claims, not 9"
-  code 9 27 18 54
+  code 9 26 18 54
   facts=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5)))
   # A clause that the code of its `ensures` says needs none of the goal's terms.
   wanted 9 $((facts + $(word 6))) "$(word 6)" 9
@@ -1638,7 +1639,7 @@ if turn; then
   LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<7>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "3 more may be more than a call is asked for"
   line=" preconditions that goals may assume are what the code asks of a call"
-  code 4 4 14 74
+  code 4 4 14 73
 fi
 
 # A call is asked for what the callee's `requires` says of a slice that the callee
@@ -1723,6 +1724,24 @@ if turn; then
     cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
     put "$tmp/bad.core" $((args + place)) 41
     expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+  done
+fi
+
+# A name of a contract that none of its preconditions reads may be for something
+# else in the goals, such as what a slice that is read back holds. One that they do
+# read may not: not a name that is a whole precondition, nor the length in one.
+if turn; then
+  core=$tmp/unread.core
+  "$piac" --verify --no-lint --core-file="$core" "$unread" >/dev/null ||
+    fail "piac, on unread"
+  expect 0 "$core" "4 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  tops=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
+  for name in "152 156 1" "165 170 2" "170 165 2"; do
+    set -- $name
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((tops + $1)) "$(word $((tops + $2)))"
+    expect 0 "$tmp/bad.core" "$3 more may be more than a call is asked for"
   done
 fi
 echo PASS
