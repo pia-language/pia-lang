@@ -239,7 +239,6 @@
   "tests/verify/lent_numbers.pia": {},
   "tests/verify/lent_record.pia": {},
   "tests/verify/lent_sizes.pia": {
-   "goals": 3,
    "facts": 13
   },
   "tests/verify/linear_loop_reassign.pia": {},
@@ -357,6 +356,7 @@
   "tests/verify/slot_field_drop.pia": {},
   "tests/verify/soft_failure.pia": {},
   "tests/verify/solver.pia": {},
+  "tests/verify/sorted_step.pia": {},
   "tests/verify/spec_arg_overloaded.pia": {},
   "tests/verify/spec_field_patterns.pia": {},
   "tests/verify/spec_param_region.pia": {},
@@ -705,6 +705,7 @@
   "tests/verify/vec_box_concept.pia",
   "tests/verify/vec_boxes.pia",
   "tests/verify/verify_only_state.pia",
+  "tests/verify/view_slots_unknown.pia",
   "tests/verify/views.pia",
   "tests/verify/views_written.pia",
   "tests/verify/wait_calls.pia",
