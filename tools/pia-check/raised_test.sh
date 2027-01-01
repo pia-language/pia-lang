@@ -94,6 +94,7 @@ either_cut=${88}
 asked_of_part=${89}
 cut_when_called=${90}
 chained=${91}
+joined=${92}
 
 asks() {
   said "$1" "$line"
@@ -1666,5 +1667,20 @@ if turn; then
   expect 0 "$tmp/bad.core" "4 more ask for something that no rule here says yet"
   line=" goals ask what the rules here say of the code"
   code 7 22 11 50
+fi
+
+# A claim about each element may stand beside another, in a `requires` or on a
+# condition of a loop's invariant. Changing what its terms are applied to takes it
+# away, but where that says no more than before.
+if turn; then
+  core=$tmp/joined.core
+  "$piac" --verify --no-lint --core-file="$core" "$joined" >/dev/null ||
+    fail "piac, on joined"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  line=" goals ask what the rules here say of the code"
+  code 8 22 3 92
+  line=" more are taken on the compiler's word"
+  wanted 0 $((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4))) "$(word 5)" 304
 fi
 echo PASS

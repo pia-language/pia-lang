@@ -112,7 +112,8 @@ interface Loops = sig
       more, and such as `loose` marks. *)
   let spec opened : (class : [u8]) -> (l : logic) -> (loose : [u8]) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (t : u32) -> (z : u32) -> (y : u32) -> (n : u32) -> bool
   (** Goal g was proved, and asks for what t becomes so, but for
-      conditions that hold, there or for each value of a variable. *)
+      conditions that hold, there, behind a condition of its own, or for
+      each value of a variable. *)
   let spec shown : (c : core) -> (l : logic) -> (free : [u8]) -> (loose : [u8]) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (h : bool) -> (v : u32) -> (t : u32) -> (y : u32) -> (g : usize) -> bool
   (** The term v, which operation i gives, does not say what a constant that a
       loop changes is, unless that was there before i. *)
@@ -310,6 +311,7 @@ let spec shown (c : core) (l : logic) (free : [u8]) (loose : [u8]) (phase : [u32
   means c.class l.top (tb + a - 1) = 18 && takes l (tb + a - 1) 2 &&
   means c.class l.top (tb + arg_of l (tb + a - 1) 1) = 19 && takes l (tb + arg_of l (tb + a - 1) 1) 1 &&
   (told c.class l phase to tb xb p h v t (wanted c.class l free tb g) y 8 ||
+   looser c.class l loose phase to tb xb p h v t (wanted c.class l free tb g) y 16 ||
    opened c.class l loose phase to tb xb p h v t (wanted c.class l free tb g) y (flag free g))
 
 let spec claim (l : logic) (h : bool) (tb : u32) (v : u32) : u32 @opaque
@@ -706,6 +708,7 @@ with shown
     meaning c.class l.top e = 18 && is_takes l e 2 && meaning c.class l.top n = 19 && is_takes l n 1 &&
     (let z = is_wanted c.class l free tb g in
      is_told c.class l phase to tb xb p h v t z y 8 ||
+     is_looser c.class l loose phase to tb xb p h v t z y 16 ||
      is_opened c.class l loose phase to tb xb p h v t z y (mark free g)))
 
 let the_claim (l : logic) (h : bool) (tb : u32) (v : u32) : u32
@@ -1214,8 +1217,7 @@ let are_asked (class : [u8]) (l : logic) (tb : u32) (t : u32) (u : u32) : bool
 let ways (c : core) (l : logic) (phase : [u32]) (to : inout mutable [u32]) (new : inout mutable [u32]) (ease : u8) (loose : [u8]) (tb : u32) (xb : u32) (p : u32) (t : u32) (u : u32) (y : u32) : u8
   ensures len to = old (len to) && len new = old (len new)
 = if take c l phase to new false ease 1 loose tb xb p t u y then 1
-  else if are_asked c.class l tb t u = false then 0
-  else if take c l phase to new false ease 2 loose tb xb p t u y then 2
+  else if are_asked c.class l tb t u && take c l phase to new false ease 2 loose tb xb p t u y then 2
   else if take c l phase to new false ease 3 loose tb xb p t u y then 3
   else 0
 

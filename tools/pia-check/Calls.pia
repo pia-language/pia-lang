@@ -73,8 +73,8 @@ interface Calls = sig
   let does_free : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
     ensures result = frees class l tb a t
   (** The term z says q but for conditions that `loose` marks, wherever they
-      are: on z itself, or on what an implication, an `or` or a quantifier has
-      last, no more than n deep. *)
+      are: on z itself, on a part of an `and`, or on what an implication, an `or`
+      or a quantifier has last, no more than n deep. *)
   let spec loosened : (class : [u8]) -> (l : logic) -> (loose : [u8]) -> (tb : u32) -> (z : u32) -> (q : u32) -> (n : u32) -> bool
   (** The term a asks for the opposite of what t says on its path, but for
       those. *)
@@ -216,6 +216,9 @@ let rec spec loosened (class : [u8]) (l : logic) (loose : [u8]) (tb : u32) (z : 
 = z = q ||
   n <> 0 && takes l (tb + z) 2 &&
   (flag loose (tb + z) <> 0 && loosened class l loose tb (arg_of l (tb + z) 1) q (n - 1) ||
+   means class l.top (tb + z) = 18 && means class l.top (tb + q) = 18 && takes l (tb + q) 2 &&
+   loosened class l loose tb (arg_of l (tb + z) 0) (arg_of l (tb + q) 0) (n - 1) &&
+   loosened class l loose tb (arg_of l (tb + z) 1) (arg_of l (tb + q) 1) (n - 1) ||
    (means class l.top (tb + z) = 20 || means class l.top (tb + z) = 55 || means class l.top (tb + z) = 45) &&
    get l.top (tb + z) = get l.top (tb + q) && get l.sort (tb + z) = get l.sort (tb + q) && takes l (tb + q) 2 &&
    arg_of l (tb + z) 0 = arg_of l (tb + q) 0 && loosened class l loose tb (arg_of l (tb + z) 1) (arg_of l (tb + q) 1) (n - 1))
@@ -431,7 +434,10 @@ with loosened
   else if mark loose v <> 0 && is_loosened class l loose tb (nth_arg l v 1) q (n - 1) then true
   else (
     let what = meaning class l.top v in
-    if what <> 20 && what <> 55 && what <> 45 then false
+    if what = 18 then
+      meaning class l.top v' = 18 && is_takes l v' 2 && is_loosened class l loose tb (nth_arg l v 0) (nth_arg l v' 0) (n - 1) &&
+      is_loosened class l loose tb (nth_arg l v 1) (nth_arg l v' 1) (n - 1)
+    else if what <> 20 && what <> 55 && what <> 45 then false
     else
       row l.top v = row l.top v' && row l.sort v = row l.sort v' && is_takes l v' 2 && nth_arg l v 0 = nth_arg l v' 0 &&
       is_loosened class l loose tb (nth_arg l v 1) (nth_arg l v' 1) (n - 1))
