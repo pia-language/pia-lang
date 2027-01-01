@@ -2066,6 +2066,13 @@ static bool provedElsewhere(mlir::func::FuncOp fn) {
 // `value=5 : i32`. The marks that piac leaves for itself are not its meaning.
 static std::string detailOf(Operation *op) {
   std::string out;
+  // A float by its bits, as the signed number that a term spells.
+  if (auto c = mlir::dyn_cast<mlir::arith::ConstantOp>(op))
+    if (auto f = mlir::dyn_cast<mlir::FloatAttr>(c.getValue())) {
+      llvm::APInt bits = f.getValue().bitcastToAPInt();
+      auto t = mlir::IntegerType::get(op->getContext(), bits.getBitWidth());
+      return cat("bits=", textOf(mlir::IntegerAttr::get(t, bits)));
+    }
   for (mlir::NamedAttribute a : op->getAttrs()) {
     llvm::StringRef name = a.getName().getValue();
     if (name.starts_with("pia.") || name == "callee")

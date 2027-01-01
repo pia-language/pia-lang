@@ -62,7 +62,8 @@ module Pia.Check.Asked : Asked
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { former, latter, the_former, the_latter, get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
 import Pia.Check.Forms.Forms { spelt, is_spelt, exactly, is_exactly, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number, breadth, chosen, is_chosen, the_breadth, reckoned, is_reckoned, is_opened, is_whole, opened, whole }
-import Pia.Check.Values.Values { of_value, of_length, the_length, inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, most, is_most, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, padded, is_padded, shift_in, the_shift_in, reach, the_reach, the_value, number_size, spells, bare, worked, joined, holds_it, base_of, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
+import Pia.Check.Floats.Floats { side, the_side }
+import Pia.Check.Values.Values { size_said, the_size_said, of_value, of_length, the_length, inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, most, is_most, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, padded, is_padded, shift_in, the_shift_in, reach, the_reach, the_value, number_size, spells, bare, worked, joined, holds_it, base_of, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
 import Pia.Check.Names.Names { does_end_it, does_test, ends_it, is_measurable, is_owned, long_at, made_by, measurable, owned, tests, the_long }
 import Pia.Check.Parts.Parts { applied, drops, does_drop, gauged, head, is_applied, is_gauged, the_head, tag_of, is_tag_of, part_of, is_part_of, long_of, is_long_of, held_of, is_held_of }
 import Pia.Check.Typed.Typed { side_of, is_side_of }
@@ -522,10 +523,12 @@ let spec home (c : core) (k : code) (l : logic) (g : usize) : base
 = { op = start c.fend g; term = start l.tend g; value = start k.vend g }
 
 let spec left (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
-= if q = 71 || q = 69 && d = 88 then arg_of l (b.term + arg_of l (b.term + w) 0) 0 else arg_of l (b.term + w) 0
+= if q = 241 then side l b d w false
+  else if q = 71 || q = 69 && d = 88 then arg_of l (b.term + arg_of l (b.term + w) 0) 0 else arg_of l (b.term + w) 0
 
 let spec right (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
-= if q = 71 || q = 69 && d = 88 then arg_of l (b.term + arg_of l (b.term + w) 0) 1
+= if q = 241 then side l b d w true
+  else if q = 71 || q = 69 && d = 88 then arg_of l (b.term + arg_of l (b.term + w) 0) 1
   else if q = 75 then arg_of l (b.term + arg_of l (b.term + w) 1) 0
   else arg_of l (b.term + w) 1
 
@@ -609,7 +612,7 @@ let spec plain (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32
 = let q = means c.class c.oname p in
   if q = 68 && means c.class k.detail p = 85 then (if top c l b w = 21 then 250 else 0)
   else if q = 68 && means c.class k.detail p = 86 then (if top c l b w = 56 then 250 else 0)
-  else if (q = 67 || q = 68) && spells c k l b p w then number_size l (start l.nend (get k.detail p) + 6)
+  else if (q = 67 || q = 68) && spells c k l b p w then size_said c k l p
   else if q = 118 && whole c k l b p w then 250
   else 0
 
@@ -1366,12 +1369,13 @@ let the_left (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
   ensures result = left l b q d w
 = let tb : usize = b.term in
   let x = nth_arg l (tb + w) 0 in
-  if q = 71 || q = 69 && d = 88 then nth_arg l (tb + x) 0 else x
+  if q = 241 then the_side l b d w false else if q = 71 || q = 69 && d = 88 then nth_arg l (tb + x) 0 else x
 
 let the_right (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
   ensures result = right l b q d w
 = let tb : usize = b.term in
-  if q = 71 || q = 69 && d = 88 then nth_arg l (tb + nth_arg l (tb + w) 0) 1
+  if q = 241 then the_side l b d w true
+  else if q = 71 || q = 69 && d = 88 then nth_arg l (tb + nth_arg l (tb + w) 0) 1
   else (
     let y = nth_arg l (tb + w) 1 in
     if q = 75 then nth_arg l (tb + y) 0 else y)
@@ -1449,7 +1453,7 @@ with plain
   let d = meaning c.class k.detail p in
   if q = 68 && d = 85 then (if the_top c l b w = 21 then 250 else 0)
   else if q = 68 && d = 86 then (if the_top c l b w = 56 then 250 else 0)
-  else if (q = 67 || q = 68) && does_spell c k l b p w then the_number_size l (from_row l.nend (row k.detail p) + 6)
+  else if (q = 67 || q = 68) && does_spell c k l b p w then the_size_said c k l p
   else if q = 118 && is_whole c k l b p w then 250
   else 0
 

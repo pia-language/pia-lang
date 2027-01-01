@@ -1,0 +1,169 @@
+(* Pia.Check.Floats: what a comparison of two floats means (ADR 0122,
+   amendment 1).
+
+   A float is a constant of 32 or 64 bits, and piac spells IEEE's order out on
+   those. One of them is a number when it is not above infinity once its sign
+   is cleared, which is the greatest bit. Its key is then what is left, or that
+   below 0 where the sign is set, so that both zeros have the key 0. Two
+   floats compare as their keys do when both are numbers, and a comparison with
+   one that is not is false, but for `<>`, which is true.
+
+   tests/lean/Floats.lean proves that this is the order of what the bits stand
+   for (`order_sound`). *)
+module Pia.Check.Floats : Floats
+
+import Pia.Check.CoreFile.Reader { core, logic }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Forms.Forms { base, near, top, of_two, of_one, chosen, reads, does_read, the_top, is_of_two, is_of_one, is_chosen, down, the_down }
+
+interface Floats = sig
+  (** Term t is a literal of 64 bits, or of 32 where not `wide`: for n = 0 the
+      one with every bit but the sign, for 1 infinity, and else the sign. *)
+  let spec lit : (c : core) -> (l : logic) -> (b : base) -> (wide : bool) -> (n : u8) -> (t : u32) -> bool
+  (** Term m is the float x, as wide as the literals are, with its sign
+      cleared. *)
+  let spec bare_of : (c : core) -> (l : logic) -> (b : base) -> (wide : bool) -> (m : u32) -> (x : u32) -> bool
+  (** Term t says that the float x is a number. *)
+  let spec is_num : (c : core) -> (l : logic) -> (b : base) -> (wide : bool) -> (t : u32) -> (x : u32) -> bool
+  (** Term t is the key of the float x. *)
+  let spec key : (c : core) -> (l : logic) -> (b : base) -> (wide : bool) -> (t : u32) -> (x : u32) -> bool
+  (** Term w says that x and y are numbers whose keys are as the operator q
+      says. *)
+  let spec in_order : (c : core) -> (l : logic) -> (b : base) -> (wide : bool) -> (w : u32) -> (q : u8) -> (x : u32) -> (y : u32) -> bool
+  (** Term w says that the floats x and y, of 64 bits or of 32, compare as the
+      attribute d says. *)
+  let spec agrees : (c : core) -> (l : logic) -> (b : base) -> (wide : bool) -> (d : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+  (** They do, however wide they are. *)
+  let spec compares : (c : core) -> (l : logic) -> (b : base) -> (d : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+  let does_compare : (c : core) -> (l : logic) -> (b : base) -> (d : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+    ensures result = compares c l b d w x y
+  (** The term in w of the first float that the attribute d compares, or of the
+      second. *)
+  let spec side : (l : logic) -> (b : base) -> (d : u8) -> (w : u32) -> (second : bool) -> u32
+  let the_side : (l : logic) -> (b : base) -> (d : u8) -> (w : u32) -> (second : bool) -> u32
+    ensures result = side l b d w second
+end
+
+let spec lit (c : core) (l : logic) (b : base) (wide : bool) (n : u8) (t : u32) : bool @opaque
+= let p : near = start l.nend (get l.top (b.term + t)) + 30 in
+  top c l b t = 29 &&
+  (if wide then (
+     if n = 0 then reads l.names p "9223372036854775807> : " && reads l.names (p + 23) "!smt.bv<64>"
+     else if n = 1 then reads l.names p "9218868437227405312> : " && reads l.names (p + 23) "!smt.bv<64>"
+     else reads l.names p "-9223372036854775808> : " && reads l.names (p + 24) "!smt.bv<64>")
+   else if n = 0 then reads l.names p "2147483647> : " && reads l.names (p + 14) "!smt.bv<32>"
+   else if n = 1 then reads l.names p "2139095040> : " && reads l.names (p + 14) "!smt.bv<32>"
+   else reads l.names p "-2147483648> : " && reads l.names (p + 15) "!smt.bv<32>")
+
+let is_lit (c : core) (l : logic) (b : base) (wide : bool) (n : u8) (t : u32) : bool
+  ensures result = lit c l b wide n t
+with lit
+= let at : usize = b.term + t in
+  the_top c l b t = 29 && (
+    let p : int{0..0x1_2000_0000} = from_row l.nend (row l.top at) + 30 in
+    if wide then (
+      if n = 0 then does_read l.names p "9223372036854775807> : " && does_read l.names (p + 23) "!smt.bv<64>"
+      else if n = 1 then does_read l.names p "9218868437227405312> : " && does_read l.names (p + 23) "!smt.bv<64>"
+      else does_read l.names p "-9223372036854775808> : " && does_read l.names (p + 24) "!smt.bv<64>")
+    else if n = 0 then does_read l.names p "2147483647> : " && does_read l.names (p + 14) "!smt.bv<32>"
+    else if n = 1 then does_read l.names p "2139095040> : " && does_read l.names (p + 14) "!smt.bv<32>"
+    else does_read l.names p "-2147483648> : " && does_read l.names (p + 15) "!smt.bv<32>")
+
+let spec bare_of (c : core) (l : logic) (b : base) (wide : bool) (m : u32) (x : u32) : bool @opaque
+= let n = arg_of l (b.term + m) 1 in of_two c l b m 46 x n && lit c l b wide 0 n && get l.sort (b.term + n) = get l.sort (b.term + x)
+
+let is_bare_of (c : core) (l : logic) (b : base) (wide : bool) (m : u32) (x : u32) : bool
+  ensures result = bare_of c l b wide m x
+with bare_of
+= let n = nth_arg l (b.term + m) 1 in is_of_two c l b m 46 x n && is_lit c l b wide 0 n && row l.sort (b.term + n) = row l.sort (b.term + x)
+
+let spec is_num (c : core) (l : logic) (b : base) (wide : bool) (t : u32) (x : u32) : bool @opaque
+= let g = arg_of l (b.term + t) 0 in
+  let m = arg_of l (b.term + g) 0 in
+  let n = arg_of l (b.term + g) 1 in
+  of_one c l b t 19 g && of_two c l b g 242 m n && bare_of c l b wide m x && lit c l b wide 1 n
+
+let does_num (c : core) (l : logic) (b : base) (wide : bool) (t : u32) (x : u32) : bool
+  ensures result = is_num c l b wide t x
+with is_num
+= let g = nth_arg l (b.term + t) 0 in
+  let m = nth_arg l (b.term + g) 0 in
+  let n = nth_arg l (b.term + g) 1 in
+  is_of_one c l b t 19 g && is_of_two c l b g 242 m n && is_bare_of c l b wide m x && is_lit c l b wide 1 n
+
+let spec key (c : core) (l : logic) (b : base) (wide : bool) (t : u32) (x : u32) : bool @opaque
+= let g = arg_of l (b.term + t) 0 in
+  let d = arg_of l (b.term + t) 1 in
+  let m = arg_of l (b.term + t) 2 in
+  let n = arg_of l (b.term + g) 1 in
+  chosen c l b t g d m && of_two c l b g 243 x n && lit c l b wide 2 n && of_one c l b d 43 m && bare_of c l b wide m x
+
+let is_key (c : core) (l : logic) (b : base) (wide : bool) (t : u32) (x : u32) : bool
+  ensures result = key c l b wide t x
+with key
+= let g = nth_arg l (b.term + t) 0 in
+  let d = nth_arg l (b.term + t) 1 in
+  let m = nth_arg l (b.term + t) 2 in
+  let n = nth_arg l (b.term + g) 1 in
+  is_chosen c l b t g d m && is_of_two c l b g 243 x n && is_lit c l b wide 2 n && is_of_one c l b d 43 m && is_bare_of c l b wide m x
+
+let spec in_order (c : core) (l : logic) (b : base) (wide : bool) (w : u32) (q : u8) (x : u32) (y : u32) : bool @opaque
+= let o = arg_of l (b.term + w) 0 in
+  let e = arg_of l (b.term + w) 1 in
+  let u = arg_of l (b.term + o) 0 in
+  let v = arg_of l (b.term + o) 1 in
+  let h = arg_of l (b.term + e) 0 in
+  let k = arg_of l (b.term + e) 1 in
+  of_two c l b w 18 o e && of_two c l b o 18 u v && is_num c l b wide u x && is_num c l b wide v y &&
+  of_two c l b e q h k && key c l b wide h x && key c l b wide k y
+
+let is_in_order (c : core) (l : logic) (b : base) (wide : bool) (w : u32) (q : u8) (x : u32) (y : u32) : bool
+  ensures result = in_order c l b wide w q x y
+with in_order
+= let o = nth_arg l (b.term + w) 0 in
+  let e = nth_arg l (b.term + w) 1 in
+  let u = nth_arg l (b.term + o) 0 in
+  let v = nth_arg l (b.term + o) 1 in
+  let h = nth_arg l (b.term + e) 0 in
+  let k = nth_arg l (b.term + e) 1 in
+  is_of_two c l b w 18 o e && is_of_two c l b o 18 u v && does_num c l b wide u x && does_num c l b wide v y &&
+  is_of_two c l b e q h k && is_key c l b wide h x && is_key c l b wide k y
+
+let spec agrees (c : core) (l : logic) (b : base) (wide : bool) (d : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
+= if d = 166 then in_order c l b wide w 27 x y
+  else if d = 167 then in_order c l b wide w 33 y x
+  else if d = 168 then in_order c l b wide w 30 y x
+  else if d = 169 then in_order c l b wide w 33 x y
+  else if d = 170 then in_order c l b wide w 30 x y
+  else d = 171 && of_one c l b w 19 (arg_of l (b.term + w) 0) && in_order c l b wide (arg_of l (b.term + w) 0) 27 x y
+
+let does_agree (c : core) (l : logic) (b : base) (wide : bool) (d : u8) (w : u32) (x : u32) (y : u32) : bool
+  ensures result = agrees c l b wide d w x y
+with agrees
+= if d = 166 then is_in_order c l b wide w 27 x y
+  else if d = 167 then is_in_order c l b wide w 33 y x
+  else if d = 168 then is_in_order c l b wide w 30 y x
+  else if d = 169 then is_in_order c l b wide w 33 x y
+  else if d = 170 then is_in_order c l b wide w 30 x y
+  else d = 171 && (
+    let z = nth_arg l (b.term + w) 0 in
+    is_of_one c l b w 19 z && is_in_order c l b wide z 27 x y)
+
+let spec compares (c : core) (l : logic) (b : base) (d : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
+= agrees c l b false d w x y || agrees c l b true d w x y
+
+let does_compare (c : core) (l : logic) (b : base) (d : u8) (w : u32) (x : u32) (y : u32) : bool
+with compares
+= does_agree c l b false d w x y || does_agree c l b true d w x y
+
+(* `>` and `>=` have the second of them first. *)
+let spec side (l : logic) (b : base) (d : u8) (w : u32) (second : bool) : u32 @opaque
+= let z = if d = 171 then arg_of l (b.term + w) 0 else w in
+  let o = arg_of l (b.term + z) 0 in
+  down l b (arg_of l (b.term + o) (if second = (d = 167 || d = 168) then 0 else 1)) 3
+
+let the_side (l : logic) (b : base) (d : u8) (w : u32) (second : bool) : u32
+with side
+= let z = if d = 171 then nth_arg l (b.term + w) 0 else w in
+  let o = nth_arg l (b.term + z) 0 in
+  the_down l b (nth_arg l (b.term + o) (if second = (d = 167 || d = 168) then 0 else 1)) 3

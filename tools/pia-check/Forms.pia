@@ -105,6 +105,9 @@ interface Forms = sig
   let spec signed : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
   (** The text t has `word` from p on. *)
   let spec reads : (t : [u8]) -> (p : usize) -> (word : [u8]) -> bool
+  let does_read : (t : [u8]) -> (p : near) -> (word : [u8]) -> bool
+    requires len word <= 24
+    ensures result = reads t p word
   (** Term t is the number that a factor x may be as far from 0 as, above it or
       below, for the product not to wrap. *)
   let spec edge : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (x : u32) -> (up : bool) -> bool

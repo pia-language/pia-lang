@@ -104,6 +104,7 @@ by_round=${98}
 by_steps=${99}
 signed_index=${100}
 squares=${101}
+floats=${102}
 
 asks() {
   said "$1" "$line"
@@ -1846,5 +1847,29 @@ if turn; then
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((args + 10)) 1
   expect 0 "$tmp/bad.core" "2 more ask for something that no rule here says yet"
+fi
+
+# A comparison of two floats counts by what it reads of their bits, by which of them
+# it asks for, and a constant by its own.
+if turn; then
+  core=$tmp/floats.core
+  "$piac" --verify --no-lint --core-file="$core" "$floats" >/dev/null ||
+    fail "piac, on floats"
+  expect 0 "$core" "10 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more may be more than a call is asked for"
+  done <<'END'
+bv<2139095040>/bv<2139095039> 5 3
+bv<2147483647>/bv<2147483646> 5 3
+bv<-2147483648>/bv<-2147483647> 5 3
+bv<9218868437227405312>/bv<9218868437227405311> 3 3
+predicate=2/predicate=4 2 0
+predicate=5/predicate=3 2 1
+bits=-1071644672/bits=-1071644673 1 1
+END
 fi
 echo PASS
