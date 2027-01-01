@@ -63,6 +63,7 @@ BOOK = [
     "//docs:book/concepts.md",
     "//docs:book/daylog.md",
     "//docs:book/errors.md",
+    "//docs:book/fast.md",
     "//docs:book/foreign.md",
     "//docs:book/functions.md",
     "//docs:book/generics.md",
