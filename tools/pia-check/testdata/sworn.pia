@@ -1,0 +1,11 @@
+(* What the goals of a function assume of its parameters, which has to be what
+   its code asks of a call (raised_test.sh). *)
+
+let next (x : u32) : u32
+  requires x < 900
+  ensures result < 901
+= x + 1
+
+let calls (y : u32) : u32
+  requires y < 50
+= next y

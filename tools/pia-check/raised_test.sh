@@ -75,6 +75,9 @@ fronts=${69}
 regained=${70}
 before=${71}
 widths=${72}
+stateful=${73}
+measured=${74}
+sworn=${75}
 
 asks() {
   said "$1" "$line"
@@ -1248,7 +1251,7 @@ if turn; then
   "$piac" --verify --no-lint --core-file="$core" "$sided" >/dev/null ||
     fail "piac, on sided"
   expect 0 "$core" "0 more are taken on the compiler's word"
-  [ "$(asks "$core")" = 53 ] || fail "$(asks "$core") goals of a state that threads share ask what the code says, not 53"
+  [ "$(asks "$core")" = 58 ] || fail "$(asks "$core") goals of a state that threads share ask what the code says, not 58"
   LC_ALL=C sed "s/pia.names.fresh/xxx.names.fresh/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 fi
@@ -1351,5 +1354,38 @@ if turn; then
   expect 0 "$tmp/bad.core" "2 more may ask for less"
   LC_ALL=C sed "s/bv<18446744073709551615>/bv<18446744073709551614>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "3 more may ask for less"
+fi
+# A store to an array in a record that one parameter holds leaves every other
+# parameter, and a state that has names gives a fresh one as it gives a number.
+if turn; then
+  core=$tmp/stateful.core
+  "$piac" --verify --no-lint --core-file="$core" "$stateful" >/dev/null ||
+    fail "piac, on stateful"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  [ "$(asks "$core")" = 47 ] || fail "$(asks "$core") goals ask what the code says, not 47"
+  renamed "pia.names.fresh 42" "pia.names.at 18" "pia.names.put 28"
+fi
+# What a function gives by its own code is so though that code assumes something
+# on the way, as it does of the size of a type.
+if turn; then
+  core=$tmp/measured.core
+  "$piac" --verify --no-lint --core-file="$core" "$measured" >/dev/null ||
+    fail "piac, on measured"
+  expect 0 "$core" "12 more are what a function gives by its own code"
+  expect 0 "$core" "0 more say something else, such as what a result is"
+  LC_ALL=C sed "s/pia_contract.assume/pia_contract.assuma/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "4 more say something else, such as what a result is"
+fi
+# What the goals of a function assume of its parameters is what its code asks of
+# a call: not where the contract and the facts ask for more than the code does.
+if turn; then
+  core=$tmp/sworn.core
+  "$piac" --verify --no-lint --core-file="$core" "$sworn" >/dev/null ||
+    fail "piac, on sworn"
+  expect 0 "$core" "2 preconditions that goals may assume are what the code asks"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  LC_ALL=C sed "s/bv<900>/bv<500>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
 fi
 echo PASS

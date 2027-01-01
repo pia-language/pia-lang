@@ -1,0 +1,41 @@
+(* Module state that holds an array in a record, and state that has names: what
+   a store to the array leaves, and what a fresh name is (raised_test.sh). *)
+
+let ring = type { data : [u32; 8] }
+
+let used : mutable usize invariant used <= 8 = 0
+let held : mutable ring = { data = [0; 0; 0; 0; 0; 0; 0; 0] }
+
+let put (x : u32) : unit
+  requires used < 8
+  ensures used = old used + 1
+= held.data.[used] <- x; used <- used + 1
+
+let theory Count = sig
+  let sort count
+  let spec none : count
+  let spec size : (c : count) -> int
+  let spec more : (c : count) -> count
+  let side adder @many = more
+  let axiom none_size () ensures size none = 0
+  let axiom more_size (c : count) ensures size (more c) = size c + 1
+end
+
+let model counts : Count = struct
+  let sort count = int
+  let spec none : count = 0
+  let spec size (c : count) : int = c
+  let spec more (c : count) : count = c + 1
+end
+
+let adder = type { at : u64; spec id : int } @linear @sealed @side(Count.adder id)
+
+let line (id : int) : mutable Count.count
+  invariant Count.size (line id) >= 0
+= Count.none
+
+let make () : adder @changes(line result.id)
+  ensures old (unused result.id)
+= let spec i : int = fresh line in
+  line i <- Count.none;
+  { at = 0; id = i }
