@@ -84,6 +84,8 @@ elsewhere=${78}
 earlier=${79}
 stacked=${80}
 recalled=${81}
+hollow=${82}
+deep=${83}
 
 asks() {
   said "$1" "$line"
@@ -892,7 +894,7 @@ if turn; then
   line=" calls pass, and get back, slices of one length"
   [ "$(asks "$core")" = 3 ] || fail "$(asks "$core") calls pass slices of one length, not 3"
   renamed "pia.slice 0" "func.return 1"
-  code 3 0 8 12
+  code 3 0 6 12
 fi
 
 # Where a slice ends is its start and its length together, a sum that may go round
@@ -1502,5 +1504,41 @@ if turn; then
     LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
   done
+fi
+# What a `requires` says of which slots are empty through a call, of two buffers,
+# of slices that are fields of one and in an instance, which has no goal.
+if turn; then
+  core=$tmp/hollow.core
+  "$piac" --verify --no-lint --core-file="$core" "$hollow" >/dev/null ||
+    fail "piac, on hollow"
+  expect 0 "$core" "23 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more may ask for less"
+  expect 0 "$core" "8 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  expect 0 "$core" "9 calls pass, and get back, slices of one length where that is taken for so"
+  for change in "2 s/spec.empty_at<two>/spec.empty_at<twi>/g" \
+    "2 s/spec.empty_at<one>/spec.empty_at<onf>/g" "5 s/predicate=0/predicate=1/g"; do
+    LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${change%% *} more may be more than a call is asked for"
+  done
+  # A call that passes the field of another slice of records is not one of them.
+  line=" calls pass, and get back, slices of one length"
+  code 9 0 6 15
+fi
+
+# A `requires` about an element three or four buffers deep, and that of a function for
+# one target, which may take each value of the target to be what gives it there. With
+# the name of another function for the value, the contract is no longer what is asked.
+if turn; then
+  core=$tmp/deep.core
+  "$piac" --verify --no-lint --core-file="$core" "$deep" >/dev/null ||
+    fail "piac, on deep"
+  expect 0 "$core" "10 goals ask what the rules here say of the code"
+  expect 0 "$core" "3 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  LC_ALL=C sed "s/const Target.page_size/const Target.page_sizf/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
+  line=" preconditions that goals may assume are what the code asks of a call"
+  code 3 4 7 73
 fi
 echo PASS
