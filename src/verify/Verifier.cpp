@@ -4063,10 +4063,10 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
     if (f && f->hasAttr("pia.extern"))
       return cat("the contract of the extern '", callee, "'");
     // A lowering not proved to refine its body (ADR 0065, section 3).
-    if (trustedFunctions.count(callee) ||
+    if (trustedFunctions.contains(callee) ||
         (f && f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
       return cat("the lowering of '", callee, "'");
-    if (trusted.count(callee))
+    if (trusted.contains(callee))
       return cat("the contract of '", shownCallee(callee), "'");
     // An import whose interface marks it trusted in its own module.
     if (f && f->hasAttr("pia.trusted_contract"))
@@ -4195,7 +4195,7 @@ trustedInputs(mlir::ModuleOp module, const mlir::SymbolTable &symbols,
   struct Use {
     std::string callee;
     std::set<std::string> items; // those of the call's `requires` goals
-    bool requires_ = false;      // the call raised a goal
+    bool checked = false;      // the call raised a goal
     bool ranges = false;         // it passes a value whose type has a range
     bool gives = false;          // it gives back such a value
   };
@@ -4226,7 +4226,7 @@ trustedInputs(mlir::ModuleOp module, const mlir::SymbolTable &symbols,
           u.items.insert(a.str());
       u.ranges = llvm::any_of(callee.getArgumentTypes(), holdsRange);
       u.gives = givesRanges(callee);
-      if (u.requires_ || u.ranges || u.gives)
+      if (u.checked || u.ranges || u.gives)
         c.uses.push_back(std::move(u));
     });
     if (auto names = f->getAttrOfType<mlir::ArrayAttr>("pia.statics")) {
@@ -4252,7 +4252,7 @@ trustedInputs(mlir::ModuleOp module, const mlir::SymbolTable &symbols,
       for (const Use &u : c.uses) {
         changed |= u.gives && add(in[c.name], in[u.callee]);
         changed |= add(in[u.callee], u.items);
-        if (u.requires_ || u.ranges)
+        if (u.checked || u.ranges)
           changed |= add(in[u.callee], in[c.name]);
         if (auto v = values.find(c.name); u.ranges && v != values.end())
           changed |= add(in[u.callee], v->second);
@@ -4325,7 +4325,7 @@ void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
     op->removeAttr("pia.dead_arms_on");
     std::set<std::string> from;
     for (auto c : on.getAsRange<mlir::StringAttr>())
-      if (trusted.count(c.str()))
+      if (trusted.contains(c.str()))
         from.insert(cat("the contract of '", shownCallee(c.getValue()), "'"));
     if (!from.empty())
       mark(op, "pia.trusted", from);
