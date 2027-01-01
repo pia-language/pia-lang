@@ -53,6 +53,9 @@ interface Sha512 = sig
   let second : (s : state) -> u64
   let both : (x : u64) -> (y : u64) -> u64
   let round : (s : state) -> (c : u64) -> (w : u64) -> state
+  (** Word t with its constant. *)
+  let spec keyed : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (t : usize) -> u64
+    requires t < 80 && fits<t> x && n < blocks (Message.span x)
   let spec rounds : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (s : state) -> (t : usize) -> state
     requires t <= 80 && fits<t> x && n < blocks (Message.span x)
   (** Step 4, and the hash value after n blocks. *)
@@ -72,25 +75,32 @@ interface Sha512 = sig
   (** The parts of the functions above, which an importer compiles for its
       own messages. *)
   let spec same : (x : state) -> (y : state) -> bool
+  (** s is the hash value after n blocks. *)
+  let spec reached : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (s : state) -> bool
+    requires fits<t> x && n <= blocks (Message.span x)
   let lemma chain_first : (t : type where Message.Message t) -> (x : t) -> unit
     requires fits<t> x
-    ensures same (chain<t> x 0) (initial)
-  let lemma chain_next : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> unit
+    ensures reached<t> x 0 initial
+  let lemma chain_next : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (s : state) -> (r : state) -> unit
     requires fits<t> x && n < blocks (Message.span x)
-    ensures same (chain<t> x (n + 1)) (plus (rounds<t> x n (chain<t> x n) 80) (chain<t> x n))
+    requires reached<t> x n s && same r (plus (rounds<t> x n s 80) s)
+    ensures reached<t> x (n + 1) r
+  let block : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (s : state) -> (w : inout mutable [u64; 80]) -> state
+    requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x) && reached<t> x n s
+    ensures reached<t> x (n + 1) result
   let compress : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (s : state) -> (w : inout mutable [u64; 80]) -> state
     requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
     ensures same result (plus (rounds<t> x n s 80) s)
   let turn : (t : type where Message.Message t) -> (spec x : t) -> (n : usize) -> (spec s : state) -> (r : state) -> (spec t : usize) -> (cw : u64) -> state
     requires t < 80 && fits<t> x && n < blocks (Message.span x)
-    requires same r (rounds<t> x n s t) && cw = both k.[t] (sched<t> x n t)
+    requires same r (rounds<t> x n s t) && cw = keyed<t> x n t
     ensures same result (rounds<t> x n s (t + 1))
   let quick : (s : state) -> (spec c : u64) -> (spec w : u64) -> (cw : u64) -> state
     requires cw = both c w
     ensures same result (round s c w)
   let lemma digest_at : (t : type where Message.Message t) -> (x : t) -> (s : state) -> (i : usize) -> unit
     requires fits<t> x && i < 64
-    requires same s (chain<t> x (blocks (Message.span x)))
+    requires reached<t> x (blocks (Message.span x)) s
     ensures digest<t> x i = byte_of s i
   let lemma rounds_first : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (s : state) -> unit
     requires fits<t> x && n < blocks (Message.span x)
@@ -107,7 +117,7 @@ interface Sha512 = sig
     ensures forall (t in 0 .. i + 24). w.[t] = sched<t> x n t
   let fed : (t : type where Message.Message t) -> (spec x : t) -> (n : usize) -> (w : [u64; 80]) -> (i : usize) -> u64
     requires i < 80 && fits<t> x && n < blocks (Message.span x) && w.[i] = sched<t> x n i
-    ensures result = both k.[i] (sched<t> x n i)
+    ensures result = keyed<t> x n i
   let eight : (t : type where Message.Message t) -> (spec x : t) -> (n : usize) -> (spec s : state) -> (r : state) -> (w : [u64; 80]) -> (i : usize) -> state
     requires i <= 72 && fits<t> x && n < blocks (Message.span x)
     requires same r (rounds<t> x n s i) && (forall (t in 0 .. i + 8). w.[t] = sched<t> x n t)
@@ -323,6 +333,11 @@ let lemma sched_next (t : type where Message.Message t) (x : t) (n : usize) (t :
   with sched
 = ()
 
+(* Word t with its constant, as a name, so that the goals about eight rounds do
+   not have the table of constants. *)
+let spec keyed (t : type where Message.Message t) (x : t) (n : usize) (t : usize) : u64 @opaque
+= both k.[t] (sched<t> x n t)
+
 (* Section 6.4.2, steps 2 and 3: s after t rounds of block n. *)
 let spec rounds (t : type where Message.Message t) (x : t) (n : usize) (s : state) (t : usize) : state @opaque
   decreases t
@@ -349,12 +364,16 @@ let lemma rounds_next (t : type where Message.Message t) (x : t) (n : usize) (s 
   with rounds
 = ()
 
+(* s is the hash value after n blocks, as a name for the loop over them. *)
+let spec reached (t : type where Message.Message t) (x : t) (n : usize) (s : state) : bool @opaque
+= same s (chain<t> x n)
+
 let lemma chain_first (t : type where Message.Message t) (x : t) : unit
-  with chain
+  with reached, chain
 = ()
 
-let lemma chain_next (t : type where Message.Message t) (x : t) (n : usize) : unit
-  with chain
+let lemma chain_next (t : type where Message.Message t) (x : t) (n : usize) (s : state) (r : state) : unit
+  with reached, chain
 = ()
 
 (* A block's word: read straight from m when it lies there. *)
@@ -435,11 +454,13 @@ let more (t : type where Message.Message t) (spec x : t) (n : usize) (w : inout 
 
 (* Round t. *)
 let turn (t : type where Message.Message t) (spec x : t) (n : usize) (spec s : state) (r : state) (spec t : usize) (cw : u64) : state
+  with keyed
 = rounds_next<t> x n s (t + 1);
   quick r k.[t] (sched<t> x n t) cw
 
 (* Word t with its constant. *)
 let fed (t : type where Message.Message t) (spec x : t) (n : usize) (w : [u64; 80]) (i : usize) : u64
+  with keyed
 = both (key i) w.[i]
 
 (* The eight rounds from i on, after which each word is back in its place. *)
@@ -478,19 +499,30 @@ let compress (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8
   plus r s
 
 let lemma digest_at (t : type where Message.Message t) (x : t) (s : state) (i : usize) : unit
-  with digest
+  with digest, reached
 = ()
+
+let block (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (s : state) (w : inout mutable [u64; 80]) : state
+= let r = compress<t> x p m n s w in
+  chain_next<t> x n s r;
+  r
 
 let hash (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (d : out mutable [u8]) : unit
 = Message.split_size<t> x p m;
   let w : mutable [u64; 80] = zeros in
   let s : mutable state = opening 0 in
   chain_first<t> x;
-  for n in 0 .. blocks (len p + len m)
-    invariant same s (chain<t> x n)
+  let z = blocks (len p + len m) in
+  (* `while` and not `for`: that n is z after it is then a fact and nothing to
+     work out (#2505). *)
+  let n : mutable usize = 0 in
+  while n <> z
+    invariant n <= z
+    invariant reached<t> x n s
+    decreases z - n
   do
-    chain_next<t> x n;
-    s <- compress<t> x p m n s w
+    s <- block<t> x p m n s w;
+    n <- n + 1
   done;
   for i in 0 .. 64
     invariant len d = old (len d)

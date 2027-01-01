@@ -178,16 +178,22 @@ let lemma rounds_next (m : [u8]) (n : usize) (s : state) (t : usize) : unit
   with rounds
 = ()
 
+(* s is the hash value after n blocks. *)
+let spec reached (m : [u8]) (n : usize) (s : state) : bool @opaque
+  requires len m <= 1152921504606846975 && n <= blocks (len m)
+= same s (chain m n)
+
 let lemma chain_first (m : [u8]) : unit
   requires len m <= 1152921504606846975
-  ensures same (chain m 0) (initial)
-  with chain
+  ensures reached m 0 initial
+  with reached, chain
 = ()
 
-let lemma chain_next (m : [u8]) (n : usize) : unit
+let lemma chain_next (m : [u8]) (n : usize) (s : state) (r : state) : unit
   requires len m <= 1152921504606846975 && n < blocks (len m)
-  ensures same (chain m (n + 1)) (plus (rounds m n (chain m n) 64) (chain m n))
-  with chain
+  requires reached m n s && same r (plus (rounds m n s 64) s)
+  ensures reached m (n + 1) r
+  with reached, chain
 = ()
 
 let pad (m : [u8]) (i : usize) : u8
@@ -241,20 +247,33 @@ let compress (m : [u8]) (n : usize) (s : state) (w : inout mutable [u32; 64]) : 
 
 let lemma digest_at (m : [u8]) (s : state) (i : usize) : unit
   requires len m <= 1152921504606846975 && i < 32
-  requires same s (chain m (blocks (len m)))
+  requires reached m (blocks (len m)) s
   ensures digest m i = byte_of s i
-  with digest
+  with digest, reached
 = ()
+
+let block (m : [u8]) (n : usize) (s : state) (w : inout mutable [u32; 64]) : state
+  requires len m <= 1152921504606846975 && n < blocks (len m) && reached m n s
+  ensures reached m (n + 1) result
+= let r = compress m n s w in
+  chain_next m n s r;
+  r
 
 let hash (m : [u8]) (d : out mutable [u8]) : unit
 = let w : mutable [u32; 64] = zeros in
   let s : mutable state = initial in
   chain_first m;
-  for n in 0 .. blocks (len m)
-    invariant same s (chain m n)
+  let z = blocks (len m) in
+  (* `while` and not `for`: that n is z after it is then a fact and nothing to
+     work out (#2505). *)
+  let n : mutable usize = 0 in
+  while n <> z
+    invariant n <= z
+    invariant reached m n s
+    decreases z - n
   do
-    chain_next m n;
-    s <- compress m n s w
+    s <- block m n s w;
+    n <- n + 1
   done;
   for i in 0 .. 32
     invariant len d = old (len d)

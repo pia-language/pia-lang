@@ -292,6 +292,12 @@ let up (d : int{0..2251799813685247}) (h : int{0..8191}) : int{0..22517998136934
   ensures int result = int d + int h
 = let s : u64 = d in s + h
 
+(* What the top place carries, as a word. *)
+let lemma top_small (h : u64) : unit
+  requires int h <= 562949953423777791
+  ensures h <= 562949953423777791
+= ()
+
 let fold (x : columns) (spec q : int) : tight
   requires room x && q >= 0
   ensures num result = Field.modp (sum_of x + 57896044618658097711785492504343953926634992332820282019728792003956564819949 * q)
@@ -301,6 +307,7 @@ let fold (x : columns) (spec q : int) : tight
   let d2, h2 = cut x.c2 h1 1305670057989699 in
   let d3, h3 = cut x.c3 h2 1305670057989699 in
   let d4, h4 = cut x.c4 h3 68719476736299 in
+  top_small h4;
   let r0, r1 = last d0 h4 in
   carried (worth x.c0) (worth x.c1) (worth x.c2) (worth x.c3) (worth x.c4) (int d0) (int h0) (int d1) (int h1) (int d2) (int h2) (int d3) (int h3) (int d4) (int h4) (int r0) (int r1);
   let y : tight = { l0 = r0; l1 = up d1 r1; l2 = d2; l3 = d3; l4 = d4 } in
