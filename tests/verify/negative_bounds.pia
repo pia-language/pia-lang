@@ -28,6 +28,38 @@ let span (lo : i16) (hi : i16) : i32
   for i in lo .. hi invariant c = i - lo do c <- c + 1 done;
   c
 
+(* Two literals, the first below zero, range over the smallest type that
+   holds both, int{-2..3} here (#2565). *)
+let window () : i32
+  ensures result = 5
+=
+  let c : mutable i32 = 0 in
+  for d in -2 .. 3 invariant c = d + 2 do
+    let held : int{-2..3} = d in
+    assert (held >= -2 && held < 3);
+    c <- c + 1
+  done;
+  c
+
+(* Both below zero, and one beside a literal with a suffix. *)
+let literals () : i32
+  ensures result = 7
+=
+  let c : mutable i32 = 0 in
+  for d in -5 .. -3 invariant c = d + 5 do c <- c + 1 done;
+  for d in -2 .. 3i32 invariant c = d + 4 do c <- c + 1 done;
+  c
+
+(* A window around a cell, and a quantifier over the same range. *)
+let near (i : int{2..100}) : int{2..102}
+  requires forall d in -2 .. 3. i + d >= 0
+  ensures result = i + 2
+=
+  let last : mutable int{0..102} = i in
+  for d in -2 .. 3 invariant d = -2 || last = i + d - 1 do last <- i + d done;
+  last
+
 (* Expected report: each bound gives no goal, and each goal is reported once.
 // CHECK-NOT: the index is not negative
+// CHECK: 0 failed, 0 skipped
 *)

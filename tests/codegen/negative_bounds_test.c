@@ -6,6 +6,7 @@
 
 int32_t span(int16_t lo, int16_t hi);
 int32_t sum_from(int16_t lo, int16_t hi);
+int32_t window(void);
 
 static int failures;
 
@@ -29,6 +30,9 @@ int main(void) {
   for (int a = 0; a < N; ++a)
     for (int b = a; b < N; ++b)
       check(edges[a], edges[b]);
+  // The sum of -200 to 2.
+  if (window() != -20097 && failures++ < 10)
+    fprintf(stderr, "window: %d, not -20097\n", window());
   if (failures)
     return 1;
   puts("ok");
