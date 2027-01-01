@@ -386,6 +386,16 @@ interface Asked = sig
   (** Term w is a quantifier, a `forall` or not, of one variable whose body says
       something of a number in a range. *)
   let spec binds : (c : core) -> (l : logic) -> (b : base) -> (every : bool) -> (w : u32) -> bool
+  (** What the first comparison in term u, which may be one of a few that
+      `and` joins, has on its right. *)
+  let spec foremost : (c : core) -> (l : logic) -> (b : base) -> (u : u32) -> (d : u32) -> u32
+  (** Term z is the variable x less something that does not read it. As x goes
+      over every number of its width, so does z. *)
+  let spec moved_by : (c : core) -> (l : logic) -> (b : base) -> (x : u32) -> (z : u32) -> bool
+  (** The term that stands for what the quantifier w binds: its variable, or the
+      number that it names where w counts from elsewhere, as
+      `forall x. 0 <= x - n ==> ...` does. *)
+  let spec variable : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> u32
   (** Operation p of the code, a quantifier, gives value v, and term w is one
       of the same kind. *)
   let spec gives_two : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
@@ -705,6 +715,24 @@ let spec binds (c : core) (l : logic) (b : base) (every : bool) (w : u32) : bool
 let spec gives_two (c : core) (k : code) (l : logic) (b : base) (p : usize) (v : u32) (w : u32) : bool @opaque
 = has k p 0 && get k.made p = int v + 2 && binds c l b (means c.class c.oname p = 9) w
 
+let rec spec foremost (c : core) (l : logic) (b : base) (u : u32) (d : u32) : u32 @opaque
+  decreases d
+= let x = arg_of l (b.term + u) 0 in
+  let y = arg_of l (b.term + u) 1 in
+  if of_two c l b u 30 x y then y
+  else if d = 0 || of_two c l b u 18 x y = false then 0
+  else foremost c l b (if top c l b x = 21 then y else x) (d - 1)
+
+let spec moved_by (c : core) (l : logic) (b : base) (x : u32) (z : u32) : bool @opaque
+= let y = arg_of l (b.term + z) 1 in
+  let e = arg_of l (b.term + y) 0 in
+  of_two c l b z 42 x y && top c l b y = 43 && takes l (b.term + y) 1 && takes l (b.term + e) 0 && e <> x
+
+let spec variable (c : core) (l : logic) (b : base) (w : u32) : u32 @opaque
+= let x = arg_of l (b.term + w) 0 in
+  let z = foremost c l b (arg_of l (b.term + arg_of l (b.term + w) 1) 0) 8 in
+  if moved_by c l b x z then z else x
+
 (* What a quantifier says first, u, is so of the variable x of type t that it
    gives value v. *)
 let spec within (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (x : u32) (t : usize) (u : u32) : bool @opaque
@@ -712,7 +740,7 @@ let spec within (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
 
 let spec quantified (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool @opaque
 = let h = home c k l g in
-  let x = arg_of l (b.term + w) 0 in
+  let x = variable c l b w in
   let t = arg_of l (b.term + w) 1 in
   gives_two c k l b p v w &&
   within c k l n g b s p v x (get k.types (h.value + v + 1)) (arg_of l (b.term + t) 0) && closed c k n h p
@@ -950,7 +978,7 @@ let spec on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
   else has k p 1 && (same_value c k l p || before c s p)
 
 let spec next_place (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : place @opaque
-= if binder c p then under s (v +| 2) (arg_of l (b.term + w) 0) else if means c.class c.oname p = 102 then on_leaving c k l n g p else behind c k g b s p
+= if binder c p then under s (v +| 2) (variable c l b w) else if means c.class c.oname p = 102 then on_leaving c k l n g p else behind c k g b s p
 
 let spec next_value (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) (v : u32) : u32 @opaque
 = if means c.class c.oname p = 102 then arm k (home c k l g) (get n.one p) (nth_result c k l g p v +| 1)
@@ -1564,6 +1592,34 @@ with binds
   the_top c l b x = 23 && is_of_two c l b w (if every then 45 else 62) x t &&
   is_of_two c l b t (if every then 20 else 18) (nth_arg l (tb + t) 0) (nth_arg l (tb + t) 1)
 
+let rec the_foremost (c : core) (l : logic) (b : base) (u : u32) (d : u32) : u32
+  ensures result = foremost c l b u d
+  decreases d
+with foremost
+= let tb : usize = b.term in
+  let x = nth_arg l (tb + u) 0 in
+  let y = nth_arg l (tb + u) 1 in
+  if is_of_two c l b u 30 x y then y
+  else if d = 0 || is_of_two c l b u 18 x y = false then 0
+  else the_foremost c l b (if the_top c l b x = 21 then y else x) (d - 1)
+
+let is_moved_by (c : core) (l : logic) (b : base) (x : u32) (z : u32) : bool
+  ensures result = moved_by c l b x z
+with moved_by
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + z) 1 in
+  let e = nth_arg l (tb + y) 0 in
+  is_of_two c l b z 42 x y && the_top c l b y = 43 && is_takes l (tb + y) 1 && is_takes l (tb + e) 0 && e <> x
+
+let the_variable (c : core) (l : logic) (b : base) (w : u32) : u32
+  ensures result = variable c l b w
+with variable
+= let tb : usize = b.term in
+  let x = nth_arg l (tb + w) 0 in
+  let t = nth_arg l (tb + w) 1 in
+  let z = the_foremost c l b (nth_arg l (tb + t) 0) 8 in
+  if is_moved_by c l b x z then z else x
+
 let the_under (s : place) (v : u32) (x : u32) : place
   ensures result = under s v x
 with under
@@ -1931,7 +1987,7 @@ let the_next_place (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
 with next_place
 = let q = meaning c.class c.oname p in
   let tb : usize = b.term in
-  if q = 9 || q = 10 then the_under s (v +| 2) (nth_arg l (tb + w) 0) else if q = 102 then the_leaving c k l n g p else the_behind c k g b s p
+  if q = 9 || q = 10 then the_under s (v +| 2) (the_variable c l b w) else if q = 102 then the_leaving c k l n g p else the_behind c k g b s p
 
 let the_next_value (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) (v : u32) : u32
   ensures result = next_value c k l n g p v
@@ -2120,7 +2176,7 @@ let is_quantified (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b :
 with quantified
 = let tb : usize = b.term in
   let vb : usize = from_row k.vend g in
-  let x = nth_arg l (tb + w) 0 in
+  let x = the_variable c l b w in
   let t = nth_arg l (tb + w) 1 in
   let u = nth_arg l (tb + t) 0 in
   if does_give_two c k l b p v w = false then false

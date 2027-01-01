@@ -80,6 +80,7 @@ measured=${74}
 sworn=${75}
 unnamed=${76}
 doubly=${77}
+elsewhere=${78}
 
 asks() {
   said "$1" "$line"
@@ -1433,5 +1434,20 @@ if turn; then
   # What it gives is its own code's, though.
   LC_ALL=C sed "s/bv<5>/bv<4>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "5 facts of what a function in a specification means"
+fi
+# piac writes a quantifier that calls a function at a sum, `n + i`, over the sum.
+# It says the same where the number in place of i is the variable less n.
+if turn; then
+  core=$tmp/elsewhere.core
+  "$piac" --verify --no-lint --core-file="$core" "$elsewhere" >/dev/null ||
+    fail "piac, on elsewhere"
+  expect 0 "$core" "4 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  for change in "s/smt.bv.neg/smt.bv.not/g" "s/smt.bv.add/smt.bv.mul/g" \
+    "s/bv<18446744073709551615>/bv<18446744073709551614>/g"; do
+    LC_ALL=C sed "$change" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "3 more ask for something that no rule here says yet"
+  done
 fi
 echo PASS
