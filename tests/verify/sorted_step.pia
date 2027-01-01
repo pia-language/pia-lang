@@ -1,0 +1,33 @@
+(* The step every "is this slice sorted" loop needs (#2561). From
+   `a.[k - 1] <= a.[k]` for every `k` in `1 .. i` and the fact at `i`, the
+   fact at any `j <= i` follows: either `j = i`, or `j < i` and the
+   quantifier gives it. With `usize` indexes Z3's SMT core never learned
+   that `j` is `i` from `j <= i` and not `j < i`, and ran to its limit, on
+   the lemma and on the loop. A quantified goal is int-blasted in Z3's SAT
+   core first, whose quantifiers stay over bit-vectors, and both prove in
+   milliseconds.
+// RUN: piac --verify --no-lint %s 2>&1 | FileCheck %s
+// CHECK-NOT: failed
+*)
+
+(* CHECK: sorted_step.pia:[[@LINE+6]]:{{[0-9]+}}: proved: the postcondition holds [smt]
+*)
+let lemma neighbours (a : [i32]) (i : usize) (j : usize) : unit
+  requires 1 <= i && i < len a && 1 <= j && j <= i
+  requires forall (k in 1 .. i). a.[k - 1] <= a.[k]
+  requires a.[i - 1] <= a.[i]
+  ensures a.[j - 1] <= a.[j]
+= ()
+
+(* CHECK: sorted_step.pia:[[@LINE+6]]:{{[0-9]+}}: proved: the loop invariant holds after each iteration [smt]
+*)
+let sorted (a : [i32]) : bool
+  ensures result ==> (forall (i in 1 .. len a). a.[i - 1] <= a.[i])
+= let ok : mutable bool = true in
+  for i in 1 .. len a
+    invariant ok ==> (forall (k in 1 .. i). a.[k - 1] <= a.[k])
+  do ok <- ok && a.[i - 1] <= a.[i] done;
+  ok
+
+(* CHECK: 7 proved, 0 failed, 0 skipped
+*)

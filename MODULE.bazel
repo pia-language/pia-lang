@@ -84,7 +84,9 @@ bazel_dep(name = "z3", version = "5.4.1")
 # int-blasting gave a model that breaks the query (#2537), without setting a
 # global parameter that every other solve would read. It also makes the euf
 # solver throw, not exit(1), when its own model breaks the query, as it did
-# on tests/verify/spec_slice_ranges.pia.
+# on tests/verify/spec_slice_ranges.pia, and its int-blasting throw, not
+# read a null value, when a model the quantifier solver asks for lacks an
+# argument's value (tests/verify/quantified_slices.pia, #2561).
 archive_override(
     module_name = "z3",
     integrity = "sha256-WQAsyGrrhFeYpssgD48J5SBbIM1/qwMWvvsuNV45bIM=",
