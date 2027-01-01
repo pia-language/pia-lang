@@ -204,10 +204,7 @@
   "tests/verify/hidden_loans.pia": {},
   "tests/verify/hof_overload.pia": {},
   "tests/verify/hof_threaded.pia": {},
-  "tests/verify/inherited_quantified_contract.pia": {
-   "goals": 1,
-   "promises": 1
-  },
+  "tests/verify/inherited_quantified_contract.pia": {},
   "tests/verify/inout_arguments.pia": {},
   "tests/verify/inout_payload.pia": {
    "promises": 1
@@ -259,8 +256,7 @@
   "tests/verify/linear_slots.pia": {},
   "tests/verify/linear_slots_errors.pia": {},
   "tests/verify/literal_type.pia": {
-   "goals": 1,
-   "entries": 1
+   "goals": 1
   },
   "tests/verify/loan_branches.pia": {},
   "tests/verify/loan_fields.pia": {},

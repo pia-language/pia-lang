@@ -89,6 +89,9 @@ deep=${83}
 factors=${84}
 sliced=${85}
 handed_on=${86}
+relaid=${87}
+either_cut=${88}
+asked_of_part=${89}
 
 asks() {
   said "$1" "$line"
@@ -1586,5 +1589,49 @@ if turn; then
   expect 0 "$tmp/bad.core" "12 more are taken on the compiler's word"
   line=" goals ask what the rules here say of the code"
   code 27 54 11 181
+fi
+
+# An element replaced by another slice is that slice when it is read: not with another
+# index in the goals, which is then of an element that nothing here stored.
+if turn; then
+  core=$tmp/relaid.core
+  "$piac" --verify --no-lint --core-file="$core" "$relaid" >/dev/null ||
+    fail "piac, on relaid"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  LC_ALL=C sed "s/#smt.bv<1>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "16 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 18 27 14 67
+fi
+
+# A slice that an `if` chooses is what the arm that was taken cut out: not where the
+# goals, or the facts of what such a slice has, are of slices with other ends.
+if turn; then
+  core=$tmp/either_cut.core
+  "$piac" --verify --no-lint --core-file="$core" "$either_cut" >/dev/null ||
+    fail "piac, on either_cut"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "7 more ask for something that no rule here says yet"
+  expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
+  line=" goals ask what the rules here say of the code"
+  code 18 32 14 113
+fi
+
+# A `requires` that cuts a slice out of a parameter is what a call is asked for: not
+# where it says so of a slice with other ends.
+if turn; then
+  core=$tmp/asked_of_part.core
+  "$piac" --verify --no-lint --core-file="$core" "$asked_of_part" >/dev/null ||
+    fail "piac, on asked_of_part"
+  expect 0 "$core" "4 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<7>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "3 more may be more than a call is asked for"
+  line=" preconditions that goals may assume are what the code asks of a call"
+  code 4 4 14 74
 fi
 echo PASS

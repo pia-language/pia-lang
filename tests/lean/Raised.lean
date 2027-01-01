@@ -819,6 +819,12 @@ theorem hits_right {V : Type} {whole part : Nat → V} {t i j : Nat} {x : V} (ou
   · rw [if_pos h, if_pos (by omega)]
   · rw [if_neg h, if_neg (by omega)]
 
+/-- `laid` in Written.pia: a buffer of slices has one, `u`, stored at `i`, and keeps it
+there until `v` is read at `i`. So `v` is `u`, and has in any memory what `u` has. -/
+theorem laid_right {R V : Type} {before after later : Nat → R} {has : R → Nat → V} {u v : R} {i : Nat}
+    (store : ∀ j, after j = if j = i then u else before j) (kept : later i = after i) (load : v = later i) : has v = has u := by
+  rw [load, kept, store, if_pos rfl]
+
 /-- The array that constant data's term is, or that of an array that a definition
 works out: the values listed, each put at its place in turn, over `b`. -/
 def listed {V : Type} (b : V) (xs : List V) : Nat → Nat → V

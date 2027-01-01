@@ -325,6 +325,15 @@ interface Values = sig
   let check : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> bool
     requires f < len c.fname
     ensures result ==> steady c k l n f b
+  (** What `find` and `check` use, for the words that a contract has. *)
+  let is_made_so : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+    ensures result = made_so c k l n b o v
+  let is_measured : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> bool
+    ensures result = measured c k l n b o v
+  let is_cut : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (v : u32) -> bool
+    requires f < len c.fname
+    ensures result ==> cut c k l n f b i v
+  let size_made : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> u8
 end
 
 let spec slid (c : core) (l : logic) (b : base) (w : u32) (v : u32) (k : u8) : bool @opaque

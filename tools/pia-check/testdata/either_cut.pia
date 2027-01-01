@@ -1,0 +1,31 @@
+(* A slice that an `if` chooses, for raised_test.sh: what it holds is what the
+   arm that was taken cut out of its buffer. *)
+module Either_cut
+
+let second (xs : [u8]) : u8
+  requires len xs > 1
+  ensures result = xs.[1]
+= xs.[1]
+
+(* Two places of one buffer, and a fact about all of it. *)
+let place (bs : [u8]) (b : bool) : u8
+  requires len bs > 9
+  requires forall (i in 0 .. len bs). bs.[i] < 7
+  ensures result < 7
+= let s = if b then bs.[2 ..] else bs.[3 ..] in s.[1]
+
+(* One arm takes the start of the buffer, which has its own elements. *)
+let start (bs : [u8]) (b : bool) : u8
+  requires len bs > 9
+  ensures b ==> result = bs.[3]
+  ensures b = false ==> result = bs.[1]
+= let s = if b then bs.[2 ..] else bs.[0 .. 5] in second s
+
+(* Two buffers, after a write to one of them. *)
+let written (bs : inout mutable [u8]) (cs : [u8]) (b : bool) : u8
+  requires len bs > 9 && len cs > 4
+  ensures len bs = old (len bs)
+  ensures b ==> result = 5
+  ensures b = false ==> result = cs.[2]
+= bs.[3] <- 5;
+  let s = if b then bs.[2 ..] else cs.[1 .. 4] in s.[1]
