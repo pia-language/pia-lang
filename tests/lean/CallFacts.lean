@@ -67,7 +67,8 @@ the call's own terms put for the contract's constants. This file proves:
    the facts give proves it without them, and `eased_sound`
    (tools/pia-check/Calls.pia): so it does under a quantifier.
    `exit_sound` (tools/pia-check/Exits.pia): what piac says of the loop's
-   variable there can be met, whatever is true, `exit_by_sound` of steps that
+   variable there can be met, whatever is true (`capped_bits`, and that it is
+   needed, `capped_needed`), `exit_by_sound` of steps that
    are not 1, by `step_bits`. `end_sound`
    (tools/pia-check/Ends.pia): the condition that a `while` loop ended by is
    not so there, of the values it left.
@@ -386,28 +387,34 @@ structure Counts (S : Sem U) (lt ge eq add minus rem one zero : Op) : Prop where
   near : ∀ g h e, g e = h e →
     S.yes (S.op lt [S.op add [g, S.op minus [h]], S.op one []] e)
   whole : ∀ g e, S.op rem [g, S.op one []] e = S.op zero [] e
+  swap : ∀ g h j e, g e = h e → S.yes (S.op lt [h, j] e) → S.yes (S.op lt [g, j] e)
 
 /-- What piac says of k, the variable of a loop from lo to hi by ones, after
-it: `leaves` in Exits.pia. -/
-inductive Leaves (lt ge eq add minus rem one zero : Op) (k : Nat) (lo hi : Term) : Term → Prop where
-  | stays : Leaves lt ge eq add minus rem one zero k lo hi
+it: `leaves` in Exits.pia. `short` is what it says where hi may be below 0. -/
+inductive Leaves (lt ge eq add minus rem one zero : Op) (free : Prop) (k : Nat) (lo hi : Term) : Term → Prop where
+  | stays : Leaves lt ge eq add minus rem one zero free k lo hi
       (.app .imp [.app .neg [.app lt [lo, hi]], .app eq [.con k, lo]])
-  | ends {x} : Leaves lt ge eq add minus rem one zero k lo hi
+  | ends {x} : Leaves lt ge eq add minus rem one zero free k lo hi
       (.app .imp [.app lt [lo, hi], .app .both [.app .both [.app ge [.con k, hi],
         .app lt [.app add [.con k, .app minus [hi]], .app one []]],
         .app eq [.app rem [x, .app one []], .app zero []]]])
-  | under {p t} : Leaves lt ge eq add minus rem one zero k lo hi t →
-      Leaves lt ge eq add minus rem one zero k lo hi (.app .imp [p, t])
+  | short {x} (_ : free) : Leaves lt ge eq add minus rem one zero free k lo hi
+      (.app .imp [.app lt [lo, hi], .app .both [.app .both [.app ge [.con k, hi],
+        .app lt [.con k, .app add [hi, .app one []]]],
+        .app eq [.app rem [x, .app one []], .app zero []]]])
+  | under {p t} : Leaves lt ge eq add minus rem one zero free k lo hi t →
+      Leaves lt ge eq add minus rem one zero free k lo hi (.app .imp [p, t])
 
 /-- `left`: when lo, hi and the facts before do not read k, it has a value
 that meets all of this at once, whatever is true: hi where lo is less, and
-lo where not. -/
-theorem exit_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {lo hi : Term}
+lo where not. Where `free`, the facts say that hi is less than one more. -/
+theorem exit_sound (S : Sem U) {G : Asg U → Prop} {free : Prop} {k : Nat} {lo hi : Term}
     {lt ge eq add minus rem one zero : Op} (hS : Counts S lt ge eq add minus rem one zero)
     (hlo : Free (· = k) lo) (hhi : Free (· = k) hi)
+    (capped : free → ∀ a, G a → Holds S a (.app lt [hi, .app add [hi, .app one []]]))
     (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
     ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧
-      ∀ t, Leaves lt ge eq add minus rem one zero k lo hi t → Holds S b t := by
+      ∀ t, Leaves lt ge eq add minus rem one zero free k lo hi t → Holds S b t := by
   classical
   let v : U := if Holds S a (.app lt [lo, hi]) then eval S a hi (fun _ => default)
     else eval S a lo (fun _ => default)
@@ -433,6 +440,15 @@ theorem exit_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {lo hi : Term}
       have h' : Holds S a (.app lt [lo, hi]) := hlt.1 (by simpa [Holds, eval, evals] using h)
       have e : b k = eval S b hi (fun _ => default) := by rw [hk, ehi]; simp [v, h']
       exact ⟨⟨hS.least _ _ _ e, hS.near _ _ _ e⟩, hS.whole _ _⟩
+  | short hf =>
+      have up : Holds S b (.app lt [hi, .app add [hi, .app one []]]) :=
+        capped hf b (hb a b (fun c hc => (hba c hc).symm) ha)
+      unfold Holds at up ⊢; simp only [eval, evals] at up ⊢
+      rw [S.imp, S.both, S.both, hS.same]
+      intro h
+      have h' : Holds S a (.app lt [lo, hi]) := hlt.1 (by simpa [Holds, eval, evals] using h)
+      have e : b k = eval S b hi (fun _ => default) := by rw [hk, ehi]; simp [v, h']
+      exact ⟨⟨hS.least _ _ _ e, hS.swap _ _ _ _ e up⟩, hS.whole _ _⟩
   | under _ ih =>
       unfold Holds at ih ⊢; simp only [eval, evals]
       rw [S.imp]
@@ -447,6 +463,27 @@ theorem exit_bits {w : Nat} (hw : 1 < w) (h x : BitVec w) :
   · apply BitVec.eq_of_toInt_eq
     rw [BitVec.toInt_srem, BitVec.toInt_one hw]; simp
 
+/-- What `capped` is for: a number of 68 bits or more that is below 7 times 2 to
+the 64 is less than one more. -/
+theorem capped_bits {w : Nat} (hw : 68 ≤ w) (h : BitVec w) (top : h.toInt < 7 * 2 ^ 64) :
+    h.slt (h + 1#w) = true := by
+  have hp : (2 : Int) ^ 68 ≤ ((2 ^ w : Nat) : Int) := by
+    have : (2 : Nat) ^ 68 ≤ 2 ^ w := Nat.pow_le_pow_right (by omega) hw
+    exact_mod_cast this
+  have low := BitVec.le_toInt h
+  have e : (2 : Int) ^ w = 2 * 2 ^ (w - 1) := by
+    obtain ⟨n, rfl⟩ : ∃ n, w = n + 1 := ⟨w - 1, by omega⟩
+    simp [Int.pow_succ, Int.mul_comm]
+  have hq : ((2 ^ w : Nat) : Int) = (2 : Int) ^ w := by simp
+  rw [BitVec.slt_iff_toInt_lt, BitVec.toInt_add, BitVec.toInt_one (by omega), Int.bmod_eq_of_le (by omega) (by omega)]
+  omega
+
+/-- And the greatest number there is is not: no k is no less than it and less
+than one more. -/
+theorem capped_needed : ∃ hi : BitVec 8, (0#8).slt hi = true ∧
+    ∀ k : BitVec 8, ¬ (hi.sle k = true ∧ k.slt (hi + 1#8) = true) :=
+  ⟨127#8, by decide, by decide⟩
+
 /-- `met`: after a loop from 0 to hi by ones, where hi is no less than 0, the
 variable is hi, by the two facts that say what it is and the one that says
 that. -/
@@ -455,16 +492,21 @@ theorem met_sound (S : Sem U) {k : Nat} {hi : Term} {le lt ge eq add minus rem o
     (top : ∀ z h e, ¬ S.yes (S.op lt [z, h] e) → S.yes (S.op le [z, h] e) → z e = h e)
     (meet : ∀ g h e, S.yes (S.op ge [g, h] e) → S.yes (S.op lt [S.op add [g, S.op minus [h]], S.op one []] e) →
       S.yes (S.op le [S.op zero [], h] e) → g e = h e)
-    {x r : Term} (a : Asg U)
+    (meet' : ∀ g h e, S.yes (S.op ge [g, h] e) → S.yes (S.op lt [g, S.op add [h, S.op one []]] e) → g e = h e)
+    {x r near : Term} (a : Asg U)
+    (form : near = .app lt [.app add [.con k, .app minus [hi]], .app one []] ∨
+      near = .app lt [.con k, .app add [hi, .app one []]])
     (stays : Holds S a (.app .imp [.app .neg [.app lt [.app zero [], hi]], .app eq [.con k, .app zero []]]))
     (ends : Holds S a (.app .imp [.app lt [.app zero [], hi], .app .both [.app .both [.app ge [.con k, hi],
-      .app lt [.app add [.con k, .app minus [hi]], .app one []]], .app eq [.app rem [x, .app one []], .app zero []]]]))
+      near], .app eq [.app rem [x, .app one []], .app zero []]]]))
     (floor : Holds S a (.app .both [.app le [.app zero [], hi], r])) :
     Holds S a (.app eq [.con k, hi]) := by
   unfold Holds at *
-  simp only [eval, evals, S.imp, S.neg, S.both, hS.same] at *
-  by_cases h : S.yes (S.op lt [S.op zero [], eval S a hi] fun _ => default)
+  rcases form with rfl | rfl <;> simp only [eval, evals, S.imp, S.neg, S.both, hS.same] at * <;>
+    by_cases h : S.yes (S.op lt [S.op zero [], eval S a hi] fun _ => default)
   · exact meet _ _ _ (ends h).1.1 (ends h).1.2 floor.1
+  · exact (stays h).trans (top _ _ _ h floor.1)
+  · exact meet' _ _ _ (ends h).1.1 (ends h).1.2
   · exact (stays h).trans (top _ _ _ h floor.1)
 
 /-- What `met_sound` asks, of a bit-vector's operators. -/
@@ -486,6 +528,26 @@ theorem met_bits {w : Nat} (hw : 1 < w) (g h : BitVec w) (h0 : (0#w).sle h = tru
   · rw [BitVec.sle_iff_toInt_le] at hg
     rw [← BitVec.sub_eq_add_neg, BitVec.slt_iff_toInt_lt, e1, BitVec.toInt_sub, Int.bmod_eq_of_le (by omega) (by omega)] at hl
     apply BitVec.eq_of_toInt_eq; omega
+
+/-- And of the other form, whatever h is. -/
+theorem met_short_bits {w : Nat} (hw : 1 < w) (g h : BitVec w) (hg : h.sle g = true)
+    (hl : g.slt (h + 1#w) = true) : g = h := by
+  have e1 := BitVec.toInt_one hw
+  have b1 := BitVec.toInt_lt (x := h)
+  have b2 := BitVec.le_toInt h
+  have b3 := BitVec.le_toInt g
+  have hp : (2 : Int) ^ w = 2 * 2 ^ (w - 1) := by
+    obtain ⟨n, rfl⟩ : ∃ n, w = n + 1 := ⟨w - 1, by omega⟩
+    simp [Int.pow_succ, Int.mul_comm]
+  have hq : ((2 ^ w : Nat) : Int) = (2 : Int) ^ w := by simp
+  rw [BitVec.sle_iff_toInt_le] at hg
+  rw [BitVec.slt_iff_toInt_lt, BitVec.toInt_add, e1] at hl
+  apply BitVec.eq_of_toInt_eq
+  by_cases c : h.toInt + 1 < 2 ^ (w - 1)
+  · rw [Int.bmod_eq_of_le (by omega) (by omega)] at hl; omega
+  · have : (h.toInt + 1).bmod (2 ^ w) = h.toInt + 1 - (2 ^ w : Nat) := by
+      rw [← Int.sub_bmod_right, Int.bmod_eq_of_le (by omega) (by omega)]
+    omega
 
 /-- Without the third fact there may be another: of four bits, 0 less -8 is
 -8, which is less than 1, though 0 is not -8. -/
@@ -634,10 +696,11 @@ inductive Chain (S : Sem U) : (Asg U → Prop) → (Asg U → Prop) → Prop whe
   | some {F G Q : Asg U → Prop} {k : Nat} {e : Term} : Chain S F G → Free (· = k) e →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
       (∀ a, a k = eval S a e (fun _ => default) → Q a) → Chain S F (fun a => G a ∧ Q a)
-  | exit {F G : Asg U → Prop} {k : Nat} {lo hi : Term} {lt ge eq add minus rem one zero : Op} :
+  | exit {F G : Asg U → Prop} {free : Prop} {k : Nat} {lo hi : Term} {lt ge eq add minus rem one zero : Op} :
       Chain S F G → Counts S lt ge eq add minus rem one zero → Free (· = k) lo → Free (· = k) hi →
+      (free → ∀ a, G a → Holds S a (.app lt [hi, .app add [hi, .app one []]])) →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
-      Chain S F (fun a => G a ∧ ∀ t, Leaves lt ge eq add minus rem one zero k lo hi t → Holds S a t)
+      Chain S F (fun a => G a ∧ ∀ t, Leaves lt ge eq add minus rem one zero free k lo hi t → Holds S a t)
   | exit_by {F G : Asg U → Prop} {k : Nat} {lo hi d : Term} {lt ge eq add minus rem zero : Op} :
       Chain S F G → (∀ g h e, S.yes (S.op eq [g, h] e) ↔ g e = h e) →
       Free (· = k) lo → Free (· = k) hi → Free (· = k) d →
@@ -755,9 +818,9 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
       intro hF; obtain ⟨a, ha⟩ := ih hF
       obtain ⟨b, _, hG, hk⟩ := some_sound S he hb hq a ha
       exact ⟨b, hG, hk⟩
-  | exit _ hS hlo hhi hb ih =>
+  | exit _ hS hlo hhi cap hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
-      obtain ⟨b, _, hG, hk⟩ := exit_sound S hS hlo hhi hb a ha
+      obtain ⟨b, _, hG, hk⟩ := exit_sound S hS hlo hhi cap hb a ha
       exact ⟨b, hG, hk⟩
   | exit_by _ hs hlo hhi hd room hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF

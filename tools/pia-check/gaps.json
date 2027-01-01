@@ -267,9 +267,7 @@
   "tests/verify/module_state_region.pia": {},
   "tests/verify/mutable_locals.pia": {},
   "tests/verify/mutual_recursion.pia": {},
-  "tests/verify/negative_bounds.pia": {
-   "facts": 2
-  },
+  "tests/verify/negative_bounds.pia": {},
   "tests/verify/nullary_requirement.pia": {},
   "tests/verify/opaque_nested.pia": {
    "facts": 1
@@ -299,12 +297,10 @@
   },
   "tests/verify/proof_cache_linear_cost.pia": {},
   "tests/verify/proof_cache_stages.pia": {},
-  "tests/verify/pure_contract_calls.pia": {
-   "goals": 1
-  },
+  "tests/verify/pure_contract_calls.pia": {},
   "tests/verify/quantified_defs.pia": {
    "goals": 1,
-   "entries": 4,
+   "entries": 3,
    "facts": 1
   },
   "tests/verify/quantified_slots.pia": {},

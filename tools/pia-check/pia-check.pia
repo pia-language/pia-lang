@@ -23,6 +23,7 @@
 import Pia.Mem.Alloc.Allocators
 import Pia.Sys.Pages.Pages as G
 import Pia.Sys.Fs.Fs as F
+import Pia.Check.Once.Once as Ones
 import Pia.Check.CoreFile.Reader as R
 import Pia.Check.Coverage.Coverage as C
 import Pia.Check.Facts.Facts as P
@@ -90,6 +91,7 @@ says "say_usage" "usage: pia-check [--require-facts | --require-kept | --require
 says "say_unread" "pia-check: the file cannot be read"
 says "say_memory" "pia-check: out of memory"
 says "say_format" "pia-check: not a core file this pia-check reads"
+says "say_listed" "pia-check: the file lists a name twice"
 says "say_twice" "pia-check: two functions have one name"
 says "say_missed" ": a goal the rules ask for is missing or not proved"
 says "say_rest" ": the proof it rests on is not in the file, or did not hold"
@@ -1306,6 +1308,20 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       | Later -> ((if v.f < len c.fname then say_place o b n w c v.f v.op else ()); say_later o; 1)
       | _ -> (say_format o; 2)))
 
+(* Whether the file b lists each name once, or Err without the memory. *)
+let lists_once (r : region) (s : borrowed inout mutable G.space r) (b : [u8]) (n : R.counts) (w : [u32]) : result bool unit
+  requires 44 + 4 * R.size n <= len b && len w = R.size n
+= let k = n.names in
+  let e = R.rows_of n in
+  match G.map s (16 * k + 1) with
+  | Err _ -> Err
+  | Ok m ->
+    let print : mutable [u64] = cast m.[0 .. 8 * k] in
+    let at : mutable [u32] = cast m.[8 * k .. 12 * k] in
+    let rank : mutable [u32] = cast m.[12 * k .. 16 * k] in
+    if len print <> k || len at <> k || len rank <> k then Err
+    else Ok (Ones.is_once b.[44 + 4 * (e + k) .. len b] w.[e .. e + k] print at rank)
+
 (* Checks the file b, with the words w and the bytes class and q to work
    in. *)
 let judge (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at : inout mutable [u32])
@@ -1315,7 +1331,11 @@ let judge (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : 
 = if R.read b n w class = false then (say_format o; 2)
   else (
     let c = R.tables n w class in
+    match lists_once s b n w with
+    | Err -> (say_memory o; 2)
+    | Ok one ->
     if R.in_shape c = false then (say_format o; 2)
+    else if one = false then (say_listed o; 2)
     else (
       let v = C.check c at q in
       if v.ok = false then (

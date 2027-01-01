@@ -14,6 +14,13 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
 )
 
+# That a file lists each name once.
+pia_library(
+    name = "once",
+    src = "Once.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
 pia_library(
     name = "coverage",
     src = "Coverage.pia",
@@ -1067,8 +1074,8 @@ pia_binary(
         ":carried",
         ":cells",
         ":claims",
-        ":core_file",
         ":copies",
+        ":core_file",
         ":coverage",
         ":elements",
         ":ends",
@@ -1093,6 +1100,7 @@ pia_binary(
         ":meaning",
         ":nested",
         ":numbers",
+        ":once",
         ":operators",
         ":order",
         ":raised",
@@ -1669,6 +1677,8 @@ sh_test(
         "$(rootpath testdata/sieve.pia)",
         "$(rootpath testdata/vector_push.pia)",
         "$(rootpath testdata/given_slice.pia)",
+        "$(rootpath testdata/called_under.pia)",
+        "$(rootpath testdata/below_zero.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1701,6 +1711,8 @@ sh_test(
         "testdata/inner_while.pia",
         "testdata/sieve.pia",
         "testdata/vector_push.pia",
+        "testdata/called_under.pia",
+        "testdata/below_zero.pia",
         "testdata/given_slice.pia",
         "testdata/shift_kept.pia",
         "testdata/floated.pia",

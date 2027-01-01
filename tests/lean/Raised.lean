@@ -1433,6 +1433,24 @@ theorem inlined_sound {code : Nat → Step} {param : Nat → Prop} {actual : Nat
       exact ih i (by simpa using h2)
   | call hr put _ ih => rw [rows _ _ hr]; exact put_sound ih put
 
+/-- `set_amid` in Inlined.pia: a call in the body of a quantifier whose variable
+is the constant b. The note is one term w, and it says what the call gives of each
+value z of the variable: what the call passes is read with b as z, and the row has
+terms of its parameters alone. So a claim of every z may have w for the call. -/
+theorem put_under {passed : Nat → Term → Prop} {r : Nat → Val} {b : Nat} {given : Val → Val} {s : Val → Nat → Val}
+    {x w : Term} (h : Puts passed x w) (row : ∀ z, given z = x.read (s z))
+    (same : ∀ z c t, passed c t → (t.read fun i => if i = b then z else r i) = s z c) (p : Val → Prop) :
+    (∀ z, p (w.read fun i => if i = b then z else r i)) ↔ ∀ z, p (given z) := by
+  have each : ∀ z, (w.read fun i => if i = b then z else r i) = given z :=
+    fun z => by rw [row z]; exact put_sound (same z) h
+  simp only [each]
+
+/-- `unbound`: a row with a variable of its own by that name would take the
+quantifier's for it, and say another thing of each z. -/
+theorem unbound_needed : ∃ (x : Term) (r : Nat → Val) (b : Nat) (z : Val),
+    (x.read fun i => if i = b then z else r i) ≠ x.read r :=
+  ⟨.const 0, fun _ => .num 0, 0, .num 1, by simp [Term.read]⟩
+
 /-- `either` in Returns.pia: a row of a function with a `requires` chooses between
 the term of its code and its name's. Each is what the function gives, so the row
 is right whatever it asks. -/

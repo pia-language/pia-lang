@@ -171,13 +171,13 @@ stand() {
   LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "$3 more say nothing, name a value"
 }
-stand 77 99 29
-stand 77 -1 23
+stand 77 98 29
+stand 77 -2 23
 stand 77 00 27
 stand 77 -0 21
-stand 23 24 28
-stand 23 -1 28
-stand 24 23 28
+stand 23 25 28
+stand 23 -2 28
+stand 24 22 28
 # The last five rows that say what a function means say what a division gives:
 # of any numbers, that the quotient and the remainder make up the one divided;
 # of ones that are not negative, with a divisor over 0, what each comes to; and
@@ -295,13 +295,13 @@ core=$tmp/elements.core
 stored() {
   LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "$3 more say of an element of a buffer what each value stored there is"
-  expect 0 "$tmp/bad.core" "$([ "$2" = 99 ] && echo 0 || echo 1) more are taken on the compiler's word"
+  expect 0 "$tmp/bad.core" "$([ "$2" = 98 ] && echo 0 || echo 1) more are taken on the compiler's word"
 }
-stored 23 99 3
-stored 23 -1 3
-stored 77 99 3
-stored 77 -1 3
-stored 41 -1 2
+stored 23 98 3
+stored 23 -2 3
+stored 77 98 3
+stored 77 -2 3
+stored 41 -2 2
 # Nor does the definition of a function in a specification hold of it then.
 expect 0 "$core" "29 more say nothing, name a value"
 LC_ALL=C sed "s/<55>/<-1>/g" "$core" >"$tmp/bad.core"
@@ -336,7 +336,7 @@ core=$tmp/sizes.core
 expect 0 "$core" "29 more say nothing, name a value"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "12 16 2"; do
+for change in "63 -2 2" "128 999 2" "11 -2 3" "10 00 3" "87 00 2" "55 56 2" "21 -2 2" "12 16 2"; do
   left=${change##* } change=${change% *}
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
@@ -353,9 +353,15 @@ both() {
 2 more are taken on the compiler's word"
 }
 both 200 201 "0, 200" "0, 201"
-both 3 0 "3, 36" "0, 36"
+three="smt.bv.constant value=#smt.bv<3> : !smt.bv<68>"
+as_other "$three" "$(echo "$three" | sed 's/<3>/<0>/')"
+expect 0 "$tmp/bad.core" "
+0 more are taken on the compiler's word"
+LC_ALL=C sed "s/<3, 36>/<0, 36>/g" "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "
+2 more are taken on the compiler's word"
 both 177 999 "0, 177" "0, 999"
-for change in "33 -1" "44 -1"; do
+for change in "33 -2" "44 -2"; do
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "1 more follow from the range that the type"
   LC_ALL=C sed "s/value=${change% *} /value=${change#* } /g" "$tmp/bad.core" >"$tmp/worse.core"
@@ -363,7 +369,7 @@ for change in "33 -1" "44 -1"; do
 1 more are taken on the compiler's word"
 done
 # One that is no better known still fits, where the other of the two does.
-LC_ALL=C sed "s/<15>/<-1>/g" "$core" >"$tmp/bad.core"
+LC_ALL=C sed "s/<15>/<-2>/g" "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 # And the two sums and what is shifted left may wrap in a sort that has no bits to
 # spare, and so may what the loop adds: its two facts are not of what it counts.

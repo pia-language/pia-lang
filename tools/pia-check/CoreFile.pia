@@ -7,9 +7,9 @@
    `read` is proved to accept only tables whose every index is in range, so
    the checkers over them (Pia.Check.Coverage and Pia.Check.Facts) need no
    test of their own, and
-   every entry is the word of the file that the layout puts there. It
-   trusts piac that a name is listed once: two spellings of one name would
-   be two names. *)
+   every entry is the word of the file that the layout puts there. Two
+   spellings of one name would be two names to the checkers, so pia-check
+   also asks Pia.Check.Once whether the file lists each name once. *)
 module Pia.Check.CoreFile : Reader
 
 interface Reader = sig
