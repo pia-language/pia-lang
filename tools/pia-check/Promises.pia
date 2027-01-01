@@ -38,7 +38,8 @@ import Pia.Check.Names.Names { owned, is_owned }
 import Pia.Check.Written.Written { day_of, the_day, slots_of, the_slots }
 import Pia.Check.Contents.Contents { held_side, is_held_side }
 import Pia.Check.Typed.Typed { side_of, is_side_of }
-import Pia.Check.Asked.Asked { is_buffer, buffer, names_it, does_name }
+import Pia.Check.Asked.Asked { is_buffer, buffer }
+import Pia.Check.Recalled.Recalled { names_it, does_name }
 import Pia.Check.Returns.Returns { lists, does_list, constant_there, is_constant_there }
 import Pia.Check.Given.Given { own_value, own_state, the_own_value, the_own_state, has_what, does_have_what, give_what, wants, the_wants, long_is, is_long, said_is, is_said }
 

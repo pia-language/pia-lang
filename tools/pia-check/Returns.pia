@@ -45,7 +45,8 @@ import Pia.Check.Given.Given { wants, the_wants }
 import Pia.Check.Typed.Typed { between, is_between, of_numbers, is_of_numbers }
 import Pia.Check.Built.Built { built, is_built }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
-import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, names_it, does_name, buffer, is_buffer, the_operands, same_bytes, is_same_bytes }
+import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, buffer, is_buffer, the_operands }
+import Pia.Check.Recalled.Recalled { names_it, does_name, same_bytes, is_same_bytes }
 
 interface Returns = sig
   (** Function g has no code: a specification has it as a name alone. It is what

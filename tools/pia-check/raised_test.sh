@@ -83,6 +83,7 @@ doubly=${77}
 elsewhere=${78}
 earlier=${79}
 stacked=${80}
+recalled=${81}
 
 asks() {
   said "$1" "$line"
@@ -1331,7 +1332,7 @@ if turn; then
   expect 0 "$core" "0 more are not known to"
   [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") calls assume a contract of what they pass, not 6"
   renamed "func.return 2" "scf.yield 3" "scf.if 3" "smt.ite 4"
-  code 6 14 17 21
+  code 6 14 17 24
 fi
 # What `old` is of is read as it was when the function was called, also where a
 # goal has what the function that is called in it gives, not a name for that.
@@ -1482,6 +1483,22 @@ if turn; then
     "2 s/value=3 /value=4 /g" "12 s/value=1 /value=0 /g" \
     "4 s/smt.array.store/smt.array.stare/g" "12 s/pia.store/pia.stare/g" \
     "4 s/pia_contract.old/pia_contract.odd/g"; do
+    LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
+  done
+fi
+# `old` of a call is what the function called gives of what its arguments were
+# when this one was called, with each in its place.
+if turn; then
+  core=$tmp/recalled.core
+  "$piac" --verify --no-lint --core-file="$core" "$recalled" >/dev/null ||
+    fail "piac, on recalled"
+  expect 0 "$core" "15 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  for change in "1 s/spec.num/spec.nun/g" "2 s/spec.nth/spec.nti/g" \
+    "5 s/bv<2>/bv<3>/g" "5 s/value=2 /value=3 /g" \
+    "6 s/pia_contract.old/pia_contract.odd/g"; do
     LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
   done

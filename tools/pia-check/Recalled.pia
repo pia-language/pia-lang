@@ -1,0 +1,179 @@
+(* Pia.Check.Recalled: what `old` gives of a call (ADR 0122, amendment 1).
+
+   `old (f xs i)` is f of what its arguments were when the function was called.
+   piac writes it as the term that applies `spec.f` to them, and no constant
+   stands for it, as one does for a call that is read where it is. The note
+   that a value of `old` has such a term is right when
+
+   - the call names the function that the term applies, by its first result;
+   - each argument that is a number is a parameter, a constant or an index that
+     is one, which are the same whenever they are read, and the term has its
+     term in its place; and
+   - each that is a buffer is a parameter, and the term has what that held when
+     the function was called, in state 0 of Pia.Check.Written, and its length.
+
+   tests/lean/Raised.lean proves that a function of the same arguments in the
+   same state gives the same (`old_sound`). *)
+module Pia.Check.Recalled : Recalled
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg }
+import Pia.Check.Forms.Forms { base, notes, near, spelt, is_spelt, known, is_known, term_at, the_term, operand, the_operand, has, does_have, top, the_top }
+import Pia.Check.Names.Names { is_measurable, long_at, measurable, the_long }
+import Pia.Check.Written.Written { days, has_then, is_has_then, give_then, maker, the_maker, unmoved, is_unmoved, first_made, the_first_made }
+
+interface Recalled = sig
+  (** The n bytes at p and at q are the same. *)
+  let spec same_bytes : (t : [u8]) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+  let is_same_bytes : (t : [u8]) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+    ensures result = same_bytes t p q n
+  (** The m bytes at p are what follows a function's name for its result r:
+      nothing for the first, and `!r` for the others. *)
+  let spec numbered : (t : [u8]) -> (p : near) -> (m : u64) -> (r : u32) -> bool
+  (** Name h is what a query calls result r of the function named u. *)
+  let spec names_it : (l : logic) -> (h : u32) -> (u : u32) -> (r : u32) -> bool
+  let does_name : (l : logic) -> (h : u32) -> (u : u32) -> (r : u32) -> bool
+    ensures result = names_it l h u r
+  (** Value x is a number that is the same whenever it is read, and term w is
+      its term. *)
+  let spec same_ever : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> (w : u32) -> bool
+  (** The operands of operation p from a on, as the function was called, are the
+      arguments of w after e. *)
+  let spec recalls : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (p : usize) -> (w : u32) -> (a : u32) -> (e : u32) -> (d : u32) -> bool
+  (** Value v is `old` of a call, and term w applies the function called to what
+      its arguments were as this one was called. *)
+  let spec recalled : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (w : u32) -> bool
+  let is_recalled : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (w : u32) -> bool
+    ensures result = recalled c k l n b y v w
+  (** Names what the parameters that it is given have then. *)
+  let give_recalled : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (y : days) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> (still : [u32]) -> (p : usize) -> (w : u32) -> (least : u64) -> unit
+    ensures len own = old (len own) && len held = old (len held)
+end
+
+let rec spec same_bytes (t : [u8]) (p : u32) (q : u32) (n : u32) : bool @opaque
+  decreases n
+= n = 0 || flag t (p + n - 1) = flag t (q + n - 1) && same_bytes t p q (n - 1)
+
+let spec numbered (t : [u8]) (p : near) (m : u64) (r : u32) : bool @opaque
+= if r = 0 then m = 0 else m >= 2 && m <= 60 && flag t p = 33 && spelt t (p +| 1) (if m >= 2 && m <= 60 then m - 1 else 0) r
+
+(* "const " and the name, with "spec." before it unless a theory has it. *)
+let spec names_it (l : logic) (h : u32) (u : u32) (r : u32) : bool @opaque
+= let p = start l.nend u in
+  let q = start l.nend h in
+  let to : u32 = if flag l.names (q + 6) = 115 && flag l.names (q + 7) = 112 && flag l.names (q + 8) = 101 &&
+                    flag l.names (q + 9) = 99 && flag l.names (q + 10) = 46 then 11 else 6 in
+  let n = if get l.nend u < p then 0 else get l.nend u - p in
+  let end' : u64 = q + to + n in
+  p <= get l.nend u && q < 0xffff_fff0 && get l.nend h >= end' &&
+  flag l.names q = 99 && flag l.names (q + 1) = 111 && flag l.names (q + 2) = 110 && flag l.names (q + 3) = 115 &&
+  flag l.names (q + 4) = 116 && flag l.names (q + 5) = 32 && same_bytes l.names p (q +| to) n &&
+  numbered l.names (if end' <= 0x1_0000_0000 then end' else 0) (if get l.nend h >= end' then get l.nend h - end' else 0) r
+
+let is_same_bytes (t : [u8]) (p : u32) (q : u32) (n : u32) : bool
+  ensures result = same_bytes t p q n
+with same_bytes
+= let from : usize = p in
+  let to : usize = q in
+  let i : mutable u32 = n in
+  let on : mutable bool = true in
+  while on && i > 0
+    invariant (on && same_bytes t p q i) = same_bytes t p q n
+    decreases i
+  do
+    if mark t (from + i - 1) <> mark t (to + i - 1) then on <- false else ();
+    i <- i - 1
+  done;
+  on
+
+let is_numbered (t : [u8]) (p : near) (m : u64) (r : u32) : bool
+  ensures result = numbered t p m r
+with numbered
+= if r = 0 then m = 0 else if m < 2 || m > 60 then false else mark t p = 33 && is_spelt t (p +| 1) (m - 1) r
+
+let does_name (l : logic) (h : u32) (u : u32) (r : u32) : bool
+with names_it
+= let p = from_row l.nend u in
+  let q = from_row l.nend h in
+  let hi = row l.nend u in
+  let hi' : u64 = row l.nend h in
+  let at : usize = q in
+  if p > hi || q >= 0xffff_fff0 then false
+  else (
+    let n = hi - p in
+    let to : u32 = if mark l.names (at + 6) = 115 && mark l.names (at + 7) = 112 && mark l.names (at + 8) = 101 &&
+                      mark l.names (at + 9) = 99 && mark l.names (at + 10) = 46 then 11 else 6 in
+    let end' : u64 = at + to + n in
+    if hi' < end' then false else (
+    let m = hi' - end' in
+    mark l.names at = 99 && mark l.names (at + 1) = 111 && mark l.names (at + 2) = 110 && mark l.names (at + 3) = 115 &&
+    mark l.names (at + 4) = 116 && mark l.names (at + 5) = 32 && is_same_bytes l.names p (q +| to) n && is_numbered l.names end' m r))
+
+let spec same_ever (c : core) (k : code) (n : notes) (b : base) (y : days) (x : u32) (w : u32) : bool @opaque
+= unmoved c k n b y x && known n b x && term_at k b x = w
+
+let is_same_ever (c : core) (k : code) (n : notes) (b : base) (y : days) (x : u32) (w : u32) : bool
+  ensures result = same_ever c k n b y x w
+with same_ever
+= is_unmoved c k n b y x && is_known n b x && the_term k b x = w
+
+let rec spec recalls (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (p : usize) (w : u32) (a : u32) (e : u32) (d : u32) : bool @opaque
+  decreases d
+= let x = operand k p a in
+  if has k p a then takes l (b.term + w) (e +| 1)
+  else if d = 0 then false
+  else if same_ever c k n b y x (arg_of l (b.term + w) (e +| 1)) then recalls c k l n b y p w (a +| 1) (e +| 1) (d - 1)
+  else x < y.given && measurable n b x && long_at k b x = arg_of l (b.term + w) (e +| 2) &&
+       has_then c k l n b y x 0 (arg_of l (b.term + w) (e +| 1)) && recalls c k l n b y p w (a +| 1) (e +| 2) (d - 1)
+
+let rec does_recall (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (p : usize) (w : u32) (a : u32) (e : u32) (d : u32) : bool
+  ensures result = recalls c k l n b y p w a e d
+  decreases d
+with recalls
+= let tb : usize = b.term in
+  if does_have k p a then is_takes l (tb + w) (e +| 1)
+  else if d = 0 then false
+  else (
+    let x = the_operand k p a in
+    if is_same_ever c k n b y x (nth_arg l (tb + w) (e +| 1)) then does_recall c k l n b y p w (a +| 1) (e +| 1) (d - 1)
+    else if x >= y.given || is_measurable n b x = false || the_long k b x <> nth_arg l (tb + w) (e +| 2) then false
+    else is_has_then c k l n b y x 0 (nth_arg l (tb + w) (e +| 1)) && does_recall c k l n b y p w (a +| 1) (e +| 2) (d - 1))
+
+let spec recalled (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (w : u32) : bool @opaque
+= let o = maker n b v in
+  let x = operand k o 0 in
+  let p = maker n b x in
+  get n.by (b.value + v) <> 0 && v = first_made k n b y v && means c.class c.oname o = 115 && has k o 1 && get k.gives o = 1 &&
+  get n.by (b.value + x) <> 0 && x = first_made k n b y x && means c.class c.oname p = 8 &&
+  top c l b w = 41 && names_it l (get l.top (b.term + arg_of l (b.term + w) 0)) (get c.callee p) 0 && recalls c k l n b y p w 0 0 32
+
+let is_recalled (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (w : u32) : bool
+  ensures result = recalled c k l n b y v w
+with recalled
+= let vb : usize = b.value in
+  let tb : usize = b.term in
+  let o = the_maker n b v in
+  if the_top c l b w <> 41 || row n.by (vb + v) = 0 || meaning c.class c.oname o <> 115 || does_have k o 1 = false || row k.gives o <> 1 || v <> the_first_made k n b y v then false
+  else (
+    let x = the_operand k o 0 in
+    let p = the_maker n b x in
+    if row n.by (vb + x) = 0 || meaning c.class c.oname p <> 8 || x <> the_first_made k n b y x then false
+    else does_name l (row l.top (tb + nth_arg l (tb + w) 0)) (row c.callee p) 0 && does_recall c k l n b y p w 0 0 32)
+
+let give_recalled (c : core) (k : code) (l : logic) (b : base) (y : days) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (p : usize) (w : u32) (least : u64) : unit
+  ensures len own = old (len own) && len held = old (len held)
+= let tb : usize = b.term in
+  let vb : usize = b.value in
+  let e : mutable u32 = 1 in
+  for a in 0 .. 32
+    invariant len own = old (len own) && len held = old (len held)
+  do
+    if does_have k p a then ()
+    else (
+      let x = the_operand k p a in
+      let q = meaning c.class k.types (vb + x) in
+      if x >= y.given || q <> 107 && q <> 109 && q <> 202 then e <- e +| 1
+      else (
+        give_then c k l b y by one two since own held still x 0 (nth_arg l (tb + w) e) least;
+        e <- e +| 2))
+  done

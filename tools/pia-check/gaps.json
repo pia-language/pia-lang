@@ -211,7 +211,6 @@
   },
   "tests/verify/inout_arguments.pia": {},
   "tests/verify/inout_payload.pia": {
-   "goals": 2,
    "promises": 1
   },
   "tests/verify/int_blast_axioms.pia": {},
