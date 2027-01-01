@@ -31,5 +31,6 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [Once for every type](generics.md): types that can't be mixed up, and generic code that is proved once
 - [What a type has to promise](concepts.md): concepts, the laws that come with them, and a controller for any kind of sensor
 - [Functions as values](functions.md): lambdas, what they capture, and a filling policy that can't flood the street
+- [Memory that grows](memory.md): a log that gets longer, tanks found by number, and giving memory back
 
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

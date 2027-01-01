@@ -85,6 +85,7 @@ nav:
       - Once for every type: book/generics.md
       - What a type has to promise: book/concepts.md
       - Functions as values: book/functions.md
+      - Memory that grows: book/memory.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
