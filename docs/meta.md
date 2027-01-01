@@ -892,7 +892,7 @@ The function is refused, with the reason, unless:
 | --- | --- | --- |
 | an integer, `bool` | an integer, a bool | the same |
 | `[t]`, `[t; n]` of integers or `bool` | a list, or a string as its bytes | `[t; n]` as a list; a slice not yet |
-| a record of those | a list of its fields, in order | a list of its fields |
+| a record of integers, bools and such records | a list of its fields, in order | a list of its fields |
 | `borrowed mutable [t]`, `inout mutable [t]` | `arena` only | |
 
 A mutable slice is memory the function may write, so a metaprogram passes `arena`: memory mapped fresh for that call and unmapped after it, `--meta-memory` MiB (default 256) long, so `len` is that size over the element's. The pages are reserved, not committed, so only what the call touches costs memory. That is what lets library code that allocates run, `Pia.Mem`'s bump allocator over the arena and the `vec`s it lends. A variant, `option` or `result`, does not cross yet.

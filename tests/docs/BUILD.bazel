@@ -60,7 +60,9 @@ py_test(
 # The Pia book (docs/book): each chapter's programs, those that fail on
 # purpose included, and the reports it shows.
 BOOK = [
+    "//docs:book/coming.md",
     "//docs:book/concepts.md",
+    "//docs:book/controller.md",
     "//docs:book/cost.md",
     "//docs:book/daylog.md",
     "//docs:book/derives.md",
@@ -75,6 +77,7 @@ BOOK = [
     "//docs:book/keeps.md",
     "//docs:book/lemmas.md",
     "//docs:book/loops.md",
+    "//docs:book/machine.md",
     "//docs:book/many.md",
     "//docs:book/meets.md",
     "//docs:book/memory.md",
@@ -82,13 +85,18 @@ BOOK = [
     "//docs:book/mixed.md",
     "//docs:book/modules.md",
     "//docs:book/owners.md",
+    "//docs:book/port.md",
     "//docs:book/promises.md",
+    "//docs:book/report.md",
+    "//docs:book/rules.md",
     "//docs:book/secrets.md",
     "//docs:book/state.md",
     "//docs:book/states.md",
+    "//docs:book/tactics.md",
     "//docs:book/tank.md",
     "//docs:book/theory.md",
     "//docs:book/together.md",
+    "//docs:book/words.md",
 ]
 
 # The library modules the book's examples import, as a toolchain has them.
@@ -101,9 +109,13 @@ pia_library_folder(
         "//lib/Pia:leak",
         "//lib/Pia:sync",
         "//lib/Pia:task",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:hash_map",
         "//lib/Pia/Mem:vec",
+        "//lib/Pia/Test:arb",
+        "//lib/Pia/Test:gen",
     ],
 )
 
