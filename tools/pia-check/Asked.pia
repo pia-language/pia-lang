@@ -852,7 +852,7 @@ let spec beside_there (c : core) (k : code) (l : logic) (n : notes) (g : usize) 
   else gone s = false && holds c k l n b (beside k (here k n g b s p)) v w
 
 let spec inward (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (z : u32) : bool @opaque
-= operand k p 0 < s.low && lies c k l n b s.day (operand k p 0) z (arg_of l (b.term + z) 1)
+= (operand k p 0 < s.low || own_place s) && lies c k l n b s.day (operand k p 0) z (arg_of l (b.term + z) 1)
 
 let spec around_it (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (z : u32) : u32 @opaque
 = if inward c k l n g b s p z then root c k n b s.day (operand k p 0) else operand k p 0
@@ -1821,7 +1821,7 @@ let is_inward (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : bas
   ensures result = inward c k l n g b s p z
 with inward
 = let x = the_operand k p 0 in
-  x < s.low && does_lie c k l n b s.day x z (nth_arg l (b.term + z) 1)
+  (x < s.low || s.first = 0xffff_ffff) && does_lie c k l n b s.day x z (nth_arg l (b.term + z) 1)
 
 let the_around (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (z : u32) : u32
   ensures result = around_it c k l n g b s p z
