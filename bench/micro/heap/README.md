@@ -71,7 +71,7 @@ Since [#1300](https://github.com/pia-language/pia-lang/issues/1300) a heap made 
 | pair_4k | 32.3 | 24.9 | 30.8 | 35.1 | 284 | 288 | 601 | 619 |
 | pair_1m | 31.6 | 32.1 | 17.7 | 20.8 | 317 | 321 | 369 | 387 |
 
-The larger tiers do four more instructions each, to pass over the word's checks. With the same `piac`, the proof cost of `Pia.Mem.Heap` rose from 151M to 191M, and it took 108 s to prove with three jobs, where it took 68 s with four before.
+Splitting `take` into a helper for each tier (#2497) moved the checks: pair_64 now does 123 instructions and swap_64 256, and the larger tiers do no more than before the word. With the same `piac`, the proof cost of `Pia.Mem.Heap` rose from 151M to 169M, and it takes about 98 s to prove with three jobs.
 
 ## Build times
 
