@@ -593,6 +593,19 @@ theorem some_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo
     rw [r.1]
     exact ⟨h1, h2, r⟩
 
+/-- `moved_by` in Asked.pia: a variable less something that does not read it goes
+over the same numbers as the variable, so a quantifier may have it in the place
+of one. -/
+theorem every_moved {w : Nat} (c : BitVec w) (p : BitVec w → Prop) : (∀ x, p (x + -c)) ↔ ∀ z, p z :=
+  ⟨fun h z => by simpa [BitVec.add_assoc, BitVec.add_right_neg] using h (z + c), fun h x => h (x + -c)⟩
+
+theorem some_moved {w : Nat} (c : BitVec w) (p : BitVec w → Prop) : (∃ x, p (x + -c)) ↔ ∃ z, p z :=
+  ⟨fun ⟨x, h⟩ => ⟨x + -c, h⟩, fun ⟨z, h⟩ => ⟨z + c, by simpa [BitVec.add_assoc, BitVec.add_right_neg] using h⟩⟩
+
+/-- What is taken away may not read the variable: `x - x` is one number. -/
+theorem moved_needs_another : ∃ p : BitVec 1 → Prop, (∀ x, p (x + -x)) ∧ ¬∀ z, p z :=
+  ⟨fun z => z = 0#1, by decide, by decide⟩
+
 /-- The range has to be the type's own: one that leaves a number out says less. -/
 theorem range_needed : ∃ q : Int → Prop, (∀ n, 0 ≤ n → n ≤ 1 → q n) ∧ ¬∀ n, 0 ≤ n → n ≤ 2 → q n :=
   ⟨fun n => n ≤ 1, fun _ _ h => h, fun h => by have := h 2 (by decide) (by decide); omega⟩

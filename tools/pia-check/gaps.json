@@ -192,7 +192,7 @@
    "instances": 5
   },
   "tests/verify/goals_model_copy.pia": {
-   "goals": 4,
+   "goals": 1,
    "promises": 1
   },
   "tests/verify/guarded_spec_fallback.pia": {},
