@@ -105,6 +105,8 @@ by_steps=${99}
 signed_index=${100}
 squares=${101}
 floats=${102}
+floated=${103}
+dividends=${104}
 
 asks() {
   said "$1" "$line"
@@ -1870,6 +1872,52 @@ bv<9218868437227405312>/bv<9218868437227405311> 3 3
 predicate=2/predicate=4 2 0
 predicate=5/predicate=3 2 1
 bits=-1071644672/bits=-1071644673 1 1
+END
+fi
+# The other operations of floats count by which function of them the goal has, for the
+# width that they are of, and a float turned into an integer by the two bounds of its
+# type.
+if turn; then
+  core=$tmp/floated.core
+  "$piac" --verify --no-lint --core-file="$core" "$floated" >/dev/null ||
+    fail "piac, on floated"
+  expect 0 "$core" "17 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more may be more than a call is asked for"
+  done <<'END'
+f32.add/f32.sub 1 1
+f32.div/f32.mul 1 1
+arith.addf/arith.subf 1 1
+f32.trunc/f64.trunc 2 0
+f64.of_int/f32.of_int 1 1
+f64.of_f32/f32.of_f64 1 1
+bv<1132462080>/bv<1132462079> 2 0
+bv<1325400064>/bv<1325400065> 1 0
+bv<4890909195324358656>/bv<4890909195324358657> 2 0
+bv<-1082130432>/bv<-1082130431> 6 0
+bv<-4548635486205247488>/bv<-4548635486205247487> 3 0
+bv<-4476578029604175872>/bv<-4476578029604175871> 2 0
+bv<-822083584>/bv<-822083583> 1 0
+pia.int<-128/pia.int<-127 1 0
+lowBit=0/lowBit=1 1 1
+END
+fi
+# A dividend that is a product has to be no less than 0, by the bits of its factors.
+if turn; then
+  core=$tmp/dividends.core
+  "$piac" --verify --no-lint --core-file="$core" "$dividends" >/dev/null ||
+    fail "piac, on dividends"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more are taken on the compiler's word"
+  done <<'END'
+bv<31>/bv<-5> 4
 END
 fi
 echo PASS

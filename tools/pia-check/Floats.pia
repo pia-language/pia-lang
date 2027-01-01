@@ -1,4 +1,4 @@
-(* Pia.Check.Floats: what a comparison of two floats means (ADR 0122,
+(* Pia.Check.Floats: what the operations of floats mean (ADR 0122,
    amendment 1).
 
    A float is a constant of 32 or 64 bits, and piac spells IEEE's order out on
@@ -9,12 +9,18 @@
    one that is not is false, but for `<>`, which is true.
 
    tests/lean/Floats.lean proves that this is the order of what the bits stand
-   for (`order_sound`). *)
+   for (`order_sound`).
+
+   For each other operation piac has a function of the bits, one for each width,
+   that only the name tells apart (`reckons`, `turns`), but for a negation, which
+   changes the sign. An integer that a float is turned into has a goal: the float
+   is between the two that are next to the range of the integer's type (`fits`, by
+   `fits_sound` there). *)
 module Pia.Check.Floats : Floats
 
 import Pia.Check.CoreFile.Reader { core, logic }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
-import Pia.Check.Forms.Forms { base, near, top, of_two, of_one, chosen, reads, does_read, the_top, is_of_two, is_of_one, is_chosen, down, the_down }
+import Pia.Check.Forms.Forms { in_type, is_in_type, spelt, is_spelt, exactly, is_exactly, wide_as, the_width, base, near, top, of_two, of_one, chosen, reads, does_read, the_top, is_of_two, is_of_one, is_chosen, down, the_down }
 
 interface Floats = sig
   (** Term t is a literal of 64 bits, or of 32 where not `wide`: for n = 0 the
@@ -42,6 +48,50 @@ interface Floats = sig
   let spec side : (l : logic) -> (b : base) -> (d : u8) -> (w : u32) -> (second : bool) -> u32
   let the_side : (l : logic) -> (b : base) -> (d : u8) -> (w : u32) -> (second : bool) -> u32
     ensures result = side l b d w second
+  (** Term w is the function of n - 1 operands that piac calls `name`, applied. *)
+  let spec calls : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (n : u32) -> (name : [u8]) -> bool
+  (** Term w is of 64 bits, or of 32 where not `wide`. *)
+  let spec as_wide : (l : logic) -> (b : base) -> (wide : bool) -> (w : u32) -> bool
+  (** Term w, of that width, applies the one for the operation of class q. *)
+  let spec reckoned_by : (c : core) -> (l : logic) -> (b : base) -> (wide : bool) -> (q : u8) -> (w : u32) -> bool
+  (** Term w is what the operation of class q, `+`, `-`, `*` or `/`, gives of
+      the floats x and y: for each width, piac has one function of their bits
+      for it. *)
+  let spec reckons : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+  let does_reckon : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+    ensures result = reckons c l b q w x y
+  (** Term w is x with its sign turned. *)
+  let spec negates : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> bool
+  (** Term w is the float x cut to a whole number where that is in the type named
+      at s, and otherwise the least number of it. *)
+  let spec cuts : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (s : usize) -> bool
+  (** Term w is the lowest bits of x, as many as the float type named at s has. *)
+  let spec lowest : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (s : usize) -> bool
+  (** Term w is what the operation of class q gives of x alone: its negation,
+      the float that it is the bits of, the one nearest to it, or, where it is turned into an integer, one of
+      the type named at s. *)
+  let spec turns : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (s : usize) -> bool
+  let does_turn : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (s : usize) -> bool
+    ensures result = turns c l b q w x s
+  (** The term in w of that x. *)
+  let spec turned_from : (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> u32
+  let the_turned_from : (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> u32
+    ensures result = turned_from l b q w
+  (** Term t is the literal -v. *)
+  let spec minus : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> (v : u64) -> bool
+  (** What the bits of the float spell that is 1 above the greatest number of a
+      machine type of class q, and, after a minus, of the one that is 1 below
+      its least, or where no float is that, of the least number itself. *)
+  let spec past_top : (wide : bool) -> (signed : bool) -> (q : u8) -> u64
+  let spec past_low : (wide : bool) -> (signed : bool) -> (q : u8) -> u64
+  (** There is none below it. *)
+  let spec at_low : (wide : bool) -> (signed : bool) -> (q : u8) -> bool
+  (** Term z says that the float x, cut to a whole number, is in the machine
+      type named at s. *)
+  let spec fits_in : (c : core) -> (l : logic) -> (b : base) -> (wide : bool) -> (s : usize) -> (z : u32) -> (x : u32) -> bool
+  let spec fits : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (z : u32) -> (x : u32) -> bool
+  let does_fit : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (z : u32) -> (x : u32) -> bool
+    ensures result = fits c l b s z x
 end
 
 let spec lit (c : core) (l : logic) (b : base) (wide : bool) (n : u8) (t : u32) : bool @opaque
@@ -167,3 +217,192 @@ with side
 = let z = if d = 171 then nth_arg l (b.term + w) 0 else w in
   let o = nth_arg l (b.term + z) 0 in
   the_down l b (nth_arg l (b.term + o) (if second = (d = 167 || d = 168) then 0 else 1)) 3
+
+let spec calls (c : core) (l : logic) (b : base) (w : u32) (n : u32) (name : [u8]) : bool @opaque
+= let h = arg_of l (b.term + w) 0 in
+  let p : near = start l.nend (get l.top (b.term + h)) + 6 in
+  top c l b w = 41 && takes l (b.term + w) n && top c l b h = 25 && reads l.names p name && get l.nend (get l.top (b.term + h)) = int p + len name
+
+let does_call (c : core) (l : logic) (b : base) (w : u32) (n : u32) (name : [u8]) : bool
+  requires len name <= 24
+  ensures result = calls c l b w n name
+with calls
+= let at : usize = b.term + w in
+  let h = nth_arg l at 0 in
+  the_top c l b w = 41 && is_takes l at n && the_top c l b h = 25 && (
+    let t = row l.top (b.term + h) in
+    let p : int{0..0x1_2000_0000} = from_row l.nend t + 6 in
+    does_read l.names p name && row l.nend t = p + len name)
+
+let spec as_wide (l : logic) (b : base) (wide : bool) (w : u32) : bool @opaque
+= let p = start l.nend (get l.sort (b.term + w)) in
+  if wide then reads l.names p "!smt.bv<64>" else reads l.names p "!smt.bv<32>"
+
+let is_as_wide (l : logic) (b : base) (wide : bool) (w : u32) : bool
+  ensures result = as_wide l b wide w
+with as_wide
+= let p = from_row l.nend (row l.sort (b.term + w)) in
+  if wide then does_read l.names p "!smt.bv<64>" else does_read l.names p "!smt.bv<32>"
+
+let spec reckoned_by (c : core) (l : logic) (b : base) (wide : bool) (q : u8) (w : u32) : bool @opaque
+= as_wide l b wide w && (
+  if q = 174 then (if wide then calls c l b w 3 "f64.add" else calls c l b w 3 "f32.add")
+  else if q = 175 then (if wide then calls c l b w 3 "f64.sub" else calls c l b w 3 "f32.sub")
+  else if q = 176 then (if wide then calls c l b w 3 "f64.mul" else calls c l b w 3 "f32.mul")
+  else if q = 177 then (if wide then calls c l b w 3 "f64.div" else calls c l b w 3 "f32.div")
+  else false)
+
+let is_reckoned_by (c : core) (l : logic) (b : base) (wide : bool) (q : u8) (w : u32) : bool
+  ensures result = reckoned_by c l b wide q w
+with reckoned_by
+= is_as_wide l b wide w && (
+  if q = 174 then (if wide then does_call c l b w 3 "f64.add" else does_call c l b w 3 "f32.add")
+  else if q = 175 then (if wide then does_call c l b w 3 "f64.sub" else does_call c l b w 3 "f32.sub")
+  else if q = 176 then (if wide then does_call c l b w 3 "f64.mul" else does_call c l b w 3 "f32.mul")
+  else if q = 177 then (if wide then does_call c l b w 3 "f64.div" else does_call c l b w 3 "f32.div")
+  else false)
+
+let spec reckons (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (y : u32) : bool @opaque
+= arg_of l (b.term + w) 1 = x && arg_of l (b.term + w) 2 = y && (reckoned_by c l b false q w || reckoned_by c l b true q w)
+
+let does_reckon (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (y : u32) : bool
+with reckons
+= nth_arg l (b.term + w) 1 = x && nth_arg l (b.term + w) 2 = y && (is_reckoned_by c l b false q w || is_reckoned_by c l b true q w)
+
+let spec turned_from (l : logic) (b : base) (q : u8) (w : u32) : u32 @opaque
+= if q = 178 || q = 183 then arg_of l (b.term + w) 0
+  else if q = 180 then arg_of l (b.term + arg_of l (b.term + w) 1) 1
+  else arg_of l (b.term + w) 1
+
+let the_turned_from (l : logic) (b : base) (q : u8) (w : u32) : u32
+with turned_from
+= if q = 178 || q = 183 then nth_arg l (b.term + w) 0
+  else if q = 180 then nth_arg l (b.term + nth_arg l (b.term + w) 1) 1
+  else nth_arg l (b.term + w) 1
+
+let spec negates (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool @opaque
+= let n = arg_of l (b.term + w) 1 in
+  of_two c l b w 63 x n && get l.sort (b.term + n) = get l.sort (b.term + x) && (lit c l b false 2 n || lit c l b true 2 n)
+
+let does_negate (c : core) (l : logic) (b : base) (w : u32) (x : u32) : bool
+  ensures result = negates c l b w x
+with negates
+= let n = nth_arg l (b.term + w) 1 in
+  is_of_two c l b w 63 x n && row l.sort (b.term + n) = row l.sort (b.term + x) && (is_lit c l b false 2 n || is_lit c l b true 2 n)
+
+let spec cuts (c : core) (l : logic) (b : base) (w : u32) (x : u32) (s : usize) : bool @opaque
+= let z = arg_of l (b.term + w) 0 in
+  let r = arg_of l (b.term + w) 1 in
+  let e = arg_of l (b.term + arg_of l (b.term + z) 0) 0 in
+  chosen c l b w z r e && in_type c l b z r s && (as_wide l b false x && calls c l b r 2 "f32.trunc" || as_wide l b true x && calls c l b r 2 "f64.trunc")
+
+let does_cut (c : core) (l : logic) (b : base) (w : u32) (x : u32) (s : usize) : bool
+  ensures result = cuts c l b w x s
+with cuts
+= let z = nth_arg l (b.term + w) 0 in
+  let r = nth_arg l (b.term + w) 1 in
+  let e = nth_arg l (b.term + nth_arg l (b.term + z) 0) 0 in
+  is_chosen c l b w z r e && is_in_type c l b z r s && (is_as_wide l b false x && does_call c l b r 2 "f32.trunc" || is_as_wide l b true x && does_call c l b r 2 "f64.trunc")
+
+let spec lowest (c : core) (l : logic) (b : base) (w : u32) (x : u32) (s : usize) : bool @opaque
+= of_one c l b w 184 x && (as_wide l b false w && reads l.names (start l.nend s) "f32" || as_wide l b true w && reads l.names (start l.nend s) "f64")
+
+let is_lowest (c : core) (l : logic) (b : base) (w : u32) (x : u32) (s : usize) : bool
+  ensures result = lowest c l b w x s
+with lowest
+= let p = from_row l.nend s in
+  is_of_one c l b w 184 x && (is_as_wide l b false w && does_read l.names p "f32" || is_as_wide l b true w && does_read l.names p "f64")
+
+let spec turns (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (s : usize) : bool @opaque
+= turned_from l b q w = x &&
+  (if q = 178 then negates c l b w x
+   else if q = 183 then lowest c l b w x s
+   else if q = 179 then as_wide l b false w && calls c l b w 2 "f32.of_int" || as_wide l b true w && calls c l b w 2 "f64.of_int"
+   else if q = 180 then cuts c l b w x s
+   else if q = 181 then as_wide l b true w && calls c l b w 2 "f64.of_f32"
+   else q = 182 && as_wide l b false w && calls c l b w 2 "f32.of_f64")
+
+let does_turn (c : core) (l : logic) (b : base) (q : u8) (w : u32) (x : u32) (s : usize) : bool
+with turns
+= the_turned_from l b q w = x &&
+  (if q = 178 then does_negate c l b w x
+   else if q = 183 then is_lowest c l b w x s
+   else if q = 179 then is_as_wide l b false w && does_call c l b w 2 "f32.of_int" || is_as_wide l b true w && does_call c l b w 2 "f64.of_int"
+   else if q = 180 then does_cut c l b w x s
+   else if q = 181 then is_as_wide l b true w && does_call c l b w 2 "f64.of_f32"
+   else q = 182 && is_as_wide l b false w && does_call c l b w 2 "f32.of_f64")
+
+let spec minus (c : core) (l : logic) (b : base) (t : u32) (v : u64) : bool @opaque
+= let p : near = start l.nend (get l.top (b.term + t)) + 30 in
+  let n = wide_as l.names p in
+  top c l b t = 29 && flag l.names p = 45 && n > 0 && spelt l.names (p + 1) (if n = 0 then 0 else n - 1) v && flag l.names (p + n) = 62
+
+let is_minus (c : core) (l : logic) (b : base) (t : u32) (v : u64) : bool
+  ensures result = minus c l b t v
+with minus
+= let p : int{0..0x1_2000_0000} = from_row l.nend (row l.top (b.term + t)) + 30 in
+  let n = the_width l.names p in
+  the_top c l b t = 29 && mark l.names p = 45 && n > 0 && is_spelt l.names (p + 1) (if n = 0 then 0 else n - 1) v && mark l.names (p + n) = 62
+
+let spec past_top (wide : bool) (signed : bool) (q : u8) : u64 @opaque
+= if wide then (
+    if signed then (if q = 96 then 4638707616191610880 else if q = 97 then 4674736413210574848 else if q = 98 then 4746794007248502784 else 4890909195324358656)
+    else (if q = 96 then 4643211215818981376 else if q = 97 then 4679240012837945344 else if q = 98 then 4751297606875873280 else 4895412794951729152))
+  else if signed then (if q = 96 then 1124073472 else if q = 97 then 1191182336 else if q = 98 then 1325400064 else 1593835520)
+  else (if q = 96 then 1132462080 else if q = 97 then 1199570944 else if q = 98 then 1333788672 else 1602224128)
+
+let the_past_top (wide : bool) (signed : bool) (q : u8) : u64
+  ensures result = past_top wide signed q
+with past_top
+= if wide then (
+    if signed then (if q = 96 then 4638707616191610880 else if q = 97 then 4674736413210574848 else if q = 98 then 4746794007248502784 else 4890909195324358656)
+    else (if q = 96 then 4643211215818981376 else if q = 97 then 4679240012837945344 else if q = 98 then 4751297606875873280 else 4895412794951729152))
+  else if signed then (if q = 96 then 1124073472 else if q = 97 then 1191182336 else if q = 98 then 1325400064 else 1593835520)
+  else (if q = 96 then 1132462080 else if q = 97 then 1199570944 else if q = 98 then 1333788672 else 1602224128)
+
+let spec past_low (wide : bool) (signed : bool) (q : u8) : u64 @opaque
+= if signed = false then (if wide then 4616189618054758400 else 1082130432)
+  else if wide then (if q = 96 then 4584629236291076096 else if q = 97 then 4548635486205247488 else if q = 98 then 4476578029604175872 else 4332462841530417152)
+  else (if q = 96 then 1023344640 else if q = 97 then 956301056 else if q = 98 then 822083584 else 553648128)
+
+let the_past_low (wide : bool) (signed : bool) (q : u8) : u64
+  ensures result = past_low wide signed q
+with past_low
+= if signed = false then (if wide then 4616189618054758400 else 1082130432)
+  else if wide then (if q = 96 then 4584629236291076096 else if q = 97 then 4548635486205247488 else if q = 98 then 4476578029604175872 else 4332462841530417152)
+  else (if q = 96 then 1023344640 else if q = 97 then 956301056 else if q = 98 then 822083584 else 553648128)
+
+let spec at_low (wide : bool) (signed : bool) (q : u8) : bool
+= signed && (q = 99 || q = 98 && wide = false)
+
+let spec fits_in (c : core) (l : logic) (b : base) (wide : bool) (s : usize) (z : u32) (x : u32) : bool @opaque
+= let q = flag c.class s in
+  let signed = flag l.names (start l.nend s + 9) = 45 in
+  let u = arg_of l (b.term + z) 0 in
+  let v = arg_of l (b.term + z) 1 in
+  let lo = side l b 169 u false in
+  let hi = side l b 169 v true in
+  q >= 96 && q <= 99 && of_two c l b z 18 u v &&
+  in_order c l b wide u (if at_low wide signed q then 30 else 33) lo x && minus c l b lo (past_low wide signed q) &&
+  in_order c l b wide v 33 x hi && exactly c l b hi (past_top wide signed q)
+
+let does_fit_in (c : core) (l : logic) (b : base) (wide : bool) (s : usize) (z : u32) (x : u32) : bool
+  ensures result = fits_in c l b wide s z x
+with fits_in
+= let q = mark c.class s in
+  q >= 96 && q <= 99 && (
+    let signed = mark l.names (from_row l.nend s + 9) = 45 in
+    let u = nth_arg l (b.term + z) 0 in
+    let v = nth_arg l (b.term + z) 1 in
+    let lo = the_side l b 169 u false in
+    let hi = the_side l b 169 v true in
+    is_of_two c l b z 18 u v &&
+    is_in_order c l b wide u (if signed && (q = 99 || q = 98 && wide = false) then 30 else 33) lo x && is_minus c l b lo (the_past_low wide signed q) &&
+    is_in_order c l b wide v 33 x hi && is_exactly c l b hi (the_past_top wide signed q))
+
+let spec fits (c : core) (l : logic) (b : base) (s : usize) (z : u32) (x : u32) : bool @opaque
+= fits_in c l b false s z x || fits_in c l b true s z x
+
+let does_fit (c : core) (l : logic) (b : base) (s : usize) (z : u32) (x : u32) : bool
+with fits
+= does_fit_in c l b false s z x || does_fit_in c l b true s z x
