@@ -98,6 +98,7 @@ joined=${92}
 turned=${93}
 each_of_slice=${94}
 unread=${95}
+like_shaped=${96}
 
 asks() {
   said "$1" "$line"
@@ -1700,8 +1701,8 @@ if turn; then
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" "$some" "$(word "$more")"
   expect 0 "$tmp/bad.core" "7 goals ask what the rules here say of the code"
-  # The other fact of the two is one that follows from it.
-  expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
+  # The other fact of the two is so, and its own goals still show it.
+  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 fi
 
 # What a function asks of each element of a slice is asked of it in a goal only
@@ -1743,5 +1744,21 @@ if turn; then
     put "$tmp/bad.core" $((tops + $1)) "$(word $((tops + $2)))"
     expect 0 "$tmp/bad.core" "$3 more may be more than a call is asked for"
   done
+fi
+
+# Of two invariants of one form, each is for its own variable. What the loop leaves
+# its own variable at is not also what the other invariant was proved of, though no
+# goal reads that for anything in the code: or the one that is at most 1000 would be
+# at most how often the loop ran.
+if turn; then
+  core=$tmp/like_shaped.core
+  "$piac" --verify --no-lint --core-file="$core" "$like_shaped" >/dev/null ||
+    fail "piac, on like_shaped"
+  expect 0 "$core" "10 more are a loop's invariant"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + 143)) "$(word $((args + 141)))"
+  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 fi
 echo PASS

@@ -2330,6 +2330,31 @@ theorem turned_needed : ∃ (L L' : Loop) (x : Inv), L.Fits ∧ L'.Fits ∧
     simpa [Holds, Inv.fact, on, from_one, some_, put, puts, eval, evals, num] using h
   · simp [Holds, Inv.fact, on, from_one, some_, zero, at_, eval, evals, num]
 
+/-- A `for` loop from lo to hi, one step at a time, leaves its variable at hi, or
+at lo where it does not run, and what starts at lo and goes up by one each round
+is that too: so an invariant of it and of what else the loop carries holds of
+what the two facts say the variable is after it. -/
+theorem counted_sound {W : Type} (lo hi : Int) (I : W → Int → Prop) (v : Nat → W)
+    (first : I (v 0) lo)
+    (next : ∀ m : Nat, lo + m < hi → I (v m) (lo + m) → I (v (m + 1)) (lo + m + 1)) :
+    ∃ k, (¬ lo < hi → k = lo) ∧ (lo < hi → k = hi) ∧ I (v (hi - lo).toNat) k := by
+  have all : ∀ m : Nat, m ≤ (hi - lo).toNat → I (v m) (lo + m) := by
+    intro m
+    induction m with
+    | zero => intro _; simpa using first
+    | succ m ih =>
+      intro hm
+      have := next m (by omega) (ih (by omega))
+      simpa [Int.add_assoc] using this
+  exact ⟨lo + (hi - lo).toNat, by omega, by omega, all _ (Nat.le_refl _)⟩
+
+/-- An invariant that is proved of a name that stays as it is says nothing of
+what the loop leaves its variable at, though no goal reads that name for
+anything: here that 5 is at most it, where the loop ends at 1. -/
+theorem counted_needed : ∃ (lo hi : Int) (I : Int → Prop) (a : Int),
+    I a ∧ lo < hi ∧ ¬ I hi :=
+  ⟨0, 1, fun k => 5 ≤ k, 1000, by decide, by decide, by decide⟩
+
 /-- A constant that the iteration made, taken for one that the loop leaves as
 it is: the test was not so of what it was there, and is of what it is. -/
 theorem still_needed : ∃ (m b : Asg Nat) (c : Term), ¬ Holds num m c ∧

@@ -5,6 +5,10 @@
    than one past it, and a whole number of steps from lo. Both can be met,
    whatever is true: by hi when lo is less, and by lo when not. For that the
    constant has to be new: nothing before reads it but the other of the two.
+   An invariant after the loop may read it too, and is proved of what the table
+   of Pia.Check.Loops starts it with and has it be after a round. So these have
+   to be lo and one more each time, and the loop has to be one that goes from lo
+   to hi in the code, or the constant would be two things at once (`counted`).
 
    Of a loop from 0 to hi, with hi no less than 0, those two say that the
    variable is hi, so a later fact that says it is follows from them.
@@ -15,13 +19,15 @@
    Any literal but 1 for the step is left to piac's word: hi and a step may
    come to more than the width holds.
 
-   tests/lean/CallFacts.lean proves the rules (`exit_sound`, `met_sound`). *)
+   tests/lean/CallFacts.lean proves the rules (`exit_sound`, `met_sound`,
+   `counted_sound`), and that it needs `counted` (`counted_needed`). *)
 module Pia.Check.Exits : Exits
 
 import Pia.Check.CoreFile.Reader { core, logic }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Literals.Literals { place, number, ranged, is_ranged }
 import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
+import Pia.Check.Loops.Loops { phases, fits, does_fit, lives, does_live }
 import Pia.Check.Carried.Carried { unread, is_unread }
 
 interface Exits = sig
@@ -43,9 +49,16 @@ interface Exits = sig
   (** So does each fact that ends at y, or it reads no constant that `born`
       has at i or later. *)
   let spec outside : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (i : u32) -> (k : u32) -> (lo : u32) -> (hi : u32) -> (y : u32) -> bool
+  (** No invariant is known of k, or it is one of the variable of the loop i: by
+      Pia.Check.Turned that loop goes from lo to hi, the table of Loops.pia has k
+      start as lo (`within`), and after a round it is the term w, 1 more than what
+      starts and goes on as k does (`steps`). *)
+  let spec within : (s : phases) -> (at : usize) -> (i : u32) -> (lo : u32) -> (hi : u32) -> bool
+  let spec steps : (class : [u8]) -> (l : logic) -> (s : phases) -> (tb : u32) -> (i : u32) -> (w : u32) -> (lo : u32) -> bool
+  let spec counted : (class : [u8]) -> (l : logic) -> (s : phases) -> (tb : u32) -> (i : u32) -> (k : u32) -> (lo : u32) -> (hi : u32) -> bool
   (** Fact x of function f says one of the two of the constant k, which lo and
       hi do not read, and nor does a fact before it that says neither. *)
-  let spec left : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> (k : u32) -> (lo : u32) -> (hi : u32) -> bool
+  let spec left : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (f : usize) -> (x : usize) -> (k : u32) -> (lo : u32) -> (hi : u32) -> bool
   (** Fact x of function f is from an `abort`, and is the range of the constant
       k, which no fact before it reads. *)
   let spec void : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> (k : u32) -> bool
@@ -57,17 +70,19 @@ interface Exits = sig
   (** Fact x of function f says that k is hi, and the facts before it say all
       three of k, hi and lo, which is 0. *)
   let spec met : (c : core) -> (l : logic) -> (f : usize) -> (x : usize) -> (k : u32) -> (lo : u32) -> (hi : u32) -> bool
-  let spec exit_ok : (c : core) -> (l : logic) -> (w : work) -> (x : usize) -> bool
+  let spec exit_ok : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (x : usize) -> bool
+  (** What fact t says one of the two of, and lo and hi, by an untrusted way. *)
+  let read_exit : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (k : u32, lo : u32, hi : u32)
   (** Gives each such constant its place in `born`, 1 more than the first fact
       that says one of the two of it, or its range, and each term in `high` the greatest
       place of what it reads. *)
   let find : (c : core) -> (l : logic) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> unit
     ensures len born = old (len born) && len high = old (len high)
   (** Marks in `good`, beside those marked there, such facts. *)
-  let exits : (c : core) -> (l : logic) -> (w : work) -> (good : inout mutable [u8]) -> unit
+  let exits : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (good : inout mutable [u8]) -> unit
     requires len good = len l.before
     ensures len good = len l.before
-    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || exit_ok c l w x
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || exit_ok c l w s x
 end
 
 let spec digit (class : [u8]) (l : logic) (t : usize) (n : u8) : bool @opaque
@@ -113,10 +128,26 @@ let rec spec outside (class : [u8]) (l : logic) (w : work) (tb : u32) (xb : u32)
   ((get w.high (tb + get l.term (xb + y - 1)) < i || leaves class l tb (get l.term (xb + y - 1)) k lo hi 3) &&
    get l.before (xb + y - 1) < y && outside class l w tb xb i k lo hi (get l.before (xb + y - 1)))
 
-let spec left (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : bool @opaque
+let spec within (s : phases) (at : usize) (i : u32) (lo : u32) (hi : u32) : bool @opaque
+= lo < max u32 && hi < max u32 && get s.home at = i && get s.from at = lo + 1 && get s.till at = hi + 1 &&
+  get s.first at = lo + 1 && get s.to at = get s.next at
+
+let spec steps (class : [u8]) (l : logic) (s : phases) (tb : u32) (i : u32) (w : u32) (lo : u32) : bool @opaque
+= let z : usize = tb + arg_of l (tb + w) 0 in
+  w < max u32 && lo < max u32 &&
+  made class l tb w 42 (arg_of l (tb + w) 0) (arg_of l (tb + w) 1) && digit class l (tb + arg_of l (tb + w) 1) 1 &&
+  means class l.top z = 22 && lives s z i && fits s z (lo + 1) (w + 1) &&
+  (get s.home z = i || get s.first z = lo + 1 && get s.next z = w + 1)
+
+let spec counted (class : [u8]) (l : logic) (s : phases) (tb : u32) (i : u32) (k : u32) (lo : u32) (hi : u32) : bool @opaque
+= let e = get s.next (tb + k) in
+  e = 0 && get s.first (tb + k) = 0 || e <> 0 && within s (tb + k) i lo hi && steps class l s tb i (e -| 1) lo
+
+let spec left (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : bool @opaque
 = let tb = start l.tend f in
   let i = get w.born (tb + k) in
   means c.class l.top (tb + k) = 22 &&
+  counted c.class l s tb (get l.from x) k lo hi &&
   get w.high (tb + lo) < i && get w.high (tb + hi) < i &&
   leaves c.class l tb (get l.term x) k lo hi 3 &&
   outside c.class l w tb (start l.xend f) i k lo hi (get l.before x)
@@ -145,9 +176,9 @@ let spec met (c : core) (l : logic) (f : usize) (x : usize) (k : u32) (lo : u32)
   told c.class l tb xb k lo hi 0 (get l.before x) && told c.class l tb xb k lo hi 1 (get l.before x) &&
   told c.class l tb xb k lo hi 2 (get l.before x)
 
-let spec exit_ok (c : core) (l : logic) (w : work) (x : usize) : bool @opaque
+let spec exit_ok (c : core) (l : logic) (w : work) (s : phases) (x : usize) : bool @opaque
 = exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f &&
-    ((exists (k in 0 .. 0xffff_ffff) (lo in 0 .. 0xffff_ffff) (hi in 0 .. 0xffff_ffff). left c l w f x k lo hi || met c l f x k lo hi) ||
+    ((exists (k in 0 .. 0xffff_ffff) (lo in 0 .. 0xffff_ffff) (hi in 0 .. 0xffff_ffff). left c l w s f x k lo hi || met c l f x k lo hi) ||
      (exists (k in 0 .. 0xffff_ffff). void c l w f x k))
 
 let is_digit (class : [u8]) (l : logic) (t : usize) (n : u8) : bool
@@ -362,13 +393,39 @@ let find (c : core) (l : logic) (born : inout mutable [u32]) (high : inout mutab
     done
   done
 
-let is_left (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : bool
-  ensures result ==> left c l w f x k lo hi
+let is_within (s : phases) (at : usize) (i : u32) (lo : u32) (hi : u32) : bool
+  ensures result = within s at i lo hi
+with within
+= lo < max u32 && hi < max u32 && row s.home at = i && row s.from at = lo + 1 && row s.till at = hi + 1 &&
+  row s.first at = lo + 1 && row s.to at = row s.next at
+
+let does_step (class : [u8]) (l : logic) (s : phases) (tb : u32) (i : u32) (w : u32) (lo : u32) : bool
+  ensures result = steps class l s tb i w lo
+with steps
+= let base : usize = tb in
+  let x = nth_arg l (base + w) 0 in
+  let d = nth_arg l (base + w) 1 in
+  let z = base + x in
+  w < max u32 && lo < max u32 && is_made class l tb w 42 x d && is_digit class l (base + d) 1 &&
+  meaning class l.top z = 22 && does_live s z i && does_fit s z (lo + 1) (w + 1) &&
+  (row s.home z = i || (row s.first z = lo + 1 && row s.next z = w + 1))
+
+let is_counted (class : [u8]) (l : logic) (s : phases) (tb : u32) (i : u32) (k : u32) (lo : u32) (hi : u32) : bool
+  ensures result = counted class l s tb i k lo hi
+with counted
+= let base : usize = tb in
+  let at = base + k in
+  let e = row s.next at in
+  if e = 0 then row s.first at = 0 else is_within s at i lo hi && does_step class l s tb i (e -| 1) lo
+
+let is_left (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : bool
+  ensures result ==> left c l w s f x k lo hi
 with left
 = let tb = from_row l.tend f in
   let base : usize = tb in
   let i = row w.born (base + k) in
   meaning c.class l.top (base + k) = 22 &&
+  is_counted c.class l s tb (row l.from x) k lo hi &&
   row w.high (base + lo) < i && row w.high (base + hi) < i &&
   has_left c.class l tb (row l.term x) k lo hi 3 &&
   is_outside c.class l w tb (from_row l.xend f) i k lo hi (row l.before x)
@@ -383,43 +440,43 @@ with void
   if i = 0 || meaning c.class c.oname (lo + i - 1) <> 7 || meaning c.class l.top (base + k) <> 22 then false
   else is_ranged c.class l tb (row l.term x) k && is_unread l w tb (from_row l.xend f) (row w.born (base + k)) (row l.before x)
 
-let lemma voids_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) : unit
+let lemma voids_it (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (k : u32) : unit
   requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
   requires k < 0xffff_ffff && void c l w f x k
-  ensures exit_ok c l w x
+  ensures exit_ok c l w s x
 with exit_ok
 = ()
 
-let lemma leaves_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : unit
+let lemma leaves_it (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : unit
   requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
-  requires k < 0xffff_ffff && lo < 0xffff_ffff && hi < 0xffff_ffff && left c l w f x k lo hi
-  ensures exit_ok c l w x
+  requires k < 0xffff_ffff && lo < 0xffff_ffff && hi < 0xffff_ffff && left c l w s f x k lo hi
+  ensures exit_ok c l w s x
 with exit_ok
 = ()
 
-let lemma meets_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : unit
+let lemma meets_it (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : unit
   requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
   requires k < 0xffff_ffff && lo < 0xffff_ffff && hi < 0xffff_ffff && met c l f x k lo hi
-  ensures exit_ok c l w x
+  ensures exit_ok c l w s x
 with exit_ok
 = ()
 
-let exits (c : core) (l : logic) (w : work) (good : inout mutable [u8]) : unit
+let exits (c : core) (l : logic) (w : work) (s : phases) (good : inout mutable [u8]) : unit
 = for f in 0 .. len c.fname
     invariant len good = len l.before
-    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || exit_ok c l w x
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || exit_ok c l w s x
   do
     if fn_ok c l w f then
       for x in from_row l.xend f .. row l.xend f
         invariant len good = len l.before
-        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || exit_ok c l w y
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || exit_ok c l w s y
       do
         let k, lo, hi = read_exit c.class l (from_row l.tend f) (row l.term x) in
-        if x < len good && k < max u32 && lo < max u32 && hi < max u32 && is_left c l w f x k lo hi
-        then (leaves_it c l w f x k lo hi; good.[x] <- 1)
+        if x < len good && k < max u32 && lo < max u32 && hi < max u32 && is_left c l w s f x k lo hi
+        then (leaves_it c l w s f x k lo hi; good.[x] <- 1)
         else (
           let v = read_void c l f x in
-          if x < len good && v < max u32 && is_void c l w f x v then (voids_it c l w f x v; good.[x] <- 1)
+          if x < len good && v < max u32 && is_void c l w f x v then (voids_it c l w s f x v; good.[x] <- 1)
           else (
             let base : usize = from_row l.tend f in
             let a = base + row l.term x in
@@ -427,7 +484,7 @@ let exits (c : core) (l : logic) (w : work) (good : inout mutable [u8]) : unit
             let hi' = nth_arg l a 1 in
             if x < len good && meaning c.class l.top a = 27 && meaning c.class l.top (base + k') = 22 && k' < max u32 && hi' < max u32 then (
               let lo' = read_start c.class l (from_row l.tend f) (from_row l.xend f) k' hi' (row l.before x) in
-              if lo' < max u32 && is_met c l f x k' lo' hi' then (meets_it c l w f x k' lo' hi'; good.[x] <- 1) else ())
+              if lo' < max u32 && is_met c l f x k' lo' hi' then (meets_it c l w s f x k' lo' hi'; good.[x] <- 1) else ())
             else ()))
       done
     else ()

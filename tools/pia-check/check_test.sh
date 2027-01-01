@@ -292,12 +292,13 @@ rounds
 # After the loop its variable is where it ends, or where it starts if that is
 # no less. Those are the third and second facts from the last of the loop's:
 # neither with steps of another length, or of none, than the code's, nor when the
-# fact before them reads the variable, as the one after them does.
+# fact before them reads the variable, as the one after them does. With such
+# steps the other is not known either: the invariant is of steps of one.
 x=$(($(word $((9 + 5 * fns + total))) - 1))
 while [ "$(word $((from + x)))" != "$(word $((from + x - 1)))" ]; do x=$((x - 1)); done
 for n in 0 2; do
   LC_ALL=C sed "s/<1>/<$n>/g" "$core" >"$tmp/bad.core"
-  rounds 4
+  rounds 3
 done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((term + x - 3)) "$(word $((term + x)))"

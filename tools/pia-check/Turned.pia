@@ -10,7 +10,9 @@
 
    A constant may be nobody's, as no goal reads it for anything in the code.
    Then there is a world where it is what those two values make it, and that is
-   enough. One that is of something which no loop changes, or for which no rule
+   enough. But what the variable of a `for` loop is after it has no name in the
+   code either, and has one value: for that the loop's two ends are noted too
+   (`passed`), for Pia.Check.Exits. One that is of something which no loop changes, or for which no rule
    here finds the loop, is not to be turned.
 
    tests/lean/CallFacts.lean proves that Loops.pia needs this (`turned_needed`). *)
@@ -24,6 +26,7 @@ import Pia.Check.Values.Values { of_value, of_length, the_value, the_length }
 import Pia.Check.Names.Names { ends_it, does_end_it, tests, does_test, owned, is_owned }
 import Pia.Check.Given.Given { has_what, does_have_what, long_is, is_long }
 import Pia.Check.Shares.Shares { past, the_past }
+import Pia.Check.Exits.Exits { read_exit }
 import Pia.Check.Written.Written { day_of, the_day, slots_of, the_slots, give_then }
 
 interface Turned = sig
@@ -61,17 +64,23 @@ interface Turned = sig
   let spec had : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (p : role) -> (o : usize) -> (y : usize) -> (z : usize) -> (t : u32) -> (on : bool) -> (w : u32) -> bool
   (** So it is of the term e - 1, where e is not 0. *)
   let spec noted : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (p : role) -> (o : usize) -> (y : usize) -> (z : usize) -> (t : u32) -> (on : bool) -> (e : u32) -> bool
+  (** Name t is nobody's, and is noted as what the variable of the `for` loop that
+      h names is after it: a and g are 1 more than the terms of where that loop
+      starts and ends, and e, or 0, than one that is a step of it on from
+      something. *)
+  let spec passed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (t : usize) -> (h : u32) -> (a : u32) -> (e : u32) -> (e' : u32) -> (g : u32) -> bool
   (** The entries of `home`, `from` and `to` for the name t are right: max u32
       in `home` for a name that is nobody's, 0 for one that no loop is known to
       change, and else 1 more than that loop, counted in the function; and 1
-      more than the terms, or 0, with room for two that a round leaves. *)
-  let spec homely : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (t : usize) -> (h : u32) -> (a : u32) -> (e : u32) -> (e' : u32) -> bool
-  let spec filed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (home : [u32]) -> (from : [u32]) -> (to : [u32]) -> (to' : [u32]) -> (t : u32) -> bool
+      more than the terms, or 0, with room for two that a round leaves. Or they
+      are those of `passed`, whose g is not 0. *)
+  let spec homely : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (t : usize) -> (h : u32) -> (a : u32) -> (e : u32) -> (e' : u32) -> (g : u32) -> bool
+  let spec filed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (home : [u32]) -> (from : [u32]) -> (to : [u32]) -> (to' : [u32]) -> (till : [u32]) -> (t : u32) -> bool
   let give_rows : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (b : base) -> (size : [u8]) -> (long : [u8]) -> (by : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (still : [u32]) -> (own : inout mutable [u32]) -> (held : inout mutable [u32]) -> unit
     ensures len own = old (len own) && len held = old (len held)
-  let give_turns : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (home : inout mutable [u32]) -> (from : inout mutable [u32]) -> (to : inout mutable [u32]) -> (to' : inout mutable [u32]) -> unit
-    ensures len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to')
-    ensures forall (t in 0 .. 0xffff_ffff). b.term + t < get l.tend f ==> filed c k l n f b home from to to' t
+  let give_turns : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (home : inout mutable [u32]) -> (from : inout mutable [u32]) -> (to : inout mutable [u32]) -> (to' : inout mutable [u32]) -> (till : inout mutable [u32]) -> unit
+    ensures len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to') && len till = old (len till)
+    ensures forall (t in 0 .. 0xffff_ffff). b.term + t < get l.tend f ==> filed c k l n f b home from to to' till t
 end
 
 let spec idle (l : logic) (n : notes) (b : base) (t : usize) : bool @opaque
@@ -153,16 +162,23 @@ let spec at_note (b : base) (v : u32) : usize = b.op + (v -| 1)
 let spec noted (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (p : role) (o : usize) (y : usize) (z : usize) (t : u32) (on : bool) (e : u32) : bool @opaque
 = e = 0 || had c k l n f b p o y z t on (e - 1)
 
-let spec homely (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (t : usize) (h : u32) (a : u32) (e : u32) (e' : u32) : bool @opaque
+let spec passed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (t : usize) (h : u32) (a : u32) (e : u32) (e' : u32) (g : u32) : bool @opaque
+= let o : usize = b.op + (h -| 1) in
+  idle l n b t && h <> 0 && h < max u32 && o < get c.fend f && means c.class c.oname o = 101 && a <> 0 && g <> 0 && e = e' &&
+  plays c k l n f b o 0 0 (operand k o 0) (a - 1) && plays c k l n f b o 0 0 (operand k o 1) (g - 1) &&
+  (e = 0 || top c l b (e - 1) = 42 && takes l (b.term + (e - 1)) 2 && plays c k l n f b o 0 0 (operand k o 2) (arg_of l (b.term + (e - 1)) 1))
+
+let spec homely (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (t : usize) (h : u32) (a : u32) (e : u32) (e' : u32) (g : u32) : bool @opaque
 = let o : usize = b.op + (h -| 1) in
   let y = at_note b (get n.two o) in
   let z = at_note b (get n.one o) in
   let p = role_of k l n f b t in
-  h = 0 || h = max u32 && idle l n b t ||
+  g <> 0 && passed c k l n f b t h a e e' g ||
+  g = 0 && (h = 0 || h = max u32 && idle l n b t ||
   rounded c k n b o y z && int t - b.term < 0xffff_ffff && b.term <= t &&
   noted c k l n f b p o y z (t - b.term) false a &&
   noted c k l n f b p o y z (t - b.term) true e &&
-  noted c k l n f b p o y z (t - b.term) true e'
+  noted c k l n f b p o y z (t - b.term) true e')
 
 let is_idle (l : logic) (n : notes) (b : base) (t : usize) : bool
   ensures result = idle l n b t
@@ -327,7 +343,7 @@ with noted
   (a, e, e')
 
 let note_home (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (t : u32) (hi : u32) : (u32, u32, u32, u32)
-  ensures homely c k l n f b (b.term + t) result.0 result.1 result.2 result.3
+  ensures homely c k l n f b (b.term + t) result.0 result.1 result.2 result.3 0
 with homely
 = let tb : usize = b.term in
   let ob : usize = b.op in
@@ -344,27 +360,76 @@ with homely
       (h, a, e, e')))
 
 (* The entry t of function f is right in the four tables. *)
-let spec filed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : [u32]) (from : [u32]) (to : [u32]) (to' : [u32]) (t : u32) : bool @opaque
+let spec filed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : [u32]) (from : [u32]) (to : [u32]) (to' : [u32]) (till : [u32]) (t : u32) : bool @opaque
 = let tb : usize = b.term in
   let at : usize = tb + t in
-  at < len home && at < len from && at < len to && at < len to' && means c.class l.top at = 22 ==>
-  homely c k l n f b at home.[at] from.[at] to.[at] to'.[at]
+  at < len home && at < len from && at < len to && at < len to' && at < len till && means c.class l.top at = 22 ==>
+  homely c k l n f b at home.[at] from.[at] to.[at] to'.[at] till.[at]
 
-let file (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : inout mutable [u32]) (from : inout mutable [u32]) (to : inout mutable [u32]) (to' : inout mutable [u32]) (t : u32) (hi : u32) : unit
+let file (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : inout mutable [u32]) (from : inout mutable [u32]) (to : inout mutable [u32]) (to' : inout mutable [u32]) (till : inout mutable [u32]) (t : u32) (hi : u32) : unit
   requires t < hi
-  ensures len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to')
-  ensures filed c k l n f b home from to to' t
-  ensures forall (u in 0 .. t). old (filed c k l n f b home from to to' u) ==> filed c k l n f b home from to to' u
+  ensures len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to') && len till = old (len till)
+  ensures filed c k l n f b home from to to' till t
+  ensures forall (u in 0 .. t). old (filed c k l n f b home from to to' till u) ==> filed c k l n f b home from to to' till u
 with filed
 = let tb : usize = b.term in
   let at : usize = tb + t in
-  if meaning c.class l.top at <> 22 || at >= len home || at >= len from || at >= len to || at >= len to' then ()
+  if meaning c.class l.top at <> 22 || at >= len home || at >= len from || at >= len to || at >= len to' || at >= len till then ()
   else (
     let h, a, e, e' = note_home c k l n f b t hi in
     home.[at] <- h;
     from.[at] <- a;
     to.[at] <- e;
-    to'.[at] <- e')
+    to'.[at] <- e';
+    till.[at] <- 0)
+
+(* A term, 1 more than it, that is a step of loop o on from the name that the
+   loop has for its variable in a round, which starts as a, or, if that is not
+   noted, one that is nobody's. Or 0. *)
+let find_step (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (h : u32) (t : u32) (a : u32) (hi : u32) (home : [u32]) (from : [u32]) (to : [u32]) (to' : [u32]) : u32
+= let tb : usize = b.term in
+  let sure : mutable u32 = 0 in
+  let maybe : mutable u32 = 0 in
+  for w in 0 .. hi do
+    if sure <> 0 || the_top c l b w <> 42 || is_takes l (tb + w) 2 = false then ()
+    else (
+      let z = tb + nth_arg l (tb + w) 0 in
+      if row l.sort z <> row l.sort (tb + t) || meaning c.class l.top z <> 22 || z = tb + t ||
+         does_play c k l n f b o 0 0 (the_operand k o 2) (nth_arg l (tb + w) 1) = false then ()
+      else if row home z = h && row from z = a && (row to z = w + 1 || row to' z = w + 1) then (
+        let p = the_role k l n f b z in
+        if p.kind = 0 && p.v = the_before k f b o +| row k.gives o then sure <- w + 1 else ())
+      else if row home z = max u32 then maybe <- w + 1
+      else ())
+  done;
+  if sure <> 0 then sure else maybe
+
+(* Whether the name t, if it is nobody's, is noted as what the variable of the
+   loop h is after it, where the loop goes from u to u', and the step there. *)
+let note_past (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (t : u32) (h : u32) (u : u32) (u' : u32) (w : u32) : (bool, u32)
+  ensures result.0 ==> u < max u32 && u' < max u32 && homely c k l n f b (b.term + t) h (u +| 1) result.1 result.1 (u' +| 1)
+with homely, passed
+= let tb : usize = b.term in
+  let o : usize = b.op + (h -| 1) in
+  if h = 0 || h = max u32 || u = max u32 || u' = max u32 then (false, 0)
+  else if o >= row c.fend f || meaning c.class c.oname o <> 101 || is_idle l n b (tb + t) = false then (false, 0)
+  else if does_play c k l n f b o 0 0 (the_operand k o 0) u = false || does_play c k l n f b o 0 0 (the_operand k o 1) u' = false then (false, 0)
+  else (true, if w = 0 || the_top c l b (w - 1) <> 42 || is_takes l (tb + (w - 1)) 2 = false || does_play c k l n f b o 0 0 (the_operand k o 2) (nth_arg l (tb + (w - 1)) 1) = false then 0 else w)
+
+(* Puts the five words of the name t, where the tables have room. *)
+let lay (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : inout mutable [u32]) (from : inout mutable [u32]) (to : inout mutable [u32]) (to' : inout mutable [u32]) (till : inout mutable [u32]) (t : u32) (h : u32) (a : u32) (e : u32) (g : u32) (hi : u32) : unit
+  requires t < hi && homely c k l n f b (b.term + t) h a e e g
+  ensures len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to') && len till = old (len till)
+  ensures forall (v in 0 .. hi). old (filed c k l n f b home from to to' till v) ==> filed c k l n f b home from to to' till v
+with filed
+= let at : usize = b.term + t in
+  if at >= len home || at >= len from || at >= len to || at >= len to' || at >= len till then ()
+  else (
+    home.[at] <- h;
+    from.[at] <- a;
+    to.[at] <- e;
+    to'.[at] <- e;
+    till.[at] <- g)
 
 (* Names what the loops of function f have that no goal reads: of the four terms
    that a loop has for a buffer, in a round, before the loop, after a round and
@@ -410,13 +475,25 @@ let give_rows (c : core) (k : code) (l : logic) (f : usize) (b : base) (size : [
       done)
   done
 
-let give_turns (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : inout mutable [u32]) (from : inout mutable [u32]) (to : inout mutable [u32]) (to' : inout mutable [u32]) : unit
+let give_turns (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (home : inout mutable [u32]) (from : inout mutable [u32]) (to : inout mutable [u32]) (to' : inout mutable [u32]) (till : inout mutable [u32]) : unit
 = let tb = b.term in
   let te = row l.tend f in
   if te < tb then ()
   else (
     let hi : u32 = te - tb in
     for t in 0 .. hi
-      invariant len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to')
-      invariant forall (u in 0 .. t). filed c k l n f b home from to to' u
-    do file c k l n f b home from to to' t hi done)
+      invariant len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to') && len till = old (len till)
+      invariant forall (u in 0 .. t). filed c k l n f b home from to to' till u
+    do file c k l n f b home from to to' till t hi done;
+    for x in from_row l.xend f .. row l.xend f
+      invariant len home = old (len home) && len from = old (len from) && len to = old (len to) && len to' = old (len to') && len till = old (len till)
+      invariant forall (u in 0 .. hi). filed c k l n f b home from to to' till u
+    do
+      let t, u, u' = read_exit c.class l b.term (row l.term x) in
+      if t < hi && meaning c.class l.top (tb + t) = 22 then (
+        let h = row l.from x in
+        let w = find_step c k l n f b (b.op + (h -| 1)) h t (u +| 1) hi home from to to' in
+        let ok, e = note_past c k l n f b t h u u' w in
+        if ok then lay c k l n f b home from to to' till t h (u +| 1) e (u' +| 1) hi else ())
+      else ()
+    done)
