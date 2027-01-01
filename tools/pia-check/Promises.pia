@@ -657,13 +657,55 @@ let rec trace (c : core) (l : logic) (slot : [u32]) (pair : inout mutable [u32])
       else false)
     else false)
 
+(* Pairs the terms of the contract m of f with those of the goals of the
+   `ensures` of f. The first n values of the contract, which are what f takes
+   and then what it gives, have the terms that f has for them, not names that a
+   goal gives those. False if a goal is not like its row. *)
+let trace_rows (c : core) (k : code) (l : logic) (s : notes) (slot : [u32]) (pair : inout mutable [u32]) (new : inout mutable [u32]) (f : usize) (b : base) (m : usize) (n : u32) : bool
+  ensures len pair = old (len pair) && len new = old (len new)
+= let kb = from_row l.tend m in
+  let tb = from_row l.tend f in
+  let xb = from_row l.xend f in
+  let hi = row c.fend f in
+  let o : usize = if hi = 0 then 0 else hi - 1 in
+  let at : usize = kb in
+  let vb : usize = from_row k.vend m in
+  let alike : mutable bool = true in
+  for v in 0 .. n
+    invariant len pair = old (len pair)
+  do
+    let said = row k.said (vb + v) in
+    let x = the_own_value k f o v in
+    if said = 0 || row k.long (vb + v) <> 0 || is_buffer c k (vb + v) || is_known s b x = false then ()
+    else (
+      let u = the_term k b x in
+      if u < max u32 then put pair (at + (said - 1)) (u + 1) else ())
+  done;
+  let p : mutable usize = from_row c.fend f in
+  for x in from_row l.xend m .. row l.xend m
+    invariant len pair = old (len pair) && len new = old (len new)
+  do
+    if meaning c.class l.axiom x <> 16 then ()
+    else (
+      \ The rows are in the order of the `ensures`.
+      while p < hi && (meaning c.class c.oname p <> 2 || row c.parent p <> 0)
+        decreases hi - p
+      do p <- p + 1 done;
+      if p >= hi then ()
+      else (
+        let g : usize = from_row c.oend p in
+        (if g < row c.oend p && row l.asks g <> 0 then (
+           if trace c l slot pair new kb tb xb (row l.term x) (claim_of l tb g) (row l.facts g) 24 then () else alike <- false)
+         else ());
+        p <- p + 1))
+  done;
+  alike
+
 (* Works out `pair` and `slot` for the contract m of f. *)
 let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize) (size : [u8]) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (still : [u32]) (same : [u32]) (calls : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) : unit
   ensures len own = old (len own) && len held = old (len held)
   ensures len pair = old (len pair) && len slot = old (len slot) && len new = old (len new)
 = let kb = from_row l.tend m in
-  let tb = from_row l.tend f in
-  let xb = from_row l.xend f in
   let hi = row c.fend f in
   let o : usize = if hi = 0 then 0 else hi - 1 in
   for t in kb .. row l.tend m
@@ -671,8 +713,8 @@ let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize
   do put pair t 0; put slot t 0 done;
   \ The contract may name what a function gives that f passes its parameters on to.
   let its : base = { op = 0; term = kb; value = from_row k.vend m } in
-  (let s : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
-   let h : table = { pair = []; slot = []; same = same; calls = calls } in
+  let s : notes = { size = size; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
+  (let h : table = { pair = []; slot = []; same = same; calls = calls } in
    let q = row k.takes m in
    let lo = from_row c.fend f in
    for p' in lo .. hi
@@ -689,24 +731,12 @@ let find_one (c : core) (k : code) (l : logic) (f : usize) (b : base) (m : usize
        done)
      else ()
    done);
-  let p : mutable usize = from_row c.fend f in
-  for x in from_row l.xend m .. row l.xend m
-    invariant len pair = old (len pair) && len new = old (len new)
-  do
-    if meaning c.class l.axiom x <> 16 then ()
-    else (
-      \ The rows are in the order of the `ensures`.
-      while p < hi && (meaning c.class c.oname p <> 2 || row c.parent p <> 0)
-        decreases hi - p
-      do p <- p + 1 done;
-      if p >= hi then ()
-      else (
-        let g : usize = from_row c.oend p in
-        (if g < row c.oend p && row l.asks g <> 0 then (
-           let _ = trace c l slot pair new kb tb xb (row l.term x) (claim_of l tb g) (row l.facts g) 24 in ())
-         else ());
-        p <- p + 1))
-  done;
+  (if trace_rows c k l s slot pair new f b m (row k.takes m) then ()
+   else (
+     for t in kb .. row l.tend m
+       invariant len pair = old (len pair)
+     do put pair t 0 done;
+     let _ = trace_rows c k l s slot pair new f b m (row k.takes f) in ()));
   let at : usize = kb in
   let vb : usize = from_row k.vend m in
   let least = the_value b 0 in

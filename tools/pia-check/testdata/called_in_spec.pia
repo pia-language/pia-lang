@@ -1,0 +1,46 @@
+(* What tools/pia-check makes of an `ensures` that calls a plain function and
+   passes what it gives on to a specification function. *)
+
+let wide (a : u32) : usize = a
+
+let half (a : u32) : usize = a / 2
+
+let spec first (n : usize) (w : usize) : usize = n
+
+let spec both (n : usize) (w : usize) : bool = n <= w
+
+let under (x : u32) (y : u32) : usize
+  ensures result <= first (wide x) (half y)
+= 0
+
+let alike (x : u32) (y : u32) : bool
+  ensures result ==> both (half x) (wide y)
+= half x <= wide y
+
+let above (x : u32) : usize
+  requires wide x <= 100
+  ensures result = first (wide x + 1) 3
+= wide x + 1
+
+let at (xs : [u32]) (i : usize) : usize
+  requires i < len xs
+  ensures result = first (wide xs.[i]) 3
+= wide xs.[i]
+
+let write_first (xs : inout mutable [u32]) : unit
+  requires len xs = 2
+  ensures wide xs.[0] = 3
+  ensures both (wide xs.[0]) 4
+= xs.[0] <- 3
+
+let two (x : u32) (y : u32) : (a : usize, b : usize)
+  ensures a = first (wide x) 1 && b = first (half y) 2
+= (wide x, half y)
+
+let capped (x : u32) : usize
+  ensures result <= wide x && wide x <= first (wide x) 2
+= let k = wide x in if k > 4 then 4 else k
+
+let none_above (xs : [u32]) : usize
+  ensures forall (i in 0 .. len xs). first (wide xs.[i]) 2 >= half xs.[i]
+= 0

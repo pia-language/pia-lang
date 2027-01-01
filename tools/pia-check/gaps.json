@@ -149,9 +149,7 @@
   "tests/verify/destructuring.pia": {},
   "tests/verify/digit_separators.pia": {},
   "tests/verify/distinct_derives.pia": {},
-  "tests/verify/distinct_types.pia": {
-   "promises": 1
-  },
+  "tests/verify/distinct_types.pia": {},
   "tests/verify/division_facts.pia": {},
   "tests/verify/emit.pia": {},
   "tests/verify/error_set_unions.pia": {},
@@ -438,7 +436,7 @@
   "tests/verify/vacuity_externs.pia": {},
   "tests/verify/value_params.pia": {},
   "tests/verify/vec_allocator.pia": {
-   "promises": 3,
+   "promises": 1,
    "instances": 1
   },
   "tests/verify/vec_bump.pia": {

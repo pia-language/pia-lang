@@ -115,6 +115,7 @@ given_slice=${109}
 called_under=${110}
 below_zero=${111}
 called_in_loop=${112}
+called_in_spec=${113}
 
 asks() {
   said "$1" "$line"
@@ -569,8 +570,8 @@ if turn; then
   line=" promises that calls rely on are what a goal of the function called claims"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") promises are what a goal or the code says, not 10"
-  renamed "func.call 8" "func.return 9" "smt.apply_func 9"
-  code 10 30 16 28
+  renamed "func.call 9" "func.return 10" "smt.apply_func 9"
+  code 10 27 16 28
 fi
 
 # The same of a contract in more bits than its function's goals have, which are
@@ -983,7 +984,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   renamed "pia.to_bits 2" "smt.bv.concat 2" "smt.bv<0> : !smt.bv<36> 4" \
     "smt.bv<0> : !smt.bv<4> 4" "smt.bv<0> : !smt.bv<100> 4"
-  code 5 8 1 55
+  code 5 11 1 55
 fi
 
 # What goals take a function of a specification to mean is what its code gives.
@@ -2119,5 +2120,16 @@ func.call/func.calm/10/18
 scf.while/scf.whilx/4/2
 scf.for/scf.fox/12/11
 END
+fi
+
+# An `ensures` that passes what a plain function gives to a specification
+# function: the goals may have a name for what the function takes.
+if turn; then
+  core=$tmp/called_in_spec.core
+  "$piac" --verify --no-lint --core-file="$core" "$called_in_spec" >/dev/null ||
+    fail "piac, on called_in_spec"
+  expect 0 "$core" "9 promises that calls rely on are what a goal of the function called claims"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "0 more are taken on the compiler's word"
 fi
 echo PASS
