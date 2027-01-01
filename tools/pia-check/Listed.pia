@@ -27,6 +27,10 @@ interface Listed = sig
   let spec cleared : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> bool
   let is_cleared : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> bool
     ensures result = cleared c l b w
+  (** The same of an array of arrays, no more than d + 1 deep: zeros all through. *)
+  let spec cleared_all : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (d : u8) -> bool
+  let is_cleared_all : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (d : u8) -> bool
+    ensures result = cleared_all c l b w d
   (** Under the stores that term w is, no more than d, there is what a buffer of
       the type s has past its last element: zeros, or what the first of them puts
       where the type has no 0. *)
@@ -110,6 +114,19 @@ let is_cleared (c : core) (l : logic) (b : base) (w : u32) : bool
 with cleared
 = let tb : usize = b.term in
   the_top c l b w = 39 && is_takes l (tb + w) 1 && is_zero c l b (nth_arg l (tb + w) 0)
+
+let rec spec cleared_all (c : core) (l : logic) (b : base) (w : u32) (d : u8) : bool @opaque
+  decreases d
+= cleared c l b w || d <> 0 && top c l b w = 39 && takes l (b.term + w) 1 && cleared_all c l b (arg_of l (b.term + w) 0) (d - 1)
+
+let rec is_cleared_all (c : core) (l : logic) (b : base) (w : u32) (d : u8) : bool
+  ensures result = cleared_all c l b w d
+  decreases d
+with cleared_all
+= let tb : usize = b.term in
+  if is_cleared c l b w then true
+  else if d = 0 || the_top c l b w <> 39 || is_takes l (tb + w) 1 = false then false
+  else is_cleared_all c l b (nth_arg l (tb + w) 0) (d - 1)
 
 let spec based (c : core) (l : logic) (b : base) (s : usize) (w : u32) (d : u8) : bool @opaque
 = let e = down l b w d in

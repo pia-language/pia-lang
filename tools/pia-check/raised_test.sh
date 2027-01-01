@@ -82,6 +82,7 @@ unnamed=${76}
 doubly=${77}
 elsewhere=${78}
 earlier=${79}
+stacked=${80}
 
 asks() {
   said "$1" "$line"
@@ -631,8 +632,8 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") promises are of what slots hold, not 10"
   renamed "pia.fills 9" "pia.moved_out 8" "smt.array.store 7"
-  wanted 10 "$terms" "$(word 8)" 38
-  wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 29
+  wanted 10 "$terms" "$(word 8)" 35
+  wanted 10 $((terms + 2 * $(word 8))) "$(word 8)" 26
 
   # And its goals: of a store, that the slot is full or empty, and of what the code
   # says of slots, of the lengths of those slices and of their elements.
@@ -640,7 +641,7 @@ if turn; then
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   [ "$(asks "$core")" = 44 ] || fail "$(asks "$core") goals of slots ask what the code says, not 44"
   renamed "pia.moved 21" "pia.fills 40" "pia.moved_out 34" "pia.len 27" "smt.array.select 14" "smt.array.store 36" "smt.eq 17"
-  code 44 44 12 216
+  code 44 41 12 216
 fi
 
 # What a contract says that a function gives: the term its code makes of the
@@ -1464,6 +1465,23 @@ if turn; then
   for change in "2 s/bv<300>/bv<301>/g" "2 s/bv<2>/bv<3>/g" \
     "1 s/bv<3>/bv<2>/g" "1 s/value=3 /value=2 /g" "2 s/value=300 /value=301 /g" \
     "5 s/pia_contract.old/pia_contract.odd/g"; do
+    LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
+  done
+fi
+# What a row of an array of arrays, or of slices, has: read under quantifiers,
+# written at one element or whole, and made by the function.
+if turn; then
+  core=$tmp/stacked.core
+  "$piac" --verify --no-lint --core-file="$core" "$stacked" >/dev/null ||
+    fail "piac, on stacked"
+  expect 0 "$core" "17 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  for change in "1 s/bv<5>/bv<6>/g" "2 s/bv<3>/bv<4>/g" "1 s/bv<7>/bv<6>/g" \
+    "2 s/value=3 /value=4 /g" "12 s/value=1 /value=0 /g" \
+    "4 s/smt.array.store/smt.array.stare/g" "12 s/pia.store/pia.stare/g" \
+    "4 s/pia_contract.old/pia_contract.odd/g"; do
     LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
   done

@@ -1,0 +1,29 @@
+(* Arrays of arrays, and arrays of slices: what a row has, for raised_test.sh. *)
+
+(* A quantifier reads a row, one that the code names or one that another
+   quantifier does. *)
+let keep (rows : inout mutable [[u8]; 2]) (n : inout mutable [u8; 1]) : unit
+  ensures forall (i in 0 .. len rows.[1]). rows.[1].[i] = (old (rows.[1])).[i]
+= n.[0] <- 9
+
+let all (rows : [[u8; 4]; 3]) : bool
+  requires forall (i in 0 .. 3) (j in 0 .. 4). rows.[i].[j] <= 7
+  ensures result = true ==> rows.[2].[1] <= 7
+= true
+
+(* One element of one row is written, and the others stay. *)
+let set (xs : inout mutable [[u8; 4]; 2]) : unit
+  ensures xs.[1].[0] = 3 && xs.[1].[2] = old (xs.[1].[2])
+  ensures forall (j in 0 .. 4). xs.[0].[j] = old (xs.[0].[j])
+= xs.[1].[0] <- 3
+
+(* A whole row is, by a copy of another array. *)
+let fill (ys : [u8; 4]) (xs : inout mutable [[u8; 4]; 2]) : unit
+  ensures xs.[1].[2] = ys.[2] && xs.[0].[2] = old (xs.[0].[2])
+= xs.[1] <- ys
+
+(* An array of arrays that the function makes. *)
+let made (k : u8) : u8
+  ensures result = k
+= let vs : [[u8; 2]; 2] = [[1; k]; [4; 5]] in
+  vs.[0].[1]
