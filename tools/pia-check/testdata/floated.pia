@@ -1,0 +1,39 @@
+(* What `+`, `-`, `*`, `/` and the conversions give of floats, in a goal of their
+   own and under a contract, and the goal of a float that is turned into an integer
+   of each machine type. *)
+
+let mixed (x : f32) (y : f32) (a : [u8]) (i : usize) : u8
+  requires (x + y) * 0.5f32 > x / y ==> i < len a
+= if (x + y) * 0.5f32 > x / y then a.[i] else 0
+
+let apart (x : f64) (y : f64) (a : [u8]) (i : usize) : u8
+  requires -x < x - y ==> i < len a
+= if -x < x - y then a.[i] else 0
+
+let wider (x : f32) (k : i16) (a : [u8]) (i : usize) : u8
+  requires f64 x < f64 k ==> i < len a
+= if f64 x < f64 k then a.[i] else 0
+
+let nearest (x : f64) (k : u64) (a : [u8]) (i : usize) : u8
+  requires f32 x < f32 k ==> i < len a
+= if f32 x < f32 k then a.[i] else 0
+
+let bytes (x : f32) : u8
+= if x > -1.0f32 && x < 256.0f32 then u8 x else 0
+
+let small (x : f64) : i8
+= if x > -129.0f64 && x < 128.0f64 then i8 x else 0
+
+let halves (x : f32) (y : f64) : u32
+= if x > -1.0f32 && x < 65536.0f32 && y > -32769.0f64 && y < 1.0f64 then (let k : u32 = u16 x in if i16 y < 0 then k + 1 else k) else 0
+
+let words (x : f32) (y : f64) : i32
+= if y > -2147483649.0f64 && y < 2147483648.0f64 then i32 y
+  else if x >= -2147483648.0f32 && x < 2147483648.0f32 then i32 x else 0
+
+let longs (x : f32) (y : f64) : i64
+= if y >= -9223372036854775808.0f64 && y < 9223372036854775808.0f64 then i64 y
+  else if x > 0.0f32 && x < 18446744073709551616.0f32 && u64 x < 9 then 1 else 0
+
+let bin (x : f32) (a : [u8; 16]) : u8
+= if x >= 0.0f32 && x < 16.0f32 then (let k = u8 x in if k < 16 then a.[k] else 0) else 0

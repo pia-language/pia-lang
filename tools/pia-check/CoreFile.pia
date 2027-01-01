@@ -373,6 +373,9 @@ classes [
   [ 215; "const *" ]; [ 216; "const +" ]; [ 217; "const -" ];
   [ 218; "const <" ]; [ 219; "const <=" ]; [ 220; "const >" ]; [ 221; "const >=" ];
   [ 222; "const to_real" ]; [ 239; "const f32.to_real" ]; [ 239; "const f64.to_real" ]; [ 240; "f32" ]; [ 240; "f64" ];
+  [ 173; "fastmath=#arith.fastmath<none>" ];
+  [ 174; "arith.addf" ]; [ 175; "arith.subf" ]; [ 176; "arith.mulf" ]; [ 177; "arith.divf" ]; [ 178; "arith.negf" ];
+  [ 179; "pia.int_to_float" ]; [ 180; "pia.float_to_int" ]; [ 181; "arith.extf" ]; [ 182; "arith.truncf" ];
   [ 241; "arith.cmpf" ]; [ 242; "smt.bv.cmp pred=6 : i64" ]; [ 243; "smt.bv.cmp pred=7 : i64" ];
   [ 166; "fastmath=#arith.fastmath<none> predicate=1 : i64" ];
   [ 167; "fastmath=#arith.fastmath<none> predicate=2 : i64" ];

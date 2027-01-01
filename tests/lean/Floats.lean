@@ -8,6 +8,8 @@ that is not written, moved up by the exponent less 1. Infinity, whose exponent i
 greatest, then comes out one step past the greatest number, so it is above each.
 `order_sound`: the keys of two floats that are numbers are in the order of what the
 floats stand for, and are equal exactly where those are, as both zeros are.
+`fits_sound`: a float between the two literals of `past_low` and `past_top` is, cut to a
+whole number, in the machine type that they are for.
 -/
 
 namespace Pia.Floats
@@ -121,5 +123,65 @@ theorem one_32 : worth 23 1065353216 = 2 ^ 149 := by decide
 /-- To compare the bits alone is not enough: -2 is below -1, and its bits above. -/
 theorem key_needed : stands 23 true 1073741824 < stands 23 true 1065353216 ∧
     ¬ (BitVec.ofNat 32 (2 ^ 31 + 1073741824)).slt (BitVec.ofNat 32 (2 ^ 31 + 1065353216)) := by decide
+
+/-- A float is a multiple m of the least number above 0, of which u make 1. Above the
+number 1 below lo, or from lo on, it is cut to lo or more, and below the one 1 above hi
+to hi or less. -/
+theorem fits_sound (m u lo hi : Int) (hu : 0 < u) (h0 : lo ≤ 0) (h1 : 0 ≤ hi)
+    (a : (lo - 1) * u < m ∨ lo * u ≤ m) (b : m < (hi + 1) * u) :
+    lo ≤ m.tdiv u ∧ m.tdiv u ≤ hi := by
+  have hl : (lo - 1) * u < m := by
+    rcases a with a | a
+    · exact a
+    · have : (lo - 1) * u = lo * u - u := by rw [Int.sub_mul, Int.one_mul]
+      omega
+  by_cases h : 0 ≤ m
+  · rw [Int.tdiv_eq_ediv_of_nonneg h]
+    have l := Int.ediv_nonneg h (Int.le_of_lt hu)
+    have g := Int.ediv_lt_of_lt_mul hu b
+    omega
+  · have e : m.tdiv u = -((-m) / u) := by
+      rw [← Int.tdiv_eq_ediv_of_nonneg (by omega : 0 ≤ -m), Int.neg_tdiv, Int.neg_neg]
+    have l := Int.ediv_nonneg (by omega : 0 ≤ -m) (Int.le_of_lt hu)
+    have g : (-m) / u < 1 - lo := Int.ediv_lt_of_lt_mul hu (by
+      have : (1 - lo) * u = -((lo - 1) * u) := by rw [← Int.neg_mul]; congr 1; omega
+      omega)
+    omega
+
+/-- Without the bounds it would not be: one at the number 1 below lo is cut to that. -/
+theorem fits_needed : ¬ (-128 ≤ (-129 * 8 : Int).tdiv 8) := by decide
+
+/-- The literals of `past_top`, and those of `past_low`, whose bits are 2^32 or 2^64 more
+than the number below 0 that piac writes, so that without the sign this is left. -/
+theorem tops_32 :
+    worth 23 1124073472 = 2 ^ 7 * 2 ^ 149 ∧
+    worth 23 1132462080 = 2 ^ 8 * 2 ^ 149 ∧
+    worth 23 1191182336 = 2 ^ 15 * 2 ^ 149 ∧
+    worth 23 1199570944 = 2 ^ 16 * 2 ^ 149 ∧
+    worth 23 1325400064 = 2 ^ 31 * 2 ^ 149 ∧
+    worth 23 1333788672 = 2 ^ 32 * 2 ^ 149 ∧
+    worth 23 1593835520 = 2 ^ 63 * 2 ^ 149 ∧
+    worth 23 1602224128 = 2 ^ 64 * 2 ^ 149 := by decide +kernel
+theorem tops_64 :
+    worth 52 4638707616191610880 = 2 ^ 7 * 2 ^ 1074 ∧
+    worth 52 4643211215818981376 = 2 ^ 8 * 2 ^ 1074 ∧
+    worth 52 4674736413210574848 = 2 ^ 15 * 2 ^ 1074 ∧
+    worth 52 4679240012837945344 = 2 ^ 16 * 2 ^ 1074 ∧
+    worth 52 4746794007248502784 = 2 ^ 31 * 2 ^ 1074 ∧
+    worth 52 4751297606875873280 = 2 ^ 32 * 2 ^ 1074 ∧
+    worth 52 4890909195324358656 = 2 ^ 63 * 2 ^ 1074 ∧
+    worth 52 4895412794951729152 = 2 ^ 64 * 2 ^ 1074 := by decide +kernel
+theorem lows_32 :
+    worth 23 (2 ^ 31 - 1082130432) = 1 * 2 ^ 149 ∧
+    worth 23 (2 ^ 31 - 1023344640) = 129 * 2 ^ 149 ∧
+    worth 23 (2 ^ 31 - 956301056) = 32769 * 2 ^ 149 ∧
+    worth 23 (2 ^ 31 - 822083584) = 2 ^ 31 * 2 ^ 149 ∧
+    worth 23 (2 ^ 31 - 553648128) = 2 ^ 63 * 2 ^ 149 := by decide +kernel
+theorem lows_64 :
+    worth 52 (2 ^ 63 - 4616189618054758400) = 1 * 2 ^ 1074 ∧
+    worth 52 (2 ^ 63 - 4584629236291076096) = 129 * 2 ^ 1074 ∧
+    worth 52 (2 ^ 63 - 4548635486205247488) = 32769 * 2 ^ 1074 ∧
+    worth 52 (2 ^ 63 - 4476578029604175872) = 2147483649 * 2 ^ 1074 ∧
+    worth 52 (2 ^ 63 - 4332462841530417152) = 2 ^ 63 * 2 ^ 1074 := by decide +kernel
 
 end Pia.Floats

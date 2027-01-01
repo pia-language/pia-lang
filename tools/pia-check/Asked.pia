@@ -61,8 +61,8 @@ module Pia.Check.Asked : Asked
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { former, latter, the_former, the_latter, get, flag, means, start, arg_of, takes, is_takes, row, mark, meaning, from_row, nth_arg, put }
-import Pia.Check.Forms.Forms { spelt, is_spelt, exactly, is_exactly, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number, breadth, chosen, is_chosen, the_breadth, reckoned, is_reckoned, is_opened, is_whole, opened, whole }
-import Pia.Check.Floats.Floats { side, the_side }
+import Pia.Check.Forms.Forms { spelt, is_spelt, exactly, is_exactly, of_one, is_of_one, base, notes, known, term_at, operand, has, top, of_two, zero, is_of_two, is_zero, is_known, the_term, the_operand, does_have, the_top, wide_as, the_width, near, same_number, is_same_number, breadth, chosen, is_chosen, the_breadth, reckoned, is_reckoned, is_opened, is_whole, opened, whole, in_type, is_in_type }
+import Pia.Check.Floats.Floats { side, the_side, turns, does_turn, turned_from, the_turned_from }
 import Pia.Check.Values.Values { size_said, the_size_said, of_value, of_length, the_length, inside, the_inside, fenced, is_fenced, confined, is_confined, exact, is_exact, most, is_most, unsigned, is_unsigned, tally_of, the_tally, tallied, is_tallied, padded, is_padded, shift_in, the_shift_in, reach, the_reach, the_value, number_size, spells, bare, worked, joined, holds_it, base_of, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it, sized, the_size }
 import Pia.Check.Names.Names { does_end_it, does_test, ends_it, is_measurable, is_owned, long_at, made_by, measurable, owned, tests, the_long }
 import Pia.Check.Parts.Parts { applied, drops, does_drop, gauged, head, is_applied, is_gauged, the_head, tag_of, is_tag_of, part_of, is_part_of, long_of, is_long_of, held_of, is_held_of }
@@ -263,6 +263,10 @@ interface Asked = sig
   (** Term u says so of such an element, z, as type t of the buffer has it. *)
   let spec side_in : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (t : usize) -> (u : u32) -> (z : u32) -> bool
   let spec sides_in : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (v : u32) -> (t : usize) -> (u : u32) -> bool
+  (** Operation p makes a float of one operand, or an integer of a float. *)
+  let spec turner : (c : core) -> (p : usize) -> bool
+  (** Term w is what it gives of the operand that w names, as value v. *)
+  let spec recast : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (p : usize) -> (v : u32) -> (w : u32) -> bool
   (** The type of value v of function g. *)
   let spec typed_at : (k : code) -> (g : usize) -> (v : u32) -> u32
   (** Term u says that of an element of operand a of operation p, a buffer, as
@@ -372,10 +376,6 @@ interface Asked = sig
   let spec ranged : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (x : u32) -> (u : u32) -> bool
   (** Term u, or x where it says x and something that implies what is true, as
       piac writes of a specification function in the body. *)
-  (** Term z says that term w is a number of the type named s. *)
-  let spec in_type : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (w : u32) -> (s : usize) -> bool
-  let is_in_type : (c : core) -> (l : logic) -> (b : base) -> (z : u32) -> (w : u32) -> (s : usize) -> bool
-    ensures result = in_type c l b z w s
   (** What `clear` gives, or what an `if` in z chooses where its condition says
       no more than that this is a number of the type of operand 0 of operation
       p, whose value z stands for: such a value is one. *)
@@ -523,11 +523,11 @@ let spec home (c : core) (k : code) (l : logic) (g : usize) : base
 = { op = start c.fend g; term = start l.tend g; value = start k.vend g }
 
 let spec left (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
-= if q = 241 then side l b d w false
+= if q = 241 then side l b d w false else if q >= 174 && q <= 177 then arg_of l (b.term + w) 1
   else if q = 71 || q = 69 && d = 88 then arg_of l (b.term + arg_of l (b.term + w) 0) 0 else arg_of l (b.term + w) 0
 
 let spec right (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
-= if q = 241 then side l b d w true
+= if q = 241 then side l b d w true else if q >= 174 && q <= 177 then arg_of l (b.term + w) 2
   else if q = 71 || q = 69 && d = 88 then arg_of l (b.term + arg_of l (b.term + w) 0) 1
   else if q = 75 then arg_of l (b.term + arg_of l (b.term + w) 1) 0
   else arg_of l (b.term + w) 1
@@ -1030,6 +1030,13 @@ let spec under_real (c : core) (l : logic) (b : base) (w : u32) : u32 @opaque
   if top c l b w = 41 && top c l b (arg_of l (b.term + w) 0) = 239 then x
   else arg_of l (b.term + arg_of l (b.term + (if top c l b x = 36 then arg_of l (b.term + x) 2 else x)) 0) 1
 
+let spec turner (c : core) (p : usize) : bool
+= means c.class c.oname p >= 178 && means c.class c.oname p <= 182
+
+let spec recast (c : core) (k : code) (l : logic) (g : usize) (b : base) (p : usize) (v : u32) (w : u32) : bool @opaque
+= let q = means c.class c.oname p in
+  has k p 1 && (if q = 178 then means c.class k.detail p = 173 else bare k l p) && turns c l b q w (turned_from l b q w) (get k.types ((home c k l g).value + v))
+
 let spec on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool @opaque
 = if binder c p then quantified c k l n g b s p v w
   else if means c.class c.oname p = 104 then fetched c k l n g b s p w
@@ -1037,6 +1044,7 @@ let spec on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
   else if means c.class c.oname p = 83 then lent c k l n g b s p w
   else if means c.class c.oname p = 102 then leaves c k l n g s p
   else if counter c p then has k p 1 && tallies c k l g b p w
+  else if turner c p then recast c k l g b p v w
   else if means c.class c.oname p = 156 then has k p 1 && padded c l b w (arg_of l (b.term + w) 1)
   else if means c.class c.oname p = 248 then has k p 1 && top c l b w = 39 && takes l (b.term + w) 1
   else if means c.class c.oname p = 210 || means c.class c.oname p = 211 then dealt c k l g b p v w
@@ -1151,18 +1159,6 @@ let spec freed (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : ba
 let spec clear (c : core) (l : logic) (n : notes) (b : base) (z : u32) : u32 @opaque
 = if top c l b z = 36 && takes l (b.term + z) 3 && get n.fine (b.term + arg_of l (b.term + z) 0) = 1 then arg_of l (b.term + z) 1 else z
 
-let spec in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool @opaque
-= let x = arg_of l (b.term + z) 0 in
-  let y = arg_of l (b.term + z) 1 in
-  let lo = arg_of l (b.term + x) 0 in
-  let hi = arg_of l (b.term + y) 1 in
-  let p : near = start l.nend s + 9 in
-  s < len c.class && c.class.[s] >= 96 && c.class.[s] <= 100 &&
-  of_two c l b z 18 x y && of_two c l b x 30 lo w && of_two c l b y 30 w hi &&
-  top c l b lo = 29 && top c l b hi = 29 &&
-  same_number l.names p 44 (start l.nend (get l.top (b.term + lo)) + 30) 62 &&
-  same_number l.names (p + wide_as l.names p + 2) 62 (start l.nend (get l.top (b.term + hi)) + 30) 62
-
 let spec lifted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (p : usize) (z : u32) : u32 @opaque
 = let x = arg_of l (b.term + z) 1 in
   if clear c l n b z <> z then clear c l n b z
@@ -1171,6 +1167,7 @@ let spec lifted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
 let spec next_term (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : u32 @opaque
 = if binder c p then freed c k l n g b s p (arg_of l (b.term + arg_of l (b.term + w) 1) 1) else if means c.class c.oname p = 104 then seat c k l n g b s p (arg_of l (b.term + w) 1) else if means c.class c.oname p = 83 then arg_of l (b.term + w) 1
   else if means c.class c.oname p = 150 then seat c k l n g b s p (arg_of l (b.term + arg_of l (b.term + w) 0) 1)
+  else if turner c p then turned_from l b (means c.class c.oname p) w
   else if counter c p then tally_of l b (means c.class c.oname p) (counted_on c k l g p) w
   else if means c.class c.oname p = 156 || means c.class c.oname p = 210 || means c.class c.oname p = 211 then arg_of l (b.term + w) 1
   else if means c.class c.oname p = 248 then arg_of l (b.term + w) 0
@@ -1179,6 +1176,7 @@ let spec next_term (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b 
 let spec of_one_on (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v : u32) (i : u8) : u8 @opaque
 = if i = 0 then 0 else if binder c p then 250 else if means c.class c.oname p = 104 then typed c k l g v
   else if means c.class c.oname p = 156 || means c.class c.oname p = 210 || means c.class c.oname p = 211 then typed c k l g v
+  else if turner c p then (if means c.class c.oname p = 180 then typed c k l g v else 250)
   else if counter c p then (if means c.class c.oname p <> 140 || i <= counted_on c k l g p +| 1 then typed c k l g v else 0)
   else if means c.class c.oname p = 119 then (if i <= 68 || of_float c k l g p then 250 else 0) else if means c.class c.oname p = 150 then 250 else if means c.class c.oname p = 83 then 65 else i
 
@@ -1369,12 +1367,12 @@ let the_left (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
   ensures result = left l b q d w
 = let tb : usize = b.term in
   let x = nth_arg l (tb + w) 0 in
-  if q = 241 then the_side l b d w false else if q = 71 || q = 69 && d = 88 then nth_arg l (tb + x) 0 else x
+  if q = 241 then the_side l b d w false else if q >= 174 && q <= 177 then nth_arg l (tb + w) 1 else if q = 71 || q = 69 && d = 88 then nth_arg l (tb + x) 0 else x
 
 let the_right (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
   ensures result = right l b q d w
 = let tb : usize = b.term in
-  if q = 241 then the_side l b d w true
+  if q = 241 then the_side l b d w true else if q >= 174 && q <= 177 then nth_arg l (tb + w) 2
   else if q = 71 || q = 69 && d = 88 then nth_arg l (tb + nth_arg l (tb + w) 0) 1
   else (
     let y = nth_arg l (tb + w) 1 in
@@ -2335,6 +2333,13 @@ with under_real
     let z = if the_top c l b x = 36 then nth_arg l (tb + x) 2 else x in
     nth_arg l (tb + nth_arg l (tb + z) 0) 1)
 
+let is_recast (c : core) (k : code) (l : logic) (g : usize) (b : base) (p : usize) (v : u32) (w : u32) : bool
+  ensures result = recast c k l g b p v w
+with recast
+= let q = meaning c.class c.oname p in
+  let vb : usize = from_row k.vend g in
+  does_have k p 1 && (if q = 178 then meaning c.class k.detail p = 173 else is_bare k l p) && does_turn c l b q w (the_turned_from l b q w) (row k.types (vb + v))
+
 let is_on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (v : u32) (w : u32) : bool
   ensures result = on_one c k l n g b s p v w
 with on_one
@@ -2344,6 +2349,7 @@ with on_one
   else if q = 150 then is_vacant c k l n g b s p w
   else if q = 83 then is_lent c k l n g b s p w
   else if q = 102 then does_leave c k l n g s p
+  else if q >= 178 && q <= 182 then is_recast c k l g b p v w
   else if q >= 138 && q <= 140 then does_have k p 1 && does_tally c k l g b p w
   else if q = 156 then (
     let tb : usize = b.term in
@@ -2375,24 +2381,6 @@ with clear
 = let tb : usize = b.term in
   if the_top c l b z = 36 && is_takes l (tb + z) 3 && row n.fine (tb + nth_arg l (tb + z) 0) = 1 then nth_arg l (tb + z) 1 else z
 
-let is_in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usize) : bool
-  ensures result = in_type c l b z w s
-with in_type
-= if s >= len c.class then false
-  else if c.class.[s] < 96 || c.class.[s] > 100 then false
-  else (
-    let tb : usize = b.term in
-    let x = nth_arg l (tb + z) 0 in
-    let y = nth_arg l (tb + z) 1 in
-    let lo = nth_arg l (tb + x) 0 in
-    let hi = nth_arg l (tb + y) 1 in
-    let p : int{0..0x1_0000_0008} = from_row l.nend s + 9 in
-    let q : near = from_row l.nend (row l.top (tb + lo)) + 30 in
-    let r : near = from_row l.nend (row l.top (tb + hi)) + 30 in
-    is_of_two c l b z 18 x y && is_of_two c l b x 30 lo w && is_of_two c l b y 30 w hi &&
-    the_top c l b lo = 29 && the_top c l b hi = 29 &&
-    is_same_number l.names p 44 q 62 && is_same_number l.names (p + the_width l.names p + 2) 62 r 62)
-
 let the_lifted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (p : usize) (z : u32) : u32
   ensures result = lifted c k l n g b p z
 with lifted
@@ -2409,6 +2397,7 @@ with next_term
   let tb : usize = b.term in
   if q = 9 || q = 10 then the_freed c k l n g b s p (nth_arg l (tb + nth_arg l (tb + w) 1) 1) else if q = 104 then the_seat c k l n g b s p (nth_arg l (tb + w) 1) else if q = 83 then nth_arg l (tb + w) 1
   else if q = 150 then the_seat c k l n g b s p (nth_arg l (tb + nth_arg l (tb + w) 0) 1)
+  else if q >= 178 && q <= 182 then the_turned_from l b q w
   else if q >= 138 && q <= 140 then the_tally l b q (the_counted c k l g p) w
   else if q = 156 || q = 210 || q = 211 then nth_arg l (tb + w) 1
   else if q = 248 then nth_arg l (tb + w) 0
@@ -2420,6 +2409,7 @@ with of_one_on
 = let q = meaning c.class c.oname p in
   if i = 0 then 0 else if q = 9 || q = 10 then 250 else if q = 104 then the_typed c k l g v
   else if q = 156 || q = 210 || q = 211 then the_typed c k l g v
+  else if q >= 178 && q <= 182 then (if q = 180 then the_typed c k l g v else 250)
   else if q >= 138 && q <= 140 then (if q <> 140 || i <= the_counted c k l g p +| 1 then the_typed c k l g v else 0)
   else if q = 119 then (if i <= 68 || is_of_float c k l g p then 250 else 0) else if q = 150 then 250 else if q = 83 then 65 else i
 
