@@ -60,6 +60,19 @@ A type's default heap and its object cache are each one static record of about s
 
 The two rows were measured in different sessions, `default_64` as the median of 5 repetitions when its own change was made, so compare each with its own row only. The times vary by about a quarter between runs on this shared machine; the instructions do not vary, and the other cases' did not change. `default_64`'s calls reach the module that owns the heap, whose interface says that `take` and `give` touch no static ([#1840](https://github.com/pia-language/pia-lang/issues/1840)).
 
+### A word of free blocks
+
+Since [#1300](https://github.com/pia-language/pia-lang/issues/1300) a heap made with `Pia.Mem.Heap.make` keeps a word of free blocks of its smallest tier, as each thread's default heaps already did ([ADR 0132](../../../docs/adr/0132-types-share-spans-through-one-span-pool.md), section 7). When the word is empty, `take` asks the tier for every free block of one span at once. After that it hands out the word's blocks with a count of trailing zeros, and `give` puts a block of that span back with one `or`, so neither walks the tier's books. `trim` and `close` give the word back. Both sides were built the same way and run one after the other on a 4-core Intel Xeon at 2.10 GHz cloud container, the median of 3 repetitions:
+
+| Case | Before, ns | After, ns | C++, ns | Rust, ns | Before, instructions | After, instructions | C++ | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| pair_64 | 31.0 | 6.1 | 8.8 | 11.3 | 293 | 120 | 144 | 162 |
+| swap_64 | 41.0 | 13.3 | 16.3 | 22.7 | 498 | 250 | 287 | 326 |
+| pair_4k | 32.3 | 24.9 | 30.8 | 35.1 | 284 | 288 | 601 | 619 |
+| pair_1m | 31.6 | 32.1 | 17.7 | 20.8 | 317 | 321 | 369 | 387 |
+
+The larger tiers do four more instructions each, to pass over the word's checks. With the same `piac`, the proof cost of `Pia.Mem.Heap` rose from 151M to 191M, and it took 108 s to prove with three jobs, where it took 68 s with four before.
+
 ## Build times
 
 On the same kind of machine, with `tools/bench/build_times.py --runs 1` and a `piac` from the branch that added the `default_64` and `box` cases, in seconds. Pia's clean build proves the nine library modules the cases import, `Pia.Mem.Heap` in 194 s of it; the full table is on [Build times](../../../docs/build-times.md).
