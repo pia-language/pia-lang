@@ -82,6 +82,9 @@ interface Sizes = sig
   let spec tamed : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (v : u32) -> (y : u32) -> bool
   let the_value : (l : logic) -> (s : usize) -> size
     ensures result = value l s
+  let the_size : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> (n : u32) -> size
+    ensures result = sized class l tb xb w u y n
+    decreases n
   let is_less : (a : size) -> (b : size) -> bool
     ensures result = less a b
   let read : (b : [u8]) -> (p : place) -> (n : u32) -> (i : u32) -> (acc : u64) -> size

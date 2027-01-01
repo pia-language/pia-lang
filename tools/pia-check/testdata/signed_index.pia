@@ -1,0 +1,13 @@
+(* An index that its type lets be below 0, where piac asks that it is not. *)
+
+let at (xs : [u8]) (i : i32) : u8
+  requires 0 <= i && i < len xs
+= xs.[i]
+
+let near (xs : [u8]) (i : i32) : u8
+= if i < 0 || i >= len xs then 0 else xs.[i]
+
+let steps (n : int{-10..10}) : u32
+= let k : mutable u32 = 0 in
+  for i in -10 .. n step 2 do k <- 1 done;
+  k

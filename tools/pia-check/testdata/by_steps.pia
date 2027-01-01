@@ -1,0 +1,26 @@
+(* Loops that go in steps, and what their variable is after them: the first number
+   no less than the end that is a whole number of steps from the start. *)
+
+let evens (n : int{0..1000}) : usize
+  ensures result <= n + 1
+= let k : mutable usize = 0 in
+  for i in 0 .. n step 2
+    invariant k <= i
+  do k <- k + 1 done;
+  k
+
+let count (n : int{0..1000}) : usize
+  ensures 3 * result <= n + 2
+= let k : mutable usize = 0 in
+  for i in 0 .. n step 3
+    invariant 3 * k = i
+  do k <- k + 1 done;
+  k
+
+let last (n : int{0..1000}) (lo : int{0..50}) : usize
+  ensures result <= n + 7 || result <= lo
+= let k : mutable usize = lo in
+  for i in lo .. n step 7
+    invariant k <= i
+  do k <- i done;
+  k

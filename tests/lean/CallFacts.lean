@@ -65,7 +65,8 @@ the call's own terms put for the contract's constants. This file proves:
    the facts give proves it without them, and `eased_sound`
    (tools/pia-check/Calls.pia): so it does under a quantifier.
    `exit_sound` (tools/pia-check/Exits.pia): what piac says of the loop's
-   variable there can be met, whatever is true. `end_sound`
+   variable there can be met, whatever is true, `exit_by_sound` of steps that
+   are not 1, by `step_bits`. `end_sound`
    (tools/pia-check/Ends.pia): the condition that a `while` loop ended by is
    not so there, of the values it left.
    `at_most_sound` (tools/pia-check/Ranges.pia): what the facts of a goal say
@@ -98,7 +99,7 @@ the call's own terms put for the contract's constants. This file proves:
    values, `clear_needed` of a repeated claim that reads a name,
    `entry_needed` of a body that assumes more than its contract asks for,
    `bare_needed` of an axiom that names a constant, `one_needed` of a loop
-   that takes steps of two, `flat_needed` of a clause with a quantifier that
+   that takes steps of two up to the greatest number there is, `flat_needed` of a clause with a quantifier that
    is given a term with the variable it binds, and `left_needed`,
    `kept_needed` and `lead_needed` of an invariant that no goal proved after an
    iteration, that reads a constant whose changes the rule does not see, or
@@ -495,6 +496,103 @@ theorem one_needed : ∃ hi : BitVec 8, (0#8).slt hi = true ∧
     ∀ k : BitVec 8, ¬ (hi.sle k = true ∧ (k + -hi).slt 2#8 = true ∧ k.srem 2#8 = 0#8) :=
   ⟨127#8, by decide, by decide⟩
 
+/-- What piac says of k, the variable of a loop from lo to hi by steps of d. -/
+inductive LeavesBy (lt ge eq add minus rem zero : Op) (k : Nat) (lo hi d : Term) : Term → Prop where
+  | stays : LeavesBy lt ge eq add minus rem zero k lo hi d
+      (.app .imp [.app .neg [.app lt [lo, hi]], .app eq [.con k, lo]])
+  | ends : LeavesBy lt ge eq add minus rem zero k lo hi d
+      (.app .imp [.app lt [lo, hi], .app .both [.app .both [.app ge [.con k, hi],
+        .app lt [.app add [.con k, .app minus [hi]], d]],
+        .app eq [.app rem [.app add [.con k, .app minus [lo]], d], .app zero []]]])
+  | under {p t} : LeavesBy lt ge eq add minus rem zero k lo hi d t →
+      LeavesBy lt ge eq add minus rem zero k lo hi d (.app .imp [p, t])
+
+/-- x is where a loop from l to h by steps of d stops: no less than h, less than
+d past it, and a whole number of steps from l. -/
+def Stops (S : Sem U) (lt ge add minus rem zero : Op) (l h d x : U) : Prop :=
+  ∀ e : Env U, ∀ k lo hi st : Env U → U, k e = x → lo e = l → hi e = h → st e = d →
+    S.yes (S.op ge [k, hi] e) ∧ S.yes (S.op lt [S.op add [k, S.op minus [hi]], st] e) ∧
+      S.op rem [S.op add [k, S.op minus [lo]], st] e = S.op zero [] e
+
+/-- `left`, of a loop by steps of d, a literal: when there is a number where such
+a loop stops, which `room` is for (`step_bits`), k can be that, or lo where the
+loop does not run. -/
+theorem exit_by_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {lo hi d : Term}
+    {lt ge eq add minus rem zero : Op} (same : ∀ g h e, S.yes (S.op eq [g, h] e) ↔ g e = h e)
+    (hlo : Free (· = k) lo) (hhi : Free (· = k) hi) (hd : Free (· = k) d)
+    (room : ∀ a, G a → Holds S a (.app lt [lo, hi]) → ∃ x, Stops S lt ge add minus rem zero
+      (eval S a lo fun _ => default) (eval S a hi fun _ => default) (eval S a d fun _ => default) x)
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧
+      ∀ t, LeavesBy lt ge eq add minus rem zero k lo hi d t → Holds S b t := by
+  classical
+  have pick : ∃ x, (¬ Holds S a (.app lt [lo, hi]) → x = eval S a lo fun _ => default) ∧
+      (Holds S a (.app lt [lo, hi]) → Stops S lt ge add minus rem zero (eval S a lo fun _ => default)
+        (eval S a hi fun _ => default) (eval S a d fun _ => default) x) := by
+    by_cases h : Holds S a (.app lt [lo, hi])
+    · obtain ⟨x, hx⟩ := room a ha h
+      exact ⟨x, fun n => absurd h n, fun _ => hx⟩
+    · exact ⟨_, fun _ => rfl, fun y => absurd y h⟩
+  obtain ⟨v, hstay, hstop⟩ := pick
+  let b : Asg U := fun c => if c = k then v else a c
+  have hba : ∀ c, c ≠ k → b c = a c := fun c hc => by simp [b, hc]
+  have elo : eval S b lo = eval S a lo := eval_free S (N := (· = k)) hba lo hlo
+  have ehi : eval S b hi = eval S a hi := eval_free S (N := (· = k)) hba hi hhi
+  have ed : eval S b d = eval S a d := eval_free S (N := (· = k)) hba d hd
+  have hlt : Holds S b (.app lt [lo, hi]) ↔ Holds S a (.app lt [lo, hi]) := by
+    simp only [Holds, eval, evals, elo, ehi]
+  have hk : b k = v := by simp [b]
+  refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, fun t ht => ?_⟩
+  induction ht with
+  | stays =>
+      unfold Holds; simp only [eval, evals]
+      rw [S.imp, S.neg, same]
+      intro h
+      have h' : ¬ Holds S a (.app lt [lo, hi]) := fun g => h (by simpa [Holds, eval, evals] using hlt.2 g)
+      rw [hk, elo]; exact hstay h'
+  | ends =>
+      unfold Holds; simp only [eval, evals]
+      rw [S.imp, S.both, S.both, same]
+      intro h
+      have h' : Holds S a (.app lt [lo, hi]) := hlt.1 (by simpa [Holds, eval, evals] using h)
+      have := hstop h' (fun _ => default) (fun _ => b k) (eval S b lo) (eval S b hi) (eval S b d)
+        hk (by rw [elo]) (by rw [ehi]) (by rw [ed])
+      exact ⟨⟨this.1, this.2.1⟩, this.2.2⟩
+  | under _ ih =>
+      unfold Holds at ih ⊢; simp only [eval, evals]
+      rw [S.imp]
+      exact fun _ => ih
+
+/-- There is such a number of 68 bits or more, where both ends have no sign and
+are below 2 to the 66, and the step is below 2 to the 64 and not 0. -/
+theorem step_bits {w : Nat} (hw : 68 ≤ w) (lo hi d : BitVec w) (l0 : 0 ≤ lo.toInt) (h0 : 0 ≤ hi.toInt)
+    (hl : lo.toInt < 2 ^ 66) (hh : hi.toInt < 2 ^ 66) (d0 : 0 < d.toInt) (hd : d.toInt < 2 ^ 64)
+    (lt : lo.slt hi = true) :
+    ∃ x : BitVec w, hi.sle x = true ∧ (x + -hi).slt d = true ∧ (x + -lo).srem d = 0#w := by
+  rw [BitVec.slt_iff_toInt_lt] at lt
+  have hp : (2 : Int) ^ 68 ≤ ((2 ^ w : Nat) : Int) := by
+    have : (2 : Nat) ^ 68 ≤ 2 ^ w := Nat.pow_le_pow_right (by omega) hw
+    exact_mod_cast this
+  let n : Int := (hi.toInt - lo.toInt + d.toInt - 1) / d.toInt
+  have e1 : d.toInt * n ≤ hi.toInt - lo.toInt + d.toInt - 1 := Int.mul_ediv_self_le (by omega)
+  have e2 : hi.toInt - lo.toInt + d.toInt - 1 < d.toInt * n + d.toInt := by
+    have := Int.lt_mul_ediv_self_add (x := hi.toInt - lo.toInt + d.toInt - 1) d0
+    exact this
+  let m : Int := d.toInt * n
+  have e1' : m ≤ hi.toInt - lo.toInt + d.toInt - 1 := e1
+  have e2' : hi.toInt - lo.toInt + d.toInt - 1 < m + d.toInt := e2
+  have small : ∀ z : Int, 0 ≤ z → z < 2 ^ 67 → (z.bmod (2 ^ w)) = z := fun z a b =>
+    Int.bmod_eq_of_le (by omega) (by omega)
+  have hx : (BitVec.ofInt w (lo.toInt + m)).toInt = lo.toInt + m := by
+    rw [BitVec.toInt_ofInt]; exact small _ (by omega) (by omega)
+  refine ⟨BitVec.ofInt w (lo.toInt + m), ?_, ?_, ?_⟩
+  · rw [BitVec.sle_iff_toInt_le, hx]; omega
+  · rw [← BitVec.sub_eq_add_neg, BitVec.slt_iff_toInt_lt, BitVec.toInt_sub, hx, small _ (by omega) (by omega)]; omega
+  · apply BitVec.eq_of_toInt_eq
+    rw [← BitVec.sub_eq_add_neg, BitVec.toInt_srem, BitVec.toInt_sub, hx, small _ (by omega) (by omega), BitVec.toInt_zero]
+    have : lo.toInt + m - lo.toInt = d.toInt * n := by show lo.toInt + d.toInt * n - lo.toInt = _; omega
+    rw [this]; exact Int.mul_tmod_right _ _
+
 /-- The variables' values, but x for variable v. -/
 def Env.at (e : Env U) (v : Nat) (x : U) : Env U := fun w => if w = v then x else e w
 
@@ -538,6 +636,13 @@ inductive Chain (S : Sem U) : (Asg U → Prop) → (Asg U → Prop) → Prop whe
       Chain S F G → Counts S lt ge eq add minus rem one zero → Free (· = k) lo → Free (· = k) hi →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
       Chain S F (fun a => G a ∧ ∀ t, Leaves lt ge eq add minus rem one zero k lo hi t → Holds S a t)
+  | exit_by {F G : Asg U → Prop} {k : Nat} {lo hi d : Term} {lt ge eq add minus rem zero : Op} :
+      Chain S F G → (∀ g h e, S.yes (S.op eq [g, h] e) ↔ g e = h e) →
+      Free (· = k) lo → Free (· = k) hi → Free (· = k) d →
+      (∀ a, G a → Holds S a (.app lt [lo, hi]) → ∃ x, Stops S lt ge add minus rem zero
+        (eval S a lo fun _ => default) (eval S a hi fun _ => default) (eval S a d fun _ => default) x) →
+      (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
+      Chain S F (fun a => G a ∧ ∀ t, LeavesBy lt ge eq add minus rem zero k lo hi d t → Holds S a t)
   | lent {F G : Asg U → Prop} {k v : Nat} {p t : Term} {sel eq all : Op} {I : U → Prop} :
       Chain S F G → Buffers S sel eq all I → Free (· = k) t →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
@@ -651,6 +756,10 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
   | exit _ hS hlo hhi hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
       obtain ⟨b, _, hG, hk⟩ := exit_sound S hS hlo hhi hb a ha
+      exact ⟨b, hG, hk⟩
+  | exit_by _ hs hlo hhi hd room hb ih =>
+      intro hF; obtain ⟨a, ha⟩ := ih hF
+      obtain ⟨b, _, hG, hk⟩ := exit_by_sound S hs hlo hhi hd room hb a ha
       exact ⟨b, hG, hk⟩
   | lent _ hS ht hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
@@ -2452,6 +2561,33 @@ theorem counted_sound {W : Type} (lo hi : Int) (I : W → Int → Prop) (v : Nat
       have := next m (by omega) (ih (by omega))
       simpa [Int.add_assoc] using this
   exact ⟨lo + (hi - lo).toNat, by omega, by omega, all _ (Nat.le_refl _)⟩
+
+/-- So it does by steps of d: it leaves its variable at the first number no less
+than hi that is a whole number of steps from lo. -/
+theorem counted_by_sound {W : Type} (lo hi d : Int) (hd : 0 < d) (I : W → Int → Prop) (v : Nat → W)
+    (first : I (v 0) lo)
+    (next : ∀ m : Nat, lo + d * m < hi → I (v m) (lo + d * m) → I (v (m + 1)) (lo + d * m + d)) :
+    ∃ k m, (¬ lo < hi → k = lo) ∧ (lo < hi → hi ≤ k ∧ k - hi < d ∧ (k - lo).tmod d = 0) ∧ I (v m) k := by
+  by_cases h : lo < hi
+  · let n : Nat := ((hi - lo + d - 1) / d).toNat
+    have h0 : 0 ≤ (hi - lo + d - 1) / d := Int.ediv_nonneg (by omega) (by omega)
+    have hn : (n : Int) = (hi - lo + d - 1) / d := Int.toNat_of_nonneg h0
+    have e1 : d * n ≤ hi - lo + d - 1 := by rw [hn]; exact Int.mul_ediv_self_le (by omega)
+    have e2 : hi - lo + d - 1 < d * n + d := by rw [hn]; exact Int.lt_mul_ediv_self_add hd
+    have all : ∀ m : Nat, m ≤ n → I (v m) (lo + d * m) := by
+      intro m
+      induction m with
+      | zero => intro _; simpa using first
+      | succ m ih =>
+        intro hm
+        have hle : d * ((m : Int) + 1) ≤ d * n := Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+        rw [Int.mul_add, Int.mul_one] at hle
+        have := next m (by omega) (ih (by omega))
+        simpa [Int.mul_add, Int.add_assoc] using this
+    refine ⟨lo + d * n, n, fun g => absurd h g, fun _ => ⟨by omega, by omega, ?_⟩, all n (Nat.le_refl _)⟩
+    have : lo + d * n - lo = d * n := by omega
+    rw [this]; exact Int.mul_tmod_right _ _
+  · exact ⟨lo, 0, fun _ => rfl, fun g => absurd g h, first⟩
 
 /-- An invariant that is proved of a name that stays as it is says nothing of
 what the loop leaves its variable at, though no goal reads that name for

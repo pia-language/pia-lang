@@ -101,6 +101,9 @@ unread=${95}
 like_shaped=${96}
 typed_sums=${97}
 by_round=${98}
+by_steps=${99}
+signed_index=${100}
+squares=${101}
 
 asks() {
   said "$1" "$line"
@@ -1787,7 +1790,7 @@ if turn; then
   core=$tmp/by_round.core
   "$piac" --verify --no-lint --core-file="$core" "$by_round" >/dev/null ||
     fail "piac, on by_round"
-  expect 0 "$core" "10 goals ask what the rules here say of the code"
+  expect 0 "$core" "13 goals ask what the rules here say of the code"
   expect 0 "$core" "0 more are taken on the compiler's word"
   args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
@@ -1796,5 +1799,52 @@ if turn; then
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((args + $(word 5) + 2 * $(word 6) + 15)) 7
   expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+fi
+
+# After a loop that goes in steps its variable is no less than the end and less than
+# a step past it. It is not always less than one past it, and that it is a whole
+# number of other steps from the start is not so either.
+if turn; then
+  core=$tmp/by_steps.core
+  "$piac" --verify --no-lint --core-file="$core" "$by_steps" >/dev/null ||
+    fail "piac, on by_steps"
+  expect 0 "$core" "18 more are a loop's invariant"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for at in "97 26" "103 32"; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + ${at% *})) "${at#* }"
+    expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+  done
+fi
+
+# That an index is not below 0 is asked of the number that the code indexes with,
+# and of 0: not of the buffer's length, nor of the least that the type holds. That
+# the index is within bounds has the same term in it.
+if turn; then
+  core=$tmp/signed_index.core
+  "$piac" --verify --no-lint --core-file="$core" "$signed_index" >/dev/null ||
+    fail "piac, on signed_index"
+  expect 0 "$core" "7 goals ask what the rules here say of the code"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for at in "20 1" "21 6"; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + ${at% *})) "${at#* }"
+    expect 0 "$tmp/bad.core" "2 more ask for something that no rule here says yet"
+  done
+fi
+
+# A product has room for a loop's variable twice by its type, which the loop's first
+# goal shows, and for a number made narrower. What it is a product of counts.
+if turn; then
+  core=$tmp/squares.core
+  "$piac" --verify --no-lint --core-file="$core" "$squares" >/dev/null ||
+    fail "piac, on squares"
+  expect 0 "$core" "9 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + 10)) 1
+  expect 0 "$tmp/bad.core" "2 more ask for something that no rule here says yet"
 fi
 echo PASS

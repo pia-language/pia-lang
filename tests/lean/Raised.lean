@@ -209,8 +209,8 @@ theorem kept_in_right {w s : Nat} {t : BitVec w} {inside : Prop} [Decidable insi
     exact ⟨by rw [BitVec.toInt_ofInt, kept hn hs], hn⟩
 
 /-- What an operation gives may be of its type's size, which can be less than
-its operands' sizes say, where a goal of its own says that it is in its type.
-Its term is the same, so it still has to have room for them. -/
+its operands' sizes say, where a goal of its own says that it is in its type,
+a sum and a loop's variable made a number alike. Its term is the same, so it still has to have room for them. -/
 theorem in_type_right {w a b : Nat} {x : BitVec w} {m : Int} (hx : Right x m a)
     (hl : -2 ^ b < m) (hh : m < 2 ^ b) : Right x m b := by
   refine ⟨hx.1, ?_⟩
