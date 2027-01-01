@@ -73,6 +73,7 @@ import Pia.Check.Promises.Promises as P
 import Pia.Check.Restated.Restated as W
 import Pia.Check.Calls.Calls { work }
 import Pia.Check.Given.Given { give_arrays, tally_calls }
+import Pia.Check.Fitted.Fitted { tightened, peaked, later, is_later, note_tight, note_peaks }
 import Pia.Check.Contents.Contents as Seen
 import Pia.Check.States.States { calm, timed, hushed, note_states, note_still, check_calm, check_timed, check_hushed }
 
@@ -545,6 +546,36 @@ with ranged_right
   do
     if x < len ranged && ranged.[x] = 0 && does_hold c l z f x then ranged.[x] <- 1 else ()
   done
+
+(* Fact x of function f is so where a loop's variable is of the type that the
+   code gives it, and x is of an operation after the one that does. *)
+let spec fitted_right (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (kinds : [u32]) (late : [u32]) (peak : [u32]) (z : terms) (f : usize) (b : base) (x : usize) : bool @opaque
+= holds c l z f x && later l f peak x && peaked l f late peak && Seen.kinds_right c k l own held f b kinds && tightened c k l own f b kinds z.held.kinds late
+
+let mark_fitted (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (kinds : [u32]) (late : [u32]) (peak : [u32]) (z : terms) (f : usize) (b : base) (ranged : inout mutable [u8]) : unit
+  requires peaked l f late peak && Seen.kinds_right c k l own held f b kinds && tightened c k l own f b kinds z.held.kinds late
+  ensures forall (x in 0 .. len ranged). ranged.[x] <> 0 ==> old ranged.[x] <> 0 || fitted_right c k l own held kinds late peak z f b x
+with fitted_right
+= for x in from_row l.xend f .. row l.xend f
+    invariant forall (y in 0 .. len ranged). ranged.[y] <> 0 ==> old ranged.[y] <> 0 || fitted_right c k l own held kinds late peak z f b y
+  do
+    if x < len ranged && ranged.[x] = 0 && is_later l f peak x && does_hold c l z f x then ranged.[x] <- 1 else ()
+  done
+
+(* Marks the facts of f that are so by that. It writes over what the goals of f
+   were matched with. *)
+let try_fitted (c : core) (k : code) (l : logic) (by : [u32]) (own : [u32]) (held : [u32]) (kinds : [u32]) (shut : [u8]) (fine : [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : [u32]) (low : [u32]) (last : [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) (tight : inout mutable [u32]) (late : inout mutable [u32]) (peak : inout mutable [u32]) (f : usize) (b : base) (ranged : inout mutable [u8]) : unit
+  requires len subst <= 0xffff_ffff && used <= len subst
+  requires Seen.kinds_right c k l own held f b kinds
+  ensures len subst = old (len subst) && used <= len subst
+= if len tight > len late || note_tight c k l by own f b kinds tight late = false || note_peaks l f late peak = false then ()
+  else (
+    for t in from_row l.tend f .. row l.tend f do put rule t 0 done;
+    note_facts c l tight f rule clause off subst at new used;
+    let how : table = { rule = rule; clause = clause; off = off; subst = subst } in
+    let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = tight } in
+    let z : terms = { fine = fine; how = how; reach = reach; low = low; held = w; last = last } in
+    mark_fitted c k l own held kinds late peak z f b ranged)
 
 (* u of the conditions before what goal g of operation i claims hold there
    anyway, and the goal asks what the invariant says. *)
@@ -1047,7 +1078,9 @@ let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : 
       bidden <- bidden +| held'';
       beyond <- beyond +| over;
       (if row c.how f = 0 && (first = 0 || row c.how first <> 7 || row c.why first <> row c.fname f) then () else (asks <- asks +| asked; lacks <- lacks +| unasked));
-      (if mine then (borne <- borne +| again; bare <- bare +| (lack -| again)) else ()))
+      (if mine then (borne <- borne +| again; bare <- bare +| (lack -| again)) else ());
+      \ Last of all, as it writes over the tables of the goals of f.
+      try_fitted c k l by own held kinds shut fine rule clause off subst reach low last first' new' used from whose inner f b ranged)
   done;
   \ Whoever looks for clauses next finds it as it was.
   for i in 0 .. used do put subst i 0 done;

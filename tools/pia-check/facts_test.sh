@@ -54,7 +54,8 @@ done
 # says: it is right in itself. With another number for the range's end it is
 # only where that is no less, which one that is below 0 is not known to be.
 # One that starts with 0 is read as a number, not compared digit by digit, and
-# 2 facts say of a number's type what it does not. No length is below 0, so with
+# 2 facts say of a loop's variable what its type does not, but none does with a
+# greater end. No length is below 0, so with
 # such an end the facts say what cannot be and the rest follows from them: some
 # of the 48 by that alone, and 4 as the solver proves.
 ends() {
@@ -62,7 +63,7 @@ ends() {
   expect 0 "$tmp/bad.core" "48 more say nothing, name a value"
   expect 0 "$tmp/bad.core" "$2 more are taken on the compiler's word"
 }
-ends 98446744073709551615 2
+ends 98446744073709551615 0
 ends 08446744073709551615 2
 ends 00000000000000000000 2
 ends -8446744073709551615 4

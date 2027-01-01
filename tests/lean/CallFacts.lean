@@ -28,6 +28,9 @@ the call's own terms put for the contract's constants. This file proves:
    of such clauses, one under a quantifier too, where the terms put for a
    clause's constants may read its variable, but none that a quantifier of the
    clause's own has there.
+   `spans_sound` (tools/pia-check/Spans.pia): or of a number worked out from
+   names, by the types of those, and `fitted_sound` (tools/pia-check/Fitted.pia)
+   by the type that the code gives a loop's variable.
    `kind_sound` (tools/pia-check/Contents.pia): what such a clause asks of an
    element of an array may be what the type of its elements says, and
    `number_sound`: what it asks of a name for a number what that one's says.
@@ -994,6 +997,34 @@ theorem spans_sound (S : Sem U) {sel sto all ite plus minus : Op} {R : Type} {In
     | two _ _ hg hx hy => simp only [eval, evals]; exact gives _ _ _ _ _ _ e hg hx hy
     | less _ _ hg hx hy => simp only [eval, evals]; exact takes _ _ _ _ _ e hg hx hy
   exact asks a e (any _ _ _ hk)
+
+/-- `fits_in` in Fitted.pia: a name may be taken to have the range of the type that
+the code makes of the loop's variable. `own` are the names of one loop, k that
+of its variable and h that of whether a round is run. In each round k is in the
+range, which is what the goal claims that it fits. That goal assumes no fact that
+rests on this, by `later`. Whatever the other names are, those of the loop can be
+what they are in a round, or no round is run, h says so, and k is any number in
+the range. Either way k is in it. -/
+theorem fitted_sound {U : Type} {p : U → Prop} {own : Nat → Prop} {Round : Asg U → Prop} {k h : Nat} (no u : U)
+    (hk : own k) (hh : own h) (apart : k ≠ h) (fits : ∀ b, Round b → p (b k)) (some : p u) (a : Asg U) :
+    ∃ b : Asg U, (∀ n, ¬ own n → b n = a n) ∧ p (b k) ∧ (Round b ∨ b h = no) := by
+  by_cases hr : ∃ b : Asg U, (∀ n, ¬ own n → b n = a n) ∧ Round b
+  · obtain ⟨b, hb, hround⟩ := hr
+    exact ⟨b, hb, fits b hround, Or.inl hround⟩
+  · refine ⟨fun n => if n = k then u else if n = h then no else a n, ?_, ?_, Or.inr ?_⟩
+    · intro n hn
+      have h1 : n ≠ k := fun e => hn (e ▸ hk)
+      have h2 : n ≠ h := fun e => hn (e ▸ hh)
+      simp [h1, h2]
+    · simpa using some
+    · simp [Ne.symm apart]
+
+/-- It needs the range to have a number in it (`has_any`): where a loop runs no
+round each goal in it is so, one that says that the variable fits in a type of no
+number too. -/
+theorem fitted_needed :
+    ∃ (p : Nat → Prop) (Round : Asg Nat → Prop), (∀ b, Round b → p (b 0)) ∧ ¬ ∃ b : Asg Nat, p (b 0) :=
+  ⟨fun _ => False, fun _ => False, fun _ hb => hb, fun ⟨_, hb⟩ => hb⟩
 
 /-- `owed`: z is a part of a condition, or of a fact before where it reads no
 variable, or a bound that those facts and the conditions `qs`, which read no

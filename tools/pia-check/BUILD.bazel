@@ -168,6 +168,20 @@ pia_library(
 )
 
 pia_library(
+    name = "fitted",
+    src = "Fitted.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":names",
+        ":sizes",
+        ":spans",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "spans",
     src = "Spans.pia",
     target_compatible_with = PIA_TARGETS,
@@ -835,6 +849,7 @@ pia_library(
         ":copies",
         ":core_file",
         ":cuts",
+        ":fitted",
         ":forms",
         ":given",
         ":inlined",
@@ -1626,6 +1641,7 @@ sh_test(
         "$(rootpath testdata/unread.pia)",
         "$(rootpath testdata/like_shaped.pia)",
         "$(rootpath testdata/typed_sums.pia)",
+        "$(rootpath testdata/by_round.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1649,6 +1665,7 @@ sh_test(
         "testdata/unread.pia",
         "testdata/like_shaped.pia",
         "testdata/typed_sums.pia",
+        "testdata/by_round.pia",
         "testdata/either_cut.pia",
         "testdata/relaid.pia",
         "testdata/regained.pia",

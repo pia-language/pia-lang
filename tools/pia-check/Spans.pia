@@ -38,6 +38,8 @@ interface Spans = sig
   let spec spelt : (l : logic) -> (p : near) -> span
   (** Those of a number of the type s - 1, or where s is 0xffff_ffff, of a length. *)
   let spec by_name : (c : core) -> (l : logic) -> (s : u32) -> span
+  let the_by_name : (c : core) -> (l : logic) -> (s : u32) -> span
+    ensures result = by_name c l s
   (** Those of a number that is d deep in what a buffer of the type s - 1 has. *)
   let spec by_part : (c : core) -> (l : logic) -> (s : u32) -> (d : u32) -> span
   (** Those of either of two. *)
