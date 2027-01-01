@@ -570,7 +570,7 @@ genrule(
 )
 
 cc_test(
-    name = "extern_ranges_run_test",
+    name = "extern_ranges_c_test",
     srcs = [
         "extern_ranges_test.c",
         ":extern_ranges_obj",
