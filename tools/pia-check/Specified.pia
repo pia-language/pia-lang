@@ -613,7 +613,7 @@ with founded
         else (
           (if len subst <= 0xffff_ffff then note_row c l kinds m any fine shut last rule clause off subst reach low first new used else ());
           for t in lo .. hi do put inner t 0 done;
-          note c k l at size long by own one two since held still fine inner from whose g b (row l.tend m) start';
+          note c k l at size long by own one two since held still fine inner from whose g b (row l.tend m) start' false;
           let how' : table = { rule = rule; clause = clause; off = off; subst = subst } in
           let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = shut; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } in
           let z : terms = { fine = fine; how = how'; reach = reach; low = low; held = w; last = last } in

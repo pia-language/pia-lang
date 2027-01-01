@@ -1669,6 +1669,7 @@ sh_test(
         "$(rootpath testdata/sieve.pia)",
         "$(rootpath testdata/vector_push.pia)",
         "$(rootpath testdata/given_slice.pia)",
+        "$(rootpath testdata/called_under.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1701,6 +1702,7 @@ sh_test(
         "testdata/inner_while.pia",
         "testdata/sieve.pia",
         "testdata/vector_push.pia",
+        "testdata/called_under.pia",
         "testdata/given_slice.pia",
         "testdata/shift_kept.pia",
         "testdata/floated.pia",

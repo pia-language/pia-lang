@@ -112,6 +112,7 @@ inner_while=${106}
 sieve=${107}
 vector_push=${108}
 given_slice=${109}
+called_under=${110}
 
 asks() {
   said "$1" "$line"
@@ -374,7 +375,10 @@ if turn; then
     fail "piac, on always"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   [ "$(asks "$core")" = 20 ] || fail "$(asks "$core") goals of quantifiers ask what the code says, not 20"
-  renamed "smt.forall 18" "generic.t 18" "smt.implies 18" "spec.count 19"
+  renamed "smt.forall 18" "generic.t 18" "smt.implies 18" "spec.count 20"
+  # By another name for what `count` gives the goal still follows from what its
+  # contract says, and that is then what nobody has shown.
+  expect 0 "$tmp/bad.core" "1 more say something else, such as what a result is of what a call is given"
   code 20 30 3 72
 fi
 
@@ -2024,6 +2028,32 @@ pia.store/pia.stora 10 1
 func.call/func.calm 5 4
 bv<1>/bv<2> 13 0
 pia.lent/pia.lenu 1 1
+END
+fi
+
+# A claim of every element that calls a plain function of it: in an `ensures`, in
+# what a loop keeps, beside what the element was, and in what a call is asked for.
+if turn; then
+  core=$tmp/called_under.core
+  "$piac" --verify --no-lint --core-file="$core" "$called_under" >/dev/null ||
+    fail "piac, on called_under"
+  expect 0 "$core" "15 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more may be more than a call is asked for"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n m; do
+    LC_ALL=C sed "s/$from/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more may be more than a call is asked for"
+  done <<'END'
+smt.bv.mul/smt.bv.add/1/0
+pia.mul/pia.add/1/0
+pia.load/pia.loae/9/2
+func.call/func.calm/8/2
+pia_contract.old/pia_contract.olx/1/0
+value=3 /value=4 /4/2
+bv<400>/bv<401>/3/0
+bv<65025>/bv<65026>/3/2
 END
 fi
 echo PASS
