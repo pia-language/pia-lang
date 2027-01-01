@@ -12,6 +12,7 @@ interface Loops @abi(c) = sig
     ensures result = hi - lo
   let sum_from : (lo : i16) -> (hi : i16) -> i32
     requires lo <= hi
+  let window : () -> i32
 end
 
 (* How many times the loop runs, from `lo` up to `hi - 1`. *)
@@ -27,6 +28,17 @@ let sum_from (lo : i16) (hi : i16) : i32 =
     invariant s >= (i - lo) * -32768 && s <= (i - lo) * 32767
   do
     s <- s + i
+  done;
+  s
+
+(* Two literals, the first below zero (#2565): the sum of -200 to 2, which
+   no i8 or u8 loop variable could give. *)
+let window () : i32 =
+  let s : mutable i32 = 0 in
+  for d in -200 .. 3
+    invariant s >= (d + 200) * -200 && s <= (d + 200) * 2
+  do
+    s <- s + d
   done;
   s
 

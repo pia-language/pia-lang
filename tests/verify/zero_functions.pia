@@ -1,0 +1,44 @@
+(* `zeros` cannot fill a function (#2568): the reference would be null,
+   and a call through it is proved from its arrow's contract alone. A
+   variant whose first case holds no function has a zero.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let op = type (x : u8) -> u8 requires x < 100 ensures result > 0
+let entry = type { f : (x : u8) -> u8 ensures result > 0; tag : u8 }
+let some_op = type | None | Some of op
+let ready = type | Has of op | Never
+let row = type { entries : [entry; 2]; n : u8 }
+
+let succ (x : u8) : u8 requires x < 100 ensures result > 0 = x + 1
+let one (x : u8) : u8 ensures result > 0 = 1
+
+let table () : u8 =
+  let t : mutable [entry; 2] = zeros in
+  10 / t.[0].f 3
+
+let payload () : u8 =
+  let t : mutable [ready; 2] = zeros in
+  match t.[0] with | Has f -> 10 / f 3 | Never -> 1
+
+let nested () : u8 =
+  let t : mutable [row; 1] = zeros in
+  t.[0].n
+
+(* A table of functions that may be missing starts empty. *)
+let slots (i : int{0..1}) : u8 =
+  let t : mutable [some_op; 2] = zeros in
+  t.[1] <- Some (op succ);
+  match t.[i] with | Some f -> 10 / f 3 | None -> 1
+
+(* Or it is filled from a literal. *)
+let filled () : u8 =
+  let t : mutable [entry; 2] = [{ f = one; tag = 0 }; { f = one; tag = 1 }] in
+  10 / t.[0].f 3
+
+(* Expected report.
+// CHECK: zero_functions.pia:16:32: failed: zero is a value of 'entry', which holds a function
+// CHECK: zero_functions.pia:20:32: failed: zero is a value of 'ready', which holds a function
+// CHECK: zero_functions.pia:24:30: failed: zero is a value of 'row', which holds a function
+// CHECK-NOT: failed:
+// CHECK: 3 failed
+*)

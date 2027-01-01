@@ -86,9 +86,29 @@ nav:
       - What a type has to promise: book/concepts.md
       - Functions as values: book/functions.md
       - Memory that grows: book/memory.md
+      - Sensors of different kinds: book/mixed.md
       - State that lasts: book/state.md
       - Several things at once: book/together.md
       - Calling C, and what you trust: book/foreign.md
+      - What a call may keep: book/keeps.md
+      - Saying what you mean: book/lemmas.md
+      - When proofs get slow: book/fast.md
+      - What a tank is: book/theory.md
+      - Code that meets a theory: book/meets.md
+      - More than one tank: book/many.md
+      - Nearly equal: book/floats.md
+      - In time: book/cost.md
+      - Keeping a secret: book/secrets.md
+      - Programs that write programs: book/metas.md
+      - Code that reads your types: book/derives.md
+      - Proofs that write themselves: book/tactics.md
+      - A language for rules: book/rules.md
+      - From Pia to the machine: book/machine.md
+      - "Project: the whole controller": book/controller.md
+      - Port and prove: book/port.md
+      - Reading a goal report: book/report.md
+      - The words of Pia: book/words.md
+      - Coming from another language: book/coming.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md

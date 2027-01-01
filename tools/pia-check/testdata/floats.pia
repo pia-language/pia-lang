@@ -1,0 +1,36 @@
+(* Each comparison of two floats, in 32 bits or 64, and with a constant. *)
+
+let most (a : [f32]) : f32
+  requires len a > 0
+= let m : mutable f32 = a.[0] in
+  for i in 1 .. len a do if a.[i] > m then m <- a.[i] else () done;
+  m
+
+let at_least (x : f64) (y : f64) (a : [u8]) (i : usize) : u8
+  requires x >= y ==> i < len a
+= if x >= y then a.[i] else 0
+
+let below (x : f64) (y : f64) (a : [u8]) (i : usize) : u8
+  requires x < y ==> i < len a
+= if x < y then a.[i] else 0
+
+let at_most (x : f32) (y : f32) (a : [u8]) (i : usize) : u8
+  requires x <= y ==> i < len a
+= if x <= y then a.[i] else 0
+
+let same (x : f32) (y : f32) (a : [u8]) (i : usize) : u8
+  requires x = y ==> i < len a
+= if x = y then a.[i] else 0
+
+let other (x : f64) (y : f64) (a : [u8]) (i : usize) : u8
+  requires x <> y ==> i < len a
+= if x <> y then a.[i] else 0
+
+let negative (x : f32) (a : [u8]) (i : usize) : u8
+  requires x < -2.5f32 ==> i < len a
+= if x < -2.5f32 then a.[i] else 0
+
+(* A value that is not a number is not above the limit, and is given back. *)
+let limited (x : f32) : f32
+  ensures result <= 1.0f32 || result <> result
+= if x > 1.0f32 then 1.0f32 else x

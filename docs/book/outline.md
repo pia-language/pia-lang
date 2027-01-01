@@ -1,45 +1,7 @@
 # What is coming
 
-These are the chapters of [the Pia book](index.md) that aren't written yet, with what each will teach. A change to Pia that opens up a new way to use it adds a line here, under the chapter it belongs to, until that chapter is written. After that it changes the chapter itself.
-
-## Part 3: Building bigger things
-
-**Sensors of different kinds.** A `box Sensor`, for a list of sensors whose kind is known only when the program runs. It waits for [issue 2521](https://github.com/pia-language/pia-lang/issues/2521).
-
-**What a call may keep.** What a call may keep of what it was lent (`@stores`), and `writable x`, proved when something lent has come back.
-
-## Part 4: Proving more
-
-**Specifications and lemmas.** Spec functions, quantifiers and proofs by induction. No water is lost between readings.
-
-**Keeping proofs fast.** Opaque functions, lints and the cost report.
-
-**Theories.** Sorts, axioms and models. What a tank is, apart from any code. A step with a guard: water is drawn only from a tank that holds some, said once and proved wherever a step draws. A state for each tank of several, by its name (`let level (id : int) : mutable int`, `unused`), a level that the pump's thread and the tap's share, each with a side of its own (`let side`, `@side`, `fresh`), and a concept whose requirements say what state they change (`@changes`).
-
-**Code that meets a theory.** `@refines` and `@implements`.
-
-**Real numbers and floats.** Rounding and tolerance, for flow in litres a second.
-
-**Promises about cost.** `costs` and stack bounds, for a control step that ends in time.
-
-**Keeping a secret.** `secret t`, `select` and `reveal`, a `tells` clause that says what the program may show of the key and the proof that it shows no more, and the check that the compiled code's time tells nobody the controller's key.
+These are the parts of [the Pia book](index.md) that aren't written yet, with what each will teach. A change to Pia that opens up a new way to use it changes the chapter that teaches the subject. If there is no such chapter, it adds a line here until there is one.
 
 ## Part 5: Making the language yours
 
-**Programs that write programs.** `let meta`, quotes, splices and hygiene.
-
-**Operators and derives.** Operators of your own, and `@derive`.
-
-**Writing theories and proofs with code.** State machines from a table, and tactics.
-
-**A language for control rules.** A table of rules that compiles only if no rule can overflow the tank. Then two larger languages to read: regular expressions, written as raw string literals, `R"(\d+)"`, and the layers and tiles of a neural network.
-
-**How Pia compiles, and how to extend it.** MLIR, `@lower` and proved lowerings.
-
-**Project: the whole controller.** Everything so far, in one package.
-
-**Port and prove.** Take a short C function from one of the [case studies](../cases/index.md), port it, find the bug from its counterexample, and prove the fix.
-
-## Appendices
-
-Keywords and attributes, how to read a goal report, and short guides for readers coming from C++, Rust and OCaml.
+**Larger languages.** Two to read, after [the language for rules](rules.md): regular expressions, written as raw string literals, `R"(\d+)"`, and the layers and tiles of a neural network.

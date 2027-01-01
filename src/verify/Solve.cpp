@@ -451,6 +451,13 @@ constexpr unsigned long long kCoreRlimit = 1000000;
 // full query, so it is kept small (4M put five library files over the
 // proof gate, Pia.Linalg +16%).
 constexpr unsigned long long kSuccessorRlimit = 1000000;
+// The budget of the attempt in `solve` that int-blasts a quantified goal in
+// Z3's SAT core (#2561). The goals it is for, a range fact extended by a
+// point where an array is read at `k - 1` beside `k`, take 7k to 12k there
+// and timed out in the SMT core with any budget. Every quantified goal
+// tried with 200k, not only those reading neighbours, put 30 library files
+// over the proof gate while the total fell by 6%.
+constexpr unsigned long long kSatCoreRlimit = 50000;
 // The attempt with spec definitions over their parameters (#618).
 constexpr unsigned long long kDefinedRlimit = 1000000;
 
@@ -627,6 +634,51 @@ bool multipliesVariables(const std::string &script) {
         continue;
       if (!isConstBVTerm(script, sexprEnd(script, first), constLets))
         return true;
+    }
+  }
+  return false;
+}
+
+// Whether the model of `solver`'s last sat makes every assertion true. The
+// SMT core's int-blasting can give one that does not (#2537), and such a
+// sat says nothing about the goal.
+static bool modelHolds(z3::solver &solver) {
+  try {
+    z3::model m = solver.get_model();
+    z3::expr_vector asserted = solver.assertions();
+    for (z3::expr a : asserted)
+      if (!m.eval(a, /*model_completion=*/true).is_true())
+        return false;
+    return true;
+  } catch (const z3::exception &) {
+    return false;
+  }
+}
+
+// Whether a quantifier of `script` reads an array at an offset of its bound
+// variable, `a.[k - 1]` or `a.[k + 1]`: a fact about neighbours, whose
+// extension by one point the SMT core cannot decide at 64 bits (#2561).
+static bool readsNeighbours(const std::string &script) {
+  for (const std::string binder : {"(forall ((", "(exists (("}) {
+    size_t len = binder.size();
+    for (size_t at = script.find(binder); at != std::string::npos;
+         at = script.find(binder, at + 1)) {
+      size_t nameStart = at + len;
+      size_t nameEnd = sexprEnd(script, nameStart);
+      std::string name = script.substr(nameStart, nameEnd - nameStart);
+      if (name.empty())
+        continue;
+      size_t end = sexprEnd(script, at);
+      std::string body = script.substr(at, end - at);
+      if (body.find("(select ") == std::string::npos)
+        continue;
+      for (size_t add = body.find("(bvadd "); add != std::string::npos;
+           add = body.find("(bvadd ", add + 1)) {
+        std::string sum = body.substr(add, sexprEnd(body, add) - add);
+        if (sum.find(" " + name + " ") != std::string::npos ||
+            sum.find(" " + name + ")") != std::string::npos)
+          return true;
+      }
     }
   }
   return false;
@@ -1332,6 +1384,191 @@ std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
   return values;
 }
 
+// The budget of finding floats that are what the model says of them, over
+// every query it takes. One float of a linear goal takes a few thousand.
+constexpr unsigned kTrueFloatsRlimit = 5000000;
+
+// Whether an assertion applies `f`.
+static bool applies(const z3::expr_vector &assertions, const z3::func_decl &f) {
+  for (const z3::expr &a : assertions)
+    if (llvm::is_contained(symbolsOf(a), f.id()))
+      return true;
+  return false;
+}
+
+// A query knows `to_real x` only by facts about it, such as its order and its
+// sign, so a model can give `x` bits that are not the float of the real it
+// gives `to_real x`, and those bits can break what the function requires
+// (#2548). So each float shown is asked for again as one float, bits and real
+// value both: the one nearest the model's real, then the model's bits, then
+// the nearest's neighbours. The model the values are read from has every
+// float that was found. One that was not has no value to show, and is empty.
+std::vector<std::string>
+counterexampleValues(z3::solver &solver, const std::vector<Symbol> &symbols,
+                     unsigned width, const Options &options,
+                     SolverCost &spent) {
+  z3::context &ctx = solver.ctx();
+  z3::model m = solver.get_model();
+  auto floats = [](const Symbol &d) {
+    return d.sort == Sort::F32 || d.sort == Sort::F64;
+  };
+  if (llvm::none_of(symbols, floats))
+    return modelValues(ctx, m, symbols, width);
+
+  struct Format {
+    unsigned width;
+    z3::sort sort;
+    z3::func_decl toReal;
+    bool used; // the query reads the real value of such a float
+  };
+  z3::expr_vector assertions = solver.assertions();
+  auto format = [&](unsigned w, const char *name) {
+    z3::func_decl f = ctx.function(name, ctx.bv_sort(w), ctx.real_sort());
+    return Format{w, w == 32 ? ctx.fpa_sort(8, 24) : ctx.fpa_sort(11, 53), f,
+                  applies(assertions, f)};
+  };
+  const Format f32 = format(32, "f32.to_real"), f64 = format(64, "f64.to_real");
+  if (!f32.used && !f64.used)
+    return modelValues(ctx, m, symbols, width);
+
+  auto checked = [&](Z3_ast a) {
+    ctx.check_error();
+    return z3::expr(ctx, a).simplify();
+  };
+  // The exact value of finite bits; nothing for an infinity or a NaN, whose
+  // `to_real` is any real.
+  auto exact = [&](const Format &f, uint64_t bits) -> std::optional<z3::expr> {
+    const uint64_t exponent =
+        f.width == 32 ? 0x7f800000u : 0x7ff0000000000000ull;
+    if ((bits & exponent) == exponent)
+      return std::nullopt;
+    z3::expr x =
+        checked(Z3_mk_fpa_to_fp_bv(ctx, ctx.bv_val(bits, f.width), f.sort));
+    return checked(Z3_mk_fpa_to_real(ctx, x));
+  };
+  // The bits of the float nearest the real `r`.
+  auto nearest = [&](const Format &f, z3::expr r) -> std::optional<uint64_t> {
+    if (r.is_algebraic())
+      r = r.algebraic_lower(40);
+    if (!r.is_numeral())
+      return std::nullopt;
+    z3::expr even = checked(Z3_mk_fpa_round_nearest_ties_to_even(ctx));
+    z3::expr x = checked(Z3_mk_fpa_to_fp_real(ctx, even, r, f.sort));
+    uint64_t bits = 0;
+    if (!checked(Z3_mk_fpa_to_ieee_bv(ctx, x)).is_numeral_u64(bits))
+      return std::nullopt;
+    return bits;
+  };
+  auto named = [&](const Symbol &d, const Format &f) {
+    return ctx.bv_const(d.exported.c_str(), f.width);
+  };
+  // That `x` is the float `bits`.
+  auto is = [&](const Format &f, const z3::expr &x, uint64_t bits) {
+    z3::expr e = x == ctx.bv_val(bits, f.width);
+    if (std::optional<z3::expr> value = exact(f, bits))
+      e = e && f.toReal(x) == *value;
+    return e;
+  };
+
+  // The floats found so far, which `m` has.
+  z3::expr_vector found(ctx);
+  // Whether the query has a model with those and `more`, which `m` then is.
+  auto ask = [&](const z3::expr_vector &more) {
+    const unsigned limit = options.rlimit
+                               ? std::min(options.rlimit, kTrueFloatsRlimit)
+                               : kTrueFloatsRlimit;
+    if (spent.rlimit >= limit)
+      return false;
+    // Z3 failing here only leaves a float out.
+    try {
+      z3::solver s(ctx);
+      z3::params p(ctx);
+      p.set("timeout", options.timeoutMs);
+      p.set("rlimit", static_cast<unsigned>(limit - spent.rlimit));
+      s.set(p);
+      for (const z3::expr_vector *list :
+           std::initializer_list<const z3::expr_vector *>{&assertions, &found,
+                                                          &more})
+        for (const z3::expr &e : *list)
+          s.add(e);
+      SolverCost before = solverCost(s);
+      z3::check_result r = s.check();
+      SolverCost cost = solverCost(s) - before;
+      spent.rlimit += cost.rlimit;
+      spent.clauses += cost.clauses;
+      if (r != z3::sat)
+        return false;
+      m = s.get_model();
+      return true;
+    } catch (const z3::exception &) {
+      return false;
+    }
+  };
+  // The bits `m` gives `x`, when they are not the float of its real value.
+  auto wrong = [&](const Format &f, const z3::expr &x, uint64_t &bits) -> bool {
+    if (!m.eval(x, /*model_completion=*/true).is_numeral_u64(bits))
+      return false;
+    std::optional<z3::expr> value = exact(f, bits);
+    return value && !z3::eq(*value, m.eval(f.toReal(x), true).simplify());
+  };
+
+  // All of them at once, which is one query when it works.
+  z3::expr_vector all(ctx);
+  unsigned wrongs = 0;
+  for (const Symbol &d : symbols) {
+    const Format &f = d.sort == Sort::F32 ? f32 : f64;
+    if (!floats(d) || !f.used)
+      continue;
+    z3::expr x = named(d, f);
+    uint64_t bits = 0;
+    if (wrong(f, x, bits)) {
+      ++wrongs;
+      if (std::optional<uint64_t> n = nearest(f, m.eval(f.toReal(x), true)))
+        bits = *n;
+    }
+    all.push_back(is(f, x, bits));
+  }
+  if (!wrongs || (wrongs > 1 && ask(all)))
+    return modelValues(ctx, m, symbols, width);
+
+  std::vector<bool> lost(symbols.size());
+  for (size_t i = 0; i < symbols.size(); ++i) {
+    const Format &f = symbols[i].sort == Sort::F32 ? f32 : f64;
+    if (!floats(symbols[i]) || !f.used)
+      continue;
+    z3::expr x = named(symbols[i], f);
+    uint64_t bits = 0;
+    if (!wrong(f, x, bits)) {
+      found.push_back(is(f, x, bits));
+      continue;
+    }
+    llvm::SmallVector<uint64_t> tries;
+    std::optional<uint64_t> n = nearest(f, m.eval(f.toReal(x), true));
+    if (n)
+      tries.push_back(*n);
+    tries.push_back(bits);
+    // The next float away from 0 and, but for 0 itself, the one before.
+    if (n) {
+      tries.push_back(*n + 1);
+      if (*n << (64 - f.width + 1))
+        tries.push_back(*n - 1);
+    }
+    lost[i] = llvm::none_of(tries, [&](uint64_t b) {
+      z3::expr_vector one(ctx);
+      one.push_back(is(f, x, b));
+      if (!ask(one))
+        return false;
+      found.push_back(one[0]);
+      return true;
+    });
+  }
+  std::vector<std::string> values = modelValues(ctx, m, symbols, width);
+  for (size_t i = 0; i < symbols.size(); ++i)
+    if (lost[i])
+      values[i].clear();
+  return values;
+}
+
 // What a goal's copy in a theory's model may spend looking for a
 // counterexample (ADR 0036) before the axioms decide the goal.
 constexpr unsigned kWitnessRlimit = 1000000;
@@ -1442,6 +1679,14 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
       options.rlimit = options.budget->rlimit(ownRlimit);
     }
     return spent;
+  };
+  auto shown = [&](z3::solver &s, const std::vector<Symbol> &symbols,
+                   unsigned w) {
+    SolverCost spent;
+    std::vector<std::string> values =
+        counterexampleValues(s, symbols, w, options, spent);
+    charge(spent);
+    return values;
   };
   // A proof's counts, reported with reportCost: every query the goal took,
   // the attempts that did not prove it included, as an int-blasting try
@@ -1660,10 +1905,40 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
         ip.set("smt.mbqi", false);
       }
       blast.set(ip);
-      blast.from_string(shiftsAsProducts(*job.script).c_str());
+      std::string shifted = shiftsAsProducts(*job.script);
+      blast.from_string(shifted.c_str());
       SolverCost before = solverCost(blast);
       z3::check_result r = blast.check();
       SolverCost spent = charge(solverCost(blast) - before);
+      // The SMT core's int-blasting can answer sat with a model that breaks
+      // the query: a u32 sum beside an `int` spec function over a buffer
+      // gave one at once for a true loop invariant, and the bit-blaster
+      // below then spent the whole budget (#2537). Such a sat is no
+      // counterexample, so the SAT core int-blasts it once more, which
+      // proved that goal in milliseconds. A sat whose model holds stays, so
+      // other goals cost what they did.
+      if (r == z3::sat && !modelHolds(blast)) {
+        z3::params sat(ictx);
+        sat.set("euf", true);
+        sat.set("bv.solver", 2u);
+        z3::solver again = (z3::tactic(ictx, "ackermannize_bv") &
+                            z3::with(z3::tactic(ictx, "sat"), sat))
+                               .mk_solver();
+        z3::params limits(ictx);
+        limits.set("timeout", options.timeoutMs);
+        limits.set("rlimit",
+                   static_cast<unsigned>(
+                       options.rlimit ? std::min<unsigned long long>(
+                                            options.rlimit, kIntBlastRlimit)
+                                      : kIntBlastRlimit));
+        again.set(limits);
+        again.from_string(shifted.c_str());
+        SolverCost from = solverCost(again);
+        r = again.check();
+        SolverCost more = charge(solverCost(again) - from);
+        spent.rlimit += more.rlimit;
+        spent.clauses += more.clauses;
+      }
       if (r == z3::unsat) {
         js.intBlasted = true;
         out.proved = true;
@@ -1803,6 +2078,53 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
       }
     }
   }
+  // A quantified goal that reads an array at an offset of its bound variable
+  // (readsNeighbours) is next int-blasted in Z3's SAT core, whose quantifier
+  // solver instantiates over bit-vectors as the SMT core does, and decides
+  // the ground instances as integer arithmetic. From `a.[k - 1] <= a.[k]`
+  // for every `k` in `1 .. i` and the fact at `i`, the fact at a `j <= i`
+  // timed out in the SMT core whatever its budget: the bit-blaster never
+  // learns that `j` is `i` from `j <= i` and not `j < i`, where this takes
+  // a few milliseconds (#2561). Exact, so unsat is a proof; anything else
+  // is decided below. In a context of its own, with a small budget.
+  if (last != &witness && first == &full && job.strategy.empty() &&
+      options.intBlast && job.script->find("(lambda") == std::string::npos &&
+      readsNeighbours(*job.script))
+    try {
+      z3::context qctx;
+      z3::params sat(qctx);
+      sat.set("euf", true);
+      sat.set("bv.solver", 2u);
+      z3::solver quant = z3::with(z3::tactic(qctx, "sat"), sat).mk_solver();
+      z3::params limits(qctx);
+      limits.set("timeout", options.timeoutMs);
+      limits.set("rlimit",
+                 static_cast<unsigned>(options.rlimit
+                                           ? std::min<unsigned long long>(
+                                                 options.rlimit, kSatCoreRlimit)
+                                           : kSatCoreRlimit));
+      quant.set(limits);
+      quant.from_string(shiftsAsProducts(*job.script).c_str());
+      SolverCost before = solverCost(quant);
+      z3::check_result r = quant.check();
+      SolverCost spent = charge(solverCost(quant) - before);
+      if (r == z3::unsat) {
+        js.intBlasted = true;
+        out.proved = true;
+        out.method = "smt";
+        report(spent);
+        if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
+          out.axiomsUsed = used(full, q);
+        if (!key.empty() && options.cacheWrites &&
+            (options.trackAxioms || out.axiomsUsed.empty())) {
+          SolverCost total = spentSoFar();
+          cacheStore(options.cache, key, spent, &out.axiomsUsed,
+                     /*presburger=*/false, &total);
+        }
+        return;
+      }
+    } catch (const z3::exception &) {
+    }
   // A quantified goal whose range bounds are successors, `u < e + 1`, is
   // next tried with each such bound's two cases beside it
   // (successorCases). Exact, so unsat is a proof; anything else is decided
@@ -1894,11 +2216,10 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
       }
       if (r == z3::sat && q.axioms.empty() && q.assumes.empty() &&
           !job.fallback && !q.truncated) {
-        z3::model m = defined.get_model();
         out.proved = false;
         out.method = "counterexample";
         out.answer = Answer::Goal;
-        out.values = modelValues(dctx, m, q.symbols, job.width);
+        out.values = shown(defined, q.symbols, job.width);
         return;
       }
     } catch (const z3::exception &) {
@@ -2106,12 +2427,11 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
         z3::check_result r = ask->check();
         charge(solverCost(*ask) - before);
         if (r == z3::sat) {
-          z3::model m = ask->get_model();
           out.proved = false;
           out.method = "counterexample";
           out.answer = Answer::Goal;
           out.withoutAxioms = true;
-          out.values = modelValues(nctx, m, q.symbols, job.width);
+          out.values = shown(*ask, q.symbols, job.width);
           return;
         }
       } catch (const z3::exception &) {
@@ -2136,8 +2456,7 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
     Z3_get_numeral_decimal_string(ctx, ctx.bool_val(true), 0);
     ctx.check_error();
   }
-  z3::model m = last->get_model();
-  out.values = modelValues(ctx, m, answer->symbols, width);
+  out.values = shown(*last, answer->symbols, width);
 }
 
 // Z3 reports an internal error, such as an assertion of its own that
@@ -2336,8 +2655,11 @@ bool intBlastCounterexample(const Goal &job,
     z3::check_result r = solver.check();
     charge(solver, before);
     if (r == z3::sat) {
-      z3::model m = solver.get_model();
-      values = modelValues(ctx, m, q.symbols, job.width);
+      SolverCost spent;
+      values =
+          counterexampleValues(solver, q.symbols, job.width, options, spent);
+      js.cost += spent.rlimit;
+      js.clauses += spent.clauses;
       found = true;
     }
   } catch (const z3::exception &) {
@@ -2432,8 +2754,10 @@ bool leadCounterexample(const std::string &script,
     js.clauses += spent.clauses;
     if (r != z3::sat)
       return false;
-    z3::model m = solver.get_model();
-    values = modelValues(ctx, m, symbols, width);
+    SolverCost floats;
+    values = counterexampleValues(solver, symbols, width, options, floats);
+    js.cost += floats.rlimit;
+    js.clauses += floats.clauses;
     return true;
   } catch (const z3::exception &) {
     return false;

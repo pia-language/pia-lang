@@ -53,20 +53,48 @@ struct Goals {
   enum class Class { Proved, Trusted, Unproved };
   static Class classOf(mlir::Operation *op,
                        llvm::SmallVectorImpl<mlir::Attribute> &items) {
-    auto take = [&](mlir::Operation *on) {
-      if (auto t = on->getAttrOfType<mlir::ArrayAttr>("pia.trusted")) {
-        items.append(t.begin(), t.end());
-        return true;
-      }
-      return false;
-    };
-    if (op->hasAttr("pia.goal")) {
-      if (!op->hasAttr("pia.proved"))
-        return Class::Unproved;
-      return take(op) ? Class::Trusted : Class::Proved;
-    }
     auto fn = op->getParentOfType<mlir::func::FuncOp>();
-    return fn && take(fn) ? Class::Trusted : Class::Proved;
+    if (!op->hasAttr("pia.goal"))
+      return fn ? classOfFunction(fn, items) : Class::Proved;
+    if (!op->hasAttr("pia.proved"))
+      return Class::Unproved;
+    bool trusted = take(op, "pia.trusted", items);
+    // A goal's proof took the function's parameters and state at the word
+    // of whoever gave them (trustedInputs).
+    trusted |= fn && take(fn, "pia.trusted_inputs", items);
+    return trusted ? Class::Trusted : Class::Proved;
+  }
+
+  // What a function's values rest on, its goals aside: the contract of a
+  // function that gives it values, or of whoever gives it its parameters, if
+  // trusted, and its own when that is taken on trust: an extern's, one that
+  // its interface marks `@trusted`, or a lowering's that is not proved.
+  static Class classOfFunction(mlir::func::FuncOp fn,
+                               llvm::SmallVectorImpl<mlir::Attribute> &items) {
+    bool trusted = take(fn, "pia.trusted", items);
+    trusted |= take(fn, "pia.trusted_inputs", items);
+    std::string own;
+    if (fn->hasAttr("pia.extern"))
+      own = cat("the contract of the extern '", fn.getSymName().str(), "'");
+    else if (fn->hasAttr("pia.trusted_contract"))
+      own = cat("the contract of '", fn.getSymName().str(),
+                "', trusted in its module");
+    else if (fn->hasAttr("pia.lower") && !fn->hasAttr("pia.lower_proved"))
+      own = cat("the lowering of '", fn.getSymName().str(), "'");
+    if (!own.empty())
+      items.push_back(mlir::StringAttr::get(fn.getContext(), own));
+    return trusted || !own.empty() ? Class::Trusted : Class::Proved;
+  }
+
+  static bool take(mlir::Operation *on, llvm::StringRef attr,
+                   llvm::SmallVectorImpl<mlir::Attribute> &items) {
+    auto t = on->getAttrOfType<mlir::ArrayAttr>(attr);
+    if (!t)
+      return false;
+    for (mlir::Attribute a : t)
+      if (!llvm::is_contained(items, a))
+        items.push_back(a);
+    return true;
   }
 };
 
@@ -436,16 +464,21 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
             domain, b.getStringAttr("access " + llvm::Twine(scopes.size())));
       return it->second;
     };
+    // A probe has the function's values by their types alone.
+    llvm::SmallVector<mlir::Attribute> items;
+    Class c = Goals::classOfFunction(fn, items);
     for (auto e : pairs.getAsRange<mlir::DictionaryAttr>()) {
       int64_t x = e.getAs<mlir::IntegerAttr>("a").getInt();
       int64_t y = e.getAs<mlir::IntegerAttr>("b").getInt();
       if (byTag.lookup(x).empty() || byTag.lookup(y).empty())
         continue;
-      apart[x].insert(scopeOf(y));
-      apart[y].insert(scopeOf(x));
+      if (keeps(c)) {
+        apart[x].insert(scopeOf(y));
+        apart[y].insert(scopeOf(x));
+      }
       auto ids = e.getAs<mlir::ArrayAttr>("goals");
-      record("disjoint", Class::Proved, {}, ids.getValue(),
-             byTag[y].front()->getLoc(), fn, std::nullopt);
+      record("disjoint", c, items, ids.getValue(), byTag[y].front()->getLoc(),
+             fn, std::nullopt);
     }
     mlir::OpBuilder at(&fn.front(), fn.front().begin());
     for (auto &[tag, scope] : scopes) {
@@ -497,7 +530,8 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
       });
       llvm::SmallVector<mlir::Attribute> ids(
           e.getAs<mlir::ArrayAttr>("goals").getValue());
-      Class c = Class::Proved;
+      llvm::SmallVector<mlir::Attribute> items;
+      Class c = Goals::classOfFunction(fn, items);
       if (buffers.size() > 1) {
         for (Value w : written) {
           auto arg = mlir::dyn_cast<mlir::BlockArgument>(w);
@@ -508,7 +542,7 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
         auto rest = apartGoals.lookup(fn.getOperation());
         ids.append(rest.begin(), rest.end());
       }
-      record("independent", c, {}, ids, l.getLoc(), fn, std::nullopt);
+      record("independent", c, items, ids, l.getLoc(), fn, std::nullopt);
       if (!keeps(c))
         continue;
       auto group = mlir::LLVM::AccessGroupAttr::get(ctx);
@@ -560,6 +594,9 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
                              {b.getNamedAttr("kind", b.getStringAttr("ends")),
                               b.getNamedAttr("goals", b.getArrayAttr(ids))}));
     record("ends", c, items, ids, fn.getLoc(), fn, std::nullopt, true);
+    // The facts below rest on the function's values too, which what it calls
+    // and its callers gave it, goal or no goal (#2532).
+    c = std::max(c, Goals::classOfFunction(fn, items));
 
     // `unreachable` (#685): a `match` arm or error handler the verifier's
     // probe showed cannot run, from the function's code, contracts and
@@ -579,12 +616,18 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
       // facts already say; nothing to choose.
       if (arms.size() != 1 || (arms[0] == 1 && op.getElseRegion().empty()))
         continue;
-      if (keeps(c)) {
+      // And on the contracts its probe assumed.
+      llvm::SmallVector<mlir::Attribute> armItems(items);
+      Class armClass = c;
+      if (Goals::take(op, "pia.trusted", armItems))
+        armClass = std::max(armClass, Class::Trusted);
+      if (keeps(armClass)) {
         mlir::OpBuilder at(op);
         op.getConditionMutable().assign(make<mlir::arith::ConstantOp>(
             at, op.getLoc(), at.getBoolAttr(arms[0] == 1)));
       }
-      record("unreachable", c, items, ids, op.getLoc(), fn, std::nullopt);
+      record("unreachable", armClass, armItems, ids, op.getLoc(), fn,
+             std::nullopt);
     }
 
     // `assume` (#682): a conjunct of a `requires` or an invariant that names
@@ -799,17 +842,7 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
       // was proved in its module, which its certificate stands for (ADR
       // 0098, section 5).
       llvm::SmallVector<mlir::Attribute> items, ids;
-      Class c = Class::Proved;
-      if (callee->hasAttr("pia.extern")) {
-        c = Class::Trusted;
-        items.push_back(b.getStringAttr(cat("the contract of the extern '",
-                                            callee.getSymName().str(), "'")));
-      } else if (callee->hasAttr("pia.trusted_contract")) {
-        c = Class::Trusted;
-        items.push_back(
-            b.getStringAttr(cat("the contract of '", callee.getSymName().str(),
-                                "', trusted in its module")));
-      }
+      Class c = Goals::classOfFunction(callee, items);
       auto caller = call->getParentOfType<mlir::func::FuncOp>();
       mlir::OpBuilder at(call);
       at.setInsertionPointAfter(call);

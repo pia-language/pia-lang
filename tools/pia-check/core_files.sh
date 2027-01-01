@@ -71,3 +71,24 @@ string() {
         if (substr(all, from + 1, end - from) == want) { print n + 0; exit }
         from = end; n++ } }'
 }
+
+# as_other <name> <other>: the file with the second name, which it lists too, for
+# each term that has the first.
+as_other() {
+  terms=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
+  strings=$((terms + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * $(word 1) + 8 * $(word 2) + $(word 7) + 4 * $(word 8)))
+  text=$((8 + 4 * (strings + $(word 0))))
+  was=$(string "$1") now=$(string "$2")
+  [ -n "$was" ] && [ -n "$now" ] || fail "no name $1, or no $2"
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  n=0
+  for t in $(words "$terms" "$(word 4)"); do
+    [ "$t" != "$was" ] || put "$tmp/bad.core" $((terms + n)) "$now"
+    n=$((n + 1))
+  done
+}
+# swapped <name> <other>: the file with each of the two names in place of the other.
+# A file where the other is none has the first changed into it, and no more.
+swapped() {
+  LC_ALL=C sed "s/$1/@swap@/g;s/$2/$1/g;s/@swap@/$2/g" "$core" >"$tmp/bad.core"
+}

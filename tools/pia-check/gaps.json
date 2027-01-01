@@ -41,10 +41,10 @@
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
   "tests/verify/address_views.pia": {
-   "goals": 16,
-   "promises": 5,
+   "goals": 15,
+   "promises": 4,
    "calls": 3,
-   "contracts": 4,
+   "contracts": 3,
    "entries": 2,
    "facts": 17,
    "instances": 1
@@ -80,15 +80,10 @@
   "tests/verify/box.pia": {
    "goals": 1,
    "promises": 1,
-   "calls": 5
+   "calls": 2
   },
-  "tests/verify/box_error_payload.pia": {
-   "facts": 2
-  },
-  "tests/verify/bump.pia": {
-   "goals": 1,
-   "contracts": 2
-  },
+  "tests/verify/box_error_payload.pia": {},
+  "tests/verify/bump.pia": {},
   "tests/verify/by_lean.pia": {},
   "tests/verify/callee_exact.pia": {},
   "tests/verify/cast_aligned.pia": {},
@@ -147,7 +142,7 @@
    "instances": 1
   },
   "tests/verify/cost_weights.pia": {
-   "facts": 3,
+   "facts": 2,
    "instances": 1
   },
   "tests/verify/defer.pia": {},
@@ -184,9 +179,7 @@
   "tests/verify/generic_spec_arg.pia": {},
   "tests/verify/goal_keys.pia": {},
   "tests/verify/goal_stats.pia": {},
-  "tests/verify/goals_deterministic.pia": {
-   "entries": 4
-  },
+  "tests/verify/goals_deterministic.pia": {},
   "tests/verify/goals_deterministic_cost.pia": {
    "instances": 5
   },
@@ -210,6 +203,7 @@
    "promises": 1
   },
   "tests/verify/int_blast_axioms.pia": {},
+  "tests/verify/int_blast_sat_core.pia": {},
   "tests/verify/int_conversions.pia": {},
   "tests/verify/int_measures.pia": {},
   "tests/verify/intervals.pia": {},
@@ -271,9 +265,7 @@
   "tests/verify/module_state_region.pia": {},
   "tests/verify/mutable_locals.pia": {},
   "tests/verify/mutual_recursion.pia": {},
-  "tests/verify/negative_bounds.pia": {
-   "facts": 2
-  },
+  "tests/verify/negative_bounds.pia": {},
   "tests/verify/nullary_requirement.pia": {},
   "tests/verify/opaque_nested.pia": {
    "facts": 1
@@ -303,12 +295,10 @@
   },
   "tests/verify/proof_cache_linear_cost.pia": {},
   "tests/verify/proof_cache_stages.pia": {},
-  "tests/verify/pure_contract_calls.pia": {
-   "goals": 1
-  },
+  "tests/verify/pure_contract_calls.pia": {},
   "tests/verify/quantified_defs.pia": {
    "goals": 1,
-   "entries": 4,
+   "entries": 3,
    "facts": 1
   },
   "tests/verify/quantified_slots.pia": {},
@@ -328,7 +318,8 @@
   "tests/verify/read_name.pia": {},
   "tests/verify/read_only_record.pia": {},
   "tests/verify/rec_fill.pia": {
-   "goals": 1
+   "goals": 1,
+   "facts": 2
   },
   "tests/verify/rec_size.pia": {},
   "tests/verify/rec_types.pia": {},
@@ -339,9 +330,7 @@
   "tests/verify/record_payloads.pia": {},
   "tests/verify/record_rows.pia": {},
   "tests/verify/record_slice_many_fields.pia": {},
-  "tests/verify/record_views_in_elements.pia": {
-   "entries": 1
-  },
+  "tests/verify/record_views_in_elements.pia": {},
   "tests/verify/records.pia": {},
   "tests/verify/reference_model.pia": {},
   "tests/verify/refines.pia": {
@@ -351,9 +340,7 @@
   "tests/verify/refines_unit.pia": {},
   "tests/verify/repeated_call_ranges.pia": {},
   "tests/verify/sediment.pia": {},
-  "tests/verify/sediment_order.pia": {
-   "contracts": 1
-  },
+  "tests/verify/sediment_order.pia": {},
   "tests/verify/sediment_transport.pia": {},
   "tests/verify/shapes.pia": {},
   "tests/verify/shared_read_guards.pia": {},
@@ -363,8 +350,9 @@
   "tests/verify/slice_aggregates.pia": {},
   "tests/verify/slice_lengths.pia": {
    "goals": 1,
-   "promises": 2,
-   "lengths": 1
+   "promises": 1,
+   "lengths": 1,
+   "facts": 1
   },
   "tests/verify/slice_slots_generic.pia": {
    "instances": 1
@@ -432,6 +420,7 @@
   "tests/verify/total_metaprograms.pia": {},
   "tests/verify/trivial_model.pia": {},
   "tests/verify/trust_checks.pia": {},
+  "tests/verify/trust_externs.pia": {},
   "tests/verify/tuples.pia": {},
   "tests/verify/type_alias_params.pia": {},
   "tests/verify/type_aliases.pia": {},
@@ -447,28 +436,24 @@
    "instances": 2
   },
   "tests/verify/vacuity.pia": {},
+  "tests/verify/vacuity_externs.pia": {},
   "tests/verify/value_params.pia": {},
   "tests/verify/vec_allocator.pia": {
-   "goals": 4,
-   "promises": 6,
-   "entries": 1,
+   "promises": 3,
    "instances": 1
   },
   "tests/verify/vec_bump.pia": {
-   "goals": 3,
-   "promises": 2,
-   "calls": 1,
-   "contracts": 1
+   "calls": 1
   },
   "tests/verify/vec_generic.pia": {
    "goals": 3,
    "promises": 2,
-   "calls": 1
+   "calls": 1,
+   "facts": 2
   },
   "tests/verify/vec_region.pia": {
-   "goals": 4,
-   "promises": 3,
-   "entries": 1
+   "goals": 3,
+   "promises": 2
   },
   "tests/verify/verify_only_generic.pia": {},
   "tests/verify/view_results.pia": {},
@@ -482,7 +467,8 @@
    "promises": 3,
    "calls": 5,
    "contracts": 1,
-   "entries": 1
+   "entries": 1,
+   "facts": 2
   },
   "tests/verify/wrong_views.pia": {}
  },
@@ -505,6 +491,7 @@
   "tests/verify/box_concept.pia",
   "tests/verify/box_effects.pia",
   "tests/verify/box_errors.pia",
+  "tests/verify/box_stored.pia",
   "tests/verify/box_two_concepts.pia",
   "tests/verify/call_result_views.pia",
   "tests/verify/call_slice_result.pia",
@@ -542,6 +529,7 @@
   "tests/verify/fast_types.pia",
   "tests/verify/ffi.pia",
   "tests/verify/ffi_inout.pia",
+  "tests/verify/float_counterexample.pia",
   "tests/verify/float_reals.pia",
   "tests/verify/floats.pia",
   "tests/verify/fn_arrow_types.pia",
@@ -726,6 +714,7 @@
   "tests/verify/where_kept.pia",
   "tests/verify/while_effect_condition.pia",
   "tests/verify/writable_unproved.pia",
-  "tests/verify/write_parts.pia"
+  "tests/verify/write_parts.pia",
+  "tests/verify/zero_functions.pia"
  ]
 }

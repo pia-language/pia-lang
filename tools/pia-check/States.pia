@@ -113,7 +113,7 @@ let spec gentle (c : core) (k : code) (calls : [u32]) (o : usize) : bool @opaque
 
 let spec reads (c : core) (k : code) (calls : [u32]) (pure : [u32]) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
-  q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q = 150 || q = 143 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q >= 246 && q <= 248 || q = 250 || q >= 138 && q <= 140 || q = 156 || q >= 210 && q <= 213 || q = 203 || q = 223 ||
+  q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q = 150 || q = 143 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q = 241 || q >= 174 && q <= 183 || q >= 246 && q <= 248 || q = 250 || q >= 138 && q <= 140 || q = 156 || q >= 210 && q <= 213 || q = 203 || q = 223 ||
   q = 8 && (harmless c calls pure o || gentle c k calls o)
 
 let spec loops (c : core) (o : usize) : bool = means c.class c.oname o = 101 || means c.class c.oname o = 102
@@ -200,7 +200,7 @@ let does_read (c : core) (k : code) (calls : [u32]) (pure : [u32]) (o : usize) :
   ensures result = reads c k calls pure o
 with reads
 = let q = meaning c.class c.oname o in
-  q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q = 150 || q = 143 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q >= 246 && q <= 248 || q = 250 || q >= 138 && q <= 140 || q = 156 || q >= 210 && q <= 213 || q = 203 || q = 223 ||
+  q >= 1 && q <= 6 || q = 9 || q = 10 || q = 54 || q >= 67 && q <= 83 || q = 103 || q = 104 || q = 106 || q = 108 || q = 150 || q = 143 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q = 241 || q >= 174 && q <= 183 || q >= 246 && q <= 248 || q = 250 || q >= 138 && q <= 140 || q = 156 || q >= 210 && q <= 213 || q = 203 || q = 223 ||
   q = 8 && (is_harmless c calls pure o || is_gentle c k calls o)
 
 let does_loop (c : core) (o : usize) : bool

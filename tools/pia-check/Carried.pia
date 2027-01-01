@@ -27,7 +27,7 @@ import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
 import Pia.Check.Loops.Loops { phases }
 import Pia.Check.Ranges.Ranges { way, at_most, is_at_most }
 import Pia.Check.Sizes.Sizes { tamed, is_tamed }
-import Pia.Check.Ends.Ends { lists, no_other, is_listed, has_no_other }
+import Pia.Check.Ends.Ends { lists, no_other, is_listed, has_no_other, kin, is_kin }
 
 interface Carried = sig
   (** For each term, 1 more than the row of a loop's term that has it as a
@@ -117,7 +117,7 @@ let spec carried (c : core) (l : logic) (w : work) (s : phases) (e : table) (f :
   let r : usize = p -| 1 in
   i <> 0 && o <> 0 && q < get l.tend f && (means c.class l.top q = 50 || means c.class l.top q = 52) &&
   p <> 0 && (lists l q r 0 || lists l q r 3) && get l.arg r = k && means c.class l.top (tb + k) = 22 &&
-  flag w.clear (tb + get l.term x) <> 0 && agreed l s tb q r k &&
+  flag w.clear (tb + get l.term x) <> 0 && agreed l s tb q r k && kin s (tb + k) (value_of l q r 1) (value_of l q r 2) i &&
   unread l w tb xb (get w.born (tb + k)) (get l.before x) && follows l xb (get l.enter j) (get l.before x) &&
   in_range c.class l tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } k (value_of l q r 1) (get l.term x) (get l.enter j) 2 &&
   in_range c.class l tb xb { path = arg_of l q 1 +| 1; so = arg_of l q 2 +| 1; so' = 0; so'' = 0; no = 0; no' = 0 } k (value_of l q r 2) (get l.term x) (get l.again j) 2
@@ -236,7 +236,7 @@ with carried
   else if meaning c.class l.top (base + k) <> 22 || mark w.clear (base + v) = 0 then false
   else if is_in_range c.class l tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } k (the_value l q r 1) v (row l.enter j) 2 = false then false
   else
-    is_agreed l s tb q r k && is_unread l w tb xb (row w.born (base + k)) y && does_follow l xb (row l.enter j) y &&
+    is_agreed l s tb q r k && is_kin s (base + k) (the_value l q r 1) (the_value l q r 2) i && is_unread l w tb xb (row w.born (base + k)) y && does_follow l xb (row l.enter j) y &&
     is_in_range c.class l tb xb { path = nth_arg l q 1 +| 1; so = nth_arg l q 2 +| 1; so' = 0; so'' = 0; no = 0; no' = 0 } k (the_value l q r 2) v (row l.again j) 2
 
 let lemma stands (c : core) (l : logic) (w : work) (s : phases) (e : table) (f : usize) (x : usize) (k : u32) : unit

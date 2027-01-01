@@ -54,7 +54,8 @@ done
 # says: it is right in itself. With another number for the range's end it is
 # only where that is no less, which one that is below 0 is not known to be.
 # One that starts with 0 is read as a number, not compared digit by digit, and
-# 2 facts say of a number's type what it does not. No length is below 0, so with
+# 2 facts say of a loop's variable what its type does not, but none does with a
+# greater end. No length is below 0, so with
 # such an end the facts say what cannot be and the rest follows from them: some
 # of the 48 by that alone, and 4 as the solver proves.
 ends() {
@@ -62,7 +63,7 @@ ends() {
   expect 0 "$tmp/bad.core" "48 more say nothing, name a value"
   expect 0 "$tmp/bad.core" "$2 more are taken on the compiler's word"
 }
-ends 98446744073709551615 2
+ends 98446744073709551615 0
 ends 08446744073709551615 2
 ends 00000000000000000000 2
 ends -8446744073709551615 4
@@ -170,13 +171,13 @@ stand() {
   LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "$3 more say nothing, name a value"
 }
-stand 77 99 29
-stand 77 -1 23
+stand 77 98 29
+stand 77 -2 23
 stand 77 00 27
 stand 77 -0 21
-stand 23 24 28
-stand 23 -1 28
-stand 24 23 28
+stand 23 25 28
+stand 23 -2 28
+stand 24 22 28
 # The last five rows that say what a function means say what a division gives:
 # of any numbers, that the quotient and the remainder make up the one divided;
 # of ones that are not negative, with a divisor over 0, what each comes to; and
@@ -241,8 +242,10 @@ least 1475739525896764129270 1
 
 # No goal asks that a loop keeps a number in its type's range. The facts of its
 # goals say it of what the loop starts with and of what an iteration leaves:
-# not when the first's range is the wider, or the literal is not in it. Then the
-# number's type still says it, since all that the loop hands on has that type.
+# not when the first's range is the wider. Then the number's type still says it,
+# since all that the loop hands on has that type. The literal may be another
+# only if it is so in the code too: a goal that says an iteration leaves what the
+# code does not is no goal of this loop.
 core=$tmp/ranges.core
 "$piac" --verify --core-file="$core" "$ranges" >"$tmp/report" ||
   fail "piac, on ranges"
@@ -253,14 +256,21 @@ kept() {
   expect 0 "$tmp/bad.core" "$3 more follow from the range that the type"
   expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 }
-kept 17 18 0
+LC_ALL=C sed "s/value=17/value=18/" "$core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "3 more are taken on the compiler's word"
+for n in 18 -7; do
+  LC_ALL=C sed "s/<17>/<$n>/g" "$core" >"$tmp/worse.core"
+  expect 0 "$tmp/worse.core" "3 more are taken on the compiler's word"
+done
+LC_ALL=C sed "s/<17>/<18>/g; s/value=17/value=18/" "$core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "7 more are a loop's invariant"
+expect 0 "$tmp/worse.core" "0 more are taken on the compiler's word"
 kept 4294967290 4294967299 2
-kept 17 -7 2
 
 # It does not when the code has a constant that its type has no room for, or
 # when one of the 14 values that the loop and the `if` in it hand on has another
 # type than the rest: the other 15 values can have any.
-LC_ALL=C sed "s/value=17/value=-7/" "$tmp/bad.core" >"$tmp/worse.core"
+LC_ALL=C sed "s/<17>/<-7>/g; s/value=17/value=-7/" "$core" >"$tmp/worse.core"
 expect 0 "$tmp/worse.core" "2 more are taken on the compiler's word"
 core=$tmp/bad.core
 types=$((9 + 9 * $(word 1) + 15 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + $(word 7)))
@@ -272,7 +282,7 @@ for old in $(words "$types" "$(word 8)"); do
   cp "$core" "$tmp/worse.core"
   put "$tmp/worse.core" $((types + i)) "$([ "$old" = "$wide" ] && echo "$bit" || echo "$wide")"
   expect 0 "$tmp/worse.core" "more are taken on the compiler's word"
-  ! echo "$out" | grep -q "^2 more are taken" || lost=$((lost + 1))
+  echo "$out" | grep -q "^0 more are taken" || lost=$((lost + 1))
   i=$((i + 1))
 done
 [ "$lost of $i" = "14 of 29" ] || fail "$lost of $i values have to keep their type, not 14 of 29"
@@ -285,13 +295,13 @@ core=$tmp/elements.core
 stored() {
   LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "$3 more say of an element of a buffer what each value stored there is"
-  expect 0 "$tmp/bad.core" "$([ "$2" = 99 ] && echo 0 || echo 1) more are taken on the compiler's word"
+  expect 0 "$tmp/bad.core" "$([ "$2" = 98 ] && echo 0 || echo 1) more are taken on the compiler's word"
 }
-stored 23 99 3
-stored 23 -1 3
-stored 77 99 3
-stored 77 -1 3
-stored 41 -1 2
+stored 23 98 3
+stored 23 -2 3
+stored 77 98 3
+stored 77 -2 3
+stored 41 -2 2
 # Nor does the definition of a function in a specification hold of it then.
 expect 0 "$core" "29 more say nothing, name a value"
 LC_ALL=C sed "s/<55>/<-1>/g" "$core" >"$tmp/bad.core"
@@ -326,13 +336,32 @@ core=$tmp/sizes.core
 expect 0 "$core" "29 more say nothing, name a value"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "3 0 2" "177 256 2" "12 16 2"; do
+for change in "63 -2 2" "128 999 2" "11 -2 3" "10 00 3" "87 00 2" "55 56 2" "21 -2 2" "12 16 2"; do
   left=${change##* } change=${change% *}
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
 $left more are taken on the compiler's word"
 done
-for change in "33 -1" "44 -1"; do
+# Where the types of what it is made of say enough, no fact need: both have to be
+# other ones.
+both() {
+  LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "
+0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/<$3>/<$4>/g" "$tmp/bad.core" >"$tmp/worse.core"
+  expect 0 "$tmp/worse.core" "
+2 more are taken on the compiler's word"
+}
+both 200 201 "0, 200" "0, 201"
+three="smt.bv.constant value=#smt.bv<3> : !smt.bv<68>"
+as_other "$three" "$(echo "$three" | sed 's/<3>/<0>/')"
+expect 0 "$tmp/bad.core" "
+0 more are taken on the compiler's word"
+LC_ALL=C sed "s/<3, 36>/<0, 36>/g" "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "
+2 more are taken on the compiler's word"
+both 177 999 "0, 177" "0, 999"
+for change in "33 -2" "44 -2"; do
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "1 more follow from the range that the type"
   LC_ALL=C sed "s/value=${change% *} /value=${change#* } /g" "$tmp/bad.core" >"$tmp/worse.core"
@@ -340,11 +369,12 @@ for change in "33 -1" "44 -1"; do
 1 more are taken on the compiler's word"
 done
 # One that is no better known still fits, where the other of the two does.
-LC_ALL=C sed "s/<15>/<-1>/g" "$core" >"$tmp/bad.core"
+LC_ALL=C sed "s/<15>/<-2>/g" "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
-# And the two sums and what is shifted left may wrap in a sort that has no bits to spare.
+# And the two sums and what is shifted left may wrap in a sort that has no bits to
+# spare, and so may what the loop adds: its two facts are not of what it counts.
 LC_ALL=C sed 's/!smt.bv<68>/!smt.bv<64>/g' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "7 more are taken on the compiler's word"
 
 # What a function assumes of its own contract has names for what the calls in
 # it return: not when the contract asks for something else, and not when the

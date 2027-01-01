@@ -23,6 +23,7 @@
 import Pia.Mem.Alloc.Allocators
 import Pia.Sys.Pages.Pages as G
 import Pia.Sys.Fs.Fs as F
+import Pia.Check.Once.Once as Ones
 import Pia.Check.CoreFile.Reader as R
 import Pia.Check.Coverage.Coverage as C
 import Pia.Check.Facts.Facts as P
@@ -90,6 +91,7 @@ says "say_usage" "usage: pia-check [--require-facts | --require-kept | --require
 says "say_unread" "pia-check: the file cannot be read"
 says "say_memory" "pia-check: out of memory"
 says "say_format" "pia-check: not a core file this pia-check reads"
+says "say_listed" "pia-check: the file lists a name twice"
 says "say_twice" "pia-check: two functions have one name"
 says "say_missed" ": a goal the rules ask for is missing or not proved"
 says "say_rest" ": the proof it rests on is not in the file, or did not hold"
@@ -533,7 +535,7 @@ let use_solver (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
    buffer give, how many are axioms, how many are a loop's invariant, how
    many the program says with `assume`, and how many no rule here answers for, which it gives back. With `named`, it names
    the functions that have those. *)
-let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (lasting : [u8]) (ranged : [u8]) (spare : [u8]) (named : bool) : result usize unit
+let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (lasting : [u8]) (ranged : [u8]) (spare : [u8]) (home : [u32]) (from : [u32]) (to : [u32]) (to' : [u32]) (till : [u32]) (named : bool) : result usize unit
   requires 44 + 4 * R.size n <= len b && len words = R.size n && R.shaped c
   ensures len at = old (len at)
 = let ops = len c.oname in
@@ -591,7 +593,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           match G.map s (goals + terms + 1) with
           | Err _ -> Err
           | Ok m16 ->
-          match G.map s (12 * terms + 1) with
+          match G.map s (16 * terms + 1) with
           | Err _ -> Err
           | Ok m17 ->
           let t = 8 * ops in
@@ -611,6 +613,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let placed : mutable [u32] = cast m17.[0 .. e] in
           let born'' : mutable [u32] = cast m17.[e .. 2 * e] in
           let high'' : mutable [u32] = cast m17.[2 * e .. 3 * e] in
+          let round : mutable [u32] = cast m17.[3 * e .. 4 * e] in
           let rule' : mutable [u32] = cast m15.[0 .. e] in
           let clause' : mutable [u32] = cast m15.[e .. 2 * e] in
           let off'' : mutable [u32] = cast m15.[2 * e .. 3 * e] in
@@ -655,20 +658,23 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             N.check c l w at parts';
             N.frees c l w at free;
             \ What Pia.Check.Raised finds to hold before a claim is as free.
-            for x in 0 .. len free do (if x < len spare && spare.[x] > free.[x] then free.[x] <- spare.[x] else ()) done;
+            for x in 0 .. len free do (if x < len c.kind && x < len spare && spare.[x] > free.[x] then free.[x] <- spare.[x] else ()) done;
             N.loosen c l w at loose;
+            let past : [u8] = if len c.kind <= len spare then spare.[len c.kind ..] else spare.[0 .. 0] in
+            for x in 0 .. len loose do (if x < len past && past.[x] <> 0 then loose.[x] <- 1 else ()) done;
             \ None of these needs the word of a call either.
             gather plain' own laws' parts' ranged wordless;
             let k : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = wordless; free = free; loose = loose; kinds = kinds' } in
             let _ = K.check c l k said in
             S.repeats c l k proved;
-            L.find c l k.high k.whose k.free k.loose phase one next new turned turn;
-            let phases : L.phases = { phase = phase; first = one; next = next } in
+            L.find c l k.high k.whose k.free k.loose phase one next new turned turn home from to to';
+            L.prune c l phase one next home from to to' round;
+            let phases : L.phases = { phase = phase; first = one; next = next; home = home; from = from; to = to; to' = to'; till = till; round = round } in
             L.check c l k phases rounds;
             X.find c l born' high';
             W.find c l rule' clause' born' high';
             let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
-            X.exits c l w' rounds;
+            X.exits c l w' phases rounds;
             W.check c l w' phases { at = rule'; says = clause' } rounds;
             \ Only now: what a view is needs its constant, so no goal may drop it.
             B.find c l born born'' high'';
@@ -710,6 +716,24 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             say_trusted o;
             (if named then say_leftovers o b n words c l said wordless proved rounds follows else ());
             Ok rest))
+
+(* The same, with the tables of Pia.Check.Turned in one. *)
+let tell_turned (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (lasting : [u8]) (ranged : [u8]) (spare : [u8]) (turns : [u32]) (named : bool) : result usize unit
+  requires 44 + 4 * R.size n <= len b && len words = R.size n && R.shaped c
+  ensures len at = old (len at)
+= let m = len l.top in
+  if len turns < m || len turns - m < m then Err
+  else (
+    let one = turns.[0 .. m] in
+    let past = turns.[m ..] in
+    let two = past.[0 .. m] in
+    let later = past.[m ..] in
+    if len later < m || len later - m < m then Err
+    else (
+      let three = later.[0 .. m] in
+      let last = later.[m ..] in
+      if len last < m || len last - m < m then Err
+      else tell_facts s o b n words c l at lasting ranged spare one two three last.[0 .. m] last.[m ..] named))
 
 (* How many words a table has that is read by a term, or by a value: a file may
    have more of either. *)
@@ -756,12 +780,12 @@ let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.cor
 
 (* Says how many goals ask what the rules say that the code k has to meet, and
    how many no rule answers for. *)
-let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) (spare : inout mutable [u8]) (w : K.work) : result unit unit
+let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) (spare : inout mutable [u8]) (turns : inout mutable [u32]) (w : K.work) : result unit unit
 = let values = len k.said in
   let names = len c.class in
   let ops = len c.oname in
   let fns = len c.fname in
-  if values > 0x4000_0000 || names > 0xffff_ffff || ops > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 then Err
+  if values > 0x4000_0000 || names > 0xffff_ffff || ops > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 || len l.top > 0xffff_ffff || len turns <> 5 * len l.top || len spare < len c.kind then Err
   else (
     match G.map s (2 * values + fns + 1) with
     | Err _ -> Err
@@ -842,7 +866,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           | Ok m6 ->
           let high : mutable [u32] = cast m6.[0 .. 4 * fns] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks, bidden, beyond = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high spare w in
+          let some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks, bidden, beyond = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high spare.[0 .. len c.kind] spare.[len c.kind ..] turns.[0 .. len l.top] turns.[len l.top .. 2 * len l.top] turns.[2 * len l.top .. 3 * len l.top] turns.[3 * len l.top .. 4 * len l.top] turns.[4 * len l.top .. 5 * len l.top] w in
           let typed, untyped = Kinds.tally_types c k l in
           let back, more = tally_back s c k l calls pure first size long by own one two since held still owed in
           put_number o some;
@@ -891,7 +915,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           Ok))
 
 (* The same, with what Pia.Check.Calls has the calls hold their facts to. *)
-let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) (spare : inout mutable [u8]) : result unit unit
+let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) (spare : inout mutable [u8]) (turns : inout mutable [u32]) : result unit unit
 = let ops = len c.oname in
   let terms = len l.top in
   let names = len c.class in
@@ -927,7 +951,7 @@ let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (
         if len u <> room then Err
         else (
           K.find c l by off u born high shut clear whose at new;
-          tell_goals s o c k l ranged spare { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = []; loose = []; kinds = [] }))
+          tell_goals s o c k l ranged spare turns { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = []; loose = []; kinds = [] }))
 
 (* Says of how many operands that a call may keep the rules show that nobody
    else holds them where that matters, and gives of how many they do not. With
@@ -1221,15 +1245,20 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       | Err _ -> (say_memory o; 2)
       | Ok m ->
       let ranged : mutable [u8] = m.[0 .. len l.term] in
-      match G.map s (len c.kind + 1) with
+      match G.map s (len c.kind +| len l.top +| 1) with
       | Err _ -> (say_memory o; 2)
       | Ok m'' ->
-      let spare : mutable [u8] = m''.[0 .. len c.kind] in
+      let spare : mutable [u8] = m''.[0 .. len c.kind +| len l.top] in
       match G.map s (len l.before + 1) with
       | Err _ -> (say_memory o; 2)
       | Ok m' ->
       let lasting : mutable [u8] = m'.[0 .. len l.before] in
-      match tell_code s o c (R.code_of n w) l ranged spare with
+      let span = (if len l.top > 0xffff_ffff then 0 else len l.top) in
+      match G.map s (20 * span + 1) with
+      | Err _ -> (say_memory o; 2)
+      | Ok mt ->
+      let turns : mutable [u32] = cast mt.[0 .. 20 * span] in
+      match tell_code s o c (R.code_of n w) l ranged spare turns with
       | Err -> (say_memory o; 2)
       | Ok ->
       match tell_kept s o b n w c (match mode with | Kept -> true | _ -> false) with
@@ -1259,7 +1288,7 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       match find_runs s c (R.code_of n w) l lasting with
       | Err -> (say_memory o; 2)
       | Ok ->
-      match tell_facts s o b n w c l at lasting ranged spare strict with
+      match tell_turned s o b n w c l at lasting ranged spare turns strict with
       | Err -> (say_memory o; 2)
       | Ok rest ->
         match mode with
@@ -1279,6 +1308,20 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       | Later -> ((if v.f < len c.fname then say_place o b n w c v.f v.op else ()); say_later o; 1)
       | _ -> (say_format o; 2)))
 
+(* Whether the file b lists each name once, or Err without the memory. *)
+let lists_once (r : region) (s : borrowed inout mutable G.space r) (b : [u8]) (n : R.counts) (w : [u32]) : result bool unit
+  requires 44 + 4 * R.size n <= len b && len w = R.size n
+= let k = n.names in
+  let e = R.rows_of n in
+  match G.map s (16 * k + 1) with
+  | Err _ -> Err
+  | Ok m ->
+    let print : mutable [u64] = cast m.[0 .. 8 * k] in
+    let at : mutable [u32] = cast m.[8 * k .. 12 * k] in
+    let rank : mutable [u32] = cast m.[12 * k .. 16 * k] in
+    if len print <> k || len at <> k || len rank <> k then Err
+    else Ok (Ones.is_once b.[44 + 4 * (e + k) .. len b] w.[e .. e + k] print at rank)
+
 (* Checks the file b, with the words w and the bytes class and q to work
    in. *)
 let judge (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at : inout mutable [u32])
@@ -1288,7 +1331,11 @@ let judge (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : 
 = if R.read b n w class = false then (say_format o; 2)
   else (
     let c = R.tables n w class in
+    match lists_once s b n w with
+    | Err -> (say_memory o; 2)
+    | Ok one ->
     if R.in_shape c = false then (say_format o; 2)
+    else if one = false then (say_listed o; 2)
     else (
       let v = C.check c at q in
       if v.ok = false then (

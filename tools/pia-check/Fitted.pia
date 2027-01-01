@@ -1,0 +1,204 @@
+(* Pia.Check.Fitted: the type that the code gives a loop's variable (ADR 0122,
+   amendment 1).
+
+   The variable of a `for` is an index, and the first thing the loop does is to
+   make a number of the program's type of it. A goal asks that it fits. So in
+   each round the variable is in that type's range, and where no round is run
+   the name that the goals have for it is nobody's: it may be taken to be any
+   number, and is taken to be one in that range. A fact may then rest on the
+   range, with no condition that says that the loop runs.
+
+   The goal that it fits may not itself assume such a fact. So that is only for
+   facts of operations after the one that makes the number (`later`), and a fact
+   that reads no name of a loop that comes after it (`peaked`).
+
+   tests/lean/CallFacts.lean proves it (`fitted_sound`), and that it needs the
+   range to have a number in it (`fitted_needed`). *)
+module Pia.Check.Fitted : Fitted
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from_row, put }
+import Pia.Check.Forms.Forms { base, operand, has, the_operand, does_have }
+import Pia.Check.Names.Names { made_by }
+import Pia.Check.Sizes.Sizes { less, is_less }
+import Pia.Check.Spans.Spans as P { by_name }
+
+interface Fitted = sig
+  (** The operation z of function f, from 1 on, is the first in a loop, and makes a
+      number of the loop's variable, which is value v. *)
+  let spec opens : (c : core) -> (k : code) -> (f : usize) -> (b : base) -> (z : u32) -> (v : u32) -> bool
+  let spec turns : (k : code) -> (f : usize) -> (b : base) -> (z : u32) -> (v : u32) -> bool
+  (** Some number is of the type s - 1. *)
+  let spec has_any : (c : core) -> (l : logic) -> (s : u32) -> bool
+  (** The name t stands for value v, and s - 1 is the type of what the operation z
+      makes. *)
+  let spec names : (k : code) -> (own : [u32]) -> (f : usize) -> (b : base) -> (t : usize) -> (s : u32) -> (z : u32) -> (v : u32) -> bool
+  (** The name t stands for the variable of a loop of function f, whose values
+      are at b, and the operation z of f, from 1 on, is the loop's first and
+      makes of it a number of the type s - 1, which some number has. *)
+  let spec fits_in : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (f : usize) -> (b : base) -> (t : usize) -> (s : u32) -> (z : u32) -> bool
+  (** `tight` has for each name what `kinds` has, or such a type, and `late` the
+      operation that makes the number. *)
+  let spec one_tight : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (f : usize) -> (b : base) -> (kinds : [u32]) -> (t : usize) -> (s : u32) -> (z : u32) -> bool
+  let spec tightened : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (f : usize) -> (b : base) -> (kinds : [u32]) -> (tight : [u32]) -> (late : [u32]) -> bool
+  (** `peak` has for a term of f the last such operation of all the names up to
+      that term, or a later one. *)
+  let spec one_peak : (l : logic) -> (late : [u32]) -> (peak : [u32]) -> (tb : usize) -> (a : usize) -> bool
+  let spec peaked : (l : logic) -> (f : usize) -> (late : [u32]) -> (peak : [u32]) -> bool
+  (** Fact x is of an operation after those of all that it reads. *)
+  let spec later : (l : logic) -> (f : usize) -> (peak : [u32]) -> (x : usize) -> bool
+  let is_later : (l : logic) -> (f : usize) -> (peak : [u32]) -> (x : usize) -> bool
+    ensures result = later l f peak x
+  (** Whether any name has such a type. *)
+  let note_tight : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (own : [u32]) -> (f : usize) -> (b : base) -> (kinds : [u32]) -> (tight : inout mutable [u32]) -> (late : inout mutable [u32]) -> bool
+    requires len tight <= len late
+    ensures len tight = old (len tight) && len late = old (len late)
+    ensures tightened c k l own f b kinds tight late
+  let note_peaks : (l : logic) -> (f : usize) -> (late : [u32]) -> (peak : inout mutable [u32]) -> bool
+    ensures result ==> peaked l f late peak
+end
+
+(* Value v is the one after what the loop before the operation z gives. *)
+let spec turns (k : code) (f : usize) (b : base) (z : u32) (v : u32) : bool @opaque
+= int v = int (made_by k f b (z -| 2)) + get k.gives (b.op + (z -| 1) -| 1)
+
+let does_turn (k : code) (f : usize) (b : base) (z : u32) (v : u32) : bool
+  requires z >= 2
+  ensures result = turns k f b z v
+with turns
+= let ob : usize = b.op in
+  let v' : u64 = (if z = 2 then row k.takes f else row k.made (ob + (z - 3))) in
+  let n : u64 = row k.gives (ob + (z - 2)) in
+  v = v' + n
+
+let spec opens (c : core) (k : code) (f : usize) (b : base) (z : u32) (v : u32) : bool @opaque
+= let o : usize = b.op + (z -| 1) in
+  z >= 2 && o < get c.fend f && means c.class c.oname (o -| 1) = 101 && means c.class c.oname o = 80 && has k o 1 && get k.gives o = 1 &&
+  operand k o 0 = v && turns k f b z v
+
+let does_open (c : core) (k : code) (f : usize) (b : base) (z : u32) (v : u32) : bool
+  ensures result = opens c k f b z v
+with opens
+= if z < 2 then false
+  else (
+    let ob : usize = b.op in
+    let o = ob + (z - 1) in
+    if o >= row c.fend f || meaning c.class c.oname (o - 1) <> 101 || meaning c.class c.oname o <> 80 || does_have k o 1 = false || row k.gives o <> 1 then false
+    else the_operand k o 0 = v && does_turn k f b z v)
+
+let spec has_any (c : core) (l : logic) (s : u32) : bool @opaque
+= let e = by_name c l s in s <> 0 && s <> max u32 && e.ok && less e.hi e.lo = false
+
+let does_any (c : core) (l : logic) (s : u32) : bool
+  ensures result = has_any c l s
+with has_any
+= let e = P.the_by_name c l s in s <> 0 && s <> max u32 && e.ok && is_less e.hi e.lo = false
+
+let spec names (k : code) (own : [u32]) (f : usize) (b : base) (t : usize) (s : u32) (z : u32) (v : u32) : bool @opaque
+= get own t = 2 * (int b.value + v) + 2 * b.op + 1 && int s = int (get k.types (b.value + made_by k f b (z -| 1))) + 1
+
+let does_name (k : code) (own : [u32]) (f : usize) (b : base) (t : usize) (s : u32) (z : u32) (v : u32) : bool
+  ensures result = names k own f b t s z v
+with names
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let u : usize = (if z < 2 then row k.takes f else row k.made (ob + (z - 2))) in
+  let w : u64 = row own t in
+  let want : u64 = 2 * (vb + v) + 2 * ob + 1 in
+  let s' : u64 = row k.types (vb + u) in
+  w = want && s = s' + 1
+
+let spec fits_in (c : core) (k : code) (l : logic) (own : [u32]) (f : usize) (b : base) (t : usize) (s : u32) (z : u32) : bool @opaque
+= let v = operand k (b.op + (z -| 1)) 0 in
+  opens c k f b z v && has_any c l s && names k own f b t s z v
+
+let does_fit_in (c : core) (k : code) (l : logic) (own : [u32]) (f : usize) (b : base) (t : usize) (s : u32) (z : u32) : bool
+  ensures result = fits_in c k l own f b t s z
+with fits_in
+= let ob : usize = b.op in
+  let v = the_operand k (ob + (z -| 1)) 0 in
+  does_open c k f b z v && does_any c l s && does_name k own f b t s z v
+
+let spec one_tight (c : core) (k : code) (l : logic) (own : [u32]) (f : usize) (b : base) (kinds : [u32]) (t : usize) (s : u32) (z : u32) : bool @opaque
+= s = get kinds t || fits_in c k l own f b t s z
+
+let spec tightened (c : core) (k : code) (l : logic) (own : [u32]) (f : usize) (b : base) (kinds : [u32]) (tight : [u32]) (late : [u32]) : bool @opaque
+= forall (t in 0 .. len tight). one_tight c k l own f b kinds t tight.[t] (get late t)
+
+let spec one_peak (l : logic) (late : [u32]) (peak : [u32]) (tb : usize) (a : usize) : bool @opaque
+= get late (get l.top a) <= get peak a && (a > tb ==> get peak (a - 1) <= get peak a)
+
+let spec peaked (l : logic) (f : usize) (late : [u32]) (peak : [u32]) : bool @opaque
+= get l.tend f <= len peak && (forall (a in start l.tend f .. get l.tend f). one_peak l late peak (start l.tend f) a)
+
+let spec later (l : logic) (f : usize) (peak : [u32]) (x : usize) : bool @opaque
+= let a : usize = start l.tend f + get l.term x in
+  a < get l.tend f && get peak a <> 0 && get peak a < get l.from x
+
+let is_later (l : logic) (f : usize) (peak : [u32]) (x : usize) : bool
+with later
+= let tb : usize = from_row l.tend f in
+  let a = tb + row l.term x in
+  a < row l.tend f && row peak a <> 0 && row peak a < row l.from x
+
+(* The type that the code gives the variable that t stands for, and where, or the
+   zeros of none. `by` is for finding the loop. *)
+let find_type (c : core) (k : code) (l : logic) (by : [u32]) (own : [u32]) (f : usize) (b : base) (t : usize) : (s : u32, z : u32)
+  ensures s <> 0 ==> fits_in c k l own f b t s z
+= let ob : usize = b.op in
+  let vb : usize = b.value in
+  let w : u64 = row own t in
+  let ob' : u64 = ob in
+  let at : u64 = (if w > 2 * ob' then (w - 2 * ob' - 1) / 2 else 0) in
+  if at > 0xffff_ffff then (0, 0)
+  else (
+    let i = row by at in
+    if i = 0 || i > 0xffff_fff0 then (0, 0)
+    else (
+      let s = row k.types (vb + row k.made (ob + (i - 1))) in
+      if s < max u32 - 1 && does_fit_in c k l own f b t (s + 1) (i + 1) then (s + 1, i + 1) else (0, 0)))
+
+let keeps_tight (c : core) (k : code) (l : logic) (own : [u32]) (f : usize) (b : base) (kinds : [u32]) (tight : inout mutable [u32]) (late : inout mutable [u32]) (t : usize) (s : u32) (z : u32) : unit
+  requires t < len tight && t < len late && one_tight c k l own f b kinds t s z
+  ensures len tight = old (len tight) && len late = old (len late) && tight.[t] = s && late.[t] = z
+  ensures one_tight c k l own f b kinds t tight.[t] (get late t)
+  ensures forall (i in 0 .. t). tight.[i] = old tight.[i] && get late i = old (get late i)
+= late.[t] <- z;
+  tight.[t] <- s
+
+(* What the name t is to have. *)
+let pick (c : core) (k : code) (l : logic) (by : [u32]) (own : [u32]) (f : usize) (b : base) (kinds : [u32]) (t : usize) : (s : u32, z : u32)
+  ensures one_tight c k l own f b kinds t s z
+with one_tight
+= let s, z = find_type c k l by own f b t in
+  if s <> 0 then (s, z) else (row kinds t, 0)
+
+let note_tight (c : core) (k : code) (l : logic) (by : [u32]) (own : [u32]) (f : usize) (b : base) (kinds : [u32]) (tight : inout mutable [u32]) (late : inout mutable [u32]) : bool
+with tightened
+= let any : mutable bool = false in
+  for t in 0 .. len tight
+    invariant len tight = old (len tight) && len late = old (len late)
+    invariant forall (i in 0 .. t). one_tight c k l own f b kinds i tight.[i] (get late i)
+  do
+    let s, z = pick c k l by own f b kinds t in
+    (if z <> 0 then any <- true else ());
+    keeps_tight c k l own f b kinds tight late t s z
+  done;
+  any
+
+let note_peaks (l : logic) (f : usize) (late : [u32]) (peak : inout mutable [u32]) : bool
+with peaked, one_peak
+= let tb = from_row l.tend f in
+  let te = row l.tend f in
+  if te > len peak then false
+  else (
+    let most : mutable u32 = 0 in
+    for a in tb .. te
+      invariant a > tb ==> peak.[a - 1] = most
+      invariant forall (i in tb .. a). one_peak l late peak tb i
+    do
+      let z = row late (row l.top a) in
+      (if z > most then most <- z else ());
+      peak.[a] <- most
+    done;
+    true)

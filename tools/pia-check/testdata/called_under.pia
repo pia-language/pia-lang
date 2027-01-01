@@ -1,0 +1,33 @@
+(* A claim of every element may call a plain function of it. piac has there what the
+   function's code makes of the element, in the quantifier's own variable. *)
+
+let square (s : u8) : u16 = s * s
+let plus (a : u8) (b : u8) : u16 = a + b
+
+let small (xs : [u8]) (ys : [u8]) : u8
+  ensures forall (k in 0 .. len xs). forall (j in 0 .. len ys). plus xs.[k] ys.[j] <= 510 && square xs.[k] <= 65025
+= 1
+
+(* What a loop keeps, of what it has written. *)
+let cap (xs : inout mutable [u8]) : unit
+  ensures forall (k in 0 .. len xs). square xs.[k] <= 400
+= for i in 0 .. len xs
+    invariant forall (k in 0 .. i). square xs.[k] <= 400
+  do if xs.[i] > 20 then xs.[i] <- 20 else () done
+
+(* Of an element as it is and as it was. *)
+let first (xs : inout mutable [u8]) : unit
+  requires len xs = 4
+  ensures forall (k in 0 .. 4). square xs.[k] = square (old xs.[k]) || k = 0
+= xs.[0] <- 3
+
+(* What a call is asked for, and a caller that has written before it. *)
+let sum (xs : inout mutable [u8]) : u64
+  requires len xs > 3
+  requires forall (k in 0 .. len xs). square xs.[k] <= 65025
+  requires square xs.[1] <= 65025
+= xs.[0] <- 1; 0
+
+let twice (xs : inout mutable [u8]) : u64
+  requires len xs > 3
+= xs.[0] <- 3; sum xs

@@ -77,6 +77,16 @@ bazel_dep(name = "z3", version = "5.4.1")
 # and be stopped by another thread, for sessions embedded in a program that
 # solves on its own threads (ADR 0139, section 3). Without a guard, nothing
 # changes.
+#
+# sat_core_intblast.patch lets the `sat` tactic take `bv.solver` and hand it
+# to the euf solver it makes, which otherwise reads only the global `smt`
+# parameters. piac int-blasts in the SAT core with it where the SMT core's
+# int-blasting gave a model that breaks the query (#2537), without setting a
+# global parameter that every other solve would read. It also makes the euf
+# solver throw, not exit(1), when its own model breaks the query, as it did
+# on tests/verify/spec_slice_ranges.pia, and its int-blasting throw, not
+# read a null value, when a model the quantifier solver asks for lacks an
+# argument's value (tests/verify/quantified_slices.pia, #2561).
 archive_override(
     module_name = "z3",
     integrity = "sha256-WQAsyGrrhFeYpssgD48J5SBbIM1/qwMWvvsuNV45bIM=",
@@ -86,6 +96,7 @@ archive_override(
         "//third_party/z3:mod_mul_rewrite.patch",
         "//third_party/z3:intblast_term_refs.patch",
         "//third_party/z3:thread_guard.patch",
+        "//third_party/z3:sat_core_intblast.patch",
     ],
     strip_prefix = "z3-z3-5.4.1",
     urls = ["https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-source.tar.gz"],

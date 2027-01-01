@@ -101,7 +101,8 @@
 //                                   with a trusted axiom or an `assume`
 //                                   again without its negation, and fail
 //                                   it if its hypotheses contradict each
-//                                   other (ADR 0036, step 7)
+//                                   other (ADR 0036, step 7), and each
+//                                   extern whose own contract does (#2531)
 //   piac --explain-overloads=F:L .. for each overloaded or generic call on
 //                                   line L of F, print its candidates,
 //                                   why each removed one was, and which
@@ -1890,11 +1891,25 @@ void printTrustReport(
   };
   // `--why`: the goals whose proofs used a trusted axiom or `assume`
   // (ADR 0036).
+  // What else each rests on that nothing proves, such as an extern's
+  // contract. Axioms and `assume`s are named above, by unsat cores of their
+  // own.
+  std::vector<std::set<std::string>> sources;
+  if (why) {
+    sources = pia::verify::trustSources(module, outcomes);
+    for (std::set<std::string> &s : sources)
+      std::erase_if(s, [](const std::string &item) {
+        return item.starts_with("the axiom ") ||
+               item.starts_with("the 'assume ");
+      });
+  }
   auto usedBy = [&](const std::string &name) {
     std::vector<std::string> users;
-    for (const pia::verify::Outcome &o : outcomes)
-      if (o.status == pia::verify::Status::Proved && restsOn(o).count(name))
-        users.push_back(o.where);
+    for (size_t i = 0; i < outcomes.size(); ++i)
+      if (outcomes[i].status == pia::verify::Status::Proved &&
+          (restsOn(outcomes[i]).contains(name) ||
+           (why && sources[i].contains(name))))
+        users.push_back(outcomes[i].where);
     if (users.empty()) {
       os << "  used by no proved goal\n";
     } else {
@@ -1904,7 +1919,7 @@ void printTrustReport(
       os << "\n";
     }
   };
-  unsigned n = 0, assumes = 0;
+  unsigned n = 0;
   std::set<std::string> trustedAxioms;  // and `assume file:line:col`
   std::set<std::string> told;
   // A lowering's MLIR is trusted to do what the proved body does (ADR
@@ -1929,6 +1944,8 @@ void printTrustReport(
         for (size_t i = 0; i < l.ops.size(); ++i)
           os << (i ? ", " : "") << l.ops[i];
         os << "; sha256 " << l.hash << ")\n";
+        if (why)
+          usedBy(pia::cat("the lowering of '", l.function, "'"));
         ++n;
       }
     }
@@ -1970,6 +1987,9 @@ void printTrustReport(
                    "uses (@serial)"
                  : "")
          << "\n";
+      if (why)
+        usedBy(pia::cat("the contract of the extern '", f.getSymName().str(),
+                        "'"));
       ++n;
     }
     // Nothing checks what a C function uses of the stack (ADR 0119).
@@ -2059,7 +2079,6 @@ void printTrustReport(
       std::string where = pia::verify::formatLoc(a.getLoc());
       std::string name = pia::cat("assume ", where);
       trustedAxioms.insert(name);
-      ++assumes;
       os << where << ": trusted: the 'assume' in '" << f.getSymName().str()
          << "'\n";
       if (why)
@@ -2183,20 +2202,32 @@ void printTrustReport(
        << " on Lean's kernel and on piac's translation of the statement "
           "into Lean\n";
   if (why) {
-    // A goal that used no trusted axiom is fully proved, whatever its
-    // file trusts.
-    unsigned proved = 0, resting = 0;
-    for (const pia::verify::Outcome &o : outcomes) {
-      if (o.status != pia::verify::Status::Proved) continue;
-      ++proved;
-      for (const std::string &a : restsOn(o))
-        if (trustedAxioms.count(a)) {
-          ++resting;
-          break;
-        }
+    // The contracts that other modules' interfaces mark `@trusted`: items of
+    // those modules, whose reports list them.
+    std::set<std::string> theirs;
+    for (const std::set<std::string> &s : sources)
+      for (const std::string &item : s)
+        if (item.ends_with("in its module"))
+          theirs.insert(item);
+    for (const std::string &item : theirs) {
+      os << "trusted elsewhere: " << item << "\n";
+      usedBy(item);
     }
-    os << resting << " of " << proved << " proved goals rest on a trusted "
-       << (assumes ? "axiom or 'assume'" : "axiom") << "; the other "
+    // A goal that used nothing trusted is fully proved, whatever its file
+    // trusts.
+    unsigned proved = 0, resting = 0;
+    for (size_t i = 0; i < outcomes.size(); ++i) {
+      if (outcomes[i].status != pia::verify::Status::Proved)
+        continue;
+      ++proved;
+      std::set<std::string> on = restsOn(outcomes[i]);
+      resting += !sources[i].empty() ||
+                 std::any_of(on.begin(), on.end(), [&](const std::string &a) {
+                   return trustedAxioms.contains(a);
+                 });
+    }
+    os << resting << " of " << proved
+       << " proved goals rest on a trusted item; the other "
        << (proved - resting) << " are fully proved\n";
     if (!leanFacts.empty()) {
       unsigned onLean = 0;
@@ -4359,6 +4390,7 @@ int main(int argc, char **argv) {
       // A goal that never used the trusted item its function's queries
       // were given keeps its facts (#758): asked only where facts are read.
       options.narrowTrust = codegen || asObject || trustReport || test.enabled;
+      options.narrowAll = trustReport && trustWhy;
       options.leanProofs =
           checkLean(lean, receipts, pia::irgen::isTrustedFile(*tree));
       // Which axioms each proof used is only reported by these, and kept

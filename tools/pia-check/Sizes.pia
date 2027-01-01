@@ -16,6 +16,10 @@
    number shifted left by a literal, which has a greatest one only there and
    only where that is of 64 bits.
 
+   A product may be too great for that. In the sort of 132 bits it is no less
+   than 0 as long as its factors have no more than 131 bits between them, and so
+   is a sum of such.
+
    tests/lean/Sizes.lean proves what it takes each operator to give, and
    `sized_sound` in tests/lean/CallFacts.lean the rule. *)
 module Pia.Check.Sizes : Sizes
@@ -76,10 +80,30 @@ interface Sizes = sig
       A divisor that is none is greater than 0. *)
   let spec made : (k : u8) -> (sure : bool) -> (a : size) -> (b : size) -> size
   let spec sized : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> (n : u32) -> size
+  (** The bits that a product of numbers of a and of b bits has, and a sum, or
+      200 where that is more than 131. *)
+  let spec times : (a : u8) -> (b : u8) -> u8
+  let spec plus : (a : u8) -> (b : u8) -> u8
+  (** How many bits u has, where it is no less than 0, or 200. *)
+  let spec bits : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> (n : u32) -> u8
   (** So u is no less than the literal named lit, or no greater. *)
   let spec tame : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> bool
   (** The term u is no greater than v, one of them a literal. *)
   let spec tamed : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (v : u32) -> (y : u32) -> bool
+  let the_value : (l : logic) -> (s : usize) -> size
+    ensures result = value l s
+  let the_size : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (y : u32) -> (n : u32) -> size
+    ensures result = sized class l tb xb w u y n
+    decreases n
+  let the_top_by : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (last : u32) -> size
+    ensures result = top_by class l tb xb w u last
+  let is_less : (a : size) -> (b : size) -> bool
+    ensures result = less a b
+  let read : (b : [u8]) -> (p : place) -> (n : u32) -> (i : u32) -> (acc : u64) -> size
+    ensures result = digits b p n i acc
+    decreases n - i
+  let the_sum : (a : size) -> (b : size) -> size
+    ensures result = sum a b
   let is_tamed : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (v : u32) -> (y : u32) -> bool
     ensures result = tamed class l tb xb w u v y
   let is_tame : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> bool
@@ -242,10 +266,26 @@ let rec spec sized (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u
            (sized class l tb xb w (arg_of l (tb + u) 0) y (n - 1)) (sized class l tb xb w (arg_of l (tb + u) 1) y (n - 1))) class l tb xb w u y
   else told { ok = false; big = 0; top = 0 } class l tb xb w u y
 
+let spec times (a : u8) (b : u8) : u8 = if a <= 131 && b <= 131 - a then a + b else 200
+
+let spec plus (a : u8) (b : u8) : u8
+= let m = if a < b then b else a in if m < 131 then m + 1 else 200
+
+let rec spec bits (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (y : u32) (n : u32) : u8 @opaque
+  decreases n
+= let s = sized class l tb xb w u y 9 in
+  if s.ok then (if s.big = 0 then 64 else 66)
+  else if n = 0 || means class l.sort (tb + u) <> 66 || takes l (tb + u) 2 = false then 200
+  else if means class l.top (tb + u) = 58 then
+    times (bits class l tb xb w (arg_of l (tb + u) 0) y (n - 1)) (bits class l tb xb w (arg_of l (tb + u) 1) y (n - 1))
+  else if means class l.top (tb + u) = 42 then
+    plus (bits class l tb xb w (arg_of l (tb + u) 0) y (n - 1)) (bits class l tb xb w (arg_of l (tb + u) 1) y (n - 1))
+  else 200
+
 let spec tame (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (lit : u32) (low : bool) (y : u32) : bool @opaque
 = let s = sized class l tb xb w u y 10 in
   let v = value l lit in
-  s.ok && v.ok && (if low then v.big = 0 && v.top = 0 else less v s = false)
+  v.ok && (if low then v.big = 0 && v.top = 0 && (s.ok || bits class l tb xb w u y 4 <> 200) else s.ok && less v s = false)
 
 let spec tamed (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (v : u32) (y : u32) : bool @opaque
 = if means class l.top (tb + u) = 29 then tame class l tb xb w v (get l.top (tb + u)) true y
@@ -462,13 +502,41 @@ with sized
        else { ok = false; big = 0; top = 0 }) in
     what_told r class l tb xb w u y)
 
+let the_times (a : u8) (b : u8) : u8
+  ensures result = times a b
+= if a <= 131 && b <= 131 - a then a + b else 200
+
+let the_plus (a : u8) (b : u8) : u8
+  ensures result = plus a b
+= let m = if a < b then b else a in if m < 131 then m + 1 else 200
+
+let rec the_bits (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (y : u32) (n : u32) : u8
+  ensures result = bits class l tb xb w u y n
+  decreases n
+with bits
+= let s = the_size class l tb xb w u y 9 in
+  if s.ok then (if s.big = 0 then 64 else 66)
+  else (
+    let base : usize = tb in
+    let a = base + u in
+    if n = 0 || meaning class l.sort a <> 66 || is_takes l a 2 = false then 200
+    else (
+      let k = meaning class l.top a in
+      if k <> 58 && k <> 42 then 200
+      else (
+        let p = the_bits class l tb xb w (nth_arg l a 0) y (n - 1) in
+        if p = 200 then 200
+        else (
+          let q = the_bits class l tb xb w (nth_arg l a 1) y (n - 1) in
+          if k = 58 then the_times p q else the_plus p q))))
+
 let is_tame (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (lit : u32) (low : bool) (y : u32) : bool
 with tame
 = let v = the_value l lit in
   if v.ok = false || (low && (v.big <> 0 || v.top <> 0)) then false
   else (
     let s = the_size class l tb xb w u y 10 in
-    s.ok && (low || is_less v s = false))
+    if s.ok then low || is_less v s = false else low && the_bits class l tb xb w u y 4 <> 200)
 
 let is_tamed (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (v : u32) (y : u32) : bool
   ensures result = tamed class l tb xb w u v y

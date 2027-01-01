@@ -209,8 +209,8 @@ theorem kept_in_right {w s : Nat} {t : BitVec w} {inside : Prop} [Decidable insi
     exact ⟨by rw [BitVec.toInt_ofInt, kept hn hs], hn⟩
 
 /-- What an operation gives may be of its type's size, which can be less than
-its operands' sizes say, where a goal of its own says that it is in its type.
-Its term is the same, so it still has to have room for them. -/
+its operands' sizes say, where a goal of its own says that it is in its type,
+a sum and a loop's variable made a number alike. Its term is the same, so it still has to have room for them. -/
 theorem in_type_right {w a b : Nat} {x : BitVec w} {m : Int} (hx : Right x m a)
     (hl : -2 ^ b < m) (hh : m < 2 ^ b) : Right x m b := by
   refine ⟨hx.1, ?_⟩
@@ -737,6 +737,21 @@ theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (w
   apply Classical.byContradiction
   intro h
   exact apart v (writes v h) rfl
+
+/-- `flows` in Written.pia: a slice `x` that an operation gives views parts of its
+operands, or memory that is new. Where no operand has a part in common with `v`,
+neither has `x`, and a write through it leaves `v`. -/
+theorem flows_right {M : Type} {part : Nat → M → Prop} {new : M → Prop} {v x : Nat} {operands : List Nat}
+    (comes : ∀ m, part x m → new m ∨ ∃ u ∈ operands, part u m) (unseen : ∀ m, new m → ¬ part v m)
+    (apart : ∀ u ∈ operands, ∀ m, part u m → ¬ part v m) : ∀ m, part x m → ¬ part v m := by
+  intro m hx
+  rcases comes m hx with h | ⟨u, hu, h⟩
+  · exact unseen m h
+  · exact apart u hu m h
+
+/-- `forgets` in Written.pia: an operation that does nothing when the program runs
+leaves every buffer, also one that the proof forgets there. -/
+theorem forgets_right {V : Type} {s t : Bufs V} {v : Nat} (idle : t = s) : t v = s v := by rw [idle]
 
 /-- `meets` in Written.pia: after an `if`, a buffer has what the branch taken left there. -/
 theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat → V} (one : s v = x) (two : t v = y)
@@ -1417,6 +1432,24 @@ theorem inlined_sound {code : Nat → Step} {param : Nat → Prop} {actual : Nat
       simp only [List.getElem_map]
       exact ih i (by simpa using h2)
   | call hr put _ ih => rw [rows _ _ hr]; exact put_sound ih put
+
+/-- `set_amid` in Inlined.pia: a call in the body of a quantifier whose variable
+is the constant b. The note is one term w, and it says what the call gives of each
+value z of the variable: what the call passes is read with b as z, and the row has
+terms of its parameters alone. So a claim of every z may have w for the call. -/
+theorem put_under {passed : Nat → Term → Prop} {r : Nat → Val} {b : Nat} {given : Val → Val} {s : Val → Nat → Val}
+    {x w : Term} (h : Puts passed x w) (row : ∀ z, given z = x.read (s z))
+    (same : ∀ z c t, passed c t → (t.read fun i => if i = b then z else r i) = s z c) (p : Val → Prop) :
+    (∀ z, p (w.read fun i => if i = b then z else r i)) ↔ ∀ z, p (given z) := by
+  have each : ∀ z, (w.read fun i => if i = b then z else r i) = given z :=
+    fun z => by rw [row z]; exact put_sound (same z) h
+  simp only [each]
+
+/-- `unbound`: a row with a variable of its own by that name would take the
+quantifier's for it, and say another thing of each z. -/
+theorem unbound_needed : ∃ (x : Term) (r : Nat → Val) (b : Nat) (z : Val),
+    (x.read fun i => if i = b then z else r i) ≠ x.read r :=
+  ⟨.const 0, fun _ => .num 0, 0, .num 1, by simp [Term.read]⟩
 
 /-- `either` in Returns.pia: a row of a function with a `requires` chooses between
 the term of its code and its name's. Each is what the function gives, so the row

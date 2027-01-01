@@ -18,7 +18,7 @@ let code (e : timeout) : u32 ensures result > 0 = if e.ms = 0 then 1 else e.ms
 
 let late (to : borrowed mutable [timeout]) (x : u8) : result u8 Raise.io_error
   requires len to = 1
-  ensures (match result with | Ok v -> v = x | Err _ -> true)
+  ensures (match result with | Ok v -> v = x | Err e -> match e with | Cxx b -> full b | _ -> true)
 = if x = 3 then
     (let b : box timeout = { slot = to; state = 1 } in
      Err (Cxx (widen b)))

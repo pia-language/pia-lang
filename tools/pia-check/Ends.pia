@@ -26,7 +26,7 @@ import Pia.Check.CoreFile.Reader { core, logic }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
 import Pia.Check.Named.Named { same_top, has_same_top }
-import Pia.Check.Loops.Loops { inside, phases, is_inside }
+import Pia.Check.Loops.Loops { inside, phases, is_inside, fits, does_fit, lives, does_live }
 
 interface Ends = sig
   (** For each term, 1 more than the row of a `loop` term that has it as the
@@ -63,11 +63,18 @@ interface Ends = sig
   let spec ends : (c : core) -> (l : logic) -> (e : table) -> (lo : u32) -> (tb : u32) -> (i : u32) -> (q : usize) -> (a : way) -> (t : u32) -> (u : u32) -> (k : u32) -> (n : u32) -> bool
   (** The table `to` says at k that the constant is t, or nothing. *)
   let spec no_other : (to : [u32]) -> (k : usize) -> (t : u32) -> bool
-  (** The constant in row r of the loop term q, if the loop leaves it, is one
-      that no fact before m reads, and the table of Loops.pia has nothing else
-      for it than q does; and so is each. *)
-  let spec agrees_on : (class : [u8]) -> (l : logic) -> (w : work) -> (s : phases) -> (tb : u32) -> (q : usize) -> (m : u32) -> (r : usize) -> bool
-  let spec agrees : (class : [u8]) -> (l : logic) -> (w : work) -> (s : phases) -> (tb : u32) -> (q : usize) -> (m : u32) -> bool
+  (** The constant k is nobody's, or is of what the loop i changes, which starts
+      as the term a and is e after a round. *)
+  let spec kin : (s : phases) -> (k : usize) -> (a : u32) -> (e : u32) -> (i : u32) -> bool
+  let is_kin : (s : phases) -> (k : usize) -> (a : u32) -> (e : u32) -> (i : u32) -> bool
+    ensures result = kin s k a e i
+  (** The constants in the rows r and r - 3 of the loop term q, of what the loop
+      leaves and of an iteration, are of something that the loop i changes, which
+      starts as q says and is what q says after a round; and no fact before m
+      reads the first, nor has the table of Loops.pia anything else for it. So
+      is each. *)
+  let spec agrees_on : (class : [u8]) -> (l : logic) -> (w : work) -> (s : phases) -> (tb : u32) -> (q : usize) -> (m : u32) -> (i : u32) -> (r : usize) -> bool
+  let spec agrees : (class : [u8]) -> (l : logic) -> (w : work) -> (s : phases) -> (tb : u32) -> (q : usize) -> (m : u32) -> (i : u32) -> bool
   (** The facts that end at y are from the loop i or directly in it, or read no
       constant that `born` has at m or later. *)
   let spec fresh : (c : core) -> (l : logic) -> (w : work) -> (lo : u32) -> (tb : u32) -> (xb : u32) -> (i : u32) -> (m : u32) -> (y : u32) -> bool
@@ -156,13 +163,21 @@ let rec spec ends (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : 
 let spec no_other (to : [u32]) (k : usize) (t : u32) : bool @opaque
 = get to k = 0 || get to k = int t + 1
 
-let spec agrees_on (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) (r : usize) : bool @opaque
+let spec kin (s : phases) (k : usize) (a : u32) (e : u32) (i : u32) : bool @opaque
+= a < max u32 && e < max u32 && fits s k (a + 1) (e + 1) && lives s k i
+
+let is_kin (s : phases) (k : usize) (a : u32) (e : u32) (i : u32) : bool
+with kin
+= a < max u32 && e < max u32 && does_fit s k (a + 1) (e + 1) && does_live s k i
+
+let spec agrees_on (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) (i : u32) (r : usize) : bool @opaque
 = lists l q r 3 ==>
+    kin s (tb + get l.arg r) (get l.arg (r -| 2)) (get l.arg (r -| 1)) i && kin s (tb + get l.arg (r -| 3)) (get l.arg (r -| 2)) (get l.arg (r -| 1)) i &&
     means class l.top (tb + get l.arg r) = 22 && m <= get w.born (tb + get l.arg r) &&
     no_other s.first (tb + get l.arg r) (get l.arg (r -| 2)) && no_other s.next (tb + get l.arg r) (get l.arg (r -| 1))
 
-let spec agrees (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) : bool @opaque
-= forall (r in start l.aend q .. get l.aend q). agrees_on class l w s tb q m r
+let spec agrees (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) (i : u32) : bool @opaque
+= forall (r in start l.aend q .. get l.aend q). agrees_on class l w s tb q m i r
 
 let rec spec fresh (c : core) (l : logic) (w : work) (lo : u32) (tb : u32) (xb : u32) (i : u32) (m : u32) (y : u32) : bool @opaque
   decreases y
@@ -183,7 +198,7 @@ let spec ended (c : core) (l : logic) (w : work) (s : phases) (e : table) (f : u
   let q : usize = tb + (o -| 1) in
   i <> 0 && o <> 0 && q < get l.tend f && means c.class l.top q = 50 && means c.class l.top (tb + arg_of l q 3) = 51 &&
   flag w.clear (tb + get l.term x) <> 0 && denies c.class l tb (get l.term x) (arg_of l q 0) u &&
-  agrees c.class l w s tb q m && fresh c l w lo tb (start l.xend f) i m (get l.before x) &&
+  agrees c.class l w s tb q m i && fresh c l w lo tb (start l.xend f) i m (get l.before x) &&
   ends c l e lo tb i q { round = arg_of l q 1; so = 0; so' = 0; so'' = 0 } (arg_of l q 2) u 0 64
 
 let spec end_ok (c : core) (l : logic) (w : work) (s : phases) (e : table) (x : usize) : bool @opaque
@@ -367,23 +382,25 @@ with no_other
   let as' : u64 = t in
   had = 0 || had = as' + 1
 
-let is_agreed (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) (r : usize) : bool
-  ensures result ==> agrees_on class l w s tb q m r
+let is_agreed (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) (i : u32) (r : usize) : bool
+  ensures result ==> agrees_on class l w s tb q m i r
 with agrees_on
 = if is_listed l q r 3 = false then true
   else (
     let base : usize = tb in
     let k = base + row l.arg r in
+    let k' = base + row l.arg (r -| 3) in
+    is_kin s k (row l.arg (r -| 2)) (row l.arg (r -| 1)) i && is_kin s k' (row l.arg (r -| 2)) (row l.arg (r -| 1)) i &&
     meaning class l.top k = 22 && m <= row w.born k &&
     has_no_other s.first k (row l.arg (r -| 2)) && has_no_other s.next k (row l.arg (r -| 1)))
 
-let does_agree (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) : bool
-  ensures result ==> agrees class l w s tb q m
+let does_agree (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) (i : u32) : bool
+  ensures result ==> agrees class l w s tb q m i
 with agrees
 = let ok : mutable bool = true in
   for r in from_row l.aend q .. row l.aend q
-    invariant ok ==> (forall (z in start l.aend q .. r). agrees_on class l w s tb q m z)
-  do ok <- ok && is_agreed class l w s tb q m r done;
+    invariant ok ==> (forall (z in start l.aend q .. r). agrees_on class l w s tb q m i z)
+  do ok <- ok && is_agreed class l w s tb q m i r done;
   ok
 
 let is_fresh (c : core) (l : logic) (w : work) (lo : u32) (tb : u32) (xb : u32) (i : u32) (m : u32) (last : u32) : bool
@@ -444,7 +461,7 @@ with ended
     then (false, 0, 0)
     else (
       let m = least l w tb q in
-      if m < max u32 && does_agree c.class l w s tb q m && is_fresh c l w lo tb (from_row l.xend f) i m (row l.before x) &&
+      if m < max u32 && does_agree c.class l w s tb q m i && is_fresh c l w lo tb (from_row l.xend f) i m (row l.before x) &&
          does_end c l e lo tb i q { round = nth_arg l q 1; so = 0; so' = 0; so'' = 0 } (nth_arg l q 2) (g - 1) 0 64
       then (true, g - 1, m) else (false, 0, 0)))
 

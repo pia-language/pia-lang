@@ -63,6 +63,8 @@ Nothing here depends on the driver being right about levels. If it returns -1, o
 
 Make this the habit: a thin `extern` that promises almost nothing, and one Pia function beside it that checks what came back and promises a lot. Keep the `extern` inside the module, and list only the Pia function in the interface.
 
+Suppose you did promise too much, and the code checks the value as well. Is that check still there when the program runs? Yes. The proof takes the promise as true, but the compiler doesn't remove a check because of something that it only has on your word ([codegen](../codegen.md#ranges) has the details, and the flag that changes it). Don't lean on that, though. The check may catch the bad value, and everything that you proved about it is still wrong. Promise less.
+
 What if you leave the contract out altogether? Then Pia wants to hear that you meant it:
 
 <!-- example: bare.pia -->
@@ -260,7 +262,5 @@ A test that passes isn't a proof. It tried some values, on this machine, with th
 
 1. In `careful.pia`, leave out `raw < 0 ||`. Does it still prove? What about `raw > 1000`? Read the goal that fails.
 2. The driver has a function `void sensor_name(size_t n, uint8_t *into)`, which writes the sensor's name and a zero byte, and needs room for at least 16 bytes. Declare it. What goes in `requires`?
-3. Give an `extern` that returns an `i32` the contract `ensures result < 0 && result > 0`. What can you prove in a function that calls it? Why does nobody complain?
+3. Give an `extern` that returns an `i32` the contract `ensures result < 0 && result > 0`. What can you prove in a function that calls it? Then run `piac --verify --check-vacuity` on the file, and read what it says about your promise.
 4. Take `drain` and replace the `assume` with a `requires`. Then write a function that calls it only when it may, and returns the old level otherwise.
-
-That is the end of the third part. You can now build programs of any shape, and you know which parts of them rest on proof and which on trust. From here on we go back to the proofs themselves, and to what you can do when Pia needs more help than an invariant.

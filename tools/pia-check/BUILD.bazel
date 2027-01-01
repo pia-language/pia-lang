@@ -14,6 +14,13 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
 )
 
+# That a file lists each name once.
+pia_library(
+    name = "once",
+    src = "Once.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
 pia_library(
     name = "coverage",
     src = "Coverage.pia",
@@ -93,6 +100,7 @@ pia_library(
         ":meaning",
         ":ranges",
         ":sizes",
+        ":spans",
         ":terms",
         ":typed",
     ],
@@ -167,6 +175,44 @@ pia_library(
 )
 
 pia_library(
+    name = "floats",
+    src = "Floats.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "fitted",
+    src = "Fitted.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":names",
+        ":sizes",
+        ":spans",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "spans",
+    src = "Spans.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":sizes",
+        ":spelt",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "elements",
     src = "Elements.pia",
     target_compatible_with = PIA_TARGETS,
@@ -217,6 +263,9 @@ pia_library(
         ":carried",
         ":core_file",
         ":literals",
+        ":loops",
+        ":ranges",
+        ":sizes",
         ":terms",
     ],
 )
@@ -309,6 +358,7 @@ pia_library(
         ":alike",
         ":capped",
         ":core_file",
+        ":floats",
         ":forms",
         ":names",
         ":parts",
@@ -388,6 +438,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":floats",
         ":forms",
         ":listed",
         ":names",
@@ -789,6 +840,24 @@ pia_library(
 )
 
 pia_library(
+    name = "turned",
+    src = "Turned.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":exits",
+        ":forms",
+        ":given",
+        ":names",
+        ":shares",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
@@ -802,6 +871,8 @@ pia_library(
         ":copies",
         ":core_file",
         ":cuts",
+        ":fitted",
+        ":floats",
         ":forms",
         ":given",
         ":inlined",
@@ -820,6 +891,7 @@ pia_library(
         ":states",
         ":telling",
         ":terms",
+        ":turned",
         ":values",
         ":views",
         ":written",
@@ -1002,8 +1074,8 @@ pia_binary(
         ":carried",
         ":cells",
         ":claims",
-        ":core_file",
         ":copies",
+        ":core_file",
         ":coverage",
         ":elements",
         ":ends",
@@ -1028,6 +1100,7 @@ pia_binary(
         ":meaning",
         ":nested",
         ":numbers",
+        ":once",
         ":operators",
         ":order",
         ":raised",
@@ -1587,6 +1660,25 @@ sh_test(
         "$(rootpath testdata/cut_when_called.pia)",
         "$(rootpath testdata/chained.pia)",
         "$(rootpath testdata/joined.pia)",
+        "$(rootpath testdata/turned.pia)",
+        "$(rootpath testdata/each_of_slice.pia)",
+        "$(rootpath testdata/unread.pia)",
+        "$(rootpath testdata/like_shaped.pia)",
+        "$(rootpath testdata/typed_sums.pia)",
+        "$(rootpath testdata/by_round.pia)",
+        "$(rootpath testdata/by_steps.pia)",
+        "$(rootpath testdata/signed_index.pia)",
+        "$(rootpath testdata/squares.pia)",
+        "$(rootpath testdata/floats.pia)",
+        "$(rootpath testdata/floated.pia)",
+        "$(rootpath testdata/dividends.pia)",
+        "$(rootpath testdata/shift_kept.pia)",
+        "$(rootpath testdata/inner_while.pia)",
+        "$(rootpath testdata/sieve.pia)",
+        "$(rootpath testdata/vector_push.pia)",
+        "$(rootpath testdata/given_slice.pia)",
+        "$(rootpath testdata/called_under.pia)",
+        "$(rootpath testdata/below_zero.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1605,6 +1697,25 @@ sh_test(
         "testdata/cut_when_called.pia",
         "testdata/chained.pia",
         "testdata/joined.pia",
+        "testdata/turned.pia",
+        "testdata/each_of_slice.pia",
+        "testdata/unread.pia",
+        "testdata/like_shaped.pia",
+        "testdata/typed_sums.pia",
+        "testdata/by_round.pia",
+        "testdata/by_steps.pia",
+        "testdata/signed_index.pia",
+        "testdata/squares.pia",
+        "testdata/floats.pia",
+        "testdata/dividends.pia",
+        "testdata/inner_while.pia",
+        "testdata/sieve.pia",
+        "testdata/vector_push.pia",
+        "testdata/called_under.pia",
+        "testdata/below_zero.pia",
+        "testdata/given_slice.pia",
+        "testdata/shift_kept.pia",
+        "testdata/floated.pia",
         "testdata/either_cut.pia",
         "testdata/relaid.pia",
         "testdata/regained.pia",

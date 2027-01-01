@@ -1,0 +1,18 @@
+(* Numbers worked out from a loop's variable and from ones whose types say how
+   great they may be, and then divided. That such a number is not below 0 is so
+   by the types alone: no fact says it, for the iterations end. *)
+
+let evens (n : int{0..100}) (y : int{0..100}) : int{0..100}
+= let k : mutable int{0..100} = 0 in
+  for x in 0 .. n
+    invariant k <= x
+  do (if (x + y) % 2 = 0 then k <- k + 1 else ()) done;
+  k
+
+let marks (xs : [int{0..9}]) (c : bool) (y : int{0..100}) (z : int{1..9}) : bool
+  requires len xs <= 1000
+= let b : mutable bool = false in
+  for x in 0 .. len xs do
+    b <- (x + xs.[x] * 3) % 7 = 0 || (x / 3 + (100 - y)) / z = 2 || (x + (if c then y else 3)) % 5 = 1
+  done;
+  b

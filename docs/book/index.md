@@ -8,7 +8,7 @@ Every program here has been through `piac`, and every report you see is what `pi
 
 ## Chapters
 
-The book is being written, and chapters appear here as they are finished. [What is coming](outline.md) lists the rest.
+The book grows with Pia. [What is coming](outline.md) lists what will be added next.
 
 **Part 1: Getting started**
 
@@ -32,8 +32,37 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [What a type has to promise](concepts.md): concepts, the laws that come with them, and a controller for any kind of sensor
 - [Functions as values](functions.md): lambdas, what they capture, and a filling policy that can't flood the street
 - [Memory that grows](memory.md): a log that gets longer, tanks found by number, and giving memory back
+- [Sensors of different kinds](mixed.md): a list whose kinds are known only when the program runs, and when a variant will do
 - [State that lasts](state.md): a level that the module keeps, an invariant for it, and what other modules may say about it
 - [Several things at once](together.md): loops on every processor, tasks that wait, channels, and a tank behind a lock
 - [Calling C, and what you trust](foreign.md): a driver written in C, how little to believe of it, and how to ask what a proof rests on
+- [What a call may keep](keeps.md): lending to something that isn't finished when it returns
+
+**Part 4: Proving more**
+
+- [Saying what you mean](lemmas.md): specifications with names, lemmas, proof by induction, and a day on which no water is lost
+- [When proofs get slow](fast.md): finding the goal that takes the time, and asking a smaller question
+- [What a tank is](theory.md): theories, the axioms you may use, and the model that keeps them honest
+- [Code that meets a theory](meets.md): tying a type and its functions to what the theory says
+- [More than one tank](many.md): a state for each name, and promises that hold while others are at work
+- [Nearly equal](floats.md): floats, how far off they are, and sums that stay close
+- [In time](cost.md): a promise about how often the slow thing happens, and how much stack it takes
+- [Keeping a secret](secrets.md): what a program gives away, by its answers and by its timing
+
+**Part 5: Making the language yours**
+
+- [Programs that write programs](metas.md): quotes, tables of functions, and numbers worked out beforehand
+- [Code that reads your types](derives.md): derives and operators of your own
+- [Proofs that write themselves](tactics.md): a table of states, proofs by a program, and C that goes for a walk
+- [A language for rules](rules.md): rules that fit on a card, and no way to overflow the tank with them
+- [From Pia to the machine](machine.md): what becomes of a program, what the contracts cost, and your own way down
+- [Project: the whole controller](controller.md): everything so far in one package, and one statement about all of it
+- [Port and prove](port.md): a C function that has run for years, what's wrong with it, and putting it back
+
+**To look things up**
+
+- [Reading a goal report](report.md): what each line means, and what to do about it
+- [The words of Pia](words.md): every word and the chapter that explains it
+- [Coming from another language](coming.md): what will surprise you if you know C++, Rust or OCaml
 
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

@@ -221,7 +221,7 @@ The functions in an adapter are used only where somebody asks for a `Sensor`, so
 
 In `both_have_room`, the compiler can see which sensor is which. It makes a `has_room` for each, and the calls are as fast as if you had written two functions. That covers more programs than you might think.
 
-It doesn't cover a list of sensors of different kinds, read from a file when the program starts. For that there is `box Sensor`, which holds a value of any type that meets the concept and finds the right `level` while the program runs. What you can prove about it is what the concept says, and nothing about the sensor inside. [Boxes over concepts](../tour.md#boxes-over-concepts) in the tour shows how to make one.
+It doesn't cover a list of sensors of different kinds, read from a file when the program starts. For that there is `box Sensor`, which holds a value of any type that meets the concept and finds the right `level` while the program runs. What you can prove about it is what the concept says, and nothing about the sensor inside. [Sensors of different kinds](mixed.md) shows how to make one, after the chapter on memory.
 
 ## Try it
 

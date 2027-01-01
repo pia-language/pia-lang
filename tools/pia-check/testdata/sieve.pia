@@ -1,0 +1,27 @@
+(* Loops of everyday code. No goal comes after the inner loop of `sieve`, so none reads
+   what it stores. The invariant of `partition` joins a bound and a claim of each
+   element, and only the goal where the loop starts says that the elements have a range. *)
+
+let sieve (c : inout mutable [bool]) : unit
+  requires len c <= 1000000
+= for i in 2 .. len c do
+    if c.[i] then
+      (let j : mutable usize = 2 in
+       while j < len c
+         invariant j <= 2000000
+         decreases 2000000 - j
+       do c.[j] <- false; j <- j + 2 done)
+    else ()
+  done
+
+let partition (xs : inout mutable [u32]) (pivot : u32) : usize
+  ensures result <= len xs
+  ensures forall (k in 0 .. result). xs.[k] < pivot
+= let j : mutable usize = 0 in
+  for i in 0 .. len xs
+    invariant j <= i && (forall (k in 0 .. j). xs.[k] < pivot)
+  do
+    let x = xs.[i] in
+    if x < pivot then (xs.[i] <- xs.[j]; xs.[j] <- x; j <- j + 1) else ()
+  done;
+  j
