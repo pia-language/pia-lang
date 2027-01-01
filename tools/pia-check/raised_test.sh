@@ -99,6 +99,7 @@ turned=${93}
 each_of_slice=${94}
 unread=${95}
 like_shaped=${96}
+typed_sums=${97}
 
 asks() {
   said "$1" "$line"
@@ -1760,5 +1761,20 @@ if turn; then
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((args + 143)) "$(word $((args + 141)))"
   expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+fi
+
+# That a number which is divided is not below 0 follows from the types of what it
+# is worked out from, one of them a loop's variable. Of 3 less a number that may be
+# 100 it does not.
+if turn; then
+  core=$tmp/typed_sums.core
+  "$piac" --verify --no-lint --core-file="$core" "$typed_sums" >/dev/null ||
+    fail "piac, on typed_sums"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((args + 155)) 15
+  expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
 fi
 echo PASS

@@ -80,6 +80,15 @@ interface Sizes = sig
   let spec tame : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> bool
   (** The term u is no greater than v, one of them a literal. *)
   let spec tamed : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (v : u32) -> (y : u32) -> bool
+  let the_value : (l : logic) -> (s : usize) -> size
+    ensures result = value l s
+  let is_less : (a : size) -> (b : size) -> bool
+    ensures result = less a b
+  let read : (b : [u8]) -> (p : place) -> (n : u32) -> (i : u32) -> (acc : u64) -> size
+    ensures result = digits b p n i acc
+    decreases n - i
+  let the_sum : (a : size) -> (b : size) -> size
+    ensures result = sum a b
   let is_tamed : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (v : u32) -> (y : u32) -> bool
     ensures result = tamed class l tb xb w u v y
   let is_tame : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> bool

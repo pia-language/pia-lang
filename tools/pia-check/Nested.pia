@@ -12,7 +12,8 @@
    them, or of a fact before, where that part reads no variable, or right in
    itself, or a bound that the facts before and those conditions give a number
    (Sizes.pia), where neither reads a variable, or one side of the range of an array's elements, by the type that
-   `kinds` has for the array. Only Pia.Check.Always has `kinds`, for what goals say
+   `kinds` has for the array, or so by the types of what it is worked out from
+   (Spans.pia). Only Pia.Check.Always has `kinds`, for what goals say
    first and for the facts that this rule leaves. A quantifier of the clause's own has a variable in the fact that no
    term put for a constant reads, or it would catch it, and that no other of
    the clause's has. `reach` says so: it is greater for a term that reads a
@@ -30,6 +31,7 @@ import Pia.Check.Typed.Typed { side_in, is_side_in, side_as, is_side_as, side_lo
 import Pia.Check.Literals.Literals { under, is_under }
 import Pia.Check.Ranges.Ranges { way }
 import Pia.Check.Sizes.Sizes { tame, is_tame }
+import Pia.Check.Spans.Spans { spanned, is_spanned }
 import Pia.Check.Meaning.Meaning { table, within, known, right, is_within, is_known, is_right, called, rows_of, part_as, part_of_fact }
 
 interface Nested = sig
@@ -246,7 +248,7 @@ let rec spec owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) 
 = right c.class l subst off kb tb r ||
   get subst (off + r) <> 0 && here c.class l w tb xb u y (get subst (off + r) - 1) ||
   in_kind c l w subst off kb tb r (arg_of l (kb + r) 0) || in_kind c l w subst off kb tb r (arg_of l (kb + r) 1) ||
-  sized_so c l w subst off kb tb xb u y r ||
+  sized_so c l w subst off kb tb xb u y r || spanned c l w.kinds subst off kb tb r ||
   n <> 0 && means c.class l.top (kb + r) = 18 && takes l (kb + r) 2 &&
   owed c l w subst off kb tb xb u y (arg_of l (kb + r) 0) (n - 1) &&
   owed c l w subst off kb tb xb u y (arg_of l (kb + r) 1) (n - 1)
@@ -394,7 +396,7 @@ with owed
   if is_right c.class l subst off kb tb r then true
   else if z <> 0 && is_here c.class l w tb xb u y (z - 1) then true
   else if is_in_kind c l w subst off kb tb r (nth_arg l (base + r) 0) || is_in_kind c l w subst off kb tb r (nth_arg l (base + r) 1) then true
-  else if is_sized_so c l w false subst off kb tb xb u y r then true
+  else if is_sized_so c l w false subst off kb tb xb u y r || is_spanned c l w.kinds subst off kb tb r then true
   else if n = 0 || meaning c.class l.top (base + r) <> 18 || is_takes l (base + r) 2 = false then false
   else
     is_owed c l w subst off kb tb xb u y (nth_arg l (base + r) 0) (n - 1) &&
@@ -609,6 +611,7 @@ let rec find_owed (c : core) (l : logic) (kinds : [u32]) (subst : inout mutable 
   else if part_of_fact c l subst new off kb tb xb e last then true
   else if may_be_kind c l kinds subst off kb tb e (nth_arg l (base + e) 0) || may_be_kind c l kinds subst off kb tb e (nth_arg l (base + e) 1) then true
   else if is_sized_so c l { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } true subst off kb tb xb u last e then true
+  else if is_spanned c l kinds subst off kb tb e then true
   else if n = 0 || meaning c.class l.top (base + e) <> 18 || is_takes l (base + e) 2 = false then false
   else if find_owed c l kinds subst new off kb tb xb u last (nth_arg l (base + e) 0) (n - 1) then
     find_owed c l kinds subst new off kb tb xb u last (nth_arg l (base + e) 1) (n - 1)
