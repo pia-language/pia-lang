@@ -639,8 +639,8 @@ static bool modelHolds(z3::solver &solver) {
   try {
     z3::model m = solver.get_model();
     z3::expr_vector asserted = solver.assertions();
-    for (unsigned i = 0; i < asserted.size(); ++i)
-      if (!m.eval(asserted[i], /*model_completion=*/true).is_true())
+    for (z3::expr a : asserted)
+      if (!m.eval(a, /*model_completion=*/true).is_true())
         return false;
     return true;
   } catch (const z3::exception &) {
