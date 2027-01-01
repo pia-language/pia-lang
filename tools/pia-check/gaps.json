@@ -198,7 +198,7 @@
   "tests/verify/guarded_spec_fallback.pia": {},
   "tests/verify/handlers.pia": {},
   "tests/verify/handouts.pia": {
-   "goals": 2,
+   "goals": 1,
    "contracts": 1
   },
   "tests/verify/handouts_unsafe.pia": {},
@@ -212,8 +212,7 @@
   "tests/verify/inout_arguments.pia": {},
   "tests/verify/inout_payload.pia": {
    "goals": 2,
-   "promises": 1,
-   "calls": 1
+   "promises": 1
   },
   "tests/verify/int_blast_axioms.pia": {},
   "tests/verify/int_conversions.pia": {
@@ -291,7 +290,6 @@
   },
   "tests/verify/mutual_recursion.pia": {},
   "tests/verify/negative_bounds.pia": {
-   "goals": 1,
    "facts": 2
   },
   "tests/verify/nullary_requirement.pia": {},
@@ -360,9 +358,7 @@
   "tests/verify/record_literal_overloads.pia": {},
   "tests/verify/record_payloads.pia": {},
   "tests/verify/record_rows.pia": {
-   "goals": 2,
-   "promises": 2,
-   "entries": 2,
+   "entries": 1,
    "facts": 1
   },
   "tests/verify/record_slice_many_fields.pia": {},
@@ -421,15 +417,12 @@
   "tests/verify/stack_generics.pia": {},
   "tests/verify/state_constant.pia": {},
   "tests/verify/state_logical.pia": {
-   "goals": 3,
+   "goals": 2,
    "contracts": 1,
    "asks": 1
   },
   "tests/verify/state_named.pia": {},
-  "tests/verify/state_overloads.pia": {
-   "goals": 1,
-   "promises": 1
-  },
+  "tests/verify/state_overloads.pia": {},
   "tests/verify/state_region.pia": {},
   "tests/verify/state_sides.pia": {
    "goals": 1,
@@ -442,7 +435,7 @@
    "goals": 1
   },
   "tests/verify/states_together.pia": {
-   "goals": 3,
+   "goals": 2,
    "contracts": 1,
    "asks": 1,
    "facts": 1

@@ -1,0 +1,34 @@
+(* What the rules of `old`, of an `if` that calls and of a loop's next
+   iteration are for (raised_test.sh). *)
+
+(* What an element was when the function was called, whatever it is now. *)
+let bump (xs : inout mutable [u8; 4]) (ys : inout mutable [u8; 4]) : unit
+  requires xs.[1] < 77
+  ensures xs.[1] = old (xs.[1]) + 1 && xs.[2] = old (xs.[2])
+= xs.[1] <- xs.[1] + 1;
+  ys.[2] <- 5
+
+(* A slice that a buffer held then: how long it was and what it had. *)
+let keep (rows : inout mutable [[u8]; 2]) (n : inout mutable [u8; 1]) : unit
+  requires len rows.[1] > 3
+  ensures len rows.[1] = len (old (rows.[1]))
+  ensures rows.[1].[3] = (old (rows.[1])).[3]
+= n.[0] <- 9
+
+(* Only one arm calls a function, and that one writes nothing. *)
+let count : mutable u32 invariant count <= 100 = 0
+
+let seen () : u32 ensures result = count = count
+
+let maybe (b : bool) : u32 = if b then seen () else 1
+
+(* An iteration on, 100 * i is at most 100 * n. *)
+let below (n : u32) : u32
+  requires n < 1'000
+= let s : mutable u32 = 0 in
+  for i in 0 .. n
+    invariant s <= 300 * i
+  do
+    s <- (if s > i then s else s + 1)
+  done;
+  s
