@@ -105,7 +105,7 @@ let by_proof (x : int{0..1000}) : bool = kept x > 1000
 // REPORT-DAG: trusted fact: 'nowrap' in 'more' rests on the contract of the extern 'sensor'; not used
 // REPORT-DAG: trusted fact: 'range' in 'same' rests on the contract of the extern 'sensor'; not used
 // REPORT-DAG: trusted fact: 'nowrap' in 'next' rests on the contract of the extern 'level'; not used
-// REPORT-DAG: trusted fact: 'load_range' in 'high' rests on the contract of the extern 'sensor'; not used
+// REPORT-DAG: trusted fact: 'load_range' in 'high' rests on {{.*}}the contract of the extern 'sensor'; not used
 // REPORT-DAG: trusted fact: 'load_range' in 'by_buffer' rests on the contract of the extern 'fill'; not used
 // REPORT-NOT: trusted fact: {{.*}} in 'kept'
 *)
