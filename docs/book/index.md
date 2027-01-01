@@ -34,5 +34,6 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [Memory that grows](memory.md): a log that gets longer, tanks found by number, and giving memory back
 - [State that lasts](state.md): a level that the module keeps, an invariant for it, and what other modules may say about it
 - [Several things at once](together.md): loops on every processor, tasks that wait, channels, and a tank behind a lock
+- [Calling C, and what you trust](foreign.md): a driver written in C, how little to believe of it, and how to ask what a proof rests on
 
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

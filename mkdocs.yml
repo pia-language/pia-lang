@@ -88,6 +88,7 @@ nav:
       - Memory that grows: book/memory.md
       - State that lasts: book/state.md
       - Several things at once: book/together.md
+      - Calling C, and what you trust: book/foreign.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
