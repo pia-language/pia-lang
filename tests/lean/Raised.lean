@@ -738,6 +738,21 @@ theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (w
   intro h
   exact apart v (writes v h) rfl
 
+/-- `flows` in Written.pia: a slice `x` that an operation gives views parts of its
+operands, or memory that is new. Where no operand has a part in common with `v`,
+neither has `x`, and a write through it leaves `v`. -/
+theorem flows_right {M : Type} {part : Nat → M → Prop} {new : M → Prop} {v x : Nat} {operands : List Nat}
+    (comes : ∀ m, part x m → new m ∨ ∃ u ∈ operands, part u m) (unseen : ∀ m, new m → ¬ part v m)
+    (apart : ∀ u ∈ operands, ∀ m, part u m → ¬ part v m) : ∀ m, part x m → ¬ part v m := by
+  intro m hx
+  rcases comes m hx with h | ⟨u, hu, h⟩
+  · exact unseen m h
+  · exact apart u hu m h
+
+/-- `forgets` in Written.pia: an operation that does nothing when the program runs
+leaves every buffer, also one that the proof forgets there. -/
+theorem forgets_right {V : Type} {s t : Bufs V} {v : Nat} (idle : t = s) : t v = s v := by rw [idle]
+
 /-- `meets` in Written.pia: after an `if`, a buffer has what the branch taken left there. -/
 theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat → V} (one : s v = x) (two : t v = y)
     (after : u = if c then s else t) : u v = if c then x else y := by

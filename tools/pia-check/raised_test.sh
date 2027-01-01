@@ -109,6 +109,9 @@ floated=${103}
 dividends=${104}
 shift_kept=${105}
 inner_while=${106}
+sieve=${107}
+vector_push=${108}
+given_slice=${109}
 
 asks() {
   said "$1" "$line"
@@ -1961,6 +1964,66 @@ pred=1/pred=0 15 5
 scf.for/scf.fox 15 5
 bv<3>/bv<4> 2 0
 scf.while/scf.whilf 15 9
+END
+fi
+# What a loop stores that no goal reads, as no goal comes after it, and an invariant
+# that joins a bound and a claim of each element.
+if turn; then
+  core=$tmp/sieve.core
+  "$piac" --verify --no-lint --core-file="$core" "$sieve" >/dev/null ||
+    fail "piac, on sieve"
+  expect 0 "$core" "15 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pia.store/pia.stora 4 3
+scf.while/scf.whilf 6 5
+bv<2>/bv<3> 6 3
+smt.forall/smt.foralm 3 3
+END
+fi
+# What the code writes through a slice that a call lent, which the callee's own slice
+# may view: the proof forgets what that one holds, and not what was written.
+if turn; then
+  core=$tmp/vector_push.core
+  "$piac" --verify --no-lint --core-file="$core" "$vector_push" >/dev/null ||
+    fail "piac, on vector_push"
+  expect 0 "$core" "14 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pia.lent/pia.lenu 1 1
+pia.store/pia.stora 4 1
+bv<2>/bv<3> 2 0
+bv<1000000>/bv<2000000> 8 0
+END
+fi
+# A slice that a call gives back has no part of a buffer that the call was not lent, and
+# neither has a part of that slice: what is written through it leaves that buffer.
+if turn; then
+  core=$tmp/given_slice.core
+  "$piac" --verify --no-lint --core-file="$core" "$given_slice" >/dev/null ||
+    fail "piac, on given_slice"
+  expect 0 "$core" "26 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while read -r to n m; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+pia.store/pia.stora 10 1
+func.call/func.calm 5 4
+bv<1>/bv<2> 13 0
+pia.lent/pia.lenu 1 1
 END
 fi
 echo PASS
