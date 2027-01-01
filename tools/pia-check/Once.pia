@@ -1,0 +1,313 @@
+(* Pia.Check.Once: whether a core file lists each name once (ADR 0122, amendment
+   1).
+
+   The rules compare names by where they are in the list, so two spellings of one
+   name would be two names to them, and a claim of one variable could pass for a
+   claim of another. Here each name has a print, a number worked out from its
+   bytes alone: the names are put in the order of their prints, and when those
+   only rise no two are the same, and so neither are two names. The order is not
+   trusted, only looked through. Two names that differ and have one print would
+   be refused too, and none do in practice: a print is two remainders by the
+   prime 2^31 - 1.
+
+   piac writes the names in the order of their bytes, which would say the same.
+   This does not ask for that order, so that a test may change a name in place. *)
+module Pia.Check.Once : Once
+
+interface Once = sig
+  (** Where name s starts. *)
+  let spec begins : (ends : [u32]) -> (s : usize) -> usize
+  (** Names s and t of the list whose ends are `ends` have the same bytes. *)
+  let spec same_name : (names : [u8]) -> (ends : [u32]) -> (s : usize) -> (t : usize) -> bool
+  (** No two names do. *)
+  let spec once : (names : [u8]) -> (ends : [u32]) -> bool
+  (** Whether that is known, in memory for a print, a place and a rank of each. *)
+  let is_once : (names : [u8]) -> (ends : [u32]) -> (print : inout mutable [u64]) -> (at : inout mutable [u32]) -> (rank : inout mutable [u32]) -> bool
+    requires len print = len ends && len at = len ends && len rank = len ends
+    ensures len print = old (len print) && len at = old (len at) && len rank = old (len rank)
+    ensures result ==> once names ends
+end
+
+let spec begins (ends : [u32]) (s : usize) : usize
+= if s = 0 || s > len ends then 0 else ends.[s - 1]
+
+let spec same_name (names : [u8]) (ends : [u32]) (s : usize) (t : usize) : bool @opaque
+= s < len ends && t < len ends && begins ends s <= ends.[s] && ends.[s] <= len names && begins ends t <= ends.[t] && ends.[t] <= len names &&
+  ends.[s] - begins ends s = ends.[t] - begins ends t &&
+  (forall (i in 0 .. ends.[s] - begins ends s). names.[begins ends s + i] = names.[begins ends t + i])
+
+let spec once (names : [u8]) (ends : [u32]) : bool @opaque
+= forall (s in 0 .. len ends) (t in 0 .. len ends). same_name names ends s t ==> s = t
+
+let step (h : int{0..2147483646}) (x : u8) (by : int{1..2147483647}) : int{0..2147483646}
+= let y : u64 = h in
+  let b : u64 = by in
+  let z : u64 = y * b + x + 1 in
+  z % 2147483647
+
+let spec stir (h : int{0..2147483646}) (x : u8) (by : int{1..2147483647}) : int{0..2147483646} @opaque
+= step h x by
+
+let stirred (h : int{0..2147483646}) (x : u8) (by : int{1..2147483647}) : int{0..2147483646}
+  ensures result = stir h x by
+with stir
+= step h x by
+
+(* One of the two halves of the print of the n bytes at lo. *)
+let rec spec half (names : [u8]) (lo : usize) (n : usize) (by : int{1..2147483647}) : int{0..2147483646} @opaque
+  requires lo <= len names && n <= len names - lo
+  decreases n
+= if n = 0 then 7 else stir (half names lo (n - 1) by) names.[lo + (n - 1)] by
+
+let rec lemma halves (names : [u8]) (lo : usize) (to : usize) (n : usize) (by : int{1..2147483647}) : unit
+  requires lo <= len names && n <= len names - lo && to <= len names && n <= len names - to
+  requires forall (i in 0 .. n). names.[lo + i] = names.[to + i]
+  ensures half names lo n by = half names to n by
+  decreases n
+with half
+= if n = 0 then () else halves names lo to (n - 1) by
+
+let the_half (names : [u8]) (lo : usize) (n : usize) (by : int{1..2147483647}) : int{0..2147483646}
+  requires lo <= len names && n <= len names - lo
+  ensures result = half names lo n by
+with half
+= let h : mutable int{0..2147483646} = 7 in
+  for i in 0 .. n invariant h = half names lo i by do h <- stirred h names.[lo + i] by done;
+  h
+
+let spec fine (names : [u8]) (ends : [u32]) (s : usize) : bool
+= s < len ends && begins ends s <= ends.[s] && ends.[s] <= len names
+
+let pack (a : int{0..2147483646}) (b : int{0..2147483646}) : u64
+= let x : u64 = a in
+  let y : u64 = b in
+  x * 2147483648 + y
+
+let spec both (names : [u8]) (lo : usize) (n : usize) : u64 @opaque
+  requires lo <= len names && n <= len names - lo
+= pack (half names lo n 1000003) (half names lo n 1910421997)
+
+let spec mark (names : [u8]) (ends : [u32]) (s : usize) : u64 @opaque
+= if fine names ends s then both names (begins ends s) (ends.[s] - begins ends s) else 0
+
+let lemma boths (names : [u8]) (lo : usize) (to : usize) (n : usize) : unit
+  requires lo <= len names && n <= len names - lo && to <= len names && n <= len names - to
+  requires forall (i in 0 .. n). names.[lo + i] = names.[to + i]
+  ensures both names lo n = both names to n
+with both
+= halves names lo to n 1000003;
+  halves names lo to n 1910421997
+
+let lemma marks (names : [u8]) (ends : [u32]) (s : usize) (t : usize) : unit
+  requires same_name names ends s t
+  ensures mark names ends s = mark names ends t
+with mark, same_name
+= boths names (begins ends s) (begins ends t) (ends.[s] - begins ends s)
+
+let the_mark (names : [u8]) (lo : usize) (hi : usize) : u64
+  requires lo <= hi && hi <= len names
+  ensures result = both names lo (hi - lo)
+with both
+= pack (the_half names lo (hi - lo) 1000003) (the_half names lo (hi - lo) 1910421997)
+
+(* The print of what is at place i of the order, or 0. *)
+let under (print : [u64]) (at : [u32]) (i : usize) : u64
+= if i < len at && at.[i] < len print then print.[at.[i]] else 0
+
+(* Puts what is at place i where it belongs in the heap of the first n. *)
+let sink (print : [u64]) (at : inout mutable [u32]) (i : usize) (n : usize) : unit
+  ensures len at = old (len at)
+= let j : mutable usize = i in
+  let on : mutable bool = true in
+  let left : mutable u8 = 64 in
+  while on && left > 0
+    invariant len at = old (len at)
+    decreases left
+  do
+    left <- left - 1;
+    let a = (j +| j) +| 1 in
+    if a >= n then on <- false
+    else (
+      let b = (if a + 1 < n && under print at (a + 1) > under print at a then a + 1 else a) in
+      if under print at b <= under print at j || b >= len at || j >= len at then on <- false
+      else (
+        let x = at.[b] in
+        at.[b] <- at.[j];
+        at.[j] <- x;
+        j <- b))
+  done
+
+(* An order of the prints, which nothing relies on. *)
+let order (print : [u64]) (at : inout mutable [u32]) : unit
+  ensures len at = old (len at)
+= let n = len at in
+  for i in 0 .. n invariant len at = n do at.[i] <- (if i < 0xffff_ffff then i else 0) done;
+  for i in 0 .. n / 2 invariant len at = n do sink print at (n / 2 - 1 - i) n done;
+  for i in 1 .. n invariant len at = n do
+    let x = at.[0] in
+    at.[0] <- at.[n - i];
+    at.[n - i] <- x;
+    sink print at 0 (n - i)
+  done
+
+(* What is at place i is a name, and its print is more than the one before. *)
+let spec rises_at (print : [u64]) (at : [u32]) (i : usize) : bool @opaque
+= i < len at && at.[i] < len print && (i > 0 ==> at.[i - 1] < len print && print.[at.[i - 1]] < print.[at.[i]])
+
+let spec rises (print : [u64]) (at : [u32]) (n : usize) : bool @opaque
+= forall (i in 0 .. n). rises_at print at i
+
+let lemma rises_on (print : [u64]) (at : [u32]) (n : usize) : unit
+  requires rises print at n && rises_at print at n && n < len at
+  ensures rises print at (n + 1)
+with rises
+= ()
+
+let lemma rises_none (print : [u64]) (at : [u32]) : unit
+  ensures rises print at 0
+with rises
+= ()
+
+let does_rise_at (print : [u64]) (at : [u32]) (i : usize) (last : u64) : bool
+  requires i < len at && (i > 0 ==> at.[i - 1] < len print && last = print.[at.[i - 1]])
+  ensures result ==> rises_at print at i && at.[i] < len print
+with rises_at
+= let s = at.[i] in s < len print && (i = 0 || last < print.[s])
+
+let does_rise (print : [u64]) (at : [u32]) : bool
+  ensures result ==> rises print at (len at)
+= let on : mutable bool = true in
+  let last : mutable u64 = 0 in
+  rises_none print at;
+  for i in 0 .. len at
+    invariant on ==> rises print at i && (i > 0 ==> at.[i - 1] < len print && last = print.[at.[i - 1]])
+  do
+    if on && does_rise_at print at i last then (rises_on print at i; last <- print.[at.[i]])
+    else on <- false
+  done;
+  on
+
+(* Every name has a place in the order. *)
+let spec placed (at : [u32]) (rank : [u32]) : bool @opaque
+= forall (s in 0 .. len rank). rank.[s] < len at && at.[rank.[s]] = s
+
+let is_placed (at : [u32]) (rank : inout mutable [u32]) : bool
+  ensures len rank = old (len rank)
+  ensures result ==> placed at rank
+with placed
+= for i in 0 .. len at invariant len rank = old (len rank) do
+    let s = at.[i] in
+    if s < len rank && i < 0xffff_ffff then rank.[s] <- i else ()
+  done;
+  let on : mutable bool = true in
+  for s in 0 .. len rank
+    invariant on ==> (forall (t in 0 .. s). rank.[t] < len at && at.[rank.[t]] = t)
+  do (if rank.[s] < len at && at.[rank.[s]] = s then () else on <- false) done;
+  on
+
+let lemma rise_here (print : [u64]) (at : [u32]) (i : usize) : unit
+  requires rises print at (len at) && i < len at
+  ensures rises_at print at i
+with rises
+= ()
+
+let rec lemma rise_at (print : [u64]) (at : [u32]) (i : usize) (j : usize) : unit
+  requires rises print at (len at) && i < len at && j < len at && i < j
+  ensures at.[i] < len print && at.[j] < len print && print.[at.[i]] < print.[at.[j]]
+  decreases j
+with rises_at
+= rise_here print at j;
+  if i + 1 < j then rise_at print at i (j - 1) else ()
+
+let lemma place_of (at : [u32]) (rank : [u32]) (s : usize) : unit
+  requires placed at rank && s < len rank
+  ensures rank.[s] < len at && at.[rank.[s]] = s
+with placed
+= ()
+
+let lemma apart (print : [u64]) (at : [u32]) (rank : [u32]) (s : usize) (t : usize) : unit
+  requires rises print at (len at) && placed at rank && len rank = len print
+  requires s < len print && t < len print && print.[s] = print.[t]
+  ensures s = t
+= place_of at rank s;
+  place_of at rank t;
+  if rank.[s] < rank.[t] then rise_at print at rank.[s] rank.[t]
+  else if rank.[t] < rank.[s] then rise_at print at rank.[t] rank.[s]
+  else ()
+
+let spec marked (names : [u8]) (ends : [u32]) (print : [u64]) (n : usize) : bool @opaque
+= n <= len print && (forall (s in 0 .. n). print.[s] = mark names ends s)
+
+let lemma one_mark (names : [u8]) (ends : [u32]) (print : [u64]) (s : usize) (t : usize) : unit
+  requires marked names ends print (len print) && s < len print && t < len print && mark names ends s = mark names ends t
+  ensures print.[s] = print.[t]
+with marked
+= ()
+
+let lemma two_apart (names : [u8]) (ends : [u32]) (print : [u64]) (at : [u32]) (rank : [u32]) (s : usize) (t : usize) : unit
+  requires rises print at (len at) && placed at rank && len rank = len print && len print = len ends
+  requires marked names ends print (len print) && s < len ends && t < len ends
+  ensures same_name names ends s t ==> s = t
+= if same_name names ends s t then (
+    marks names ends s t;
+    one_mark names ends print s t;
+    apart print at rank s t)
+  else ()
+
+let lemma all_apart (names : [u8]) (ends : [u32]) (print : [u64]) (at : [u32]) (rank : [u32]) : unit
+  requires rises print at (len at) && placed at rank && len rank = len print && len print = len ends
+  requires marked names ends print (len print)
+  ensures once names ends
+with once
+= for s in 0 .. len ends
+    invariant forall (p in 0 .. s) (t in 0 .. len ends). same_name names ends p t ==> p = t
+  do
+    for t in 0 .. len ends
+      invariant forall (q in 0 .. t). same_name names ends s q ==> s = q
+    do two_apart names ends print at rank s t done
+  done
+
+(* Works out the prints. *)
+let lemma marked_on (names : [u8]) (ends : [u32]) (print : [u64]) (n : usize) : unit
+  requires marked names ends print n && n < len print && print.[n] = mark names ends n
+  ensures marked names ends print (n + 1)
+with marked
+= ()
+
+let lemma marked_none (names : [u8]) (ends : [u32]) (print : [u64]) : unit
+  ensures marked names ends print 0
+with marked
+= ()
+
+(* Writes the print of name s. *)
+let print_one (names : [u8]) (ends : [u32]) (print : inout mutable [u64]) (s : usize) (last : usize) : bool
+  requires len print = len ends && s < len ends && last = begins ends s && marked names ends print s
+  ensures len print = old (len print)
+  ensures result ==> marked names ends print (s + 1)
+with mark, marked
+= let to : usize = ends.[s] in
+  if last <= to && to <= len names then (print.[s] <- the_mark names last to; true) else false
+
+let print_all (names : [u8]) (ends : [u32]) (print : inout mutable [u64]) : bool
+  requires len print = len ends
+  ensures len print = old (len print)
+  ensures result ==> marked names ends print (len print)
+= let on : mutable bool = true in
+  let last : mutable usize = 0 in
+  marked_none names ends print;
+  for s in 0 .. len ends
+    invariant len print = len ends && last = begins ends s
+    invariant on ==> marked names ends print s
+  do
+    if on then on <- print_one names ends print s last else ();
+    last <- ends.[s]
+  done;
+  on
+
+let is_once (names : [u8]) (ends : [u32]) (print : inout mutable [u64]) (at : inout mutable [u32]) (rank : inout mutable [u32]) : bool
+= if print_all names ends print = false then false
+  else (
+    order print at;
+    let up = does_rise print at in
+    let all = is_placed at rank in
+    if up && all then (all_apart names ends print at rank; true) else false)

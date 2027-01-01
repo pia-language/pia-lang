@@ -408,7 +408,7 @@ What is proved is that a file it accepts meets the first two sets of rules, and 
 
 piac does not yet meet the second when a module calls a function reference or a box that it was given ([#1892](https://github.com/pia-language/pia-lang/issues/1892)).
 
-**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 18, then the number of strings, functions, operations, goals, terms, arguments, facts, operands and values, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
+**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 18, then the number of strings, functions, operations, goals, terms, arguments, facts, operands and values, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended. A file that lists one name twice is refused, since the rules compare names by where they are in the list and would take its two places for two names: `pia-check` puts the names in the order of a number worked out from the bytes of each, and the numbers have to rise (`once` in [Once.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Once.pia)).
 
 | Table | Columns |
 | --- | --- |

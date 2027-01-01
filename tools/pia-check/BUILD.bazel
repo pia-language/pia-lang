@@ -14,6 +14,13 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
 )
 
+# That a file lists each name once.
+pia_library(
+    name = "once",
+    src = "Once.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
 pia_library(
     name = "coverage",
     src = "Coverage.pia",
@@ -1067,8 +1074,8 @@ pia_binary(
         ":carried",
         ":cells",
         ":claims",
-        ":core_file",
         ":copies",
+        ":core_file",
         ":coverage",
         ":elements",
         ":ends",
@@ -1093,6 +1100,7 @@ pia_binary(
         ":meaning",
         ":nested",
         ":numbers",
+        ":once",
         ":operators",
         ":order",
         ":raised",

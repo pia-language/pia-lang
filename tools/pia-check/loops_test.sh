@@ -384,9 +384,10 @@ for range in "70 80" "132 140" "323 333" "535 545" "704 714" "785 793"; do
 done
 # Nor when the loop is not one whose iterations each have a tile, or what the
 # operation in it names is not the tile.
-for change in "pia.spread/pia.sprexd 10" "1, 1, 0, 0, 0, 0/1, 1, 0, 0, 0, 1 18" \
-  "1, 1, 0, 0, 1, 0/1, 1, 0, 1, 0, 0 19" "1, 1, 0, 1, 0, 0/1, 1, 0, 0, 1, 0 23"; do
-  LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+for change in "pia.spread/pia.sprexd 10" "1, 1, 0, 0, 0, 0/1, 1, 0, 0, 0, 1 17" \
+  "1, 1, 0, 0, 1, 0/1, 1, 0, 1, 0, 0 18"; do
+  names=${change% *}
+  swapped "${names%/*}" "${names#*/}"
   expect 0 "$tmp/bad.core" "
 ${change##* } more say of an element of a buffer"
 done
@@ -503,7 +504,7 @@ core=$tmp/clamped.core
 expect 0 "$core" "2 promises that calls rely on are what a goal"
 expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
 for change in "int<0, 255>/int<0, 256>" "bv<255>/bv<254>" "smt.ite/smt.itx" \
-  "smt.and/smt.orr" "pred=1/pred=3"; do
+  "smt.and/smt.orr" "pred=1/pred=4"; do
   LC_ALL=C sed "s/$change/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
 2 more are of a function whose goals are not known to claim them"

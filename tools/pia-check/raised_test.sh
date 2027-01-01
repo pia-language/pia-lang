@@ -520,8 +520,8 @@ if turn; then
     LC_ALL=C sed "s/int.cmp pred=${op% *}/int.cmp pred=0/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "${op#* }" ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with another comparison than ${op% *}, not ${op#* }"
   done
-  LC_ALL=C sed 's/value="3"/value="2"/g' "$core" >"$tmp/bad.core"
-  [ "$(asks "$tmp/bad.core")" = 2 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with 2 for 3, not 2"
+  LC_ALL=C sed 's/value="3"/value="4"/g' "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = 2 ] || fail "$(asks "$tmp/bad.core") goals ask what the code says with 4 for 3, not 2"
 fi
 
 # What calls assume that a function `ensures` is what its goals claim, for each
@@ -996,7 +996,7 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 5 ] || fail "$(asks "$core") facts of defined are what the code gives, not 5"
-  for change in "7777> 7778> 4" "5555> 5554> 4" "201> 202> 4" "90> 91> 4" "180> 181> 3" "3> 2> 5"; do
+  for change in "7777> 7778> 4" "5555> 5554> 4" "201> 202> 4" "90> 91> 4" "180> 181> 3" "3> 6> 5"; do
     set -- $change
     LC_ALL=C sed "s/#smt.bv<$1/#smt.bv<$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
@@ -1019,8 +1019,8 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   [ "$goals $(asks "$core")" = "15 3" ] ||
     fail "$goals $(asks "$core") goals and facts of computed are what the code gives, not 15 3"
-  for change in "bv<301/bv<302 12 2" "bv<601/bv<602 10 2" "bv<888/bv<777 15 2" \
-    "bv<43/bv<41 14 3" "bv<47/bv<46 14 3" "int<601, 1300/int<000, 1300 13 2" \
+  for change in "bv<301/bv<302 12 2" "bv<601/bv<602 10 2" "bv<888/bv<887 15 2" \
+    "bv<43/bv<42 14 3" "bv<47/bv<46 14 3" "int<601, 1300/int<000, 1300 13 2" \
     "int<41, 49/int<00, 49 14 3" "int<0, 65535/int<1, 65535 13 1" \
     "pia.array_of/pia.array_if 15 0"; do
     want=${change#"${change% * *}" }
@@ -1044,10 +1044,11 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") facts of matched are what the code gives, not 10"
-  for change in "node.Leaf.0/node.Leaf.1 7" "node.Many.1/node.Many.0 7" "node.Many.0/node.Many.1 8" \
-    "node.tag/node.tog 7" "buf0.at/buf0.of 8" 'ctor="Leaf"/ctor="Many" 7' 'ctor="Many"/ctor="Leaf" 7' \
+  for change in "node.Leaf.0/node.Leaf.1 7" "node.Many.1/node.Many.0 7" \
+    "node.tag/node.tog 7" "buf0.at/buf0.of 8" 'ctor="Leaf"/ctor="Many" 7' \
     "f32.to_real/f64.to_real 9" "bv<115>/bv<114> 9" "bv<4294967296>/bv<4294967295> 9" "rest!len/rest!lem 9"; do
-    LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"
+    names=${change% *}
+    swapped "${names%/*}" "${names#*/}"
     [ "$(asks "$tmp/bad.core")" = "${change##* }" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives after ${change% *}, not ${change##* }"
   done
@@ -1065,7 +1066,7 @@ if turn; then
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 6 ] || fail "$(asks "$core") facts of loose are what the code gives, not 6"
   for change in "int.constant=7777 int.constant=7778 5" "int.constant=5555 int.constant=5554 5" \
-    "int.cmp=3 int.cmp=2 5" "bv<40> bv<41> 5" "bv<77> bv<78> 5" \
+    "int.cmp=3 int.cmp=4 5" "bv<40> bv<41> 5" "bv<77> bv<78> 5" \
     "bv<18446744073709551615> bv<18446744073709551614> 4"; do
     set -- $change
     was=$(echo "$1" | sed 's/cmp=/cmp pred=/;s/constant=/constant value=/')
@@ -1097,7 +1098,7 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") facts of vowed are what the code gives, not 9"
-  for change in "bv<3> bv<2> 8" "bv<40> bv<41> 7" "bv<1000> bv<1001> 7" "bv<5555> bv<5556> 7"; do
+  for change in "bv<3> bv<4> 8" "bv<40> bv<41> 7" "bv<1000> bv<1001> 7" "bv<5555> bv<5556> 7"; do
     set -- $change
     LC_ALL=C sed "s/smt\.$1/smt.$2/g;s/#$1/#$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
@@ -1142,7 +1143,7 @@ if turn; then
   line=" facts of what a function in a specification means are what its code gives"
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 2 ] || fail "$(asks "$core") facts of thrice are what the code gives, not 2"
-  for change in "bv<11> bv<12>" "bv<13> bv<14>" "bv<17> bv<16>" "bv<3> bv<2>" 'record<"t"> record<"u">'; do
+  for change in "bv<11> bv<12>" "bv<13> bv<14>" "bv<17> bv<16>" "bv<3> bv<4>" 'record<"t"> record<"u">'; do
     set -- $change
     LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = 1 ] ||
@@ -1240,10 +1241,10 @@ if turn; then
   expect 0 "$core" "0 more say something else"
   expect 0 "$core" "0 more are taken on the compiler's word"
   [ "$(asks "$core")" = 39 ] || fail "$(asks "$core") facts of parts are what the code gives, not 39"
-  for change in "spec.split!1 spec.split!2 37" "bv.sdiv bv.srem 36" "spec.divided!1 spec.divided!0 36" \
-    "spec.divided spec.dividee 33" "pia.rem pia.div 38" "bv<10> bv<11> 38" "spec.opened!1 spec.opened!2 37"; do
+  for change in "spec.split!1 spec.split!2 37" "bv.sdiv bv.srem 35" "spec.divided!1 spec.divided!0 36" \
+    "spec.divided spec.dividee 33" "pia.rem pia.div 35" "bv<10> bv<11> 38" "spec.opened!1 spec.opened!2 35"; do
     set -- $change
-    LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
+    swapped "$1" "$2"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
       fail "$(asks "$tmp/bad.core") facts are what the code gives with $2 for $1, not $3"
   done
@@ -1307,7 +1308,7 @@ if turn; then
   expect 0 "$core" "0 more are not known to be"
   [ "$(asks "$core")" = 9 ] || fail "$(asks "$core") facts of anywhere are what the code gives, not 9"
   for change in "spec.fits spec.fitz 7" "spec.inner spec.innes 6" "spec.ordered spec.orderef 7" \
-    "spec.gone_at spec.gone_au 7" "bv<77> bv<76> 8" "bv<1> bv<2> 6" "smt.implies smt.impliet 5"; do
+    "spec.gone_at spec.gone_au 7" "bv<77> bv<76> 8" "bv<1> bv<3> 6" "smt.implies smt.impliet 5"; do
     set -- $change
     LC_ALL=C sed "s/$1/$2/g" "$core" >"$tmp/bad.core"
     [ "$(asks "$tmp/bad.core")" = "$3" ] ||
@@ -1445,7 +1446,7 @@ if turn; then
   expect 0 "$core" "0 more may be more than a call is asked for"
   for change in "s/int.constant value=77 /int.constant value=66 /g" \
     "s/bv<33>/bv<32>/g" "s/bv<44>/bv<45>/g" "s/bv<16>/bv<32>/g" \
-    "s/bv<8>/bv<4>/g" "s/bv<3>/bv<2>/g" "s/array<3 x/array<2 x/g" \
+    "s/bv<8>/bv<7>/g" "s/bv<3>/bv<7>/g" "s/array<3 x/array<2 x/g" \
     "s/bv<5>/bv<7>/g"; do
     LC_ALL=C sed "$change" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
@@ -1468,7 +1469,7 @@ if turn; then
     expect 0 "$tmp/bad.core" "${change%% *} more may be more than a call is asked for"
   done
   # What it gives is its own code's, though.
-  LC_ALL=C sed "s/bv<5>/bv<4>/g" "$core" >"$tmp/bad.core"
+  LC_ALL=C sed "s/bv<5>/bv<6>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "5 facts of what a function in a specification means"
 fi
 # piac writes a quantifier that calls a function at a sum, `n + i`, over the sum.
@@ -1496,8 +1497,8 @@ if turn; then
   expect 0 "$core" "20 goals ask what the rules here say of the code"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
-  for change in "2 s/bv<300>/bv<301>/g" "2 s/bv<2>/bv<3>/g" \
-    "1 s/bv<3>/bv<2>/g" "1 s/value=3 /value=2 /g" "2 s/value=300 /value=301 /g" \
+  for change in "2 s/bv<300>/bv<301>/g" "2 s/bv<2>/bv<9>/g" \
+    "1 s/bv<3>/bv<5>/g" "1 s/value=3 /value=4 /g" "2 s/value=300 /value=301 /g" \
     "5 s/pia_contract.old/pia_contract.odd/g"; do
     LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
@@ -1512,8 +1513,8 @@ if turn; then
   expect 0 "$core" "17 goals ask what the rules here say of the code"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
-  for change in "1 s/bv<5>/bv<6>/g" "2 s/bv<3>/bv<4>/g" "1 s/bv<7>/bv<6>/g" \
-    "2 s/value=3 /value=4 /g" "12 s/value=1 /value=0 /g" \
+  for change in "1 s/bv<5>/bv<6>/g" "2 s/bv<3>/bv<6>/g" "1 s/bv<7>/bv<6>/g" \
+    "2 s/value=3 /value=5 /g" "12 s/value=1 /value=5 /g" \
     "4 s/smt.array.store/smt.array.stare/g" "12 s/pia.store/pia.stare/g" \
     "4 s/pia_contract.old/pia_contract.odd/g"; do
     LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
@@ -1530,7 +1531,7 @@ if turn; then
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   for change in "1 s/spec.num/spec.nun/g" "2 s/spec.nth/spec.nti/g" \
-    "5 s/bv<2>/bv<3>/g" "5 s/value=2 /value=3 /g" \
+    "5 s/bv<2>/bv<4>/g" "5 s/value=2 /value=4 /g" \
     "6 s/pia_contract.old/pia_contract.odd/g"; do
     LC_ALL=C sed "${change#* }" "$core" >"$tmp/bad.core"
     expect 0 "$tmp/bad.core" "${change%% *} more ask for something that no rule here says yet"
@@ -1595,7 +1596,7 @@ if turn; then
     fail "piac, on sliced"
   expect 0 "$core" "30 goals ask what the rules here say of the code"
   expect 0 "$core" "4 promises that calls rely on are what a goal of the function called claims"
-  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<6>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "24 more ask for something that no rule here says yet"
   line=" goals ask what the rules here say of the code"
   code 30 60 14 142
@@ -1625,7 +1626,7 @@ if turn; then
     fail "piac, on relaid"
   expect 0 "$core" "18 goals ask what the rules here say of the code"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
-  LC_ALL=C sed "s/#smt.bv<1>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  LC_ALL=C sed "s/#smt.bv<1>/#smt.bv<6>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "16 more ask for something that no rule here says yet"
   line=" goals ask what the rules here say of the code"
   code 18 27 14 67
@@ -1640,7 +1641,7 @@ if turn; then
   expect 0 "$core" "18 goals ask what the rules here say of the code"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   expect 0 "$core" "0 more are taken on the compiler's word"
-  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<9>/g" "$core" >"$tmp/bad.core"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<6>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "7 more ask for something that no rule here says yet"
   expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
   line=" goals ask what the rules here say of the code"
@@ -1879,8 +1880,8 @@ bv<2139095040>/bv<2139095039> 5 3
 bv<2147483647>/bv<2147483646> 5 3
 bv<-2147483648>/bv<-2147483647> 5 3
 bv<9218868437227405312>/bv<9218868437227405311> 3 3
-predicate=2/predicate=4 2 0
-predicate=5/predicate=3 2 1
+predicate=2/predicate=0 2 0
+predicate=5/predicate=6 2 1
 bits=-1071644672/bits=-1071644673 1 1
 END
 fi
@@ -1895,16 +1896,16 @@ if turn; then
   expect 0 "$core" "0 more may be more than a call is asked for"
   expect 0 "$core" "0 more are taken on the compiler's word"
   while read -r to n m; do
-    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    swapped "${to%/*}" "${to#*/}"
     expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
     expect 0 "$tmp/bad.core" "$m more may be more than a call is asked for"
   done <<'END'
 f32.add/f32.sub 1 1
 f32.div/f32.mul 1 1
-arith.addf/arith.subf 1 1
+arith.addf/arith.subf 2 2
 f32.trunc/f64.trunc 2 0
-f64.of_int/f32.of_int 1 1
-f64.of_f32/f32.of_f64 1 1
+f64.of_int/f32.of_int 2 2
+f64.of_f32/f32.of_f64 2 2
 bv<1132462080>/bv<1132462079> 2 0
 bv<1325400064>/bv<1325400065> 1 0
 bv<4890909195324358656>/bv<4890909195324358657> 2 0
@@ -1940,13 +1941,13 @@ if turn; then
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   expect 0 "$core" "0 more are taken on the compiler's word"
   while read -r to n m; do
-    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    swapped "${to%/*}" "${to#*/}"
     expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
     expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
   done <<'END'
-bv<1>/bv<2> 5 2
+bv<1>/bv<2> 10 5
 bv<7>/bv<9> 6 1
-pred=3/pred=2 7 3
+pred=3/pred=2 9 3
 smt.bv.mul/smt.bv.mux 6 1
 END
 fi
@@ -1964,7 +1965,7 @@ if turn; then
     expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
     expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
   done <<'END'
-pred=1/pred=0 15 5
+pred=1/pred=4 15 5
 scf.for/scf.fox 15 5
 bv<3>/bv<4> 2 0
 scf.while/scf.whilf 15 9
@@ -2020,13 +2021,13 @@ if turn; then
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   expect 0 "$core" "0 more are taken on the compiler's word"
   while read -r to n m; do
-    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    swapped "${to%/*}" "${to#*/}"
     expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
     expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
   done <<'END'
 pia.store/pia.stora 10 1
 func.call/func.calm 5 4
-bv<1>/bv<2> 13 0
+bv<1>/bv<2> 14 0
 pia.lent/pia.lenu 1 1
 END
 fi
@@ -2041,17 +2042,22 @@ if turn; then
   expect 0 "$core" "0 more ask for something that no rule here says yet"
   expect 0 "$core" "0 more may be more than a call is asked for"
   expect 0 "$core" "0 more are taken on the compiler's word"
+  # A name of a variable spelt as another's is there twice, and then nothing is said.
+  for to in "bound 1/bound 0" "value=3 /value=4 " "pia.mul/pia.add"; do
+    LC_ALL=C sed "s/$to/" "$core" >"$tmp/bad.core"
+    expect 2 "$tmp/bad.core" "the file lists a name twice"
+  done
   while IFS=/ read -r from to n m; do
-    LC_ALL=C sed "s/$from/$to/" "$core" >"$tmp/bad.core"
+    swapped "$from" "$to"
     expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
     expect 0 "$tmp/bad.core" "$m more may be more than a call is asked for"
   done <<'END'
-smt.bv.mul/smt.bv.add/1/0
-pia.mul/pia.add/1/0
+smt.bv.mul/smt.bv.add/3/0
+pia.mul/pia.add/2/0
 pia.load/pia.loae/9/2
 func.call/func.calm/8/2
 pia_contract.old/pia_contract.olx/1/0
-value=3 /value=4 /4/2
+value=3 /value=2 /4/2
 bv<400>/bv<401>/3/0
 bv<65025>/bv<65026>/3/2
 END
