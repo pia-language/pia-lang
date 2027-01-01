@@ -75,6 +75,7 @@ BOOK = [
     "//docs:book/state.md",
     "//docs:book/states.md",
     "//docs:book/tank.md",
+    "//docs:book/together.md",
 ]
 
 # The library modules the book's examples import, as a toolchain has them.
@@ -83,6 +84,9 @@ pia_library_folder(
     testonly = True,
     target_compatible_with = PIA_TARGETS,
     deps = [
+        "//lib/Pia:chan",
+        "//lib/Pia:sync",
+        "//lib/Pia:task",
         "//lib/Pia/Mem:hash_map",
         "//lib/Pia/Mem:vec",
     ],
