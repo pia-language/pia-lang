@@ -1876,10 +1876,10 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
       z3::params limits(qctx);
       limits.set("timeout", options.timeoutMs);
       limits.set("rlimit",
-                 static_cast<unsigned>(
-                     options.rlimit ? std::min<unsigned long long>(
-                                          options.rlimit, kSatCoreRlimit)
-                                    : kSatCoreRlimit));
+                 static_cast<unsigned>(options.rlimit
+                                           ? std::min<unsigned long long>(
+                                                 options.rlimit, kSatCoreRlimit)
+                                           : kSatCoreRlimit));
       quant.set(limits);
       quant.from_string(shiftsAsProducts(*job.script).c_str());
       SolverCost before = solverCost(quant);
