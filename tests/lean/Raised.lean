@@ -65,6 +65,22 @@ theorem product_right {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x
     exact Nat.lt_of_lt_of_le h1 (Nat.pow_le_pow_right (by decide) hs)
   exact ⟨by rw [BitVec.toInt_mul, hx.1, hy.1, kept h hw], h⟩
 
+/-- `pushed` in Forms.pia: a goal may read a product as that of the whole numbers where
+both factors are at most 2 ^ k from 0, and as the number the product is elsewhere. -/
+theorem near_right {w k : Nat} {x y : BitVec w} (room : 2 * k + 1 < w) (near : Prop) [Decidable near]
+    (small : near → x.toInt.natAbs ≤ 2 ^ k ∧ y.toInt.natAbs ≤ 2 ^ k) :
+    (if near then x.toInt * y.toInt else (x * y).toInt) = (x * y).toInt := by
+  by_cases h : near
+  · rw [if_pos h, BitVec.toInt_mul]
+    refine (kept (b := 2 * k + 1) ?_ room).symm
+    have h1 : x.toInt.natAbs * y.toInt.natAbs ≤ 2 ^ k * 2 ^ k := Nat.mul_le_mul (small h).1 (small h).2
+    have h2 : 2 ^ k * 2 ^ k = 2 ^ (2 * k) := by rw [← Nat.pow_add]; congr 1; omega
+    have h3 : 2 ^ (2 * k + 1) = 2 * 2 ^ (2 * k) := Nat.pow_succ'
+    have h4 : 0 < 2 ^ (2 * k) := Nat.two_pow_pos (2 * k)
+    rw [Int.natAbs_mul]
+    omega
+  · rw [if_neg h]
+
 /-- By 0 SMT-LIB has another quotient than Lean, and the code none at all. -/
 theorem quotient_right {w a s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : y.toInt = n)
     (_h0 : n ≠ 0) (hs : a ≤ s) (hw : a < w) : Right (x.sdiv y) (m.tdiv n) s := by
@@ -788,6 +804,20 @@ theorem lodged_right {slots x y i j : Nat} {s : Bufs Nat} {len : Nat} {w : Nat �
     (alike : s (slots + x) i = s (slots + y) i) (at_place : j = i ∨ j = 0 + i) (load : len = s (slots + x) i) : len = w j := by
   have : j = i := by omega
   rw [load, alike, had, this]
+
+/-- `lies` in Written.pia: what starts at `lo` in a part that starts at `t` in a buffer
+has the buffer's elements from `t + lo` on. -/
+theorem lies_right {V : Type} {whole inner part : Nat → V} {t lo j : Nat} (outer : ∀ i, inner i = whole (t + i))
+    (cut : ∀ i, part i = inner (lo + i)) : part j = whole (t + lo + j) := by
+  rw [cut, outer, Nat.add_assoc]
+
+/-- `hits` there: a write at `j` of such a part is one at `t + j` of the buffer. -/
+theorem hits_right {V : Type} {whole part : Nat → V} {t i j : Nat} {x : V} (outer : ∀ i, part i = whole (t + i)) :
+    (if t + i = t + j then x else whole (t + i)) = if i = j then x else part i := by
+  rw [outer]
+  by_cases h : i = j
+  · rw [if_pos h, if_pos (by omega)]
+  · rw [if_neg h, if_neg (by omega)]
 
 /-- The array that constant data's term is, or that of an array that a definition
 works out: the values listed, each put at its place in turn, over `b`. -/
