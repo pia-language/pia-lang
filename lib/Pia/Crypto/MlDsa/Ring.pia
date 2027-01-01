@@ -295,9 +295,38 @@ let ratios : [u32; 256] = [
 let spec close (z : zq) (w : u32) : bool
 = int z * 4294967296 > int w * 8380417 && int z * 4294967296 < int w * 8380417 + 8380417
 
-let lemma zetas_close (u : unit) : unit
-  ensures forall (k in 0 .. 256). close zetas.[k] ratios.[k]
+(* The same of place k of the tables, as a name. Each place is a goal about
+   numbers alone once the tables are read, and the names make one fact for any
+   k of them, where a goal about both tables at any k is a large one. *)
+let spec closed (k : usize) : bool @opaque
+  requires k < 256
+= close zetas.[k] ratios.[k]
+
+let spec closed_four (k : usize) : bool
+  requires k <= 252
+= closed k && closed (k + 1) && closed (k + 2) && closed (k + 3)
+
+let spec closed_row (k : usize) : bool
+  requires k <= 224
+= closed_four k && closed_four (k + 4) && closed_four (k + 8) && closed_four (k + 12)
+  && closed_four (k + 16) && closed_four (k + 20) && closed_four (k + 24) && closed_four (k + 28)
+
+let lemma all_closed (u : unit) : unit
+  ensures closed_row 0 && closed_row 32 && closed_row 64 && closed_row 96
+  ensures closed_row 128 && closed_row 160 && closed_row 192 && closed_row 224
+  with closed
 = ()
+
+let lemma closed_at (k : usize) : unit
+  requires k < 256
+  ensures closed k
+= all_closed ()
+
+let lemma zeta_close (k : usize) : unit
+  requires k < 256
+  ensures close zetas.[k] ratios.[k]
+  with closed
+= closed_at k
 
 let negate (spec z : zq) (w : u32) : u32
   requires close z w
@@ -307,20 +336,31 @@ let negate (spec z : zq) (w : u32) : u32
 let zeta_ratio (k : usize) : u32
   requires k < 256
   ensures ratio zetas.[k] result
-= zetas_close (); ratios.[k]
+= zeta_close k; ratios.[k]
 
 let negative_ratio (k : usize) : u32
   requires k < 256
   ensures ratio (minus 0 zetas.[k]) result
-= zetas_close (); negate zetas.[k] ratios.[k]
+= zeta_close k; negate zetas.[k] ratios.[k]
 
 let lemma left_over (z : int) (w : int) (a : int) (h : int) (x : int) (g : int) : unit
   requires 0 <= a && a < 4294967296
   requires z * 4294967296 >= w * 8380417 && z * 4294967296 < w * 8380417 + 8380417
-  requires x = a * z && g = a * w && h * 4294967296 <= g && g < h * 4294967296 + 4294967296
+  requires x = a * z && g = a * w
+  requires h * 4294967296 <= g && g < h * 4294967296 + 4294967296
   ensures 0 <= x - h * 8380417 && x - h * 8380417 < 16760834
 = over_low a (z * 4294967296 - w * 8380417);
   spread_out z w a h
+
+(* A word as an integer, for the lemmas over integers that ask for its range:
+   the goal about it alone is a small one. *)
+let lemma word_is (a : u32) : unit
+  ensures 0 <= int a && int a < 4294967296
+= ()
+
+let lemma coefficient_is (a : zq) : unit
+  ensures 0 <= int a && int a < 8380417
+= ()
 
 let lemma over_low (a : int) (s : int) : unit
   requires 0 <= a && a < 4294967296 && 0 <= s && s < 8380417
@@ -339,6 +379,10 @@ let multiply (x : u32) (y : u32) : u64
 let top (x : u64) : u32
   ensures int result * 4294967296 <= int x && int x < int result * 4294967296 + 4294967296
 = x >> 32
+
+(* `times`, as a name, for the goals that move a product about and do not
+   look at it. *)
+let spec by (z : zq) (a : zq) : zq @opaque = times z a
 
 (* What is left of x without h times q. *)
 let less_q (x : u64) (h : u32) : int{0..16760833}
@@ -394,10 +438,12 @@ let lemma product_left (z : zq) (a : u32) (v : zq) (h : u32) (r : int{0..1676083
 
 let product (z : zq) (w : u32) (a : u32) : int{0..16760833}
   requires ratio z w
-  ensures leaves result = times z (leaves a)
+  ensures leaves result = by z (leaves a)
+  with by
 = let x = multiply a z in
   let g = multiply a w in
   let h = top g in
+  word_is a;
   left_over (int z) (int w) (int a) (int h) (int x) (int g);
   let r = less_q x h in
   product_left z a (leaves a) h r;
@@ -410,6 +456,7 @@ let lemma sum_leaves (x : u32) (y : u32) (r : u32) : unit
   let u = y / 8380417 in
   let h = r / 8380417 in
   parts_of x n; parts_of y u; parts_of r h;
+  coefficient_is (leaves x); coefficient_is (leaves y); coefficient_is (leaves r);
   sum_parts (int n) (int u) (int h) (int (leaves x)) (int (leaves y)) (int (leaves r));
   plus_whole (leaves x) (leaves y) (leaves r)
 
@@ -431,6 +478,7 @@ let lemma less_leaves (k : u32) (c : u32) (x : u32) (y : u32) (r : u32) : unit
   let u = y / 8380417 in
   let h = r / 8380417 in
   parts_of x n; parts_of y u; parts_of r h;
+  coefficient_is (leaves x); coefficient_is (leaves y); coefficient_is (leaves r);
   less_parts (int n) (int u) (int h) (int k) (int (leaves x)) (int (leaves y)) (int (leaves r));
   minus_whole (leaves x) (leaves y) (leaves r)
 
@@ -445,18 +493,24 @@ let lemma minus_whole (a : zq) (b : zq) (c : zq) : unit
   ensures c = minus a b
 = ()
 
+let lemma fold_is (z : zq) (a : zq) (b : zq) : unit
+  ensures fold false z a b = plus a (by z b)
+  ensures fold true z a b = minus b (by z a)
+  with fold, by
+= ()
+
 let lower (spec z : zq) (a : u32) (p : int{0..16760833}) (spec b : zq) : u32
-  requires a <= 4000000000 && leaves p = times z b
+  requires a <= 4000000000 && leaves p = by z b
   ensures leaves result = fold false z (leaves a) b && result = a + p
-  with fold
-= sum_leaves a p (a + p);
+= fold_is z (leaves a) b;
+  sum_leaves a p (a + p);
   a + p
 
 let higher (spec z : zq) (b : u32) (p : int{0..16760833}) (spec a : zq) : u32
-  requires b <= 4000000000 && leaves p = times z a
+  requires b <= 4000000000 && leaves p = by z a
   ensures leaves result = fold true z a (leaves b) && result <= b + 16760834
-  with fold
-= less_leaves 2 16760834 b p (b + 16760834 - p);
+= fold_is z a (leaves b);
+  less_leaves 2 16760834 b p (b + 16760834 - p);
   b + 16760834 - p
 
 (* Layer l has m blocks of 2 n places, and the k-th starts at s. *)
@@ -574,7 +628,7 @@ let spec placed (p : held) (l : usize) (c : u32) (s : usize) (e : usize) (x : u3
 let low_word (spec p : held) (spec l : int{1..8}) (spec c : u32) (spec d : u32) (spec n : usize) (spec m : usize) (spec k : usize) (spec s : usize) (spec j : usize) (spec z : zq) (x : u32) (h : int{0..16760833}) (spec y : u32) : u32
   requires block l n m k s && j < n && n <= 128 && s <= 256 && m <= 128 && k < 128 && c <= 4000000000 && d = c + 16760834 && turned m k z
   requires stands p (l - 1) c (s + j) x && stands p (l - 1) c (s + n + j) y
-  requires leaves h = times z (leaves y)
+  requires leaves h = by z (leaves y)
   ensures placed p l d s j result
   with placed, stands
 = room l n m k s;
@@ -584,7 +638,7 @@ let low_word (spec p : held) (spec l : int{1..8}) (spec c : u32) (spec d : u32) 
 let high_word (spec p : held) (spec l : int{1..8}) (spec c : u32) (spec d : u32) (spec n : usize) (spec m : usize) (spec k : usize) (spec s : usize) (spec j : usize) (spec z : zq) (x : u32) (h : int{0..16760833}) (spec y : u32) : u32
   requires block l n m k s && j < n && n <= 128 && s <= 256 && m <= 128 && k < 128 && c <= 4000000000 && d = c + 16760834 && turned m k z
   requires stands p (l - 1) c (s + j) x && stands p (l - 1) c (s + n + j) y
-  requires leaves h = times z (leaves y)
+  requires leaves h = by z (leaves y)
   ensures placed p l d (s + n) j result
   with placed, stands
 = room l n m k s;
@@ -777,10 +831,9 @@ let join_low (a : u32) (b : u32) (spec z : zq) : u32
 = sum_leaves a b (a + b);
   a + b
 
-let lemma unfold_high (y : zq) (z : zq) (a : zq) (b : zq) (r : zq) : unit
-  requires z = minus 0 y && r = times z (minus b a)
-  ensures r = unfold true y a b
-  with unfold
+let lemma unfold_is (z : zq) (a : zq) (b : zq) : unit
+  ensures unfold true z a b = by (minus 0 z) (minus b a)
+  with unfold, by
 = ()
 
 (* c is k q, for a k that keeps twice c in a word. *)
@@ -800,9 +853,9 @@ let join_high (z : zq) (w : u32) (c : u32) (spec k : u32) (a : u32) (b : u32) (s
   requires z = minus 0 y && ratio z w
   requires many_q c k && a < c && b < c && c <= 1072693376
   ensures leaves result = unfold true y (leaves a) (leaves b)
-= let r = product z w (less c k a b) in
-  unfold_high y z (leaves a) (leaves b) (leaves r);
-  r
+= let d = less c k a b in
+  unfold_is y (leaves a) (leaves b);
+  product z w d
 
 (* `block`, `stands` and the rest, the other way. *)
 let spec block_back (l : int{1..8}) (n : usize) (m : usize) (k : usize) (s : usize) : bool @opaque
@@ -1012,11 +1065,18 @@ let lemma back_same (t : type where Poly t) (p : t) (a : [zq; 256]) : unit
   do back_same_at<t> p a 8 j done
 
 let spec scaled (a : zq) : zq @opaque = times 8347681 a
+
+let lemma scaled_is (a : zq) : unit
+  ensures scaled a = by 8347681 a
+  with scaled, by
+= ()
+
 let scale (w : u32) (x : u32) : zq
   requires ratio 8347681 w
   ensures result = scaled (leaves x)
-  with scaled, leaves
-= let r = product 8347681 w x in
+  with leaves
+= scaled_is (leaves x);
+  let r = product 8347681 w x in
   if r >= 8380417 then r - 8380417 else r
 
 let first_back (spec p : held) (spec j : usize) (x : zq) : u32
