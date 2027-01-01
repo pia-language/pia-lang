@@ -93,6 +93,7 @@ relaid=${87}
 either_cut=${88}
 asked_of_part=${89}
 cut_when_called=${90}
+chained=${91}
 
 asks() {
   said "$1" "$line"
@@ -1651,5 +1652,19 @@ if turn; then
   expect 0 "$tmp/bad.core" "3 more ask for something that no rule here says yet"
   line=" goals ask what the rules here say of the code"
   code 13 14 7 96
+fi
+
+# What an `if` in an arm of another gives is one of its slices, whichever it is:
+# not where a slice starts elsewhere.
+if turn; then
+  core=$tmp/chained.core
+  "$piac" --verify --no-lint --core-file="$core" "$chained" >/dev/null ||
+    fail "piac, on chained"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  LC_ALL=C sed "s/#smt.bv<2>/#smt.bv<4>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "4 more ask for something that no rule here says yet"
+  line=" goals ask what the rules here say of the code"
+  code 7 22 11 50
 fi
 echo PASS

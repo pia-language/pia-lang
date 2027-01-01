@@ -1,0 +1,16 @@
+(* An `if` in an arm of another, whose result is a slice, for raised_test.sh: what
+   the inner one gives is numbered after what the outer one does. *)
+module Chained
+
+let pick (bs : [u8]) (n : u8) : u8
+  requires len bs > 9
+  requires forall (i in 0 .. len bs). bs.[i] < 7
+  ensures result < 7
+= let s = if n = 0 then bs.[1 ..] else if n = 1 then bs.[2 ..] else if n = 2 then bs.[3 ..] else bs in
+  s.[1]
+
+let which (bs : [u8]) (cs : [u8]) (b : bool) (c : bool) : u8
+  requires len bs > 9 && len cs > 9 && bs.[1] < 7 && cs.[1] < 7
+  ensures result < 7
+= let s = if b then (if c then bs else cs) else bs in
+  s.[1]
