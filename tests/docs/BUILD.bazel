@@ -58,6 +58,7 @@ py_test(
 # The Pia book (docs/book): each chapter's programs, those that fail on
 # purpose included, and the reports it shows.
 BOOK = [
+    "//docs:book/concepts.md",
     "//docs:book/daylog.md",
     "//docs:book/errors.md",
     "//docs:book/generics.md",
