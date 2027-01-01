@@ -11,6 +11,7 @@ exports_files([
     "book/lemmas.md",
     "book/loops.md",
     "book/memory.md",
+    "book/mixed.md",
     "book/modules.md",
     "book/owners.md",
     "book/state.md",
