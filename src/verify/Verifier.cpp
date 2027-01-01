@@ -4195,7 +4195,7 @@ trustedInputs(mlir::ModuleOp module, const mlir::SymbolTable &symbols,
   struct Use {
     std::string callee;
     std::set<std::string> items; // those of the call's `requires` goals
-    bool checked = false;      // the call raised a goal
+    bool checked = false;        // the call raised a goal
     bool ranges = false;         // it passes a value whose type has a range
     bool gives = false;          // it gives back such a value
   };
