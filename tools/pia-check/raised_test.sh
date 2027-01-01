@@ -117,6 +117,7 @@ below_zero=${111}
 called_in_loop=${112}
 called_in_spec=${113}
 evened=${114}
+remainders=${115}
 
 asks() {
   said "$1" "$line"
@@ -2159,6 +2160,28 @@ smt.bv.and/smt.bv.anx/3
 smt.bv.srem/smt.bv.sdiv/6
 smt.ite/smt.itx/3
 value=8 : i128/value=4 : i128/17
+END
+fi
+
+# A shift by what is left after a division: less than the number divided by, so
+# there is room for it, unless it is another number, or another operation.
+if turn; then
+  core=$tmp/remainders.core
+  "$piac" --verify --no-lint --core-file="$core" "$remainders" >/dev/null ||
+    fail "piac, on remainders"
+  expect 0 "$core" "9 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+  done <<'END'
+bv<8>/bv<9>/7
+bv.srem/bv.smod/6
+bv.srem/bv.sdiv/6
+pia.rem/pia.div/6
+pia.shl/pia.shr/4
+value=8 :/value=0 :/9
 END
 fi
 echo PASS

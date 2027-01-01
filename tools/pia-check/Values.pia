@@ -112,7 +112,8 @@ interface Values = sig
       term y and size j: how far a shift to the left is, at most, and the size for the
       others. A shift with goals of its own is by less than 64, as one of them
       says that its distance is below the size of a number, and one by a number
-      of size j is by less than 2 to the power of j - 1. *)
+      of size j is by less than 2 to the power of j - 1. What is left after a
+      division by a literal is less than that, but by 0 it is the whole. *)
   let spec furthest : (asks : bool) -> (j : u8) -> u8
   let spec reach : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (o : usize) -> (w : u32) -> (y : u32) -> (j : u8) -> u8
   (** Term w is v shifted down by k, and v with only the bits of m kept. *)
@@ -536,7 +537,8 @@ let spec holds_it (q : u8) (s : u8) (i : u8) (j : u8) (m : u8) : bool
 = if q = 74 || q = 75 || q >= 110 && q <= 112 then s > i && s > j && s <= m
   else if q = 76 then int s + 1 >= int i + j && s <= m
   else if q = 113 then int s >= int i + j && s <= m
-  else if q = 77 || q = 78 || q = 114 then s >= i
+  else if q = 78 then s >= i || s >= j
+  else if q = 77 || q = 114 then s >= i
   else s = 250
 
 let spec most (t : [u8]) (p : u32) (q : near) : bool @opaque
@@ -557,7 +559,8 @@ let spec furthest (asks : bool) (j : u8) : u8
   else if j = 6 then 31 else if j = 7 || asks then 63 else if j = 8 then 127 else 255
 
 let spec reach (c : core) (l : logic) (b : base) (q : u8) (o : usize) (w : u32) (y : u32) (j : u8) : u8
-= if q <> 113 then j
+= if q = 78 then (if little c l b y = 0 || little c l b y = 255 then 255 else j)
+  else if q <> 113 then j
   else if little c l b y <> 255 then little c l b y
   else (let k = furthest (start c.oend o < get c.oend o) j in if k <= limit c l b w then k else limit c l b w)
 
@@ -1063,7 +1066,8 @@ let does_hold_it (q : u8) (s : u8) (i : u8) (j : u8) (m : u8) : bool
 = if q = 74 || q = 75 || q >= 110 && q <= 112 then s > i && s > j && s <= m
   else if q = 76 then (let need : u16 = i + j in need <= 1 + s && s <= m)
   else if q = 113 then (let need : u16 = i + j in need <= s && s <= m)
-  else if q = 77 || q = 78 || q = 114 then s >= i
+  else if q = 78 then s >= i || s >= j
+  else if q = 77 || q = 114 then s >= i
   else s = 250
 
 let the_furthest (asks : bool) (j : u8) : u8
@@ -1081,9 +1085,10 @@ with limit
 
 let the_reach (c : core) (l : logic) (b : base) (q : u8) (o : usize) (w : u32) (y : u32) (j : u8) : u8
   ensures result = reach c l b q o w y j
-= if q <> 113 then j
+= if q <> 113 && q <> 78 then j
   else (
     let d = the_little c l b y in
+    if q = 78 then (if d = 0 || d = 255 then 255 else j) else
     if d <> 255 then d
     else (
       let k = the_furthest (from_row c.oend o < row c.oend o) j in
@@ -1873,7 +1878,8 @@ let size_for (q : u8) (i : u8) (j : u8) (m : u8) : u8
     if q = 74 || q = 75 || q >= 110 && q <= 112 then big + 1
     else if q = 76 then (let two : u16 = i + j in if two > 0 then two - 1 else 0)
     else if q = 113 then i + j
-    else if q = 77 || q = 78 || q = 114 then i
+    else if q = 78 then (if i < j then i else j)
+    else if q = 77 || q = 114 then i
     else 250 in
   if (q >= 74 && q <= 76 || q >= 110 && q <= 113) && n > m || n > 250 then 0 else n
 

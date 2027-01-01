@@ -94,6 +94,18 @@ theorem remainder_right {w a s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x
     rw [Int.natAbs_tmod]; exact Nat.lt_of_le_of_lt (Nat.mod_le _ _) hx.2
   exact wider ⟨by rw [BitVec.toInt_srem, hx.1, hy], h⟩ hs
 
+/-- What is left is less than what it is divided by, unless that is 0, when the
+whole is left. -/
+theorem remainder_less {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (h0 : n ≠ 0) (hs : b ≤ s) : Right (x.srem y) (m.tmod n) s := by
+  have h : (m.tmod n).natAbs < 2 ^ b := by
+    rw [Int.natAbs_tmod]
+    exact Nat.lt_trans (Nat.mod_lt _ (Int.natAbs_pos.mpr h0)) hy.2
+  exact wider ⟨by rw [BitVec.toInt_srem, hx.1, hy.1], h⟩ hs
+
+/-- By 0 it is not: nothing of 1 is less than 0. -/
+theorem nonzero_needed : ¬ (((1 : Int).tmod 0).natAbs < 2 ^ 0) := by decide
+
 /-- A number's bits, sign and all, are those of its term, cut to s. -/
 theorem bits_right {w a s : Nat} {x : BitVec w} {m : Int} (hx : Right x m a) (ha : a < s) (hs : s ≤ w) :
     x = (BitVec.ofInt s m).signExtend w := by
