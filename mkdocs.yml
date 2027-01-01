@@ -89,6 +89,7 @@ nav:
       - State that lasts: book/state.md
       - Several things at once: book/together.md
       - Calling C, and what you trust: book/foreign.md
+      - Saying what you mean: book/lemmas.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md

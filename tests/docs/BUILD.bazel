@@ -68,6 +68,7 @@ BOOK = [
     "//docs:book/generics.md",
     "//docs:book/hello.md",
     "//docs:book/integers.md",
+    "//docs:book/lemmas.md",
     "//docs:book/loops.md",
     "//docs:book/memory.md",
     "//docs:book/modules.md",
