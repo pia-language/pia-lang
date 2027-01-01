@@ -352,7 +352,6 @@
   "tests/verify/record_literal_overloads.pia": {},
   "tests/verify/record_payloads.pia": {},
   "tests/verify/record_rows.pia": {
-   "entries": 1,
    "facts": 1
   },
   "tests/verify/record_slice_many_fields.pia": {},
@@ -440,9 +439,7 @@
   },
   "tests/verify/string_literals.pia": {},
   "tests/verify/string_patterns.pia": {},
-  "tests/verify/target_items.pia": {
-   "entries": 1
-  },
+  "tests/verify/target_items.pia": {},
   "tests/verify/target_queries.pia": {},
   "tests/verify/target_theory.pia": {},
   "tests/verify/theory_check_budget.pia": {},

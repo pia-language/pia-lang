@@ -818,14 +818,17 @@ let spec index_as (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b :
    (told_as c k l n g b t u w <> 0 || is_giver c k l n g u && plain c k l b (giver c k l n g u) w <> 0))
 
 (* Buffer v is one that the code loaded from a buffer of them, and w what that
-   one has in place t at the same index. *)
-let spec row_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (t : place) (v : u32) (w : u32) : bool @opaque
+   one has in place t at the same index. That one may be loaded in the same way,
+   with nothing written between the two loads. *)
+let rec spec row_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (t : place) (v : u32) (w : u32) : bool @opaque
+  decreases v
 = let m = giver c k l n g v in
   let q = means c.class k.types ((home c k l g).value + v) in
   is_giver c k l n g v && means c.class c.oname m = 104 && has k m 2 && (q = 107 || q = 109 || q = 202) &&
   of_two c l b w 37 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) &&
-  holds c k l n b t (operand k m 0) (arg_of l (b.term + w) 0) &&
-  index_as c k l n g b t (operand k m 1) (arg_of l (b.term + w) 1)
+  index_as c k l n g b t (operand k m 1) (arg_of l (b.term + w) 1) &&
+  (holds c k l n b t (operand k m 0) (arg_of l (b.term + w) 0) ||
+   operand k m 0 < v && get n.since (giver c k l n g (operand k m 0)) = get n.since m && row_of c k l n g b t (operand k m 0) (arg_of l (b.term + w) 0))
 
 (* Operation p reads buffers in the state that the one which gives v does. *)
 let spec same_state (c : core) (k : code) (l : logic) (n : notes) (g : usize) (s : place) (p : usize) (v : u32) : bool @opaque
@@ -1761,8 +1764,9 @@ with index_as
       let u = the_operand k o 0 in
       is_told_as c k l n g b t u w <> 0 || has_giver c k l n g u && is_plain c k l b (the_giver c k l n g u) w <> 0))
 
-let is_row_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (t : place) (v : u32) (w : u32) : bool
+let rec is_row_of (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (t : place) (v : u32) (w : u32) : bool
   ensures result = row_of c k l n g b t v w
+  decreases v
 with row_of
 = if has_giver c k l n g v = false then false
   else (
@@ -1772,8 +1776,9 @@ with row_of
     let q = meaning c.class k.types (vb + v) in
     meaning c.class c.oname m = 104 && does_have k m 2 && (q = 107 || q = 109 || q = 202) &&
     is_of_two c l b w 37 (nth_arg l at 0) (nth_arg l at 1) &&
-    does_hold c k l n b t (the_operand k m 0) (nth_arg l at 0) &&
-    is_index_as c k l n g b t (the_operand k m 1) (nth_arg l at 1))
+    is_index_as c k l n g b t (the_operand k m 1) (nth_arg l at 1) &&
+    (does_hold c k l n b t (the_operand k m 0) (nth_arg l at 0) ||
+     the_operand k m 0 < v && row n.since (the_giver c k l n g (the_operand k m 0)) = row n.since m && is_row_of c k l n g b t (the_operand k m 0) (nth_arg l at 0)))
 
 let is_same_state (c : core) (k : code) (l : logic) (n : notes) (g : usize) (s : place) (p : usize) (v : u32) : bool
   ensures result = same_state c k l n g s p v

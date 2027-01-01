@@ -522,6 +522,7 @@ pia_library(
         ":meaning",
         ":returns",
         ":states",
+        ":targets",
         ":terms",
         ":typed",
         ":values",
@@ -1576,6 +1577,7 @@ sh_test(
         "$(rootpath testdata/stacked.pia)",
         "$(rootpath testdata/recalled.pia)",
         "$(rootpath testdata/hollow.pia)",
+        "$(rootpath testdata/deep.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1586,6 +1588,7 @@ sh_test(
         "testdata/fronts.pia",
         "testdata/recalled.pia",
         "testdata/hollow.pia",
+        "testdata/deep.pia",
         "testdata/regained.pia",
         "testdata/before.pia",
         "testdata/widths.pia",

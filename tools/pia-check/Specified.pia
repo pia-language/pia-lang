@@ -50,6 +50,7 @@ import Pia.Check.Meaning.Meaning { table }
 import Pia.Check.Always.Always { terms, whole, is_whole, grounded, is_grounded, note_row }
 import Pia.Check.Ladder.Ladder { falls, does_fall, check_ordered, note_heights }
 import Pia.Check.Larger.Larger { larger, is_larger }
+import Pia.Check.Targets.Targets { target_row, is_target_row }
 import Pia.Check.Returns.Returns { called, is_called, named, is_named, all_tied, is_all_tied, claim, check_repeats, note_repeats, long_named, is_long_named }
 
 interface Specified = sig
@@ -92,7 +93,8 @@ interface Specified = sig
   (** Row e of m says that such a term is in the range of its type. *)
   let spec ranges : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (m : usize) -> (e : usize) -> bool
   (** Row e of a contract of function g says that a value is in the range of its
-      type, as each value that g is called with or gives is. *)
+      type, as each value that g is called with or gives is, or what a constant of
+      the target that g is for is. *)
   let spec of_types : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (m : usize) -> (e : usize) -> bool
   (** What row m says before its marked terms is what it asks for, or a range of
       what g gives, which is so by its type. *)
@@ -328,12 +330,12 @@ with ranges
   row c.fname g = row c.why m && is_typed_row c k l b m e && does_speak_of c k l g b m (nth_arg l (tb + nth_arg l (tb + row l.term e) 1) 0)
 
 let spec of_types (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (e : usize) : bool @opaque
-= get c.how m = 7 && get c.fname g = get c.why m && typed_row c k l b m e
+= get c.how m = 7 && get c.fname g = get c.why m && (typed_row c k l b m e || target_row c l { op = b.op; term = start l.tend m; value = b.value } e)
 
 let is_of_types (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (e : usize) : bool
   ensures result ==> of_types c k l g b m e
 with of_types
-= row c.how m = 7 && row c.fname g = row c.why m && is_typed_row c k l b m e
+= row c.how m = 7 && row c.fname g = row c.why m && (is_typed_row c k l b m e || is_target_row c l { op = b.op; term = from_row l.tend m; value = b.value } e)
 
 let spec all_ranged (c : core) (k : code) (l : logic) (z : terms) (g : usize) (b : base) (m : usize) : bool @opaque
 = forall (x in start l.xend m .. start l.xend m + get z.last m). means c.class l.axiom x = 15 || means c.class l.axiom x = 28 && of_types c k l g b m x || ranges c k l g b m x
