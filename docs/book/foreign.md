@@ -262,5 +262,5 @@ A test that passes isn't a proof. It tried some values, on this machine, with th
 
 1. In `careful.pia`, leave out `raw < 0 ||`. Does it still prove? What about `raw > 1000`? Read the goal that fails.
 2. The driver has a function `void sensor_name(size_t n, uint8_t *into)`, which writes the sensor's name and a zero byte, and needs room for at least 16 bytes. Declare it. What goes in `requires`?
-3. Give an `extern` that returns an `i32` the contract `ensures result < 0 && result > 0`. What can you prove in a function that calls it? Why does nobody complain?
+3. Give an `extern` that returns an `i32` the contract `ensures result < 0 && result > 0`. What can you prove in a function that calls it? Then run `piac --verify --check-vacuity` on the file, and read what it says about your promise.
 4. Take `drain` and replace the `assume` with a `requires`. Then write a function that calls it only when it may, and returns the old level otherwise.
