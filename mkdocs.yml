@@ -81,6 +81,7 @@ nav:
       - Who owns a value: book/owners.md
       - When things go wrong: book/errors.md
       - Modules and packages: book/modules.md
+      - 'Project: a day in the log': book/daylog.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
