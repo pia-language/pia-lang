@@ -4,8 +4,6 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 3: Building bigger things
 
-**Generic code, proved once.** Type parameters and distinct types, so that litres and seconds can't be mixed. A `literal` parameter, made for each text it is given: an alarm whose words are all in the program, joined with `++` while compiling.
-
 **Concepts and their laws.** Concepts, laws, adapters and boxes. One controller for any kind of sensor.
 
 **Functions as values.** Lambdas and function references, and the contracts they carry.

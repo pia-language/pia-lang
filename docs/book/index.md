@@ -26,4 +26,8 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [Modules and packages](modules.md): interfaces, building with `coal`, tests, and using other people's code
 - [Project: a day in the log](daylog.md): a whole program that reads a file, and what its proofs do and don't say
 
+**Part 3: Building bigger things**
+
+- [Once for every type](generics.md): types that can't be mixed up, and generic code that is proved once
+
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

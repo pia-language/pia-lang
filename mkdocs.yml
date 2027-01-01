@@ -82,6 +82,7 @@ nav:
       - When things go wrong: book/errors.md
       - Modules and packages: book/modules.md
       - 'Project: a day in the log': book/daylog.md
+      - Once for every type: book/generics.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
