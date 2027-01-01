@@ -1460,7 +1460,7 @@ There is no vtable and no hidden allocation. In compiled code a `box Shape` is o
 let starts_with_zero (xs : [u8]) : bool = len xs > 0 && xs.[0] = 0
 ```
 
-`for i in lo..hi do ... done` loops over a half-open range, optionally with `step`. The loop variable's type is the smallest range holding both bounds' types, and a literal bound widens it rather than having to fit the other bound's type, so with `n : int{1..31}`, `for i in 0 .. n` gives `i : int{0..31}`. The bounds may be negative: `for i in -3..n` runs `i` from -3 up to `n - 1`. `while c do ... done` loops while `c` holds, and can carry an `invariant` and a `decreases` measure:
+`for i in lo..hi do ... done` loops over a half-open range, optionally with `step`. The loop variable's type is the smallest range holding both bounds' types, and a literal bound widens it rather than having to fit the other bound's type, so with `n : int{1..31}`, `for i in 0 .. n` gives `i : int{0..31}`. The bounds may be negative: `for i in -3..n` runs `i` from -3 up to `n - 1`, and `for d in -2..3` gives `d : int{-2..3}`. `while c do ... done` loops while `c` holds, and can carry an `invariant` and a `decreases` measure:
 
 ```ocaml
 let add_rows (a : [u8]) (b : [u8]) (dst : out mutable [u8]) : unit
