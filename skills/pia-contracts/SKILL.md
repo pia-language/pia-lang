@@ -12,7 +12,7 @@ The verifier proves each function on its own, from its own contracts and the *co
 | `requires p` | precondition |
 | `ensures p` | postcondition; `result` is the returned value |
 | `old e` | in an `ensures`, `e` as it was on entry |
-| `moved s.[i]` | the element in slot `i` of a buffer of `@linear` elements (or ones with a drop) was moved out; a value read needs it false, a store needs it true. A generic that says it is proved once for every instance. A `cast` view, and a fresh lease from an allocator's `take`, start with every slot moved |
+| `moved s.[i]` | the element in slot `i` of a buffer of `@linear` elements (or ones with a drop) was moved out; a value read needs it false, a store needs it true. A generic that says it is proved once for every instance. A `cast` view, and a fresh lease from an allocator's `take`, start with every slot moved; an `unsafe view`'s slots are unknown, so a trusted module says `assume moved w.[0] = false` before it takes a value out and `assume moved w.[0]` before it stores one |
 | `tells e` | what the function lets out of a `@secret` value, after the other clauses and with the body's `=` on its own line; without it, nothing. `tells [e for i < n]` is a buffer, element by element (`docs/hardware-attacks.md`) |
 | `forall (i in lo..hi). p`, `exists (i in lo..hi). p` | bounded quantifiers |
 | `assert p`, `assume p` | proved here; assumed here without proof (avoid `assume`; it needs a `@trusted` file) |

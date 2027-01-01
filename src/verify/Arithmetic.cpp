@@ -1325,9 +1325,11 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
       // A cast holds nothing live: every element comes out moved out of
       // its slot (#1141). A face is of integers or floats, which are
       // copied, so its slot states are ghost state, and a new cast may
-      // start them afresh.
+      // start them afresh. Those of an `unsafe view` are not known.
       if (&arrays == &arrays_)
-        innerLengths_[key] = emptyLengths();
+        innerLengths_[key] = v->hasAttr("pia.unsafe")
+                                 ? declare(emptyLengths().getType(), "", false)
+                                 : emptyLengths();
       out.push_back(bv(0)); // a placeholder: buffers are not terms
       return true;
     }

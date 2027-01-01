@@ -1,0 +1,47 @@
+(* What an `unsafe view` finds at an address is not known, so which of its slots
+   are full is not either. Each was taken for moved out of, so a function that
+   said a value lived there proved anything after it (#2572).
+// RUN: not piac --verify %s | FileCheck %s
+*)
+module ViewSlots @trusted
+
+let token = type { id : u64 } @linear
+
+(* What the program says of the slot is no contradiction.
+// CHECK: view_slots_unknown.pia:[[@LINE+6]]:3: failed: the assertion holds
+// CHECK: view_slots_unknown.pia:[[@LINE+6]]:3: proved: the element is in its slot
+*)
+let take (at : u64) : token
+= let w : mutable [token] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  assert w.[0].id = 2;
+  w.[0]
+
+let put (at : u64) (t : moved token) : unit
+= let w : mutable [token] = unsafe view at 1 in
+  assume moved w.[0];
+  w.[0] <- t
+
+(* Where it says nothing, a value may be there, or none.
+// CHECK: view_slots_unknown.pia:[[@LINE+4]]:3: failed: the slot it fills was moved out of
+*)
+let lose (at : u64) (t : moved token) : unit
+= let w : mutable [token] = unsafe view at 1 in
+  w.[0] <- t
+
+(*
+// CHECK: view_slots_unknown.pia:[[@LINE+4]]:3: failed: the element is in its slot
+*)
+let guess (at : u64) : token
+= let w : mutable [token] = unsafe view at 1 in
+  w.[0]
+
+(* A type parameter's too: its size is all that is known of it.
+// CHECK: view_slots_unknown.pia:[[@LINE+6]]:3: not proved generically
+*)
+let find (t : type) (at : u64) (n : u64) : t
+  requires unsafe lent at (size_of t) && at % 16 = 0
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  assert n = 2;
+  w.[0]

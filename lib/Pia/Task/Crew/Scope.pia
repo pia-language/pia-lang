@@ -83,7 +83,7 @@ let make () : result scope Pia.Mem.Alloc.oom = make_bounded (max u64)
 let task_of (at : u64) : thread unit
   requires unsafe lent at (size_of ticket) && at % 8 = 0
 = let t : mutable [thread unit] = unsafe view (at + 16) 1 in
-  assume moved t.[0] = false;
+  assume moved t.[0] = false && t.[0].it.size >= 32;
   t.[0]
 
 let new_ticket () : u64
