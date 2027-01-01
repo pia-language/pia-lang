@@ -41,7 +41,7 @@
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
   "tests/verify/address_views.pia": {
-   "goals": 15,
+   "goals": 8,
    "promises": 4,
    "calls": 3,
    "contracts": 3,
@@ -227,19 +227,19 @@
   "tests/verify/law_conclusion_trigger.pia": {},
   "tests/verify/lease_moved_out.pia": {},
   "tests/verify/lent_bytes.pia": {
-   "goals": 8,
+   "goals": 2,
    "promises": 2,
    "contracts": 2
   },
   "tests/verify/lent_given.pia": {
-   "goals": 7,
+   "goals": 2,
    "promises": 2,
    "contracts": 1
   },
   "tests/verify/lent_numbers.pia": {},
   "tests/verify/lent_record.pia": {},
   "tests/verify/lent_sizes.pia": {
-   "goals": 5,
+   "goals": 3,
    "facts": 13
   },
   "tests/verify/linear_loop_reassign.pia": {},

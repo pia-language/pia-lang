@@ -902,7 +902,7 @@ let spec drawn (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usi
 let spec spans (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = measurable n b v = false ||
   (get k.long (b.value + v) <> 0 && int b.term + long_at k b v < get l.tend f &&
-   (counted c k l n b v || beside c k l n f b v || entered_long c k l n f b v || viewed c k n f b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v || as_lent c k n f b (get n.by (b.value + v) - 1) v || either c k l n f b (get n.by (b.value + v) - 1) v || former c k n f b (get n.by (b.value + v) - 1) v || outright c k l f b (get n.by (b.value + v) - 1) v || lodged c k l n f b (get n.by (b.value + v) - 1) v || dealt c k l n f b (get n.by (b.value + v) - 1) v)))
+   (counted c k l n b v || beside c k l n f b v || entered_long c k l n f b v || viewed c k l n f b v || get n.by (b.value + v) <> 0 && (cut c k l n f b (get n.by (b.value + v) - 1) v || lengthy c k n b (get n.by (b.value + v) - 1) v || as_lent c k n f b (get n.by (b.value + v) - 1) v || either c k l n f b (get n.by (b.value + v) - 1) v || former c k n f b (get n.by (b.value + v) - 1) v || outright c k l f b (get n.by (b.value + v) - 1) v || lodged c k l n f b (get n.by (b.value + v) - 1) v || dealt c k l n f b (get n.by (b.value + v) - 1) v)))
 
 let spec stands (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
 = known n b v = false ||
@@ -1835,7 +1835,7 @@ with spans
     if row k.long at = 0 || tb + w >= row l.tend f then false
     else if is_counted c k l n b v then true
     else if is_beside c k l n f b v then true
-    else if is_viewed c k n f b v then true
+    else if is_viewed c k l n f b v then true
     else i <> 0 && (is_cut c k l n f b (i - 1) v || is_lengthy c k n b (i - 1) v || is_as_lent c k n f b (i - 1) v || is_either c k l n f b (i - 1) v || is_former c k n f b (i - 1) v || is_entered_long c k l n f b v || is_outright c k l f b (i - 1) v || is_lodged c k l n f b (i - 1) v || is_dealt c k l n f b (i - 1) v))
 
 let does_stand (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool
@@ -2043,7 +2043,7 @@ let note_value (c : core) (k : code) (l : logic) (b : base) (size : inout mutabl
       if is_former c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v || is_entered_long c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b v then put long at 1 else ())
     else if meaning c.class c.oname o = 8 then (if is_as_lent c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
     else if meaning c.class c.oname o = 211 then (if is_dealt c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b (i - 1) v then put long at 1 else ())
-    else if meaning c.class c.oname o = 224 then (if is_viewed c k { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b v then put long at 1 else ())
+    else if meaning c.class c.oname o = 224 then (if is_viewed c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } f b v then put long at 1 else ())
     else if meaning c.class c.oname o <> 106 then ()
     else if is_known { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b (the_operand k o 1) &&
             is_known { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = [] } b (the_operand k o 2) &&

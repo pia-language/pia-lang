@@ -116,6 +116,7 @@ called_under=${110}
 below_zero=${111}
 called_in_loop=${112}
 called_in_spec=${113}
+evened=${114}
 
 asks() {
   said "$1" "$line"
@@ -2131,5 +2132,31 @@ if turn; then
   expect 0 "$core" "9 promises that calls rely on are what a goal of the function called claims"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   expect 0 "$core" "0 more are taken on the compiler's word"
+fi
+
+# How long a view of lent bytes is: as many elements as were asked for where its
+# address is a multiple of an element's bytes, which the `assert` before it says.
+# Not one goal about the view is known without the `assert`, or once it or the
+# length's term is of another number.
+if turn; then
+  core=$tmp/evened.core
+  "$piac" --verify --no-lint --core-file="$core" "$evened" >/dev/null ||
+    fail "piac, on evened"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "3 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+  done <<'END'
+bv<7>/bv<8>/11
+bv<3>/bv<4>/13
+bv<0>/bv<1>/18
+pia_contract.assert/pia_contract.assirt/6
+smt.bv.and/smt.bv.anx/3
+smt.bv.srem/smt.bv.sdiv/6
+smt.ite/smt.itx/3
+value=8 : i128/value=4 : i128/17
+END
 fi
 echo PASS
