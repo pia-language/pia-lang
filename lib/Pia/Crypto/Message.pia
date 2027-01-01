@@ -106,10 +106,23 @@ let lemma seen_byte (m : [u8]) (i : usize) : unit
   ensures m.[i] = Bytes.at (Bytes.seen m) i
 = ()
 
+(* All of them, from byte 0, so that what the loop says has no sum in it.
+   `while` and not `for`: that i is the length after it is then a fact and
+   nothing to work out (#2505). *)
+let lemma all_bytes (m : [u8]) : unit
+  ensures forall (e in 0 .. len m). m.[e] = Bytes.at (Bytes.seen m) e
+= let i : mutable usize = 0 in
+  while i <> len m
+    invariant i <= len m
+    invariant forall (e in 0 .. i). m.[e] = Bytes.at (Bytes.seen m) e
+    decreases len m - i
+  do
+    seen_byte m i;
+    i <- i + 1
+  done
+
 let lemma seen_bytes (m : [u8]) (n : usize) : unit
-= for i in 0 .. len m - n
-    invariant forall (j in 0 .. i). m.[n + j] = Bytes.at (Bytes.seen m) (n + j)
-  do seen_byte m (n + i) done
+= all_bytes m
 
 let lemma halves (m : [u8]) (n : usize) : unit
   with split

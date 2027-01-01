@@ -29,7 +29,7 @@
 // FIELD-NOT: failed
 // FIELD: 137 proved, 0 failed, 0 skipped
 // LIMBS-NOT: failed
-// LIMBS: 239 proved, 0 failed, 0 skipped
+// LIMBS: 241 proved, 0 failed, 0 skipped
 // SCALAR-NOT: failed
 // SCALAR: 238 proved, 0 failed, 0 skipped
 // GROUP-NOT: failed
