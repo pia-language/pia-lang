@@ -42,5 +42,8 @@ The book is being written, and chapters appear here as they are finished. [What 
 - [Saying what you mean](lemmas.md): specifications with names, lemmas, proof by induction, and a day on which no water is lost
 - [When proofs get slow](fast.md): finding the goal that takes the time, and asking a smaller question
 - [What a tank is](theory.md): theories, the axioms you may use, and the model that keeps them honest
+- [Code that meets a theory](meets.md): tying a type and its functions to what the theory says
+- [Nearly equal](floats.md): floats, how far off they are, and sums that stay close
+- [In time](cost.md): a promise about how often the slow thing happens, and how much stack it takes
 
 If you already know Pia and want to look something up, [the tour](../tour.md) is quicker. [Getting started](../getting-started.md) explains how to build the tools from source.

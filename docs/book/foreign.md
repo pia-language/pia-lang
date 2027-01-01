@@ -63,6 +63,8 @@ Nothing here depends on the driver being right about levels. If it returns -1, o
 
 Make this the habit: a thin `extern` that promises almost nothing, and one Pia function beside it that checks what came back and promises a lot. Keep the `extern` inside the module, and list only the Pia function in the interface.
 
+Suppose you did promise too much, and the code checks the value as well. Is that check still there when the program runs? Yes. The proof takes the promise as true, but the compiler doesn't remove a check because of something that it only has on your word ([codegen](../codegen.md#ranges) has the details, and the flag that changes it). Don't lean on that, though. The check may catch the bad value, and everything that you proved about it is still wrong. Promise less.
+
 What if you leave the contract out altogether? Then Pia wants to hear that you meant it:
 
 <!-- example: bare.pia -->

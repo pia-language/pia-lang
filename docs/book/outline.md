@@ -8,13 +8,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 4: Proving more
 
-**Code that meets a theory.** `@refines` and `@implements`.
-
 **A state for everyone.** A state for each tank of several, by its name (`let level (id : int) : mutable int`, `unused`), a level that the pump's thread and the tap's share, each with a side of its own (`let side`, `@side`, `fresh`), and a concept whose requirements say what state they change (`@changes`).
-
-**Real numbers and floats.** Rounding and tolerance, for flow in litres a second.
-
-**Promises about cost.** `costs` and stack bounds, for a control step that ends in time.
 
 **Keeping a secret.** `secret t`, `select` and `reveal`, a `tells` clause that says what the program may show of the key and the proof that it shows no more, and the check that the compiled code's time tells nobody the controller's key.
 
@@ -24,7 +18,7 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **Operators and derives.** Operators of your own, and `@derive`.
 
-**Writing theories and proofs with code.** State machines from a table, and tactics.
+**Writing theories and proofs with code.** State machines from a table, and tactics. Tests that walk over C code and compare it with a theory (`G.walk`), and the evidence they leave in the trust report.
 
 **A language for control rules.** A table of rules that compiles only if no rule can overflow the tank. Then two larger languages to read: regular expressions, written as raw string literals, `R"(\d+)"`, and the layers and tiles of a neural network.
 

@@ -93,6 +93,9 @@ nav:
       - Saying what you mean: book/lemmas.md
       - When proofs get slow: book/fast.md
       - What a tank is: book/theory.md
+      - Code that meets a theory: book/meets.md
+      - Nearly equal: book/floats.md
+      - In time: book/cost.md
       - What is coming: book/outline.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
