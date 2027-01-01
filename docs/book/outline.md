@@ -4,8 +4,6 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 ## Part 2: The language and its promises
 
-**States that cannot exist.** Records, variants, `match` and `where`. A valve that can't be open on a full tank. `match` on bytes takes string literals, `| "open" -> ...`, for the commands that the tank is sent.
-
 **Who owns a value.** `borrowed`, `inout`, `moved`, `@linear` and drops, and `read x do ... done` for a stretch of code that only reads. A valve that must be closed.
 
 **When things go wrong.** `result`, `?`, handlers and `defer`. A sensor that can fail. `?` in a `main`, whose error ends the program with a line that names it.
