@@ -8,8 +8,6 @@ These are the chapters of [the Pia book](index.md) that aren't written yet, with
 
 **What a call may keep.** What a call may keep of what it was lent (`@stores`), and `writable x`, proved when something lent has come back.
 
-**Calling C, and what you trust.** `extern`, `@trusted` and the trust report.
-
 ## Part 4: Proving more
 
 **Specifications and lemmas.** Spec functions, quantifiers and proofs by induction. No water is lost between readings.
