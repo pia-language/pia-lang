@@ -1,6 +1,7 @@
 exports_files([
     "book/hello.md",
     "book/integers.md",
+    "book/loops.md",
     "book/promises.md",
     "book/tank.md",
     "cases/ariane-5.pia.md",
