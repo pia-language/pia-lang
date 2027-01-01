@@ -58,3 +58,49 @@ diff --git a/src/sat/smt/euf_model.cpp b/src/sat/smt/euf_model.cpp
          }        
      }
  
+diff --git a/src/sat/smt/intblast_solver.cpp b/src/sat/smt/intblast_solver.cpp
+--- a/src/sat/smt/intblast_solver.cpp
++++ b/src/sat/smt/intblast_solver.cpp
+@@ -491,9 +491,8 @@
+             values.setx(n->get_root_id(), bv.mk_numeral(mod(r, N), bv.get_bv_size(e)));
+             return;
+         }
+-        ctx.s().display(verbose_stream());
+-        verbose_stream() << "failed to evaluate " << mk_pp(te, m) << " " << value << "\n";
+-        UNREACHABLE();
++        // pia-lang: throw, rather than print the solver and exit.
++        throw default_exception("intblast: failed to evaluate a term in the model");
+     }
+ 
+     void solver::add_value_plugin(euf::enode* n, model& mdl, expr_ref_vector& values) {
+@@ -503,18 +502,25 @@
+         else if (to_app(n->get_expr())->get_family_id() == bv.get_family_id()) {
+             bv_rewriter rw(m);
+             expr_ref_vector args(m);
+-            for (auto arg : euf::enode_args(n))
+-                args.push_back(values.get(arg->get_root_id()));
++            for (auto arg : euf::enode_args(n)) {
++                // pia-lang: an argument whose value is not made yet, as in
++                // a model the quantifier solver asks for, was read as null.
++                expr* v = values.get(arg->get_root_id(), nullptr);
++                if (!v)
++                    throw default_exception("intblast: an argument has no value in the model");
++                args.push_back(v);
++            }
+             rw.mk_app(n->get_decl(), args.size(), args.data(), value);
+         }
+         else {
+             expr_ref bv2int(bv.mk_ubv2int(n->get_expr()), m);
+             euf::enode* b2i = ctx.get_enode(bv2int);
+-            SASSERT(b2i);
+-            VERIFY(b2i);
+             arith::arith_value av(ctx);
+             rational r;
+-            VERIFY(av.get_value(b2i->get_expr(), r));
++            // pia-lang: throw, rather than print an assertion violation to
++            // the caller's stderr and then throw, when the value is missing.
++            if (!b2i || !av.get_value(b2i->get_expr(), r))
++                throw default_exception("intblast: a term has no value in the model");
+             value = bv.mk_numeral(r, bv.get_bv_size(n->get_expr()));
+         }
+         values.set(n->get_root_id(), value);

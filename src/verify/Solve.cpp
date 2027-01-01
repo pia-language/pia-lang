@@ -451,6 +451,11 @@ constexpr unsigned long long kCoreRlimit = 1000000;
 // full query, so it is kept small (4M put five library files over the
 // proof gate, Pia.Linalg +16%).
 constexpr unsigned long long kSuccessorRlimit = 1000000;
+// The budget of the attempt in `solve` that int-blasts a quantified goal in
+// Z3's SAT core (#2561). The goals it is for, a range fact extended by a
+// point where an array is read at `k - 1` beside `k`, take 7k to 12k there
+// and timed out in the SMT core with any budget.
+constexpr unsigned long long kSatCoreRlimit = 200000;
 // The attempt with spec definitions over their parameters (#618).
 constexpr unsigned long long kDefinedRlimit = 1000000;
 
@@ -1849,6 +1854,54 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
       }
     }
   }
+  // A quantified goal is next int-blasted in Z3's SAT core, whose quantifier
+  // solver instantiates over bit-vectors as the SMT core does, and decides
+  // the ground instances as integer arithmetic. From `a.[k - 1] <= a.[k]`
+  // for every `k` in `1 .. i` and the fact at `i`, the fact at a `j <= i`
+  // timed out in the SMT core whatever its budget: the bit-blaster never
+  // learns that `j` is `i` from `j <= i` and not `j < i`, where this takes
+  // a few milliseconds (#2561). Exact, so unsat is a proof; anything else
+  // is decided below. In a context of its own, with a small budget.
+  if (last != &witness && first == &full && job.strategy.empty() &&
+      options.intBlast &&
+      (job.script->find("(forall") != std::string::npos ||
+       job.script->find("(exists") != std::string::npos) &&
+      job.script->find("(lambda") == std::string::npos)
+    try {
+      z3::context qctx;
+      z3::params sat(qctx);
+      sat.set("euf", true);
+      sat.set("bv.solver", 2u);
+      z3::solver quant = z3::with(z3::tactic(qctx, "sat"), sat).mk_solver();
+      z3::params limits(qctx);
+      limits.set("timeout", options.timeoutMs);
+      limits.set("rlimit",
+                 static_cast<unsigned>(
+                     options.rlimit ? std::min<unsigned long long>(
+                                          options.rlimit, kSatCoreRlimit)
+                                    : kSatCoreRlimit));
+      quant.set(limits);
+      quant.from_string(shiftsAsProducts(*job.script).c_str());
+      SolverCost before = solverCost(quant);
+      z3::check_result r = quant.check();
+      SolverCost spent = charge(solverCost(quant) - before);
+      if (r == z3::unsat) {
+        js.intBlasted = true;
+        out.proved = true;
+        out.method = "smt";
+        report(spent);
+        if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
+          out.axiomsUsed = used(full, q);
+        if (!key.empty() && options.cacheWrites &&
+            (options.trackAxioms || out.axiomsUsed.empty())) {
+          SolverCost total = spentSoFar();
+          cacheStore(options.cache, key, spent, &out.axiomsUsed,
+                     /*presburger=*/false, &total);
+        }
+        return;
+      }
+    } catch (const z3::exception &) {
+    }
   // A quantified goal whose range bounds are successors, `u < e + 1`, is
   // next tried with each such bound's two cases beside it
   // (successorCases). Exact, so unsat is a proof; anything else is decided
