@@ -798,9 +798,9 @@ if turn; then
   "$piac" --verify --no-lint --core-file="$core" "$rows" >/dev/null ||
     fail "piac, on rows"
   expect 0 "$core" "0 more ask for something that no rule here says yet"
-  [ "$(asks "$core")" = 17 ] || fail "$(asks "$core") goals of rows ask what the code says, not 17"
-  renamed "pia.load 1" "pia.len 10"
-  code 17 42 10 78
+  [ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of rows ask what the code says, not 16"
+  renamed "pia.load 1" "pia.len 9"
+  code 16 40 10 76
 fi
 
 # A module's atomic cells are as many as its state's type says, and what `old`
@@ -1535,13 +1535,13 @@ if turn; then
   core=$tmp/deep.core
   "$piac" --verify --no-lint --core-file="$core" "$deep" >/dev/null ||
     fail "piac, on deep"
-  expect 0 "$core" "10 goals ask what the rules here say of the code"
-  expect 0 "$core" "3 preconditions that goals may assume are what the code asks of a call"
+  expect 0 "$core" "13 goals ask what the rules here say of the code"
+  expect 0 "$core" "4 preconditions that goals may assume are what the code asks of a call"
   expect 0 "$core" "0 more may be more than a call is asked for"
   LC_ALL=C sed "s/const Target.page_size/const Target.page_sizf/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "1 more may be more than a call is asked for"
   line=" preconditions that goals may assume are what the code asks of a call"
-  code 3 4 7 73
+  code 4 4 11 95
 fi
 
 # A product of numbers so near 0 that it cannot wrap, which a goal reads as a whole

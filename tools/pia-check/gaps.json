@@ -347,12 +347,10 @@
   "tests/verify/record_held_writes.pia": {},
   "tests/verify/record_literal_overloads.pia": {},
   "tests/verify/record_payloads.pia": {},
-  "tests/verify/record_rows.pia": {
-   "facts": 1
-  },
+  "tests/verify/record_rows.pia": {},
   "tests/verify/record_slice_many_fields.pia": {},
   "tests/verify/record_views_in_elements.pia": {
-   "entries": 2
+   "entries": 1
   },
   "tests/verify/records.pia": {},
   "tests/verify/reference_model.pia": {},

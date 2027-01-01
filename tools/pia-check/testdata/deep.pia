@@ -10,3 +10,12 @@ let within (n : usize) : usize @target(x86_64_linux)
   requires n <= Target.page_size
   ensures result = n
 = n
+
+(* A field of a record there. The compiler has a buffer for each field, and only the
+   one that is read is loaded from, for which it is told that the other is as long. *)
+let pt = type { x : u8; y : u16 }
+
+let field (bs : [[pt]]) : u16
+  requires len bs > 3 && len bs.[3] > 2 && bs.[3].[2].y = 7
+  ensures result = 7
+= bs.[3].[2].y
