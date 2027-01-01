@@ -96,11 +96,16 @@ struct StateUse {
 };
 
 // The states rewriteState found `item` to take, in the order of their
-// buffers. They are kept in the flags of its parameter list, `count,last`.
+// buffers. They are kept in the flags of its parameter list, `count,last`, or
+// of the type of a concept's requirement.
 std::vector<std::string> statesTaken(const syntax::Node &item);
 // The `@locked` states whose locks `item`, a wrapper, holds, in the order it
 // takes them.
 std::vector<std::string> statesLocked(const syntax::Node &item);
+
+// Makes the state `name` in `n` the value in its buffer, `name.[0]`, as it is
+// in the contract of a wrapper.
+void stateToValue(syntax::NodePtr &n, const std::string &name);
 
 // Whether `item` is a state: a `let` with no parameters whose annotation
 // says `mutable`.
@@ -187,6 +192,12 @@ takeCells(syntax::Node &program, const std::set<std::string> &declared,
 // written: its proof keeps it, and a run of a test does not check it.
 inline constexpr const char *kStateClauseFlag = "state_clause";
 
+// On a `let` that piac makes to ask what a call changes (the lint
+// redundant_call): it names what a state is before the call, of any type that
+// has an equality, a theory's sort included. On an `assert`, that the state is
+// the same after the call: what follows does not assume so.
+inline constexpr const char *kStateBefore = "state_before";
+
 struct ModuleState {
   StateUse use;
   std::map<std::string, const StateDecl *> states; // by name
@@ -223,10 +234,16 @@ rewriteStatics(syntax::Node &program, const std::set<std::string> &declared,
                std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
 
 // Adds `invariant pred` to every loop in `body`, or, given `calls`, to those
-// that name something it picks.
+// that name something it picks. With `spreads`, to every such spread too, whose
+// iterations take the steps of one state among them (ADR 0144, section 3).
 void addLoopInvariant(
     syntax::Node &body, const syntax::Node &pred,
-    const std::function<bool(const std::string &)> &calls = {});
+    const std::function<bool(const std::string &)> &calls = {},
+    bool spreads = false);
+
+// Flags an invariant that the compiler gave a spread, which takes none of the
+// program's own.
+inline constexpr const char *kSpreadKeeps = "spread_keeps";
 
 // Takes out of the loops in `body` the invariants that rewriteState added to
 // say that one of `states` is unchanged.
@@ -239,6 +256,15 @@ inline constexpr const char *kStatefulPrefix = "__pia_stateful_";
 // state's lock around it. The number tells overloads apart, since each has
 // locks of its own.
 inline constexpr const char *kLockedPrefix = "__pia_locked_";
+
+// The `@changes(...)` of a function, of its interface entry or of a concept's
+// requirement, or null.
+const syntax::Node *changesMark(const syntax::Node &item);
+
+// Whether a concept's requirement says what a call does to states (ADR 0144,
+// section 2): it has a `@changes`, or its contract names a state and it has
+// none, so that a call changes no state that an interface lists.
+bool speaksOfStates(const syntax::Node &requirement);
 
 // What an assignment writes, or part of: the `s` of `s.f <- e`. Null for any
 // other node.

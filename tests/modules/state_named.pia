@@ -1,0 +1,38 @@
+(* What an importer knows of queues that each have a state of their own (ADR
+   0144, section 3): two that `make` gave are apart, and what is done to one
+   leaves the other as it was. The states have no bytes, so nothing of them is
+   in the object.
+// RUN: piac --emit=interface -o %t %S/Inputs/named_queue.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Named.Queue.Queues.piai
+// RUN: piac --emit=llvm %S/Inputs/named_queue.pia | FileCheck --check-prefix=CODE %s
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Named.Queue.Queues { Chan, line, make, push, pop, sender, receiver }
+
+let relay () : u32
+= let a = make () in
+  let b = make () in
+  push a.tx 1; push b.tx 2; push a.tx 3;
+  assert Chan.waiting (line a.rx.id) = 2 && Chan.waiting (line b.rx.id) = 1;
+  let x = pop a.rx in
+  let y = pop b.rx in
+  assert Chan.waiting (line b.rx.id) = 0;
+  x +| y
+
+let drain (r : borrowed receiver) (n : u32) (spec other : int) : unit
+  @changes(line r.id)
+  requires unused r.id = false && other <> r.id
+  requires Chan.waiting (line r.id) = n
+  ensures Chan.waiting (line r.id) = 0 && line other = old (line other)
+= for i in 0 .. n
+    invariant Chan.waiting (line r.id) = n - i
+  do let _ = pop r in () done
+
+(*
+// PIAI: let line (id : int) : fixed Chan.chan
+// PIAI: let make {{.*}}@changes(line result.tx.id)
+// PIAI: let push {{.*}}@changes(line t.id)
+// CODE-NOT: line
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)

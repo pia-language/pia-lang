@@ -1107,6 +1107,49 @@ bool checkChanges(const pia::syntax::Node &tree,
   return ok;
 }
 
+// Says in the module which listed states an importer takes each exported
+// function to leave as they were, for pia-check to hold the wrapper that gets
+// them to it: those that neither the entry's `@changes` nor the mark that piac
+// adds to it names (ADR 0144, section 2).
+void markUnchanged(const pia::syntax::Node &tree, mlir::ModuleOp module,
+                   const pia::sema::ModuleState &state,
+                   std::map<std::string, pia::syntax::StaticEffects> said) {
+  using pia::syntax::NodeKind;
+  std::set<std::string> entries;
+  for (const pia::syntax::NodePtr &item : tree.kids)
+    if (item->kind == NodeKind::Interface)
+      for (const pia::syntax::NodePtr &k : item->kids) {
+        if (k->kind != NodeKind::SigVal || !k->flags.empty())
+          continue;
+        entries.insert(k->text);
+        pia::syntax::StaticEffects &e = said[k->text];
+        for (const pia::syntax::NodePtr &a : k->kids[1]->kids) {
+          e.reenters |= pia::syntax::isReenters(*a);
+          if (a->text == "changes")
+            for (const pia::syntax::NodePtr &arg : a->kids)
+              e.changes.insert(arg->text);
+        }
+      }
+  module.walk([&](pia::StateOp op) {
+    // `f(u32)` for an overload, and a generic's proof is its definition's.
+    llvm::StringRef name = op->getParentOfType<mlir::func::FuncOp>().getName();
+    name.consume_front("definition of ");
+    name = name.substr(0, name.find_first_of("(<#"));
+    // `__pia_state_Logs$Book$lines`, or with no module, `__pia_state_lines`.
+    llvm::StringRef key = op.getSymbol();
+    key.consume_front("__pia_state_");
+    if (auto [module, own] = key.rsplit('$'); !own.empty())
+      key = own;
+    auto d = state.states.find(key.str());
+    if (d == state.states.end() || !(d->second->listed || d->second->foreign) ||
+        !entries.contains(name.str()))
+      return;
+    const pia::syntax::StaticEffects &e = said.at(name.str());
+    if (!e.reenters && !e.changes.contains(d->first))
+      op->setAttr("pia.unchanged", mlir::UnitAttr::get(op->getContext()));
+  });
+}
+
 // Refuses a module that exports a function which may do more to its
 // caller's statics than its interface says (#1840): importers' proofs keep
 // what they know of a static across a call by the marks, and
@@ -4218,6 +4261,8 @@ int main(int argc, char **argv) {
           !checkImpureMarks(*tree, *module, impureExports, oneTaskExports,
                             staticEffects, diags))
         module = nullptr;
+      if (module && !diags.hasErrors() && !coreFile.empty())
+        markUnchanged(*tree, *module, moduleState, staticEffects);
       if (module && !diags.hasErrors()) {
         if (codegen)
           recordMarks(cg, provided, relied);
@@ -4539,6 +4584,10 @@ int main(int argc, char **argv) {
         if (lints.on("needless_loan"))
           pia::piac::warnNeedlessLoans(*tree, file, source, ctx, irgenOptions,
                                        options);
+        // A goal that failed is assumed by what follows it.
+        if (lints.on("redundant_call") && !failed && verifyOnly.empty())
+          pia::piac::warnRedundantCalls(*tree, *module, moduleState, file,
+                                        source, ctx, irgenOptions, options);
         if (mode == "--emit=mlir") module->print(llvm::outs());
         // A property the solver gave up on is still run (ADR 0101, section
         // 1). Its runs are evidence beside the goal, which stays unproved.

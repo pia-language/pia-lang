@@ -134,6 +134,9 @@ interface Coroutines = sig
   let place : (t : type) -> (q : key) -> (a : u64) -> result (slot t program) Pia.Mem.Alloc.oom
   let sent_at : (q : key) -> (at : u64) -> u64
     costs stack <= 256
+  (** The three slots of a block at `at`, for what the coroutine yields, is sent and ends with, or none when `fit` is false. *)
+  let slots : (y : type) -> (v : type) -> (d : type) -> (q : key) -> (at : u64) -> (fit : bool) -> result (slot y program, slot v program, slot (outcome d) program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok (a, b, c) -> len a.at = 1 && len b.at = 1 && len c.at = 1 | Err _ -> true)
   let got_at : (y : type) -> (q : key) -> (at : u64) -> u64
   let fin_at : (y : type) -> (v : type) -> (q : key) -> (at : u64) -> u64
   let span : (y : type) -> (v : type) -> (d : type) -> (f : type) -> (q : key) -> usize
@@ -477,6 +480,22 @@ let sign (w : borrowed out mutable [u64]) (at : u64) (size : u64) : unit
   w.[1] <- at;
   w.[2] <- size
 
+(* The three slots of the block at `at`, for what the coroutine yields, is
+   sent and ends with, or none when `fit` is false: made and made_deep then
+   have one exit, not four, where memory is short (#2431). *)
+let slots (y : type) (v : type) (d : type) (q : key) (at : u64) (fit : bool) : result (slot y program, slot v program, slot (outcome d) program) Pia.Mem.Alloc.oom
+= if fit = false then Err Pia.Mem.Alloc.OutOfMemory
+  else
+   (match place<y> q (sent_at q at) with
+    | Err e -> Err e
+    | Ok a ->
+    match place<v> q (got_at<y> q at) with
+    | Err e -> Err e
+    | Ok b ->
+    match place<outcome d> q (fin_at<y, v> q at) with
+    | Err e -> Err e
+    | Ok c -> Ok (a, b, c))
+
 (* The block has the slots and 88 words beyond the depth of what runs on its
    stack: the 24 words of the coroutine, and 64 for what no frame counts. *)
 let made (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (g : moved f) (now : bool) : borrowed(g) result (coro y v d) f
@@ -488,17 +507,10 @@ let made (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key
     let s : mutable = stack in
     let top = len s.slot in
     let at = unsafe pointer s.slot in
-    if size_of (kept f) > 65536 || backed q s.slot now = false then (give_ground q heap s; Err g)
-    else
-      (match place<y> q (sent_at q at) with
+    (match slots<y, v, d> q at (size_of (kept f) <= 65536 && backed q s.slot now) with
        | Err _ -> (give_ground q heap s; Err g)
-       | Ok a ->
-       match place<v> q (got_at<y> q at) with
-       | Err _ -> (give_ground q heap s; Err g)
-       | Ok b ->
-       match place<outcome d> q (fin_at<y, v> q at) with
-       | Err _ -> (give_ground q heap s; Err g)
-       | Ok c ->
+       | Ok (a, b, c) ->
+         assert (len a.at = 1 && len b.at = 1 && len c.at = 1);
          hand_over<y, v, f> q at g;
          sign s.slot.[17 .. 20] at top;
          Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
@@ -514,17 +526,10 @@ let made_deep (y : type) (v : type) (d : type) (f : type where Body f y v d && D
     let s : mutable = stack in
     let top = len s.slot in
     let at = unsafe pointer s.slot in
-    if size_of (kept f) > 65536 || backed q s.slot now = false then (give_ground q heap s; Err g)
-    else
-      (match place<y> q (sent_at q at) with
+    (match slots<y, v, d> q at (size_of (kept f) <= 65536 && backed q s.slot now) with
        | Err _ -> (give_ground q heap s; Err g)
-       | Ok a ->
-       match place<v> q (got_at<y> q at) with
-       | Err _ -> (give_ground q heap s; Err g)
-       | Ok b ->
-       match place<outcome d> q (fin_at<y, v> q at) with
-       | Err _ -> (give_ground q heap s; Err g)
-       | Ok c ->
+       | Ok (a, b, c) ->
+         assert (len a.at = 1 && len b.at = 1 && len c.at = 1);
          hand_over<y, v, f> q at g;
          sign s.slot.[17 .. 20] at top;
          Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;

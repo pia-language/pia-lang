@@ -18,7 +18,7 @@ let model small : Level = struct
 end
 
 (*
-// CHECK-DAG: [[@LINE+2]]:35: failed: the postcondition holds
+// CHECK-DAG: [[@LINE+2]]:35: failed: 'clear' keeps the invariant of 'level'
 *)
 let level : mutable u32 invariant Level.ok level = 0
 let read () : u32 = level
@@ -26,7 +26,7 @@ let clear () : unit = level <- 5
 
 let cell = let (t : type) => type { v : t }
 (*
-// CHECK-DAG: [[@LINE+2]]:50: failed: the postcondition holds
+// CHECK-DAG: [[@LINE+2]]:50: failed: 'forget' keeps the invariant of 'cell.last'
 *)
 let cell.last (t : type) : mutable u32 invariant Level.ok (cell.last t) = 0
 let last (t : type) (x : t) : u32 ensures result <= 4 = cell.last t

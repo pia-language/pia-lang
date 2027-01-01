@@ -98,7 +98,9 @@ Value Encoder::shiftedInWidth(Operation *op, llvm::ArrayRef<Value> in,
   Value inside;
   if (!fromZero)
     inside = cmp(P::sge, in[1], bv(0));
-  if (!below) {
+  // One end is said with the other, so that pia-check, which reads the term
+  // and works out no ranges, has the most that the amount can be.
+  if (!below || (!fromZero && !right)) {
     Value under = cmp(P::sle, in[1], bv(static_cast<int64_t>(most)));
     inside = inside ? andOf(inside, under) : under;
   }
@@ -1080,6 +1082,33 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
                            mlir::isa<RealType>(c.getLhs().getType())));
     return true;
   }
+  if (mlir::isa<NamesAtOp>(op)) {
+    Type e = sortOf(op->getResult(0).getType());
+    if (!e)
+      return false;
+    out.push_back(create<mlir::smt::ArraySelectOp>(e, in[0], in[1]));
+    return true;
+  }
+  // Some name is unused, as only finitely many are used.
+  if (mlir::isa<NamesFreshOp>(op)) {
+    Value name = declare(intType(), "", false);
+    Value used = create<mlir::smt::ArraySelectOp>(boolType(), in[0], name);
+    assume(create<mlir::smt::NotOp>(used));
+    out.push_back(name);
+    return true;
+  }
+  if (mlir::isa<NamesPutOp>(op)) {
+    out.push_back(
+        create<mlir::smt::ArrayStoreOp>(in[0].getType(), in[0], in[1], in[2]));
+    return true;
+  }
+  if (mlir::isa<NamesFillOp>(op)) {
+    Type t = sortOf(op->getResult(0).getType());
+    if (!t)
+      return false;
+    out.push_back(create<mlir::smt::ArrayBroadcastOp>(t, in[0]));
+    return true;
+  }
   if (auto c = mlir::dyn_cast<ExactConvertOp>(op)) {
     if (auto ft = mlir::dyn_cast<mlir::FloatType>(c.getInput().getType())) {
       out.push_back(floatToReal(in[0], ft.getWidth()));
@@ -1343,9 +1372,18 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(r.getType()));
     if (!sort)
       return false;
-    Type es = sort.getRangeType();
-    Value zero = zeroOf(es);
-    arrays[r.getResult()] = create<mlir::smt::ArrayBroadcastOp>(sort, zero);
+    // A literal of a type with no zero, whose elements are all stored before
+    // anything reads one, says nothing of any other (#2477): zeros would
+    // contradict the type.
+    Type element = r.getType().getElementType();
+    while (auto a = mlir::dyn_cast<ArrayType>(element))
+      element = a.getElementType();
+    auto it = mlir::dyn_cast<IntType>(element);
+    if (it && (it.getLo().isStrictlyPositive() || it.getHi().isNegative()))
+      arrays[r.getResult()] = declare(sort, "", false);
+    else
+      arrays[r.getResult()] = create<mlir::smt::ArrayBroadcastOp>(
+          sort, zeroOf(sort.getRangeType()));
     lengths[r.getResult()] = bv(static_cast<int64_t>(r.getType().getLength()));
     // Its elements are zero, so each slice in them is empty: without
     // lengths, a store into it would forget the slice it stores.
@@ -1355,24 +1393,28 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     return true;
   }
   // A specification's computed array (ADR 0088, section 5): its
-  // elements stored into an array of zeros.
+  // elements stored into an array of one value of their type.
   if (auto a = mlir::dyn_cast<ArrayOfOp>(op)) {
     auto sort =
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(a.getType()));
     if (!sort)
       return false;
-    Type es = sort.getRangeType();
-    Value zero = zeroOf(es);
-    Value arr = create<mlir::smt::ArrayBroadcastOp>(sort, zero);
+    Value arr;
     for (size_t i = 0; i < a.getElements().size(); ++i) {
       if (i >= in.size() || !in[i])
         return false;
       Value e = a.getElements()[i], v = in[i];
       if (auto it = mlir::dyn_cast<IntType>(e.getType()))
         v = heldTo(v, e, it);
+      if (!arr)
+        arr = create<mlir::smt::ArrayBroadcastOp>(
+            sort, fillOf(a.getType().getElementType(), v));
       arr = create<mlir::smt::ArrayStoreOp>(sort, arr,
                                             bv(static_cast<int64_t>(i)), v);
     }
+    if (!arr)
+      arr = create<mlir::smt::ArrayBroadcastOp>(
+          sort, fillOf(a.getType().getElementType(), Value()));
     arrays[a.getResult()] = arr;
     lengths[a.getResult()] = bv(static_cast<int64_t>(a.getType().getLength()));
     out.push_back(bv(0)); // a placeholder: buffers are not terms
@@ -1384,7 +1426,11 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
         mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(k.getType()));
     if (!sort)
       return false;
-    Value arr = create<mlir::smt::ArrayBroadcastOp>(sort, bv(0));
+    Value first;
+    if (!k.getValues().empty())
+      first = bv(mlir::cast<mlir::IntegerAttr>(k.getValues()[0]).getValue());
+    Value arr = create<mlir::smt::ArrayBroadcastOp>(
+        sort, fillOf(k.getType().getElementType(), first));
     for (auto [i, v] : llvm::enumerate(k.getValues()))
       arr = create<mlir::smt::ArrayStoreOp>(
           sort, arr, bv(static_cast<int64_t>(i)),

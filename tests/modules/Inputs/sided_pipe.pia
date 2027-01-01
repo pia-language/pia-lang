@@ -1,0 +1,74 @@
+(* A generic pipe that threads share, stated as the library's channel is: the
+   names of its two ends are in its interface alone, and one that waits runs
+   other tasks meanwhile (ADR 0144, section 4). *)
+module Sided.Pipe : Pipes
+
+let theory Flow = sig
+  let sort flow
+  let spec empty : flow
+  let spec waiting : (f : flow) -> int
+  let spec sent : (f : flow) -> flow
+  let spec taken : (f : flow) -> flow
+    requires waiting f > 0
+  let side sender @many = sent
+  let side receiver = taken
+  let axiom none () ensures waiting empty = 0
+  let axiom more (f : flow) ensures waiting (sent f) = waiting f + 1
+  let axiom fewer (f : flow) requires waiting f > 0
+    ensures waiting (taken f) = waiting f - 1
+end
+let model counts : Flow = struct
+  let sort flow = int
+  let spec empty : flow = 0
+  let spec waiting (f : flow) : int = f
+  let spec sent (f : flow) : flow = f + 1
+  let spec taken (f : flow) : flow = f - 1
+end
+let sender = let (t : type) => type { at : u64; spec id : int } @linear @sealed @side(Flow.sender id)
+let receiver = let (t : type) => type { at : u64; spec id : int } @linear @sealed @side(Flow.receiver id)
+let ends = let (t : type) => type { tx : sender t; rx : receiver t } @linear
+
+interface Pipes = sig
+  let theory Flow
+  let sender = let (t : type) => type { at : u64; spec id : int } @linear @sealed @side(Flow.sender id)
+  let receiver = let (t : type) => type { at : u64; spec id : int } @linear @sealed @side(Flow.receiver id)
+  let ends = let (t : type) => type { tx : sender t; rx : receiver t } @linear
+  let flow (id : int) : fixed Flow.flow
+
+  let named : (t : type) -> (n : u32) -> ends t @changes(flow result.tx.id)
+    ensures result.tx.id = result.rx.id && old (unused result.tx.id)
+  let make : (t : type) -> (n : u32) -> result (ends t) u8 @changes(flow)
+    ensures (match result with | Ok e -> e.tx.id = e.rx.id | _ -> true)
+    ensures (match result with | Ok e -> old (unused e.tx.id) | _ -> true)
+    ensures forall (i : int). old (unused i) || flow i = old (flow i)
+  let push : (t : type) -> (s : borrowed sender t) -> (x : t) -> unit @changes(flow s.id)
+  let ready : (t : type) -> (r : borrowed receiver t) -> bool
+    ensures result ==> Flow.waiting (flow r.id) > 0
+  let pop : (t : type) -> (r : borrowed receiver t) -> bool @changes(flow r.id)
+    requires Flow.waiting (flow r.id) > 0
+  let wait : (t : type) -> (r : borrowed receiver t) -> (f : () -> unit) -> bool @reenters @changes(flow)
+  let shut : (t : type) -> (s : moved sender t) -> unit @changes(flow s.id)
+  let close : (t : type) -> (r : moved receiver t) -> unit @changes(flow r.id)
+  let close_with : (t : type) -> (r : moved receiver t) -> (g : (x : u32) -> unit) -> unit @changes(flow)
+end
+
+let flow (id : int) : mutable Flow.flow = Flow.empty
+
+let named (t : type) (n : u32) : ends t @changes(flow result.tx.id)
+= let spec i : int = fresh flow in
+  flow i <- Flow.empty;
+  { tx = { at = 0; id = i }; rx = { at = 0; id = i } }
+let make (t : type) (n : u32) : result (ends t) u8
+= if n = 0 then Err 1 else Ok (named<t> n)
+let push (t : type) (s : borrowed sender t) (x : t) : unit
+= flow s.id <- Flow.sent (flow s.id)
+let ready (t : type) (r : borrowed receiver t) : bool = false
+let pop (t : type) (r : borrowed receiver t) : bool
+= flow r.id <- Flow.taken (flow r.id); true
+let wait (t : type) (r : borrowed receiver t) (f : () -> unit) : bool @reenters
+= f (); ready<t> r
+let shut (t : type) (s : moved sender t) : unit = let { at; _ } = s in ()
+let close (t : type) (r : moved receiver t) : unit = let { at; _ } = r in ()
+let close_with (t : type) (r : moved receiver t) (g : (x : u32) -> unit) : unit
+= g 1;
+  close<t> r

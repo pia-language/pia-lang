@@ -1,0 +1,58 @@
+(* Pia.Check.Built: an array that a specification works out (ADR 0122,
+   amendment 1).
+
+   `pia.array_of` gives an array of what its operands are, `[a.[i] + 1 for i < 4]`
+   in a specification function. It is no memory, so it has them in every state.
+   piac's term for it stores the term of each, the first at 0, in what an array of
+   its type has past its last element (`based` in Pia.Check.Listed). An operand
+   that may be out of its type's range, in a branch that is not taken, is stored
+   as itself where it is in range, and there it is what the operand gives. *)
+module Pia.Check.Built : Built
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, means, start, arg_of, takes, row, meaning, from_row, nth_arg, is_takes }
+import Pia.Check.Forms.Forms { base, notes, top, the_top, down, the_down, exactly, is_exactly, operand, the_operand }
+import Pia.Check.Listed.Listed { based, is_based }
+import Pia.Check.Asked.Asked { home, made_of, is_made_of, giver, the_giver, is_giver, has_giver, operands, the_operands, clear, the_clear }
+
+interface Built = sig
+  (** Term u stores at i the term of operand i of p, an operation of function g. *)
+  let spec stored : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (p : usize) -> (u : u32) -> (i : u8) -> bool
+  (** Value v of g is such an array, and w has its elements. *)
+  let spec built : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (v : u32) -> (w : u32) -> bool
+  let is_built : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (v : u32) -> (w : u32) -> bool
+    ensures result ==> built c k l n g b v w
+end
+
+let spec stored (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (p : usize) (u : u32) (i : u8) : bool @opaque
+= let y = arg_of l (b.term + u) 2 in
+  top c l b u = 38 && takes l (b.term + u) 3 && exactly c l b (arg_of l (b.term + u) 1) i &&
+  (made_of c k l n g b (operand k p i) y || made_of c k l n g b (operand k p i) (clear c l n b y))
+
+let is_stored (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (p : usize) (u : u32) (i : u8) : bool
+  ensures result = stored c k l n g b p u i
+with stored
+= let tb : usize = b.term in
+  let y = nth_arg l (tb + u) 2 in
+  the_top c l b u = 38 && is_takes l (tb + u) 3 && is_exactly c l b (nth_arg l (tb + u) 1) i &&
+  (is_made_of c k l n g b (the_operand k p i) y || is_made_of c k l n g b (the_operand k p i) (the_clear c l n b y))
+
+let spec built (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (v : u32) (w : u32) : bool @opaque
+= let p = giver c k l n g v in
+  let m = operands k p in
+  is_giver c k l n g v && means c.class c.oname p = 238 && get k.gives p = 1 && 1 <= m && m <= 250 &&
+  (forall (i in 0 .. m). stored c k l n g b p (down l b w (m - 1 - i)) i) &&
+  based c l b (get k.types ((home c k l g).value + v)) w (if m <= 250 then m else 0)
+
+let is_built (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (v : u32) (w : u32) : bool
+with built
+= let p = the_giver c k l n g v in
+  let m = the_operands k p in
+  if has_giver c k l n g v = false || meaning c.class c.oname p <> 238 || row k.gives p <> 1 || m < 1 || m > 250 then false
+  else if is_based c l b (row k.types (from_row k.vend g + v)) w m = false then false
+  else (
+    let on : mutable bool = true in
+    for i in 0 .. m
+      invariant on ==> (forall (j in 0 .. i). stored c k l n g b p (down l b w (m - 1 - j)) j)
+    do (if on && is_stored c k l n g b p (the_down l b w (m - 1 - i)) i then () else on <- false) done;
+    on)

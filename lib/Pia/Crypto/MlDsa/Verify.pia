@@ -124,10 +124,23 @@ interface Verify = sig
     requires Message.split<t> x p m && len p <= 1024
     requires forall (e in 0 .. 66 + n). f.[e] = byte y e
     ensures forall (e in 0 .. 66 + n + len p). f.[e] = byte y e
-  let lemma rest_at : (t : type where Message.Message t) -> (n : usize) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> (y : tagged t) -> (i : usize) -> unit
+  let lemma rest_at : (t : type where Message.Message t) -> (n : usize) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> (y : tagged t) -> (a : usize) -> (i : usize) -> unit
     requires n <= 255 && Message.Bytes.size y.context = n && y.m = x && i < len m
     requires Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000
-    ensures m.[i] = byte y (66 + n + len p + i)
+    requires a = 66 + n + len p
+    ensures byte_there<t> y a i m.[i]
+  (** x is byte a + i of y, as a name for the loop over the bytes. *)
+  let spec byte_there : (t : type where Message.Message t) -> (y : tagged t) -> (a : usize) -> (i : usize) -> (x : u8) -> bool
+  let lemma rest_there : (t : type where Message.Message t) -> (n : usize) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> (y : tagged t) -> (a : usize) -> unit
+    requires n <= 255 && Message.Bytes.size y.context = n && y.m = x
+    requires Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000
+    requires a = 66 + n + len p
+    ensures forall (e in 0 .. len m). byte_there<t> y a e m.[e]
+  let lemma rest : (t : type where Message.Message t) -> (n : usize) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> (y : tagged t) -> (a : usize) -> unit
+    requires n <= 255 && Message.Bytes.size y.context = n && y.m = x
+    requires Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000
+    requires a = 66 + n + len p
+    ensures forall (e in 0 .. len m). m.[e] = byte y (a + e)
   let lemma context_at : (t : type where Message.Message t) -> (y : tagged t) -> (i : usize) -> unit
     requires Message.Bytes.size y.context <= 255 && i < Message.Bytes.size y.context
     ensures byte y (66 + i) = Message.Bytes.at y.context i
@@ -315,14 +328,66 @@ let lemma dot_next (k : pair) (r : usize) (s : usize) (j : usize) : unit
   with dot
 = ()
 
+(* A sum that holds the first n products of place j, below n (q - 1)^2, as a
+   name for the loops over the sums. *)
+let spec summed (k : pair) (r : usize) (n : usize) (j : usize) (x : u64) : bool @opaque
+= r < 6 && n <= 5 && j < 256 && Ring.left x = dot k r n j && x <= n * 70231372333056
+
+let lemma summed_none (k : pair) (r : usize) (j : usize) : unit
+  requires r < 6 && j < 256
+  ensures summed k r 0 j 0
+  with summed
+= dot_none k r j; Ring.none_left 0
+
+let one_more (spec k : pair) (spec r : usize) (spec n : usize) (spec j : usize) (x : u64) (a : zq) (b : zq) : u64
+  requires r < 6 && n < 5 && j < 256 && summed k r n j x
+  requires a = Sample.uniform_at (entry_of k.key (5 * r + n)) j && b = zhat k.sign (256 * n + j)
+  ensures summed k r (n + 1) j result
+  with summed
+= dot_next k r n j;
+  Ring.gain x a b
+
+let take_last (spec k : pair) (spec r : usize) (spec j : usize) (x : u64) (c : zq) (t' : zq) : zq
+  requires r < 6 && j < 256 && summed k r 5 j x
+  requires c = Ring.ahead { from = toss_of k.sign } 8 j && t' = Ring.ahead { key = k.key; r = r } 8 j
+  ensures result = coef (mix_of k r) j
+  with summed
+= Ring.rest (Ring.lose x c t')
+
+(* Whether every entry from a to b is full, as a name too. *)
+let spec all_full (k : pair) (a : usize) (b : usize) : bool @opaque
+= forall (n in a .. b). Sample.full (entry_of k.key n)
+
+let lemma all_none (k : pair) (a : usize) : unit
+  ensures all_full k a a
+  with all_full
+= ()
+
+let lemma all_one (k : pair) (a : usize) (b : usize) : unit
+  requires a <= b && b < 30
+  ensures all_full k a (b + 1) = (all_full k a b && Sample.full (entry_of k.key b))
+  with all_full
+= ()
+
+let lemma all_more (k : pair) (a : usize) (b : usize) (c : usize) : unit
+  requires a <= b && b <= c && c <= 30
+  ensures all_full k a c = (all_full k a b && all_full k b c)
+  with all_full
+= ()
+
+let lemma all_there (k : pair) : unit
+  ensures all_full k 0 30 = (forall (n in 0 .. 30). Sample.full (entry_of k.key n))
+  with all_full
+= ()
+
 (* One more column of a row, whose sums are taken modulo q at the end. *)
 let add_column (key : [u8; 1952]) (spec k : pair) (r : usize) (s : usize) (z : [zq; 1280]) (acc : inout mutable [u64; 256]) : bool
   requires r < 6 && s < 5
   requires k.key = Message.Bytes.seen key
   requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
-  requires forall (e in 0 .. 256). Ring.left acc.[e] = dot k r s e && acc.[e] <= s * 70231372333056
+  requires forall (e in 0 .. 256). summed k r s e acc.[e]
   ensures result = Sample.full (entry_of k.key (5 * r + s))
-  ensures result ==> (forall (e in 0 .. 256). Ring.left acc.[e] = dot k r (s + 1) e && acc.[e] <= (s + 1) * 70231372333056)
+  ensures result ==> (forall (e in 0 .. 256). summed k r (s + 1) e acc.[e])
 = let a : mutable [zq; 256] = zeros in
   if draw_entry key r s a then (
     add_products k r s a z acc;
@@ -333,34 +398,31 @@ let add_products (spec k : pair) (r : usize) (s : usize) (a : [zq; 256]) (z : [z
   requires r < 6 && s < 5
   requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
   requires forall (e in 0 .. 256). a.[e] = Sample.uniform_at (entry_of k.key (5 * r + s)) e
-  requires forall (e in 0 .. 256). Ring.left acc.[e] = dot k r s e && acc.[e] <= s * 70231372333056
-  ensures forall (e in 0 .. 256). Ring.left acc.[e] = dot k r (s + 1) e && acc.[e] <= (s + 1) * 70231372333056
+  requires forall (e in 0 .. 256). summed k r s e acc.[e]
+  ensures forall (e in 0 .. 256). summed k r (s + 1) e acc.[e]
 = for j in 0 .. 256
-    invariant forall (e in 0 .. j). Ring.left acc.[e] = dot k r (s + 1) e && acc.[e] <= (s + 1) * 70231372333056
-    invariant forall (e in j .. 256). Ring.left acc.[e] = dot k r s e && acc.[e] <= s * 70231372333056
-  do
-    dot_next k r s j;
-    acc.[j] <- Ring.gain acc.[j] a.[j] z.[256 * s + j]
-  done
+    invariant forall (e in 0 .. j). summed k r (s + 1) e acc.[e]
+    invariant forall (e in j .. 256). summed k r s e acc.[e]
+  do acc.[j] <- one_more k r s j acc.[j] a.[j] z.[256 * s + j] done
 
 let add_row (key : [u8; 1952]) (spec k : pair) (r : usize) (z : [zq; 1280]) (sums : out mutable [u64; 256]) : bool
   requires r < 6
   requires k.key = Message.Bytes.seen key
   requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
-  ensures result = (forall (n in 5 * r .. 5 * r + 5). Sample.full (entry_of k.key n))
-  ensures result ==> (forall (e in 0 .. 256). Ring.left sums.[e] = dot k r 5 e && sums.[e] <= 351156861665280)
+  ensures result = all_full k (5 * r) (5 * r + 5)
+  ensures result ==> (forall (e in 0 .. 256). summed k r 5 e sums.[e])
 = let ok : mutable bool = true in
   for j in 0 .. 256
-    invariant forall (e in 0 .. j). Ring.left sums.[e] = dot k r 0 e && sums.[e] <= 0
-  do
-    dot_none k r j;
-    Ring.none_left 0;
-    sums.[j] <- 0
-  done;
+    invariant forall (e in 0 .. j). summed k r 0 e sums.[e]
+  do summed_none k r j; sums.[j] <- 0 done;
+  all_none k (5 * r);
   for s in 0 .. 5
-    invariant ok = (forall (n in 5 * r .. 5 * r + s). Sample.full (entry_of k.key n))
-    invariant ok ==> (forall (e in 0 .. 256). Ring.left sums.[e] = dot k r s e && sums.[e] <= s * 70231372333056)
-  do if ok then ok <- add_column key k r s z sums else () done;
+    invariant ok = all_full k (5 * r) (5 * r + s)
+    invariant ok ==> (forall (e in 0 .. 256). summed k r s e sums.[e])
+  do
+    all_one k (5 * r) (5 * r + s);
+    if ok then ok <- add_column key k r s z sums else ()
+  done;
   ok
 
 let read_that (key : [u8; 1952]) (r : usize) (a : out mutable [zq; 256]) : unit
@@ -375,13 +437,13 @@ let finish_row (key : [u8; 1952]) (spec k : pair) (r : usize) (c : [zq; 256]) (s
   requires r < 6
   requires k.key = Message.Bytes.seen key
   requires forall (e in 0 .. 256). c.[e] = Ring.ahead { from = toss_of k.sign } 8 e
-  requires forall (e in 0 .. 256). Ring.left sums.[e] = dot k r 5 e && sums.[e] <= 351156861665280
+  requires forall (e in 0 .. 256). summed k r 5 e sums.[e]
   ensures forall (e in 0 .. 256). acc.[e] = Ring.scaled (Ring.back { k = k; r = r } 8 e)
 = let t' : mutable [zq; 256] = zeros in
   read_that key r t';
   for j in 0 .. 256
     invariant forall (e in 0 .. j). acc.[e] = coef (mix_of k r) e
-  do acc.[j] <- Ring.rest (Ring.lose sums.[j] c.[j] t'.[j]) done;
+  do acc.[j] <- take_last k r j sums.[j] c.[j] t'.[j] done;
   Ring.back_same { k = k; r = r } acc;
   Ring.restore acc
 
@@ -419,7 +481,7 @@ let row (key : [u8; 1952]) (sign : [u8; 3309]) (spec k : pair) (r : usize) (z : 
   requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
   requires forall (e in 0 .. 256). c.[e] = Ring.ahead { from = toss_of k.sign } 8 e
   requires forall (e in 0 .. 128 * r). w.[e] = high_byte k e
-  ensures result = (forall (n in 5 * r .. 5 * r + 5). Sample.full (entry_of k.key n))
+  ensures result = all_full k (5 * r) (5 * r + 5)
   ensures result ==> (forall (e in 0 .. 128 * r + 128). w.[e] = high_byte k e)
 = let sums : mutable [u64; 256] = zeros in
   let acc : mutable [zq; 256] = zeros in
@@ -439,10 +501,15 @@ let rows (key : [u8; 1952]) (sign : [u8; 3309]) (spec k : pair) (c : [zq; 256]) 
 = let z : mutable [zq; 1280] = zeros in
   let ok : mutable bool = true in
   read_zhats sign z;
+  all_none k 0;
   for r in 0 .. 6
-    invariant ok = (forall (n in 0 .. 5 * r). Sample.full (entry_of k.key n))
+    invariant ok = all_full k 0 (5 * r)
     invariant ok ==> (forall (e in 0 .. 128 * r). w.[e] = high_byte k e)
-  do if ok then ok <- row key sign k r z c w else () done;
+  do
+    all_more k 0 (5 * r) (5 * r + 5);
+    if ok then ok <- row key sign k r z c w else ()
+  done;
+  all_there k;
   ok
 
 (** Everything but the hashes of the message: whether the bytes are sound,
@@ -487,20 +554,29 @@ let front_message (t : type where Message.Message t) (n : usize) (spec x : t) (p
     f.[66 + n + i] <- p.[i]
   done
 
-let lemma rest_at (t : type where Message.Message t) (n : usize) (x : t) (p : [u8]) (m : [u8]) (y : tagged t) (i : usize) : unit
+let spec byte_there (t : type where Message.Message t) (y : tagged t) (a : usize) (i : usize) (x : u8) : bool @opaque
+= a <= 1345 && i <= 1152921504606845000 && x = byte y (a + i)
+
+let lemma rest_at (t : type where Message.Message t) (n : usize) (x : t) (p : [u8]) (m : [u8]) (y : tagged t) (a : usize) (i : usize) : unit
+  with byte_there
 = Message.in_back<t> x p m i;
   message_at<t> y (len p + i)
+
+let lemma rest_there (t : type where Message.Message t) (n : usize) (x : t) (p : [u8]) (m : [u8]) (y : tagged t) (a : usize) : unit
+= for i in 0 .. len m
+    invariant forall (e in 0 .. i). byte_there<t> y a e m.[e]
+  do rest_at<t> n x p m y a i done
+
+let lemma rest (t : type where Message.Message t) (n : usize) (x : t) (p : [u8]) (m : [u8]) (y : tagged t) (a : usize) : unit
+  with byte_there
+= rest_there<t> n x p m y a
 
 let front (t : type where Message.Message t) (key : [u8; 1952]) (context : [u8]) (spec x : t) (p : [u8]) (m : [u8]) (spec y : tagged t) (f : inout mutable [u8; 1345]) : unit
 = Message.split_size<t> x p m;
   front_key<t> key (len context) y f;
   front_context<t> context y f;
   front_message<t> (len context) x p m y f;
-  for i in 0 .. len m
-    invariant forall (e in 0 .. i). m.[e] = byte y (66 + len context + len p + e)
-  do
-    rest_at<t> (len context) x p m y i
-  done;
+  rest<t> (len context) x p m y (66 + len context + len p);
   Message.joined<tagged t> y f.[0 .. 66 + len context + len p] m
 
 let verify (t : type where Message.Message t) (key : [u8; 1952]) (context : [u8]) (spec x : t) (p : [u8]) (m : [u8]) (sign : [u8; 3309]) : bool

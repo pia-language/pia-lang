@@ -34,6 +34,7 @@
 #include "verify/Encoder.h"
 #include "verify/GoalFile.h"
 #include "verify/GoalKey.h"
+#include "verify/Instances.h"
 #include "verify/Jobs.h"
 #include "verify/Presburger.h"
 #include "verify/Queries.h"
@@ -730,12 +731,19 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
     core::Term t;
     t.sort = textOf(v.getType());
     if (auto d = mlir::dyn_cast<mlir::smt::DeclareFunOp>(op)) {
+      // One of a second run is named by the first's.
+      const Value key = v, first = enc.firstRun(v);
+      if (first) {
+        v = first;
+        d = v.getDefiningOp<mlir::smt::DeclareFunOp>();
+      }
       llvm::StringRef name = d.getNamePrefix().value_or("");
-      t.op = cat(v == enc.anyIndex() ? "any "
+      t.op = cat(first ? "again " : "",
+                 v == enc.anyIndex() ? "any "
                  : enc.ownName(name) ? "own "
                                      : "const ",
                  enc.coreName(v));
-      return made[v] = terms.term(std::move(t));
+      return made[key] = terms.term(std::move(t));
     }
     t.op = op->getName().getStringRef().str();
     // The names of a quantifier's variables say nothing.
@@ -777,7 +785,8 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
   std::set<std::pair<uint32_t, std::string>> read;
   for (Operation &op : block) {
     auto a = mlir::dyn_cast<mlir::smt::AssertOp>(op);
-    if (!a || (markedOnly && !a->hasAttr("pia.axiom")))
+    if (!a || a->hasAttr("pia.shown") ||
+        (markedOnly && !a->hasAttr("pia.axiom")))
       continue;
     uint32_t t = term(a.getInput());
     if (a == enc.goalAssertion()) {
@@ -1517,6 +1526,10 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   if (slotMoves(inst, true) > slotMoves(proof, true) ||
       slotMoves(inst, false) > slotMoves(proof, false))
     return false;
+  // The proof takes each size that it does not know to be at least a byte. A
+  // size that the instance finds to be 0 is none of those (#2447).
+  if (inst->hasAttr("pia.no_bytes"))
+    return false;
   // Nor did a stand-in's assignment ask whether the value it writes over
   // holds a @linear one, as an instance's does (#1940).
   auto overwrites = [](mlir::func::FuncOp f) {
@@ -2064,10 +2077,50 @@ static std::string detailOf(Operation *op) {
     for (llvm::StringRef mark : {"pia.fills", "pia.moved_out"})
       if (op->hasAttr(mark))
         return mark.str();
-  // The bytes that a call kept, which nothing may use after it.
-  if (mlir::isa<contract::HavocOthersOp>(op) && op->hasAttr("pia.gone"))
-    return "pia.gone";
+  // The bytes that a call was lent by their address, which it may have
+  // written, and those that it kept, which nothing may use after it.
+  if (mlir::isa<contract::HavocOthersOp>(op))
+    for (llvm::StringRef mark : {"pia.gone", "pia.range"})
+      if (op->hasAttr(mark))
+        return mark.str();
+  // Its iterations run at the same time (ADR 0060).
+  if (mlir::isa<mlir::scf::ForOp>(op) && op->hasAttr("pia.spread"))
+    return "pia.spread";
+  // Importers take the function to leave this state as it was (ADR 0144).
+  if (mlir::isa<StateOp>(op) && op->hasAttr("pia.unchanged"))
+    return "pia.unchanged";
+  // The bytes that a call lends to a contract that asks for them, and what a
+  // view of memory rests on: a contract, an `assume`, or nothing said; or the
+  // contract of the C function that returned it, or an `unsafe pointer` to
+  // records whose fields a cast laid side by side, or no bytes are there.
+  if (mlir::isa<SliceOp>(op) && op->hasAttr("pia.lends"))
+    return "pia.lends";
+  if (mlir::isa<ViewOp>(op)) {
+    for (llvm::StringRef mark : {"pia.asked", "pia.lent", "pia.asks",
+                                 "pia.may_fail", "pia.no_bytes", "pia.vouched"})
+      if (op->hasAttr(mark))
+        return mark.str();
+    // How many elements of its buffer make one of a view, or the other way
+    // round, and which views are of the other fields of a record.
+    if (auto each = op->getAttrOfType<mlir::StringAttr>("pia.each"))
+      return each.str();
+    if (op->hasAttr("pia.part"))
+      return "pia.part";
+  }
   return out;
+}
+
+// Whether `@changes` of the imported `fn` names the state that its argument
+// `arg` is. The states come last, in the order of `pia.statics`.
+static bool saysChanges(mlir::func::FuncOp fn, unsigned arg) {
+  auto statics = fn->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+  auto changes = fn->getAttrOfType<mlir::ArrayAttr>("pia.changes");
+  unsigned at = 0;
+  for (unsigned i = 0; i < arg; ++i)
+    at += fn.getArgAttr(i, "pia.static") != nullptr;
+  if (!statics || at >= statics.size())
+    return true;
+  return changes && llvm::is_contained(changes, statics[at]);
 }
 
 // Which operands a call may write what they hold of, as core::Op::writes. What
@@ -2080,8 +2133,20 @@ static uint32_t writesOf(mlir::func::CallOp call, mlir::func::FuncOp callee) {
   const bool any = !callee || call->hasAttr("pia.unsafe") ||
                    (callee.isExternal() &&
                     !callee->hasAttr(PiaDialect::getAbstractAttrName()));
+  // Another module's listed state, which its interface does not say the
+  // function changes: that module's core file answers for it (ADR 0144).
+  auto leaves = [&](unsigned i) {
+    return callee->hasAttr(PiaDialect::getImportAttrName()) &&
+           !callee->hasAttr("pia.reenters") &&
+           callee.getArgAttr(i, PiaDialect::getSpecStateAttrName()) &&
+           !saysChanges(callee, i);
+  };
   uint32_t out = 0;
   for (auto [i, v] : llvm::enumerate(call.getOperands())) {
+    // The function that an instance is made for (wholeInstances), which its
+    // callee takes no value for.
+    if (callee && i >= callee.getNumArguments())
+      break;
     // A number is given by what it is.
     if (mlir::isa<IntType>(v.getType()) || v.getType().isIntOrFloat())
       continue;
@@ -2091,7 +2156,7 @@ static uint32_t writesOf(mlir::func::CallOp call, mlir::func::FuncOp callee) {
     auto has = [&](const char *word) {
       return mods && sema::hasModifier(mods.getValue(), word);
     };
-    if (any || has("out") || has("inout") || has("mutable"))
+    if (any || ((has("out") || has("inout") || has("mutable")) && !leaves(i)))
       out |= uint32_t(1) << std::min<size_t>(i, 31);
   }
   return out;
@@ -2121,8 +2186,17 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     fn.walk([&](mlir::func::CallOp c) { calls.push_back(c); });
     return calls;
   };
+  // An imported generic that calls itself does so at its own stand-ins.
+  auto copied = [&](mlir::func::FuncOp fn) {
+    llvm::StringRef mark = elsewhereMark(fn);
+    if (mark == "pia.generic_imported" && madeOf(fn) &&
+        madeOf(fn) == fn->getAttr("pia.generic_proof"))
+      return madeOf(fn);
+    return mark == "pia.proved_by" ? fn->getAttrOfType<mlir::StringAttr>(mark)
+                                   : mlir::StringAttr();
+  };
   for (auto fn : module.getOps<mlir::func::FuncOp>()) {
-    auto by = fn->getAttrOfType<mlir::StringAttr>("pia.proved_by");
+    mlir::StringAttr by = copied(fn);
     auto proof = by ? functions.lookup(cat("definition of ", by.str())) : fn;
     if (!by || !proof)
       continue;
@@ -2134,16 +2208,28 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
         metBy[of.getSymName().str()].insert(a.getCallee().str());
   }
   std::vector<core::Function> out;
+  // The instances and copies, and the proof that each rests on.
+  llvm::StringMap<std::string> onProofs;
   for (auto fn : module.getOps<mlir::func::FuncOp>()) {
     if (onlyGuards(fn))
+      continue;
+    // One that is proved on its own is compared with no proof.
+    const bool whole = fn->hasAttr("pia.whole");
+    auto instance =
+        whole ? onProofs.find(fn.getSymName().drop_front(kWhole.size()))
+              : onProofs.end();
+    if (whole && instance == onProofs.end())
       continue;
     core::Function f;
     f.name = fn.getSymName().str();
     f.spec = fn->hasAttr(PiaDialect::getSpecAttrName());
     llvm::StringRef mark = elsewhereMark(fn);
-    if (mark == "pia.proved_by") {
+    if (whole) {
+      f.settled = core::Settled::Instance;
+      f.why = instance->second;
+    } else if (mlir::StringAttr by = copied(fn)) {
       f.settled = core::Settled::Copy;
-      f.why = cat("definition of ", text(fn, "pia.proved_by"));
+      f.why = cat("definition of ", by.str());
     } else if (!mark.empty()) {
       // Whether two calls of an import with the same arguments give the same
       // result, which its body, not here, would say.
@@ -2218,13 +2304,20 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
         o.parent = indexOf.at(op->getParentOp()) + 1;
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
         o.callee = call.getCallee().str();
-        o.writes = writesOf(call, FunctionIndex::callee(&scan.functions, call));
+        auto known = call->getAttrOfType<mlir::IntegerAttr>("pia.writes");
+        o.writes =
+            known
+                ? static_cast<uint32_t>(known.getValue().getZExtValue())
+                : writesOf(call, FunctionIndex::callee(&scan.functions, call));
         if (auto keeps =
                 call->getAttrOfType<mlir::DenseI32ArrayAttr>("pia.may_keep")) {
           o.keeps = keeps[0];
           o.keepsToWrite = keeps[1];
         }
       }
+      // Whose result the state starts as.
+      if (auto starts = op->getAttrOfType<mlir::StringAttr>("pia.starts"))
+        o.callee = starts.str();
       for (size_t i : outcomesOf.lookup(op))
         o.goals.push_back({static_cast<uint32_t>(outcomes[i].kind),
                            static_cast<uint32_t>(outcomes[i].status),
@@ -2249,6 +2342,9 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.terms = std::move(t->second);
     core::arrange(f);
     dropMadeByCalls(f, terms);
+    if (f.settled == core::Settled::Instance ||
+        f.settled == core::Settled::Copy)
+      onProofs[f.name] = f.why;
     out.push_back(std::move(f));
     // What gives a constant of the target's theory where the module runs.
     if (auto by = text(fn, "pia.target_value");
@@ -2260,7 +2356,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       given.ops.push_back({"pia.meets", 0, by});
       out.push_back(std::move(given));
     }
-    if (!fn.isExternal() || !isRequirement(fn))
+    if (!isRequirement(fn))
       continue;
     // What met it at the instances that rest on a proof that calls it.
     core::Function met;
@@ -2286,6 +2382,15 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     meant.insert(key);
   std::vector<std::pair<std::string, unsigned>> work(meant.begin(),
                                                      meant.end());
+  auto plainCallees = [&](mlir::func::FuncOp fn) {
+    std::vector<std::string> out;
+    fn.walk([&](mlir::func::CallOp c) {
+      auto callee = symbols.lookup<mlir::func::FuncOp>(c.getCallee());
+      if (callee && !callee->hasAttr(PiaDialect::getSpecAttrName()))
+        out.push_back(c.getCallee().str());
+    });
+    return out;
+  };
   while (!work.empty()) {
     auto [name, width] = std::move(work.back());
     work.pop_back();
@@ -2298,6 +2403,12 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
   // A function's own goals assume its contract.
   for (const auto &[name, width] : terms.widths)
     called.emplace(name, width);
+  // And a definition has the bodies of functions that are no specification,
+  // which their contracts say.
+  for (const auto &[name, width] : meant)
+    if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
+      for (std::string &callee : plainCallees(fn))
+        called.emplace(std::move(callee), width);
   std::set<std::pair<std::string, unsigned>> stated = meant;
   stated.insert(called.begin(), called.end());
   for (const auto &key : stated) {
@@ -2341,11 +2452,14 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     if (!meant.contains(key))
       continue;
     // What a row states holds where all that it asks for does. A call made in
-    // a way that asks for something else has a row of its own.
+    // a way that asks for something else has a row of its own. So has each way
+    // that gives another term, of a function whose definition has the body of
+    // one that it calls: that call is then one term in each row.
     const auto meaning = core::Settled::Meaning;
-    auto asks = [](const core::Function &f) {
-      return llvm::count_if(f.terms.facts(), [](const core::Fact &fact) {
-        return fact.axiom == "requires";
+    const bool unfolds = !plainCallees(fn).empty();
+    auto asks = [&](const core::Function &f) {
+      return llvm::count_if(f.terms.facts(), [&](const core::Fact &fact) {
+        return unfolds || fact.axiom == "requires";
       });
     };
     Encoder::CalledAs same, other;
@@ -2504,7 +2618,23 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   }
   module.getContext()->loadDialect<mlir::smt::SMTDialect>();
   // The encoding has no records: each record value becomes its fields.
+  // For the core file, each instance as its proof has it. They are no part of
+  // the module while it is proved.
+  std::vector<mlir::func::FuncOp> whole;
+  if (!options.coreFile.empty()) {
+    mlir::SymbolTable names(module);
+    whole = wholeInstances(module, [&](mlir::func::CallOp call) {
+      return writesOf(call, names.lookup<mlir::func::FuncOp>(call.getCallee()));
+    });
+  }
   (void)transforms::scalarizeRecords(module);
+  for (mlir::func::FuncOp f : whole) {
+    f->remove();
+    if (!f.getSymName().starts_with(kWhole))
+      continue;
+    f->removeAttr("pia.generic_proof");
+    f->setAttr("pia.whole", mlir::UnitAttr::get(module.getContext()));
+  }
   markRecursiveGroups(module);
   // Every function's encoding width looks up the functions it reaches;
   // the verifier adds and erases none, so one index serves them all.
@@ -2548,6 +2678,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     bool guarded;
   };
   std::vector<SpecGoal> specGoals;
+  // Its goals that intervals proved, for the core file: one after a goal
+  // that is asked again with its guards assumes that goal as it was proved.
+  std::vector<SpecGoal> intervalGoals;
   // A goal asked without the assertions it does not reach (#2112), asked
   // again with them when that fails.
   struct WholeGoal {
@@ -2931,6 +3064,18 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         if (!fresh)
           it->second = std::min(it->second, sg.goal);
       }
+    for (const SpecGoal &ig : intervalGoals)
+      if (auto first = firstFailed.find(ig.fn);
+          first != firstFailed.end() && ig.goal > first->second) {
+        std::vector<Goal> unused;
+        buildQuery(module, scan, ig.fn, ig.width, static_cast<int>(ig.goal),
+                   unused, /*allAxioms=*/false, /*vacuity=*/false,
+                   /*presburgerStage=*/false, nullptr,
+                   /*trackPremises=*/false, /*guards=*/true,
+                   /*paramDefs=*/false, /*showBodies=*/false, coreTerms,
+                   ig.outcome);
+      }
+    intervalGoals.clear();
     std::vector<Job> again;
     // What each goal's unguarded attempt took, added to the guarded one's
     // so that --goal-times and --solver-cost show the whole goal (#1198).
@@ -3432,6 +3577,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                      /*trackPremises=*/false, /*guards=*/false,
                      /*paramDefs=*/false, /*showBodies=*/false, coreTerms,
                      outcomes.size());
+          if (fn->hasAttr(PiaDialect::getSpecAttrName()))
+            intervalGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
         }
       } else if (std::optional<solve::Verdict> v =
                      signedProof(fn, i, width, out)) {
@@ -3498,10 +3645,15 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           unsigned wwidth = encodingWidth(module, wf, &symbols);
           if (wgoals.empty())
             buildQuery(module, scan, wf, wwidth, -1, wgoals);
+          // A call may ask several goals of one kind at one place, such as
+          // two preconditions, so its copy's are told apart by their order.
+          auto alike = [&](const Goal &o) {
+            return o.kind == g.kind && !o.skipped && o.probeArm == g.probeArm &&
+                   o.op->getLoc() == g.op->getLoc();
+          };
+          auto before = std::count_if(goals.begin(), goals.begin() + i, alike);
           for (size_t k = 0; k < wgoals.size(); ++k)
-            if (wgoals[k].kind == g.kind && !wgoals[k].skipped &&
-                wgoals[k].probeArm == g.probeArm &&
-                wgoals[k].op->getLoc() == g.op->getLoc()) {
+            if (alike(wgoals[k]) && before-- == 0) {
               p.witnessFn = wf;
               p.witnessGoal = static_cast<int>(k);
               p.witnessWidth = wwidth;
@@ -3629,6 +3781,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                          "as in 'invariant len yielded <= i'";
   }
   if (!options.coreFile.empty()) {
+    for (mlir::func::FuncOp f : whole)
+      module.push_back(f);
     std::set<std::string> exported;
     for (auto fn : module.getOps<mlir::func::FuncOp>())
       if (fn->hasAttr("pia.exported_proof"))

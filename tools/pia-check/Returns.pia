@@ -16,7 +16,8 @@
    arguments. One does when each of its operations does and it calls no other
    that may not (`repeats`), so none that reads the program's state, or C code
    that reads a clock. It may write: what it writes is the same each time too, in
-   an array of its own or in one that it is lent. Its parameters are all there, a
+   an array of its own or in one that it is lent, and what it assumes it gives to
+   nobody. Its parameters are all there, a
    buffer as what it holds, its length, and which of its slots are full or how
    long its slices are, where the contract has that. For a function with a
    `requires`, a row says that the result is the term where that holds, and what
@@ -38,12 +39,13 @@ import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, nth_arg, is_takes, put }
 import Pia.Check.Forms.Forms { base, notes, top, the_top, of_two, is_of_two, operand, the_operand, does_have, the_term }
 import Pia.Check.Values.Values { base_of, steady, find, check, the_value }
-import Pia.Check.Written.Written { give_then }
+import Pia.Check.Written.Written { give_then, the_slots }
 import Pia.Check.States.States { check_calm, check_timed, check_hushed }
 import Pia.Check.Given.Given { wants, the_wants }
 import Pia.Check.Typed.Typed { between, is_between, of_numbers, is_of_numbers }
+import Pia.Check.Built.Built { built, is_built }
 import Pia.Check.Inlined.Inlined { all_fitted, is_all_fitted, note }
-import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, names_it, does_name, buffer, is_buffer, the_operands }
+import Pia.Check.Asked.Asked { place, at_entry, made_of, is_made_of, names_it, does_name, buffer, is_buffer, the_operands, same_bytes, is_same_bytes }
 
 interface Returns = sig
   (** Function g has no code: a specification has it as a name alone. It is what
@@ -83,7 +85,9 @@ interface Returns = sig
   (** Term i is the name of result r of g, and term j is what g's code gives. *)
   let spec called : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (g : usize) -> (b : base) -> (o : usize) -> (r : u32) -> (i : u32) -> (j : u32) -> bool
   let is_called : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (same : [u32]) -> (g : usize) -> (b : base) -> (o : usize) -> (r : u32) -> (i : u32) -> (j : u32) -> bool
-    ensures result = called c k l n same g b o r i j
+    ensures result ==> called c k l n same g b o r i j
+  (** The constant at term w is the one at the term that x is 1 more than. *)
+  let spec one_with : (l : logic) -> (b : base) -> (x : u32) -> (w : u32) -> bool
   (** Where the notes have the constant at term w for what a parameter of g holds,
       it is the one that the row at b has for that parameter. *)
   let spec its_own : (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (w : u32) -> bool
@@ -113,6 +117,12 @@ interface Returns = sig
     ensures result = lists c k l b w 0 p e
   (** Term i is what the contract has for result r of g. *)
   let spec stands_for : (k : code) -> (g : usize) -> (b : base) -> (r : u32) -> (i : u32) -> bool
+  (** Text h names the length of the slice that the function named u gives. *)
+  let spec long_name : (l : logic) -> (h : u32) -> (u : u32) -> bool
+  (** Term j is the length that goals have for the slice which g gives. *)
+  let spec long_named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (j : u32) -> bool
+  let is_long_named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (j : u32) -> bool
+    ensures result = long_named c k l g b j
   (** Term j is the name of result r of g, applied to its parameters. *)
   let spec named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (r : u32) -> (j : u32) -> bool
   let is_named : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (b : base) -> (r : u32) -> (j : u32) -> bool
@@ -166,13 +176,13 @@ with required
 
 let spec constant_so (c : core) (o : usize) : bool @opaque
 = let q = means c.class c.oname o in
-  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
+  q >= 1 && q <= 7 || q = 54 || q = 238 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q >= 246 && q <= 248 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
 
 let is_constant_so (c : core) (o : usize) : bool
   ensures result = constant_so c o
 with constant_so
 = let q = meaning c.class c.oname o in
-  q >= 1 && q <= 7 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
+  q >= 1 && q <= 7 || q = 54 || q = 238 || q = 9 || q = 10 || q >= 67 && q <= 83 || q >= 101 && q <= 106 || q = 108 || q >= 110 && q <= 116 || q >= 118 && q <= 123 || q = 235 || q >= 246 && q <= 248 || q >= 138 && q <= 140 || q = 143 || q >= 149 && q <= 152 || q = 156 || q >= 210 && q <= 213 || q = 203
 
 let spec constant_there (c : core) (calls : [u32]) (same : [u32]) (o : usize) : bool @opaque
 = let h : usize = if get calls o = 0 then 0 else get calls o - 1 in
@@ -322,9 +332,46 @@ with lists
   done;
   on && is_takes l (tb + w) i
 
+let spec long_name (l : logic) (h : u32) (u : u32) : bool @opaque
+= let p = start l.nend u in
+  let q = start l.nend h in
+  let n = if get l.nend u < p then 0 else get l.nend u - p in
+  let end' : u64 = q + 6 + n in
+  p <= get l.nend u && q < 0xffff_fff0 && end' < 0xffff_fff0 && get l.nend h = end' + 4 &&
+  flag l.names q = 99 && flag l.names (q + 1) = 111 && flag l.names (q + 2) = 110 && flag l.names (q + 3) = 115 &&
+  flag l.names (q + 4) = 116 && flag l.names (q + 5) = 32 && same_bytes l.names p (q +| 6) n &&
+  flag l.names end' = 33 && flag l.names (end' + 1) = 108 && flag l.names (end' + 2) = 101 && flag l.names (end' + 3) = 110
+
+let is_long_name (l : logic) (h : u32) (u : u32) : bool
+  ensures result = long_name l h u
+with long_name
+= let p = from_row l.nend u in
+  let q = from_row l.nend h in
+  let hi = row l.nend u in
+  let hi' : u64 = row l.nend h in
+  let at : usize = q in
+  if p > hi || q >= 0xffff_fff0 then false
+  else (
+    let n = hi - p in
+    let end' : u64 = at + 6 + n in
+    if end' >= 0xffff_fff0 || hi' <> end' + 4 then false else (
+    mark l.names at = 99 && mark l.names (at + 1) = 111 && mark l.names (at + 2) = 110 && mark l.names (at + 3) = 115 &&
+    mark l.names (at + 4) = 116 && mark l.names (at + 5) = 32 && is_same_bytes l.names p (q +| 6) n &&
+    mark l.names end' = 33 && mark l.names (end' + 1) = 108 && mark l.names (end' + 2) = 101 && mark l.names (end' + 3) = 110))
+
+let spec long_named (c : core) (k : code) (l : logic) (g : usize) (b : base) (j : u32) : bool @opaque
+= get k.takes g <> 0 && top c l b j = 41 && long_name l (get l.top (b.term + arg_of l (b.term + j) 0)) (get c.fname g) && lists c k l b j 0 (get k.takes g) 1
+
 let spec named (c : core) (k : code) (l : logic) (g : usize) (b : base) (r : u32) (j : u32) : bool @opaque
 = if get k.takes g = 0 then names_it l (get l.top (b.term + j)) (get c.fname g) r
   else top c l b j = 41 && names_it l (get l.top (b.term + arg_of l (b.term + j) 0)) (get c.fname g) r && lists c k l b j 0 (get k.takes g) 1
+
+let is_long_named (c : core) (k : code) (l : logic) (g : usize) (b : base) (j : u32) : bool
+  ensures result = long_named c k l g b j
+with long_named
+= let tb : usize = b.term in
+  let p = row k.takes g in
+  p <> 0 && the_top c l b j = 41 && is_long_name l (row l.top (tb + nth_arg l (tb + j) 0)) (row c.fname g) && does_list c k l b j p 1
 
 let is_named (c : core) (k : code) (l : logic) (g : usize) (b : base) (r : u32) (j : u32) : bool
   ensures result = named c k l g b r j
@@ -346,12 +393,12 @@ with either
   does_return c k l n g b o r i (nth_arg l (tb + j) 1) && is_named c k l g b r (nth_arg l (tb + j) 2)
 
 let spec called (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (g : usize) (b : base) (o : usize) (r : u32) (i : u32) (j : u32) : bool @opaque
-= get same g <> 0 && named c k l g b r i && made_of c k l n g b (operand k o r) j
+= get same g <> 0 && named c k l g b r i && (made_of c k l n g b (operand k o r) j || built c k l n g b (operand k o r) j)
 
 let is_called (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (g : usize) (b : base) (o : usize) (r : u32) (i : u32) (j : u32) : bool
-  ensures result = called c k l n same g b o r i j
+  ensures result ==> called c k l n same g b o r i j
 with called
-= row same g <> 0 && is_named c k l g b r i && is_made_of c k l n g b (the_operand k o r) j
+= row same g <> 0 && is_named c k l g b r i && (is_made_of c k l n g b (the_operand k o r) j || is_built c k l n g b (the_operand k o r) j)
 
 let spec tells (c : core) (l : logic) (x : usize) : bool @opaque
 = means c.class l.axiom x = 24 || means c.class l.axiom x = 16
@@ -361,19 +408,34 @@ let does_tell (c : core) (l : logic) (x : usize) : bool
 with tells
 = meaning c.class l.axiom x = 24 || meaning c.class l.axiom x = 16
 
+let spec one_with (l : logic) (b : base) (x : u32) (w : u32) : bool @opaque
+= x <> 0 && get l.top (b.term + (if x = 0 then 0 else x - 1)) = get l.top (b.term + w)
+
+let is_one_with (l : logic) (b : base) (x : u32) (w : u32) : bool
+  ensures result = one_with l b x w
+with one_with
+= let tb : usize = b.term in
+  x <> 0 && row l.top (tb + (if x = 0 then 0 else x - 1)) = row l.top (tb + w)
+
 let spec its_own (k : code) (l : logic) (n : notes) (g : usize) (b : base) (w : u32) : bool @opaque
 = let h = get n.held (get l.top (b.term + w)) in
-  let t = get k.said (b.value + (if h = 0 then 0 else h - 1)) in
-  h = 0 || h <= get k.takes g && t <> 0 && get l.top (b.term + (if t = 0 then 0 else t - 1)) = get l.top (b.term + w)
+  let far = len k.types in
+  let p = get k.takes g in
+  if h = 0 then true
+  else if h <= far then h <= p && one_with l b (get k.said (b.value + (h -| 1))) w
+  else h -| far <= p && one_with l b (get k.inner (b.value + (h -| far -| 1))) w
 
 let is_its_own (k : code) (l : logic) (n : notes) (g : usize) (b : base) (w : u32) : bool
   ensures result = its_own k l n g b w
 with its_own
 = let tb : usize = b.term in
   let vb : usize = b.value in
-  let h = row n.held (row l.top (tb + w)) in
-  let t = row k.said (vb + (if h = 0 then 0 else h - 1)) in
-  h = 0 || h <= row k.takes g && t <> 0 && row l.top (tb + (if t = 0 then 0 else t - 1)) = row l.top (tb + w)
+  let h : usize = row n.held (row l.top (tb + w)) in
+  let far = len k.types in
+  let p = row k.takes g in
+  if h = 0 then true
+  else if h <= far then h <= p && is_one_with l b (row k.said (vb + (h -| 1))) w
+  else h -| far <= p && is_one_with l b (row k.inner (vb + (h -| far -| 1))) w
 
 let spec tied (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (w : u32) : bool @opaque
 = top c l b w <> 22 || get n.own (get l.top (b.term + w)) <> 0 || its_own k l n g b w
@@ -414,8 +476,8 @@ let does_read (c : core) (k : code) (g : usize) (v : u32) : bool
 = let found : mutable bool = false in
   for o in from_row c.fend g .. row c.fend g do
     let q = meaning c.class c.oname o in
-    if found || q <> 104 && q <> 8 then ()
-    else if q = 104 then found <- (does_have k o 2 && the_operand k o 0 = v)
+    if found || q <> 104 && q <> 150 && q <> 8 then ()
+    else if q <> 8 then found <- (does_have k o 2 && the_operand k o 0 = v)
     else for a in 0 .. the_operands k o do if the_operand k o a = v then found <- true else () done
   done;
   found
@@ -433,7 +495,10 @@ let claim (c : core) (k : code) (l : logic) (g : usize) (b : base) (m : usize) (
       \ `find` took it as a number's, which a buffer is not.
       let name : usize = row l.top (from_row l.tend m + the_term k b v) in
       (if row own name = the_value b v then (put own name 0; put size (vb + v) 0) else ());
-      give_then c k l b { dawn = 0; given = 0; who = 0; slots = 0 } by one two since own held still v 0 (the_term k b v) (the_value b 0))
+      give_then c k l b { dawn = 0; given = 0; who = 0; slots = 0 } by one two since own held still v 0 (the_term k b v) (the_value b 0);
+      \ Which of its slots are full, or how long the slices in it are.
+      if row k.inner (vb + v) = 0 then ()
+      else give_then c k l b (the_slots k { dawn = 0; given = 0; who = 0; slots = 0 }) by one two since own held still v 0 (row k.inner (vb + v) -| 1) (the_value b 0))
   done
 
 let spec given_back (c : core) (k : code) (l : logic) (n : notes) (same : [u32]) (from : [u32]) (whose : [u32]) (g : usize) (b : base) (m : usize) (x : usize) : bool @opaque
@@ -586,7 +651,7 @@ let tally (c : core) (k : code) (l : logic) (calls : [u32]) (pure : [u32]) (same
         for t in lo .. hi do put inner t 0 done;
         let q = row k.takes g in
         let start' : place = { op = 0; loop = 0; low = q; first = q; count = 0; skip = 0; past = q; turns = false; later = false; since = 0; day = { dawn = 0; given = 0; who = 0; slots = 0 }; bound = 0; var = 0; outer = 0; far = 0; third = 0; last = 0 } in
-        note c k l at size long by own one two since held still inner from whose g b (row l.tend m) start';
+        note c k l at size long by own one two since held still [] inner from whose g b (row l.tend m) start';
         for x in from_row l.xend m .. row l.xend m do
           let due = meaning c.class l.axiom x = 16 in
           if row c.how m = 7 && (meaning c.class l.axiom x = 24 || due && mark owed x <> 0) && (is_named_back c k l same g b m x || is_named_only c k l same g b m x || is_name_ranged c k l same g b m x || is_given_back c k l { size = size; long = long; by = by; own = own; one = one; two = two; since = since; held = held; still = still; fine = []; inner = inner.[0 .. hi] } same from whose g b m x)

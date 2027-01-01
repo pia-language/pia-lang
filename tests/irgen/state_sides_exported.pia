@@ -1,0 +1,46 @@
+(* A function that an interface lists and that takes over a side says so, there
+   or where it is defined: its importers see no body (ADR 0144, section 4).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+module Sided : Sides
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let side sender @many = send
+  let side receiver = recv
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+let sender = type { at : u64; spec id : int } @linear @sealed @side(Chan.sender id)
+let receiver = type { at : u64; spec id : int } @linear @sealed @side(Chan.receiver id)
+let ends = type { tx : sender; rx : receiver }
+interface Sides = sig
+  let theory Chan
+  let receiver = type { at : u64; spec id : int } @linear @sealed @side(Chan.receiver id)
+  let line (id : int) : fixed Chan.chan
+  let told : (r : moved receiver) -> unit @changes(line r.id)
+  let untold : (r : moved receiver) -> unit
+end
+let line (id : int) : mutable Chan.chan = Chan.empty
+let told (r : moved receiver) : unit = let { at; _ } = r in ()
+let untold (r : moved receiver) : unit = let { at; _ } = r in ()
+let hidden (r : moved receiver) : unit = let { at; _ } = r in ()
+
+(*
+// CHECK: :35:16: error: 'untold' takes over the side that 'r' holds, after which others may change 'line r.id', so say '@changes(line r.id)'
+// CHECK: :39:13: error: 'untold' takes over the side
+// CHECK-NOT: error:
+*)

@@ -20,7 +20,7 @@ R Gen::emitCall(const Node &n, const sema::FuncSig &sig,
                 llvm::ArrayRef<Value> operands) {
   if (costOfTarget_ == &n)
     return emitOneCall(n, sig, operands);
-  if (!shareStatics(n, sig, /*after=*/false))
+  if (!passSides(n, sig, operands) || !shareStatics(n, sig, /*after=*/false))
     return std::nullopt;
   R out = emitOneCall(n, sig, operands);
   // Evaluating an invariant makes calls of its own.
@@ -103,6 +103,9 @@ R Gen::emitOneCall(const Node &n, const sema::FuncSig &sig,
       for (const syntax::NodePtr &a : said->kids)
         options_.collect->directChanges[sig.name].insert(
             llvm::StringRef(a->text).trim('"').str());
+    if (std::set<std::string> given = sidesTaken(sig); !given.empty())
+      options_.collect->directChanges[sig.name].insert(given.begin(),
+                                                       given.end());
   }
   threadedResults_.clear();
   for (size_t k = 0; k < through.size(); ++k)
@@ -439,7 +442,7 @@ Value Gen::sameValue(Location l, Value a, Value b, Type t, bool frame) {
     eq->setAttr("pia.in_contract", b_.getUnitAttr());
     return eq;
   }
-  if (mlir::isa<UnboundedIntType, RealType, SortType>(t))
+  if (mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(t))
     return create<ExactCmpOp>(l, b_.getI1Type(),
                               CmpPredicateAttr::get(&ctx_, CmpPredicate::eq), a,
                               b);
@@ -1233,6 +1236,10 @@ R Gen::genRecordLit(const Node &n, Type expected) {
   }
   if (!contract_ && !ghost_ && !checkApartFields(rt, sources, 0))
     return std::nullopt;
+  if (const Side *side = contract_ || ghost_ ? nullptr : sideOf(rt))
+    for (const syntax::NodePtr &f : n.kids)
+      if (f->text == side->field && !sideMade(rt, n, *f->kids[0]))
+        return std::nullopt;
   return TV{create<RecordOp>(loc(n), rt, fields), rt};
 }
 

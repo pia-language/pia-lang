@@ -4,7 +4,9 @@
 #include "syntax/Embeds.h"
 #include "syntax/Init.h"
 #include "syntax/Interfaces.h"
+#include "syntax/NamedStates.h"
 #include "syntax/Parser.h"
+#include "syntax/Sides.h"
 
 #include "support/Cat.h"
 #include <algorithm>
@@ -62,7 +64,8 @@ bool isStateItem(const Node &item) {
 
 std::vector<std::string> statesTaken(const Node &item) {
   std::vector<std::string> out;
-  if (item.kind != NodeKind::LetItem || item.kids.empty())
+  if ((item.kind != NodeKind::LetItem && item.kind != NodeKind::SigVal) ||
+      item.kids.empty())
     return out;
   const std::string &list = item.kids[0]->flags;
   for (size_t at = 0; at < list.size();) {
@@ -71,6 +74,23 @@ std::vector<std::string> statesTaken(const Node &item) {
     at = end + 1;
   }
   return out;
+}
+
+const Node *changesMark(const Node &item) {
+  if (item.kids.size() < 2)
+    return nullptr;
+  const Node *attrs = item.kids[1].get();
+  if (attrs->kind != NodeKind::Attrs)
+    attrs = attrs->kids.size() > 1 ? attrs->kids[1].get() : nullptr;
+  if (attrs)
+    for (const NodePtr &a : attrs->kids)
+      if (a->kind == NodeKind::Attribute && a->text == "changes")
+        return a.get();
+  return nullptr;
+}
+
+bool speaksOfStates(const Node &requirement) {
+  return changesMark(requirement) || !statesTaken(requirement).empty();
 }
 
 const Node *assignedPlace(const Node &n) {
@@ -137,11 +157,13 @@ bool isPlainName(const Node &n) {
 // it replaces.
 constexpr const char *kOldName = "__pia_old";
 
-// The first assignment to the state `s` in `n`, or null.
+// The first assignment to the state `s` in `n`, or null. One that only says
+// that whoever a handle is given to may change `s` is none (ADR 0144).
 const Node *writeTo(const Node &n, const std::string &s) {
   if (n.kind == NodeKind::Quote)
     return nullptr;
-  if (const Node *t = assignedPlace(n); t && isPlainName(*t) && t->text == s)
+  if (const Node *t = assignedPlace(n);
+      t && isPlainName(*t) && t->text == s && n.flags != syntax::kGivenFlag)
     return &n;
   for (const NodePtr &k : n.kids)
     if (const Node *w = writeTo(*k, s))
@@ -194,15 +216,23 @@ struct Rewriter {
       refs(k);
   }
 
+  // Whether each task has a side of the state `s`, so that several share it
+  // (ADR 0144, section 3).
+  bool sided(std::string s) const {
+    if (s.ends_with(syntax::kUsedSuffix))
+      s.resize(s.size() - std::string(syntax::kUsedSuffix).size());
+    auto d = states.find(s);
+    return d != states.end() && d->second->type &&
+           d->second->type->flags == syntax::kSharedFlag;
+  }
+
   // The states that the function `item` of another module may change, as the
   // `@changes` of its interface entry says.
   void saidToChange(const Node &item, std::set<std::string> &out) const {
-    if (item.kids[1]->kids.size() > 1)
-      for (const NodePtr &a : item.kids[1]->kids[1]->kids)
-        if (a->kind == NodeKind::Attribute && a->text == "changes")
-          for (const NodePtr &arg : a->kids)
-            if (std::string s = markedState(*arg); states.contains(s))
-              out.insert(s);
+    if (const Node *mark = changesMark(item))
+      for (const NodePtr &arg : mark->kids)
+        if (std::string s = markedState(*arg); states.contains(s))
+          out.insert(s);
   }
 
   // The states `n` names, the states it assigns, and the other names.
@@ -239,8 +269,28 @@ struct Rewriter {
     Node &contracts = *item.kids[2];
     for (NodePtr &k : contracts.kids)
       refs(k);
-    refs(item.kids[3]);
+    // A concept's requirement has no body.
+    Node *body = item.kind == NodeKind::LetItem ? item.kids[3].get() : nullptr;
+    if (body)
+      refs(item.kids[3]);
     std::vector<NodePtr> before, after;
+    // What `@changes(line k)` promises of the other names, a loop keeps.
+    if (body)
+      for (const NodePtr &c : contracts.kids)
+        if (c->flags == syntax::kLoopClause)
+          for (const std::string &s : states)
+            if (std::set<std::string> in, w, o;
+                scan(*c, in, w, o), in.contains(s))
+              addLoopInvariant(
+                  *item.kids[3], *c->kids[0],
+                  // A call that takes over a side, or that runs other tasks,
+                  // changes a state that it does not name, and leaves the
+                  // names that were given given.
+                  [&](const std::string &name) {
+                    return s.ends_with(syntax::kUsedSuffix) || name == s ||
+                           takes(name, s);
+                  },
+                  sided(s));
     for (const std::string &s : states) {
       const StateDecl &d = *this->states.at(s);
       if (d.invariant) {
@@ -252,12 +302,17 @@ struct Rewriter {
         before.push_back(std::move(r));
         NodePtr e = makeNode(NodeKind::Ensures, d.invariant->loc);
         e->flags = kStateClauseFlag;
+        if (std::string_view name = behindWrapper(item.text);
+            body && !name.starts_with("__pia_"))
+          e->text = cat("'", name, "' keeps the invariant of '", s, "'");
         e->add(std::move(inv));
         after.push_back(std::move(e));
       }
       if (!written.contains(s)) {
         NodePtr same = makeNode(NodeKind::Binary, item.loc, "=");
-        same->flags = "state_frame";
+        // Which a function's callees may take back (Gen::prepareStatics), but
+        // not the ones that meet a requirement.
+        same->flags = body ? "state_frame" : "same_value"; // Gen::kSameValue
         same->add(value(s, item.loc));
         NodePtr old = makeNode(NodeKind::Apply, item.loc);
         old->add(makeNode(NodeKind::Name, item.loc, "old"));
@@ -265,11 +320,16 @@ struct Rewriter {
         same->add(std::move(old));
         NodePtr e = makeNode(NodeKind::Ensures, item.loc);
         e->flags = kStateClauseFlag;
+        if (!body)
+          e->text = cat("'", s, "' is as it was, as '", item.text,
+                        "' does not name it in '@changes'");
         // A call takes the state's buffer to write, so a loop with one forgets
         // what the state was (#2412).
-        addLoopInvariant(*item.kids[3], *same, [&](const std::string &name) {
-          return takes(name, s);
-        });
+        if (body)
+          addLoopInvariant(
+              *item.kids[3], *same,
+              [&](const std::string &name) { return takes(name, s); },
+              sided(s));
         e->add(std::move(same));
         after.push_back(std::move(e));
       }
@@ -290,7 +350,7 @@ struct Rewriter {
       refs(inv);
       invs.emplace_back(s, std::move(inv));
     }
-    if (!invs.empty())
+    if (body && !invs.empty())
       loops(*item.kids[3], invs);
   }
 
@@ -316,11 +376,16 @@ struct Rewriter {
           loops(*k, held);
       return;
     }
-    if (n.kind == NodeKind::For || n.kind == NodeKind::While)
+    const bool spread = n.kind == NodeKind::Spread;
+    if (spread || n.kind == NodeKind::For || n.kind == NodeKind::While)
       for (NodePtr &k : n.kids)
         if (k->kind == NodeKind::LoopAnnots)
           for (const auto &[state, inv] : invs) {
+            if (spread && !sided(state))
+              continue;
             NodePtr i = makeNode(NodeKind::Invariant, inv->loc);
+            if (spread)
+              i->flags = kSpreadKeeps;
             i->add(syntax::clone(*inv));
             k->kids.insert(k->kids.begin(), std::move(i));
           }
@@ -424,6 +489,7 @@ NodePtr initFunction(Node &k, StateDecl &d, const std::vector<Node *> &extra,
   if (d.invariant && d.others.empty()) {
     NodePtr e = makeNode(NodeKind::Ensures, d.invariant->loc);
     e->flags = kStateClauseFlag;
+    e->text = cat("the first value of '", d.name, "' meets its invariant");
     NodePtr inv = syntax::clone(*d.invariant);
     toResult(*inv, d.name);
     e->add(std::move(inv));
@@ -637,6 +703,31 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     if (ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit)
       unitFns.insert(n->text);
   }
+  // The requirements that say which states a call may change, or speak of one
+  // (ADR 0144, section 2).
+  std::vector<std::pair<Node *, bool>> required; // and whether it is imported
+  for (NodePtr &k : program.kids) {
+    if (k->kind != NodeKind::LetItem || k->kids.size() < 4 ||
+        k->kids[3]->kind != NodeKind::Sig)
+      continue;
+    const bool imported = !importedFrom(*k).empty();
+    for (NodePtr &r : k->kids[3]->kids) {
+      if (r->kind != NodeKind::SigVal || r->kids.size() < 3)
+        continue;
+      required.emplace_back(r.get(), imported);
+      const Node *mark = changesMark(*r);
+      for (size_t i = 0; mark && !imported && i < mark->kids.size(); ++i) {
+        const Node &arg = *mark->kids[i];
+        const std::string s = markedState(arg);
+        if (!rw.states.contains(s))
+          errors.emplace_back(
+              arg.loc,
+              cat("'@changes' names states, and parts of 'inout' "
+                  "parameters as 'd.depth', and ",
+                  s.empty() ? "this" : cat("'", s, "'"), " is not one"));
+      }
+    }
+  }
   if (rw.order.empty())
     return out;
 
@@ -647,6 +738,11 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     std::set<std::string> used, written, names;
   };
   std::vector<Facts> own;             // of each item in `items`
+  std::set<std::string> ghosts;       // spec functions and lemmas
+  for (const Node *n : items)
+    if (cat(" ", n->flags, " ").find(" spec ") != std::string::npos ||
+        cat(" ", n->flags, " ").find(" lemma ") != std::string::npos)
+      ghosts.insert(n->text);
   std::map<std::string, Facts> facts; // by name, of all its overloads
   auto factsOf = [&](const Node &n) {
     Facts f;
@@ -679,16 +775,33 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     own.push_back(factsOf(*n));
     if (importedFrom(*n).empty())
       for (const std::string &s : own.back().written)
-        if (rw.states.at(s)->foreign)
+        if (const Node *w = writeTo(*n->kids[3], s);
+            w && rw.states.at(s)->foreign)
           errors.emplace_back(
-              writeTo(*n->kids[3], s)->loc,
-              cat("'", s, "' is state of the module ",
-                  s.substr(0, s.rfind('.')),
-                  ", whose interface lists it as 'fixed': only its own "
-                  "functions change it, so call one of them"));
+              w->loc, cat("'", s, "' is state of the module ",
+                          s.substr(0, s.rfind('.')),
+                          ", whose interface lists it as 'fixed': only its own "
+                          "functions change it, so call one of them"));
     std::vector<std::string> states = statesLocked(*n);
     bound.emplace_back(states.begin(), states.end());
     merge(facts[n->text], own.back());
+  }
+  // A call in generic code of what a concept requires may do what the
+  // requirement says, whichever function meets it. The types say which that
+  // is, so what it uses is threaded (addThreadedStates).
+  std::vector<Facts> asked;
+  for (auto &[r, imported] : required) {
+    Facts f;
+    rw.abroad = imported;
+    rw.scan(*r->kids[2], f.used, f.written, f.names);
+    f.names.clear();
+    rw.saidToChange(*r, f.written);
+    f.used.insert(f.written.begin(), f.written.end());
+    if (changesMark(*r) || !f.used.empty())
+      out.required.insert(r->text);
+    if (!f.used.empty())
+      merge(facts[r->text], f);
+    asked.push_back(std::move(f));
   }
   // An imported generic names its own module's functions in full. A name of
   // this program in it, `give`, is a requirement of a concept, met by
@@ -722,8 +835,13 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     }
     return f.used.size() != before;
   };
+  for (Facts &f : asked)
+    together(f, {});
   for (bool changed = true; changed;) {
     changed = false;
+    for (size_t i = 0; i < asked.size(); ++i)
+      if (!asked[i].used.empty())
+        changed |= merge(facts[required[i].first->text], asked[i]);
     for (size_t i = 0; i < items.size(); ++i) {
       changed |= together(own[i], bound[i]);
       for (const std::string &m : own[i].names)
@@ -731,6 +849,40 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
           changed |= merge(own[i], g->second, bound[i]);
       changed |= merge(facts[items[i]->text], own[i]);
     }
+  }
+  // A function that takes a step of a state that threads share does nothing
+  // else with it, so its steps are one change that others see at once.
+  auto shared = [&](const std::string &s) {
+    return rw.states.at(s)->type->flags == syntax::kSharedFlag;
+  };
+  for (Node *n : items) {
+    if (!importedFrom(*n).empty() || n->kids[3]->kind == NodeKind::None)
+      continue;
+    std::string steps;
+    syntax::preorder(*n->kids[3], [&](const Node &k) {
+      if (k.kind == NodeKind::Assign && k.flags != syntax::kGivenFlag)
+        if (const Node *t = assignedPlace(k);
+            t && rw.names(t->text) && shared(t->text))
+          steps = t->text;
+      return steps.empty();
+    });
+    if (steps.empty())
+      continue;
+    syntax::preorder(*n->kids[3], [&](const Node &k) {
+      if (k.kind != NodeKind::Name)
+        return true;
+      auto g = facts.find(k.text);
+      if (g == facts.end() || !g->second.used.contains(steps) ||
+          ghosts.contains(k.text))
+        return true;
+      errors.emplace_back(
+          k.loc,
+          cat("'", behindWrapper(n->text), "' takes a step of '", steps,
+              "', which threads share, and calls '", behindWrapper(k.text),
+              "', which uses it too: others may change it between the "
+              "two, so take the step in a function of its own"));
+      return true;
+    });
   }
   for (const StateDecl &d : out.states) {
     if (!facts.count(kInitPrefix + d.name))
@@ -761,6 +913,9 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
   todo.reserve(items.size());
   for (size_t i = 0; i < items.size(); ++i)
     todo.push_back({items[i], {inOrder(own[i].used), own[i].written}});
+  for (size_t i = 0; i < asked.size(); ++i)
+    todo.push_back(
+        {required[i].first, {inOrder(asked[i].used), asked[i].written}});
   for (Node *n : extra) {
     if (n->kind != NodeKind::LetItem || isStateItem(*n))
       continue;
@@ -1261,32 +1416,42 @@ void addThreadedStates(const Node &program,
   auto shown = [&](const Node &item) {
     return llvm::any_of(statesTaken(item), [&](const std::string &s) {
       const StateDecl &d = *ms.states.at(s);
-      return d.foreign || d.listed;
+      // Or shared: a call that takes over a side may change it (ADR 0144).
+      return d.foreign || d.listed || d.type->flags == syntax::kSharedFlag;
     });
   };
+  auto thread = [&](const std::string &name) {
+    if (ms.families.contains(name))
+      return;
+    const StateDecl &d = *ms.states.at(name);
+    StaticFamily f;
+    f.name = name;
+    f.isState = true;
+    f.perThread = d.perThread;
+    f.type = syntax::clone(*d.type);
+    if (d.invariant) {
+      f.invariant = syntax::clone(*d.entryInvariant);
+      flagState(*f.invariant, name);
+    }
+    f.init = d.init;
+    f.loc = d.loc;
+    ms.families[name] = std::move(f);
+  };
   for (const NodePtr &k : program.kids) {
+    // Which function meets a requirement, only the types say.
+    if (k->kind == NodeKind::LetItem && k->kids.size() > 3 &&
+        k->kids[3]->kind == NodeKind::Sig)
+      for (const NodePtr &r : k->kids[3]->kids)
+        if (r->kind == NodeKind::SigVal)
+          for (const std::string &name : statesTaken(*r))
+            thread(name);
     if (k->kind != NodeKind::LetItem ||
         (!shown(*k) && k->text != "drop" && defined[k->text] < 2 &&
          !syntax::isOperatorFunction(*k) && !reentering.count(k->text) &&
          !ms.use.required.count(k->text)))
       continue;
-    for (const std::string &name : statesTaken(*k)) {
-      if (ms.families.count(name))
-        continue;
-      const StateDecl &d = *ms.states.at(name);
-      StaticFamily f;
-      f.name = name;
-      f.isState = true;
-      f.perThread = d.perThread;
-      f.type = syntax::clone(*d.type);
-      if (d.invariant) {
-        f.invariant = syntax::clone(*d.entryInvariant);
-        flagState(*f.invariant, name);
-      }
-      f.init = d.init;
-      f.loc = d.loc;
-      ms.families[name] = std::move(f);
-    }
+    for (const std::string &name : statesTaken(*k))
+      thread(name);
   }
 }
 
@@ -1461,6 +1626,7 @@ rewriteStatics(Node &program, const std::set<std::string> &declared,
         if (k->kind == NodeKind::LetItem && k->text == kInitPrefix + name) {
           NodePtr e = makeNode(NodeKind::Ensures, f.invariant->loc);
           e->flags = kStateClauseFlag;
+          e->text = cat("the first value of '", name, "' meets its invariant");
           NodePtr inv = syntax::clone(*f.invariant);
           resultFor(inv, name);
           e->add(std::move(inv));
@@ -1531,6 +1697,30 @@ bool saysOf(const Node &contracts, const std::set<std::string> &states) {
   return !names.empty();
 }
 
+// Whether `fn` is an overload that no interface lists: each entry of its
+// name is another definition's, so code outside the module cannot call it.
+bool hiddenOverload(const Node &program, const Node &fn) {
+  if (isGenericItem(fn))
+    return false;
+  bool listed = false;
+  for (const NodePtr &k : program.kids) {
+    if (k->kind != NodeKind::Interface)
+      continue;
+    for (const NodePtr &e : k->kids) {
+      if (e->kind != NodeKind::SigVal || e->text != fn.text)
+        continue;
+      listed = true;
+      if (std::none_of(
+              program.kids.begin(), program.kids.end(), [&](const NodePtr &d) {
+                return d->kind == NodeKind::LetItem && d.get() != &fn &&
+                       syntax::meetsEntry(*d, *e, true);
+              }))
+        return false;
+    }
+  }
+  return listed;
+}
+
 // The wrapper that code outside the module enters has the contract that code
 // sees, its interface entry's, where that or the definition's names a state:
 // no lemma could set the one against the other, since only the function's own
@@ -1587,12 +1777,16 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
           listed.insert(sig->text);
   const std::map<std::string, const Node *> shown =
       shownStates(program, errors);
-  // Each overload of a name an interface lists is entered on its own.
+  const std::set<std::string> always(entries.begin(), entries.end());
+  // Each overload that an interface lists is entered on its own.
   std::map<std::string, std::vector<NodePtr>> before;
   std::set<std::string> told; // those with an entry that names a state
   for (const NodePtr &k : program.kids)
     if (k->kind == NodeKind::LetItem && listed.count(k->text) &&
         !isStateItem(*k)) {
+      if (k->text != "main" && !always.contains(k->text) &&
+          hiddenOverload(program, *k))
+        continue;
       NodePtr entry = syntax::clone(*k);
       // The locks are taken by the function behind this one.
       if (size_t at = entry->flags.find(kStateLocks); at != std::string::npos)
@@ -2062,6 +2256,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   return out;
 }
 
+void stateToValue(NodePtr &n, const std::string &name) { toValue(n, name); }
+
 void dropWrappers(Node &program, const std::set<std::string> &names) {
   if (names.empty())
     return;
@@ -2096,21 +2292,25 @@ static bool namesOne(const Node &n,
 }
 
 void addLoopInvariant(Node &n, const Node &pred,
-                      const std::function<bool(const std::string &)> &calls) {
+                      const std::function<bool(const std::string &)> &calls,
+                      bool spreads) {
   // A lambda is a function of its own, with the invariants of what it
   // reaches.
   if (n.kind == NodeKind::Quote || n.kind == NodeKind::Lambda)
     return;
-  if ((n.kind == NodeKind::For || n.kind == NodeKind::While) &&
+  const bool spread = spreads && n.kind == NodeKind::Spread;
+  if ((spread || n.kind == NodeKind::For || n.kind == NodeKind::While) &&
       (!calls || namesOne(n, calls)))
     for (NodePtr &k : n.kids)
       if (k->kind == NodeKind::LoopAnnots) {
         NodePtr i = makeNode(NodeKind::Invariant, pred.loc);
+        if (spread)
+          i->flags = kSpreadKeeps;
         i->add(syntax::clone(pred));
         k->kids.insert(k->kids.begin(), std::move(i));
       }
   for (NodePtr &k : n.kids)
-    addLoopInvariant(*k, pred, calls);
+    addLoopInvariant(*k, pred, calls, spreads);
 }
 
 void eraseLoopFrames(Node &n, const std::set<std::string> &states) {

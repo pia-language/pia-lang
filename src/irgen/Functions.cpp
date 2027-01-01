@@ -1,6 +1,7 @@
 // Gen's methods for function definitions; imports, axioms, attributes and
 // predicates.
 #include "irgen/Gen.h"
+#include "syntax/NamedStates.h"
 
 namespace pia::irgen {
 
@@ -64,6 +65,19 @@ void Gen::genFunction(const std::string &name) {
   if (hasFlag(item, "box_trusted"))
     trusted_ = true;
   llvm::SaveAndRestore<const Node *> itemNow(itemNow_, &item);
+  // A proof over a type's unknown size takes it to be at least a byte, so it
+  // says nothing of a function that found one to be 0 (dischargedByGeneric).
+  struct BytesScope {
+    Gen &g;
+    const std::string &name;
+    bool saved;
+    ~BytesScope() {
+      if (g.noBytes_)
+        if (auto f = g.module_.lookupSymbol<mlir::func::FuncOp>(name))
+          f->setAttr("pia.no_bytes", g.b_.getUnitAttr());
+      g.noBytes_ = saved;
+    }
+  } bytesScope{*this, name, std::exchange(noBytes_, false)};
   Location l = loc(item);
   // An instance's body sees its type parameters as their arguments.
   struct TypeScope {
@@ -75,6 +89,7 @@ void Gen::genFunction(const std::string &name) {
   adapted_ = sig.adapted;
   adapterFor_ = sig.adapterFor;
   llvm::SaveAndRestore<bool> instance(inInstance_, !sig.typeArgs.empty());
+  llvm::SaveAndRestore<std::vector<Type>> types(instanceTypes_, typeArgs);
 
   llvm::SmallVector<Type> argTypes;
   for (const sema::Param &p : sig.params)
@@ -108,7 +123,8 @@ void Gen::genFunction(const std::string &name) {
   // one task's too.
   llvm::SmallVector<mlir::Attribute> tasks;
   for (const sema::Param &p : sig.params)
-    if (p.isStatic && !perThread(p.name) && !lockedState(p.name))
+    if (p.isStatic && !perThread(p.name) && !lockedState(p.name) &&
+        !sidedState(p.name))
       tasks.push_back(b_.getStringAttr(p.name));
   if (!tasks.empty())
     fn->setAttr("pia.task_statics", b_.getArrayAttr(tasks));
@@ -746,6 +762,11 @@ void Gen::genFunction(const std::string &name) {
                       !contracts.kids.empty();
   if (enters && !bindStates(item))
     return;
+  // So is what a contract says in the first run, where no function takes
+  // the statics it names: a generic whose contract alone names one would
+  // fail there, and hide what its callers reach (#2424).
+  if ((enters || options_.collect) && !bindInstances(item, entryInstances))
+    return;
   // A state's slot is full when the function is called (#1254).
   for (size_t i : heldStates(sig))
     create<contract::RequiresOp>(loc(item),
@@ -1147,6 +1168,7 @@ void Gen::genFunction(const std::string &name) {
     return;
   if ((!enters && !bindStates(item)) || !bindInstances(item, entryInstances))
     return;
+  lambdaSides(sig);
   // The launch's own functions move each state with a drop out of its
   // global once, at exit, as `drop s.[0]` (ADR 0033).
   llvm::SaveAndRestore<bool> launch(
@@ -1623,9 +1645,20 @@ void Gen::genFunction(const std::string &name) {
                 (llvm::is_contained(options_.entryPoints, name) ||
                  llvm::is_contained(options_.checked, name));
     const Node &said = kept ? *clause.kids[1] : clause;
+    size_t errors = diags_.count();
     R p = genPredicate(runs ? said : asGiven(said, sig));
-    if (!p)
+    if (!p) {
+      // A field that `@changes` leaves out (ADR 0144, section 2), whose
+      // claim begins with its name.
+      if (clause.flags == kSameValue && !c->text.empty()) {
+        diags_.truncate(errors);
+        fail(*c, cat("'@changes' leaves out ",
+                     llvm::StringRef(c->text).split(" is as").first,
+                     ", whose type has no equality, so nothing can show that "
+                     "it is as it was; name it too"));
+      }
       return;
+    }
     // The caller of a run case checks its ensures by running (ADR 0101,
     // section 3).
     if (runs) {
@@ -1765,6 +1798,8 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
       return;
     create<contract::RequiresOp>(loc(*c), p->value);
   }
+  if (!sayLentParams(item))
+    return;
   llvm::SmallVector<Value> rets;
   pushScope();
   if (sig.result && !isUnit(sig.result)) {
@@ -3231,6 +3266,19 @@ R Gen::genLetIn(const Node &n, Type expected) {
     named->text = primed("_");
     return genLetIn(*keep(std::move(named)), expected);
   }
+  if (n.flags == sema::kStateBefore) {
+    R was = genContractExpr(*n.kids[3], Type());
+    if (!was)
+      return was;
+    // The call would write through what these hold.
+    if (holdsBuffer(was->type) || holdsArray(was->type))
+      return fail(n, cat("'", typeName(was->type), "' holds memory"));
+    pushScope();
+    bind(n.text, was->value, was->type, false)->spec = true;
+    R r = genExpr(*n.kids[4], expected);
+    popScope();
+    return r;
+  }
   const Node &params = *n.kids[0];
   const Node &ret = *n.kids[1];
   const Node &contracts = *n.kids[2];
@@ -3376,7 +3424,10 @@ R Gen::genLetIn(const Node &n, Type expected) {
     bool savedOk = spentOk_;
     contract_ = true;
     spentOk_ = true;
+    freshOk_ = valueNode.kind == NodeKind::Apply &&
+               valueNode.kids[0]->text == syntax::kNamesFresh;
     v = genExpr(valueNode, declared);
+    freshOk_ = false;
     spentOk_ = savedOk;
     contract_ = false;
   } else {

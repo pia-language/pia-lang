@@ -428,25 +428,43 @@ theorem clamped_right {w a e : Nat} {x y z : BitVec w} {lo hi n : Int} (hz : Rig
     · simp only [hc, hd, decide_false]
       exact ⟨by simp only [Bool.false_eq_true, ite_false]; rw [hz.1]; omega, by omega⟩
 
+/-- Taking whole turns of 2 ^ w off a number leaves what is left of it after turns
+of 2 ^ e, a part of those. -/
+theorem turns_same {w e : Nat} (h : e ≤ w) (n : Int) : Int.bmod n (2 ^ w) % 2 ^ e = n % 2 ^ e := by
+  obtain ⟨k, hk⟩ : ∃ k, Int.bmod n (2 ^ w) = n + (2 ^ w : Int) * k := by
+    have d := Int.emod_add_mul_ediv n ((2 ^ w : Nat) : Int)
+    have p : ((2 ^ w : Nat) : Int) = (2 : Int) ^ w := by push_cast; rfl
+    rw [p] at d
+    rw [Int.bmod_def, p]
+    split
+    · exact ⟨-(n / 2 ^ w), by rw [Int.mul_neg]; omega⟩
+    · exact ⟨-(n / 2 ^ w) - 1, by rw [Int.mul_sub, Int.mul_neg, Int.mul_one]; omega⟩
+  have split : (2 : Int) ^ w = 2 ^ e * 2 ^ (w - e) := by rw [← Int.pow_add]; congr 1; omega
+  rw [hk, split, Int.mul_assoc, Int.add_mul_emod_self_left]
+
 /-- `turned` in Values.pia: what is left of a number z that goes round its type,
-whose least number is 0 and which has 2 ^ e of them. piac takes the least number
+whose least number is lo and which has 2 ^ e of them. piac takes the least number
 off first and puts it back after. -/
-theorem turned_right {w a e : Nat} {z o m : BitVec w} {n : Int} (hz : Right z n a) (ho : o.toInt = 0)
-    (hm : m.toInt = 2 ^ e) : Right (o + (z + -o).smod m) (n.emod (2 ^ e)) e := by
-  have o0 : o = 0 := BitVec.eq_of_toInt_eq (by simpa using ho)
-  have small : (n.emod (2 ^ e)).natAbs < 2 ^ e := by
-    have pos : (0 : Int) < 2 ^ e := Int.pow_pos (by decide)
-    have h1 := Int.emod_nonneg n (Int.ne_of_gt pos)
-    have h2 := Int.emod_lt_of_pos n pos
-    have h3 : ((2 ^ e : Nat) : Int) = (2 : Int) ^ e := by push_cast; rfl
-    have h4 : n.emod (2 ^ e) = n % 2 ^ e := rfl
+theorem turned_right {w a e : Nat} {z o m : BitVec w} {n lo : Int} (hz : Right z n a) (ho : o.toInt = lo)
+    (low : -2 ^ e < lo) (sign : lo ≤ 0) (hm : m.toInt = 2 ^ e) :
+    Right (o + (z + -o).smod m) (lo + (n - lo) % 2 ^ e) e := by
+  have pos : (0 : Int) < 2 ^ e := Int.pow_pos (by decide)
+  have h1 := Int.emod_nonneg (n - lo) (Int.ne_of_gt pos)
+  have h2 := Int.emod_lt_of_pos (n - lo) pos
+  have cast : ((2 ^ e : Nat) : Int) = (2 : Int) ^ e := by push_cast; rfl
+  have whole : ((2 ^ w : Nat) : Int) = (2 : Int) ^ w := by push_cast; rfl
+  have room := BitVec.two_mul_toInt_lt (x := m)
+  rw [hm] at room
+  have le : e ≤ w := by
+    apply Nat.le_of_not_lt
+    intro over
+    have := Nat.pow_le_pow_right (n := 2) (by decide) (Nat.le_of_lt over)
     omega
-  subst o0
+  have small : (lo + (n - lo) % 2 ^ e).natAbs < 2 ^ e := by omega
   refine ⟨?_, small⟩
-  have h : (0 : BitVec w) + (z + -0).smod m = z.smod m := by simp
-  have pos : (0 : Int) ≤ 2 ^ e := Int.le_of_lt (Int.pow_pos (by decide))
-  rw [h, BitVec.toInt_smod, hz.1, hm, Int.fmod_eq_emod_of_nonneg _ pos]
-  rfl
+  rw [← BitVec.sub_eq_add_neg, BitVec.toInt_add, BitVec.toInt_smod, BitVec.toInt_sub, hz.1, ho, hm,
+    Int.fmod_eq_emod_of_nonneg _ (Int.le_of_lt pos), turns_same le]
+  apply Int.bmod_eq_of_le <;> omega
 
 /-- `unturned` in Values.pia: a sum of two numbers of a type whose least is 0,
 which has 2 ^ e of them, is what it is without going round where it is less than
@@ -480,6 +498,15 @@ theorem ended_right {w a b c s e : Nat} {x y : BitVec w} {m n hi : Int} (hx : Ri
   rw [h1] at h ⊢
   rw [h4]; exact ⟨h.1, top⟩
 
+/-- `number_size` in Values.pia goes by a number's digits: one of 20 that starts
+with 10 to 17 is below 2 to the 64, so its size is 65. -/
+theorem long_size {d m : Nat} (h0 : d ≤ 17) (h1 : m < (d + 1) * 10 ^ 18) : m < 2 ^ 64 := by
+  have h : (d + 1) * 10 ^ 18 ≤ 18 * 10 ^ 18 := Nat.mul_le_mul_right _ (by omega)
+  omega
+
+/-- One that starts with 18 may be longer. -/
+theorem long_needed : ∃ m : Nat, m < (18 + 1) * 10 ^ 18 ∧ ¬m < 2 ^ 64 := ⟨2 ^ 64, by decide, by decide⟩
+
 /-- The count has to be the type's own: a `u8` that goes round at 128 gives
 another number. -/
 theorem count_needed : (200 : Int).emod (2 ^ 8) ≠ (200 : Int).emod (2 ^ 7) := by decide
@@ -511,6 +538,13 @@ theorem opened_right {w a : Nat} {x z : BitVec w} {m : Int} (hx : Right x m a) (
   · simp only [hc, decide_false, Bool.false_eq_true, ite_false]
     rw [ht] at hc ⊢
     split at hc <;> split <;> omega
+
+/-- `is_nought` in Forms.pia: a real division asks that its divisor is not 0, and a
+divisor made from a whole number is 0 just when the machine's term for that is. -/
+theorem nought_right {w a : Nat} {x z : BitVec w} {m : Int} (hx : Right x m a) (hz : z.toInt = 0) :
+    ((m : Rat) = 0) ↔ x = z := by
+  rw [Rat.intCast_eq_zero_iff, ← hx.1, ← hz]
+  exact ⟨BitVec.eq_of_toInt_eq, fun h => h ▸ rfl⟩
 
 /-- Without the sign it is another number. -/
 theorem sign_needed : ∃ x : BitVec 68, x.toInt = -1 ∧ (x.toNat : Int) ≠ -1 := ⟨-1, by decide, by decide⟩
@@ -558,6 +592,19 @@ theorem some_right {w b : Nat} {lo hi : Int} {x y : BitVec w} (hx : x.toInt = lo
     refine ⟨_, (within hx hy fits _).2 ?_, (body _ _ r).2 h⟩
     rw [r.1]
     exact ⟨h1, h2, r⟩
+
+/-- `moved_by` in Asked.pia: a variable less something that does not read it goes
+over the same numbers as the variable, so a quantifier may have it in the place
+of one. -/
+theorem every_moved {w : Nat} (c : BitVec w) (p : BitVec w → Prop) : (∀ x, p (x + -c)) ↔ ∀ z, p z :=
+  ⟨fun h z => by simpa [BitVec.add_assoc, BitVec.add_right_neg] using h (z + c), fun h x => h (x + -c)⟩
+
+theorem some_moved {w : Nat} (c : BitVec w) (p : BitVec w → Prop) : (∃ x, p (x + -c)) ↔ ∃ z, p z :=
+  ⟨fun ⟨x, h⟩ => ⟨x + -c, h⟩, fun ⟨z, h⟩ => ⟨z + c, by simpa [BitVec.add_assoc, BitVec.add_right_neg] using h⟩⟩
+
+/-- What is taken away may not read the variable: `x - x` is one number. -/
+theorem moved_needs_another : ∃ p : BitVec 1 → Prop, (∀ x, p (x + -x)) ∧ ¬∀ z, p z :=
+  ⟨fun z => z = 0#1, by decide, by decide⟩
 
 /-- The range has to be the type's own: one that leaves a number out says less. -/
 theorem range_needed : ∃ q : Int → Prop, (∀ n, 0 ≤ n → n ≤ 1 → q n) ∧ ¬∀ n, 0 ≤ n → n ≤ 2 → q n :=
@@ -675,10 +722,20 @@ theorem apart_right {V : Type} {s t : Bufs V} {v : Nat} {operands : List Nat} (w
   intro h
   exact apart v (writes v h) rfl
 
-/-- `meets`, and `branched` in Given.pia: after an `if`, a buffer has what the branch taken left there. -/
+/-- `meets` in Written.pia: after an `if`, a buffer has what the branch taken left there. -/
 theorem chosen_right {V : Type} {c : Bool} {s t u : Bufs V} {v : Nat} {x y : Nat → V} (one : s v = x) (two : t v = y)
     (after : u = if c then s else t) : u v = if c then x else y := by
   cases c <;> simp_all
+
+/-- `picked` in Written.pia: what an `if` gives is what the branch taken yields, `x`
+or `y`, and has what that has where the branch ends, in `s` or `t`. -/
+theorem picked_right {V : Type} {c : Bool} {s t u : Bufs V} {v x y : Nat} {a b : Nat → V} (one : s x = a) (two : t y = b)
+    (gives : u v = if c then s x else t y) : u v = if c then a else b := by
+  rw [gives, one, two]
+
+/-- What the branches yield is needed: what one buffer has there may be something else. -/
+theorem picked_needed : ∃ (s : Bufs Nat), s 0 ≠ s 1 :=
+  ⟨fun v _ => v, fun h => by simpa using congrFun h 0⟩
 
 /-- `born` in Written.pia: a region is new and all zeros, which
 `smt.array.broadcast` gives; and `copied`: a `pia.copy` leaves in one array what
@@ -692,6 +749,18 @@ buffer that the operand x is, so its result v holds what x holds after the call,
 which is w. -/
 theorem back_right {V : Type} {t : Bufs V} {param : Nat → V} {v x : Nat} {w : Nat → V} (operand : param = t x) (gives : t v = param)
     (has : t x = w) : t v = w := by rw [gives, operand, has]
+
+/-- `from_start` in Written.pia: a slice is a view of its buffer's memory, so its
+element `i` is the buffer's element `lo + i` in every state, whichever of the two
+a write went through. One that starts at 0 has what the buffer has then. -/
+theorem front_right {V : Type} {t : Bufs V} {v x lo : Nat} {w : Nat → V} (view : ∀ i, t v i = t x (lo + i)) (start : lo = 0)
+    (has : t x = w) : t v = w := by
+  funext i
+  rw [view, start, Nat.zero_add, has]
+
+/-- A slice that starts later has something else. -/
+theorem front_needed : ∃ (t : Bufs Nat), (∀ i, t 0 i = t 1 (1 + i)) ∧ t 0 ≠ t 1 :=
+  ⟨fun v i => if v = 0 then 1 + i else i, fun i => by simp, fun h => by simpa using congrFun h 0⟩
 
 /-- What the array copied has after the copy may be something else. -/
 theorem copy_before_needed : ∃ (s t u : Bufs Nat), t 0 = s 1 ∧ u 0 = t 0 ∧ u 0 ≠ u 1 :=
@@ -720,16 +789,16 @@ theorem lodged_right {slots x y i j : Nat} {s : Bufs Nat} {len : Nat} {w : Nat �
   have : j = i := by omega
   rw [load, alike, had, this]
 
-/-- The array that constant data's term is: the numbers listed, each put at its
-place in turn, over zeros. -/
-def listed (xs : List Int) : Nat → Nat → Int
-  | 0 => fun _ => 0
-  | k + 1 => fun j => if j = k then xs.getD k 0 else listed xs k j
+/-- The array that constant data's term is, or that of an array that a definition
+works out: the values listed, each put at its place in turn, over `b`. -/
+def listed {V : Type} (b : V) (xs : List V) : Nat → Nat → V
+  | 0 => fun _ => b
+  | k + 1 => fun j => if j = k then xs.getD k b else listed b xs k j
 
-/-- `lists` and `cleared` in Listed.pia: after as many as there are, each place
-has the number that the list has there. -/
-theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs xs.length j = xs.getD j 0 := by
-  have : ∀ k, j < k → listed xs k j = xs.getD j 0 := by
+/-- `lists` in Listed.pia and `built` in Built.pia: after as many as there are,
+each place has the value that the list has there. -/
+theorem listed_right {V : Type} (b : V) (xs : List V) {j : Nat} (h : j < xs.length) : listed b xs xs.length j = xs.getD j b := by
+  have : ∀ k, j < k → listed b xs k j = xs.getD j b := by
     intro k
     induction k with
     | zero => intro h; omega
@@ -740,15 +809,34 @@ theorem listed_right (xs : List Int) {j : Nat} (h : j < xs.length) : listed xs x
       · simp only [listed, ite_eq_right e]; exact ih (by omega)
   exact this _ h
 
+/-- `based` in Listed.pia: where `b` is a value of the elements' type, 0 or the
+first of them, each place has one, past the last too. A fact that puts every element
+of a buffer in its type's range does not ask whether the index is below its length. -/
+theorem based_right {V : Type} {good : V → Prop} {b : V} {xs : List V} (first : good b) (all : ∀ x ∈ xs, good x) (k j : Nat) :
+    good (listed b xs k j) := by
+  induction k with
+  | zero => exact first
+  | succ k ih =>
+    by_cases e : j = k
+    · simp only [listed, ite_eq_left e]
+      by_cases h : k < xs.length
+      · rw [List.getD, List.getElem?_eq_getElem h]; exact all _ (List.getElem_mem h)
+      · rw [List.getD, List.getElem?_eq_none (by omega)]; exact first
+    · simp only [listed, ite_eq_right e]; exact ih
+
+/-- #2477: over 0, one of a type that has no 0 breaks that fact. -/
+theorem based_needed : ∃ (xs : List Int) (j : Nat), (∀ x ∈ xs, 1 ≤ x) ∧ ¬1 ≤ listed 0 xs xs.length j :=
+  ⟨[1, 2], 2, by decide, by decide⟩
+
 /-- `fetched` in Values.pia, of constant data: a load of it, whose term may count the index from a
 start of 0 (`at_place`), gives the number that the list has there. -/
-theorem filed_right (xs : List Int) {i j : Nat} (h : j < xs.length) (at_place : i = j ∨ i = 0 + j) :
-    listed xs xs.length i = xs.getD j 0 := by
+theorem filed_right (b : Int) (xs : List Int) {i j : Nat} (h : j < xs.length) (at_place : i = j ∨ i = 0 + j) :
+    listed b xs xs.length i = xs.getD j b := by
   have e : i = j := by omega
-  rw [e, listed_right xs h]
+  rw [e, listed_right b xs h]
 
 /-- A slice that starts further on has other numbers at the same places. -/
-theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed xs xs.length j :=
+theorem from_first_needed : ∃ (xs : List Int) (lo j : Nat), lo + j < xs.length ∧ xs.getD (lo + j) 0 ≠ listed 0 xs xs.length j :=
   ⟨[1, 2], 1, 0, by decide, by decide⟩
 
 /-- `has_later` in Given.pia: what a buffer has later is what it had before
@@ -824,7 +912,8 @@ the goal has, make the rest true of every value that is inside, as the second
 part of an `and` may take the first as given (`whole` in Always.pia, by
 `built_sound` in CallFacts.lean), the quantifier says neither less nor more
 without it, so a goal may have it on either side of an `implies`. Of a
-stand-in, which has all the values of its sort, `inside` is true. -/
+stand-in, and of an `int` whose sort is that of the integers, which have all the
+values of their sort, `inside` is true. -/
 theorem guard_right {D : Type} {known : Prop} {inside always body : D → Prop}
     (sure : known → ∀ d, inside d → always d) (h : known) :
     ((∀ d, inside d ∧ always d → body d) ↔ ∀ d, inside d → body d) ∧
@@ -837,7 +926,8 @@ theorem first_right {known always claim : Prop} (sure : known → always) (h : k
   ⟨fun k => k (sure h), fun k _ => k⟩
 
 /-- A `forall` may not leave out its variable's range, though it then says more:
-what assumes it says less. So only a stand-in's has none (`stand_in`). -/
+what assumes it says less. So only a stand-in's and an `int`'s have none
+(`stand_in`, `any_int`). -/
 theorem stand_needed : ∃ (inside body : Nat → Prop) (claim : Prop),
     ((∀ d, body d) → claim) ∧ ¬((∀ d, inside d → body d) → claim) :=
   ⟨fun d => d < 1, fun d => d < 1, False, fun h => absurd (h 1) (by decide), fun h => h fun _ i => i⟩
@@ -955,6 +1045,30 @@ theorem restated_sound {code : Nat → Step} {there : Nat → Prop} {actual : Na
     (ran : Ran code env) (args : ∀ p, there p → (actual p).read r = env p) {v : Nat} {w : Term}
     (claimed : env v = .truth true) (h : Says code there actual v w) : w.read r = .truth true :=
   (image_sound ran args h).trans claimed
+
+/-- `sworn` in Restated.pia: a row w of a contract, which each call proves, says
+value v of the function's code, the operand of a `requires`. So v is true each time
+that the function runs, and what another function proved of the same code from its
+own `requires` holds of this one. -/
+theorem sworn_sound {code : Nat → Step} {there : Nat → Prop} {actual : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (args : ∀ p, there p → (actual p).read r = env p) {v : Nat} {w : Term}
+    (asked : w.read r = .truth true) (h : Says code there actual v w) : env v = .truth true :=
+  (image_sound ran args h).symm.trans asked
+
+/-- `claimed` in Raised.pia: and a fact x of the function's goals that says v too, with
+the goals' own terms for its parameters, is so. -/
+theorem claimed_sound {code : Nat → Step} {there there' : Nat → Prop} {actual actual' : Nat → Term} {env : Nat → Val}
+    {r r' : Nat → Val} (ran : Ran code env) (args : ∀ p, there p → (actual p).read r = env p)
+    (args' : ∀ p, there' p → (actual' p).read r' = env p) {v : Nat} {w x : Term}
+    (asked : w.read r = .truth true) (h : Says code there actual v w) (h' : Says code there' actual' v x) :
+    x.read r' = .truth true :=
+  (image_sound ran args' h').trans (sworn_sound ran args asked h)
+
+/-- `sworn`: a contract that asks for less. A call meets it, and what the function
+needs is not so. -/
+theorem sworn_needed : ∃ (need ask : Nat → Prop) (says : Nat → Prop), (∀ x, need x → ask x) ∧
+    (∀ x, need x → says x) ∧ ∃ x, ask x ∧ ¬ says x :=
+  ⟨fun x => x ≤ 1, fun _ => True, fun x => x ≤ 1, fun _ _ => trivial, fun _ h => h, 2, trivial, by omega⟩
 
 /-- `only` in Restated.pia: the contract has one constant for two values, which `args`
 rules out where the values differ. -/

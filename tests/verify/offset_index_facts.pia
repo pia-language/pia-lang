@@ -29,10 +29,26 @@ let lemma past (w : [u8]) (n0 : usize) (i : usize) (k : usize) (j : usize) : uni
   ensures f (n0 + j) = w.[j]
 = ()
 
+(* The offset may be the variable of the quantifier around it (#2487). *)
+let lemma both (k : usize) (a : usize) (b : usize) : unit
+  requires k <= 1000 && a < k && b < k
+  requires forall (j in 0 .. k) (i in 0 .. k). f (j + i) = 7
+  ensures f (a + b) = 7
+= ()
+
+(* No two numbers below k add up to 2k. *)
+let lemma beyond (k : usize) : unit
+  requires 0 < k && k <= 1000
+  requires forall (j in 0 .. k) (i in 0 .. k). f (j + i) = 7
+  ensures f (k + k) = 7
+= ()
+
 (*
 // CHECK-DAG: offset_index_facts.pia:16:3: proved: the assertion holds
 // CHECK-DAG: offset_index_facts.pia:15:3: proved: the postcondition holds
 // CHECK-DAG: offset_index_facts.pia:22:3: proved: the postcondition holds
 // CHECK-DAG: offset_index_facts.pia:29:3: failed: the postcondition holds
-// CHECK: 3 proved, 1 failed, 0 skipped
+// CHECK-DAG: offset_index_facts.pia:36:3: proved: the postcondition holds
+// CHECK-DAG: offset_index_facts.pia:43:3: failed: the postcondition holds
+// CHECK: 4 proved, 2 failed, 0 skipped
 *)

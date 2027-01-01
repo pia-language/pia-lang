@@ -1,5 +1,7 @@
 // Gen's methods for the module, names and scopes, values, statics' instances.
 #include "irgen/Gen.h"
+#include "syntax/NamedStates.h"
+#include "syntax/Sides.h"
 
 namespace pia::irgen {
 
@@ -80,6 +82,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   hiding_ = sema::typesThatHideLoans(sigs_, types_);
   collectLinear(program);
   collectSealed(program);
+  collectSides(program);
   collectSecret(program);
   collectCrossing(program);
   collectConstants(program);
@@ -307,8 +310,10 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   checkAcquires(program);
   checkShared(program);
   for (auto f : module_.getOps<mlir::func::FuncOp>())
-    if (!f->hasAttr("pia.generic_proof"))
+    if (!f->hasAttr("pia.generic_proof")) {
       checkMigrates(program, f);
+      checkSides(program, f);
+    }
   checkSecrets(program);
   markSecretHolders();
   checkGenerators(program);
@@ -1955,6 +1960,11 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
     op->setAttr("pia.locked", b_.getUnitAttr());
   if (decl.perThread)
     op->setAttr("pia.per_thread", b_.getStringAttr(decl.name));
+  if (sidedState(decl.name))
+    op->setAttr("pia.sided", b_.getUnitAttr());
+  if (decl.entryInvariant)
+    op->setAttr("pia.starts",
+                b_.getStringAttr(cat(sema::kInitPrefix, decl.name)));
   BindingPtr b = bind(decl.name, op.getResult(), t, true);
   b->modifiers = "borrowed inout mutable";
   b->writable = true;
@@ -2100,6 +2110,17 @@ bool Gen::lockedState(const std::string &key) const {
     return false;
   auto d = ms->states.find(key);
   return d != ms->states.end() && d->second->locked;
+}
+
+bool Gen::sidedState(const std::string &key) const {
+  const sema::ModuleState *ms = options_.moduleState;
+  if (!ms)
+    return false;
+  llvm::StringRef name(key);
+  name.consume_back(syntax::kUsedSuffix);
+  auto d = ms->states.find(name.str());
+  return d != ms->states.end() && d->second->type &&
+         d->second->type->flags == syntax::kSharedFlag;
 }
 
 bool Gen::hasStaticRef(const Node &n) {
@@ -2405,7 +2426,10 @@ Type Gen::stateType(const sema::StateDecl &d) {
 // globals instead.
 void Gen::ensureStaticParams(const sema::FuncSig &csig) {
   if (!options_.moduleState || csig.isGeneric() || !csig.item ||
-      !staticParamsAdded_.insert(csig.name).second || isStateEntry(*csig.item))
+      isStateEntry(*csig.item) ||
+      // It has them already.
+      llvm::any_of(csig.params,
+                   [](const sema::Param &p) { return p.isStatic; }))
     return;
   auto &sig = const_cast<sema::FuncSig &>(csig);
   auto add = [&](const std::string &name, Type t, syntax::SourceLoc at) {
@@ -2575,6 +2599,9 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
       contracts.kids.insert(contracts.kids.begin(), std::move(r));
       syntax::NodePtr e = syntax::makeNode(NodeKind::Ensures, p->loc);
       e->flags = sema::kStateClauseFlag;
+      if (std::string_view fn = sema::behindWrapper(orig.text);
+          !fn.starts_with("__pia_"))
+        e->text = cat("'", fn, "' keeps the invariant of '", inst.family, "'");
       e->add(syntax::clone(*p));
       contracts.add(std::move(e));
       if (copy->kids.size() > 3)
@@ -2612,6 +2639,13 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
 const Node *Gen::resultAttr(const Node *item, llvm::StringRef name) {
   if (!item || item->kids.size() < 2)
     return nullptr;
+  // An interface's entry, or a concept's requirement, has them by themselves.
+  if (item->kids[1]->kind == NodeKind::Attrs) {
+    for (const syntax::NodePtr &a : item->kids[1]->kids)
+      if (a->kind == NodeKind::Attribute && a->text == name)
+        return a.get();
+    return nullptr;
+  }
   for (const syntax::NodePtr &attrs : item->kids[1]->kids)
     if (attrs && attrs->kind == NodeKind::Attrs)
       for (const syntax::NodePtr &a : attrs->kids)
@@ -2636,6 +2670,33 @@ void Gen::noteReenters() {
     options_.collect->directReenters.insert(costSymbol_);
 }
 
+// `forall i, before i ==> used i`, of the names `before`, a value, and of the
+// state `used`.
+static NodePtr staysGiven(syntax::SourceLoc at, const std::string &before,
+                          const std::string &used) {
+  auto name = [&](const std::string &text) {
+    return syntax::makeNode(NodeKind::Name, at, text);
+  };
+  auto of = [&](NodePtr names) {
+    auto n = syntax::makeNode(NodeKind::Apply, at);
+    n->add(name(syntax::kNamesAt));
+    n->add(std::move(names));
+    n->add(name("__pia_name"));
+    return n;
+  };
+  auto now = syntax::makeNode(NodeKind::Index, at);
+  now->add(name(used));
+  now->add(syntax::makeNode(NodeKind::IntLit, at, "0"));
+  auto stays = syntax::makeNode(NodeKind::Binary, at, "==>");
+  stays->add(of(name(before)));
+  stays->add(of(std::move(now)));
+  auto all = syntax::makeNode(NodeKind::Quantifier, at, "forall");
+  all->add(syntax::makeNode(NodeKind::Binder, at, "__pia_name"))
+      ->add(syntax::makeNode(NodeKind::TypeName, at, "int"));
+  all->add(std::move(stays));
+  return all;
+}
+
 // The instances this function holds and a call of `sig` may change without
 // taking: any of them, when the call may run such code, which may come
 // back to them (ADR 0120), or those of the families an imported function
@@ -2647,12 +2708,15 @@ bool Gen::shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
     return true;
   const bool any = fp->reenters.count(sig.name) != 0;
   auto changed = fp->changes.find(sig.name);
-  if (!any && changed == fp->changes.end())
+  auto its = fp->footprint.find(sig.name);
+  // One whose `@changes` names a state says that itself.
+  const bool silent = its != fp->footprint.end() && sig.item &&
+                      !resultAttr(sig.item, "changes");
+  if (!any && changed == fp->changes.end() && !silent)
     return true;
   auto mine = fp->footprint.find(costSymbol_);
   if (mine == fp->footprint.end())
     return true;
-  auto its = fp->footprint.find(sig.name);
   Location l = loc(n);
   auto oblige = [&](Value p, const std::string &key, const char *what) {
     auto o =
@@ -2662,22 +2726,48 @@ bool Gen::shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
                    "'", key, "' ", what, " where '", sourceName(sig.name),
                    any ? "' may run code that uses it" : "' may change it")));
   };
+  auto writes = fp->writes.find(sig.name);
   for (const auto &[key, inst] : mine->second) {
-    if (its != fp->footprint.end() && its->second.count(key))
+    const bool takes = its != fp->footprint.end() && its->second.contains(key);
+    const bool used = llvm::StringRef(key).ends_with(syntax::kUsedSuffix);
+    if (takes && (!silent || !used || writes == fp->writes.end() ||
+                  !writes->second.contains(key)))
       continue;
-    if (!any && !changed->second.count(inst.family))
+    if (!takes && !any &&
+        (changed == fp->changes.end() ||
+         !changed->second.contains(inst.family)))
       continue;
     BindingPtr b = lookup(key);
     const sema::StaticFamily *f = staticFamily(inst.family);
     if (!b || !f)
       continue;
     auto arr = mlir::dyn_cast<ArrayType>(b->type);
+    // A name that was given stays given, whatever ran (ADR 0144, section 4).
+    Type names = used && arr ? arr.getElementType() : Type();
+    auto staysUsed = [&] {
+      const std::string before = "__pia_used_before";
+      bind(before, usedBefore_.at(key), names, false);
+      R p = genPredicate(*keep(staysGiven(n.loc, before, key)));
+      if (p)
+        derivedAssume(l, p->value);
+      return p.has_value();
+    };
+    if (!after && used)
+      usedBefore_[key] = create<LoadOp>(
+          l, names, b->value, create<mlir::arith::ConstantIndexOp>(l, 0));
+    if (takes) {
+      if (after && !staysUsed())
+        return false;
+      continue;
+    }
     if (after) {
       forgetBorrowers(l, b, Type());
       auto h = create<contract::HavocOthersOp>(l, b->value, b->value, Value(),
                                                Value(), Value(), Value());
       h->setAttr("pia.lent", b_.getUnitAttr());
       if (!assumeStateHeld(n, b->value, b->type, true))
+        return false;
+      if (used && !staysUsed())
         return false;
     } else if (arr && stateHasSlot(arr.getElementType())) {
       oblige(stateHeld(n, b->value), key, "holds its value");
@@ -2747,6 +2837,10 @@ bool Gen::bindInstances(const Node &item,
                               b_.getArrayAttr(init));
     if (f->perThread)
       op->setAttr("pia.per_thread", b_.getStringAttr(key));
+    if (f->invariant)
+      op->setAttr("pia.starts",
+                  b_.getStringAttr(
+                      cat("definition of ", sema::kInitPrefix, inst.family)));
     BindingPtr b = bind(key, op.getResult(), t, true);
     b->modifiers = "borrowed inout mutable";
     b->writable = true;

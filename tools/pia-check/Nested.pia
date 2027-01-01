@@ -10,8 +10,8 @@
    read that variable. What it asks for is then a part of one of the last three
    conditions it is under, none that reads the variable of a quantifier between
    them, or of a fact before, where that part reads no variable, or right in
-   itself, or a bound that the facts before give a number (Sizes.pia), where that
-   reads no variable, or one side of the range of an array's elements, by the type that
+   itself, or a bound that the facts before and those conditions give a number
+   (Sizes.pia), where neither reads a variable, or one side of the range of an array's elements, by the type that
    `kinds` has for the array. Only Pia.Check.Always has `kinds`, for what goals say
    first and for the facts that this rule leaves. A quantifier of the clause's own has a variable in the fact that no
    term put for a constant reads, or it would catch it, and that no other of
@@ -80,8 +80,10 @@ interface Nested = sig
   let spec in_types : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (t : u32) -> (v : u32) -> bool
   (** Term r of a row says that a constant is no less, or no greater, than a
       literal, and Sizes.pia says it of what stands for that, which reads no
-      variable, from the facts that end at y. *)
-  let spec sized_so : (c : core) -> (l : logic) -> (w : work) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (y : u32) -> (r : u32) -> bool
+      variable, from the facts that end at y and the conditions that read none
+      (`closed`). *)
+  let spec closed : (w : work) -> (tb : u32) -> (u : conditions) -> way
+  let spec sized_so : (c : core) -> (l : logic) -> (w : work) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (q : conditions) -> (y : u32) -> (r : u32) -> bool
   (** What stands for term r of a row is, or is right, or in the range of what
       it is an element of, or joins with `and`, no more than n deep, two that
       are so. *)
@@ -96,6 +98,9 @@ interface Nested = sig
   let spec given : (class : [u8]) -> (l : logic) -> (tb : u32) -> (u : conditions) -> (t : u32) -> bool
   (** The conditions but for those that read the variable v, or a later one. *)
   let spec past_var : (reach : [u32]) -> (tb : u32) -> (v : u32) -> (u : conditions) -> conditions
+  (** The conditions of what g implies under those of u. One that is `true`
+      says nothing, so it takes no place. *)
+  let spec beneath : (c : core) -> (l : logic) -> (tb : u32) -> (u : conditions) -> (g : u32) -> conditions
   (** The term t is given, or told, or what the types say, or made of what is, no
       more than n deep.
       `top` is what `reach` says of the last quantifier's variable. *)
@@ -222,22 +227,26 @@ let spec in_kind (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (
 let spec in_types (c : core) (l : logic) (w : work) (tb : u32) (t : u32) (v : u32) : bool @opaque
 = of_kind c l w tb tb t v v 0 16
 
-let spec sized_so (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (y : u32) (r : u32) : bool @opaque
+let spec closed (w : work) (tb : u32) (u : conditions) : way @opaque
+= { path = (if u.near <> 0 && flag w.shut (tb + u.near - 1) <> 0 then u.near else 0);
+    so = (if u.next <> 0 && flag w.shut (tb + u.next - 1) <> 0 then u.next else 0);
+    so' = (if u.far <> 0 && flag w.shut (tb + u.far - 1) <> 0 then u.far else 0); so'' = 0; no = 0; no' = 0 }
+
+let spec sized_so (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (q : conditions) (y : u32) (r : u32) : bool @opaque
 = let a = arg_of l (kb + r) 0 in
   let b = arg_of l (kb + r) 1 in
   let u = get subst (off + a) in
   let v = get subst (off + b) in
-  let none : way = { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } in
   means c.class l.top (kb + r) = 30 && takes l (kb + r) 2 &&
-  (means c.class l.top (kb + a) = 29 && v <> 0 && flag w.shut (tb + v - 1) <> 0 && tame c.class l tb xb none (v - 1) (get l.top (kb + a)) true y ||
-   means c.class l.top (kb + b) = 29 && u <> 0 && flag w.shut (tb + u - 1) <> 0 && tame c.class l tb xb none (u - 1) (get l.top (kb + b)) false y)
+  (means c.class l.top (kb + a) = 29 && v <> 0 && flag w.shut (tb + v - 1) <> 0 && tame c.class l tb xb (closed w tb q) (v - 1) (get l.top (kb + a)) true y ||
+   means c.class l.top (kb + b) = 29 && u <> 0 && flag w.shut (tb + u - 1) <> 0 && tame c.class l tb xb (closed w tb q) (u - 1) (get l.top (kb + b)) false y)
 
 let rec spec owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (y : u32) (r : u32) (n : u32) : bool @opaque
   decreases n
 = right c.class l subst off kb tb r ||
   get subst (off + r) <> 0 && here c.class l w tb xb u y (get subst (off + r) - 1) ||
   in_kind c l w subst off kb tb r (arg_of l (kb + r) 0) || in_kind c l w subst off kb tb r (arg_of l (kb + r) 1) ||
-  sized_so c l w subst off kb tb xb y r ||
+  sized_so c l w subst off kb tb xb u y r ||
   n <> 0 && means c.class l.top (kb + r) = 18 && takes l (kb + r) 2 &&
   owed c l w subst off kb tb xb u y (arg_of l (kb + r) 0) (n - 1) &&
   owed c l w subst off kb tb xb u y (arg_of l (kb + r) 1) (n - 1)
@@ -268,6 +277,9 @@ let spec past_var (reach : [u32]) (tb : u32) (v : u32) (u : conditions) : condit
     next = if u.next <> 0 && get reach (tb + (u.next - 1)) <= v then u.next else 0;
     far = if u.far <> 0 && get reach (tb + (u.far - 1)) <= v then u.far else 0 }
 
+let spec beneath (c : core) (l : logic) (tb : u32) (u : conditions) (g : u32) : conditions @opaque
+= if means c.class l.top (tb + g) = 21 then u else { near = g +| 1; next = u.near; far = u.next }
+
 let rec spec sure (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (reach : [u32]) (top : u32) (u : conditions) (y : u32) (t : u32) (n : u32) : bool @opaque
   decreases n
 = given c.class l tb u t || told c l w m tb te xb reach top u y t || in_types c l w tb t (arg_of l (tb + t) 0) || in_types c l w tb t (arg_of l (tb + t) 1) ||
@@ -275,7 +287,7 @@ let rec spec sure (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te :
   (means c.class l.top (tb + t) = 18 &&
    sure c l w m tb te xb reach top u y (arg_of l (tb + t) 0) (n - 1) && sure c l w m tb te xb reach top u y (arg_of l (tb + t) 1) (n - 1) ||
    means c.class l.top (tb + t) = 20 && arg_of l (tb + t) 0 < 0xffff_ffff &&
-   sure c l w m tb te xb reach top { near = arg_of l (tb + t) 0 + 1; next = u.near; far = u.next } y (arg_of l (tb + t) 1) (n - 1) ||
+   sure c l w m tb te xb reach top (beneath c l tb u (arg_of l (tb + t) 0)) y (arg_of l (tb + t) 1) (n - 1) ||
    means c.class l.top (tb + t) = 45 && means c.class l.top (tb + arg_of l (tb + t) 0) = 23 && arg_of l (tb + t) 0 < 0xffff_ffff &&
    sure c l w m tb te xb reach (arg_of l (tb + t) 0 + 1) (past_var reach tb (arg_of l (tb + t) 0) u) y (arg_of l (tb + t) 1) (n - 1))
 
@@ -345,8 +357,16 @@ with in_types
 = is_of_kind c l w tb tb t v v 0 16
 
 \ With `any`, whether what stands for the constant reads a variable is not asked.
-let is_sized_so (c : core) (l : logic) (w : work) (any : bool) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (y : u32) (r : u32) : bool
-  ensures result && any = false ==> sized_so c l w subst off kb tb xb y r
+let the_closed (w : work) (tb : u32) (u : conditions) : way
+  ensures result = closed w tb u
+with closed
+= let base : usize = tb in
+  { path = (if u.near <> 0 && mark w.shut (base + u.near - 1) <> 0 then u.near else 0);
+    so = (if u.next <> 0 && mark w.shut (base + u.next - 1) <> 0 then u.next else 0);
+    so' = (if u.far <> 0 && mark w.shut (base + u.far - 1) <> 0 then u.far else 0); so'' = 0; no = 0; no' = 0 }
+
+let is_sized_so (c : core) (l : logic) (w : work) (any : bool) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (q : conditions) (y : u32) (r : u32) : bool
+  ensures result && any = false ==> sized_so c l w subst off kb tb xb q y r
 with sized_so
 = let at : usize = off in
   let base : usize = kb in
@@ -357,11 +377,11 @@ with sized_so
     let b = nth_arg l (base + r) 1 in
     let u = row subst (at + a) in
     let v = row subst (at + b) in
-    let none : way = { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } in
+    let round : way = if any then { path = q.near; so = q.next; so' = q.far; so'' = 0; no = 0; no' = 0 } else the_closed w tb q in
     if meaning c.class l.top (base + a) = 29 && v <> 0 && (any || mark w.shut (base' + v - 1) <> 0) then
-      is_tame c.class l tb xb none (v - 1) (row l.top (base + a)) true y
+      is_tame c.class l tb xb round (v - 1) (row l.top (base + a)) true y
     else if meaning c.class l.top (base + b) = 29 && u <> 0 && (any || mark w.shut (base' + u - 1) <> 0) then
-      is_tame c.class l tb xb none (u - 1) (row l.top (base + b)) false y
+      is_tame c.class l tb xb round (u - 1) (row l.top (base + b)) false y
     else false)
 
 let rec is_owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (u : conditions) (y : u32) (r : u32) (n : u32) : bool
@@ -374,7 +394,7 @@ with owed
   if is_right c.class l subst off kb tb r then true
   else if z <> 0 && is_here c.class l w tb xb u y (z - 1) then true
   else if is_in_kind c l w subst off kb tb r (nth_arg l (base + r) 0) || is_in_kind c l w subst off kb tb r (nth_arg l (base + r) 1) then true
-  else if is_sized_so c l w false subst off kb tb xb y r then true
+  else if is_sized_so c l w false subst off kb tb xb u y r then true
   else if n = 0 || meaning c.class l.top (base + r) <> 18 || is_takes l (base + r) 2 = false then false
   else
     is_owed c l w subst off kb tb xb u y (nth_arg l (base + r) 0) (n - 1) &&
@@ -459,6 +479,12 @@ with past_var
     next = if u.next <> 0 && row reach (base + u.next - 1) <= v then u.next else 0;
     far = if u.far <> 0 && row reach (base + u.far - 1) <= v then u.far else 0 }
 
+let the_beneath (c : core) (l : logic) (tb : u32) (u : conditions) (g : u32) : conditions
+  ensures result = beneath c l tb u g
+with beneath
+= let base : usize = tb in
+  if meaning c.class l.top (base + g) = 21 then u else { near = g +| 1; next = u.near; far = u.next }
+
 let rec is_sure (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (reach : [u32]) (top : u32) (u : conditions) (y : u32) (t : u32) (n : u32) : bool
   ensures result ==> sure c l w m tb te xb reach top u y t n
   decreases n
@@ -474,7 +500,7 @@ with sure
     let g = nth_arg l a 0 in
     let h = nth_arg l a 1 in
     if k = 18 then is_sure c l w m tb te xb reach top u y g (n - 1) && is_sure c l w m tb te xb reach top u y h (n - 1)
-    else if k = 20 && g < max u32 then is_sure c l w m tb te xb reach top { near = g + 1; next = u.near; far = u.next } y h (n - 1)
+    else if k = 20 && g < max u32 then is_sure c l w m tb te xb reach top (the_beneath c l tb u g) y h (n - 1)
     else if k = 45 && g < max u32 && meaning c.class l.top (base + g) = 23 then is_sure c l w m tb te xb reach (g + 1) (leave reach tb g u) y h (n - 1)
     else false)
 
@@ -565,7 +591,7 @@ let check (c : core) (l : logic) (w : work) (m : table) (reach : inout mutable [
 
 (* `in_kind`, with nothing but `kinds` to go by. *)
 let may_be_kind (c : core) (l : logic) (kinds : [u32]) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (r : u32) (v : u32) : bool
-= let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; kinds = kinds } in
+= let w : work = { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } in
   is_in_kind c l w subst off kb tb r v
 
 (* Looks for what stands for the `requires` e, or for each that it joins, but
@@ -582,7 +608,7 @@ let rec find_owed (c : core) (l : logic) (kinds : [u32]) (subst : inout mutable 
   else if u.far <> 0 && part_as c l subst new off kb tb e (u.far - 1) 64 then true
   else if part_of_fact c l subst new off kb tb xb e last then true
   else if may_be_kind c l kinds subst off kb tb e (nth_arg l (base + e) 0) || may_be_kind c l kinds subst off kb tb e (nth_arg l (base + e) 1) then true
-  else if is_sized_so c l { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; kinds = kinds } true subst off kb tb xb last e then true
+  else if is_sized_so c l { by = []; off = []; subst = []; born = []; high = []; shut = []; clear = []; whose = []; plain = []; free = []; loose = []; kinds = kinds } true subst off kb tb xb u last e then true
   else if n = 0 || meaning c.class l.top (base + e) <> 18 || is_takes l (base + e) 2 = false then false
   else if find_owed c l kinds subst new off kb tb xb u last (nth_arg l (base + e) 0) (n - 1) then
     find_owed c l kinds subst new off kb tb xb u last (nth_arg l (base + e) 1) (n - 1)
@@ -690,7 +716,7 @@ let rec visit (c : core) (l : logic) (kinds : [u32]) (rule : inout mutable [u32]
     if k' = 18 then (
       visit c l kinds rule clause off subst at new used tb xb u last g (n - 1) wide;
       visit c l kinds rule clause off subst at new used tb xb u last h (n - 1) wide)
-    else if k' = 20 && g < max u32 then visit c l kinds rule clause off subst at new used tb xb { near = g + 1; next = u.near; far = u.next } last h (n - 1) wide
+    else if k' = 20 && g < max u32 then visit c l kinds rule clause off subst at new used tb xb (the_beneath c l tb u g) last h (n - 1) wide
     else if k' = 45 then visit c l kinds rule clause off subst at new used tb xb u last h (n - 1) wide
     else ())
 

@@ -1,0 +1,9 @@
+(* `ready` names the state only in its interface's clause. *)
+module State.Reads : Counts
+interface Counts = sig
+  let count : fixed u32
+  let ready : (n : u32) -> bool
+    ensures result ==> count > n
+end
+let count : mutable u32 = 0
+let ready (n : u32) : bool = false

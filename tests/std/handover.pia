@@ -1,4 +1,5 @@
-(* A number, a pen or a gap is only good where it is from (#81).
+(* A number, a pen or a gap is only good where it is from (#81), and a number
+   only once it was called (ADR 0144, step 6).
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
@@ -13,28 +14,59 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Handover.pia
 // RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 // CHECK: handover.pia:[[#]]:18: failed: the precondition of 'Pia.Sync.Handover.take_turn<count>' holds
+// CHECK: handover.pia:[[#]]:37: failed: the precondition of 'Pia.Sync.Handover.start_read<count>' holds
+// CHECK: handover.pia:[[#]]:20: failed: the precondition of 'Pia.Sync.Handover.start_read<count>' holds
+// CHECK: handover.pia:[[#]]:18: failed: the precondition of 'Pia.Sync.Handover.take_turn<count>' holds
 // CHECK: handover.pia:[[#]]:3: failed: the precondition of 'Pia.Sync.Handover.end_turn<count>' holds
 // CHECK: handover.pia:[[#]]:26: failed: the precondition of 'Pia.Sync.Handover.put<count>' holds
 // CHECK-NOT: failed:
-// CHECK: 3 failed, 0 skipped
+// CHECK: 6 failed, 0 skipped
 *)
-import Pia.Sync.Handover.Handovers { slot, desk, draw, take_turn, end_turn, take, put }
+import Pia.Sync.Handover.Handovers { slot, desk, board, number, draw, called, stay, take_turn, may_write, start_read, end_read, end_turn, take, put }
 
 let count = type { n : u32 }
 
 let fine (d : borrowed desk count) (s : borrowed slot count) : unit
-= let k = draw d in
+= let k : mutable number = draw d in
+  stay d k;
   let (g, c) = take s in
   let (pen, x) = take_turn d k in
   put s g x;
   end_turn d pen c
 
+\ It was called, and other work and other numbers do not change that.
+let once_called (d : borrowed desk count) (e : borrowed desk count) : unit
+= let k : mutable number = draw d in
+  let other : mutable number = draw e in
+  if called d k = false then stay d k;
+  stay e other;
+  let (p, x) = take_turn d k in
+  let (q, y) = take_turn e other in
+  end_turn d p x;
+  end_turn e q y
+
+let not_called (d : borrowed desk count) : unit
+= let k : mutable number = draw d in
+  let _ = called d k in
+  let (pen, c) = take_turn d k in
+  end_turn d pen c
+
+\ To be called to write is not to be called to read, which counts apart.
+let called_to_write (b : borrowed board count) : unit
+= let k : mutable number = draw b in
+  if may_write b k then end_read b (start_read b k)
+  else end_read b (start_read b k)
+
 let other_number (a : borrowed desk count) (b : borrowed desk count) : unit
-= let (pen, c) = take_turn a (draw b) in
+= let k : mutable number = draw b in
+  stay b k;
+  let (pen, c) = take_turn a k in
   end_turn a pen c
 
 let other_pen (a : borrowed desk count) (b : borrowed desk count) : unit
-= let (pen, c) = take_turn a (draw a) in
+= let k : mutable number = draw a in
+  stay a k;
+  let (pen, c) = take_turn a k in
   end_turn b pen c
 
 let other_gap (a : borrowed slot count) (b : borrowed slot count) : unit

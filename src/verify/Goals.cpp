@@ -23,6 +23,20 @@ Value Encoder::zeroOf(Type sort) {
   return bv(0);
 }
 
+// What an array literal of elements of type t holds past its last one: 0 where
+// t has it, else `first`, the first element. Facts put each element of a buffer
+// in its type's range, and do not ask whether the index is below the length, so
+// 0 in an array of `int{1..4}` would contradict them (#2477).
+Value Encoder::fillOf(Type t, Value first) {
+  Type in = t;
+  while (auto a = mlir::dyn_cast<ArrayType>(in))
+    in = a.getElementType();
+  auto it = mlir::dyn_cast<IntType>(in);
+  if (it && (it.getLo().isStrictlyPositive() || it.getHi().isNegative()))
+    return first ? first : declare(sortOf(t), "", false);
+  return zeroOf(sortOf(t));
+}
+
 // Element lengths with every element empty.
 Value Encoder::emptyLengths() {
   return create<mlir::smt::ArrayBroadcastOp>(
@@ -469,11 +483,12 @@ mlir::IRMapping Encoder::secondRun() {
       if (bothRuns_.contains(d.getResult()))
         continue;
       auto as = shown.find(d.getNamePrefix().value_or(""));
-      second.map(d.getResult(),
-                 as == shown.end()
-                     ? declare(d.getType(), "", false)
-                     : declare(d.getType(),
-                               cat(as->second->display, " in another run")));
+      Value other = as == shown.end()
+                        ? declare(d.getType(), "", false)
+                        : declare(d.getType(),
+                                  cat(as->second->display, " in another run"));
+      second.map(d.getResult(), other);
+      firstRuns_[other] = d.getResult();
       continue;
     }
     bool differs = false;
@@ -531,8 +546,11 @@ Value Encoder::toldNegated(Value path) {
     return both;
   };
   for (const Told &t : ownTells_)
-    if (Value same = sameTold(t, second))
-      assertTerm(same);
+    if (Value same = sameTold(t, second)) {
+      Operation *a = assertTerm(same);
+      if (trackSteps_ && t.by)
+        steps_[a] = t.by;
+    }
   for (const Told &t : earlierTold_)
     if (Value same = sameTold(t, second))
       assertTerm(t.path.empty() ? same : implies(pathOf(t.path), same));
@@ -561,7 +579,8 @@ Value Encoder::toldNegated(Value path) {
                .getNamePrefix()
                ->str(),
            as, sortKind(value.getType())});
-      assertTerm(eq(w, value));
+      // A name for the counterexample alone, so no fact of the goal's.
+      assertTerm(eq(w, value))->setAttr("pia.shown", b_.getUnitAttr());
     }
   }
   return andOf(andOf(path, pathOf(pc_)), differs);

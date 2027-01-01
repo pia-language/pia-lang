@@ -1,0 +1,14 @@
+(* What a generic function gives when it reads the size of its type, which its
+   code assumes a range of before it returns (raised_test.sh). *)
+
+let wide (t : type) (k : usize) : usize
+  ensures result = k +| size_of t
+= k +| size_of t
+
+let bound (t : type) (x : t) : usize
+  ensures result = 1 +| size_of t
+= let c = let (k : usize) : usize ensures result = k +| size_of t => wide<t> k in c 1
+
+let sizes (n : u8) : usize
+  ensures result <= 7
+= bound n + bound 1u32

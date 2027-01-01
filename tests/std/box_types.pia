@@ -43,5 +43,5 @@ let types (rounds : int{1..1000000000}) : u64
   total
 
 (*
-// CHECK: 252 proved, 0 failed, 0 skipped
+// CHECK: 256 proved, 0 failed, 0 skipped
 *)

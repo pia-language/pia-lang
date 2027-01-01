@@ -489,8 +489,6 @@ private:
   Value argument(const TV &v, const Node &n);
 
   std::string typeName(Type t) { return sema::typeName(t); }
-  // The functions whose instance buffers are added (ensureStaticParams).
-  std::set<std::string> staticParamsAdded_;
   // Where each function's added static invariants are written, as
   // "file:first:last" lines, for an instance of a generic from a module
   // other than the static's, or its copy in another proof: the verifier
@@ -510,7 +508,8 @@ private:
   // in a buffer nested in an element. A buffer whose elements are wholly
   // spec-only cannot be, since its length is in code.
   static bool isSpecScalar(Type t) {
-    return mlir::isa_and_nonnull<UnboundedIntType, RealType, SortType>(t);
+    return mlir::isa_and_nonnull<UnboundedIntType, RealType, SortType,
+                                 NamesType>(t);
   }
   static bool hasCodeLeaf(Type t);
   static Type specInElement(Type e);
@@ -832,6 +831,9 @@ private:
   // generic type's static, whose buffer is the parameter `key`.
   bool perThread(const std::string &key) const;
   bool lockedState(const std::string &key) const;
+  // Whether tasks share the state, and each takes only the steps of a side that
+  // it holds (ADR 0144, section 4).
+  bool sidedState(const std::string &key) const;
 
   static bool hasStaticRef(const Node &n);
 
@@ -1581,6 +1583,7 @@ private:
   R genFinite(const Node &n, const Node &arg);
 
   R genToReal(const Node &n, const Node &arg);
+  R genNames(const Node &n, Type expected);
 
   std::optional<std::vector<std::string>> revealed(const Node &n);
 
@@ -1675,9 +1678,10 @@ private:
   R genLent(const Node &n);
 
   bool takeLent(const Node &clause, Value at, const std::optional<Place> &over,
-                bool mayGive);
+                bool mayGive, bool asked = false);
 
   bool takeLentParams(const Node &item);
+  bool sayLentParams(const Node &item);
 
   bool assumeLent(const Node &predicate);
 
@@ -1686,7 +1690,7 @@ private:
                  llvm::ArrayRef<Value> operands, std::vector<Lent> &out);
 
   bool takeBack(const std::vector<const Node *> &args,
-                llvm::ArrayRef<Lent> lents, llvm::StringRef callee);
+                llvm::ArrayRef<Lent> lents, const sema::FuncSig &sig);
 
   Value bytesOf(Location l, const Place &at);
 
@@ -1711,6 +1715,7 @@ private:
 
   std::pair<uint64_t, uint64_t> placeNeeds(Type elem);
   R viewWithin(const Node &n, SliceType sl, const Place &at, Value len);
+  void sayEach(mlir::Operation *view, Value ratio);
 
   static Value storageBuffer(Value v);
 
@@ -2251,6 +2256,7 @@ private:
   std::vector<sema::FuncSig *> valuesOf(const Node &a);
 
   std::vector<sema::FuncSig *> overloadSet(const std::string &name);
+  std::vector<sema::FuncSig *> meetingSet(const std::string &name);
 
   static std::string fromModule(const Node &item);
 
@@ -2443,6 +2449,7 @@ private:
                                 const std::vector<std::string> &mods,
                                 Type result);
 
+  std::string changesBeyond(const sema::FuncSig &fn, const Node &req);
   void queueContractLemma(const Node &req, const std::string &key,
                           const std::vector<std::string> &names,
                           const sema::FuncSig &found,
@@ -2545,6 +2552,10 @@ private:
   Value standInEq(Location l, Value a, Value b, Type t);
 
   Value standInSize(Location l, Type t);
+  Value saySize(Value v, Type t);
+  bool ofInstance(Type t);
+  mlir::Operation *lastMade();
+  void markSizeFacts(mlir::Operation *size, mlir::Operation *before);
   Value sizeSymbol(Location l, Type t);
 
   void notParametric(const sema::FuncSig &generic, const std::string &why);
@@ -2987,6 +2998,34 @@ private:
   }
 
   bool mayBuild(RecordType rt, const Node &at, llvm::StringRef what);
+
+  // --- `@side` (ADR 0144, section 4) --------------------------------------
+
+  // The record types whose values hold a side of a state with a name, by
+  // name: the state, the field that says of which name, and whether any number
+  // of values may hold the side of one name.
+  struct Side {
+    std::string state, field;
+    bool many = false;
+  };
+
+  void collectSides(const Node &program);
+  const Side *sideOf(Type t) const;
+  // Those that a `t` is, or holds.
+  void sidesIn(Type t, llvm::SmallVectorImpl<const Side *> &out,
+               unsigned depth = 0);
+  bool holdsSide(Type t);
+  std::set<std::string> sidesTaken(const sema::FuncSig &sig);
+  bool sideMade(RecordType rt, const Node &n, const Node &id);
+  void keepSides();
+  void eachSide(Value v, Type t, std::set<std::string> &said, unsigned depth,
+                llvm::function_ref<void(const Side &, Value)> each);
+  bool handSides(const Node &n, Value v, Type t, const std::string &how);
+  bool passSides(const Node &n, const sema::FuncSig &sig,
+                 llvm::ArrayRef<Value> operands);
+  bool captureSides(const Node &lam, const Captures &caps);
+  void lambdaSides(const sema::FuncSig &sig);
+  void checkSides(const Node &within, mlir::func::FuncOp f);
 
   bool ownsSlices(Type t, unsigned depth = 0);
 
@@ -4419,6 +4458,8 @@ private:
   bool launchItem_ = false;
   // Generating an instance of a generic, whose type arguments are known.
   bool inInstance_ = false;
+  // Those types.
+  std::vector<Type> instanceTypes_;
   unsigned loopDepth_ = 0;
   // How many quantifiers enclose the expression being generated.
   unsigned quantifierDepth_ = 0;
@@ -4526,6 +4567,10 @@ private:
   std::set<const void *> waits_;    // types marked `@waits` or `@migrates`
   std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
+  std::map<std::string, Side> sides_;    // types marked `@side`, by name
+  // The record literal that makes each side for one holder, by the function
+  // that it is in and the type.
+  std::map<std::pair<std::string, std::string>, std::string> sideSites_;
   std::map<std::string, Secret> secret_; // types marked `@secret`, by name
   // Types that say whether they may cross to another task, by name (#75).
   std::map<std::string, Crossing> crossing_;
@@ -4547,6 +4592,8 @@ private:
   // against their definitions once the generics are (#725).
   std::vector<std::tuple<const Node *, std::string, std::string>>
       genericInterfaceChecks_;
+  // The names given in each state, before the call that shareStatics is at.
+  std::map<std::string, Value> usedBefore_;
   // The generics, and higher-order functions' proofs (`f#proof`), that
   // this module's interfaces export: their proofs must hold here (#1338).
   std::set<std::string> exportedGenerics_;
@@ -4590,6 +4637,7 @@ private:
   const Node *length_ = nullptr;
   std::string solver_; // @solver(...) on it (ADR 0036)
   bool ghost_ = false; // generating a spec function or a lemma
+  bool freshOk_ = false; // at the value of a spec local, `fresh line`
   // While a spec write's place is generated, a spec field may be named
   // (ADR 0058); specFieldSeen_ says one was.
   bool specPlace_ = false;
@@ -4778,6 +4826,9 @@ private:
   // Whether the generic being checked takes the unknown size of a stand-in
   // (standInSize).
   bool sized_ = false;
+  // Whether the code being generated takes the size of a type that has none,
+  // such as unit (genSizeOf).
+  bool noBytes_ = false;
   // Module name from ModuleHeader (ADR 0088), for resolving canonical
   // generated theory names inside the defining module.
   std::string moduleName_;

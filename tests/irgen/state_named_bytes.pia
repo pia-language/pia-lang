@@ -1,0 +1,10 @@
+(* A state with a name has no bytes, as there is one for every integer, so its
+   type has none either (ADR 0144, section 3).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let seat (id : int) : mutable u32 = 0
+let main () : i32 = 0
+
+(*
+// CHECK: :5:31: error: a state with a name holds what no code reads, such as a value of a theory's sort, and 'u32' has bytes: a table of those is a container
+*)

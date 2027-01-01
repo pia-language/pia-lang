@@ -1,14 +1,14 @@
 (* Three threads take turns at a desk, each to add one to what it holds: none
-   of the additions is lost. tests/lean/Desk.lean reads what the calls of
-   `draw`, `called`, `take_turn` and `end_turn` do
-   here, and proves the same of any
-   number of threads (#81). *)
+   of the additions is lost. One that finds that it was called takes its turn at
+   once, and otherwise waits. tests/lean/Desk.lean reads what the calls of
+   `draw`, `called`, `stay`, `take_turn` and `end_turn` do here, and proves the
+   same of any number of threads (#81). *)
 import Pia.Sys.Thread.Threads { spawn, join }
-import Pia.Sync.Handover.Handovers { desk, desk_of, draw, called, take_turn, end_turn, close_desk }
+import Pia.Sync.Handover.Handovers { desk, desk_of, number, draw, called, stay, take_turn, end_turn, close_desk }
 
 let add_one (d : borrowed desk u32) (n : u32) : unit
-= let k = draw d in
-  let _ = called d k in
+= let k : mutable number = draw d in
+  if called d k = false then stay d k;
   let (pen, x) = take_turn d k in
   end_turn d pen (x +| n)
 
@@ -25,7 +25,8 @@ let none_lost () : bool @anyorder
   | Err _ -> true
   | Ok d ->
     let missed = program d in
-    let k = draw d in
+    let k : mutable number = draw d in
+    stay d k;
     let (pen, x) = take_turn d k in
     close_desk d pen;
     x +| missed = 3

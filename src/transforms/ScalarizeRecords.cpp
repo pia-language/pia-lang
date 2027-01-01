@@ -85,8 +85,8 @@ ArrayType lineRow(RecordType r) {
 bool onlySpec(RecordType r) {
   return llvm::all_of(llvm::enumerate(r.getFieldTypes()), [&](auto f) {
     if (r.isSpecField(f.index()) ||
-        mlir::isa<mlir::NoneType, UnboundedIntType, RealType, SortType>(
-            f.value()))
+        mlir::isa<mlir::NoneType, UnboundedIntType, RealType, SortType,
+                  NamesType>(f.value()))
       return true;
     auto inner = asRecord(f.value());
     return inner && onlySpec(inner);
@@ -280,7 +280,8 @@ Type elementOf(Type buffer) {
 // A spec-only field's buffer (ADR 0041) is erased by codegen, so the
 // length every field's buffer shares is read from the first field in code.
 bool specOnlyLeaf(Type buffer) {
-  return mlir::isa<UnboundedIntType, RealType, SortType>(elementOf(buffer));
+  return mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(
+      elementOf(buffer));
 }
 unsigned lengthCarrier(mlir::ValueRange buffers) {
   for (auto [i, b] : llvm::enumerate(buffers))
@@ -665,6 +666,8 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
                         rw.getStringAttr(op.getSymbol() + "$" + llvm::Twine(i)),
                         rw.getArrayAttr({v}));
       markThreadLeaf(op->getAttrDictionary(), i, *field);
+      if (auto starts = op->getAttr("pia.starts"))
+        field->setAttr("pia.starts", starts);
       fields.push_back(field);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
@@ -907,6 +910,14 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     for (unsigned j : castOrder(leafTypes, bytes)) {
       auto view = make<ViewOp>(rw, op.getLoc(), leafTypes[j], addr,
                                shared ? shared : len);
+      // The first field's view stands for them all: the elements of the record
+      // are in the buffer, and each other field is a part of them.
+      if (auto each = op->getAttr("pia.each"); each && !shared && bytes[j] != 0)
+        view->setAttr("pia.each", each);
+      else if (auto none = op->getAttr("pia.no_bytes"); none && !shared)
+        view->setAttr("pia.no_bytes", none);
+      else if (shared || bytes[j] == 0)
+        view->setAttr("pia.part", rw.getUnitAttr());
       if (bytes[j] == 0) {
         if (spec[j])
           view->setAttr(PiaDialect::getSpecStateAttrName(), rw.getUnitAttr());
@@ -1094,6 +1105,7 @@ struct TriggerLowering : mlir::OpConversionPattern<contract::TriggerOp> {
 constexpr llvm::StringLiteral kPublicResults = "pia.public_results";
 constexpr llvm::StringLiteral kPublicCarried = "pia.public_carried";
 constexpr llvm::StringLiteral kTold = "pia.told";
+constexpr llvm::StringLiteral kMayKeep = "pia.may_keep";
 
 template <typename Op> struct FlattenLowering : mlir::OpConversionPattern<Op> {
   using mlir::OpConversionPattern<Op>::OpConversionPattern;
@@ -1121,6 +1133,21 @@ template <typename Op> struct FlattenLowering : mlir::OpConversionPattern<Op> {
       for (auto [n, is] : llvm::zip(counts, marks.asArrayRef()))
         each.append(n, is);
       flat->setAttr(kPublicResults, rw.getDenseBoolArrayAttr(each));
+    }
+    // Which operands a call may keep (Gen::noteMayKeep): each of a record's
+    // fields is.
+    if (auto marks =
+            op->template getAttrOfType<mlir::DenseI32ArrayAttr>(kMayKeep)) {
+      llvm::SmallVector<uint32_t> bits(marks.size(), 0);
+      size_t at = 0;
+      for (auto [i, parts] : llvm::enumerate(adaptor.getOperands()))
+        for (size_t part = 0; part < parts.size(); ++part, ++at)
+          for (auto [to, from] : llvm::zip(bits, marks.asArrayRef()))
+            if (uint32_t(from) >> std::min<size_t>(i, 31) & 1)
+              to |= uint32_t(1) << std::min<size_t>(at, 31);
+      flat->setAttr(kMayKeep,
+                    rw.getDenseI32ArrayAttr(llvm::to_vector(llvm::map_range(
+                        bits, [](uint32_t b) { return int32_t(b); }))));
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
     unsigned next = 0;

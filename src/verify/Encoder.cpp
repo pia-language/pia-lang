@@ -976,6 +976,20 @@ void Encoder::runMeaning(const CalledAs &calls, const CalledAs &of,
         with.loose.insert(entry.getArgument(i));
     }
     state(with);
+    // Such a guard is dropped where the argument is known to be in its type.
+    // A row of its own has to say so: of any numbers it could be false.
+    if (known || how.find('l') != std::string::npos)
+      continue;
+    for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+      mlir::BlockArgument a = entry.getArgument(i);
+      if (how[i] == 'c')
+        continue;
+      if (auto it = mlir::dyn_cast<IntType>(a.getType()))
+        stateMeaning(inRange(args.values.lookup(a), it), Value());
+      else if (Value len = args.lengths.lookup(a);
+               len && mlir::isa<SliceType>(a.getType()))
+        stateMeaning(inRange(len, indexRange()), Value());
+    }
   }
 }
 
@@ -1290,6 +1304,11 @@ Type Encoder::sortOf(Type t) {
     std::string name = smtSymbol(so.getName());
     sorts_.insert(name);
     return mlir::smt::SortType::get(ctx_, name);
+  }
+  // The states with a name of their own (ADR 0144): one value per integer.
+  if (auto n = mlir::dyn_cast<NamesType>(t)) {
+    Type e = sortOf(n.getValueType());
+    return e ? mlir::smt::ArrayType::get(ctx_, intType(), e) : Type();
   }
   // A type parameter in a generic's proof (ADR 0043) is a record with no
   // fields, which ScalarizeRecords leaves there: an uninterpreted sort.

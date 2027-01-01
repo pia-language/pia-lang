@@ -1,4 +1,4 @@
-(* What a contract that calls a function gives, for check_test.sh. `step`
+(* What a contract that calls a function gives, for loops_test.sh. `step`
    reads `sum` at `n - 1`, which might be out of its type, so what `sum`
    promises is said where it is in it, and what `sum` asks for is known
    anywhere. What `third` promises names two other functions before it. *)

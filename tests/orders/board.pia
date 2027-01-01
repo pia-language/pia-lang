@@ -3,13 +3,13 @@
    tests/lean/Board.lean reads what the calls do here, and proves of any number
    of threads that no write races with another use of the pair (#81). *)
 import Pia.Sys.Thread.Threads { spawn, join }
-import Pia.Sync.Handover.Handovers { board, board_of, draw, may_read, may_write, start_read, look, end_read, start_write, end_write, close_board }
+import Pia.Sync.Handover.Handovers { board, board_of, draw, number, may_read, may_write, stay_to_read, stay_to_write, start_read, look, end_read, start_write, end_write, close_board }
 
 let pair = type { a : u32; b : u32 }
 
 let agree (b : borrowed board pair) : u32
-= let k = draw b in
-  let _ = may_read b k in
+= let k : mutable number = draw b in
+  if may_read b k = false then stay_to_read b k;
   let glass = start_read b k in
   let it = look b glass in
   let same = it.[0].a = it.[0].b in
@@ -17,8 +17,8 @@ let agree (b : borrowed board pair) : u32
   if same then 0 else 1
 
 let set_both (b : borrowed board pair) : unit
-= let k = draw b in
-  let _ = may_write b k in
+= let k : mutable number = draw b in
+  if may_write b k = false then stay_to_write b k;
   let (pen, p) = start_write b k in
   end_write b pen { a = p.a +| 1; b = p.b +| 1 }
 
@@ -39,6 +39,8 @@ let no_half_pair () : bool @anyorder
   | Err _ -> true
   | Ok b ->
     let right = program b in
-    let (pen, p) = start_write b (draw b) in
+    let k : mutable number = draw b in
+    stay_to_write b k;
+    let (pen, p) = start_write b k in
     close_board b pen;
     right && p.a = p.b

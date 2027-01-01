@@ -29,8 +29,8 @@ let main () : i32 =
   0
 
 (*
-// CHECK: statics_generic.pia:15:59: failed: the postcondition holds [generic]
-// CHECK: statics_generic.pia:14:62: failed: the postcondition holds [generic]
+// CHECK: statics_generic.pia:15:59: failed: the first value of 'box.over' meets its invariant [generic]
+// CHECK: statics_generic.pia:14:62: failed: 'spill' keeps the invariant of 'box.count' [generic]
 // CHECK: statics_generic.pia:27:3: proved: the assertion holds
 // CHECK: statics_generic.pia:28:3: proved: the assertion holds
 // CHECK: 19 proved, 2 failed, 0 skipped

@@ -351,6 +351,7 @@ pia_library(
         ":names",
         ":parts",
         ":reached",
+        ":spelt",
         ":terms",
     ],
 )
@@ -374,6 +375,7 @@ pia_library(
     deps = [
         ":core_file",
         ":forms",
+        ":listed",
         ":names",
         ":parts",
         ":terms",
@@ -450,6 +452,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":asked",
+        ":built",
         ":core_file",
         ":forms",
         ":given",
@@ -468,6 +471,19 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "built",
+    src = "Built.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":listed",
         ":terms",
     ],
 )
@@ -529,6 +545,7 @@ pia_library(
     deps = [
         ":core_file",
         ":forms",
+        ":spelt",
         ":terms",
     ],
 )
@@ -547,6 +564,17 @@ pia_library(
 )
 
 pia_library(
+    name = "spelt",
+    src = "Spelt.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "typed",
     src = "Typed.pia",
     target_compatible_with = PIA_TARGETS,
@@ -554,6 +582,7 @@ pia_library(
         ":core_file",
         ":forms",
         ":literals",
+        ":spelt",
         ":terms",
         ":values",
     ],
@@ -570,6 +599,54 @@ pia_library(
         ":forms",
         ":listed",
         ":names",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
+    name = "cuts",
+    src = "Cuts.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":given",
+        ":names",
+        ":starts",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
+    name = "shares",
+    src = "Shares.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":cuts",
+        ":forms",
+        ":given",
+        ":terms",
+        ":values",
+        ":written",
+    ],
+)
+
+pia_library(
+    name = "agreed",
+    src = "Agreed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asked",
+        ":core_file",
+        ":forms",
+        ":given",
+        ":names",
+        ":shares",
         ":terms",
         ":values",
         ":written",
@@ -606,16 +683,105 @@ pia_library(
 )
 
 pia_library(
+    name = "lends",
+    src = "Lends.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":held",
+        ":starts",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "tiles",
+    src = "Tiles.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":held",
+        ":lends",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "lasting",
+    src = "Lasting.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":held",
+        ":lends",
+        ":named",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "runs",
+    src = "Runs.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "telling",
+    src = "Telling.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":runs",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "copies",
+    src = "Copies.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "within",
+    src = "Within.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":forms",
+        ":held",
+        ":lends",
+        ":starts",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":alike",
         ":always",
+        ":agreed",
         ":asked",
         ":calls",
         ":contents",
         ":core_file",
+        ":cuts",
         ":forms",
         ":given",
         ":inlined",
@@ -628,10 +794,14 @@ pia_library(
         ":reached",
         ":restated",
         ":returns",
+        ":runs",
+        ":shares",
         ":starts",
         ":states",
+        ":telling",
         ":terms",
         ":values",
+        ":views",
         ":written",
     ],
 )
@@ -646,6 +816,7 @@ pia_library(
         ":core_file",
         ":forms",
         ":given",
+        ":inlined",
         ":names",
         ":promises",
         ":returns",
@@ -811,6 +982,7 @@ pia_binary(
         ":cells",
         ":claims",
         ":core_file",
+        ":copies",
         ":coverage",
         ":elements",
         ":ends",
@@ -826,8 +998,10 @@ pia_binary(
         ":inlined",
         ":instances",
         ":kernels",
+        ":lasting",
         ":laws",
         ":laying",
+        ":lends",
         ":literals",
         ":loops",
         ":meaning",
@@ -840,6 +1014,7 @@ pia_binary(
         ":reasons",
         ":returns",
         ":rounds",
+        ":runs",
         ":sayings",
         ":sizes",
         ":solver",
@@ -849,9 +1024,11 @@ pia_binary(
         ":sums",
         ":targets",
         ":terms",
+        ":tiles",
         ":typed",
         ":values",
         ":views",
+        ":within",
         ":written",
     ],
 )
@@ -1166,20 +1343,70 @@ sh_test(
         "$(rootpath :pia-check)",
         "$(rootpath testdata/covered.pia)",
         "$(rootpath testdata/theory.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/covered.pia",
+        "testdata/theory.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "facts_test",
+    size = "small",
+    srcs = ["facts_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
         "$(rootpath testdata/meaning.pia)",
+        "$(rootpath testdata/nested.pia)",
+        "$(rootpath testdata/inner.pia)",
         "$(rootpath testdata/cells.pia)",
         "$(rootpath testdata/calls.pia)",
+        "$(rootpath testdata/division.pia)",
         "$(rootpath testdata/ranges.pia)",
         "$(rootpath testdata/elements.pia)",
-        "$(rootpath testdata/division.pia)",
-        "$(rootpath testdata/names.pia)",
-        "$(rootpath testdata/nested.pia)",
         "$(rootpath testdata/sizes.pia)",
+        "$(rootpath testdata/names.pia)",
+        "$(rootpath testdata/chosen.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/calls.pia",
+        "testdata/cells.pia",
+        "testdata/chosen.pia",
+        "testdata/division.pia",
+        "testdata/elements.pia",
+        "testdata/inner.pia",
+        "testdata/meaning.pia",
+        "testdata/names.pia",
+        "testdata/nested.pia",
+        "testdata/ranges.pia",
+        "testdata/sizes.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "loops_test",
+    size = "small",
+    srcs = ["loops_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
         "$(rootpath testdata/told.pia)",
         "$(rootpath testdata/whiles.pia)",
         "$(rootpath testdata/carried.pia)",
         "$(rootpath testdata/slices.pia)",
-        "$(rootpath testdata/inner.pia)",
+        "$(rootpath testdata/eased.pia)",
+        "$(rootpath testdata/twofold.pia)",
         "$(rootpath testdata/aborts.pia)",
         "$(rootpath testdata/made.pia)",
         "$(rootpath testdata/again.pia)",
@@ -1187,9 +1414,13 @@ sh_test(
         "$(rootpath testdata/asked.pia)",
         "$(rootpath testdata/views.pia)",
         "$(rootpath testdata/counted.pia)",
-        "$(rootpath testdata/assumed.pia)",
-        "$(rootpath testdata/eased.pia)",
         "$(rootpath testdata/starts.pia)",
+        "$(rootpath testdata/assumed.pia)",
+        "$(rootpath testdata/lent_sums.pia)",
+        "$(rootpath testdata/exacts.pia)",
+        "$(rootpath testdata/clamped.pia)",
+        "$(rootpath testdata/left.pia)",
+        "$(rootpath testdata/shared.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1197,26 +1428,20 @@ sh_test(
         "testdata/again.pia",
         "testdata/asked.pia",
         "testdata/assumed.pia",
-        "testdata/calls.pia",
         "testdata/carried.pia",
-        "testdata/cells.pia",
+        "testdata/clamped.pia",
         "testdata/counted.pia",
-        "testdata/covered.pia",
-        "testdata/division.pia",
         "testdata/eased.pia",
-        "testdata/elements.pia",
+        "testdata/exacts.pia",
         "testdata/held.pia",
-        "testdata/inner.pia",
+        "testdata/left.pia",
+        "testdata/lent_sums.pia",
         "testdata/made.pia",
-        "testdata/meaning.pia",
-        "testdata/names.pia",
-        "testdata/nested.pia",
-        "testdata/ranges.pia",
-        "testdata/sizes.pia",
+        "testdata/shared.pia",
         "testdata/slices.pia",
         "testdata/starts.pia",
-        "testdata/theory.pia",
         "testdata/told.pia",
+        "testdata/twofold.pia",
         "testdata/views.pia",
         "testdata/whiles.pia",
         ":pia-check",
@@ -1311,10 +1536,40 @@ sh_test(
         "$(rootpath testdata/aimed.pia)",
         "$(rootpath testdata/parts.pia)",
         "$(rootpath testdata/grids.pia)",
+        "$(rootpath testdata/named.pia)",
+        "$(rootpath testdata/sided.pia)",
+        "$(rootpath testdata/anywhere.pia)",
+        "$(rootpath testdata/begun.pia)",
+        "$(rootpath testdata/computed.pia)",
+        "$(rootpath testdata/matched.pia)",
+        "$(rootpath testdata/fronts.pia)",
+        "$(rootpath testdata/regained.pia)",
+        "$(rootpath testdata/before.pia)",
+        "$(rootpath testdata/widths.pia)",
+        "$(rootpath testdata/stateful.pia)",
+        "$(rootpath testdata/measured.pia)",
+        "$(rootpath testdata/sworn.pia)",
+        "$(rootpath testdata/unnamed.pia)",
+        "$(rootpath testdata/doubly.pia)",
+        "$(rootpath testdata/elsewhere.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/always.pia",
+        "testdata/anywhere.pia",
+        "testdata/begun.pia",
+        "testdata/computed.pia",
+        "testdata/fronts.pia",
+        "testdata/regained.pia",
+        "testdata/before.pia",
+        "testdata/widths.pia",
+        "testdata/stateful.pia",
+        "testdata/measured.pia",
+        "testdata/sworn.pia",
+        "testdata/unnamed.pia",
+        "testdata/doubly.pia",
+        "testdata/elsewhere.pia",
+        "testdata/matched.pia",
         "testdata/called.pia",
         "testdata/distances.pia",
         "testdata/ended.pia",
@@ -1350,6 +1605,8 @@ sh_test(
         "testdata/aimed.pia",
         "testdata/parts.pia",
         "testdata/grids.pia",
+        "testdata/named.pia",
+        "testdata/sided.pia",
         "testdata/handed.pia",
         "testdata/arrays.pia",
         "testdata/inside.pia",
@@ -1381,6 +1638,25 @@ sh_test(
 )
 
 sh_test(
+    name = "counting_test",
+    size = "small",
+    srcs = ["counting_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/counting.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/counting.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
     name = "gone_test",
     size = "small",
     srcs = ["gone_test.sh"],
@@ -1400,6 +1676,164 @@ sh_test(
 )
 
 sh_test(
+    name = "yielded_test",
+    size = "small",
+    srcs = ["yielded_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/yielded.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/yielded.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "lends_test",
+    size = "small",
+    srcs = ["lends_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/lends.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/lends.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "owned_test",
+    size = "small",
+    srcs = ["owned_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/owned.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/owned.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "lasting_test",
+    size = "small",
+    srcs = ["lasting_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/opened.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/opened.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "runs_test",
+    size = "small",
+    srcs = ["runs_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/secrets.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/secrets.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "telling_test",
+    size = "small",
+    srcs = ["telling_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/telling.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/telling.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "copies_test",
+    size = "small",
+    srcs = ["copies_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/instances.pia)",
+        "$(rootpath testdata/wholes.pia)",
+        "$(rootpath testdata/twins.pia)",
+        "$(rootpath testdata/taken.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/instances.pia",
+        "testdata/taken.pia",
+        "testdata/twins.pia",
+        "testdata/wholes.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "within_test",
+    size = "small",
+    srcs = ["within_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/casts.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/casts.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
     name = "held_test",
     size = "small",
     srcs = ["held_test.sh"],
@@ -1408,10 +1842,33 @@ sh_test(
         "$(rootpath //tools/piac)",
         "$(rootpath :pia-check)",
         "$(rootpath testdata/keeping.pia)",
+        "$(rootpath testdata/keeping_parts.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/keeping.pia",
+        "testdata/keeping_parts.pia",
+        ":pia-check",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "marks_test",
+    size = "small",
+    srcs = ["marks_test.sh"],
+    args = [
+        "$(rootpath core_files.sh)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-check)",
+        "$(rootpath testdata/marks.pia)",
+        "$(rootpath testdata/marks_on.pia)",
+    ],
+    data = [
+        "core_files.sh",
+        "testdata/marks.pia",
+        "testdata/marks_on.pia",
         ":pia-check",
         "//tools/piac",
     ],

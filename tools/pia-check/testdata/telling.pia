@@ -1,0 +1,35 @@
+(* What calls tell, for tools/pia-check/telling_test.sh: each goal of a call that
+   tells something asks that all of it is the same in two runs. *)
+let key = type { raw : u32; low : int{0..99} } @secret(shown, over, both)
+let shown (k : key) : u32
+  tells k.raw
+= k.raw
+let over (k : key) (limit : u32) : bool
+  tells k.low < limit
+= k.low < limit
+(* Two clauses: a goal that asks for one of them asks too little. *)
+let both (k : key) : u32
+  tells k.raw
+  tells k.low
+= k.raw +| k.low
+let passed (k : key) : u32
+  tells k.raw
+= shown k
+let twice (k : key) : u32
+  tells k.raw
+  tells k.low
+= both k
+(* In a branch that both runs take. *)
+let either (k : key) (n : u32) : u32
+  tells k.raw
+= if n < 7 then shown k else 0
+(* What this one tells is no parameter: no rule here says yet. *)
+let below (k : key) (limit : u32) : bool
+  tells k.low < limit
+= over k limit
+(* In a loop: the goal says what an iteration knows of both runs. *)
+let looped (k : key) (n : u32) : u32
+  tells k.raw
+= let t : mutable u32 = 0 in
+  for i in 0 .. n do t <- shown k done;
+  t

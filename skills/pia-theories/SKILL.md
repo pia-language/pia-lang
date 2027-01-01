@@ -131,7 +131,7 @@ layer.pia:13:5: proved: the model 'bits' meets the axiom 'Alloc.give_live' [smt]
 
 When the upper layer states cost bounds (`costs`, ADR 0062), the lower layer's operations should promise theirs in the theory's terms, such as `costs less <= Pia.Math.Log.bits (size m)`, so a client bounds its own cost without seeing the representation. An interface or a concept's requirement may state `costs` like `ensures`, and importers count calls by it.
 
-A module that keeps such a layer in its own state can list that state in its interface, `let steps : fixed Stack.items`, and other modules then prove against it with `Stack`'s axioms, without a handle to pass around (ADR 0144; `tests/modules/state_listed.pia`).
+A module that keeps such a layer in its own state can list that state in its interface, `let steps : fixed Stack.items`, and other modules then prove against it with `Stack`'s axioms, without a handle to pass around (ADR 0144; `tests/modules/state_listed.pia`). One that hands out many such things, as a queue with two ends, has a state for each name, `let line (id : int) : mutable Chan.chan`, and its handles carry the name (`tests/verify/state_named.pia`). Where the handles go to several threads, the theory says which of them may take each step, `let side receiver = recv`, and piac proves of each promise that the others cannot undo it (`tests/verify/state_sides.pia`).
 
 ## 5. Measure again, and report
 

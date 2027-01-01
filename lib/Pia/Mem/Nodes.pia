@@ -1264,13 +1264,13 @@ let push_open (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
 (* Puts hole s on the holes stack, unless the stack is full. *)
 let push_hole (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (s : usize) : unit
   with books, lent_k, lent_v, lent_i
-= if g.nholes < len g.hls.slot then
-    (let q : u32 = s in
-     g.hls.slot.[g.nholes] <- q;
-     g.nholes <- g.nholes + 1;
-     shapes g;
-     model_kept (old g) g)
-  else ()
+= (if g.nholes < len g.hls.slot then
+     (let q : u32 = s in
+      g.hls.slot.[g.nholes] <- q;
+      g.nholes <- g.nholes + 1)
+   else ());
+  shapes g;
+  model_kept (old g) g
 
 (* Emptying segment j, every slot of which is free, keeps the model. *)
 let lemma model_vacated (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) (j : usize) : unit

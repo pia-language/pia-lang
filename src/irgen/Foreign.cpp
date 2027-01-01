@@ -1133,13 +1133,17 @@ bool Gen::sizeUnknown(Type t) {
 // The bytes an element of `t` takes, which for a type that holds a type
 // parameter's are at least those of its other fields.
 Value Gen::elementSize(Location l, Type t) {
-  if (!sizeUnknown(t))
-    return counterConst(l, elementBytes(t));
-  Value s = standInSize(l, t);
+  if (!sizeUnknown(t)) {
+    uint64_t bytes = elementBytes(t);
+    noBytes_ |= bytes == 0 && !contract_ && !ghost_;
+    return saySize(counterConst(l, bytes), t);
+  }
   auto rec = mlir::dyn_cast<RecordType>(t);
   uint64_t least = elementBytes(t);
   if (!rec || standIns_.contains(t) || least <= 1 || contract_ || ghost_)
-    return s;
+    return standInSize(l, t);
+  mlir::Operation *before = lastMade();
+  Value s = sizeSymbol(l, t);
   // A field that is a record with a size of its own is counted by it. One of a
   // type parameter's may take no bytes at all.
   Value sum;
@@ -1165,17 +1169,20 @@ Value Gen::elementSize(Location l, Type t) {
   Value all = counterConst(l, least);
   if (sum)
     all = exactWrap(create<AddOp>(l, types_.usize(), sum, all, wrap));
-  derivedAssume(l, cmp(l, CmpPredicate::ge, s, all));
   // With its type parameters' fields, which `least` leaves out, that is all
   // there is: a buffer of records is one buffer per field, with no padding.
-  if (!exact)
+  if (!exact) {
+    derivedAssume(l, cmp(l, CmpPredicate::ge, s, all));
+    markSizeFacts(s.getDefiningOp(), before);
     return s;
+  }
   Value whole = all;
   for (auto [i, f] : llvm::enumerate(rec.getFieldTypes()))
     if (!rec.isSpecField(i) && standIns_.contains(f))
       whole = exactWrap(
           create<AddOp>(l, types_.usize(), whole, sizeSymbol(l, f), wrap));
   derivedAssume(l, cmp(l, CmpPredicate::eq, s, whole));
+  markSizeFacts(s.getDefiningOp(), before);
   return s;
 }
 
@@ -1187,8 +1194,8 @@ Value Gen::bytesOfRecords(Location l, const Place &at) {
   auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
   Value have = create<FromIndexOp>(
       l, usize, create<LenOp>(l, b_.getIndexType(), at.buffer));
-  Value count =
-      exactWrap(create<MulOp>(l, usize, have, elementSize(l, held), wrap));
+  Value each = elementSize(l, held);
+  Value count = exactWrap(create<MulOp>(l, usize, have, each, wrap));
   auto start = create<AddressOp>(l, b_.getIndexType(), at.buffer);
   start->setAttr("pia.vouched", b_.getUnitAttr());
   Type byte = types_.builtin("u8");
@@ -1197,6 +1204,7 @@ Value Gen::bytesOfRecords(Location l, const Place &at) {
                              toIndex(l, count));
   for (const char *mark : {"pia.within", "pia.aligned", "pia.vouched"})
     view->setAttr(mark, b_.getUnitAttr());
+  sayEach(view, each);
   // It starts where the buffer does.
   auto first = create<AddressOp>(l, b_.getIndexType(), view.getResult());
   first->setAttr("pia.bytes", b_.getI64IntegerAttr(1));
@@ -1216,14 +1224,15 @@ Value Gen::bytesOf(Location l, const Place &at) {
   auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
   Value have = create<FromIndexOp>(
       l, usize, create<LenOp>(l, b_.getIndexType(), at.buffer));
-  Value count = exactWrap(
-      create<MulOp>(l, usize, have, counterConst(l, elementBytes(held)), wrap));
+  Value each = counterConst(l, elementBytes(held));
+  Value count = exactWrap(create<MulOp>(l, usize, have, each, wrap));
   Value start = create<FromIndexOp>(
       l, usize, create<AddressOp>(l, b_.getIndexType(), at.buffer));
   auto view =
       create<ViewOp>(l, SliceType::get(&ctx_, byte), start, toIndex(l, count));
   for (const char *mark : {"pia.within", "pia.aligned"})
     view->setAttr(mark, b_.getUnitAttr());
+  sayEach(view, each);
   return view.getResult();
 }
 
@@ -1274,7 +1283,8 @@ R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
   uint64_t from = elementBytes(held);
   const auto [size, align] = placeNeeds(elem);
   const bool sized = !sizeUnknown(elem);
-  Value bytes = sized ? counterConst(l, size) : elementSize(l, elem);
+  Value bytes =
+      sized ? saySize(counterConst(l, size), elem) : elementSize(l, elem);
   auto mode = OverflowModeAttr::get(&ctx_, OverflowMode::proof);
   Value lo = counterConst(l, 0);
   for (auto [less, by] : at.steps)
@@ -1317,6 +1327,8 @@ R Gen::viewWithin(const Node &n, SliceType sl, const Place &at, Value len) {
   auto view = create<ViewOp>(l, sl, start, len);
   view->setAttr("pia.within", b_.getUnitAttr());
   view->setAttr("pia.unsafe", b_.getUnitAttr());
+  if (from == 1)
+    sayEach(view, bytes);
   // Nothing checks that what the bytes hold is a value of the elements on
   // either side, so the trust report lists it (#2401).
   if (!anyPattern(elem) || !anyPattern(held))
@@ -1387,6 +1399,9 @@ R Gen::genView(const Node &n, Type expected) {
         (itemNow_ && syntax::allowsLint(*itemNow_, "unsafe_hazard")))
       op->setAttr("pia.accepted", b_.getUnitAttr());
   }
+  // Elements that take no bytes, or none of them: nothing is there.
+  if (erased || asked == 0)
+    op->setAttr("pia.no_bytes", b_.getUnitAttr());
   if (!mlir::isa<IntType>(sl.getElementType()))
     op->setAttr("pia.raw", b_.getUnitAttr());
   writable_.insert(&n);

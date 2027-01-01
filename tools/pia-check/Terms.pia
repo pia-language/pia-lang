@@ -32,6 +32,14 @@ interface Terms = sig
     ensures result = get xs i
   let mark : (xs : [u8]) -> (i : usize) -> u8
     ensures result = flag xs i
+  (** Two terms that one number v names: 1 more than the first, or 0. *)
+  let spec former : (v : u32) -> u32
+  (** 1 more than the second, or 0. *)
+  let spec latter : (v : u32) -> u32
+  let the_former : (v : u32) -> u32
+    ensures result = former v
+  let the_latter : (v : u32) -> u32
+    ensures result = latter v
   (** The sort of a number that piac counts with: class 49 is that of 68 bits,
       and 66 that of 132. *)
   let spec wide : (k : u8) -> bool
@@ -260,3 +268,19 @@ let unify (c : core) (l : logic) (exact : bool) (made : [u32]) (subst : inout mu
       if z <> 0 then put subst (at + t) z else ()
     done;
     true)
+
+let spec former (v : u32) : u32 @opaque
+= v % 65536
+
+let spec latter (v : u32) : u32 @opaque
+= v / 65536
+
+let the_former (v : u32) : u32
+  ensures result = former v
+with former
+= v % 65536
+
+let the_latter (v : u32) : u32
+  ensures result = latter v
+with latter
+= v / 65536

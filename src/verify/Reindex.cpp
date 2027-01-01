@@ -89,8 +89,10 @@ sliceOf(mlir::Block &body, llvm::ArrayRef<Value> values) {
     if (auto a = mlir::dyn_cast<BlockArgument>(v)) {
       // An argument of the body itself is a bound variable, which `values`
       // never depend on; one of an enclosing block is in scope throughout.
-      if (a.getOwner() != &body &&
-          body.getParentOp()->isAncestor(a.getOwner()->getParentOp()))
+      // That block may still be being built, and then has no parent yet.
+      Operation *binder = a.getOwner()->getParentOp();
+      if (a.getOwner() != &body && binder &&
+          body.getParentOp()->isAncestor(binder))
         return std::nullopt;
       continue;
     }

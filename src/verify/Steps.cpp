@@ -145,11 +145,13 @@ bool Encoder::step(Operation *op) {
       // Its elements are those of a buffer that nothing else names.
       assume(term(t.getValues()[2]));
       ownTells_.push_back(
-          {arrays_.lookup(t.getValues()[0]), term(t.getValues()[1]), {}});
+          {arrays_.lookup(t.getValues()[0]), term(t.getValues()[1]), {}, op});
       return true;
     }
-    for (Value v : t.getValues())
+    for (Value v : t.getValues()) {
       ownTells_.push_back(toldOf(v));
+      ownTells_.back().by = op;
+    }
     return true;
   }
 
@@ -366,6 +368,10 @@ bool Encoder::step(Operation *op) {
     if (auto own = a->getAttrOfType<mlir::StringAttr>("pia.claim"))
       claim = own;
     recordAccess(a);
+    // One that only asks holds of nothing after it: it is no part of the
+    // program, and a false one would prove those that follow.
+    llvm::SaveAndRestore<Value> asks(
+        assumeAs_, a->hasAttr("pia.asks") ? boolConst(true) : assumeAs_);
     goal(ObligationKind::assert_, op,
          claim ? claim.getValue().str() : "the assertion holds",
          term(a.getPredicate()), false);

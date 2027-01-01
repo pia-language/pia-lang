@@ -190,6 +190,64 @@ lean_check_test(
     src = "Starts.lean",
 )
 
+# That the slice which a call has for a clause `unsafe lent at n` is those n
+# bytes, by the rules of pia-check's Lends.pia (ADR 0148).
+lean_check_test(
+    name = "lends_test",
+    src = "Lends.lean",
+)
+
+# That no two iterations of a parallel loop share a cell that one of them
+# writes, by the rules of pia-check's Tiles.pia (ADR 0060).
+lean_check_test(
+    name = "tiles_test",
+    src = "Tiles.lean",
+)
+
+# That a slice has the elements of its buffer from where it starts, and that a
+# call that is given one leaves the rest, by the rules of pia-check's Cuts.pia
+# (ADR 0122).
+lean_check_test(
+    name = "cuts_test",
+    src = "Cuts.lean",
+)
+
+# That the iterations of a parallel loop leave the cells that are another's, or
+# nobody's, as they were, by the rules of pia-check's Shares.pia (ADR 0122).
+lean_check_test(
+    name = "shares_test",
+    src = "Shares.lean",
+)
+
+# That a view of a buffer as another type stays in the buffer, by the rules of
+# pia-check's Within.pia (ADR 0148).
+lean_check_test(
+    name = "within_test",
+    src = "Within.lean",
+)
+
+# That a module's state has its invariant whenever code opens it, by the rules
+# of pia-check's Lasting.pia (ADR 0122).
+lean_check_test(
+    name = "lasting_test",
+    src = "Lasting.lean",
+)
+
+# That a goal about two runs may have each fact twice, and the function's other
+# goals too, by the rules of pia-check's Runs.pia (ADR 0122).
+lean_check_test(
+    name = "runs_test",
+    src = "Runs.lean",
+)
+
+# That an instance with its generic's code, and one type put for each that the
+# proof knows nothing of, is one that the proof is about, by the rules of
+# pia-check's Copies.pia (ADR 0122).
+lean_check_test(
+    name = "copies_test",
+    src = "Copies.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and

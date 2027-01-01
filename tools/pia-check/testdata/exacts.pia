@@ -1,0 +1,51 @@
+(* What a real division asks of its divisor, how long a number of 20 digits is,
+   how far a contract may shift, and more functions than the file has terms,
+   for loops_test.sh: nothing here is left to the compiler's word. *)
+let ratio = type { num : i64; den : i64 }
+
+let spec value (r : ratio) : real
+  requires r.den > 0
+= real r.num / real r.den
+
+let spec half (x : real) : real
+  requires x > 0.0
+  ensures result < x
+= x / 2.0
+
+let mix (x : u64) : u64 @overflow(wrap)
+= (x ^ (x >> 30)) * 13787848793156543929
+
+let ceil (x : u8) : u8
+  requires x <= 128
+  ensures popcount result = 1 && x <= result
+  ensures x > 1 ==> result < 2 * x
+= if x <= 1 then 1 else 1 << (8 - clz (x - 1))
+
+let ones (x : u8) : int{0..8}
+  ensures x >> (8 - result) = (1 << result) - 1
+  ensures result < 8 ==> (x >> (7 - result)) & 1 = 0
+= clz (~x)
+
+(* Values that no goal names: each is counted as a value, but has no term. *)
+let use0 (x : u8) (y : u8) : u8 = x
+let use1 (x : u8) (y : u8) : u8 = x
+let use2 (x : u8) (y : u8) : u8 = x
+let use3 (x : u8) (y : u8) : u8 = x
+let use4 (x : u8) (y : u8) : u8 = x
+let use5 (x : u8) (y : u8) : u8 = x
+let use6 (x : u8) (y : u8) : u8 = x
+let use7 (x : u8) (y : u8) : u8 = x
+let use8 (x : u8) (y : u8) : u8 = x
+let use9 (x : u8) (y : u8) : u8 = x
+let use10 (x : u8) (y : u8) : u8 = x
+let use11 (x : u8) (y : u8) : u8 = x
+let use12 (x : u8) (y : u8) : u8 = x
+let use13 (x : u8) (y : u8) : u8 = x
+let use14 (x : u8) (y : u8) : u8 = x
+let use15 (x : u8) (y : u8) : u8 = x
+
+let same (x : u8) : u8 = x
+
+let passed (x : u8) : u8
+  ensures result <= 255
+= same x

@@ -1,0 +1,37 @@
+(* What lends_test.sh asks pia-check about: calls that lend bytes, and what the
+   functions called ask for (ADR 0148). *)
+module Lends @trusted
+
+let one (at : u64) (v : u64) : unit
+  requires unsafe lent at 8 && at % 8 = 0
+= let w : mutable [u64] = unsafe view at 1 in w.[0] <- v
+
+let some (n : int{1..100}) (at : u64) : unit
+  requires unsafe lent at (n * 8 + 4) && at % 4 = 0
+= let w : mutable [u32] = unsafe view at 1 in w.[0] <- 0
+
+(* From the start of a buffer, and from further on. *)
+let at_start (b : inout mutable [u8]) : unit
+  requires len b = 32 && unsafe pointer b % 8 = 0
+= one (unsafe pointer b) 1
+
+let further (b : inout mutable [u8]) (i : int{0..2}) : unit
+  requires len b = 32 && unsafe pointer b % 8 = 0
+= one (unsafe pointer b + 8 + i * 8) 1
+
+(* Of what it was lent. *)
+let on (at : u64) : unit
+  requires unsafe lent at 16 && at % 8 = 0
+= one (at + 8) 2
+
+(* As many as a parameter says. *)
+let as_many (at : u64) (n : int{1..9}) : unit
+  requires unsafe lent at 100 && at % 8 = 0
+= some n at
+
+(* The bytes of a buffer of words, whose other words are as they were. *)
+let word (b : inout mutable [u64]) (i : int{1..2}) : u64
+  requires len b = 4 && b.[0] = 1
+  ensures result = 1
+= one (unsafe pointer b + i * 8) 3;
+  b.[0]

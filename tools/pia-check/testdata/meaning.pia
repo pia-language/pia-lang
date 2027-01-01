@@ -1,4 +1,4 @@
-(* What check_test.sh checks the facts of: calls of a function in a
+(* What facts_test.sh checks the facts of: calls of a function in a
    specification, whose range holds of every argument and whose
    postcondition and definition hold where its precondition does. *)
 let rec spec sum (xs : [u8]) (n : usize) : u64

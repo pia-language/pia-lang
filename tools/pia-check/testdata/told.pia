@@ -1,5 +1,5 @@
 (* A loop whose invariant calls a function of a specification, for
-   check_test.sh. The fact that the invariant is names what the call gives,
+   loops_test.sh. The fact that the invariant is names what the call gives,
    and the goals that prove it have the call itself. *)
 let rec spec mix (xs : [u8]) (n : usize) : u8
   requires n <= len xs

@@ -34,6 +34,25 @@ interface Parts = sig
   let spec before : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (lo : u32) -> (v : u32) -> u32
   (** What term w applies. *)
   let spec head : (l : logic) -> (b : base) -> (w : u32) -> u32
+  (** Term w is the tag of something of type s. *)
+  let spec tag_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (w : u32) -> bool
+  let is_tag_of : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (w : u32) -> bool
+    ensures result = tag_of c l b s w
+  (** Term w is column j of something of type s, made by the constructor that
+      operation o says. *)
+  let spec column_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (w : u32) -> (j : u32) -> bool
+  (** Value v is one that operation o takes out of a value of type s, the first
+      of which is lo, and w is the term for it: for a slice the term for its
+      length, and that for what it has. *)
+  let spec part_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_part_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = part_of c k l b o s lo v w
+  let spec long_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_long_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = long_of c k l b o s lo v w
+  let spec held_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+  let is_held_of : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (o : usize) -> (s : usize) -> (lo : u32) -> (v : u32) -> (w : u32) -> bool
+    ensures result = held_of c k l b o s lo v w
   (** Term w is the tag of what operation o is given. *)
   let spec tagged : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> bool
   let is_tagged : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> bool
@@ -123,11 +142,14 @@ let rec spec before (c : core) (k : code) (l : logic) (b : base) (lo : u32) (v :
 
 let spec head (l : logic) (b : base) (w : u32) : u32 = get l.top (b.term + arg_of l (b.term + w) 0)
 
-let spec tagged (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool @opaque
-= let s = get k.types (b.value + operand k o 0) in
-  let e : u64 = start l.nend (head l b w) + 10 + name_of c l s in
-  has k o 1 && known n b (operand k o 0) && applied c l b w (term_at k b (operand k o 0)) && speaks_of c l (head l b w) s &&
+let spec tag_of (c : core) (l : logic) (b : base) (s : usize) (w : u32) : bool @opaque
+= let e : u64 = start l.nend (head l b w) + 10 + name_of c l s in
+  applied c l b w (arg_of l (b.term + w) 1) && speaks_of c l (head l b w) s &&
   get l.nend (head l b w) = e + 4 && flag l.names (e + 1) = 116 && flag l.names (e + 2) = 97 && flag l.names (e + 3) = 103
+
+let spec tagged (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool @opaque
+= has k o 1 && known n b (operand k o 0) && arg_of l (b.term + w) 1 = term_at k b (operand k o 0) &&
+  tag_of c l b (get k.types (b.value + operand k o 0)) w
 
 (* The measure is between `kind="` and `"`. *)
 let spec gauged (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool @opaque
@@ -178,18 +200,27 @@ let spec dwindles (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b :
   exists (m in 0 .. get k.takes f). leads c k f b m && deep c k l n b (get k.types (b.value + m)) m x && deep c k l n b (get k.types (b.value + m)) (operand k o m) y
 
 (* The constructor is between `ctor="` and `"`. *)
-let spec column (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) (j : u32) : bool @opaque
-= let s = get k.types (b.value + operand k o 0) in
-  let e : near = start l.nend (head l b w) + 11 + name_of c l s in
+let spec column_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (w : u32) (j : u32) : bool @opaque
+= let e : near = start l.nend (head l b w) + 11 + name_of c l s in
   let p = start l.nend (get k.detail o) in
   let to = get l.nend (get k.detail o) in
   let z = get l.nend (head l b w) in
   let m : int{0..65} = if to < p then 0 else if to - p < 8 || to - p > 71 then 0 else to - p - 7 in
-  has k o 1 && known n b (operand k o 0) && applied c l b w (term_at k b (operand k o 0)) && speaks_of c l (head l b w) s &&
+  applied c l b w (arg_of l (b.term + w) 1) && speaks_of c l (head l b w) s &&
   means c.class k.detail o = 209 && m <> 0 && j < 1000 && e <= 0xffff_ffff && p <= 0xffff_ff00 &&
   same_text l.names (if p <= 0xffff_ff00 then p + 6 else 0) e m && flag l.names (e + m) = 46 &&
   z > e + m + 1 && z <= e + m + 5 &&
   spelt l.names (if e <= 0xffff_ffff then e + m + 1 else 0) (if z > e + m + 1 && z <= e + m + 5 then z - (e + m + 1) else 0) j
+
+let spec column (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) (j : u32) : bool @opaque
+= has k o 1 && known n b (operand k o 0) && arg_of l (b.term + w) 1 = term_at k b (operand k o 0) &&
+  column_of c k l b o (get k.types (b.value + operand k o 0)) w j
+
+let spec part_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
+= means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 1 && column_of c k l b o s w (before c k l b lo v)
+
+let spec long_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
+= means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 2 && column_of c k l b o s w (before c k l b lo v +| 1)
 
 let spec part (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
 = means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 1 && column c k l n b o w (before c k l b lo v)
@@ -202,6 +233,10 @@ let spec opens (c : core) (l : logic) (b : base) (w : u32) (u : u32) : bool @opa
   let e = get l.nend (head l b w) in
   applied c l b w u && recursive l.names p && flag l.names (p + 10) = 98 && flag l.names (p + 11) = 117 && flag l.names (p + 12) = 102 &&
   e > p + 16 && flag l.names (e - (if e < 3 then e else 3)) = 46 && flag l.names (e - (if e < 2 then e else 2)) = 97 && flag l.names (e - (if e < 1 then e else 1)) = 116
+
+let spec held_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
+= means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 2 &&
+  opens c l b w (arg_of l (b.term + w) 1) && column_of c k l b o s (arg_of l (b.term + w) 1) (before c k l b lo v)
 
 let spec part_held (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) (w : u32) : bool @opaque
 = means c.class c.oname o = 211 && lo <= v && v < get k.made o && columns c l (get k.types (b.value + v)) = 2 &&
@@ -263,15 +298,20 @@ let the_head (l : logic) (b : base) (w : u32) : u32
 = let tb : usize = b.term in
   row l.top (tb + nth_arg l (tb + w) 0)
 
+let is_tag_of (c : core) (l : logic) (b : base) (s : usize) (w : u32) : bool
+with tag_of
+= let tb : usize = b.term in
+  let h = the_head l b w in
+  let e : usize = from_row l.nend h + 10 + the_name c l s in
+  is_applied c l b w (nth_arg l (tb + w) 1) && does_speak c l h s &&
+  row l.nend h = e + 4 && mark l.names (e + 1) = 116 && mark l.names (e + 2) = 97 && mark l.names (e + 3) = 103
+
 let is_tagged (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool
 with tagged
 = let x = the_operand k o 0 in
   let vb : usize = b.value in
-  let s = row k.types (vb + x) in
-  let h = the_head l b w in
-  let e : usize = from_row l.nend h + 10 + the_name c l s in
-  does_have k o 1 && is_known n b x && is_applied c l b w (the_term k b x) && does_speak c l h s &&
-  row l.nend h = e + 4 && mark l.names (e + 1) = 116 && mark l.names (e + 2) = 97 && mark l.names (e + 3) = 103
+  let tb : usize = b.term in
+  does_have k o 1 && is_known n b x && nth_arg l (tb + w) 1 = the_term k b x && is_tag_of c l b (row k.types (vb + x)) w
 
 let is_gauged (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) : bool
 with gauged
@@ -378,12 +418,10 @@ with dwindles
       let s = row k.types (vb + m) in
       does_drop c l b z x y && is_unmeasured c f && is_deep c k l n b s m x && is_deep c k l n b s (the_operand k o m) y))
 
-let is_column (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) (j : u32) : bool
-  ensures result = column c k l n b o w j
-with column
-= let x = the_operand k o 0 in
-  let vb : usize = b.value in
-  let s = row k.types (vb + x) in
+let is_column_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (w : u32) (j : u32) : bool
+  ensures result = column_of c k l b o s w j
+with column_of
+= let tb : usize = b.term in
   let h = the_head l b w in
   let e : u64 = from_row l.nend h + 11 + the_name c l s in
   let d = row k.detail o in
@@ -397,8 +435,28 @@ with column
     if z <= e + m + 1 || z > e + m + 5 then false
     else (
       let i : usize = e + m in
-      meaning c.class k.detail o = 209 && does_have k o 1 && is_known n b x && is_applied c l b w (the_term k b x) && does_speak c l h s &&
+      meaning c.class k.detail o = 209 && is_applied c l b w (nth_arg l (tb + w) 1) && does_speak c l h s &&
       mark l.names i = 46 && is_same_text l.names (p + 6) e m && is_spelt l.names (e + m + 1) (z - (e + m + 1)) j))
+
+let is_column (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) (j : u32) : bool
+  ensures result = column c k l n b o w j
+with column
+= let x = the_operand k o 0 in
+  let vb : usize = b.value in
+  let tb : usize = b.term in
+  does_have k o 1 && is_known n b x && nth_arg l (tb + w) 1 = the_term k b x && is_column_of c k l b o (row k.types (vb + x)) w j
+
+let is_part_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool
+with part_of
+= let vb : usize = b.value in
+  if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
+  else the_columns c l (row k.types (vb + v)) = 1 && is_column_of c k l b o s w (the_before c k l b lo v)
+
+let is_long_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool
+with long_of
+= let vb : usize = b.value in
+  if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
+  else the_columns c l (row k.types (vb + v)) = 2 && is_column_of c k l b o s w (the_before c k l b lo v +| 1)
 
 let is_part (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (lo : u32) (v : u32) (w : u32) : bool
 with part
@@ -430,3 +488,11 @@ with part_held
   let u = nth_arg l (tb + w) 1 in
   if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
   else the_columns c l (row k.types (vb + v)) = 2 && does_open c l b w u && is_column c k l n b o u (the_before c k l b lo v)
+
+let is_held_of (c : core) (k : code) (l : logic) (b : base) (o : usize) (s : usize) (lo : u32) (v : u32) (w : u32) : bool
+with held_of
+= let vb : usize = b.value in
+  let tb : usize = b.term in
+  let u = nth_arg l (tb + w) 1 in
+  if meaning c.class c.oname o <> 211 || lo > v || v >= row k.made o then false
+  else the_columns c l (row k.types (vb + v)) = 2 && does_open c l b w u && is_column_of c k l b o s u (the_before c k l b lo v)

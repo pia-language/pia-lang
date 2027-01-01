@@ -5,7 +5,8 @@
    an invariant, and one for each precondition of a function that is called
    by code that runs. tests/lean/Contract.lean proves in Lean that a program
    whose goals of these kinds hold meets its contracts, so a goal the
-   verifier forgot to raise is a hole in the proof.
+   verifier forgot to raise is a hole in the proof. A call of a function that
+   tells something of a secret has a goal for that too (ADR 0104, section 2).
 
    What `check` does not say: that a goal assumes only what it may, or that
    the proof a function was settled by, when it is not its own, may stand in
@@ -23,6 +24,9 @@ interface Coverage = sig
   let spec proved : (kind : [u32]) -> (status : [u32]) -> (k : u32) -> (lo : usize) -> (hi : usize) -> usize
     requires len status = len kind && lo <= hi && hi <= len kind
     ensures result <= hi - lo
+  (** Some operation between lo and hi is a `tells` clause. *)
+  let spec telling : (oname : [u32]) -> (class : [u8]) -> (lo : usize) -> (hi : usize) -> bool
+    requires below oname (len class) && lo <= hi && hi <= len oname
   (** The operation that operation i is nested in, in the function whose first
       operation is `base`. *)
   let spec nested : (parent : [u32]) -> (base : usize) -> (i : usize) -> bool
@@ -33,7 +37,8 @@ interface Coverage = sig
     requires len parent = len oname && below oname (len class) && base <= i && i < len oname
     requires forall (j in base .. i + 1). nested parent base j
   (** The function g is the one operation i calls, and as many of the goals i
-      raised are proved preconditions as g states. *)
+      raised are proved preconditions as g states, with one for what g tells
+      where it has a `tells` clause. *)
   let spec meets : (c : core) -> (i : usize) -> (g : usize) -> bool
     requires shaped c && i < len c.oname && g < len c.fname
   (** What the rules ask of operation i, and that it is proved. *)
@@ -138,6 +143,19 @@ with proved
   done;
   n
 
+let spec telling (oname : [u32]) (class : [u8]) (lo : usize) (hi : usize) : bool @opaque
+= exists (i in lo .. hi). class.[oname.[i]] = 234
+
+let is_telling (oname : [u32]) (class : [u8]) (lo : usize) (hi : usize) : bool
+  requires below oname (len class) && lo <= hi && hi <= len oname
+  ensures result = telling oname class lo hi
+with telling
+= let found : mutable bool = false in
+  for i in lo .. hi
+    invariant found = (exists (j in lo .. i). class.[oname.[j]] = 234)
+  do if class.[oname.[i]] = 234 then found <- true else () done;
+  found
+
 (* The operation that operation i is nested in, in the function whose first
    operation is `base`. *)
 let spec nested (parent : [u32]) (base : usize) (i : usize) : bool
@@ -152,11 +170,12 @@ let rec spec inside (oname : [u32]) (parent : [u32]) (class : [u8]) (base : usiz
    inside oname parent class base (base + parent.[i] - 1))
 
 (* The function g is the one operation i calls, and as many of the goals i
-   raised are proved preconditions as g states. *)
+   raised are proved preconditions as g states, with one for what g tells. *)
 let spec meets (c : core) (i : usize) (g : usize) : bool
 = c.fname.[g] = c.callee.[i] &&
   proved c.kind c.status 0 (first c.oend i) c.oend.[i] >=
-    stated c.oname c.parent c.class (first c.fend g) c.fend.[g]
+    stated c.oname c.parent c.class (first c.fend g) c.fend.[g] &&
+  (telling c.oname c.class (first c.fend g) c.fend.[g] ==> proved c.kind c.status 14 (first c.oend i) c.oend.[i] >= 1)
 
 (* What the rules ask of operation i, and that it is proved. *)
 let spec op_covered (c : core) (base : usize) (i : usize) : bool @opaque
@@ -307,7 +326,8 @@ let call_ok (c : core) (at : [u32]) (i : usize) : bool
     let lo : usize = if i = 0 then 0 else c.oend.[i - 1] in
     let need = count_stated c.oname c.parent c.class from c.fend.[g] in
     let have = count_proved c.kind c.status 0 lo c.oend.[i] in
-    if have >= need then (assert (meets c i g); true) else false)
+    let quiet = is_telling c.oname c.class from c.fend.[g] = false in
+    if have >= need && (quiet || count_proved c.kind c.status 14 lo c.oend.[i] >= 1) then (assert (meets c i g); true) else false)
 
 (* Whether operation i has the goals the rules ask for. *)
 let op_ok (c : core) (at : [u32]) (base : usize) (i : usize) (quantified : bool) : bool

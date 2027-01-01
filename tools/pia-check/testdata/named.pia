@@ -1,0 +1,23 @@
+(* States with a name of their own, for raised_test.sh: what is assigned to the
+   state of one name is what that one's is, another's is as it was, and a name
+   is used from then on (ADR 0144, section 3). *)
+let mark (id : int) : mutable int = 0
+
+let one (spec k : int) : unit
+  ensures mark k = 5
+= mark k <- 5
+
+let other (spec k : int) (spec j : int) : unit @changes(mark k)
+  requires j <> k
+  ensures mark j = old (mark j) && unused k = false
+= mark k <- mark j + 1
+
+let twice (spec k : int) (spec j : int) : unit
+  ensures mark j = 2 && mark k = (if k = j then 2 else 1)
+= mark k <- 1;
+  mark j <- 2
+
+let low (id : int) : mutable int
+  invariant low id >= 3
+= 3
+let raise (spec k : int) : unit = low k <- low k + 1

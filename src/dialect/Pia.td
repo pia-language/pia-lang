@@ -197,6 +197,18 @@ def Pia_SortType : Pia_Type<"Sort", "sort"> {
   let assemblyFormat = "`<` $name `>`";
 }
 
+def Pia_NamesType : Pia_Type<"Names", "names"> {
+  let summary = "one spec-only value for each name, a mathematical integer";
+  let description = [{
+    What a state with a name of its own holds (ADR 0144, section 3):
+    `let line (id : int) : mutable Chan.chan` is one state of type
+    `!pia.names<!pia.sort<"Chan.chan">>`. Spec-only: the verifier encodes it
+    as an SMT array from `Int`, and codegen never sees it.
+  }];
+  let parameters = (ins "::mlir::Type":$valueType);
+  let assemblyFormat = "`<` $valueType `>`";
+}
+
 def Pia_ArrayType : Pia_Type<"Array", "array"> {
   let summary = "a fixed-length array whose length the prover knows";
   let parameters = (ins "uint64_t":$length, "::mlir::Type":$elementType);
@@ -301,7 +313,7 @@ def Pia_Rec : Type<CPred<"::llvm::isa<::pia::RecType>($_self)">,
                     "Pia recursive value", "::pia::RecType">;
 def Pia_Exact : Type<CPred<"::llvm::isa<::pia::UnboundedIntType, ::pia::RealType>($_self)">,
                      "Pia spec-only int or real">;
-def Pia_Comparable : Type<CPred<"::llvm::isa<::pia::UnboundedIntType, ::pia::RealType, ::pia::SortType>($_self)">,
+def Pia_Comparable : Type<CPred<"::llvm::isa<::pia::UnboundedIntType, ::pia::RealType, ::pia::SortType, ::pia::NamesType>($_self)">,
                           "Pia spec-only int, real or sort value">;
 def Pia_IntOrExact : Type<CPred<"::llvm::isa<::pia::IntType, ::pia::UnboundedIntType, ::pia::RealType>($_self)">,
                           "Pia integer, int or real">;
@@ -1473,6 +1485,45 @@ def Pia_ExactConvertOp : Pia_Op<"exact.convert", [Pure]> {
   let arguments = (ins AnyTypeOf<[Pia_IntOrExact, AnyFloat]>:$input);
   let results = (outs Pia_Exact:$result);
   let assemblyFormat = "$input attr-dict `:` type($input) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+// The states with a name of their own (ADR 0144, section 3).
+def Pia_NamesAtOp : Pia_Op<"names.at", [Pure]> {
+  let summary = "what the state of one name holds";
+  let arguments = (ins Pia_NamesType:$names, Pia_UnboundedIntType:$name);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$names `[` $name `]` attr-dict `:` type($names) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+def Pia_NamesPutOp : Pia_Op<"names.put", [Pure, AllTypesMatch<["names", "result"]>]> {
+  let summary = "the states with one name's changed, and every other as it was";
+  let arguments = (ins Pia_NamesType:$names, Pia_UnboundedIntType:$name, AnyType:$value);
+  let results = (outs Pia_NamesType:$result);
+  let assemblyFormat = "$value `into` $names `[` $name `]` attr-dict `:` type($value) `,` type($names)";
+  let hasVerifier = 1;
+}
+
+def Pia_NamesFillOp : Pia_Op<"names.fill", [Pure]> {
+  let summary = "the states where every name holds one value, as at the start";
+  let arguments = (ins AnyType:$value);
+  let results = (outs Pia_NamesType:$result);
+  let assemblyFormat = "$value attr-dict `:` type($value) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+def Pia_NamesFreshOp : Pia_Op<"names.fresh", [Pure]> {
+  let summary = "a name that no state has used";
+  let description = [{
+    `fresh line` (ADR 0144, section 4), read from the state that says which
+    names of `line` were used. There is always one, as a name is an integer
+    and a program has used finitely many. Which one it is depends on the
+    names used alone.
+  }];
+  let arguments = (ins Pia_NamesType:$used);
+  let results = (outs Pia_UnboundedIntType:$result);
+  let assemblyFormat = "$used attr-dict `:` type($used)";
   let hasVerifier = 1;
 }
 

@@ -1087,9 +1087,193 @@ let twice () : u32
 - **The `invariant` in the interface** is what importers know when they know nothing else, such as when `main` starts or after a call that may change the state and does not say how. It must follow from the module's own invariants, which stay private.
 - **The interface's contracts name listed states only**, since an importer could not read the others. The definition's own contract may name any.
 - **A module in between** says nothing by hand. If its function calls `put`, piac records in its interface that it may change `Undo.steps`, and its contracts may name that state, as `marked` does in [listed_between.pia](../tests/modules/Inputs/listed_between.pia).
-- **Not yet:** a state cannot be tied to one of several queues or files by a name of its own, and a listed state is one that a single task uses.
+- **A call that changes nothing is a warning.** Where a postcondition says what a state is, as `ensures Stack.count steps = 0` of a `clear`, and piac proves that the state is that already, the lint `redundant_call` says to leave the call out ([idioms](idioms.md#the-lints)).
+- **A concept's requirement** can carry `@changes(steps)` too, and its contract can name the state, so generic code knows what each call does to it ([concepts](tour.md#concepts)).
+- **Not yet:** a listed state is one that a single task uses.
 
 The examples are [state_listed.pia](../tests/modules/state_listed.pia), [state_listed_through.pia](../tests/modules/state_listed_through.pia), with a module in between and code that comes back, and the mistakes in [state_changes_errors.pia](../tests/irgen/state_changes_errors.pia) and [state_listed_unproved.pia](../tests/modules/state_listed_unproved.pia).
+
+## A state with a name of its own
+
+A module that hands out queues or files has a state for each one, and no value can hold it: a sender and a receiver would each have a copy. So the module declares one state for each name, and a handle carries the name ([ADR 0144](adr/0144-shared-state-contracts.md), section 3):
+
+<!-- example: queues.pia -->
+<!-- expect: fail -->
+```ocaml
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+
+let sender = type { at : u64; spec id : int }
+let receiver = type { at : u64; spec id : int }
+let ends = type { tx : sender; rx : receiver }
+
+let line (id : int) : mutable Chan.chan = Chan.empty
+let next : mutable int
+  invariant forall (k : int). k >= next ==> unused k
+= 0
+
+let make () : ends @changes(line result.tx.id, next)
+  ensures result.tx.id = result.rx.id && old (unused result.tx.id)
+  ensures unused result.tx.id = false
+  ensures Chan.waiting (line result.rx.id) = 0
+= line next <- Chan.empty;
+  next <- next + 1;
+  { tx = { at = 0; id = next - 1 }; rx = { at = 0; id = next - 1 } }
+
+let push (t : borrowed sender) (x : u32) : unit @changes(line t.id)
+  requires unused t.id = false
+  ensures line t.id = Chan.send (old (line t.id))
+= line t.id <- Chan.send (line t.id)
+
+let pop (r : borrowed receiver) : u32 @changes(line r.id)
+  requires unused r.id = false && Chan.waiting (line r.id) > 0
+  ensures line r.id = Chan.recv (old (line r.id))
+= line r.id <- Chan.recv (line r.id); 0
+
+let relay () : u32
+= let a = make () in
+  let b = make () in
+  push a.tx 1;
+  push b.tx 2;
+  pop a.rx
+
+let crossed () : u32
+= let a = make () in
+  let b = make () in
+  push a.tx 1;
+  pop b.rx
+```
+
+`relay` proves: a send to `b` leaves `a` with what it had. `crossed` sends to one queue and takes from the other, which is empty, and fails:
+
+```
+queues.pia:59:3: failed: the precondition of 'pop' holds [the solver gave up: smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)]
+...
+62 proved, 1 failed, 0 skipped
+```
+
+- **`line k` is the state of the name `k`**, in contracts, invariants and spec state, for any `int`. `line k <- v` changes it. The names never run out, as an `int` has no greatest value.
+- **`@changes(line t.id)`** says that the state of every other name is as it was. The mark may name several, `@changes(line a, line b)`, and one that the call gives, `line result.id`.
+- **`unused k`** holds until a state of the name `k` is assigned. No function makes a name unused again, which a function with a mark promises by itself. `make` keeps the least name that no queue has had in a state of its own, whose invariant says that all from there on are unused.
+- **A function that takes a handle asks that its name is used**, `requires unused t.id = false`. Otherwise someone could write a handle down with a name that `make` has yet to give. `make` ensures it, and it stays so, so the callers have nothing to do.
+- **It has no bytes**, so its type must have none either: a theory's sort or `int`. A table with bytes is a container.
+- **An interface lists it** as `let line (id : int) : fixed Chan.chan`, and a [concept's requirement](tour.md#concepts) may change it, `@changes(line (name s))`.
+- **Not yet:** a cell of the [REPL](repl.md#state) cannot declare one.
+
+The examples are [state_named.pia](../tests/verify/state_named.pia), [state_named_concept.pia](../tests/verify/state_named_concept.pia) and [state_named_unproved.pia](../tests/verify/state_named_unproved.pia), and across modules [named_queue.pia](../tests/modules/Inputs/named_queue.pia), [state_named.pia](../tests/modules/state_named.pia) and [state_named_unproved.pia](../tests/modules/state_named_unproved.pia).
+
+## A state that threads share
+
+A queue's two ends are for two threads. Then what one of them knows can change while it looks away: a sender that has just sent cannot say that something is waiting, as the receiver may have taken it. So the theory says who may take each step, its **sides**, and piac asks of what each function promises that nobody else can make it untrue ([ADR 0144](adr/0144-shared-state-contracts.md), section 4):
+
+<!-- example: shared.pia -->
+<!-- expect: fail -->
+```ocaml
+let theory Chan = sig
+  let sort chan
+  let spec empty : chan
+  let spec waiting : (c : chan) -> int
+  let spec send : (c : chan) -> chan
+  let spec recv : (c : chan) -> chan
+    requires waiting c > 0
+  let side sender @many = send
+  let side receiver = recv
+  let axiom none () ensures waiting empty = 0
+  let axiom sent (c : chan) ensures waiting (send c) = waiting c + 1
+  let axiom got (c : chan) requires waiting c > 0
+    ensures waiting (recv c) = waiting c - 1
+end
+let model counts : Chan = struct
+  let sort chan = int
+  let spec empty : chan = 0
+  let spec waiting (c : chan) : int = c
+  let spec send (c : chan) : chan = c + 1
+  let spec recv (c : chan) : chan = c - 1
+end
+
+let sender = type { at : u64; spec id : int }
+  @linear @sealed @side(Chan.sender id)
+let receiver = type { at : u64; spec id : int }
+  @linear @sealed @side(Chan.receiver id)
+let ends = type { tx : sender; rx : receiver }
+
+let line (id : int) : mutable Chan.chan
+  invariant Chan.waiting (line id) >= 0
+= Chan.empty
+
+let make () : ends @changes(line result.tx.id)
+  ensures result.tx.id = result.rx.id
+= let spec i : int = fresh line in
+  line i <- Chan.empty;
+  { tx = { at = 0; id = i }; rx = { at = 0; id = i } }
+
+let push (t : borrowed sender) (x : u32) : unit @changes(line t.id)
+= line t.id <- Chan.send (line t.id)
+
+let ready (r : borrowed receiver) : bool
+  ensures result ==> Chan.waiting (line r.id) > 0
+= false
+
+let pop (r : borrowed receiver) : u32 @changes(line r.id)
+  requires Chan.waiting (line r.id) > 0
+= line r.id <- Chan.recv (line r.id); 0
+
+let drain (r : borrowed receiver) (n : usize) : unit @changes(line r.id)
+= for i in 0 .. n do
+    if ready r then (let _ = pop r in ()) else ()
+  done
+
+let fan (t : borrowed sender) (n : usize) : unit @changes(line t.id)
+= spread i in 0 .. n do push t 1 done
+
+let push_one (t : borrowed sender) : unit @changes(line t.id)
+  ensures Chan.waiting (line t.id) > 0
+= line t.id <- Chan.send (line t.id)
+```
+
+`pop` may rely on what `ready` said, however long ago that was: others can only send, which leaves more waiting. `push_one` promises what the receiver can undo, and fails:
+
+```console
+$ piac --verify shared.pia
+...
+shared.pia:59:3: failed: this still holds after the step 'recv', which another thread may take
+  counterexample in the model 'counts': t.at = 0, t.id = 2, the name that changes = 2, its state before that step = 1
+...
+203 proved, 1 failed, 0 skipped
+```
+
+- **First ask whether a state is needed.** A fact that only the holder of one handle can change is simpler as a spec field of the handle, which needs no mark and which no loop or call forgets. `up` of a `number` in [`Pia.Sync.Handover`](library.md#writing-a-lock) says that its turn has come. Use a state for what two handles say of one thing.
+- **`let side receiver = recv`** in the theory lists the steps that one holder may take, several with commas. `let side sender @many = send` may have any number of holders. A theory with sides is one whose states threads share, and a module has one state of it, [with names](#a-state-with-a-name-of-its-own).
+- **`@side(Chan.receiver id)`** marks the type of a value that holds the side, of the state that its field `id` names. The type is `@linear` and `@sealed`, so nobody copies one or makes one up. A side for one holder is made once for each name, by the function that is the first to use the name, and only one task at a time can use it. One that is `@many` can be made again from another, and a `spread` can share it.
+- **`fresh line`** is a name that no state has had, for the function that makes the handles: `let spec i : int = fresh line in ...`. There always is one. That the names of handles were given is asked for and promised without being written, in loops too.
+- **What stands.** Each clause of a function that takes a step has a goal for every step that somebody else may take, with that step's guard assumed, and one for a new name. Somebody else is every other side, and the function's own unless it holds the only one. A clause that does not stand is an error that names the step.
+- **`old (line r.id)`** is the state just before the function's own step, not at the call. `ensures line r.id = Chan.recv (old (line r.id))` does not stand, since senders go on.
+- **One step for each call.** A function takes one step of a shared state on any path, and calls nothing else that uses it: between two steps others may take theirs. A loop or a `spread` calls a function that takes the step.
+- **Handing a side over.** After a function took a handle for good, `(r : moved receiver)`, nobody can say what its new holder does, so the state of that name may change. In a module that has the state, an exported function says so, `@changes(line r.id)`, in its interface or its definition. piac works it out for a private one, and for an importer's functions.
+- **A lambda may hold a side** that it borrows or takes over, and steps through it when it runs. What its caller knows of the state is forgotten where a call may run it, as after any call that may run other tasks. That the names of handles were given is never forgotten.
+- **An assumption** of a trusted function about a shared state is held to the same: what the function promises from it has to stand after the steps of others.
+- **An invariant** of a shared state is about one name, `invariant Chan.waiting (line id) >= 0`, and no other state's invariant speaks of it.
+- **What it does not show** is that the bytes do what the state says. In a real queue `ready` reads an atomic, and that what it reads has to do with `line r.id` is still an [`assume`](tour.md) with a reason, as in `Pia.Sync`.
+- **Not yet:** a concept's requirement cannot name a shared state, and a module state cannot keep a handle.
+
+That a thread which is proved as if it were alone breaks no guard among others, in any order of all their steps, is proved in Lean (`threads_sound` in [Contract.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Contract.lean)). The examples are [state_sides.pia](../tests/verify/state_sides.pia) and [state_sides_unproved.pia](../tests/verify/state_sides_unproved.pia), and across modules [sided_queue.pia](../tests/modules/Inputs/sided_queue.pia) and [state_sides.pia](../tests/modules/state_sides.pia), and for a generic module [sided_pipe.pia](../tests/modules/Inputs/sided_pipe.pia) and [its importer](../tests/modules/sided_pipe.pia). The library's channel between tasks, [`Pia.Task.Crew.Chan`](library.md), is stated this way.
 
 ## Theories over types
 

@@ -1,0 +1,47 @@
+(* Instances of generics for tools/pia-check/copies_test.sh that call what was
+   made again for the proof of their generic: a specification function that calls
+   itself, and one of a function's parameter, once for each function that takes
+   such a one. A contract also says that two values are the same, which is a
+   comparison at a type of numbers. *)
+let meta Less (t : type) : concept = sig
+  let less : (a : t) -> (b : t) -> bool
+end
+let less (a : u16) (b : u16) : bool = a < b
+let less (a : bool) (b : bool) : bool = a = false && b
+
+\ The same, and a call of a requirement.
+let least (t : type where Less t) (a : t) (b : t) : t
+  ensures result = (if less b a then b else a)
+= if less b a then b else a
+
+\ It calls itself.
+let rec spec none_less (t : type where Less t) (xs : [t]) (x : t) (n : usize) : bool
+  decreases n
+= n = 0 || n > len xs || (less xs.[n - 1] x = false && none_less xs x (n - 1))
+
+let is_least (t : type where Less t) (xs : [t]) (x : t) : bool
+  ensures result ==> none_less xs x (len xs)
+= let ok : mutable bool = true in
+  for i in 0 .. len xs
+    invariant ok ==> none_less xs x i
+  do ok <- ok && less xs.[i] x = false done;
+  ok
+
+\ Each function that takes an order is proved with one of its own.
+let spec never (t : type) (xs : [t]) (rel : (a : t) -> (b : t) -> bool) (n : usize) : bool
+= forall (i in 0 .. n). i < len xs ==> rel xs.[i] xs.[i] = false
+
+let strict (t : type) (xs : [t]) (rel : (a : t) -> (b : t) -> bool) : bool
+  ensures result ==> never xs rel (len xs)
+= let ok : mutable bool = true in
+  for i in 0 .. len xs
+    invariant ok ==> never xs rel i
+  do ok <- ok && rel xs.[i] xs.[i] = false done;
+  ok
+
+let both (t : type) (xs : [t]) (ys : [t]) (rel : (a : t) -> (b : t) -> bool) : bool
+  ensures result ==> never xs rel (len xs)
+= strict xs rel && strict ys rel
+
+let use (xs : [u16]) (bs : [bool]) (a : u16) (b : bool) : bool
+= if both xs xs (let (x : u16) (y : u16) => x < y) then is_least xs (least a 7) else is_least bs (least b true)

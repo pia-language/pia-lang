@@ -1,0 +1,71 @@
+(* A concept's requirement says which states a call may change, and its
+   contract speaks of them (ADR 0144, section 2). Generic code is proved from
+   that, and each function that meets the requirement is held to it.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let lines : mutable u64 invariant lines <= 100 = 0
+let calls : mutable u64 = 0
+
+let meta Log (t : type) : concept = sig
+  let write : (x : t) -> unit @changes(lines)
+    requires lines < 90
+    ensures lines = old lines + 1
+  (* No mark, so a call changes neither. *)
+  let room : (x : t) -> u64
+    ensures result = 100 - lines
+  let quiet : (x : t) -> unit @changes()
+end
+
+let write (x : u8) : unit
+  requires lines < 100
+  ensures lines = old lines + 1
+= lines <- lines + 1
+let room (x : u8) : u64 ensures result = 100 - lines = 100 - lines
+let quiet (x : u8) : unit = ()
+
+(* It changes `calls` too. That is this module's own affair, so generic code
+   that speaks of `calls` is proved again for it, and fails. *)
+let write (x : u16) : unit
+  requires lines < 90
+  ensures lines = old lines + 1
+= calls <- 7; lines <- lines + 1
+let room (x : u16) : u64 ensures result = 100 - lines = 100 - lines
+let quiet (x : u16) : unit = ()
+
+(* It breaks each promise: `write` asks for more room and loses the lines,
+   and `room` empties the log. *)
+let write (x : u32) : unit requires lines < 50 = lines <- 0
+let room (x : u32) : u64 ensures result = 100 - lines = lines <- 0; 100
+let quiet (x : u32) : unit = ()
+
+let twice (t : type where Log t) (x : t) : unit
+  requires lines = 3
+  ensures lines = 5 && calls = old calls
+= write x; quiet x; let r = room x in assert r = 96; write x
+
+(* A call may change the lines, so this does not hold. *)
+let wrong (t : type where Log t) (x : t) : unit
+  requires lines = 3
+  ensures lines = 3
+= write x
+
+let main () : i32
+= lines <- 3; twice 1u8; assert lines = 5;
+  lines <- 3; twice 1u16;
+  lines <- 3; twice 1u32;
+  lines <- 3; wrong 1u8;
+  0
+
+(* The proof of `wrong`, then the instance of `twice` that changes `calls`,
+   the three promises broken at u32, and `wrong` where it is used.
+// CHECK: state_concept.pia:50:3: failed: the postcondition holds [generic]
+// CHECK: proved: 'twice<u8>' is an instance of the generic proof of 'twice'
+// CHECK: state_concept.pia:44:3: failed: the postcondition holds
+// CHECK: state_concept.pia:11:3: failed: the precondition of 'write(u32)' holds
+// CHECK: state_concept.pia:13:5: failed: the postcondition holds
+// CHECK: state_concept.pia:15:3: failed: 'lines' is as it was, as 'room' does not name it in '@changes'
+// CHECK: proved: 'twice<u32>' is an instance of the generic proof of 'twice'
+// CHECK: state_concept.pia:50:3: failed: the postcondition holds
+// CHECK: 91 proved, 6 failed, 0 skipped
+*)

@@ -253,6 +253,9 @@ public:
   // SMT name is not one function's alone, since signs SMT-LIB has no room for
   // are replaced (#2300).
   std::string coreName(Value v) const;
+  // The constant that `v` is in the other of the two runs that the target goal
+  // is about, where `v` is one of the second's, or null.
+  Value firstRun(Value v) const { return firstRuns_.lookup(v); }
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
   // What runContract has for each parameter, then for each result, then for
@@ -712,6 +715,7 @@ private:
   bool forgettingFaces_ = false;
 
   Value zeroOf(Type sort);
+  Value fillOf(Type t, Value first);
 
   Value emptyLengths();
 
@@ -775,12 +779,15 @@ private:
   // (ADR 0104, section 2): its public parameters, the public results of its
   // calls, the lengths of buffers, and every function of the logic.
   llvm::DenseSet<Value> bothRuns_;
+  // Each constant that a second run has for one of the first (secondRun).
+  llvm::DenseMap<Value, Value> firstRuns_;
   // A value a run makes public or says it tells, as the run has it: a
   // number, or a buffer's elements with its length. Null when it could not be
   // encoded.
   struct Told {
     Value value, length;
     std::vector<Value> path; // under which it is told
+    Operation *by = nullptr; // the function's own clause that says so
   };
   // What the function's own clauses tell, and what its calls told so far.
   std::vector<Told> ownTells_, earlierTold_;

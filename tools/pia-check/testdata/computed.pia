@@ -1,0 +1,27 @@
+(* What a definition gives that works out an array, from its first element to its
+   last, over 0 or, where its type has no 0, over the first element again. That is
+   what a table of such a type has past its end too. *)
+let table : [int{41..49}; 3] = [43; 47; 41]
+
+let spec raised (a : [int{0..999}; 2]) : [u16; 2] = [a.[k] + 301 for k < 2]
+
+let spec high (a : [int{0..699}; 2]) : [int{601..1300}; 2] = [a.[k] + 601 for k < 2]
+
+let spec both (a : [u8; 2]) : [u16; 2] = [(if k = 0 then 777 else 888) for k < 2]
+
+let lemma one_up (a : [int{0..999}; 2]) : unit
+  ensures (raised a).[1] = a.[1] + 301
+= ()
+
+let lemma one_high (a : [int{0..699}; 2]) : unit
+  ensures (high a).[0] >= 601
+= ()
+
+let lemma in_turn (a : [u8; 2]) : unit
+  ensures (both a).[0] < (both a).[1]
+= ()
+
+let entry (j : usize) : u8
+  requires j < 3
+  ensures result = 47 ==> j = 1
+= table.[j]

@@ -1,0 +1,28 @@
+(* Preconditions about a number of any size, slots that were emptied, where a
+   buffer starts, and how many elements an array has (raised_test.sh). *)
+
+let first (xs : [u8]) : u8
+  requires len xs > 0 && int xs.[0] < 77
+= xs.[0] + 1
+
+let token = type { id : u32 } @linear
+
+(* No goal reads what the slots of ys are. *)
+let fill (xs : inout mutable [token]) (ys : inout mutable [token]) (t : moved token) : unit
+  requires len xs > 40 && moved xs.[33]
+  requires len ys > 50 && moved ys.[44]
+  ensures moved xs.[33] = false
+= xs.[33] <- t
+
+let apart (b : [u8]) (c : [u8]) : u8
+  requires len b > 0
+  requires unsafe pointer b % 8 = 0
+  requires unsafe pointer c % 16 = 0
+= b.[0]
+
+(* The shape is a constant array of three. *)
+let block = let (s : shape) (r : region) => type {
+  data : borrowed(r) [u8]
+} where len s = 3 && len data = s.[1] + 20
+
+let corner (r : region) (b : block [4; 5; 6] r) : u8 = b.data.[24]

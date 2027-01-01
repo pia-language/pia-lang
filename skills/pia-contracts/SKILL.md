@@ -39,6 +39,7 @@ Write the body with no contracts, run it (`piac --verify`, or a REPL cell), and 
 | | the value is the one the clause names, but came from a loop or a call | say what it is in the loop's invariant or the callee's `ensures`: each run knows only those |
 | `the postcondition holds` | the claim is wrong | weaken the `ensures` |
 | | the claim is right but not derivable | the body lost information: add a loop invariant, or an `ensures` on a callee |
+| `'f' keeps the invariant of 's'` | `f` changes the state `s`, or another that its invariant names, and does not set the rest to match | change them together, or ask for what is missing with a `requires` |
 | `the loop terminates` / `the recursion terminates` (skipped) | | add `decreases` |
 | `case k: some result can meet the ensures of 'f'`, with `hint: specification failure` | a case that `Pia.Test.Gen`'s `cases f` wrote (ADR 0056) | the contract is wrong, not the code: no value of the result type satisfies it at the counterexample's inputs (`ensures result = a + b` on a `u8` result at 255, 255). Correct the `ensures`, widen the result type, or add a `requires` that rules the inputs out |
 | `case k: 'f' meets its ensures` | | the call breaks `f`'s contract at the counterexample's inputs: fix `f` |

@@ -1,0 +1,48 @@
+(* What definitions give that go through a value of a recursive type, by its tag
+   and its parts, slices of the type itself among them; that hand on constant
+   data; and that take the real number a float or an integer is. And a number
+   with a sign that wraps, and the length of a slice that a concept asks for. *)
+let span = type { start : usize; stop : usize }
+
+let vec = let (t : type) (r : region) => type { items : borrowed(r) mutable [t] }
+
+let rec node = let (r : region) => type
+  | Empty
+  | Leaf of span
+  | Many of vec (node r) r
+
+let spec within (n : usize) (v : node r) (r : region) : bool
+= match v with
+  | Empty -> true
+  | Leaf s -> s.start < s.stop && s.stop <= n
+  | Many a -> len a.items < 9
+
+let rec spec sound (n : usize) (v : node r) (r : region) : bool
+  decreases depth v
+= match v with
+  | Empty -> true
+  | Leaf s -> s.start < s.stop && s.stop <= n
+  | Many a -> forall (i in 0 .. len a.items). sound n a.items.[i]
+
+let spec starts (xs : [u8]) (k : [u8]) : bool @opaque = len xs >= len k && len k > 0 && xs.[0] = k.[0]
+
+let spec marked (xs : [u8]) : bool = starts xs "yes"
+
+let spec under (x : f32) (n : u8) : bool = to_real x <= real n
+
+let spec square (a : i32) : i32 @overflow(wrap) = a * a
+
+let meta Rest (v : type) : concept = sig
+  let rest : (x : v) -> [u8]
+end
+
+let lemma alike (n : usize) (v : node r) (r : region) : unit
+  ensures sound n v = sound n v && within n v = within n v
+= ()
+
+let lemma one (xs : [u8]) (x : f32) (n : u8) (a : i32) : unit
+  ensures marked xs = marked xs && under x n = under x n && square a = square a
+= ()
+
+let same (v : type where Rest v) (x : v) : unit
+= assert (len (rest x) = len (rest x))

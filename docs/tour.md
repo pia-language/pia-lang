@@ -668,6 +668,23 @@ let fold_halves (xs : inout mutable [u8]) : unit
 
 A call gives each `inout` argument its new value when it returns, so nothing else in the call may write the same place, or one of the writes would be lost. `put s (tick s)`, where `tick` writes `s` too, is an error that says to bind `tick s` with `let` first, and so are one variable passed for two `inout` parameters and a lambda that writes it. Two fields of one record are two places (`tests/irgen/inout_twice_errors.pia`, `tests/verify/inout_arguments.pia`).
 
+To the caller, an `inout` record may come back different in every field. `@changes(d.depth)` after the result type promises that only `depth` does ([ADR 0144](adr/0144-shared-state-contracts.md), section 2):
+
+```ocaml
+let tank = type { depth : u32; limit : u32; name : [u8; 4] }
+
+let fill (d : inout mutable tank) : unit @changes(d.depth)
+  ensures d.depth = d.limit
+= d.depth <- d.limit
+
+let refill (d : inout mutable tank) : unit
+= let limit = d.limit in
+  fill d;
+  assert d.limit = limit && d.depth = limit
+```
+
+piac proves that `fill` leaves `limit` and `name` as they were, and its callers may use that, in other modules too. The mark takes several parts, `@changes(d.depth, d.at.x)`, and it goes on an interface's entry like any other promise ([tests/modules/changes_part_import.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/changes_part_import.pia)).
+
 A record that holds a buffer counts as that buffer. Two parameters whose types share a region share an allocator, not storage, so two buffers it lent are still apart, but one record passed twice, or two records that borrow one buffer, are an error (`tests/irgen/region_overlap_errors.pia`). So are a buffer and one an `if` may have chosen from it, as in `copy a (if c then a else b)`, and a record's array under two names, as in `let k = s in copy s.key k.key` (`tests/irgen/chosen_overlap_errors.pia`). A record's own borrowed buffers are apart: a record literal or a field assignment that would put one buffer in two fields is an error, so a call may pass two different buffer fields of one record, one to be written, as `Pia.Mem.HashMap` passes its keys, values and tags to one kernel (`tests/irgen/record_buffers_apart.pia`). A record holds its fixed arrays inline, so two array fields, of one record or of records inside it, are always apart, and one call may write `s.key` and read `s.id` (`tests/verify/record_arrays_apart.pia`). Two views of one buffer may be two fields when they overlap in no element, which is a goal as at a call: so a heap can carve its books from one mapping, `{ mem = cast m.[0 .. 2048]; bits = cast m.[2048 .. 4096] }`, where a `cast` view, or a slice of one, counts as the bytes it covers. Bytes that a local holds only as a loan from a region outlive the local, so such views may leave the function in the record (`tests/verify/record_carve.pia`). Two paths from one value that part at fields each holding their buffers alone, a lease or a linear record, are apart too, so a map may pass its keys, held by a lease, and its slab, held in a linear record, to one kernel (`tests/irgen/owned_records_apart.pia`). A buffer that a call returns from a region, `borrowed(r) mutable [t]`, may be one that its argument holds, so a write through either makes the other's elements unknown; an allocator says `borrowed(r) out mutable [t]`, fresh memory apart from the rest (`tests/verify/region_views.pia`). A value with one owner is apart from what any other holds, and a function that returns one, or leaves one in a parameter, is checked for that: what `m` and `o` hold must not overlap when `let share m o` returns (`tests/verify/one_owner.pia`). It may still be memory that the caller gave the call, so an older name that the caller kept for it sees what is written through it (`tests/verify/handed_views.pia`).
 
 A value borrowed from another, as `borrowed(p)` in a result type says, keeps its lender from changing while the borrow is live: the lender cannot be moved, assigned, or passed `out` or `inout`, since a write may move what the borrow views. The exception is a parameter marked `@keeps`, which promises that every loan taken from its argument survives the call, and piac checks the promise: the function may write the buffers its parameter holds element by element and change its fields that hold no buffer, but may not replace a buffer, by assignment or by passing it on to a parameter that is not `@keeps`. After such a call a loan still views the same storage, so its length is known, but the call may have written the elements, so what was known of them is forgotten (`tests/verify/borrow_keeps_forget.pia`). So `take` below may be called while an earlier ticket is live, and a hash map's `insert`, which may grow the table and move every entry, may not ([ADR 0103](adr/0103-loans-end-at-writes-unless-kept.md); `tests/verify/borrow_keeps.pia`, `tests/irgen/borrow_keeps_errors.pia`):
@@ -1265,6 +1282,32 @@ A type meets a concept when a function with each requirement's name and exact ty
 A generic body may also use a concept at a type it builds from its own type parameters, when that type's module gives the instance for every argument: `Pia.Mem.Vec.empty` takes `(t : type where Release t program)` and passes `Pia.Mem.Heap.global t` where a `Freeing` allocator is wanted, though nothing constrains `global t`. The record's module defines `take`, `give` and the rest for every `t`, so piac decides the instance from that module's generic functions, once, and still proves each law at the generic's parameters (`tests/modules/blanket_instances.pia`). The same holds of a type parameter itself. With `let same (t : type where Ord t) (a : t) (b : t) : bool` in scope, every `t` that meets `Ord` also meets `Same`, so a body that promises `Ord t` may call one that asks for `Same t`, and `Same`'s laws are proved once, for every such `t` (`tests/verify/blanket_param.pia`). A parameter that nothing meets the concept for still needs the constraint.
 
 A concept's argument is a type: a name, a generic type's application, or a tuple of types, as in `(t : type where Gives t (u8, u16))` for a concept `Gives t e` whose `give` returns an `e`. A box over a concept takes one too, so `view (u8, u16)` holds any view of pairs, such as a zip (`tests/verify/concept_tuple_args.pia`).
+
+A function that uses [module state](#module-state) meets a requirement only when the requirement says what a call may do to states, with `@changes` ([ADR 0144](adr/0144-shared-state-contracts.md), section 2). Its contract may name them:
+
+```ocaml
+let lines : mutable u64 invariant lines <= 1000 = 0
+
+let meta Log (t : type) : concept = sig
+  let write : (x : t) -> unit @changes(lines)
+    requires lines < 1000
+    ensures lines = old lines + 1
+end
+
+let write (x : u8) : unit
+  requires lines < 1000
+  ensures lines = old lines + 1
+= lines <- lines + 1
+
+let twice (t : type where Log t) (x : t) : unit
+  requires lines = 0
+  ensures lines = 2
+= write x; write x
+
+let start () : unit requires lines = 0 = twice 7u8
+```
+
+`twice` is proved from the requirement alone, and each function that meets it is held to the contract and the mark. One that changes another state that an interface lists does not meet `Log`, and `@changes()` promises that a call changes none. A state that no interface lists is its module's own affair, so a generic function that speaks of one is proved again for a type whose function changes it. A concept that a module exports may name the states that its interface lists ([tests/modules/changes_concept.pia](../tests/modules/changes_concept.pia)). A call through a [box](#boxes-over-concepts) passes no state, so such a requirement cannot be called through one.
 
 An adapter supplies a concept's requirements for a type that does not meet it, or meets it in a way a caller does not want. Its functions are reached only through it, never by their own names:
 

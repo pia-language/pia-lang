@@ -573,7 +573,8 @@ call of a function that is not marked to leave it as it was (ADR 0144,
 section 2). As `state_sound`, with those frames, `Q` being the functions with
 no `@changes` of the state: it is sound when no body of `Q` sets the state or
 calls a function outside `Q`, which is what piac checks of a promise and how
-it works a mark out. No goal has to state the frames. -/
+it works a mark out, and what pia-check checks of each unmarked function that a
+module exports (`leaves` in tools/pia-check/States.pia). No goal has to state the frames. -/
 theorem listed_sound {V : Type} (view : S → V) (Q : Fn → Prop) (I : S → Prop)
     (P : Fn → Code S) (D : Fn → Contract S) (inside : Fn → Prop)
     (hq : ∀ f, Q f → Still view Q (P f))
@@ -637,6 +638,413 @@ theorem mark_needed : ∃ (P : Fn → Code Int) (D : Fn → Contract Int) (Q : F
   · refine ⟨?_, fun _ _ h => absurd h h0⟩
     by_cases h1 : f = 1 <;> simp [h0, h1, goals, Holds, Contract.still]
 
+/-! ### States with a name of their own
+
+ADR 0144, section 3: `let line (id : int) : mutable t` is one state of type
+`!pia.names<t>`, a value for each integer. The verifier holds it as an SMT
+array: `pia.names.at` is `select`, `pia.names.put` is `store` and
+`pia.names.fill` is the constant array. The rules of Pia.Check.Values and
+Pia.Check.Asked for the three (classes 246 to 248) read them so. -/
+
+/-- What every name's state holds. -/
+abbrev Names (V : Type) := Int → V
+
+/-- `line k <- v`. -/
+def Names.put {V : Type} (s : Names V) (k : Int) (v : V) : Names V := fun j => if j = k then v else s j
+
+/-- `line k` after `line k <- v` is v, and any other name's is as it was. -/
+theorem names_put {V : Type} (s : Names V) (k j : Int) (v : V) :
+    (s.put k v) j = if j = k then v else s j := rfl
+
+/-- What piac makes of `@changes(line k)`, that the states are the old ones
+with that of k as it is now, says that every other name's is as it was. -/
+theorem names_frame {V : Type} (s t : Names V) (k : Int) :
+    t = s.put k (t k) ↔ ∀ j, j ≠ k → t j = s j := by
+  constructor
+  · intro h j hj
+    rw [h]
+    exact if_neg hj
+  · intro h
+    funext j
+    by_cases hj : j = k
+    · subst hj; exact (if_pos rfl).symm
+    · exact (h j hj).trans (if_neg hj).symm
+
+/-- The same of a mark that lists several names, in any order, and twice or
+not. -/
+theorem names_frames {V : Type} (t : Names V) : ∀ (ks : List Int) (s : Names V),
+    t = ks.foldl (fun u k => u.put k (t k)) s ↔ ∀ j, j ∉ ks → t j = s j := by
+  intro ks
+  induction ks with
+  | nil => intro s; exact ⟨fun h j _ => congrFun h j, fun h => funext fun j => h j (by simp)⟩
+  | cons k ks ih =>
+    intro s
+    refine (ih (s.put k (t k))).trans ⟨fun h j hj => ?_, fun h j hj => ?_⟩
+    · have hk : j ≠ k := fun e => hj (e ▸ List.mem_cons_self)
+      exact (h j fun m => hj (List.mem_cons_of_mem _ m)).trans (if_neg hk)
+    · by_cases hk : j = k
+      · subst hk; exact (if_pos rfl).symm
+      · exact (h j (by simp [hk, hj])).trans (if_neg hk).symm
+
+/-- Assigning the state of a name marks it as used, and does nothing else to
+the marks, so whatever a function assigns, no name is unused again. -/
+theorem used_stays : ∀ (ks : List Int) (used : Names Bool) (j : Int),
+    used j = true → (ks.foldl (fun u k => u.put k true) used) j = true := by
+  intro ks
+  induction ks with
+  | nil => intro _ _ h; exact h
+  | cons k ks ih =>
+    intro used j h
+    refine ih _ j ?_
+    show (if j = k then true else used j) = true
+    split
+    · rfl
+    · exact h
+
+/-- What any thread may do to the names that were given and to the handles that
+there are, wherever they are kept: in a variable, a record, a lambda or memory.
+`asks` is whether a handle is made only for a name that was given, which is the
+goal at each literal. -/
+inductive Moves (asks : Prop) (x : Names Bool × (Int → Prop)) : Names Bool × (Int → Prop) → Prop where
+  | refl : Moves asks x x
+  /-- Assigns the state of `k`, which gives the name if it was not. -/
+  | assign {used has} (k : Int) : Moves asks x (used, has) → Moves asks x (used.put k true, has)
+  | make {used has} (k : Int) : Moves asks x (used, has) → (asks → used k = true) →
+      Moves asks x (used, fun j => j = k ∨ has j)
+  /-- Ends some handles. One that is handed over is there still. -/
+  | drop {used has has'} : Moves asks x (used, has) → (∀ j, has' j → has j) → Moves asks x (used, has')
+
+/-- So a name that was given is given after whatever ran, and the name of any
+handle was: what a function knows of its own handles after a call that runs
+other tasks, and what a lambda knows of those it captures or is passed. -/
+theorem given_stays {x y : Names Bool × (Int → Prop)} (m : Moves True x y)
+    (h : ∀ j, x.2 j → x.1 j = true) :
+    (∀ j, x.1 j = true → y.1 j = true) ∧ ∀ j, y.2 j → y.1 j = true := by
+  induction m with
+  | refl => exact ⟨fun _ hj => hj, h⟩
+  | @assign used _ k _ ih =>
+    exact ⟨fun j hj => used_stays [k] used j (ih.1 j hj), fun j hj => used_stays [k] used j (ih.2 j hj)⟩
+  | make k _ a ih =>
+    refine ⟨ih.1, fun j hj => ?_⟩
+    rcases hj with e | hj
+    · subst e; exact a trivial
+    · exact ih.2 j hj
+  | drop _ sub ih => exact ⟨ih.1, fun j hj => ih.2 j (sub j hj)⟩
+
+/-- Without the goal at the literal, a handle may be of a name nobody gave. -/
+theorem given_needed : ∃ y : Names Bool × (Int → Prop),
+    Moves False (fun _ => false, fun _ => False) y ∧ ∃ j, y.2 j ∧ y.1 j = false :=
+  ⟨_, .make 0 .refl False.elim, 0, .inl rfl, rfl⟩
+
+/-- A name that is made while the ones before it are used is none of them, so
+what is done to its state leaves theirs alone. -/
+theorem fresh_apart {V : Type} (used : Names Bool) (s t : Names V) (a b : Int)
+    (ha : used a = true) (hb : used b = false) (only : t = s.put b (t b)) : a ≠ b ∧ t a = s a := by
+  have hab : a ≠ b := fun e => by rw [e, hb] at ha; exact absurd ha (by decide)
+  exact ⟨hab, (names_frame s t b).1 only a hab⟩
+
+/-- A name of a type that ends would not do: with as many names used as there
+are, none is left for the next. -/
+theorem int_needed : (∃ used : Bool → Bool, ∀ k, used k = true) ∧
+    ∀ used : List Int, ∃ k, k ∉ used := by
+  refine ⟨⟨fun _ => true, fun _ => rfl⟩, fun used => ?_⟩
+  have high : ∀ (l : List Int), ∃ m, ∀ k ∈ l, k < m := by
+    intro l
+    induction l with
+    | nil => exact ⟨0, by simp⟩
+    | cons x l ih =>
+      obtain ⟨m, h⟩ := ih
+      refine ⟨max m (x + 1), fun k hk => ?_⟩
+      rcases List.mem_cons.1 hk with e | e
+      · subst e; omega
+      · have := h k e; omega
+  obtain ⟨m, h⟩ := high used
+  exact ⟨m, fun hm => absurd (h m hm) (by omega)⟩
+
+/-! ### Sides: what other threads may do
+
+ADR 0144, section 4. Several threads take steps of a state with names, each
+where it holds a side that may. A function takes at most one step each time it
+is called, and piac proves of its contract that it stands: whatever step
+somebody else may take next, the contract still says what is so. Then the
+proof of a thread, which speaks of no other, holds of its runs among any
+others, in any order of all their steps: `threads_sound`.
+
+A function that takes no step of its own, but calls some that do, needs no such
+proof: `stands_run` says of its body what `Among.call` says of a step, that
+others go first and then the body runs as if alone, and that what they do after
+it could have been done before.
+
+A thread has values of its own, `l`, which say what sides it holds; and what
+only its proof has, `g`, such as a `let spec`. -/
+
+section Sides
+variable {L G V : Type}
+
+/-- What a function asks for and gives: its caller's values and the state, as
+they were just before its step, then as they are; `mark` is its `@changes`. -/
+structure Shared (L G V : Type) where
+  pre : L → Names V → Prop
+  mark : L → Int → Prop
+  post : L → G → Names V → L → Names V → Prop
+
+inductive Prog (L G V : Type) where
+  | set : (L → L) → Prog L G V
+  | seq : Prog L G V → Prog L G V → Prog L G V
+  | ite : (L → Prop) → Prog L G V → Prog L G V → Prog L G V
+  | loop : (L → Prop) → Prog L G V → Prog L G V
+  | call : Fn → Prog L G V
+  /-- What only a proof reads and does: a `let spec`, or an `assert`. -/
+  | ghost : (L → G → Names V → G) → Prog L G V
+  | assert : (L → G → Names V → Prop) → Prog L G V
+
+/-- A thread's run with nobody else about, as its proof takes it to be. `none`
+is one that broke what a function asks for, or an `assert`. -/
+inductive Alone (C : Fn → Shared L G V) :
+    Prog L G V → L → G → Names V → Option (L × G × Names V) → Prop where
+  | set {f l g s} : Alone C (.set f) l g s (some (f l, g, s))
+  | seq {a b l g s l' g' s' o} :
+      Alone C a l g s (some (l', g', s')) → Alone C b l' g' s' o → Alone C (.seq a b) l g s o
+  | seqB {a b l g s} : Alone C a l g s none → Alone C (.seq a b) l g s none
+  | then_ {b x y l g s o} : b l → Alone C x l g s o → Alone C (.ite b x y) l g s o
+  | else_ {b x y l g s o} : ¬ b l → Alone C y l g s o → Alone C (.ite b x y) l g s o
+  | done {b x l g s} : ¬ b l → Alone C (.loop b x) l g s (some (l, g, s))
+  | round {b x l g s l' g' s' o} : b l → Alone C x l g s (some (l', g', s')) →
+      Alone C (.loop b x) l' g' s' o → Alone C (.loop b x) l g s o
+  | roundB {b x l g s} : b l → Alone C x l g s none → Alone C (.loop b x) l g s none
+  | call {f l g s l' t} : (C f).pre l s → (C f).post l g s l' t →
+      Alone C (.call f) l g s (some (l', g, t))
+  | callB {f l g s} : ¬ (C f).pre l s → Alone C (.call f) l g s none
+  | ghost {f l g s} : Alone C (.ghost f) l g s (some (l, f l g s, s))
+  | holds {p l g s} : p l g s → Alone C (.assert p) l g s (some (l, g, s))
+  | fails {p l g s} : ¬ p l g s → Alone C (.assert p) l g s none
+
+/-- `may l e v w`: while this thread has the values `l`, somebody else may take
+the state of `e` from `v` to `w`. That a name was given is a part of its state,
+so that somebody gives a new one is such a step too. -/
+abbrev Rights (L V : Type) := L → Int → V → V → Prop
+
+/-- What others do in between, any number of steps. -/
+inductive Others (may : Rights L V) (l : L) : Names V → Names V → Prop where
+  | refl {s} : Others may l s s
+  | step {s t e v} : Others may l s t → may l e (t e) v → Others may l s (t.put e v)
+
+theorem Others.trans {may : Rights L V} {l : L} {s t u : Names V}
+    (a : Others may l s t) (b : Others may l t u) : Others may l s u := by
+  induction b with
+  | refl => exact a
+  | step _ h ih => exact .step ih h
+
+/-- The same thread's run among others, who may take steps before each of its
+own. What only its proof does is not there. -/
+inductive Among (C : Fn → Shared L G V) (may : Rights L V) :
+    Prog L G V → L → Names V → Option (L × Names V) → Prop where
+  | set {f l s} : Among C may (.set f) l s (some (f l, s))
+  | seq {a b l s l' s' o} :
+      Among C may a l s (some (l', s')) → Among C may b l' s' o → Among C may (.seq a b) l s o
+  | seqB {a b l s} : Among C may a l s none → Among C may (.seq a b) l s none
+  | then_ {b x y l s o} : b l → Among C may x l s o → Among C may (.ite b x y) l s o
+  | else_ {b x y l s o} : ¬ b l → Among C may y l s o → Among C may (.ite b x y) l s o
+  | done {b x l s} : ¬ b l → Among C may (.loop b x) l s (some (l, s))
+  | round {b x l s l' s' o} : b l → Among C may x l s (some (l', s')) →
+      Among C may (.loop b x) l' s' o → Among C may (.loop b x) l s o
+  | roundB {b x l s} : b l → Among C may x l s none → Among C may (.loop b x) l s none
+  | call {f l s s' l' t} : Others may l s s' → (C f).pre l s' →
+      (∀ g, (C f).post l g s' l' t) → Among C may (.call f) l s (some (l', t))
+  | callB {f l s s'} : Others may l s s' → ¬ (C f).pre l s' → Among C may (.call f) l s none
+  | ghost {f l s} : Among C may (.ghost f) l s (some (l, s))
+  | assert {p l s} : Among C may (.assert p) l s (some (l, s))
+
+/-- What piac proves of a function that takes a step. `inside` is its lemma for
+a name in its mark: the contract says as much after another's step. `outside`
+is the one for any other name, whose state is as it was: it says so of the
+states before and after with that step taken in both. `gives`: only a name in
+the mark may lose a side, so that others may do more to it. -/
+structure Stands (may : Rights L V) (k : Shared L G V) : Prop where
+  inside : ∀ l g s l' t e v, k.post l g s l' t → k.mark l e → may l' e (t e) v →
+    k.post l g s l' (t.put e v)
+  frame : ∀ l g s l' t e, k.post l g s l' t → ¬ k.mark l e → t e = s e
+  outside : ∀ l g s l' t e v, k.post l g s l' t → ¬ k.mark l e → may l e (t e) v →
+    k.post l g (s.put e v) l' (t.put e v)
+  gives : ∀ l g s l' t e v w, k.post l g s l' t → ¬ k.mark l e → may l' e v w → may l e v w
+
+/-- The thread's own code gives no side away but by a call. -/
+def Holding (may : Rights L V) : Prog L G V → Prop
+  | .set f => ∀ l e v w, may (f l) e v w → may l e v w
+  | .seq a b => Holding may a ∧ Holding may b
+  | .ite _ a b => Holding may a ∧ Holding may b
+  | .loop _ a => Holding may a
+  | .call _ | .ghost _ | .assert _ => True
+
+theorem Others.mono {may : Rights L V} {l l' : L} (h : ∀ e v w, may l' e v w → may l e v w)
+    {s t : Names V} (o : Others may l' s t) : Others may l s t := by
+  induction o with
+  | refl => exact .refl
+  | step _ m ih => exact .step ih (h _ _ _ m)
+
+/-- What others do after a call could have been done before it. -/
+theorem before_call {may : Rights L V} {k : Shared L G V} (hk : Stands may k) [Nonempty G]
+    {l l' : L} {s t t' : Names V} (hp : ∀ g, k.post l g s l' t) (o : Others may l' t t') :
+    ∃ s', Others may l s s' ∧ ∀ g, k.post l g s' l' t' := by
+  induction o with
+  | refl => exact ⟨s, .refl, hp⟩
+  | @step t' e v _ m ih =>
+    obtain ⟨s', hs, hq⟩ := ih
+    by_cases he : k.mark l e
+    · exact ⟨s', hs, fun g => hk.inside _ _ _ _ _ _ _ (hq g) he m⟩
+    · obtain ⟨g₀⟩ := ‹Nonempty G›
+      have m' := hk.gives _ _ _ _ _ _ _ _ (hq g₀) he m
+      have same := hk.frame _ _ _ _ _ _ (hq g₀) he
+      exact ⟨s'.put e v, .step hs (same ▸ m'), fun g => hk.outside _ _ _ _ _ _ _ (hq g) he m'⟩
+
+/-- Each run among others ends as one with nobody about does, from where others
+could have taken the state before it began. -/
+theorem stands_run (C : Fn → Shared L G V) (may : Rights L V) (hC : ∀ f, Stands may (C f))
+    [Nonempty G] {c : Prog L G V} {l : L} {s : Names V} {o : Option (L × Names V)}
+    (h : Among C may c l s o) : Holding may c →
+    (∀ l' t, o = some (l', t) → ∀ t', Others may l' t t' → ∃ s₀, Others may l s s₀ ∧
+      ∀ g, Alone C c l g s₀ none ∨ ∃ g', Alone C c l g s₀ (some (l', g', t'))) ∧
+    (o = none → ∃ s₀, Others may l s s₀ ∧ ∀ g, Alone C c l g s₀ none) := by
+  induction h with
+  | set =>
+    refine fun hh => ⟨fun l' t e t' ot => ?_, nofun⟩
+    cases e
+    exact ⟨t', ot.mono (hh _), fun g => .inr ⟨g, .set⟩⟩
+  | seq _ _ iha ihb =>
+    rintro ⟨ha, hb⟩
+    refine ⟨fun l' t e t' ot => ?_, fun e => ?_⟩
+    · obtain ⟨s₁, o₁, r₁⟩ := (ihb hb).1 _ _ e _ ot
+      obtain ⟨s₀, o₀, r₀⟩ := (iha ha).1 _ _ rfl _ o₁
+      refine ⟨s₀, o₀, fun g => ?_⟩
+      rcases r₀ g with b | ⟨g₁, r⟩
+      · exact .inl (.seqB b)
+      · rcases r₁ g₁ with b | ⟨g₂, r'⟩
+        · exact .inl (.seq r b)
+        · exact .inr ⟨g₂, .seq r r'⟩
+    · obtain ⟨s₁, o₁, r₁⟩ := (ihb hb).2 e
+      obtain ⟨s₀, o₀, r₀⟩ := (iha ha).1 _ _ rfl _ o₁
+      refine ⟨s₀, o₀, fun g => ?_⟩
+      rcases r₀ g with b | ⟨g₁, r⟩
+      · exact .seqB b
+      · exact .seq r (r₁ g₁)
+  | seqB _ iha =>
+    rintro ⟨ha, _⟩
+    refine ⟨nofun, fun _ => ?_⟩
+    obtain ⟨s₀, o₀, r₀⟩ := (iha ha).2 rfl
+    exact ⟨s₀, o₀, fun g => .seqB (r₀ g)⟩
+  | then_ hb _ ih =>
+    rintro ⟨hx, _⟩
+    refine ⟨fun l' t e t' ot => ?_, fun e => ?_⟩
+    · obtain ⟨s₀, o₀, r₀⟩ := (ih hx).1 _ _ e _ ot
+      exact ⟨s₀, o₀, fun g => (r₀ g).imp (.then_ hb) fun ⟨g', r⟩ => ⟨g', .then_ hb r⟩⟩
+    · obtain ⟨s₀, o₀, r₀⟩ := (ih hx).2 e
+      exact ⟨s₀, o₀, fun g => .then_ hb (r₀ g)⟩
+  | else_ hb _ ih =>
+    rintro ⟨_, hy⟩
+    refine ⟨fun l' t e t' ot => ?_, fun e => ?_⟩
+    · obtain ⟨s₀, o₀, r₀⟩ := (ih hy).1 _ _ e _ ot
+      exact ⟨s₀, o₀, fun g => (r₀ g).imp (.else_ hb) fun ⟨g', r⟩ => ⟨g', .else_ hb r⟩⟩
+    · obtain ⟨s₀, o₀, r₀⟩ := (ih hy).2 e
+      exact ⟨s₀, o₀, fun g => .else_ hb (r₀ g)⟩
+  | done hb =>
+    refine fun _ => ⟨fun l' t e t' ot => ?_, nofun⟩
+    cases e
+    exact ⟨t', ot, fun g => .inr ⟨g, .done hb⟩⟩
+  | round hb _ _ iha ihb =>
+    intro hh
+    refine ⟨fun l' t e t' ot => ?_, fun e => ?_⟩
+    · obtain ⟨s₁, o₁, r₁⟩ := (ihb hh).1 _ _ e _ ot
+      obtain ⟨s₀, o₀, r₀⟩ := (iha hh).1 _ _ rfl _ o₁
+      refine ⟨s₀, o₀, fun g => ?_⟩
+      rcases r₀ g with b | ⟨g₁, r⟩
+      · exact .inl (.roundB hb b)
+      · rcases r₁ g₁ with b | ⟨g₂, r'⟩
+        · exact .inl (.round hb r b)
+        · exact .inr ⟨g₂, .round hb r r'⟩
+    · obtain ⟨s₁, o₁, r₁⟩ := (ihb hh).2 e
+      obtain ⟨s₀, o₀, r₀⟩ := (iha hh).1 _ _ rfl _ o₁
+      refine ⟨s₀, o₀, fun g => ?_⟩
+      rcases r₀ g with b | ⟨g₁, r⟩
+      · exact .roundB hb b
+      · exact .round hb r (r₁ g₁)
+  | roundB hb _ iha =>
+    intro hh
+    refine ⟨nofun, fun _ => ?_⟩
+    obtain ⟨s₀, o₀, r₀⟩ := (iha hh).2 rfl
+    exact ⟨s₀, o₀, fun g => .roundB hb (r₀ g)⟩
+  | @call f l s s' l₁ t₁ os hp hq =>
+    refine fun _ => ⟨fun l' t e t' ot => ?_, nofun⟩
+    cases e
+    obtain ⟨s₀, o₀, r₀⟩ := before_call (hC f) hq ot
+    refine ⟨s₀, os.trans o₀, fun g => ?_⟩
+    by_cases h : (C f).pre l s₀
+    · exact .inr ⟨g, .call h (r₀ g)⟩
+    · exact .inl (.callB h)
+  | callB os hp => exact fun _ => ⟨nofun, fun _ => ⟨_, os, fun _ => .callB hp⟩⟩
+  | @ghost f l s =>
+    refine fun _ => ⟨fun l' t e t' ot => ?_, nofun⟩
+    cases e
+    exact ⟨t', ot, fun g => .inr ⟨_, .ghost⟩⟩
+  | @assert p l s =>
+    refine fun _ => ⟨fun l' t e t' ot => ?_, nofun⟩
+    cases e
+    refine ⟨t', ot, fun g => ?_⟩
+    by_cases h : p l g t'
+    · exact .inr ⟨g, .holds h⟩
+    · exact .inl (.fails h)
+
+/-- A thread that is proved as if it were alone, from what others cannot undo,
+breaks nothing that a function asks for in any run among them, and what is
+proved of its end is so. -/
+theorem threads_sound (C : Fn → Shared L G V) (may : Rights L V) (hC : ∀ f, Stands may (C f))
+    [Nonempty G] (c : Prog L G V) (hc : Holding may c) (K : L → Names V → Prop)
+    (Q : L → Names V → Prop) (stands : ∀ l s e v, K l s → may l e (s e) v → K l (s.put e v))
+    (proved : ∀ l g s o, K l s → Alone C c l g s o → ∃ l' g' t, o = some (l', g', t) ∧ Q l' t)
+    (l : L) (s : Names V) (hk : K l s) (o : Option (L × Names V)) (h : Among C may c l s o) :
+    ∃ l' t, o = some (l', t) ∧ Q l' t := by
+  have keeps : ∀ t, Others may l s t → K l t := by
+    intro t ot
+    induction ot with
+    | refl => exact hk
+    | step _ m ih => exact stands _ _ _ _ ih m
+  obtain ⟨g⟩ := ‹Nonempty G›
+  have hr := stands_run C may hC h hc
+  cases o with
+  | none =>
+    obtain ⟨s₀, o₀, r₀⟩ := hr.2 rfl
+    obtain ⟨_, _, _, e, _⟩ := proved _ _ _ _ (keeps _ o₀) (r₀ g)
+    cases e
+  | some x =>
+    obtain ⟨l', t⟩ := x
+    obtain ⟨s₀, o₀, r₀⟩ := hr.1 _ _ rfl _ .refl
+    rcases r₀ g with b | ⟨g', r⟩
+    · obtain ⟨_, _, _, e, _⟩ := proved _ _ _ _ (keeps _ o₀) b
+      cases e
+    · obtain ⟨_, _, _, e, q⟩ := proved _ _ _ _ (keeps _ o₀) r
+      cases e
+      exact ⟨_, _, rfl, q⟩
+
+/-- Without `Stands`: 0 adds one to a count that is 0 and says that it is 1, and
+1 asks for just that. Alone the two in a row break nothing. Where others may add
+to the count too, 1 may find 2. -/
+theorem stands_needed : ∃ (C : Fn → Shared Unit Unit Int) (may : Rights Unit Int) (c : Prog Unit Unit Int),
+    (∀ g o, Alone C c () g (fun _ => 0) o → o ≠ none) ∧ Among C may c () (fun _ => 0) none := by
+  refine ⟨fun f => if f = 0
+      then ⟨fun _ s => s 0 = 0, fun _ e => e = 0, fun _ _ _ _ t => t 0 = 1⟩
+      else ⟨fun _ s => s 0 = 1, fun _ e => e = 0, fun _ _ _ _ _ => True⟩,
+    fun _ e v w => e = 0 ∧ w = v + 1, .seq (.call 0) (.call 1), ?_, ?_⟩
+  · intro g o h hn
+    subst hn
+    cases h with
+    | seq a b =>
+      cases a with
+      | call _ q => cases b with | callB p => exact p (by simpa using q)
+    | seqB a => cases a with | callB p => exact p (by simp)
+  · refine .seq (l' := ()) (s' := fun e => if e = 0 then 1 else 0) (.call .refl (by simp) (by simp)) ?_
+    refine .callB (.step (e := 0) (v := 2) .refl ⟨rfl, by simp⟩) ?_
+    simp [Names.put]
+end Sides
+
 #print axioms program_sound
 #print axioms entry_needed
 #print axioms settled_sound
@@ -646,4 +1054,12 @@ theorem mark_needed : ∃ (P : Fn → Code Int) (D : Fn → Contract Int) (Q : F
 #print axioms reentry_needed
 #print axioms listed_sound
 #print axioms mark_needed
+#print axioms names_frames
+#print axioms used_stays
+#print axioms given_stays
+#print axioms given_needed
+#print axioms fresh_apart
+#print axioms int_needed
+#print axioms threads_sound
+#print axioms stands_needed
 end Pia.Contract

@@ -243,9 +243,14 @@ struct InheritedContract {
 };
 
 // The definitions of `program` that state no contract and take one from an
-// interface of the file, reporting the ones that cannot take one.
+// interface of the file, reporting the ones that cannot take one. With
+// `listed`, every definition that an interface lists, whatever either states.
 std::vector<InheritedContract> inheritedContracts(const Node &program,
-                                                  Diagnostics &diags);
+                                                  Diagnostics &diags,
+                                                  bool listed = false);
+
+// The annotations of the parameters of `entry`, a function's.
+std::vector<const Node *> domainsOf(const Node &entry);
 
 // Gives each function that an interface of this file lists, and whose
 // definition states no contract, that interface's contract, with its

@@ -700,7 +700,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Task.Fibre`](../lib/Pia/Task/Fibre.pia) | Green threads: tasks that each have a stack of their own, so an ordinary function can stop at any depth of calls ([Green threads](#green-threads), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). `run`, `spawn` and `join` as for `Pia.Task`, `rest`, which lets the others run, `await`, which runs a function that waits, and `spawn_deep`, for a body whose stack depends on its arguments |
 | [`Pia.Task.Crew`](../lib/Pia/Task/Crew.pia) | Green threads that several OS threads run ([Green threads on several OS threads](#green-threads-on-several-os-threads), ADR 0119, section 7). `run n g` runs a body and all that it spawns on `n` workers, each with a queue of its own that the others take from when they have nothing to do. `spawn`, `join`, `rest` and `spawn_deep` are as for `Pia.Task.Fibre`, with a `hand` for the `fibre`. What a task uses after it stopped must be `Sendable`, since it may go on in another OS thread. `spawn_local` starts a task that stays in one OS thread ([Tasks that stay in one OS thread](#tasks-that-stay)). A module that makes tasks wait uses `wait_at` and `open_door` |
 | [`Pia.Task.Crew.Lock`](../lib/Pia/Task/Crew/Lock.pia) | Locks between tasks of a crew. `mutex_of x` makes one that owns its data, `lock k m f` runs `f` on the data once it is this task's turn, and `into_inner` gives the data back. Tasks have their turns in the order they came |
-| [`Pia.Task.Crew.Chan`](../lib/Pia/Task/Crew/Chan.pia) | Channels between tasks of a crew, as `Pia.Chan` has them for tasks of one OS thread. `make n` gives the two ends of one with room for `n` values, `send k s x` waits for room and `recv k r` for a value, `clone` makes another sender, and `close` ends one end. `offer` and `poll` are `send` and `recv` that never wait, and `close_with` gives a function what was sent and not received, for values that cannot be dropped |
+| [`Pia.Task.Crew.Chan`](../lib/Pia/Task/Crew/Chan.pia) | Channels between tasks of a crew, as `Pia.Chan` has them for tasks of one OS thread. `make n` gives the two ends of one with room for `n` values, `send k s x` waits for room and `recv k r` for a value, `clone` makes another sender, and `close` ends one end. `offer` and `poll` are `send` and `recv` that never wait, and `close_with` gives a function what was sent and not received, for values that cannot be dropped. When `ready r` says that a value is there, `next k r` takes it, without waiting and with no error to handle: nobody but the receiver can take it, which the state `flow r.id` says ([a state that threads share](theories.md#a-state-that-threads-share)) |
 | [`Pia.Task.Crew.Scope`](../lib/Pia/Task/Crew/Scope.pia) | Any number of tasks of a crew behind one handle ([Many tasks and what they tell each other](#many-tasks-of-a-crew)). `make`, or `make_bounded n` for at most `n` at a time, `start k s body`, which waits for room, and `close k s`, which waits until all have ended |
 | [`Pia.Task.Crew.Signal`](../lib/Pia/Task/Crew/Signal.pia) | What tasks of a crew tell each other without a value: an `event` (`set`, `clear`, `until`), a `semaphore` (`acquire` gives a permit that has to be released) and a `barrier` (`arrive`) |
 | [`Pia.Task.Crew.Promise`](../lib/Pia/Task/Crew/Promise.pia) | A value that one task of a crew gives and others wait for: `make_promise` gives a promise, which has to be kept with `keep`, and a future, for `take` or `read`. A `once` is set at most once, by `offer` or by the first task that calls `read_or` |
@@ -1507,11 +1507,13 @@ back.pia:7:5: error: this runs under the lock of level 2 that 'Pia.Sync.Spin.loc
 <!-- example: line.pia -->
 <!-- flags: --iface-path=. -->
 ```ocaml
-import Pia.Sync.Handover.Handovers { desk, desk_of, draw, take_turn, end_turn, close_desk }
+import Pia.Sync.Handover.Handovers { desk, desk_of, number, draw, stay, take_turn, end_turn, close_desk }
 
 (* Runs f on the data, once every thread that came before has had it. *)
 let in_turn (t : type) (d : borrowed desk t) (f : (it : inout mutable t) -> unit) : unit
-= let (pen, x) = take_turn d (draw d) in
+= let mine : mutable number = draw d in
+  stay d mine;
+  let (pen, x) = take_turn d mine in
   let it : mutable t = x in
   f it;
   end_turn d pen it
@@ -1525,37 +1527,42 @@ let visits (n : usize) : u64
     spread i in 0 .. n do
       in_turn d (let (c : inout mutable count) : unit => c.n <- c.n +| 1)
     done;
-    let (pen, c) = take_turn d (draw d) in
+    let last : mutable number = draw d in
+    stay d last;
+    let (pen, c) = take_turn d last in
     close_desk d pen;
     c.n
 ```
 
-- **`draw` gives a number**, and `take_turn` waits until it is called. It gives the data, and with it a `pen`, the right to give the data back and call the next number.
+- **`draw` gives a number**, and `stay` waits until it is called. `take_turn` then gives the data, and with it a `pen`, the right to give the data back and call the next number.
+- **Only a number that was called may take the data.** `take_turn` requires `mine.up`, which `stay` promises, and so does `called` where it is true. So `take_turn` never waits, and code that leaves out `stay` is a failed goal, not a thread that is held. Only whoever has the number can take its turn, so `up` stays true, whatever other threads do meanwhile.
 - **Numbers and pens are `@linear`, and only a desk makes one.** So a thread cannot leave without giving the data back, give it back twice, or do so at another desk. Each of these is an error:
 
 <!-- example: leaves.pia -->
 <!-- expect: fail -->
 <!-- flags: --iface-path=. -->
 ```ocaml
-import Pia.Sync.Handover.Handovers { desk, draw, take_turn }
+import Pia.Sync.Handover.Handovers { desk, number, draw, stay, take_turn }
 
 let count = type { n : u64 }
 
 let peek (d : borrowed desk count) : u64
-= let (pen, c) = take_turn d (draw d) in
+= let mine : mutable number = draw d in
+  stay d mine;
+  let (pen, c) = take_turn d mine in
   c.n
 ```
 
 ```console
 $ piac --verify --iface-path=. leaves.pia
-leaves.pia:6:8: error: 'pen' has the @linear type Pia.Sync.Handover.pen, so it must be consumed on every path out of its scope, by passing it as 'moved' or returning it; nothing consumes it
-  = let (pen, c) = take_turn d (draw d) in
+leaves.pia:8:8: error: 'pen' has the @linear type Pia.Sync.Handover.pen, so it must be consumed on every path out of its scope, by passing it as 'moved' or returning it; nothing consumes it
+    let (pen, c) = take_turn d mine in
          ^
 ```
 
 - **A `slot` is the same without numbers**: `take` gives its data to whichever thread comes first, with a `gap`, which `put` fills again. `Pia.Sync.Spin` keeps its data in one.
-- **A `board` is a desk that many may read at once.** `start_read` gives a `glass`, through which `look` lends the data until `end_read` takes the glass back. `start_write` gives the data and a pen, once all earlier numbers are done. `Pia.Sync`'s `rwlock` keeps its data on one.
-- **To wait without holding the thread**, ask `called`, or `may_read` and `may_write`, and `wait pause` between. That is how the locks of `Pia.Sync` wait.
+- **A `board` is a desk that many may read at once.** `stay_to_read` waits until a number may read, and `start_read` then gives a `glass`, through which `look` lends the data until `end_read` takes the glass back. `stay_to_write` waits until all earlier numbers are done, and `start_write` then gives the data and a pen. `Pia.Sync`'s `rwlock` keeps its data on one.
+- **To wait without holding the thread**, ask `called`, or `may_read` and `may_write`, and `wait pause` between. That is how the locks of `Pia.Sync` wait, and since they then take the data with a number that was called, a task that waits for a lock is proved not to hold its thread.
 - **The proof is for any number of threads.** [`Handover.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Handover.lean) proves that one thread at a time has the data, or several that only read it, that each knows of every earlier write to it, and that while a thread waits for its number, another can go on. It counts with loads that see old values, as the memory model allows.
 - **The steps are read from the code.** [`Slot.lean`](../tests/lean/Slot.lean), [`Desk.lean`](../tests/lean/Desk.lean) and [`Board.lean`](../tests/lean/Board.lean) start from what the memory model says of a run. They prove that no two threads race for the data, however many there are, if each call takes the steps that they list for its function. Those are then compared with the steps of the compiled functions, which `piac --every-order --calls` writes down as it runs a small program in every order.
 - **What is still trusted** is that a call does with other numbers what it does with those of the small programs.

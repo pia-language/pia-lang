@@ -1,0 +1,26 @@
+(* A call with two preconditions, of which the first is false. The second is
+   true, and is not given the first one's counterexample.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+// CHECK: failed: the precondition of 'two' holds
+// CHECK-NEXT: counterexample in the model 'm': c = 0, d = 1
+// CHECK: proved: the precondition of 'two' holds
+// CHECK: 2 proved, 1 failed, 0 skipped
+*)
+let theory C = sig
+  let sort s
+  let spec v : (c : s) -> int
+  let spec up : (c : s) -> s
+  let axiom ups (c : s) ensures v (up c) = v c + 1
+end
+let model m : C = struct
+  let sort s = int
+  let spec v (c : s) : int = c
+  let spec up (c : s) : s = c + 1
+end
+let lemma two (c : C.s) (d : C.s) : unit
+  requires C.v c > 5
+  requires C.v d > 0
+= ()
+let lemma go (c : C.s) (d : C.s) : unit
+  requires C.v d > 0
+= two c (C.up d)

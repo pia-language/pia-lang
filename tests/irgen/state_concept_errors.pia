@@ -1,0 +1,33 @@
+(* What a concept's requirement may say of states, and which functions meet
+   it (ADR 0144, section 2).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+module Logs : Book
+
+interface Book = sig
+  let lines : fixed u64
+  let faults : fixed u64
+  let start : () -> unit @changes(lines, faults)
+end
+
+let lines : mutable u64 = 0
+let faults : mutable u64 = 0
+
+let meta Log (t : type) : concept = sig let write : (x : t) -> unit @changes(lines) end
+let meta Plain (t : type) : concept = sig let show : (x : t) -> unit end
+
+(* It changes another state that an interface lists. *)
+let write (x : u8) : unit = lines <- 1; faults <- 1
+let log (t : type where Log t) (x : t) : unit = write x
+
+(* The requirement does not say that a call may change a state. *)
+let show (x : u8) : unit = lines <- 2
+let print (t : type where Plain t) (x : t) : unit = show x
+
+let start () : unit = log 1u8
+let other () : unit = print 1u8
+
+(*
+// CHECK: :27:23: error: u8 does not meet Log: 'write' may change 'faults', which an interface lists, and the requirement 'write' does not name it in a '@changes'
+// CHECK: :28:23: error: u8 does not meet Plain: 'show' uses the state 'lines', and the requirement 'show' does not say that a call may: add '@changes(...)' after its result type, with the states that one may change
+*)

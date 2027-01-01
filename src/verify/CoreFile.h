@@ -117,11 +117,14 @@ struct Op {
   // The operation it is nested in: 0 for none, or 1 more than its index in
   // the function.
   std::uint32_t parent = 0;
-  std::string callee; // the function a call names, or empty
+  // The function a call names, or the one that gives what a module's state with
+  // an invariant starts as, or empty.
+  std::string callee;
   Loop loop = {};     // for a loop that a goal comes after
   std::vector<Goal> goals = {};
   // Its attributes, "predicate=0 : i64", or what a store does to its slot,
-  // "pia.fills" or "pia.moved_out".
+  // "pia.fills" or "pia.moved_out", or "pia.unchanged" of a listed state that
+  // importers take the function to leave as it was.
   std::string detail = {};
   std::uint32_t region = 0; // which of its parent's regions it is in
   // What it works on, by the numbers of Function::values.

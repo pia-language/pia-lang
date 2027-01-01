@@ -1,5 +1,5 @@
 (* Slices of a buffer that a call reads and that an `if` gives, for
-   check_test.sh. The goals after each read a new constant for the slice and
+   loops_test.sh. The goals after each read a new constant for the slice and
    say what its elements are. *)
 module Views
 

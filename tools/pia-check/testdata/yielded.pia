@@ -1,0 +1,20 @@
+(* What a generator gives and what a generic asks for (yielded_test.sh). *)
+
+let up (n : int{0..9}) : gen u64
+  ensures len result = n
+= for i in 0 .. n
+    invariant len yielded = i
+  do yield i done
+
+let last (n : int{0..9}) : u64
+= let t : mutable u64 = 0 in
+  for x in up n do t <- x done;
+  t
+
+let at (t : type) (xs : [t]) (i : usize) : t
+  requires i < len xs
+= xs.[i]
+
+let second (xs : [u8]) : u8
+  requires len xs > 2
+= at xs 1

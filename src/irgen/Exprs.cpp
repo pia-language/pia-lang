@@ -1,5 +1,6 @@
 // Gen's methods for expressions, constants, names and arithmetic.
 #include "irgen/Gen.h"
+#include "syntax/NamedStates.h"
 
 namespace pia::irgen {
 
@@ -222,6 +223,8 @@ R Gen::genExprOf(const Node &n, Type expected) {
       // One that piac made says what it is for (sema/State.cpp).
       if (!n.text.empty())
         a->setAttr("pia.claim", b_.getStringAttr(n.text));
+      if (n.flags == sema::kStateBefore)
+        a->setAttr("pia.asks", b_.getUnitAttr());
     } else
       create<contract::AssumeOp>(loc(n), p->value);
     return unit();
@@ -720,7 +723,8 @@ R Gen::genBinary(const Node &n, const std::string &op, const Node &lhsNode,
     if (contract_ && a.type == c.type && (op == "=" || op == "<>") &&
         (mlir::isa<ArrayType>(a.type) || mlir::isa<SliceType>(a.type)))
       return genBufferEq(n, op, a, c);
-    if (mlir::isa<SortType>(a.type) || mlir::isa<SortType>(c.type)) {
+    if (mlir::isa<SortType, NamesType>(a.type) ||
+        mlir::isa<SortType, NamesType>(c.type)) {
       // A theory's sort has equality and nothing else (ADR 0036).
       if (a.type != c.type)
         return fail(n, cat("'", op, "' needs operands of one type, found ",
@@ -1428,6 +1432,50 @@ R Gen::genToReal(const Node &n, const Node &arg) {
                     "; an integer converts with 'real x'"));
   Type real = RealType::get(&ctx_);
   return TV{create<ExactConvertOp>(loc(n), real, v->value), real};
+}
+
+// What syntax::takeNamedStates makes of the uses of a state with a name of its
+// own (ADR 0144, section 3), of the value that holds every name's.
+R Gen::genNames(const Node &n, Type expected) {
+  const std::string &what = n.kids[0]->text;
+  auto operand = [&](size_t i, Type t) -> R {
+    R v = genExpr(*n.kids[i], t);
+    return v && t ? coerce(*v, t, *n.kids[i]) : v;
+  };
+  if (what == syntax::kNamesFill) {
+    auto names = mlir::dyn_cast_or_null<NamesType>(expected);
+    if (!names)
+      return fail(n, "a state with a name cannot start here");
+    R v = operand(1, names.getValueType());
+    if (!v)
+      return v;
+    return TV{create<NamesFillOp>(loc(n), names, v->value), names};
+  }
+  R held = operand(1, Type());
+  if (!held)
+    return held;
+  auto names = mlir::dyn_cast<NamesType>(held->type);
+  if (!names)
+    return fail(*n.kids[1], "this is not a state with a name");
+  if (what == syntax::kNamesFresh) {
+    if (!freshOk_)
+      return fail(n, "'fresh' picks a name for a spec local, as in 'let spec "
+                     "i : int = fresh line in ...'; a contract says "
+                     "'unused k' of one");
+    return TV{create<NamesFreshOp>(loc(n), held->value),
+              UnboundedIntType::get(&ctx_)};
+  }
+  R id = operand(2, UnboundedIntType::get(&ctx_));
+  if (!id)
+    return id;
+  Type value = names.getValueType();
+  if (what == syntax::kNamesAt)
+    return TV{create<NamesAtOp>(loc(n), value, held->value, id->value), value};
+  R v = operand(3, value);
+  if (!v)
+    return v;
+  return TV{create<NamesPutOp>(loc(n), names, held->value, id->value, v->value),
+            names};
 }
 
 // The spec functions a `with f, g` names (ADR 0063), as symbols, or

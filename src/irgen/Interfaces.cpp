@@ -686,8 +686,8 @@ bool Gen::checkChanges(const Node &mark, bool entry) {
                          "' is a state that no interface lists, so importers "
                          "do not know it: add 'let ",
                          name, " : fixed ...', or leave it out of '@changes'")
-                   : cat("'@changes' names the states that a function may "
-                         "change, and ",
+                   : cat("'@changes' names states, and parts of 'inout' "
+                         "parameters as 'd.depth', and ",
                          (name == "this" ? name : cat("'", name, "'")),
                          " is not one"));
     return false;
@@ -730,11 +730,23 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
                                 const sema::FuncSig &generic) {
   const Node &def = *generic.item;
   syntax::SourceLoc at = req.loc;
+  // The states that the entry names. The definition, a wrapper that binds the
+  // states it uses, names each as the value in its buffer.
+  std::set<std::string> states;
+  auto entry = syntax::clone(*req.kids[2]);
+  if (const sema::ModuleState *ms = options_.moduleState) {
+    syntax::preorder(*entry, [&](const Node &n) {
+      if (n.kind == NodeKind::Name && ms->states.contains(n.text))
+        states.insert(n.text);
+      return true;
+    });
+    for (const std::string &s : states)
+      sema::stateToValue(entry, s);
+  }
   // The definition's own contract is what importers get with its body,
   // so an interface that states it exactly has nothing to prove; nor
   // has one whose contract the definition took (ADR 0077, #1197).
-  if (def.kids[2]->flags == "inherited" ||
-      sameContract(*def.kids[2], *req.kids[2]))
+  if (def.kids[2]->flags == "inherited" || sameContract(*def.kids[2], *entry))
     return;
   auto unproved = [&](const std::string &why) {
     diags_.error(at, cat("the interface's contract of '", req.text,
@@ -763,6 +775,12 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
                                      c->kind == NodeKind::Tells;
                             }) ||
                !lentClauses(&req).empty() || shownByCall(def);
+  // Only the function's own call changes a state between the entry's
+  // preconditions and its postconditions, so the check is the wrapper with the
+  // entry's contract.
+  const std::string enters = "state_entry:";
+  const bool wraps = def.flags.find(enters) != std::string::npos;
+  costs = costs || wraps || !states.empty();
   bool lemma =
       !costs && !writesParam(*req.kids[0]->kids[1]) && !generatorOf(def);
   auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
@@ -779,8 +797,21 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
   } else {
     item->add(syntax::clone(*def.kids[1]));
   }
+  if (wraps || !states.empty()) {
+    size_t flag = def.flags.find(enters);
+    std::string bound =
+        wraps ? def.flags.substr(flag, def.flags.find(' ', flag) - flag)
+              : enters;
+    llvm::SmallVector<llvm::StringRef> have;
+    llvm::StringRef(bound).substr(enters.size()).split(have, ',', -1, false);
+    std::string more;
+    for (const std::string &s : states)
+      if (!llvm::is_contained(have, s))
+        more += cat(have.empty() && more.empty() ? "" : ",", s);
+    item->flags = bound + more;
+  }
   auto contracts = syntax::makeNode(NodeKind::Contracts, at);
-  for (const syntax::NodePtr &c : req.kids[2]->kids) {
+  for (const syntax::NodePtr &c : entry->kids) {
     NodePtr copy = syntax::clone(*c);
     renameNames(*copy, {},
                 lemma && c->kind == NodeKind::Ensures ? call.get() : nullptr);
@@ -789,8 +820,9 @@ void Gen::checkGenericInterface(const Node &req, const std::string &key,
   item->add(std::move(contracts));
   // A call proves the definition's preconditions where it is made; the
   // lemma, which has none, asserts them instead.
-  NodePtr body =
-      lemma ? syntax::makeNode(NodeKind::Unit, at) : syntax::clone(*call);
+  NodePtr body = lemma   ? syntax::makeNode(NodeKind::Unit, at)
+                 : wraps ? syntax::clone(*def.kids[3])
+                         : syntax::clone(*call);
   if (lemma)
     for (size_t i = def.kids[2]->kids.size(); i-- > 0;) {
       const Node &c = *def.kids[2]->kids[i];

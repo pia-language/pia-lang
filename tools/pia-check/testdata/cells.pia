@@ -1,4 +1,4 @@
-(* What check_test.sh checks of a definition whose argument is loaded: that
+(* What facts_test.sh checks of a definition whose argument is loaded: that
    the argument is in its parameter's range follows from what the contract
    says of any element of the buffer. *)
 let spec twice (x : u16) : u32 = 2 * x

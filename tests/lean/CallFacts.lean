@@ -12,6 +12,9 @@ the call's own terms put for the contract's constants. This file proves:
    facts still hold and so does everything the call promises: each promise on
    the path its preconditions were proved on, and what the contract says
    `always`, such as a result's range, on any.
+   `on_condition_sound`: a precondition may be one of that path's own
+   conditions. `there_before`: a promise that reads nothing the call makes was
+   so before it.
 4. `chain_sound`: so a run of facts, each step a call's or one that follows
    from those before it, has values that meet it all, and a goal that it
    contradicts is a point that no values reach.
@@ -35,7 +38,9 @@ the call's own terms put for the contract's constants. This file proves:
    one that says which two numbers it is between, and what type the value of an
    `abort` has (tools/pia-check/Exits.pia). `lent_sound`
    (tools/pia-check/Views.pia): so can one that says what each element of a
-   new buffer is, as of a view of another.
+   new buffer is, as of a view of another. `picked_sound`: and one that says
+   that a new name is none of those used. `called_sound`: and one that is only
+   the equation of a new name and a term.
 7. `entry_sound` (tools/pia-check/Entry.pia): what the goals of a function
    prove, from what its own contract asks for and nothing else, holds at each
    call that meets that. `renamed_sound` (tools/pia-check/Named.pia): and
@@ -49,6 +54,10 @@ the call's own terms put for the contract's constants. This file proves:
    values it starts with, and of those an iteration leaves, holds at each
    iteration, and `leave_sound`: of the values after the loop. `told_sound`:
    so it does where the invariant has a name for what a call in it returned.
+   `opened_sound`: and where a goal says it of each value of a variable, on a
+   condition that asks for less.
+   `looser_sound`: and where the goals ask for less under conditions that
+   always hold, one quantifier within another.
    `needless_sound`: a goal that asks for something under conditions that
    the facts give proves it without them, and `eased_sound`
    (tools/pia-check/Calls.pia): so it does under a quantifier.
@@ -64,14 +73,16 @@ the call's own terms put for the contract's constants. This file proves:
    (tools/pia-check/Sizes.pia): so does a range that a sum, a shift or a mask
    keeps to, as Sizes.lean says. `filled_sound`
    (tools/pia-check/Elements.pia): so does what they say of the elements of a
-   buffer, by what was stored there.
+   buffer, by what was stored there. `led_sound`: so does what they say of
+   where a loop starts and ends, of the loop's variable.
 10. `borne_sound` (tools/pia-check/Promises.pia): what the calls of a function
    assume that it `ensures` is what its own goals prove, with what it gives
    back for the constants that stand for that, so `Meets` holds.
    `follows_sound`: a goal may ask first, under a quantifier too, for what is
    always so of an element of a buffer. `echoed_sound`: the contract may name
-   what a function gives that this one passes its parameters on to, and
-   `code_sound` (tools/pia-check/Returns.pia): what the code gives has no goal.
+   what a function gives that this one passes its parameters on to.
+   `clamped_sound`: it may have an element only where that is in its type's
+   range. `code_sound` (tools/pia-check/Returns.pia): what the code gives has no goal.
    `given_sound`
    (tools/pia-check/Given.pia): and it holds of the caller's values, where the
    two sides have what the core file says that each constant is, one side at
@@ -339,6 +350,26 @@ theorem promise_sound (S : Sem U) {K : Contract} {s : Nat → Term} {N : Nat →
     exact (himage q).2 (hpost (fun r hr =>
       (himage r).1 ((holds_on S b _ ps).1 (h.pre r hr b hbb) hps)) q h.post)
 
+/-- `on_condition` in Calls.pia: a precondition that is one of the promise's own
+conditions, or that one of them joins to more, is held on their path whatever was
+proved before, which is what `Promise.pre` asks. -/
+theorem on_condition_sound (S : Sem U) (a : Asg U) {ps : List Term} {p q : Term} (hp : p ∈ ps)
+    (h : Holds S a p → Holds S a q) : Holds S a (on ps q) :=
+  (holds_on S a _ _).2 fun hs => h (hs p hp)
+
+/-- What a call says of a constant that was there before it: it holds of the
+value that had already (`promise_sound` changes none but what the call makes),
+so a loop may change that constant (`quiet` in Loops.pia). -/
+theorem there_before (S : Sem U) {K : Contract} {s : Nat → Term} {N : Nat → Prop}
+    {before : Asg U → Prop} (hm : Meets S K) (hf : Fits K s N)
+    (hb : ∀ a b, (∀ c, ¬ N c → a c = b c) → before a → before b)
+    (a : Asg U) (ha : before a) {ps : List Term} {q : Term} (h : Promise S K s before ps q)
+    (hq : Free N (on ps (put s q))) : Holds S a (on ps (put s q)) := by
+  obtain ⟨b, hba, _, _, hp⟩ := promise_sound S hm hf hb a ha
+  have := hp ps q h
+  unfold Holds at *
+  rwa [eval_free S hba _ hq] at this
+
 /-- What the comparisons and sums in piac's facts on a loop's variable mean.
 `lt` may be any relation: the rule reads it only as one condition and its
 opposite. `exit_bits` shows the rest of a bit-vector's operators. -/
@@ -475,6 +506,14 @@ structure Buffers (S : Sem U) (sel eq all : Op) (I : U → Prop) : Prop where
 def Lent (sel eq all : Op) (k v : Nat) (p t : Term) : Term :=
   .app all [.var v, .app .imp [p, .app eq [.app sel [.con k, .var v], t]]]
 
+/-- `picked`: k is none of the names that t has as used. -/
+def Picked (no sel : Op) (k : Nat) (t : Term) : Term := .app no [.app sel [t, .con k]]
+
+/-- Some name is not used in u, which `used` has as an array of bools: only
+finitely many ever are, and `int_needed` in Contract.lean says that one is left. -/
+def Unused (S : Sem U) (no sel : Op) (used : U) : Prop :=
+  ∃ n, ∀ g h e, g e = used → h e = n → S.yes (S.op no [fun e => S.op sel [g, h] e] e)
+
 /-- The facts of a function as its operations add them: `follow` adds what
 every set of values that meets the facts so far meets, as a proved goal does,
 and `call` everything one call promises. -/
@@ -499,6 +538,10 @@ inductive Chain (S : Sem U) : (Asg U → Prop) → (Asg U → Prop) → Prop whe
       Chain S F G → Buffers S sel eq all I → Free (· = k) t →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
       Chain S F (fun a => G a ∧ Holds S a (Lent sel eq all k v p t))
+  | picked {F G : Asg U → Prop} {k : Nat} {t : Term} {no sel : Op} :
+      Chain S F G → Free (· = k) t → (∀ a, G a → Unused S no sel (eval S a t (fun _ => default))) →
+      (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
+      Chain S F (fun a => G a ∧ Holds S a (Picked no sel k t))
 
 /-- `lent` (tools/pia-check/Views.pia): a buffer that no fact before reads can
 have the elements that a term says, at each index, when that does not read the
@@ -523,6 +566,20 @@ theorem lent_sound (S : Sem U) {sel eq all : Op} {I : U → Prop} (hS : Buffers 
     eval_free S (N := (· = k)) (a := b) (b := a) hba t ht]
   simp only [hv]; rfl
 
+/-- `picked` (tools/pia-check/Views.pia): a name that no fact before reads can be
+one that is not used, where the names used do not read it either. -/
+theorem picked_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {t : Term} {no sel : Op}
+    (ht : Free (· = k) t) (hu : ∀ a, G a → Unused S no sel (eval S a t (fun _ => default)))
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧ Holds S b (Picked no sel k t) := by
+  classical
+  obtain ⟨n, hn⟩ := hu a ha
+  let b : Asg U := fun c => if c = k then n else a c
+  have hba : ∀ c, c ≠ k → b c = a c := fun c hc => by simp [b, hc]
+  refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, ?_⟩
+  simp only [Holds, Picked, eval, evals]
+  exact hn _ _ _ (congrFun (eval_free S (N := (· = k)) (a := b) (b := a) hba t ht) _) (by simp [b])
+
 /-- `named`: a name that no fact before it reads can have the value of a term
 that does not read it either. -/
 theorem name_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {e : Term} (he : Free (· = k) e)
@@ -534,6 +591,16 @@ theorem name_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {e : Term} (he : F
   refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, ?_⟩
   rw [eval_free S (N := (· = k)) (a := b) (b := a) hba e he]
   simp [b]
+
+/-- `dealt` (tools/pia-check/Views.pia), of a fact that is an equation. -/
+theorem called_sound (S : Sem U) {eq : Op} (same : ∀ f g e, f e = g e → S.yes (S.op eq [f, g] e))
+    {G : Asg U → Prop} {k : Nat} {t : Term} (ht : Free (· = k) t)
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧ Holds S b (.app eq [.con k, t]) := by
+  obtain ⟨b, hba, hG, hk⟩ := name_sound S ht hb a ha
+  refine ⟨b, hba, hG, ?_⟩
+  simp only [Holds, eval, evals]
+  exact same _ _ _ hk
 
 /-- `ranged` (tools/pia-check/Literals.pia): k is no less than lo and no greater
 than hi, two numbers of which the first is no greater. So it is when it has the
@@ -584,6 +651,10 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
   | lent _ hS ht hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
       obtain ⟨b, _, hG, hk⟩ := lent_sound S hS ht hb a ha
+      exact ⟨b, hG, hk⟩
+  | picked _ ht hu hb ih =>
+      intro hF; obtain ⟨a, ha⟩ := ih hF
+      obtain ⟨b, _, hG, hk⟩ := picked_sound S ht hu hb a ha
       exact ⟨b, hG, hk⟩
 
 /-- `lent`, where the term reads the buffer it is said of: no buffer of one
@@ -850,14 +921,16 @@ theorem number_sound (S : Sem U) {Kind : Nat → (U → Prop) → Prop} {p : U �
   fun a e ha => asks a e (by simpa only [eval] using ha _ _ hk)
 
 /-- `owed`: z is a part of a condition, or of a fact before where it reads no
-variable, or a bound that those facts give a number (`sized_sound`), or right
+variable, or a bound that those facts and the conditions `qs`, which read no
+variable either, give a number (`sized_sound`), or right
 whatever its constants and variables are, or wherever the
 arrays have in them what their types say (`Typed`), or joins two. -/
 inductive Owed (S : Sem U) (Typed : Asg U → Prop) (facts ps : List Term) : Term → Prop where
   | path {p z} : p ∈ ps → Within p z → Owed S Typed facts ps z
   | fact {t z} : t ∈ facts → Within t z → Closed z → Owed S Typed facts ps z
   | right {z} : (∀ a e, S.yes (eval S a z e)) → Owed S Typed facts ps z
-  | sized {z} : Closed z → (∀ a, (∀ t ∈ facts, Holds S a t) → Holds S a z) → Owed S Typed facts ps z
+  | sized {z} {qs : List Term} : Closed z → (∀ q ∈ qs, q ∈ ps ∧ Closed q) →
+      (∀ a, (∀ t ∈ facts, Holds S a t) → (∀ q ∈ qs, Holds S a q) → Holds S a z) → Owed S Typed facts ps z
   | typed {z} : (∀ a e, Typed a → S.yes (eval S a z e)) → Owed S Typed facts ps z
   | both {g h} : Owed S Typed facts ps g → Owed S Typed facts ps h → Owed S Typed facts ps (.app .both [g, h])
 
@@ -868,7 +941,11 @@ theorem owed_sound (S : Sem U) {Typed : Asg U → Prop} (a : Asg U) (ht : Typed 
   | path hm hw => exact within_at S a e hw (hp _ hm)
   | fact hm hw hc => rw [eval_closed S a _ hc e (fun _ => default)]; exact within_sound S a hw (hf _ hm)
   | right hr => exact hr a e
-  | sized hc hr => rw [eval_closed S a _ hc e (fun _ => default)]; exact hr a hf
+  | sized hc hq hr =>
+      rw [eval_closed S a _ hc e (fun _ => default)]
+      refine hr a hf fun q h => ?_
+      have := hp q (hq q h).1
+      rwa [eval_closed S a _ (hq q h).2 e (fun _ => default)] at this
   | typed hr => exact hr a e ht
   | both _ _ hg hh => simp only [eval, evals, S.both]; exact ⟨hg, hh⟩
 
@@ -1029,26 +1106,29 @@ theorem entry_sound (S : Sem U) {asks facts : List Term} {q : Term} {s : Nat →
 
 /-- `renamed`: a term of the contract, and the same but for names: where the
 contract has a term, the function may have what a fact that is known says is
-that term, or one that is it but for names. Nothing under an operator that is not `plain`, such as a
+that term, or one that is it but for names. Where the contract picks a term on
+a condition that is known, the function may have that term alone. Nothing under an operator that is not `plain`, such as a
 quantifier, may differ. -/
-inductive Renamed (eq : Op) (plain : Op → Prop) (known : List Term) : Term → Term → Prop where
-  | same (t) : Renamed eq plain known t t
-  | name {t z q} : .app eq [q, z] ∈ known → Renamed eq plain known t z → Renamed eq plain known t q
-  | one {f t q} : plain f → Renamed eq plain known t q →
-      Renamed eq plain known (.app f [t]) (.app f [q])
-  | two {f t q t' q'} : plain f → Renamed eq plain known t q → Renamed eq plain known t' q' →
-      Renamed eq plain known (.app f [t, t']) (.app f [q, q'])
-  | three {f t q t' q' t'' q''} : plain f → Renamed eq plain known t q →
-      Renamed eq plain known t' q' → Renamed eq plain known t'' q'' →
-      Renamed eq plain known (.app f [t, t', t'']) (.app f [q, q', q''])
+inductive Renamed (eq pick : Op) (plain : Op → Prop) (known : List Term) : Term → Term → Prop where
+  | same (t) : Renamed eq pick plain known t t
+  | name {t z q} : .app eq [q, z] ∈ known → Renamed eq pick plain known t z → Renamed eq pick plain known t q
+  | choice {c t e q} : c ∈ known → Renamed eq pick plain known t q → Renamed eq pick plain known (.app pick [c, t, e]) q
+  | one {f t q} : plain f → Renamed eq pick plain known t q →
+      Renamed eq pick plain known (.app f [t]) (.app f [q])
+  | two {f t q t' q'} : plain f → Renamed eq pick plain known t q → Renamed eq pick plain known t' q' →
+      Renamed eq pick plain known (.app f [t, t']) (.app f [q, q'])
+  | three {f t q t' q' t'' q''} : plain f → Renamed eq pick plain known t q →
+      Renamed eq pick plain known t' q' → Renamed eq pick plain known t'' q'' →
+      Renamed eq pick plain known (.app f [t, t', t'']) (.app f [q, q', q''])
 
 /-- Such terms have the same value. A plain operator reads its arguments
 where it is read itself, and the equality is equality. -/
-theorem renamed_eval (S : Sem U) {eq : Op} {plain : Op → Prop}
+theorem renamed_eval (S : Sem U) {eq pick : Op} {plain : Op → Prop}
     (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (choose : ∀ c g h e, S.yes (c e) → S.op pick [c, g, h] e = g e)
     (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
     (a : Asg U) {known : List Term} (hk : ∀ t ∈ known, Holds S a t) {t q : Term}
-    (h : Renamed eq plain known t q) :
+    (h : Renamed eq pick plain known t q) :
     eval S a t (fun _ => default) = eval S a q (fun _ => default) := by
   induction h with
   | same => rfl
@@ -1057,6 +1137,11 @@ theorem renamed_eval (S : Sem U) {eq : Op} {plain : Op → Prop}
     unfold Holds at this
     simp only [eval, evals] at this
     exact ih.trans (same _ _ _ this).symm
+  | choice hm _ ih =>
+    have := hk _ hm
+    unfold Holds at this
+    simp only [eval, evals]
+    exact (choose _ _ _ _ this).trans ih
   | one hf _ ih =>
     simp only [eval, evals]
     exact here _ hf _ _ _ (by simp [ih])
@@ -1069,20 +1154,21 @@ theorem renamed_eval (S : Sem U) {eq : Op} {plain : Op → Prop}
 
 /-- `says` in Entry.pia: what a contract asks for holds with the names that a
 function's facts give to parts of it. -/
-theorem renamed_sound (S : Sem U) {eq : Op} {plain : Op → Prop}
+theorem renamed_sound (S : Sem U) {eq pick : Op} {plain : Op → Prop}
     (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (choose : ∀ c g h e, S.yes (c e) → S.op pick [c, g, h] e = g e)
     (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
     (a : Asg U) {known : List Term} (hk : ∀ t ∈ known, Holds S a t) {t q : Term}
-    (h : Renamed eq plain known t q) (ht : Holds S a t) : Holds S a q := by
+    (h : Renamed eq pick plain known t q) (ht : Holds S a t) : Holds S a q := by
   unfold Holds at *
-  rwa [← renamed_eval S same here a hk h]
+  rwa [← renamed_eval S same choose here a hk h]
 
 /-- `borne` (tools/pia-check/Promises.pia): with the function's terms `s` for
 the contract's constants, a clause of the contract is, but for names, the claim
 of a goal of the function that was proved. -/
-def Borne (S : Sem U) (eq : Op) (plain : Op → Prop) (facts : Asg U → Prop) (s : Nat → Term)
+def Borne (S : Sem U) (eq pick : Op) (plain : Op → Prop) (facts : Asg U → Prop) (s : Nat → Term)
     (q : Term) : Prop :=
-  ∃ known z, (∀ a, facts a → ∀ t ∈ known, Holds S a t) ∧ Renamed eq plain known (put s q) z ∧
+  ∃ known z, (∀ a, facts a → ∀ t ∈ known, Holds S a t) ∧ Renamed eq pick plain known (put s q) z ∧
     ∀ a, facts a → (∀ t ∈ known, Holds S a t) → Holds S a z
 
 /-- `follows` in Promises.pia: the contract's term, with the function's terms for
@@ -1117,30 +1203,45 @@ theorem follows_eval (S : Sem U) {up : Op → Prop} {always : Term → Prop}
     exact ih e (h (ha _ hc e))
 
 /-- So such a clause is one that the goal bears out. -/
-theorem follows_sound (S : Sem U) {up : Op → Prop} {always : Term → Prop} {eq : Op} {plain : Op → Prop}
+theorem follows_sound (S : Sem U) {up : Op → Prop} {always : Term → Prop} {eq pick : Op} {plain : Op → Prop}
     {facts : Asg U → Prop} {s : Nat → Term} {known : List Term} {q z : Term}
     (weaker : ∀ f, up f → ∀ r g h e, (∀ e', S.yes (g e') → S.yes (h e')) → S.yes (S.op f [r, g] e) → S.yes (S.op f [r, h] e))
     (hk : ∀ a, facts a → ∀ t ∈ known, Holds S a t)
     (ha : ∀ a, facts a → ∀ c, always c → ∀ e, S.yes (eval S a c e))
     (h : Follows up always (put s q) z) (hz : ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z) :
-    Borne S eq plain facts s q :=
+    Borne S eq pick plain facts s q :=
   ⟨known, put s q, hk, .same _, fun a hf hka => follows_eval S weaker a (ha a hf) h _ (hz a hka)⟩
 
 /-- `echoed` in Promises.pia: `names` says of terms of the function that each is what
 a function that it passes its parameters on to gives for them. Where equal arguments give equal results that is what
 the name means (`named_back` in Raised.lean), so it holds of each run, and the
 contract may have the name where the goal has the term. -/
-theorem echoed_sound (S : Sem U) {eq : Op} {plain : Op → Prop} {facts : Asg U → Prop} {s : Nat → Term}
+theorem echoed_sound (S : Sem U) {eq pick : Op} {plain : Op → Prop} {facts : Asg U → Prop} {s : Nat → Term}
     {known names : List Term} {q z : Term} (hk : ∀ a, facts a → ∀ t ∈ known, Holds S a t)
-    (hn : ∀ a, facts a → ∀ t ∈ names, Holds S a t) (h : Renamed eq plain (known ++ names) (put s q) z)
-    (hz : ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z) : Borne S eq plain facts s q :=
+    (hn : ∀ a, facts a → ∀ t ∈ names, Holds S a t) (h : Renamed eq pick plain (known ++ names) (put s q) z)
+    (hz : ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z) : Borne S eq pick plain facts s q :=
   ⟨known ++ names, z, fun a hf t ht => (List.mem_append.1 ht).elim (hk a hf t) (hn a hf t), h,
     fun a _ hka => hz a fun t ht => hka t (List.mem_append.2 (.inl ht))⟩
 
+/-- `clamped` in Promises.pia: a contract may have an element of a buffer only
+where that is in the range of its type, and something else where not. Each is in
+it, which `hc` says, so the goal may have the element itself. -/
+theorem clamped_sound (S : Sem U) {eq pick ite : Op} {plain : Op → Prop} {facts : Asg U → Prop} {s : Nat → Term}
+    {known names : List Term} {q z : Term} (hk : ∀ a, facts a → ∀ t ∈ known, Holds S a t)
+    (alike : ∀ g h e, g e = h e → S.yes (S.op eq [g, h] e))
+    (chosen : ∀ c g h e, S.yes (c e) → S.op ite [c, g, h] e = g e)
+    (hc : ∀ t ∈ names, ∃ c x o, t = .app eq [.app ite [c, x, o], x] ∧ ∀ a, facts a → ∀ e, S.yes (eval S a c e))
+    (h : Renamed eq pick plain (known ++ names) (put s q) z)
+    (hz : ∀ a, (∀ t ∈ known, Holds S a t) → Holds S a z) : Borne S eq pick plain facts s q := by
+  refine echoed_sound S hk (fun a hf t ht => ?_) h hz
+  obtain ⟨c, x, o, rfl, hc⟩ := hc t ht
+  simp only [Holds, eval, evals]
+  exact alike _ _ _ (chosen _ _ _ _ (hc a hf _))
+
 /-- `given_back` in Returns.pia, of an `ensures`: a clause that says no more than
 what the function's code gives (`given_back` in Raised.lean) needs no goal. -/
-theorem code_sound (S : Sem U) {eq : Op} {plain : Op → Prop} {facts : Asg U → Prop} {s : Nat → Term}
-    {q : Term} (h : ∀ a, facts a → Holds S a (put s q)) : Borne S eq plain facts s q :=
+theorem code_sound (S : Sem U) {eq pick : Op} {plain : Op → Prop} {facts : Asg U → Prop} {s : Nat → Term}
+    {q : Term} (h : ∀ a, facts a → Holds S a (put s q)) : Borne S eq pick plain facts s q :=
   ⟨[], put s q, fun _ _ t ht => (by simp at ht), .same _, fun a hf _ => h a hf⟩
 
 /-- What the calls of a function assume is what the function proves (`Meets`
@@ -1150,16 +1251,17 @@ of its goals hold; `s` has the constants of the parameters for themselves, and
 for what a call makes the term that the function gives back. `rest` is what
 piac says of a call's results in itself, as their types, which this rule does
 not look at. -/
-theorem borne_sound (S : Sem U) {K : Contract} {eq : Op} {plain : Op → Prop}
+theorem borne_sound (S : Sem U) {K : Contract} {eq pick : Op} {plain : Op → Prop}
     {facts : Asg U → Prop} {s : Nat → Term}
     (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (choose : ∀ c g h e, S.yes (c e) → S.op pick [c, g, h] e = g e)
     (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
     (closed : ∀ c, Closed (s c)) (own : ∀ c, ¬ K.made c → s c = .con c)
     (runs : ∀ a : Asg U, (∀ r ∈ K.pre, Holds S a r) → ∃ b : Asg U, (∀ c, ¬ K.made c → b c = a c) ∧ facts b ∧
       ∀ q ∈ K.always, Holds S b (put s q))
     (rest : ∀ a : Asg U, ∃ b : Asg U, (∀ c, ¬ K.made c → b c = a c) ∧ ∀ q ∈ K.always, Holds S b q)
     (apart : ∀ r ∈ K.pre, Free K.made r)
-    (hb : ∀ q ∈ K.post, Borne S eq plain facts s q) : Meets S K := by
+    (hb : ∀ q ∈ K.post, Borne S eq pick plain facts s q) : Meets S K := by
   intro a
   by_cases hp : ∀ r ∈ K.pre, Holds S a r
   · obtain ⟨b, hold, hf, ha⟩ := runs a hp
@@ -1173,7 +1275,7 @@ theorem borne_sound (S : Sem U) {K : Contract} {eq : Op} {plain : Op → Prop}
       refine (image q).1 ?_
       have := hz b hf (hk b hf)
       unfold Holds at *
-      rwa [renamed_eval S same here b (hk b hf) hr]
+      rwa [renamed_eval S same choose here b (hk b hf) hr]
   · obtain ⟨b, hold, ha⟩ := rest a
     refine ⟨b, hold, ha, fun h => absurd (fun r hr => ?_) hp⟩
     have := h r hr
@@ -1484,23 +1586,91 @@ theorem eased_sound (S : Sem U) {every : Op}
   simp only [eval, evals, S.imp] at h ⊢
   exact fun hr => under_sound S a q e' cs (h hr) fun c hc' => hc c hc' a ha e'
 
+/-- `weaker` (tools/pia-check/Loops.pia): where `t` holds, so does `u`. Each of
+what `u` joins is one of what `t` joins, or is that under a condition `q` that
+asks for more: each of what `t`'s own condition joins is a part of `q`, as a
+goal on a path says the path too. -/
+inductive Gives : Term → Term → Prop where
+  | tru {q} : Gives q (.app .tru [])
+  | among {q p} : Within q p → Gives q p
+  | both {q g h} : Gives q g → Gives q h → Gives q (.app .both [g, h])
+
+inductive Weaker : Term → Term → Prop where
+  | same {t} : Weaker t t
+  | under {p q z} : Gives q p → Weaker (.app .imp [p, z]) (.app .imp [q, z])
+  | both {t t' u u'} : Weaker t u → Weaker t' u' → Weaker (.app .both [t, t']) (.app .both [u, u'])
+
+theorem gives_sound (S : Sem U) (a : Asg U) (e : Env U) {q p : Term} (h : Gives q p) :
+    S.yes (eval S a q e) → S.yes (eval S a p e) := by
+  induction h with
+  | tru => intro _; simp only [eval, evals]; exact S.tru e
+  | among hw => exact within_at S a e hw
+  | both _ _ ih ih' => intro hq; simp only [eval, evals, S.both]; exact ⟨ih hq, ih' hq⟩
+
+theorem weaker_sound (S : Sem U) (a : Asg U) (e : Env U) {t u : Term} (h : Weaker t u) :
+    S.yes (eval S a t e) → S.yes (eval S a u e) := by
+  induction h with
+  | same => exact id
+  | under hg =>
+      intro ht
+      simp only [eval, evals, S.imp] at ht ⊢
+      exact fun hq => ht (gives_sound S a e hg hq)
+  | both _ _ ih ih' =>
+      intro ht
+      simp only [eval, evals, S.both] at ht ⊢
+      exact ⟨ih ht.1, ih' ht.2⟩
+
+/-- `opened`: a goal that asks for `q` of each value of a variable where `u` is
+so proves it where `t` is, of which `u` follows. -/
+theorem opened_sound (S : Sem U) {every : Op}
+    (less : ∀ v g h e, (∀ e', S.yes (g e') → S.yes (h e')) → S.yes (S.op every [v, g] e) → S.yes (S.op every [v, h] e))
+    {facts : List Term} {p v t u q : Term} (hw : Weaker t u)
+    (hq : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] (.app every [v, .app .imp [u, q]]))) :
+    ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] (.app every [v, .app .imp [t, q]])) := by
+  intro a ha
+  rw [holds_on]
+  intro hp
+  refine less _ _ _ _ (fun e' h => ?_) ((holds_on S a _ [p]).1 (hq a ha) hp)
+  simp only [eval, evals, S.imp] at h ⊢
+  exact fun ht => h (weaker_sound S a e' hw ht)
+
 /-- `told`: the loop's goals say it of a term `says` with what a call's facts
 say a constant is in the place of the constant (`known`, each on a path that
 the invariant's goes on from), so `loop_sound` gives the invariant with that
 term in it. Then it holds with the constant, which the loop does not change. -/
-theorem told_sound (S : Sem U) {eq : Op} {plain : Op → Prop}
+theorem told_sound (S : Sem U) {eq pick : Op} {plain : Op → Prop}
     (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (choose : ∀ c g h e, S.yes (c e) → S.op pick [c, g, h] e = g e)
     (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
-    {x : Inv} {known : List Term} {q : Term} (h : Renamed eq plain known x.says q)
+    {x : Inv} {known : List Term} {q : Term} (h : Renamed eq pick plain known x.says q)
     {m : Asg U} (hx : Holds S m x.fact)
     (hk : ∀ t ∈ known, ∃ p, (Holds S m x.path → Holds S m p) ∧ Holds S m (on [p] t)) :
     Holds S m (on [x.path] q) := by
   rw [holds_on]
   intro hp
   have hp := hp x.path (by simp)
-  refine renamed_sound S same here m (fun t ht => ?_) h ((holds_on S m _ _).1 hx (by simpa using hp))
+  refine renamed_sound S same choose here m (fun t ht => ?_) h ((holds_on S m _ _).1 hx (by simpa using hp))
   obtain ⟨p, hpp, hf⟩ := hk t ht
   exact (holds_on S m _ _).1 hf (by simpa using hpp hp)
+
+/-- `looser` (tools/pia-check/Loops.pia): so it does where the goals say more
+than that, `p`, under conditions that `always` says are so whatever the
+quantifiers' variables are, wherever `Follows` has them. `slack`
+(tools/pia-check/Elements.pia) is such a condition: it only says that elements
+of buffers are in the ranges of their types. `loosened` (tools/pia-check/Calls.pia)
+is the same of a fact that says what a goal asked for, by `follows_eval`. -/
+theorem looser_sound (S : Sem U) {up : Op → Prop} {always : Term → Prop} {eq pick : Op} {plain : Op → Prop}
+    (weaker : ∀ f, up f → ∀ r g h e, (∀ e', S.yes (g e') → S.yes (h e')) → S.yes (S.op f [r, g] e) → S.yes (S.op f [r, h] e))
+    (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (choose : ∀ c g h e, S.yes (c e) → S.op pick [c, g, h] e = g e)
+    (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
+    {x : Inv} {known : List Term} {p q : Term} (h : Renamed eq pick plain known p q) (hf : Follows up always p x.says)
+    {m : Asg U} (hm : ∀ c, always c → ∀ e, S.yes (eval S m c e)) (hx : Holds S m x.fact)
+    (hk : ∀ t ∈ known, ∃ p, (Holds S m x.path → Holds S m p) ∧ Holds S m (on [p] t)) :
+    Holds S m (on [x.path] q) := by
+  refine told_sound S same choose here (x := { x with says := p }) h ?_ hk
+  refine (holds_on S m p _).2 fun hp => ?_
+  exact follows_eval S weaker m hm hf _ ((holds_on S m x.says _).1 hx hp)
 
 /-! ### What is at most what -/
 
@@ -1884,6 +2054,18 @@ theorem filled_sound (S : Sem U) {ite store broad : Op} {Past : List Term → Li
       by_cases hc : Holds S a c
       · simp only [eval, evals, yes _ (eval S a x) (eval S a y) _ hc]; exact ix (more hc hs) hn j
       · simp only [eval, evals, not _ (eval S a x) (eval S a y) _ hc]; exact iy hs (more hc hn) j
+
+/-- `led` (tools/pia-check/Elements.pia): a condition `p` that holds says that
+z is no less than v, which is no less than the literal n, so neither is z: a
+loop's variable is no less than where the loop starts. With `AtMost` turned
+round it is the same of the greatest. -/
+theorem led_sound (S : Sem U) {le : Op} {a : Asg U} {p n v z : Term}
+    (trans : ∀ x y w e, S.yes (S.op le [x, y] e) → S.yes (S.op le [y, w] e) → S.yes (S.op le [x, w] e))
+    (hp : Holds S a p) (hw : Within p (.app le [v, z])) (hv : Holds S a (.app le [n, v])) :
+    Holds S a (.app le [n, z]) := by
+  have h := within_sound S a hw hp
+  simp only [Holds, eval, evals] at h hv ⊢
+  exact trans _ _ _ _ hv h
 
 /-! ### Each condition is needed
 

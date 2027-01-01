@@ -1,0 +1,25 @@
+(* What an importer may not do with states that have names (ADR 0144, section
+   3): take from a queue that may be another one than was pushed to, use a name
+   that `make` may not have given, or say that it changes one and change
+   another.
+// RUN: piac --emit=interface -o %t %S/Inputs/named_queue.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Named.Queue.Queues { Chan, line, make, push, pop, sender, receiver }
+
+let crossed () : u32
+= let a = make () in
+  let b = make () in
+  push a.tx 1;
+  pop b.rx
+let forged (t : borrowed sender) : unit = push t 1
+let other (t : borrowed sender) (u : borrowed sender) : unit @changes(line t.id)
+  requires unused t.id = false && unused u.id = false
+= push u 1
+
+(*
+// CHECK: :14:3: failed: the precondition of 'Named.Queue.pop' holds
+// CHECK: :15:43: failed: the precondition of 'Named.Queue.push' holds
+// CHECK: :16:76: failed: 'Named.Queue.line' of any other name is as it was, as '@changes' does not name it
+// CHECK: 4 proved, 3 failed, 0 skipped
+*)
