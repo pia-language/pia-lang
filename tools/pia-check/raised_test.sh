@@ -96,6 +96,7 @@ cut_when_called=${90}
 chained=${91}
 joined=${92}
 turned=${93}
+each_of_slice=${94}
 
 asks() {
   said "$1" "$line"
@@ -1682,7 +1683,7 @@ if turn; then
   line=" goals ask what the rules here say of the code"
   code 8 22 3 92
   line=" more are taken on the compiler's word"
-  wanted 0 $((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4))) "$(word 5)" 310
+  wanted 0 $((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4))) "$(word 5)" 296
 fi
 
 # What an invariant says of one variable of a loop is not so of the other: not
@@ -1700,5 +1701,28 @@ if turn; then
   expect 0 "$tmp/bad.core" "7 goals ask what the rules here say of the code"
   # The other fact of the two is one that follows from it.
   expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
+fi
+
+# What a function asks of each element of a slice is asked of it in a goal only
+# where the element is in its type's range, which it always is: not where the
+# goal has another number for the least of the type, in either of two calls.
+if turn; then
+  core=$tmp/each_of_slice.core
+  "$piac" --verify --no-lint --core-file="$core" "$each_of_slice" >/dev/null ||
+    fail "piac, on each_of_slice"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for least in 138 321; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + least)) 3
+    expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
+  done
+  # Nor where the third has the slices, or how long each is, from its own place.
+  for place in 492 502; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + place)) 41
+    expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+  done
 fi
 echo PASS

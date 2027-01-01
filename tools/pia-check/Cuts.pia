@@ -5,7 +5,8 @@
    says so of the terms: the goals after it have one constant for what the slice
    has and another for what xs has, and two facts tie them. Each element of the
    slice is the one of xs so many places on (`shared`), both as they are when
-   the call starts, or after it. And a call that may write no more of xs than
+   the call starts, or after it. So is what a buffer of slices has beside its
+   elements, how long each is. And a call that may write no more of xs than
    the slice leaves each element outside it as it was (`rest_kept`).
 
    Goals take such constants for what the buffers hold, so that some buffer has
@@ -30,7 +31,7 @@ import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark
 import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, of_two, zero, is_known, is_zero, the_term, the_operand, does_have, the_top, is_of_two }
 import Pia.Check.Names.Names { less_by, is_less_by }
 import Pia.Check.Starts.Starts { sole, is_sole }
-import Pia.Check.Written.Written { days, day_of, the_day, fresh, is_fresh, apart, is_apart, unwritten, is_unwritten, plain, is_plain, give_then }
+import Pia.Check.Written.Written { days, day_of, the_day, slots_of, the_slots, fresh, is_fresh, apart, is_apart, unwritten, is_unwritten, plain, is_plain, give_then }
 import Pia.Check.Values.Values { the_value }
 import Pia.Check.Given.Given { has_what, does_have_what, state_for, the_state_for, wants, the_wants }
 
@@ -53,6 +54,9 @@ interface Cuts = sig
   (** Fact x, of the operation o, says that q, which v has where o starts or
       after it, is so cut from what u has then. *)
   let spec shared : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
+  (** The same of what the days y are of: what v and u hold, or what they have
+      beside that. *)
+  let spec shared_as : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (o : usize) -> (p : usize) -> (v : u32) -> (t : u32) -> bool
   (** Nothing that operand a of the call o may write is a part of u but what is
       in v. *)
   let spec spared : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (o : usize) -> (u : u32) -> (v : u32) -> (a : u32) -> bool
@@ -137,9 +141,8 @@ with copies
   is_of_two c l b t 45 r i && the_top c l b r = 23 && is_of_two c l b i 20 z e && is_of_two c l b e 27 x y && is_of_two c l b x 37 q r &&
   is_of_two c l b y 37 m j && (if lo = max u32 then j = r else is_of_two c l b j 42 lo r)
 
-let spec shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool @opaque
-= let y = day_of k f b in
-  let u = operand k p 0 in
+let spec shared_as (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (o : usize) (p : usize) (v : u32) (t : u32) : bool @opaque
+= let u = operand k p 0 in
   let lo = term_at k b (operand k p 1) in
   let from = state_for c k n.since b o 0 in
   let to = state_for c k n.since b o (wants k o) in
@@ -147,11 +150,10 @@ let spec shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
     copies c l b t z r q m lo && bounds c l b z r lo (term_at k b (operand k p 2)) false &&
     (has_what c k l n b y v from q 8 && has_what c k l n b y u from m 8 || has_what c k l n b y v to q 8 && has_what c k l n b y u to m 8)
 
-let is_shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool
-  ensures result ==> shared c k l n f b o p v t
-with shared
-= let y = the_day k f b in
-  let u = the_operand k p 0 in
+let is_shared_as (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (o : usize) (p : usize) (v : u32) (t : u32) : bool
+  ensures result ==> shared_as c k l n b y o p v t
+with shared_as
+= let u = the_operand k p 0 in
   let lo = the_term k b (the_operand k p 1) in
   let e = take_apart l b t in
   if does_copy c l b t e.z e.r e.q e.m lo = false || does_bound c l b e.z e.r lo (the_term k b (the_operand k p 2)) false = false then false
@@ -160,6 +162,14 @@ with shared
     let to = the_state_for c k n.since b o (the_wants k o) in
     does_have_what c k l n b y v from e.q 8 && does_have_what c k l n b y u from e.m 8 ||
     does_have_what c k l n b y v to e.q 8 && does_have_what c k l n b y u to e.m 8)
+
+let spec shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool @opaque
+= shared_as c k l n b (day_of k f b) o p v t || shared_as c k l n b (slots_of k (day_of k f b)) o p v t
+
+let is_shared (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (o : usize) (p : usize) (v : u32) (t : u32) : bool
+  ensures result ==> shared c k l n f b o p v t
+with shared
+= if is_shared_as c k l n b (the_day k f b) o p v t then true else is_shared_as c k l n b (the_slots k (the_day k f b)) o p v t
 
 let spec spared (c : core) (k : code) (n : notes) (f : usize) (b : base) (o : usize) (u : u32) (v : u32) (a : u32) : bool @opaque
 = let y = day_of k f b in
@@ -310,7 +320,18 @@ let give_cut (c : core) (k : code) (l : logic) (f : usize) (b : base) (by : [u32
     let from = the_state_for c k since b o 0 in
     let to = the_state_for c k since b o (the_wants k o) in
     let on : u64 = to in
-    if may_hold l b own held e.m u least = false then Err
+    let beside = the_slots k y in
+    let name : usize = row l.top (b.term + e.m) in
+    let whose' = row own name in
+    let after = from <> to && whose' = y.dawn +| 2 * on in
+    let u' : u64 = u in
+    if whose' >= least && row held name = u' +| beside.slots +| 1 then (
+      \ How long the slices are that the buffer holds.
+      if does_bound c l b e.z e.r lo hi false = false || row own (row l.top (b.term + e.q)) >= least then Err
+      else (
+        give_then c k l b beside by one two since own held still v (if after then to else from) e.q least;
+        Ok taken))
+    else if may_hold l b own held e.m u least = false then Err
     else if does_bound c l b e.z e.r lo hi true then (
       let n : notes = { size = []; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
       \ Where the call is given the buffer another way too, the rest is not kept.

@@ -197,38 +197,42 @@ expect 0 "$core" "5 more say what a goal of the same operation"
 expect 0 "$core" "4 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "4 facts that goals assume are what the contract of a function called promises"
-expect 0 "$tmp/bad.core" "4 more say what a goal of the same operation"
-expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/slice<!pia.int<0, 255>/slice<!pia.int<0, 256>/g' "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "4 facts that goals assume are what the contract of a function called promises"
+expect 0 "$tmp/worse.core" "2 more are a loop's invariant"
 expect 0 "$tmp/worse.core" "3 more say what a goal of the same operation"
 
 # A goal on entry may ask for an invariant under several such ranges, one within
 # the other or one for each element that a quantifier reads, or under the lower
 # half of one: not where the type of the buffer and of what a load
-# of it gives says another range, or nothing does. With only the types to say it, one
-# counts that has no quantifier, and without them it leans on two facts that count as
-# taken on the compiler's word.
+# of it gives says another range. The types are enough to say it, and without them
+# one fewer counts, and others are taken on the compiler's word.
 core=$tmp/eased.core
 "$piac" --verify --no-lint --core-file="$core" "$eased" >/dev/null ||
   fail "piac, on eased"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
-expect 0 "$tmp/bad.core" "4 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "3 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/pia.int<0, 4294967295>/pia.int<0, 4294967296>/g' "$tmp/bad.core" >"$tmp/worse.core"
-expect 0 "$tmp/worse.core" "8 more are taken on the compiler's word"
+expect 0 "$tmp/worse.core" "6 more are taken on the compiler's word"
 
 # Where an invariant has one quantifier in another, its goals have conditions
-# between the two that only say such a range: not where nothing says it.
+# between the two that only say such a range: not where nothing says it. That a
+# number is no less than 0 both types still say when each has a greatest one more.
 core=$tmp/twofold.core
 "$piac" --verify --no-lint --core-file="$core" "$twofold" >/dev/null ||
   fail "piac, on twofold"
 expect 0 "$core" "12 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "12 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
+LC_ALL=C sed 's/slice<!pia.int<0, 18446744073709551615>/slice<!pia.int<0, 18446744073709551616>/g; s/slice<!pia.int<0, 65535>/slice<!pia.int<0, 65536>/g' "$tmp/bad.core" >"$tmp/worse.core"
+expect 0 "$tmp/worse.core" "6 more are a loop's invariant"
+expect 0 "$tmp/worse.core" "16 more are taken on the compiler's word"
 
 # A value that an `abort` stands for, and the name a goal has for it, are each
 # new, so their range can be met, and what the goal before proved counts: not
