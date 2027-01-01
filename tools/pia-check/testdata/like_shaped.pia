@@ -1,0 +1,15 @@
+(* Two invariants of one loop that have one form, something at most something
+   else: what the loop leaves says each of its own variable. *)
+
+let settle (h : inout mutable u32) (n : usize) : usize
+  requires h <= 1000
+  ensures result <= n
+= let k : mutable usize = 0 in
+  for i in 0 .. n
+    invariant h <= 1000
+    invariant k <= i
+  do
+    h <- 1;
+    (if i > 2 then k <- k + 1 else ())
+  done;
+  k

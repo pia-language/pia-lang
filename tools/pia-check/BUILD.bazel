@@ -217,6 +217,7 @@ pia_library(
         ":carried",
         ":core_file",
         ":literals",
+        ":loops",
         ":terms",
     ],
 )
@@ -795,6 +796,7 @@ pia_library(
     deps = [
         ":asked",
         ":core_file",
+        ":exits",
         ":forms",
         ":given",
         ":names",
@@ -1608,6 +1610,7 @@ sh_test(
         "$(rootpath testdata/turned.pia)",
         "$(rootpath testdata/each_of_slice.pia)",
         "$(rootpath testdata/unread.pia)",
+        "$(rootpath testdata/like_shaped.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1629,6 +1632,7 @@ sh_test(
         "testdata/turned.pia",
         "testdata/each_of_slice.pia",
         "testdata/unread.pia",
+        "testdata/like_shaped.pia",
         "testdata/either_cut.pia",
         "testdata/relaid.pia",
         "testdata/regained.pia",

@@ -533,7 +533,7 @@ let use_solver (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
    buffer give, how many are axioms, how many are a loop's invariant, how
    many the program says with `assume`, and how many no rule here answers for, which it gives back. With `named`, it names
    the functions that have those. *)
-let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (lasting : [u8]) (ranged : [u8]) (spare : [u8]) (home : [u32]) (from : [u32]) (to : [u32]) (to' : [u32]) (named : bool) : result usize unit
+let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (lasting : [u8]) (ranged : [u8]) (spare : [u8]) (home : [u32]) (from : [u32]) (to : [u32]) (to' : [u32]) (till : [u32]) (named : bool) : result usize unit
   requires 44 + 4 * R.size n <= len b && len words = R.size n && R.shaped c
   ensures len at = old (len at)
 = let ops = len c.oname in
@@ -665,14 +665,14 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             let k : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = wordless; free = free; loose = loose; kinds = kinds' } in
             let _ = K.check c l k said in
             S.repeats c l k proved;
-            L.find c l k.high k.whose k.free k.loose phase one next new turned turn;
+            L.find c l k.high k.whose k.free k.loose phase one next new turned turn home from to to';
             L.prune c l phase one next home from to to' round;
-            let phases : L.phases = { phase = phase; first = one; next = next; home = home; from = from; to = to; to' = to'; round = round } in
+            let phases : L.phases = { phase = phase; first = one; next = next; home = home; from = from; to = to; to' = to'; till = till; round = round } in
             L.check c l k phases rounds;
             X.find c l born' high';
             W.find c l rule' clause' born' high';
             let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = shut; clear = clear; whose = whose; plain = none; free = none; loose = none; kinds = kinds' } in
-            X.exits c l w' rounds;
+            X.exits c l w' phases rounds;
             W.check c l w' phases { at = rule'; says = clause' } rounds;
             \ Only now: what a view is needs its constant, so no goal may drop it.
             B.find c l born born'' high'';
@@ -729,8 +729,9 @@ let tell_turned (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
     if len later < m || len later - m < m then Err
     else (
       let three = later.[0 .. m] in
-      let four = later.[m ..] in
-      tell_facts s o b n words c l at lasting ranged spare one two three four named))
+      let last = later.[m ..] in
+      if len last < m || len last - m < m then Err
+      else tell_facts s o b n words c l at lasting ranged spare one two three last.[0 .. m] last.[m ..] named))
 
 (* How many words a table has that is read by a term, or by a value: a file may
    have more of either. *)
@@ -782,7 +783,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
   let names = len c.class in
   let ops = len c.oname in
   let fns = len c.fname in
-  if values > 0x4000_0000 || names > 0xffff_ffff || ops > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 || len l.top > 0xffff_ffff || len turns <> 4 * len l.top || len spare < len c.kind then Err
+  if values > 0x4000_0000 || names > 0xffff_ffff || ops > 0xffff_ffff || fns > 0xffff_ffff || size_of u32 <> 4 || len l.top > 0xffff_ffff || len turns <> 5 * len l.top || len spare < len c.kind then Err
   else (
     match G.map s (2 * values + fns + 1) with
     | Err _ -> Err
@@ -863,7 +864,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           | Ok m6 ->
           let high : mutable [u32] = cast m6.[0 .. 4 * fns] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks, bidden, beyond = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high spare.[0 .. len c.kind] spare.[len c.kind ..] turns.[0 .. len l.top] turns.[len l.top .. 2 * len l.top] turns.[2 * len l.top .. 3 * len l.top] turns.[3 * len l.top .. 4 * len l.top] w in
+          let some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks, bidden, beyond = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high spare.[0 .. len c.kind] spare.[len c.kind ..] turns.[0 .. len l.top] turns.[len l.top .. 2 * len l.top] turns.[2 * len l.top .. 3 * len l.top] turns.[3 * len l.top .. 4 * len l.top] turns.[4 * len l.top .. 5 * len l.top] w in
           let typed, untyped = Kinds.tally_types c k l in
           let back, more = tally_back s c k l calls pure first size long by own one two since held still owed in
           put_number o some;
@@ -1251,10 +1252,10 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       | Ok m' ->
       let lasting : mutable [u8] = m'.[0 .. len l.before] in
       let span = (if len l.top > 0xffff_ffff then 0 else len l.top) in
-      match G.map s (16 * span + 1) with
+      match G.map s (20 * span + 1) with
       | Err _ -> (say_memory o; 2)
       | Ok mt ->
-      let turns : mutable [u32] = cast mt.[0 .. 16 * span] in
+      let turns : mutable [u32] = cast mt.[0 .. 20 * span] in
       match tell_code s o c (R.code_of n w) l ranged spare turns with
       | Err -> (say_memory o; 2)
       | Ok ->
