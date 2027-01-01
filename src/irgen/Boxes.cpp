@@ -270,7 +270,7 @@ struct LeaseNames {
 LeaseNames leaseNames(const Node &program) {
   // An import is resolved by now: its definitions are in the program by
   // their full names (#2521).
-  const LeaseNames library{"Pia.Mem.Alloc.heap", "Pia.Mem.Alloc.oom"};
+  LeaseNames library{"Pia.Mem.Alloc.heap", "Pia.Mem.Alloc.oom"};
   bool heap = false, oom = false, imported = false, makes = false;
   for (const NodePtr &item : program.kids) {
     heap |= item->text == "heap";
