@@ -102,6 +102,7 @@ like_shaped=${96}
 typed_sums=${97}
 by_round=${98}
 by_steps=${99}
+signed_index=${100}
 
 asks() {
   said "$1" "$line"
@@ -1813,6 +1814,22 @@ if turn; then
     cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
     put "$tmp/bad.core" $((args + ${at% *})) "${at#* }"
     expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+  done
+fi
+
+# That an index is not below 0 is asked of the number that the code indexes with,
+# and of 0: not of the buffer's length, nor of the least that the type holds. That
+# the index is within bounds has the same term in it.
+if turn; then
+  core=$tmp/signed_index.core
+  "$piac" --verify --no-lint --core-file="$core" "$signed_index" >/dev/null ||
+    fail "piac, on signed_index"
+  expect 0 "$core" "7 goals ask what the rules here say of the code"
+  args=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+  for at in "20 1" "21 6"; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    put "$tmp/bad.core" $((args + ${at% *})) "${at#* }"
+    expect 0 "$tmp/bad.core" "2 more ask for something that no rule here says yet"
   done
 fi
 echo PASS
