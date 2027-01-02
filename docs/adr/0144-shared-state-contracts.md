@@ -164,9 +164,9 @@ let pop : (h : borrowed heap) -> lease @changes(listed h.id)
 
 `List.on s b` says that block `b` is on the list `s`. While it is true, the state holds the block's memory: ADR 0141's walk counts it as one more holder, so `writable x` is false of a listed block, and a write to one is allowed only in a function marked with `@changes` of its state. Any other write is an error that names the list. When `pop` takes the block off, its memory belongs to the lease that `pop` returns.
 
-### 5a. A record may own memory too (proposed amendment, 2027-01-01)
+### 5a. A record may own memory too (amendment, 2027-01-02)
 
-Status: proposed, waiting for Dean. Section 5 puts ownership on a module state. The library's memory is not in one: a pool, a slab and a heap are records, one for each thread, and their blocks are slices of a field `mem`. So the mark goes on the field.
+Status: accepted (Dean, 2027-01-02, leases first and then the heap's list). Not built yet. Section 5 puts ownership on a module state. The library's memory is not in one: a pool, a slab and a heap are records, one for each thread, and their blocks are slices of a field `mem`. So the mark goes on the field.
 
 It is needed for more than the free list. A pool keeps `mem` while others hold leases that view parts of it, and piac takes the module's word that the parts are apart ([#2498](https://github.com/pia-language/pia-lang/issues/2498)). Two programs on the shipped `Pia.Mem.Pool` prove something false that way, with nothing in the trust report:
 
