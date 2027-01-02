@@ -1,0 +1,35 @@
+(* What entered_test.sh asks pia-check about: a function that changes a module's
+   state and then runs code that it was given, which may open the state as well
+   (ADR 0120 and 0122). *)
+module Entered : Entered
+
+interface Entered = sig
+  let hook = type { f : (k : u8) -> u8 }
+  let run : (h : hook) -> u8
+  let run_if : (h : hook) -> (b : bool) -> u8
+  let get : () -> u8 ensures result <= 100
+  let plain : (k : int{0..9}) -> u8 ensures result <= 109
+end
+
+let hook = type { f : (k : u8) -> u8 }
+let count : mutable u8 invariant count <= 100 = 0
+
+let get () : u8 ensures result <= 100 = count
+
+\ The invariant has to hold before the call, and holds after it.
+let run (h : hook) : u8
+= count <- 5;
+  let r = h.f 1 in
+  assert (count <= 100);
+  r
+
+let run_if (h : hook) (b : bool) : u8
+= let r = (if b then h.f 2 else 0) in
+  assert (count <= 100);
+  r
+
+\ A call of code that opens nothing asks for no more.
+let raised (k : int{0..9}) : u8 = k + 100
+
+let plain (k : int{0..9}) : u8 ensures result <= 109
+= count <- 7; raised k

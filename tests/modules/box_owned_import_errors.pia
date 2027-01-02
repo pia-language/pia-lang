@@ -1,0 +1,19 @@
+(* A module that only receives a box over a concept cannot copy it, which
+   would give its block back twice (#2526). Nor can the module whose
+   interface shows the concept: a box it is given may be another's.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface --no-lint -o %t %S/Inputs/box_maker.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// RUN: not piac --verify --no-lint %S/Inputs/box_copy_shown.pia 2>&1 | FileCheck --check-prefix=SHOWN %s
+*)
+import Demo.Maker.Maker { box, Sensor }
+
+let twice () : u64
+= match Demo.Maker.build 3 with
+  | Ok b -> (let q = b in let x = Demo.Maker.eat b in let y = Demo.Maker.eat q in x + y)
+  | Err _ -> 0
+
+(*
+// CHECK: box_owned_import_errors.pia:13:50: error: 'b' was consumed by its use as a value at 13:22
+// SHOWN: box_copy_shown.pia:22:16: error: 's' was consumed by its use as a value at 20:14
+*)
