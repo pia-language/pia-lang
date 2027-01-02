@@ -32,6 +32,13 @@ the goal where somebody finds another number.
 In a copy of a generic function a goal has no terms, so tools/pia-check/Echoes.pia
 compares the code that gives it with the code that gives the fact. `Same` is that
 comparison, and `echoes_right` shows that the two give one value.
+
+The last part is the rule of tools/pia-check/Forgets.pia. Code that may open a
+state while a function has it may change it (`Ran`), where the proof goes on as
+if it did not, until it forgets the state (`Thought`). `forgets_sound` shows that
+the proof speaks of every run when nothing works on the state from that code to
+where the proof forgets it, and `forget_needed` is a run that it misses when it
+does not.
 -/
 namespace Pia.Lasting
 
@@ -297,5 +304,54 @@ theorem echoes_right {m : Means} {w : World} {c d : Nat → Made} {x y : Nat →
   | read e e' => rw [hc, hd, e, e']
   | one e e' _ ih => rw [hc, hd, e, e']; simp only [ih]
   | two e e' _ _ i j => rw [hc, hd, e, e']; simp only [i, j]
+
+/-- What matters to one state: an operation reads it and may leave something
+else there, runs code that may open it, or only says that the proof forgets it. -/
+inductive Part
+  | work (f : Nat → Nat)
+  | opens
+  | forget
+  | rest
+
+/-- A run, and what each operation that works on the state reads. -/
+inductive Ran : List Part → Nat → List Nat → Prop
+  | done {s} : Ran [] s []
+  | work {ps f s reads} : Ran ps (f s) reads → Ran (.work f :: ps) s (s :: reads)
+  | opens {ps s s' reads} : Ran ps s' reads → Ran (.opens :: ps) s reads
+  | forget {ps s reads} : Ran ps s reads → Ran (.forget :: ps) s reads
+  | rest {ps s reads} : Ran ps s reads → Ran (.rest :: ps) s reads
+
+/-- The same as the proof takes it. -/
+inductive Thought : List Part → Nat → List Nat → Prop
+  | done {s} : Thought [] s []
+  | work {ps f s reads} : Thought ps (f s) reads → Thought (.work f :: ps) s (s :: reads)
+  | opens {ps s reads} : Thought ps s reads → Thought (.opens :: ps) s reads
+  | forget {ps s s' reads} : Thought ps s' reads → Thought (.forget :: ps) s reads
+  | rest {ps s reads} : Thought ps s reads → Thought (.rest :: ps) s reads
+
+/-- Nothing works on the state from where it may change to where it is
+forgotten. `owed` is whether it still has to be. -/
+def Forgets : Prop → List Part → Prop
+  | owed, [] => ¬ owed
+  | owed, .work _ :: ps => ¬ owed ∧ Forgets False ps
+  | _, .opens :: ps => Forgets True ps
+  | _, .forget :: ps => Forgets False ps
+  | owed, .rest :: ps => Forgets owed ps
+
+theorem forgets_sound {ps : List Part} {s : Nat} {reads : List Nat} (r : Ran ps s reads) :
+    ∀ (owed : Prop) (t : Nat), Forgets owed ps → (¬ owed → t = s) → Thought ps t reads := by
+  induction r with
+  | done => exact fun _ _ _ _ => .done
+  | work _ ih =>
+    intro _ t h e
+    obtain rfl := e h.1
+    exact .work (ih False _ h.2 fun _ => rfl)
+  | opens _ ih => exact fun _ t h _ => .opens (ih True t h fun n => absurd trivial n)
+  | @forget _ s _ _ ih => exact fun _ _ h _ => .forget (ih False s h fun _ => rfl)
+  | rest _ ih => exact fun o t h e => .rest (ih o t h e)
+
+theorem forget_needed : ∃ (ps : List Part) (s : Nat) (reads : List Nat),
+    Ran ps s reads ∧ ¬ Thought ps s reads :=
+  ⟨[.opens, .work id], 0, [1], .opens (.work .done), fun h => by cases h with | opens h => cases h⟩
 
 end Pia.Lasting

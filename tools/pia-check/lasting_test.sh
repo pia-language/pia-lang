@@ -115,4 +115,24 @@ is "a call that may open it" "$(each "$callee" "$(string raised)" "$(string 'hoo
 is "nothing forgotten" "$(each "$named" "$(string pia_contract.havoc_others)" "$compare")" " __pia_stateful_run __pia_stateful_run_if"
 is "only a part forgotten" "$(each "$detail" "$(string 'operandSegmentSizes=array<i32: 1, 1, 0, 0, 0, 0>')" "$(string 'kind=4 : i32')")" \
   " __pia_stateful_run __pia_stateful_run_if"
+
+# A state that such code may change has to be forgotten after it, also where
+# no invariant is assumed of it. stale: how many operations do not.
+stale() {
+  seen=
+  i=$named
+  for v in $(words "$named" "$ops"); do
+    if [ "$v" = "$1" ]; then
+      cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+      put "$tmp/bad.core" "$i" "$2"
+      said "$tmp/bad.core" " more operations may change a module's state"
+      seen="$seen ${n:-0}"
+    fi
+    i=$((i + 1))
+  done
+  echo "$seen"
+}
+is "a state that is not forgotten" "$(stale "$(string pia_contract.havoc_others)" "$compare")" " 1 1"
+said "$core" " more operations may change a module's state"
+is "all forgotten" " ${n:-0}" " 0"
 echo PASS

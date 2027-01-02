@@ -834,6 +834,21 @@ pia_library(
 )
 
 pia_library(
+    name = "forgets",
+    src = "Forgets.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":entered",
+        ":forms",
+        ":held",
+        ":lasting",
+        ":reaches",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "runs",
     src = "Runs.pia",
     target_compatible_with = PIA_TARGETS,
@@ -1126,6 +1141,7 @@ pia_binary(
         ":exits",
         ":facts",
         ":forms",
+        ":forgets",
         ":gone",
         ":graph",
         ":grown",

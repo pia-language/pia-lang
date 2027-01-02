@@ -45,6 +45,8 @@ interface Entered = sig
   let spec reads_as : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (s : site) -> (t : u32) -> (x : usize) -> (p : usize) -> bool
   (** Operations a and o are in one block. *)
   let spec beside : (c : core) -> (k : code) -> (a : usize) -> (o : usize) -> bool
+  let is_beside : (c : core) -> (k : code) -> (a : usize) -> (o : usize) -> bool
+    ensures result = beside c k a o
   (** Operation o of g is passed no parameter that is a state. *)
   let spec apart_from : (c : core) -> (k : code) -> (by : [u32]) -> (g : usize) -> (o : usize) -> bool
   (** It leaves each such state as it is. *)
@@ -71,6 +73,8 @@ interface Entered = sig
   let spec settled : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (id : u32) -> (x : usize) -> bool
   (** The state that value v of function g is, by the operation that opens it. *)
   let spec state_of : (c : core) -> (k : code) -> (by : [u32]) -> (g : usize) -> (v : u32) -> usize
+  let the_state_of : (c : core) -> (k : code) -> (by : [u32]) -> (g : usize) -> (v : u32) -> usize
+    ensures result = state_of c k by g v
   (** Function h, which has code if it is the one that o calls, has the same as
       its parameter i. *)
   let spec agrees : (c : core) -> (k : code) -> (by : [u32]) -> (o : usize) -> (i : u32) -> (a : usize) -> (h : usize) -> bool
@@ -273,12 +277,12 @@ with passes
     found)
 
 let spec settled_at (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (o : usize) (id : u32) (x : usize) : bool @opaque
-= calm c k may o || passes c k by group g o id || claimed c k l by group may f g o id x
+= calm c k may 0 o || passes c k by group g o id || claimed c k l by group may f g o id x
 
 let is_settled_at (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (o : usize) (id : u32) (x : usize) : bool
   ensures result ==> settled_at c k l by group may f g o id x
 with settled_at
-= is_calm c k may o || does_pass c k by group g o id || is_claimed c k l by group may f g o id x
+= is_calm c k may 0 o || does_pass c k by group g o id || is_claimed c k l by group may f g o id x
 
 let spec settled_all (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (id : u32) (x : usize) : bool @opaque
 = forall (o in start c.fend g .. get c.fend g). settled_at c k l by group may f g o id x
@@ -396,10 +400,10 @@ with ties
   ok
 
 let spec kept (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) : bool @opaque
-= lasts c k l by group f id x && all_told c k may && ties c k by group id && settled c k l by group may f id x
+= lasts c k l by group f id x && all_told c k may 0 && ties c k by group id && settled c k l by group may f id x
 
 let is_kept (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) : bool
-  requires all_told c k may
+  requires all_told c k may 0
   ensures result ==> kept c k l by group may f id x
 with kept
 = does_last c k l by group f id x && is_ties c k by group id && is_settled c k l by group may f id x
@@ -589,7 +593,7 @@ let mark_returned (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32])
   done
 
 let mark_all (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (good : inout mutable [u8]) : unit
-  requires len good = len l.before && all_told c k may
+  requires len good = len l.before && all_told c k may 0
   requires forall (y in 0 .. len good). good.[y] = 0
   ensures len good = len l.before
   ensures forall (y in 0 .. len good). good.[y] <> 0 ==> lasting c k l by group may y
@@ -631,4 +635,4 @@ let check (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : 
 = for x in 0 .. len good
     invariant len good = len l.before && (forall (y in 0 .. x). good.[y] = 0)
   do good.[x] <- 0 done;
-  if find c k may then mark_all c k l by group may good else ()
+  if find c k may 0 then mark_all c k l by group may good else ()
