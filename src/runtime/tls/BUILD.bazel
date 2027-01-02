@@ -6,7 +6,7 @@ load(":archive.bzl", "plain_archive")
 # What the C++ inside BoringSSL needs of the C++ library.
 cc_library(
     name = "cxx",
-    srcs = ["cxx.c"],
+    srcs = ["cxx.cpp"],
     target_compatible_with = ["@platforms//os:linux"],
 )
 
