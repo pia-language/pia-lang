@@ -1,0 +1,174 @@
+(* One buffer stored in a module state twice (#2601). A call hands it back in
+   between under a name of its own, so a store under the old name is a store of
+   the other too: both names see a write through the state, in a line of code,
+   from one round of a loop to the next, and after a move to another state.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let box = let (t : type) => type { v : t }
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let slot = let (r : region) (t : type) => type { m : borrowed(r) mutable [t] }
+let box.j (t : type) : mutable view program = { m = [] }
+let box.k (t : type) : mutable view program = { m = [] }
+let box.g (t : type) : mutable slot program t = { m = [] }
+
+let take () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.k u8).m in
+  (box.k u8).m <- [];
+  p
+
+let take_any (t : type) (z : t) : borrowed(program) mutable [t] =
+  let p : mutable = (box.g t).m in
+  (box.g t).m <- [];
+  p
+
+let pull (r : inout mutable view program) : unit =
+  let p : mutable = (box.k u8).m in
+  (box.k u8).m <- [];
+  r.m <- p
+
+let pull_any (t : type) (r : inout mutable slot program t) : unit =
+  let p : mutable = (box.g t).m in
+  (box.g t).m <- [];
+  r.m <- p
+
+let bump () : unit =
+  let p : mutable = take () in
+  (if len p > 0 then p.[0] <- 9 else ());
+  (box.k u8).m <- p
+
+let bump_any () : unit =
+  let p : mutable = take_any 0u8 in
+  (if len p > 0 then p.[0] <- 9 else ());
+  (box.g u8).m <- p
+
+(* CHECK: states_share_again.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let returned () : i32
+  ensures result <> 2
+= let q : mutable = calloc 1 1 in
+  (box.k u8).m <- q;
+  let p = take () in
+  (box.k u8).m <- q;
+  if len p = 0 then 0
+  else (let x = p.[0] in bump (); if p.[0] <> x then 2 else 1)
+
+(* CHECK: states_share_again.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let in_a_record () : i32
+  ensures result <> 2
+= let q : mutable = calloc 1 1 in
+  (box.k u8).m <- q;
+  let r : mutable view program = { m = [] } in
+  pull r;
+  let p = r.m in
+  box.k u8 <- { m = q };
+  if len p = 0 then 0
+  else (let x = p.[0] in bump (); if p.[0] <> x then 2 else 1)
+
+(* CHECK: states_share_again.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let by_two_states () : i32
+  ensures result <> 2
+= let q : mutable = calloc 1 1 in
+  (box.k u8).m <- q;
+  let p = take () in
+  (box.j u8).m <- q;
+  let b : mutable = (box.j u8).m in
+  (box.j u8).m <- [];
+  (box.k u8).m <- b;
+  if len p = 0 then 0
+  else (let x = p.[0] in bump (); if p.[0] <> x then 2 else 1)
+
+(* CHECK: states_share_again.pia:[[@LINE+6]]:19: failed: the loop invariant holds after each iteration
+*)
+let in_a_later_round () : unit =
+  let r : mutable i32 = 0 in
+  let q : mutable = calloc 1 1 in
+  let p : mutable view program = { m = [] } in
+  for i in 0 .. 3 invariant r <> 2 do
+    (if len p.m > 0 then (
+      let x = p.m.[0] in bump (); if p.m.[0] <> x then r <- 2 else ()
+    ) else ());
+    (box.k u8).m <- q;
+    p <- { m = take () };
+    (box.k u8).m <- q
+  done
+
+(* CHECK: states_share_again.pia:[[@LINE+8]]:19: failed: the loop invariant holds after each iteration
+*)
+let moved_in_a_later_round () : unit =
+  let r : mutable i32 = 0 in
+  let q : mutable = calloc 1 1 in
+  (box.k u8).m <- q;
+  let p : mutable view program = { m = [] } in
+  pull p;
+  for i in 0 .. 2 invariant r <> 2 do
+    (if len p.m > 0 then (
+      let x = p.m.[0] in bump (); if p.m.[0] <> x then r <- 2 else ()
+    ) else ());
+    (box.j u8).m <- q;
+    (box.k u8).m <- (box.j u8).m;
+    (box.j u8).m <- []
+  done
+
+(* CHECK: states_share_again.pia:[[@LINE+7]]:19: failed: the loop invariant holds after each iteration
+*)
+let by_a_generic () : unit =
+  let r : mutable i32 = 0 in
+  let q : mutable = calloc 1 1 in
+  (box.g u8).m <- q;
+  let p : mutable slot program u8 = { m = [] } in
+  for i in 0 .. 2 invariant r <> 2 do
+    (if len p.m > 0 then (
+      let x = p.m.[0] in bump_any (); if p.m.[0] <> x then r <- 2 else ()
+    ) else ());
+    p <- { m = take_any 0u8 };
+    (box.g u8).m <- q
+  done
+
+(* CHECK: states_share_again.pia:[[@LINE+7]]:19: failed: the loop invariant holds after each iteration
+*)
+let in_a_record_by_a_generic () : unit =
+  let r : mutable i32 = 0 in
+  let q : mutable = calloc 1 1 in
+  (box.g u8).m <- q;
+  let p : mutable slot program u8 = { m = [] } in
+  for i in 0 .. 2 invariant r <> 2 do
+    (if len p.m > 0 then (
+      let x = p.m.[0] in bump_any (); if p.m.[0] <> x then r <- 2 else ()
+    ) else ());
+    pull_any p;
+    let z = q in (box.g u8).m <- z
+  done
+
+(* Memory that no state was given keeps what is known of it.
+*)
+let apart () : i32
+  ensures result <> 2
+= let q : mutable = calloc 1 1 in
+  (box.k u8).m <- q;
+  let p = calloc 1 1 in
+  (box.k u8).m <- q;
+  let x = p.[0] in
+  bump ();
+  if p.[0] <> x then 2 else 1
+
+let apart_in_rounds () : unit =
+  let r : mutable i32 = 0 in
+  let p : mutable view program = { m = calloc 1 1 } in
+  for i in 0 .. 2 invariant r <> 2 do
+    (if len p.m > 0 then (
+      let x = p.m.[0] in bump (); if p.m.[0] <> x then r <- 2 else ()
+    ) else ());
+    let z = calloc 1 1 in
+    (box.k u8).m <- z;
+    p <- { m = calloc 1 1 }
+  done
+
+(* CHECK: 7 failed
+*)
