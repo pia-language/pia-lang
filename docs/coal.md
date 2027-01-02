@@ -148,16 +148,6 @@ coal: not proved, trusted as C code: libpia, which comes with piac: Pia.Repl cal
 
 As with the spread runtime, the program looks for the library where your toolchain has it, so take `lib/libpia.so` (`libpia.dylib` on macOS) along to another machine.
 
-## Programs that use TLS
-
-[`Pia.Tls`](library.md#pia-tls) calls BoringSSL, which comes with `piac` as `libpia_tls.a`, in the same `lib/`. coal links it into a program whose modules import `Pia.Tls`, or a module under it, and into no other, and says so in every build:
-
-```text
-coal: not proved, trusted as C code: BoringSSL, which comes with piac as libpia_tls: Pia.Tls calls it for TLS
-```
-
-It is linked statically, so the program needs nothing beside it on another machine, and no C++ compiler on yours. Its names begin with `bssl_bzl_`, so a package may have an OpenSSL too. BoringSSL is under Apache 2.0: if you give your program to others, give them `libpia_tls.LICENSE`, which is beside the library. When BoringSSL has a security fix, take a newer toolchain and build again.
-
 ## Tests
 
 A proof covers what a contract says. A test is for the rest: that a function gives the values you expect, and that a C function you declare with `extern` keeps the contract it is trusted for. [`Pia.Test.Gen`](meta.md#run-cases) writes tests from contracts and tables of examples. Put them beside the code, each behind `@test`, which leaves it out of an ordinary build:

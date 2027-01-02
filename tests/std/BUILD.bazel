@@ -4444,12 +4444,6 @@ filegroup(
         "testdata/tls/host.key",
         "testdata/tls/host.pem",
     ],
-    visibility = ["//tools/coal:__pkg__"],
-)
-
-exports_files(
-    ["testdata/tls/ca.pem"],
-    visibility = ["//tools/coal:__pkg__"],
 )
 
 # Inputs/tls_session_run.pia: both sides of a TLS connection in memory (#1685).

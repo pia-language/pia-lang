@@ -78,17 +78,4 @@ let main () : u8
         if ready then 0 else 3))
 EOP
 coal run
-# lib/libpia_tls, which Pia.Tls calls.
-cat >src/Hello/Main.pia <<'EOP'
-module Hello.Main
-
-import Pia.Tls.Session.Sessions as S
-
-(* These are no authorities, which BoringSSL says. *)
-let main () : u8
-= match S.for_client "none" Http2 with
-  | Ok c -> (S.forget c; 1)
-  | Err f -> (match f with | Bad_certificates _ -> 0 | _ -> 2)
-EOP
-coal run
 echo "ok: coal builds a program with the library in $dir"
