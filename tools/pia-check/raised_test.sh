@@ -121,6 +121,7 @@ remainders=${115}
 passed_rows=${116}
 kept_rows=${117}
 put_last=${118}
+held_slices=${119}
 
 asks() {
   said "$1" "$line"
@@ -2252,6 +2253,29 @@ pia.load/pia.loab/7
 pia.empty/pia.emptz/4
 pia.to_index/pia.to_indeh/5
 scf.if/scf.ig/1
+END
+fi
+
+# A slice that the module holds, after a call that may have changed it, and calls
+# of a function that asks where one of several buffers starts: what the goals
+# assume of a length and an address is what their types say, and no wrong range is.
+if turn; then
+  core=$tmp/held_slices.core
+  "$piac" --verify --no-lint --core-file="$core" "$held_slices" >/dev/null ||
+    fail "piac, on held_slices"
+  expect 0 "$core" "29 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "0 more are not known to"
+  expect 0 "$core" "1 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    LC_ALL=C sed "s/$from/$to/g" "$core" >"$tmp/bad.core"
+    expect 0 "$tmp/bad.core" "$n more are taken on the compiler's word"
+  done <<'END'
+18446744073709551615/18446744073709551614/8
+!pia.slice/!pia.slicf/10
+pia.load/pia.loab/5
+pia.address/pia.addresz/3
 END
 fi
 echo PASS

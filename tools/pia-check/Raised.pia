@@ -1094,7 +1094,7 @@ let order (c : core) (calls : [u32]) (high : inout mutable [u32]) (seen : inout 
   if check_ordered c calls high then () else for g in 0 .. len high do put high g 0 done
 
 (* Marks with 2 each fact of f that says what a constant is, or its elements
-   are, which goals here take for a value or for what a buffer holds. *)
+   are, or what it is between, which goals here take for a value or for what a buffer holds. *)
 let note_buffers (c : core) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (least : u64) (ranged : inout mutable [u8]) : unit
   ensures len ranged = old (len ranged)
 = let tb : u32 = from_row l.tend f in
@@ -1103,7 +1103,7 @@ let note_buffers (c : core) (l : logic) (own : [u32]) (held : [u32]) (f : usize)
   do
     let n = read_view c.class l tb (row l.term x) in
     let name : usize = row l.top (tb + n) in
-    if x < len ranged && ranged.[x] = 0 && n < max u32 && row own name >= least && (row held name <> 0 || meaning c.class l.top (tb + row l.term x) = 27) then ranged.[x] <- 2 else ()
+    if x < len ranged && ranged.[x] = 0 && n < max u32 && row own name >= least && (row held name <> 0 || meaning c.class l.top (tb + row l.term x) = 27 || meaning c.class l.top (tb + row l.term x) = 18) then ranged.[x] <- 2 else ()
   done
 
 let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) (since : inout mutable [u32]) (calls : inout mutable [u32]) (pure : inout mutable [u32]) (held : inout mutable [u32]) (still : inout mutable [u32]) (fine : inout mutable [u32]) (shut : inout mutable [u8]) (last : inout mutable [u32]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (reach : inout mutable [u32]) (low : inout mutable [u32]) (first' : inout mutable [u32]) (new' : inout mutable [u32]) (kinds : inout mutable [u32]) (ranged : inout mutable [u8]) (at : [u32]) (pair : inout mutable [u32]) (slot : inout mutable [u32]) (new : inout mutable [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (sure : inout mutable [u8]) (same : inout mutable [u32]) (owed : inout mutable [u8]) (own' : inout mutable [u32]) (held' : inout mutable [u32]) (size' : inout mutable [u8]) (long' : inout mutable [u8]) (said' : inout mutable [u32]) (far' : inout mutable [u32]) (proved : inout mutable [u8]) (high : inout mutable [u32]) (spare : inout mutable [u8]) (idle : inout mutable [u8]) (role : inout mutable [u32]) (from' : inout mutable [u32]) (to' : inout mutable [u32]) (to'' : inout mutable [u32]) (till : inout mutable [u32]) (w : work) : (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize)

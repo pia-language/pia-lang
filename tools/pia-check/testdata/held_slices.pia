@@ -1,0 +1,28 @@
+\ What a module holds while another function may change it: how long a slice is
+\ that it holds, and a call that needs memory and has nothing to do with it.
+@trusted
+module Pia.Check.Testdata.HeldSlices
+
+let words : mutable [u8] = []
+let count : mutable u32 invariant count <= 9 = 0
+
+let clear () : unit = words <- []
+let tick () : unit = count <- if count < 9 then count + 1 else 0
+
+let after_clear () : usize = clear (); len words
+let after_tick (b : bool) : usize = tick (); if b then len words else 0
+
+let first (f : () -> unit) : u8 =
+  f ();
+  if len words > 0 then words.[0] else 0
+
+let swap (xs : inout mutable [[u8]; 2]) : unit = xs.[1] <- xs.[0]
+let after_swap (xs : inout mutable [[u8]; 2]) : usize = swap xs; len xs.[0]
+
+let place (at : [u8; 8]) : u64 = tick (); unsafe pointer at
+
+let asked (xs : [u8; 8]) : u64 = clear (); place xs
+
+let asked_twice (xs : [u8; 8]) : usize =
+  if place xs = 0 then clear () else tick ();
+  len words

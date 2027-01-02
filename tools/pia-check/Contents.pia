@@ -15,7 +15,9 @@
 
    Where a goal calls a function of a specification in a quantifier, what the
    function asks for may be such a range too. `kinds` has the type for each name,
-   and Pia.Check.Nested reads the range from it.
+   and Pia.Check.Nested reads the range from it. A name may also stand for how
+   long the slices are that a buffer holds (`measures`): each is in the range of
+   an index, whoever changed the buffer last, a call of any function too.
 
    A goal may say the same first, of an element that the definition of a call in
    its claim reads: `held_range` is the rule for that term too, and `held_side`
@@ -30,6 +32,7 @@ import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark
 import Pia.Check.Forms.Forms { base, notes, top, the_top, of_two, is_of_two }
 import Pia.Check.Values.Values { base_of }
 import Pia.Check.Flows.Flows { orderly, is_orderly }
+import Pia.Check.Spelt.Spelt { slices_at, are_slices_at, inner, the_inner }
 import Pia.Check.Typed.Typed { between, is_between, of_elements, is_of_elements, side_of, is_side_of, is_typed_row }
 
 interface Contents = sig
@@ -40,11 +43,14 @@ interface Contents = sig
       in the file, or, where `long`, for its length. Where `well` is not so, that
       is a parameter, or the length of any. *)
   let spec speaks_for : (k : code) -> (own : [u32]) -> (f : usize) -> (b : base) -> (t : usize) -> (at : u64) -> (long : bool) -> (well : bool) -> bool
+  (** They have it for how long each slice is that a value of f holds, in some
+      state. *)
+  let spec measures : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (t : usize) -> bool
   (** What `kinds` has for a name: 0, or 1 more than the type of such a value,
       whose contents or number the name stands for, or 0xffff_ffff for the
-      length of one. *)
-  let spec kind_right : (k : code) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (t : usize) -> (s : u32) -> (well : bool) -> bool
-  let spec all_right : (k : code) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (kinds : [u32]) -> (well : bool) -> bool
+      length of one, or 0xffff_fffe for how long the slices are that one holds. *)
+  let spec kind_right : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (t : usize) -> (s : u32) -> (well : bool) -> bool
+  let spec all_right : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (kinds : [u32]) -> (well : bool) -> bool
   let spec kinds_right : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (kinds : [u32]) -> bool
   let note_kinds : (c : core) -> (k : code) -> (l : logic) -> (own : [u32]) -> (held : [u32]) -> (f : usize) -> (b : base) -> (kinds : inout mutable [u32]) -> unit
     ensures kinds_right c k l own held f b kinds
@@ -110,34 +116,69 @@ with speaks_for
     let s : u64 = row own t in
     s = 2 * at + 2 * ob + (if long then 2 else 1))
 
-let spec kind_right (k : code) (own : [u32]) (held : [u32]) (f : usize) (b : base) (t : usize) (s : u32) (well : bool) : bool @opaque
+let spec measures (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (b : base) (t : usize) : bool @opaque
+= let s = get own t in
+  let v : u64 = get held t in
+  let hi : u64 = get k.vend f in
+  let ob : u64 = b.op in
+  let n : u64 = len k.types in
+  let x = b.value + (v -| (n +| 1)) in
+  let y = get k.types x in
+  let q = flag c.class y in
+  let p = inner c l y in
+  s >= 2 * hi + 2 * ob + 2 && s % 2 = 0 && v > n && x < hi && (q = 107 || q = 109) && p <= 0x1_0000_0ff0 && slices_at l.names p
+
+let does_measure (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (b : base) (t : usize) : bool
+  ensures result = measures c k l own held f b t
+with measures
+= let s : u64 = row own t in
+  let v : u64 = row held t in
+  let vb : u64 = b.value in
+  let ob : u64 = b.op in
+  let hi : u64 = row k.vend f in
+  let n : u64 = len k.types in
+  if s < 2 * hi + 2 * ob + 2 || s % 2 <> 0 || v <= n then false
+  else (
+    let x = vb + (v - n - 1) in
+    if x >= hi then false
+    else (
+      let y : usize = row k.types x in
+      let q = mark c.class y in
+      if q <> 107 && q <> 109 then false
+      else (
+        let p = the_inner c l y in
+        p <= 0x1_0000_0ff0 && are_slices_at l.names p)))
+
+let spec kind_right (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (b : base) (t : usize) (s : u32) (well : bool) : bool @opaque
 = if s = 0 then true
   else if s = max u32 then exists (at in 0 .. 0x1_0000_0000). speaks_for k own f b t at true well
+  else if s = max u32 - 1 then measures c k l own held f b t
   else
     stands_for k own held f b t && s - 1 = get k.types (b.value + (get held t -| 1)) ||
     (exists (at in 0 .. 0x1_0000_0000). speaks_for k own f b t at false well && s - 1 = get k.types at)
 
-let spec all_right (k : code) (own : [u32]) (held : [u32]) (f : usize) (b : base) (kinds : [u32]) (well : bool) : bool @opaque
-= forall (t in 0 .. len kinds). kind_right k own held f b t kinds.[t] well
+let spec all_right (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (b : base) (kinds : [u32]) (well : bool) : bool @opaque
+= forall (t in 0 .. len kinds). kind_right c k l own held f b t kinds.[t] well
 
 let spec kinds_right (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (b : base) (kinds : [u32]) : bool @opaque
-= all_right k own held f b kinds false || orderly c k l f b && all_right k own held f b kinds true
+= all_right c k l own held f b kinds false || orderly c k l f b && all_right c k l own held f b kinds true
 
 (* What `kinds` is to have for the name t. *)
-let kind_of (k : code) (own : [u32]) (held : [u32]) (f : usize) (b : base) (t : usize) (well : bool) : u32
-  ensures kind_right k own held f b t result well
+let kind_of (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (f : usize) (b : base) (t : usize) (well : bool) : u32
+  ensures kind_right c k l own held f b t result well
 with kind_right
 = let vb : usize = b.value in
   let ob : u64 = b.op in
   let s = row k.types (vb + (row held t -| 1)) in
-  if s < max u32 - 1 && does_stand k own held f b t then s + 1
+  if s < max u32 - 2 && does_stand k own held f b t then s + 1
+  else if does_measure c k l own held f b t then max u32 - 1
   else (
     let w : u64 = row own t in
     let at = (w -| (2 * ob + 1)) / 2 in
     if at >= 0x1_0000_0000 then 0
     else (
       let s' = row k.types at in
-      if s' < max u32 - 1 && does_speak k own f b t at false well then s' + 1
+      if s' < max u32 - 2 && does_speak k own f b t at false well then s' + 1
       else if does_speak k own f b t at true well then max u32
       else 0))
 
@@ -145,8 +186,8 @@ let note_kinds (c : core) (k : code) (l : logic) (own : [u32]) (held : [u32]) (f
 with kinds_right, all_right
 = let well = is_orderly c k l f b in
   for t in 0 .. len kinds
-    invariant forall (i in 0 .. t). kind_right k own held f b i kinds.[i] well
-  do kinds.[t] <- kind_of k own held f b t well done
+    invariant forall (i in 0 .. t). kind_right c k l own held f b i kinds.[i] well
+  do kinds.[t] <- kind_of c k l own held f b t well done
 
 let spec held_range (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (h : base) (z : u32) : bool @opaque
 = let i = arg_of l (h.term + z) 0 in

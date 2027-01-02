@@ -36,7 +36,8 @@ interface Spans = sig
   let spec plain : (l : logic) -> (p : near) -> size
   (** The ends of the type of numbers whose first is spelt at p. *)
   let spec spelt : (l : logic) -> (p : near) -> span
-  (** Those of a number of the type s - 1, or where s is 0xffff_ffff, of a length. *)
+  (** Those of a number of the type s - 1, or where s is 0xffff_ffff, of a length.
+      With 0xffff_fffe it is how long the slices in a buffer are. *)
   let spec by_name : (c : core) -> (l : logic) -> (s : u32) -> span
   let the_by_name : (c : core) -> (l : logic) -> (s : u32) -> span
     ensures result = by_name c l s
@@ -110,7 +111,7 @@ let any_index () : span
 let spec by_name (c : core) (l : logic) (s : u32) : span @opaque
 = let q = flag c.class (s -| 1) in
   if s = max u32 then index
-  else if s = 0 then nowhere
+  else if s = 0 || s = max u32 - 1 then nowhere
   else if q >= 96 && q <= 100 then spelt l (start l.nend (s -| 1) + 9)
   else if q = 94 then index
   else nowhere
@@ -119,7 +120,7 @@ let the_by_name (c : core) (l : logic) (s : u32) : span
   ensures result = by_name c l s
 with by_name
 = if s = max u32 then any_index ()
-  else if s = 0 then no_span ()
+  else if s = 0 || s = max u32 - 1 then no_span ()
   else (
     let q = mark c.class (s -| 1) in
     if q >= 96 && q <= 100 then the_spelt l (from_row l.nend (s -| 1) + 9)
@@ -129,12 +130,14 @@ with by_name
 let spec by_part (c : core) (l : logic) (s : u32) (d : u32) : span @opaque
 = let p = deeper l.names (inner c l (s -| 1)) d in
   let q = flag c.class (s -| 1) in
-  if s <> 0 && (q = 107 || q = 109 || q = 202) && p <= 0x1_0000_0ff0 && numbers_at l.names p then spelt l (p + 9) else nowhere
+  if s = max u32 - 1 then (if d = 0 then index else nowhere)
+  else if s <> 0 && (q = 107 || q = 109 || q = 202) && p <= 0x1_0000_0ff0 && numbers_at l.names p then spelt l (p + 9) else nowhere
 
 let the_by_part (c : core) (l : logic) (s : u32) (d : u32) : span
   ensures result = by_part c l s d
 with by_part
 = if s = 0 then no_span ()
+  else if s = max u32 - 1 then (if d = 0 then any_index () else no_span ())
   else (
     let q = mark c.class (s -| 1) in
     if q <> 107 && q <> 109 && q <> 202 then no_span ()
