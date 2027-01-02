@@ -51,7 +51,7 @@ The plan is a sequence of milestones, each a GitHub issue, building towards the 
 | [M14](https://github.com/pia-language/pia-lang/issues/15) | The stream delineation demo | delineation [done](streams.pia.md), [sediment transport](sediment.pia.md) done, its GIF animation written by Pia's own encoder |
 | [0.1.0](adr/0067-release-0-1-0-a-proved-small-llm.md) | The first release: a small LLM, llama2.c's TinyStories, ported to Pia, proved, and running on Apple silicon with its matrix products on the GPU | the tokenizer, the safetensors reader, the float kernels and [the proved Llama 2 engine](llm.md) done, with its [matrix-vector products on the GPU](llm.md#on-the-gpu) behind a flag, and the CPU path within 3% of llama2.c's `run.c`: released 2026-12-01 ([release notes](releases/0.1.0.md)) |
 | 0.2.0 | Memory that is given back, and maps and sets on it | released 2026-12-20 ([release notes](releases/0.2.0.md)) |
-| 0.3.0 | Embedded sessions, coroutines and tasks, property tests, checked theories and `coal` | in progress ([notes so far](releases/0.3.0.md)) |
+| 0.3.0 | Embedded sessions, coroutines and tasks, property tests, checked theories, `coal`, and a first gRPC service over HTTP/2 and TLS | in progress ([notes so far](releases/0.3.0.md)) |
 
 Alongside these, the Presburger stage decides affine goals such as subscripts, aliasing and `spread` ownership ([verifier.md](verifier.md#presburger)); dependence distances for the vectoriser come next ([ADR 0020](adr/0020-presburger-for-affine-goals.md)). Pia is to be offered to [Compiler Explorer](https://github.com/pia-language/pia-lang/issues/30).
 

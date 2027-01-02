@@ -1332,6 +1332,12 @@ jobs:
   # secret RATCHET_APP_PRIVATE_KEY; a fine-grained token in the secret
   # RATCHET_TOKEN serves instead. With neither, the job falls back to
   # GITHUB_TOKEN and dispatches CI on the branch, as before.
+  #
+  # A night that raises no budget lands by itself (Dean, 2027-01-02): the job
+  # turns on auto-merge, and the merge queue takes the pull request once its
+  # checks pass. A night with any raise waits for Dean to turn it on, so the
+  # job turns off what an earlier night left on before it pushes, and files
+  # one P1 issue for the raises that no open performance issue names.
   ratchet:
     name: baseline ratchet
     if: >-
@@ -1343,6 +1349,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      issues: write
       actions: write
     steps:
       - name: Mint the ratchet App's token
@@ -1452,6 +1459,7 @@ jobs:
             --out ratchet.json --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Open the ratchet pull request
+        id: open
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || secrets.RATCHET_TOKEN || github.token }}
           OWN_TOKEN: ${{ steps.app.outputs.token == '' && secrets.RATCHET_TOKEN == '' }}
@@ -1473,6 +1481,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B bench/ratchet
           git commit -qam "Ratchet the benchmark baselines to main at ${GITHUB_SHA::8} (ADR 0099)"
+          # Auto-merge outlives a push, and would land tonight's raises unseen.
+          raises=$(jq '.up | length' ratchet.json)
+          auto=$(gh api "repos/$REPO/pulls?head=${REPO%%/*}:bench/ratchet&state=open" \
+            --jq '.[] | select(.auto_merge != null) | .number')
+          if [ "$raises" -gt 0 ] && [ -n "$auto" ]; then
+            gh pr merge "$auto" -R "$REPO" --disable-auto
+          fi
           git push -f origin bench/ratchet
           python3 tools/bench/ratchet.py --body ratchet.json > body.md
           open=$(gh api "repos/$REPO/pulls?head=${REPO%%/*}:bench/ratchet&state=open" --jq '.[0].number // empty')
@@ -1490,6 +1505,37 @@ jobs:
             echo "::warning::bench/ratchet was pushed with GITHUB_TOKEN, so its pull request will not enter the merge queue; set RATCHET_APP_CLIENT_ID and RATCHET_APP_PRIVATE_KEY (or RATCHET_TOKEN) (#1457)"
             gh workflow run ci.yml --ref bench/ratchet
           fi
+          echo "raises=$raises" >> "$GITHUB_OUTPUT"
+          echo "own_token=$OWN_TOKEN" >> "$GITHUB_OUTPUT"
+
+      # The App has no access to issues, so the workflow's own token files it.
+      - name: File the raised budgets no issue tracks
+        if: steps.open.outputs.raises != '' && steps.open.outputs.raises != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$REPO/issues?state=open&labels=performance&per_page=100" \
+            | jq -s 'add // []' > issues.json
+          python3 tools/bench/ratchet.py --uncovered ratchet.json issues.json \
+            --sha "${GITHUB_SHA::8}" > uncovered.md
+          if [ ! -s uncovered.md ]; then echo "ratchet: every raise has an issue"; exit 0; fi
+          gh api "repos/$REPO/issues" -F body=@uncovered.md \
+            -f title="Reclaim budgets the ratchet raised at ${GITHUB_SHA::8} that no issue covers" \
+            -f "labels[]=performance" -f "labels[]=P1" -f "labels[]=release: next" \
+            -f "labels[]=area: bench" --jq '"ratchet: filed " + .html_url'
+
+      # Needs the App's token (or RATCHET_TOKEN): a pull request pushed with
+      # GITHUB_TOKEN cannot enter the queue (#1457).
+      - name: Turn on auto-merge when no budget went up
+        if: steps.open.outputs.raises == '0' && steps.open.outputs.own_token == 'false'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.RATCHET_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          number=$(gh api "repos/$REPO/pulls?head=${REPO%%/*}:bench/ratchet&state=open" --jq '.[0].number // empty')
+          if [ -z "$number" ]; then echo "::warning::no open ratchet pull request to merge"; exit 0; fi
+          gh pr merge "$number" -R "$REPO" --auto --squash
 
   # The piac that `bench-macos` measures. The night has no macOS test job to
   # take it from, so it is built here. A manual run waits for its tests
