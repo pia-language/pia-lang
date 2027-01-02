@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # The commit whose piac crashed.
-          ref: 7d70d01122
+          ref: 7d70d0112254366305fd761137e3975bce750b0e
           fetch-depth: 0
       - name: The published piac of that commit
         env:
