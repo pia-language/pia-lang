@@ -456,11 +456,8 @@ constexpr unsigned long long kSuccessorRlimit = 1000000;
 // point where an array is read at `k - 1` beside `k`, take 7k to 12k there
 // and timed out in the SMT core with any budget. Every quantified goal
 // tried with 200k, not only those reading neighbours, put 30 library files
-// over the proof gate while the total fell by 6%. The proofs it finds in
-// tests/verify take at most 19k; a goal it does not prove runs out the
-// budget or gives up sooner, so the budget is what such a goal costs
-// (#2576).
-constexpr unsigned long long kSatCoreRlimit = 25000;
+// over the proof gate while the total fell by 6%.
+constexpr unsigned long long kSatCoreRlimit = 50000;
 // The attempt with spec definitions over their parameters (#618).
 constexpr unsigned long long kDefinedRlimit = 1000000;
 
