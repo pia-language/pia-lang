@@ -1,0 +1,634 @@
+(* Pia.Check.Entered: a module's state keeps its invariant also where code that
+   is passed it runs other code that may open it (ADR 0120 and 0122).
+
+   Pia.Check.Lasting shows that whoever opens a state leaves its invariant so.
+   While the function that was passed the state runs, the invariant need not
+   hold, as that function may be halfway through a change. If it calls code then
+   that opens the state too, a function that was given to it or a box, that code
+   assumes the invariant all the same. So:
+   - `by` has, for each parameter that is a state, an operation that opens it.
+     Each call that is passed a state passes it as a parameter that is the same
+     (`ties`).
+   - Where a function with such a parameter does what may open a state
+     (Pia.Check.Reaches), but for a call that is passed the state itself, a goal
+     right before says the invariant of what the parameter has there
+     (`claimed`).
+   Then the invariant holds whenever anybody opens the state (`lasting`), and
+   once more after such an operation, whatever ran, until the function writes the
+   state again (`returned`).
+
+   From the goal to the operation, and from there to the fact, nothing may write
+   the state: what runs writes nothing, and calls only functions that open no
+   state, without passing them this one or anything to write (`still`).
+
+   tests/lean/Lasting.lean proves the rule (`opened_sound`), and that the goal is
+   needed. It is piac's word that no function is lent a part of a state to
+   write, which piac refuses; and what another module's function may run, by its
+   interface. *)
+module Pia.Check.Entered : Entered
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, arg_of, takes, is_takes, nth_arg, means, start, row, mark, meaning, from_row }
+import Pia.Check.Forms.Forms { operand, the_operand }
+import Pia.Check.Lends.Lends { maker }
+import Pia.Check.Reaches.Reaches { calm, is_calm, calls_calm, does_call_calm, all_told, find }
+import Pia.Check.Echoes.Echoes { asks_it, does_ask_it }
+import Pia.Check.Lasting.Lasting { site, mirrors, does_mirror, opener, the_opener, tied, the_tied, wants, the_wants, size, the_size, of_group, is_of_group, one_state, is_one_state, keeps_on, does_keep_on, lasts, does_last }
+
+interface Entered = sig
+  (** Fact w of g is of an operation no later than p, and says that the term t is
+      another (`other`). *)
+  let spec names_it : (c : core) -> (l : logic) -> (g : usize) -> (t : u32) -> (p : usize) -> (w : usize) -> bool
+  let spec other : (l : logic) -> (g : usize) -> (w : usize) -> u32
+  (** Term t of s.g says of what the parameters have what fact x of s.f does of
+      the states, or is a name of one that does, as the result of a call is. *)
+  let spec reads_as : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (s : site) -> (t : u32) -> (x : usize) -> (p : usize) -> bool
+  (** Operations a and o are in one block. *)
+  let spec beside : (c : core) -> (k : code) -> (a : usize) -> (o : usize) -> bool
+  (** Operation o of g is passed no parameter that is a state. *)
+  let spec apart_from : (c : core) -> (k : code) -> (by : [u32]) -> (g : usize) -> (o : usize) -> bool
+  (** It leaves each such state as it is. *)
+  let spec still_at : (c : core) -> (k : code) -> (by : [u32]) -> (may : [u8]) -> (g : usize) -> (o : usize) -> bool
+  (** So do those from lo and before hi. *)
+  let spec still : (c : core) -> (k : code) -> (by : [u32]) -> (may : [u8]) -> (g : usize) -> (lo : usize) -> (hi : usize) -> bool
+  (** Operation p of g is a goal, and says of what the parameters of g have from operation b to o what fact x of f does of the states. *)
+  let spec says_so : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (f : usize) -> (g : usize) -> (b : usize) -> (o : usize) -> (id : u32) -> (x : usize) -> (p : usize) -> bool
+  (** Such a goal is before operation o, with nothing from b on that writes them. *)
+  let spec claimed_from : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (g : usize) -> (b : usize) -> (o : usize) -> (id : u32) -> (x : usize) -> bool
+  (** A goal right before operation o says the invariant. *)
+  let spec claimed : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (g : usize) -> (o : usize) -> (id : u32) -> (x : usize) -> bool
+  (** A parameter of g is a state of the group. *)
+  let spec has_one : (c : core) -> (k : code) -> (by : [u32]) -> (group : [u32]) -> (g : usize) -> (id : u32) -> bool
+  (** Operation o is a call that is passed it. *)
+  let spec passes : (c : core) -> (k : code) -> (by : [u32]) -> (group : [u32]) -> (g : usize) -> (o : usize) -> (id : u32) -> bool
+  (** Nobody opens a state in operation o of g that the invariant does not hold of. *)
+  let spec settled_at : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (g : usize) -> (o : usize) -> (id : u32) -> (x : usize) -> bool
+  (** Nor in any operation of g. *)
+  let spec settled_all : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (g : usize) -> (id : u32) -> (x : usize) -> bool
+  (** Nor in g, if g is passed one of the states. *)
+  let spec settled_in : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (g : usize) -> (id : u32) -> (x : usize) -> bool
+  (** Nor in any such function. *)
+  let spec settled : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (id : u32) -> (x : usize) -> bool
+  (** The state that value v of function g is, by the operation that opens it. *)
+  let spec state_of : (c : core) -> (k : code) -> (by : [u32]) -> (g : usize) -> (v : u32) -> usize
+  (** Function h, which has code if it is the one that o calls, has the same as
+      its parameter i. *)
+  let spec agrees : (c : core) -> (k : code) -> (by : [u32]) -> (o : usize) -> (i : u32) -> (a : usize) -> (h : usize) -> bool
+  (** So do all such functions, and there is one. *)
+  let spec all_agree : (c : core) -> (k : code) -> (by : [u32]) -> (o : usize) -> (i : u32) -> (a : usize) -> bool
+  (** Operation o of g passes each state of the group as a parameter that is the
+      same state, of functions in the file. *)
+  let spec tied_at : (c : core) -> (k : code) -> (by : [u32]) -> (group : [u32]) -> (g : usize) -> (o : usize) -> (id : u32) -> bool
+  let spec ties_in : (c : core) -> (k : code) -> (by : [u32]) -> (group : [u32]) -> (g : usize) -> (id : u32) -> bool
+  let spec ties : (c : core) -> (k : code) -> (by : [u32]) -> (group : [u32]) -> (id : u32) -> bool
+  (** Fact x of f is the invariant of the states `id`, and holds whenever anybody
+      opens them. *)
+  let spec kept : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (id : u32) -> (x : usize) -> bool
+  (** Operations from j and before e run nothing: they say what the proof forgets
+      of buffers, or are notes. *)
+  let spec only : (c : core) -> (j : usize) -> (e : usize) -> bool
+  (** One of them forgets all of the buffer i. *)
+  let spec sets : (c : core) -> (k : code) -> (i : u32) -> (j : usize) -> (e : usize) -> bool
+  (** Every parameter of g that is a state of the group is anything from
+      operation j on, by what follows it at once. *)
+  let spec forgets_one : (c : core) -> (k : code) -> (i : u32) -> (j : usize) -> (a : usize) -> bool
+  let spec forgets : (c : core) -> (k : code) -> (by : [u32]) -> (group : [u32]) -> (g : usize) -> (id : u32) -> (j : usize) -> (a : usize) -> bool
+  (** Fact z of g says it of what g's parameters have from operation b to a,
+      or that it is so on some path. *)
+  let spec repeats : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (f : usize) -> (id : u32) -> (x : usize) -> (g : usize) -> (b : usize) -> (a : usize) -> (z : usize) -> bool
+  (** Operation a of g assumes fact z, which says of what the parameters of g
+      have there what fact x of f does of the states, and nothing wrote them
+      since operation j, which ran other code, without them, right after a goal
+      that says so too. *)
+  let spec after : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (id : u32) -> (x : usize) -> (g : usize) -> (j : usize) -> (a : usize) -> (z : usize) -> bool
+  (** Fact z of function g is such a one, from the operation that it is of. *)
+  let spec returned : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (f : usize) -> (id : u32) -> (x : usize) -> (g : usize) -> (z : usize) -> bool
+  (** Fact x is an invariant of the states that its function opens, or is
+      passed. *)
+  let spec lasting : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : [u8]) -> (x : usize) -> bool
+  (** Adds to `by`, for each parameter that is passed a state, the operation that
+      opens that. *)
+  let tie : (c : core) -> (k : code) -> (by : inout mutable [u32]) -> unit
+  (** Marks in `good` the facts that are such invariants. *)
+  let check : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (may : inout mutable [u8]) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> lasting c k l by group may x
+end
+
+let spec other (l : logic) (g : usize) (w : usize) : u32
+= let a : usize = start l.tend g in arg_of l (a + get l.term w) 1
+
+let spec names_it (c : core) (l : logic) (g : usize) (t : u32) (p : usize) (w : usize) : bool @opaque
+= let a : usize = start l.tend g + get l.term w in
+  let b : usize = start c.fend g + get l.from w in
+  b <= p +| 1 && means c.class l.top a = 27 && takes l a 2 && arg_of l a 0 = t
+
+let does_name (c : core) (l : logic) (g : usize) (t : u32) (p : usize) (w : usize) : bool
+  requires p < 0xffff_ffff
+  ensures result ==> names_it c l g t p w
+with names_it
+= let from : usize = from_row l.tend g in
+  let a : usize = from + row l.term w in
+  let first : usize = from_row c.fend g in
+  let b : usize = first + row l.from w in
+  b <= p + 1 && meaning c.class l.top a = 27 && is_takes l a 2 && nth_arg l a 0 = t
+
+let spec reads_as (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (t : u32) (x : usize) (p : usize) : bool @opaque
+= mirrors c k l by group s t (get l.term x) (get l.before x) 12 ||
+  (exists (w in start l.xend s.g .. get l.xend s.g). names_it c l s.g t p w && mirrors c k l by group s (other l s.g w) (get l.term x) (get l.before x) 12)
+
+let does_read_as (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (t : u32) (x : usize) (p : usize) : bool
+  ensures result ==> reads_as c k l by group s t x p
+with reads_as
+= if does_mirror c k l by group s t (row l.term x) (row l.before x) 12 then true
+  else if p >= 0xffff_ffff then false
+  else (
+    let from : usize = from_row l.tend s.g in
+    let found : mutable bool = false in
+    for w in from_row l.xend s.g .. row l.xend s.g
+      invariant found ==> (exists (w' in start l.xend s.g .. get l.xend s.g). names_it c l s.g t p w' && mirrors c k l by group s (other l s.g w') (get l.term x) (get l.before x) 12)
+    do
+      if found || does_name c l s.g t p w = false then ()
+      else if does_mirror c k l by group s (nth_arg l (from + row l.term w) 1) (row l.term x) (row l.before x) 12 then found <- true
+      else ()
+    done;
+    found)
+
+let spec beside (c : core) (k : code) (a : usize) (o : usize) : bool @opaque
+= get c.parent a = get c.parent o && get k.region a = get k.region o
+
+let is_beside (c : core) (k : code) (a : usize) (o : usize) : bool
+  ensures result = beside c k a o
+with beside
+= row c.parent a = row c.parent o && row k.region a = row k.region o
+
+let spec apart_from (c : core) (k : code) (by : [u32]) (g : usize) (o : usize) : bool @opaque
+= forall (i in 0 .. wants k o). tied c k by g (operand k o i) = 0
+
+let is_apart_from (c : core) (k : code) (by : [u32]) (g : usize) (o : usize) : bool
+  ensures result ==> apart_from c k by g o
+with apart_from
+= let ok : mutable bool = true in
+  for i in 0 .. the_wants k o
+    invariant ok ==> (forall (i' in 0 .. i). tied c k by g (operand k o i') = 0)
+  do (if ok then ok <- the_tied c k by g (the_operand k o i) = 0 else ()) done;
+  ok
+
+let spec still_at (c : core) (k : code) (by : [u32]) (may : [u8]) (g : usize) (o : usize) : bool @opaque
+= keeps_on c o || means c.class c.oname o = 200 || calls_calm c k may o && get k.writes o = 0 && apart_from c k by g o
+
+let is_still_at (c : core) (k : code) (by : [u32]) (may : [u8]) (g : usize) (o : usize) : bool
+  ensures result ==> still_at c k by may g o
+with still_at
+= does_keep_on c o || meaning c.class c.oname o = 200 || does_call_calm c k may o && row k.writes o = 0 && is_apart_from c k by g o
+
+let spec still (c : core) (k : code) (by : [u32]) (may : [u8]) (g : usize) (lo : usize) (hi : usize) : bool @opaque
+= forall (o in lo .. hi). still_at c k by may g o
+
+let is_still (c : core) (k : code) (by : [u32]) (may : [u8]) (g : usize) (lo : usize) (hi : usize) : bool
+  ensures result ==> still c k by may g lo hi
+with still
+= let ok : mutable bool = true in
+  for o in lo .. hi
+    invariant ok ==> (forall (o' in lo .. o). still_at c k by may g o')
+  do (if ok then ok <- is_still_at c k by may g o else ()) done;
+  ok
+
+let spec says_so (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (f : usize) (g : usize) (b : usize) (o : usize) (id : u32) (x : usize) (p : usize) : bool @opaque
+= let s : site = { f = f; g = g; o = o; m = g; id = id; way = 2; b = b } in
+  means c.class c.oname p = 6 && beside c k p o &&
+  (get k.said (start k.vend g + operand k p 0) > 0 && reads_as c k l by group s (get k.said (start k.vend g + operand k p 0) - 1) x p ||
+   asks_it c k l by group s p x)
+
+let does_says_so (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (f : usize) (g : usize) (b : usize) (o : usize) (id : u32) (x : usize) (p : usize) : bool
+  ensures result ==> says_so c k l by group f g b o id x p
+with says_so
+= if meaning c.class c.oname p <> 6 || is_beside c k p o = false then false
+  else (
+    let from : usize = from_row k.vend g in
+    let t = row k.said (from + the_operand k p 0) in
+    let s : site = { f = f; g = g; o = o; m = g; id = id; way = 2; b = b } in
+    t > 0 && does_read_as c k l by group s (t - 1) x p || does_ask_it c k l by group s p x)
+
+let spec claimed_from (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (b : usize) (o : usize) (id : u32) (x : usize) : bool @opaque
+= beside c k b o && still c k by may g b o && (exists (p in b .. o). says_so c k l by group f g b o id x p)
+
+let is_claimed_from (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (b : usize) (o : usize) (id : u32) (x : usize) : bool
+  ensures result ==> claimed_from c k l by group may f g b o id x
+with claimed_from
+= if is_beside c k b o = false || is_still c k by may g b o = false then false
+  else (
+    let found : mutable bool = false in
+    for p in b .. o
+      invariant found ==> (exists (p' in b .. o). says_so c k l by group f g b o id x p')
+    do (if found = false && does_says_so c k l by group f g b o id x p then found <- true else ()) done;
+    found)
+
+let spec claimed (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (o : usize) (id : u32) (x : usize) : bool @opaque
+= exists (b in start c.fend g .. o). claimed_from c k l by group may f g b o id x
+
+let is_claimed (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (o : usize) (id : u32) (x : usize) : bool
+  ensures result ==> claimed c k l by group may f g o id x
+with claimed
+= let from : usize = from_row c.fend g in
+  let b : mutable usize = o in
+  let on : mutable bool = true in
+  \ The first operation of the block that the rest to o is quiet from.
+  for n in from .. o
+    invariant b <= o
+  do
+    let j = o - 1 - (n - from) in
+    if on = false then ()
+    else if is_still_at c k by may g j = false then on <- false
+    else if is_beside c k j o then b <- j
+    else ()
+  done;
+  from <= b && b < o && is_claimed_from c k l by group may f g b o id x
+
+let spec has_one (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (id : u32) : bool @opaque
+= exists (i in 0 .. get k.takes g). of_group k group (tied c k by g i) id
+
+let does_have_one (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (id : u32) : bool
+  ensures result = has_one c k by group g id
+with has_one
+= let found : mutable bool = false in
+  for i in 0 .. row k.takes g
+    invariant found = (exists (j in 0 .. i). of_group k group (tied c k by g j) id)
+  do (if found = false && is_of_group k group (the_tied c k by g i) id then found <- true else ()) done;
+  found
+
+let spec passes (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (o : usize) (id : u32) : bool @opaque
+= means c.class c.oname o = 8 && (exists (i in 0 .. wants k o). of_group k group (tied c k by g (operand k o i)) id)
+
+let does_pass (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (o : usize) (id : u32) : bool
+  ensures result ==> passes c k by group g o id
+with passes
+= if meaning c.class c.oname o <> 8 then false
+  else (
+    let found : mutable bool = false in
+    for i in 0 .. the_wants k o
+      invariant found ==> (exists (j in 0 .. wants k o). of_group k group (tied c k by g (operand k o j)) id)
+    do (if found = false && is_of_group k group (the_tied c k by g (the_operand k o i)) id then found <- true else ()) done;
+    found)
+
+let spec settled_at (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (o : usize) (id : u32) (x : usize) : bool @opaque
+= calm c k may o || passes c k by group g o id || claimed c k l by group may f g o id x
+
+let is_settled_at (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (o : usize) (id : u32) (x : usize) : bool
+  ensures result ==> settled_at c k l by group may f g o id x
+with settled_at
+= is_calm c k may o || does_pass c k by group g o id || is_claimed c k l by group may f g o id x
+
+let spec settled_all (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (id : u32) (x : usize) : bool @opaque
+= forall (o in start c.fend g .. get c.fend g). settled_at c k l by group may f g o id x
+
+let is_settled_all (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (id : u32) (x : usize) : bool
+  ensures result ==> settled_all c k l by group may f g id x
+with settled_all
+= let ok : mutable bool = true in
+  for o in from_row c.fend g .. row c.fend g
+    invariant ok ==> (forall (j in start c.fend g .. o). settled_at c k l by group may f g j id x)
+  do (if ok then ok <- is_settled_at c k l by group may f g o id x else ()) done;
+  ok
+
+let spec settled_in (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (id : u32) (x : usize) : bool @opaque
+= has_one c k by group g id ==> settled_all c k l by group may f g id x
+
+let is_settled_in (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (g : usize) (id : u32) (x : usize) : bool
+  ensures result ==> settled_in c k l by group may f g id x
+with settled_in
+= does_have_one c k by group g id = false || is_settled_all c k l by group may f g id x
+
+let spec settled (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) : bool @opaque
+= forall (g in 0 .. len c.fname). settled_in c k l by group may f g id x
+
+let is_settled (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) : bool
+  ensures result ==> settled c k l by group may f id x
+with settled
+= let ok : mutable bool = true in
+  for g in 0 .. len c.fname
+    invariant ok ==> (forall (g' in 0 .. g). settled_in c k l by group may f g' id x)
+  do (if ok then ok <- is_settled_in c k l by group may f g id x else ()) done;
+  ok
+
+let spec state_of (c : core) (k : code) (by : [u32]) (g : usize) (v : u32) : usize @opaque
+= if opener c k by g v <> 0 then opener c k by g v else tied c k by g v
+
+let the_state_of (c : core) (k : code) (by : [u32]) (g : usize) (v : u32) : usize
+  ensures result = state_of c k by g v
+with state_of
+= let a = the_opener c k by g v in
+  if a <> 0 then a else the_tied c k by g v
+
+let spec agrees (c : core) (k : code) (by : [u32]) (o : usize) (i : u32) (a : usize) (h : usize) : bool @opaque
+= get c.fname h = get c.callee o && start c.fend h < get c.fend h ==> one_state k (tied c k by h i) a
+
+let is_agrees (c : core) (k : code) (by : [u32]) (o : usize) (i : u32) (a : usize) (h : usize) : bool
+  ensures result ==> agrees c k by o i a h
+with agrees
+= if row c.fname h <> row c.callee o || from_row c.fend h >= row c.fend h then true
+  else is_one_state k (the_tied c k by h i) a
+
+let spec all_agree (c : core) (k : code) (by : [u32]) (o : usize) (i : u32) (a : usize) : bool @opaque
+= (exists (h in 0 .. len c.fname). get c.fname h = get c.callee o && start c.fend h < get c.fend h) &&
+  (forall (h in 0 .. len c.fname). agrees c k by o i a h)
+
+let do_all_agree (c : core) (k : code) (by : [u32]) (o : usize) (i : u32) (a : usize) : bool
+  ensures result ==> all_agree c k by o i a
+with all_agree
+= let found : mutable bool = false in
+  let ok : mutable bool = true in
+  for h in 0 .. len c.fname
+    invariant found ==> (exists (g in 0 .. len c.fname). get c.fname g = get c.callee o && start c.fend g < get c.fend g)
+    invariant ok ==> (forall (g in 0 .. h). agrees c k by o i a g)
+  do
+    (if row c.fname h = row c.callee o && from_row c.fend h < row c.fend h then found <- true else ());
+    (if ok then ok <- is_agrees c k by o i a h else ())
+  done;
+  found && ok
+
+let spec tied_at (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (o : usize) (id : u32) : bool @opaque
+= forall (i in 0 .. wants k o). of_group k group (state_of c k by g (operand k o i)) id ==>
+    means c.class c.oname o <> 0 && (means c.class c.oname o = 8 ==> all_agree c k by o i (state_of c k by g (operand k o i)))
+
+let is_tied_at (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (o : usize) (id : u32) : bool
+  ensures result ==> tied_at c k by group g o id
+with tied_at
+= let ok : mutable bool = true in
+  let q = meaning c.class c.oname o in
+  for i in 0 .. the_wants k o
+    invariant ok ==> (forall (j in 0 .. i). of_group k group (state_of c k by g (operand k o j)) id ==>
+      means c.class c.oname o <> 0 && (means c.class c.oname o = 8 ==> all_agree c k by o j (state_of c k by g (operand k o j))))
+  do
+    if ok = false then ()
+    else (
+      let a = the_state_of c k by g (the_operand k o i) in
+      if is_of_group k group a id = false then ()
+      else if q = 0 then ok <- false
+      else if q = 8 then ok <- do_all_agree c k by o i a
+      else ())
+  done;
+  ok
+
+let spec ties_in (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (id : u32) : bool @opaque
+= forall (o in start c.fend g .. get c.fend g). tied_at c k by group g o id
+
+let is_ties_in (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (id : u32) : bool
+  ensures result ==> ties_in c k by group g id
+with ties_in
+= let ok : mutable bool = true in
+  for o in from_row c.fend g .. row c.fend g
+    invariant ok ==> (forall (j in start c.fend g .. o). tied_at c k by group g j id)
+  do (if ok then ok <- is_tied_at c k by group g o id else ()) done;
+  ok
+
+let spec ties (c : core) (k : code) (by : [u32]) (group : [u32]) (id : u32) : bool @opaque
+= forall (g in 0 .. len c.fname). ties_in c k by group g id
+
+let is_ties (c : core) (k : code) (by : [u32]) (group : [u32]) (id : u32) : bool
+  ensures result ==> ties c k by group id
+with ties
+= let ok : mutable bool = true in
+  for g in 0 .. len c.fname
+    invariant ok ==> (forall (h in 0 .. g). ties_in c k by group h id)
+  do (if ok then ok <- is_ties_in c k by group g id else ()) done;
+  ok
+
+let spec kept (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) : bool @opaque
+= lasts c k l by group f id x && all_told c k may && ties c k by group id && settled c k l by group may f id x
+
+let is_kept (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) : bool
+  requires all_told c k may
+  ensures result ==> kept c k l by group may f id x
+with kept
+= does_last c k l by group f id x && is_ties c k by group id && is_settled c k l by group may f id x
+
+let spec only (c : core) (j : usize) (e : usize) : bool @opaque
+= forall (r in j .. e). means c.class c.oname r = 200
+
+let up_to (c : core) (j : usize) (a : usize) : usize
+  ensures only c j result && (result = j || result <= a)
+with only
+= let e : mutable usize = j in
+  let on : mutable bool = true in
+  for h in j .. a
+    invariant j <= e && e <= h && (on ==> e = h) && (e = j || e <= a)
+    invariant forall (r in j .. e). means c.class c.oname r = 200
+  do
+    if on = false then ()
+    else if meaning c.class c.oname h = 200 then e <- h + 1
+    else on <- false
+  done;
+  e
+
+let spec sets (c : core) (k : code) (i : u32) (j : usize) (e : usize) : bool @opaque
+= exists (h in j .. e). means c.class k.detail h = 160 && operand k h 0 = i
+
+let does_set (c : core) (k : code) (i : u32) (j : usize) (e : usize) : bool
+  ensures result ==> sets c k i j e
+with sets
+= let found : mutable bool = false in
+  for h in j .. e
+    invariant found ==> (exists (r in j .. e). means c.class k.detail r = 160 && operand k r 0 = i)
+  do (if found = false && meaning c.class k.detail h = 160 && the_operand k h 0 = i then found <- true else ()) done;
+  found
+
+let spec forgets_one (c : core) (k : code) (i : u32) (j : usize) (a : usize) : bool @opaque
+= exists (e in 0 .. a +| 1). only c (j + 1) e && sets c k i (j + 1) e
+
+let does_forget_one (c : core) (k : code) (i : u32) (j : usize) (a : usize) : bool
+  requires j < 0xffff_ffff
+  ensures result ==> forgets_one c k i j a
+with forgets_one
+= let e = up_to c (j + 1) a in
+  e <= a && a < 0xffff_ffff && does_set c k i (j + 1) e
+
+let spec forgets (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (id : u32) (j : usize) (a : usize) : bool @opaque
+= forall (i in 0 .. get k.takes g). of_group k group (tied c k by g i) id ==> forgets_one c k i j a
+
+let does_forget (c : core) (k : code) (by : [u32]) (group : [u32]) (g : usize) (id : u32) (j : usize) (a : usize) : bool
+  requires j < 0xffff_ffff
+  ensures result ==> forgets c k by group g id j a
+with forgets
+= let ok : mutable bool = true in
+  for i in 0 .. row k.takes g
+    invariant ok ==> (forall (e in 0 .. i). of_group k group (tied c k by g e) id ==> forgets_one c k e j a)
+  do
+    if ok && is_of_group k group (the_tied c k by g i) id then ok <- does_forget_one c k i j a else ()
+  done;
+  ok
+
+let spec repeats (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (f : usize) (id : u32) (x : usize) (g : usize) (b : usize) (a : usize) (z : usize) : bool @opaque
+= let s : site = { f = f; g = g; o = a; m = g; id = id; way = 2; b = b } in
+  let t : usize = start l.tend g + get l.term z in
+  reads_as c k l by group s (get l.term z) x a ||
+  means c.class l.top t = 20 && takes l t 2 && reads_as c k l by group s (arg_of l t 1) x a
+
+let does_repeat (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (f : usize) (id : u32) (x : usize) (g : usize) (b : usize) (a : usize) (z : usize) : bool
+  ensures result ==> repeats c k l by group f id x g b a z
+with repeats
+= let s : site = { f = f; g = g; o = a; m = g; id = id; way = 2; b = b } in
+  let from : usize = from_row l.tend g in
+  let t : usize = from + row l.term z in
+  if meaning c.class l.top t = 20 && is_takes l t 2 then does_read_as c k l by group s (nth_arg l t 1) x a
+  else does_read_as c k l by group s (row l.term z) x a
+
+let spec after (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) (g : usize) (j : usize) (a : usize) (z : usize) : bool @opaque
+= start c.fend g <= j && j < a && means c.class c.oname a = 54 && beside c k j a && still c k by may g (j + 1) a &&
+  (means c.class c.oname j = 0 || means c.class c.oname j = 8) && apart_from c k by g j && claimed c k l by group may f g j id x &&
+  forgets c k by group g id j a && repeats c k l by group f id x g (j + 1) a z
+
+let spec returned (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) (g : usize) (z : usize) : bool @opaque
+= start l.xend g <= z && z < get l.xend g && get l.from z > 0 &&
+  (exists (j in 0 .. start c.fend g + get l.from z - 1). after c k l by group may f id x g j (start c.fend g + get l.from z - 1) z)
+
+let is_after (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) (g : usize) (j : usize) (a : usize) (z : usize) : bool
+  requires j < 0xffff_ffff
+  ensures result ==> after c k l by group may f id x g j a z
+with after
+= let q = meaning c.class c.oname j in
+  let from : usize = from_row c.fend g in
+  from <= j && j < a && meaning c.class c.oname a = 54 && is_beside c k j a && (q = 0 || q = 8) && is_apart_from c k by g j &&
+  is_still c k by may g (j + 1) a &&
+  does_repeat c k l by group f id x g (j + 1) a z && does_forget c k by group g id j a &&
+  is_claimed c k l by group may f g j id x
+
+let is_returned (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) (g : usize) (z : usize) : bool
+  ensures result ==> returned c k l by group may f id x g z
+with returned
+= let from : usize = from_row c.fend g in
+  let at = row l.from z in
+  if z < from_row l.xend g || z >= row l.xend g || at = 0 then false
+  else (
+    let a = from + at - 1 in
+    let found : mutable bool = false in
+    let on : mutable bool = true in
+    for n in 0 .. a - from
+      invariant found ==> (exists (i in 0 .. start c.fend g + get l.from z - 1). after c k l by group may f id x g i (start c.fend g + get l.from z - 1) z)
+    do
+      let j = a - 1 - n in
+      if found || on = false || j >= 0xffff_ffff then ()
+      else if is_after c k l by group may f id x g j a z then found <- true
+      else on <- is_still_at c k by may g j
+    done;
+    found)
+
+let spec lasting (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (x : usize) : bool @opaque
+= (exists (f in 0 .. len c.fname) (id in 0u32 .. 0xffff_ffffu32). kept c k l by group may f id x) ||
+  (exists (f in 0 .. len c.fname) (id in 0u32 .. 0xffff_ffffu32) (y in 0 .. len l.before) (g in 0 .. len c.fname).
+    kept c k l by group may f id y && returned c k l by group may f id y g x)
+
+let by_opening (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) : bool
+  requires f < len c.fname && id < 0xffff_ffff && kept c k l by group may f id x
+  ensures result ==> lasting c k l by group may x
+with lasting
+= true
+
+let by_return (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (y : usize) (g : usize) (x : usize) : bool
+  requires f < len c.fname && id < 0xffff_ffff && y < len l.before && g < len c.fname
+  requires kept c k l by group may f id y && returned c k l by group may f id y g x
+  ensures result ==> lasting c k l by group may x
+with lasting
+= true
+
+let put (xs : inout mutable [u32]) (i : usize) (v : u32) : unit
+  ensures len xs = old (len xs)
+= if i < len xs then xs.[i] <- v else ()
+
+let tie (c : core) (k : code) (by : inout mutable [u32]) : unit
+= let more : mutable bool = true in
+  for round in 0 .. 64 do
+    if more = false then ()
+    else (
+      more <- false;
+      for g in 0 .. len c.fname do
+        for o in from_row c.fend g .. row c.fend g do
+          if meaning c.class c.oname o <> 8 then ()
+          else
+            for i in 0 .. the_wants k o do
+              let a = the_state_of c k by g (the_operand k o i) in
+              if a = 0 || a > 0xffff_ffff then ()
+              else (
+                let opens : u32 = a in
+                for h in 0 .. len c.fname do
+                  if row c.fname h <> row c.callee o || from_row c.fend h >= row c.fend h || i >= row k.takes h || the_tied c k by h i <> 0 then ()
+                  else (
+                    let from : usize = from_row k.vend h in
+                    put by (from + i) opens;
+                    more <- true)
+                done)
+            done
+        done
+      done)
+  done
+
+(* Marks those of the facts after an operation that fact x of f shows. *)
+let mark_returned (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (f : usize) (id : u32) (x : usize) (good : inout mutable [u8]) : unit
+  requires len good = len l.before && x < len l.before && f < len c.fname && id < 0xffff_ffff && kept c k l by group may f id x
+  requires forall (y in 0 .. len good). good.[y] <> 0 ==> lasting c k l by group may y
+  ensures len good = len l.before
+  ensures forall (y in 0 .. len good). good.[y] <> 0 ==> lasting c k l by group may y
+= for g in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> lasting c k l by group may y
+  do
+    if row c.how g >= 7 || does_have_one c k by group g id = false then ()
+    else
+      for z in from_row l.xend g .. row l.xend g
+        invariant len good = len l.before
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> lasting c k l by group may y
+      do
+        let o : usize = from_row c.fend g in
+        let i = row l.from z in
+        if z >= len good || i = 0 || meaning c.class c.oname (o + i - 1) <> 54 || good.[z] <> 0 then ()
+        else if is_returned c k l by group may f id x g z = false then ()
+        else if by_return c k l by group may f id x g z then good.[z] <- 1
+        else ()
+      done
+  done
+
+let mark_all (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : [u8]) (good : inout mutable [u8]) : unit
+  requires len good = len l.before && all_told c k may
+  requires forall (y in 0 .. len good). good.[y] = 0
+  ensures len good = len l.before
+  ensures forall (y in 0 .. len good). good.[y] <> 0 ==> lasting c k l by group may y
+= for f in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> lasting c k l by group may x
+  do
+    if row c.how f >= 7 then ()
+    else
+      for x in from_row l.xend f .. row l.xend f
+        invariant len good = len l.before
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> lasting c k l by group may y
+      do
+        let o : usize = from_row c.fend f in
+        let i = row l.from x in
+        if x >= len good || i = 0 || meaning c.class c.oname (o + i - 1) <> 54 then ()
+        else (
+          \ Any of the states' groups will do to try, as they are one.
+          let tried : mutable u32 = 0 in
+          for v in 0 .. the_size k f
+            invariant len good = len l.before
+            invariant forall (y in 0 .. len good). good.[y] <> 0 ==> lasting c k l by group may y
+          do
+            let b = the_opener c k by f v in
+            let id = (if b = 0 then 0 else row group (row k.detail (b -| 1))) in
+            if id = 0 || id = tried || id = 0xffff_ffff || good.[x] <> 0 then ()
+            else (
+              tried <- id;
+              if is_kept c k l by group may f id x = false then ()
+              else if by_opening c k l by group may f id x then (
+                good.[x] <- 1;
+                mark_returned c k l by group may f id x good)
+              else ())
+          done)
+      done
+  done
+
+let check (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (may : inout mutable [u8]) (good : inout mutable [u8]) : unit
+= for x in 0 .. len good
+    invariant len good = len l.before && (forall (y in 0 .. x). good.[y] = 0)
+  do good.[x] <- 0 done;
+  if find c k may then mark_all c k l by group may good else ()

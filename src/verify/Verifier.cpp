@@ -2048,6 +2048,13 @@ static bool onlyGuards(mlir::func::FuncOp fn) {
          fn->hasAttr("pia.promise_any");
 }
 
+// Whether a call of `callee` may run code that opens a module's state, as the
+// interface of another module says.
+static bool importedReenters(mlir::func::FuncOp callee) {
+  return callee && callee->hasAttr(PiaDialect::getImportAttrName()) &&
+         callee->hasAttr("pia.reenters");
+}
+
 // Whether a goal at `op` is that the guard of a theory's step holds.
 static bool asksGuard(mlir::SymbolTable &symbols, Operation *op) {
   if (op->hasAttr("pia.guards_step"))
@@ -2376,6 +2383,10 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       if (auto it = terms.loops.find(op); it != terms.loops.end())
         o.loop = it->second.second;
       o.detail = detailOf(op);
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+          call &&
+          importedReenters(FunctionIndex::callee(&scan.functions, call)))
+        o.detail = "pia.reenters";
       o.region = op->getParentRegion()->getRegionNumber();
       for (Value v : op->getOperands())
         o.operands.push_back(valueAt.at(v));
@@ -2452,6 +2463,14 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
   // A function's own goals assume its contract.
   for (const auto &[name, width] : terms.widths)
     called.emplace(name, width);
+  // And that of a wrapper assumes that a state, which may be another module's,
+  // starts as the function that gives its first value promises.
+  for (const auto &[name, width] : terms.widths)
+    if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
+      fn.walk([&, w = width](StateOp op) {
+        if (auto starts = op->getAttrOfType<mlir::StringAttr>("pia.starts"))
+          called.emplace(starts.str(), w);
+      });
   // And a definition has the bodies of functions that are no specification,
   // which their contracts say.
   for (const auto &[name, width] : meant)
