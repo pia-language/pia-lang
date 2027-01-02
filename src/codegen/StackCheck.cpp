@@ -128,7 +128,7 @@ public:
       f.size += mfi.getMaxCallFrameSize();
     f.dynamic = mfi.hasVarSizedObjects();
     llvm::StringSet<> seen;
-    std::vector<std::string> loaded;
+    std::vector<Loaded> loaded;
     bool registers = false;
     for (const llvm::MachineBasicBlock &bb : mf)
       for (const llvm::MachineInstr &mi : bb.instrs()) {
@@ -136,17 +136,22 @@ public:
         if (mi.isInlineAsm())
           continue;
         std::optional<std::string> named;
+        bool routine = false;
         for (const llvm::MachineOperand &o : mi.operands()) {
-          if (o.isSymbol())
+          if (o.isSymbol()) {
             named = o.getSymbolName();
-          else if (o.isGlobal())
+            routine = true;
+          } else if (o.isGlobal()) {
             if (auto *g = llvm::dyn_cast<llvm::Function>(
-                    o.getGlobal()->stripPointerCastsAndAliases()))
+                    o.getGlobal()->stripPointerCastsAndAliases())) {
               named = g->getName().str();
+              routine = false;
+            }
+          }
         }
         if (!mi.isCall()) {
           if (named)
-            loaded.push_back(*named);
+            loaded.push_back({*named, routine});
         } else if (!named) {
           registers = true;
         } else if (seen.insert(*named).second) {
@@ -160,13 +165,22 @@ public:
   }
 
 private:
+  // A function whose address the code loads. The code generator names a
+  // routine it calls by itself, such as memcpy for a large copy, by a symbol,
+  // and a function of the module by its global.
+  struct Loaded {
+    std::string name;
+    bool routine;
+  };
+
   // A call through a register is one the source makes through a reference or
   // a box, or a call of a function bound eagerly (bindSupportEagerly) whose
   // address was loaded once for several calls. The second kind's callees are
   // the functions whose addresses the code loads and the IR calls by name,
-  // and the support functions, which only the code generator names.
+  // and the code generator's own routines, which no call in the IR names,
+  // also when the module declares a function of the same name (#2647).
   static void readRegisters(const llvm::Function &fn,
-                            const std::vector<std::string> &loaded,
+                            const std::vector<Loaded> &loaded,
                             llvm::StringSet<> &seen, Frame &f) {
     llvm::StringSet<> direct;
     bool indirect = false;
@@ -179,8 +193,8 @@ private:
           indirect |= call->isIndirectCall();
       }
     bool any = false;
-    for (const std::string &g : loaded) {
-      if (fn.getParent()->getFunction(g) && !direct.contains(g))
+    for (const auto &[g, routine] : loaded) {
+      if (!routine && !direct.contains(g))
         continue;
       any = true;
       if (seen.insert(g).second)

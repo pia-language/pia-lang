@@ -1,0 +1,62 @@
+(* The code generator calls memcpy, memmove and memset by itself for a large
+   copy or fill, and loads the address once for several calls. Those are
+   calls it knows, with the stack it gives its own routines, also when the
+   module declares the functions as Pia.Mem.Slab does memcpy (#2647).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=obj -o %t/x.o --bitcode=%t/x.bc --no-lint --target=x86_64-unknown-linux-gnu %s
+// RUN: pia-cert dump %t/x.o | FileCheck %s
+// RUN: piac --link -o %t/linked.o --target=x86_64-unknown-linux-gnu %t/x.bc
+// RUN: piac --emit=obj -o %t/a.o --no-lint --target=aarch64-unknown-linux-gnu %s
+*)
+@trusted
+module Stack.Routines : Routines
+
+interface Routines = sig
+  let t = type { a : [u8; 2048]; b : [u8; 2048]; c : [u8; 2048]; d : [u8; 2048] }
+  let copy : (y : borrowed t) -> t
+    costs stack <= 2000
+  let clear : (x : inout t) -> (n : u8) -> unit
+    costs stack <= 2000
+  let shift : (x : inout mutable [u8]) -> unit
+    requires len x = 8192
+    costs stack <= 2000
+  let copy_to : (d : inout mutable [u8]) -> (s : [u8]) -> (n : usize) -> unit
+    requires n <= len d && n <= len s
+  let move_to : (d : inout mutable [u8]) -> (s : [u8]) -> (n : usize) -> unit
+    requires n <= len d && n <= len s
+  let set_to : (d : inout mutable [u8]) -> (c : i32) -> (n : usize) -> unit
+    requires n <= len d
+end
+
+let t = type { a : [u8; 2048]; b : [u8; 2048]; c : [u8; 2048]; d : [u8; 2048] }
+
+let copy (y : borrowed t) : t = { a = y.b; b = y.a; c = y.d; d = y.c }
+
+let clear (x : inout t) (n : u8) : unit =
+  for i in 0 .. 2048 do x.a.[i] <- n done;
+  for i in 0 .. 2048 do x.c.[i] <- n done;
+  for i in 0 .. 2048 do x.d.[i] <- 7 done
+
+let shift (x : inout mutable [u8]) : unit =
+  for i in 0 .. 2000 do x.[i] <- x.[i + 1] done;
+  for i in 3000 .. 5000 do x.[i] <- x.[i + 1] done;
+  for i in 6000 .. 8000 do x.[i] <- x.[i + 1] done
+
+let c_memcpy (d : inout mutable [u8]) (s : [u8]) (n : usize) : unit
+  requires n <= len d && n <= len s
+= extern "memcpy"
+let c_memmove (d : inout mutable [u8]) (s : [u8]) (n : usize) : unit
+  requires n <= len d && n <= len s
+= extern "memmove"
+let c_memset (d : inout mutable [u8]) (c : i32) (n : usize) : unit
+  requires n <= len d
+= extern "memset"
+
+let copy_to (d : inout mutable [u8]) (s : [u8]) (n : usize) : unit = c_memcpy d s n
+let move_to (d : inout mutable [u8]) (s : [u8]) (n : usize) : unit = c_memmove d s n
+let set_to (d : inout mutable [u8]) (c : i32) (n : usize) : unit = c_memset d c n
+
+(* CHECK-DAG: stack {{[0-9]+}} bytes of the 2000 stated by 'clear'
+   CHECK-DAG: stack {{[0-9]+}} bytes of the 2000 stated by 'copy'
+   CHECK-DAG: stack {{[0-9]+}} bytes of the 2000 stated by 'shift'
+*)
