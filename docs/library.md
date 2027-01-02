@@ -2125,6 +2125,7 @@ $ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Wire.pia
 ```
 
 <!-- example: count_wire.pia -->
+<!-- flags: --iface-path=. -->
 ```ocaml
 import Pia.Mem.Alloc.Allocators
 import Pia.Task.Crew.Crews { hand }
