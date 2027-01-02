@@ -50,8 +50,11 @@ Value Encoder::heldBaseline(Value root, const llvm::DenseSet<Value> &written) {
   if (outFresh_.contains(root))
     return emptyLengths();
   // A cast of bytes holds nothing live: every element comes out moved
-  // out of its slot, as its slices come out empty (#1141).
-  if (root.getDefiningOp<ViewOp>())
+  // out of its slot, as its slices come out empty (#1141). What an `unsafe
+  // view` finds at an address is not known, nor what a C function gives
+  // back, so which of their slots are full is not either (#2572).
+  if (auto v = root.getDefiningOp<ViewOp>();
+      v && !v->hasAttr("pia.unsafe") && !v->hasAttr("pia.may_fail"))
     return emptyLengths();
   // Nor does an array's storage before anything is stored in it (#1986).
   if (root.getDefiningOp<RegionOp>())

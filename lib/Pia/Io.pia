@@ -499,6 +499,7 @@ let gated (s : borrowed socket) : result (u64, Pia.Mem.Pool.number) trouble
      | Ok (at, block) ->
        assume unsafe lent at (size_of gate) && at % 8 = 0;
        let g : mutable [gate] = unsafe view at 1 in
+       assume moved g.[0];
        g.[0] <- new_gate block;
        let r = fetch home in
        let told = attach r.sys s.raw at in
@@ -586,6 +587,7 @@ let gather (l : borrowed io) : result (borrowed(l) group) trouble
      | Ok (at, block) ->
        assume unsafe lent at (size_of gate) && at % 8 = 0;
        let g : mutable [gate] = unsafe view at 1 in
+       assume moved g.[0];
        g.[0] <- new_gate block;
        Ok { home = l; at = at; block = block })
 
@@ -654,7 +656,9 @@ let nap (among : u64) (ns : u64) : result (u64, Pia.Mem.Pool.number) trouble
      | Err e -> Err e
      | Ok (at, block) ->
        (assume unsafe lent at (size_of gate) && at % 8 = 0;
-        let g : mutable [gate] = unsafe view at 1 in g.[0] <- new_gate block);
+        let g : mutable [gate] = unsafe view at 1 in
+        assume moved g.[0];
+        g.[0] <- new_gate block);
        match limited at (now +| ns +| 1) with
        | Err e -> (drop_gate at block; Err e)
        | Ok ->
