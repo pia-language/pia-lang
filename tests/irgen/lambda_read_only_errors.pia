@@ -1,0 +1,82 @@
+(* A lambda that writes one of its captures is given its closure `inout`, and
+   may still not write what it captures `borrowed`, nor what its maker may only
+   read (#2622). Each of these was accepted, and a caller then proved that its
+   buffer was unchanged. An error in a lambda ends the run, so each of the
+   functions here is let out of its comment in turn.
+// RUN: sed 's/^.. A$//; s/^A ..$//' %s > %t.A.pia
+// RUN: not piac --verify --no-lint %t.A.pia 2>&1 | FileCheck --check-prefix=A %s
+// RUN: sed 's/^.. B$//; s/^B ..$//' %s > %t.B.pia
+// RUN: not piac --verify --no-lint %t.B.pia 2>&1 | FileCheck --check-prefix=B %s
+// RUN: sed 's/^.. C$//; s/^C ..$//' %s > %t.C.pia
+// RUN: not piac --verify --no-lint %t.C.pia 2>&1 | FileCheck --check-prefix=C %s
+// RUN: sed 's/^.. D$//; s/^D ..$//' %s > %t.D.pia
+// RUN: not piac --verify --no-lint %t.D.pia 2>&1 | FileCheck --check-prefix=D %s
+// RUN: sed 's/^.. E$//; s/^E ..$//' %s > %t.E.pia
+// RUN: not piac --verify --no-lint %t.E.pia 2>&1 | FileCheck --check-prefix=E %s
+*)
+let op = type (x : u8) -> u8
+let run (f : borrowed op) : u8 = f 1
+
+let call (f : (x : inout mutable u8) -> u8) : u8 =
+  let n : mutable u8 = 1 in
+  f n
+
+let view = type { d : [u8]; n : u8 }
+
+let set (b : inout mutable [u8]) : u8 =
+  if len b > 0 then (b.[0] <- 9; 1) else 0
+
+let set_view (q : inout mutable view) : u8 =
+  if len q.d > 0 then (q.d.[0] <- 9; 1) else 0
+
+let whole (b : [u8]) : borrowed(b) mutable [u8] = b
+
+(* A
+let passed (buf : [u8]) : u8 =
+  let t : mutable u8 = 0 in
+  run (let [borrowed buf, inout t] (x : u8) : u8 => (t <- x; set buf))
+A *)
+(* A: :[[@LINE-2]]:66: error: 'buf' is borrowed by this lambda, so it cannot be passed to 'b' of 'set', which may write it; capture it as '[inout buf]' to write it
+*)
+
+(* B
+let writable (buf : inout mutable [u8]) : u8 =
+  let t : mutable u8 = 0 in
+  call (let [borrowed buf, inout t] (x : inout mutable u8) : u8 => (t <- 1; set buf))
+B *)
+(* B: :[[@LINE-2]]:81: error: 'buf' is borrowed by this lambda, so it cannot be passed to 'b' of 'set', which may write it; capture it as '[inout buf]' to write it
+*)
+
+(* C
+let second_name (buf : [u8]) : u8 =
+  let t : mutable u8 = 0 in
+  run (let [borrowed buf, inout t] (x : u8) : u8 => (
+    t <- x;
+    let k : mutable = buf in
+    set k))
+C *)
+(* C: :[[@LINE-2]]:9: error: 'b' of 'set' is 'inout', so the call writes its elements: pass a buffer you may write, an 'out' or 'inout' parameter or a 'mutable' local
+*)
+
+(* D
+let in_a_record (buf : [u8]) : u8 =
+  let t : mutable u8 = 0 in
+  run (let [borrowed buf, inout t] (x : u8) : u8 => (
+    t <- x;
+    let q : mutable view = { d = buf; n = 0 } in
+    set_view q))
+D *)
+(* D: :[[@LINE-2]]:14: error: this holds a slice of 'buf', which this lambda only borrows, and the call may write it; capture it as '[inout buf]'
+*)
+
+(* E
+let through_a_view (buf : [u8]) : u8 =
+  let t : mutable u8 = 0 in
+  run (let [borrowed buf, inout t] (x : u8) : u8 => (
+    t <- x;
+    let k = buf in
+    let w : mutable = whole k in
+    if len w > 0 then (w.[0] <- 9; 1) else 0))
+E *)
+(* E: :[[@LINE-2]]:24: error: this holds a slice of 'buf', which this lambda only borrows, so it cannot be written through; capture it as '[inout buf]'
+*)

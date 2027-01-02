@@ -944,8 +944,25 @@ Gen::closureOf(const Node &lam, const Arrow *arrow,
                              llvm::ArrayRef<unsigned>{}, lent);
     types_.define(name, c.type);
   }
-  if (llvm::any_of(caps, [](const Capture &k) { return k.mode == "inout"; }))
+  if (effectful(caps)) {
     writingClosures_.insert(c.type.getAsOpaquePointer());
+    // The closure is `inout` for what it writes, which makes nothing else in
+    // it this lambda's to write (#2622).
+    auto written = std::make_shared<Binding::Written>();
+    std::set<std::string> &read = readCaptures_[c.type.getAsOpaquePointer()];
+    for (const Capture &k : caps) {
+      if (k.mode == "borrowed") {
+        read.insert(k.name);
+        continue;
+      }
+      Lenders from = {k.binding};
+      addLenders(from, k.binding->lenders);
+      if (k.binding->selfLoan)
+        addLenders(from, {k.binding->selfLoan});
+      written->emplace_back(k.binding->type, std::move(from));
+    }
+    c.written = std::move(written);
+  }
   std::optional<std::string> symbol =
       liftLambda(lam, arrow, typeParams, what, &caps, bound);
   if (!symbol)
@@ -1971,6 +1988,7 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
           BindingPtr hb = bind(name, v->value, c->type, true);
           hb->refs = c->refs;
           hb->lenders = c->lenders;
+          hb->written = c->written;
           writing.insert(p.text);
           rest.push_back(keep(syntax::makeNode(NodeKind::Name, a.loc, name)));
           continue;

@@ -250,8 +250,10 @@ R Gen::genExprOf(const Node &n, Type expected) {
     R v = genExpr(*c->value, c->type);
     if (v && !c->lenders.empty())
       lent_[&n] = c->lenders;
-    if (v)
+    if (v) {
       closureRefs_[&n] = c->refs;
+      closureWritten_[&n] = c->written;
+    }
     return v;
   }
   default:
@@ -1315,7 +1317,13 @@ bool Gen::boundName(const Node &n) {
 }
 
 Type Gen::boundOperandType(const Node &a) {
-  if (!boundName(a) || !overloadSet(a.text).empty())
+  if (!boundName(a))
+    return {};
+  // A type parameter is its generic's own, whatever functions the module that
+  // uses the generic names (#2602).
+  if (Type t = types_.typeParam(a.text))
+    return t;
+  if (!overloadSet(a.text).empty())
     return {};
   auto name = syntax::makeNode(NodeKind::TypeName, a.loc, a.text);
   size_t errors = diags_.count();

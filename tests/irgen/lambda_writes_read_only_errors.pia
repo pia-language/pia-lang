@@ -1,0 +1,37 @@
+(* What a lambda captures `inout` may hold a slice that is not its maker's to
+   write. The lambda may write it, so taking it is refused as passing it to any
+   other writer is (#2622).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let op = type (x : u8) -> u8
+let run (f : borrowed op) : u8 = f 1
+
+let call (f : (x : inout mutable u8) -> u8) : u8 =
+  let n : mutable u8 = 1 in
+  f n
+
+let view = type { d : [u8]; n : u8 }
+
+let set (b : inout mutable [u8]) : u8 =
+  if len b > 0 then (b.[0] <- 9; 1) else 0
+
+let set_view (q : inout mutable view) : u8 =
+  if len q.d > 0 then (q.d.[0] <- 9; 1) else 0
+
+let writes_a_name (buf : [u8]) : u8 =
+  let k : mutable = buf in
+(* CHECK: lambda_read_only_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this holds a slice of 'buf', which this function borrows read-only, and the call may write it
+*)
+  run (let [inout k] (x : u8) : u8 => set k)
+
+let writes_a_record (buf : [u8]) : u8 =
+  let q : mutable view = { d = buf; n = 0 } in
+(* CHECK: lambda_read_only_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this holds a slice of 'buf', which this function borrows read-only, and the call may write it
+*)
+  run (let [inout q] (x : u8) : u8 => set_view q)
+
+let writes_beside (buf : [u8]) (into : inout mutable [u8]) : u8 =
+  let k : mutable = buf in
+(* CHECK: lambda_read_only_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this holds a slice of 'buf', which this function borrows read-only, and the call may write it
+*)
+  call (let [borrowed into, inout k] (x : inout mutable u8) : u8 => if len into > 0 then set k else 0)

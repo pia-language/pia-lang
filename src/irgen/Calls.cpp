@@ -2610,7 +2610,17 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
        sema::hasModifier(sig.lentModifiers, "inout") ||
        sema::hasModifier(sig.lentModifiers, "mutable"))) {
     writable_.insert(&n);
-    lentToWrite_.insert(out->value);
+    // A view of a parameter that the callee only reads is as writable as what
+    // it was given, which noteBorrowed says (#2623).
+    const bool readOnly = llvm::any_of(sig.params, [&](const sema::Param &p) {
+      return (p.name == sig.resultLender ||
+              llvm::is_contained(sig.moreLenders, p.name)) &&
+             p.regions.empty() && !writes(p) &&
+             !sema::hasModifier(p.modifiers, "mutable") &&
+             !sema::hasModifier(p.modifiers, "moved");
+    });
+    if (!readOnly)
+      lentToWrite_.insert(out->value);
   }
   return out;
 }

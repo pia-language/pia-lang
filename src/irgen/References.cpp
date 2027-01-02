@@ -705,6 +705,7 @@ R Gen::genBorrowedArgument(const Node &a, const sema::FuncSig &sig, size_t i) {
       closureType = c->type;
       closureValue = c->value;
       refs = c->refs;
+      closureWritten_[fn] = c->written;
     }
   } else if (namesFunction(*fn)) {
     target = functionArgument(*fn, arrow, what);
@@ -737,6 +738,9 @@ R Gen::genBorrowedArgument(const Node &a, const sema::FuncSig &sig, size_t i) {
     R v = genExpr(*closureValue, closureType);
     if (!v)
       return v;
+    // No slice that this function may only read is the lambda's to write.
+    if (!refs.empty() && !mayWriteLent(*fn, v->value, closureType))
+      return std::nullopt;
     env = create<ClosureEnvOp>(l, usize, mlir::ValueRange{v->value});
     borrowedWrites_.push_back(
         {env, closureType, *unpack, refs, i, closureValue, v->value});

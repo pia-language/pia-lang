@@ -1,0 +1,19 @@
+(* A type parameter hides a function of the same name, as it hides a type, so
+   `size_of t` in a generic is the size of what it was given even when the
+   file declares a `t` (#2602).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let t () : u32 = 1
+
+let bytes_of (t : type) (xs : [t]) : usize
+  ensures result >= 1
+= size_of t
+
+let bytes (xs : [u32]) : usize = bytes_of xs
+
+let same (t : type) (xs : [t]) (ys : [t]) : bool = size_of t = size_of t
+
+let both (xs : [u8]) : u32 = if same xs xs then t else 0
+
+(* CHECK: 0 failed, 0 skipped
+*)

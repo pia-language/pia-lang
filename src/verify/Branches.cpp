@@ -247,8 +247,13 @@ bool Encoder::stepIf(mlir::scf::IfOp ifOp) {
           innerLengths_[r] = ite(c, calleeHeld(ty), calleeHeld(ey));
       }
       // A fixed array is written as the branch's own, which it may still
-      // be (#1769).
-      if (mlir::isa<SliceType>(r.getType()) || holdsSlices(r.getType()))
+      // be (#1769). So is a slice of an `inout` record that each branch left
+      // as it was or gave to a call (#2620): either way it is that record's,
+      // and the aliases noted below pass a write of it on to what it was.
+      if ((mlir::isa<SliceType>(r.getType()) || holdsSlices(r.getType())) &&
+          (ifOp.getElseRegion().empty() ||
+           threadedOrigin(ifOp.thenYield().getOperand(i)) !=
+               threadedOrigin(ifOp.elseYield().getOperand(i))))
         chosen_.insert(r);
       env_[r] = bv(0); // a placeholder: buffers are not terms
       aliasOf_.erase(r);

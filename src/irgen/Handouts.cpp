@@ -111,6 +111,14 @@ BindingPtr Gen::readOnlyRecordOf(Value v, bool plain) {
   std::optional<size_t> stored;
   for (size_t i = 0; i < places.size(); ++i) {
     const Value from = places[i].first;
+    // What a lambda only borrows, though its closure is `inout` (#2622).
+    if (!places[i].second.empty() && mlir::isa<mlir::BlockArgument>(from) &&
+        readCapture(from.getType(), places[i].second.front())) {
+      auto capture = std::make_shared<Binding>();
+      capture->name = places[i].second.front().str();
+      capture->closure = true;
+      return capture;
+    }
     for (const auto &scope : scopes_)
       for (const auto &[name, b] : scope)
         if (b->entry == from &&
@@ -272,10 +280,70 @@ void Gen::writesOwnRecords(const Node &at, Value v, bool moved) {
                "declared 'borrowed(r) mutable'");
       return false;
     }
+    if (from->closure && !from->isParam) {
+      fail(at, cat("this holds a slice of '", from->name,
+                   "', which this lambda only borrows, so it cannot be "
+                   "written through; capture it as '[inout ",
+                   from->name, "]'"));
+      return false;
+    }
     fail(at, cat("this holds a slice of '", from->name,
                  "', which this function borrows read-only, so it cannot be "
                  "written through; take '",
                  from->name, "' 'borrowed mutable'"));
+    return false;
+  });
+}
+
+// Whether a slice that `v` holds, and whoever is given `v` to write may write
+// too, is of a capture that this lambda only borrows, `name`.
+bool Gen::readCaptureIn(Value v, llvm::SmallVectorImpl<mlir::Operation *> &made,
+                        std::string &name, unsigned depth) {
+  Type t = v.getType();
+  if (!holdsSlice(t) || depth > 8)
+    return false;
+  if (auto rt = mlir::dyn_cast<RecordType>(t)) {
+    for (auto [i, f] : llvm::enumerate(rt.getFieldNames())) {
+      Type ft = rt.getFieldTypes()[i];
+      if (rt.isSpecField(i) || rt.isLentField(i) || readCapture(rt, f) ||
+          !holdsSlice(ft))
+        continue;
+      auto read = create<FieldOp>(v.getLoc(), ft, v, f);
+      made.push_back(read);
+      if (readCaptureIn(read.getResult(), made, name, depth + 1))
+        return true;
+    }
+    return false;
+  }
+  std::vector<StorageKey> places;
+  placesOf(v, {}, places, /*lentToWrite=*/false);
+  for (const StorageKey &k : places)
+    if (!k.second.empty() && mlir::isa<mlir::BlockArgument>(k.first) &&
+        readCapture(k.first.getType(), k.second.front())) {
+      name = k.second.front().str();
+      return true;
+    }
+  return false;
+}
+
+// `at` gives the record `v` to a call that may write its slices: none is of a
+// capture that this lambda only borrows (#2622). The lenders of a parameter say
+// so of those this function may only read (mayWriteLent), and those of a
+// closure do not say which capture it was.
+void Gen::writesNoCapture(const Node &at, Value v) {
+  if (readCaptures_.empty() || writingBack_ || !holdsSlice(v.getType()))
+    return;
+  whenGenerated(at, v, [this, &at](Value v) {
+    llvm::SmallVector<mlir::Operation *> made;
+    std::string name;
+    const bool found = readCaptureIn(v, made, name);
+    eraseDeadFields(made);
+    if (!found)
+      return true;
+    fail(at, cat("this holds a slice of '", name,
+                 "', which this lambda only borrows, and the call may write "
+                 "it; capture it as '[inout ",
+                 name, "]'"));
     return false;
   });
 }

@@ -1,0 +1,86 @@
+(* A record whose slice field was written in one branch of an `if` may still be
+   passed on to be written after it (#2620), and what is written reaches every
+   other name for the same buffer. Each `stale_…` function states what would be
+   proved if it did not, and is false when it runs.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let r = type { b : [u8] } where len b = 4
+
+let put (q : inout mutable r) : unit
+  ensures q.b.[0] = 1 && q.b.[1] = old q.b.[1]
+= q.b.[0] <- 1
+
+let twice (c : bool) (q : inout mutable r) : unit
+  ensures q.b.[0] = 1 && q.b.[1] = old q.b.[1]
+= (if c then put q);
+  put q
+
+let nested (c : bool) (d : bool) (q : inout mutable r) : unit
+  ensures q.b.[1] = (if c then (if d then 7 else 8) else old q.b.[1])
+= (if c then (put q; if d then q.b.[1] <- 7 else (q.b.[1] <- 8; put q)));
+  put q
+
+let around_while (c : bool) (q : inout mutable r) : unit
+  ensures q.b.[0] = 1
+= (if c then (
+    let i : mutable u8 = 0 in
+    while i < 3 invariant i <= 3 && len q.b = 4 decreases 3 - i do
+      put q;
+      i <- i + 1
+    done));
+  put q
+
+(* CHECK: chosen_slices.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let stale_name (c : bool) (q : inout mutable r) : u8
+  requires q.b.[0] = 0
+  ensures result = 0
+= let k = q in
+  (if c then put q);
+  put q;
+  k.b.[0]
+
+(* CHECK: chosen_slices.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let stale_field (c : bool) (q : inout mutable r) : u8
+  requires q.b.[0] = 0
+  ensures result = 0
+= let k = q.b in
+  (if c then put q);
+  q.b.[0] <- 3;
+  k.[0]
+
+(* CHECK: chosen_slices.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let stale_loop (c : bool) (q : inout mutable r) : u8
+  requires q.b.[0] = 0
+  ensures result = 0
+= let k = q.b in
+  (if c then (for i in 0 .. 3 invariant len q.b = 4 do put q done));
+  put q;
+  k.[0]
+
+(* A branch that gives the record another buffer does leave it in one of two.
+*)
+let s = type { b : [u8]; n : u8 }
+
+let put_any (q : inout mutable s) : unit
+  requires len q.b > 0
+= q.b.[0] <- 1
+
+let take (q : borrowed(x) inout mutable s) (x : [u8]) : unit
+  ensures len q.b = len x
+= q.b <- x
+
+(* CHECK: chosen_slices.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let stale_swap (c : bool) (q : inout mutable s) (x : inout mutable [u8]) : u8
+  requires len x = 1 && x.[0] = 0 && len q.b = 1
+  ensures result = 0
+= let p : mutable s = { b = q.b; n = 0 } in
+  (if c then take p x);
+  put_any p;
+  x.[0]
+
+(* CHECK: 4 failed
+*)

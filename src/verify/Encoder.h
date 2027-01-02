@@ -1445,6 +1445,8 @@ private:
 
   void noteReturned(mlir::func::CallOp call, mlir::func::FuncOp callee);
 
+  Value threadedOrigin(Value v);
+
   void sameResult(Value first, Value second);
 
   bool ensuresReadMemory(mlir::func::FuncOp f);

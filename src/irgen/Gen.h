@@ -201,6 +201,11 @@ struct Binding {
   // Its referenced captures: each field, and the variable that sees the
   // field's value after each call.
   std::vector<std::pair<std::string, std::shared_ptr<Binding>>> refs;
+  // For such a closure, what it may write: the type of each capture it does
+  // not only borrow, and what that is lent from. Null where it is not known.
+  using Written =
+      std::vector<std::pair<Type, std::vector<std::shared_ptr<Binding>>>>;
+  std::shared_ptr<const Written> written;
   // A region (ADR 0042, step 2): what a parameter whose type mentions it
   // borrows from, outside the function.
   bool region = false;
@@ -1870,6 +1875,11 @@ private:
 
   BindingPtr stateAt(Value b);
 
+  bool readCaptureIn(Value v, llvm::SmallVectorImpl<mlir::Operation *> &made,
+                     std::string &name, unsigned depth = 0);
+
+  void writesNoCapture(const Node &at, Value v);
+
   BindingPtr readOnlyRecordOf(Value v, bool plain = false);
 
   bool readOnlyRecord(const Binding &b);
@@ -2190,6 +2200,8 @@ private:
     std::vector<BindingPtr> lenders;
     // The referenced captures: each field and the variable it writes back.
     std::vector<std::pair<std::string, BindingPtr>> refs;
+    // What a call of it may write (Binding::written).
+    std::shared_ptr<const Binding::Written> written;
   };
   std::optional<Closure>
   closureOf(const Node &lam, const Arrow *arrow,
@@ -3686,7 +3698,9 @@ private:
 
   static std::string spelled(const Node &n);
 
-  std::string loanIn(const Node &n);
+  std::string loanIn(const Node &n, bool *captured = nullptr);
+
+  bool readCapture(Type closure, llvm::StringRef field);
 
   bool notThroughLoan(const Node &n, const std::string &how);
 
@@ -4806,6 +4820,11 @@ private:
   std::map<std::string, std::string> hofProof_, provedBy_;
   std::map<const Node *, std::vector<std::pair<std::string, BindingPtr>>>
       closureRefs_;
+  std::map<const Node *, std::shared_ptr<const Binding::Written>>
+      closureWritten_;
+  // The captures that a lambda only borrows though it writes another, so that
+  // its closure is `inout`: by the closure's type, the fields it may not write.
+  std::map<const void *, std::set<std::string>> readCaptures_;
   // Type-level metaprograms (ADR 0035): those that return a type, and
   // those that return a bool, by name; the interpreter that runs them; and
   // each type a metaprogram has seen, by its spelling.

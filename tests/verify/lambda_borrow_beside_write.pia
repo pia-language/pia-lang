@@ -1,0 +1,41 @@
+(* A lambda that borrows one buffer and writes another may not write the one it
+   borrows, so a function may pass one that borrows what it only reads (#2608).
+   What the lambda may not do is in tests/irgen/lambda_read_only_errors.pia.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let op = type (x : u8) -> u8
+
+let call (f : (x : inout mutable u8) -> usize) : usize =
+  let n : mutable u8 = 1 in
+  f n
+
+let run (f : borrowed op) : u8 = f 1
+
+let put (from : [u8]) (to : inout mutable [u8]) : usize =
+  if len from > 0 && len to > 0 then (to.[0] <- from.[0]; 1) else 0
+
+let both (buf : [u8]) (into : inout mutable [u8]) : usize =
+  call (let [borrowed buf, inout into] (x : inout mutable u8) : usize =>
+    put buf into)
+
+let named (buf : [u8]) (into : inout mutable [u8]) : usize =
+  let g =
+    let [borrowed buf, inout into] (x : inout mutable u8) : usize =>
+      put buf into in
+  call g
+
+let by_reference (buf : [u8]) (into : inout mutable [u8]) : u8 =
+  run (let [borrowed buf, inout into] (x : u8) : u8 =>
+    if put buf into = 1 then 1 else x)
+
+(** The caller still knows what it only lent. *)
+let kept (xs : inout mutable [u8]) : u8
+  requires len xs = 1
+  ensures result = 7
+= let a : mutable [u8; 1] = [7] in
+  let n = both a.[0 .. 1] xs in
+  a.[0]
+
+(* CHECK: lambda_borrow_beside_write.pia:{{[0-9]+}}:{{[0-9]+}}: proved: the postcondition holds
+// CHECK: 0 failed, 0 skipped
+*)
