@@ -208,7 +208,7 @@
               (Arm
                 (PRecord
                   (PField "at"
-                    (None)
+                    (PVar "at")
                   )
                   (PField "found"
                     (PVar "f")
@@ -459,7 +459,7 @@
           (Arm
             (PRecord [rest]
               (PField "at"
-                (None)
+                (PVar "at")
               )
             )
             (Sequence

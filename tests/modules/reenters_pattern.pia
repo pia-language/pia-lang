@@ -1,0 +1,72 @@
+(* A function of another module that calls code it takes out of a record with
+   a pattern may run this module's functions, so this module's state is not
+   known after it. `{ h; x }` binds `h`, which piac once took for the name of
+   a function, and proved each of these from the old value (#2578).
+// RUN: piac --emit=interface -o %t %S/Inputs/reenters_pattern.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+module Reenters.Use : Use
+
+import Reenters.Pattern.Pattern as P
+
+interface Use = sig
+  let set : (k : u8) -> u8
+  let after_arm : (h : P.hook) -> u8
+  let after_taken : (h : P.hook) -> u8
+  let after_given : (h : P.hook) -> u8
+  let after_renamed : (h : P.hook) -> u8
+  let after_plain : (h : P.hook) -> unit
+end
+
+let count : mutable u8 invariant count <= 100 = 0
+let set (k : u8) : u8 = count <- 1; k
+
+let after_arm (h : P.hook) : u8
+= count <- 5;
+  let g : P.guard u32 = { h = h; x = 1 } in
+  let r = P.arm g in
+  (* CHECK: reenters_pattern.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 5);
+  r
+
+let after_taken (h : P.hook) : u8
+= count <- 5;
+  let g : P.guard u32 = { h = h; x = 1 } in
+  let r = P.taken g in
+  (* CHECK: reenters_pattern.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 5);
+  r
+
+let after_given (h : P.hook) : u8
+= count <- 5;
+  let g : P.guard u32 = { h = h; x = 1 } in
+  let r = P.given g in
+  (* CHECK: reenters_pattern.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 5);
+  r
+
+let after_renamed (h : P.hook) : u8
+= count <- 5;
+  let g : P.guard u32 = { h = h; x = 1 } in
+  let r = P.renamed g in
+  (* CHECK: reenters_pattern.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 5);
+  r
+
+let after_plain (h : P.hook) : unit
+= count <- 5;
+  P.plain h;
+  (* CHECK: reenters_pattern.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 5);
+  (* CHECK: reenters_pattern.pia:[[@LINE+2]]:3: proved: the assertion holds
+  *)
+  assert (count <= 100)
+
+(* CHECK: proved, 5 failed
+
+*)
