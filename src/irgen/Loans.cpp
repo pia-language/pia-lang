@@ -2728,7 +2728,7 @@ std::string Gen::loanIn(const Node &n, bool *captured) {
 // it writes another and so is `inout` itself (#2622).
 bool Gen::readCapture(Type closure, llvm::StringRef field) {
   auto it = readCaptures_.find(closure.getAsOpaquePointer());
-  return it != readCaptures_.end() && it->second.count(field.str());
+  return it != readCaptures_.end() && it->second.contains(field.str());
 }
 
 // An error at `n` when the place it names reaches through a loan a
