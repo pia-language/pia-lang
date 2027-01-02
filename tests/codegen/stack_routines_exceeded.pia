@@ -1,0 +1,34 @@
+(* A routine the code generator calls through a register counts against the
+   bound beside the functions the source calls that way, also when the module
+   declares the routine: on x86_64 it was left out (#2647).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: not piac --emit=obj -o %t/x.o --no-lint --target=x86_64-unknown-linux-gnu %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=obj -o %t/a.o --no-lint --target=aarch64-unknown-linux-gnu %s 2>&1 | FileCheck %s
+// RUN: test ! -e %t/x.o && test ! -e %t/a.o
+*)
+@trusted
+module Stack.RoutinesExceeded : RoutinesExceeded
+
+interface RoutinesExceeded = sig
+  let clear : (x : inout mutable [u8]) -> (n : u8) -> u32
+    requires len x = 8192
+    costs stack <= 300
+  let set_to : (d : inout mutable [u8]) -> (c : i32) -> (n : usize) -> unit
+    requires n <= len d
+end
+let getuid () : u32 @stack(64) ensures true = extern "getuid"
+let c_memset (d : inout mutable [u8]) (c : i32) (n : usize) : unit
+  requires n <= len d
+= extern "memset"
+let set_to (d : inout mutable [u8]) (c : i32) (n : usize) : unit = c_memset d c n
+let clear (x : inout mutable [u8]) (n : u8) : u32 =
+  let t : mutable u32 = getuid in
+  for i in 0 .. 2048 do x.[i] <- n done;
+  t <- t ^ getuid;
+  for i in 2048 .. 4096 do x.[i] <- 7 done;
+  t <- t ^ (getuid / 2);
+  for i in 4096 .. 8192 do x.[i] <- 9 done;
+  t ^ getuid
+
+(* CHECK: error: 'clear' uses {{[0-9]+}} bytes of stack, more than its bound of 300: the frames are clear ({{[0-9]+}}), then memset (512)
+*)
