@@ -445,7 +445,7 @@ expect 0 "$core" "6 more are taken on the compiler's word"
 for change in "slice<!pia.int<0, 65535>/slice<!pia.int<0, 65536> 1 9" \
   "slice<!pia.int<0, 18446744073709551615>/slice<!pia.int<1, 18446744073709551615> 0 9" \
   "slice<!pia.int<0, 4294967295>/slice<!pia.int<0, 1294967295> 1 11" \
-  "pia.address/pia.addrexx 3 22" "pia.view/pia.vixw 3 8" "pia.rem/pia.xem 2 10" \
+  "pia.address/pia.addrexx 3 20" "pia.view/pia.vixw 3 8" "pia.rem/pia.xem 2 10" \
   "bv<18446744073709551615>/bv<18446744073709551614> 8 24"; do
   left=${change##* } change=${change% *}
   LC_ALL=C sed "s/${change% *}/g" "$core" >"$tmp/bad.core"

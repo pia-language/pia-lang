@@ -16,24 +16,28 @@
 
    A fact may also give a number a name for the goals to use, as where the cells
    of an iteration start (ADR 0060). That is met by the constant that has it,
-   and again the constant may not be one that goals take for a value.
+   and again the constant may not be one that goals take for a value. So is one
+   that says only which two literals it is between, as where a buffer starts that
+   a call asks the address of: the first of them is such a number.
 
    In the same way `fresh line` (ADR 0144) gives the goals after it a new name
    and says that it is not one of those used. Only finitely many are, so one
    that is not can be picked, whatever is true.
 
-   tests/lean/CallFacts.lean proves the rules (`lent_sound`, `called_sound`, `picked_sound`). *)
+   tests/lean/CallFacts.lean proves the rules (`lent_sound`, `called_sound`, `picked_sound`,
+   `ranged_sound`). *)
 module Pia.Check.Views : Views
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, mark, means, start, takes, arg_of, row, meaning, from_row, is_takes, nth_arg, put }
+import Pia.Check.Literals.Literals { ranged, is_ranged }
 import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
 import Pia.Check.Carried.Carried { unread, is_unread }
 
 interface Views = sig
   (** The term t says what the constant k is, or what each element of it is,
       where a condition on its index holds, by a term that reads no constant
-      that `born` has at i or later. *)
+      that `born` has at i or later, or which two literals it is between. *)
   let spec dealt : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (t : u32) -> (k : u32) -> (i : u32) -> bool
   (** Fact x of function f says so of a constant that no fact before it reads,
       as `w` has it, and no call makes, as `v` has it. *)
@@ -67,7 +71,8 @@ let spec dealt (class : [u8]) (l : logic) (w : work) (tb : u32) (t : u32) (k : u
   let p = arg_of l (tb + t) 1 in
   let q = arg_of l (tb + p) 1 in
   let s = arg_of l (tb + q) 0 in
-  if means class l.top (tb + t) = 27 then takes l (tb + t) 2 && b = k && get w.high (tb + p) < i
+  if means class l.top (tb + t) = 18 then ranged class l tb t k
+  else if means class l.top (tb + t) = 27 then takes l (tb + t) 2 && b = k && get w.high (tb + p) < i
   else
     means class l.top (tb + t) = 45 && takes l (tb + t) 2 && means class l.top (tb + b) = 23 &&
     means class l.top (tb + p) = 20 && takes l (tb + p) 2 &&
@@ -79,7 +84,7 @@ let spec lent (c : core) (l : logic) (v : work) (w : work) (f : usize) (x : usiz
 = let tb = start l.tend f in
   let i = get w.born (tb + k) in
   means c.class l.top (tb + k) = 22 && get v.born (tb + k) = 0 &&
-  get v.high (tb + get l.term x) < get l.from x &&
+  (get v.high (tb + get l.term x) = 0 || get v.high (tb + get l.term x) < get l.from x) &&
   dealt c.class l w tb (get l.term x) k i && unread l w tb (start l.xend f) i (get l.before x)
 
 let spec unnamed (c : core) (l : logic) (tb : u32) (t : u32) (a : u32) (n : u32) : bool @opaque
@@ -109,14 +114,17 @@ let spec view_ok (c : core) (k : code) (l : logic) (v : work) (w : work) (stands
 = exists (f in 0 .. len c.fname) (n in 0 .. 0xffff_ffff).
     start l.xend f <= x && x < get l.xend f && kept c l v f && kept c l w f && (flag stands x <> 2 && lent c l v w f x n || picked c k l v w f x n)
 
-(* The constant that t may give, or whose elements it may, or that it may say is not among some
+(* The constant that t may give, or whose elements or range it may, or that it may say is not among some
    names, or 0xffff_ffff. *)
 let read_view (class : [u8]) (l : logic) (tb : u32) (t : u32) : u32
 = let base : usize = tb in
   let p = base + nth_arg l (base + t) 1 in
   let q = base + nth_arg l p 1 in
   let s = base + nth_arg l q 0 in
-  if meaning class l.top (base + t) = 19 then (
+  if meaning class l.top (base + t) = 18 then (
+    let k = nth_arg l (base + nth_arg l (base + t) 0) 1 in
+    if meaning class l.top (base + k) = 22 then k else max u32)
+  else if meaning class l.top (base + t) = 19 then (
     let u = base + nth_arg l (base + t) 0 in
     if meaning class l.top u <> 37 then max u32
     else (
@@ -163,7 +171,8 @@ with dealt
   let p = base + nth_arg l a 1 in
   let q = base + nth_arg l p 1 in
   let s = base + nth_arg l q 0 in
-  if meaning class l.top a = 27 then is_takes l a 2 && b = k && row w.high p < i
+  if meaning class l.top a = 18 then is_ranged class l tb t k
+  else if meaning class l.top a = 27 then is_takes l a 2 && b = k && row w.high p < i
   else
     meaning class l.top a = 45 && is_takes l a 2 && meaning class l.top (base + b) = 23 &&
     meaning class l.top p = 20 && is_takes l p 2 &&
@@ -178,7 +187,7 @@ with lent
   let base : usize = tb in
   let i = row w.born (base + k) in
   meaning c.class l.top (base + k) = 22 && row v.born (base + k) = 0 &&
-  row v.high (base + row l.term x) < row l.from x &&
+  (row v.high (base + row l.term x) = 0 || row v.high (base + row l.term x) < row l.from x) &&
   is_dealt c.class l w tb (row l.term x) k i && is_unread l w tb (from_row l.xend f) i (row l.before x)
 
 let is_unnamed (c : core) (l : logic) (tb : u32) (t : u32) (a : u32) (n : u32) : bool
@@ -232,7 +241,9 @@ let views (c : core) (k : code) (l : logic) (v : work) (w : work) (stands : [u8]
         invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || view_ok c k l v w stands y
       do
         let n = read_view c.class l (from_row l.tend f) (row l.term x) in
-        if x < len good && n < max u32 && (mark stands x <> 2 && is_lent c l v w f x n || is_picked c k l v w f x n) then (lends_it c k l v w stands f x n; good.[x] <- 1) else ()
+        \ A range that is so of what the code has is no choice.
+        let known = mark stands x = 1 && meaning c.class l.top (from_row l.tend f + row l.term x) = 18 in
+        if x < len good && n < max u32 && known = false && (mark stands x <> 2 && is_lent c l v w f x n || is_picked c k l v w f x n) then (lends_it c k l v w stands f x n; good.[x] <- 1) else ()
       done
     else ()
   done

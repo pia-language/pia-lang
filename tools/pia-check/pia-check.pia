@@ -301,10 +301,10 @@ let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8])
         else if x < len plain && plain.[x] <> 0 then m <- m +| 1
         else if x < len again && again.[x] <> 0 then p <- p +| 1
         else if x < len entry && entry.[x] <> 0 then q <- q +| 1
-        else if x < len parts && parts.[x] <> 0 then e <- e +| 1
         else if x < len lasting && lasting.[x] = 1 then t <- t +| 1
         else if x < len lasting && lasting.[x] <> 0 then u <- u +| 1
         else if x < len loops && loops.[x] <> 0 then i <- i +| 1
+        else if x < len parts && parts.[x] <> 0 then e <- e +| 1
         else if x < len ranged && ranged.[x] = 1 then g <- g +| 1
         else if x < len follows && follows.[x] <> 0 then d <- d +| 1
         else if is_assumed c l f x then a <- a +| 1

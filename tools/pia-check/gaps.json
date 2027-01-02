@@ -43,10 +43,10 @@
   "tests/verify/address_views.pia": {
    "goals": 8,
    "promises": 4,
-   "calls": 3,
+   "calls": 2,
    "contracts": 3,
    "entries": 2,
-   "facts": 17,
+   "facts": 14,
    "instances": 1
   },
   "tests/verify/arena.pia": {
@@ -206,7 +206,7 @@
   "tests/verify/intervals.pia": {},
   "tests/verify/invariant_call_frame.pia": {},
   "tests/verify/kept.pia": {
-   "facts": 5
+   "facts": 1
   },
   "tests/verify/lambda_captures.pia": {},
   "tests/verify/lambda_find.pia": {},
@@ -239,7 +239,7 @@
   "tests/verify/lent_numbers.pia": {},
   "tests/verify/lent_record.pia": {},
   "tests/verify/lent_sizes.pia": {
-   "facts": 13
+   "facts": 12
   },
   "tests/verify/linear_loop_reassign.pia": {},
   "tests/verify/linear_overwrite.pia": {},

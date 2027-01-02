@@ -701,6 +701,7 @@ private:
 
   Value alignOf(Value bytes);
   static bool asksWhere(mlir::func::FuncOp f);
+  static llvm::DenseSet<Value> placesAsked(mlir::func::FuncOp f);
   Value startOf(Value buffer, llvm::DenseMap<Value, Value> &views);
 
   Value faceElementAt(Value bytes, unsigned size, Value at);

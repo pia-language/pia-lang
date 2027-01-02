@@ -31,8 +31,8 @@ interface Calls = sig
       needs no word of a call, as Pia.Check.Meaning and Pia.Check.Steps
       find. For a goal: `free`, how many of the conditions it has it holds
       without, as Pia.Check.Elements finds. For a name: `kinds`, 1 more than the
-      type of the buffer whose contents it stands for, or 0, as
-      Pia.Check.Contents finds. *)
+      type of the buffer whose contents it stands for, or 0, or a number for
+      lengths, as Pia.Check.Contents finds. *)
   let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; clear : [u8]; whose : [u32]; plain : [u8]; free : [u8]; loose : [u8]; kinds : [u32] }
   (** What a term is applied to, `arg`, is shut if the term is, `s` not 0,
       clear if it is, `r` not 0, and made of nothing later than h. *)
