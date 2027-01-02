@@ -3,16 +3,20 @@
 #include <csignal>
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/PrettyStackTrace.h"
 #include "llvm/Support/Signals.h"
 
 namespace pia::crash {
 
-Reporter::Reporter(int argc, const char *const *argv) : program_(argc, argv) {
+Reporter::Reporter(int argc, const char *const *argv)
+    : program_(std::make_unique<llvm::PrettyStackTraceProgram>(argc, argv)) {
   llvm::setBugReportMsg(
       "This is a bug in Pia's tools. Please report it, with this text, at "
       "https://github.com/pia-language/pia-lang/issues\n");
   llvm::sys::PrintStackTraceOnErrorSignal(argv[0]);
 }
+
+Reporter::~Reporter() = default;
 
 // What LLVM gives the main thread, and as much again: printing a stack
 // looks up each frame's symbol.

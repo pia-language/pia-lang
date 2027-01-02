@@ -9,7 +9,10 @@
 #include <cstddef>
 #include <memory>
 
-#include "llvm/Support/PrettyStackTrace.h"
+// Forward-declared: src/embed builds with warnings that LLVM headers fail.
+namespace llvm {
+class PrettyStackTraceProgram;
+}
 
 namespace pia::crash {
 
@@ -20,9 +23,10 @@ namespace pia::crash {
 class Reporter {
 public:
   Reporter(int argc, const char *const *argv);
+  ~Reporter();
 
 private:
-  llvm::PrettyStackTraceProgram program_;
+  std::unique_ptr<llvm::PrettyStackTraceProgram> program_;
 };
 
 // Made first on a thread, and kept until it ends: somewhere for the handler
