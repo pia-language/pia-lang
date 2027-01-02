@@ -1,0 +1,11 @@
+# The audit of piac (#1638), for tests/ci. It is run by hand or on a schedule,
+# never by Bazel.
+filegroup(
+    name = "audit",
+    srcs = [
+        "audit.py",
+        "known.json",
+        "programs.py",
+    ] + glob(["memory/*.py"]),
+    visibility = ["//tests/ci:__pkg__"],
+)
