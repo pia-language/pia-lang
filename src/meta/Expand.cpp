@@ -1871,6 +1871,38 @@ struct Builder {
   const std::map<std::string, size_t> &framed;
   bool ok = true;
 
+  // Adds `if cond then a else b`, unless both are empty.
+  static void guard(const Node &cond, std::vector<NodePtr> a,
+                    std::vector<NodePtr> b, SourceLoc l,
+                    std::vector<NodePtr> &out) {
+    if (a.empty() && b.empty())
+      return;
+    NodePtr n = makeNode(NodeKind::If, l);
+    n->add(clone(cond));
+    n->add(sequence(std::move(a), l));
+    n->add(sequence(std::move(b), l));
+    out.push_back(std::move(n));
+  }
+
+  // Whether `f` names `&&`, `||` or `==>`, which read their right side only
+  // when the left one does not decide.
+  static bool isPreludeGuard(std::string_view f) {
+    return f == "and" || f == "or" || f == "implies";
+  }
+
+  // Whether `e` is `let x = v in b`, and not a local function.
+  static bool isLocalValue(const Node &e) {
+    return e.kind == NodeKind::LetIn && e.kids.size() >= 2 &&
+           e.kids[0]->kind == NodeKind::Params && e.kids[0]->kids.empty();
+  }
+
+  // The `let` `e` with `proof` for its body.
+  static NodePtr within(const Node &e, NodePtr proof) {
+    NodePtr n = clone(e);
+    n->kids.back() = std::move(proof);
+    return n;
+  }
+
   // The lemma calls and element assertions for `e`, an expression of f's
   // body that is not an `if`.
   void collect(const Node &e, std::vector<NodePtr> &out) {
@@ -1919,13 +1951,28 @@ struct Builder {
       collect(*e.kids[1], a);
       collect(*e.kids[2], b);
       collect(*e.kids[0], out);
-      if (a.empty() && b.empty())
-        return;
-      NodePtr n = makeNode(NodeKind::If, e.loc);
-      n->add(clone(*e.kids[0]));
-      n->add(sequence(std::move(a), e.loc));
-      n->add(sequence(std::move(b), e.loc));
-      out.push_back(std::move(n));
+      guard(*e.kids[0], std::move(a), std::move(b), e.loc, out);
+      return;
+    }
+    // So does the left of `&&`, `||` and `==>` what its right reads. Expansion
+    // has made them calls of the prelude's functions by now.
+    if (e.kind == NodeKind::Apply && e.kids.size() == 3 &&
+        e.kids[0]->kind == NodeKind::Name && isPreludeGuard(e.kids[0]->text)) {
+      std::vector<NodePtr> right, none;
+      collect(*e.kids[2], right);
+      collect(*e.kids[1], out);
+      if (e.kids[0]->text == "or")
+        std::swap(right, none);
+      guard(*e.kids[1], std::move(right), std::move(none), e.loc, out);
+      return;
+    }
+    // What a `let`'s body reads may be said in the name it binds (#2603).
+    if (isLocalValue(e)) {
+      std::vector<NodePtr> inner;
+      collect(*e.kids[e.kids.size() - 2], out);
+      collect(*e.kids.back(), inner);
+      if (!inner.empty())
+        out.push_back(within(e, sequence(std::move(inner), e.loc)));
       return;
     }
     if (e.kind == NodeKind::Index && e.kids[0]->kind == NodeKind::Name &&
@@ -1949,9 +1996,20 @@ struct Builder {
       n->add(clone(*e.kids[0]));
       n->add(body(*e.kids[1]));
       n->add(body(*e.kids[2]));
-      return n;
+      // The condition reads too, before either branch.
+      std::vector<NodePtr> first;
+      collect(*e.kids[0], first);
+      if (first.empty())
+        return n;
+      first.push_back(std::move(n));
+      return sequence(std::move(first), e.loc);
     }
     std::vector<NodePtr> stmts;
+    if (isLocalValue(e)) {
+      collect(*e.kids[e.kids.size() - 2], stmts);
+      stmts.push_back(within(e, body(*e.kids.back())));
+      return sequence(std::move(stmts), e.loc);
+    }
     collect(e, stmts);
     return sequence(std::move(stmts), e.loc);
   }
