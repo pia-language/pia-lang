@@ -2009,6 +2009,12 @@ private:
 
   bool mayFill(Type t);
 
+  std::vector<sema::FuncSig *> calledBy(const Node &call);
+
+  static std::vector<bool> writtenArguments(const sema::FuncSig &sig);
+
+  static bool mayReturnHeld(const sema::FuncSig &sig);
+
   void enterWithStates(const Node &loop);
 
   bool mixStates(const std::vector<BindingPtr> &states);
@@ -2016,7 +2022,9 @@ private:
   void shareTaken(const BindingPtr &s, Type t, const BindingPtr &taker,
                   std::vector<BindingPtr> &out);
 
-  void lentByState(const BindingPtr &s, Location l, Value v);
+  static std::set<const Binding *> storageLent(std::vector<BindingPtr> from);
+
+  void lentByState(const BindingPtr &s, Location l, Value v, const Node &n);
 
   void sharedPaths(Type t, access::Path &path, std::vector<access::Path> &out);
 

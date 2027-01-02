@@ -12,6 +12,9 @@
    function of another module piac says so at the call, by what its interface
    says: that is its word, as the rest of an interface is.
 
+   All of this is about any state, where `one` is 0, or about the one that
+   operation `one` - 1 opens, and then opening another is no matter.
+
    `may` has a 0 for each function that may not, and anything else for the
    others. It may say so of too many, and no function is missed (`all_told`). *)
 module Pia.Check.Reaches : Reaches
@@ -26,18 +29,20 @@ interface Reaches = sig
   let spec calls_calm : (c : core) -> (k : code) -> (may : [u8]) -> (o : usize) -> bool
   let does_call_calm : (c : core) -> (k : code) -> (may : [u8]) -> (o : usize) -> bool
     ensures result ==> calls_calm c k may o
-  let spec calm : (c : core) -> (k : code) -> (may : [u8]) -> (o : usize) -> bool
-  let is_calm : (c : core) -> (k : code) -> (may : [u8]) -> (o : usize) -> bool
-    ensures result ==> calm c k may o
+  (** It opens a state, and not that which operation `one` - 1 does. *)
+  let spec opens_another : (c : core) -> (k : code) -> (one : u32) -> (o : usize) -> bool
+  let spec calm : (c : core) -> (k : code) -> (may : [u8]) -> (one : u32) -> (o : usize) -> bool
+  let is_calm : (c : core) -> (k : code) -> (may : [u8]) -> (one : u32) -> (o : usize) -> bool
+    ensures result ==> calm c k may one o
   (** Function f has no code: a specification only names it. *)
   let spec named_only : (c : core) -> (f : usize) -> bool
   (** No operation of function f may reach one. *)
-  let spec calm_in : (c : core) -> (k : code) -> (may : [u8]) -> (f : usize) -> bool
+  let spec calm_in : (c : core) -> (k : code) -> (may : [u8]) -> (one : u32) -> (f : usize) -> bool
   (** Each function that `may` has 0 for has code, none of which may, or none. *)
-  let spec all_told : (c : core) -> (k : code) -> (may : [u8]) -> bool
+  let spec all_told : (c : core) -> (k : code) -> (may : [u8]) -> (one : u32) -> bool
   (** Works out `may`, which has a byte for each function. *)
-  let find : (c : core) -> (k : code) -> (may : inout mutable [u8]) -> bool
-    ensures result ==> all_told c k may
+  let find : (c : core) -> (k : code) -> (may : inout mutable [u8]) -> (one : u32) -> bool
+    ensures result ==> all_told c k may one
     ensures len may = old (len may)
 end
 
@@ -70,26 +75,34 @@ with calls_calm
     done;
     found && ok)
 
-let spec calm (c : core) (k : code) (may : [u8]) (o : usize) : bool @opaque
-= bare (means c.class c.oname o) || calls_calm c k may o
+let spec opens_another (c : core) (k : code) (one : u32) (o : usize) : bool @opaque
+= one <> 0 && means c.class c.oname o = 201 && get k.detail o <> get k.detail (one -| 1)
 
-let is_calm (c : core) (k : code) (may : [u8]) (o : usize) : bool
-  ensures result ==> calm c k may o
+let does_open_another (c : core) (k : code) (one : u32) (o : usize) : bool
+  ensures result ==> opens_another c k one o
+with opens_another
+= one <> 0 && meaning c.class c.oname o = 201 && row k.detail o <> row k.detail (one -| 1)
+
+let spec calm (c : core) (k : code) (may : [u8]) (one : u32) (o : usize) : bool @opaque
+= bare (means c.class c.oname o) || opens_another c k one o || calls_calm c k may o
+
+let is_calm (c : core) (k : code) (may : [u8]) (one : u32) (o : usize) : bool
+  ensures result ==> calm c k may one o
 with calm
-= is_bare (meaning c.class c.oname o) || does_call_calm c k may o
+= is_bare (meaning c.class c.oname o) || does_open_another c k one o || does_call_calm c k may o
 
-let spec calm_in (c : core) (k : code) (may : [u8]) (f : usize) : bool @opaque
-= start c.fend f < get c.fend f && (forall (o in start c.fend f .. get c.fend f). calm c k may o)
+let spec calm_in (c : core) (k : code) (may : [u8]) (one : u32) (f : usize) : bool @opaque
+= start c.fend f < get c.fend f && (forall (o in start c.fend f .. get c.fend f). calm c k may one o)
 
-let is_calm_in (c : core) (k : code) (may : [u8]) (f : usize) : bool
-  ensures result ==> calm_in c k may f
+let is_calm_in (c : core) (k : code) (may : [u8]) (one : u32) (f : usize) : bool
+  ensures result ==> calm_in c k may one f
 with calm_in
 = if from_row c.fend f >= row c.fend f then false
   else (
     let ok : mutable bool = true in
     for o in from_row c.fend f .. row c.fend f
-      invariant ok ==> (forall (j in start c.fend f .. o). calm c k may j)
-    do (if ok then ok <- is_calm c k may o else ()) done;
+      invariant ok ==> (forall (j in start c.fend f .. o). calm c k may one j)
+    do (if ok then ok <- is_calm c k may one o else ()) done;
     ok)
 
 let spec named_only (c : core) (f : usize) : bool @opaque
@@ -100,19 +113,19 @@ let is_named_only (c : core) (f : usize) : bool
 with named_only
 = row c.how f = 4 && meaning c.class c.why f = 145 && from_row c.fend f = row c.fend f
 
-let spec all_told (c : core) (k : code) (may : [u8]) : bool @opaque
-= forall (f in 0 .. len c.fname). flag may f = 0 ==> calm_in c k may f || named_only c f
+let spec all_told (c : core) (k : code) (may : [u8]) (one : u32) : bool @opaque
+= forall (f in 0 .. len c.fname). flag may f = 0 ==> calm_in c k may one f || named_only c f
 
-let is_all_told (c : core) (k : code) (may : [u8]) : bool
-  ensures result ==> all_told c k may
+let is_all_told (c : core) (k : code) (may : [u8]) (one : u32) : bool
+  ensures result ==> all_told c k may one
 with all_told
 = let ok : mutable bool = true in
   for f in 0 .. len c.fname
-    invariant ok ==> (forall (g in 0 .. f). flag may g = 0 ==> calm_in c k may g || named_only c g)
-  do (if ok && mark may f = 0 then ok <- is_calm_in c k may f || is_named_only c f else ()) done;
+    invariant ok ==> (forall (g in 0 .. f). flag may g = 0 ==> calm_in c k may one g || named_only c g)
+  do (if ok && mark may f = 0 then ok <- is_calm_in c k may one f || is_named_only c f else ()) done;
   ok
 
-let find (c : core) (k : code) (may : inout mutable [u8]) : bool
+let find (c : core) (k : code) (may : inout mutable [u8]) (one : u32) : bool
 = for f in 0 .. len may
     invariant len may = old (len may)
   do may.[f] <- 0 done;
@@ -127,11 +140,11 @@ let find (c : core) (k : code) (may : inout mutable [u8]) : bool
         invariant len may = old (len may)
       do
         if may.[f] <> 0 || row c.how f >= 7 then ()
-        else if is_calm_in c k may f || is_named_only c f then ()
+        else if is_calm_in c k may one f || is_named_only c f then ()
         else (may.[f] <- 1; more <- true)
       done)
   done;
   for f in 0 .. len may
     invariant len may = old (len may)
   do (if row c.how f >= 7 then may.[f] <- 1 else ()) done;
-  is_all_told c k may
+  is_all_told c k may one

@@ -1,0 +1,145 @@
+(* Pia.Check.Arrays: whose a constant is, for the rules about a module's state (ADR
+   0122, amendment 1).
+
+   Where a module's state holds slices, its invariant may read what is in them
+   and how long they are, before any operation does. The arrays for those are
+   constants which no operation names, so the code does not say whose they are.
+   The notes do: Pia.Check.Raised reads the goals of a function by them, `own`
+   has the state that a name is for, and `held` whose contents it is there, or how
+   long the slices are in which buffer. An invariant has to be read the same way,
+   or a fact could be true of one reading, and the goals of another.
+
+   So Pia.Check.Raised leaves them here, for each term that is such a constant,
+   since the next function may have the same names for something else. It does so
+   only for a function whose notes it found to be right. *)
+module Pia.Check.Arrays : Arrays
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, row, mark, meaning, from_row }
+import Pia.Check.Spelt.Spelt { slices_at, are_slices_at, inner, the_inner }
+
+interface Arrays = sig
+  (** What the names of each term mean, `own` and `held`, and for which state an
+      operation and a value are, `since` and `still`. *)
+  let names = type { own : [u32]; held : [u32]; since : [u32]; still : [u32] }
+  (** Value v of f is a buffer of slices. *)
+  let spec of_slices : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (v : u32) -> bool
+  (** What `own` has for a name of value v is for a state between where the
+      operations b and o of f start. *)
+  let spec in_time : (c : core) -> (k : code) -> (a : names) -> (f : usize) -> (b : usize) -> (o : usize) -> (v : u32) -> (w : u32) -> bool
+  (** What `held` has for such a name. *)
+  let spec held_as : (k : code) -> (v : u32) -> (h : u32) -> (long : bool) -> bool
+  (** Term q of f is the constant for what is in value v then, or where `long`,
+      for how long the slices are that v has. *)
+  let spec stands : (c : core) -> (k : code) -> (l : logic) -> (a : names) -> (f : usize) -> (b : usize) -> (o : usize) -> (v : u32) -> (q : u32) -> (long : bool) -> bool
+  let is_of_slices : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (v : u32) -> bool
+    ensures result = of_slices c k l f v
+  let does_stand : (c : core) -> (k : code) -> (l : logic) -> (a : names) -> (f : usize) -> (b : usize) -> (o : usize) -> (v : u32) -> (q : u32) -> (long : bool) -> bool
+    ensures result = stands c k l a f b o v q long
+  (** Forgets what was there, and keeps which states there are. *)
+  let begin : (since : [u32]) -> (still : [u32]) -> (terms : usize) -> (to : inout mutable [u32]) -> unit
+    ensures len to = old (len to)
+  (** Keeps the names of function f. *)
+  let keep : (c : core) -> (l : logic) -> (f : usize) -> (own : [u32]) -> (held : [u32]) -> (to : inout mutable [u32]) -> unit
+    ensures len to = old (len to)
+  (** How many words they are, and what is in them. *)
+  let words : (terms : usize) -> (ops : usize) -> (values : usize) -> usize
+  let names_in : (to : [u32]) -> (terms : usize) -> (ops : usize) -> (values : usize) -> borrowed(to) names
+end
+
+let spec of_slices (c : core) (k : code) (l : logic) (f : usize) (v : u32) : bool @opaque
+= let y = get k.types (start k.vend f + v) in
+  let q = flag c.class y in
+  let p = inner c l y in
+  (q = 107 || q = 109) && p <= 0x1_0000_0ff0 && slices_at l.names p
+
+let is_of_slices (c : core) (k : code) (l : logic) (f : usize) (v : u32) : bool
+  ensures result = of_slices c k l f v
+with of_slices
+= let vb : usize = from_row k.vend f in
+  let y : usize = row k.types (vb + v) in
+  let q = mark c.class y in
+  if q <> 107 && q <> 109 then false
+  else (
+    let p = the_inner c l y in
+    p <= 0x1_0000_0ff0 && are_slices_at l.names p)
+
+(* What `own` may have for a name of value v from where operation b of f starts
+   to where o does. Where nothing changed the value since an earlier state, its
+   name is for that one. A value that nothing ever changes has one for all. *)
+let spec in_time (c : core) (k : code) (a : names) (f : usize) (b : usize) (o : usize) (v : u32) (w : u32) : bool @opaque
+= let z = get a.still (start k.vend f + v) in
+  let n : int = 2 * get k.vend f + 2 * start c.fend f + 2 in
+  if z = 0 then w % 2 = 0 && n + 2 * get a.since b <= w && w <= n + 2 * get a.since o else w = z
+
+let is_in_time (c : core) (k : code) (a : names) (f : usize) (b : usize) (o : usize) (v : u32) (w : u32) : bool
+  ensures result = in_time c k a f b o v w
+with in_time
+= let vb : usize = from_row k.vend f in
+  let z = row a.still (vb + v) in
+  if z <> 0 then w = z
+  else (
+    let hi : u64 = row k.vend f in
+    let ob : u64 = from_row c.fend f in
+    let n = 2 * hi + 2 * ob + 2 in
+    let lo : u64 = row a.since b in
+    let on : u64 = row a.since o in
+    w % 2 = 0 && n + 2 * lo <= w && w <= n + 2 * on)
+
+(* `held` has h for what is in value v, or for how long its slices are, which
+   comes after all of those. *)
+let spec held_as (k : code) (v : u32) (h : u32) (long : bool) : bool @opaque
+= h = (if long then int (len k.types) + 1 + v else int v + 1)
+
+let is_held_as (k : code) (v : u32) (h : u32) (long : bool) : bool
+  ensures result = held_as k v h long
+with held_as
+= let n : u64 = len k.types in
+  if long then h > n && h - n - 1 = v else h > 0 && h - 1 = v
+
+let spec stands (c : core) (k : code) (l : logic) (a : names) (f : usize) (b : usize) (o : usize) (v : u32) (q : u32) (long : bool) : bool @opaque
+= means c.class l.top (start l.tend f + q) = 22 && o < get c.fend f && v < get k.vend f -| start k.vend f &&
+  in_time c k a f b o v (get a.own (start l.tend f + q)) &&
+  held_as k v (get a.held (start l.tend f + q)) long &&
+  (long ==> of_slices c k l f v)
+
+let does_stand (c : core) (k : code) (l : logic) (a : names) (f : usize) (b : usize) (o : usize) (v : u32) (q : u32) (long : bool) : bool
+  ensures result = stands c k l a f b o v q long
+with stands
+= let tb : usize = from_row l.tend f in
+  let t = tb + q in
+  if is_held_as k v (row a.held t) long = false || meaning c.class l.top t <> 22 || o >= row c.fend f || v >= row k.vend f -| from_row k.vend f then false
+  else is_in_time c k a f b o v (row a.own t) && (long = false || is_of_slices c k l f v)
+
+let words (terms : usize) (ops : usize) (values : usize) : usize = terms +| terms +| ops +| values
+
+let put (to : inout mutable [u32]) (i : usize) (v : u32) : unit
+  ensures len to = old (len to)
+= if i < len to then to.[i] <- v else ()
+
+let begin (since : [u32]) (still : [u32]) (terms : usize) (to : inout mutable [u32]) : unit
+= for t in 0 .. len to
+    invariant len to = old (len to)
+  do to.[t] <- 0 done;
+  for o in 0 .. len since
+    invariant len to = old (len to)
+  do put to (terms +| terms +| o) since.[o] done;
+  for v in 0 .. len still
+    invariant len to = old (len to)
+  do put to (terms +| terms +| len since +| v) still.[v] done
+
+let keep (c : core) (l : logic) (f : usize) (own : [u32]) (held : [u32]) (to : inout mutable [u32]) : unit
+= let n = len l.top in
+  for t in from_row l.tend f .. row l.tend f
+    invariant len to = old (len to)
+  do
+    if t < n && meaning c.class l.top t = 22 then (
+      put to t (row own (row l.top t));
+      put to (n +| t) (row held (row l.top t)))
+    else ()
+  done
+
+let names_in (to : [u32]) (terms : usize) (ops : usize) (values : usize) : borrowed(to) names
+= let n = len to in
+  if terms > 0xffff_ffff || ops > 0xffff_ffff || values > 0xffff_ffff || 2 * terms + ops + values > n then { own = to.[0 .. 0]; held = to.[0 .. 0]; since = to.[0 .. 0]; still = to.[0 .. 0] }
+  else { own = to.[0 .. terms]; held = to.[terms .. 2 * terms]; since = to.[2 * terms .. 2 * terms + ops]; still = to.[2 * terms + ops .. 2 * terms + ops + values] }

@@ -1,0 +1,39 @@
+(* Pia.Http2.Frame and Pia.Http2.Huffman (#1684, ADR 0081): every goal is proved,
+   with nothing accepted unproved. Nine bytes say one frame head, and a string
+   that `decode` takes is the code of what it wrote, all of it, as RFC 7541 has it.
+// RUN: mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Http2/Frame.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Http2/Huffman.pia
+// RUN: FileCheck --check-prefix=FRAME %s < %S/../../lib/Pia/Http2/frame.goals
+// RUN: FileCheck --check-prefix=HUFF %s < %S/../../lib/Pia/Http2/huffman.goals
+// RUN: piac --verify --iface-path=%t %s | FileCheck --check-prefix=USE %s
+*)
+
+(*
+// FRAME-NOT: failed
+// FRAME: 118 proved, 0 failed, 0 skipped
+// HUFF-NOT: failed
+// HUFF: 283 proved, 0 failed, 0 skipped
+// USE-NOT: failed
+// USE: 10 proved, 0 failed, 0 skipped
+*)
+
+import Pia.Http2.Frame.Frames { head, framed_once, read_head, write_head }
+import Pia.Http2.Huffman.Huffman { decode, written }
+
+(* What was written is what is read. *)
+let back (h : head) : head
+  ensures result = h
+= let s : mutable [u8; 9] = zeros in
+  write_head s 0 h;
+  let g = read_head s 0 in
+  framed_once s 0 g h;
+  g
+
+(* A caller knows what the text it got was written as. *)
+let text (s : [u8]) (out' : borrowed inout mutable [u8]) : usize
+  requires len s <= 1000 && len out' = 2000
+  ensures result <= len out' && (result > 0 ==> written s out' result)
+= match decode s out' with
+  | Ok n -> n
+  | Err _ -> 0

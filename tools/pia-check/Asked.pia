@@ -57,6 +57,10 @@
    The goal of a store that moves an element out is that its slot is full, and
    that of one that fills a slot that it is empty (`slotted`).
 
+   Where a claim asks for the address of a buffer that the function called was
+   given, it is that of the argument (`begins_at`), and of a part that the claim
+   cuts of it, so many elements further on (`begins_cut`), by Pia.Check.Starts.
+
    tests/lean/Raised.lean proves the rule (`image_sound`, `said_sound`,
    `old_sound`, `kept_sound`, `lowered_ends`, `left_sound`, `left_names`,
    `vacant_right`). *)
@@ -72,6 +76,7 @@ import Pia.Check.Parts.Parts { applied, drops, does_drop, gauged, head, is_appli
 import Pia.Check.Typed.Typed { side_of, is_side_of }
 import Pia.Check.Listed.Listed { listed, is_listed }
 import Pia.Check.Written.Written { lies, does_lie, finds, does_find, holder, the_holder, root, the_root, days, day_of, the_day, slots_of, the_slots, has_then, is_has_then, give_then }
+import Pia.Check.Starts.Starts { addressed, cut_after, cut_at, is_addressed, is_cut_after, the_cut_at }
 import Pia.Check.Recalled.Recalled { names_it, does_name, same_bytes, is_same_bytes }
 
 interface Asked = sig
@@ -339,6 +344,12 @@ interface Asked = sig
   (** Term w is the name that is for where a buffer starts, which operation p of
       the code in hand gives. *)
   let spec begins : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (w : u32) -> bool
+  (** What the function called asks the address of is a buffer x that it was
+      given, and term w is where that starts for the caller. *)
+  let spec begins_at : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (s : place) -> (x : u32) -> (w : u32) -> bool
+  (** The same of a part that it cuts of one, which starts at an index that the
+      the caller's term has, `cut_at`. *)
+  let spec begins_cut : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (p : usize) -> (w : u32) -> bool
   (** Number w is how many elements an array of the type named s has, which its
       name says: `!pia.array<2 x ...>`. *)
   let spec as_many : (c : core) -> (l : logic) -> (b : base) -> (s : usize) -> (w : u32) -> bool
@@ -1100,6 +1111,7 @@ let spec on_one (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
   else if means c.class c.oname p = 104 then fetched c k l n g b s p w
   else if means c.class c.oname p = 150 then vacant c k l n g b s p w
   else if means c.class c.oname p = 83 then lent c k l n g b s p w
+  else if means c.class c.oname p = 223 then begins_cut c k l n g b s p w
   else if means c.class c.oname p = 102 then leaves c k l n g s p
   else if counter c p then has k p 1 && tallies c k l g b p w
   else if turner c p then recast c k l g b p v w
@@ -1114,7 +1126,7 @@ let spec next_place (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b
 
 let spec next_value (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p : usize) (v : u32) : u32 @opaque
 = if means c.class c.oname p = 102 then arm k (home c k l g) (get n.one p) (nth_result c k l g p v +| 1)
-  else operand k (if binder c p then closes n (home c k l g) p else if means c.class c.oname p = 83 then lender c k l n g p else p) (if means c.class c.oname p = 83 || means c.class c.oname p = 104 || means c.class c.oname p = 150 then 1 else 0)
+  else operand k (if binder c p then closes n (home c k l g) p else if means c.class c.oname p = 83 then lender c k l n g p else if means c.class c.oname p = 223 then giver c k l n g (operand k p 0) else p) (if means c.class c.oname p = 83 || means c.class c.oname p = 223 || means c.class c.oname p = 104 || means c.class c.oname p = 150 then 1 else 0)
 
 let spec element (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (z : u32) : bool @opaque
 = if means c.class c.oname p = 8 then get k.gives p = 1 && applies c k l b p 0 z
@@ -1225,6 +1237,7 @@ let spec lifted (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
 let spec next_term (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : u32 @opaque
 = if binder c p then freed c k l n g b s p (arg_of l (b.term + arg_of l (b.term + w) 1) 1) else if means c.class c.oname p = 104 then seat c k l n g b s p (arg_of l (b.term + w) 1) else if means c.class c.oname p = 83 then arg_of l (b.term + w) 1
   else if means c.class c.oname p = 150 then seat c k l n g b s p (arg_of l (b.term + arg_of l (b.term + w) 0) 1)
+  else if means c.class c.oname p = 223 then cut_at c k l b (source k s (operand k (giver c k l n g (operand k p 0)) 0)) w
   else if turner c p then turned_from l b (means c.class c.oname p) w
   else if counter c p then tally_of l b (means c.class c.oname p) (counted_on c k l g p) w
   else if means c.class c.oname p = 156 || means c.class c.oname p = 210 || means c.class c.oname p = 211 then arg_of l (b.term + w) 1
@@ -1236,7 +1249,7 @@ let spec of_one_on (c : core) (k : code) (l : logic) (g : usize) (p : usize) (v 
   else if means c.class c.oname p = 156 || means c.class c.oname p = 210 || means c.class c.oname p = 211 then typed c k l g v
   else if turner c p then (if means c.class c.oname p = 180 then typed c k l g v else 250)
   else if counter c p then (if means c.class c.oname p <> 140 || i <= counted_on c k l g p +| 1 then typed c k l g v else 0)
-  else if means c.class c.oname p = 119 then (if i <= 68 || of_float c k l g p then 250 else 0) else if means c.class c.oname p = 150 then 250 else if means c.class c.oname p = 83 then 65 else i
+  else if means c.class c.oname p = 119 then (if i <= 68 || of_float c k l g p then 250 else 0) else if means c.class c.oname p = 150 then 250 else if means c.class c.oname p = 83 || means c.class c.oname p = 223 then 65 else i
 
 let spec equates (l : logic) (u : u32) : bool @opaque
 = let p = start l.nend u in
@@ -1261,6 +1274,16 @@ let spec value_two (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p 
 let spec begins (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : bool @opaque
 = own_place s && owned c l n b w (of_value b (if p <= start c.fend g then get k.takes g else get k.made (p - 1)))
 
+let spec begins_at (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (x : u32) (w : u32) : bool @opaque
+= comes s x && addressed c k l n s.day.who b (source k s x) w
+
+let spec begins_cut (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : bool @opaque
+= let x = operand k p 0 in
+  let o = giver c k l n g x in
+  let y = operand k o 0 in
+  has k p 1 && is_giver c k l n g x && means c.class c.oname o = 106 && has k o 3 && get k.gives o = 1 && comes s y &&
+  cut_after c k l n s.day.who b (source k s y) w
+
 let spec as_many (c : core) (l : logic) (b : base) (s : usize) (w : u32) : bool @opaque
 = flag c.class s = 107 && top c l b w = 29 &&
   same_number l.names (start l.nend s + 11) 32 (start l.nend (get l.top (b.term + w)) + 30) 62
@@ -1268,7 +1291,7 @@ let spec as_many (c : core) (l : logic) (b : base) (s : usize) (w : u32) : bool 
 let spec of_none (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : u8 @opaque
 = if has k p 0 then plain c k l b p w
   else if has k p 1 && means c.class c.oname p = 83 then (if dealt_long c k l n g b s (operand k p 0) w || cut_long c k l n g b s (operand k p 0) w || as_many c l b (typed_at k g (operand k p 0)) w then 65 else long_there k n b s (operand k p 0) w)
-  else if has k p 1 && means c.class c.oname p = 223 then (if begins c k l n g b s p w then 65 else 0)
+  else if has k p 1 && means c.class c.oname p = 223 then (if begins c k l n g b s p w || begins_at c k l n b s (operand k p 0) w then 65 else 0)
   else 0
 
 let spec told (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : bool @opaque
@@ -2231,7 +2254,7 @@ let the_next_value (c : core) (k : code) (l : logic) (n : notes) (g : usize) (p 
 with next_value
 = let q = meaning c.class c.oname p in
   if q = 102 then the_arm k { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } (row n.one p) (the_nth_result c k l g p v +| 1)
-  else the_operand k (if q = 9 || q = 10 then the_close n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } p else if q = 83 then the_lender c k l n g p else p) (if q = 83 || q = 104 || q = 150 then 1 else 0)
+  else the_operand k (if q = 9 || q = 10 then the_close n { op = from_row c.fend g; term = from_row l.tend g; value = from_row k.vend g } p else if q = 83 then the_lender c k l n g p else if q = 223 then the_giver c k l n g (the_operand k p 0) else p) (if q = 83 || q = 223 || q = 104 || q = 150 then 1 else 0)
 
 let is_element (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (z : u32) : bool
   ensures result = element c k l n g b s p z
@@ -2459,6 +2482,7 @@ with on_one
   else if q = 104 then is_fetched c k l n g b s p w
   else if q = 150 then is_vacant c k l n g b s p w
   else if q = 83 then is_lent c k l n g b s p w
+  else if q = 223 then does_begin_cut c k l n g b s p w
   else if q = 102 then does_leave c k l n g s p
   else if q >= 178 && q <= 183 then is_recast c k l g b p v w
   else if q >= 138 && q <= 140 then does_have k p 1 && does_tally c k l g b p w
@@ -2508,6 +2532,7 @@ with next_term
   let tb : usize = b.term in
   if q = 9 || q = 10 then the_freed c k l n g b s p (nth_arg l (tb + nth_arg l (tb + w) 1) 1) else if q = 104 then the_seat c k l n g b s p (nth_arg l (tb + w) 1) else if q = 83 then nth_arg l (tb + w) 1
   else if q = 150 then the_seat c k l n g b s p (nth_arg l (tb + nth_arg l (tb + w) 0) 1)
+  else if q = 223 then the_cut_at c k l b (the_source k s (the_operand k (the_giver c k l n g (the_operand k p 0)) 0)) w
   else if q >= 178 && q <= 183 then the_turned_from l b q w
   else if q >= 138 && q <= 140 then the_tally l b q (the_counted c k l g p) w
   else if q = 156 || q = 210 || q = 211 then nth_arg l (tb + w) 1
@@ -2522,7 +2547,7 @@ with of_one_on
   else if q = 156 || q = 210 || q = 211 then the_typed c k l g v
   else if q >= 178 && q <= 183 then (if q = 180 then the_typed c k l g v else 250)
   else if q >= 138 && q <= 140 then (if q <> 140 || i <= the_counted c k l g p +| 1 then the_typed c k l g v else 0)
-  else if q = 119 then (if i <= 68 || is_of_float c k l g p then 250 else 0) else if q = 150 then 250 else if q = 83 then 65 else i
+  else if q = 119 then (if i <= 68 || is_of_float c k l g p then 250 else 0) else if q = 150 then 250 else if q = 83 || q = 223 then 65 else i
 
 let is_equating (l : logic) (u : u32) : bool
   ensures result = equates l u
@@ -2555,6 +2580,20 @@ let does_begin (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : ba
 with begins
 = s.first = 0xffff_ffff && is_owned c l n b w (the_value b (if p <= from_row c.fend g then row k.takes g else row k.made (p - 1)))
 
+let does_begin_at (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (x : u32) (w : u32) : bool
+  ensures result = begins_at c k l n b s x w
+with begins_at
+= does_come s x && is_addressed c k l n s.day.who b (the_source k s x) w
+
+let does_begin_cut (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (w : u32) : bool
+  ensures result = begins_cut c k l n g b s p w
+with begins_cut
+= let x = the_operand k p 0 in
+  let o = the_giver c k l n g x in
+  let y = the_operand k o 0 in
+  if does_have k p 1 = false || has_giver c k l n g x = false || meaning c.class c.oname o <> 106 || does_have k o 3 = false || row k.gives o <> 1 || does_come s y = false then false
+  else is_cut_after c k l n s.day.who b (the_source k s y) w
+
 let are_as_many (c : core) (l : logic) (b : base) (s : usize) (w : u32) : bool
   ensures result = as_many c l b s w
 with as_many
@@ -2569,7 +2608,7 @@ let is_of_none (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : ba
 with of_none
 = if does_have k p 0 then is_plain c k l b p w
   else if does_have k p 1 && meaning c.class c.oname p = 83 then (if is_dealt_long c k l n g b s (the_operand k p 0) w || is_cut_long c k l n g b s (the_operand k p 0) w || are_as_many c l b (the_type_at k g (the_operand k p 0)) w then 65 else is_long_there k n b s (the_operand k p 0) w)
-  else if does_have k p 1 && meaning c.class c.oname p = 223 then (if does_begin c k l n g b s p w then 65 else 0)
+  else if does_have k p 1 && meaning c.class c.oname p = 223 then (if does_begin c k l n g b s p w || does_begin_at c k l n b s (the_operand k p 0) w then 65 else 0)
   else 0
 
 let is_told (c : core) (k : code) (l : logic) (n : notes) (b : base) (s : place) (v : u32) (w : u32) : bool

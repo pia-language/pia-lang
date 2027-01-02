@@ -654,6 +654,17 @@ The codecs are proved total and safe on every input, and allocate nothing: the c
 | [`Pia.Compress.Inflate`](../lib/Pia/Compress/Inflate.pia) | Deflate decoding into a caller's buffer, after zlib's `puff.c` |
 | [`Pia.Compress.Zlib`](../lib/Pia/Compress/Zlib.pia) | The zlib format, with `adler32` proved equal to RFC 1950's definition |
 
+## HTTP/2 { #http2 }
+
+These are the first parts of an HTTP/2 server ([ADR 0081](adr/0081-release-0-2-0-gates.md)). There is no server to start yet: header blocks, streams and flow control come next ([#1684](https://github.com/pia-language/pia-lang/issues/1684), [#1686](https://github.com/pia-language/pia-lang/issues/1686)). Both are proved against what the RFCs say, for every input, and allocate nothing.
+
+| Module | What it gives |
+| --- | --- |
+| [`Pia.Http2.Frame`](../lib/Pia/Http2/Frame.pia) | The nine bytes before each frame's payload (RFC 9113, section 4.1): `read_head` and `write_head`, against `framed`, which says what the bytes mean. `framed_once` proves that they say one thing only. `read_word` and `write_word` do the same for a number of four bytes |
+| [`Pia.Http2.Huffman`](../lib/Pia/Http2/Huffman.pia) | `decode` reads a header's text in HPACK's Huffman code (RFC 7541, section 5.2). When it gives `Ok n`, the string was the code of exactly those `n` bytes, with the padding that the RFC asks for and nothing after it. Anything else is `Err` |
+
+What they come over is a [`Wire`](#any-connection-a-wire), a socket or a TLS connection.
+
 ## Hashes and signature checks
 
 Each is proved to compute what its standard defines, for every input, allocates nothing, and is tested on the standard's vectors and beside the proved C that Pia signs with. They check signatures, and nothing here makes one: no function takes a secret, so none is written to take the same time for every input.
@@ -706,6 +717,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Task.Crew.Promise`](../lib/Pia/Task/Crew/Promise.pia) | A value that one task of a crew gives and others wait for: `make_promise` gives a promise, which has to be kept with `keep`, and a future, for `take` or `read`. A `once` is set at most once, by `offer` or by the first task that calls `read_or` |
 | [`Pia.Task.Crew.Io`](../lib/Pia/Task/Crew/Io.pia) | Sockets and time for tasks of a crew ([Sockets and time for a crew](#sockets-and-time-for-a-crew)), as `Pia.Io` has them for tasks of one OS thread. `listen`, `accept`, `connect`, `read`, `write_all`, `sleep`, `limit_to`, `stop`, each given the hand |
 | [`Pia.Task.Crew.Offload`](../lib/Pia/Task/Crew/Offload.pia) | Threads for what blocks ([Work that blocks a crew](#work-that-blocks-a-crew)), as `Pia.Io.Offload` has them for tasks of one OS thread: `open_pool`, `offload` and `close_pool` |
+| [`Pia.Task.Crew.Wire`](../lib/Pia/Task/Crew/Wire.pia) | The concept `Wire`, bytes both ways in order, for protocols that run over a socket or over anything else ([Any connection: a wire](#any-connection-a-wire)) |
 | [`Pia.Task.Crew.Frames`](../lib/Pia/Task/Crew/Frames.pia) | Functions that wait, as tasks of a crew ([Functions that wait, as tasks of a crew](#functions-that-wait-in-a-crew)): `run n (g a)`, `spawn (g a)`, `wait (join h)`, `wait (in_place f)`, and `join_from` and `in_place_from` for a green thread |
 | [`Pia.Task.Crew.Frames.Chan`](../lib/Pia/Task/Crew/Frames/Chan.pia) | The channels of `Pia.Task.Crew.Chan` for such tasks: `wait (send tx x)`, `wait (recv rx)` and `close` |
 | [`Pia.Task.Crew.Frames.Lock`](../lib/Pia/Task/Crew/Frames/Lock.pia) | The locks of `Pia.Task.Crew.Lock` for such tasks: `wait (lock m f)` |
@@ -2103,6 +2115,44 @@ let main () : i32
 - **A call waits only if there is nothing to do yet.** It tries first, so a stream with bytes ready costs the system call and nothing more.
 - **A new connection wakes one task** of those that wait in `accept`, and that one lets in the next, so a hundred tasks may wait for one listener.
 - **`limit_to` ends a wait with `Timed_out`**, and `stop`, from any task, with `Stopped`.
+
+#### Any connection: a wire { #any-connection-a-wire }
+
+A protocol should not care whether its bytes come over a socket or through TLS. Write it over `Wire s`, the concept in `Pia.Task.Crew.Wire`, and the caller picks. A crew's `stream` meets it:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Wire.pia
+```
+
+<!-- example: count_wire.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand }
+import Pia.Task.Crew.Io.Ios { stream }
+import Pia.Task.Crew.Wire.Wires { Wire }
+
+\ How many bytes come before the other side ends, over any wire.
+let count (s : type where Wire s && Sendable s && Shareable s) (k : borrowed inout mutable hand) (w : moved s) : u64
+= let buf : mutable [u8; 1024] = zeros in
+  let all : mutable u64 = 0 in
+  let left : mutable u64 = 1'000'000 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match receive k w buf with
+    | Err _ -> left <- 0
+    | Ok n -> (all <- all +| n; if n = 0 then left <- 0)
+  done;
+  hang_up k w;
+  all
+
+let count_socket (k : borrowed inout mutable hand) (w : moved stream) : u64
+= count k w
+```
+
+`receive` waits for bytes and gives 0 when the other side has ended, `send` sends all it is given, `end_writes` ends this side, and `hang_up` closes the wire. One task may be in `receive` while another is in `send`, which is what `Shareable s` allows; `Sendable s` lets the task come back on another OS thread after a wait. A wire that was cut is an `Err` and never a 0, so a protocol can tell a whole message from half of one.
 
 #### Work that blocks a crew
 

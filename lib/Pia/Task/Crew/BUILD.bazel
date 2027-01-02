@@ -20,6 +20,7 @@ exports_files([
     "Promise.pia",
     "Scope.pia",
     "Signal.pia",
+    "Wire.pia",
 ])
 
 # Pia.Task.Crew.Line (#986, ADR 0119): tasks that wait for the same thing.
@@ -275,5 +276,18 @@ pia_library(
         "//lib/Pia/Sync:handover",
         "//lib/Pia/Task:crew",
         "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Task.Crew.Wire (#1684, ADR 0081): bytes both ways, over a socket or anything
+# else that meets the concept. tests/std:http2_run_test runs it.
+pia_library(
+    name = "wire",
+    src = "Wire.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":io",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
     ],
 )

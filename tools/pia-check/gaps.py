@@ -7,7 +7,7 @@ compares what it leaves open with tools/pia-check/gaps.json:
     python3 tools/pia-check/gaps.py --piac bazel-bin/tools/piac/piac \\
         --check bazel-bin/tools/pia-check/pia-check
 
-Ten counts are kept for a file, each the number on a line of pia-check's
+Twelve counts are kept for a file, each the number on a line of pia-check's
 report (docs/verifier.md, "The contract checker"), and a count of 0 is left
 out:
 
@@ -27,6 +27,8 @@ out:
 * facts: facts that goals assume on the compiler's word
 * instances: instances not known to run the code that was proved
 * spreads: what a parallel loop reads or writes that may be another iteration's
+* states: operations that may change a module's state, which the proof does not
+  forget
 
 A count above the list's is a new gap, and so is a listed file that piac no
 longer proves or pia-check refuses. Files that the list does not have are
@@ -70,9 +72,11 @@ LINES = {
     "facts": "more are taken on the compiler's word",
     "instances": "more instances are taken to, on the compiler's word",
     "spreads": "more may be of what another iteration writes, for all that the rules here show",
+    "states": "more operations may change a module's state that the proof takes to be as it was",
 }
-# Only a file with an instance, or with a parallel loop, has these.
-MAY_LACK = {"instances", "spreads"}
+# Only a file with an instance, with a parallel loop, or with such an operation
+# has these.
+MAY_LACK = {"instances", "spreads", "states"}
 SETTLED = {}  # the goals of each file that the rules settle, for the summary
 LIMIT_S = 300  # for one file; a run of them all takes three minutes on four cores
 

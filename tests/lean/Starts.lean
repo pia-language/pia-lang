@@ -62,19 +62,19 @@ theorem part_lies {x r : Buffer} {k : Nat} (h : Part x r k) (hr : Lies r) : Lies
   | inl g => left; omega
   | inr g => right; rw [h1, h2, Nat.add_mul_mod_self_right]; exact g
 
-theorem kept {w : Nat} {n : Int} (h : n.natAbs < 2 ^ 79) (hw : 80 ≤ w) : n.bmod (2 ^ w) = n := by
-  have h1 : (2 : Nat) ^ 79 ≤ 2 ^ (w - 1) := Nat.pow_le_pow_right (by decide) (by omega)
+theorem kept {w : Nat} {n : Int} (h : n.natAbs < 2 ^ 67) (hw : 68 ≤ w) : n.bmod (2 ^ w) = n := by
+  have h1 : (2 : Nat) ^ 67 ≤ 2 ^ (w - 1) := Nat.pow_le_pow_right (by decide) (by omega)
   have h2 : (2 : Nat) ^ w = 2 * 2 ^ (w - 1) := by
     rw [← Nat.pow_succ']; congr 1; omega
   apply Int.bmod_eq_of_le <;> omega
 
 theorem add_term {w : Nat} {x y : BitVec w} {m n : Nat} (hx : x.toInt = m) (hy : y.toInt = n)
-    (h : m + n < 2 ^ 79) (hw : 80 ≤ w) : (x + y).toInt = (m + n : Nat) := by
+    (h : m + n < 2 ^ 67) (hw : 68 ≤ w) : (x + y).toInt = (m + n : Nat) := by
   rw [BitVec.toInt_add, hx, hy, ← Int.natCast_add]
   exact kept (by rw [Int.natAbs_natCast]; exact h) hw
 
 theorem mul_term {w : Nat} {x y : BitVec w} {m n : Nat} (hx : x.toInt = m) (hy : y.toInt = n)
-    (h : m * n < 2 ^ 79) (hw : 80 ≤ w) : (x * y).toInt = (m * n : Nat) := by
+    (h : m * n < 2 ^ 67) (hw : 68 ≤ w) : (x * y).toInt = (m * n : Nat) := by
   rw [BitVec.toInt_mul, hx, hy, ← Int.natCast_mul]
   exact kept (by rw [Int.natAbs_natCast]; exact h) hw
 
@@ -82,11 +82,11 @@ theorem mul_term {w : Nat} {x y : BitVec w} {m n : Nat} (hx : x.toInt = m) (hy :
 the term adds the first element's index, 0, to that. -/
 theorem on_from_right {w k : Nat} {p t o z : BitVec w} {x r : Buffer} (h : Sunk x r k) (hr : Lies r)
     (hp : p.toInt = r.at_) (ht : t.toInt = k) (ho : o.toInt = (0 : Nat)) (hz : z.toInt = r.size)
-    (hs : 0 < r.size) (hw : 80 ≤ w) : Right (p + (t + o) * z) x.at_ 64 := by
+    (hs : 0 < r.size) (hw : 68 ≤ w) : Right (p + (t + o) * z) x.at_ 64 := by
   have hx := sunk_right h
   have lies := (part_lies hx hr).1
   have h1 := hx.1
-  have big : (2 : Nat) ^ 64 - 1 < 2 ^ 79 := by decide
+  have big : (2 : Nat) ^ 64 - 1 < 2 ^ 67 := by decide
   have ks : k ≤ k * r.size := Nat.le_mul_of_pos_right _ hs
   have a1 : (t + o).toInt = (k + 0 : Nat) := add_term ht ho (by omega) hw
   have a2 : ((t + o) * z).toInt = ((k + 0) * r.size : Nat) := mul_term a1 hz (by simp only [Nat.add_zero]; omega) hw
@@ -99,10 +99,10 @@ theorem on_from_right {w k : Nat} {p t o z : BitVec w} {x r : Buffer} (h : Sunk 
 /-- `starts`: the constant p has no other meaning, so let it be where r starts.
 Then the first address that is asked for, of a part x of r, has the right term,
 and so has each later one that is worked out from p. -/
-theorem starts_right {w : Nat} (r : Buffer) (hr : Lies r) (hw : 80 ≤ w) :
+theorem starts_right {w : Nat} (r : Buffer) (hr : Lies r) (hw : 68 ≤ w) :
     ∃ p : BitVec w, p.toInt = r.at_ ∧ ∀ (x : Buffer) (k : Nat) (t o z : BitVec w), Sunk x r k → t.toInt = k →
       o.toInt = (0 : Nat) → z.toInt = r.size → 0 < r.size → Right (p + (t + o) * z) x.at_ 64 := by
-  have big : (2 : Nat) ^ 64 - 1 < 2 ^ 79 := by decide
+  have big : (2 : Nat) ^ 64 - 1 < 2 ^ 67 := by decide
   have h : (BitVec.ofInt w r.at_).toInt = r.at_ := by
     rw [BitVec.toInt_ofInt]
     exact kept (by have := hr.1; simp only [Int.natAbs_natCast]; omega) hw
@@ -118,9 +118,9 @@ theorem owner_needed : ∃ a b : Buffer, Lies a ∧ Lies b ∧ ¬ ∃ p : BitVec
 /-- `fits`: a buffer's start and the bytes of its elements add up to no more
 than the greatest address. -/
 theorem fits_right {w : Nat} {s n z m : BitVec w} {b : Buffer} (h : Lies b) (hs : s.toInt = b.at_)
-    (hn : n.toInt = b.long) (hz : z.toInt = b.size) (hm : m.toInt = ((2 ^ 64 - 1 : Nat) : Int)) (hw : 80 ≤ w) :
+    (hn : n.toInt = b.long) (hz : z.toInt = b.size) (hm : m.toInt = ((2 ^ 64 - 1 : Nat) : Int)) (hw : 68 ≤ w) :
     BitVec.sle (s + n * z) m = true := by
-  have big : (2 : Nat) ^ 64 - 1 < 2 ^ 79 := by decide
+  have big : (2 : Nat) ^ 64 - 1 < 2 ^ 67 := by decide
   have h1 := h.1
   have a := mul_term hn hz (by omega) hw
   rw [BitVec.sle, add_term hs a (by omega) hw, hm]
@@ -147,9 +147,9 @@ theorem begun_right {w : Nat} {s a : BitVec w} {b : Buffer} (hs : s.toInt = b.at
 /-- `summed`: a contract asks for the sum of two numbers of bytes, so many are
 lent, and neither is more than the greatest address less the other. -/
 theorem summed_right {w y z : Nat} {a s m : BitVec w} {b : Buffer} (h : Lies b) (hb : b.size = 1)
-    (hn : b.long = y + z) (ha : a.toInt = y) (hs : s.toInt = z) (hm : m.toInt = ((2 ^ 64 - 1 : Nat) : Int)) (hw : 80 ≤ w) :
+    (hn : b.long = y + z) (ha : a.toInt = y) (hs : s.toInt = z) (hm : m.toInt = ((2 ^ 64 - 1 : Nat) : Int)) (hw : 68 ≤ w) :
     BitVec.sle a (m + -s) = true := by
-  have big : (2 : Nat) ^ 64 - 1 < 2 ^ 79 := by decide
+  have big : (2 : Nat) ^ 64 - 1 < 2 ^ 67 := by decide
   have h1 := h.1
   rw [hb, Nat.mul_one] at h1
   have g : (m + -s).toInt = ((2 ^ 64 - 1 : Nat) : Int) - z := by
@@ -172,7 +172,7 @@ theorem sort_needed : ∃ b : Buffer, Lies b ∧
 
 /-- `evened` in Starts.pia: an `assert` that t is a multiple of z, which is 2, 4
 or 8, makes the term for a view's length what was asked for. m is z less 1. -/
-theorem evened_right {w v : Nat} {t m z : BitVec w} {n : BitVec v} (hw : 80 ≤ w)
+theorem evened_right {w v : Nat} {t m z : BitVec w} {n : BitVec v} (hw : 68 ≤ w)
     (hp : m = 1#w ∧ z = 2#w ∨ m = 3#w ∧ z = 4#w ∨ m = 7#w ∧ z = 8#w) (h : t.srem z = 0#w) :
     (if t &&& m = 0#w then n else 0#v) = n := by
   have low : ∀ k : Nat, k < 4 → m = BitVec.ofNat w (2 ^ k - 1) → z = BitVec.ofNat w (2 ^ k) → t &&& m = 0#w := by

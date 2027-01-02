@@ -445,6 +445,7 @@ pia_library(
         ":names",
         ":parts",
         ":recalled",
+        ":starts",
         ":terms",
         ":typed",
         ":values",
@@ -781,10 +782,22 @@ pia_library(
 )
 
 pia_library(
+    name = "arrays",
+    src = "Arrays.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":spelt",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "lasting",
     src = "Lasting.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":arrays",
         ":core_file",
         ":forms",
         ":held",
@@ -809,6 +822,7 @@ pia_library(
     src = "Echoes.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":arrays",
         ":core_file",
         ":forms",
         ":held",
@@ -823,11 +837,27 @@ pia_library(
     src = "Entered.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":arrays",
         ":core_file",
         ":echoes",
         ":forms",
         ":lasting",
         ":lends",
+        ":reaches",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "forgets",
+    src = "Forgets.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":entered",
+        ":forms",
+        ":held",
+        ":lasting",
         ":reaches",
         ":terms",
     ],
@@ -906,6 +936,7 @@ pia_library(
         ":alike",
         ":always",
         ":agreed",
+        ":arrays",
         ":asked",
         ":calls",
         ":contents",
@@ -1110,6 +1141,7 @@ pia_binary(
         "//lib/Pia/Sys:pages",
         ":access",
         ":always",
+        ":arrays",
         ":asked",
         ":calls",
         ":carried",
@@ -1126,6 +1158,7 @@ pia_binary(
         ":exits",
         ":facts",
         ":forms",
+        ":forgets",
         ":gone",
         ":graph",
         ":grown",
@@ -1729,6 +1762,7 @@ sh_test(
         "$(rootpath testdata/kept_rows.pia)",
         "$(rootpath testdata/put_last.pia)",
         "$(rootpath testdata/held_slices.pia)",
+        "$(rootpath testdata/places.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1770,6 +1804,7 @@ sh_test(
         "testdata/kept_rows.pia",
         "testdata/put_last.pia",
         "testdata/held_slices.pia",
+        "testdata/places.pia",
         "testdata/remainders.pia",
         "testdata/given_slice.pia",
         "testdata/shift_kept.pia",
@@ -1961,12 +1996,14 @@ sh_test(
         "$(rootpath testdata/opened.pia)",
         "$(rootpath testdata/full_state.pia)",
         "$(rootpath testdata/entered.pia)",
+        "$(rootpath testdata/state_slices.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/entered.pia",
         "testdata/full_state.pia",
         "testdata/opened.pia",
+        "testdata/state_slices.pia",
         ":pia-check",
         "//tools/piac",
     ],

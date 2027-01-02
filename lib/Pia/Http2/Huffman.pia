@@ -1,0 +1,234 @@
+(* Pia.Http2.Huffman (#1684, ADR 0081): text written in HPACK's Huffman code
+   (RFC 7541, section 5.2 and appendix B). *)
+module Pia.Http2.Huffman : Huffman
+
+interface Huffman = sig
+  (** How many bits the code of each byte has, and the code, as appendix B lists them. 256 is the mark that ends a text, which no text may hold. *)
+  let lengths : [int{5..30}; 257]
+  let codes : [int{0..1073741823}; 257]
+  let spec size_of_code : (x : int{0..256}) -> int{5..30}
+  let spec code : (x : int{0..256}) -> int{0..1073741823}
+  (** The byte at `j`, or ones past the end. *)
+  let spec byte : (s : [u8]) -> (j : usize) -> u8
+  (** The 30 bits from bit `at` of `s`, the first the greatest, with ones past its end. *)
+  let spec ahead : (s : [u8]) -> (at : usize) -> int{0..1073741823}
+  (** How many bits the first `n` bytes of `xs` take. *)
+  let spec span : (xs : [u8]) -> (n : usize) -> usize
+    requires n <= len xs && n <= 1'073'741'824
+    ensures 5 * n <= result && result <= 30 * n
+  (** `s` starts with the codes of the first `n` bytes of `xs`. *)
+  let spec spells : (s : [u8]) -> (xs : [u8]) -> (n : usize) -> bool
+    requires n <= len xs && n <= 1'073'741'824
+  (** All of `s` is that text: after the codes come fewer than eight bits, all ones. *)
+  let spec written : (s : [u8]) -> (xs : [u8]) -> (n : usize) -> bool
+    requires len s <= 16'777'215 && n <= len xs && n <= 1'073'741'824
+  let refused = type | Short_buffer | Not_huffman
+  (** Writes the text that `s` is the code of into `out'`, and gives its length. *)
+  let decode : (s : [u8]) -> (out' : borrowed inout mutable [u8]) -> result usize refused
+    requires len s <= 16'777'215 && len out' <= 1'073'741'824
+    ensures len out' = old (len out')
+    ensures (match result with | Ok n -> n <= len out' && written s out' n | Err _ -> true)
+end
+
+(* Appendix B's table: the length of each byte's code, then the code. *)
+let meta tables (ls : list) (cs : list) : list =
+  let bits = map (let (k) => k + 5) (range 26) in
+  let power = let (n) => fold (let (p) (k) => 2 * p) 1 (range n) in
+  (* One row for each length in use: the length, its bytes in the order of their codes,
+     how many codes are shorter, its first code, and the 30-bit words its codes start. *)
+  let step = let (acc) (l) =>
+    let who = filter (let (x) => nth ls x = l) (range 257) in
+    let n = length who in
+    let w = power (30 - l) in
+    if n = 0 then acc else
+      (let at = nth acc 1 in
+      let from = nth acc 2 in
+      [ concat (nth acc 0) [ [ l; who; at; from / w; from; from + n * w - 1 ] ]; at + n; from + n * w ]) in
+  let rows = nth (fold step [ []; 0; 0 ] bits) 0 in
+  let order = fold (let (xs) (r) => concat xs (nth r 1)) [] rows in
+  let items = let (r) =>
+    let l = nth r 0 in
+    let who = nth r 1 in
+    let at = nth r 2 in
+    let from = nth r 3 in
+    let n = length who in
+    let facts = map (let (k) => let a = at + k in let x = nth who k in let c = from + k in `( is $a $x $l $c )) (range n) in
+    let all = fold (let (p) (k) => let q = nth facts k in `( $p && $q )) (nth facts 0) (map (let (k) => k + 1) (range (n - 1))) in
+    let have = concat "have_" l in
+    let codes_l = concat "codes_" l in
+    let lo = nth r 4 in
+    let hi = nth r 5 in
+    let down = 30 - l in
+    let less = from - at in
+    let last = at + n - 1 in
+    [ `( let lemma $have () : unit
+           ensures $all
+           with rank, size_of_code, code
+         = () );
+      `( let $codes_l ($!w : int{$lo..$hi}) : sign
+           ensures means $!result $!w
+         = let r : int{$at..$last} = ($!w >> $down) - $less in
+           $have ();
+           { size = $l; mark = mark_at r } ) ] in
+  let chain = fold (let (e) (r) =>
+      let f = concat "codes_" (nth r 0) in
+      let hi = nth r 5 in
+      `( if $!w <= $hi then $f $!w else $e ))
+    `( codes_30 $!w ) (reverse (filter (let (r) => nth r 0 < 30) rows)) in
+  concat
+    [ `( let lengths : [int{5..30}; 257] = [ $ls ] );
+      `( let codes : [int{0..1073741823}; 257] = [ $cs ] );
+      `( let ranked : [int{0..256}; 257] = [ $order ] ) ]
+    (concat (fold (let (xs) (r) => concat xs (items r)) [] rows)
+      [ `( (** The code that `w` starts with. *)
+           let find ($!w : int{0..1073741823}) : sign
+             ensures means $!result $!w
+           = $chain ) ])
+
+let spec size_of_code (x : int{0..256}) : int{5..30} @opaque = lengths.[x]
+let spec code (x : int{0..256}) : int{0..1073741823} @opaque = codes.[x]
+
+let spec rank (r : int{0..256}) : int{0..256} @opaque = ranked.[r]
+
+let spec is (r : int{0..256}) (x : int{0..256}) (l : int{5..30}) (c : int) : bool
+= rank r = x && size_of_code x = l && code x = c
+
+let mark_at (r : int{0..256}) : int{0..256}
+  ensures result = rank r
+  with rank
+= ranked.[r]
+
+let sign = type { size : int{5..30}; mark : int{0..256} }
+
+(* `x` is the code that `w` starts with. *)
+let spec means (x : sign) (w : int{0..1073741823}) : bool
+= size_of_code x.mark = x.size && code x.mark = w >> (30 - x.size)
+
+tables [
+  13; 23; 28; 28; 28; 28; 28; 28; 28; 24; 30; 28; 28; 30; 28; 28; 28; 28; 28; 28; 28; 28; 30; 28; 28; 28; 28; 28; 28; 28; 28; 28;
+  6; 10; 10; 12; 13; 6; 8; 11; 10; 10; 8; 11; 8; 6; 6; 6; 5; 5; 5; 6; 6; 6; 6; 6; 6; 6; 7; 8; 15; 6; 12; 10;
+  13; 6; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 7; 8; 7; 8; 13; 19; 13; 14; 6;
+  15; 5; 6; 5; 6; 5; 6; 6; 6; 5; 7; 7; 6; 6; 6; 5; 6; 7; 6; 5; 5; 6; 7; 7; 7; 7; 7; 15; 11; 14; 13; 28;
+  20; 22; 20; 20; 22; 22; 22; 23; 22; 23; 23; 23; 23; 23; 24; 23; 24; 24; 22; 23; 24; 23; 23; 23; 23; 21; 22; 23; 22; 23; 23; 24;
+  22; 21; 20; 22; 22; 23; 23; 21; 23; 22; 22; 24; 21; 22; 23; 23; 21; 21; 22; 21; 23; 22; 23; 23; 20; 22; 22; 22; 23; 22; 22; 23;
+  26; 26; 20; 19; 22; 23; 22; 25; 26; 26; 26; 27; 27; 26; 24; 25; 19; 21; 26; 27; 27; 26; 27; 24; 21; 21; 26; 26; 28; 27; 27; 27;
+  20; 24; 20; 21; 22; 21; 21; 23; 22; 22; 25; 25; 24; 24; 26; 23; 26; 27; 26; 26; 27; 27; 27; 27; 27; 28; 27; 27; 27; 27; 27; 26;
+  30 ]
+  [
+  0x1ff8; 0x7fffd8; 0xfffffe2; 0xfffffe3; 0xfffffe4; 0xfffffe5; 0xfffffe6; 0xfffffe7; 0xfffffe8; 0xffffea; 0x3ffffffc; 0xfffffe9;
+  0xfffffea; 0x3ffffffd; 0xfffffeb; 0xfffffec; 0xfffffed; 0xfffffee; 0xfffffef; 0xffffff0; 0xffffff1; 0xffffff2; 0x3ffffffe; 0xffffff3;
+  0xffffff4; 0xffffff5; 0xffffff6; 0xffffff7; 0xffffff8; 0xffffff9; 0xffffffa; 0xffffffb; 0x14; 0x3f8; 0x3f9; 0xffa;
+  0x1ff9; 0x15; 0xf8; 0x7fa; 0x3fa; 0x3fb; 0xf9; 0x7fb; 0xfa; 0x16; 0x17; 0x18;
+  0x0; 0x1; 0x2; 0x19; 0x1a; 0x1b; 0x1c; 0x1d; 0x1e; 0x1f; 0x5c; 0xfb;
+  0x7ffc; 0x20; 0xffb; 0x3fc; 0x1ffa; 0x21; 0x5d; 0x5e; 0x5f; 0x60; 0x61; 0x62;
+  0x63; 0x64; 0x65; 0x66; 0x67; 0x68; 0x69; 0x6a; 0x6b; 0x6c; 0x6d; 0x6e;
+  0x6f; 0x70; 0x71; 0x72; 0xfc; 0x73; 0xfd; 0x1ffb; 0x7fff0; 0x1ffc; 0x3ffc; 0x22;
+  0x7ffd; 0x3; 0x23; 0x4; 0x24; 0x5; 0x25; 0x26; 0x27; 0x6; 0x74; 0x75;
+  0x28; 0x29; 0x2a; 0x7; 0x2b; 0x76; 0x2c; 0x8; 0x9; 0x2d; 0x77; 0x78;
+  0x79; 0x7a; 0x7b; 0x7ffe; 0x7fc; 0x3ffd; 0x1ffd; 0xffffffc; 0xfffe6; 0x3fffd2; 0xfffe7; 0xfffe8;
+  0x3fffd3; 0x3fffd4; 0x3fffd5; 0x7fffd9; 0x3fffd6; 0x7fffda; 0x7fffdb; 0x7fffdc; 0x7fffdd; 0x7fffde; 0xffffeb; 0x7fffdf;
+  0xffffec; 0xffffed; 0x3fffd7; 0x7fffe0; 0xffffee; 0x7fffe1; 0x7fffe2; 0x7fffe3; 0x7fffe4; 0x1fffdc; 0x3fffd8; 0x7fffe5;
+  0x3fffd9; 0x7fffe6; 0x7fffe7; 0xffffef; 0x3fffda; 0x1fffdd; 0xfffe9; 0x3fffdb; 0x3fffdc; 0x7fffe8; 0x7fffe9; 0x1fffde;
+  0x7fffea; 0x3fffdd; 0x3fffde; 0xfffff0; 0x1fffdf; 0x3fffdf; 0x7fffeb; 0x7fffec; 0x1fffe0; 0x1fffe1; 0x3fffe0; 0x1fffe2;
+  0x7fffed; 0x3fffe1; 0x7fffee; 0x7fffef; 0xfffea; 0x3fffe2; 0x3fffe3; 0x3fffe4; 0x7ffff0; 0x3fffe5; 0x3fffe6; 0x7ffff1;
+  0x3ffffe0; 0x3ffffe1; 0xfffeb; 0x7fff1; 0x3fffe7; 0x7ffff2; 0x3fffe8; 0x1ffffec; 0x3ffffe2; 0x3ffffe3; 0x3ffffe4; 0x7ffffde;
+  0x7ffffdf; 0x3ffffe5; 0xfffff1; 0x1ffffed; 0x7fff2; 0x1fffe3; 0x3ffffe6; 0x7ffffe0; 0x7ffffe1; 0x3ffffe7; 0x7ffffe2; 0xfffff2;
+  0x1fffe4; 0x1fffe5; 0x3ffffe8; 0x3ffffe9; 0xffffffd; 0x7ffffe3; 0x7ffffe4; 0x7ffffe5; 0xfffec; 0xfffff3; 0xfffed; 0x1fffe6;
+  0x3fffe9; 0x1fffe7; 0x1fffe8; 0x7ffff3; 0x3fffea; 0x3fffeb; 0x1ffffee; 0x1ffffef; 0xfffff4; 0xfffff5; 0x3ffffea; 0x7ffff4;
+  0x3ffffeb; 0x7ffffe6; 0x3ffffec; 0x3ffffed; 0x7ffffe7; 0x7ffffe8; 0x7ffffe9; 0x7ffffea; 0x7ffffeb; 0xffffffe; 0x7ffffec; 0x7ffffed;
+  0x7ffffee; 0x7ffffef; 0x7fffff0; 0x3ffffee; 0x3fffffff ]
+
+let spec byte (s : [u8]) (j : usize) : u8 = if j < len s then s.[j] else 255
+
+let spec ahead (s : [u8]) (at : usize) : int{0..1073741823} @opaque
+  reads s.[0 .. len s]
+= if at > 4'294'967'295 then 1073741823 else
+  (let q = at / 8 in
+   let a : u64 = byte s q in
+   let b : u64 = byte s (q + 1) in
+   let c : u64 = byte s (q + 2) in
+   let d : u64 = byte s (q + 3) in
+   let e : u64 = byte s (q + 4) in
+   let all : u64 = ((a << 32) | (b << 24) | (c << 16) | (d << 8) | e) in
+   let off : int{0..7} = at % 8 in
+   let v : u64 = (all >> 3) >> (7 - off) in v & 0x3FFF'FFFF)
+
+let load (s : [u8]) (j : usize) : u8
+  ensures result = byte s j
+= if j < len s then s.[j] else 255
+
+let look (s : [u8]) (at : int{0..4294967295}) : int{0..1073741823}
+  ensures result = ahead s at
+  with ahead
+= let q = at / 8 in
+  let a : u64 = load s q in
+  let b : u64 = load s (q + 1) in
+  let c : u64 = load s (q + 2) in
+  let d : u64 = load s (q + 3) in
+  let e : u64 = load s (q + 4) in
+  let all : u64 = ((a << 32) | (b << 24) | (c << 16) | (d << 8) | e) in
+  let off : int{0..7} = at % 8 in
+  let v : u64 = (all >> 3) >> (7 - off) in v & 0x3FFF'FFFF
+
+let rec spec span (xs : [u8]) (n : usize) : usize @opaque
+  requires n <= len xs && n <= 1'073'741'824
+  reads xs.[0 .. n]
+  ensures 5 * n <= result && result <= 30 * n
+  decreases n
+= if n = 0 then 0 else span xs (n - 1) + size_of_code xs.[n - 1]
+
+let rec spec spells (s : [u8]) (xs : [u8]) (n : usize) : bool @opaque
+  requires n <= len xs && n <= 1'073'741'824
+  reads s.[0 .. len s]
+  reads xs.[0 .. n]
+  decreases n
+= if n = 0 then true
+  else
+    spells s xs (n - 1)
+    && (let x = xs.[n - 1] in code x = ahead s (span xs (n - 1)) >> (30 - size_of_code x))
+
+let spec written (s : [u8]) (xs : [u8]) (n : usize) : bool
+= spells s xs n && span xs n <= 8 * len s && 8 * len s < span xs n + 8 && ahead s (span xs n) = 0x3FFF'FFFF
+
+let lemma none_yet (s : [u8]) (xs : [u8]) : unit
+  ensures span xs 0 = 0 && spells s xs 0
+  with span, spells
+= ()
+
+let lemma one_more (s : [u8]) (xs : [u8]) (n : usize) : unit
+  requires n < len xs && n < 1'073'741'824
+  requires spells s xs n && code xs.[n] = ahead s (span xs n) >> (30 - size_of_code xs.[n])
+  ensures spells s xs (n + 1) && span xs (n + 1) = span xs n + size_of_code xs.[n]
+  with span, spells
+= ()
+
+let refused = type | Short_buffer | Not_huffman
+
+let decode (s : [u8]) (out' : borrowed inout mutable [u8]) : result usize refused
+= let bits : usize = 8 * len s in
+  let at : mutable usize = 0 in
+  let n : mutable usize = 0 in
+  let state : mutable int{0..3} = 0 in
+  none_yet s out';
+  while state = 0
+    invariant len out' = old (len out')
+    invariant n <= len out' && at <= bits
+    invariant at = span out' n
+    invariant spells s out' n
+    invariant state = 1 ==> written s out' n
+    decreases (if state = 0 then 1 + bits - at else 0)
+  do
+    let w = look s at in
+    let left = bits - at in
+    if left < 8 && w = 0x3FFF'FFFF then state <- 1
+    else
+      (let c = find w in
+       if c.mark = 256 || c.size > left then state <- 2
+       else if n = len out' then state <- 3
+       else
+         (out'.[n] <- c.mark;
+          one_more s out' n;
+          at <- at + c.size;
+          n <- n + 1))
+  done;
+  if state = 1 then Ok n else if state = 3 then Err Short_buffer else Err Not_huffman
