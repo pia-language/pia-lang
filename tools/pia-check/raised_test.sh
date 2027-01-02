@@ -119,6 +119,7 @@ called_in_spec=${113}
 evened=${114}
 remainders=${115}
 passed_rows=${116}
+kept_rows=${117}
 
 asks() {
   said "$1" "$line"
@@ -2205,6 +2206,29 @@ value=1 :/value=7 :/1
 pia.load/pia.loab/3
 pia.moved/pia.moveb/3
 pia.to_index/pia.to_indeh/7
+END
+fi
+
+# A slice read from a buffer of slices and stored there again, after others: what
+# calls are promised of it is what it had, unless an operation is another.
+if turn; then
+  core=$tmp/kept_rows.core
+  "$piac" --verify --no-lint --core-file="$core" "$kept_rows" >/dev/null ||
+    fail "piac, on kept_rows"
+  expect 0 "$core" "32 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "2 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more are of a function whose goals are not known to claim them"
+  done <<'END'
+pia.moved_out/pia.moved_ouu/2
+pia.fills/pia.filks/2
+pia.store/pia.stora/3
+pia.load/pia.loab/6
+pia.empty/pia.emptz/1
+pia.to_index/pia.to_indeh/3
 END
 fi
 echo PASS

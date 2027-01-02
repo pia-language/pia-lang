@@ -852,6 +852,31 @@ theorem laid_right {R V : Type} {before after later : Nat → R} {has : R → Na
     (store : ∀ j, after j = if j = i then u else before j) (kept : later i = after i) (load : v = later i) : has v = has u := by
   rw [load, kept, store, if_pos rfl]
 
+/-- `outlasts` in Written.pia: what a buffer of rows has at `i` is what the row `v`
+there has. What leaves the buffer what it has leaves the row what it has. -/
+theorem outlasts_right {V : Type} {t u : Bufs V} {has has' : Nat → Nat → V} {v i : Nat}
+    (row : t v = has i) (row' : u v = has' i) (kept : has' = has) : u v = t v := by
+  rw [row', kept, row]
+
+/-- Where the buffer has another row at `i` after, `v` is no longer what it has there. -/
+theorem outlasts_needed : ∃ (t u : Bufs Nat) (has has' : Nat → Nat → Nat), t 0 = has 0 ∧ has' = has ∧ u 0 ≠ t 0 :=
+  ⟨fun _ _ => 0, fun _ _ => 1, fun _ _ => 0, fun _ _ => 0, rfl, rfl, fun h => by simpa using congrFun h 0⟩
+
+/-- `restores` in Written.pia: a store at `i` of the row that was loaded from there
+leaves every row what it had, if the buffer has kept what it had since. -/
+theorem restores_right {R V : Type} {loaded before after : Nat → R} {has : R → Nat → V} {x : R} {i : Nat}
+    (load : x = loaded i) (kept : before = loaded) (store : ∀ j, after j = if j = i then x else before j) (j : Nat) :
+    has (after j) = has (before j) := by
+  rw [store]
+  by_cases h : j = i
+  · rw [if_pos h, load, kept, h]
+  · rw [if_neg h]
+
+/-- A row that was loaded from another place is something else there. -/
+theorem restores_needed : ∃ (before after : Nat → Nat) (x : Nat),
+    x = before 1 ∧ (∀ j, after j = if j = 0 then x else before j) ∧ after 0 ≠ before 0 :=
+  ⟨fun j => j, fun j => if j = 0 then 1 else j, 1, rfl, fun _ => rfl, by decide⟩
+
 /-- The array that constant data's term is, or that of an array that a definition
 works out: the values listed, each put at its place in turn, over `b`. -/
 def listed {V : Type} (b : V) (xs : List V) : Nat → Nat → V

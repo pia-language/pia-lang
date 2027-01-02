@@ -1684,6 +1684,7 @@ sh_test(
         "$(rootpath testdata/evened.pia)",
         "$(rootpath testdata/remainders.pia)",
         "$(rootpath testdata/passed_rows.pia)",
+        "$(rootpath testdata/kept_rows.pia)",
     ],
     data = [
         "core_files.sh",
@@ -1722,6 +1723,7 @@ sh_test(
         "testdata/called_in_spec.pia",
         "testdata/evened.pia",
         "testdata/passed_rows.pia",
+        "testdata/kept_rows.pia",
         "testdata/remainders.pia",
         "testdata/given_slice.pia",
         "testdata/shift_kept.pia",
