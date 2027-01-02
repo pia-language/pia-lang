@@ -1,0 +1,44 @@
+(* What a function promises of a slice that it stored last in a buffer of slices:
+   the contract reads the buffer, and the goal has what that slice has. And an
+   `if` whose two arms leave the same there. *)
+let spec small (b : [u8]) : bool = len b < 100
+
+let spec first (b : [u8]) : bool = len b > 0 && b.[0] = 7
+
+let clear (t : inout mutable [u8; 1]) (a : inout mutable [[u8]; 2]) : unit
+  requires first a.[1]
+  ensures small a.[0]
+  ensures first a.[1]
+= a.[0] <- [];
+  t.[0] <- 1
+
+let set (a : borrowed(b) inout mutable [[u8]; 2]) (b : [u8]) : unit
+  requires first b
+  ensures first a.[1]
+= a.[1] <- [];
+  a.[1] <- b
+
+let either (c : bool) (a : inout mutable [[u8]; 2]) : unit
+  requires first a.[0]
+  ensures first a.[0]
+= let v = a.[0] in
+  if c then a.[0] <- v else a.[0] <- v
+
+let use (c : bool) (t : inout mutable [u8; 1]) (a : borrowed(b) inout mutable [[u8]; 2]) (b : [u8]) : unit
+  requires first b
+  ensures first a.[1]
+= set a b;
+  clear t a
+
+let back (a : inout mutable [[u8]; 2]) : unit
+  requires first a.[0]
+  ensures first a.[0]
+= let v = a.[0] in
+  a.[0] <- [];
+  a.[0] <- v
+
+let ask (c : bool) (a : inout mutable [[u8]; 2]) : unit
+  requires first a.[0]
+  ensures first a.[0]
+= back a;
+  either c a
