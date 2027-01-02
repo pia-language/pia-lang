@@ -101,6 +101,13 @@ std::vector<InterfaceArtifact> interfaceArtifacts(
 // them run (#1863).
 bool needsGenerated(const Node &program);
 
+// Whether a definition that an interface of `program`, as parsed, exports may
+// use an item that one of the module's metaprograms writes: it has a name that
+// nothing in the source gives. interfaceArtifacts refuses it if the interface
+// does not list the item, and needs them run to know (#2607). It may say so of
+// a definition that only calls a builtin it does not know.
+bool exportsUnknownNames(const Node &program);
+
 // What each function an interface of `resolved` lists may do to statics of
 // generic types (ADR 0120, section 2) that its caller holds, itself or
 // through what it calls or drops (#1840): those it may change, and whether

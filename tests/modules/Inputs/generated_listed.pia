@@ -1,0 +1,8 @@
+module Lib.Table : Api
+interface Api = sig
+  let table : [u8; 2]
+  let spec at : (x : int{0..1}) -> u8
+end
+let meta make () : item = `( let table : [u8; 2] = [5; 6] )
+let spec at (x : int{0..1}) : u8 = table.[x]
+make ()

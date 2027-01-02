@@ -2489,6 +2489,23 @@ std::map<std::string, int> undefinedExports(const Node &program,
   return out;
 }
 
+// Whether metaprograms write some of `program`'s items: it calls one at the
+// top level, as `make ()`, or derives one from a type.
+bool writesItems(const Node &program) {
+  bool found = false;
+  for (const NodePtr &item : program.kids) {
+    if (item->kind == N::ExprItem)
+      return true;
+    preorder(*item, [&](const Node &n) {
+      found |= n.kind == N::Attribute && n.text == "derive";
+      return !found;
+    });
+    if (found)
+      return true;
+  }
+  return false;
+}
+
 // The items of `generated` that `iface` exports with their definitions and
 // `missing` names, as the definitions importers read: with plain names, and
 // the contract each takes from the interface if it states none (ADR 0077).
@@ -2614,6 +2631,66 @@ bool needsGenerated(const Node &program) {
   for (const NodePtr &item : program.kids)
     if (item->kind == N::Interface && !undefinedExports(program, *item).empty())
       return true;
+  return false;
+}
+
+// The `with` clause of the type an interface shows at `k`, or null.
+static const Node *shownWith(const Node &k) {
+  if (k.kind != N::SigType || k.kids.empty())
+    return nullptr;
+  const Node *type = k.kids[0].get();
+  if (type->kind == N::Lambda && !type->kids.empty())
+    type = type->kids.back().get();
+  return type->kind == N::TypeValue && type->kids.size() > 3
+             ? type->kids[3].get()
+             : nullptr;
+}
+
+bool exportsUnknownNames(const Node &program) {
+  if (!writesItems(program))
+    return false;
+  std::set<std::string> known{"result", "concept", "min", "max"};
+  for (const auto &[name, full] : importNames(program).unqualified)
+    known.insert(name);
+  for (const NodePtr &item : program.kids)
+    known.insert(item->text);
+  // `part` is what importers read of `exported`.
+  auto unknownIn = [&](const Node &exported, const Node &part) {
+    std::set<std::string> uses, bound;
+    namesIn(part, uses);
+    // No name is bound and also an item's (ADR 0022), so where it is bound
+    // does not matter.
+    preorder(exported, [&](const Node &n) {
+      for (size_t i = 0; i < n.kids.size(); ++i)
+        for (std::string &b : boundAround(n, i))
+          bound.insert(std::move(b));
+      return true;
+    });
+    return std::any_of(uses.begin(), uses.end(), [&](const std::string &u) {
+      return u.find('.') == std::string::npos && !known.contains(u) &&
+             !bound.contains(u) && !isCoreBuiltin(u) && !isBuiltinTypeName(u);
+    });
+  };
+  for (const NodePtr &item : program.kids) {
+    // A theory goes into every artifact of its module.
+    if (item->kind == N::Theory && unknownIn(*item, *item))
+      return true;
+    if (item->kind != N::Interface)
+      continue;
+    std::set<std::string> inlined;
+    for (const NodePtr &k : item->kids) {
+      if (const Node *with = shownWith(*k); with && unknownIn(*k, *with))
+        return true;
+      if (inlinedSig(*k, *item))
+        inlined.insert(k->text);
+    }
+    NeededByEntry byEntry;
+    byEntry.add(*item);
+    for (const NodePtr &def : program.kids)
+      if (inlined.contains(def->text) &&
+          (inlinedItem(*def) || byEntry.has(*def)) && unknownIn(*def, *def))
+        return true;
+  }
   return false;
 }
 

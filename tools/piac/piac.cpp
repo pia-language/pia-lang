@@ -3994,13 +3994,15 @@ int main(int argc, char **argv) {
 #endif
     }
     // An interface may export the definition of a function that one of the
-    // module's metaprograms writes, such as a spec function (#1863). It is
-    // the one thing an artifact needs metaprograms run for, on a copy, since
-    // the interface is otherwise the source as written.
+    // module's metaprograms writes, such as a spec function (#1863), and a
+    // definition it exports may use an item that one writes, which it must
+    // then list (#2607). An artifact needs metaprograms run for nothing else,
+    // and on a copy, since the interface is otherwise the source as written.
     std::vector<pia::syntax::NodePtr> generated;
-    bool fromMeta = !diags.hasErrors() && !contracts &&
-                    (emitInterface || codegen) &&
-                    pia::syntax::needsGenerated(*tree);
+    bool fromMeta =
+        !diags.hasErrors() && !contracts && (emitInterface || codegen) &&
+        (pia::syntax::needsGenerated(*tree) ||
+         (emitInterface && pia::syntax::exportsUnknownNames(*tree)));
     if (fromMeta) {
       pia::syntax::NodePtr copy = pia::syntax::clone(*tree);
       pia::syntax::Diagnostics ignored; // compiling the program reports them
