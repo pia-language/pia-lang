@@ -19,6 +19,19 @@ without: the promise of the start, that of each call which may write, and that
 the calls looked at are those that take any state the fact reads, not only one
 of them. `open_needed` is why the fact has to read a state as it was when it was
 opened: after a call that comes later in the same function, it may be another.
+
+While a function that was passed a state runs, other code may open the state as
+well, where the function calls code that it was given. `Run` is one run of such
+a function, with the worlds that the others found when they opened the state, to
+any depth. `Claimed` is the rule of tools/pia-check/Entered.pia: a goal says the
+invariant right before each such call and at the end, and nothing between writes
+the state. `opened_sound` shows that then whoever opens the state finds the
+invariant, and that it holds after the call too. `goal_needed` is a run without
+the goal where somebody finds another number.
+
+In a copy of a generic function a goal has no terms, so tools/pia-check/Echoes.pia
+compares the code that gives it with the code that gives the fact. `Same` is that
+comparison, and `echoes_right` shows that the two give one value.
 -/
 namespace Pia.Lasting
 
@@ -186,5 +199,103 @@ theorem open_needed : ∃ (o : Op) (w w' : World),
     ⟨fun s h => ite_eq_right (by intro e; exact h 0 (by rw [e]; rfl)), fun _ => 3,
       fun i s h => by rw [onto_only h]; rfl, by decide⟩,
     by decide, by decide⟩
+
+/-- What a function that was passed a state does: write it, show a goal that its
+invariant holds, run code that may open it, or anything else. -/
+inductive Act
+  | write
+  | goal
+  | other
+  | rest
+
+/-- A run from one world to another, with the worlds that the code it ran found
+when it opened the state. A goal is proved, so it holds where a run comes to it.
+Code that may open the state does so any number of times, and each time a
+function with one of `bodies` is passed it. -/
+inductive Run (inv : World → Prop) (bodies : List Act → Prop) :
+    List Act → World → World → List World → Prop
+  | done {w} : Run inv bodies [] w w []
+  | write {acts w w' e seen} : Run inv bodies acts w' e seen → Run inv bodies (.write :: acts) w e seen
+  | goal {acts w e seen} : inv w → Run inv bodies acts w e seen → Run inv bodies (.goal :: acts) w e seen
+  | rest {acts w e seen} : Run inv bodies acts w e seen → Run inv bodies (.rest :: acts) w e seen
+  | back {acts w e seen} : Run inv bodies acts w e seen → Run inv bodies (.other :: acts) w e seen
+  | opens {acts body w w' e seen seen'} : bodies body → Run inv bodies body w w' seen →
+      Run inv bodies (.other :: acts) w' e seen' →
+      Run inv bodies (.other :: acts) w e (w :: seen ++ seen')
+
+/-- A goal comes before each act that may open the state, and before the end,
+and no write is in between. `known` is whether the last was a goal. -/
+def Claimed : Prop → List Act → Prop
+  | known, [] => known
+  | _, .write :: acts => Claimed False acts
+  | _, .goal :: acts => Claimed True acts
+  | known, .rest :: acts => Claimed known acts
+  | known, .other :: acts => known ∧ Claimed True acts
+
+/-- Whoever opens the state finds its invariant, and it holds at the end. With
+`acts` no more than `.other`, that is so right after such code ran. -/
+theorem opened_sound {inv : World → Prop} {bodies : List Act → Prop}
+    (each : ∀ b, bodies b → Claimed True b) {acts : List Act} {w e : World} {seen : List World}
+    (r : Run inv bodies acts w e seen) :
+    ∀ known : Prop, Claimed known acts → (known → inv w) → inv e ∧ ∀ v ∈ seen, inv v := by
+  induction r with
+  | done => exact fun _ c h => ⟨h c, fun _ m => nomatch m⟩
+  | write _ ih => exact fun _ c _ => ih False c False.elim
+  | goal i _ ih => exact fun _ c _ => ih True c fun _ => i
+  | rest _ ih => exact fun k c h => ih k c h
+  | back _ ih => exact fun _ c h => ih True c.2 fun _ => h c.1
+  | @opens acts body w w' e seen seen' b _ _ inner outer =>
+    intro k c h
+    have i := inner True (each body b) fun _ => h c.1
+    have o := outer True ⟨trivial, c.2⟩ fun _ => i.1
+    refine ⟨o.1, fun v m => ?_⟩
+    rcases List.mem_cons.mp m with rfl | m
+    · exact h c.1
+    · exact (List.mem_append.mp m).elim (i.2 v) (o.2 v)
+
+/-- A function that writes the state and then runs such code, and shows no more
+than that the invariant holds at the end. -/
+theorem goal_needed : ∃ (inv : World → Prop) (bodies : List Act → Prop) (w e v : World)
+    (seen : List World), (∀ b, bodies b → Claimed True b) ∧ inv w ∧
+    Run inv bodies [.write, .other, .write, .goal] w e seen ∧ v ∈ seen ∧ ¬ inv v := by
+  have short (w : World) : Run (fun w => w 0 = 7) (fun b => b = [.write, .goal]) [.write, .goal] w (fun _ => 7) [] :=
+    .write (.goal rfl .done)
+  exact ⟨fun w => w 0 = 7, fun b => b = [.write, .goal], fun _ => 7, fun _ => 7, fun _ => 0, _,
+    fun b h => by rw [h]; exact trivial, rfl,
+    .write (w' := fun _ => 0) (.opens (body := [.write, .goal]) rfl (short _) (.back (short _))),
+    .head _, by decide⟩
+
+/-- What gives a value of a function: a constant, a read of a state, or something
+that gives the same for the same operands. -/
+inductive Made
+  | const (n : Nat)
+  | read (s : Nat)
+  | one (f a : Nat)
+  | two (f a b : Nat)
+
+/-- The values of a function are those that its code gives, where each read of a
+state finds `w`. -/
+def Gives (m : Means) (w : World) (code : Nat → Made) (val : Nat → Nat) : Prop :=
+  ∀ v, val v = match code v with
+    | .const n => n
+    | .read s => w s
+    | .one f a => m.one f (val a)
+    | .two f a b => m.two f (val a) (val b)
+
+/-- Value p of one function and q of another are worked out alike. -/
+inductive Same (c d : Nat → Made) : Nat → Nat → Prop
+  | const {p q n} : c p = .const n → d q = .const n → Same c d p q
+  | read {p q s} : c p = .read s → d q = .read s → Same c d p q
+  | one {p q f a b} : c p = .one f a → d q = .one f b → Same c d a b → Same c d p q
+  | two {p q f a b a' b'} : c p = .two f a b → d q = .two f a' b' → Same c d a a' →
+      Same c d b b' → Same c d p q
+
+theorem echoes_right {m : Means} {w : World} {c d : Nat → Made} {x y : Nat → Nat}
+    (hc : Gives m w c x) (hd : Gives m w d y) {p q : Nat} (h : Same c d p q) : x p = y q := by
+  induction h with
+  | const e e' => rw [hc, hd, e, e']
+  | read e e' => rw [hc, hd, e, e']
+  | one e e' _ ih => rw [hc, hd, e, e']; simp only [ih]
+  | two e e' _ _ i j => rw [hc, hd, e, e']; simp only [i, j]
 
 end Pia.Lasting

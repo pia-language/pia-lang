@@ -4175,9 +4175,11 @@ int main(int argc, char **argv) {
     }
     // Module state (ADR 0120): every function that uses a state takes it
     // as a buffer, and the functions entered from outside get wrappers that
-    // bind the states' globals.
+    // bind the states' globals. An interface is the source as written, whose
+    // metaprograms have not run: what a static's type is may not show yet.
     pia::sema::ModuleState moduleState;
-    if (!diags.hasErrors() && mode != "--dump-ast" &&
+    if (!diags.hasErrors() && mode != "--dump-ast" && mode != "--check" &&
+        !emitInterface &&
         (!statics.empty() || moduleInit.has || !moduleInit.imported.empty() ||
          std::any_of(tree->kids.begin(), tree->kids.end(),
                      [](const pia::syntax::NodePtr &k) {
