@@ -7,6 +7,7 @@ set -eu
 piac=$2
 check=$3
 opened=$4
+full=$5
 
 core=$tmp/opened.core
 "$piac" --verify --no-lint --core-file="$core" "$opened" >/dev/null ||
@@ -14,14 +15,18 @@ core=$tmp/opened.core
 expect 0 "$core" "3 more are the invariant of a module's state"
 expect 0 "$core" "0 more are taken on the compiler's word"
 
-fns=$(word 1)
-ops=$(word 2)
-named=$((9 + 6 * fns))
-callee=$((named + 2 * ops))
-detail=$((named + 7 * ops + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * fns))
-uses=$((detail + 8 * ops))
-strings=$((uses + $(word 7) + 4 * $(word 8)))
-text=$((8 + 4 * (strings + $(word 0))))
+# laid_out: where the tables of $core are.
+laid_out() {
+  fns=$(word 1)
+  ops=$(word 2)
+  named=$((9 + 6 * fns))
+  callee=$((named + 2 * ops))
+  detail=$((named + 7 * ops + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 3 * fns))
+  uses=$((detail + 8 * ops))
+  strings=$((uses + $(word 7) + 4 * $(word 8)))
+  text=$((8 + 4 * (strings + $(word 0))))
+}
+laid_out
 
 # broken <file>: the functions that assume an invariant which may not hold.
 broken() {
@@ -80,4 +85,14 @@ first=$((uses + $(word $((detail + 4 * ops + at - 1)))))
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" "$first" "$(word $((first + 1)))"
 is "one state twice" "$(broken "$tmp/bad.core")" "spread_of+widen"
+
+# A state that owns what it holds is full at the start and after each use.
+core=$tmp/full.core
+"$piac" --verify --no-lint --core-file="$core" "$full" >/dev/null || fail "piac, on full_state"
+expect 0 "$core" "2 more are the invariant of a module's state"
+expect 0 "$core" "0 more are taken on the compiler's word"
+laid_out
+swap=$(string __pia_stateful_swap)
+bump=$(string __pia_stateful_bump)
+is "a call that leaves the state by another contract" "$(each "$callee" "$swap" "$bump")" " bump+swap"
 echo PASS

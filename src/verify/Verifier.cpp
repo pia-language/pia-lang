@@ -2452,6 +2452,14 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
   // A function's own goals assume its contract.
   for (const auto &[name, width] : terms.widths)
     called.emplace(name, width);
+  // And that of a wrapper assumes that a state, which may be another module's,
+  // starts as the function that gives its first value promises.
+  for (const auto &[name, width] : terms.widths)
+    if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
+      fn.walk([&, w = width](StateOp op) {
+        if (auto starts = op->getAttrOfType<mlir::StringAttr>("pia.starts"))
+          called.emplace(starts.str(), w);
+      });
   // And a definition has the bodies of functions that are no specification,
   // which their contracts say.
   for (const auto &[name, width] : meant)
