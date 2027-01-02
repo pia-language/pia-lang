@@ -9,5 +9,5 @@
 // SPANS-NOT: failed
 // SPANS: 394 proved, 0 failed, 0 skipped
 // TIERS-NOT: failed
-// TIERS: 1009 proved, 0 failed, 0 skipped
+// TIERS: 1016 proved, 0 failed, 0 skipped
 *)

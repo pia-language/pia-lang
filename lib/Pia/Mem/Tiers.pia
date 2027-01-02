@@ -252,6 +252,18 @@ let lemma housed_took (r : region) (t : tier r) (q : tier r) (k : u32) (i : u64)
   requires t.spare = (if q.spare = run_of (i >> 9) k + 1 then 0 else q.spare)
   ensures housed t k
   with housed
+= housed_took_at t q k i
+
+(* What housed_took says of the live blocks, with take's effect stated
+   as one fact, so its goal does not carry housed's other parts. *)
+let lemma housed_took_at (r : region) (t : tier r) (q : tier r) (k : u32) (i : u64) : unit
+  requires q.seen <= t.seen
+  requires forall (x : u64). Pia.Mem.Blocks.Blocks.live t.p.heap x ==> x = i || Pia.Mem.Blocks.Blocks.live q.p.heap x
+  requires forall (x : u64). Pia.Mem.Blocks.Blocks.live q.p.heap x ==> (run_of (x >> 9) k < q.seen && q.map.at.[run_of (x >> 9) k] > 0 && run_of (x >> 9) k + 1 <> q.spare)
+  requires forall (h in 0 .. q.seen). t.map.at.[h] = q.map.at.[h] || (q.map.at.[h] = 0 && t.map.at.[h] > 0)
+  requires run_of (i >> 9) k < t.seen && t.map.at.[run_of (i >> 9) k] > 0
+  requires t.spare = (if q.spare = run_of (i >> 9) k + 1 then 0 else q.spare)
+  ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live t.p.heap x ==> (run_of (x >> 9) k < t.seen && t.map.at.[run_of (x >> 9) k] > 0 && run_of (x >> 9) k + 1 <> t.spare)
 = ()
 
 (* No block more is live. *)
