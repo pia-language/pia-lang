@@ -11,7 +11,10 @@
    - a buffer of numbers starts at a multiple of the bytes that one takes, unless
      it is empty (`straight`); and
    - a view starts at the address that it was asked for at (`begun`), and has the
-     length that it was asked for with (`viewed`).
+     length that it was asked for with (`viewed`). Where it is of numbers in
+     bytes that were lent, piac's term for that says none where the address is
+     no multiple of 2, 4 or 8, so the operation before it has to be an `assert`
+     that it is one (`evened`).
 
    Where the address is asked for on one side of an `if`, the fact says so only
    of the runs that go there (`beneath`), which is no more than the rule gives.
@@ -32,8 +35,8 @@
 module Pia.Check.Starts : Starts
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
-import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, row, mark, meaning, from_row, nth_arg }
-import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, of_two, near, wide_as, spelt, is_spelt, exactly, zero, is_known, is_zero, the_term, the_operand, does_have, is_of_two, of_one, is_of_one, the_width, is_exactly, breadth, the_breadth }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Forms.Forms { base, notes, known, term_at, operand, has, top, the_top, of_two, near, wide_as, spelt, is_spelt, exactly, zero, is_known, is_zero, the_term, the_operand, does_have, is_of_two, of_one, is_of_one, the_width, is_exactly, breadth, the_breadth }
 import Pia.Check.Names.Names { is_measurable, is_owned, long_at, made_by, measurable, owned, the_long }
 
 interface Starts = sig
@@ -86,10 +89,15 @@ interface Starts = sig
   let spec begun : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (w : u32) -> (x : u32) -> (s : u32) -> bool
   (** It says that the address s is no more than the greatest. *)
   let spec topped : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (s : u32) -> bool
+  (** Term z is 2, 4 or 8, and m is 1 less. *)
+  let spec power : (c : core) -> (l : logic) -> (b : base) -> (m : u32) -> (z : u32) -> bool
+  (** Term w is y where a multiple of 2, 4 or 8 is asked of a number, and 0
+      where it is not one, and operation o is an `assert` that it is. *)
+  let spec evened : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (w : u32) -> (y : u32) -> bool
   (** The buffer v is a view, and its length is what was asked for. *)
-  let spec viewed : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (v : u32) -> bool
-  let is_viewed : (c : core) -> (k : code) -> (n : notes) -> (f : usize) -> (b : base) -> (v : u32) -> bool
-    ensures result = viewed c k n f b v
+  let spec viewed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (v : u32) -> bool
+  let is_viewed : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (v : u32) -> bool
+    ensures result = viewed c k l n f b v
   (** What term w says, or, for `g ==> p`, what it says where g holds. *)
   let spec beneath : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> u32
   (** Term w says that value y with value z is no more than the greatest
@@ -369,15 +377,63 @@ with topped
   let t = nth_arg l (tb + w) 1 in
   is_of_two c l b w 30 s t && is_exactly c l b t (max u64) && the_breadth c l b s >= 80
 
-let spec viewed (c : core) (k : code) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
-= let o = maker n b v in
-  sole c k f b o 224 2 v && known n b (operand k o 1) && flag n.size (b.value + operand k o 1) <= 65 && long_at k b v = term_at k b (operand k o 1)
+let spec power (c : core) (l : logic) (b : base) (m : u32) (z : u32) : bool @opaque
+= exactly c l b m 1 && exactly c l b z 2 || exactly c l b m 3 && exactly c l b z 4 || exactly c l b m 7 && exactly c l b z 8
 
-let is_viewed (c : core) (k : code) (n : notes) (f : usize) (b : base) (v : u32) : bool
+let is_power (c : core) (l : logic) (b : base) (m : u32) (z : u32) : bool
+  ensures result = power c l b m z
+with power
+= is_exactly c l b m 1 && is_exactly c l b z 2 || is_exactly c l b m 3 && is_exactly c l b z 4 || is_exactly c l b m 7 && is_exactly c l b z 8
+
+let spec evened (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) (y : u32) : bool @opaque
+= let e = operand k o 0 in
+  let d = term_at k b e in
+  let q = arg_of l (b.term + w) 0 in
+  let g = arg_of l (b.term + q) 0 in
+  let h = arg_of l (b.term + d) 0 in
+  let t = arg_of l (b.term + g) 0 in
+  top c l b w = 36 && takes l (b.term + w) 3 && arg_of l (b.term + w) 1 = y && zero c l b (arg_of l (b.term + w) 2) &&
+  of_two c l b q 27 g (arg_of l (b.term + q) 1) && zero c l b (arg_of l (b.term + q) 1) && of_two c l b g 46 t (arg_of l (b.term + g) 1) &&
+  means c.class c.oname o = 5 && has k o 1 && known n b e &&
+  of_two c l b d 27 h (arg_of l (b.term + d) 1) && zero c l b (arg_of l (b.term + d) 1) && of_two c l b h 44 t (arg_of l (b.term + h) 1) &&
+  power c l b (arg_of l (b.term + g) 1) (arg_of l (b.term + h) 1) && breadth c l b t >= 80
+
+let is_evened (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (w : u32) (y : u32) : bool
+  ensures result = evened c k l n b o w y
+with evened
+= let tb : usize = b.term in
+  let e = the_operand k o 0 in
+  let d = the_term k b e in
+  let q = nth_arg l (tb + w) 0 in
+  let g = nth_arg l (tb + q) 0 in
+  let h = nth_arg l (tb + d) 0 in
+  let t = nth_arg l (tb + g) 0 in
+  let m = nth_arg l (tb + g) 1 in
+  let z = nth_arg l (tb + h) 1 in
+  let i = nth_arg l (tb + q) 1 in
+  let j = nth_arg l (tb + d) 1 in
+  the_top c l b w = 36 && is_takes l (tb + w) 3 && nth_arg l (tb + w) 1 = y && is_zero c l b (nth_arg l (tb + w) 2) &&
+  is_of_two c l b q 27 g i && is_zero c l b i && is_of_two c l b g 46 t m &&
+  meaning c.class c.oname o = 5 && does_have k o 1 && is_known n b e &&
+  is_of_two c l b d 27 h j && is_zero c l b j && is_of_two c l b h 44 t z &&
+  is_power c l b m z && the_breadth c l b t >= 80
+
+let spec viewed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool @opaque
+= let o = maker n b v in
+  let y = term_at k b (operand k o 1) in
+  sole c k f b o 224 2 v && known n b (operand k o 1) && flag n.size (b.value + operand k o 1) <= 65 &&
+  (long_at k b v = y ||
+   o > start c.fend f && get c.parent (o -| 1) = get c.parent o && get k.region (o -| 1) = get k.region o && evened c k l n b (o -| 1) (long_at k b v) y)
+
+let is_viewed (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (v : u32) : bool
 with viewed
 = let vb : usize = b.value in
   let o = the_maker n b v in
-  is_sole c k f b o 224 2 v && is_known n b (the_operand k o 1) && mark n.size (vb + the_operand k o 1) <= 65 && the_long k b v = the_term k b (the_operand k o 1)
+  let w = the_long k b v in
+  let y = the_term k b (the_operand k o 1) in
+  is_sole c k f b o 224 2 v && is_known n b (the_operand k o 1) && mark n.size (vb + the_operand k o 1) <= 65 &&
+  (w = y ||
+   o > from_row c.fend f && row c.parent (o - 1) = row c.parent o && row k.region (o - 1) = row k.region o && is_evened c k l n b (o - 1) w y)
 
 let spec beneath (c : core) (l : logic) (b : base) (w : u32) : u32 @opaque
 = if of_two c l b w 20 (arg_of l (b.term + w) 0) (arg_of l (b.term + w) 1) then arg_of l (b.term + w) 1 else w

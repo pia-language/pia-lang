@@ -41,3 +41,12 @@ let down_to (n : i16) : i32
     invariant c = i + 100
   do c <- c + 1 done;
   c
+
+(* Between two numbers below 0. *)
+let under () : i32
+  ensures result = 2
+= let c : mutable i32 = 0 in
+  for i in -5i32 .. -3
+    invariant c = i + 5
+  do c <- c + 1 done;
+  c

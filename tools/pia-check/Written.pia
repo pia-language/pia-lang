@@ -33,7 +33,11 @@
      what that value has for it (Pia.Check.Parts): piac lets no function write
      to one; or
    - v is a row that the code loaded from another buffer, and w reads, at the
-     term of the index, what that buffer had then; or
+     term of the index, what that buffer had then: the row has that for as long as
+     nothing writes it, which nothing did that left the buffer what it has, or
+     put another slice there (`outlasts`); or
+   - that operation marks a slot of v, which holds slices, as moved out of: v has
+     what it had (`restores`); or
    - v is a slice that starts where another buffer does, and w is what that has in
      the same state, whose elements are at the same places; or
    - v is what a call gives back of its operands as it is, and w is what that has
@@ -51,7 +55,7 @@
    tests/lean/Raised.lean proves the rule (`put_right`, `kept_since`,
    `apart_right`, `chosen_right`, `copied_right`, `back_right`, `front_right`,
    `picked_right`, `fills_right`, `element_kept`, `flows_right`,
-   `forgets_right`). *)
+   `forgets_right`, `outlasts_right`, `restores_right`). *)
 module Pia.Check.Written : Written
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -266,6 +270,16 @@ interface Written = sig
     ensures result = entered c k l n b y v w
   let spec row_in : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (w : u32) -> u32
 
+  (** The store p puts a slice in the buffer x, which writes no element of v, a
+      slice of integers that is a row of it. *)
+  let spec swaps : (c : core) -> (k : code) -> (b : base) -> (v : u32) -> (x : u32) -> (p : usize) -> bool
+  (** p leaves what v has, or what the buffer has that v is a row of, or is such a
+      store. *)
+  let spec outlasts : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
+  (** The store p marks a slot of v as moved out of: it stores the row there that the
+      code loaded from it, and nothing between did anything to v, so each row
+      has what it had. *)
+  let spec restores : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (p : usize) -> bool
   (** Whether v was read from where a slice had just been stored, and the slice: the
       two are then one. *)
   let spec lays : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (x : u32) -> (p : usize) -> (w : u32) -> bool
@@ -696,6 +710,24 @@ let spec handed (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : da
 = let x = yielded k n b y v second in
   if from_start c k l n b y x then operand k (maker n b x) 0 else x
 
+let spec restores (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
+= let x = operand k p 0 in
+  let m = maker n b x in
+  means c.class c.oname p = 105 && means c.class k.detail p = 147 && has k p 3 && operand k p 1 = v && goes_on c k p &&
+  relaid c k n b y x && operand k m 0 = v && known n b (operand k p 2) && term_at k b (operand k m 1) = term_at k b (operand k p 2) &&
+  m < p && (forall (j in m .. p). goes_on c k j && (get n.since (j + 1) = get n.since j || leaves c k n b y v j))
+
+let spec swaps (c : core) (k : code) (b : base) (v : u32) (x : u32) (p : usize) : bool @opaque
+= let q = means c.class k.types (b.value + operand k p 0) in
+  means c.class c.oname p = 105 && has k p 3 && operand k p 1 = x && goes_on c k p && (q = 109 || q = 202) && means c.class k.types (b.value + v) = 202
+
+(* Whether p leaves what v has, as `same_since`, or v is a row of a buffer that p
+   leaves what it has: its rows are that. Or p puts another slice in that
+   buffer. *)
+let spec outlasts (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
+= let x = operand k (maker n b v) 0 in
+  same_since c k n b y v p || relaid c k n b y v && (same_since c k n b y x p || swaps c k b v x p)
+
 let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (v : u32) (s : u32) (w : u32) : bool @opaque
   decreases rank s w v
 = let p : usize = b.op + (if s = 0 then 0 else s - 1) in
@@ -713,12 +745,13 @@ let rec spec has_then (c : core) (k : code) (l : logic) (n : notes) (b : base) (
      nearer (get n.since (arm n b v false)) s (arg_of l (b.term + w) 1) w (handed c k l n b y v false) v && has_then c k l n b y (handed c k l n b y v false) (get n.since (arm n b v false)) (arg_of l (b.term + w) 1)) &&
     (told c l n b y (handed c k l n b y v true) (get n.since (arm n b v true)) (arg_of l (b.term + w) 2) ||
      nearer (get n.since (arm n b v true)) s (arg_of l (b.term + w) 2) w (handed c k l n b y v true) v && has_then c k l n b y (handed c k l n b y v true) (get n.since (arm n b v true)) (arg_of l (b.term + w) 2)) ||
-  s <> 0 && (if copied c k y v p then sooner s' s w w (operand k p 0) v && has_then c k l n b y (operand k p 0) s' w
+  s <> 0 && (if restores c k n b y v p then sooner s' s w w v v && has_then c k l n b y v s' w
+             else if copied c k y v p then sooner s' s w w (operand k p 0) v && has_then c k l n b y (operand k p 0) s' w
              else if born c k n b y v p then lacking c l (get k.types (b.value + v)) = false && cleared_all c l b w 7
              else if puts_row c k l n b y v p w then sooner (row_since c k n b y p) s (arg_of l (b.term + w) 0) w v v && has_then c k l n b y v (row_since c k n b y p) (arg_of l (b.term + w) 0) &&
                   sooner s' s (arg_of l (b.term + w) 2) w (operand k p 0) v && has_then c k l n b y (operand k p 0) s' (arg_of l (b.term + w) 2)
              else if puts c k l n b y v p w || fills c k l n b y v p w then sooner s' s (arg_of l (b.term + w) 0) w v v && has_then c k l n b y v s' (arg_of l (b.term + w) 0)
-             else if same_since c k n b y v p then sooner z s w w v v && has_then c k l n b y v z w
+             else if outlasts c k n b y v p then sooner z s w w v v && has_then c k l n b y v z w
              else meets c k l n b p w && sooner i s (arg_of l (b.term + w) 1) w v v && sooner s' s (arg_of l (b.term + w) 2) w v v &&
                   has_then c k l n b y v i (arg_of l (b.term + w) 1) && has_then c k l n b y v s' (arg_of l (b.term + w) 2))
 
@@ -1276,6 +1309,36 @@ with relaid
   else v = (if i = 1 then y.given else row k.made (if m = 0 then 0 else m - 1)) &&
     (does_have k m 2 || does_have k m 3) && (q = 107 || q = 109 || q = 202) && is_known n b (the_operand k m 1)
 
+let does_restore (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : int{0..0xffff_ffff_fff0}) : bool
+  ensures result = restores c k n b y v p
+with restores
+= if meaning c.class c.oname p <> 105 || meaning c.class k.detail p <> 147 || does_have k p 3 = false then false
+  else (
+    let x = the_operand k p 0 in
+    let m = the_maker n b x in
+    if the_operand k p 1 <> v || does_go_on c k p = false || is_relaid c k n b y x = false || the_operand k m 0 <> v || is_known n b (the_operand k p 2) = false then false
+    else if the_term k b (the_operand k m 1) <> the_term k b (the_operand k p 2) || m >= p then false
+    else (
+      let j : mutable usize = m in
+      while j < p && does_go_on c k j && (row n.since (j + 1) = row n.since j || does_leave c k n b y v j)
+        invariant m <= j && j <= p
+        invariant forall (i in m .. j). goes_on c k i && (get n.since (i + 1) = get n.since i || leaves c k n b y v i)
+        decreases p - j
+      do j <- j + 1 done;
+      j >= p))
+
+let does_outlast (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : int{0..0xffff_ffff_fff0}) : bool
+  ensures result = outlasts c k n b y v p
+with outlasts, swaps
+= let vb : usize = b.value in
+  let x = the_operand k (the_maker n b v) 0 in
+  if is_same_since c k n b y v p then true
+  else if is_relaid c k n b y v = false then false
+  else if is_same_since c k n b y x p then true
+  else (
+    let q = meaning c.class k.types (vb + the_operand k p 0) in
+    meaning c.class c.oname p = 105 && does_have k p 3 && the_operand k p 1 = x && does_go_on c k p && (q = 109 || q = 202) && meaning c.class k.types (vb + v) = 202)
+
 let the_laid_in (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : u32
   ensures result = laid_in c k n b y v
 with laid_in
@@ -1310,14 +1373,15 @@ with has_then
     let at : usize = b.term + w in
     let p : usize = ob + (s - 1) in
     let s' = row n.since p in
-    if is_copied c k y v p then is_sooner s' s w w (the_operand k p 0) v && is_has_then c k l n b y (the_operand k p 0) s' w
+    if does_restore c k n b y v p then is_sooner s' s w w v v && is_has_then c k l n b y v s' w
+    else if is_copied c k y v p then is_sooner s' s w w (the_operand k p 0) v && is_has_then c k l n b y (the_operand k p 0) s' w
     else if is_born c k n b y v p then is_lacking c l (row k.types (b.value + v)) = false && is_cleared_all c l b w 7
     else if does_put_row c k l n b y v p w then (
       let z = the_row_since c k n b y p in
       let u = the_operand k p 0 in
       is_sooner z s (nth_arg l at 0) w v v && is_has_then c k l n b y v z (nth_arg l at 0) && is_sooner s' s (nth_arg l at 2) w u v && is_has_then c k l n b y u s' (nth_arg l at 2))
     else if does_put c k l n b y v p w || does_fill c k l n b y v p w then is_sooner s' s (nth_arg l at 0) w v v && is_has_then c k l n b y v s' (nth_arg l at 0)
-    else if is_same_since c k n b y v p then (
+    else if does_outlast c k n b y v p then (
       let z = row n.since (the_back c k b p) in
       is_sooner z s w w v v && is_has_then c k l n b y v z w)
     else if does_meet c k l n b p w = false then false
@@ -1370,6 +1434,7 @@ let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : 
     let j = row since (the_arm n b v true) in
     (if is_nearer i s (nth_arg l at 1) w u v then give_then c k l b y by one two since own held still u i (nth_arg l at 1) least else give_plain c l b y own held still u i (nth_arg l at 1) least);
     if is_nearer j s (nth_arg l at 2) w u' v then give_then c k l b y by one two since own held still u' j (nth_arg l at 2) least else give_plain c l b y own held still u' j (nth_arg l at 2) least)
+  else if s <> 0 && does_restore c k n b y v p then (if is_sooner s' s w w v v then give_then c k l b y by one two since own held still v s' w least else ())
   else if s <> 0 && is_copied c k y v p then (
     if is_sooner s' s w w (the_operand k p 0) v then give_then c k l b y by one two since own held still (the_operand k p 0) s' w least else ())
   else if s <> 0 && is_born c k n b y v p then (if q = 22 then give_told c l b y own held still v s w least else ())
@@ -1381,7 +1446,7 @@ let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : 
     if is_sooner s' s (nth_arg l at 2) w x v then give_then c k l b y by one two since own held still x s' (nth_arg l at 2) least else ())
   else if s <> 0 && q = 38 && meaning c.class c.oname p = 105 && the_root c k n b y (the_operand k p 1) = v && (y.slots = 0 || is_element_kept c k b p = false) then (
     if is_sooner s' s (nth_arg l at 0) w v v then give_then c k l b y by one two since own held still v s' (nth_arg l at 0) least else ())
-  else if s <> 0 && is_same_since c k n b y v p then (
+  else if s <> 0 && does_outlast c k n b y v p then (
     let z = row since (the_back c k b p) in
     if is_sooner z s w w v v then give_then c k l b y by one two since own held still v z w least else ())
   else if q = 22 then give_told c l b y own held still v s w least

@@ -114,6 +114,12 @@ vector_push=${108}
 given_slice=${109}
 called_under=${110}
 below_zero=${111}
+called_in_loop=${112}
+called_in_spec=${113}
+evened=${114}
+remainders=${115}
+passed_rows=${116}
+kept_rows=${117}
 
 asks() {
   said "$1" "$line"
@@ -568,8 +574,8 @@ if turn; then
   line=" promises that calls rely on are what a goal of the function called claims"
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   [ "$(asks "$core")" = 10 ] || fail "$(asks "$core") promises are what a goal or the code says, not 10"
-  renamed "func.call 8" "func.return 9" "smt.apply_func 9"
-  code 10 30 16 28
+  renamed "func.call 9" "func.return 10" "smt.apply_func 9"
+  code 10 27 16 28
 fi
 
 # The same of a contract in more bits than its function's goals have, which are
@@ -982,7 +988,7 @@ if turn; then
   expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
   renamed "pia.to_bits 2" "smt.bv.concat 2" "smt.bv<0> : !smt.bv<36> 4" \
     "smt.bv<0> : !smt.bv<4> 4" "smt.bv<0> : !smt.bv<100> 4"
-  code 5 8 1 55
+  code 5 11 1 55
 fi
 
 # What goals take a function of a specification to mean is what its code gives.
@@ -2066,20 +2072,21 @@ fi
 
 # A loop whose bounds may be less than 0: what piac says of its variable after
 # it can be met where the end is no greater than a number that is not the
-# greatest there is, which the end's type says here. It is not known with
+# greatest there is, which the end's type says here, or the end is a number with
+# a minus before it. It is not known with
 # another number there, of a start other than the loop's, or of a loop that is
 # no loop.
 if turn; then
   core=$tmp/below_zero.core
   "$piac" --verify --no-lint --core-file="$core" "$below_zero" >/dev/null ||
     fail "piac, on below_zero"
-  expect 0 "$core" "20 goals ask what the rules here say of the code"
-  expect 0 "$core" "20 more are a loop's invariant"
+  expect 0 "$core" "24 goals ask what the rules here say of the code"
+  expect 0 "$core" "26 more are a loop's invariant"
   expect 0 "$core" "0 more are taken on the compiler's word"
   as_other "smt.bv.constant value=#smt.bv<2147483647> : !smt.bv<68>" \
     "smt.bv.constant value=#smt.bv<-147573952589676412927> : !smt.bv<68>"
-  expect 0 "$tmp/bad.core" "17 more are a loop's invariant"
-  expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
+  expect 0 "$tmp/bad.core" "21 more are a loop's invariant"
+  expect 0 "$tmp/bad.core" "5 more are taken on the compiler's word"
   while IFS=/ read -r from to n m; do
     swapped "$from" "$to"
     expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
@@ -2087,8 +2094,141 @@ if turn; then
   done <<'END'
 bv<-20>/bv<-21>/3/1
 bv<-100>/bv<-101>/3/3
-bv.srem/bv.srex/0/3
-scf.for/scf.fox/16/14
+bv<-3>/bv<-z>/2/2
+bv.srem/bv.srex/0/4
+scf.for/scf.fox/19/18
+END
+fi
+
+# An invariant that calls a plain function outside every quantifier: each goal
+# has what the code of that function makes of the values that the loop starts
+# with, or that an iteration leaves, and the fact has a name for what the call
+# gives, which may be passed to another. None of it is known once the callee's
+# code or a number in it is another, or the call or the loop is none.
+if turn; then
+  core=$tmp/called_in_loop.core
+  "$piac" --verify --no-lint --core-file="$core" "$called_in_loop" >/dev/null ||
+    fail "piac, on called_in_loop"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "10 more are a loop's invariant"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n m; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+    expect 0 "$tmp/bad.core" "$m more are taken on the compiler's word"
+  done <<'END'
+bv<2>/bv<3>/4/1
+value=2 : i128/value=3 : i128/4/1
+bv<9>/bv<8>/2/0
+pia.div/pia.rem/1/0
+pia.cmp/pia.cmq/12/1
+func.call/func.calm/10/18
+scf.while/scf.whilx/4/2
+scf.for/scf.fox/12/11
+END
+fi
+
+# An `ensures` that passes what a plain function gives to a specification
+# function: the goals may have a name for what the function takes.
+if turn; then
+  core=$tmp/called_in_spec.core
+  "$piac" --verify --no-lint --core-file="$core" "$called_in_spec" >/dev/null ||
+    fail "piac, on called_in_spec"
+  expect 0 "$core" "9 promises that calls rely on are what a goal of the function called claims"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+fi
+
+# How long a view of lent bytes is: as many elements as were asked for where its
+# address is a multiple of an element's bytes, which the `assert` before it says.
+# Not one goal about the view is known without the `assert`, or once it or the
+# length's term is of another number.
+if turn; then
+  core=$tmp/evened.core
+  "$piac" --verify --no-lint --core-file="$core" "$evened" >/dev/null ||
+    fail "piac, on evened"
+  expect 0 "$core" "18 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "3 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+  done <<'END'
+bv<7>/bv<8>/11
+bv<3>/bv<4>/13
+bv<0>/bv<1>/18
+pia_contract.assert/pia_contract.assirt/6
+smt.bv.and/smt.bv.anx/3
+smt.bv.srem/smt.bv.sdiv/6
+smt.ite/smt.itx/3
+value=8 : i128/value=4 : i128/17
+END
+fi
+
+# A shift by what is left after a division: less than the number divided by, so
+# there is room for it, unless it is another number, or another operation.
+if turn; then
+  core=$tmp/remainders.core
+  "$piac" --verify --no-lint --core-file="$core" "$remainders" >/dev/null ||
+    fail "piac, on remainders"
+  expect 0 "$core" "9 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+  done <<'END'
+bv<8>/bv<9>/7
+bv.srem/bv.smod/6
+bv.srem/bv.sdiv/6
+pia.rem/pia.div/6
+pia.shl/pia.shr/4
+value=8 :/value=0 :/9
+END
+fi
+
+# A slice of a slice of slices passed on, in a module's state too, and a call of
+# more than 40 things: what is asked is what the caller was asked, unless it is
+# of another slice, of another length, or said of another operation.
+if turn; then
+  core=$tmp/passed_rows.core
+  "$piac" --verify --no-lint --core-file="$core" "$passed_rows" >/dev/null ||
+    fail "piac, on passed_rows"
+  expect 0 "$core" "11 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more ask for something that no rule here says yet"
+  done <<'END'
+bv<1>/bv<7>/3
+value=1 :/value=7 :/1
+pia.load/pia.loab/3
+pia.moved/pia.moveb/3
+pia.to_index/pia.to_indeh/7
+END
+fi
+
+# A slice read from a buffer of slices and stored there again, after others: what
+# calls are promised of it is what it had, unless an operation is another.
+if turn; then
+  core=$tmp/kept_rows.core
+  "$piac" --verify --no-lint --core-file="$core" "$kept_rows" >/dev/null ||
+    fail "piac, on kept_rows"
+  expect 0 "$core" "32 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "2 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more are of a function whose goals are not known to claim them"
+  done <<'END'
+pia.moved_out/pia.moved_ouu/2
+pia.fills/pia.filks/2
+pia.store/pia.stora/3
+pia.load/pia.loab/6
+pia.empty/pia.emptz/1
+pia.to_index/pia.to_indeh/3
 END
 fi
 echo PASS

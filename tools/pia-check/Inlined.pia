@@ -24,7 +24,8 @@
    beside that term, the one that stands for the variable: what the call is passed
    is read with it, and the note counts in that quantifier alone (`all_amid`, and
    `heard` in Pia.Check.Asked). So the notes of a claim are all of this kind or
-   all of the other.
+   all of the other, but for an invariant: what it calls outside a quantifier is
+   read in the same state of the loop as the rest of it (`all_beside`).
 
    tests/lean/Raised.lean proves it (`put_sound`, `inlined_sound` and
    `put_under`). *)
@@ -75,9 +76,20 @@ interface Inlined = sig
   let spec all_either : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (from : [u32]) -> (whose : [u32]) -> bool
   let is_all_either : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (from : [u32]) -> (whose : [u32]) -> bool
     ensures result ==> all_either c k l n g b s from whose
+  (** The same of what an invariant claims, operation o of g: a call outside every
+      quantifier counts where it is in that loop's own code, before o. *)
+  let spec beside : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : usize) -> (o : usize) -> bool
+  let is_beside : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : usize) -> (o : usize) -> bool
+    ensures result = beside c k l g p o
+  let spec set_beside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (from : [u32]) -> (whose : [u32]) -> (o : usize) -> (v : u32) -> bool
+  let spec all_beside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (from : [u32]) -> (whose : [u32]) -> (o : usize) -> bool
+  let is_all_beside : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (s : place) -> (from : [u32]) -> (whose : [u32]) -> (o : usize) -> bool
+    ensures result ==> all_beside c k l n g b s from whose o
   (** Looks among the terms of b up to `hi` for those that say what a call of
-      function g gives, where s has the terms of its parameters. *)
-  let note : (c : core) -> (k : code) -> (l : logic) -> (at : [u32]) -> (size : [u8]) -> (long : [u8]) -> (by : [u32]) -> (own : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (held : [u32]) -> (still : [u32]) -> (fine : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (g : usize) -> (b : base) -> (hi : usize) -> (s : place) -> (bound : bool) -> unit
+      function g gives, where s has the terms of its parameters. Outside every
+      quantifier it takes every call where `near` is the greatest number, none
+      where it is 0, and else those beside operation `near - 1`. *)
+  let note : (c : core) -> (k : code) -> (l : logic) -> (at : [u32]) -> (size : [u8]) -> (long : [u8]) -> (by : [u32]) -> (own : [u32]) -> (one : [u32]) -> (two : [u32]) -> (since : [u32]) -> (held : [u32]) -> (still : [u32]) -> (fine : [u32]) -> (inner : inout mutable [u32]) -> (from : inout mutable [u32]) -> (whose : inout mutable [u32]) -> (g : usize) -> (b : base) -> (hi : usize) -> (s : place) -> (near : usize) -> unit
     ensures len inner = old (len inner)
 end
 
@@ -107,7 +119,7 @@ let spec passes (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : b
 = let y = operand k p j in
   if get k.said (h.value + j) <> int x + 1 then length_there c k l n g b s y w
   else if buffer c k (h.value + j) then held_there c k l n g b s p y w
-  else image c k l n g b s y w 0 0 40 <> 0 || image c k l n g b s y (clear c l n b w) 0 0 40 <> 0
+  else image c k l n g b s y w 0 0 200 <> 0 || image c k l n g b s y (clear c l n b w) 0 0 200 <> 0
 
 let does_pass (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (p : usize) (h : base) (j : u32) (x : u32) (w : u32) : bool
   ensures result = passes c k l n g b s p h j x w
@@ -117,7 +129,7 @@ with passes
   let x' : u64 = x in
   if row k.said (vb + j) <> x' + 1 then is_length_there c k l n g b s y w
   else if is_buffer c k (vb + j) then is_held_there c k l n g b s p y w
-  else find_image c k l n g b s y w 0 0 40 <> 0 || find_image c k l n g b s y (the_clear c l n b w) 0 0 40 <> 0
+  else find_image c k l n g b s y w 0 0 200 <> 0 || find_image c k l n g b s y (the_clear c l n b w) 0 0 200 <> 0
 
 let spec like (c : core) (l : logic) (b : base) (h : base) (x : u32) (w : u32) : bool @opaque
 = get l.top (h.term + x) = get l.top (b.term + w) && get l.sort (h.term + x) = get l.sort (b.term + w) &&
@@ -326,13 +338,53 @@ with all_either
   done;
   on
 
-let note (c : core) (k : code) (l : logic) (at : [u32]) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (g : usize) (b : base) (hi : usize) (s : place) (bound' : bool) : unit
+(* Call p stands outside every quantifier in what operation o claims: in the code
+   of the same loop, and before it. What it gives there is so of any state that
+   the loop's own values are read in. *)
+let spec beside (c : core) (k : code) (l : logic) (g : usize) (p : usize) (o : usize) : bool @opaque
+= means c.class c.oname p = 8 && aloft c k l g p = 0 && get c.parent p <> 0 && get c.parent p = get c.parent o && start c.fend g <= p && p <= o
+
+let is_beside (c : core) (k : code) (l : logic) (g : usize) (p : usize) (o : usize) : bool
+  ensures result = beside c k l g p o
+with beside
+= meaning c.class c.oname p = 8 && the_aloft c k l g p = 0 && row c.parent p <> 0 && row c.parent p = row c.parent o && from_row c.fend g <= p && p <= o
+
+let spec set_beside (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) (o : usize) (v : u32) : bool @opaque
+= let p = giver c k l n g v in
+  if is_giver c k l n g v && beside c k l g p o then fitted c k l n g b s from whose v
+  else set_amid c k l n g b s from whose v
+
+let is_set_beside (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) (o : usize) (v : u32) : bool
+  ensures result ==> set_beside c k l n g b s from whose o v
+with set_beside
+= let near = has_giver c k l n g v && (let p = the_giver c k l n g v in is_beside c k l g p o) in
+  if near then is_fitted c k l n g b s from whose v else is_set_amid c k l n g b s from whose v
+
+let spec all_beside (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) (o : usize) : bool @opaque
+= forall (v in 0 .. 0xffff_ffff). start k.vend g + v < len n.inner ==> set_beside c k l n g b s from whose o v
+
+let is_all_beside (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (s : place) (from : [u32]) (whose : [u32]) (o : usize) : bool
+with all_beside
+= let vb : usize = from_row k.vend g in
+  let hi = len n.inner in
+  let v : mutable u32 = 0 in
+  let on : mutable bool = true in
+  while on && v < 0xffff_ffff && vb + v < hi
+    invariant on ==> (forall (u in 0 .. v). start k.vend g + u < len n.inner ==> set_beside c k l n g b s from whose o u)
+    decreases 0xffff_ffff - v
+  do
+    if is_set_beside c k l n g b s from whose o v then () else on <- false;
+    v <- v + 1
+  done;
+  on
+
+let note (c : core) (k : code) (l : logic) (at : [u32]) (size : [u8]) (long : [u8]) (by : [u32]) (own : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (held : [u32]) (still : [u32]) (fine : [u32]) (inner : inout mutable [u32]) (from : inout mutable [u32]) (whose : inout mutable [u32]) (g : usize) (b : base) (hi : usize) (s : place) (near : usize) : unit
 = let tb : usize = b.term in
   let vb : usize = from_row k.vend g in
   for p in from_row c.fend g .. row c.fend g invariant len inner = old (len inner) do
     let amid' = does_amid c k l { size = []; long = []; by = []; own = []; one = []; two = []; since = []; held = []; still = []; fine = []; inner = inner } g s p in
     let s' : place = if amid' then the_amid c k l { size = []; long = []; by = []; own = []; one = []; two = []; since = []; held = []; still = []; fine = []; inner = inner } g s p else s in
-    if meaning c.class c.oname p <> 8 || row at (row c.callee p) = 0 || bound' && amid' = false then ()
+    if meaning c.class c.oname p <> 8 || row at (row c.callee p) = 0 || amid' = false && near <> max usize && (near = 0 || is_beside c k l g p (near - 1) = false) then ()
     else (
       let j : mutable usize = row at (row c.callee p) - 1 in
       while j < len c.fname && (row c.how j = 7 || row c.how j = 8) && row c.why j = row c.callee p

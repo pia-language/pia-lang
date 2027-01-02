@@ -94,6 +94,18 @@ theorem remainder_right {w a s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x
     rw [Int.natAbs_tmod]; exact Nat.lt_of_le_of_lt (Nat.mod_le _ _) hx.2
   exact wider ⟨by rw [BitVec.toInt_srem, hx.1, hy], h⟩ hs
 
+/-- What is left is less than what it is divided by, unless that is 0, when the
+whole is left. -/
+theorem remainder_less {w a b s : Nat} {x y : BitVec w} {m n : Int} (hx : Right x m a) (hy : Right y n b)
+    (h0 : n ≠ 0) (hs : b ≤ s) : Right (x.srem y) (m.tmod n) s := by
+  have h : (m.tmod n).natAbs < 2 ^ b := by
+    rw [Int.natAbs_tmod]
+    exact Nat.lt_trans (Nat.mod_lt _ (Int.natAbs_pos.mpr h0)) hy.2
+  exact wider ⟨by rw [BitVec.toInt_srem, hx.1, hy.1], h⟩ hs
+
+/-- By 0 it is not: nothing of 1 is less than 0. -/
+theorem nonzero_needed : ¬ (((1 : Int).tmod 0).natAbs < 2 ^ 0) := by decide
+
 /-- A number's bits, sign and all, are those of its term, cut to s. -/
 theorem bits_right {w a s : Nat} {x : BitVec w} {m : Int} (hx : Right x m a) (ha : a < s) (hs : s ≤ w) :
     x = (BitVec.ofInt s m).signExtend w := by
@@ -812,7 +824,7 @@ theorem row_before_needed : ∃ (held then_ : Nat → Nat → Nat → Nat) (t : 
     t 0 = held 1 0 ∧ t 0 ≠ then_ 1 0 :=
   ⟨fun _ _ _ => 0, fun _ _ _ => 1, fun _ _ => 0, rfl, fun h => by simpa using congrFun h 0⟩
 
-/-- `lodged` in Values.pia: a slice loaded from buffer `x` is as long as what the
+/-- `lodged` in Values.pia and `row_long` in Asked.pia: a slice loaded from buffer `x` is as long as what the
 buffer `slots` above `x`, that of the lengths, has at that index. A field of a
 buffer of records may have that said by another field `y`, as they are as long. -/
 theorem lodged_right {slots x y i j : Nat} {s : Bufs Nat} {len : Nat} {w : Nat → Nat} (had : s (slots + y) = w)
@@ -839,6 +851,31 @@ there until `v` is read at `i`. So `v` is `u`, and has in any memory what `u` ha
 theorem laid_right {R V : Type} {before after later : Nat → R} {has : R → Nat → V} {u v : R} {i : Nat}
     (store : ∀ j, after j = if j = i then u else before j) (kept : later i = after i) (load : v = later i) : has v = has u := by
   rw [load, kept, store, if_pos rfl]
+
+/-- `outlasts` in Written.pia: what a buffer of rows has at `i` is what the row `v`
+there has. What leaves the buffer what it has leaves the row what it has. -/
+theorem outlasts_right {V : Type} {t u : Bufs V} {has has' : Nat → Nat → V} {v i : Nat}
+    (row : t v = has i) (row' : u v = has' i) (kept : has' = has) : u v = t v := by
+  rw [row', kept, row]
+
+/-- Where the buffer has another row at `i` after, `v` is no longer what it has there. -/
+theorem outlasts_needed : ∃ (t u : Bufs Nat) (has has' : Nat → Nat → Nat), t 0 = has 0 ∧ has' = has ∧ u 0 ≠ t 0 :=
+  ⟨fun _ _ => 0, fun _ _ => 1, fun _ _ => 0, fun _ _ => 0, rfl, rfl, fun h => by simpa using congrFun h 0⟩
+
+/-- `restores` in Written.pia: a store at `i` of the row that was loaded from there
+leaves every row what it had, if the buffer has kept what it had since. -/
+theorem restores_right {R V : Type} {loaded before after : Nat → R} {has : R → Nat → V} {x : R} {i : Nat}
+    (load : x = loaded i) (kept : before = loaded) (store : ∀ j, after j = if j = i then x else before j) (j : Nat) :
+    has (after j) = has (before j) := by
+  rw [store]
+  by_cases h : j = i
+  · rw [if_pos h, load, kept, h]
+  · rw [if_neg h]
+
+/-- A row that was loaded from another place is something else there. -/
+theorem restores_needed : ∃ (before after : Nat → Nat) (x : Nat),
+    x = before 1 ∧ (∀ j, after j = if j = 0 then x else before j) ∧ after 0 ≠ before 0 :=
+  ⟨fun j => j, fun j => if j = 0 then 1 else j, 1, rfl, fun _ => rfl, by decide⟩
 
 /-- The array that constant data's term is, or that of an array that a definition
 works out: the values listed, each put at its place in turn, over `b`. -/

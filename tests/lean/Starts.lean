@@ -14,7 +14,9 @@ for where a buffer starts, as the first address of a part of it says, and
 `owner_needed` that one constant is no two buffers' at once. `fits_right`,
 `straight_right`, `topped_right` and `begun_right` are the facts that no goal
 claims, and `summed_right` that a sum of bytes that a contract asks for is an
-address, where `sum_needed` is one that is not; `sort_needed` is one in a sort that has no room for it.
+address, where `sum_needed` is one that is not; `sort_needed` is one in a sort that has no room for it. `evened_right` is how long
+a view is once an `assert` has said that its address is a multiple of 2, 4 or 8,
+and `assert_needed` that it takes one.
 -/
 namespace Pia.Starts
 
@@ -167,5 +169,40 @@ is no more than it. -/
 theorem sort_needed : ∃ b : Buffer, Lies b ∧
     BitVec.sle (BitVec.ofNat 64 b.at_) (BitVec.ofNat 64 (2 ^ 64 - 1)) = false :=
   ⟨⟨0, 1, 1⟩, by unfold Lies; decide, by decide⟩
+
+/-- `evened` in Starts.pia: an `assert` that t is a multiple of z, which is 2, 4
+or 8, makes the term for a view's length what was asked for. m is z less 1. -/
+theorem evened_right {w v : Nat} {t m z : BitVec w} {n : BitVec v} (hw : 80 ≤ w)
+    (hp : m = 1#w ∧ z = 2#w ∨ m = 3#w ∧ z = 4#w ∨ m = 7#w ∧ z = 8#w) (h : t.srem z = 0#w) :
+    (if t &&& m = 0#w then n else 0#v) = n := by
+  have low : ∀ k : Nat, k < 4 → m = BitVec.ofNat w (2 ^ k - 1) → z = BitVec.ofNat w (2 ^ k) → t &&& m = 0#w := by
+    intro k hk hm hz
+    have big : 2 ^ k < 2 ^ (w - 1) := Nat.pow_lt_pow_right (by decide) (by omega)
+    have whole : 2 ^ w = 2 * 2 ^ (w - 1) := by rw [← Nat.pow_succ']; congr 1; omega
+    have hzi : z.toInt = ((2 ^ k : Nat) : Int) := by
+      rw [hz, BitVec.toInt_eq_toNat_of_lt] <;> rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+      omega
+    have h0 : t.toInt.tmod ((2 ^ k : Nat) : Int) = 0 := by
+      rw [← hzi, ← BitVec.toInt_srem, h, BitVec.toInt_zero]
+    have hd : ((2 ^ k : Nat) : Int) ∣ t.toInt := Int.dvd_of_tmod_eq_zero h0
+    have hs : ((2 ^ k : Nat) : Int) ∣ ((2 ^ w : Nat) : Int) := Int.natCast_dvd_natCast.mpr (Nat.pow_dvd_pow 2 (by omega))
+    have hn : ((2 ^ k : Nat) : Int) ∣ (t.toNat : Int) := by
+      rw [BitVec.toInt_eq_toNat_cond] at hd
+      split at hd
+      · exact hd
+      · have := Int.dvd_add hd hs; simpa using this
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_and, hm, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), Nat.and_two_pow_sub_one_eq_mod]
+    simpa using Nat.mod_eq_zero_of_dvd (Int.natCast_dvd_natCast.mp hn)
+  have g : t &&& m = 0#w := by
+    rcases hp with ⟨a, b⟩ | ⟨a, b⟩ | ⟨a, b⟩
+    · exact low 1 (by decide) a b
+    · exact low 2 (by decide) a b
+    · exact low 3 (by decide) a b
+  rw [ite_eq_left g]
+
+/-- Without the `assert`, the view may have none. -/
+theorem assert_needed : ∃ t n : BitVec 132, (if t &&& 7#132 = 0#132 then n else 0#132) ≠ n :=
+  ⟨1#132, 1#132, by decide⟩
 
 end Pia.Starts
