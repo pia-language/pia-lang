@@ -1,0 +1,35 @@
+(* Lines that each have a state of their own, and a generic that changes one in
+   a loop, by a call (#2628). *)
+module Named.Line : Lines
+
+interface Lines = sig
+  let theory Steps
+  let line (id : int) : fixed Steps.count
+  let key = let (t : type) => type { at : u64; spec id : int } @linear @sealed
+  let take : (t : type) -> (k : borrowed key t) -> result t bool @changes(line k.id)
+  let drain : (t : type) -> (k : borrowed key t) -> unit @changes(line k.id)
+end
+
+let theory Steps = sig
+  let sort count
+  let spec none : count
+  let spec next : (c : count) -> count
+end
+let model ints : Steps = struct
+  let sort count = int
+  let spec none : count = 0
+  let spec next (c : count) : count = c + 1
+end
+
+let line (id : int) : mutable Steps.count = Steps.none
+let key = let (t : type) => type { at : u64; spec id : int } @linear @sealed
+
+let take (t : type) (k : borrowed key t) : result t bool
+= line k.id <- Steps.next (line k.id); Err (k.at > 3)
+
+let drain (t : type) (k : borrowed key t) : unit
+= let left : mutable u64 = 9 in
+  while left > 0 decreases left do
+    left <- left - 1;
+    match take k with | Ok _ -> () | Err _ -> ()
+  done

@@ -1,0 +1,23 @@
+(* A generic of another module changes the state of one name in a loop, by a call
+   of another of its module's functions. Its instance at a type with a drop is
+   proved here, and the loop still leaves every other name's state as it was
+   (#2628).
+// RUN: piac --emit=interface -o %t %S/Inputs/named_line.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Named.Line.Lines as L { key }
+
+let note = type { n : u64 }
+let drop (x : moved note) : unit = let { _ } = x in ()
+
+let drain_notes (k : borrowed key note) : unit = L.drain k
+
+(* What is known of another line is still known after it. *)
+let beside (k : borrowed key note) (other : borrowed key u64) : unit
+  requires other.id <> k.id
+  ensures L.line other.id = old (L.line other.id)
+= L.drain k
+
+(* CHECK: proved: 'Named.Line.line' of any other name is as it was, as '@changes' does not name it
+   CHECK: 0 failed, 0 skipped
+*)
