@@ -1870,7 +1870,7 @@ private:
 
   BindingPtr stateAt(Value b);
 
-  BindingPtr readOnlyRecordOf(Value v);
+  BindingPtr readOnlyRecordOf(Value v, bool plain = false);
 
   bool readOnlyRecord(const Binding &b);
 
@@ -2071,6 +2071,8 @@ private:
     // "" copied, "borrowed" a shared loan, "inout" an exclusive one
     // (ADR 0044, section 6).
     std::string mode;
+    // What a copy of a module state is a copy of, `st.[0]`.
+    const Node *copied = nullptr;
   };
   using Captures = std::vector<Capture>;
 

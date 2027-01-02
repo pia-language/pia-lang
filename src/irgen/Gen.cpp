@@ -1626,9 +1626,11 @@ Value Gen::ownArrays(Location l, Value v) {
 
 // Whether an expression makes the arrays its value holds: a call, whose
 // result has storage of its own, an array literal, or `zeros`. Any other
-// may read them from a local, a parameter or a buffer.
+// may read them from a local, a parameter or a buffer, and a literal of
+// constants is constant data, which nothing may write (#2595).
 bool Gen::makesArrays(const Node &n) {
-  return n.kind == NodeKind::Apply || n.kind == NodeKind::ListLit || isZeros(n);
+  return n.kind == NodeKind::Apply || isZeros(n) ||
+         (n.kind == NodeKind::ListLit && !constantElements(n));
 }
 
 // Whether a record holds an array, in a field at any depth.
