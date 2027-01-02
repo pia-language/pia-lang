@@ -296,6 +296,7 @@ classes [
   [ 254; "pia.atomic.rmw" ];
   [ 254; "pia.atomic.cas" ];
   [ 254; "pia.fence" ];
+  [ 254; "pia.state_lock" ];
   [ 254; "pia.stack_depth" ];
   [ 254; "pia.closure_env" ];
   [ 254; "pia.closure_unpack" ];

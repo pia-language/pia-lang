@@ -1,0 +1,145 @@
+(* Pia.Check.Forgets: what code knows of a module's state ends where other code
+   may change it (ADR 0120 and 0122).
+
+   A function that was passed a state, or that opened it, may call code that
+   opens it once more: a function that was given to it, a box, or a function of
+   another module that calls back. That code may change the state, which piac
+   then forgets with a `havoc_others`. Were that missing, a goal after the call
+   could rest on what the state was before it, and prove what is false (#2578).
+
+   So each operation that may open a state while the function has it, and is not
+   passed it, which its contract would speak of then, has to be followed by one
+   that forgets all of the state, in the same block and before anything else
+   works on it (`let_go`). Which operations may open that very state is for
+   Pia.Check.Reaches: first whether they may open any, and where the state is not
+   forgotten whether they may open this one (`never`). A function that holds the
+   lock of a state calls others that open only other states, for one.
+
+   tests/lean/Lasting.lean proves that the proof then speaks of every run
+   (`forgets_sound`), and that it has to forget (`forget_needed`). *)
+module Pia.Check.Forgets : Forgets
+
+import Pia.Check.CoreFile.Reader { core, code }
+import Pia.Check.Terms.Terms { get, means, start, row, meaning, from_row }
+import Pia.Check.Forms.Forms { operand, the_operand }
+import Pia.Check.Held.Held { before_it, was_before }
+import Pia.Check.Lasting.Lasting { span, the_span, wants, the_wants }
+import Pia.Check.Reaches.Reaches { calm, is_calm, all_told, find }
+import Pia.Check.Entered.Entered { beside, is_beside, state_of, the_state_of }
+
+interface Forgets = sig
+  (** Operation o works on the value v. *)
+  let spec works_on : (k : code) -> (o : usize) -> (v : u32) -> bool
+  (** None from lo and before hi works on v but to say what the proof forgets. *)
+  let spec idle : (c : core) -> (k : code) -> (v : u32) -> (lo : usize) -> (hi : usize) -> bool
+  (** Operation h comes after o in its block and forgets all of v, with
+      nothing in between that works on it. *)
+  let spec lets_go : (c : core) -> (k : code) -> (o : usize) -> (v : u32) -> (h : usize) -> bool
+  (** One of those before e does. *)
+  let spec let_go : (c : core) -> (k : code) -> (e : usize) -> (o : usize) -> (v : u32) -> bool
+  (** By `may`, operation o does not open the state that operation a - 1 does. *)
+  let spec never : (c : core) -> (k : code) -> (may : [u8]) -> (a : u32) -> (o : usize) -> bool
+  (** How many operations may change a state that the proof then takes to be as it
+      was. `may` and `mine` have a byte for each function to work in. *)
+  let missed : (c : core) -> (k : code) -> (by : [u32]) -> (may : inout mutable [u8]) -> (mine : inout mutable [u8]) -> u32
+    ensures len may = old (len may) && len mine = old (len mine)
+end
+
+let spec works_on (k : code) (o : usize) (v : u32) : bool @opaque
+= exists (i in 0 .. wants k o). operand k o i = v
+
+let does_work_on (k : code) (o : usize) (v : u32) : bool
+  ensures result = works_on k o v
+with works_on
+= let found : mutable bool = false in
+  for i in 0 .. the_wants k o
+    invariant found = (exists (j in 0 .. i). operand k o j = v)
+  do (if the_operand k o i = v then found <- true else ()) done;
+  found
+
+let spec idle (c : core) (k : code) (v : u32) (lo : usize) (hi : usize) : bool @opaque
+= forall (q in lo .. hi). works_on k q v ==> means c.class c.oname q = 200
+
+let lemma none_yet (c : core) (k : code) (v : u32) (lo : usize) : unit
+  ensures idle c k v lo lo
+with idle
+= ()
+
+let lemma one_more (c : core) (k : code) (v : u32) (lo : usize) (h : usize) : unit
+  requires idle c k v lo h && lo <= h && h < max usize && (works_on k h v ==> means c.class c.oname h = 200)
+  ensures idle c k v lo (h + 1)
+with idle
+= ()
+
+let spec lets_go (c : core) (k : code) (o : usize) (v : u32) (h : usize) : bool @opaque
+= o < h && beside c k o h && means c.class c.oname h = 200 && means c.class k.detail h = 160 && operand k h 0 = v &&
+  idle c k v (o +| 1) h
+
+let spec let_go (c : core) (k : code) (e : usize) (o : usize) (v : u32) : bool @opaque
+= exists (h in o .. e). lets_go c k o v h
+
+let found_it (c : core) (k : code) (e : usize) (o : usize) (v : u32) (h : usize) : bool
+  requires o < h && h < e && idle c k v (o +| 1) h
+  ensures result ==> let_go c k e o v
+with lets_go, let_go
+= meaning c.class c.oname h = 200 && meaning c.class k.detail h = 160 && the_operand k h 0 = v && is_beside c k o h
+
+let is_let_go (c : core) (k : code) (e : usize) (o : usize) (v : u32) : bool
+  requires o < 0xffff_ffff
+  ensures result ==> let_go c k e o v
+= let found : mutable bool = false in
+  let on : mutable bool = true in
+  none_yet c k v (o +| 1);
+  for h in o + 1 .. e
+    invariant found ==> let_go c k e o v
+    invariant on ==> idle c k v (o +| 1) h
+  do
+    if found || on = false then on <- false
+    else (
+      let works = does_work_on k h v in
+      if works && found_it c k e o v h then (found <- true; on <- false)
+      else if works && meaning c.class c.oname h <> 200 then on <- false
+      else one_more c k v (o +| 1) h)
+  done;
+  found
+
+let spec never (c : core) (k : code) (may : [u8]) (a : u32) (o : usize) : bool @opaque
+= all_told c k may a && calm c k may a o
+
+let is_never (c : core) (k : code) (may : inout mutable [u8]) (a : u32) (o : usize) : bool
+  ensures len may = old (len may) && (result ==> never c k may a o)
+with never
+= if find c k may a then is_calm c k may a o else false
+
+(* Whether operation o of g, which ends at e, leaves a state unforgotten that it
+   may change. *)
+let misses (c : core) (k : code) (by : [u32]) (mine : inout mutable [u8]) (g : usize) (e : usize) (o : usize) : bool
+  ensures len mine = old (len mine)
+= let bad : mutable bool = false in
+  for v in 0 .. was_before k (the_span c k g) o
+    invariant len mine = old (len mine)
+  do
+    let a = the_state_of c k by g v in
+    if bad || a = 0 || a > 0xffff_ffff || o >= 0xffff_ffff then ()
+    else if does_work_on k o v || is_let_go c k e o v then ()
+    else (let opens : u32 = a in
+          if is_never c k mine opens o then () else bad <- true)
+  done;
+  bad
+
+let missed (c : core) (k : code) (by : [u32]) (may : inout mutable [u8]) (mine : inout mutable [u8]) : u32
+= let all = find c k may 0 in
+  let n : mutable u32 = 0 in
+  for g in 0 .. len c.fname
+    invariant len may = old (len may) && len mine = old (len mine)
+  do
+    let e : usize = row c.fend g in
+    for o in from_row c.fend g .. e
+      invariant len may = old (len may) && len mine = old (len mine)
+    do
+      if row c.how g >= 7 || meaning c.class c.oname o = 201 || all && is_calm c k may 0 o then ()
+      else if misses c k by mine g e o then n <- n +| 1
+      else ()
+    done
+  done;
+  n

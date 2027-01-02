@@ -9,6 +9,7 @@ check=$3
 opened=$4
 full=$5
 entered=$6
+slices=$7
 
 core=$tmp/opened.core
 "$piac" --verify --no-lint --core-file="$core" "$opened" >/dev/null ||
@@ -115,4 +116,50 @@ is "a call that may open it" "$(each "$callee" "$(string raised)" "$(string 'hoo
 is "nothing forgotten" "$(each "$named" "$(string pia_contract.havoc_others)" "$compare")" " __pia_stateful_run __pia_stateful_run_if"
 is "only a part forgotten" "$(each "$detail" "$(string 'operandSegmentSizes=array<i32: 1, 1, 0, 0, 0, 0>')" "$(string 'kind=4 : i32')")" \
   " __pia_stateful_run __pia_stateful_run_if"
+
+# A state that such code may change has to be forgotten after it, also where
+# no invariant is assumed of it. stale: how many operations do not.
+stale() {
+  seen=
+  i=$named
+  for v in $(words "$named" "$ops"); do
+    if [ "$v" = "$1" ]; then
+      cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+      put "$tmp/bad.core" "$i" "$2"
+      said "$tmp/bad.core" " more operations may change a module's state"
+      seen="$seen ${n:-0}"
+    fi
+    i=$((i + 1))
+  done
+  echo "$seen"
+}
+is "a state that is not forgotten" "$(stale "$(string pia_contract.havoc_others)" "$compare")" " 1 1"
+said "$core" " more operations may change a module's state"
+is "all forgotten" " ${n:-0}" " 0"
+
+# The state holds a slice. What is in it and how long it is have no operation,
+# only names that a goal reads.
+core=$tmp/slices.core
+"$piac" --verify --no-lint --core-file="$core" "$slices" >/dev/null || fail "piac, on state_slices"
+expect 0 "$core" "2 more are the invariant of a module's state"
+expect 0 "$core" "0 more are taken on the compiler's word"
+laid_out
+# unsaid <column>: how many of the terms that the file gives its values in that
+# column both functions need, to be right about the state.
+unsaid() {
+  seen=0
+  i=$((uses + $(word 7) + $1 * $(word 8)))
+  for v in $(words "$i" "$(word 8)"); do
+    if [ "$v" != 0 ]; then
+      cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+      put "$tmp/bad.core" "$i" 0
+      [ "$(broken "$tmp/bad.core")" = - ] || seen=$((seen + 1))
+    fi
+    i=$((i + 1))
+  done
+  echo "$seen"
+}
+is "what a value is" " $(unsaid 1)" " 9"
+is "how long a slice is" " $(unsaid 2)" " 1"
+is "how long the slices in a buffer are" " $(unsaid 3)" " 2"
 echo PASS

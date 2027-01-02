@@ -69,6 +69,8 @@ import Pia.Check.Lends.Lends as LD
 import Pia.Check.Tiles.Tiles as TL
 import Pia.Check.Within.Within as WI
 import Pia.Check.Entered.Entered as EN
+import Pia.Check.Forgets.Forgets as FO
+import Pia.Check.Arrays.Arrays as AR
 import Pia.Check.Lasting.Lasting as LA
 import Pia.Check.Runs.Runs as RU
 import Pia.Check.Copies.Copies as CP
@@ -115,6 +117,7 @@ says "say_runs" " more say of a second run what one before says of the first, or
 says "say_after" " more follow from the facts before them, as the solver here proves"
 says "say_assumed" " more are what an assume in the program says, which nothing proves"
 says "say_ranged" " more follow from the range that the type of a number, a length or an element has, or say where a buffer is"
+says "say_stale" " more operations may change a module's state that the proof takes to be as it was"
 says "say_trusted" " more are taken on the compiler's word"
 says "say_met" " goals ask what the rules here say of the code"
 says "say_unmet" " more ask for something that no rule here says yet"
@@ -781,7 +784,7 @@ let tally_defined (r : region) (s : borrowed inout mutable G.space r) (c : R.cor
 
 (* Says how many goals ask what the rules say that the code k has to meet, and
    how many no rule answers for. *)
-let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) (spare : inout mutable [u8]) (turns : inout mutable [u32]) (w : K.work) : result unit unit
+let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) (spare : inout mutable [u8]) (turns : inout mutable [u32]) (named : inout mutable [u32]) (w : K.work) : result unit unit
 = let values = len k.said in
   let names = len c.class in
   let ops = len c.oname in
@@ -867,7 +870,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           | Ok m6 ->
           let high : mutable [u32] = cast m6.[0 .. 4 * fns] in
           E.index c first;
-          let some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks, bidden, beyond = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high spare.[0 .. len c.kind] spare.[len c.kind ..] turns.[0 .. len l.top] turns.[len l.top .. 2 * len l.top] turns.[2 * len l.top .. 3 * len l.top] turns.[3 * len l.top .. 4 * len l.top] turns.[4 * len l.top .. 5 * len l.top] w in
+          let some, left, borne, bare, other, told, untold, seen, alike, unlike, asks, lacks, bidden, beyond = J.count c k l size long by own one two since calls pure held still fine shut last rule clause off subst reach low at new kinds ranged first pair' slot new' inner from whose sure same owed own' held' size' long' said' far proved high spare.[0 .. len c.kind] spare.[len c.kind ..] turns.[0 .. len l.top] turns.[len l.top .. 2 * len l.top] turns.[2 * len l.top .. 3 * len l.top] turns.[3 * len l.top .. 4 * len l.top] turns.[4 * len l.top .. 5 * len l.top] named w in
           let typed, untyped = Kinds.tally_types c k l in
           let back, more = tally_back s c k l calls pure first size long by own one two since held still owed in
           put_number o some;
@@ -916,7 +919,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           Ok))
 
 (* The same, with what Pia.Check.Calls has the calls hold their facts to. *)
-let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) (spare : inout mutable [u8]) (turns : inout mutable [u32]) : result unit unit
+let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (k : R.code) (l : R.logic) (ranged : inout mutable [u8]) (spare : inout mutable [u8]) (turns : inout mutable [u32]) (named : inout mutable [u32]) : result unit unit
 = let ops = len c.oname in
   let terms = len l.top in
   let names = len c.class in
@@ -952,7 +955,7 @@ let tell_code (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (
         if len u <> room then Err
         else (
           K.find c l by off u born high shut clear whose at new;
-          tell_goals s o c k l ranged spare turns { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = []; loose = []; kinds = [] }))
+          tell_goals s o c k l ranged spare turns named { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = []; free = []; loose = []; kinds = [] }))
 
 (* Says of how many operands that a call may keep the rules show that nobody
    else holds them where that matters, and gives of how many they do not. With
@@ -1190,8 +1193,9 @@ let tell_copies (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       Ok left)
 
 (* Marks in `lasting`, with 1, the facts that are the invariant of a module's
-   state. *)
-let find_lasting (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (lasting : inout mutable [u8]) : result unit unit
+   state, and gives how many operations may change a state that the proof does not
+   forget. *)
+let find_lasting (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (named : [u32]) (lasting : inout mutable [u8]) : result u32 unit
   requires len lasting = len l.before
   ensures len lasting = old (len lasting)
 = let values = len k.said in
@@ -1200,7 +1204,7 @@ let find_lasting (r : region) (s : borrowed inout mutable G.space r) (c : R.core
   let functions = len c.fname in
   if values > 0x4000_0000 || names > 0xffff_ffff || terms > 0xffff_ffff || functions > 0xffff_ffff || size_of u32 <> 4 then Err
   else (
-    match G.map s (4 * values + 4 * names + 4 * terms + functions + 4) with
+    match G.map s (4 * values + 4 * names + 4 * terms + 2 * functions + 4) with
     | Err _ -> Err
     | Ok m ->
       let a = 4 * values in
@@ -1210,11 +1214,13 @@ let find_lasting (r : region) (s : borrowed inout mutable G.space r) (c : R.core
       let i = e + 4 * terms in
       let need : mutable [u32] = cast m.[e .. i] in
       let may : mutable [u8] = m.[i .. i + functions] in
+      let mine : mutable [u8] = m.[i + functions .. i + 2 * functions] in
+      let na : AR.names = AR.names_in named terms (len c.oname) values in
       LD.fill c k by;
       EN.tie c k by;
       LA.find c k l by group need;
-      EN.check c k l by group may lasting;
-      Ok)
+      EN.check c k l by group na may lasting;
+      Ok (FO.missed c k by may mine))
 
 (* Marks there, with 2, those of a second run. *)
 let find_runs (r : region) (s : borrowed inout mutable G.space r) (c : R.core) (k : R.code) (l : R.logic) (lasting : inout mutable [u8]) : result unit unit
@@ -1263,7 +1269,12 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       | Err _ -> (say_memory o; 2)
       | Ok mt ->
       let turns : mutable [u32] = cast mt.[0 .. 20 * span] in
-      match tell_code s o c (R.code_of n w) l ranged spare turns with
+      let words = AR.words span (len c.oname) (len (R.code_of n w).said) in
+      match G.map s (if words > 0x1000_0000 then 1 else 4 * words + 1) with
+      | Err _ -> (say_memory o; 2)
+      | Ok mn ->
+      let named : mutable [u32] = cast mn.[0 .. (if words > 0x1000_0000 then 0 else 4 * words)] in
+      match tell_code s o c (R.code_of n w) l ranged spare turns named with
       | Err -> (say_memory o; 2)
       | Ok ->
       match tell_kept s o b n w c (match mode with | Kept -> true | _ -> false) with
@@ -1287,17 +1298,18 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
       match tell_copies s o b n w c (match mode with | Copied -> true | _ -> false) with
       | Err -> (say_memory o; 2)
       | Ok apart ->
-      match find_lasting s c (R.code_of n w) l lasting with
+      match find_lasting s c (R.code_of n w) l named lasting with
       | Err -> (say_memory o; 2)
-      | Ok ->
+      | Ok stale ->
       match find_runs s c (R.code_of n w) l lasting with
       | Err -> (say_memory o; 2)
       | Ok ->
       match tell_turned s o b n w c l at lasting ranged spare turns strict with
       | Err -> (say_memory o; 2)
       | Ok rest ->
+        (if stale > 0 then (put_number o stale; say_stale o) else ());
         match mode with
-        | Strict -> if rest > 0 || broken > 0 then 1 else 0
+        | Strict -> if rest > 0 || broken > 0 || stale > 0 then 1 else 0
         | Kept -> if shared > 0 || used > 0 || unlent > 0 || beyond > 0 || mixed > 0 then 1 else 0
         | Copied -> if apart > 0 then 1 else 0
         | Solve -> (

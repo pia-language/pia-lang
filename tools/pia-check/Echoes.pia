@@ -22,6 +22,7 @@ import Pia.Check.Terms.Terms { get, means, start, arg_of, takes, is_takes, nth_a
 import Pia.Check.Forms.Forms { operand, the_operand }
 import Pia.Check.Held.Held { part, before_it, was_before }
 import Pia.Check.Lends.Lends { maker, the_maker }
+import Pia.Check.Arrays.Arrays { names }
 import Pia.Check.Lasting.Lasting { site, span, the_span, wants, the_wants, opener, the_opener, tied, the_tied, of_group, is_of_group, one_state, is_one_state, untouched, is_untouched }
 
 interface Echoes = sig
@@ -38,14 +39,14 @@ interface Echoes = sig
   (** Operation h of s.f always gives the same for the same operands. *)
   let spec fixed_work : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (h : usize) -> bool
   (** Value v of s.g is worked out as value w of s.f is, in n steps at most. *)
-  let spec echoes : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (s : site) -> (v : u32) -> (w : u32) -> (n : u32) -> bool
+  let spec echoes : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (na : names) -> (s : site) -> (v : u32) -> (w : u32) -> (n : u32) -> bool
   (** Operation a of function f assumes what is fact x. *)
   let spec assumes_it : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (x : usize) -> (a : usize) -> bool
   (** What operation p of s.g asks is what operation a of s.f assumes, which is
       fact x. *)
-  let spec asks_it : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (s : site) -> (p : usize) -> (x : usize) -> bool
-  let does_ask_it : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (s : site) -> (p : usize) -> (x : usize) -> bool
-    ensures result ==> asks_it c k l by group s p x
+  let spec asks_it : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (na : names) -> (s : site) -> (p : usize) -> (x : usize) -> bool
+  let does_ask_it : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (na : names) -> (s : site) -> (p : usize) -> (x : usize) -> bool
+    ensures result ==> asks_it c k l by group na s p x
 end
 
 let spec reads_it (c : core) (k : code) (by : [u32]) (group : [u32]) (s : site) (m : usize) (h : usize) : bool @opaque
@@ -113,34 +114,34 @@ with fixed_work
 = let q = meaning c.class c.oname h in
   q = 67 || q = 68 || q = 69 || q = 71 || q = 72 || q = 80 || q = 8 && is_reckoned c k l f h
 
-let rec spec echoes (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (v : u32) (w : u32) (n : u32) : bool @opaque
+let rec spec echoes (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (na : names) (s : site) (v : u32) (w : u32) (n : u32) : bool @opaque
   decreases n
 = let m = maker k by (span c k s.g) v in
   let h = maker k by (span c k s.f) w in
   n <> 0 && m <> 0 && h <> 0 && same_work c k (m -| 1) (h -| 1) &&
   (reads_it c k by group s (m -| 1) (h -| 1) &&
-   (forall (a in 1 .. wants k (m -| 1)). echoes c k l by group s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)) ||
+   (forall (a in 1 .. wants k (m -| 1)). echoes c k l by group na s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)) ||
    fixed_work c k l s.f (h -| 1) &&
-   (forall (a in 0 .. wants k (m -| 1)). echoes c k l by group s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)))
+   (forall (a in 0 .. wants k (m -| 1)). echoes c k l by group na s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)))
 
-let by_read (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (v : u32) (w : u32) (n : u32) (m : usize) (h : usize) : bool
+let by_read (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (na : names) (s : site) (v : u32) (w : u32) (n : u32) (m : usize) (h : usize) : bool
   requires m = maker k by (span c k s.g) v && h = maker k by (span c k s.f) w
   requires n <> 0 && m <> 0 && h <> 0 && same_work c k (m -| 1) (h -| 1) && reads_it c k by group s (m -| 1) (h -| 1)
-  requires forall (a in 1 .. wants k (m -| 1)). echoes c k l by group s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)
-  ensures result ==> echoes c k l by group s v w n
+  requires forall (a in 1 .. wants k (m -| 1)). echoes c k l by group na s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)
+  ensures result ==> echoes c k l by group na s v w n
 with echoes
 = true
 
-let by_work (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (v : u32) (w : u32) (n : u32) (m : usize) (h : usize) : bool
+let by_work (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (na : names) (s : site) (v : u32) (w : u32) (n : u32) (m : usize) (h : usize) : bool
   requires m = maker k by (span c k s.g) v && h = maker k by (span c k s.f) w
   requires n <> 0 && m <> 0 && h <> 0 && same_work c k (m -| 1) (h -| 1) && fixed_work c k l s.f (h -| 1)
-  requires forall (a in 0 .. wants k (m -| 1)). echoes c k l by group s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)
-  ensures result ==> echoes c k l by group s v w n
+  requires forall (a in 0 .. wants k (m -| 1)). echoes c k l by group na s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)
+  ensures result ==> echoes c k l by group na s v w n
 with echoes
 = true
 
-let rec does_echo (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (v : u32) (w : u32) (n : u32) : bool
-  ensures result ==> echoes c k l by group s v w n
+let rec does_echo (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (na : names) (s : site) (v : u32) (w : u32) (n : u32) : bool
+  ensures result ==> echoes c k l by group na s v w n
   decreases n
 = let m = the_maker k by (the_span c k s.g) v in
   let h = the_maker k by (the_span c k s.f) w in
@@ -153,11 +154,11 @@ let rec does_echo (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32])
       let from : u32 = (if reads then 1 else 0) in
       let ok : mutable bool = true in
       for a in from .. the_wants k (m -| 1)
-        invariant ok ==> (forall (e in from .. a). echoes c k l by group s (operand k (m -| 1) e) (operand k (h -| 1) e) (n - 1))
-      do (if ok then ok <- does_echo c k l by group s (the_operand k (m -| 1) a) (the_operand k (h -| 1) a) (n - 1) else ()) done;
+        invariant ok ==> (forall (e in from .. a). echoes c k l by group na s (operand k (m -| 1) e) (operand k (h -| 1) e) (n - 1))
+      do (if ok then ok <- does_echo c k l by group na s (the_operand k (m -| 1) a) (the_operand k (h -| 1) a) (n - 1) else ()) done;
       if ok = false then false
-      else if reads then by_read c k l by group s v w n m h
-      else by_work c k l by group s v w n m h))
+      else if reads then by_read c k l by group na s v w n m h
+      else by_work c k l by group na s v w n m h))
 
 let spec assumes_it (c : core) (k : code) (l : logic) (f : usize) (x : usize) (a : usize) : bool @opaque
 = let t = get k.said (start k.vend f + operand k a 0) in
@@ -172,12 +173,12 @@ with assumes_it
   let t = row k.said (from + the_operand k a 0) in
   i <> 0 && a = first + (i -| 1) && meaning c.class c.oname a = 54 && t <> 0 && t - 1 = row l.term x
 
-let spec asks_it (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (p : usize) (x : usize) : bool @opaque
+let spec asks_it (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (na : names) (s : site) (p : usize) (x : usize) : bool @opaque
 = let a : usize = start c.fend s.f + (get l.from x -| 1) in
-  assumes_it c k l s.f x a && echoes c k l by group s (operand k p 0) (operand k a 0) 6
+  assumes_it c k l s.f x a && echoes c k l by group na s (operand k p 0) (operand k a 0) 6
 
-let does_ask_it (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (p : usize) (x : usize) : bool
+let does_ask_it (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (na : names) (s : site) (p : usize) (x : usize) : bool
 with asks_it
 = let first : usize = from_row c.fend s.f in
   let a : usize = first + (row l.from x -| 1) in
-  does_assume_it c k l s.f x a && does_echo c k l by group s (the_operand k p 0) (the_operand k a 0) 6
+  does_assume_it c k l s.f x a && does_echo c k l by group na s (the_operand k p 0) (the_operand k a 0) 6

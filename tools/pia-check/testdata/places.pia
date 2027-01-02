@@ -1,0 +1,31 @@
+(* Input of //tools/pia-check:raised_test: functions that ask where the buffer
+   they are given starts, called with parts of one, and with parts of those. *)
+module Places @trusted
+
+let words (b : inout mutable [u8]) : unit
+  requires len b = 8 && unsafe pointer b % 8 = 0
+= b.[0] <- 1
+
+let part (b : inout mutable [u8]) (i : usize) : unit
+  requires len b = 32 && unsafe pointer b % 16 = 0 && i <= 2
+= words b.[8 * i .. 8 * i + 8];
+  let half : mutable = b.[16 .. 32] in
+  words half.[8 .. 16]
+
+let odd (b : [u32]) : u32
+  requires len b = 4 && unsafe pointer b % 16 = 8
+= b.[0]
+
+let even (b : [u32]) : u32
+  requires len b = 8 && unsafe pointer b % 16 = 0
+= odd b.[2 .. 6]
+
+\ It asks of each of its own parts.
+let each (b : [u32]) : u32
+  requires len b = 16
+  requires forall (i in 0 .. 4). unsafe pointer b.[2 * i .. 16] % 8 = 0
+= b.[0]
+
+let all (b : [u32]) : u32
+  requires len b = 32 && unsafe pointer b % 8 = 0
+= each b.[4 .. 20] + 0

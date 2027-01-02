@@ -2,7 +2,7 @@
 
 Date: 2026-12-30
 
-Status: Proposed. Dean accepted the order of work on 2026-12-30: memory terms in piac first, then the free list's invariant as a theory, then a small kernel for ranges and tags in `pia-check`. This ADR is the first step. It follows "A memory kernel for the prover" in the [design doc](https://claude.ai/artifact/PJZ76bXRWUnQ1CUwjzne36) of the heap's free lists (#1300).
+Status: Accepted (Dean, 2027-01-02, on the decision dashboard): an address belongs to the whole allocation it came from, and a misaligned view fails the proof. Dean accepted the order of work on 2026-12-30: memory terms in piac first, then the free list's invariant as a theory, then a small kernel for ranges and tags in `pia-check`. This ADR is the first step. It follows "A memory kernel for the prover" in the [design doc](https://claude.ai/artifact/PJZ76bXRWUnQ1CUwjzne36) of the heap's free lists (#1300).
 
 ## Context
 
@@ -106,7 +106,9 @@ Each of these stays as trusted as it is today, and the trust report lists it:
 
 An earlier draft had a library function `address b : borrowed(b) u64` and a spec function `start b`. One form says both, needs no import, and lets a number that a record keeps go where it must.
 
-## Open questions
+## Decided on review
 
-- **Is alignment a goal, or a check at run time as in a `cast`?** I recommend a goal: a cell at a misaligned address is an error to find, and an `unsafe view` has no empty case to fall back on.
-- **Does a provenance belong to an allocation or to a lease?** I recommend an allocation, as the design doc does. With leases, each cut of a block would make a new one, and each walk back past writes would cross more of them.
+Dean answered both questions as this ADR recommended (2027-01-02).
+
+- **Alignment is a goal**, and not a check at run time as in a `cast`: a cell at a misaligned address is an error to find, and an `unsafe view` has no empty case to fall back on.
+- **A provenance belongs to an allocation**, and not to a lease, so an address may reach anything in the block it came from. A use after a block was given back is caught by the rules of leases. With a provenance for each lease, each cut of a block would make a new one, and each walk back past writes would cross more of them.

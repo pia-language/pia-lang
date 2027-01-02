@@ -1,0 +1,20 @@
+(* Input of //tools/pia-check:lasting_test: the state holds a slice, and its
+   invariant reads what is in it and how long it is, which no operation of the
+   functions that open the state does. *)
+module State_slices : State_slices
+
+interface State_slices = sig
+  let keep : (k : borrowed(program) [u8]) -> u8
+  let clear : (k : u8) -> u8
+end
+
+let made = type | Unmade | Made of { a : [u8]; n : u64 }
+
+let spec sound (a : [u8]) (n : u64) : bool @opaque = len a >= 1 && n > 0 && a.[0] < 200
+
+let held : mutable made invariant (match held with | Made m -> sound m.a m.n | Unmade -> true) = Unmade
+
+let clear (k : u8) : u8 = held <- Unmade; k
+
+let keep (k : borrowed(program) [u8]) : u8 with sound
+= if len k >= 1 && k.[0] < 200 then (held <- Made { a = k; n = 1 }; 1) else 0

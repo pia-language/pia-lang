@@ -41,7 +41,7 @@
   "lib/Pia/Math/Log.pia": {},
   "tests/verify/adapters.pia": {},
   "tests/verify/address_views.pia": {
-   "goals": 8,
+   "goals": 2,
    "promises": 4,
    "calls": 2,
    "contracts": 3,
