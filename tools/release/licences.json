@@ -5,6 +5,7 @@
     "bazel_lib": "Apache-2.0",
     "bazel_skylib": "Apache-2.0",
     "bazel_tools": "Apache-2.0",
+    "boringssl": "Apache-2.0",
     "build_bazel_apple_support": "Apache-2.0",
     "buildbuddy_toolchain": "MIT",
     "cmake": "BSD-3-Clause",

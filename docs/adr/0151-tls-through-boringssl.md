@@ -61,13 +61,18 @@ If a write to the socket fails, some of a record may be lost, and the session se
 
 The Bazel module puts `bssl_bzl_` before every C name, so a program may link an OpenSSL too. Every source file of `libssl` and `libcrypto`, and every script that writes their assembly, is under Apache 2.0, or is a table or generated code under the licence of the folder it is in, also Apache 2.0. None is under a GPL. The Go code that BoringSSL's licence file names is in its test runner, which nothing of Pia's builds.
 
+### 7. BoringSSL comes with the toolchain
+
+`lib/libpia_tls.a` is `libssl` and `libcrypto` as one archive, 12 MB, built from the same pin (`src/runtime/tls`). coal links it into a program whose modules import `Pia.Tls.Boring`, by themselves or through others, and names it in each build as code that no proof covers. Whoever links it needs no C++ library on Linux: it is built without exceptions, and the three functions of that library that it still calls are in the archive. Its licence is beside it.
+
+A program that links it statically keeps the BoringSSL it was built with, so a security fix reaches it when it is built again with a newer toolchain.
+
 ## What is deferred
 
 | Step | What ships without it |
 | --- | --- |
 | Client certificates | servers cannot ask who a client is |
 | The system's trust store | a client names the authorities it trusts |
-| BoringSSL in the toolchain's download, for programs that coal builds | Dean's decision, asked on 2027-01-02; until then such a program links a copy of its own |
 | Less memory for idle connections | at least 52 KB for each that waits in `receive` |
 
 ## Consequences

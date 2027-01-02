@@ -356,7 +356,8 @@ jobs:
           # What a program piac compiled links with (#895), without LTO,
           # so that the archive holds machine code rather than bitcode.
           bazel build --config=ci --config=release \
-            //src/runtime/spread:pia_spread //src/runtime/metal:pia_metal_shim
+            //src/runtime/spread:pia_spread //src/runtime/metal:pia_metal_shim \
+            //src/runtime/tls:pia_tls //src/runtime/tls:licence
           # `pia` is in libpia, which programs embed too (tools/pia/main.c).
           for target in tools/piac:piac src/embed:libpia.dylib tools/pia-lsp:pia-lsp; do
             name=${target#*:}
@@ -392,8 +393,9 @@ jobs:
           # lib/ holds what a program piac compiled links with (#895).
           mkdir -p "$stage/lib"
           cp -L bazel-bin/src/runtime/spread/libpia_spread.a bazel-bin/src/runtime/metal/libpia_metal_shim.a "$stage/lib/"
+          cp -L bazel-bin/src/runtime/tls/libpia_tls.a bazel-bin/src/runtime/tls/libpia_tls.LICENSE "$stage/lib/"
           cp tools/debug/pia_fibres.py "$stage/lib/"
-          chmod 644 "$stage/lib/libpia_spread.a" "$stage/lib/libpia_metal_shim.a" "$stage/lib/pia_fibres.py"
+          chmod 644 "$stage/lib/libpia_spread.a" "$stage/lib/libpia_metal_shim.a" "$stage/lib/pia_fibres.py" "$stage"/lib/libpia_tls.*
           tools/release/add_embed.sh "$stage" bazel-bin/src/embed/libpia.dylib bazel-bin/tools/pia/pia_shared
           strip -x "$stage/lib/libpia.dylib"
           codesign --force --sign - "$stage/lib/libpia.dylib"
@@ -747,7 +749,8 @@ jobs:
             env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME bazel build --config=ci --config=release //tools/piac //src/version:stamp_inc \
               //tools/piac:piac.dwp //src/embed:libpia.so.dwp //tools/pia-lsp:pia-lsp.dwp \
               //tools/pia-cert //tools/pia-cert:pia-cert.dwp \
-              //src/embed:libpia.so //tools/pia:pia_shared
+              //src/embed:libpia.so //tools/pia:pia_shared \
+              //src/runtime/tls:pia_tls //src/runtime/tls:licence
           else
             env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME bazel build --config=ci --config=release //src/version:stamp_inc
           fi
@@ -761,7 +764,7 @@ jobs:
         if: steps.build.outcome == 'success'
         run: |
           env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME bazel cquery --config=ci \
-            --notool_deps 'deps(//tools/piac + //tools/pia + //tools/pia-lsp + //tools/coal + //src/embed:libpia.so + //src/runtime/spread:pia_spread)' --output=label \
+            --notool_deps 'deps(//tools/piac + //tools/pia + //tools/pia-lsp + //tools/coal + //src/embed:libpia.so + //src/runtime/spread:pia_spread + //src/runtime/tls:pia_tls)' --output=label \
             | python3 tools/release/licence_audit.py
 
       # coal and the proved library go in too (ADR 0138, decision 7), with
@@ -780,8 +783,9 @@ jobs:
           # lib/ holds what a program piac compiled links with (#895).
           mkdir -p "$stage/lib"
           cp -L bazel-bin/src/runtime/spread/libpia_spread.a "$stage/lib/"
+          cp -L bazel-bin/src/runtime/tls/libpia_tls.a bazel-bin/src/runtime/tls/libpia_tls.LICENSE "$stage/lib/"
           cp tools/debug/pia_fibres.py "$stage/lib/"
-          chmod 644 "$stage/lib/libpia_spread.a" "$stage/lib/pia_fibres.py"
+          chmod 644 "$stage/lib/libpia_spread.a" "$stage/lib/pia_fibres.py" "$stage"/lib/libpia_tls.*
           for tool in piac pia-lsp pia-cert; do
             cp -L "bazel-bin/tools/$tool/$tool" "$stage/"
             chmod 755 "$stage/$tool"

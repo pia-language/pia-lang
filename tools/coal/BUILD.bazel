@@ -365,6 +365,7 @@ pia_library(
         ":gate",
         ":hex",
         ":lock",
+        ":native",
         ":order",
         ":package",
         ":path",
@@ -675,6 +676,36 @@ sh_test(
         "@platforms//os:macos": ["//src/embed:libpia.dylib"],
         "//conditions:default": ["//src/embed:libpia.so"],
     }),
+    target_compatible_with = PIA_TARGETS,
+)
+
+# A package that imports Pia.Tls.Session, which links with the BoringSSL beside
+# piac.
+sh_test(
+    name = "tls_test",
+    size = "medium",
+    srcs = ["tests/tls_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //src/runtime/tls:pia_tls)",
+        "$(rootpath //lib/Pia/Tls:Session.pia)",
+        "$(rootpath //tests/std:testdata/tls/ca.pem)",
+    ],
+    data = [
+        ":coal",
+        "//lib/Pia/Core:Option.pia",
+        "//lib/Pia/Core:Order.pia",
+        "//lib/Pia/Test:Gen.pia",
+        "//lib/Pia/Tls:Boring.pia",
+        "//lib/Pia/Tls:Session.pia",
+        "//src/runtime/tls:pia_tls",
+        "//tests/std:testdata/tls/ca.pem",
+        "//tests/std:tls_certificates",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
     target_compatible_with = PIA_TARGETS,
 )
 

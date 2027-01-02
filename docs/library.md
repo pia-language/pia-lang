@@ -2155,7 +2155,7 @@ let serve (k : borrowed inout mutable hand) (l : borrowed listener) (certificate
 - **A connection that is cut is an `Err`.** `receive` gives 0 only when the other side has said that it writes no more, since anybody between the two can close a socket.
 - **Each call of BoringSSL is trusted, and its use is proved.** `--trust-report` lists the 38 of [`Pia.Tls.Boring`](../lib/Pia/Tls/Boring.pia). [`Pia.Tls.Session`](../lib/Pia/Tls/Session.pia), which has no sockets and never waits, proves that they get live objects and lengths within their buffers, and that each object is freed once. Use it alone for a loop of your own.
 
-A program that uses these modules links BoringSSL, built with the prefix `bssl_bzl_` on its names. In Bazel that is `cc_deps = ["@boringssl//:ssl"]` on the `pia_binary`. [The test](../tests/std/Inputs/tls_run.pia) has 16 connections at once, each with a task that sends beside one that receives.
+A program that uses these modules links BoringSSL, built with the prefix `bssl_bzl_` on its names. coal links the one that [comes with the toolchain](coal.md#programs-that-use-tls). In Bazel, say `cc_deps = ["@boringssl//:ssl"]` on the `pia_binary`. [The test](../tests/std/Inputs/tls_run.pia) has 16 connections at once, each with a task that sends beside one that receives.
 
 #### Work that blocks a crew
 
