@@ -43,6 +43,15 @@ let spec first (xs : [u32]) (lo : usize) (hi : usize) : bool @opaque
   let few = total xs n hi < 9 in
   few && hi - lo > 2 && total xs (lo + 2) (hi - 1) = 0
 
+(* A call that is given what an arm's pattern binds. *)
+let most = type | Any | Most of int{0..1000}
+let spec under (xs : [u32]) (hi : usize) (m : most) : bool @opaque
+  requires hi <= len xs && hi <= 1000
+  reads xs.[0 .. hi]
+= match m with
+  | Most n -> hi < n && total xs hi hi = 0 && total xs 0 hi <= n
+  | Any -> true
+
 (* A quantifier over what another one reads, one binder inside the other. *)
 let rec spec sum (s : [u8]) (i : usize) (n : usize) : int @opaque
   requires i <= n && n <= len s
@@ -60,6 +69,7 @@ let spec falls (s : [u8]) (n : usize) : bool @opaque
 // CHECK: 'ends' gives the same result for buffers that agree on what it reads
 // CHECK: 'least' gives the same result for buffers that agree on what it reads
 // CHECK: 'first' gives the same result for buffers that agree on what it reads
+// CHECK: 'under' gives the same result for buffers that agree on what it reads
 // CHECK: 'falls' gives the same result for buffers that agree on what it reads
 // CHECK: 0 failed, 0 skipped
 *)
