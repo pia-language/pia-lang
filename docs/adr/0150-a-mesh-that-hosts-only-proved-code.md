@@ -2,7 +2,7 @@
 
 Date: 2027-01-02
 
-Status: Proposed. Sections marked "(Dean)" record answers that Dean gave on 2026-12-28, and the rest is a proposal. The prototypes named below work one by one. They are not joined, none has run on more than one real machine, and nothing is in the library. Accepting this ADR does not start the hosting service: each step below still needs its own go-ahead
+Status: Accepted (Dean, 2027-01-02), including that every cover is set aside in full by default and that nobody is billed until prices count real instructions. Sections marked "(Dean)" record answers that Dean gave on 2026-12-28. The prototypes named below work one by one. They are not joined, none has run on more than one real machine, and nothing is in the library. This ADR does not start the hosting service: each step below still needs its own go-ahead
 
 Builds on [ADR 0062](0062-cost-bounds-in-contracts.md) (cost bounds), [ADR 0111](0111-signed-provenance-for-modules.md) (signed proofs), [ADR 0138](0138-coal-builds-proved-packages.md) and [ADR 0140](0140-whose-keys-coal-trusts.md) (packages and whose keys count), [ADR 0139](0139-embedded-repl-sessions.md) (embedded sessions) and [ADR 0149](0149-agree-on-each-key-separately.md) (how nodes agree).
 
