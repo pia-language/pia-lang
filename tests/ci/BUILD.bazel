@@ -34,3 +34,11 @@ py_test(
     main = "crash_reports_test.py",
     size = "small",
 )
+
+py_test(
+    name = "audit_test",
+    srcs = ["audit_test.py"],
+    data = ["//tools/audit"],
+    main = "audit_test.py",
+    size = "small",
+)

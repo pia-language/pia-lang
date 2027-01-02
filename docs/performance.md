@@ -40,6 +40,8 @@ The baselines ratchet. Each night, CI's `baseline ratchet` job compares main's n
 - a metric whose cost rose past its threshold rises only if a merged pull request accepted it with a `perf-accept:` line; otherwise it stays, and is listed as a regression to win back;
 - in a proof run whose total barely moved while files moved both ways, a reshuffle of Z3's search order, the drops are held rather than locked in.
 
+When no budget rises, the job turns on auto-merge and the pull request lands through the merge queue by itself. When any does, it waits for a person to turn auto-merge on, and the job files a P1 issue for the raised budgets that no open `performance` issue names.
+
 `tools/bench/ratchet.py` does the comparing, and prints what it would change when run by hand on a run's records.
 
 ## Hill-climbing one benchmark
