@@ -27,6 +27,9 @@ mlir::LogicalResult scalarizeRecords(mlir::ModuleOp module);
 // recursive value's payload (ADR 0047) is passed as these.
 void recordLeaves(mlir::Type t, llvm::SmallVectorImpl<mlir::Type> &out);
 
+// How many of those compiled code keeps: all but spec state.
+unsigned codeLeaves(mlir::Type t);
+
 // Whether compiled code has nothing of a record `r`: all its fields are
 // spec state. A buffer of them is an address and a length, and code never
 // looks at what is there.

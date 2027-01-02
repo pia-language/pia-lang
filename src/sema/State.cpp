@@ -932,10 +932,17 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     // calling one counts as using its states, so it needs no rewrite.
     if (w.first.empty())
       continue;
+    // An imported definition calls its own module's functions by their bare
+    // names, which the import gave their full ones (#2628).
+    const std::string from = importedFrom(*n);
+    auto uses = [&](const std::string &name, const std::string &state) {
+      auto g = facts.find(name);
+      return g != facts.end() && g->second.used.contains(state);
+    };
     rw.rewrite(*n, w.first, w.second,
                [&](const std::string &name, const std::string &state) {
-                 auto g = facts.find(name);
-                 return g != facts.end() && g->second.used.contains(state);
+                 return uses(name, state) ||
+                        (!from.empty() && uses(cat(from, ".", name), state));
                });
   }
   for (const std::string &f : unitFns)

@@ -10,7 +10,7 @@ exports_files(["run_main_test.sh"])
 # Codegen v0 (M6). The lit tests check the lowering and run on any host.
 lit_tests(
     name = "codegen_tests",
-    srcs = glob(["*.pia"], exclude = ["floats.pia", "spec_elements_run.pia", "saturate.pia", "bits.pia", "bit_counts.pia", "ffi_run.pia", "ffi_inout_run.pia", "serial_run.pia", "serial_other_run.pia", "slices.pia", "consts.pia", "variants.pia", "record_buffers.pia", "arena.pia", "module_state.pia", "state_init_run.pia", "main_args_run.pia", "main_unit_run.pia", "loop_arrays_run.pia", "per_thread_run.pia", "shared_state_run.pia", "record_arrays_run.pia", "borrow_payload_run.pia", "nullary_run.pia", "inout_payload_run.pia", "loan_fields_run.pia", "pages.pia", "foreign_slices.pia", "spec_state.pia", "box_concept.pia", "box_effects.pia", "box_two_concepts.pia", "box_error_payload.pia", "rec_run.pia", "slice_buffers_run.pia", "local_arrays.pia", "spread.pia", "collectives.pia", "generators_run.pia", "waits_run.pia", "thinlto.pia", "fn_reference_generic_run.pia", "generic_fn_values_run.pia", "generic_unit_run.pia", "nested_spec_run.pia", "typed_view_run.pia", "address_views_run.pia", "cast_apart_run.pia", "chosen_arrays_run.pia", "record_rows_run.pia"]),
+    srcs = glob(["*.pia"], exclude = ["floats.pia", "spec_elements_run.pia", "saturate.pia", "bits.pia", "bit_counts.pia", "ffi_run.pia", "ffi_inout_run.pia", "serial_run.pia", "serial_other_run.pia", "slices.pia", "consts.pia", "variants.pia", "record_buffers.pia", "arena.pia", "module_state.pia", "state_init_run.pia", "main_args_run.pia", "main_unit_run.pia", "loop_arrays_run.pia", "per_thread_run.pia", "shared_state_run.pia", "record_arrays_run.pia", "borrow_payload_run.pia", "nullary_run.pia", "inout_payload_run.pia", "loan_fields_run.pia", "pages.pia", "foreign_slices.pia", "spec_state.pia", "box_concept.pia", "box_effects.pia", "box_two_concepts.pia", "box_error_payload.pia", "rec_run.pia", "slice_buffers_run.pia", "local_arrays.pia", "spread.pia", "collectives.pia", "generators_run.pia", "waits_run.pia", "thinlto.pia", "fn_reference_generic_run.pia", "generic_fn_values_run.pia", "generic_unit_run.pia", "nested_spec_run.pia", "typed_view_run.pia", "address_views_run.pia", "cast_apart_run.pia", "chosen_arrays_run.pia", "record_rows_run.pia", "rows_in_memory_run.pia"]),
     # tiled_matmul_simd.pia makes Pia.Simd's interface from its source.
     data = ["//lib/Pia:Simd.pia"],
     # Its 676 goals take most of a minute, and it compiles twice more.
@@ -108,7 +108,7 @@ cc_test(
 # read by a compiled program.
 genrule(
     name = "record_rows_obj",
-    srcs = ["record_rows_run.pia"],
+    srcs = ["record_rows_run.pia", "rows_in_memory_run.pia"],
     outs = ["record_rows.o"],
     cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
     target_compatible_with = PIA_TARGETS,
@@ -1827,5 +1827,21 @@ sh_test(
     srcs = ["run_main_test.sh"],
     args = ["$(rootpath :cast_apart_run)"],
     data = [":cast_apart_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# rows_in_memory_run.pia, records of arrays of records, bools and floats made
+# by a cast (#2631, #2635, #2640 to #2642).
+pia_binary(
+    name = "rows_in_memory_run",
+    src = "rows_in_memory_run.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "rows_in_memory_run_test",
+    srcs = ["run_main_test.sh"],
+    args = ["$(rootpath :rows_in_memory_run)"],
+    data = [":rows_in_memory_run"],
     target_compatible_with = PIA_TARGETS,
 )

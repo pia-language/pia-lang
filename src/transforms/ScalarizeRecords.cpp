@@ -782,6 +782,29 @@ struct ShareLowering : mlir::OpConversionPattern<ShareOp> {
   }
 };
 
+// The bytes a scalar takes in memory: an integer's storage, a float's width, a
+// bool's byte. 0 for anything else.
+uint64_t scalarBytes(Type t) {
+  if (auto it = mlir::dyn_cast<IntType>(t))
+    return llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
+  if (auto ft = mlir::dyn_cast<mlir::FloatType>(t))
+    return ft.getWidth() / 8;
+  if (auto it = mlir::dyn_cast<mlir::IntegerType>(t))
+    return llvm::PowerOf2Ceil(std::max(1u, (it.getWidth() + 7) / 8));
+  return 0;
+}
+
+// What a row, a fixed array at any depth, is made of, and how many it has:
+// `t` itself and 1 where it is no array.
+std::pair<Type, uint64_t> rowOf(Type t) {
+  uint64_t n = 1;
+  while (auto a = mlir::dyn_cast<ArrayType>(t)) {
+    n *= a.getLength();
+    t = a.getElementType();
+  }
+  return {t, n};
+}
+
 // The bytes an element of a field's buffer takes when a cast lays a
 // buffer of records over bytes (ADR 0116, step 1): a slice is its address
 // and its length, 16 bytes, and an integer its storage. IRGen's
@@ -789,12 +812,9 @@ struct ShareLowering : mlir::OpConversionPattern<ShareOp> {
 uint64_t castLeafBytes(Type leaf) {
   Type e = elementOf(leaf);
   // A fixed array of scalars (#1325) is a row of its elements.
-  if (auto a = mlir::dyn_cast<ArrayType>(e)) {
-    auto it = mlir::dyn_cast<IntType>(a.getElementType());
-    if (!it)
-      return 0;
-    return a.getLength() *
-           llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
+  if (mlir::isa<ArrayType>(e)) {
+    auto [scalar, n] = rowOf(e);
+    return n * scalarBytes(scalar);
   }
   // A slice: its address and length. A slice of slices, a slice field of
   // a slice of records in an element (#1325), is the address of each of
@@ -806,16 +826,10 @@ uint64_t castLeafBytes(Type leaf) {
       ++parts;
     return 8 * (parts + 1);
   }
-  if (auto it = mlir::dyn_cast<IntType>(e))
-    return llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
-  if (auto ft = mlir::dyn_cast<mlir::FloatType>(e))
-    return ft.getWidth() / 8;
-  if (auto it = mlir::dyn_cast<mlir::IntegerType>(e))
-    return llvm::PowerOf2Ceil(std::max(1u, (it.getWidth() + 7) / 8));
   // A function reference is its address; only an `unsafe view` has one.
   if (mlir::isa<mlir::FunctionType>(e))
     return 8;
-  return 0;
+  return scalarBytes(e);
 }
 
 // The alignment a field's buffer needs in a cast: its bytes, which are a
@@ -823,10 +837,8 @@ uint64_t castLeafBytes(Type leaf) {
 // element. The cast lays the most aligned first, so every field stays
 // aligned whatever the count.
 uint64_t castLeafAlign(Type leaf) {
-  uint64_t b = castLeafBytes(leaf);
-  if (auto a = mlir::dyn_cast<ArrayType>(elementOf(leaf)))
-    return a.getLength() == 0 ? 0 : b / a.getLength();
-  return b;
+  uint64_t n = rowOf(elementOf(leaf)).second;
+  return n == 0 ? 0 : castLeafBytes(leaf) / n;
 }
 
 // The order a cast lays the fields' buffers in, given the bytes an element of
@@ -932,7 +944,9 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
         view->setAttr("pia.offset", rw.getIntegerAttr(i64, offset));
       }
       int64_t fill = 0;
-      if (auto it = mlir::dyn_cast<IntType>(elementOf(leafTypes[j])))
+      // A row of them is filled with it.
+      if (auto it =
+              mlir::dyn_cast<IntType>(rowOf(elementOf(leafTypes[j])).first))
         if (!it.contains(llvm::APInt(it.getLo().getBitWidth(), 0)))
           fill = it.getLo().getSExtValue();
       // A type's `where` may ask for other values than these (IRGen's
@@ -1700,6 +1714,21 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
 }
 
 void recordLeaves(Type t, llvm::SmallVectorImpl<Type> &out) { leaves(t, out); }
+
+unsigned codeLeaves(Type t) {
+  llvm::SmallVector<Type> types;
+  llvm::SmallVector<bool> spec;
+  leaves(t, types);
+  leafSpec(t, false, spec);
+  unsigned n = 0;
+  for (auto [leaf, erased] : llvm::zip_equal(types, spec)) {
+    while (Type e = elementIn(leaf))
+      leaf = e;
+    n += !erased &&
+         !mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(leaf);
+  }
+  return n;
+}
 
 bool holdsNoCode(RecordType r) { return onlySpec(r); }
 

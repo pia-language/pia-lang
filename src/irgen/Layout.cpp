@@ -95,14 +95,11 @@ uint64_t Gen::recordBytes(Type t, bool raw) {
       total += b;
       continue;
     }
-    // A fixed array of scalars, such as a short string's bytes (#1325):
-    // codegen keeps a buffer of them as one row per element, its length
-    // times its element's bytes.
     if (auto a = mlir::dyn_cast<ArrayType>(f)) {
-      uint64_t b = scalarBytes(a.getElementType());
-      if (b == 0 || a.getLength() == 0)
+      uint64_t b = rowBytes(a);
+      if (b == 0)
         return 0;
-      total += b * a.getLength();
+      total += b;
       continue;
     }
     uint64_t b = raw && mlir::isa<mlir::FunctionType>(f) ? 8 : scalarBytes(f);
@@ -111,6 +108,35 @@ uint64_t Gen::recordBytes(Type t, bool raw) {
     total += b;
   }
   return total;
+}
+
+// The bytes a fixed array takes as a field, such as a short string's (#1325):
+// codegen keeps a buffer of them as one row per element, its length times its
+// element's bytes. One of records is a row for each of their fields (#2631).
+// 0 for one of what has no bytes of its own in a row, such as slices.
+uint64_t Gen::rowBytes(ArrayType a) {
+  Type e = a.getElementType();
+  if (auto in = mlir::dyn_cast<ArrayType>(e))
+    return a.getLength() * rowBytes(in);
+  if (auto rec = mlir::dyn_cast<RecordType>(e))
+    return inRows(rec) ? a.getLength() * recordBytes(rec) : 0;
+  return a.getLength() * scalarBytes(e);
+}
+
+// Whether each field of `rec` that code keeps is a scalar, or an array or a
+// record of them, so that an array of `rec` is rows.
+bool Gen::inRows(RecordType rec) {
+  return llvm::all_of(llvm::enumerate(rec.getFieldTypes()), [&](auto field) {
+    Type f = field.value();
+    if (rec.isSpecField(field.index()) ||
+        mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f))
+      return true;
+    if (auto a = mlir::dyn_cast<ArrayType>(f))
+      return rowBytes(a) != 0;
+    if (auto in = mlir::dyn_cast<RecordType>(f))
+      return transforms::holdsNoCode(in) || inRows(in);
+    return scalarBytes(f) != 0;
+  });
 }
 
 // The bytes an element of `t` takes in an `unsafe view`.
@@ -157,7 +183,12 @@ uint64_t Gen::sliceBytes(Type e) {
       total += 24;
       continue;
     }
-    if (scalarBytes(f) == 0 && !mlir::isa<ArrayType>(f))
+    // An array of records is a buffer of rows for each of their fields.
+    if (mlir::isa<ArrayType>(f)) {
+      total += 16 * transforms::codeLeaves(f);
+      continue;
+    }
+    if (scalarBytes(f) == 0)
       return 0;
     total += 16;
   }
@@ -177,23 +208,22 @@ uint64_t Gen::scalarBytes(Type f) {
 }
 
 // The alignment a cast's bytes need for a buffer of records: its
-// largest field's, a slice's address being a word.
+// largest field's, a slice's address being a word. A field's own is found the
+// same way.
 uint64_t Gen::recordAlign(Type t) {
+  // A fixed array is aligned as its element is.
+  while (auto arr = mlir::dyn_cast<ArrayType>(t))
+    t = arr.getElementType();
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return std::min<uint64_t>(8, std::max<uint64_t>(1, scalarBytes(t)));
   uint64_t a = 1;
-  auto rt = mlir::cast<RecordType>(t);
   for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
     if (rt.isSpecField(i) ||
         mlir::isa<UnboundedIntType, RealType, SortType, NamesType>(f))
       continue;
-    // A fixed array is aligned as its element is.
-    uint64_t bytes =
-        mlir::isa<SliceType>(f)            ? 8
-        : mlir::isa<RecordType>(f)         ? recordAlign(f)
-        : mlir::isa<mlir::FunctionType>(f) ? 8
-        : mlir::isa<ArrayType>(f)
-            ? scalarBytes(mlir::cast<ArrayType>(f).getElementType())
-            : scalarBytes(f);
-    a = std::max<uint64_t>(a, std::min<uint64_t>(8, bytes));
+    a = std::max<uint64_t>(
+        a, mlir::isa<SliceType, mlir::FunctionType>(f) ? 8 : recordAlign(f));
   }
   return a;
 }

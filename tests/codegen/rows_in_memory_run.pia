@@ -1,0 +1,58 @@
+(* Records in memory whose fields are arrays of records, bools, floats, ranges
+   and arrays (#2631, #2635, #2640 to #2642): a cast lays each out as rows,
+   fills it with values of its type, and writes only the bytes that `size_of`
+   counts. `main` gives the number of the first check that fails.
+*)
+let pair = type { a : u32; b : bool }
+let inner = type { f : f32; small : int{5..9}; row : [[u16; 2]; 2] }
+let it = type { n : u8; xs : [pair; 4]; flags : [bool; 3]; fs : [f64; 2]; deep : [inner; 2]; lo : [int{5..9}; 3] }
+
+let p (k : int{0..99}) (j : int{0..9}) : pair = { a = k * 10 + j; b = j % 2 = 0 }
+
+let put (w : inout mutable [it]) (i : usize) (k : int{0..99}) : unit
+  requires i < len w
+= let d : inner = { f = 1.5; small = 7; row = [[1; 2]; [3; 4]] } in
+  let e : inner = { f = 1.5; small = 8; row = [[1; 2]; [3; 4]] } in
+  w.[i] <- { n = 3; xs = [p k 0; p k 1; p k 2; p k 3]; flags = [true; false; true]; fs = [2.5; 4.5]; deep = [d; e]; lo = [5; 6; 9] }
+
+let good (x : it) (k : int{0..99}) : bool
+= x.n = 3 && x.xs.[0].a = k * 10 && x.xs.[3].a = k * 10 + 3 && x.xs.[2].b && x.xs.[3].b = false
+  && x.flags.[0] && x.flags.[1] = false && x.flags.[2] && x.fs.[1] = 4.5 && x.deep.[0].f = 1.5
+  && x.deep.[1].small = 8 && x.deep.[1].row.[1].[0] = 3 && x.lo.[2] = 9
+
+let used (b : inout mutable [u8]) : i32
+  requires len b = 2 * size_of it
+= let fresh : mutable [it] = cast b in
+  if len fresh <> 2 then 1
+  else
+    (let y = fresh.[1] in
+     let low = y.lo.[2] in
+     let deep = y.deep.[1].small in
+     if low <> 5 then 2
+     else if deep <> 5 then 3
+     else
+       (put fresh 0 11;
+        put fresh 1 22;
+        if good fresh.[0] 11 = false then 4 else if good fresh.[1] 22 = false then 5 else 0))
+
+(* One whose records are in a slice: its bytes are all that the cast fills. *)
+let holder = type { s : [it]; tag : u8 }
+
+let hold (b : inout mutable [u8]) : unit
+  requires len b = size_of holder
+= let w : mutable [holder] = cast b in ()
+
+(* An address and a length for each of an `it`'s ten buffers, and the tag. *)
+let held (b : inout mutable [u8]) : i32
+  requires len b > size_of holder
+= (for i in 0 .. len b do b.[i] <- 7 done);
+  hold b.[0 .. size_of holder];
+  let last = b.[size_of holder - 1] in
+  let after = b.[size_of holder] in
+  if last <> 0 then 6 else if after <> 7 then 7 else 0
+
+let main () : i32
+= let words : mutable [u64; 64] = zeros in
+  let b : mutable [u8] = cast words.[0 .. 64] in
+  let made = used b.[0 .. 2 * size_of it] in
+  if made <> 0 then made else held b

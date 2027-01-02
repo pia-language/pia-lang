@@ -2563,6 +2563,34 @@ struct BoxEmptyLowering : mlir::OpConversionPattern<BoxEmptyOp> {
   }
 };
 
+// A fixed array as an element of a buffer, `row`, with every integer in it
+// `fill`.
+Value filledRow(OpBuilder &b, Location loc, mlir::LLVM::LLVMStructType row,
+                int64_t fill) {
+  if (fill == 0)
+    return make<mlir::LLVM::ZeroOp>(b, loc, row);
+  auto array = mlir::cast<mlir::LLVM::LLVMArrayType>(row.getBody().front());
+  const int64_t n = array.getNumElements();
+  Value all;
+  if (auto in =
+          mlir::dyn_cast<mlir::LLVM::LLVMStructType>(array.getElementType())) {
+    Value one = filledRow(b, loc, in, fill);
+    all = make<mlir::LLVM::UndefOp>(b, loc, array);
+    for (int64_t i = 0; i < n; ++i)
+      all = make<mlir::LLVM::InsertValueOp>(b, loc, all, one,
+                                            llvm::ArrayRef<int64_t>{i});
+  } else {
+    auto it = mlir::cast<mlir::IntegerType>(array.getElementType());
+    all = make<mlir::LLVM::ConstantOp>(
+        b, loc, array,
+        mlir::DenseElementsAttr::get(mlir::RankedTensorType::get({n}, it),
+                                     b.getIntegerAttr(it, fill)));
+  }
+  return make<mlir::LLVM::InsertValueOp>(b, loc,
+                                         make<mlir::LLVM::UndefOp>(b, loc, row),
+                                         all, llvm::ArrayRef<int64_t>{0});
+}
+
 struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult
@@ -2649,12 +2677,11 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       Type et = type.getElementType();
       Value value;
       auto row = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(et);
-      if (row && fill.getInt() == 0 && !op->hasAttr("pia.fill_fields") &&
-          row.getBody().size() == 1 &&
+      if (row && !op->hasAttr("pia.fill_fields") && row.getBody().size() == 1 &&
           mlir::isa<mlir::LLVM::LLVMArrayType>(row.getBody().front())) {
         // A buffer of fixed arrays, a field of records cast from bytes
-        // (#1325): each row starts zeroed.
-        value = make<mlir::LLVM::ZeroOp>(rw, loc, row);
+        // (#1325): each row starts zeroed, or with its elements' default.
+        value = filledRow(rw, loc, row, fill.getInt());
       } else if (auto st = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(et)) {
         // A recursive variant's buffer (ADR 0047): IRGen sized each
         // element for this struct, so a struct of any other size would
@@ -2688,6 +2715,8 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
               rw, loc, value, c,
               llvm::ArrayRef<int64_t>{static_cast<int64_t>(i)});
         }
+      } else if (mlir::isa<mlir::FloatType>(et) && fill.getInt() == 0) {
+        value = make<mlir::arith::ConstantOp>(rw, loc, rw.getZeroAttr(et));
       } else if (!mlir::isa<mlir::IntegerType, mlir::IndexType>(et)) {
         return mlir::failure();
       } else {

@@ -1,0 +1,32 @@
+(* `size_of` and `unsafe view` take a record whose fields are arrays of records,
+   bools, floats or arrays, as a lock or a heap asks of what it holds: an array
+   takes its length times what one of its elements does (#2631, #2635).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let pair = type { a : u32; b : bool }
+let rows = type { n : u8; xs : [pair; 4]; flags : [bool; 3]; fs : [f32; 2]; deep : [[u16; 2]; 3] }
+
+let bytes () : usize
+  ensures result = 1 + 4 * 5 + 3 + 2 * 4 + 3 * 2 * 2
+= size_of rows
+
+(* In memory, a slice of records is an address and a length for each field. *)
+let held = type { s : [rows] }
+
+let held_bytes () : usize
+  ensures result = 6 * 16
+= size_of held
+
+let put (b : inout mutable [u8]) (x : rows) : unit
+  requires len b = size_of rows
+= let w : mutable [rows] = cast b in
+  if len w = 1 then w.[0] <- x
+
+let first (t : type) (at : u64) : t
+= let w : [t] = unsafe view at 1 in
+  w.[0]
+
+let first_rows (at : u64) : bool = (first<rows> at).flags.[1]
+
+(* CHECK: 0 failed, 0 skipped
+*)

@@ -3161,6 +3161,10 @@ private:
 
   uint64_t recordBytes(Type t, bool raw = false);
 
+  uint64_t rowBytes(ArrayType a);
+
+  bool inRows(RecordType rec);
+
   uint64_t rawBytes(Type t);
 
   uint64_t sliceBytes(Type e);
