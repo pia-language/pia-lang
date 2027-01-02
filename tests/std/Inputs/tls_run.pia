@@ -1,0 +1,248 @@
+(* Pia.Tls (#1685): TLS over sockets, in tasks that several workers run. Exits 0
+   when 16 connections at once settle h2 and carry 200,000 bytes each way with
+   a task that receives beside one that sends, and when what must fail does: a
+   client that wants another host, one that never says anything, and a
+   connection that is cut without a word. A number tells which went wrong.
+   tests/std:tls_run_test runs it. *)
+import Pia.Sys.Net.Net { address, host }
+import Pia.Task.Crew.Crews { hand, thread, spawn, join, run }
+import Pia.Task.Crew.Io.Ios { listener, trouble, ends, pair, listen, address_of, sleep }
+import Pia.Tls.Session.Sessions { speech, settled, config, for_server, for_client, forget, session, news, serve, greet, seal_some, feed, drain }
+import Pia.Tls.Tls { refusal, accept, connect, chosen, receive, send, end_writes, why, limit_to, no_limit, stop, hang_up }
+
+let authority : [u8] @embed(file = "ca.pem")
+let certificate : [u8] @embed(file = "host.pem")
+let key : [u8] @embed(file = "host.key")
+
+let mark (at : u32) (salt : u32) : u8 @overflow(wrap) = (at * 31 + (at >> 9) + salt) & 0xFF
+
+(* Sends the 200,000 bytes of `salt`, 5,000 at a time, and ends its writes. *)
+let pour (k : borrowed inout mutable hand) (w : borrowed Pia.Tls.stream) (salt : u32) : bool
+= let page : mutable [u8; 5000] = zeros in
+  let good : mutable bool = true in
+  for p in 0 .. 40 do
+    for i in 0 .. 5000 do page.[i] <- mark (p * 5000 + i) salt done;
+    (match send k w page with | Ok -> () | Err _ -> good <- false)
+  done;
+  (match end_writes k w with | Ok -> () | Err _ -> good <- false);
+  good
+
+(* Whether the bytes of `salt` come, and then the end. *)
+let collect (k : borrowed inout mutable hand) (w : borrowed Pia.Tls.stream) (salt : u32) : bool
+= let page : mutable [u8; 3000] = zeros in
+  let got : mutable u32 = 0 in
+  let good : mutable bool = true in
+  let on : mutable u32 = 400'000 in
+  while on > 0
+    decreases on
+  do
+    on <- on - 1;
+    match receive k w page with
+    | Err _ -> good <- false; on <- 0
+    | Ok n ->
+      if n = 0 then on <- 0
+      else
+        (for i in 0 .. n do
+           if page.[i] <> mark got salt then good <- false;
+           got <- got +| 1
+         done)
+  done;
+  good && got = 200'000
+
+let is_h2 (s : settled) : bool = match s with | H2 -> true | _ -> false
+
+(* Both ways at once: another task sends while this one receives. *)
+let both_ways (k : borrowed inout mutable hand) (w : borrowed Pia.Tls.stream) (mine : u32) (theirs : u32) : bool
+= match spawn k (let [borrowed w, mine] (k : borrowed inout mutable hand) : bool => pour k w mine) with
+  | Err _ -> false
+  | Ok h ->
+    let got = collect k w theirs in
+    let sent = join k h in
+    got && sent && is_h2 (chosen w)
+
+let serve_one (k : borrowed inout mutable hand) (c : borrowed config) (l : borrowed listener) : bool
+  requires c.serves
+= match Pia.Task.Crew.Io.accept k l with
+  | Err _ -> false
+  | Ok sock ->
+    match accept k c sock 20'000'000'000 with
+    | Err _ -> false
+    | Ok w -> let good = both_ways k w 1 2 in hang_up k w; good
+
+let call_one (k : borrowed inout mutable hand) (c : borrowed config) (at : address) : bool
+  requires c.serves = false
+= match Pia.Task.Crew.Io.connect k at 20'000'000'000 with
+  | Err _ -> false
+  | Ok sock ->
+    match connect k c sock "localhost\0" 20'000'000'000 with
+    | Err _ -> false
+    | Ok w -> let good = both_ways k w 2 1 in hang_up k w; good
+
+(* Both sides of one connection over a socket of the system's, and of two, four,
+   eight and sixteen at once. *)
+let one (k : borrowed inout mutable hand) (sc : borrowed config) (cc : borrowed config) (l : borrowed listener) (at : address) : u32
+= if sc.serves = false || cc.serves then 0
+  else
+    (match spawn k (let [borrowed sc, borrowed l] (k : borrowed inout mutable hand) : bool => if sc.serves then serve_one k sc l else false) with
+     | Err _ -> 0
+     | Ok h ->
+       let here = call_one k cc at in
+       let there = join k h in
+       if here && there then 1 else 0)
+let two (k : borrowed inout mutable hand) (sc : borrowed config) (cc : borrowed config) (l : borrowed listener) (at : address) : u32
+= match spawn k (let [borrowed sc, borrowed cc, borrowed l, at] (k : borrowed inout mutable hand) : u32 => one k sc cc l at) with
+  | Err _ -> 0
+  | Ok h -> let a = one k sc cc l at in a +| join k h
+let four (k : borrowed inout mutable hand) (sc : borrowed config) (cc : borrowed config) (l : borrowed listener) (at : address) : u32
+= match spawn k (let [borrowed sc, borrowed cc, borrowed l, at] (k : borrowed inout mutable hand) : u32 => two k sc cc l at) with
+  | Err _ -> 0
+  | Ok h -> let a = two k sc cc l at in a +| join k h
+let eight (k : borrowed inout mutable hand) (sc : borrowed config) (cc : borrowed config) (l : borrowed listener) (at : address) : u32
+= match spawn k (let [borrowed sc, borrowed cc, borrowed l, at] (k : borrowed inout mutable hand) : u32 => four k sc cc l at) with
+  | Err _ -> 0
+  | Ok h -> let a = four k sc cc l at in a +| join k h
+let sixteen (k : borrowed inout mutable hand) (sc : borrowed config) (cc : borrowed config) (l : borrowed listener) (at : address) : u32
+= match spawn k (let [borrowed sc, borrowed cc, borrowed l, at] (k : borrowed inout mutable hand) : u32 => eight k sc cc l at) with
+  | Err _ -> 0
+  | Ok h -> let a = eight k sc cc l at in a +| join k h
+
+let crowd (k : borrowed inout mutable hand) (sc : borrowed config) (cc : borrowed config) : u8
+= match listen k { host = V4 0x7F00'0001; port = 0 } 64 with
+  | Err _ -> 1
+  | Ok l ->
+    let r : u8 = (match address_of l with
+      | Err _ -> 2
+      | Ok at -> if sixteen k sc cc l at = 16 then 0 else 3) in
+    Pia.Task.Crew.Io.close k l;
+    r
+
+(* 0 if the handshake failed for a reason that BoringSSL gives. *)
+let refused (k : borrowed inout mutable hand) (r : moved result Pia.Tls.stream refusal) : u8
+= match r with
+  | Ok w -> hang_up k w; 1
+  | Err e -> (match e with | Handshake n -> if n <> 0 then 0 else 2 | Link _ -> 3)
+
+(* The server's certificate is for localhost. Both sides hear why there is no
+   connection. *)
+let wrong_host (k : borrowed inout mutable hand) (sc : borrowed config) (cc : borrowed config) : u8
+= match pair k with
+  | Err _ -> 10
+  | Ok both ->
+    let { a; b } = both in
+    match spawn k (let [borrowed sc, moved a] (k : borrowed inout mutable hand) : u8 =>
+      if sc.serves then (let r = accept k sc a 20'000'000'000 in refused k r) else (Pia.Task.Crew.Io.close k a; 4)) with
+    | Err back -> Pia.Task.Crew.Io.close k b; let _ = back k in 11
+    | Ok h ->
+      let here : u8 = (if cc.serves then (Pia.Task.Crew.Io.close k b; 4) else (let r = connect k cc b "elsewhere\0" 20'000'000'000 in refused k r)) in
+      let there = join k h in
+      if here <> 0 then 12 else if there <> 0 then 13 else 0
+
+let is_late (t : trouble) : bool = match t with | Timed_out -> true | _ -> false
+
+(* Nobody waits for a side that says nothing. *)
+let silent (k : borrowed inout mutable hand) (sc : borrowed config) : u8
+  requires sc.serves
+= match pair k with
+  | Err _ -> 20
+  | Ok both ->
+    let { a; b } = both in
+    let r : u8 = (match accept k sc a 50'000'000 with
+      | Ok w -> hang_up k w; 21
+      | Err e -> (match e with | Link t -> if is_late t then 0 else 22 | Handshake _ -> 23)) in
+    Pia.Task.Crew.Io.close k b;
+    r
+
+(* Writes what the session has for the other side. *)
+let pass_on (k : borrowed inout mutable hand) (s : inout mutable session) (sock : borrowed Pia.Task.Crew.Io.stream) : unit
+= let buf : mutable [u8; 2048] = zeros in
+  for turn in 0 .. 20 do
+    let n = drain s buf in
+    if n > 0 then (match Pia.Task.Crew.Io.write_all k sock buf.[0 .. n] with | Ok -> () | Err _ -> ())
+  done
+
+(* A server of its own over Pia.Tls.Session, which says "late" after a while and
+   then closes the socket without a word. *)
+let cut (k : borrowed inout mutable hand) (sc : borrowed config) (a : moved Pia.Task.Crew.Io.stream) : bool
+  requires sc.serves
+= match serve sc with
+  | Err _ -> Pia.Task.Crew.Io.close k a; false
+  | Ok made ->
+    let s : mutable session = made in
+    let buf : mutable [u8; 2048] = zeros in
+    let done' : mutable bool = false in
+    for turn in 0 .. 20 do
+      if done' = false then
+        ((match greet s with
+          | Moved _ -> done' <- true
+          | _ -> ());
+         pass_on k s a;
+         if done' = false then
+           (match Pia.Task.Crew.Io.read k a buf with
+            | Ok n -> let _ = feed s buf.[0 .. n] in ()
+            | Err _ -> ()))
+    done;
+    (match sleep k 200'000'000 with | Ok -> () | Err _ -> ());
+    let sent = (match seal_some s "late" with | Moved n -> n = 4 | _ -> false) in
+    pass_on k s a;
+    Pia.Tls.Session.close s;
+    Pia.Task.Crew.Io.close k a;
+    done' && sent
+
+(* A receive that runs out of time may be made again, and the end of a
+   connection that was cut is no end of what was said. *)
+let hear_cut (k : borrowed inout mutable hand) (w : borrowed Pia.Tls.stream) : u8
+= let buf : mutable [u8; 64] = zeros in
+  (match limit_to k w 20'000'000 with | Ok -> () | Err _ -> ());
+  match receive k w buf with
+  | Ok _ -> 32
+  | Err t ->
+    if is_late t = false then 33
+    else
+    ((match no_limit k w with | Ok -> () | Err _ -> ());
+    (match receive k w buf with
+     | Err _ -> 34
+     | Ok n ->
+       if n <> 4 || buf.[0] <> 108 || buf.[3] <> 101 then 35
+       else
+         (match receive k w buf with
+          | Ok _ -> 36
+          | Err _ -> if why k w = 0 then 0 else 37)))
+
+let cut_off (k : borrowed inout mutable hand) (sc : borrowed config) (cc : borrowed config) : u8
+  requires cc.serves = false
+= match pair k with
+  | Err _ -> 30
+  | Ok both ->
+    let { a; b } = both in
+    match spawn k (let [borrowed sc, moved a] (k : borrowed inout mutable hand) : bool =>
+      if sc.serves then cut k sc a else (Pia.Task.Crew.Io.close k a; false)) with
+    | Err back -> Pia.Task.Crew.Io.close k b; let _ = back k in 31
+    | Ok h ->
+      let r : u8 = (match connect k cc b "localhost\0" 20'000'000'000 with
+        | Err _ -> 38
+        | Ok w -> let r = hear_cut k w in hang_up k w; r) in
+      if join k h then r else 39
+
+let all_of (k : borrowed inout mutable hand) (sc : borrowed config) (cc : borrowed config) : u8
+  requires sc.serves && cc.serves = false
+= let a = crowd k sc cc in
+  if a <> 0 then a
+  else
+    (let b = wrong_host k sc cc in
+     if b <> 0 then b
+     else (let c = silent k sc in if c <> 0 then c else cut_off k sc cc))
+
+let main () : u8
+= match for_server certificate key Http2 with
+  | Err _ -> 50
+  | Ok sc ->
+    match for_client authority Http2 with
+    | Err _ -> forget sc; 51
+    | Ok cc ->
+      let r : u8 = (match run 4 (let [borrowed sc, borrowed cc] (k : borrowed inout mutable hand) : u8 =>
+        if sc.serves && cc.serves = false then all_of k sc cc else 53) with
+        | Ok r -> r
+        | Err _ -> 52) in
+      forget sc;
+      forget cc;
+      r

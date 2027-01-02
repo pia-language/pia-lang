@@ -1,0 +1,370 @@
+(* Pia.Tls: TLS 1.3 connections for tasks that several OS threads run (#1685,
+   ADR 0081). A stream is a Pia.Task.Crew.Io stream with a Pia.Tls.Session over
+   it. BoringSSL never waits and never sees the socket: each call of it happens
+   under the session's lock, in memory, and the task waits for the socket with
+   no lock held, while other tasks run.
+
+   One task may receive while another sends. What each of them has in flight is
+   in the order of the socket's bytes, so there is a turn for each way, held
+   from the session to the socket: a second sender waits for the first one's
+   whole buffer to be on its way. Only who has the turn to send writes to the
+   socket. *)
+module Pia.Tls : Tls
+
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Alloc.Allocators
+import Pia.Sys.Fs.Fs { errno }
+import Pia.Task.Crew.Crews { hand }
+import Pia.Task.Crew.Io.Ios { trouble }
+import Pia.Task.Crew.Lock.Locks { mutex, mutex_of, lock, into_inner }
+import Pia.Task.Crew.Signal.Signals { semaphore, make_semaphore, acquire, release }
+import Pia.Tls.Session.Sessions { config, session, settled, news }
+
+interface Tls = sig
+  (** Why there is no connection: the one below it failed, or the handshake did, with BoringSSL's number for why, or 0 when the other side went away or speaks nothing that this one does. *)
+  let refusal = type | Link of trouble | Handshake of u32
+  (** The session, where the lock keeps it. Memory of a lock starts as zeros, which are no session, so it says whether it has one. *)
+  let held = type | No_session | Live of session @linear @sealed
+  (** A connection whose handshake is done. *)
+  let stream = type { sock : Pia.Task.Crew.Io.stream; inside : mutex held; reads : semaphore; writes : semaphore; chose : settled } @linear @sealed
+  (** The server's side of a connection that `Pia.Task.Crew.Io.accept` gave. The handshake may take `ns` nanoseconds, or, with 0, as long as it takes. *)
+  let accept : (k : borrowed inout mutable hand) -> (c : borrowed config) -> (sock : moved Pia.Task.Crew.Io.stream) -> (ns : u64) -> result stream refusal @reenters
+    requires c.serves
+    costs stack <= 16384
+  (** The client's side of a connection that `Pia.Task.Crew.Io.connect` gave, to a server whose certificate has to be for `host`, a name that ends in a NUL. *)
+  let connect : (k : borrowed inout mutable hand) -> (c : borrowed config) -> (sock : moved Pia.Task.Crew.Io.stream) -> (host : [u8]) -> (ns : u64) -> result stream refusal @reenters
+    requires c.serves = false
+    requires len host >= 1 && host.[len host - 1] = 0
+    costs stack <= 16384
+  (** What the two sides settled that they speak. *)
+  let chosen : (w : borrowed stream) -> settled
+  (** Waits until there is something to read, reads what there is, at most len buf bytes, and gives how many. Zero says that the other side has said that it writes no more. If it goes away without saying so, which somebody between the two can also do, that is an `Err`. So is a record that is not what the other side sent: `System Broken`, and `why` has the number. *)
+  let receive : (k : borrowed inout mutable hand) -> (w : borrowed stream) -> (buf : out mutable [u8]) -> result usize trouble @reenters
+    requires len buf > 0
+    ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+    costs stack <= 16384
+  (** Sends every byte, and waits while there is no room. After `Err No_memory` nothing of it was sent. After any other `Err` nobody knows how much arrived, and no later call sends anything. *)
+  let send : (k : borrowed inout mutable hand) -> (w : borrowed stream) -> (buf : [u8]) -> result unit trouble @reenters
+    costs stack <= 16384
+  (** Tells the other side that this one writes no more. It may still write. *)
+  let end_writes : (k : borrowed inout mutable hand) -> (w : borrowed stream) -> result unit trouble @reenters
+    costs stack <= 16384
+  (** BoringSSL's number for why the session failed, or 0 if it has not. *)
+  let why : (k : borrowed inout mutable hand) -> (w : borrowed stream) -> u32 @reenters
+    costs stack <= 8192
+  (** No call on the stream waits for the other side past `ns` nanoseconds from now, until the next limit. A `receive` that ends so may be made again. *)
+  let limit_to : (k : borrowed hand) -> (w : borrowed stream) -> (ns : u64) -> result unit trouble
+  let no_limit : (k : borrowed hand) -> (w : borrowed stream) -> result unit trouble
+  (** No call on it waits from now on, and those that do now end with `Stopped`. *)
+  let stop : (k : borrowed hand) -> (w : borrowed stream) -> unit
+  (** Ends the connection, and tells the other side so if `end_writes` has not, for which it waits a second at most. *)
+  let hang_up : (k : borrowed inout mutable hand) -> (w : moved stream) -> unit @reenters
+    costs stack <= 16384
+end
+
+let refusal = type | Link of trouble | Handshake of u32
+let held = type | No_session | Live of session @linear @sealed
+let stream = type { sock : Pia.Task.Crew.Io.stream; inside : mutex held; reads : semaphore; writes : semaphore; chose : settled } @linear @sealed
+
+(* Room for what goes to or comes from the socket, a whole pipe of it. Each call
+   has its own. *)
+let room = type { home : Pia.Mem.Heap.global u8; it : Pia.Mem.Pool.lease u8 program } @linear
+  where Pia.Mem.Heap.ready home && it.owner = Pia.Mem.Heap.owner home && len it.slot = 17408
+  && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks home) it.i
+
+let take_room () : result room trouble
+= match Pia.Mem.Heap.share<u8> with
+  | Err _ -> Err No_memory
+  | Ok g ->
+    let home : mutable Pia.Mem.Heap.global u8 = g in
+    (match Pia.Mem.Heap.take home 17408 with
+     | Err _ -> (Pia.Mem.Heap.close home; Err No_memory)
+     | Ok it -> Ok { home = home; it = it })
+
+let give_room (r : moved room) : unit
+= let { home; it } = r in
+  let g : mutable Pia.Mem.Heap.global u8 = home in
+  Pia.Mem.Heap.give g it;
+  Pia.Mem.Heap.close g
+
+(* What is done under the lock. A function there is told nothing of what its
+   caller knows, so these look for themselves. *)
+let draw_in (h : inout mutable held) (bytes : inout mutable [u8]) : int{0..17408}
+  ensures len bytes = old (len bytes)
+= match h with
+  | Live (inout s) -> (let n = Pia.Tls.Session.drain s bytes in if n <= 17408 then n else 0)
+  | No_session -> 0
+let lose_in (h : inout mutable held) : unit
+= match h with | Live (inout s) -> Pia.Tls.Session.lose s | No_session -> ()
+let open_in (h : inout mutable held) (buf : out mutable [u8]) : news
+  ensures len buf = old (len buf)
+= match h with
+  | Live (inout s) -> if len buf > 0 then Pia.Tls.Session.open_some s buf else Failed 0
+  | No_session -> Failed 0
+let feed_in (h : inout mutable held) (bytes : [u8]) (n : usize) : usize
+= match h with
+  | Live (inout s) -> if n <= len bytes then Pia.Tls.Session.feed s bytes.[0 .. n] else 0
+  | No_session -> 0
+let seal_in (h : inout mutable held) (buf : [u8]) : news
+= match h with
+  | Live (inout s) -> if len buf > 0 then Pia.Tls.Session.seal_some s buf else Failed 0
+  | No_session -> Failed 0
+let end_in (h : inout mutable held) : news
+= match h with | Live (inout s) -> Pia.Tls.Session.end_writes s | No_session -> Failed 0
+let why_in (h : inout mutable held) : u32
+= match h with | Live (inout s) -> s.why | No_session -> 0
+let end_held (h : moved held) : unit
+= match h with | Live s -> Pia.Tls.Session.close s | No_session -> ()
+
+let drawn (k : borrowed inout mutable hand) (w : borrowed stream) (bytes : inout mutable [u8]) : int{0..17408}
+  requires len bytes = 17408
+  ensures len bytes = 17408
+= lock k w.inside (let [inout bytes] (h : inout mutable held) : int{0..17408} => draw_in h bytes)
+
+(* Writes what the session has for the other side, for who has the turn to. *)
+let flush (k : borrowed inout mutable hand) (w : borrowed stream) (bytes : inout mutable [u8]) : result unit trouble
+  requires len bytes = 17408
+  ensures len bytes = 17408
+= let bad : mutable result unit trouble = Ok in
+  let turns : mutable int{0..64} = 64 in
+  while turns > 0
+    invariant len bytes = 17408
+    decreases turns
+  do
+    turns <- turns - 1;
+    let n = drawn k w bytes in
+    if n = 0 then turns <- 0
+    else
+      (match Pia.Task.Crew.Io.write_all k w.sock bytes.[0 .. n] with
+       | Err e ->
+         lock k w.inside (let (h : inout mutable held) : unit => lose_in h);
+         bad <- Err e; turns <- 0
+       | Ok -> ())
+  done;
+  bad
+
+let broken : trouble = System Broken
+
+(* Shakes hands, and sends what that gives, an alert for the other side if it
+   fails included. *)
+let shake (k : borrowed inout mutable hand) (sock : borrowed Pia.Task.Crew.Io.stream) (s : inout mutable session) : result unit refusal
+= match take_room () with
+  | Err e -> Err (Link e)
+  | Ok fresh ->
+    let r : mutable room = fresh in
+    let bytes : mutable [u8] = r.it.slot in
+    let end' : mutable result unit refusal = Err (Handshake 0) in
+    let turns : mutable int{0..100000} = 100'000 in
+    while turns > 0
+      decreases turns
+    do
+      turns <- turns - 1;
+      let how = Pia.Tls.Session.greet s in
+      let n = Pia.Tls.Session.drain s bytes in
+      let sent : result unit trouble = (if n > 0 then Pia.Task.Crew.Io.write_all k sock bytes.[0 .. n] else Ok) in
+      (match how with
+       | Failed e -> end' <- Err (Handshake e); turns <- 0
+       | Ended -> turns <- 0
+       | Moved _ ->
+         turns <- 0;
+         end' <- (match sent with | Ok -> Ok | Err e -> Err (Link e))
+       | Full -> (match sent with | Ok -> () | Err e -> end' <- Err (Link e); turns <- 0)
+       | Hungry ->
+         (match sent with
+          | Err e -> end' <- Err (Link e); turns <- 0
+          | Ok ->
+            match Pia.Task.Crew.Io.read k sock bytes.[0 .. 16384] with
+            | Err e -> end' <- Err (Link e); turns <- 0
+            | Ok m -> if m = 0 || Pia.Tls.Session.feed s bytes.[0 .. m] < m then turns <- 0))
+    done;
+    give_room r;
+    end'
+
+(* A stream of a session whose handshake is done. *)
+let assemble (k : borrowed hand) (sock : moved Pia.Task.Crew.Io.stream) (s : moved session) : result stream refusal
+= let chose = Pia.Tls.Session.agreed s in
+  match mutex_of (Live s) with
+  | Err back -> end_held back; Pia.Task.Crew.Io.close k sock; Err (Link No_memory)
+  | Ok inside ->
+    match make_semaphore 1 with
+    | Err _ -> end_held (into_inner inside); Pia.Task.Crew.Io.close k sock; Err (Link No_memory)
+    | Ok reads ->
+      match make_semaphore 1 with
+      | Err _ ->
+        Pia.Task.Crew.Signal.close reads; end_held (into_inner inside);
+        Pia.Task.Crew.Io.close k sock; Err (Link No_memory)
+      | Ok writes -> Ok { sock = sock; inside = inside; reads = reads; writes = writes; chose = chose }
+
+let establish (k : borrowed inout mutable hand) (sock : moved Pia.Task.Crew.Io.stream) (new' : moved session) (ns : u64) : result stream refusal
+= let s : mutable session = new' in
+  let limited : result unit trouble = (if ns > 0 then Pia.Task.Crew.Io.limit_to k sock ns else Ok) in
+  let shaken : result unit refusal = (match limited with | Err e -> Err (Link e) | Ok -> shake k sock s) in
+  let free : result unit refusal = (match shaken with
+    | Err e -> Err e
+    | Ok -> if ns = 0 then Ok else (match Pia.Task.Crew.Io.no_limit k sock with | Err e -> Err (Link e) | Ok -> Ok)) in
+  match free with
+  | Err e -> Pia.Tls.Session.close s; Pia.Task.Crew.Io.close k sock; Err e
+  | Ok -> assemble k sock s
+
+let accept (k : borrowed inout mutable hand) (c : borrowed config) (sock : moved Pia.Task.Crew.Io.stream) (ns : u64) : result stream refusal
+= match Pia.Tls.Session.serve c with
+  | Err _ -> Pia.Task.Crew.Io.close k sock; Err (Link No_memory)
+  | Ok s -> establish k sock s ns
+
+let connect (k : borrowed inout mutable hand) (c : borrowed config) (sock : moved Pia.Task.Crew.Io.stream) (host : [u8]) (ns : u64) : result stream refusal
+= match Pia.Tls.Session.call c host with
+  | Err _ -> Pia.Task.Crew.Io.close k sock; Err (Link No_memory)
+  | Ok s -> establish k sock s ns
+
+let chosen (w : borrowed stream) : settled = w.chose
+
+(* `how`, which the session promises is of at most `most` bytes. A lock does not
+   pass on what the function under it promises, so this looks again. *)
+let within (how : news) (most : usize) : news
+  ensures (match result with | Moved n -> 0 < n && n <= most | _ -> true)
+= match how with
+  | Moved n -> if 0 < n && n <= most then how else Failed 0
+  | _ -> how
+
+(* Takes what there is for `buf` out of the session. *)
+let opened (k : borrowed inout mutable hand) (w : borrowed stream) (buf : out mutable [u8]) : news
+  requires len buf > 0
+  ensures len buf = old (len buf)
+  ensures (match result with | Moved n -> n <= len buf | _ -> true)
+= let n = len buf in
+  within (lock k w.inside (let [inout buf] (h : inout mutable held) : news => open_in h buf)) n
+
+(* Waits for something from the socket, and gives it to the session. *)
+let listen (k : borrowed inout mutable hand) (w : borrowed stream) (bytes : inout mutable [u8]) : result unit trouble
+  requires len bytes = 17408
+  ensures len bytes = 17408
+= match Pia.Task.Crew.Io.read k w.sock bytes.[0 .. 16384] with
+  | Err e -> Err e
+  | Ok m ->
+    if m = 0 then Err broken
+    else
+      (let took = lock k w.inside (let [borrowed bytes, m] (h : inout mutable held) : usize => feed_in h bytes m) in
+       if took < m then Err broken else Ok)
+
+(* Sends what the session has for the other side to hear first. *)
+let answer (k : borrowed inout mutable hand) (w : borrowed stream) (bytes : inout mutable [u8]) : result unit trouble
+  requires len bytes = 17408
+  ensures len bytes = 17408
+= let mine = acquire k w.writes in
+  let sent = flush k w bytes in
+  release k mine;
+  sent
+
+let receive_by (k : borrowed inout mutable hand) (w : borrowed stream) (buf : out mutable [u8]) (bytes : inout mutable [u8]) : result usize trouble
+  requires len buf > 0 && len bytes = 17408
+  ensures len buf = old (len buf) && len bytes = 17408
+  ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+= let got : mutable result usize trouble = Err broken in
+  let turns : mutable int{0..1000000} = 1'000'000 in
+  while turns > 0
+    invariant (match got with | Ok n -> n <= len buf | Err _ -> true)
+    decreases turns
+  do
+    turns <- turns - 1;
+    (match opened k w buf with
+     | Moved n -> got <- Ok n; turns <- 0
+     | Ended -> got <- Ok 0; turns <- 0
+     | Failed _ -> turns <- 0
+     | Full -> (match answer k w bytes with | Ok -> () | Err e -> got <- Err e; turns <- 0)
+     | Hungry -> (match listen k w bytes with | Ok -> () | Err e -> got <- Err e; turns <- 0))
+  done;
+  got
+
+let receive (k : borrowed inout mutable hand) (w : borrowed stream) (buf : out mutable [u8]) : result usize trouble
+= match take_room () with
+  | Err e -> Err e
+  | Ok fresh ->
+    let r : mutable room = fresh in
+    let turn = acquire k w.reads in
+    let got = receive_by k w buf r.it.slot in
+    release k turn;
+    give_room r;
+    got
+
+let sealed (k : borrowed inout mutable hand) (w : borrowed stream) (buf : [u8]) : news
+  requires len buf > 0
+  ensures (match result with | Moved n -> 0 < n && n <= len buf | _ -> true)
+= within (lock k w.inside (let [borrowed buf] (h : inout mutable held) : news => seal_in h buf)) (len buf)
+
+let send_by (k : borrowed inout mutable hand) (w : borrowed stream) (buf : [u8]) (bytes : inout mutable [u8]) : result unit trouble
+  requires len bytes = 17408
+  ensures len bytes = 17408
+= let bad : mutable result unit trouble = Ok in
+  let i : mutable usize = 0 in
+  let full : mutable int{0..64} = 0 in
+  \ Each turn sends a byte at least, or is one of 64 in a row that do not.
+  let turns : mutable u64 = max u64 in
+  while turns > 0 && i < len buf
+    invariant i <= len buf && len bytes = 17408
+    decreases turns
+  do
+    turns <- turns - 1;
+    let how = sealed k w buf.[i .. len buf] in
+    let sent = flush k w bytes in
+    (match how with
+     | Moved n -> i <- i + n; full <- 0
+     | Full -> if full < 64 then full <- full + 1 else (bad <- Err broken; turns <- 0)
+     | _ -> bad <- Err broken; turns <- 0);
+    (match sent with | Ok -> () | Err e -> bad <- Err e; turns <- 0)
+  done;
+  bad
+
+let send (k : borrowed inout mutable hand) (w : borrowed stream) (buf : [u8]) : result unit trouble
+= match take_room () with
+  | Err e -> Err e
+  | Ok fresh ->
+    let r : mutable room = fresh in
+    let turn = acquire k w.writes in
+    let sent = send_by k w buf r.it.slot in
+    release k turn;
+    give_room r;
+    sent
+
+let end_writes (k : borrowed inout mutable hand) (w : borrowed stream) : result unit trouble
+= match take_room () with
+  | Err e -> Err e
+  | Ok fresh ->
+    let r : mutable room = fresh in
+    let bytes : mutable [u8] = r.it.slot in
+    let turn = acquire k w.writes in
+    let bad : mutable result unit trouble = Err broken in
+    let tries : mutable int{0..64} = 64 in
+    while tries > 0
+      decreases tries
+    do
+      tries <- tries - 1;
+      let how = lock k w.inside (let (h : inout mutable held) : news => end_in h) in
+      let sent = flush k w bytes in
+      (match how with
+       | Full -> ()
+       | Moved _ -> bad <- Ok; tries <- 0
+       | _ -> tries <- 0);
+      (match sent with | Ok -> () | Err e -> bad <- Err e; tries <- 0)
+    done;
+    release k turn;
+    give_room r;
+    bad
+
+let why (k : borrowed inout mutable hand) (w : borrowed stream) : u32
+= lock k w.inside (let (h : inout mutable held) : u32 => why_in h)
+
+let limit_to (k : borrowed hand) (w : borrowed stream) (ns : u64) : result unit trouble = Pia.Task.Crew.Io.limit_to k w.sock ns
+let no_limit (k : borrowed hand) (w : borrowed stream) : result unit trouble = Pia.Task.Crew.Io.no_limit k w.sock
+let stop (k : borrowed hand) (w : borrowed stream) : unit = Pia.Task.Crew.Io.stop k w.sock
+
+let hang_up (k : borrowed inout mutable hand) (w : moved stream) : unit
+= (match limit_to k w 1'000'000'000 with
+   | Err _ -> ()
+   | Ok -> (match end_writes k w with | Err _ -> () | Ok -> ()));
+  let { sock; inside; reads; writes; _ } = w in
+  Pia.Task.Crew.Signal.close reads;
+  Pia.Task.Crew.Signal.close writes;
+  end_held (into_inner inside);
+  Pia.Task.Crew.Io.close k sock

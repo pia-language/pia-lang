@@ -1,0 +1,211 @@
+(* Pia.Tls.Session (#1685): both sides of a connection, in one thread and in
+   memory. Exits 0 when they settle what they should, when each side's bytes
+   come out at the other as they went in, in both directions at once, and when
+   every handshake that must fail does: a server whose certificate is for
+   another host, or from an authority that the client does not trust, and a
+   client that does not offer h2 to a server that must have it. A number tells
+   which went wrong. tests/std:tls_session_run_test runs it. *)
+import Pia.Tls.Session.Sessions { speech, settled, fault, config, session, news, for_server, for_client, forget, serve, call, close, greet, agreed, open_some, seal_some, end_writes, feed, drain }
+
+let authority : [u8] @embed(file = "ca.pem")
+let certificate : [u8] @embed(file = "host.pem")
+let key : [u8] @embed(file = "host.key")
+
+(* Carries what `a` has for the other side to `b`, and is how much that was.
+   A pipe in memory has room for all that one holds. *)
+let carry (a : inout mutable session) (b : inout mutable session) : usize
+= let buf : mutable [u8; 4096] = zeros in
+  let all : mutable usize = 0 in
+  for turn in 0 .. 8 invariant all <= 4096 * turn do
+    let n = drain a buf in
+    if n > 0 then all <- all + feed b buf.[0 .. n]
+  done;
+  all
+
+(* 1 once the handshake has ended on this side, 2 if it failed. *)
+let go_on (s : inout mutable session) : u8
+= match greet s with
+  | Moved _ -> 1
+  | Failed _ -> 2
+  | _ -> 0
+
+(* Whether both sides came through the handshake. *)
+let meet_up (a : inout mutable session) (b : inout mutable session) : bool
+= let x : mutable u8 = 0 in
+  let y : mutable u8 = 0 in
+  for turn in 0 .. 20 do
+    (if x = 0 then x <- go_on a);
+    (let _ = carry a b in ());
+    (if y = 0 then y <- go_on b);
+    (let _ = carry b a in ())
+  done;
+  x = 1 && y = 1
+
+let same_speech (a : settled) (b : settled) : bool
+= match a with
+  | Nothing -> (match b with | Nothing -> true | _ -> false)
+  | H2 -> (match b with | H2 -> true | _ -> false)
+  | Http1 -> (match b with | Http1 -> true | _ -> false)
+
+let mark (k : u32) (salt : u32) : u8 @overflow(wrap) = (k * 31 + (k >> 9) + salt) & 0xFF
+
+(* The bytes from `a` come out of `b` in order. Each round seals up to `len page`
+   of them, and opens what there is. *)
+let send_all (a : inout mutable session) (b : inout mutable session) (salt : u32) (total : int{1..4'000'000}) : bool
+= let page : mutable [u8; 20000] = zeros in
+  let into : mutable [u8; 5000] = zeros in
+  let sent : mutable u32 = 0 in
+  let got : mutable u32 = 0 in
+  let good : mutable bool = true in
+  for turn in 0 .. 4'000
+    invariant sent <= total && got <= total
+  do
+    (if sent < total then
+      (let left = total - sent in
+       let n : usize = if left < 20000 then left else 20000 in
+       (for i in 0 .. n invariant len page = 20000 do
+          (let k : u32 = i & 0xFFFF in page.[i] <- mark (sent +| k) salt) done);
+       match seal_some a page.[0 .. n] with
+       | Moved m -> sent <- sent + m
+       | Full -> ()
+       | _ -> good <- false));
+    (let _ = carry a b in ());
+    (let more : mutable bool = true in
+     for again in 0 .. 8 invariant len into = 5000 && got <= total do
+       if more then
+         (match open_some b into with
+          | Moved m ->
+            (for i in 0 .. m invariant len into = 5000 do
+               (let k : u32 = i & 0xFFFF in if into.[i] <> mark (got +| k) salt then good <- false) done);
+            (if m <= total - got then got <- got + m else good <- false)
+          | Hungry -> more <- false
+          | _ -> (more <- false; good <- false))
+     done)
+  done;
+  good && sent = total && got = total
+
+(* What becomes of a handshake between these: 0 none, 1 it failed, 2 it went
+   through and both agree that `want` was settled. *)
+let attempt (c : borrowed config) (s : borrowed config) (host : [u8]) (want : settled) : u8
+  requires c.serves = false && s.serves
+  requires len host >= 1 && host.[len host - 1] = 0
+= match call c host with
+  | Err _ -> 0
+  | Ok one ->
+    let a : mutable session = one in
+    match serve s with
+    | Err _ -> (close a; 0)
+    | Ok other ->
+      let b : mutable session = other in
+      let met = meet_up a b in
+      let r : u8 = (if met = false then 1
+               else if same_speech (agreed a) want && same_speech (agreed b) want then 2 else 0) in
+      close a;
+      close b;
+      r
+
+(* One connection in full: bytes both ways, and then each side's end. *)
+let talk (c : borrowed config) (s : borrowed config) : u8
+  requires c.serves = false && s.serves
+= match call c "localhost\0" with
+  | Err _ -> 1
+  | Ok one ->
+    let a : mutable session = one in
+    match serve s with
+    | Err _ -> (close a; 1)
+    | Ok other ->
+      let b : mutable session = other in
+      let buf : mutable [u8; 64] = zeros in
+      let r : u8 =
+        (if meet_up a b = false then 2
+         else if send_all a b 7 1'000'000 = false then 3
+         else if send_all b a 99 1'000'000 = false then 4
+         else
+           (let _ = end_writes a in
+            let _ = carry a b in
+            match open_some b buf with
+            | Ended ->
+              (* This side may go on. *)
+              (match seal_some b "bye" with
+               | Moved _ ->
+                 let _ = carry b a in
+                 (match open_some a buf with
+                  | Moved n -> if n = 3 && buf.[0] = 98 then 0 else 5
+                  | _ -> 6)
+               | _ -> 7)
+            | _ -> 8)) in
+      close a;
+      close b;
+      r
+
+(* Bytes that were changed on the way end the session. *)
+let tampered (c : borrowed config) (s : borrowed config) : bool
+  requires c.serves = false && s.serves
+= match call c "localhost\0" with
+  | Err _ -> false
+  | Ok one ->
+    let a : mutable session = one in
+    match serve s with
+    | Err _ -> (close a; false)
+    | Ok other ->
+      let b : mutable session = other in
+      let buf : mutable [u8; 256] = zeros in
+      let r =
+        (if meet_up a b = false then false
+         else
+           (let _ = seal_some a "pay 10 to Ann" in
+            let n = drain a buf in
+            if n < 20 then false
+            else
+              (buf.[n - 20] <- buf.[n - 20] ^ 1;
+               let _ = feed b buf.[0 .. n] in
+               let first = (match open_some b buf with | Failed _ -> true | _ -> false) in
+               let second = (match open_some b buf with | Failed _ -> true | _ -> false) in
+               first && second))) in
+      close a;
+      close b;
+      r
+
+let refused (r : moved result config fault) : bool
+= match r with
+  | Ok c -> (forget c; false)
+  | Err _ -> true
+
+(* The configs that must not come about. *)
+let bad_configs () : bool
+= refused (for_server key key Anything) && refused (for_server certificate certificate Anything)
+  && refused (for_server authority key Anything) && refused (for_client key Anything) && refused (for_client "" Anything)
+
+let with_client (speaks : speech) (s : borrowed config) (host : [u8]) (trusts : [u8]) (want : settled) : u8
+  requires s.serves
+  requires len host >= 1 && host.[len host - 1] = 0
+= match for_client trusts speaks with
+  | Err _ -> 0
+  | Ok c -> (let r = attempt c s host want in forget c; r)
+
+let every_one (s : borrowed config) (h2 : borrowed config) : u8
+  requires s.serves && h2.serves
+= if with_client Http2_or_1 s "localhost\0" authority H2 <> 2 then 20
+  else if with_client Anything s "localhost\0" authority Nothing <> 2 then 21
+  else if with_client Http2 h2 "localhost\0" authority H2 <> 2 then 22
+  else if with_client Http2 s "elsewhere\0" authority H2 <> 1 then 23
+  else if with_client Http2 s "localhost\0" certificate H2 <> 1 then 24
+  else if with_client Anything h2 "localhost\0" authority H2 <> 1 then 25
+  else
+    (match for_client authority Http2 with
+     | Err _ -> 26
+     | Ok c ->
+       let r = talk c h2 in
+       let t = tampered c h2 in
+       forget c;
+       if r <> 0 then r else if t then 0 else 27)
+
+let main () : u8
+= if bad_configs () = false then 30
+  else
+    (match for_server certificate key Http2_or_1 with
+     | Err _ -> 31
+     | Ok s ->
+       match for_server certificate key Http2 with
+       | Err _ -> (forget s; 32)
+       | Ok h2 -> (let r = every_one s h2 in forget s; forget h2; r))
