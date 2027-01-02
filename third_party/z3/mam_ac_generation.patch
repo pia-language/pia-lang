@@ -1,0 +1,12 @@
+--- a/src/ast/euf/euf_mam.cpp
++++ b/src/ast/euf/euf_mam.cpp
+@@ -2496,7 +2496,8 @@
+             m_acpatarg.reset();
+             m_acpatarg.reserve(m_acargs.size(), 0);
+             m_backtrack_stack[m_top].m_instr = m_pc;                                                  
+-            m_backtrack_stack[m_top].m_old_max_generation = m_curr_max_generation;      
++            // pia-lang: this read m_curr_max_generation, which only BIND sets.
++            m_backtrack_stack[m_top].m_old_max_generation = m_max_generation;
+             ++m_top;            
+             for (unsigned i = 0; i < num_pat_args; ++i) {
+                 m_acpatarg[i] = i;

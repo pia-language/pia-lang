@@ -87,6 +87,12 @@ bazel_dep(name = "z3", version = "5.4.1")
 # on tests/verify/spec_slice_ranges.pia, and its int-blasting throw, not
 # read a null value, when a model the quantifier solver asks for lacks an
 # argument's value (tests/verify/quantified_slices.pia, #2561).
+#
+# mam_ac_generation.patch sets a value the SAT core's pattern matcher read
+# before anything wrote it: the generation to go back to when it tries a sum
+# such as `k + 1` in another order. Whatever the heap held there decided which
+# instances were made at once, so the same goal was searched differently from
+# run to run (found looking for #2586, tests in src/verify/Z3MemoryTest.cpp).
 archive_override(
     module_name = "z3",
     integrity = "sha256-WQAsyGrrhFeYpssgD48J5SBbIM1/qwMWvvsuNV45bIM=",
@@ -97,6 +103,7 @@ archive_override(
         "//third_party/z3:intblast_term_refs.patch",
         "//third_party/z3:thread_guard.patch",
         "//third_party/z3:sat_core_intblast.patch",
+        "//third_party/z3:mam_ac_generation.patch",
     ],
     strip_prefix = "z3-z3-5.4.1",
     urls = ["https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-source.tar.gz"],

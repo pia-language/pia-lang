@@ -138,6 +138,18 @@ cc_test(
     ],
 )
 
+# Z3 searches alike whatever the heap held (#2586).
+cc_test(
+    name = "z3_memory_test",
+    size = "small",
+    srcs = ["Z3MemoryTest.cpp"],
+    copts = ["-fexceptions"],
+    deps = [
+        "@googletest//:gtest_main",
+        "@z3//:z3_static",
+    ],
+)
+
 # Which functions may give different results for the same arguments
 # (ADR 0069), shared by IRGen, which keeps them out of boxes, the verifier,
 # and piac, which checks a module's marks.
