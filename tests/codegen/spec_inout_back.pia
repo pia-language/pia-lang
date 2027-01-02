@@ -1,0 +1,27 @@
+(* What a function hands back of a spec parameter that it may write is no
+   result of its code, also where it is the parameter as it was (#2585).
+// RUN: piac --emit=core --no-lint %s 2>&1 | FileCheck %s
+// RUN: piac --emit=obj --no-lint -o %t.o %s
+*)
+
+(*
+// CHECK: func.func @keep()
+// CHECK-NEXT: return
+// CHECK: func.func @step()
+// CHECK-NEXT: return
+// CHECK: func.func @some(%[[X:.*]]: i32
+// CHECK-NEXT: return %[[X]] : i32
+// CHECK: func.func @use(%[[Y:.*]]: i32
+// CHECK: call @some(%[[Y]])
+*)
+let keep (spec n : inout mutable int) : unit = ()
+
+let step (spec n : inout mutable int) : unit = n <- n + 1
+
+let some (spec n : inout mutable u64) (x : u32) : u32 = n <- 1; x
+
+let use (x : u32) : u32
+= let spec n : mutable int = 0 in
+  let spec k : mutable u64 = 0 in
+  keep n; step n;
+  some k x

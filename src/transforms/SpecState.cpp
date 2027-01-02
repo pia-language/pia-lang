@@ -39,6 +39,20 @@ void eraseSpecState(mlir::ModuleOp module) {
     return f && static_cast<bool>(
                     f.getResultAttr(i, PiaDialect::getSpecStateAttrName()));
   };
+  // What a function hands back of a spec parameter that it may write is spec
+  // state too (#2585). The results it hands back are its last ones, in the
+  // order of the parameters.
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    llvm::BitVector spec = specArgs(f);
+    unsigned r = f.getNumResults();
+    for (unsigned i = f.getNumArguments(); i > 0 && r > 0; --i)
+      if (f.getArgAttr(i - 1, "pia.threaded")) {
+        --r;
+        if (spec.test(i - 1))
+          f.setResultAttr(r, PiaDialect::getSpecStateAttrName(),
+                          mlir::UnitAttr::get(module.getContext()));
+      }
+  }
   // A call to a spec function, lemma or axiom only computes spec state.
   auto specOnlyCallee = [&](mlir::func::CallOp call) {
     auto f = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
