@@ -55,7 +55,7 @@
    tests/lean/Raised.lean proves the rule (`put_right`, `kept_since`,
    `apart_right`, `chosen_right`, `copied_right`, `back_right`, `front_right`,
    `picked_right`, `fills_right`, `element_kept`, `flows_right`,
-   `forgets_right`, `outlasts_right`, `restores_right`). *)
+   `forgets_right`, `outlasts_right`, `restores_right`, `bare_right`). *)
 module Pia.Check.Written : Written
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
@@ -94,6 +94,8 @@ interface Written = sig
   let spec fresh : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
   let is_fresh : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
     ensures result = fresh c k n b y v
+  (** Value v is a slice without elements. *)
+  let spec bare : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
   (** Value x, counted in its function, is an array that the code loaded from
       another parameter than v. *)
   let spec lodged : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (x : u32) -> bool
@@ -241,6 +243,8 @@ interface Written = sig
   let spec cased : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
   (** An `if` gives value v, and state s is the one after it. *)
   let spec forked : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> bool
+  let is_forked : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> bool
+    ensures result = forked c k n b y v s
   (** Also, w chooses between two terms as that does. *)
   let spec picked : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
   let is_picked : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
@@ -284,6 +288,8 @@ interface Written = sig
       two are then one. *)
   let spec lays : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (x : u32) -> (p : usize) -> (w : u32) -> bool
   let spec laid : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> (s : u32) -> (w : u32) -> u32
+  let the_laid : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> (s : u32) -> (w : u32) -> u32
+    ensures result = laid c k n b y x s w
   let spec relaid : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> bool
   let spec laid_in : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> u32
   let spec has_then : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (v : u32) -> (s : u32) -> (w : u32) -> bool
@@ -351,6 +357,13 @@ let spec fresh (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32)
   let o = maker n b v in
   i <> 0 && means c.class c.oname o = 151 && get k.gives o = 1 && v = (if i = 1 then y.given else get k.made (if o = 0 then 0 else o - 1))
 
+(* Value v is a slice without elements, `[]`: nothing that is done writes one of
+   them. *)
+let spec bare (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : bool @opaque
+= let i = get n.by (b.value + v) in
+  let o = maker n b v in
+  i <> 0 && means c.class c.oname o = 143 && get k.gives o = 1 && v = (if i = 1 then y.given else get k.made (if o = 0 then 0 else o - 1))
+
 (* Value x is an array that the code loaded from another parameter than v, which
    holds the elements of the array itself: a store to them writes that parameter,
    or a copy, and no part of v. *)
@@ -409,7 +422,7 @@ let spec forgets (c : core) (k : code) (p : usize) : bool @opaque
 = means c.class c.oname p = 200 && means c.class k.detail p = 231
 
 let spec leaves (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool @opaque
-= forgets c k p || forall (u in start k.uend p .. get k.uend p). unwritten c k b y p (u - start k.uend p) || plain c k b (get k.uses u) || (v < y.given || fresh c k n b y v) && apart c k n b y v (get k.uses u)
+= forgets c k p || bare c k n b y v || forall (u in start k.uend p .. get k.uend p). unwritten c k b y p (u - start k.uend p) || plain c k b (get k.uses u) || (v < y.given || fresh c k n b y v) && apart c k n b y v (get k.uses u)
 
 let spec stays (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (j : usize) : bool @opaque
 = leaves c k n b y v j || int (get n.since (j +| 1)) + b.op <> int j + 1
@@ -865,6 +878,16 @@ let does_forget (c : core) (k : code) (p : usize) : bool
 with forgets
 = meaning c.class c.oname p = 200 && meaning c.class k.detail p = 231
 
+let is_bare (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : bool
+  ensures result = bare c k n b y v
+with bare, maker
+= let vb : usize = b.value in
+  let ob : usize = b.op in
+  let i = row n.by (vb + v) in
+  let o = ob + (if i = 0 then 0 else i - 1) in
+  if i = 0 || meaning c.class c.oname o <> 143 || row k.gives o <> 1 then false
+  else v = (if i = 1 then y.given else row k.made (if o = 0 then 0 else o - 1))
+
 let does_leave (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (p : usize) : bool
   ensures result = leaves c k n b y v p
 with leaves
@@ -877,7 +900,7 @@ with leaves
     invariant forall (j in start k.uend p .. u). unwritten c k b y p (j - start k.uend p) || plain c k b (get k.uses j) || (v < y.given || fresh c k n b y v) && apart c k n b y v (get k.uses j)
     decreases (if u < hi then hi - u else 0)
   do u <- u + 1 done;
-  u >= hi || does_forget c k p
+  u >= hi || does_forget c k p || is_bare c k n b y v
 
 let does_stay (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) (j : int{0..0xffff_ffff_ffff}) : bool
   ensures result = stays c k n b y v j
@@ -1402,6 +1425,31 @@ let give_plain (c : core) (l : logic) (b : base) (y : days) (own : inout mutable
 
 let takes_rows (q : u8) : bool = q = 107 || q = 109 || q = 202
 
+(* The state after the operation that stored a slice last, before the state s, in
+   the place w of the buffer x, or 0. This is for a note: whether the sizes are
+   known is not asked. *)
+let rec last_put (c : core) (k : code) (n : notes) (b : base) (y : days) (x : u32) (s : u32) (w : u32) : u32
+  ensures result <= s
+  decreases s
+= if s = 0 then 0
+  else (
+    let ob : usize = b.op in
+    let p : usize = ob + (s - 1) in
+    if meaning c.class c.oname p = 105 && does_have k p 3 && the_operand k p 1 = x && the_term k b (the_operand k p 2) = w then s
+    else if is_same_since c k n b y x p = false then 0
+    else (
+      let z = row n.since (the_back c k b p) in
+      if z < s then last_put c k n b y x z w else 0))
+
+(* What `last_put` gives for where the slice v was read from. *)
+let put_there (c : core) (k : code) (n : notes) (b : base) (y : days) (v : u32) : u32
+= let vb : usize = b.value in
+  let m = the_maker n b v in
+  let q = meaning c.class k.types (vb + v) in
+  if y.slots <> 0 || row n.by (vb + v) = 0 || meaning c.class c.oname m <> 104 || does_have k m 2 = false then 0
+  else if q <> 107 && q <> 109 && q <> 202 then 0
+  else last_put c k n b y (the_operand k m 0) (row n.since m) (the_term k b (the_operand k m 1))
+
 (* The same walk. *)
 let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : [u32]) (one : [u32]) (two : [u32]) (since : [u32]) (own : inout mutable [u32]) (held : inout mutable [u32]) (still : [u32]) (v : u32) (s : u32) (w : u32) (least : u64) : unit
   decreases rank s w v
@@ -1411,6 +1459,10 @@ let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : 
   let s' = row since p in
   let q = meaning c.class l.top at in
   let n : notes = { size = []; long = []; by = by; own = []; one = one; two = two; since = since; held = []; still = still; fine = []; inner = [] } in
+  let there' = put_there c k n b y v in
+  let p0 : usize = ob + (if there' = 0 then 0 else there' - 1) in
+  let u0 = the_operand k p0 0 in
+  let s0 = row since p0 in
   if q = 22 && row own (row l.top at) >= least then ()
   else if q = 37 && y.slots = 0 && row since (the_maker n b v) = s && meaning c.class c.oname (the_maker n b v) = 104 then (
     let x = the_operand k (the_maker n b v) 0 in
@@ -1419,8 +1471,7 @@ let rec give_then (c : core) (k : code) (l : logic) (b : base) (y : days) (by : 
   else if q = 37 && y.slots = 0 && row by (b.value + v) <> 0 && meaning c.class c.oname (the_maker n b v) = 115 then (
     let x = the_entry k n b v in
     if is_nearer 0 s (nth_arg l at 0) w x v then give_then c k l b y by one two since own held still x 0 (nth_arg l at 0) least else ())
-  else if is_relaid c k n b y v && is_under s w w (the_laid_in c k n b y v) v then
-    give_then c k l b y by one two since own held still (the_laid_in c k n b y v) s w least
+  else if there' <> 0 && is_nearer s0 s w w u0 v then give_then c k l b y by one two since own held still u0 s0 w least
   else if is_given_back c k n b y v s then (
     let x = the_lent c k n b y v in
     if is_under s w w x v then give_then c k l b y by one two since own held still x s w least else ())

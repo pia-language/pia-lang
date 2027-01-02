@@ -286,7 +286,6 @@
   "tests/verify/precondition_overloads.pia": {},
   "tests/verify/primes.pia": {},
   "tests/verify/program_loans.pia": {
-   "goals": 1,
    "promises": 1
   },
   "tests/verify/proof_cache_linear_cost.pia": {},

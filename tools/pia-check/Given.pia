@@ -35,7 +35,7 @@ import Pia.Check.Asked.Asked { buffer, is_buffer, is_old, was, is_an_old, the_wa
 import Pia.Check.Forms.Forms { base, notes, known, is_known, term_at, the_term, operand, the_operand, has, does_have, chosen, is_chosen }
 import Pia.Check.Values.Values { the_value, of_length, the_length, of_value }
 import Pia.Check.Names.Names { is_measurable, is_owned, long_at, measurable, owned, take_name, the_long }
-import Pia.Check.Written.Written { days, day_of, the_day, told, is_told, slots_of, the_slots, leaves, does_leave, goes_on, does_go_on, picked, is_picked, arm, the_arm, yielded, the_yielded, has_then, is_has_then, give_then }
+import Pia.Check.Written.Written { days, day_of, the_day, told, is_told, slots_of, the_slots, leaves, does_leave, goes_on, does_go_on, picked, is_picked, forked, is_forked, arm, the_arm, yielded, the_yielded, has_then, is_has_then, give_then }
 
 interface Given = sig
   (** How many operands operation o has. *)
@@ -64,7 +64,8 @@ interface Given = sig
   (** Term w is what buffer x has in state s: in the first state, what `old` of a
       parameter has; in every state, what constant data has; what x has later, if
       nothing writes it before that; and what each branch
-      of an `if` has at its end, to a depth of d. *)
+      of an `if` has at its end, whether w chooses between the two or is both,
+      to a depth of d. *)
   let spec has_what : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> (s : u32) -> (w : u32) -> (d : u8) -> bool
   let does_have_what : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (y : days) -> (x : u32) -> (s : u32) -> (w : u32) -> (d : u8) -> bool
     ensures result = has_what c k l n b y x s w d
@@ -224,14 +225,21 @@ let rec spec has_what (c : core) (k : code) (l : logic) (n : notes) (b : base) (
 = has_then c k l n b y (was c k n b y x) (if is_old c k n b y x then 0 else s) w || y.slots = 0 && constant c k l n b y.given x w || has_later c k l n b y x s w ||
   d <> 0 && picked c k l n b y x s w &&
   has_what c k l n b y (yielded k n b y x false) (get n.since (arm n b x false)) (arg_of l (b.term + w) 1) (d - 1) &&
-  has_what c k l n b y (yielded k n b y x true) (get n.since (arm n b x true)) (arg_of l (b.term + w) 2) (d - 1)
+  has_what c k l n b y (yielded k n b y x true) (get n.since (arm n b x true)) (arg_of l (b.term + w) 2) (d - 1) ||
+  d <> 0 && forked c k n b y x s &&
+  has_what c k l n b y (yielded k n b y x false) (get n.since (arm n b x false)) w (d - 1) &&
+  has_what c k l n b y (yielded k n b y x true) (get n.since (arm n b x true)) w (d - 1)
 
 let rec does_have_what (c : core) (k : code) (l : logic) (n : notes) (b : base) (y : days) (x : u32) (s : u32) (w : u32) (d : u8) : bool
   ensures result = has_what c k l n b y x s w d
   decreases d
 with has_what
 = if is_has_then c k l n b y (the_was c k n b y x) (if is_an_old c k n b y x then 0 else s) w || y.slots = 0 && is_constant c k l n b y.given x w || does_have_later c k l n b y x s w then true
-  else if d = 0 || is_picked c k l n b y x s w = false then false
+  else if d = 0 then false
+  \ Both arms may leave the same there, for which no term chooses.
+  else if is_forked c k n b y x s && does_have_what c k l n b y (the_yielded k n b y x false) (row n.since (the_arm n b x false)) w (d - 1) &&
+          does_have_what c k l n b y (the_yielded k n b y x true) (row n.since (the_arm n b x true)) w (d - 1) then true
+  else if is_picked c k l n b y x s w = false then false
   else (
     let tb : usize = b.term in
     let p = the_arm n b x false in

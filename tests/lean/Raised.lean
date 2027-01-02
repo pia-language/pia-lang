@@ -852,6 +852,30 @@ theorem laid_right {R V : Type} {before after later : Nat → R} {has : R → Na
     (store : ∀ j, after j = if j = i then u else before j) (kept : later i = after i) (load : v = later i) : has v = has u := by
   rw [load, kept, store, if_pos rfl]
 
+/-- `drawn` in Promises.pia: the contract reads at `i` what the buffer has when the
+function returns, which is what the slice `u` has that was stored there last. -/
+theorem drawn_right {R V : Type} {before after last : Nat → R} {has : R → Nat → V} {u : R} {i : Nat}
+    (store : ∀ j, after j = if j = i then u else before j) (kept : last i = after i) : has (last i) = has u :=
+  laid_right store kept rfl
+
+/-- Where something else was stored there since, it is not. -/
+theorem drawn_needed : ∃ (before after last : Nat → Nat) (has : Nat → Nat → Nat),
+    (∀ j, after j = if j = 0 then 1 else before j) ∧ has (last 0) ≠ has 1 :=
+  ⟨fun _ => 0, fun j => if j = 0 then 1 else 0, fun _ => 0, fun r _ => r, fun _ => rfl, fun h => by simpa using congrFun h 0⟩
+
+/-- `forked` in Given.pia: each arm of an `if` leaves `w` there, so the `if` does. -/
+theorem forked_right {V : Type} {c : Prop} [Decidable c] {s t w : Nat → V} (h : s = w) (h' : t = w) : (if c then s else t) = w := by
+  rw [h, h', ite_self]
+
+/-- One arm is not enough. -/
+theorem forked_needed : ∃ (c : Bool) (s t w : Nat → Nat), s = w ∧ (if c then s else t) ≠ w :=
+  ⟨false, fun _ => 0, fun _ => 1, fun _ => 0, rfl, fun h => by simpa using congrFun h 0⟩
+
+/-- `bare` in Written.pia: a slice without elements has in every memory what it had
+in another, whatever was written. -/
+theorem bare_right {V : Type} {has has' : Nat → V} {n : Nat} (none : n = 0) : ∀ j, j < n → has' j = has j :=
+  fun j h => absurd h (by omega)
+
 /-- `outlasts` in Written.pia: what a buffer of rows has at `i` is what the row `v`
 there has. What leaves the buffer what it has leaves the row what it has. -/
 theorem outlasts_right {V : Type} {t u : Bufs V} {has has' : Nat → Nat → V} {v i : Nat}

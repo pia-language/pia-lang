@@ -120,6 +120,7 @@ evened=${114}
 remainders=${115}
 passed_rows=${116}
 kept_rows=${117}
+put_last=${118}
 
 asks() {
   said "$1" "$line"
@@ -2229,6 +2230,28 @@ pia.store/pia.stora/3
 pia.load/pia.loab/6
 pia.empty/pia.emptz/1
 pia.to_index/pia.to_indeh/3
+END
+fi
+
+# A slice that a function stored last in a buffer, and then promised something of:
+# what calls are promised of it is what it has, unless an operation is another.
+if turn; then
+  core=$tmp/put_last.core
+  "$piac" --verify --no-lint --core-file="$core" "$put_last" >/dev/null ||
+    fail "piac, on put_last"
+  expect 0 "$core" "22 goals ask what the rules here say of the code"
+  expect 0 "$core" "0 more ask for something that no rule here says yet"
+  expect 0 "$core" "0 more are of a function whose goals are not known to claim them"
+  expect 0 "$core" "0 more are taken on the compiler's word"
+  while IFS=/ read -r from to n; do
+    swapped "$from" "$to"
+    expect 0 "$tmp/bad.core" "$n more are of a function whose goals are not known to claim them"
+  done <<'END'
+pia.store/pia.stora/5
+pia.load/pia.loab/7
+pia.empty/pia.emptz/4
+pia.to_index/pia.to_indeh/5
+scf.if/scf.ig/1
 END
 fi
 echo PASS
