@@ -51,12 +51,15 @@ low reading must not become a baseline that every later run fails (#1098).
 
 --write rewrites the baseline files in place, changing only those values;
 without it, it prints what it would do. Each change is printed as a
-`ratchet:` line. Exit status: 0, or 2 on a usage error.
+`ratchet:` line. --body and --uncovered read a plan written by --out: the
+first prints the pull request's description, the second an issue for the
+raises that no open issue tracks. Exit status: 0, or 2 on a usage error.
 """
 import argparse
 import fnmatch
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -261,6 +264,41 @@ def pr_body(report):
     return "\n".join(lines)
 
 
+def uncovered(report, issues):
+    """The raised rows whose program no open issue names. `issues` is a list
+    of GitHub issues; the pull requests the same API lists are not trackers."""
+    text = "\n".join("%s\n%s" % (i.get("title") or "", i.get("body") or "")
+                     for i in issues if "pull_request" not in i)
+
+    def named(row):
+        suite, name, _ = rec.split_id(row["id"].removeprefix("macos:"))
+        names = [name]
+        if name.startswith("lib/Pia/"):
+            # The issues also write a module as `Mem/Heap.pia` or Pia.Mem.Heap.
+            short = name.removeprefix("lib/Pia/")
+            names += [short, "Pia." + short.removesuffix(".pia").replace("/", ".")]
+        return re.search(r"(?:^|[^\w./-]|\b%s/)(?:%s)(?!\.?[\w-])"
+                         % (suite, "|".join(map(re.escape, names))), text, re.M)
+    return [r for r in report.get("up", []) if not named(r)]
+
+
+def issue_body(rows, sha):
+    """The description of the issue that holds the raised budgets `rows`."""
+    lines = ["The nightly ratchet at main %s raises these budgets, and no open "
+             "`performance` issue names their programs. Every raised budget gets a P1 "
+             "issue to reclaim it (Dean, 2026-12-19)." % sha, "",
+             "| metric | baseline | main | change | accepted because |",
+             "| --- | ---: | ---: | ---: | --- |"]
+    lines += ["| `%s` | %s | %s | %+.1f%% | %s |"
+              % (r["id"], gate.human(r["base"]), gate.human(r["now"]), r["change_pct"],
+                 r.get("reason", "").replace("|", "\\|")) for r in rows]
+    lines += ["", "To reclaim one, find what moved it (the `pia-perf` agent, or "
+              "`piac --goal-stats` for a proof) and fix it; the next ratchet then "
+              "locks the gain in. Close this when each row is reclaimed or explained.",
+              "", "Filed by CI's `baseline ratchet` job."]
+    return "\n".join(lines)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--proof", action="append", default=[])
@@ -281,9 +319,19 @@ def main():
     ap.add_argument("--out", help="write the plan as JSON here")
     ap.add_argument("--body", metavar="PLAN",
                     help="print the ratchet PR's description for an --out file, and exit")
+    ap.add_argument("--uncovered", nargs=2, metavar=("PLAN", "ISSUES"),
+                    help="print an issue for the raises in an --out file that no issue in "
+                    "ISSUES (GitHub's JSON list of open ones) names, or nothing, and exit")
+    ap.add_argument("--sha", default="", help="the main commit --uncovered names")
     args = ap.parse_args()
     if args.body:
         print(pr_body(json.load(open(args.body))))
+        return 0
+    if args.uncovered:
+        plan_file, issues_file = args.uncovered
+        rows = uncovered(json.load(open(plan_file)), json.load(open(issues_file)))
+        if rows:
+            print(issue_body(rows, args.sha))
         return 0
     if not (args.proof or args.proof_macos or args.codegen or args.compiler or args.micro):
         ap.error("nothing to ratchet: give --proof, --proof-macos, --codegen, "

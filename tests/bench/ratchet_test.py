@@ -2,7 +2,7 @@
 """tools/bench/ratchet.py: which baselines move, and when a noisy metric's
 drop waits for a second run to agree (#1098), and a proof corpus file the
 baseline lacks joining it (#1315), and the macOS baseline moving on its
-own (#1646).
+own (#1646), and which raised budgets no open issue names.
 
     python3 tests/bench/ratchet_test.py
 """
@@ -181,6 +181,44 @@ class Macos(unittest.TestCase):
         with open(self.out) as f:
             plan = json.load(f)
         self.assertEqual([r["id"] for r in plan["down"]], ["macos:proof/lib/A.pia/cost"])
+
+
+class Uncovered(unittest.TestCase):
+    """The raises CI files an issue for: those whose program no issue names."""
+
+    def rows(self, *issues):
+        report = {"down": [{"id": "proof/lib/Pia/Chan.pia/cost"}], "up": [
+            {"id": "proof/lib/Pia/Mem/Heap.pia/cost", "base": 10, "now": 20,
+             "change_pct": 100.0, "reason": "#1 | a new goal"},
+            {"id": "macos:proof/lib/Pia/Rope.pia/cost", "base": 10, "now": 12,
+             "change_pct": 20.0}]}
+        return ratchet.uncovered(report, list(issues))
+
+    def test_an_issue_covers_the_program_it_names(self):
+        rows = self.rows({"title": "Heap", "body": "| `lib/Pia/Mem/Heap.pia` cost |"},
+                         {"title": "no description", "body": None})
+        self.assertEqual([r["id"] for r in rows], ["macos:proof/lib/Pia/Rope.pia/cost"])
+
+    def test_the_full_metric_name_covers_it(self):
+        rows = self.rows({"title": "", "body": "`proof/lib/Pia/Mem/Heap.pia/cost`"},
+                         {"title": "lib/Pia/Rope.pia is slow.", "body": ""})
+        self.assertEqual(rows, [])
+
+    def test_a_module_may_go_by_its_short_path_or_its_name(self):
+        rows = self.rows({"title": "", "body": "| `Mem/Heap.pia` cost |\nPia.Rope."})
+        self.assertEqual(rows, [])
+
+    def test_neither_a_longer_path_nor_a_pull_request_covers_it(self):
+        rows = self.rows({"title": "", "body": "lib/Pia/Mem/Heap.pia.md old/lib/Pia/Rope.pia "
+                          "Pia.Mem.Heap.Heaps"},
+                         {"title": "lib/Pia/Rope.pia", "body": "", "pull_request": {}})
+        self.assertEqual(len(rows), 2)
+
+    def test_the_issue_lists_each_raise(self):
+        body = ratchet.issue_body(self.rows(), "0123abcd")
+        self.assertIn("0123abcd", body)
+        self.assertIn("| `macos:proof/lib/Pia/Rope.pia/cost` | 10 | 12 | +20.0% |", body)
+        self.assertIn("#1 \\| a new goal", body)
 
 
 if __name__ == "__main__":
