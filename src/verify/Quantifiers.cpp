@@ -198,8 +198,24 @@ Value Encoder::demand(Value v, Demand &d) {
         result && at && mlir::isa<mlir::smt::ArrayType>(result.getType())) {
       d.arrays[v] = result;
       d.lengths[v] = bv(static_cast<int64_t>(at.getLength()));
+      if (Value lens = innerOfCall_.lookup(result))
+        d.inner[v] = lens;
       result = bv(0);
     }
+  } else if (auto a = mlir::dyn_cast<ArrayOfOp>(op)) {
+    llvm::SmallVector<Value> elements, lens;
+    for (Value e : a.getElements()) {
+      if (mlir::isa<ArrayType, SliceType>(e.getType())) {
+        auto [arr, len] = bufferArg(e, d);
+        elements.push_back(arr);
+        lens.push_back(len);
+      } else {
+        elements.push_back(demand(e, d));
+        lens.push_back(Value());
+      }
+    }
+    if (computedArray(a, elements, lens, d.arrays, d.lengths, d.inner))
+      result = bv(0); // a placeholder: buffers are not terms
   } else {
     llvm::SmallVector<Value> operands;
     for (Value o : op->getOperands())

@@ -515,6 +515,9 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       // own (#1843).
       if (app && r && app.getType() == r.getType()) {
         Value same = eq(r, app);
+        if (Value lens = innerOfCall_.lookup(app))
+          if (Value made = innerLengths_.lookup(call.getResult(k)))
+            same = andOf(same, eq(made, lens));
         bool body = !isSpecFunction(callee) && !contractOnly(callee);
         if (body && !pre.computed.empty())
           assume(factGuard ? implies(factGuard, same) : same);
@@ -970,10 +973,16 @@ Value Encoder::applySpecFun(mlir::func::FuncOp callee, unsigned k,
   if (!funs || k >= funs->size())
     return Value();
   Type rt = callee.getFunctionType().getResult(k);
-  Value fun = (*funs)[k];
-  return flat.empty() ? fun
-                      : create<mlir::smt::ApplyFuncOp>(sortOf(rt), fun,
-                                                       mlir::ValueRange(flat));
+  auto apply = [&](Value fun, Type sort) -> Value {
+    return flat.empty() ? fun
+                        : create<mlir::smt::ApplyFuncOp>(
+                              sort, fun, mlir::ValueRange(flat));
+  };
+  Value app = apply((*funs)[k], sortOf(rt));
+  if (Value lens = specInner_.lookup({callee.getOperation(), k}))
+    innerOfCall_[app] =
+        apply(lens, mlir::smt::ArrayType::get(ctx_, bvType(), bvType()));
+  return app;
 }
 
 // Lazily declares one uninterpreted function per result for a pure function

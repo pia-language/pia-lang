@@ -715,6 +715,8 @@ private:
   bool isZeros(const Node &n);
 
   std::optional<mlir::ArrayAttr> constValues(const Node &lit, ArrayType arr);
+  std::optional<mlir::ArrayAttr>
+  textValues(const Node &at, const std::string &text, ArrayType arr);
 
   static bool isByte(Type t);
 

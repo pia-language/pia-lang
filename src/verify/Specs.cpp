@@ -96,6 +96,20 @@ void Encoder::declareSpecFunction(mlir::func::FuncOp f) {
   }
   if (ok && !funs.empty())
     specFuns_[f.getOperation()] = std::move(funs);
+  // An array of slices is their contents and, by another function, their
+  // lengths (#2616).
+  if (ok && !isAbstract(f))
+    for (auto [k, t] : llvm::enumerate(f.getFunctionType().getResults())) {
+      if (!mlir::isa<ArrayType>(t) || !holdsSlices(t))
+        continue;
+      Type lens = mlir::smt::ArrayType::get(ctx_, bvType(), bvType());
+      Type ft = domain.empty()
+                    ? lens
+                    : mlir::smt::SMTFuncType::get(ctx_, domain, lens);
+      Value fun = declareSpec(f, k, ft, "!lens");
+      fun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
+      specInner_[{f.getOperation(), static_cast<unsigned>(k)}] = fun;
+    }
   // An abstract function's slice result is its contents and its
   // length, each a function of the arguments, so two calls with the
   // same arguments return the same slice (#1368). So is each slice of a
@@ -648,7 +662,7 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   body.arrays = args.arrays;
   body.lengths = args.lengths;
   body.inner = args.inner;
-  Value def;
+  Value def, lens;
   // A spec that reads `cost of` outside a cost clause means the larger of
   // its costs on the two counters (IRGen genSpecBody), which is known
   // here only as at least each: a bound over it needs no case split, and
@@ -710,6 +724,8 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
     // An array result is the array its body built, not the placeholder.
     if (def && mlir::isa<ArrayType>(rt))
       def = body.arrays.lookup(ret.getOperand(k));
+    if (def && innerOfCall_.contains(app))
+      lens = body.inner.lookup(ret.getOperand(k));
   });
   // Nor is a slice what it stands for among the terms (semantics), and a call
   // tells nobody what a slice result holds, so it has no definition (#2314).
@@ -743,7 +759,10 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   else if (atLeast && unknowns_ == before)
     define(implies(pre, atLeast));
   else if (def && unknowns_ == before) {
-    define(implies(pre, eq(app, def)));
+    Value same = eq(app, def);
+    if (lens)
+      same = andOf(same, eq(innerOfCall_.lookup(app), lens));
+    define(implies(pre, same));
     showByBody(app, pre, def);
   }
   return app;
@@ -1420,6 +1439,9 @@ Value Encoder::demandSpecCall(mlir::func::CallOp call, unsigned k, Demand &d) {
 // definition is a term; its results are booleans, with no range the
 // term might leave; and it has no postcondition.
 bool Encoder::cannotContradict(mlir::func::FuncOp f) {
+  // What a theory's function gives is for its axioms to say (#2621).
+  if (f.isExternal())
+    return false;
   if (measureOf(f) || f->hasAttr("pia.recursive_group"))
     return false;
   if (!f.getBody().front().getOps<contract::EnsuresOp>().empty())

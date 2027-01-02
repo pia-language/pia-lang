@@ -86,6 +86,9 @@ ATTRIBUTE_EXEMPT = {
 
 # Feature tests that test no feature of their own, and why.
 VERIFY_EXEMPT = {
+    # The bug fix of #2619: constant arrays of joined text read in a spec, no
+    # feature.
+    "joined_constants.pia",
     # The bug fix of #2076: a where read with the arguments of its type, no
     # feature.
     "where_type_args.pia",

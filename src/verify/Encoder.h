@@ -1100,6 +1100,12 @@ private:
 
   void floatFacts(Operation *op, llvm::ArrayRef<Value> in, Value r);
 
+  bool computedArray(ArrayOfOp a, llvm::ArrayRef<Value> elements,
+                     llvm::ArrayRef<Value> lens,
+                     llvm::DenseMap<Value, Value> &arrays,
+                     llvm::DenseMap<Value, Value> &lengths,
+                     llvm::DenseMap<Value, Value> &inner);
+
   bool semantics(Operation *op, llvm::ArrayRef<Value> in,
                  llvm::DenseMap<Value, Value> &arrays,
                  llvm::DenseMap<Value, Value> &lengths,
@@ -1759,6 +1765,11 @@ private:
   llvm::DenseSet<Value> unfoldedFuns_;
   // The length function of each abstract function with a slice result.
   llvm::DenseMap<std::pair<Operation *, unsigned>, Value> abstractLens_;
+  // For a spec function's result that is an array of slices, the function that
+  // gives its elements' lengths, and for each application of the function that
+  // gives its contents, that of this one (#2616).
+  llvm::DenseMap<std::pair<Operation *, unsigned>, Value> specInner_;
+  llvm::DenseMap<Value, Value> innerOfCall_;
   // How many of pc_'s guards come from something other than an `if` that
   // yields a value: a statement `if`, a loop or an iteration.
   unsigned statementGuards_ = 0;

@@ -892,6 +892,46 @@ void Encoder::writtenByLambda(Value buffer, Value now) {
     innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
 }
 
+// A specification's computed array (ADR 0088, section 5): `elements`, the
+// terms of what it holds, stored into an array of one value of their type. An
+// element that is a slice is its contents, and its length is in `lens`
+// (#2616). Adds to `arrays`, `lengths` and `inner`, or says false when an
+// element is not known.
+bool Encoder::computedArray(ArrayOfOp a, llvm::ArrayRef<Value> elements,
+                            llvm::ArrayRef<Value> lens,
+                            llvm::DenseMap<Value, Value> &arrays,
+                            llvm::DenseMap<Value, Value> &lengths,
+                            llvm::DenseMap<Value, Value> &inner) {
+  auto sort = mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(a.getType()));
+  if (!sort)
+    return false;
+  const bool slices = holdsSlices(a.getType());
+  Value arr, held = slices ? emptyLengths() : Value();
+  for (size_t i = 0; i < elements.size(); ++i) {
+    Value v = elements[i];
+    if (!v || v.getType() != sort.getRangeType() || (slices && !lens[i]))
+      return false;
+    Value e = a.getElements()[i], at = bv(static_cast<int64_t>(i));
+    if (auto it = mlir::dyn_cast<IntType>(e.getType()))
+      v = heldTo(v, e, it);
+    if (!arr)
+      arr = create<mlir::smt::ArrayBroadcastOp>(
+          sort, fillOf(a.getType().getElementType(), v));
+    arr = create<mlir::smt::ArrayStoreOp>(sort, arr, at, v);
+    if (slices)
+      held = create<mlir::smt::ArrayStoreOp>(held.getType(), held, at,
+                                             heldTo(lens[i], e, indexRange()));
+  }
+  if (!arr)
+    arr = create<mlir::smt::ArrayBroadcastOp>(
+        sort, fillOf(a.getType().getElementType(), Value()));
+  arrays[a.getResult()] = arr;
+  lengths[a.getResult()] = bv(static_cast<int64_t>(a.getType().getLength()));
+  if (slices)
+    inner[a.getResult()] = held;
+  return true;
+}
+
 bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
                         llvm::DenseMap<Value, Value> &arrays,
                         llvm::DenseMap<Value, Value> &lengths,
@@ -1391,34 +1431,6 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     // lengths, a store into it would forget the slice it stores.
     if (holdsSlices(r.getType()))
       innerLengths_[r.getResult()] = emptyLengths();
-    out.push_back(bv(0)); // a placeholder: buffers are not terms
-    return true;
-  }
-  // A specification's computed array (ADR 0088, section 5): its
-  // elements stored into an array of one value of their type.
-  if (auto a = mlir::dyn_cast<ArrayOfOp>(op)) {
-    auto sort =
-        mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(a.getType()));
-    if (!sort)
-      return false;
-    Value arr;
-    for (size_t i = 0; i < a.getElements().size(); ++i) {
-      if (i >= in.size() || !in[i])
-        return false;
-      Value e = a.getElements()[i], v = in[i];
-      if (auto it = mlir::dyn_cast<IntType>(e.getType()))
-        v = heldTo(v, e, it);
-      if (!arr)
-        arr = create<mlir::smt::ArrayBroadcastOp>(
-            sort, fillOf(a.getType().getElementType(), v));
-      arr = create<mlir::smt::ArrayStoreOp>(sort, arr,
-                                            bv(static_cast<int64_t>(i)), v);
-    }
-    if (!arr)
-      arr = create<mlir::smt::ArrayBroadcastOp>(
-          sort, fillOf(a.getType().getElementType(), Value()));
-    arrays[a.getResult()] = arr;
-    lengths[a.getResult()] = bv(static_cast<int64_t>(a.getType().getLength()));
     out.push_back(bv(0)); // a placeholder: buffers are not terms
     return true;
   }

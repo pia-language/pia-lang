@@ -25,6 +25,14 @@ void printDiagnostic(std::ostream &os, const Diagnostic &d,
   os << filename << ":" << d.loc.line << ":" << d.loc.column << ": " << severity
      << ": " << d.message << "\n";
   size_t start = d.loc.offset;
+  // A place that came back from the IR has a line and a column alone.
+  if (start == 0)
+    for (uint32_t line = 1; line < d.loc.line; ++line) {
+      size_t end = source.find('\n', start);
+      if (end == std::string_view::npos)
+        return;
+      start = end + 1;
+    }
   while (start > 0 && start <= source.size() && source[start - 1] != '\n')
     --start;
   size_t end = source.find('\n', start);

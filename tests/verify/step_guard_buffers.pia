@@ -1,0 +1,22 @@
+(* The guard of a theory's step, asked of a buffer that a spec function returns,
+   which crashed piac (#2621).
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let theory F = sig
+  let sort field
+  let spec size : (s : [u8]) -> field
+    requires len s > 0
+end
+let spec window () : [u8; 4] = [0 for k < 4]
+let spec part () : F.field = F.size (window ())
+let spec bound () : F.field = let w = window () in F.size w
+let spec piece (s : [u8]) : F.field
+  requires len s > 2
+= F.size s.[1 .. 3]
+
+let spec unguarded (s : [u8]) : F.field = F.size s.[0 .. len s]
+
+(*
+// CHECK: step_guard_buffers.pia:17:43: failed: the precondition of 'F.size' holds
+// CHECK: 7 proved, 1 failed, 0 skipped
+*)
