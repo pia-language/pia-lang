@@ -195,6 +195,12 @@ jobs:
           --output_groups=report
           --target_pattern_file="${{ runner.temp }}/modules.txt"
 
+      - name: Keep crash reports
+        if: failure()
+        uses: ./.github/actions/macos-crash-reports
+        with:
+          name: crash-reports-prove-${{ matrix.shard }}
+
   # The macOS build and tests, in three shards once the proof shards are
   # done, so they find every library proof in the remote cache. Each shard
   # builds and tests its third of //... (tools/ci/macos_shards.py), a test
@@ -287,6 +293,12 @@ jobs:
           name: test-logs-${{ matrix.shard }}
           path: testlogs/
           if-no-files-found: ignore
+
+      - name: Keep crash reports
+        if: failure()
+        uses: ./.github/actions/macos-crash-reports
+        with:
+          name: crash-reports-test-${{ matrix.shard }}
 
   # The published macOS binaries (ADR 0080): pia, piac and pia-lsp built
   # with config optimised and linker ThinLTO (config macos_lto), on main and
@@ -434,6 +446,12 @@ jobs:
           path: ~/.cache/pia-bazel-disk
           key: ${{ steps.key.outputs.key }}-partial-${{ github.run_id }}
 
+      - name: Keep crash reports
+        if: failure()
+        uses: ./.github/actions/macos-crash-reports
+        with:
+          name: crash-reports-package
+
   # coal and the proved library, added to the macOS download (ADR 0138,
   # decision 7): the modules the proof shards proved, which this job takes
   # from the remote cache and does not prove, and the list of their files,
@@ -496,6 +514,12 @@ jobs:
           path: ${{ runner.temp }}/dist/*.tar.gz
           retention-days: 14
           compression-level: 0
+
+      - name: Keep crash reports
+        if: failure()
+        uses: ./.github/actions/macos-crash-reports
+        with:
+          name: crash-reports-library
 
   # The same build and tests on Linux x86_64, where piac compiles to ELF for
   # x86-64-v3. Proofs are target-independent, so this job also proves every

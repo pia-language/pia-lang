@@ -1,0 +1,25 @@
+# What a macOS job in ci.yml runs when it failed: if a tool crashed in it,
+# the crash report is printed in the log and kept as an artifact, since the
+# machine is gone with the job (#2586).
+name: macOS crash reports
+description: Prints and keeps the reports of tools that crashed in this job
+inputs:
+  name:
+    description: The artifact's name, different for each job of a run
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Crash reports
+      shell: bash
+      # macOS writes a report some seconds after the crash.
+      run: |
+        sleep 10
+        python3 tools/ci/crash_reports.py "${{ runner.temp }}/crash-reports"
+
+    - name: Upload crash reports
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/crash-reports
+        if-no-files-found: ignore

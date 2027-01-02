@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "support/Crash.h"
 #include "llvm/Support/thread.h"
 
 namespace pia::verify {
@@ -25,17 +26,22 @@ constexpr unsigned kWorkerStackBytes = 64u << 20;
 // no work runs on a stack whose size depends on how piac was started. With
 // `here`, one worker runs on the calling thread instead, which has such a
 // stack already, for a host that lets its libraries start no threads (ADR
-// 0139, section 2).
+// 0139, section 2). A thread whose stack does overflow still gets to print it
+// (crash::SignalStack).
 template <typename Worker>
 void runWorkers(unsigned threads, bool here, Worker &&worker) {
   if (here && threads <= 1) {
     worker();
     return;
   }
+  auto run = [&worker] {
+    crash::SignalStack signals;
+    worker();
+  };
   std::vector<llvm::thread> pool;
   pool.reserve(threads ? threads : 1);
   for (unsigned t = 0; t < (threads ? threads : 1); ++t)
-    pool.emplace_back(std::optional<unsigned>(kWorkerStackBytes), worker);
+    pool.emplace_back(std::optional<unsigned>(kWorkerStackBytes), run);
   for (llvm::thread &t : pool)
     t.join();
 }

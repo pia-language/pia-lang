@@ -244,6 +244,7 @@
 #include "sema/State.h"
 #include "sign/Sign.h"
 #include "support/Cat.h"
+#include "support/Crash.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/GoalFile.h"
 #include "verify/RowSeeds.h"
@@ -3336,6 +3337,9 @@ findFlag(const llvm::StringMap<Setter> &flags, llvm::StringRef arg) {
 }
 
 int main(int argc, char **argv) {
+#ifndef PIA_NO_MLIR
+  pia::crash::Reporter crashes(argc, argv);
+#endif
   // The command is the first argument that is not a flag.
   for (int i = 1; i < argc; ++i) {
     std::string_view arg = argv[i];

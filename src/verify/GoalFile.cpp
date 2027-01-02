@@ -14,6 +14,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/PrettyStackTrace.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -566,6 +567,7 @@ int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
   std::atomic<size_t> next{0};
   auto worker = [&] {
     for (size_t i; (i = next.fetch_add(1)) < files.size();) {
+      const llvm::PrettyStackTraceString trace(files[i].c_str());
       auto buf = llvm::MemoryBuffer::getFile(files[i], /*IsText=*/false,
                                              /*RequiresNullTerminator=*/false);
       std::optional<GoalFile> goal;
