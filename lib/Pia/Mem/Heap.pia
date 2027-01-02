@@ -951,6 +951,33 @@ let take_mid (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.M
   costs iterations <= 0
 = if n <= 32768 then take_t1 h n else if n <= 2097152 then take_t2 h n else take_t3 h n
 
+(* Tier 0 has no span left to make ready: the word goes back first, since
+   its span may be free again, and the new class takes the word. On its
+   own, so that heap_take's goals do not carry two steps of the heap. *)
+let take_back (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+  requires ok h && n <= 512 && h.cw <> 0
+  ensures ok h && h.id = old h.id
+  ensures (match result with | Ok b -> b.owner = h.id && len b.slot >= n | Err _ -> true)
+  ensures (match result with
+           | Ok b -> Pia.Mem.Blocks.Blocks.live (old h.heap) b.i = false && h.heap = Pia.Mem.Blocks.Blocks.take (old h.heap) b.i
+           | Err _ -> h.heap = old h.heap)
+  ensures spans h <= old (spans h) + 1
+  costs calls <= 15
+  costs iterations <= 0
+= (* word_back0's steps, written out so that heap_take keeps its bound. *)
+  word_of h;
+  let s : usize = h.cs >> 9 in
+  let c : u64 = h.cs & 7 in
+  Pia.Mem.Slab.word_live h.s0 (h.cs >> 9) c h.cw;
+  Pia.Mem.Slab.give_word h.s0 s h.cw;
+  fits_kept (old h.s0) h.s0 8;
+  h.cw <- 0;
+  word_gone h (old h);
+  counted_kept h (old h);
+  let got = fill_cut h n in
+  okw_is h;
+  got
+
 let heap_take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
 = (* The word serves its class. Another class goes to tier 0 as before,
      unless tier 0 has no span left to make ready: then the word goes back
@@ -962,7 +989,7 @@ let heap_take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.
      else if h.s0.used >= h.s0.n && h.s0.idle = 0 then 3 else 2) in
   if w = 0 then take_big h n
   else if w = 1 then take_mid h n
-  else if w = 3 then (word_back0 h; let got = fill_cut h n in okw_is h; got)
+  else if w = 3 then take_back h n
   else take_small h n w
 
 (* Tier 0 lends block i again: if settle0 or trim released its page, the
