@@ -121,7 +121,10 @@
 //   piac -g ...                     DWARF debug info: a line for each
 //                                   instruction (#658, docs/codegen.md)
 //   piac --version                  print piac's version, the Pia ABI
-//                                   version and the solver's (ADR 0073)
+//                                   version and the solver's (ADR 0073),
+//                                   and which signed release it is
+//   piac --require-released ...     do nothing and fail unless a signed
+//                                   release names this piac (ADR 0111)
 //   piac --solver-signature         print the SHA-256 of the pia-solve built
 //                                   with this piac (ADR 0115)
 //   piac --signature                print the SHA-256 of this piac, measured
@@ -219,6 +222,7 @@
 #include "Refine.h"
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
+#include "cert/Release.h"
 #include "codegen/Codegen.h"
 #include "codegen/ExecutableContracts.h"
 #include "codegen/Lowerings.h"
@@ -241,6 +245,7 @@
 #include "orders/Program.h"
 #include "pia-solve/Signature.h"
 #include "security/builders/Builders.h"
+#include "security/roots/Roots.h"
 #include "sema/State.h"
 #include "sign/Sign.h"
 #include "support/Cat.h"
@@ -297,6 +302,7 @@ int usage() {
          "with "
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
+         "       piac --require-released ...\n"
          "       piac --solver-signature\n"
          "       piac --signature\n"
          "       piac --library-dir\n"
@@ -2693,31 +2699,7 @@ pia::cert::Certificate toolchain(bool solverOnly) {
 }
 #endif
 
-// `piac --version`: what a certificate records about the compiler, and the
-// advisories that revoke this piac or its Z3.
-int printVersion(int argc, char **argv) {
-  std::cout << "piac " << pia::version::prover() << "\n";
 #ifndef PIA_NO_MLIR
-  std::cout << "Pia ABI " << pia::cert::kAbiVersion << "\n";
-  std::cout << "z3 " << pia::verify::solverVersion() << "\n";
-  std::vector<pia::cert::Advisory> advisories;
-  if (!loadAdvisories(argc, argv, advisories))
-    return 2;
-  for (const pia::cert::Advisory *a :
-       pia::cert::revoking(toolchain(false), advisories))
-    std::cout << "revoked by " << a->id << ": " << a->summary << "\n";
-#endif
-  return 0;
-}
-
-// `piac migrate [--from=<version>] [--check] <file>...` (ADR 0073, section
-// 5): applies the rewrites of every migration rule introduced after
-// `--from` (every rule without it), in place and until none applies, then
-// proves each file it changed. A rule's suggestion, which needs a person,
-// is listed as `file:line:col: [rule] message`. With --check nothing is
-// written, and a rewrite that would apply fails the run; suggestions do
-// not, since only a person can tell whether one applies. Other `--` flags,
-// such as --iface-path, are passed to the proof.
 // The SHA-256 of this piac's own bytes, which a manifest records (ADR
 // 0115, decision 8), or empty if it cannot be read.
 std::string selfHash(const char *argv0) {
@@ -2728,6 +2710,72 @@ std::string selfHash(const char *argv0) {
   if (!buf)
     return "";
   return pia::verify::solve::sha256((*buf)->getBuffer());
+}
+
+// The self-check (ADR 0111, section 2): which signed release this piac is,
+// by its own measurement and the `piac.release` beside it. `release` stays
+// empty, with `why` set, for a piac that no release names. Measuring takes
+// about a second, so a piac with no such file is not measured, and only
+// what needs the answer asks. It catches a damaged or changed file and keeps
+// statements accurate; it is no defence against a piac made to lie, which
+// whoever checks the release's signature with another tool is.
+struct SelfCheck {
+  std::optional<pia::cert::Release> release;
+  std::string why;
+};
+SelfCheck selfCheck(const char *argv0) {
+  static int marker;
+  SelfCheck self;
+  llvm::SmallString<256> path(llvm::sys::path::parent_path(
+      llvm::sys::fs::getMainExecutable(argv0, &marker)));
+  llvm::sys::path::append(path, llvm::StringRef(pia::cert::kReleaseFileName));
+  auto buf = llvm::MemoryBuffer::getFile(path, /*IsText=*/false,
+                                         /*RequiresNullTerminator=*/false);
+  if (!buf) {
+    self.why =
+        pia::cat("no ", std::string(pia::cert::kReleaseFileName), " beside it");
+    return self;
+  }
+  std::string error;
+  std::optional<pia::cert::Release> release = pia::cert::checkRelease(
+      std::string_view((*buf)->getBufferStart(), (*buf)->getBufferSize()),
+      pia::roots::trusted(), error);
+  if (!release) {
+    self.why = pia::cat(path.str().str(), ": ", error);
+    return self;
+  }
+  std::string hash = selfHash(argv0);
+  auto file = release->statement.files.find("piac");
+  if (file == release->statement.files.end() || file->second != hash) {
+    self.why = pia::cat("release ", release->statement.version,
+                        " does not name its measurement, ", hash);
+    return self;
+  }
+  self.release = std::move(release);
+  return self;
+}
+#endif
+
+// `piac --version`: what a certificate records about the compiler, which
+// signed release it is, and the advisories that revoke this piac or its Z3.
+int printVersion(int argc, char **argv) {
+  std::cout << "piac " << pia::version::prover() << "\n";
+#ifndef PIA_NO_MLIR
+  std::cout << "Pia ABI " << pia::cert::kAbiVersion << "\n";
+  std::cout << "z3 " << pia::verify::solverVersion() << "\n";
+  if (SelfCheck self = selfCheck(argv[0]); self.release)
+    std::cout << "release " << self.release->statement.version
+              << ", signed by key " << self.release->key << "\n";
+  else
+    std::cout << "not a released piac: " << self.why << "\n";
+  std::vector<pia::cert::Advisory> advisories;
+  if (!loadAdvisories(argc, argv, advisories))
+    return 2;
+  for (const pia::cert::Advisory *a :
+       pia::cert::revoking(toolchain(false), advisories))
+    std::cout << "revoked by " << a->id << ": " << a->summary << "\n";
+#endif
+  return 0;
 }
 
 // `piac --check-proofs <object> --goals=<dir> --proofs=<dir> -o <file>`
@@ -2953,6 +3001,14 @@ onePointTheories(const std::string &self, const std::string &file,
 }
 #endif
 
+// `piac migrate [--from=<version>] [--check] <file>...` (ADR 0073, section
+// 5): applies the rewrites of every migration rule introduced after
+// `--from` (every rule without it), in place and until none applies, then
+// proves each file it changed. A rule's suggestion, which needs a person,
+// is listed as `file:line:col: [rule] message`. With --check nothing is
+// written, and a rewrite that would apply fails the run; suggestions do
+// not, since only a person can tell whether one applies. Other `--` flags,
+// such as --iface-path, are passed to the proof.
 int migrateMain(int argc, char **argv) {
   std::string from;
   bool check = false;
@@ -3336,6 +3392,22 @@ findFlag(const llvm::StringMap<Setter> &flags, llvm::StringRef arg) {
 }
 
 int main(int argc, char **argv) {
+#ifndef PIA_NO_MLIR
+  // With any command, and before it does anything: a build that must come
+  // from a released compiler stops here. It is taken off the line, so no
+  // command needs to know it.
+  auto *last = std::remove_if(argv + 1, argv + argc, [](const char *arg) {
+    return std::string_view(arg) == "--require-released";
+  });
+  if (last != argv + argc) {
+    argc = static_cast<int>(last - argv);
+    if (SelfCheck self = selfCheck(argv[0]); !self.release) {
+      std::cerr << "piac: this is not a released piac (" << self.why
+                << "), and --require-released refuses it\n";
+      return 1;
+    }
+  }
+#endif
   // The command is the first argument that is not a flag.
   for (int i = 1; i < argc; ++i) {
     std::string_view arg = argv[i];

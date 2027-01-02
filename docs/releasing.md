@@ -78,6 +78,10 @@ and publishes only when, in that same run and on that same commit:
 - `MODULE.bazel` and the Linux `piac --version` say the release's version, and
   `docs/releases/<version>.md` exists.
 
+The keys that sign a release, and the few times a year that one is made, are
+on [the release keys](release-signing.md). Until the first roots exist, a
+release ships without a signed statement.
+
 If macOS fails, nothing is tagged: fix it on `main` and run the release again.
 
 ## Checklist

@@ -103,6 +103,20 @@ bool verify(const PublicKey &key, std::string_view kind,
 // kind never verifies as another.
 std::string signedBytes(std::string_view kind, std::string_view statement);
 
+// The Pia root's algorithm until post-quantum tokens ship (ADR 0111, section
+// 10.5): Ed25519 alone, since no token on sale holds an ML-DSA key. Only the
+// root's certificates use it, and nothing here signs with it: a root's
+// secret key is made inside a hardware token and never leaves it.
+inline constexpr std::string_view kRootAlgorithm = "ed25519";
+using RootKeyBytes = std::array<std::uint8_t, kEd25519Bytes>;
+using RootSignature = std::array<std::uint8_t, kEd25519SignatureBytes>;
+
+// The bytes a root signs: signedBytes with kRootAlgorithm's id in them, so
+// its signature never stands for half of a composite one.
+std::string rootSignedBytes(std::string_view kind, std::string_view statement);
+bool verifyRoot(const RootKeyBytes &key, std::string_view kind,
+                std::string_view statement, const RootSignature &signature);
+
 // Public key files: `pia-public-key 1`, the algorithm, the key in hex and
 // an optional name, one per line.
 std::string writePublicKey(const PublicKey &key, std::string_view name);

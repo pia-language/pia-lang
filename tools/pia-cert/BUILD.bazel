@@ -3,21 +3,50 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools:copts.bzl", "PIA_COPTS")
 load("//tools:link.bzl", "TOOL_LINKOPTS")
 
-# Reads and checks the proof certificates in Pia objects (docs/abi.md).
+PIA_CERT_SRCS = [
+    "Files.h",
+    "Release.cpp",
+    "Release.h",
+    "pia-cert.cpp",
+]
+
+PIA_CERT_DEPS = [
+    "//src/cert",
+    "//src/cert:library_list",
+    "//src/cert:provenance",
+    "//src/cert:release",
+    "//src/sign",
+    "//src/support:cat",
+    "//src/syntax",
+]
+
+# Reads and checks the proof certificates in Pia objects (docs/abi.md), and
+# makes and checks signed releases (docs/provenance.md).
 cc_binary(
     name = "pia-cert",
-    srcs = ["pia-cert.cpp"],
+    srcs = PIA_CERT_SRCS,
     copts = PIA_COPTS,
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
-    deps = [
+    deps = PIA_CERT_DEPS + [
         "//security/builders",
-        "//src/support:cat",
-        "//src/cert",
-        "//src/cert:library_list",
-        "//src/cert:provenance",
-        "//src/sign",
-        "//src/syntax",
+        "//security/roots",
+    ],
+)
+
+# pia-cert trusting only the keys whose secrets are in the repository, as
+# //tools/piac:piac_test_builders does, so tests can sign a release it
+# accepts. Never released.
+cc_binary(
+    name = "pia-cert_test_keys",
+    testonly = True,
+    srcs = PIA_CERT_SRCS,
+    copts = PIA_COPTS,
+    linkopts = TOOL_LINKOPTS,
+    visibility = ["//visibility:public"],
+    deps = PIA_CERT_DEPS + [
+        "//security/builders:test",
+        "//security/roots:test",
     ],
 )
 
@@ -65,5 +94,39 @@ sh_test(
         ":pia-cert",
         "//security/builders:test/test-builder.pub",
         "//security/builders:test/test-builder.secret",
+    ],
+)
+
+# A root, a release key, a signed release and a piac that knows it is one,
+# all with throwaway keys (ADR 0111, step 3); and that the tools a release
+# ships take none of it.
+sh_test(
+    name = "release_test",
+    srcs = ["release_test.sh"],
+    args = [
+        "$(rootpath :pia-cert)",
+        "$(rootpath :pia-cert_test_keys)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/piac:piac_test_builders)",
+        "$(rootpath //security/roots:throwaway_token)",
+        "$(rootpath //security/roots:test/throwaway-root.secret)",
+        "$(rootpath //security/roots:test/throwaway-root.pub)",
+        "$(rootpath //tools/release:check_trust.sh)",
+        "$(rootpath //tools/release:certify.sh)",
+        "$(rootpath //tests/modules:Inputs/pixels.pia)",
+    ],
+    data = [
+        ":pia-cert",
+        ":pia-cert_test_keys",
+        "//security/builders:test/test-builder.pub",
+        "//security/roots:keys",
+        "//security/roots:test/throwaway-root.pub",
+        "//security/roots:test/throwaway-root.secret",
+        "//security/roots:throwaway_token",
+        "//tests/modules:Inputs/pixels.pia",
+        "//tools/piac",
+        "//tools/piac:piac_test_builders",
+        "//tools/release:certify.sh",
+        "//tools/release:check_trust.sh",
     ],
 )

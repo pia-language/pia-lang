@@ -1,6 +1,6 @@
 # Signed provenance: deciding whether to trust the compiler that built a module
 
-Status: design, accepted in [ADR 0111](adr/0111-signed-provenance-for-modules.md). The signatures themselves are built: composite ML-DSA-65 + Ed25519 signing and checking on proved code, and `pia-cert keygen`, which makes a key pair (step 2, crypto half; see [Composite signatures](#composite-signatures-as-built)). Module statements and their envelopes are built too: `pia-cert statement`, `sign`, `verify` and `dump` (step 2; see [Statements and envelopes, as built](#statements-and-envelopes-as-built)). Release statements, policy and the rest of this page are not built yet.
+Status: design, accepted in [ADR 0111](adr/0111-signed-provenance-for-modules.md). The signatures themselves are built: composite ML-DSA-65 + Ed25519 signing and checking on proved code, and `pia-cert keygen`, which makes a key pair (step 2, crypto half; see [Composite signatures](#composite-signatures-as-built)). Module statements and their envelopes are built too: `pia-cert statement`, `sign`, `verify` and `dump` (step 2; see [Statements and envelopes, as built](#statements-and-envelopes-as-built)). Signed releases are built (step 3; see [Signed releases, as built](#signed-releases-as-built)), and the first one waits for the root keys. Policy and the rest of this page are not built yet.
 
 A Pia module ships its interfaces and a certificate that says its goals were proved ([abi.md](abi.md), [ADR 0024](adr/0024-published-proof-certificates.md)), who proved them and with which engines ([ADR 0073](adr/0073-prover-identity-abi-version-and-advisories.md)), and, once [ADR 0079](adr/0079-pia-module-format.md) lands, the hashes of its Pia IR and proof table. All of that is a claim made by whatever wrote the bytes. A certificate makes honest-but-buggy builds safe to combine. It does nothing against a tampered compiler, a tampered build machine, or someone who edits a `.piai` and its certificate together, because anyone can write a `prover piac 0.2.0` line.
 
@@ -329,7 +329,7 @@ pia-cert verify --key=builder.pub pixels.o
 pia-cert dump pixels.o                 # the certificate, then the statement and its signatures
 ```
 
-The statement has the lines of [the module statement](#the-module-statement-one-per-module-build) except `ir`, which joins with Pia IR (ADR 0079), and its `release` is `-` until releases are signed (step 3):
+The statement has the lines of [the module statement](#the-module-statement-one-per-module-build) except `ir`, which joins with Pia IR (ADR 0079), and its `release` is `-` unless `--release=<piac.release>` names the signed release its piac is from:
 
 - `certificate` is the SHA-256 of the object's certificate section, written after `piac --check-proofs`, which `pia-cert statement` requires of an object compiled before its proofs (ADR 0115).
 - `object` is the SHA-256 of what the object means to a linker: every section but the signature section, by name, size, alignment and bytes, its relocations by symbol name, and its symbols, sorted. Tables that rewriting an object renumbers (ELF's symbol, string and relocation sections and its address-significance table) count through what they describe, so adding a signature never changes the hash, on ELF or Mach-O.
@@ -341,3 +341,46 @@ Three things differ from the design above. An **envelope** is binary: the 8 byte
 
 `pia-cert sign` checks that the statement names the bytes it signs before it signs, adds to an existing envelope only when the statement is the same, and rewrites the object's `.pia_sig` (ELF, not loaded) or `__PIA_SIG,__sig` (Mach-O) section with LLVM's objcopy library. `pia-cert verify` checks the statement against the bytes first, then each signature by a key it is given: it passes when one verifies and none fails, and reports signatures by other keys as not checked. Which keys to trust for which modules is the policy's (step 4).
 
+## Signed releases, as built
+
+`src/cert/Release.h` writes and reads what is signed, and `pia-cert root` and `pia-cert release` make and check it (ADR 0111, step 3). Two signatures lead from a root to the files of a release:
+
+| | Signs | Over | Kept in |
+| --- | --- | --- | --- |
+| A root, in a hardware token, Ed25519 | its certificate of a release key, for one minor series | the kind `pia-release-key`, the series and the key's id | `security/roots/certificates/release-<series>.cert` |
+| The release key, ML-DSA-65 and Ed25519 | a release's statement for one target | the kind `pia-release` and the statement | `piac.release` in the download, and `security/releases/` |
+
+**The roots** are the files `security/roots/*.pub`, compiled into piac and `pia-cert`. No flag, file or variable adds one. `pia-cert root list` prints the ones a `pia-cert` trusts. There are two, one in each token, each made there, so that no root ever exists outside a token and losing one leaves the other. Either certifies alone. [The release keys](release-signing.md) says how they are made and used.
+
+**A release statement** is [the one above](#the-release-statement-one-per-piac-release) without its `ir` line, which joins with Pia IR. `source` is the SHA-256 of `git archive --format=tar <commit>`, and `toolchain` ends in the SHA-256 of the clang that compiled it. There is a `file` line for every file in the download but two: `piac.release` itself, and the proved library in `lib/pia`, whose own list is sealed by a builder key for that very piac ([ADR 0138](adr/0138-coal-builds-proved-packages.md)).
+
+**`piac.release`** is the statement, the release key's certificate and the signature, so nothing but a root is needed to check it. It is binary: `PIAREL` 0 1, then those three as fields, each after its length as four big-endian bytes. The same file is the chain that a library package ships once beside its signed modules.
+
+To sign one, two builders each make a statement of what they built, `release reproduce` refuses unless they are the same and counts them, and `release sign` refuses a statement that fewer than two builders agree on:
+
+```sh
+pia-cert release statement --version=0.3.0 --commit=$sha --source=$archive_sha256 \
+  --lock=MODULE.bazel.lock --toolchain="clang 19.1.7" --compiler=$clang \
+  --target=x86_64-unknown-linux-gnu --solver="z3 5.4.1" -o a.statement pia/
+pia-cert release reproduce -o agreed.statement a.statement b.statement
+PIA_RELEASE_KEY=$(cat release-0.3.secret) pia-cert release sign \
+  --certificate=security/roots/certificates/release-0.3.cert -o piac.release agreed.statement
+```
+
+Anyone with a download checks it with a `pia-cert` they already trust:
+
+```sh
+pia-cert release check --files=pia/ pia/piac.release   # the roots vouch for it, and pia/ has its files and no others
+pia-cert release show pia/piac.release                 # its statement, with nothing checked
+pia-cert verify --key=builder.pub --release=pia/piac.release pixels.o   # and the piac that built this module is that release's
+```
+
+**piac's self-check.** `piac --version` says which signed release it is, from the `piac.release` beside it and its own measurement, or why it is none. `--require-released`, with any command, makes piac do nothing and fail unless it is one. piac does not measure itself on every start, as the design above has it: hashing a file that size takes about a second and proving a small file takes a twentieth of one, and a tampered piac would skip the check anyway. It measures itself when something depends on the answer.
+
+**A throwaway key signs nothing that counts.** Tests need a root whose secret is at hand, and `security/roots/test` has one. Three things keep it out of a release:
+
+- Released tools are built from `//security/roots`, which is made from `security/roots/*.pub` alone. The throwaway root is in `//security/roots:test`, which is `testonly`, so Bazel refuses to build a released tool with it.
+- `tools/release/check_trust.sh` reads the files that are about to be published. It refuses any that holds a throwaway key, and a `pia-cert` whose roots are not exactly those in `security/roots`.
+- `pia-cert release sign` checks what it signed against the roots compiled into it before it writes it, so a release key that a throwaway root certified gives no `piac.release`.
+
+`//tools/pia-cert:release_test` takes a throwaway root through all of it, from the certificate to a piac that knows its release, and then shows that the real tools refuse every part. Keep a fork's roots in `security/roots` as you keep its builder keys in `security/builders`.

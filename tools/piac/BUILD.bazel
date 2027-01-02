@@ -23,6 +23,7 @@ PIAC_SRCS = [
 
 PIAC_DEPS = [
     "//src/cert",
+    "//src/cert:release",
     "//src/codegen",
     "//src/comptime",
     "//src/orders:program",
@@ -52,11 +53,15 @@ cc_binary(
     copts = PIA_MLIR_COPTS,
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
-    deps = PIAC_DEPS + ["//security/builders"],
+    deps = PIAC_DEPS + [
+        "//security/builders",
+        "//security/roots",
+    ],
 )
 
 # piac trusting only security/builders/test's key, whose secret is in the
-# repository, so tests can sign verdicts it accepts (ADR 0115, decision 8).
+# repository, so tests can sign verdicts it accepts (ADR 0115, decision 8),
+# and only security/roots/test's throwaway root, for signed releases.
 # Never released: a key anyone can read signs nothing.
 cc_binary(
     name = "piac_test_builders",
@@ -65,7 +70,10 @@ cc_binary(
     copts = PIA_MLIR_COPTS,
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
-    deps = PIAC_DEPS + ["//security/builders:test"],
+    deps = PIAC_DEPS + [
+        "//security/builders:test",
+        "//security/roots:test",
+    ],
 )
 
 # How much address space the default heaps reserve between them, for every

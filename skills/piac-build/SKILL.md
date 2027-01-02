@@ -135,7 +135,8 @@ Read the trust report before shipping: everything in it is something a person ha
 Every object `piac` writes carries a certificate in the `__TEXT,__pia_cert` section: the module, the interfaces it provides and the interfaces it requires, each with the hash it was proved against, its trusted items (`trusted lowering ...`, `trusted native_decide ...`) and its lemmas proved in Lean (`proved lean <lemma> <statement hash> by <theorem> (<toolchain>; axioms ...)`), plus a witness symbol per interface, so a stale library fails to link instead of running against contracts it was never proved with ([docs/abi.md](../../docs/abi.md), ADR 0024). Format 3 also records who proved it (ADR 0073): the Pia ABI version and target (`abi 1 arm64-apple-macos`), piac's version (`prover piac 0.0.0+512.9f3c2e1a7b04`, or `dev` for a build that is not stamped) and Z3's (`solver z3 5.4.1`), and the proof engines that discharged a goal (`engines intervals,z3,theory:Lip`). A module with an init records which modules' inits must run first and its `@init`'s error type (`init after Zulu error no_base`, format 6; ADR 0033). An object built with `--allow-unproved` is flagged (`flags allowed_unproved`, then `trusted unproved 3:3 in spin: the loop terminates` for each obligation, format 5); `pia-cert check` lists it as trusted and `--require-proved` refuses it. `pia-cert check` refuses objects for different ABI versions or targets, and objects from a piac too old to record an ABI version: compile them again with one piac.
 
 ```sh
-piac --version                             # piac's version, the Pia ABI version and Z3's
+piac --version                             # piac's version, the Pia ABI version and Z3's, and which signed release it is
+piac --require-released --verify f.pia     # with any command: fail unless a signed release names this piac (ADR 0111)
 piac --solver-signature                    # SHA-256 of the pia-solve built with this piac; keys the proof cache (ADR 0115)
 piac --signature                           # SHA-256 of this piac, measured now, as its manifests record it (ADR 0138)
 piac --library-dir                         # where a toolchain keeps the proved library that came with this piac (ADR 0138)
@@ -159,6 +160,8 @@ pia-cert check --stamp=ok.txt a.o b.o      # also write the result, for a build 
 pia-cert statement --compiler=$(which piac) --builder=ci --source=f.pia --import=dep.o -o f.st f.o   # the module's statement (ADR 0111)
 pia-cert sign --key=k.secret --role=builder --statement=f.st f.o   # add a signature: object section, or <file>.piasig for a .piai
 pia-cert verify --key=k.pub f.o            # the statement names these bytes and a given key's signature verifies
+pia-cert release check --files=pia/ pia/piac.release   # a Pia root vouches for this download, and it has the release's files and no others
+pia-cert verify --key=k.pub --release=pia/piac.release f.o   # also: the piac that built f.o is that release's (statement takes --release too)
 pia-cert library --signer=<id> --compiler=piac dir   # sign the list of a library folder's files, dir/library.signed; --show FILE prints one (ADR 0138)
 ```
 

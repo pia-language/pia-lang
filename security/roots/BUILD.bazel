@@ -1,0 +1,96 @@
+# The Pia roots (ADR 0111, sections 4 and 10.5), compiled into every tool
+# that checks a release. docs/release-signing.md is how one is made and how
+# it certifies a release key; certificates/ logs every one they signed.
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("//tools:copts.bzl", "PIA_COPTS")
+
+# Each root's file as a C++ string, one per line.
+[genrule(
+    name = name,
+    testonly = name == "TestRoots",
+    srcs = srcs,
+    outs = [name + ".inc"],
+    cmd = "for f in $(SRCS); do " +
+          "printf 'R\"PIAKEY(' >> $@; cat $$f >> $@; printf ')PIAKEY\",\\n' >> $@; " +
+          "done; touch $@",
+) for name, srcs in [
+    ("Roots", glob(
+        ["*.pub"],
+        allow_empty = True,
+    )),
+    ("TestRoots", ["test/throwaway-root.pub"]),
+]]
+
+cc_library(
+    name = "roots",
+    srcs = [
+        "Roots.cpp",
+        "Roots.inc",
+    ],
+    hdrs = ["Roots.h"],
+    copts = PIA_COPTS,
+    local_defines = ['PIA_ROOT_KEYS=\\"security/roots/Roots.inc\\"'],
+    visibility = ["//visibility:public"],
+    deps = ["//src/cert:release"],
+)
+
+# Only the throwaway root, whose secret is test/throwaway-root.secret, for
+# the test-only tools. `testonly` is what keeps it out of a release: Bazel
+# refuses a released tool that depends on it, and tools/release/
+# check_trust.sh looks for its bytes in what is about to be published.
+cc_library(
+    name = "test",
+    testonly = True,
+    srcs = [
+        "Roots.cpp",
+        "TestRoots.inc",
+    ],
+    hdrs = ["Roots.h"],
+    copts = PIA_COPTS,
+    local_defines = ['PIA_ROOT_KEYS=\\"security/roots/TestRoots.inc\\"'],
+    visibility = ["//visibility:public"],
+    deps = ["//src/cert:release"],
+)
+
+# Signs as the throwaway root, in place of a hardware token.
+cc_binary(
+    name = "throwaway_token",
+    testonly = True,
+    srcs = ["test/Token.cpp"],
+    copts = PIA_COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/sign",
+        "@hacl_star//:ed25519",
+    ],
+)
+
+# The roots' files, if there are any, for a check of what trusts them.
+filegroup(
+    name = "keys",
+    srcs = glob(
+        ["*.pub"],
+        allow_empty = True,
+    ),
+    visibility = ["//visibility:public"],
+)
+
+exports_files([
+    "test/throwaway-root.pub",
+    "test/throwaway-root.secret",
+])
+
+cc_test(
+    name = "roots_test",
+    size = "small",
+    srcs = ["RootsTest.cpp"],
+    copts = PIA_COPTS,
+    data = glob(["certificates/*"]) + [
+        ":keys",
+        "test/throwaway-root.pub",
+    ],
+    deps = [
+        ":roots",
+        "@googletest//:gtest_main",
+    ],
+)
