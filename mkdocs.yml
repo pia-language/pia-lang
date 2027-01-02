@@ -161,6 +161,7 @@ nav:
       - "Signature checks, proved and as fast as C": cases/signatures.md
   - Status and roadmap: status.md
   - Cutting a release: releasing.md
+  - The release keys: release-signing.md
   - "Release notes: 0.3.0 (in progress)": releases/0.3.0.md
   - "Release notes: 0.2.1": releases/0.2.1.md
   - "Release notes: 0.2.0": releases/0.2.0.md

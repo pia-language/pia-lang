@@ -4,3 +4,10 @@ filegroup(
     srcs = ["publish_latest.py"],
     visibility = ["//tests/release:__pkg__"],
 )
+
+# A root's certificate of a release key, and the check that what is about to
+# be published trusts no throwaway key, for //tools/pia-cert:release_test.
+exports_files([
+    "certify.sh",
+    "check_trust.sh",
+])

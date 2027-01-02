@@ -241,3 +241,12 @@ The self-check of section 2 is part of step 3.
 3. **Default for unsigned prebuilt modules.** Decided (Dean, 2026-12-03), first as "refuse unless named with `--trust-unsigned`", then revised the same day: since modules ship their Pia IR, an untrusted prebuild is rebuilt and reproved from it with a warning. Refusal, and `--trust-unsigned`, remain only for modules that cannot be reproved (section 5).
 4. **Release split.** Decided (Dean, 2026-12-03): steps 1 to 4 in 0.2.0, steps 5 to 9 in 0.3.0. Revised (Dean, 2026-12-18): steps 3 and 4 move to the next minor release.
 5. **Post-quantum signatures.** Decided (Dean, 2026-12-05): "Use post-quantum cryptography for the signing keys." Decided (Dean, 2026-12-05): each post-quantum signature is paired with a second scheme and every part must verify (section 10.2). Decided (Dean, 2026-12-05): the root stays Ed25519 on two hardware tokens until post-quantum tokens ship, then rotates (section 10.5), rather than moving to an air-gapped machine or an HSM now.
+
+## Amendment: step 3 as built (2027-01-02)
+
+Built before the hardware tokens arrived, with throwaway keys, so that only making the real ones is left ([release-signing.md](../release-signing.md)). Four points settle or change what sections 2 and 4 say:
+
+1. **Two roots, one per token.** Section 4 has one root key on two tokens. A key made inside a YubiKey cannot be copied to another, so one key on both would have to be made on a computer first and could leak from there. Each token makes its own instead, both are compiled in, and either certifies alone. Losing one token leaves the other, as the copy was meant to.
+2. **A root signs a key's id.** The certificate's statement names the release key by its SHA-256. A YubiKey signs an Ed25519 message whole, in less than 3 KB, and the composite key does not fit.
+3. **The self-check runs when its answer is used**, not at every start: for `piac --version`, for `--require-released` with any command, and when `pia-cert statement --release` names a module's compiler. Hashing piac takes about a second, and proving a small file takes 50 ms. Section 2 already says the check is integrity and not security, since a tampered piac skips it, and the verifier never relies on it.
+4. **A release's statement leaves out the proved library** in `lib/pia`. Its list is sealed by a builder key for the SHA-256 of the piac beside it (ADR 0138), which the statement does name.

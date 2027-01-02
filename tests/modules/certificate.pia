@@ -54,6 +54,7 @@
 // VERSION: piac dev
 // VERSION-NEXT: Pia ABI 2
 // VERSION-NEXT: z3 {{[0-9]+\.[0-9]+\.[0-9]+}}
+// VERSION-NEXT: not a released piac: no piac.release beside it
 
 // LIST: PIA-2026-0001 unsound
 // LIST-NEXT: Termination was checked only for direct recursion
@@ -70,6 +71,7 @@
 // RELEASED: '{{.*}}pixels.o' was built by an unstamped piac (dev), and --require-released refuses those
 
 // SELF: z3 {{[0-9]+\.[0-9]+\.[0-9]+}}
+// SELF-NEXT: not a released piac: no piac.release beside it
 // SELF-NEXT: revoked by PIA-2099-0001: Every z3 proves anything
 // SELF-NEXT: revoked by PIA-2099-0002: The fake engine proves anything
 

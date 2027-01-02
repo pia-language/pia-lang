@@ -12,8 +12,8 @@ build --incompatible_no_implicit_file_export
 # C++17 is what LLVM builds with. Pia's own code is C++23 (#1518): a file's
 # own options come after --cxxopt, and the last -std wins.
 build --cxxopt=-std=c++17 --host_cxxopt=-std=c++17
-build --per_file_copt=^(src|tools|tests|examples)/.*\.cpp$@-std=c++23
-build --host_per_file_copt=^(src|tools|tests|examples)/.*\.cpp$@-std=c++23
+build --per_file_copt=^(src|security|tools|tests|examples)/.*\.cpp$@-std=c++23
+build --host_per_file_copt=^(src|security|tools|tests|examples)/.*\.cpp$@-std=c++23
 
 build:linux --force_pic
 # Z3 5.4.1 uses C++20 std::format, which Apple libc++ gates on macOS 13.3.
@@ -23,8 +23,8 @@ build:macos --macos_minimum_os=13.3 --host_macos_minimum_os=13.3
 # every Pia C/C++ source treats warnings as errors.
 build --per_file_copt=external/.*@-w
 build --host_per_file_copt=external/.*@-w
-build --per_file_copt=^(src|tools|tests|examples)/.*@-Werror
-build --host_per_file_copt=^(src|tools|tests|examples)/.*@-Werror
+build --per_file_copt=^(src|security|tools|tests|examples)/.*@-Werror
+build --host_per_file_copt=^(src|security|tools|tests|examples)/.*@-Werror
 
 # Building LLVM/MLIR is slow the first time. A disk cache makes clean builds
 # and branch switches cheap.
@@ -63,11 +63,11 @@ build:ci --config=optimised
 #   unused there, so that warning is off for Pia's sources.
 build:optimised -c opt
 build:optimised --copt=-gdwarf-4 --copt=-gline-tables-only
-build:optimised --per_file_copt=^(src|tools)/.*@-g
+build:optimised --per_file_copt=^(src|security|tools)/.*@-g
 build:optimised --fission=yes
 build:optimised --features=thin_lto
 build:optimised --features=thin_lto_linkstatic_tests_use_shared_nonlto_backends
-build:optimised --per_file_copt=^(src|tools|tests|examples)/.*@-Wno-unused-command-line-argument
+build:optimised --per_file_copt=^(src|security|tools|tests|examples)/.*@-Wno-unused-command-line-argument
 
 # The published macOS binaries' ThinLTO (ci.yml, job package-macos): Apple
 # ld cannot run Bazel's distributed ThinLTO, so the linker does it. The

@@ -34,7 +34,7 @@
 //                                  file may exist already
 //   pia-cert statement --compiler=<piac> --builder=<name>
 //                      [--source=<file>]... [--import=<file>]...
-//                      [-o <file>] <object>
+//                      [--release=<piac.release>] [-o <file>] <object>
 //                                  print the module statement of a checked
 //                                  object (ADR 0111, step 2; src/cert/
 //                                  Provenance.h): its certificate, interface
@@ -44,7 +44,9 @@
 //                                  the modules it imports, each read from a
 //                                  statement file, a signed object or a
 //                                  .piasig, one for every interface it was
-//                                  proved against
+//                                  proved against; --release names the
+//                                  signed release the piac is from, and is
+//                                  refused if it is not in it
 //   pia-cert sign --key=<secret-key> --role=<role> [--statement=<file>]
 //                 <object or interface>
 //                                  add a signature in <role> (producer,
@@ -54,11 +56,17 @@
 //                                  interface's <file>.piasig, after checking
 //                                  the statement names its bytes; the first
 //                                  signature needs --statement
-//   pia-cert verify --key=<public-key>... <object or interface>
+//   pia-cert verify --key=<public-key>... [--release=<piac.release>]
+//                   <object or interface>
 //                                  check that the statement names the bytes
 //                                  and that each signature by a given key
 //                                  verifies; passes when at least one does
-//                                  and none fails
+//                                  and none fails; with --release, also that
+//                                  the piac that built it is that signed
+//                                  release's
+//   pia-cert root ..., pia-cert release ...
+//                                  the Pia roots, and signed releases
+//                                  (Release.cpp)
 //   pia-cert library --signer=<key id> --compiler=<piac> <folder>
 //                                  list every file in a toolchain's library
 //                                  folder by its SHA-256, and the piac it is
@@ -78,22 +86,23 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <optional>
 #include <set>
 #include <string>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
+#include "Files.h"
+#include "Release.h"
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
 #include "cert/Facts.h"
 #include "cert/LibraryList.h"
 #include "cert/Provenance.h"
+#include "cert/Release.h"
 #include "security/builders/Builders.h"
 #include "sign/Sign.h"
 #include "support/Cat.h"
@@ -103,6 +112,9 @@ namespace {
 
 using pia::cert::Advisory;
 using pia::cert::Certificate;
+using pia::certtool::readAll;
+using pia::certtool::replaceFile;
+using pia::certtool::writeNew;
 
 int usage() {
   std::cerr << "usage: pia-cert dump <object>\n"
@@ -117,26 +129,17 @@ int usage() {
                "<public-key>\n"
                "       pia-cert statement --compiler=<piac> --builder=<name> "
                "[--source=<file>]...\n"
-               "                          [--import=<file>]... [-o <file>] "
-               "<object>\n"
+               "                          [--import=<file>]... "
+               "[--release=<piac.release>]\n"
+               "                          [-o <file>] <object>\n"
                "       pia-cert sign --key=<secret-key> --role=<role> "
                "[--statement=<file>] <file>\n"
-               "       pia-cert verify --key=<public-key>... <file>\n"
+               "       pia-cert verify --key=<public-key>... "
+               "[--release=<piac.release>] <file>\n"
                "       pia-cert library --signer=<key id> --compiler=<piac> "
                "<folder>\n"
                "       pia-cert library --show <file>\n";
-  return 2;
-}
-
-// Writes `text` to a new file `path` with permission bits `mode`; false if
-// the file exists or cannot be written, so a key is never overwritten.
-bool writeNew(const std::string &path, const std::string &text, int mode) {
-  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, mode);
-  if (fd < 0)
-    return false;
-  bool ok =
-      write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
-  return close(fd) == 0 && ok;
+  return pia::certtool::releaseUsage();
 }
 
 int keygen(int argc, char **argv) {
@@ -169,26 +172,6 @@ int keygen(int argc, char **argv) {
   }
   std::cout << "key " << key->publicKey().id() << "\n";
   return 0;
-}
-
-std::optional<std::string> readAll(const std::string &path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in)
-    return std::nullopt;
-  std::string bytes((std::istreambuf_iterator<char>(in)),
-                    std::istreambuf_iterator<char>());
-  return bytes;
-}
-
-// Replaces `path` with `bytes` all at once, so a reader never sees half.
-bool replaceFile(const std::string &path, const std::string &bytes) {
-  std::string temp = path + ".pia-cert-tmp";
-  {
-    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    if (!out.write(bytes.data(), bytes.size()))
-      return false;
-  }
-  return std::rename(temp.c_str(), path.c_str()) == 0;
 }
 
 // Objects start with an ELF or Mach-O magic; anything else is an
@@ -260,7 +243,7 @@ std::optional<std::string> importedStatement(const std::string &path,
 
 int statement(int argc, char **argv) {
   pia::cert::BuildFacts build;
-  std::string compiler, output;
+  std::string compiler, output, releasePath;
   std::vector<std::string> paths;
   for (int i = 2; i < argc; ++i) {
     std::string arg = argv[i];
@@ -283,6 +266,8 @@ int statement(int argc, char **argv) {
         return 2;
       }
       build.imports.push_back(std::move(*text));
+    } else if (arg.rfind("--release=", 0) == 0) {
+      releasePath = arg.substr(10);
     } else if (arg == "-o" && i + 1 < argc) {
       output = argv[++i];
     } else if (arg.rfind('-', 0) == 0) {
@@ -308,6 +293,15 @@ int statement(int argc, char **argv) {
   if (!s) {
     std::cerr << "pia-cert: " << paths[0] << ": " << error << "\n";
     return 1;
+  }
+  if (!releasePath.empty()) {
+    std::optional<pia::cert::Release> release =
+        pia::certtool::releaseOf(releasePath, s->compiler, error);
+    if (!release) {
+      std::cerr << "pia-cert: " << releasePath << ": " << error << "\n";
+      return 1;
+    }
+    s->release = release->hash;
   }
   std::string text = pia::cert::encode(*s);
   if (output.empty()) {
@@ -509,6 +503,7 @@ int library(int argc, char **argv) {
 
 int verifyFile(int argc, char **argv) {
   std::vector<std::pair<pia::sign::PublicKey, std::string>> keys;
+  std::string releasePath;
   std::vector<std::string> paths;
   for (int i = 2; i < argc; ++i) {
     std::string arg = argv[i];
@@ -522,6 +517,8 @@ int verifyFile(int argc, char **argv) {
         return 2;
       }
       keys.emplace_back(*key, name);
+    } else if (arg.rfind("--release=", 0) == 0) {
+      releasePath = arg.substr(10);
     } else if (arg.rfind('-', 0) == 0) {
       return usage();
     } else {
@@ -568,6 +565,25 @@ int verifyFile(int argc, char **argv) {
                       : "no signature by a given key")
               << "\n";
     return 1;
+  }
+  if (!releasePath.empty()) {
+    std::string error;
+    std::optional<pia::cert::Statement> parsed =
+        pia::cert::decodeStatement(s.envelope->statement, error);
+    std::optional<pia::cert::Release> release =
+        parsed ? pia::certtool::releaseOf(releasePath, parsed->compiler, error)
+               : std::nullopt;
+    if (release && release->hash != parsed->release) {
+      error = "the statement names another release";
+      release.reset();
+    }
+    if (!release) {
+      std::cout << path << ": " << releasePath << ": " << error << "\n";
+      return 1;
+    }
+    std::cout << "built by piac " << release->statement.version
+              << ", release key " << release->key << ", root " << release->root
+              << "\n";
   }
   std::cout << path << ": verified\n";
   return 0;
@@ -745,6 +761,10 @@ int main(int argc, char **argv) {
     return verifyFile(argc, argv);
   if (command == "library")
     return library(argc, argv);
+  if (command == "root")
+    return pia::certtool::root(argc, argv);
+  if (command == "release")
+    return pia::certtool::release(argc, argv);
   if (command != "dump" && command != "check" && command != "advisories" &&
       command != "facts")
     return usage();

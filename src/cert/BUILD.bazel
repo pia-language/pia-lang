@@ -65,6 +65,22 @@ cc_library(
     ],
 )
 
+# Signed releases (ADR 0111, step 3): a root's certificate of a release key,
+# and the release statement that key signs. No LLVM, as //src/sign.
+cc_library(
+    name = "release",
+    srcs = ["Release.cpp"],
+    hdrs = ["Release.h"],
+    copts = PIA_COPTS,
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/sign",
+        "//src/support:cat",
+        "//src/support:frame",
+    ],
+)
+
 # security/advisories/*.toml as C++ strings, so every pia-cert knows every
 # advisory older than itself.
 genrule(

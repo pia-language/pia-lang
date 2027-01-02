@@ -111,14 +111,36 @@ bool systemRandom(std::uint8_t *out, std::size_t size) {
   return true;
 }
 
-std::string signedBytes(std::string_view kind, std::string_view statement) {
+namespace {
+std::string framed(std::string_view algorithm, std::string_view kind,
+                   std::string_view statement) {
   std::string out = "PIASIG2";
-  out.reserve(out.size() + 12 + kAlgorithm.size() + kind.size() +
+  out.reserve(out.size() + 12 + algorithm.size() + kind.size() +
               statement.size());
-  frame::putField(out, kAlgorithm);
+  frame::putField(out, algorithm);
   frame::putField(out, kind);
   frame::putField(out, statement);
   return out;
+}
+} // namespace
+
+std::string signedBytes(std::string_view kind, std::string_view statement) {
+  return framed(kAlgorithm, kind, statement);
+}
+
+std::string rootSignedBytes(std::string_view kind, std::string_view statement) {
+  return framed(kRootAlgorithm, kind, statement);
+}
+
+bool verifyRoot(const RootKeyBytes &key, std::string_view kind,
+                std::string_view statement, const RootSignature &signature) {
+  // HACL*'s check takes mutable buffers it never writes.
+  std::string message = rootSignedBytes(kind, statement);
+  RootKeyBytes k = key;
+  RootSignature s = signature;
+  return Hacl_Ed25519_verify(k.data(),
+                             static_cast<std::uint32_t>(message.size()),
+                             bytesOf(message), s.data());
 }
 
 std::string PublicKey::id() const {
