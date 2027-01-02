@@ -1705,7 +1705,10 @@ void Gen::lendInto(const BindingPtr &b, const Lenders &from) {
 // a loan of the other, so the loans of both are followed (#1810). Reached
 // that way, a borrower read from the same record as `by` keeps what it
 // knew: it is the buffer written, which the verifier follows, or another
-// field's, and a record's buffers are apart.
+// field's, and a record's buffers are apart. And however it is reached, a
+// borrower that is a part of `by` itself, as `xs.[1 ..]` is of a local array
+// `xs`, or a record that holds one, is written where the verifier sees it
+// (#2588).
 //
 // `skip`, a borrower that did the writing, and the storage `except` it
 // writes keep what they know: wroteThrough forgets the rest of its
@@ -1777,7 +1780,8 @@ void Gen::forgetLoans(Location l, const BindingPtr &lender, Type elem,
         const Binding &holder = *x;
         forgetBuffers(l, x->value, x->type, from.any ? Type() : elem, except,
                       by, [&](const StorageKey &key) {
-                        return namedApart(holder, key, by, written, rebound);
+                        return (by && key == storageKey(by)) ||
+                               namedApart(holder, key, by, written, rebound);
                       });
       }
   }

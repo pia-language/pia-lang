@@ -99,7 +99,11 @@ bool Gen::readOnlyRecord(const Binding &b) {
 // from, however it got here: one that a field of it lends for writing is not
 // for this function to write (#2079), nor is one that an element of it does
 // (#2192). Null for none.
-BindingPtr Gen::readOnlyRecordOf(Value v) {
+//
+// With `plain`, a slice or an array that is the parameter itself counts too:
+// put in a `mutable` record, it is still not for this function to write
+// (#2594).
+BindingPtr Gen::readOnlyRecordOf(Value v, bool plain) {
   std::vector<StorageKey> places;
   placesOf(v, {}, places, /*lentToWrite=*/false);
   // Those from here on were put in an element: a plain slice that this function
@@ -109,11 +113,12 @@ BindingPtr Gen::readOnlyRecordOf(Value v) {
     const Value from = places[i].first;
     for (const auto &scope : scopes_)
       for (const auto &[name, b] : scope)
-        if (b->entry == from && (readOnlyRecord(*b) ||
-                                 (stored && i >= *stored && b->isParam &&
-                                  !b->spec && !writableValue(*b) &&
-                                  !sema::hasModifier(b->modifiers, "mutable") &&
-                                  !sema::hasModifier(b->modifiers, "moved"))))
+        if (b->entry == from &&
+            (readOnlyRecord(*b) ||
+             ((plain || (stored && i >= *stored)) && b->isParam && !b->spec &&
+              !writableValue(*b) &&
+              !sema::hasModifier(b->modifiers, "mutable") &&
+              !sema::hasModifier(b->modifiers, "moved"))))
           return b;
     auto load = from.getDefiningOp<LoadOp>();
     if (!load || !load->hasAttr("pia.shared") || stateAt(load.getBuffer()))
@@ -239,8 +244,19 @@ void Gen::writesOwnRecords(const Node &at, Value v, bool moved) {
     bool element = false;
     for (Value leaf : leaves)
       if (!from)
-        from = readOnlyRecordOf(leaf);
+        from = readOnlyRecordOf(leaf, /*plain=*/true);
+    const bool constant = !from && llvm::any_of(leaves, [&](Value leaf) {
+      std::vector<StorageKey> places;
+      placesOf(leaf, {}, places, /*lentToWrite=*/false);
+      return llvm::any_of(
+          places, [](const StorageKey &k) { return isConstantData(k.first); });
+    });
     eraseDeadFields(made);
+    if (constant) {
+      fail(at, "this holds a slice of constant data, which cannot be written; "
+               "copy it into a 'mutable' local first");
+      return false;
+    }
     std::vector<access::Path> shared;
     access::Path path;
     sharedPaths(v.getType(), path, shared);
