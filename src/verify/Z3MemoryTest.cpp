@@ -2,8 +2,8 @@
 // proof costs the same, and passes or fails, on every run (#2586). Each test
 // here solves one query with freed and fresh heap blocks filled with
 // different bytes, where the C library can do that (glibc's M_PERTURB).
-#include "gtest/gtest.h"
 #include "z3++.h"
+#include "gtest/gtest.h"
 #include <cstdint>
 #include <string>
 #if defined(__GLIBC__)
