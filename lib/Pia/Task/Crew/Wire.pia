@@ -1,0 +1,51 @@
+(* Pia.Task.Crew.Wire (#1684, ADR 0081): bytes both ways in order, for the tasks
+   of a crew. A protocol such as HTTP/2 is written over `Wire s`, and runs over a
+   socket or over TLS.
+
+   One task may be in `receive` while another is in `send`, so the type of a
+   wire must be `Shareable`, and `Sendable` to go from task to task. *)
+module Pia.Task.Crew.Wire : Wires
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand }
+import Pia.Task.Crew.Io.Ios { trouble, stream }
+
+interface Wires = sig
+  let meta Wire : concept
+  (** A socket of a crew is a wire. *)
+  let receive : (k : borrowed inout mutable hand) -> (w : borrowed stream) -> (buf : out mutable [u8]) -> result usize trouble @reenters
+    requires len buf > 0
+    ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+    costs stack <= 5376
+  let send : (k : borrowed inout mutable hand) -> (w : borrowed stream) -> (buf : [u8]) -> result unit trouble @reenters
+    costs stack <= 3328
+  let end_writes : (k : borrowed inout mutable hand) -> (w : borrowed stream) -> result unit trouble @reenters
+    costs stack <= 1024
+  let hang_up : (k : borrowed inout mutable hand) -> (w : moved stream) -> unit @reenters
+    costs stack <= 1024
+end
+
+(* A call may wait, and then others run. *)
+let meta Wire (s : type) : concept = sig
+  (** Waits for bytes, and gives how many it put in `buf`. Zero says that the other side ended its writes, and that none were lost: an end that cannot be told from a cut wire is an `Err`. *)
+  let receive : (k : borrowed inout mutable hand) -> (w : borrowed s) -> (buf : out mutable [u8]) -> result usize trouble
+    requires len buf > 0
+    ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+  (** Sends every byte of `buf`, in order, and waits while there is no room. *)
+  let send : (k : borrowed inout mutable hand) -> (w : borrowed s) -> (buf : [u8]) -> result unit trouble
+  (** Nothing more is sent: the other side reads what is on its way, and then 0. *)
+  let end_writes : (k : borrowed inout mutable hand) -> (w : borrowed s) -> result unit trouble
+  let hang_up : (k : borrowed inout mutable hand) -> (w : moved s) -> unit
+end
+
+let receive (k : borrowed inout mutable hand) (w : borrowed stream) (buf : out mutable [u8]) : result usize trouble
+= Pia.Task.Crew.Io.read k w buf
+
+let send (k : borrowed inout mutable hand) (w : borrowed stream) (buf : [u8]) : result unit trouble
+= Pia.Task.Crew.Io.write_all k w buf
+
+let end_writes (k : borrowed inout mutable hand) (w : borrowed stream) : result unit trouble
+= Pia.Task.Crew.Io.finish w
+
+let hang_up (k : borrowed inout mutable hand) (w : moved stream) : unit
+= Pia.Task.Crew.Io.close k w
