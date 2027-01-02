@@ -1,0 +1,92 @@
+# Temporary, for #2586: runs the compile that crashed once on macOS over and
+# over, and keeps the crash report. Removed before this branch is reviewed.
+name: stress 2586
+on:
+  push:
+    branches: [claude/project-thread-0340nc]
+    paths: [.github/workflows/stress-2586.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stress:
+    name: ${{ matrix.piac }} ${{ matrix.malloc }}
+    runs-on: macos-15
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {piac: bazel, malloc: plain}
+          - {piac: bazel, malloc: scribble}
+          - {piac: release, malloc: plain}
+          - {piac: release, malloc: scribble}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The commit whose piac crashed.
+          ref: 7d70d01122
+          fetch-depth: 0
+      - name: The published piac of that commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/rel"
+          gh api repos/${{ github.repository }}/actions/artifacts/18422336891/zip > "$RUNNER_TEMP/rel.zip"
+          unzip -q "$RUNNER_TEMP/rel.zip" -d "$RUNNER_TEMP/rel"
+          rm "$RUNNER_TEMP/rel.zip"
+          cd "$RUNNER_TEMP/rel" && ls -l && tar xzf pia-macos-arm64.tar.gz && ls
+      - name: Set up Bazel
+        if: matrix.piac == 'bazel'
+        uses: ./.github/actions/macos-bazel
+        with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+      - name: Build the piac that Bazel runs
+        if: matrix.piac == 'bazel'
+        run: |
+          bazel build --config=ci --remote_download_outputs=all //tools/pia-check:parts
+          p=$(find -L bazel-out/darwin_arm64-opt-exec/bin/tools/piac -name piac -type f | head -1)
+          cp "$p" "$RUNNER_TEMP/piac-bazel"
+      - name: Loop
+        run: |
+          piac="$RUNNER_TEMP/rel/piac"
+          [ "${{ matrix.piac }}" = bazel ] && piac="$RUNNER_TEMP/piac-bazel"
+          lib="$RUNNER_TEMP/rel/lib/pia"
+          if="$RUNNER_TEMP/if"; mkdir -p "$if"
+          for f in CoreFile Terms Literals Forms; do
+            "$piac" --emit=interface -o "$if" --iface-path="$lib" --iface-path="$if" tools/pia-check/$f.pia 2> /dev/null
+          done
+          if [ "${{ matrix.malloc }}" = scribble ]; then
+            export MallocScribble=1 MallocPreScribble=1 MallocErrorAbort=1
+          fi
+          end=$(( $(date +%s) + 75 * 60 ))
+          one() {
+            n=0; bad=0
+            while [ "$(date +%s)" -lt $end ]; do
+              n=$((n + 1)); o="$RUNNER_TEMP/out-$1"; mkdir -p "$o"; s=0
+              "$piac" --emit=obj -o "$o/parts.o" --bitcode="$o/parts.bc" --report="$o/g.txt" \
+                --target=arm64-apple-macosx14.0.0 --cpu=apple-m1 --iface-path="$lib" --iface-path="$if" \
+                --solver-rlimit=1200000000 --solver-timeout=600000 --jobs=2 tools/pia-check/Parts.pia > "$o/log" 2>&1 || s=$?
+              sum=$(shasum -a 256 "$o/parts.o" | cut -c1-12)
+              echo "worker $1 run $n status $s object $sum $(date +%T)"
+              if [ $s -ne 0 ]; then bad=$((bad + 1)); tail -5 "$o/log"; fi
+            done
+            echo "worker $1: $n runs, $bad bad"
+          }
+          one a & one b & wait
+      - name: Crash reports
+        if: always()
+        run: |
+          sleep 20
+          mkdir -p "$RUNNER_TEMP/reports"
+          ls -la ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports || true
+          cp ~/Library/Logs/DiagnosticReports/*piac* /Library/Logs/DiagnosticReports/*piac* "$RUNNER_TEMP/reports/" 2> /dev/null || true
+          # That a crash does leave a report here at all.
+          (sleep 30 & p=$!; kill -SEGV $p; wait $p) || true
+          sleep 10; ls -la ~/Library/Logs/DiagnosticReports || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-${{ matrix.piac }}-${{ matrix.malloc }}
+          path: ${{ runner.temp }}/reports
+          if-no-files-found: ignore
