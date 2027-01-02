@@ -10,3 +10,10 @@ filegroup(
     srcs = ["macos_main.py"],
     visibility = ["//tests/ci:__pkg__"],
 )
+
+# Prints and keeps macOS's crash reports in a failed job, for tests/ci.
+filegroup(
+    name = "crash_reports",
+    srcs = ["crash_reports.py"],
+    visibility = ["//tests/ci:__pkg__"],
+)

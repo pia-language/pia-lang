@@ -22,6 +22,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/PrettyStackTrace.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace pia::verify {
@@ -388,6 +389,36 @@ static unsigned rlimitOf(const Job &job, unsigned rlimit) {
   return rlimit ? std::min(rlimit, own) : own;
 }
 
+namespace {
+
+// What a crash on a verifier thread says the thread was at (crash::Reporter).
+// Only the signal handler makes the text, so a goal pays a few words for it.
+class EncodingTrace : public llvm::PrettyStackTraceEntry {
+public:
+  explicit EncodingTrace(const PendingJob &job) : job_(job) {}
+  void print(llvm::raw_ostream &os) const override {
+    mlir::func::FuncOp fn = job_.fn;
+    os << "encoding goal " << job_.goal << " of '" << fn.getSymName() << "'\n";
+  }
+
+private:
+  const PendingJob &job_;
+};
+
+class SolvingTrace : public llvm::PrettyStackTraceEntry {
+public:
+  explicit SolvingTrace(const Outcome &goal) : goal_(goal) {}
+  void print(llvm::raw_ostream &os) const override {
+    os << "solving the goal at " << goal_.where << " in '" << goal_.function
+       << "': " << goal_.claim << "\n";
+  }
+
+private:
+  const Outcome &goal_;
+};
+
+} // namespace
+
 void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
                 const std::vector<PendingJob> &pending, std::vector<Job> &jobs,
                 const Options &options, CoreTerms *coreFile) {
@@ -402,6 +433,7 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
     module->walk([](mlir::Block *block) { block->recomputeOpOrder(); });
   auto encode = [&](const PendingJob &p) {
     Job &job = jobs[p.job];
+    const EncodingTrace trace(p);
     std::vector<Goal> unused;
     // A goal the proof cache answers needs no Presburger translation.
     auto known = [&](const std::string &smtlib) {
@@ -546,6 +578,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
       size_t i = order[k];
       auto begin = std::chrono::steady_clock::now();
       Outcome &out = outcomes[jobs[i].outcome];
+      const SolvingTrace trace(out);
       if (!options.goalsDir.empty()) {
         writeGoalFile(jobs[i], solving, options.goalsDir, out);
         continue;

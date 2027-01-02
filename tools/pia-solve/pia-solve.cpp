@@ -22,6 +22,7 @@
 
 #include <vector>
 
+#include "support/Crash.h"
 #include "verify/GoalFile.h"
 #include "z3++.h"
 #include "llvm/ADT/StringExtras.h"
@@ -60,6 +61,7 @@ int usage() {
 } // namespace
 
 int main(int argc, char **argv) {
+  pia::crash::Reporter crashes(argc, argv);
   if (argc < 2)
     return usage();
   std::string_view arg = argv[1];

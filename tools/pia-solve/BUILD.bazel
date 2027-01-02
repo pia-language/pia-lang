@@ -13,6 +13,7 @@ cc_binary(
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = [
+        "//src/support:crash",
         "//src/verify:solve",
         "@llvm-project//llvm:Support",
     ],

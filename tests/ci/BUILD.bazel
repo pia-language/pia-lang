@@ -28,6 +28,14 @@ py_test(
 )
 
 py_test(
+    name = "crash_reports_test",
+    srcs = ["crash_reports_test.py"],
+    data = ["//tools/ci:crash_reports"],
+    main = "crash_reports_test.py",
+    size = "small",
+)
+
+py_test(
     name = "audit_test",
     srcs = ["audit_test.py"],
     data = ["//tools/audit"],
