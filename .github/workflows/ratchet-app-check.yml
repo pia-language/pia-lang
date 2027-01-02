@@ -1,0 +1,22 @@
+name: ratchet app check
+on:
+  push:
+    branches: [claude/project-thread-kdp14v]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RATCHET_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RATCHET_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          echo "app: ${{ steps.app.outputs.app-slug }}"
+          gh api installation/repositories --jq '.repositories[].full_name'
