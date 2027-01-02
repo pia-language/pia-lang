@@ -1871,6 +1871,38 @@ struct Builder {
   const std::map<std::string, size_t> &framed;
   bool ok = true;
 
+  // Adds `if cond then a else b`, unless both are empty.
+  static void guard(const Node &cond, std::vector<NodePtr> a,
+                    std::vector<NodePtr> b, SourceLoc l,
+                    std::vector<NodePtr> &out) {
+    if (a.empty() && b.empty())
+      return;
+    NodePtr n = makeNode(NodeKind::If, l);
+    n->add(clone(cond));
+    n->add(sequence(std::move(a), l));
+    n->add(sequence(std::move(b), l));
+    out.push_back(std::move(n));
+  }
+
+  // Whether `f` names `&&`, `||` or `==>`, which read their right side only
+  // when the left one does not decide.
+  static bool isPreludeGuard(std::string_view f) {
+    return f == "and" || f == "or" || f == "implies";
+  }
+
+  // Whether `e` is `let x = v in b`, and not a local function.
+  static bool isLocalValue(const Node &e) {
+    return e.kind == NodeKind::LetIn && e.kids.size() >= 2 &&
+           e.kids[0]->kind == NodeKind::Params && e.kids[0]->kids.empty();
+  }
+
+  // The `let` `e` with `proof` for its body.
+  static NodePtr within(const Node &e, NodePtr proof) {
+    NodePtr n = clone(e);
+    n->kids.back() = std::move(proof);
+    return n;
+  }
+
   // The lemma calls and element assertions for `e`, an expression of f's
   // body that is not an `if`.
   void collect(const Node &e, std::vector<NodePtr> &out) {
@@ -1919,13 +1951,47 @@ struct Builder {
       collect(*e.kids[1], a);
       collect(*e.kids[2], b);
       collect(*e.kids[0], out);
-      if (a.empty() && b.empty())
-        return;
-      NodePtr n = makeNode(NodeKind::If, e.loc);
-      n->add(clone(*e.kids[0]));
-      n->add(sequence(std::move(a), e.loc));
-      n->add(sequence(std::move(b), e.loc));
-      out.push_back(std::move(n));
+      guard(*e.kids[0], std::move(a), std::move(b), e.loc, out);
+      return;
+    }
+    // So does the left of `&&`, `||` and `==>` what its right reads. Expansion
+    // has made them calls of the prelude's functions by now.
+    if (e.kind == NodeKind::Apply && e.kids.size() == 3 &&
+        e.kids[0]->kind == NodeKind::Name && isPreludeGuard(e.kids[0]->text)) {
+      std::vector<NodePtr> right, none;
+      collect(*e.kids[2], right);
+      collect(*e.kids[1], out);
+      if (e.kids[0]->text == "or")
+        std::swap(right, none);
+      guard(*e.kids[1], std::move(right), std::move(none), e.loc, out);
+      return;
+    }
+    // What a `let`'s body reads may be said in the name it binds (#2603).
+    if (isLocalValue(e)) {
+      std::vector<NodePtr> inner;
+      collect(*e.kids[e.kids.size() - 2], out);
+      collect(*e.kids.back(), inner);
+      if (!inner.empty())
+        out.push_back(within(e, sequence(std::move(inner), e.loc)));
+      return;
+    }
+    // And what an arm reads, in the names its pattern binds.
+    if (e.kind == NodeKind::Match) {
+      collect(*e.kids[0], out);
+      NodePtr same = clone(e);
+      bool reads = false;
+      for (size_t k = 1; k < e.kids.size(); ++k) {
+        std::vector<NodePtr> arm;
+        collect(*e.kids[k]->kids[1], arm);
+        reads |= !arm.empty();
+        same->kids[k]->kids[1] = sequence(std::move(arm), e.loc);
+      }
+      if (reads)
+        out.push_back(std::move(same));
+      return;
+    }
+    if (e.kind == NodeKind::Quantifier) {
+      quantified(e, 0, out);
       return;
     }
     if (e.kind == NodeKind::Index && e.kids[0]->kind == NodeKind::Name &&
@@ -1942,6 +2008,69 @@ struct Builder {
         collect(*k, out);
   }
 
+  // Whether the proof step `n` calls a lemma.
+  static bool hasCall(const Node &n) {
+    if (n.kind == NodeKind::Apply && n.kids[0]->kind == NodeKind::Name &&
+        n.kids[0]->text.ends_with("'frame"))
+      return true;
+    return std::any_of(n.kids.begin(), n.kids.end(),
+                       [](const NodePtr &k) { return k && hasCall(*k); });
+  }
+
+  // `forall (k in a .. b). p` from its binder `at` on: a loop over k that
+  // proves p the same of both buffers for one k after another, since a lemma
+  // call cannot stand under a binder.
+  void quantified(const Node &e, size_t at, std::vector<NodePtr> &out) {
+    if (at + 1 == e.kids.size()) {
+      collect(*e.kids.back(), out);
+      return;
+    }
+    const Node &binder = *e.kids[at];
+    std::vector<NodePtr> inner;
+    quantified(e, at + 1, inner);
+    // Elements read under a binder need no help: the solver has that the
+    // buffers agree at every index.
+    if (std::none_of(inner.begin(), inner.end(),
+                     [](const NodePtr &n) { return hasCall(*n); }))
+      return;
+    if (binder.kind != NodeKind::RangeBinder) {
+      diags.error(binder.loc,
+                  cat("a spec function that says what it reads must give '",
+                      binder.text, "' a range, as in '", binder.text,
+                      " in 0 .. n', where what it quantifies reads '", xs,
+                      "'"));
+      ok = false;
+      return;
+    }
+    const Node &range = *binder.kids[0];
+    collect(range, out);
+    // For each k before this one, p is the same for all of the binders inside.
+    const std::string before = cat(binder.text, "'before");
+    NodePtr done = makeNode(NodeKind::RangeBinder, e.loc, before);
+    NodePtr upTo = makeNode(NodeKind::Range, e.loc);
+    upTo->add(clone(*range.kids[0]));
+    upTo->add(name(binder.text, e.loc));
+    done->add(std::move(upTo));
+    NodePtr same = makeNode(NodeKind::Quantifier, e.loc, "forall");
+    same->add(std::move(done));
+    for (size_t k = at + 1; k + 1 < e.kids.size(); ++k)
+      same->add(renamed(*e.kids[k], binder.text, before));
+    NodePtr one = renamed(*e.kids.back(), binder.text, before);
+    NodePtr other = renamed(*one, xs, ys);
+    same->add(binary("=", std::move(one), std::move(other), e.loc));
+    NodePtr invariant = makeNode(NodeKind::Invariant, e.loc);
+    invariant->add(std::move(same));
+    NodePtr annots = makeNode(NodeKind::LoopAnnots, e.loc);
+    annots->add(std::move(invariant));
+    NodePtr loop = makeNode(NodeKind::For, e.loc);
+    loop->add(makeNode(NodeKind::PVar, e.loc, binder.text));
+    loop->add(clone(range));
+    loop->add(makeNode(NodeKind::None, e.loc));
+    loop->add(std::move(annots));
+    loop->add(sequence(std::move(inner), e.loc));
+    out.push_back(std::move(loop));
+  }
+
   NodePtr body(const Node &e) {
     if (e.kind == NodeKind::If && e.kids.size() >= 3 && e.kids[2] &&
         e.kids[2]->kind != NodeKind::None) {
@@ -1949,9 +2078,20 @@ struct Builder {
       n->add(clone(*e.kids[0]));
       n->add(body(*e.kids[1]));
       n->add(body(*e.kids[2]));
-      return n;
+      // The condition reads too, before either branch.
+      std::vector<NodePtr> first;
+      collect(*e.kids[0], first);
+      if (first.empty())
+        return n;
+      first.push_back(std::move(n));
+      return sequence(std::move(first), e.loc);
     }
     std::vector<NodePtr> stmts;
+    if (isLocalValue(e)) {
+      collect(*e.kids[e.kids.size() - 2], stmts);
+      stmts.push_back(within(e, body(*e.kids.back())));
+      return sequence(std::move(stmts), e.loc);
+    }
     collect(e, stmts);
     return sequence(std::move(stmts), e.loc);
   }
