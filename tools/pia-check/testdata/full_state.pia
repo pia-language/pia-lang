@@ -1,0 +1,23 @@
+(* What lasting_test.sh asks pia-check about: a state that owns what it holds,
+   which is there each time that a function opens it, though `swap` takes it out
+   and puts another in its place (ADR 0122). *)
+module Full : Keeps
+
+interface Keeps = sig
+  let bump : () -> u32
+  let swap : (n : int{0..9}) -> u32
+end
+
+let file = type { fd : u32 } @linear
+
+let close (f : moved file) : u32 = let { fd } = f in fd
+
+let kept : mutable file = { fd = 3 }
+
+let bump () : u32 =
+  kept.fd
+
+let swap (n : int{0..9}) : u32 =
+  let old_one = kept in
+  kept <- { fd = n };
+  close old_one

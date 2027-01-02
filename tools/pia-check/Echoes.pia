@@ -1,0 +1,183 @@
+(* Pia.Check.Echoes: a goal whose code is that of a fact elsewhere (ADR 0120 and
+   0122).
+
+   A copy of a generic function has the same goals as the generic, which was
+   proved, so its own are not in the file, and no term says what its values are.
+   Before it calls code that may open a state that it was passed, it has a goal
+   that the state's invariant holds. That the goal is about this invariant shows
+   from the code: what the goal asks is worked out as what the function that
+   opens the state assumes is, one operation after the other (`echoes`), down to
+   constants and to what both read from the one state, each where the state is as
+   it should be (`reads_it`).
+
+   Each operation that it goes through gives the same result for the same
+   operands: a number, a comparison, or a call of a function that is one of
+   mathematics, as a fact about the other call says (`reckoned`).
+
+   tests/lean/Lasting.lean proves it (`echoes_right`). *)
+module Pia.Check.Echoes : Echoes
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, means, start, arg_of, takes, is_takes, nth_arg, row, meaning, from_row }
+import Pia.Check.Forms.Forms { operand, the_operand }
+import Pia.Check.Held.Held { part, before_it, was_before }
+import Pia.Check.Lends.Lends { maker, the_maker }
+import Pia.Check.Lasting.Lasting { site, span, the_span, wants, the_wants, opener, the_opener, tied, the_tied, of_group, is_of_group, one_state, is_one_state, untouched, is_untouched }
+
+interface Echoes = sig
+  (** Operation m of s.g reads a state from its parameter as h of s.f does from
+      where it opens it: m from s.b and before s.o, and h before anything else
+      is done with it. *)
+  let spec reads_it : (c : core) -> (k : code) -> (by : [u32]) -> (group : [u32]) -> (s : site) -> (m : usize) -> (h : usize) -> bool
+  (** Fact z of function f says that the term t is what a function of
+      mathematics gives. *)
+  let spec gives_it : (c : core) -> (l : logic) -> (f : usize) -> (t : u32) -> (z : usize) -> bool
+  let spec reckoned : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (h : usize) -> bool
+  (** The operations m and h are of one kind and of as many operands. *)
+  let spec same_work : (c : core) -> (k : code) -> (m : usize) -> (h : usize) -> bool
+  (** Operation h of s.f always gives the same for the same operands. *)
+  let spec fixed_work : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (h : usize) -> bool
+  (** Value v of s.g is worked out as value w of s.f is, in n steps at most. *)
+  let spec echoes : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (s : site) -> (v : u32) -> (w : u32) -> (n : u32) -> bool
+  (** Operation a of function f assumes what is fact x. *)
+  let spec assumes_it : (c : core) -> (k : code) -> (l : logic) -> (f : usize) -> (x : usize) -> (a : usize) -> bool
+  (** What operation p of s.g asks is what operation a of s.f assumes, which is
+      fact x. *)
+  let spec asks_it : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (s : site) -> (p : usize) -> (x : usize) -> bool
+  let does_ask_it : (c : core) -> (k : code) -> (l : logic) -> (by : [u32]) -> (group : [u32]) -> (s : site) -> (p : usize) -> (x : usize) -> bool
+    ensures result ==> asks_it c k l by group s p x
+end
+
+let spec reads_it (c : core) (k : code) (by : [u32]) (group : [u32]) (s : site) (m : usize) (h : usize) : bool @opaque
+= (means c.class c.oname m = 104 || means c.class c.oname m = 150) && s.b <= m && m < s.o && 1 <= wants k m &&
+  one_state k (tied c k by s.g (operand k m 0)) (opener c k by s.f (operand k h 0)) &&
+  of_group k group (opener c k by s.f (operand k h 0)) s.id &&
+  untouched c (opener c k by s.f (operand k h 0)) h
+
+let does_read_it (c : core) (k : code) (by : [u32]) (group : [u32]) (s : site) (m : usize) (h : usize) : bool
+  ensures result ==> reads_it c k by group s m h
+with reads_it
+= let q = meaning c.class c.oname m in
+  if q <> 104 && q <> 150 || s.b > m || m >= s.o || the_wants k m = 0 then false
+  else (
+    let a = the_opener c k by s.f (the_operand k h 0) in
+    is_one_state k (the_tied c k by s.g (the_operand k m 0)) a && is_of_group k group a s.id && is_untouched c a h)
+
+let spec gives_it (c : core) (l : logic) (f : usize) (t : u32) (z : usize) : bool @opaque
+= let a : usize = start l.tend f + get l.term z in
+  let e : usize = start l.tend f + arg_of l a 1 in
+  means c.class l.top a = 27 && takes l a 2 && arg_of l a 0 = t && means c.class l.top e = 41
+
+let does_give_it (c : core) (l : logic) (f : usize) (t : u32) (z : usize) : bool
+  ensures result = gives_it c l f t z
+with gives_it
+= let from : usize = from_row l.tend f in
+  let a : usize = from + row l.term z in
+  let e : usize = from + nth_arg l a 1 in
+  meaning c.class l.top a = 27 && is_takes l a 2 && nth_arg l a 0 = t && meaning c.class l.top e = 41
+
+let spec reckoned (c : core) (k : code) (l : logic) (f : usize) (h : usize) : bool @opaque
+= let t = get k.said (start k.vend f + before_it k (span c k f) h) in
+  t <> 0 && (exists (z in start l.xend f .. get l.xend f). gives_it c l f (t - 1) z)
+
+let is_reckoned (c : core) (k : code) (l : logic) (f : usize) (h : usize) : bool
+  ensures result ==> reckoned c k l f h
+with reckoned
+= let from : usize = from_row k.vend f in
+  let t = row k.said (from + was_before k (the_span c k f) h) in
+  if t = 0 then false
+  else (
+    let found : mutable bool = false in
+    for z in from_row l.xend f .. row l.xend f
+      invariant found ==> (exists (y in start l.xend f .. get l.xend f). gives_it c l f (t - 1) y)
+    do (if found = false && does_give_it c l f (t - 1) z then found <- true else ()) done;
+    found)
+
+let spec same_work (c : core) (k : code) (m : usize) (h : usize) : bool @opaque
+= get c.oname m = get c.oname h && get k.detail m = get k.detail h && get c.callee m = get c.callee h &&
+  wants k m = wants k h && get k.gives m = 1 && get k.gives h = 1
+
+let is_same_work (c : core) (k : code) (m : usize) (h : usize) : bool
+  ensures result = same_work c k m h
+with same_work
+= row c.oname m = row c.oname h && row k.detail m = row k.detail h && row c.callee m = row c.callee h &&
+  the_wants k m = the_wants k h && row k.gives m = 1 && row k.gives h = 1
+
+let spec fixed_work (c : core) (k : code) (l : logic) (f : usize) (h : usize) : bool @opaque
+= let q = means c.class c.oname h in
+  q = 67 || q = 68 || q = 69 || q = 71 || q = 72 || q = 80 || q = 8 && reckoned c k l f h
+
+let is_fixed_work (c : core) (k : code) (l : logic) (f : usize) (h : usize) : bool
+  ensures result ==> fixed_work c k l f h
+with fixed_work
+= let q = meaning c.class c.oname h in
+  q = 67 || q = 68 || q = 69 || q = 71 || q = 72 || q = 80 || q = 8 && is_reckoned c k l f h
+
+let rec spec echoes (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (v : u32) (w : u32) (n : u32) : bool @opaque
+  decreases n
+= let m = maker k by (span c k s.g) v in
+  let h = maker k by (span c k s.f) w in
+  n <> 0 && m <> 0 && h <> 0 && same_work c k (m -| 1) (h -| 1) &&
+  (reads_it c k by group s (m -| 1) (h -| 1) &&
+   (forall (a in 1 .. wants k (m -| 1)). echoes c k l by group s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)) ||
+   fixed_work c k l s.f (h -| 1) &&
+   (forall (a in 0 .. wants k (m -| 1)). echoes c k l by group s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)))
+
+let by_read (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (v : u32) (w : u32) (n : u32) (m : usize) (h : usize) : bool
+  requires m = maker k by (span c k s.g) v && h = maker k by (span c k s.f) w
+  requires n <> 0 && m <> 0 && h <> 0 && same_work c k (m -| 1) (h -| 1) && reads_it c k by group s (m -| 1) (h -| 1)
+  requires forall (a in 1 .. wants k (m -| 1)). echoes c k l by group s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)
+  ensures result ==> echoes c k l by group s v w n
+with echoes
+= true
+
+let by_work (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (v : u32) (w : u32) (n : u32) (m : usize) (h : usize) : bool
+  requires m = maker k by (span c k s.g) v && h = maker k by (span c k s.f) w
+  requires n <> 0 && m <> 0 && h <> 0 && same_work c k (m -| 1) (h -| 1) && fixed_work c k l s.f (h -| 1)
+  requires forall (a in 0 .. wants k (m -| 1)). echoes c k l by group s (operand k (m -| 1) a) (operand k (h -| 1) a) (n - 1)
+  ensures result ==> echoes c k l by group s v w n
+with echoes
+= true
+
+let rec does_echo (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (v : u32) (w : u32) (n : u32) : bool
+  ensures result ==> echoes c k l by group s v w n
+  decreases n
+= let m = the_maker k by (the_span c k s.g) v in
+  let h = the_maker k by (the_span c k s.f) w in
+  if n = 0 || m = 0 || h = 0 then false
+  else if is_same_work c k (m -| 1) (h -| 1) = false then false
+  else (
+    let reads = does_read_it c k by group s (m -| 1) (h -| 1) in
+    if reads = false && is_fixed_work c k l s.f (h -| 1) = false then false
+    else (
+      let from : u32 = (if reads then 1 else 0) in
+      let ok : mutable bool = true in
+      for a in from .. the_wants k (m -| 1)
+        invariant ok ==> (forall (e in from .. a). echoes c k l by group s (operand k (m -| 1) e) (operand k (h -| 1) e) (n - 1))
+      do (if ok then ok <- does_echo c k l by group s (the_operand k (m -| 1) a) (the_operand k (h -| 1) a) (n - 1) else ()) done;
+      if ok = false then false
+      else if reads then by_read c k l by group s v w n m h
+      else by_work c k l by group s v w n m h))
+
+let spec assumes_it (c : core) (k : code) (l : logic) (f : usize) (x : usize) (a : usize) : bool @opaque
+= let t = get k.said (start k.vend f + operand k a 0) in
+  get l.from x <> 0 && a = start c.fend f + (get l.from x -| 1) && means c.class c.oname a = 54 && t <> 0 && t - 1 = get l.term x
+
+let does_assume_it (c : core) (k : code) (l : logic) (f : usize) (x : usize) (a : usize) : bool
+  ensures result = assumes_it c k l f x a
+with assumes_it
+= let i = row l.from x in
+  let first : usize = from_row c.fend f in
+  let from : usize = from_row k.vend f in
+  let t = row k.said (from + the_operand k a 0) in
+  i <> 0 && a = first + (i -| 1) && meaning c.class c.oname a = 54 && t <> 0 && t - 1 = row l.term x
+
+let spec asks_it (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (p : usize) (x : usize) : bool @opaque
+= let a : usize = start c.fend s.f + (get l.from x -| 1) in
+  assumes_it c k l s.f x a && echoes c k l by group s (operand k p 0) (operand k a 0) 6
+
+let does_ask_it (c : core) (k : code) (l : logic) (by : [u32]) (group : [u32]) (s : site) (p : usize) (x : usize) : bool
+with asks_it
+= let first : usize = from_row c.fend s.f in
+  let a : usize = first + (row l.from x -| 1) in
+  does_assume_it c k l s.f x a && does_echo c k l by group s (the_operand k p 0) (the_operand k a 0) 6
