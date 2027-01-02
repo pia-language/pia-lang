@@ -781,10 +781,22 @@ pia_library(
 )
 
 pia_library(
+    name = "arrays",
+    src = "Arrays.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":spelt",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "lasting",
     src = "Lasting.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":arrays",
         ":core_file",
         ":forms",
         ":held",
@@ -809,6 +821,7 @@ pia_library(
     src = "Echoes.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":arrays",
         ":core_file",
         ":forms",
         ":held",
@@ -823,6 +836,7 @@ pia_library(
     src = "Entered.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":arrays",
         ":core_file",
         ":echoes",
         ":forms",
@@ -921,6 +935,7 @@ pia_library(
         ":alike",
         ":always",
         ":agreed",
+        ":arrays",
         ":asked",
         ":calls",
         ":contents",
@@ -1125,6 +1140,7 @@ pia_binary(
         "//lib/Pia/Sys:pages",
         ":access",
         ":always",
+        ":arrays",
         ":asked",
         ":calls",
         ":carried",
@@ -1977,12 +1993,14 @@ sh_test(
         "$(rootpath testdata/opened.pia)",
         "$(rootpath testdata/full_state.pia)",
         "$(rootpath testdata/entered.pia)",
+        "$(rootpath testdata/state_slices.pia)",
     ],
     data = [
         "core_files.sh",
         "testdata/entered.pia",
         "testdata/full_state.pia",
         "testdata/opened.pia",
+        "testdata/state_slices.pia",
         ":pia-check",
         "//tools/piac",
     ],

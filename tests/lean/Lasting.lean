@@ -39,6 +39,11 @@ if it did not, until it forgets the state (`Thought`). `forgets_sound` shows tha
 the proof speaks of every run when nothing works on the state from that code to
 where the proof forgets it, and `forget_needed` is a run that it misses when it
 does not.
+
+A state may hold slices, and a name for what is in them is for the state as it
+was before one operation (tools/pia-check/Arrays.pia). `name_sound` is why it may
+be read as the state was when it was opened, where no operation between the two
+writes it, and `name_needed` is a write that makes the name wrong.
 -/
 namespace Pia.Lasting
 
@@ -353,5 +358,31 @@ theorem forgets_sound {ps : List Part} {s : Nat} {reads : List Nat} (r : Ran ps 
 theorem forget_needed : ∃ (ps : List Part) (s : Nat) (reads : List Nat),
     Ran ps s reads ∧ ¬ Thought ps s reads :=
   ⟨[.opens, .work id], 0, [1], .opens (.work .done), fun h => by cases h with | opens h => cases h⟩
+
+/-- What a state has before each operation, the first one at 0. An operation is
+`none` where it does not write the state. -/
+def before (ops : Nat → Option Nat) (s : Nat) : Nat → Nat
+  | 0 => s
+  | n + 1 => (ops n).getD (before ops s n)
+
+/-- Nothing from a up to b writes the state. -/
+def Unwritten (ops : Nat → Option Nat) (a b : Nat) : Prop := ∀ n, a ≤ n → n < b → ops n = none
+
+/-- What is worked out of the state, such as the contents of a slice in it. -/
+theorem name_sound {ops : Nat → Option Nat} {s a b : Nat} (le : a ≤ b) (q : Unwritten ops a b)
+    (reads : Nat → Nat) : reads (before ops s b) = reads (before ops s a) := by
+  induction b with
+  | zero => obtain rfl : a = 0 := by omega
+            rfl
+  | succ n ih =>
+    by_cases h : a = n + 1
+    · subst h; rfl
+    · have e : ops n = none := q n (by omega) (by omega)
+      rw [before, e]
+      exact ih (by omega) fun m l r => q m l (by omega)
+
+theorem name_needed : ∃ (ops : Nat → Option Nat) (s a b : Nat),
+    a ≤ b ∧ before ops s b ≠ before ops s a :=
+  ⟨fun _ => some 1, 0, 0, 1, by decide, by decide⟩
 
 end Pia.Lasting
