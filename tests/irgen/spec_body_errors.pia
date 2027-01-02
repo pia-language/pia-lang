@@ -9,7 +9,8 @@ let plain (a : u8) : u8
   for i in 0..a do r <- i done;
   r
 
-(* CHECK: spec_body_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a spec function can call only spec functions and pure functions of scalars (no loop, call, buffer or 'abort'), and 'plain' is neither
+(* CHECK: spec_body_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a spec function can call only spec functions and pure functions of scalars (no loop, call, buffer or 'abort'), and 'plain' is neither
+// CHECK-NEXT: let spec calls_code (a : u8) : u8 = plain a
 *)
 let spec calls_code (a : u8) : u8 = plain a
 

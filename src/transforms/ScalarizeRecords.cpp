@@ -626,6 +626,46 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
   }
 };
 
+// A specification's array of records, `[f for i < 2]`, is an array of each of
+// their fields (#2616).
+struct ArrayOfLowering : mlir::OpConversionPattern<ArrayOfOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(ArrayOfOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Type element = elementOfRecords(op.getType());
+    if (!element)
+      return mlir::failure();
+    mlir::Location loc = op.getLoc();
+    llvm::SmallVector<Type> types;
+    leaves(op.getType(), types);
+    llvm::SmallVector<Value> fields;
+    // The leaf that only says how long the array is.
+    if (lengthOnly(op.getType())) {
+      llvm::SmallVector<mlir::Attribute> zeros(
+          op.getType().getLength(),
+          rw.getIntegerAttr(rw.getIntegerType(128), 0));
+      fields.push_back(make<ConstArrayOp>(
+          rw, loc, types.front(), rw.getArrayAttr(zeros), mlir::StringAttr()));
+    }
+    // A line is one leaf, a row of its words.
+    const bool lines = lineWord(asRecord(element)) != Type();
+    for (unsigned k = 0; fields.size() < types.size(); ++k) {
+      llvm::SmallVector<Value> of;
+      for (mlir::ValueRange e : adaptor.getElements())
+        of.push_back(
+            lines ? make<ArrayOfOp>(rw, loc, lineRow(asRecord(element)), e)
+                        .getResult()
+                  : e[k]);
+      fields.push_back(make<ArrayOfOp>(rw, loc, types[fields.size()], of));
+    }
+    llvm::SmallVector<llvm::SmallVector<Value>> results;
+    results.push_back(std::move(fields));
+    rw.replaceOpWithMultiple(op, std::move(results));
+    return mlir::success();
+  }
+};
+
 // A state that each thread has its own of (transforms/PerThread.h) is named
 // on its op and on each argument that takes it, and leaf `i` of a record is
 // named with it.
@@ -1513,8 +1553,8 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
            HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
            SliceLowering, LoanLowering, LenLowering, MovedLowering,
            ViewLowering, ShareLowering, AddressLowering, RecMakeLowering,
-           RecPayloadLowering, RegionLowering, StateLowering, CopyLowering,
-           TriggerLowering, ShowLowering, UnitLowering,
+           RecPayloadLowering, RegionLowering, ArrayOfLowering, StateLowering,
+           CopyLowering, TriggerLowering, ShowLowering, UnitLowering,
            FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
            FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
            FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,

@@ -707,6 +707,19 @@ bool Encoder::step(Operation *op) {
     return true;
   }
 
+  if (auto a = mlir::dyn_cast<ArrayOfOp>(op)) {
+    llvm::SmallVector<Value> elements, lens;
+    for (Value e : a.getElements()) {
+      const bool buffer = mlir::isa<ArrayType, SliceType>(e.getType());
+      elements.push_back(buffer ? calleeArray(e) : term(e));
+      lens.push_back(buffer ? lengths_.lookup(e) : Value());
+    }
+    if (computedArray(a, elements, lens, arrays_, lengths_, innerLengths_)) {
+      env_[a.getResult()] = bv(0); // a placeholder: buffers are not terms
+      return true;
+    }
+  }
+
   // Everything else: compute the results from the operands.
   llvm::SmallVector<Value> operands;
   for (Value v : op->getOperands())

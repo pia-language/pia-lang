@@ -1,0 +1,23 @@
+(* A constant array of text that is joined, cut or named is constant data, which
+   a spec function may read, as one literal is (#2619).
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let text : [u8; 4] = "ab" ++ "cd"
+let spec letter (k : int{0..3}) : u8 = text.[k]
+let lemma third () : unit ensures letter 2 = 99 = ()
+
+(* Made of constants whose names come before and after its own. *)
+let zed = "xy"
+let alpha = zed ++ "z"
+let cut : [u8; 3] = (alpha ++ "!").[1 .. 4]
+let spec cut_at (k : int{0..2}) : u8 = cut.[k]
+let lemma last () : unit ensures cut_at 2 = 33 && cut_at 0 = 121 = ()
+
+let code () : u8 ensures result = 100 = text.[3]
+
+let lemma wrong () : unit ensures letter 0 = 98 = ()
+
+(*
+// CHECK: joined_constants.pia:18:27: failed: the postcondition holds
+// CHECK: 6 proved, 1 failed, 0 skipped
+*)

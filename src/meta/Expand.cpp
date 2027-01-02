@@ -1851,6 +1851,13 @@ NodePtr renamed(const Node &n, const std::string &from, const std::string &to) {
   return c;
 }
 
+// Whether any node of `n` is spelled `text`.
+bool spells(const Node &n, const std::string &text) {
+  return n.text == text ||
+         std::any_of(n.kids.begin(), n.kids.end(),
+                     [&](const NodePtr &k) { return k && spells(*k, text); });
+}
+
 NodePtr sequence(std::vector<NodePtr> stmts, SourceLoc l) {
   NodePtr tail = makeNode(NodeKind::Unit, l);
   for (auto it = stmts.rbegin(); it != stmts.rend(); ++it) {
@@ -2114,6 +2121,13 @@ std::map<std::string, size_t> framedFunctions(const Node &program) {
 void addFrameLemmas(Node &program, Diagnostics &diags) {
   using namespace frames;
   const std::map<std::string, size_t> framed = framedFunctions(program);
+  // The names a lemma's own may not take: the program's, and the lemmas'.
+  std::set<std::string> items;
+  for (const NodePtr &item : program.kids) {
+    items.insert(item->text);
+    if (item->kind == NodeKind::LetItem)
+      items.insert(cat(item->text, "'frame"));
+  }
   for (size_t i = 0; i < program.kids.size(); ++i) {
     const Node &fn = *program.kids[i];
     if (fn.kind != NodeKind::LetItem || fn.kids.size() < 4)
@@ -2137,9 +2151,16 @@ void addFrameLemmas(Node &program, Diagnostics &diags) {
         (!byOwner && view.kids[1]->kind != NodeKind::Range) ||
         (byOwner && view.kids[1]->kind != NodeKind::Name))
       continue; // IRGen reports it
+    // A name for the lemma alone, which the program may have taken: a spec
+    // function `c` has the lemma `c'frame` (#2606).
+    auto fresh = [&](std::string n) {
+      while (items.contains(n) || spells(fn, n))
+        n += '\'';
+      return n;
+    };
     Builder b{fn,
               view.kids[0]->text,
-              cat(view.kids[0]->text, "'"),
+              fresh(cat(view.kids[0]->text, "'")),
               cat(fn.text, "'frame"),
               0,
               diags,
@@ -2187,7 +2208,7 @@ void addFrameLemmas(Node &program, Diagnostics &diags) {
     cs->add(std::move(sameLen));
     // forall (c in a .. b). xs'.[c] = xs.[c], or with an owner,
     // forall (c in 0 .. len xs). owner.[c] = v ==> xs'.[c] = xs.[c]
-    std::string c = "c'frame";
+    std::string c = fresh("c'frame");
     NodePtr q = makeNode(NodeKind::Quantifier, l, "forall");
     NodePtr binder = makeNode(NodeKind::RangeBinder, l, c);
     if (byOwner) {
