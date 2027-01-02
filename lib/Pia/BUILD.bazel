@@ -25,6 +25,7 @@ exports_files([
     "Sync.pia",
     "Task.pia",
     "Time.pia",
+    "Tls.pia",
     "Wrap.pia",
 ])
 
@@ -248,4 +249,24 @@ pia_library(
     src = "Repl.pia",
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Core:option"],
+)
+
+# Pia.Tls (#1685, ADR 0081): TLS 1.3 connections for the tasks of a crew. A
+# program that uses it links @boringssl//:ssl. tests/std:tls_run_test runs it.
+pia_library(
+    name = "tls",
+    src = "Tls.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:io",
+        "//lib/Pia/Task/Crew:lock",
+        "//lib/Pia/Task/Crew:signal",
+        "//lib/Pia/Tls:session",
+    ],
 )

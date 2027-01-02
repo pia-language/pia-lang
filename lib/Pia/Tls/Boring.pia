@@ -1,0 +1,307 @@
+(* Pia.Tls.Boring: the calls of BoringSSL that Pia.Tls makes (#1685, ADR 0081),
+   each with what its header says as its contract. Every row is trusted, and
+   `--trust-report` lists those that a program uses.
+
+   C's pointers to its own objects are numbers here, 0 for NULL. Pia.Tls.Session
+   is what makes values with one owner of them. BoringSSL is built with the
+   prefix `bssl_bzl_` on each of its names, so it can be linked into a program
+   beside an OpenSSL. tests/std/tls_rows.cc checks each row's types and each
+   constant against the headers.
+
+   `@threadsafe` says that calls for different objects may overlap. Calls for
+   one connection may not, which Pia.Tls sees to with a lock. *)
+module Pia.Tls.Boring : Rows
+
+interface Rows = sig
+  (** What only a call below can say of its result: nothing proves it, since it is defined nowhere. *)
+  let theory Given
+  (** Whether a number is what one of the calls below gave for an object of each kind. That it was not freed since is for the types of Pia.Tls.Session, which have one owner. *)
+  let spec is_context : (ctx : u64) -> bool
+  let spec is_session : (ssl : u64) -> bool
+  let spec is_bio : (bio : u64) -> bool
+  let spec is_certificate : (cert : u64) -> bool
+  let spec is_key : (key : u64) -> bool
+  let spec is_store : (store : u64) -> bool
+
+  (** The versions of TLS: TLS 1.3. *)
+  let version_1_3 : () -> u16
+    ensures result = 0x0304
+  (** The next error of this thread's list, taken off it, or 0. *)
+  let next_error : () -> u32 @threadsafe
+  let clear_errors : () -> unit @threadsafe
+
+  let method : () -> u64 @threadsafe
+    ensures result <> 0
+  let new_context : (how : u64) -> u64 @threadsafe
+    requires how <> 0
+    ensures result = 0 || is_context result
+  let free_context : (ctx : u64) -> unit @threadsafe
+    requires is_context ctx
+  let set_least_version : (ctx : u64) -> (version : u16) -> i32 @threadsafe
+    requires is_context ctx
+  (** Copies the protocols, each with its length before it, that a client offers. 0 if it could. *)
+  let set_offers : (ctx : u64) -> (names : [u8]) -> (n : usize) -> i32 @threadsafe
+    requires is_context ctx && n <= len names
+  (** Has a server answer a client's offer of protocols with the first of these that it has too, h2 and, with `old`, http/1.1, and with an alert if it has neither. A client that offers nothing is not answered. *)
+  let choose_h2 : (ctx : u64) -> (old' : bool) -> unit @threadsafe
+    requires is_context ctx
+  (** Mode 1 has the other side show a certificate that is checked, and the handshake fails if it is no good. *)
+  let set_verify : (ctx : u64) -> (mode : i32) -> (callback : u64) -> unit @threadsafe
+    requires is_context ctx && callback = 0
+  let store_of : (ctx : u64) -> u64 @threadsafe
+    requires is_context ctx
+    ensures is_store result
+  let trust : (store : u64) -> (cert : u64) -> i32 @threadsafe
+    requires is_store store && is_certificate cert
+  let use_certificate : (ctx : u64) -> (cert : u64) -> i32 @threadsafe
+    requires is_context ctx && is_certificate cert
+  let add_to_chain : (ctx : u64) -> (cert : u64) -> i32 @threadsafe
+    requires is_context ctx && is_certificate cert
+  (** Fails too if the key is not that of the certificate. *)
+  let use_key : (ctx : u64) -> (key : u64) -> i32 @threadsafe
+    requires is_context ctx && is_key key
+
+  (** Something to read the bytes of `text` from, which stay lent to it until `free_bio`. *)
+  let read_from : (text : [u8]) -> (n : isize) -> u64 @threadsafe
+    requires 0 <= n && n <= len text
+    ensures result = 0 || is_bio result
+  let free_bio : (bio : u64) -> i32 @threadsafe
+    requires is_bio bio
+  let next_certificate : (bio : u64) -> (into : u64) -> (ask : u64) -> (mine : u64) -> u64 @threadsafe
+    requires is_bio bio && into = 0 && ask = 0
+    ensures result = 0 || is_certificate result
+  let next_key : (bio : u64) -> (into : u64) -> (ask : u64) -> (mine : u64) -> u64 @threadsafe
+    requires is_bio bio && into = 0 && ask = 0
+    ensures result = 0 || is_key result
+  let free_certificate : (cert : u64) -> unit @threadsafe
+    requires is_certificate cert
+  let free_key : (key : u64) -> unit @threadsafe
+    requires is_key key
+
+  (** Two ends of a pipe in memory, with room for `m` bytes one way and `n` the other. *)
+  let new_pipe : (a : out mutable [u64; 1]) -> (m : usize) -> (b : out mutable [u64; 1]) -> (n : usize) -> i32 @threadsafe
+    ensures result = 1 ==> is_bio a.[0] && is_bio b.[0]
+  let take : (bio : u64) -> (buf : out mutable [u8]) -> (n : i32) -> i32 @threadsafe
+    requires is_bio bio && 0 <= n && n <= len buf
+    ensures len buf = old (len buf)
+    ensures result <= n
+  let put : (bio : u64) -> (buf : [u8]) -> (n : i32) -> i32 @threadsafe
+    requires is_bio bio && 0 <= n && n <= len buf
+    ensures result <= n
+
+  let new_session : (ctx : u64) -> u64 @threadsafe
+    requires is_context ctx
+    ensures result = 0 || is_session result
+  let free_session : (ssl : u64) -> unit @threadsafe
+    requires is_session ssl
+  (** The session owns `from` and `to'` from now on, which may be one. *)
+  let set_pipe : (ssl : u64) -> (from : u64) -> (to' : u64) -> unit @threadsafe
+    requires is_session ssl && is_bio from && is_bio to'
+  let be_server : (ssl : u64) -> unit @threadsafe
+    requires is_session ssl
+  let be_client : (ssl : u64) -> unit @threadsafe
+    requires is_session ssl
+  (** Sets mode bits: 1 lets a write end with a part written, and 2 lets one that is tried again have the same bytes at another place. *)
+  let set_mode : (ssl : u64) -> (mode : u32) -> u32 @threadsafe
+    requires is_session ssl
+  (** The name, which ends in a NUL, that the other side's certificate has to be for. *)
+  let expect_host : (ssl : u64) -> (name : [u8]) -> i32 @threadsafe
+    requires is_session ssl && len name >= 1 && name.[len name - 1] = 0
+  (** The name, which ends in a NUL, that a server of many names is asked for. *)
+  let ask_for_host : (ssl : u64) -> (name : [u8]) -> i32 @threadsafe
+    requires is_session ssl && len name >= 1 && name.[len name - 1] = 0
+  let handshake : (ssl : u64) -> i32 @threadsafe
+    requires is_session ssl
+    ensures result <= 1
+  let read : (ssl : u64) -> (buf : out mutable [u8]) -> (n : i32) -> i32 @threadsafe
+    requires is_session ssl && 0 < n && n <= len buf
+    ensures len buf = old (len buf)
+    ensures result <= n
+  let write : (ssl : u64) -> (buf : [u8]) -> (n : i32) -> i32 @threadsafe
+    requires is_session ssl && 0 < n && n <= len buf
+    ensures result <= n
+  let shut_down : (ssl : u64) -> i32 @threadsafe
+    requires is_session ssl
+    ensures result <= 1
+  (** Why the last call for `ssl`, which gave `r`, did not go through: 2 if it needs bytes from the other side, 3 if it needs room for bytes to it, and 6 if the other side has ended its writes. *)
+  let why : (ssl : u64) -> (r : i32) -> i32 @threadsafe
+    requires is_session ssl
+  (** Where the protocol agreed on is, and how long its name, which is 0 if none was. *)
+  let agreed : (ssl : u64) -> (at : out mutable [u64; 1]) -> (n : out mutable [u32; 1]) -> unit @threadsafe
+    requires is_session ssl
+    ensures n.[0] <= 255 && (n.[0] > 0 ==> at.[0] <> 0)
+end
+
+(* The handles of C, which only the calls below give out. *)
+let theory Given = sig
+  let spec context : (x : u64) -> bool
+  let spec session : (x : u64) -> bool
+  let spec bio : (x : u64) -> bool
+  let spec certificate : (x : u64) -> bool
+  let spec key : (x : u64) -> bool
+  let spec store : (x : u64) -> bool
+end
+let model anything : Given = struct
+  let spec context (x : u64) : bool = true
+  let spec session (x : u64) : bool = true
+  let spec bio (x : u64) : bool = true
+  let spec certificate (x : u64) : bool = true
+  let spec key (x : u64) : bool = true
+  let spec store (x : u64) : bool = true
+end
+
+let spec is_context (ctx : u64) : bool = Given.context ctx
+let spec is_session (ssl : u64) : bool = Given.session ssl
+let spec is_bio (bio : u64) : bool = Given.bio bio
+let spec is_certificate (cert : u64) : bool = Given.certificate cert
+let spec is_key (key : u64) : bool = Given.key key
+let spec is_store (store : u64) : bool = Given.store store
+
+let version_1_3 () : u16 = 0x0304
+
+(* Who picks a protocol from a client's offer: `at` and `n` are where to write
+   the address and length of the choice, `offer` is the client's list of `m`
+   bytes, and `mine` what `set_choice` was given. *)
+let picker = type (ssl : u64) -> (at : u64) -> (n : u64) -> (offer : u64) -> (m : u32) -> (mine : u64) -> i32
+
+let next_error () : u32 @threadsafe
+  ensures true
+= extern "bssl_bzl_ERR_get_error"
+let clear_errors () : unit @threadsafe
+  ensures true
+= extern "bssl_bzl_ERR_clear_error"
+let method () : u64 @threadsafe
+  ensures result <> 0
+= extern "bssl_bzl_TLS_method"
+let new_context (how : u64) : u64 @threadsafe
+  requires how <> 0
+  ensures result = 0 || is_context result
+= extern "bssl_bzl_SSL_CTX_new"
+let free_context (ctx : u64) : unit @threadsafe
+  requires is_context ctx
+= extern "bssl_bzl_SSL_CTX_free"
+let set_least_version (ctx : u64) (version : u16) : i32 @threadsafe
+  requires is_context ctx
+= extern "bssl_bzl_SSL_CTX_set_min_proto_version"
+let set_offers (ctx : u64) (names : [u8]) (n : usize) : i32 @threadsafe
+  requires is_context ctx && n <= len names
+= extern "bssl_bzl_SSL_CTX_set_alpn_protos"
+let set_choice (ctx : u64) (asked : picker) (mine : u64) : unit @threadsafe
+  requires is_context ctx
+= extern "bssl_bzl_SSL_CTX_set_alpn_select_cb"
+let select_protocol (at : u64) (n : u64) (wanted : borrowed(program) [u8]) (k : u32) (offer : u64) (m : u32) : i32 @threadsafe
+  requires at <> 0 && n <> 0 && k <= len wanted
+= extern "bssl_bzl_SSL_select_next_proto"
+
+(* BoringSSL calls this in the handshake. What it picks lies in the program's
+   own bytes, which stay. 0 takes the choice, and 2 is the alert. *)
+let pick (ssl : u64) (at : u64) (n : u64) (offer : u64) (m : u32) (mine : u64) : i32
+= if at = 0 || n = 0 then 2
+  else
+    (let r = (if mine = 1 then select_protocol at n "\x02h2" 3 offer m
+              else select_protocol at n "\x02h2\x08http/1.1" 12 offer m) in
+     if r = 1 then 0 else 2)
+
+let choose_h2 (ctx : u64) (old' : bool) : unit @threadsafe
+= set_choice ctx (picker pick) (if old' then 2 else 1)
+let set_verify (ctx : u64) (mode : i32) (callback : u64) : unit @threadsafe
+  requires is_context ctx && callback = 0
+= extern "bssl_bzl_SSL_CTX_set_verify"
+let store_of (ctx : u64) : u64 @threadsafe
+  requires is_context ctx
+  ensures is_store result
+= extern "bssl_bzl_SSL_CTX_get_cert_store"
+let trust (store : u64) (cert : u64) : i32 @threadsafe
+  requires is_store store && is_certificate cert
+= extern "bssl_bzl_X509_STORE_add_cert"
+let use_certificate (ctx : u64) (cert : u64) : i32 @threadsafe
+  requires is_context ctx && is_certificate cert
+= extern "bssl_bzl_SSL_CTX_use_certificate"
+let add_to_chain (ctx : u64) (cert : u64) : i32 @threadsafe
+  requires is_context ctx && is_certificate cert
+= extern "bssl_bzl_SSL_CTX_add1_chain_cert"
+let use_key (ctx : u64) (key : u64) : i32 @threadsafe
+  requires is_context ctx && is_key key
+= extern "bssl_bzl_SSL_CTX_use_PrivateKey"
+let read_from (text : [u8]) (n : isize) : u64 @threadsafe
+  requires 0 <= n && n <= len text
+  ensures result = 0 || is_bio result
+= extern "bssl_bzl_BIO_new_mem_buf"
+let free_bio (bio : u64) : i32 @threadsafe
+  requires is_bio bio
+= extern "bssl_bzl_BIO_free"
+let next_certificate (bio : u64) (into : u64) (ask : u64) (mine : u64) : u64 @threadsafe
+  requires is_bio bio && into = 0 && ask = 0
+  ensures result = 0 || is_certificate result
+= extern "bssl_bzl_PEM_read_bio_X509"
+let next_key (bio : u64) (into : u64) (ask : u64) (mine : u64) : u64 @threadsafe
+  requires is_bio bio && into = 0 && ask = 0
+  ensures result = 0 || is_key result
+= extern "bssl_bzl_PEM_read_bio_PrivateKey"
+let free_certificate (cert : u64) : unit @threadsafe
+  requires is_certificate cert
+= extern "bssl_bzl_X509_free"
+let free_key (key : u64) : unit @threadsafe
+  requires is_key key
+= extern "bssl_bzl_EVP_PKEY_free"
+let new_pipe (a : out mutable [u64; 1]) (m : usize) (b : out mutable [u64; 1]) (n : usize) : i32 @threadsafe
+  ensures result = 1 ==> is_bio a.[0] && is_bio b.[0]
+= extern "bssl_bzl_BIO_new_bio_pair"
+let take (bio : u64) (buf : out mutable [u8]) (n : i32) : i32 @threadsafe
+  requires is_bio bio && 0 <= n && n <= len buf
+  ensures len buf = old (len buf)
+  ensures result <= n
+= extern "bssl_bzl_BIO_read"
+let put (bio : u64) (buf : [u8]) (n : i32) : i32 @threadsafe
+  requires is_bio bio && 0 <= n && n <= len buf
+  ensures result <= n
+= extern "bssl_bzl_BIO_write"
+let new_session (ctx : u64) : u64 @threadsafe
+  requires is_context ctx
+  ensures result = 0 || is_session result
+= extern "bssl_bzl_SSL_new"
+let free_session (ssl : u64) : unit @threadsafe
+  requires is_session ssl
+= extern "bssl_bzl_SSL_free"
+let set_pipe (ssl : u64) (from : u64) (to' : u64) : unit @threadsafe
+  requires is_session ssl && is_bio from && is_bio to'
+= extern "bssl_bzl_SSL_set_bio"
+let be_server (ssl : u64) : unit @threadsafe
+  requires is_session ssl
+= extern "bssl_bzl_SSL_set_accept_state"
+let be_client (ssl : u64) : unit @threadsafe
+  requires is_session ssl
+= extern "bssl_bzl_SSL_set_connect_state"
+let set_mode (ssl : u64) (mode : u32) : u32 @threadsafe
+  requires is_session ssl
+= extern "bssl_bzl_SSL_set_mode"
+let expect_host (ssl : u64) (name : [u8]) : i32 @threadsafe
+  requires is_session ssl && len name >= 1 && name.[len name - 1] = 0
+= extern "bssl_bzl_SSL_set1_host"
+let ask_for_host (ssl : u64) (name : [u8]) : i32 @threadsafe
+  requires is_session ssl && len name >= 1 && name.[len name - 1] = 0
+= extern "bssl_bzl_SSL_set_tlsext_host_name"
+let handshake (ssl : u64) : i32 @threadsafe
+  requires is_session ssl
+  ensures result <= 1
+= extern "bssl_bzl_SSL_do_handshake"
+let read (ssl : u64) (buf : out mutable [u8]) (n : i32) : i32 @threadsafe
+  requires is_session ssl && 0 < n && n <= len buf
+  ensures len buf = old (len buf)
+  ensures result <= n
+= extern "bssl_bzl_SSL_read"
+let write (ssl : u64) (buf : [u8]) (n : i32) : i32 @threadsafe
+  requires is_session ssl && 0 < n && n <= len buf
+  ensures result <= n
+= extern "bssl_bzl_SSL_write"
+let shut_down (ssl : u64) : i32 @threadsafe
+  requires is_session ssl
+  ensures result <= 1
+= extern "bssl_bzl_SSL_shutdown"
+let why (ssl : u64) (r : i32) : i32 @threadsafe
+  requires is_session ssl
+= extern "bssl_bzl_SSL_get_error"
+let agreed (ssl : u64) (at : out mutable [u64; 1]) (n : out mutable [u32; 1]) : unit @threadsafe
+  requires is_session ssl
+  ensures n.[0] <= 255 && (n.[0] > 0 ==> at.[0] <> 0)
+= extern "bssl_bzl_SSL_get0_alpn_selected"

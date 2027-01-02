@@ -6,6 +6,7 @@ attribute case
 attribute collective
 attribute deref
 attribute derive
+attribute embed
 attribute fp
 attribute fuel
 attribute init

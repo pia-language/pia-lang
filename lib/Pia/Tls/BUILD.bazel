@@ -1,0 +1,27 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Boring.pia",
+    "Session.pia",
+])
+
+# Pia.Tls.Boring (#1685, ADR 0081): the calls of BoringSSL that Pia.Tls makes.
+# A program that uses it links @boringssl//:ssl. tests/std:tls_rows_test checks
+# each against BoringSSL's headers.
+pia_library(
+    name = "boring",
+    src = "Boring.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Tls.Session (#1685): one side of a TLS connection, in memory.
+# tests/std:tls_session_run_test runs it.
+pia_library(
+    name = "session",
+    src = "Session.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":boring"],
+)

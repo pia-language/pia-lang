@@ -1,0 +1,16 @@
+(* Pia.Tls and its parts (#1685): every goal is proved, and what is trusted is
+   each call of BoringSSL, by its own name.
+// RUN: FileCheck %s < %S/../../lib/Pia/tls.goals
+// RUN: FileCheck %s < %S/../../lib/Pia/Tls/session.goals
+// RUN: FileCheck %s < %S/../../lib/Pia/Tls/boring.goals
+// RUN: piac --verify --trust-report %S/../../lib/Pia/Tls/Boring.pia | FileCheck --check-prefix=TRUST %s
+// RUN: piac --verify --check-vacuity %S/../../lib/Pia/Tls/Boring.pia | FileCheck %s
+*)
+
+(* CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+(* 38 calls, and what C does with the function that picks a protocol.
+// TRUST-COUNT-39: trusted: {{the contract of the foreign function '.*' \(C symbol 'bssl_bzl_.*'\), and that calls of it may overlap \(@threadsafe\)|that C calls the function reference passed as 'asked' to 'set_choice' only as picker requires}}
+// TRUST-NOT: trusted:
+*)

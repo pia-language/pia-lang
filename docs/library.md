@@ -705,6 +705,9 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Task.Crew.Signal`](../lib/Pia/Task/Crew/Signal.pia) | What tasks of a crew tell each other without a value: an `event` (`set`, `clear`, `until`), a `semaphore` (`acquire` gives a permit that has to be released) and a `barrier` (`arrive`) |
 | [`Pia.Task.Crew.Promise`](../lib/Pia/Task/Crew/Promise.pia) | A value that one task of a crew gives and others wait for: `make_promise` gives a promise, which has to be kept with `keep`, and a future, for `take` or `read`. A `once` is set at most once, by `offer` or by the first task that calls `read_or` |
 | [`Pia.Task.Crew.Io`](../lib/Pia/Task/Crew/Io.pia) | Sockets and time for tasks of a crew ([Sockets and time for a crew](#sockets-and-time-for-a-crew)), as `Pia.Io` has them for tasks of one OS thread. `listen`, `accept`, `connect`, `read`, `write_all`, `sleep`, `limit_to`, `stop`, each given the hand |
+| [`Pia.Tls`](../lib/Pia/Tls.pia) | TLS 1.3 for tasks of a crew, over BoringSSL ([TLS for a crew](#pia-tls), [ADR 0151](adr/0151-tls-through-boringssl.md)): `accept` and `connect` shake hands over a `Pia.Task.Crew.Io.stream`, in a time you give, then `receive`, `send`, `end_writes` and `hang_up`; `chosen` is what ALPN settled, and `why` BoringSSL's number for a failure |
+| [`Pia.Tls.Session`](../lib/Pia/Tls/Session.pia) | One side of a TLS connection in memory, which never waits: `for_server` and `for_client` make a `config`, `serve` and `call` a session, `greet` goes on with the handshake, `open_some` and `seal_some` are the program's side, and `feed` and `drain` the socket's |
+| [`Pia.Tls.Boring`](../lib/Pia/Tls/Boring.pia) | The 38 functions of BoringSSL that these call, each with a trusted contract |
 | [`Pia.Task.Crew.Offload`](../lib/Pia/Task/Crew/Offload.pia) | Threads for what blocks ([Work that blocks a crew](#work-that-blocks-a-crew)), as `Pia.Io.Offload` has them for tasks of one OS thread: `open_pool`, `offload` and `close_pool` |
 | [`Pia.Task.Crew.Frames`](../lib/Pia/Task/Crew/Frames.pia) | Functions that wait, as tasks of a crew ([Functions that wait, as tasks of a crew](#functions-that-wait-in-a-crew)): `run n (g a)`, `spawn (g a)`, `wait (join h)`, `wait (in_place f)`, and `join_from` and `in_place_from` for a green thread |
 | [`Pia.Task.Crew.Frames.Chan`](../lib/Pia/Task/Crew/Frames/Chan.pia) | The channels of `Pia.Task.Crew.Chan` for such tasks: `wait (send tx x)`, `wait (recv rx)` and `close` |
@@ -2103,6 +2106,56 @@ let main () : i32
 - **A call waits only if there is nothing to do yet.** It tries first, so a stream with bytes ready costs the system call and nothing more.
 - **A new connection wakes one task** of those that wait in `accept`, and that one lets in the next, so a hundred tasks may wait for one listener.
 - **`limit_to` ends a wait with `Timed_out`**, and `stop`, from any task, with `Stopped`.
+
+#### TLS for a crew { #pia-tls }
+
+[`Pia.Tls`](../lib/Pia/Tls.pia) puts TLS 1.3 on such a stream, with [BoringSSL](https://boringssl.googlesource.com/boringssl) for the protocol and the cryptography ([ADR 0151](adr/0151-tls-through-boringssl.md)). A `config` has a server's certificate and its key, both PEM text, or the authorities that a client trusts. `accept` and `connect` take a connection of `Pia.Task.Crew.Io`, shake hands over it, and give a `Pia.Tls.stream`:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Tls/Boring.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Tls/Session.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Tls.pia
+```
+
+<!-- example: crew_tls.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Crew.Crews { hand }
+import Pia.Task.Crew.Io.Ios { listener }
+import Pia.Tls.Session.Sessions { config, speech, for_server, forget }
+import Pia.Tls.Tls { accept, receive, send, hang_up }
+
+(* Sends back the first thing that a client says. *)
+let echo_once (k : borrowed inout mutable hand) (c : borrowed config) (l : borrowed listener) : bool
+  requires c.serves
+= match Pia.Task.Crew.Io.accept k l with
+  | Err _ -> false
+  | Ok sock ->
+    (* Five seconds for the handshake. *)
+    match accept k c sock 5'000'000'000 with
+    | Err _ -> false
+    | Ok w ->
+      let buf : mutable [u8; 1024] = zeros in
+      let good = (match receive k w buf with
+        | Err _ -> false
+        | Ok n -> (match send k w buf.[0 .. n] with | Ok -> true | Err _ -> false)) in
+      hang_up k w;
+      good
+
+(* With a certificate and its key, for clients that speak HTTP/2. *)
+let serve (k : borrowed inout mutable hand) (l : borrowed listener) (certificate : [u8]) (key : [u8]) : bool
+= match for_server certificate key Http2 with
+  | Err _ -> false
+  | Ok c -> let good = echo_once k c l in forget c; good
+```
+
+- **What both sides speak is settled in the handshake** (ALPN). With `Http2`, a handshake that does not settle on h2 fails, on either side. `Http2_or_1` takes HTTP/1.1 from a side that has no h2, and `chosen w` says which it was. `Anything` settles nothing.
+- **A client checks who it talks to.** `for_client authorities speaks` and `connect k c sock "example.org\0" ns` accept only a server whose certificate is for that name and leads to one of those authorities. There is no way to leave the check out.
+- **BoringSSL never waits.** It works on bytes in memory, under a lock, and the task reads and writes the socket with no lock held. One task may `receive` while another `send`s. A second sender waits until the whole buffer of the first is on its way.
+- **A connection that is cut is an `Err`.** `receive` gives 0 only when the other side has said that it writes no more, since anybody between the two can close a socket.
+- **Each call of BoringSSL is trusted, and its use is proved.** `--trust-report` lists the 38 of [`Pia.Tls.Boring`](../lib/Pia/Tls/Boring.pia). [`Pia.Tls.Session`](../lib/Pia/Tls/Session.pia), which has no sockets and never waits, proves that they get live objects and lengths within their buffers, and that each object is freed once. Use it alone for a loop of your own.
+
+A program that uses these modules links BoringSSL, built with the prefix `bssl_bzl_` on its names. In Bazel that is `cc_deps = ["@boringssl//:ssl"]` on the `pia_binary`. [The test](../tests/std/Inputs/tls_run.pia) has 16 connections at once, each with a task that sends beside one that receives.
 
 #### Work that blocks a crew
 

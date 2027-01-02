@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tests/lit:lit.bzl", "lit_tests")
 load("//tools:copts.bzl", "PIA_COPTS")
@@ -184,6 +185,7 @@ filegroup(
         "//lib/Pia/Io:files",
         "//lib/Pia/Io:offload",
         "//lib/Pia/Io:timers",
+        "//lib/Pia:tls",
         "//lib/Pia:wrap",
         "//lib/Pia:coro",
         "//lib/Pia/Coro:memory",
@@ -195,6 +197,8 @@ filegroup(
         "//lib/Pia/Test:gen",
         "//lib/Pia/Theory:assoc",
         "//lib/Pia/Theory:sorted",
+        "//lib/Pia/Tls:boring",
+        "//lib/Pia/Tls:session",
     ],
     output_group = "report",
     target_compatible_with = PIA_TARGETS,
@@ -279,6 +283,7 @@ lit_tests(
         "//lib/Pia/Task/Crew:Line.pia",
         "//lib/Pia/Task/Crew:Net.pia",
         "//lib/Pia/Task/Crew:Offload.pia",
+        "//lib/Pia/Tls:Boring.pia",
         "//lib/Pia/Task:Queue.pia",
         "//lib/Pia/Task:Ring.pia",
         "//lib/Pia/Task:Scope.pia",
@@ -4401,5 +4406,84 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_idle_run)"],
     data = [":task_idle_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# What Pia.Tls.Boring says of each C function, and the numbers it and
+# Pia.Tls.Session write, against BoringSSL's headers (#1685): compiling this is
+# the test.
+py_binary(
+    name = "extern_rows",
+    srcs = ["extern_rows.py"],
+)
+
+genrule(
+    name = "tls_rows_types",
+    srcs = ["//lib/Pia/Tls:Boring.pia"],
+    outs = ["tls_rows_types.cc"],
+    cmd = "$(execpath :extern_rows) $< bssl_bzl_ openssl/bio.h openssl/err.h openssl/pem.h openssl/ssl.h openssl/x509.h > $@",
+    tools = [":extern_rows"],
+)
+
+cc_test(
+    name = "tls_rows_test",
+    size = "small",
+    srcs = [
+        "tls_rows.cc",
+        ":tls_rows_types",
+    ],
+    target_compatible_with = PIA_TARGETS,
+    deps = ["@boringssl//:ssl"],
+)
+
+# The certificates of these tests: testdata/tls/README.md.
+filegroup(
+    name = "tls_certificates",
+    srcs = [
+        "testdata/tls/ca.pem",
+        "testdata/tls/host.key",
+        "testdata/tls/host.pem",
+    ],
+)
+
+# Inputs/tls_session_run.pia: both sides of a TLS connection in memory (#1685).
+pia_binary(
+    name = "tls_session_run",
+    src = "Inputs/tls_session_run.pia",
+    cc_deps = ["@boringssl//:ssl"],
+    embeds = [":tls_certificates"],
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Tls:session"],
+)
+
+sh_test(
+    name = "tls_session_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :tls_session_run)"],
+    data = [":tls_session_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/tls_run.pia: TLS over sockets, in the tasks of a crew (#1685).
+pia_binary(
+    name = "tls_run",
+    src = "Inputs/tls_run.pia",
+    cc_deps = ["@boringssl//:ssl"],
+    embeds = [":tls_certificates"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:tls",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:io",
+        "//lib/Pia/Tls:session",
+    ],
+)
+
+sh_test(
+    name = "tls_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :tls_run)"],
+    data = [":tls_run"],
     target_compatible_with = PIA_TARGETS,
 )

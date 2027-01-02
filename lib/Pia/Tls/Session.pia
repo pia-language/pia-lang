@@ -1,0 +1,268 @@
+(* Pia.Tls.Session: one side of a TLS 1.3 connection, as a thing in memory
+   (#1685, ADR 0081). It reads no socket and never waits: bytes from the other
+   side go in with `feed`, bytes for it come out with `drain`, and each call
+   between them says whether it needs more of the one or room for the other.
+   Pia.Tls puts a socket and a task under it, and so can any other loop.
+
+   BoringSSL does the cryptography and the protocol, through the rows of
+   Pia.Tls.Boring. What is proved here is that they are called as their
+   contracts ask: with a live object of the right kind, which has one owner and
+   is freed once, with no more bytes than a buffer has, and never again for a
+   session that has failed. *)
+module Pia.Tls.Session : Sessions
+
+import Pia.Tls.Boring.Rows as B
+
+interface Sessions = sig
+  (** What the two sides may speak over the connection, settled in the handshake (ALPN). `Http2` is h2 and nothing else, so a handshake with a side that does not offer it fails. `Http2_or_1` takes h2 if both have it, and HTTP/1.1 otherwise. `Anything` settles nothing. *)
+  let speech = type | Anything | Http2 | Http2_or_1
+  (** What was settled. *)
+  let settled = type | Nothing | H2 | Http1
+  (** Why a config could not be made, with BoringSSL's number for it. *)
+  let fault = type | No_memory_left | Bad_certificates of u32 | Bad_key of u32
+  (** What all connections of one server, or to the servers of one authority, have in common. *)
+  let config = type { ctx : u64; speaks : speech; serves : bool } where B.is_context ctx @linear @sealed
+  (** For a server, whose certificate comes first in `certificates`, and then those that lead from it to an authority's. Both are PEM text. The key must be that of the certificate. *)
+  let for_server : (certificates : [u8]) -> (key : [u8]) -> (speaks : speech) -> result config fault
+    ensures (match result with | Ok c -> c.serves | Err _ -> true)
+  (** For a client, which accepts a server only if `authorities`, PEM text, vouch for its certificate. *)
+  let for_client : (authorities : [u8]) -> (speaks : speech) -> result config fault
+    ensures (match result with | Ok c -> c.serves = false | Err _ -> true)
+  let forget : (c : moved config) -> unit
+
+  (** One side of a connection. `over` says that it has failed, with BoringSSL's number for why, or 0, in `why`. After that nothing more goes through it but what `drain` still finds. `lost` says that what was drained did not reach the other side, so that it seals no more. *)
+  let session = type { ssl : u64; net : u64; speaks : speech; over : bool; why : u32; lost : bool } where B.is_session ssl && B.is_bio net @linear @sealed
+  (** How a call went. `Moved` says of how many bytes. `Hungry` needs more from the other side, and `Full` needs `drain` first: make the same call again after that. `Ended` says that the other side has said that it writes no more. `Failed` has BoringSSL's number for why, or 0, and ends the session. *)
+  let news = type | Moved of usize | Hungry | Full | Ended | Failed of u32
+  (** The server's side, before its handshake. Nothing if there is no memory. *)
+  let serve : (c : borrowed config) -> result session fault
+    requires c.serves
+  (** The client's side, which accepts only a server whose certificate is for `host`, a name that ends in a NUL. *)
+  let call : (c : borrowed config) -> (host : [u8]) -> result session fault
+    requires c.serves = false
+    requires len host >= 1 && host.[len host - 1] = 0
+  let close : (s : moved session) -> unit
+  (** Goes on with the handshake, which has ended once it gives `Moved 0`. *)
+  let greet : (s : inout mutable session) -> news
+    ensures (match result with | Moved n -> n = 0 | Ended -> false | Failed _ -> s.over || s.lost | _ -> true)
+  (** What was settled, once the handshake has ended. *)
+  let agreed : (s : borrowed session) -> settled
+  (** Takes bytes that the other side wrote out of the session, one at least. *)
+  let open_some : (s : inout mutable session) -> (buf : out mutable [u8]) -> news
+    requires len buf > 0
+    ensures len buf = old (len buf)
+    ensures (match result with | Moved n -> 0 < n && n <= len buf | Failed _ -> s.over | _ -> true)
+  (** Seals some of `buf`, one byte at least, for the other side. After `Full`, call it with the same bytes. *)
+  let seal_some : (s : inout mutable session) -> (buf : [u8]) -> news
+    requires len buf > 0
+    ensures (match result with | Moved n -> 0 < n && n <= len buf | Ended -> false | Failed _ -> s.over || s.lost | _ -> true)
+  (** Tells the other side that this one writes no more. *)
+  let end_writes : (s : inout mutable session) -> news
+    ensures (match result with | Moved n -> n = 0 | Ended -> false | Failed _ -> s.over || s.lost | _ -> true)
+  (** Gives the session what came from the other side, and is how much of it there was room for. *)
+  let feed : (s : inout mutable session) -> (bytes : [u8]) -> usize
+    ensures result <= len bytes
+  (** What is for the other side, as much as `buf` holds. *)
+  let drain : (s : inout mutable session) -> (buf : out mutable [u8]) -> usize
+    ensures len buf = old (len buf) && result <= len buf
+  (** Says that some of what was drained never reached the other side. The two no longer agree on which record comes next, so the session seals nothing more. It still opens what comes. *)
+  let lose : (s : inout mutable session) -> unit @changes(s.lost)
+    ensures s.lost
+end
+
+(* The number of what went wrong just now, and leaves the thread's list empty. *)
+let blame () : u32
+= let e = B.next_error in
+  B.clear_errors;
+  e
+
+(* A context that speaks TLS 1.3 and no older one, with what it may settle. *)
+let fresh (serves : bool) (speaks : speech) : result config fault
+  ensures (match result with | Ok c -> c.serves = serves | Err _ -> true)
+= B.clear_errors;
+  let ctx = B.new_context B.method in
+  if ctx = 0 then Err No_memory_left
+  else
+    (let c : config = { ctx = ctx; speaks = speaks; serves = serves } in
+     let set = B.set_least_version ctx B.version_1_3 = 1 in
+     let told = (match speaks with
+       | Anything -> true
+       | Http2 ->
+         if serves then (B.choose_h2 ctx false; true) else B.set_offers ctx "\x02h2" 3 = 0
+       | Http2_or_1 ->
+         if serves then (B.choose_h2 ctx true; true) else B.set_offers ctx "\x02h2\x08http/1.1" 12 = 0) in
+     if set && told then Ok c else (forget c; Err No_memory_left))
+
+let forget (c : moved config) : unit = let { ctx; _ } = c in B.free_context ctx
+
+(* Reads each certificate of `text` into `c`: as its own and those that vouch for
+   it, or as those it trusts. 0 if all went well and there was one at least. The
+   text ends where no more certificates follow, 0x0900006E
+   (PEM_R_NO_START_LINE), which is no fault after the first. *)
+let read_all (c : borrowed config) (bio : u64) (trusts : bool) : u32
+  requires B.is_bio bio
+= let count : mutable int{0..64} = 0 in
+  let bad : mutable u32 = 1 in
+  let on : mutable bool = true in
+  while on && count < 64
+    invariant count <= 64
+    decreases 65 - count + (if on then 1 else 0)
+  do
+    let cert = B.next_certificate bio 0 0 0 in
+    if cert = 0 then
+      (let e = blame () in
+       on <- false;
+       bad <- (if e = 0x0900'006E && count > 0 then 0 else if e = 0 then 1 else e))
+    else
+      (let r = (if trusts then B.trust (B.store_of c.ctx) cert
+                else if count = 0 then B.use_certificate c.ctx cert
+                else B.add_to_chain c.ctx cert) in
+       B.free_certificate cert;
+       if r = 1 then count <- count + 1
+       else (let e = blame () in on <- false; bad <- (if e = 0 then 1 else e)))
+  done;
+  bad
+
+let read_certificates (c : borrowed config) (text : [u8]) (trusts : bool) : u32
+= if len text > 4'194'304 then 1
+  else
+    (let bio = B.read_from text (len text) in
+     if bio = 0 then 1
+     else (let bad = read_all c bio trusts in let _ = B.free_bio bio in bad))
+
+(* 0, or why the key is no good. An encrypted one is asked no password for. *)
+let read_key (c : borrowed config) (text : [u8]) : u32
+= if len text > 4'194'304 then 1
+  else
+    (let bio = B.read_from text (len text) in
+     if bio = 0 then 1
+     else
+       (let key = B.next_key bio 0 0 0 in
+        let _ = B.free_bio bio in
+        if key = 0 then (let e = blame () in if e = 0 then 1 else e)
+        else
+          (let r = B.use_key c.ctx key in
+           B.free_key key;
+           if r = 1 then 0 else (let e = blame () in if e = 0 then 1 else e))))
+
+let for_server (certificates : [u8]) (key : [u8]) (speaks : speech) : result config fault
+= match fresh true speaks with
+  | Err e -> Err e
+  | Ok c ->
+    let bad = read_certificates c certificates false in
+    if bad <> 0 then (forget c; Err (Bad_certificates bad))
+    else
+      (let wrong = read_key c key in
+       if wrong <> 0 then (forget c; Err (Bad_key wrong)) else Ok c)
+
+let for_client (authorities : [u8]) (speaks : speech) : result config fault
+= match fresh false speaks with
+  | Err e -> Err e
+  | Ok c ->
+    B.set_verify c.ctx 1 0;
+    let bad = read_certificates c authorities true in
+    if bad <> 0 then (forget c; Err (Bad_certificates bad)) else Ok c
+
+(* A session with its pipe. The longest record of TLS 1.3 is 16,645 bytes, so one
+   always fits in a pipe that is empty. *)
+let begin_one (c : borrowed config) : result session fault
+= B.clear_errors;
+  let ssl = B.new_session c.ctx in
+  if ssl = 0 then Err No_memory_left
+  else
+    (let inner : mutable [u64; 1] = [0] in
+     let outer : mutable [u64; 1] = [0] in
+     if B.new_pipe inner 17408 outer 17408 <> 1 then (B.free_session ssl; Err No_memory_left)
+     else
+       (B.set_pipe ssl inner.[0] inner.[0];
+        let _ = B.set_mode ssl 3 in
+        Ok { ssl = ssl; net = outer.[0]; speaks = c.speaks; over = false; why = 0; lost = false }))
+
+let serve (c : borrowed config) : result session fault
+= match begin_one c with
+  | Err e -> Err e
+  | Ok s -> (B.be_server s.ssl; Ok s)
+
+let call (c : borrowed config) (host : [u8]) : result session fault
+= match begin_one c with
+  | Err e -> Err e
+  | Ok s ->
+    B.be_client s.ssl;
+    if B.expect_host s.ssl host = 1 && B.ask_for_host s.ssl host = 1 then Ok s
+    else (close s; Err No_memory_left)
+
+let close (s : moved session) : unit
+= let { ssl; net; _ } = s in
+  B.free_session ssl;
+  let _ = B.free_bio net in
+  ()
+
+(* What a call that gave `r`, which is no success, says. *)
+let heard (s : inout mutable session) (r : i32) : news @changes(s.over, s.why)
+  ensures (match result with | Moved _ -> false | Failed _ -> s.over | _ -> true)
+= let y = B.why s.ssl r in
+  if y = 2 then Hungry
+  else if y = 3 then Full
+  else if y = 6 then Ended
+  else (let e = blame () in s.over <- true; s.why <- e; Failed e)
+
+let greet (s : inout mutable session) : news
+= if s.over || s.lost then Failed s.why
+  else
+    (B.clear_errors;
+     let r = B.handshake s.ssl in
+     if r <> 1 then (match heard s r with | Ended -> (s.over <- true; Failed 0) | n -> n)
+     else
+       (* A side that offers nothing is asked nothing, so this is where one that
+          must speak h2 and does not is refused. *)
+       (match s.speaks with
+        | Http2 -> (match agreed s with | H2 -> Moved 0 | _ -> (s.over <- true; Failed 0))
+        | _ -> Moved 0))
+
+(* The names that may be settled differ in length, and BoringSSL fails the
+   handshake of a client that is answered with one it did not offer. *)
+let agreed (s : borrowed session) : settled
+= let at : mutable [u64; 1] = [0] in
+  let n : mutable [u32; 1] = [0] in
+  B.agreed s.ssl at n;
+  if n.[0] = 2 then H2 else if n.[0] = 8 then Http1 else Nothing
+
+let at_most (n : usize) : int{0..16384}
+  requires true
+  ensures result <= n && (n > 0 ==> result > 0)
+= if n > 16384 then 16384 else n
+
+let open_some (s : inout mutable session) (buf : out mutable [u8]) : news
+= if s.over then Failed s.why
+  else
+    (B.clear_errors;
+     let r = B.read s.ssl buf (at_most (len buf)) in
+     if r > 0 then (let n : usize = r in Moved n) else heard s r)
+
+let seal_some (s : inout mutable session) (buf : [u8]) : news
+= if s.over || s.lost then Failed s.why
+  else
+    (B.clear_errors;
+     let r = B.write s.ssl buf (at_most (len buf)) in
+     if r > 0 then (let n : usize = r in Moved n)
+     else (match heard s r with | Ended -> (s.over <- true; Failed 0) | n -> n))
+
+let end_writes (s : inout mutable session) : news
+= if s.over || s.lost then Failed s.why
+  else
+    (B.clear_errors;
+     let r = B.shut_down s.ssl in
+     if r >= 0 then Moved 0
+     else (match heard s r with | Ended -> (s.over <- true; Failed 0) | n -> n))
+
+let lose (s : inout mutable session) : unit = s.lost <- true
+
+let feed (s : inout mutable session) (bytes : [u8]) : usize
+= let r = B.put s.net bytes (at_most (len bytes)) in
+  if r > 0 then r else 0
+
+(* A whole pipe at once, so that one record takes one write. *)
+let drain (s : inout mutable session) (buf : out mutable [u8]) : usize
+= let n : int{0..17408} = (if len buf > 17408 then 17408 else len buf) in
+  let r = B.take s.net buf n in
+  if r > 0 then r else 0

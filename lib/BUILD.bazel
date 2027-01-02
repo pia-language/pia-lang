@@ -204,6 +204,8 @@ pia_library_folder(
         "//lib/Pia/Text:string",
         "//lib/Pia/Theory:assoc",
         "//lib/Pia/Theory:sorted",
+        "//lib/Pia/Tls:boring",
+        "//lib/Pia/Tls:session",
         "//lib/Pia:chan",
         "//lib/Pia:coro",
         "//lib/Pia:exec",
@@ -221,6 +223,7 @@ pia_library_folder(
         "//lib/Pia:sync",
         "//lib/Pia:task",
         "//lib/Pia:time",
+        "//lib/Pia:tls",
         "//lib/Pia:wrap",
     ],
 )
