@@ -14,6 +14,7 @@
 #ifndef PIA_SYNTAX_INTERFACES_H
 #define PIA_SYNTAX_INTERFACES_H
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -104,9 +105,11 @@ bool needsGenerated(const Node &program);
 // Whether a definition that an interface of `program`, as parsed, exports may
 // use an item that one of the module's metaprograms writes: it has a name that
 // nothing in the source gives. interfaceArtifacts refuses it if the interface
-// does not list the item, and needs them run to know (#2607). It may say so of
-// a definition that only calls a builtin it does not know.
-bool exportsUnknownNames(const Node &program);
+// does not list the item, and needs them run to know (#2607). `builtin` says
+// which names are a metaprogram's own (meta::isBuiltinName).
+bool exportsUnknownNames(
+    const Node &program,
+    const std::function<bool(const std::string &)> &builtin);
 
 // What each function an interface of `resolved` lists may do to statics of
 // generic types (ADR 0120, section 2) that its caller holds, itself or

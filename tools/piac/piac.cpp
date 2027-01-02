@@ -4002,7 +4002,8 @@ int main(int argc, char **argv) {
     bool fromMeta =
         !diags.hasErrors() && !contracts && (emitInterface || codegen) &&
         (pia::syntax::needsGenerated(*tree) ||
-         (emitInterface && pia::syntax::exportsUnknownNames(*tree)));
+         (emitInterface &&
+          pia::syntax::exportsUnknownNames(*tree, pia::meta::isBuiltinName)));
     if (fromMeta) {
       pia::syntax::NodePtr copy = pia::syntax::clone(*tree);
       pia::syntax::Diagnostics ignored; // compiling the program reports them

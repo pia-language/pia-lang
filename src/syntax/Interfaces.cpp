@@ -2646,16 +2646,30 @@ static const Node *shownWith(const Node &k) {
              : nullptr;
 }
 
-bool exportsUnknownNames(const Node &program) {
+bool exportsUnknownNames(
+    const Node &program,
+    const std::function<bool(const std::string &)> &builtin) {
   if (!writesItems(program))
     return false;
-  std::set<std::string> known{"result", "concept", "min", "max"};
+  std::set<std::string> known{"result", "concept", "min",        "max",
+                              "zeros",  "calls",   "iterations", "spent"};
   for (const auto &[name, full] : importNames(program).unqualified)
     known.insert(name);
   for (const NodePtr &item : program.kids)
     known.insert(item->text);
+  for (const NodePtr &item : program.kids) {
+    // The `Pia` of `import Pia.Core.Order.Ops`.
+    if (item->kind == N::Import)
+      known.insert(item->text.substr(0, item->text.find('.')));
+    preorder(*item, [&](const Node &n) {
+      if (n.kind == N::Ctor)
+        known.insert(n.text);
+      return true;
+    });
+  }
   // `part` is what importers read of `exported`.
-  auto unknownIn = [&](const Node &exported, const Node &part) {
+  auto unknownIn = [&](const Node &exported, const Node &part,
+                       const std::set<std::string> &listed = {}) {
     std::set<std::string> uses, bound;
     namesIn(part, uses);
     // No name is bound and also an item's (ADR 0022), so where it is bound
@@ -2667,8 +2681,11 @@ bool exportsUnknownNames(const Node &program) {
       return true;
     });
     return std::any_of(uses.begin(), uses.end(), [&](const std::string &u) {
-      return u.find('.') == std::string::npos && !known.contains(u) &&
-             !bound.contains(u) && !isCoreBuiltin(u) && !isBuiltinTypeName(u);
+      // `M.f` is an import's, and `cost of f` names what `f` does.
+      return u.find_first_of(". ") == std::string::npos && !known.contains(u) &&
+             !bound.contains(u) && !listed.contains(u) && !isCoreBuiltin(u) &&
+             !isBuiltinTypeName(u) &&
+             !(metaprogramItem(exported) && builtin && builtin(u));
     });
   };
   for (const NodePtr &item : program.kids) {
@@ -2677,9 +2694,13 @@ bool exportsUnknownNames(const Node &program) {
       return true;
     if (item->kind != N::Interface)
       continue;
-    std::set<std::string> inlined;
+    std::set<std::string> listed, inlined;
+    for (const NodePtr &k : item->kids)
+      if (k->kind == N::SigVal || k->kind == N::SigType)
+        listed.insert(k->text);
     for (const NodePtr &k : item->kids) {
-      if (const Node *with = shownWith(*k); with && unknownIn(*k, *with))
+      if (const Node *with = shownWith(*k);
+          with && unknownIn(*k, *with, listed))
         return true;
       if (inlinedSig(*k, *item))
         inlined.insert(k->text);
@@ -2688,7 +2709,8 @@ bool exportsUnknownNames(const Node &program) {
     byEntry.add(*item);
     for (const NodePtr &def : program.kids)
       if (inlined.contains(def->text) &&
-          (inlinedItem(*def) || byEntry.has(*def)) && unknownIn(*def, *def))
+          (inlinedItem(*def) || byEntry.has(*def)) &&
+          unknownIn(*def, *def, listed))
         return true;
   }
   return false;
