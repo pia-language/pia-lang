@@ -717,6 +717,47 @@ Value Encoder::threadedFrom(mlir::func::CallOp call, unsigned result) {
   return {};
 }
 
+// The buffer that `v` is the new value of, through the calls, loops and `if`s
+// that each gave it back; `v` itself where there is none, or where an `if`
+// chose between two.
+Value Encoder::threadedOrigin(Value v) {
+  while (auto r = mlir::dyn_cast<mlir::OpResult>(v)) {
+    const unsigned i = r.getResultNumber();
+    Value from;
+    if (auto call = mlir::dyn_cast<mlir::func::CallOp>(r.getOwner())) {
+      from = threadedFrom(call, i);
+    } else if (auto ifOp = mlir::dyn_cast<mlir::scf::IfOp>(r.getOwner())) {
+      if (ifOp.getElseRegion().empty())
+        break;
+      Value t = threadedOrigin(ifOp.thenYield().getOperand(i));
+      if (t == threadedOrigin(ifOp.elseYield().getOperand(i)))
+        from = t;
+    } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(r.getOwner())) {
+      if (threadedOrigin(loop.getYieldedValues()[i]) ==
+          loop.getRegionIterArg(i))
+        from = loop.getInitArgs()[i];
+    } else if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(r.getOwner())) {
+      // What leaves the loop is what its condition passes on, and the body
+      // gives that back to the next test.
+      Value out = threadedOrigin(loop.getConditionOp().getArgs()[i]);
+      auto arg = mlir::dyn_cast<mlir::BlockArgument>(out);
+      if (arg && arg.getOwner() == loop.getBeforeBody()) {
+        const unsigned k = arg.getArgNumber();
+        auto back = mlir::dyn_cast<mlir::BlockArgument>(
+            threadedOrigin(loop.getYieldOp().getOperand(k)));
+        if (back && back.getOwner() == loop.getAfterBody() &&
+            threadedOrigin(
+                loop.getConditionOp().getArgs()[back.getArgNumber()]) == arg)
+          from = loop.getInits()[k];
+      }
+    }
+    if (!from)
+      break;
+    v = from;
+  }
+  return v;
+}
+
 // Records that a slice of an `inout` argument may be, after the call, the
 // one it was before. A slice lent from another argument is kept apart
 // from it by the loan's own rules (HavocOthersOp).

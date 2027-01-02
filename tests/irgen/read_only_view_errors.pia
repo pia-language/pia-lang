@@ -1,0 +1,44 @@
+(* A view that a function returns to be written is of what it was given, so one
+   of a buffer that this function may only read cannot be written, whatever name
+   the buffer went by (#2623).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let view = type { d : [u8]; n : u8 }
+
+let whole (b : [u8]) : borrowed(b) mutable [u8] = b
+
+let set (b : inout mutable [u8]) : unit
+  requires len b > 0
+= b.[0] <- 9
+
+let second_name (buf : [u8]) : unit
+  requires len buf = 1
+= let k = buf in
+  let w : mutable = whole k in
+(* CHECK: read_only_view_errors.pia:[[@LINE+2]]:3: error: this holds a slice of 'buf', which this function borrows read-only, so it cannot be written through; take 'buf' 'borrowed mutable'
+*)
+  w.[0] <- 9
+
+let given_on (buf : [u8]) : unit
+  requires len buf = 1
+= let k = buf in
+  let w : mutable = whole k in
+(* CHECK: read_only_view_errors.pia:[[@LINE+2]]:7: error: this holds a slice of 'buf', which this function borrows read-only, so it cannot be written through; take 'buf' 'borrowed mutable'
+*)
+  set w
+
+let of_a_field (p : view) : unit
+  requires len p.d = 1
+= let k = p.d in
+  let w : mutable = whole k in
+(* CHECK: read_only_view_errors.pia:[[@LINE+2]]:3: error: this holds a slice of 'p', which this function borrows read-only, so it cannot be written through; take 'p' 'borrowed mutable'
+*)
+  w.[0] <- 9
+
+(* One of a buffer that it may write is as it was. CHECK-NOT: error
+*)
+let allowed (buf : inout mutable [u8]) : unit
+  requires len buf = 1
+= let k = buf in
+  let w : mutable = whole k in
+  w.[0] <- 9

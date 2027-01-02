@@ -768,6 +768,16 @@ std::optional<Gen::Captures> Gen::capturesOf(const Node &lam) {
         error(*c, cat("'", c->text, "' is captured twice; list it once"));
         continue;
       }
+      // A copy of a module state is of its value, and not of the buffer of
+      // one element that it lies in (#2590).
+      const Node *value = c->kids.empty() ? nullptr : c->kids[0].get();
+      if (value)
+        if (auto slot = mlir::dyn_cast<ArrayType>(b->type)) {
+          BindingPtr copy = std::make_shared<Binding>();
+          copy->name = b->name;
+          copy->type = slot.getElementType();
+          b = copy;
+        }
       if (mlir::isa<AtomicType>(b->type)) {
         error(*c, cat("a lambda cannot capture the atomic cell '", c->text,
                       "' yet (ADR 0052); pass it as a borrowed parameter"));
@@ -810,7 +820,7 @@ std::optional<Gen::Captures> Gen::capturesOf(const Node &lam) {
                       c->text, "]'"));
         continue;
       }
-      caps.push_back({c->text, b, c->flags});
+      caps.push_back({c->text, b, c->flags, value});
     }
   auto modeOf = [&](const std::string &name) -> const Capture * {
     for (const Capture &k : caps)
@@ -853,9 +863,16 @@ std::optional<Gen::Captures> Gen::capturesOf(const Node &lam) {
       // or, for a state threaded as a static is, from its own caller.
       if (!lookup(k.text))
         for (const sema::FuncSig *f : overloadSet(k.text))
-          for (const std::string &s : sema::statesTaken(*f->item))
-            if (modeOf(s) || !staticFamily(s))
+          for (const std::string &s : sema::statesTaken(*f->item)) {
+            const Capture *c = modeOf(s);
+            if (c && c->copied && used.insert(s).second)
+              error(k, cat("'", k.text, "' uses '", s,
+                           "', which is copied into this lambda; capture it "
+                           "as '[borrowed ",
+                           s, "]' to call it"));
+            else if ((c && !c->copied) || !staticFamily(s))
               use(s);
+          }
     }
     for (const NodePtr &c : k.kids)
       walk(*c);
@@ -927,8 +944,25 @@ Gen::closureOf(const Node &lam, const Arrow *arrow,
                              llvm::ArrayRef<unsigned>{}, lent);
     types_.define(name, c.type);
   }
-  if (llvm::any_of(caps, [](const Capture &k) { return k.mode == "inout"; }))
+  if (effectful(caps)) {
     writingClosures_.insert(c.type.getAsOpaquePointer());
+    // The closure is `inout` for what it writes, which makes nothing else in
+    // it this lambda's to write (#2622).
+    auto written = std::make_shared<Binding::Written>();
+    std::set<std::string> &read = readCaptures_[c.type.getAsOpaquePointer()];
+    for (const Capture &k : caps) {
+      if (k.mode == "borrowed") {
+        read.insert(k.name);
+        continue;
+      }
+      Lenders from = {k.binding};
+      addLenders(from, k.binding->lenders);
+      if (k.binding->selfLoan)
+        addLenders(from, {k.binding->selfLoan});
+      written->emplace_back(k.binding->type, std::move(from));
+    }
+    c.written = std::move(written);
+  }
   std::optional<std::string> symbol =
       liftLambda(lam, arrow, typeParams, what, &caps, bound);
   if (!symbol)
@@ -975,7 +1009,8 @@ Gen::closureOf(const Node &lam, const Arrow *arrow,
   auto lit = syntax::makeNode(NodeKind::RecordLit, lam.loc);
   for (const Capture &k : caps) {
     Node *f = lit->add(syntax::makeNode(NodeKind::FieldInit, lam.loc, k.name));
-    f->add(syntax::makeNode(NodeKind::Name, lam.loc, k.name));
+    f->add(k.copied ? syntax::clone(*k.copied)
+                    : syntax::makeNode(NodeKind::Name, lam.loc, k.name));
     // The lambda writes the variable's own array, not a copy (genRecordLit).
     if (k.mode == "inout")
       f->flags = "inout";
@@ -1953,6 +1988,7 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
           BindingPtr hb = bind(name, v->value, c->type, true);
           hb->refs = c->refs;
           hb->lenders = c->lenders;
+          hb->written = c->written;
           writing.insert(p.text);
           rest.push_back(keep(syntax::makeNode(NodeKind::Name, a.loc, name)));
           continue;

@@ -1,0 +1,38 @@
+(* `[st]` copies the value of a module state when the lambda is made, as it
+   copies a local's (#2590).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let pair = type { x : u8; y : u8 }
+
+let st : mutable u8 invariant st <= 9 = 3
+let at : mutable pair = { x = 1; y = 2 }
+
+let app (f : u8 -> u8) : u8 = f 1
+
+let one () : u8 = app (let [st] (x : u8) : u8 => st)
+
+let parts () : u8 = app (let [at] (x : u8) : u8 => at.y)
+
+(* What the state is given later does not reach the copy. *)
+let before () : u8
+  ensures result = 3
+= st <- 3;
+  let f = (let [st] (x : u8) : u8 ensures result = st => st) in
+  st <- 5;
+  f 0
+
+(* A lambda in it copies the copy, and a loop in it knows nothing of the
+   state. *)
+let nested () : u8 = app (let [st] (x : u8) : u8 =>
+  (let i : mutable u8 = 0 in
+   while i < 5 decreases 5 - i do i <- i + 1 done;
+   app (let [st] (y : u8) : u8 => st)))
+
+(* A lambda that borrows the state may hold one that copies it. *)
+let borrowed_first () : u8 =
+  app (let [borrowed st] (x : u8) : u8 => app (let [st] (y : u8) : u8 => st))
+
+(* CHECK-NOT: failed
+   CHECK: 0 failed, 0 skipped
+*)

@@ -3674,6 +3674,7 @@ R Gen::genLetIn(const Node &n, Type expected) {
   if (auto r = closureRefs_.find(&valueNode);
       r != closureRefs_.end() && !r->second.empty()) {
     b->refs = r->second;
+    b->written = closureWritten_[&valueNode];
     b->isMutable = true;
   }
   b->scope = n.kids[4].get();

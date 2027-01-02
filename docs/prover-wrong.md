@@ -57,8 +57,8 @@ let pick (c : bool) (a : inout mutable [u8]) (b : [u8]) : u8
 ```ocaml
 let pair = type { a : [u32]; b : [u32] }
 let touch (p : inout mutable pair) : unit = ()
-let probe (p : inout mutable pair) (c : bool) : unit
-= (if c then touch p else ());
+let probe (p : borrowed(q) inout mutable pair) (q : inout mutable pair) (c : bool) : unit
+= (if c then p <- q else ());
   touch p;
   assert false
 ```
@@ -67,7 +67,7 @@ let probe (p : inout mutable pair) (c : bool) : unit
 3 proved, 0 failed
 ```
 
-The second `touch p` writes through two buffers that the `if` chose between, which `piac` does not support, so it raises a goal that cannot hold for each of them. A goal may assume the ones before it. By mistake, the first of these two could also assume the second, which is false, and from a false assumption anything follows. The second was then proved from the first, and so was everything after ([#1352](https://github.com/pia-language/pia-lang/issues/1352)).
+The `touch p` writes through two buffers that the `if` chose between, which `piac` does not support, so it raises a goal that cannot hold for each of them. A goal may assume the ones before it. By mistake, the first of these two could also assume the second, which is false, and from a false assumption anything follows. The second was then proved from the first, and so was everything after ([#1352](https://github.com/pia-language/pia-lang/issues/1352)).
 
 A number gave it away. A search for the bound on how many calls `Pia.Mem.Nodes.grow` makes settled on 176, and counting by hand gave about 240. Part of the function was being proved from a contradiction, so its calls did not count.
 
@@ -78,7 +78,7 @@ Now the first goal fails, and the build stops there:
 ```console
 $ piac --verify chosen.pia
 chosen.pia:5:3: failed: the write reaches a known buffer (writing through a slice chosen by an 'if' or 'match' is not supported yet; write before choosing)
-  counterexample: len p.a = 0, len p.b = 0, c = false
+  counterexample: len p.a = 0, len p.b = 0, len q.a = 0, len q.b = 0, c = false
 chosen.pia:5:3: proved: the write reaches a known buffer (writing through a slice chosen by an 'if' or 'match' is not supported yet; write before choosing) [smt]
 chosen.pia:6:3: proved: the assertion holds [smt]
 2 proved, 1 failed, 0 skipped

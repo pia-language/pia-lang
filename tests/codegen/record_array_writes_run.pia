@@ -1,0 +1,55 @@
+(* Writes to an array in a `mutable` local record, and lambdas that copy a
+   module state, run: each write reaches the memory that is read after it
+   (#2589, #2590, #2595). *)
+module RecordArrayWritesRun
+
+let cell = type { a : [u8; 2]; b : u8 }
+let view = type { at : [u8]; n : u8 }
+
+let st : mutable u8 = 3
+
+let set (x : inout mutable [u8]) (v : u8) : unit
+  requires len x > 0
+  ensures x.[0] = v && (forall (i in 1 .. len x). x.[i] = old x.[i])
+= x.[0] <- v
+
+let app (f : u8 -> u8) : u8 = f 1
+
+let literal (v : u8) : bool
+  ensures result = true
+= let y : mutable cell = { a = [1; 2]; b = 1 } in
+  let s = y.a.[1 ..] in
+  y.a.[1] <- v;
+  y.a.[0] <- 9;
+  y.a.[0] = 9 && y.a.[1] = v && s.[0] = v
+
+(* Each call starts from the literal's values, not from the last call's. *)
+let fresh () : bool
+  ensures result = true
+= let y : mutable cell = { a = [1; 2]; b = 1 } in
+  let was = y.a.[0] in
+  set y.a.[0 ..] 7;
+  was = 1 && y.a.[0] = 7 && y.a.[1] = 2
+
+let through (v : u8) : bool
+  ensures result = true
+= let x : mutable [u8; 2] = [7; 2] in
+  let h : mutable view = { at = x; n = 1 } in
+  x.[1] <- v;
+  let seen = h.at.[1] in
+  h.at.[0] <- v;
+  seen = v && x.[0] = v
+
+let copies () : bool
+  ensures result = true
+= st <- 3;
+  let f = (let [st] (x : u8) : u8 ensures result = st => st) in
+  st <- 5;
+  f 0 = 3 && app (let [st] (x : u8) : u8 => st) = 5
+
+let main () : u8 =
+  if literal 4 = false then 1
+  else if fresh () = false || fresh () = false then 2
+  else if through 6 = false then 3
+  else if copies () = false then 4
+  else 0

@@ -495,7 +495,7 @@ let square (i : int{0..3}) : u16
 = squares.[i]
 ```
 
-A local that holds a slice is written, by index or by passing it to an `out` or `inout` parameter, only when it is `mutable` and what it views may be written: a writable parameter, a `mutable` local or record, or a slice of one. A read-only parameter, a local that is not `mutable` and a `cast` view are refused at the call as at `xs.[i] <- v` ([tests/irgen/inout_buffer_errors.pia](../tests/irgen/inout_buffer_errors.pia)): A record is no way round this: one built from a slice of a read-only parameter may not be passed where the callee can write the record's slices (`inout`, or `moved mutable`). Take the parameter `borrowed mutable`, or declare the field `borrowed`, which is never written.
+A local that holds a slice is written, by index or by passing it to an `out` or `inout` parameter, only when it is `mutable` and what it views may be written: a writable parameter, a `mutable` local or record, or a slice of one. A read-only parameter, a local that is not `mutable` and a `cast` view are refused at the call as at `xs.[i] <- v` ([tests/irgen/inout_buffer_errors.pia](../tests/irgen/inout_buffer_errors.pia)): A record is no way round this: one built from a slice of a read-only parameter may not be passed where the callee can write the record's slices (`inout`, or `moved mutable`), and a `mutable` record of the function's own that holds one cannot write it either, nor can one that holds a constant table ([tests/irgen/record_read_only_errors.pia](../tests/irgen/record_read_only_errors.pia)). Take the parameter `borrowed mutable`, or declare the field `borrowed`, which is never written.
 
 A `borrowed mutable` parameter may be written without being `inout`, by lending it on or through a record that holds it. So after `set xs`, the caller knows of the elements only what `set`'s `ensures` says, unless `set` is in the same module and its code writes nothing. A function that takes `xs : borrowed mutable [t]` and leaves the elements as they were says `ensures xs = old xs`. An `ensures` that names a `moved` parameter reads what it held at the call: in `ensures result = get b`, `b` is the box as it was given, though the function has dropped it ([tests/verify/mutable_writes.pia](../tests/verify/mutable_writes.pia)).
 
@@ -875,6 +875,19 @@ let without_red (p : pixel) : pixel
 = let q : mutable pixel = p in
   q.r <- 0;
   q
+```
+
+So can an element of an array that it holds. The array is the record's own, copied from what the record was made from, and a slice of it sees the write:
+
+```ocaml
+let header = type { tag : [u8; 4]; size : u32 }
+
+let retag (h : header) (x : u8) : bool
+  ensures result = true
+= let own : mutable header = h in
+  let tail = own.tag.[2 ..] in
+  own.tag.[3] <- x;
+  tail.[1] = x && own.tag.[0] = h.tag.[0]
 ```
 
 Records have no built-in equality. `@derive(eq)` generates it, as a function with a postcondition that says what it means, so callers can prove things about `p = q`:
@@ -1797,7 +1810,7 @@ let first_below (xs : [u8]) (lim : u8) : usize
   find xs b
 ```
 
-A lambda lists what it **captures**, in brackets after `let`, and says how: a bare name is **copied** when the lambda is made, `borrowed x` is a shared read-only loan, and `inout x` is an exclusive loan the lambda may write. A local the body uses but does not list is an error that suggests the three forms. While the lambda is live, a borrowed variable cannot be written, and a referenced one cannot be touched at all; its writes are seen after the lambda's last use. A lambda with an `inout` capture has an effect, so it is never called in a contract, and it can be passed only for a parameter whose function type is written `(f : inout t -> unit)`, or for a `borrowed` reference (see below). Each lambda has its own type, a record of its captures that meets `Function`, so passing one costs what passing its captures does, and its body is still known at the call:
+A lambda lists what it **captures**, in brackets after `let`, and says how: a bare name is **copied** when the lambda is made, `borrowed x` is a shared read-only loan, and `inout x` is an exclusive loan the lambda may write. A local the body uses but does not list is an error that suggests the three forms. A module's state is captured the same way: `[st]` copies what it holds when the lambda is made ([tests/verify/lambda_state_copy.pia](../tests/verify/lambda_state_copy.pia)). While the lambda is live, a borrowed variable cannot be written, and a referenced one cannot be touched at all; its writes are seen after the lambda's last use. The lambda itself may not write what it captures `borrowed` either, by any name, also when it writes another capture ([tests/verify/lambda_borrow_beside_write.pia](../tests/verify/lambda_borrow_beside_write.pia)). A lambda with an `inout` capture has an effect, so it is never called in a contract, and it can be passed only for a parameter whose function type is written `(f : inout t -> unit)`, or for a `borrowed` reference (see below). Each lambda has its own type, a record of its captures that meets `Function`, so passing one costs what passing its captures does, and its body is still known at the call:
 
 ```ocaml
 let find (xs : [u8]) (p : u8 -> bool) : usize

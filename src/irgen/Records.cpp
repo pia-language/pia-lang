@@ -1607,7 +1607,7 @@ R Gen::genElementFieldAssign(const Node &n) {
       lendInto(b, elementLenders(*n.kids[1], rt));
       viewsOf(b, *n.kids[1]);
     }
-    lentByState(b, l, c->value);
+    lentByState(b, l, c->value, *n.kids[1]);
     // What `b` views was written too, as by a whole element.
     if (!notKept(b, obj) || !wroteThrough(obj, b, b->value, rt))
       return std::nullopt;
@@ -1951,8 +1951,13 @@ R Gen::genAssign(const Node &n) {
       BindingPtr rb = root->kind == NodeKind::Name && root->flags.empty()
                           ? lookup(root->text)
                           : nullptr;
-      // A spec field of a mutable local record is its own spec state.
-      if (!writable(obj) && !(rb && writableValue(*rb)) &&
+      // A spec field of a mutable local record is its own spec state. What
+      // else a mutable record holds may be written as through a slice of it,
+      // `let s : mutable = y.a` (#2589): wroteThrough refuses what the function
+      // may only read.
+      bool held = !contract_ && !ghost_ && rb && !rb->spec &&
+                  loanIn(obj).empty() && writableArgument(obj);
+      if (!writable(obj) && !(rb && writableValue(*rb)) && !held &&
           !(specBuffer && rb && rb->isMutable))
         return fail(obj, "cannot write to this buffer: its record must be "
                          "an 'out' or 'inout' parameter or a writable "
@@ -2016,6 +2021,21 @@ R Gen::genAssign(const Node &n) {
                            typeName(b->type)));
     if (isUnit(elem))
       return unitElementStore(place);
+    // An element is read as a copy, so a slice of an array in one views that.
+    auto ofCopy = [&] {
+      StorageKey key = storageKey(b->value);
+      Type t = key.first.getType();
+      for (llvm::StringRef f : key.second) {
+        auto rt = mlir::cast<RecordType>(t);
+        t = rt.getFieldTypes()[*rt.fieldIndex(f)];
+      }
+      return key.first.getDefiningOp<LoadOp>() && mlir::isa<ArrayType>(t);
+    };
+    if (!writableBuffer(*b) && b->isMutable && !b->isParam && ofCopy())
+      return fail(obj, cat("cannot write to '", obj.text,
+                           "': it is a slice of a copy, since reading an "
+                           "element copies it; write the element itself, as "
+                           "in 'xs.[i].a.[j] <- v'"));
     if (!writableBuffer(*b))
       return fail(obj,
                   cat("cannot write to '", obj.text, "': ",
@@ -2065,7 +2085,7 @@ R Gen::genAssign(const Node &n) {
       return std::nullopt;
     fillElement(create<StoreOp>(loc(n), c->value, b->value, *idx), elem);
     lendInto(b, elementLenders(valueNode, elem));
-    lentByState(b, loc(n), c->value);
+    lentByState(b, loc(n), c->value, valueNode);
     if (!notKept(b, obj) || !wroteThrough(obj, b, b->value, elem))
       return std::nullopt;
     forgetBorrowers(loc(n), b, elem, {}, nullptr, false, b->value);

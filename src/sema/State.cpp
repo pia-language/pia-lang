@@ -188,6 +188,8 @@ struct Rewriter {
   std::set<std::string> imported;
   // Whether the item being read or rewritten was imported.
   bool abroad = false;
+  // Those that a lambda around what `refs` reads has copied.
+  std::set<std::string> hidden;
 
   bool names(const std::string &s) const {
     return states.count(s) && (!abroad || imported.count(s));
@@ -208,8 +210,27 @@ struct Rewriter {
   void refs(NodePtr &n) {
     if (n->kind == NodeKind::Quote)
       return; // metaprogram code
-    if (plain(*n) && names(n->text)) {
+    if (plain(*n) && names(n->text) && !hidden.contains(n->text)) {
       n = value(n->text, n->loc);
+      return;
+    }
+    // `[st]` copies the value when the lambda is made: the capture says what
+    // to copy, and `st` is a local of the lambda (#2590).
+    if (n->kind == NodeKind::Lambda) {
+      std::set<std::string> copied;
+      for (NodePtr &k : n->kids)
+        if (k->kind == NodeKind::Captures)
+          for (NodePtr &c : k->kids)
+            if (c->flags.empty() && names(c->text) &&
+                hidden.insert(c->text).second) {
+              c->add(value(c->text, c->loc));
+              copied.insert(c->text);
+            }
+      for (NodePtr &k : n->kids)
+        if (k->kind != NodeKind::Captures)
+          refs(k);
+      for (const std::string &s : copied)
+        hidden.erase(s);
       return;
     }
     for (NodePtr &k : n->kids)
@@ -367,9 +388,11 @@ struct Rewriter {
       for (const NodePtr &k : n.kids)
         if (k->kind == NodeKind::Captures)
           for (const auto &inv : invs)
-            if (std::any_of(
-                    k->kids.begin(), k->kids.end(),
-                    [&](const NodePtr &c) { return c->text == inv.first; }))
+            if (std::any_of(k->kids.begin(), k->kids.end(),
+                            // A copy is a value of the lambda's own.
+                            [&](const NodePtr &c) {
+                              return c->text == inv.first && c->kids.empty();
+                            }))
               held.emplace_back(inv.first, syntax::clone(*inv.second));
       for (NodePtr &k : n.kids)
         if (!held.empty())

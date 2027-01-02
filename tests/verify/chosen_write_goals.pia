@@ -1,6 +1,6 @@
 (* Two goals of one op: each is asked on its own and assumed only by the
    goals after it, never by one asked before it (#1352). After the `if`,
-   both of p's slices are buffers the `if` chose, so the second call to
+   both of p's slices are buffers the `if` chose, so the call to
    `touch` raises one refused write per slice. Assuming the second while
    asking the first proved both, and then `assert false`.
 // RUN: not piac --verify --no-lint %s | FileCheck %s
@@ -11,12 +11,12 @@ let pair = type { a : [u32]; b : [u32] }
 let touch (p : inout mutable pair) : unit
 = ()
 
-let probe (p : inout mutable pair) (c : bool) : unit
-= (if c then touch p else ());
+let probe (p : borrowed(q) inout mutable pair) (q : inout mutable pair) (c : bool) : unit
+= (if c then p <- q else ());
   touch p;
   assert false
 
-(* The same calls with no `if` between them prove, and the assertion
+(* Two calls with no `if` between them prove, and the assertion
    fails as it should. *)
 let straight (p : inout mutable pair) : unit
 = touch p;
@@ -25,7 +25,7 @@ let straight (p : inout mutable pair) : unit
 
 (* Expected report, in order.
 // CHECK: chosen_write_goals.pia:16:3: failed: the write reaches a known buffer (writing through a slice chosen by an 'if' or 'match' is not supported yet; write before choosing)
-// CHECK-NEXT: counterexample: len p.a = {{-?[0-9]+}}, len p.b = {{-?[0-9]+}}, c = false
+// CHECK-NEXT: counterexample: len p.a = {{-?[0-9]+}}, len p.b = {{-?[0-9]+}}, len q.a = {{-?[0-9]+}}, len q.b = {{-?[0-9]+}}, c = false
 // CHECK: chosen_write_goals.pia:16:3: proved: the write reaches a known buffer (writing through a slice chosen by an 'if' or 'match' is not supported yet; write before choosing) [smt]
 // CHECK: chosen_write_goals.pia:17:3: proved: the assertion holds [smt]
 // CHECK: chosen_write_goals.pia:24:3: failed: the assertion holds

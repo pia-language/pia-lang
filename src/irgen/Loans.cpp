@@ -1705,7 +1705,10 @@ void Gen::lendInto(const BindingPtr &b, const Lenders &from) {
 // a loan of the other, so the loans of both are followed (#1810). Reached
 // that way, a borrower read from the same record as `by` keeps what it
 // knew: it is the buffer written, which the verifier follows, or another
-// field's, and a record's buffers are apart.
+// field's, and a record's buffers are apart. And however it is reached, a
+// borrower that is a part of `by` itself, as `xs.[1 ..]` is of a local array
+// `xs`, or a record that holds one, is written where the verifier sees it
+// (#2588).
 //
 // `skip`, a borrower that did the writing, and the storage `except` it
 // writes keep what they know: wroteThrough forgets the rest of its
@@ -1777,7 +1780,8 @@ void Gen::forgetLoans(Location l, const BindingPtr &lender, Type elem,
         const Binding &holder = *x;
         forgetBuffers(l, x->value, x->type, from.any ? Type() : elem, except,
                       by, [&](const StorageKey &key) {
-                        return namedApart(holder, key, by, written, rebound);
+                        return (by && key == storageKey(by)) ||
+                               namedApart(holder, key, by, written, rebound);
                       });
       }
   }
@@ -2065,14 +2069,33 @@ bool Gen::mayView(Type to, Type from) {
 }
 
 // A parameter this function may only read whose slices `a`, a `t`, may
-// hold, however they got there; null for none.
+// hold, however they got there; null for none. Of a lambda's closure only what
+// the lambda may write counts: its body is held to read what it borrows
+// (readCapture), whatever else it writes (#2608).
 BindingPtr Gen::readOnlyLender(const Node &a, Type t) {
-  for (const BindingPtr &x : lendersBehind(lendersOf(a)))
-    if (!x->region && !x->arena && (x->selfLent || x->isParam) &&
-        !writableValue(*x) && !sema::hasModifier(x->modifiers, "mutable") &&
-        mayView(t, x->type))
-      return x;
-  return nullptr;
+  auto among = [&](const Lenders &from, Type t) -> BindingPtr {
+    for (const BindingPtr &x : lendersBehind(from))
+      if (!x->region && !x->arena && (x->selfLent || x->isParam) &&
+          !writableValue(*x) && !sema::hasModifier(x->modifiers, "mutable") &&
+          mayView(t, x->type))
+        return x;
+    return nullptr;
+  };
+  std::shared_ptr<const Binding::Written> written;
+  if (a.kind == NodeKind::Lambda) {
+    if (auto it = closureWritten_.find(&a); it != closureWritten_.end())
+      written = it->second;
+  } else if (a.kind == NodeKind::Name && a.flags.empty()) {
+    if (BindingPtr b = lookup(a.text); b && b->type == t)
+      written = b->written;
+  }
+  if (written) {
+    for (const auto &[type, from] : *written)
+      if (BindingPtr x = among(from, type))
+        return x;
+    return nullptr;
+  }
+  return among(lendersOf(a), t);
 }
 
 // Whether each slice the `t` `v` holds, but in a field that holds a loan, is
@@ -2104,7 +2127,10 @@ bool Gen::ownsWritable(Value v, Type t, unsigned depth) {
 // holds: an error when one is of a parameter this function may only read
 // (#1956). What is in `program` is no parameter's.
 bool Gen::mayWriteLent(const Node &a, Value v, Type t) {
-  if (contract_ || ghost_ || viewsOnlyProgram(t) || ownsWritable(v, t))
+  if (contract_ || ghost_ || viewsOnlyProgram(t))
+    return true;
+  writesNoCapture(a, v);
+  if (ownsWritable(v, t))
     return true;
   BindingPtr x = readOnlyLender(a, t);
   if (!x)
@@ -2656,8 +2682,9 @@ std::string Gen::spelled(const Node &n) {
 
 // The field marked `borrowed` (ADR 0105) that the place `n`, a chain of
 // field reads and element reads from a local, reaches through, as
-// `v.src` in `v.src.xs.[i]`; empty when it reaches through none.
-std::string Gen::loanIn(const Node &n) {
+// `v.src` in `v.src.xs.[i]`; empty when it reaches through none. So is what
+// a lambda that writes another capture only borrows, `captured`.
+std::string Gen::loanIn(const Node &n, bool *captured) {
   std::vector<const Node *> chain;
   const Node *at = &n;
   while ((at->kind == NodeKind::Field || at->kind == NodeKind::Index) &&
@@ -2685,11 +2712,23 @@ std::string Gen::loanIn(const Node &n) {
     std::optional<unsigned> i = rt.fieldIndex(k.text);
     if (!i)
       return "";
+    if (readCapture(rt, k.text)) {
+      if (captured)
+        *captured = true;
+      return k.text;
+    }
     if (rt.isLentField(*i))
       return spelled(k);
     t = rt.getFieldTypes()[*i];
   }
   return "";
+}
+
+// Whether `closure` is a lambda's that only borrows the capture `field`, though
+// it writes another and so is `inout` itself (#2622).
+bool Gen::readCapture(Type closure, llvm::StringRef field) {
+  auto it = readCaptures_.find(closure.getAsOpaquePointer());
+  return it != readCaptures_.end() && it->second.contains(field.str());
 }
 
 // An error at `n` when the place it names reaches through a loan a
@@ -2698,9 +2737,15 @@ std::string Gen::loanIn(const Node &n) {
 bool Gen::notThroughLoan(const Node &n, const std::string &how) {
   if (contract_ || ghost_ || specPlace_)
     return true;
-  std::string field = loanIn(n);
+  bool captured = false;
+  std::string field = loanIn(n, &captured);
   if (field.empty())
     return true;
+  if (captured) {
+    fail(n, cat("'", field, "' is borrowed by this lambda, so ", how,
+                "; capture it as '[inout ", field, "]' to write it"));
+    return false;
+  }
   fail(n, cat("'", field,
               "' holds a read-only loan of a value its record "
               "does not own, so ",

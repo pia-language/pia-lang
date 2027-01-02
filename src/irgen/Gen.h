@@ -201,6 +201,11 @@ struct Binding {
   // Its referenced captures: each field, and the variable that sees the
   // field's value after each call.
   std::vector<std::pair<std::string, std::shared_ptr<Binding>>> refs;
+  // For such a closure, what it may write: the type of each capture it does
+  // not only borrow, and what that is lent from. Null where it is not known.
+  using Written =
+      std::vector<std::pair<Type, std::vector<std::shared_ptr<Binding>>>>;
+  std::shared_ptr<const Written> written;
   // A region (ADR 0042, step 2): what a parameter whose type mentions it
   // borrows from, outside the function.
   bool region = false;
@@ -1870,7 +1875,12 @@ private:
 
   BindingPtr stateAt(Value b);
 
-  BindingPtr readOnlyRecordOf(Value v);
+  bool readCaptureIn(Value v, llvm::SmallVectorImpl<mlir::Operation *> &made,
+                     std::string &name, unsigned depth = 0);
+
+  void writesNoCapture(const Node &at, Value v);
+
+  BindingPtr readOnlyRecordOf(Value v, bool plain = false);
 
   bool readOnlyRecord(const Binding &b);
 
@@ -1999,6 +2009,12 @@ private:
 
   bool mayFill(Type t);
 
+  std::vector<sema::FuncSig *> calledBy(const Node &call);
+
+  static std::vector<bool> writtenArguments(const sema::FuncSig &sig);
+
+  static bool mayReturnHeld(const sema::FuncSig &sig);
+
   void enterWithStates(const Node &loop);
 
   bool mixStates(const std::vector<BindingPtr> &states);
@@ -2006,7 +2022,9 @@ private:
   void shareTaken(const BindingPtr &s, Type t, const BindingPtr &taker,
                   std::vector<BindingPtr> &out);
 
-  void lentByState(const BindingPtr &s, Location l, Value v);
+  static std::set<const Binding *> storageLent(std::vector<BindingPtr> from);
+
+  void lentByState(const BindingPtr &s, Location l, Value v, const Node &n);
 
   void sharedPaths(Type t, access::Path &path, std::vector<access::Path> &out);
 
@@ -2071,6 +2089,8 @@ private:
     // "" copied, "borrowed" a shared loan, "inout" an exclusive one
     // (ADR 0044, section 6).
     std::string mode;
+    // What a copy of a module state is a copy of, `st.[0]`.
+    const Node *copied = nullptr;
   };
   using Captures = std::vector<Capture>;
 
@@ -2188,6 +2208,8 @@ private:
     std::vector<BindingPtr> lenders;
     // The referenced captures: each field and the variable it writes back.
     std::vector<std::pair<std::string, BindingPtr>> refs;
+    // What a call of it may write (Binding::written).
+    std::shared_ptr<const Binding::Written> written;
   };
   std::optional<Closure>
   closureOf(const Node &lam, const Arrow *arrow,
@@ -3684,7 +3706,9 @@ private:
 
   static std::string spelled(const Node &n);
 
-  std::string loanIn(const Node &n);
+  std::string loanIn(const Node &n, bool *captured = nullptr);
+
+  bool readCapture(Type closure, llvm::StringRef field);
 
   bool notThroughLoan(const Node &n, const std::string &how);
 
@@ -4804,6 +4828,11 @@ private:
   std::map<std::string, std::string> hofProof_, provedBy_;
   std::map<const Node *, std::vector<std::pair<std::string, BindingPtr>>>
       closureRefs_;
+  std::map<const Node *, std::shared_ptr<const Binding::Written>>
+      closureWritten_;
+  // The captures that a lambda only borrows though it writes another, so that
+  // its closure is `inout`: by the closure's type, the fields it may not write.
+  std::map<const void *, std::set<std::string>> readCaptures_;
   // Type-level metaprograms (ADR 0035): those that return a type, and
   // those that return a bool, by name; the interpreter that runs them; and
   // each type a metaprogram has seen, by its spelling.

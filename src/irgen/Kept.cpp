@@ -1148,6 +1148,50 @@ bool Gen::mixStates(const std::vector<BindingPtr> &states) {
   return changed;
 }
 
+// The functions that `call` may be a call of, by name.
+std::vector<sema::FuncSig *> Gen::calledBy(const Node &call) {
+  if (call.kind != NodeKind::Apply || call.kids.empty())
+    return {};
+  const Node *f = call.kids[0].get();
+  if (f->kind == NodeKind::Instantiate && !f->kids.empty())
+    f = f->kids[0].get();
+  return f->kind == NodeKind::Name ? overloadSet(f->text)
+                                   : std::vector<sema::FuncSig *>();
+}
+
+// Whether each argument of a call of `sig` may be written. The parameters of a
+// generic have no types, so only its item says.
+std::vector<bool> Gen::writtenArguments(const sema::FuncSig &sig) {
+  std::vector<bool> out;
+  if (!sig.isGeneric()) {
+    for (const sema::Param &p : sig.params)
+      out.push_back(writes(p) && !p.spec);
+    return out;
+  }
+  for (const syntax::NodePtr &p : sig.item->kids[0]->kids) {
+    if (p->kind != NodeKind::Param || sema::isTypeParam(*p))
+      continue;
+    const Node *annot = p->kids.empty() ? nullptr : p->kids[0].get();
+    llvm::StringRef mods = annot && annot->kind == NodeKind::Annot
+                               ? llvm::StringRef(annot->kids[0]->text)
+                               : "";
+    out.push_back(p->flags != "spec" && (sema::hasModifier(mods, "inout") ||
+                                         sema::hasModifier(mods, "out")));
+  }
+  return out;
+}
+
+// Whether a call of the generic `sig` may return slices of a region that it
+// does not say are fresh, and so what a state held.
+bool Gen::mayReturnHeld(const sema::FuncSig &sig) {
+  const Node &ret = *sig.item->kids[1];
+  if (ret.kind != NodeKind::RetAnnot || ret.kids.empty() ||
+      regionsOfFlags(ret.flags).empty())
+    return false;
+  const Node *lent = sema::findLentAnnot(*ret.kids[0]);
+  return !lent || !sema::hasModifier(lent->kids[0]->text, "out");
+}
+
 // The start of a round of `loop`: what a round before stored in a state, took
 // from one or had a call move, a state may lend from the first use on (#2115).
 void Gen::enterWithStates(const Node &loop) {
@@ -1167,19 +1211,66 @@ void Gen::enterWithStates(const Node &loop) {
     to->lenders.push_back(loan);
     changed = true;
   };
-  // What a call may have taken from each state shares this loan.
+  // What a call may have taken from each state shares this loan, and so does
+  // what was read from it or stored there.
   std::map<const Binding *, BindingPtr> taken;
-  // What `from` is lent by states, `to` is too.
+  auto takenFrom = [&](const BindingPtr &s) {
+    BindingPtr &loan = taken[s.get()];
+    if (!loan) {
+      loan = std::make_shared<Binding>();
+      loan->name = "program";
+      loan->region = loan->shared = true;
+    }
+    for (const auto &scope : scopes_)
+      for (const auto &[name, x] : scope)
+        if (x && llvm::is_contained(x->lenders, s->selfLoan))
+          give(x, loan);
+    return loan;
+  };
+  // What `from` is lent by states, or shares with others, `to` is too.
   auto lend = [&](const BindingPtr &to, const BindingPtr &from) {
     if (from->state) {
       give(to, from->selfLoan);
       return;
     }
+    if (from->region) {
+      give(to, from);
+      return;
+    }
     Lenders own = from->lenders;
     for (const BindingPtr &x : own)
-      if (x->ofState ||
-          llvm::any_of(taken, [&](const auto &t) { return t.second == x; }))
+      if (x->ofState || (x->shared && !x->fresh))
         give(to, x);
+  };
+  // `x` is stored in the state `s`, which then lends it to all that may be the
+  // same storage (lentByState).
+  auto keep = [&](const BindingPtr &s, const BindingPtr &x) {
+    std::set<const Binding *> stored = storageLent({x});
+    for (const auto &scope : scopes_)
+      for (const auto &[name, y] : scope)
+        if (y && !y->region && !y->state && y->type &&
+            mayHold(s->type, y->type) &&
+            (y == x ||
+             (!stored.empty() && sharesSlices(y->type, /*sealedOnly=*/true) &&
+              meet(storageLent({y}), stored))))
+          give(y, s->selfLoan);
+  };
+  // The states that the call `n` may return what they held of.
+  auto returned = [&](const Node &n, Lenders &out) {
+    for (const sema::FuncSig *sig : calledBy(n)) {
+      // Which states an instance takes is not known before it is made.
+      bool generic = sig->isGeneric();
+      if (generic
+              ? !mayReturnHeld(*sig)
+              : !sig->result || sig->resultRegions.empty() || lendsFresh(*sig))
+        continue;
+      for (const BindingPtr &s : states)
+        if (generic || (mayHold(sig->result, s->type) &&
+                        llvm::any_of(sig->params, [&](const sema::Param &p) {
+                          return p.isStatic && writes(p) && p.name == s->name;
+                        })))
+          addLenders(out, {takenFrom(s)});
+    }
   };
   // The bindings that `value` names, itself or through what the loop binds: a
   // pattern may bind part of anything the loop names.
@@ -1189,6 +1280,7 @@ void Gen::enterWithStates(const Node &loop) {
           if (n.kind == NodeKind::Apply && !n.kids.empty() &&
               n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == "len")
             return false;
+          returned(n, out);
           if (n.kind != NodeKind::Name)
             return true;
           if (BindingPtr b = lookup(n.text)) {
@@ -1215,25 +1307,28 @@ void Gen::enterWithStates(const Node &loop) {
     Lenders from;
     names(value, seen, from);
     for (const BindingPtr &x : from) {
-      if (x == to || x->region || !x->type || !mayHold(to->type, x->type))
+      if (x == to || (!x->region && (!x->type || !mayHold(to->type, x->type))))
         continue;
-      lend(to, x);
+      // A loan of what a call took from a state, if anything.
+      if (x->region && llvm::none_of(states, [&](const BindingPtr &s) {
+            auto it = taken.find(s.get());
+            return it != taken.end() && it->second == x &&
+                   mayHold(to->type, s->type);
+          }))
+        continue;
       if (to->state)
-        lend(x, to);
+        keep(to, x);
+      else
+        lend(to, x);
     }
   };
   // A call may put what a state holds in a record that it writes, which then
   // shares with what was read from that state (shareTaken).
   auto written = [&](const Node &call) {
-    const Node *f = call.kids[0].get();
-    if (f->kind == NodeKind::Instantiate && !f->kids.empty())
-      f = f->kids[0].get();
-    if (f->kind != NodeKind::Name)
-      return;
-    for (const sema::FuncSig *sig : overloadSet(f->text))
-      for (size_t i = 0; i < sig->params.size() && i + 1 < call.kids.size();
-           ++i) {
-        if (!writes(sig->params[i]) || sig->params[i].spec)
+    for (const sema::FuncSig *sig : calledBy(call)) {
+      std::vector<bool> writes = writtenArguments(*sig);
+      for (size_t i = 0; i < writes.size() && i + 1 < call.kids.size(); ++i) {
+        if (!writes[i])
           continue;
         BindingPtr b;
         bool element = false;
@@ -1241,20 +1336,10 @@ void Gen::enterWithStates(const Node &loop) {
         if (!b || b->state || b->region || !b->type || !mayFill(t))
           continue;
         for (const BindingPtr &s : states)
-          if (mayHold(t ? t : b->type, s->type)) {
-            BindingPtr &loan = taken[s.get()];
-            if (!loan) {
-              loan = std::make_shared<Binding>();
-              loan->name = "program";
-              loan->region = loan->shared = true;
-            }
-            give(b, loan);
-            for (const auto &scope : scopes_)
-              for (const auto &[name, x] : scope)
-                if (x && llvm::is_contained(x->lenders, s->selfLoan))
-                  give(x, loan);
-          }
+          if (mayHold(t ? t : b->type, s->type))
+            give(b, takenFrom(s));
       }
+    }
   };
   do {
     changed = false;
@@ -1269,20 +1354,61 @@ void Gen::enterWithStates(const Node &loop) {
   } while (changed);
 }
 
-// `v`, stored in the state `s`, is lent by it from now on, and so is each
-// local that views the same storage.
-void Gen::lentByState(const BindingPtr &s, Location l, Value v) {
+// What names the storage that a value lent from `from` may be in: the locals
+// and parameters there, and the loans that stand for storage which goes by
+// several names. Two loans from a region or an arena are memory of their own.
+std::set<const Binding *> Gen::storageLent(Lenders from) {
+  std::set<const Binding *> out;
+  std::set<const Binding *> seen;
+  while (!from.empty()) {
+    BindingPtr x = from.back();
+    from.pop_back();
+    if (!x || x->arena || x->selfLent || !seen.insert(x.get()).second)
+      continue;
+    // All that a state was given holds its loan.
+    if (x->state) {
+      if (x->selfLoan)
+        out.insert(x->selfLoan.get());
+      continue;
+    }
+    if (x->region) {
+      if (x->ofState || (x->shared && !x->fresh))
+        out.insert(x.get());
+      continue;
+    }
+    if (!x->kept)
+      out.insert(x.get());
+    addLenders(from, x->lenders);
+    addLenders(from, x->holds);
+  }
+  return out;
+}
+
+// `v`, the value of `n`, was stored in the state `s`, which lends it from now
+// on. So it does to each local that views the same storage, whether that shows
+// in its value or only in what it is lent from: a call may have returned what
+// the state held before, and that be stored there again (#2601).
+void Gen::lentByState(const BindingPtr &s, Location l, Value v, const Node &n) {
   if (contract_ || ghost_ || !s || !s->state || !s->selfLoan ||
       !holdsSlice(v.getType()))
     return;
   llvm::SmallVector<Value> mine;
   llvm::SmallVector<mlir::Operation *> made;
   sliceLeaves(l, v, v.getType(), mine, made);
+  // A value with one owner holds its slices alone.
+  std::set<const Binding *> stored;
+  if (sharesSlices(v.getType(), /*sealedOnly=*/true))
+    stored = storageLent(storageOf(n));
   for (const auto &scope : scopes_)
     for (const auto &[name, x] : scope) {
       if (!x || x->region || x->state || !x->value || !x->type ||
-          !holdsSlices(x->type))
+          !holdsSlices(x->type) || llvm::is_contained(x->lenders, s->selfLoan))
         continue;
+      if (!stored.empty() && sharesSlices(x->type, /*sealedOnly=*/true) &&
+          mayHold(x->type, v.getType()) && meet(storageLent({x}), stored)) {
+        addLenders(x->lenders, {s->selfLoan});
+        continue;
+      }
       llvm::SmallVector<Value> its;
       sliceLeaves(l, x->value, x->type, its, made);
       if (llvm::any_of(its, [&](Value i) {
